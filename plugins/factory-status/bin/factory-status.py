@@ -8,7 +8,7 @@ Needs python3 and git; `gh` is optional (without it `prs` is empty and a waiting
 --json   every git repo under the roots (default ~/projects, depth 3, dot folders, node_modules and .worktrees skipped) that has a factory change under changes/ (a plan with a `json factory` block, or an intent.md with outcome-<n> ids):
   {"generated": iso, "warnings": [str], "projects": [{"repo", "name", "changes": [{"slug", "title", "column", "stage", "approved": bool, "approvedSha", "approvedAt", "integration", "doneAt",
      "outcomes": [{"id", "text"}], "requirementCount", "milestones": [{"id", "title", "layer", "risky", "requirements", "branch", "state", "tasks": [{"id", "state", "title", "model", "effort"}],
-     "gapRound", "gapRounds", "verifier": {"result", "sha", "reqs"}}], "current": {...} | null, "needs": need | null, "needsAll": [need],
+     "gapRound", "gapRounds", "verifier": {"result", "sha", "reqs"}, "security": {"result", "sha", "round"} | null}], "current": {...} | null, "needs": need | null, "needsAll": [need],
      "questions": [{"id", "milestone", "text", "source", "open", "at"}], "failures": [{"milestone", "text", "sha", "at", "kind", "reqs"}],
      "run": {"state", "lastActivity", "lastEndState", "worktree", "logLines"}, "prs": [{"number", "url", "title", "state"}]}]}]}
   need = {"kind", "text", "cmd", "where", "since", "milestone"}. Full contract: references/board.md.
@@ -19,7 +19,9 @@ Needs python3 and git; `gh` is optional (without it `prs` is empty and a waiting
 How state is read (the log is free text, so these are the rules, most conservative reading wins):
 - approved: the plan's progress log has `approved: <sha>`. No such line, no approval.
 - A progress entry starts at a heading or a dated line (else at each paragraph). Its first milestone id (M<n>[letter], the heading's first) is its subject. Its state is the
-  last SHIPPED / HOLD / BLOCKED / INCOMPLETE in its heading line or at the start of a later line (`BLOCKED: ...`, `State: HOLD`); `HOLD pending` does not count; `HOLD-MERGED <M>` marks it merged. The last entry for a milestone wins.
+  last SHIPPED / HOLD / BLOCKED / INCOMPLETE in its heading line or at the start of a later line (`BLOCKED: ...`, `State: HOLD`); `HOLD pending` does not count; `HOLD-MERGED <M>` marks it merged. The last entry for a milestone wins; a later entry that gives no end state (or says it `supersedes the BLOCKED`) turns a blocked or incomplete milestone back to building.
+  Verifier: `VERIFY <M> PASS|FAIL <sha>` lines, or the bullet `- **Verifier on <sha>:** ...` (FAIL when it says FAIL or `Bugs:`, else PASS); the latest wins. Security: the latest `SECURITY-REVIEW <M> round=<n> sha=<sha> result=<R>`.
+  Task titles: a JSON `title`, else the heading text of `- **T1 title (effort).**` / `- **T1:** Title.`; never a `Covers ...` line.
   The freshest copy of plan.md (main checkout or a milestone worktree) wins, older copies fill the gaps.
 - building: the milestone's state file changed in the last 15 minutes, or an unmerged task worktree (branch <slug>-<M>-<T>) of the current milestone exists.
   A task is done when the state file records it merged (or empty) or its `factory-merge: <branch>` commit is on the milestone branch. `since` is when the state file was created (else last changed).
@@ -45,6 +47,7 @@ CACHE_SECS = 60
 MS = r"M\d+[a-z]?"
 STATE_RE = re.compile(r"\b(SHIPPED|BLOCKED|INCOMPLETE|HOLD)\b(?!-)(?!\s+pending)")  # "(HOLD pending)" says a hold is coming, not that it is here
 LINE_STATE = re.compile(r"^\s*(?:[-*]\s*)?(?:state|status)?\s*:?\s*(SHIPPED|BLOCKED|INCOMPLETE|HOLD)\b(?!-)(?!\s+pending)", re.I)
+SUPERSEDES = re.compile(r"\bsupersed\w*\s+(?:the\s+)?(?:SHIPPED|BLOCKED|INCOMPLETE|HOLD)\b")
 MERGED_RE = re.compile(r"\bHOLD-MERGED\s+(" + MS + r")\b")
 STATE_NAME = {"SHIPPED": "shipped", "BLOCKED": "blocked", "INCOMPLETE": "incomplete", "HOLD": "hold"}
 DONE = ("shipped", "merged")
@@ -145,7 +148,9 @@ LINE_KINDS = (
     ("verify-pass", re.compile(r"VERIFY (" + MS + r") PASS ([0-9a-f]{7,40})\b")),
     ("verify-fail", re.compile(r"VERIFY (" + MS + r") FAIL ([0-9a-f]{7,40}) " + REQS + r":\s*(.+)")),
     ("error", re.compile(r"ERROR (" + MS + r"):\s*(.+)")),
+    ("security", re.compile(r"(?:[A-Za-z ]+:\s*)?SECURITY-REVIEW (" + MS + r") round=(\d+) sha=([0-9a-f]{7,40}) result=(\w+)")),
 )
+VERIFIER_RE = re.compile(r"Verifier(?: on ([0-9a-f]{7,40}))?:\s*(.+)")  # the prose bullet `- **Verifier on <sha>:** req-1 PASS; ...`
 
 
 def to_iso(date, hm=None):
@@ -184,6 +189,12 @@ def log_entries(log):
     return entries
 
 
+def entry_milestones(e, ids):
+    """The milestones an entry names: those of its heading, else of its text; the first is its subject."""
+    head = re.sub(r"[*_`]", "", e[0])
+    return [m for m in re.findall(r"\b(" + MS + r")\b", head) if m in ids] or [m for m in re.findall(r"\b(" + MS + r")\b", "\n".join(e)) if m in ids]
+
+
 def log_events(log, ids):
     """([(milestone, state, note, at)] in log order, {milestone: highest GAP-FIX round}) from the free-text progress log."""
     entries = log_entries(log)
@@ -194,15 +205,18 @@ def log_events(log, ids):
         hm = TS_RE.search(head)
         head_ts = (hm.group(1), hm.group(2)) if hm else None
         at = head_ts and to_iso(*head_ts)
-        cand = [(i, STATE_RE.findall(head)[-1]) for i in [0] if STATE_RE.search(head)]  # the entry's heading names its state anywhere in the line
+        head_state = SUPERSEDES.sub("", head)  # "supersedes the BLOCKED of ..." retires a state, it does not set one
+        cand = [(i, STATE_RE.findall(head_state)[-1]) for i in [0] if STATE_RE.search(head_state)]  # the entry's heading names its state anywhere in the line
         for i, ln in enumerate(e[1:], 1):  # a later line only when it starts with the state word ("BLOCKED: ...", "State: HOLD")
             lm = LINE_STATE.match(re.sub(r"[*_`]", "", ln))
             if lm and lm.group(1) == lm.group(1).upper():
                 cand.append((i, lm.group(1)))
-        found = [m for m in re.findall(r"\b(" + MS + r")\b", head) if m in ids] or [m for m in re.findall(r"\b(" + MS + r")\b", text) if m in ids]
+        found = entry_milestones(e, ids)
         if found and cand:
             i, st = cand[-1]
             events.append((found[0], STATE_NAME[st], re.sub(r"[*_`#>]+", "", e[i]).strip()[:200], stamp_of(re.sub(r"[*_`#>]+", "", e[i]).strip(), head_ts) if i else at))
+        elif found:
+            events.append((found[0], "progress", "", at))  # a later entry with no end state: it retires an older BLOCKED / INCOMPLETE
         events += [(m, "merged", "", at) for m in MERGED_RE.findall(text) if m in ids]
     gaps = {}
     gap_files = {}
@@ -215,15 +229,27 @@ def log_events(log, ids):
 def log_records(log, ids):
     """The board's fixed one-line formats, in log order, each once (plan.md copies repeat the log):
     {"questions": [{id, milestone, text, at}], "answered": {(milestone, id): text}, "verifies": [{milestone, result, sha, reqs, text, at}], "errors": [{milestone, text, at}]}."""
-    out = {"questions": [], "answered": {}, "verifies": [], "errors": []}
+    out = {"questions": [], "answered": {}, "verifies": [], "errors": [], "security": []}
     seen = set()
     for e in log_entries(log):
         hm = TS_RE.search(re.sub(r"[*_`]", "", e[0]))
         head_ts = (hm.group(1), hm.group(2)) if hm else None
+        subject = (entry_milestones(e, ids) or [None])[0]
         for ln in e:
             plain = re.sub(r"[*_`]", "", ln).strip()
             plain = re.sub(r"^[-*]\s+", "", plain)
             body = plain[LEAD_TS.match(plain).end():]
+            vm = VERIFIER_RE.match(body)
+            if vm and subject and (vm.group(1) or "PASS" in vm.group(2) or "FAIL" in vm.group(2)):
+                key = ("verifier-prose", subject, body)
+                if key not in seen:
+                    seen.add(key)
+                    txt = vm.group(2)
+                    failed = "FAIL" in txt or "Bugs:" in txt
+                    reqs = re.findall(r"(req-\d+)\s+FAIL", txt)
+                    out["verifies"].append({"milestone": subject, "result": "FAIL" if failed else "PASS" if "PASS" in txt else None, "sha": vm.group(1), "reqs": reqs,
+                                            "text": f"Verifier {'FAIL' if failed else 'PASS'}" + (f" on {vm.group(1)[:7]}" if vm.group(1) else "") + f": {txt.strip()[:300]}", "at": stamp_of(plain, head_ts), "n": len(seen)})
+                continue
             for kind, rx in LINE_KINDS:
                 m = rx.match(body)
                 if not m or m.group(1) not in ids:
@@ -239,6 +265,8 @@ def log_records(log, ids):
                     out["questions"].append({"id": g[1], "milestone": g[0], "text": g[2].strip()[:300], "at": at, "n": n})
                 elif kind == "answered":
                     out["answered"][(g[0], g[1])] = g[2].strip()[:300]
+                elif kind == "security":
+                    out["security"].append({"milestone": g[0], "result": g[3].upper(), "sha": g[2][:7], "round": int(g[1])})
                 elif kind == "verify-pass":
                     out["verifies"].append({"milestone": g[0], "result": "PASS", "sha": g[1], "reqs": [], "text": f"Verifier PASS on {g[1][:7]}.", "at": at, "n": n})
                 elif kind == "verify-fail":
@@ -279,11 +307,13 @@ def prose_titles(text):
         m = re.match(r"#{2,5}\s+(?:Milestone\s+)?(" + MS + r")\b[\s:—–-]*(.*)$", ln)
         if m and _short(m.group(2), 120):
             ms.setdefault(m.group(1), _short(m.group(2), 120))
-        t = re.match(r"\s*[-*]\s+\*\*(T\d+)\b[^*]*\*\*\s*(.*)$", ln)
+        t = re.match(r"\s*[-*]\s+\*\*(T\d+)\b([^*]*)\*\*\s*(.*)$", ln)
         if t:
-            first = re.split(r"\.\s|\sCovers\b|\sOwns\b", t.group(2), maxsplit=1)[0].rstrip(".")
-            if _short(first, 100):
-                ts.setdefault(t.group(1), _short(first, 100))
+            label = re.sub(r"\([^)]*\)", "", t.group(2)).strip(" :.—–-")  # `**T60 rule test (high effort, 1 file).**` -> "rule test"
+            first = re.split(r"\.\s|\sCovers\b|\sOwns\b", t.group(3), maxsplit=1)[0].rstrip(".")
+            title = label or ("" if re.match(r"Covers\b", first) else first)  # never a requirements line
+            if _short(title, 100):
+                ts.setdefault(t.group(1), _short(title, 100))
     return ms, ts
 
 
@@ -346,7 +376,11 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
     ms_titles, task_titles = prose_titles(text[:m.start()])
     logstate = {}
     for mid, st, note, at in events:
-        logstate[mid] = (st, note, at)
+        if st == "progress":  # only a stuck state is retired; a shipped, merged or held milestone stays so
+            if (logstate.get(mid) or ("",))[0] in ("blocked", "incomplete"):
+                logstate[mid] = ("building", "", at)
+        else:
+            logstate[mid] = (st, note, at)
     am = re.search(r"\bapproved:\s*`?([0-9a-f]{7,40})", log, re.I)
     card["approved"] = bool(am)
     if am:
@@ -385,7 +419,9 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
     subjects = {}
     last_verify = {}
     for v in recs["verifies"]:
-        last_verify[v["milestone"]] = v
+        if v["result"]:
+            last_verify[v["milestone"]] = v
+    last_security = {s["milestone"]: s for s in recs["security"]}
     any_active = False
     for ms in mss:
         mid = ms["id"]
@@ -419,7 +455,7 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
             state = "incomplete" if done else "pending"
         tstate = [{"id": t, "state": "done" if t in done else "building" if t in live else "pending"} for t in tasks]
         for t, ts in zip(ptasks, tstate):
-            ts["title"] = task_titles.get(t["id"])
+            ts["title"] = _short(t["title"], 100) if isinstance(t.get("title"), str) else task_titles.get(t["id"])
             ts["model"] = t["model"] if t.get("model") in ("haiku", "sonnet", "opus") else None
             ts["effort"] = t["effort"] if t.get("effort") in ("low", "medium", "high") else None
         gr = gaps.get(mid, 0)
@@ -435,6 +471,7 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
                      "risky": ms.get("risky") is True, "requirements": [r for r in ms.get("covers", []) if isinstance(r, str) and re.fullmatch(r"req-\d+", r)],
                      "branch": f"milestone/{change}-{mid}", "state": state, "tasks": tstate, "gapRound": gr, "gapRounds": as_int(ms.get("gapRounds"), 3),
                      "verifier": {"result": v["result"] if v else None, "sha": v["sha"] if v else None, "reqs": v["reqs"] if v else []},
+                     "security": {k: last_security[mid][k] for k in ("result", "sha", "round")} if mid in last_security else None,
                      "_live": live, "_since": (sf[2] if sf else None), "_note": (ls[1] if ls else ""), "_at": (ls[2] if ls else None), "_gtasks": gtasks})
     card["milestones"] = [{**{k: v for k, v in r.items() if not k.startswith("_")}, "tasks": r["tasks"] + r["_gtasks"]} for r in rows]
     states = [r["state"] for r in rows]
@@ -500,7 +537,7 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
             seen_ll.add(ln)
             lines.append(ln[:300])
     card["run"] = {"state": "running" if any_active else "stopped" if card["approved"] and card["column"] != "done" and any(s != "pending" for s in states) else "idle",
-                   "lastActivity": max(acts) if acts else None, "lastEndState": endmap.get(events[-1][1]) if events else None, "worktree": rel, "logLines": lines[-12:]}
+                   "lastActivity": max(acts) if acts else None, "lastEndState": next((endmap[st] for _, st, _, _ in reversed(events) if st in endmap), None), "worktree": rel, "logLines": lines[-12:]}
     card["stage"] = "done" if card["column"] == "done" else "plan" if not card["approved"] else "building" if (card["column"] == "building" or any(s != "pending" for s in states)) else "ready"
     if card["column"] in ("building", "needs-you") and cur is not None:
         card["current"] = _current(cur, rows, mss)

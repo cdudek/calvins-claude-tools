@@ -206,3 +206,52 @@ def test_log_line_parsers_ignore_unknown_milestones_and_duplicates():
     assert len(r["questions"]) == 1 and len(r["errors"]) == 1 and [v["result"] for v in r["verifies"]] == ["FAIL"]
     assert fs.stamp_of("19:44 ERROR M1: x", ("2026-11-28", None)) == fs.to_iso("2026-11-28", "19:44")
     assert fs.stamp_of("ERROR M1: x", None) is None
+
+
+def test_later_entries_retire_an_older_blocked(tmp_path, monkeypatch):
+    log = (f"approved: {SHA}\n### 2026-11-28 09:00, M1: done\nSHIPPED\n"
+           "### 2026-11-28 10:00, M2: run 2 verifier FAIL, BLOCKED for the owner\n- **Why BLOCKED:** a file outside mayTouch\n"
+           "### 2026-11-28 11:00, M2: gap round 3 (supersedes the BLOCKED of abc1234)\n- **Why:** inside mayTouch\n"
+           "### 2026-11-28 12:00, M2: run 3 ready for the verifier\n- **Done:** merged\n")
+    c, _ = card_of(tmp_path, monkeypatch, make_repo(tmp_path, text=rich_text(log)))
+    assert [m["state"] for m in c["milestones"]] == ["shipped", "building"]
+    assert c["needs"] is None or c["needs"]["kind"] != "blocked"
+
+
+def test_a_blocked_entry_after_progress_still_blocks_and_a_later_ship_wins(tmp_path, monkeypatch):
+    log = f"approved: {SHA}\n### M1, step\n- **Done:** x\n### M1, stuck, BLOCKED for the owner\n### M2, step\n- note\n"
+    c, _ = card_of(tmp_path, monkeypatch, make_repo(tmp_path, text=rich_text(log)))
+    assert [m["state"] for m in c["milestones"]] == ["blocked", "pending"]  # an entry without an end state does not start a pending milestone
+    log += "### M1, again, SHIPPED\n"
+    (tmp_path / "b").mkdir()
+    c, _ = card_of(tmp_path, monkeypatch, make_repo(tmp_path / "b", text=rich_text(log)))
+    assert c["milestones"][0]["state"] == "shipped"
+
+
+def test_task_titles_come_from_the_heading_never_a_covers_line(tmp_path, monkeypatch):
+    prose = ("# Plan\n\n### M1 backend: Acme endpoints\n- **Tasks:**\n"
+             "  - **T1 rule test (high effort, 1 file).** Covers these requirements (req-24, req-39). One test.\n"
+             "  - **T2:** Covers these requirements (req-1).\n"
+             "  - **T3:** Sidebar list. Covers req-1.\n\n")
+    plan = plan_of(1)
+    plan["milestones"][0]["tasks"].append({"id": "T3", "covers": ["req-1"], "files": ["x"], "check": "true", "title": "Explicit title"})
+    text = prose + f"```json factory\n{json.dumps(plan)}\n```\n\n## Progress log\napproved: {SHA}\n"
+    c, _ = card_of(tmp_path, monkeypatch, make_repo(tmp_path, text=text))
+    assert [t["title"] for t in c["milestones"][0]["tasks"]] == ["rule test", None, "Explicit title"][:len(c["milestones"][0]["tasks"])]
+    assert fs.prose_titles(prose)[1] == {"T1": "rule test", "T3": "Sidebar list"}
+
+
+def test_verifier_prose_bullet_and_security_review_line(tmp_path, monkeypatch):
+    log = (f"approved: {SHA}\n### 2026-11-28 10:00, M1, req-1: run 1 ready\n"
+           "- **Security review:** SECURITY-REVIEW M1 round=1 sha=" + "b" * 40 + " result=PASS rule=acme-rule. No High.\n"
+           "- **Verifier on 7765a3dd4:** req-1 PASS; req-2 FAIL `gap`: a thing.\n"
+           "### 2026-11-28 11:00, M1, req-1: run 2 ready\n"
+           "- **Previous round:** SECURITY-REVIEW M1 round=1 sha=" + "b" * 40 + " result=PASS rule=acme-rule.\n"
+           "- **Verifier on fe23bf0c2:** req-1 PASS, req-2 PASS.\n")
+    m = card_of(tmp_path, monkeypatch, make_repo(tmp_path, text=rich_text(log)))[0]["milestones"][0]
+    assert m["verifier"]["result"] == "PASS" and m["verifier"]["sha"] == "fe23bf0c2"
+    assert m["security"] == {"result": "PASS", "sha": "bbbbbbb", "round": 1}
+    r = fs.log_records("### M1\n- **Verifier on abcdef123:** req-1 PASS. Bugs: the menu clipped.\n", {"M1"})
+    assert [(v["result"], v["sha"]) for v in r["verifies"]] == [("FAIL", "abcdef123")]
+    (tmp_path / "c").mkdir()
+    assert card_of(tmp_path, monkeypatch, make_repo(tmp_path / "c", text=rich_text("approved: " + SHA + "\n")))[0]["milestones"][0]["security"] is None
