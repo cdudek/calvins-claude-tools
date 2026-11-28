@@ -733,8 +733,36 @@ def plist_path():
 
 
 def launchctl(*args, dry):
+    """Runs launchctl; returns (returncode, stderr text). Dry run prints and returns (0, "")."""
     print("launchctl " + " ".join(args))
-    return 0 if dry else subprocess.run(["launchctl", *args], capture_output=True).returncode
+    if dry:
+        return 0, ""
+    r = subprocess.run(["launchctl", *args], capture_output=True, text=True)
+    return r.returncode, (r.stderr or "").strip()
+
+
+def service_loaded(uid):
+    return subprocess.run(["launchctl", "print", f"gui/{uid}/{LABEL}"], capture_output=True).returncode == 0
+
+
+def probe(port):
+    """True when the board answers on 127.0.0.1:<port> (urllib sends the Host header the board allows)."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=2) as r:
+            return r.status == 200
+    except OSError:
+        return False
+
+
+def wait_until(cond, seconds):
+    deadline = time.monotonic() + seconds
+    while True:
+        if cond():
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.25)
 
 
 def install(port, roots, dry):
@@ -749,13 +777,29 @@ def install(port, roots, dry):
         log.parent.mkdir(parents=True, exist_ok=True)
         plist.parent.mkdir(parents=True, exist_ok=True)
         for name in ("factory-board.py", "factory-status.py"):
-            shutil.copy2(HERE / name, bin_dir / name)
+            src, dst = HERE / name, bin_dir / name
+            if not (dst.exists() and os.path.samefile(src, dst)):  # running the installed copy itself
+                shutil.copy2(src, dst)
         plist.write_text(plist_text(port, roots, bin_dir, log))
     uid = os.getuid()
     launchctl("bootout", f"gui/{uid}/{LABEL}", dry=dry)  # fails when not loaded: fine
-    rc = launchctl("bootstrap", f"gui/{uid}", str(plist), dry=dry)
-    print(f"Board: http://127.0.0.1:{port}/" + (" (dry run, nothing changed)" if dry else ""))
-    return rc
+    if dry:
+        launchctl("bootstrap", f"gui/{uid}", str(plist), dry=True)
+        print(f"Board: http://127.0.0.1:{port}/ (dry run, nothing changed)")
+        return 0
+    wait_until(lambda: not service_loaded(uid), 5)  # bootout is asynchronous
+    rc, err = launchctl("bootstrap", f"gui/{uid}", str(plist), dry=False)
+    if rc != 0:
+        time.sleep(1)
+        rc, err = launchctl("bootstrap", f"gui/{uid}", str(plist), dry=False)
+    if rc != 0:
+        print(f"launchctl bootstrap failed (exit {rc}): {err}", file=sys.stderr)
+        return rc
+    if not wait_until(lambda: probe(port), 10):
+        print(f"The board did not answer on http://127.0.0.1:{port}/ within 10 s. See {log}", file=sys.stderr)
+        return 1
+    print(f"Board: http://127.0.0.1:{port}/")
+    return 0
 
 
 def uninstall(dry):
