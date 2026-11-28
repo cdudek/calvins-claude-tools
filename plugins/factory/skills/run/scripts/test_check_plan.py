@@ -629,6 +629,28 @@ def test_task_prose_default_and_match_pass(tmp_path):
     assert p.returncode == 1 and "T1 prose says effort high but the json block says medium" in p.stdout
 
 
+def test_prose_test_rename_needs_test_changes(tmp_path):
+    bullet = "- **T1:** Renames six test titles in a.test.ts to match the new wording.\n"
+    tc = [{"file": "a.test.ts", "block": "lists", "to": "lists rows", "why": "req-1 changed the title"}]
+
+    def check(sub, text, **task):
+        f = write_plan(tmp_path / sub, mutated(lambda p: p["milestones"][0]["tasks"][0].update(allowTestEdits=["a.test.ts"], **task)))
+        f.write_text(f.read_text().replace("# Plan\n", "# Plan\n" + text, 1))
+        p = subprocess.run([sys.executable, str(SCRIPT), str(f)], capture_output=True, text=True)
+        return p.returncode, p.stdout
+
+    code, out = check("bad", bullet)
+    assert code == 1 and "M1/T1 prose plans to rename or remove an existing test" in out and "Renames six test titles" in out and "add entries {file, block, to, why}" in out, out
+    assert check("good", bullet, testChanges=tc)[0] == 0
+    for i, ok in enumerate(["Adds new tests for the chip.", "Adds tests, removes the skip from one test.", "No test is renamed or removed.",
+                            "Removes the old test helper.", "Does not rename any test.", "Drops the unused import.",
+                            "- T59 alone owns every `*.tables.ts` file the drop changes, the schema index, the migration and the architecture files, because `test/tooling/schema.ts` reads them."]):
+        code, out = check(f"fp{i}", f"- **T1:** {ok}\n")
+        assert code == 0, (ok, out)
+    for i, bad in enumerate(["Removes the list view and its tests.", "The old test is deleted.", "Drops `it('lists')` from a.test.ts."]):
+        assert check(f"tp{i}", f"- **T1:** {bad}\n")[0] == 1, bad
+
+
 def test_may_touch_shape(tmp_path):
     assert run(tmp_path / "a", mutated(lambda p: p["milestones"][0].update(mayTouch=["src/api/*", "tests/api/"])))[0] == 0
     for i, bad in enumerate(("src", [], [""], ["/etc/*"], ["../x"], ["a b"], ["a,b"], ["**"], ["*/"], [1], ["*.ts"], ["src/**"], ["src/**/x.ts"], ["src/*/"], ["*/x"])):
