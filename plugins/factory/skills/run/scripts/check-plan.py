@@ -7,7 +7,7 @@ Validates the first fenced block with info string `json factory`, delta.md and i
 Old ids (`I1`, `C1`, `<spec>/R<n>`) fail with a one-line rewrite hint. In the plan (through its json block) and in intent.md,
 an id written in prose must sit in parentheses after at least two words: `guests see their items (req-12)` (the 8-word cap in SKILL.md is guidance, not checked).
 A task's prose bullet that names an effort or model must match the task's json, and every backticked path its `Owns`, `Edits`, `Creates`
-or `Adds` sentences name must be in the task's `files` or `allowTestEdits`. A milestone's optional `mayTouch` is a non-empty list of narrow
+or `Adds` sentences name must be in the task's `files` or `allowTestEdits`. A prose sentence that renames or removes an existing test needs a non-empty `testChanges` on the task. A milestone's optional `mayTouch` is a non-empty list of narrow
 relative path globs; its optional `gapRounds` is a whole number 1 to 5 (default 3); its optional `securityRounds` is a whole number 1 to 3
 (default 1). A milestone with `guards` needs a one-sentence `rule` (who may read or change the guarded data) and exactly one task with
 `"ruleTest": true` (the test of that rule across every read path, built before the other tasks).
@@ -81,6 +81,18 @@ def prose_errs(text, name):
     return errs
 
 
+TEST_NOUN = r"(?:tests?\b(?!\s+(?:helpers?|utils?|fixtures?|data|files?|db|database|setup|harness|runners?|config|commands?))|(?:it|describe)\()"
+# a sentence that plans to rename or remove an existing test: verb then test noun ("renames six test titles"), or noun then passive ("the test is removed")
+TEST_CHANGE = re.compile(r"\b(?:renam|remov|delet|drop)\w*\b(?:\s+\S+){0,6}?\s+`?" + TEST_NOUN + r"|" + TEST_NOUN + r"[^.;]*?\b(?:is|are|be|was|were)\s+(?:renamed|removed|deleted|dropped)\b", re.I)
+TEST_CHANGE_OFF = re.compile(r"\b(?:no|not|never|without|none|nothing|skip\w*|xit|flak\w*)\b|n't", re.I)  # negated, or only a skip/flaky marker
+
+
+def test_change_sentences(line):
+    """Sentences of a task's prose line that plan to rename or remove an existing test."""
+    line = re.sub(r"\S*(?:/|\.\w)\S*", " ", line)  # paths and file names (`test/tooling/x.ts`, `a.test.ts`) are not test blocks
+    return [x for x in re.split(r"(?<=[.!?;])\s+", line) if TEST_CHANGE.search(x) and not TEST_CHANGE_OFF.search(x)]
+
+
 OWN_SENTENCE = re.compile(r"\b(?:Owns|Edits|Creates|Adds)\b[^.]*(?:\.(?=\S)[^.]*)*", re.S)  # a sentence: dots inside paths do not end it
 PATH = re.compile(r"`([^`\s]+/[^`\s]*)`")
 
@@ -88,7 +100,8 @@ PATH = re.compile(r"`([^`\s]+/[^`\s]*)`")
 def task_prose_errs(text, plan):
     """A task's prose bullet (starts with its id, like `**T3 ... (high effort).**`) must not name another effort or model than the task's json
     (no json effort counts as medium, no json model as sonnet), and every backticked path in its Owns/Edits/Creates/Adds sentences must be one of
-    the task's `files` or `allowTestEdits`: the scripts check the json, so a path named only in prose stops the run at `finish`, after the build."""
+    the task's `files` or `allowTestEdits`: the scripts check the json, so a path named only in prose stops the run at `finish`, after the build.
+    A prose sentence that renames or removes an existing test needs a non-empty `testChanges` in the json: the test-integrity gate refuses the change mid-run otherwise."""
     errs = []
     for m in plan.get("milestones", []):
         for t in m.get("tasks", []):
@@ -100,6 +113,10 @@ def task_prose_errs(text, plan):
                                           ("model", re.findall(r"\b(haiku|sonnet|opus)\b", line), t.get("model", "sonnet"))):
                     if found and found[0] != want:
                         errs.append(f"{m.get('id')}/{tid} prose says {word} {found[0]} but the json block says {want}: make them agree")
+                if not t.get("testChanges"):
+                    errs += [f"{m.get('id')}/{tid} prose plans to rename or remove an existing test (\"{x.strip()[:160]}\") but the task has no testChanges: "
+                             "add entries {file, block, to, why} or {file, block, remove: true, why} (file in allowTestEdits), or reword if no existing test changes"
+                             for x in test_change_sentences(line)]
                 owned = set(t.get("files", [])) | set(t.get("allowTestEdits", []))
                 for sentence in OWN_SENTENCE.findall(line):
                     errs += [f"{m.get('id')}/{tid} prose names `{p}` but the task's files and allowTestEdits do not: add it to the json block"
