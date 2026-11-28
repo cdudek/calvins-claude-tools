@@ -321,3 +321,67 @@ def test_uninstall_dry_run(tmp_path):
 def test_plist_escapes_arguments(tmp_path):
     text = fb.plist_text(8765, ["/tmp/a&b"], tmp_path / "bin", tmp_path / "log")
     assert "/tmp/a&amp;b" in text and "<string>serve</string>" in text
+
+
+def _install_env(tmp_path, monkeypatch, bin_dir_is_here=False):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("FACTORY_HOME", str(tmp_path / ".factory"))
+    monkeypatch.setattr(fb.time, "sleep", lambda s: None)
+    monkeypatch.setattr(fb, "service_loaded", lambda uid: False)
+    calls = []
+    return calls
+
+
+def test_install_same_file_does_not_crash(tmp_path, monkeypatch, capsys):
+    _install_env(tmp_path, monkeypatch)
+    bin_dir = tmp_path / ".factory" / "bin"
+    bin_dir.mkdir(parents=True)
+    for name in ("factory-board.py", "factory-status.py"):
+        (bin_dir / name).symlink_to(fb.HERE / name)  # same file as the source
+    monkeypatch.setattr(fb, "launchctl", lambda *a, dry: (0, ""))
+    monkeypatch.setattr(fb, "probe", lambda port: True)
+    assert fb.install(8765, None, False) == 0
+    assert (tmp_path / "Library/LaunchAgents/dev.factory.board.plist").exists()
+    assert "Board: http://127.0.0.1:8765/" in capsys.readouterr().out
+
+
+def test_install_bootstrap_failure_retries_then_fails(tmp_path, monkeypatch, capsys):
+    _install_env(tmp_path, monkeypatch)
+    seen = []
+    def fake(*a, dry):
+        seen.append(a[0])
+        return (5, "Bootstrap failed: 5: Input/output error") if a[0] == "bootstrap" else (0, "")
+    monkeypatch.setattr(fb, "launchctl", fake)
+    monkeypatch.setattr(fb, "probe", lambda port: pytest_fail())
+    rc = fb.install(8765, None, False)
+    cap = capsys.readouterr()
+    assert rc == 5 and seen.count("bootstrap") == 2
+    assert "Input/output error" in cap.err and "Board:" not in cap.out
+
+
+def pytest_fail():
+    raise AssertionError("probe must not run after a failed bootstrap")
+
+
+def test_install_retry_succeeds_and_url_printed_after_probe(tmp_path, monkeypatch, capsys):
+    _install_env(tmp_path, monkeypatch)
+    results = iter([(0, ""), (5, "busy"), (0, "")])  # bootout, bootstrap fails, retry works
+    monkeypatch.setattr(fb, "launchctl", lambda *a, dry: next(results))
+    answers = iter([False, False, True])
+    def fake_probe(port):
+        assert "Board:" not in capsys.readouterr().out  # nothing printed yet
+        return next(answers)
+    monkeypatch.setattr(fb, "probe", fake_probe)
+    assert fb.install(8765, None, False) == 0
+    assert "Board: http://127.0.0.1:8765/" in capsys.readouterr().out
+
+
+def test_install_probe_never_answers_exits_nonzero_with_log_path(tmp_path, monkeypatch, capsys):
+    _install_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(fb, "launchctl", lambda *a, dry: (0, ""))
+    monkeypatch.setattr(fb, "probe", lambda port: False)
+    clock = iter(range(0, 1000))
+    monkeypatch.setattr(fb.time, "monotonic", lambda: next(clock) * 0.5)
+    rc = fb.install(8765, None, False)
+    cap = capsys.readouterr()
+    assert rc == 1 and "board.log" in cap.err and "Board:" not in cap.out
