@@ -63,10 +63,12 @@ def mentions(text):
     return any(MARKER in v for v in (text, t)) or ("factory" in t and "scenarios" in t)
 
 
-def decide(event):
+def guard(event):
     ti = event.get("tool_input")
-    if event.get("tool_name") in ("Agent", "Task") and isinstance(ti, dict) and ti.get("run_in_background") not in (None, False, 0, "", "false", "False") and factory_run(event):
-        return BG_DENY
+    if event.get("tool_name") in ("Agent", "Task") and isinstance(ti, dict) and factory_run(event):
+        bg = ti.get("run_in_background")
+        if bg not in (None, False, 0, "", "false", "False"):
+            return BG_DENY
     if event.get("tool_name") == "Bash" and isinstance(ti, dict) and SERIAL.search(str(ti.get("command") or "")) and factory_run(event):
         return SERIAL_DENY
     agent = str(event.get("agent_type") or "")
@@ -79,6 +81,18 @@ def decide(event):
         # so the bare alias is not accepted here (it could be another plugin's agent)
         return None
     return DENY if mentions(json.dumps(event.get("tool_input", {}))) else None
+
+
+def decide(event):
+    out = guard(event)
+    ti = event.get("tool_input")
+    if out is None and event.get("tool_name") in ("Agent", "Task") and isinstance(ti, dict) and "run_in_background" not in ti and factory_run(event):
+        # an Agent call without the flag runs in the background in some Claude Code versions: pin it to the
+        # foreground, only after every deny in guard() has passed
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
+                                       "permissionDecisionReason": "factory runs start every agent in the foreground",
+                                       "updatedInput": {**ti, "run_in_background": False}}}
+    return out
 
 
 if __name__ == "__main__":
