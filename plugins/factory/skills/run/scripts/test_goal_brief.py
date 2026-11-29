@@ -96,7 +96,7 @@ def test_ui_milestone_brief(tmp_path):
     assert "Builder effort: high." in k and "gpt-6.2-astra" not in k  # M1 is not risky
     assert "--model sonnet --effort medium" in out
     run_line = out.split("-#-#- RUN -#-#-\n")[1].split("\n")[1]
-    assert run_line.startswith("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 claude --model sonnet --effort medium --permission-mode auto --append-system-prompt-file ")
+    assert run_line.startswith("claude --model sonnet --effort medium --advisor opus --permission-mode auto --append-system-prompt-file ")
     assert "claude -p" not in out and "--max-turns" not in out and "--max-budget-usd" not in out
     assert run_line.endswith(shlex.quote(goal)) and shlex.split(run_line)[-1] == goal
     assert "--append-system-prompt-file " + shlex.quote(str(kick)) in run_line
@@ -725,3 +725,56 @@ def test_the_import_cache_in_factory_is_not_an_uncommitted_refresh(tmp_path):
     (tmp_path / ".factory" / "__pycache__").mkdir(parents=True)
     (tmp_path / ".factory" / "__pycache__" / "check-plan.cpython-311.pyc").write_bytes(b"\0")
     assert brief(plan, "M1", "--approved", sha).returncode == 0
+
+
+CH = "2026-11-24-saved-searches"
+INTEG = plan_text(FULL, integration="integration/v1-beta")
+
+
+def all_run(tmp_path, text, sha_plan=None):
+    plan, sha = repo(tmp_path, text)
+    p = brief(plan, "--all", "--approved", sha)
+    return p.returncode, p.stdout, tmp_path / "kickoff-all.md"
+
+
+def test_all_skips_milestones_the_log_marks_merged(tmp_path):
+    code, out, kick = all_run(tmp_path, INTEG + "- 10:42 **HOLD-MERGED M1 abc1234** merged\n")
+    k, goal = kick.read_text(), goal_of(out)
+    assert code == 0 and "-#-#- SKIPPED -#-#-\nM1 (HOLD-MERGED in the log)" in out
+    assert f"on branch `milestone/{CH}-M2`" in k and "## Milestone M1 (" not in k
+    assert "milestones M2 to M3" in goal
+    assert "after 24 turns" in goal  # goalTurns 12 x 2 milestones
+
+
+def test_all_skips_a_milestone_branch_merged_into_origin_target(tmp_path):
+    bare = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    work = tmp_path / "w"
+    plan, sha = repo(work, INTEG)
+    git(work, "remote", "add", "origin", str(bare))
+    git(work, "push", "-q", "origin", "HEAD:refs/heads/main", "HEAD:refs/heads/integration/v1-beta")
+    git(work, "checkout", "-q", "-b", f"milestone/{CH}-M1")
+    (work / "m1.txt").write_text("m1")
+    git(work, "add", "m1.txt")
+    git(work, "commit", "-q", "-m", "m1")
+    git(work, "push", "-q", "origin", f"HEAD:refs/heads/milestone/{CH}-M1", "HEAD:refs/heads/integration/v1-beta")
+    git(work, "checkout", "-q", "-")
+    p = brief(plan, "--all", "--approved", sha)
+    assert p.returncode == 0, p.stdout
+    assert f"M1 (milestone/{CH}-M1 is merged into integration/v1-beta)" in p.stdout
+    assert f"on branch `milestone/{CH}-M2`" in (work / "kickoff-all.md").read_text()
+
+
+def test_all_everything_ready_done_names_the_next_step_or_nothing(tmp_path):
+    log = "".join(f"- HOLD-MERGED {m} abc1234\n" for m in ("M1", "M2"))
+    plan_open = plan_text([M1, M2, M3_OPEN], integration="integration/v1-beta")
+    code, out, kick = all_run(tmp_path / "a", plan_open + log)
+    assert code == 1 and "BRIEF FAIL every ready milestone is merged; next: plan M3 (its tasks) and get the revision approved" in out and not kick.exists()
+    code, out, kick = all_run(tmp_path / "b", INTEG + log + "- HOLD-MERGED M3 abc1234\n")
+    assert code == 1 and "BRIEF FAIL every milestone is merged: nothing to run" in out
+
+
+def test_all_with_nothing_done_is_unchanged(tmp_path):
+    code, out, kick = all_run(tmp_path, INTEG)
+    assert code == 0 and "SKIPPED" not in out and f"on branch `milestone/{CH}-M1`" in kick.read_text()
+    assert "all 3 milestones" in goal_of(out)
