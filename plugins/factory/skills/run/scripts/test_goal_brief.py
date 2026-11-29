@@ -822,7 +822,7 @@ def test_ux_checks_brief_lists_exactly_the_enabled_checks(tmp_path):
     brief_text = k.split("Checks brief")[1].split("\n")[0]
     assert "Laws of UX (all 30)" in brief_text and "interaction `docs/ux/guidelines.md`" in brief_text
     assert "information architecture (sitemap `docs/ux/sitemap.md`)" in brief_text and "AI slop" in brief_text
-    assert "npx -y impeccable@4.12.0 detect --json" in brief_text and "product `docs/ux/sitemap.md`" in brief_text
+    assert "npx -y impeccable@4.9.1 detect --json" in brief_text and "product `docs/ux/sitemap.md`" in brief_text
     assert "`check | verdict | evidence` block per optional check" in brief_text and "`gap`" in brief_text
 
 

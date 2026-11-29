@@ -214,7 +214,7 @@ def fill(block, **vals):
     return "\n".join(out)
 
 
-IMPECCABLE = "npx -y impeccable@4.12.0 detect"  # pinned: bump it together with slop-checks.md, after reading the new CLI's flags
+IMPECCABLE = "npx -y impeccable@4.9.1 detect"  # pinned: bump it together with slop-checks.md, after reading the new CLI's flags
 
 
 def ux_brief(plan):

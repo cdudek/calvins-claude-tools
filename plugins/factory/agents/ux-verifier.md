@@ -110,8 +110,8 @@ Run by `factory:ux-verifier` when the plan's `uxChecks` turns on `slop`. It cove
 
 ### Impeccable detector (when the brief turns it on)
 Impeccable is a deterministic detector for AI-generated UI tells and design-quality problems. Run it before the lists below, with the pinned version, and paste the output into the report as evidence.
-- Files: `npx -y impeccable@4.12.0 detect --json <the milestone's changed UI files>`.
-- The running app: `npx -y impeccable@4.12.0 detect --json <app URL>` (it uses an installed Chrome, Chromium or Edge).
+- Files: `npx -y impeccable@4.9.1 detect --json <the milestone's changed UI files>`.
+- The running app: `npx -y impeccable@4.9.1 detect --json <app URL>` (it uses an installed Chrome, Chromium or Edge).
 - Exit 0: no findings. Exit 2: findings; each is a fail that goes back to the builder. Exit 1: a target could not be scanned; report it, it is not a fail.
 - The lists below stay as the judgement layer for copy and for what the detector does not cover. Without Impeccable they are the whole check.
 
