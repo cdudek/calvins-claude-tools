@@ -822,3 +822,84 @@ def test_tests_commands_may_not_switch_parallelism_off(tmp_path):
     t = copy.deepcopy(GOOD_TESTS)
     t["suites"][0]["cmd"] = "npm test -- -p 10 --maxWorkers=4"
     assert run(tmp_path, mutated(lambda p: p.update(tests=t)))[0] == 0
+
+
+# ---- a coordinator's decided revision (--owner) ----
+def revise(f, fn):
+    """Rewrite the json block of plan.md through fn and commit; returns the new sha."""
+    text = f.read_text()
+    start = text.index("```json factory\n") + len("```json factory\n")
+    end = text.index("\n```", start)
+    plan = json.loads(text[start:end])
+    fn(plan)
+    f.write_text(text[:start] + json.dumps(plan) + text[end:])
+    git(f.parent, "add", "-A")
+    git(f.parent, "commit", "-q", "-m", "revision")
+    return git(f.parent, "rev-parse", "HEAD")
+
+
+def owned(f, rev, owner):
+    p = subprocess.run([sys.executable, str(SCRIPT), str(f), "--approved", rev, "--owner", owner], capture_output=True, text=True)
+    return p.returncode, p.stdout
+
+
+DECIDED = {"file": "a.test.tsx", "block": "old", "remove": True, "why": "DECIDED q1: req-1 reset keeps this device signed in"}
+
+
+def add_decided(p, entry=DECIDED, allow=("a.test.tsx",)):
+    t = p["milestones"][0]["tasks"][0]
+    t["allowTestEdits"] = list(t.get("allowTestEdits", [])) + list(allow)
+    t["testChanges"] = t.get("testChanges", []) + [entry]
+
+
+def test_owner_accepts_decided_test_entries_only(tmp_path):
+    f, owner = committed(tmp_path)
+    rev = revise(f, add_decided)
+    code, out = owned(f, rev, owner)
+    assert code == 0 and out.startswith("PLAN OK"), out
+
+
+def test_owner_refuses_anything_else(tmp_path):
+    f, owner = committed(tmp_path)
+    rev = revise(f, lambda p: add_decided(p, {**DECIDED, "why": "dropped by hand"}))  # why must start with DECIDED
+    code, out = owned(f, rev, owner)
+    assert code == 1 and "changes more than DECIDED test entries" in out, out
+    rev = revise(f, lambda p: p["milestones"][0]["tasks"][0].update(files=["a.tsx", "z.tsx"]))  # scope widened
+    code, out = owned(f, rev, owner)
+    assert code == 1 and "changes more than DECIDED test entries" in out, out
+    rev = revise(f, lambda p: p["milestones"][0]["tasks"][0].update(allowTestEdits=["a.test.tsx", "other.test.tsx"]))  # a path without its own DECIDED entry
+    code, out = owned(f, rev, owner)
+    assert code == 1 and "changes more than DECIDED" in out, out
+
+
+def test_owner_refuses_changed_delta_and_unrelated_history(tmp_path):
+    f, owner = committed(tmp_path)
+    (f.parent / "delta.md").write_text((f.parent / "delta.md").read_text() + "- req-9: new [outcome-1]\n")
+    git(f.parent, "add", "-A")
+    git(f.parent, "commit", "-q", "-m", "delta")
+    rev = revise(f, add_decided)
+    code, out = owned(f, rev, owner)
+    assert code == 1 and "delta.md changed between the owner's approved" in out, out
+    code, out = owned(f, owner, rev)  # the owner sha must be the ancestor
+    assert code == 1 and "does not descend from the owner's approved" in out, out
+
+
+# ---- PLAN NOTE: an existing test that references a task's file ----
+def test_note_for_an_unowned_test_that_names_a_task_file(tmp_path):
+    git(tmp_path, "init", "-q")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/cart.tsx").write_text("export const a = 1\n")
+    (tmp_path / "src/b.test.ts").write_text("import { a } from './cart'\n")
+    (tmp_path / "e2e").mkdir()
+    (tmp_path / "e2e/flow.spec.ts").write_text("// does not name the module\n")
+    plan = mutated(lambda p: p["milestones"][0]["tasks"][0].update(files=["src/cart.tsx"]))
+    f = write_plan(tmp_path / "changes" / "x", plan)
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-q", "-m", "x")
+    p = subprocess.run([sys.executable, str(SCRIPT), str(f)], capture_output=True, text=True)
+    assert p.returncode == 0 and "PLAN NOTE M1/T1 src/cart.tsx: existing test src/b.test.ts references it" in p.stdout, p.stdout
+    assert "flow.spec.ts" not in p.stdout  # no import link: the note cannot see it
+    plan["milestones"][0]["tasks"][0]["allowTestEdits"] = ["src/b.test.ts"]  # owned now: no note
+    f = write_plan(tmp_path / "changes" / "x", plan)
+    p = subprocess.run([sys.executable, str(SCRIPT), str(f)], capture_output=True, text=True)
+    assert p.returncode == 0 and "PLAN NOTE" not in p.stdout, p.stdout
