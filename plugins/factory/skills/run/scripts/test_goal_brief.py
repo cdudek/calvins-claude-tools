@@ -842,3 +842,38 @@ def test_ux_checks_all_off_and_backend_milestone(tmp_path):
     assert "No optional check is on." in k
     code, out, kick = run(tmp_path / "b", "M2", plan_text([M1, M2_RISKY, M3_OPEN], uxChecks={"slop": True}))  # backend milestone: no ux step at all
     assert code == 0 and "Checks brief" not in kick.read_text()
+
+
+D4 = {
+    "undo": ({}, "🟢 Undo: A revert fixes it."),
+    "repair": ({"chose": "a column", "over": ["a table", "a view"], "why": "smaller", "tiesUs": "the name"}, "🟡 Repair: Chose a column over a table, a view: smaller."),
+    "migrate": ({"options": [{"option": "A", "tiesUs": "x"}, {"option": "B", "tiesUs": "y"}], "affected": ["support", "ops"], "who": "Dana"},
+                "🟠 Migrate: support, ops must change. Dana chose A."),
+    "answer": ({"facts": [{"fact": "f", "basis": "observed"}], "open": ["q1", "q2"], "decider": "Dana"}, "🔴 Answer: Dana decides. Open: 2 questions."),
+}
+
+
+def d4_out(tmp_path, level, template=None):
+    decision, _ = D4[level]
+    m = {**M1, "decision4": level, **({"decision": decision} if decision else {})}
+    plan, sha = repo(tmp_path, plan_text([m, M2_OPEN, M3_OPEN]))
+    if template is not None:
+        (tmp_path / ".github").mkdir()
+        (tmp_path / ".github" / "PULL_REQUEST_TEMPLATE.md").write_text(template)
+    brief(plan, "M1", "--approved", sha)
+    return (tmp_path / "kickoff-M1.md").read_text()
+
+
+def test_pr_gets_a_decision4_section_for_each_level(tmp_path):
+    for level, (_, line) in D4.items():
+        out = d4_out(tmp_path / level, level)
+        assert f"## Decision4\n     {line}" in out, level
+
+
+def test_pr_template_with_a_decision4_heading_is_filled_not_duplicated(tmp_path):
+    out = d4_out(tmp_path, "undo", "## Summary\n\n## Decision4\n")
+    assert "fill that section with `🟢 Undo: A revert fixes it.`" in out and "## Decision4\n     " not in out
+
+
+def test_milestone_without_decision4_gets_no_section(tmp_path):
+    assert "## Decision4" not in run(tmp_path, "M1")[2].read_text()

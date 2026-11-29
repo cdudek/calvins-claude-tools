@@ -235,7 +235,7 @@ def test_new_keys_wrong_types(tmp_path):
 
 def one_task_plan(**extra):
     return {"change": "2026-11-24-fix", "base": "main", "goalTurns": 5, "requirements": ["req-1"],
-            "milestones": [{"id": "M1", "layer": "rest", "covers": ["req-1"],
+            "milestones": [{"id": "M1", "layer": "rest", "covers": ["req-1"], "decision4": "undo",
                             "tasks": [{"id": "T1", "covers": ["req-1"], "files": ["a.py"], "check": "pytest"}]}], **extra}
 
 
@@ -988,7 +988,90 @@ def test_decision4_answer(tmp_path):
     assert code == 1 and "needs open" in out
 
 
-def test_missing_decision4_is_only_a_note(tmp_path):
-    code, out = run(tmp_path, mutated(lambda p: p["milestones"][0].pop("decision4")))
-    assert code == 0 and "PLAN NOTE M1 has tasks but no decision4 level" in out
+def test_missing_decision4_fails_before_approval_and_notes_after(tmp_path):
+    plan = mutated(lambda p: p["milestones"][0].pop("decision4"))
+    code, out = run(tmp_path / "a", plan)
+    assert code == 1 and "PLAN FAIL M1 has tasks but no decision4 level" in out
     assert "M2 has tasks" not in out and "M3" not in out
+    sub = tmp_path / "r" / "changes" / "x"
+    sub.mkdir(parents=True)
+    git(tmp_path / "r", "init", "-q")
+    f = write_plan(sub, plan)
+    git(tmp_path / "r", "add", "-A")
+    git(tmp_path / "r", "commit", "-q", "-m", "plan")
+    code, out = approved(f, git(tmp_path / "r", "rev-parse", "HEAD"))
+    assert code == 0 and "PLAN NOTE M1 has tasks but no decision4 level" in out
+
+
+MAP_FLOW = """version: 1
+precedence: highest-floor-wins
+entries:
+  - select: {paths: ["**"]}
+    floor: Undo
+    put_right: "paths: [x] floor: Answer"
+  - select:
+      paths: ["b.py", "svc/*.ts", "idx/src/**"]  # comment
+    floor: Migrate
+    answerer: "Dana"
+"""
+MAP_BLOCK = """entries:
+  - select:
+      paths:
+        - "b.py"
+        - 'svc/**'
+    floor: Answer
+"""
+
+
+def with_map(tmp_path, text, plan):
+    sub = tmp_path / "changes" / "x"
+    sub.mkdir(parents=True)
+    git(tmp_path, "init", "-q")
+    (tmp_path / "boundary-map.yaml").write_text(text)
+    f = write_plan(sub, plan)
+    p = subprocess.run([sys.executable, str(SCRIPT), str(f)], capture_output=True, text=True)
+    return p.returncode, p.stdout
+
+
+def owning(*files, level="undo", **extra):
+    rec = {"repair": REPAIR, "migrate": MIGRATE, "answer": ANSWER}.get(level)
+    return mutated(lambda p: p["milestones"][1].update(decision4=level, tasks=[{**p["milestones"][1]["tasks"][0], "files": list(files), **extra}], **({"decision": rec} if rec else {})))
+
+
+def test_boundary_floor_fails_below_and_names_a_file(tmp_path):
+    code, out = with_map(tmp_path, MAP_FLOW, owning("b.py", level="repair"))
+    assert code == 1 and "PLAN FAIL M2 decision4 repair is below the boundary-map floor migrate (b.py)" in out
+
+
+def test_boundary_floor_passes_at_or_above(tmp_path):
+    assert with_map(tmp_path / "a", MAP_FLOW, owning("b.py", level="migrate"))[0] == 0
+    assert with_map(tmp_path / "b", MAP_FLOW, owning("b.py", level="answer"))[0] == 0
+
+
+def test_boundary_star_stays_in_one_segment_and_double_star_spans(tmp_path):
+    assert with_map(tmp_path / "a", MAP_FLOW, owning("svc/a.ts"))[0] == 1
+    assert with_map(tmp_path / "b", MAP_FLOW, owning("svc/deep/a.ts"))[0] == 0  # `*` does not cross a folder
+    assert with_map(tmp_path / "c", MAP_FLOW, owning("idx/src/deep/a.ts"))[0] == 1  # `**` does
+
+
+def test_boundary_highest_floor_wins_across_files_and_entries(tmp_path):
+    code, out = with_map(tmp_path, MAP_BLOCK, owning("other.py", "b.py", level="migrate"))
+    assert code == 1 and "below the boundary-map floor answer (b.py)" in out
+
+
+def test_boundary_block_list_and_test_files_count(tmp_path):
+    assert with_map(tmp_path, MAP_BLOCK, owning("x.py", allowTestEdits=["svc/t.test.ts"]))[0] == 1
+
+
+def test_boundary_ignores_a_missing_level_and_a_missing_map(tmp_path):
+    plan = owning("b.py")
+    del plan["milestones"][1]["decision4"]
+    code, out = with_map(tmp_path, MAP_FLOW, plan)
+    assert code == 1 and "below the boundary-map" not in out and "M2 has tasks but no decision4" in out
+    code, out = run(tmp_path.parent / (tmp_path.name + "-n"), owning("b.py"))
+    assert code == 0 and "boundary" not in out
+
+
+def test_boundary_unparseable_map_is_a_note(tmp_path):
+    code, out = with_map(tmp_path, "entries:\n  - floor: Nonsense\n", owning("b.py"))
+    assert code == 0 and "PLAN NOTE boundary-map.yaml could not be read" in out

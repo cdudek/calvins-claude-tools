@@ -19,7 +19,8 @@ A task's optional `testChanges` lists the existing test blocks it may rename (`{
 The plan's optional `tests` is `{related, triggers, suites}` (see plan-standard.md): `related` a command with `{files}`, `triggers` a list of `{paths, run, why}`,
 `suites` a list of `{name, cmd, lock?}`; no command may switch parallelism off (`--runInBand`, `-j1`, `--maxWorkers=1` ...).
 A milestone's `decision4` is undo, repair, migrate or answer, and `decision` carries the record that level needs (repair: chose, over, why, tiesUs; migrate: two options {option, tiesUs} or one plus
-`constraint`, affected, who; answer: facts {fact, basis}, open, decider, no recommendation). A milestone with tasks and no `decision4` only gets a `PLAN NOTE`.
+`constraint`, affected, who; answer: facts {fact, basis}, open, decider, no recommendation). A milestone with tasks and no `decision4` is a `PLAN FAIL`, a `PLAN NOTE` with --approved.
+If the repo root has `boundary-map.yaml`, a milestone's `decision4` may not be below the highest floor (undo < repair < migrate < answer) its tasks' `files` and `allowTestEdits` match.
 Prints `PLAN OK <n> milestones <m> tasks` (exit 0) or one `PLAN FAIL <reason>` per problem (exit 1).
 """
 import copy
@@ -307,8 +308,13 @@ def validate(plan_path, approved=None, every=False, owner=None):
     errs, nm, nt = check(plan, plan_path)
     errs += guards_errs(plan, plan_path, notes)
     related_notes(plan, plan_path, notes)
-    notes += [f"{m.get('id')} has tasks but no decision4 level: add undo, repair, migrate or answer" for m in plan.get("milestones", [])
-              if isinstance(m, dict) and m.get("tasks") and "decision4" not in m]
+    missing = [f"{m.get('id')} has tasks but no decision4 level: add undo, repair, migrate or answer" for m in plan.get("milestones", [])
+               if isinstance(m, dict) and m.get("tasks") and "decision4" not in m]
+    if approved:  # a plan approved before the level was required keeps passing
+        notes += missing
+    else:
+        errs += missing
+    errs += boundary_errs(plan, plan_path, notes)
     head = text[:block_match(text).end()]  # the log after the block stays free text
     errs += prose_errs(head, os.path.basename(plan_path)) + task_prose_errs(head, plan)
     if every:
@@ -553,7 +559,7 @@ BASES = ("observed", "inferred", "asked", "unknown")
 
 def decision4_errs(m, mid):
     """`decision4`: how hard the milestone is to put right (undo, repair, migrate, answer). `decision` carries the record that level needs;
-    a missing level on a milestone with tasks is only a note (see validate), so older approved plans still pass."""
+    a missing level on a milestone with tasks is a failure before approval and a note after it (see validate), so older approved plans still pass."""
     lvl = m.get("decision4")
     if lvl is None:
         return [f"{mid} decision has no decision4 level"] if "decision" in m else []
@@ -589,6 +595,83 @@ def decision4_errs(m, mid):
         errs.append(f"{at} needs decider: the named person who decides")
     if "recommendation" in d:
         errs.append(f"{at} must not carry a recommendation: a named person decides")
+    return errs
+
+
+def glob_re(g):  # `*` inside a segment, `**/` any directories, a trailing `**` anything (same as goal-brief.py)
+    out, i = "", 0
+    while i < len(g):
+        if g.startswith("**/", i): out, i = out + "(?:.*/)?", i + 3
+        elif g.startswith("**", i): out, i = out + ".*", i + 2
+        else:
+            out += "[^/]*" if g[i] == "*" else "[^/]" if g[i] == "?" else re.escape(g[i])
+            i += 1
+    return re.compile(out)
+
+
+def boundary_entries(text):
+    """[(floor level, [path globs])] from boundary-map.yaml. Parses only the subset the maps use (no PyYAML: this script is stdlib only):
+    an `entries:` list whose items have `floor:` and `select.paths` as a flow list `[...]` or a block `- ` list. Other keys and comments are ignored. Raises ValueError on anything else."""
+    lines = [re.sub(r"""(?<!\S)#.*$|^\s*#.*$""", "", l).rstrip() for l in text.splitlines()
+             if not re.match(r"\s*(put_right|answerer):", re.sub(r"^(\s*)-\s+", r"\1", l))]
+    start = next((i for i, l in enumerate(lines) if l.strip() == "entries:"), None)
+    if start is None:
+        raise ValueError("no entries: list")
+    chunks, cur, ind = [], None, None
+    for l in lines[start + 1:]:
+        m = re.match(r"(\s*)-\s", l)
+        if l.strip() and not l[:1].isspace() and not m:
+            break
+        if m and (ind is None or len(m.group(1)) == ind):
+            ind = len(m.group(1))
+            cur = []
+            chunks.append(cur)
+        if cur is not None:
+            cur.append(l)
+    out = []
+    for c in chunks:
+        body = "\n".join(c)
+        f = re.search(r"(?m)^[\s-]*floor:\s*[\"']?(\w+)", body)
+        fl = f and f.group(1).lower()
+        flow = re.search(r"\bpaths:\s*\[(.*?)\]", body, re.S)
+        block = re.search(r"\bpaths:[ \t]*\n((?:[ \t]*-[ \t]+.+\n?)+)", body + "\n")
+        raw = flow.group(1).split(",") if flow else re.findall(r"-[ \t]+(.+)", block.group(1)) if block else []
+        paths = [p.strip().strip("\"'") for p in raw if p.strip()]
+        if fl not in LEVELS or not paths:
+            raise ValueError("an entry has no known floor or no select.paths")
+        out.append((fl, paths))
+    if not out:
+        raise ValueError("entries: is empty")
+    return out
+
+
+def boundary_errs(plan, plan_path, notes):
+    """`boundary-map.yaml` at the repo root (the git root of the plan folder) gives files a floor; the highest matching floor wins.
+    A milestone's `decision4` may not be below the highest floor of the files its tasks own (`files`, `allowTestEdits`). No map: nothing. An unparseable map: a note, no check."""
+    d = os.path.dirname(os.path.abspath(plan_path))
+    top = subprocess.run(["git", "-C", d, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    path = os.path.join(top.stdout.strip(), "boundary-map.yaml")
+    if top.returncode or not os.path.isfile(path):
+        return []
+    try:
+        entries = [(LEVELS.index(fl), [glob_re(g) for g in gs]) for fl, gs in boundary_entries(open(path, encoding="utf-8").read())]
+    except (OSError, ValueError, re.error) as e:
+        notes.append(f"boundary-map.yaml could not be read ({e}): the floor check is skipped")
+        return []
+    errs = []
+    for m in plan.get("milestones", []):
+        lvl = m.get("decision4") if isinstance(m, dict) else None
+        if lvl not in LEVELS:
+            continue
+        floor, hit = -1, None
+        for t in m.get("tasks", []):
+            for f in (t.get("files", []) if is_strs(t.get("files", [])) else []) + (t.get("allowTestEdits", []) if is_strs(t.get("allowTestEdits", [])) else []):
+                probe = f + "x" if f.endswith("/") else f  # shortcut: an owned folder is probed as one file inside it, not every file
+                fl = max((i for i, gs in entries if any(g.fullmatch(probe) for g in gs)), default=-1)
+                if fl > floor:
+                    floor, hit = fl, f
+        if floor > LEVELS.index(lvl):
+            errs.append(f"{m.get('id')} decision4 {lvl} is below the boundary-map floor {LEVELS[floor]} ({hit})")
     return errs
 
 

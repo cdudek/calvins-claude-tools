@@ -37,6 +37,7 @@ Run in this order, paste the output into the transcript:
 ## 5. Ship
 - Before the PR: `task-step.py gate` (integrity `--milestone` with every checked SHA, then `check-plan.py --approved`) must pass.
 - One PR per milestone into the base (the integration branch when the plan sets one). Link the delta and the reports.
+- The milestone's PR body carries a `## Decision4` section with its level and one line from the decision record (the kickoff gives the exact text). A milestone without `decision4` gets none. A repo PR template with a `Decision4` heading is filled in place.
 - With an integration branch, milestone PRs merge on their own after the verify steps; no remote CI there. The release PR into `base` links every milestone's `gallery.md` and runs the full required CI.
 - The release PR waits for a human only when a milestone is `risky`, `deployOnMerge` is true or the plan sets `merge: owner`. The run then ends `SHIPPED` with the merge-ready URL. Otherwise it merges on its own after required CI.
 - Without integration: `merge: auto` arms auto-merge; `merge: owner` never does, and the run ends at SHIPPED with the merge-ready PR URL.
