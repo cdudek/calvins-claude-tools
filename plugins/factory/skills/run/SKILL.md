@@ -39,7 +39,7 @@ Layout, spec lifecycle, ADRs and the one-time rename of old repos: `references/f
 ## Stations
 
 ### 0. Intake
-Ask what the person brings and size it. Check the merge gate, the fast commands and, in repos where Actions minutes cost money, set `integration`. The plugin's scripts reach `.factory/` by a SessionStart hook; nobody copies them by hand. Detail: `references/intake.md`.
+Ask what the person brings and size it. Check the merge gate, the fast commands and, in repos where Actions minutes cost money, set `integration`. For a UI change ask once, after detecting what the repo has: which optional UX checks to run (Laws of UX, interaction rules, information architecture, AI slop), whether to use Impeccable and plannotator (both recommended, set up only on a yes), and which design documents exist (design system, `design.md`, `product.md`, `interaction.md`, glossary); the planner drafts a missing glossary. The plugin's scripts reach `.factory/` by a SessionStart hook; nobody copies them by hand. Detail: `references/intake.md`.
 
 ### 1. Grill and spec
 - Grill per `references/grilling.md`. The tree covers test edits, who can see what, deferrals with probes, merge and production gate, holds, design boards and preflight tools.
@@ -59,6 +59,7 @@ Ask what the person brings and size it. Check the merge gate, the fast commands 
   - Elsewhere a plan PR on `plan/<slug>` holds them.
 - Check every new ADR number is unused on the base.
 - **The approval.** The person approves intent, delta, plan and boards together.
+  - With `"approval": "plannotator"` and `command -v plannotator` succeeding, write `changes/<slug>/approve.md` (`references/approval-brief.md`) and open it with `plannotator annotate changes/<slug>/approve.md --gate`. Approve there is the owner's approval; annotations go into the plan, then a new brief and a new round. Without the CLI, say so in one line and ask in chat.
   - Set new ADRs to `accepted` first, so milestone 1 carries the exact approved blobs.
   - Commit, then record the SHA (`git rev-parse HEAD`) as `approved: <sha>` in the plan's first progress entry.
   - Changed scope later means a new revision and a new approval.
@@ -70,7 +71,7 @@ Never hand-write a goal line. END by printing the RUN command for the owner to p
 
 The run, in short:
 - The coordinator calls `task-step.py` for worktrees, integrity and merges; every task runs in a `factory:builder` subagent, in the foreground (a hook denies background agents).
-- Verify: the gate's test suites (`tests` in the plan, rules in `references/test-strategy.md`; else the fast checks), per-task integrity, `factory:verifier`, a security review on a risky milestone (logged with `task-step.py review`, at most `securityRounds` fix rounds, default 1), `factory:ux-verifier` on a UI milestone. Each FAIL is labelled `bug` or `gap`, and a builder's report of a file no task owns or a test edit lets the coordinator open a `gap` too (the builder never writes the log line); up to `gapRounds` gap rounds per milestone (default 3), inside the owner-approved `mayTouch`.
+- Verify: the gate's test suites (`tests` in the plan, rules in `references/test-strategy.md`; else the fast checks), per-task integrity, `factory:verifier`, a security review on a risky milestone (logged with `task-step.py review`, at most `securityRounds` fix rounds, default 1), `factory:ux-verifier` on a UI milestone, briefed with the plan's `uxChecks`. Each FAIL is labelled `bug` or `gap`, and a builder's report of a file no task owns or a test edit lets the coordinator open a `gap` too (the builder never writes the log line); up to `gapRounds` gap rounds per milestone (default 3), inside the owner-approved `mayTouch`.
 - Ship: commit, verify that SHA, push it, one PR per milestone. The release PR waits for a human only when a milestone is `risky`, `deployOnMerge` is true or the plan sets `merge: owner`.
 
 Every rule, with the merge matrix, the bug flow and the learn loop: `references/run-stations.md` and `references/goal-briefing.md`.
@@ -98,7 +99,8 @@ One approval, one SHA. The person sees four short things: intent, requirements, 
 - `references/plan-standard.md`, `references/plan-template.md`, `references/plan-small-template.md`: every key of the JSON block, a filled plan, a small plan. Station 2.
 - `references/run-stations.md`: build, verify, ship, learn, the gap lane, known limit. Stations 3 to 6.
 - `references/goal-briefing.md`: goal line, merge rules, `--all`, hold under `--all`, gap lane, bug flow, max-turns math (eval harness only).
-- `references/review-policy.md`, `references/ux-checks.md`: Important versus Nit; per-screen UX checks (the verifier agents carry a copy).
+- `references/review-policy.md`, `references/ux-checks.md`, `references/slop-checks.md`: Important versus Nit; per-screen UX checks and the AI slop list (the verifier agents carry a copy).
+- `references/approval-brief.md`: the plain-language approve.md for plannotator.
 - `references/research.md`: why each rule exists, with sources. Read before changing a rule.
 - `references/board.md`: where things stand. The `factory-status` mod shows a status line and a pane in the session; `factory-board.py install` runs a local board across projects with a "needs you" column.
 

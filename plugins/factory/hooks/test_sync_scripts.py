@@ -69,7 +69,7 @@ def test_every_copied_file_exists_in_the_plugin_and_the_hook_is_registered():
 def test_inlined_agent_policies_match_their_reference_files():
     """The verifier and ux-verifier cannot resolve references/ paths, so each carries a copy; this keeps the copies from drifting."""
     run = PLUGIN / "skills" / "run" / "references"
-    for ref, agent in (("review-policy.md", "verifier.md"), ("ux-checks.md", "ux-verifier.md")):
+    for ref, agent in (("review-policy.md", "verifier.md"), ("ux-checks.md", "ux-verifier.md"), ("slop-checks.md", "ux-verifier.md")):
         agent_text = {ln.lstrip("#").strip() for ln in (PLUGIN / "agents" / agent).read_text().splitlines()}
         body = (run / ref).read_text().split("\n", 2)[2].splitlines()
         missing = [ln for ln in body if ln.strip() and not ln.startswith("Used by") and not ln.startswith("Run by")

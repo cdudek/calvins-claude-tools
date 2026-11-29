@@ -302,7 +302,7 @@ def validate(plan_path, approved=None, every=False, owner=None):
     errs, notes = id_errs(plan), []
     if errs:
         return errs, 0, 0, notes
-    errs, nm, nt = check(plan)
+    errs, nm, nt = check(plan, plan_path)
     errs += guards_errs(plan, plan_path, notes)
     related_notes(plan, plan_path, notes)
     head = text[:block_match(text).end()]  # the log after the block stays free text
@@ -586,8 +586,40 @@ def tests_errs(tests):
     return errs + [f"{w} switches parallelism off ({SERIAL.search(c).group(0)}): remove the flag, the project isolates its own suites" for w, c in cmds if SERIAL.search(c)]
 
 
-def keys_errs(plan):
+UX_BOOLS = ("lawsOfUx", "ia", "slop", "impeccable")
+UX_PATHS = ("interaction", "glossary", "sitemap", "designSystem", "design", "product")
+
+
+def ux_errs(plan, plan_path):
+    """`uxChecks`: known keys only. lawsOfUx, ia, slop and impeccable are booleans; interaction, glossary, sitemap, designSystem, design and product are
+    repo-relative paths that must exist (the repo root is the git top level of the plan, else two folders above it)."""
+    ux = plan["uxChecks"]
+    if not isinstance(ux, dict):
+        return ["uxChecks must be an object"]
+    errs = [f"uxChecks has an unknown key {k}: use {', '.join(UX_BOOLS + UX_PATHS)}" for k in sorted(ux) if k not in UX_BOOLS + UX_PATHS]
+    errs += [f"uxChecks.{k} must be true or false" for k in UX_BOOLS if k in ux and not isinstance(ux[k], bool)]
+    if ux.get("impeccable") and not ux.get("slop"):
+        errs.append("uxChecks.impeccable runs inside the slop check: set slop to true or impeccable to false")
+    d = os.path.dirname(os.path.abspath(plan_path))
+    top = subprocess.run(["git", "-C", d, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    root = top.stdout.strip() if top.returncode == 0 else os.path.dirname(os.path.dirname(d))
+    for k in UX_PATHS:
+        if k not in ux:
+            continue
+        v = ux[k]
+        if not isinstance(v, str) or not v.strip() or os.path.isabs(v) or ".." in v.split("/"):
+            errs.append(f"uxChecks.{k} must be a repo-relative path")
+        elif not os.path.exists(os.path.join(root, v)):
+            errs.append(f"uxChecks.{k} names {v}, which does not exist in the repo")
+    return errs
+
+
+def keys_errs(plan, plan_path="plan.md"):
     errs = []
+    if "uxChecks" in plan:
+        errs += ux_errs(plan, plan_path)
+    if "approval" in plan and plan["approval"] not in ("plannotator", "chat"):
+        errs.append('approval must be "plannotator" or "chat"')
     if "tests" in plan:
         errs += tests_errs(plan["tests"])
     if "allowTestEdits" in plan:
@@ -608,7 +640,7 @@ def keys_errs(plan):
     return errs
 
 
-def check(plan):
+def check(plan, plan_path="plan.md"):
     errs = []
     if not re.fullmatch(SLUG, str(plan.get("change", ""))):
         errs.append("change must be the dated slug, like 2026-11-24-search")
@@ -622,7 +654,7 @@ def check(plan):
             errs.append("integration must be a branch name different from base")
     if not isinstance(plan.get("goalTurns"), int) or plan["goalTurns"] <= 0:
         errs.append("goalTurns must be a positive whole number")
-    errs += keys_errs(plan)
+    errs += keys_errs(plan, plan_path)
     reqs = set(plan.get("requirements", []))
     if not reqs:
         errs.append("plan has no requirements: list at least one, each ADDED, MODIFIED or REMOVED in delta.md")
