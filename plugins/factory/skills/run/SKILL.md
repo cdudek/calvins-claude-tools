@@ -46,6 +46,7 @@ Ask what the person brings and size it. Check the merge gate, the fast commands 
 - Write `intent.md` (`references/intent-template.md`), then `delta.md` with journeys and the design mapping (`references/spec-standard.md`). Every requirement `req-<n>` (the next free number in the repo) cites `[outcome-<n>]` or `[constraint-<n>]`.
 - Ids in prose come after an explainer of two to eight words: "guests see only their own comments in mail (req-159)". The check enforces the two; the eight is guidance. No `[NEEDS CLARIFICATION` may remain.
 - Draft holdout scenarios with a separate agent that never sees builder output. Each names its `milestone`.
+- Every milestone gets a Decision4 level in the grill (`decision4`, with its `decision` record); `check-plan.py` enforces the record, and a 🔴 Answer milestone means the owner merges the release PR (`references/plan-standard.md`).
 - For a risky milestone, one read-only sweep of the base (an Explore agent) lists every place an actor can see the data. It becomes the plan's `surface`.
 - The pattern for how the guarded data is read goes in `guards`; `check-plan.py` fails on any source file that matches it and that no task, surface exposure or probed deferral covers.
 - On a milestone with access or privacy requirements, also ask for `mayTouch`, the files a late finding may touch.

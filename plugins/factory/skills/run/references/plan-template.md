@@ -62,19 +62,20 @@ A signed-in user saves a search and reopens it from the sidebar with the same fi
  "tests": {"related": "npx vitest related --run --passWithNoTests {files}", "suites": [{"name": "unit", "cmd": "npm test"}]},
  "requirements": ["req-1", "req-2", "req-3"],
  "milestones": [
-   {"id": "M1", "layer": "components", "covers": ["req-1", "req-2"],
+   {"id": "M1", "layer": "components", "covers": ["req-1", "req-2"], "decision4": "undo",
     "tasks": [
       {"id": "T1", "covers": ["req-2"], "files": ["src/ui/SavedSearchChip.tsx", "src/ui/SavedSearchChip.test.tsx"], "check": "npm test -- SavedSearchChip", "needs": []},
       {"id": "T2", "covers": ["req-1"], "files": ["src/ui/SaveButton.tsx", "src/ui/SaveButton.test.tsx"], "check": "npm test -- SaveButton", "needs": [], "allowTestEdits": ["src/ui/Button.test.tsx"]},
       {"id": "T3", "covers": ["req-1", "req-2"], "files": ["src/app/preview/saved-search/page.tsx"], "check": "npm run typecheck", "needs": []}]},
    {"id": "M2", "layer": "backend", "covers": ["req-1", "req-3"], "risky": true,
+    "decision4": "repair", "decision": {"chose": "one table per user", "over": ["a JSON column on the user row"], "why": "cheap to list and limit", "tiesUs": "the table name and its migration"},
     "surface": [
       {"exposure": "GET /api/saved-searches lists only the caller's rows", "requirement": "req-3", "scenario": "scenario-2 another user sees none"},
       {"exposure": "weekly digest mail", "requirement": "req-3", "deferred": {"reason": "no digest mail exists yet", "probe": "rg -n digest src/ shows no match"}}],
     "deferred": [{"item": "sharing a saved search", "reason": "out of appetite", "probe": "rg -n share src/app shows no sharing route"}],
     "tasks": [
       {"id": "T4", "covers": ["req-1", "req-3"], "files": ["db/migrations/0042_saved_searches.sql", "src/api/saved-searches.ts", "src/api/saved-searches.test.ts"], "check": "npm test -- saved-searches", "needs": []}]},
-   {"id": "M3", "layer": "screens", "covers": ["req-2", "req-3"],
+   {"id": "M3", "layer": "screens", "covers": ["req-2", "req-3"], "decision4": "undo",
     "tasks": [
       {"id": "T5", "covers": ["req-2", "req-3"], "files": ["src/app/search/Sidebar.tsx", "src/app/search/SearchScreen.tsx", "src/app/search/SearchScreen.test.tsx"], "check": "npm test -- SearchScreen", "needs": ["T4"]}]}]}
 ```

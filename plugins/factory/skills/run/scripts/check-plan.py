@@ -18,6 +18,8 @@ relative path globs; its optional `gapRounds` is a whole number 1 to 5 (default 
 A task's optional `testChanges` lists the existing test blocks it may rename (`{"file", "block", "to", "why"}`) or remove (`{"file", "block", "remove": true, "why"}`); `file` must be in its `allowTestEdits` and `why` non-empty.
 The plan's optional `tests` is `{related, triggers, suites}` (see plan-standard.md): `related` a command with `{files}`, `triggers` a list of `{paths, run, why}`,
 `suites` a list of `{name, cmd, lock?}`; no command may switch parallelism off (`--runInBand`, `-j1`, `--maxWorkers=1` ...).
+A milestone's `decision4` is undo, repair, migrate or answer, and `decision` carries the record that level needs (repair: chose, over, why, tiesUs; migrate: two options {option, tiesUs} or one plus
+`constraint`, affected, who; answer: facts {fact, basis}, open, decider, no recommendation). A milestone with tasks and no `decision4` only gets a `PLAN NOTE`.
 Prints `PLAN OK <n> milestones <m> tasks` (exit 0) or one `PLAN FAIL <reason>` per problem (exit 1).
 """
 import copy
@@ -305,6 +307,8 @@ def validate(plan_path, approved=None, every=False, owner=None):
     errs, nm, nt = check(plan, plan_path)
     errs += guards_errs(plan, plan_path, notes)
     related_notes(plan, plan_path, notes)
+    notes += [f"{m.get('id')} has tasks but no decision4 level: add undo, repair, migrate or answer" for m in plan.get("milestones", [])
+              if isinstance(m, dict) and m.get("tasks") and "decision4" not in m]
     head = text[:block_match(text).end()]  # the log after the block stays free text
     errs += prose_errs(head, os.path.basename(plan_path)) + task_prose_errs(head, plan)
     if every:
@@ -543,6 +547,51 @@ def deferred_errs(m, mid):
             for i, x in enumerate(d) if not (isinstance(x, dict) and all(filled(x.get(k)) for k in ("item", "reason", "probe")))]
 
 
+LEVELS = ("undo", "repair", "migrate", "answer")
+BASES = ("observed", "inferred", "asked", "unknown")
+
+
+def decision4_errs(m, mid):
+    """`decision4`: how hard the milestone is to put right (undo, repair, migrate, answer). `decision` carries the record that level needs;
+    a missing level on a milestone with tasks is only a note (see validate), so older approved plans still pass."""
+    lvl = m.get("decision4")
+    if lvl is None:
+        return [f"{mid} decision has no decision4 level"] if "decision" in m else []
+    if lvl not in LEVELS:
+        return [f"{mid} decision4 must be one of {', '.join(LEVELS)}"]
+    d = m.get("decision", {})
+    at = f"{mid} decision4 {lvl}"
+    if not isinstance(d, dict):
+        return [f"{mid} decision must be an object"]
+    if lvl == "undo":
+        return []
+    if lvl == "repair":
+        return [f"{at} needs a non-empty {k}" for k in ("chose", "why", "tiesUs") if not filled(d.get(k))] + \
+               ([] if filled(d.get("over")) or (is_strs(d.get("over")) and d.get("over")) else [f"{at} needs over: what was chosen against"])
+    errs = []
+    if lvl == "migrate":
+        opts = d.get("options")
+        if not (isinstance(opts, list) and opts and all(isinstance(o, dict) and filled(o.get("option")) and filled(o.get("tiesUs")) for o in opts)):
+            errs.append(f"{at} options must be a list of {{option, tiesUs}}, both non-empty")
+        elif len(opts) < 2 and not filled(d.get("constraint")):
+            errs.append(f"{at} needs at least two options, or one plus a constraint")
+        if not (is_strs(d.get("affected")) and d.get("affected") and all(x.strip() for x in d["affected"])):
+            errs.append(f"{at} needs affected: the teams or people who must change something")
+        if not filled(d.get("who")):
+            errs.append(f"{at} needs who: who chose")
+        return errs
+    facts = d.get("facts")  # answer
+    if not (isinstance(facts, list) and facts and all(isinstance(f, dict) and filled(f.get("fact")) and f.get("basis") in BASES for f in facts)):
+        errs.append(f"{at} facts must be a non-empty list of {{fact, basis}} with basis {', '.join(BASES)}")
+    if not isinstance(d.get("open"), list):
+        errs.append(f"{at} needs open: a list of open questions, empty if none")
+    if not filled(d.get("decider")):
+        errs.append(f"{at} needs decider: the named person who decides")
+    if "recommendation" in d:
+        errs.append(f"{at} must not carry a recommendation: a named person decides")
+    return errs
+
+
 SERIAL = re.compile(r"(?<![\w-])(?:--no-file-parallelism|--fileParallelism(?:=|\s+)false|--runInBand|--(?:maxWorkers|workers)(?:=|\s+)1|-p\s*1|-j\s*1)(?![\w-])")
 
 
@@ -679,7 +728,7 @@ def check(plan, plan_path="plan.md"):
         v = m.get("verifier", {})
         if not isinstance(v, dict) or v.get("model", "opus") not in ("sonnet", "opus") or v.get("effort", "high") not in ("medium", "high"):
             errs.append(f"{mid} verifier must be {{model: sonnet or opus, effort: medium or high}}")
-        errs += surface_errs(m, mid) + deferred_errs(m, mid) + may_touch_errs(m, mid) + rule_errs(m, mid)
+        errs += surface_errs(m, mid) + deferred_errs(m, mid) + may_touch_errs(m, mid) + rule_errs(m, mid) + decision4_errs(m, mid)
         mc = set(m.get("covers", []))
         covered |= mc
         errs += [f"{mid} covers unknown requirement {r}" for r in sorted(mc - reqs)]

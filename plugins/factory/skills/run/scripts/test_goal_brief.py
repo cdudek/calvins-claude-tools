@@ -202,6 +202,17 @@ def test_release_pr_waits_for_the_owner_when_risky_or_deploying(tmp_path):
         assert "starts with SHIPPED and gives the merge-ready PR URL" in goal and "merge SHA" not in goal
 
 
+def test_answer_milestone_makes_the_release_pr_wait_for_the_owner(tmp_path):
+    m2 = {**M2, "decision4": "answer", "decision": {"facts": [{"fact": "mail goes to customers", "basis": "observed"}], "open": [], "decider": "Dana"}}
+    code, out, kick = run(tmp_path, "M3", plan_text([M1, m2, M3], integration="integration/v1-beta"))
+    k, goal = kick.read_text(), goal_of(out)
+    assert code == 0 and "Do not arm auto-merge (a milestone is 🔴 Answer (Dana decides))" in k
+    assert "gh pr merge <n> --merge --auto" not in k
+    assert "the release PR from integration/v1-beta into main is ready for the owner" in goal
+    code, out, kick = run(tmp_path / "undo", "M3", plan_text([M1, {**M2, "decision4": "undo"}, M3], integration="integration/v1-beta"))
+    assert code == 0 and "Arm auto-merge" in kick.read_text()
+
+
 def test_risky_milestone_pr_into_integration_still_merges_on_its_own(tmp_path):
     code, out, kick = run(tmp_path, "M2", plan_text([M1, M2_RISKY, M3], integration="integration/v1-beta"))
     k, goal = kick.read_text(), goal_of(out)

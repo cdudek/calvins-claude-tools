@@ -42,7 +42,7 @@ After a reload the saved search opens with its filters. Covers the reload rule (
 {"change": "2026-11-25-fix-saved-search-reload", "base": "main", "goalTurns": 8, "kind": "bug",
  "requirements": ["req-4"],
  "milestones": [
-   {"id": "M1", "layer": "backend", "covers": ["req-4"],
+   {"id": "M1", "layer": "backend", "covers": ["req-4"], "decision4": "undo",
     "tasks": [
       {"id": "T1", "covers": ["req-4"], "files": ["src/api/saved-search.ts", "src/api/saved-search.test.ts"], "check": "npm test -- saved-search-reload", "needs": []}]}]}
 ```
