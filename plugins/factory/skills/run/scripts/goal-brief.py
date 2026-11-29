@@ -428,9 +428,12 @@ def preflight_integration(plan_path, plan, sha):
     return True, f"created {integ} on origin from {sha}"
 
 
-def print_run(out, g, turns, headless=False, nxt=""):
+def print_run(out, g, turns, headless=False, nxt="", skipped=()):
     print("-#-#- KICKOFF FILE -#-#-")
     print(out)
+    if skipped:
+        print("-#-#- SKIPPED -#-#-")
+        print("; ".join(f"{i} ({why})" for i, why in skipped))
     if nxt:
         print("-#-#- PLAN-NEXT -#-#-")
         print(nxt)
@@ -444,7 +447,7 @@ def print_run(out, g, turns, headless=False, nxt=""):
               f"--append-system-prompt \"$(cat {shlex.quote(str(out))})\" --output-format stream-json --verbose {shlex.quote(g)}")
         return
     print(f"# paste in a terminal at {Path.cwd()}; the goal's turn clause is the bound. If the /goal line is not taken from the command line, start claude without it and paste the GOAL line")
-    print(f"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 claude --model sonnet --effort medium --permission-mode auto "
+    print(f"claude --model sonnet --effort medium --advisor opus --permission-mode auto "
           f"--append-system-prompt-file {shlex.quote(str(out))} {shlex.quote(g)}")
 
 
@@ -456,6 +459,37 @@ def factory_dirty(start):
     files = [x[3:] for x in p.stdout.splitlines() if x.strip() and "__pycache__/" not in x]  # importing check-plan writes a cache
     return ([f".factory/ has uncommitted script changes ({', '.join(files[:5])}): commit them on this milestone branch first: "
              f"`git add {' '.join(files)} && git commit -m \"chore(factory): refresh scripts\"`"] if files else [])
+
+
+def done_why(plan_path, plan, text, m):
+    """Why milestone m is already done (log, merged branch, merged PR), or "" when it is not. Git/gh checks run only with an origin remote."""
+    mid, branch, cwd = m["id"], f"milestone/{plan['change']}-{m['id']}", plan_path.parent
+    if re.search(rf"HOLD-MERGED\s+{re.escape(mid)}\s+[0-9a-f]{{7,40}}\b", text):
+        return "HOLD-MERGED in the log"
+    if git_out(cwd, "remote", "get-url", "origin").returncode:
+        return ""
+    if git_out(cwd, "merge-base", "--is-ancestor", f"origin/{branch}", f"origin/{target(plan)}").returncode == 0:
+        return f"{branch} is merged into {target(plan)}"
+    try:
+        n = subprocess.run(["gh", "pr", "list", "--head", branch, "--state", "merged", "--json", "number", "-q", "length"],
+                           cwd=cwd, capture_output=True, text=True, timeout=60).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return f"a merged PR from {branch}" if n.isdigit() and int(n) > 0 else ""
+
+
+def drop_done(plan_path, plan, ready):
+    """(rest, skipped): ready without its leading run of done milestones, and the (id, why) of those dropped."""
+    cwd = plan_path.parent
+    if not git_out(cwd, "remote", "get-url", "origin").returncode:
+        git_out(cwd, "fetch", "-q", "origin")  # a failed fetch just leaves the old refs
+    text, skipped = plan_path.read_text(encoding="utf-8"), []
+    for m in ready:
+        why = done_why(plan_path, plan, text, m)
+        if not why:
+            break
+        skipped.append((m["id"], why))
+    return ready[len(skipped):], skipped
 
 
 def main():
@@ -480,6 +514,14 @@ def main():
     errs = check_plan.validate(path, sha, every)[0]  # --all: every milestone detailed, no hold
     mss = plan.get("milestones", [])
     pick = check_plan.ready_prefix(plan)[0] if every else [x for x in mss if x.get("id") == mid]
+    skipped = []
+    if every and pick and not errs:
+        pick, skipped = drop_done(path, plan, pick)
+        if not pick:
+            todo = check_plan.untasked(plan)
+            print(f"BRIEF FAIL every ready milestone is merged; next: plan {todo[0]} (its tasks) and get the revision approved" if todo
+                  else "BRIEF FAIL every milestone is merged: nothing to run")
+            return 1
     if not pick and not every:
         errs.append(f"no milestone {mid}")
     if not every:
@@ -501,7 +543,7 @@ def main():
             print(f"-#-#- PREFLIGHT -#-#-\n{msg}")
     out = path.parent / f"kickoff-{'all' if every else mid}.md"
     out.write_text(kickoff(plan, pick, path, root, sha, every), encoding="utf-8")
-    print_run(out, g, sum(max_turns(x) for x in pick), headless, next_log_line(plan) if every else "")
+    print_run(out, g, sum(max_turns(x) for x in pick), headless, next_log_line(plan) if every else "", skipped)
     return 0
 
 
