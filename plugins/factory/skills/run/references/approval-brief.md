@@ -3,10 +3,15 @@
 Written at station 2 when the plan's `approval` is `plannotator` and `command -v plannotator` succeeds, for the first approval and for every later one (a revision, a `PLAN-NEXT` milestone, a scope change after BLOCKED). The owner reads this, not the plan. It links `plan.md` for detail. The intake questions follow the same language rules.
 
 ## Open it
-`plannotator annotate changes/<slug>/approve.md --gate` waits until the owner approves or sends feedback. Add `--json` for machine output. Never run `plannotator` without arguments: that mode expects hook JSON on stdin.
-- **Approve:** counts as the owner's approval. Commit, then record `git rev-parse HEAD` as `approved: <sha>`, as in chat.
-- **Feedback:** put each annotation into intent, delta or plan, write a new `approve.md`, open it again. A new round, a new SHA.
-- **plannotator missing or the call fails:** say so in one line and ask for the approval in chat.
+Run `plannotator annotate changes/<slug>/approve.md --gate --json > changes/<slug>/approve-result.txt` with Bash `run_in_background`. It waits for the owner as long as they need, and a foreground call would be killed at the Bash timeout. Tell the owner in one line that the approval is open in the browser, then wait for the completion notice. Never run `plannotator` without arguments: that mode expects hook JSON on stdin.
+
+Read the decision from the last line of the result file that starts with `{` (a local wrapper may print log lines first). Never treat anything else as an approval.
+- **`{"decision":"approved"}`:** the owner's approval. Commit, then record `git rev-parse HEAD` as `approved: <sha>`, as in chat. With a `feedback` field the owner approved with notes: log them in the progress entry as guidance, no new round.
+- **`{"decision":"annotated","feedback":"..."}`:** put each annotation into intent, delta or plan, write a new `approve.md`, open it again. A new round, a new SHA.
+- **`{"decision":"dismissed"}`:** the owner closed it without deciding. Not an approval: ask in one line whether to reopen it.
+- **plannotator missing, a non-zero exit or no decision line:** say so in one line and ask for the approval in chat.
+
+Delete `approve-result.txt` before the commit; it is never committed.
 
 ## Language
 - Plain words. Short sentences, 15 words or fewer. One idea per sentence. Active voice.
