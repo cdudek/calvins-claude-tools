@@ -547,6 +547,14 @@ def test_plan_without_integration_has_no_preflight_and_the_stance_line(tmp_path)
     assert KICKOFF_STANCE in kick.read_text()
 
 
+def test_kickoff_carries_decide_or_park_with_the_owner_sha(tmp_path):
+    code, out, kick = run(tmp_path, "M1")
+    text = kick.read_text()
+    assert "Decide or park." in text and "DECIDED <qid>: <req id>" in text and "--approved <that SHA> --owner " in text
+    assert "Never decide, always park:" in text and "`DECIDED <M> <id>: <option> (<why>)`" in text and "under `Decided:`" in text
+    assert "{{" not in text
+
+
 def load_brief():
     spec = importlib.util.spec_from_file_location("goal_brief", SCRIPT)
     mod = importlib.util.module_from_spec(spec)

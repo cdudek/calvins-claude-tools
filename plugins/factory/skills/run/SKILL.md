@@ -22,8 +22,8 @@ One command, `/factory:run`. The slug starts with the date: `2026-11-24-saved-se
 ## The process, for every size
 1. **Grill.** Rounds of at most 5 numbered questions, each with a recommended answer, until no decision is open. Subagents look up facts. Method and question tree: `references/grilling.md` (or `mattpocock-skills:grilling` when installed).
 2. **Write.** `intent.md`, `delta.md`, the holdout scenarios and `plan.md`. A bug or small feature is a plan with `kind` and one milestone with one task, from `references/plan-small-template.md`.
-3. **Approve once.** The person approves all of it together. The approval is the commit SHA at that moment.
-4. **Run one `/goal`.** Every ready milestone (`--all`: up to the first without tasks) unless the owner names one milestone. The owner starts it: you print the command. The run stops only for BLOCKED: an owner decision, a credential, money or an irreversible act. A finding inside an approved requirement goes to the gap lane.
+3. **Approve once.** The person approves all of it together. The approval is the commit SHA at that moment. It includes the decide-or-park rule (`references/goal-briefing.md`): during the run, a question whose recommended option is reversible, inside an approved requirement and inside the delta is decided and logged as `DECIDED`, never asked, and the final report lists every one so the owner can reverse it; anything else is parked.
+4. **Run one `/goal`.** Every ready milestone (`--all`: up to the first without tasks) unless the owner names one milestone. The owner starts it: you print the command. A question is decided (reversible, inside an approved requirement) or parked: the run keeps building what does not depend on it and ends BLOCKED only when nothing runnable is left (an owner decision, a credential, money or an irreversible act). A finding inside an approved requirement goes to the gap lane.
 5. **Learn.** A BLOCKED that grilling could have prevented becomes a new question in `references/grilling.md`.
 
 ## Who uses it
@@ -53,7 +53,7 @@ Ask what the person brings and size it. Check the merge gate, the fast commands 
 ### 2. Plan and approval
 - Copy `references/plan-template.md` (or `plan-small-template.md`) to `changes/<slug>/plan.md` and fill it per `references/plan-standard.md`, including the `json factory` block.
   - The planner sizes each task by judgement: effort and model default to Sonnet 5.5 high and are lowered only for mechanical tasks.
-- Run `python3 .factory/check-plan.py changes/<slug>/plan.md`, with `--all` when the run will be `--all`. It must print `PLAN OK`. Run every `preflight` command now. A `hold` under `--all` needs `integration` (each milestone is merged into it, the run ends HOLD); without `integration` settle owner actions during grilling.
+- Run `python3 .factory/check-plan.py changes/<slug>/plan.md`, with `--all` when the run will be `--all`. It must print `PLAN OK`. Resolve every `PLAN NOTE` before approval: each names an existing test that references a task's file and that no task owns. Put it in the task's `allowTestEdits` (with a `testChanges` entry when a requirement changes what it asserts) or say in the plan that it is kept. The note only sees tests that import or name the file: e2e flow specs often have no such link, so also ask, for every requirement that changes existing behaviour, which existing unit and e2e tests assert the old behaviour, and put each into `allowTestEdits`/`testChanges` or note it as kept. What still slips through is covered by decide or park at run time. Run every `preflight` command now. A `hold` under `--all` needs `integration` (each milestone is merged into it, the run ends HOLD); without `integration` settle owner actions during grilling.
 - One fresh plan review by Codex `gpt-6.2-astra`, correctness against the intent and delta only. It checks the riskiest step and the options rejected in Risks. On a risky milestone it also asks "how can this leak?" against the `rule`: every way found becomes a case in the `ruleTest` task now, not a security finding later. Apply `references/review-policy.md`. When `codex` is absent, skip it.
 - **PRs: one per milestone, nothing else.** Where Actions minutes cost money there is no plan PR: commit intent, delta, plan, `.factory/` and any new ADRs (as `proposed`) on milestone 1's branch, push it without a PR, and they merge with milestone 1's PR.
   - Elsewhere a plan PR on `plan/<slug>` holds them.
@@ -83,7 +83,7 @@ Defaults: Sonnet 5.5 medium for the coordinator, Sonnet 5.5 high for builders (t
 One approval, one SHA. The person sees four short things: intent, requirements, boards, a plain plan summary. Everything else is an exit code or the platform. The gallery is reviewed once, from the release PR, and stops nothing.
 
 ## Stop and ask
-- An owner decision, credential, approval or destructive migration blocks the work: write BLOCKED with the exact action needed, and stop.
+- A decision the run cannot take itself (not reversible, outside the approved requirements and delta, a credential, money, a destructive migration) is parked: keep building what does not depend on it, then write BLOCKED with the exact action needed, and stop when nothing runnable is left. A reversible one inside an approved requirement is decided and logged (`DECIDED`).
 - Scope grows beyond the approved intent and delta, or a fix needs files or tests outside the milestone's `mayTouch` (or a gap past `gapRounds`): `BLOCKED: owner approves plan revision for <finding>`.
 - The merge gate is missing or unreadable: the owner merges by hand.
 - A CI file, spec, ADR or scenario must change: only the owner decides, and the coordinator makes the change, never a builder.
@@ -104,11 +104,11 @@ One approval, one SHA. The person sees four short things: intent, requirements, 
 
 ## Scripts
 Run from `<repo>/.factory/`, where the SessionStart hook keeps them equal to the plugin's copies:
-- `check-plan.py <plan.md> [--all] [--approved <sha>]`: validates the plan, delta and intent, and that the approved files did not change (only appended progress entries may differ). With `--all` it also prints `PLAN-NEXT ...` when later milestones have no tasks.
+- `check-plan.py <plan.md> [--all] [--approved <sha> [--owner <owner sha>]]`: validates the plan, delta and intent, and that the approved files did not change (only appended progress entries may differ). With `--all` it also prints `PLAN-NEXT ...` when later milestones have no tasks. With `--owner`, `<sha>` is the run's own decided revision and may differ from the owner's plan only by `DECIDED` test entries. Prints `PLAN NOTE` lines for unowned tests that reference a task's file.
 - `goal-brief.py <plan.md> <M> --approved <sha>` or `<plan.md> --all --approved <sha>` (the ready milestones): kickoff file (from `kickoff.md`), `/goal` line, run command. The plan path is repo-relative.
 - `task-step.py target|start|pin|finish|gate|status <plan.md> <M> [<T>] --approved <sha>`: the coordinator's per-task mechanics; reads the approved plan and derives checked commits from git.
 - `test-integrity.sh <worktree> <base-ref> [plan.md [--task <id> | --milestone <id>] [flags]]`: touched tests, paths outside the task (plus the logged gap rounds inside `mayTouch`), CI, `.github/`, `.factory/`, plan, baselines, spec, skips and added lint suppressions, and for every existing test a task may edit, anything but add-only changes (no test block removed, no fewer assertions, no new skip, no looser matcher, no longer timeout). The flags are in its header.
   Flags are documented in its header.
-- `factory-status.py --json [--roots DIR ...]` or `--repo DIR --line`: reads plans, progress logs, state files and open PRs; stores nothing. The board reads the `QUESTION`, `ANSWERED`, `VERIFY` and `ERROR` log lines (references/board.md).
+- `factory-status.py --json [--roots DIR ...]` or `--repo DIR --line`: reads plans, progress logs, state files and open PRs; stores nothing. The board reads the `QUESTION`, `ANSWERED`, `DECIDED`, `VERIFY` and `ERROR` log lines (references/board.md).
 - `factory-board.py serve|install|uninstall [--dry-run]`: the local read-only board on 127.0.0.1, with a macOS notification when something needs you.
 - `migrate-name.py <repo> | --home`: one-shot rename of a pre-0.3.0 repo or home folder; commits nothing.
