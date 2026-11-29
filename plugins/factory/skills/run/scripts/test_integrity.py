@@ -1047,6 +1047,15 @@ def test_test_changes_a_listed_removal_lets_that_block_go(tmp_path):
     assert code == 1 and "block lists: assertions dropped from 1 to 0" in out, out
 
 
+def test_test_changes_a_changed_assertion_is_a_removal_plus_a_new_block(tmp_path):
+    # A requirement that changes behaviour: the old block goes (listed removal), the builder adds a block asserting the new behaviour.
+    swapped = JS_OLD.replace("it('lists'", "it('lists new'")
+    code, out = addonly_tc(tmp_path / "a", "src/a.test.ts", JS_OLD, swapped, [REMOVE])
+    assert code == 0 and out.strip() == "INTEGRITY OK", out
+    code, out = addonly_tc(tmp_path / "b", "src/a.test.ts", JS_OLD, swapped, [])  # unlisted: the removal is refused
+    assert code == 1 and "block lists: test block removed or renamed" in out, out
+
+
 def test_test_changes_are_ignored_for_a_file_outside_allow_test_edits(tmp_path):
     other = {**RENAME, "file": "src/b.test.ts"}
     code, out = addonly_tc(tmp_path / "a", "src/a.test.ts", JS_OLD, JS_OLD.replace("it('lists'", "it('lists the rows'"), [other])

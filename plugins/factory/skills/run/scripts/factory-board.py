@@ -534,7 +534,7 @@ def building_view(ps, p, c):
             + "".join(gh) + '<div class="card pad empty" id="nomatch" hidden>No milestone matches this filter.</div></section>')
     qs = c.get("questions", [])
     qh = "".join(f'<li><span>{e(q.get("text"))}</span>' + (f'<br><a href="#{e(quote(str(q["milestone"]), safe=""))}" class="dim">{e(q["milestone"])} · {e(q["id"])}</a>' if q.get("milestone") else f'<br><span class="dim">delta.md</span>')
-                 + ("" if q.get("open") else ' <span class="dim">(answered)</span>') + "</li>" for q in qs)
+                 + ("" if q.get("open") else ' <span class="dim">(' + ("decided" if q.get("decided") else "answered") + ')</span>') + "</li>" for q in qs)
     fh = "".join(f'<div class="fl"><span class="t">{e(f["text"])}</span><span class="dim">' + " · ".join(e(x) for x in (f.get("milestone"), (str(f["sha"])[:7] if f.get("sha") else None), fmt_at(f.get("at"))) if x)
                  + "</span></div>" for f in c.get("failures", []))
     rstate = {"running": chip("Running", "st-progress"), "stopped": chip("Stopped", "st-open")}.get(run.get("state"), chip("Idle", "st-open"))

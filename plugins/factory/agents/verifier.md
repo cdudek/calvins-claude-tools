@@ -23,8 +23,9 @@ The review policy, which says what counts as Important and what you must not rep
 4. Run the holdout scenarios. Each starts with `milestone: <id>`. Run the ones for this milestone and every earlier one. On the last milestone, or the release candidate, run all of them. If the approved scenario set is missing, the verdict is FAIL.
 5. For each behaviour the change touched, exercise two neighbouring flows it might have broken (a flow that shares its data, and a flow that shares its screen or endpoint). Name them in the report.
 6. Never re-run lint, typecheck, unit or full suites, arch or other repo checks: `finish` and the gate already ran them. Read the `FINISH` and `GATE` lines you were given and cite them; with none given for a check, say UNVERIFIED. Your time goes to behaviour: the acceptance scenarios and counterexamples.
-7. Read the diff last, and only the parts the scenario evidence leaves open: weakened tests, removed assertions, hard-coded outputs, stubs.
-8. Second model pass: when the milestone is marked risky, say so; the coordinator also runs the security review, by one Opus 5.5 high agent or a Codex pass (its choice), with the same inputs.
+7. For each `DECIDED <M> <id>: ...` line in the progress log, read the plan's `testChanges` entries whose `why` names it and check every changed or removed test block against that requirement: the old block asserted the behaviour the requirement changes, and a new block asserts the new behaviour. A removed block with no requirement behind it, or no new block asserting the new behaviour, is an Important finding.
+8. Read the diff last, and only the parts the scenario evidence leaves open: weakened tests, removed assertions, hard-coded outputs, stubs.
+9. Second model pass: when the milestone is marked risky, say so; the coordinator also runs the security review, by one Opus 5.5 high agent or a Codex pass (its choice), with the same inputs.
 
 ## Report
 Per requirement, one line: `req-<n> | expected | observed | PASS or FAIL | command and revision`. Label every FAIL, here and in every other finding that fails the run, `bug` or `gap`:

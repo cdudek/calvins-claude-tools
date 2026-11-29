@@ -15,6 +15,7 @@ The coordinator writes these to the plan's progress log, one per line, in additi
 ```
 QUESTION <M> <id>: <text>            owner question raised in the run; id q1, q2, ...
 ANSWERED <M> <id>: <answer>          closes that question
+DECIDED <M> <id>: <option> (<why>)   the run took the recommended option itself: closed, shown as decided, never a need
 VERIFY <M> PASS <sha>
 VERIFY <M> FAIL <sha> <req-ids>: <one-line reason>     req ids comma separated
 ERROR <M>: <one line>                a failure that stops progress (integrity, gate, crash)

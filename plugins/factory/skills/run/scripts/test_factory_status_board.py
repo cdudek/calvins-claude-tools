@@ -63,6 +63,16 @@ def test_question_is_a_need_while_open_and_answering_clears_it(tmp_path, monkeyp
     assert not any(q["open"] for q in c["questions"]) and c["needsAll"] == [] and c["needs"] is None and c["column"] == "ready"
 
 
+def test_decided_question_is_closed_and_listed_as_decided(tmp_path, monkeypatch):
+    log = LOG + "DECIDED M2 q1: keep them (req-1 says the restore keeps comments)\nDECIDED M2 q3: age the session first (req-2 consent skip)\n"
+    repo = make_repo(tmp_path, text=rich_text(log, rich_plan()))
+    c, _ = card_of(tmp_path, monkeypatch, repo)
+    qs = {q["id"]: q for q in c["questions"]}
+    assert qs["q1"]["open"] is False and qs["q1"]["decided"] is True and qs["q1"]["text"] == "Keep comments after a restore?"
+    assert qs["q3"]["open"] is False and qs["q3"]["decided"] is True and qs["q3"]["milestone"] == "M2"  # decided with no QUESTION line before it
+    assert qs["q2"]["decided"] is False and c["needsAll"] == []
+
+
 def test_question_on_a_shipped_milestone_is_not_a_need(tmp_path, monkeypatch):
     log = f"approved: {SHA}\n### 2026-11-28 10:00 M1\nQUESTION M1 q1: old question\nSHIPPED\n"
     repo = make_repo(tmp_path, text=rich_text(log))

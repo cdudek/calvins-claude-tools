@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Usage: check-plan.py <plan.md> [--all] [--approved <sha>]
+"""Usage: check-plan.py <plan.md> [--all] [--approved <sha> [--owner <sha>]]
 With --all the first milestone must have tasks (--all runs the ready prefix: the milestones in plan order up to the first one without tasks),
 and a plan with a `hold` must have `integration` (what goal-brief.py --all needs). With --all, when later milestones have no tasks yet, it prints one more line
 after PLAN OK: `PLAN-NEXT <first untasked id>: <untasked ids> without tasks; --all runs <first ready>..<last ready>`.
 With --approved plan.md through its json block, delta.md, intent.md and standing.md (the owner's standing approval, optional) must equal revision <sha> (only the text after the block may differ).
+With --owner <owner sha> too, <sha> is a self-approved revision of the coordinator (a decided question): it must descend from the owner's commit, delta.md, intent.md, standing.md and the text before the json block must be unchanged, and the json block may differ only by added `allowTestEdits` paths and added `testChanges` entries whose `why` starts with `DECIDED` (every added path needs such an entry for its file).
+Notes (`PLAN NOTE`, never a failure): an existing test file (under test/, tests/, __tests__/, e2e/, or named *.test.* / *.spec.*) that references a task's file (its path or basename, `git grep` over tracked files) and is in no task's `files` or `allowTestEdits`. E2e flow specs often have no such link, so the note cannot catch every test that asserts old behaviour.
 Validates the first fenced block with info string `json factory`, delta.md and intent.md next to it
 (intent ids are list items `- outcome-1: ...` / `- constraint-1: ...`; every delta requirement line `- req-<n>: ...` cites one as `[outcome-1]`).
 Old ids (`I1`, `C1`, `<spec>/R<n>`) fail with a one-line rewrite hint. In the plan (through its json block) and in intent.md,
@@ -18,6 +20,7 @@ The plan's optional `tests` is `{related, triggers, suites}` (see plan-standard.
 `suites` a list of `{name, cmd, lock?}`; no command may switch parallelism off (`--runInBand`, `-j1`, `--maxWorkers=1` ...).
 Prints `PLAN OK <n> milestones <m> tasks` (exit 0) or one `PLAN FAIL <reason>` per problem (exit 1).
 """
+import copy
 import json
 import os
 import re
@@ -207,6 +210,60 @@ def approved_errs(plan_path, sha):
     return errs
 
 
+def _tasks(plan):
+    return {(m.get("id"), t.get("id")): t for m in plan.get("milestones", []) if isinstance(m, dict)
+            for t in (m.get("tasks") or []) if isinstance(t, dict)}
+
+
+def strip_decided(plan, owner_plan):
+    """The revision's plan minus its DECIDED additions: new `testChanges` entries whose why starts with DECIDED, and new `allowTestEdits` paths those entries cover."""
+    p = copy.deepcopy(plan)
+    old = _tasks(owner_plan)
+    for m in p.get("milestones", []):
+        for t in (m.get("tasks") or []) if isinstance(m, dict) else []:
+            o = old.get((m.get("id"), t.get("id"))) if isinstance(t, dict) else None
+            if o is None:
+                continue
+            tc = t.get("testChanges", []) if isinstance(t.get("testChanges", []), list) else []
+            decided = [e for e in tc if e not in o.get("testChanges", []) and isinstance(e, dict) and str(e.get("why", "")).startswith("DECIDED")]
+            covered = {e.get("file") for e in decided}
+            keep_tc = [e for e in tc if not any(e is d for d in decided)]
+            allow = t.get("allowTestEdits", []) if isinstance(t.get("allowTestEdits", []), list) else []
+            keep_allow = [a for a in allow if a in o.get("allowTestEdits", []) or a not in covered]
+            for key, keep in (("testChanges", keep_tc), ("allowTestEdits", keep_allow)):
+                if keep or key in o:
+                    t[key] = keep
+                else:
+                    t.pop(key, None)
+    return p
+
+
+def owner_errs(plan_path, sha, owner):
+    """A coordinator's self-approved revision <sha> of the plan the owner approved at <owner>: the only change is DECIDED test entries."""
+    d = os.path.dirname(os.path.abspath(plan_path))
+    for c in (owner, sha):
+        if subprocess.run(["git", "-C", d, "rev-parse", "--verify", "--quiet", f"{c}^{{commit}}"], capture_output=True).returncode:
+            return [f"{c} is not a commit in this repo"]
+    if subprocess.run(["git", "-C", d, "merge-base", "--is-ancestor", owner, sha], capture_output=True).returncode:
+        return [f"revision {sha} does not descend from the owner's approved {owner}"]
+    errs = []
+    for name in ("delta.md", "intent.md", "standing.md"):
+        if at_sha(os.path.join(d, name), owner) != at_sha(os.path.join(d, name), sha):
+            errs.append(f"{name} changed between the owner's approved {owner} and revision {sha}: owner approves a new revision")
+    then, now = at_sha(plan_path, owner), at_sha(plan_path, sha)
+    if then is None or now is None:
+        return errs + [f"plan.md is missing at {owner if then is None else sha}"]
+    try:
+        bt, bn = block_match(then), block_match(now)
+        if then[:bt.start()] != now[:bn.start()]:
+            errs.append(f"the text before the json block changed between {owner} and {sha}: owner approves a new revision")
+        if strip_decided(json.loads(bn.group(1)), json.loads(bt.group(1))) != json.loads(bt.group(1)):
+            errs.append(f"revision {sha} changes more than DECIDED test entries (added allowTestEdits paths and testChanges whose why starts with DECIDED): owner approves a new revision")
+    except ValueError as e:
+        errs.append(str(e))
+    return errs
+
+
 def ready_prefix(plan):
     """(ready, rest): the milestones in plan order up to, not including, the first one without tasks, and the others. The one rule `--all` runs by."""
     ms = plan.get("milestones", [])
@@ -234,7 +291,7 @@ def ready_errs(plan):
     return errs
 
 
-def validate(plan_path, approved=None, every=False):
+def validate(plan_path, approved=None, every=False, owner=None):
     """One entry point: load the block, check it, require delta.md, compare with the approved revision.
     every=True (`--all`) also requires the first milestone to have tasks and a plan with a hold to have `integration`."""
     try:
@@ -247,6 +304,7 @@ def validate(plan_path, approved=None, every=False):
         return errs, 0, 0, notes
     errs, nm, nt = check(plan)
     errs += guards_errs(plan, plan_path, notes)
+    related_notes(plan, plan_path, notes)
     head = text[:block_match(text).end()]  # the log after the block stays free text
     errs += prose_errs(head, os.path.basename(plan_path)) + task_prose_errs(head, plan)
     if every:
@@ -266,6 +324,8 @@ def validate(plan_path, approved=None, every=False):
     if approved:
         try:
             errs += approved_errs(plan_path, approved)
+            if owner:
+                errs += owner_errs(plan_path, approved, owner)
         except ValueError as e:
             errs.append(str(e))
     return errs, nm, nt, notes
@@ -393,6 +453,39 @@ def guards_errs(plan, plan_path, notes):
                 elif not covers(declared, f):
                     errs.append(f"{m['id']} guard {g}: {f} reads it but no task of {m['id']} or earlier owns it, give it to a task, defer it with a probe, or mark its surface entry `safe` with a reason")
     return errs
+
+
+def related_notes(plan, plan_path, notes):
+    """Notes only: existing tracked test files that name a task's file (its path without extension, or its basename; `index`-like names use the last two segments) and are in no task's
+    `files` or `allowTestEdits`. They may assert the old behaviour a requirement changes. Needs the plan inside a git repo; a glob or directory in `files` is skipped."""
+    d = os.path.dirname(os.path.abspath(plan_path))
+    top = subprocess.run(["git", "-C", d, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if top.returncode:
+        return
+    root = top.stdout.strip()
+    folder = os.path.relpath(os.path.realpath(d), os.path.realpath(root))
+    if folder.startswith(".."):
+        return
+    skip = [":(exclude).factory", f":(exclude){folder}"]
+    owned = set()
+    for m in plan.get("milestones", []):
+        for t in m.get("tasks") or []:
+            owned |= set(t.get("files", [])) | set(t.get("allowTestEdits", []))
+    seen = set()
+    for m in plan.get("milestones", []):
+        for t in m.get("tasks") or []:
+            for f in t.get("files", []):
+                if not isinstance(f, str) or f.endswith("/") or re.search(r"[*?\[]", f) or is_test_path(f):
+                    continue
+                segs = f.rsplit(".", 1)[0].split("/")
+                needle = "/".join(segs[-2:]) if segs[-1] in ("index", "main", "mod", "__init__") else segs[-1]
+                if len(needle) < 3:
+                    continue
+                p = subprocess.run(["git", "-C", root, "grep", "-l", "-w", "-F", "-e", needle, "--", ".", *skip], capture_output=True, text=True)
+                for g in p.stdout.split("\n"):
+                    if g and is_test_path(g) and not covers(owned, g) and (g, f) not in seen:
+                        seen.add((g, f))
+                        notes.append(f"{m.get('id')}/{t.get('id')} {f}: existing test {g} references it and no task owns it; if it asserts behaviour a requirement changes, add it to allowTestEdits with a testChanges entry, else say in the plan that it is kept")
 
 
 def may_touch_errs(m, mid):
@@ -613,13 +706,15 @@ def main():
     args = sys.argv[1:]
     every = "--all" in args
     args = [a for a in args if a != "--all"]
-    approved = None
-    if "--approved" in args and args.index("--approved") == len(args) - 2:
-        args, approved = args[:-2], args[-1]
-    if len(args) != 1:
-        print("usage: check-plan.py <plan.md> [--all] [--approved <sha>]", file=sys.stderr)
+    vals = {}
+    for flag in ("--approved", "--owner", "--approved"):  # the two may come in either order, after the plan path
+        if flag not in vals and flag in args and args.index(flag) == len(args) - 2:
+            args, vals[flag] = args[:-2], args[-1]
+    approved, owner = vals.get("--approved"), vals.get("--owner")
+    if len(args) != 1 or (owner and not approved):
+        print("usage: check-plan.py <plan.md> [--all] [--approved <sha> [--owner <sha>]]", file=sys.stderr)
         return 2
-    errs, nm, nt, notes = validate(args[0], approved, every)
+    errs, nm, nt, notes = validate(args[0], approved, every, owner)
     for n in notes:
         print(f"PLAN NOTE {n}")
     for e in errs:
