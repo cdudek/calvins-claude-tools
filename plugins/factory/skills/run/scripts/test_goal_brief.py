@@ -757,8 +757,11 @@ def test_all_skips_a_milestone_branch_merged_into_origin_target(tmp_path):
     (work / "m1.txt").write_text("m1")
     git(work, "add", "m1.txt")
     git(work, "commit", "-q", "-m", "m1")
-    git(work, "push", "-q", "origin", f"HEAD:refs/heads/milestone/{CH}-M1", "HEAD:refs/heads/integration/v1-beta")
+    git(work, "push", "-q", "origin", f"HEAD:refs/heads/milestone/{CH}-M1")
     git(work, "checkout", "-q", "-")
+    git(work, "merge", "-q", "--no-ff", "-m", "hold merge M1", f"milestone/{CH}-M1")  # the hold flow's --no-ff merge
+    git(work, "push", "-q", "origin", "HEAD:refs/heads/integration/v1-beta")
+    git(work, "reset", "-q", "--hard", sha)
     p = brief(plan, "--all", "--approved", sha)
     assert p.returncode == 0, p.stdout
     assert f"M1 (milestone/{CH}-M1 is merged into integration/v1-beta)" in p.stdout
@@ -778,3 +781,14 @@ def test_all_with_nothing_done_is_unchanged(tmp_path):
     code, out, kick = all_run(tmp_path, INTEG)
     assert code == 0 and "SKIPPED" not in out and f"on branch `milestone/{CH}-M1`" in kick.read_text()
     assert "all 3 milestones" in goal_of(out)
+
+
+def test_all_keeps_a_milestone_branch_just_cut_at_the_target_tip(tmp_path):
+    bare = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    work = tmp_path / "w"
+    plan, sha = repo(work, INTEG)
+    git(work, "remote", "add", "origin", str(bare))
+    git(work, "push", "-q", "origin", "HEAD:refs/heads/main", "HEAD:refs/heads/integration/v1-beta", f"HEAD:refs/heads/milestone/{CH}-M1")
+    p = brief(plan, "--all", "--approved", sha)
+    assert p.returncode == 0 and "SKIPPED" not in p.stdout, p.stdout

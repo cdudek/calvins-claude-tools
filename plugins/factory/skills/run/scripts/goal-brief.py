@@ -468,7 +468,9 @@ def done_why(plan_path, plan, text, m):
         return "HOLD-MERGED in the log"
     if git_out(cwd, "remote", "get-url", "origin").returncode:
         return ""
-    if git_out(cwd, "merge-base", "--is-ancestor", f"origin/{branch}", f"origin/{target(plan)}").returncode == 0:
+    tips = [git_out(cwd, "rev-parse", "-q", "--verify", f"origin/{r}").stdout.strip() for r in (branch, target(plan))]
+    # a branch at the target's tip was just cut, not merged (shortcut: a fast-forward merge reads as open until the target moves on)
+    if all(tips) and tips[0] != tips[1] and git_out(cwd, "merge-base", "--is-ancestor", *tips).returncode == 0:
         return f"{branch} is merged into {target(plan)}"
     try:
         n = subprocess.run(["gh", "pr", "list", "--head", branch, "--state", "merged", "--json", "number", "-q", "length"],

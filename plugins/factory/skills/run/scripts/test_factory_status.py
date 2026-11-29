@@ -105,6 +105,19 @@ def test_ready_when_approved_and_not_started(tmp_path, monkeypatch):
     assert c["column"] == "ready" and c["approved"] and c["needs"] is None
 
 
+def test_merged_branch_without_log_line_is_done(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path, log=f"approved: {SHA}\n")
+    git(repo, "checkout", "-q", "-b", f"milestone/{SLUG}-M1")
+    (repo / "m1.txt").write_text("m1")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "m1")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge m1", f"milestone/{SLUG}-M1")
+    c, _ = card_of(tmp_path, monkeypatch, repo)
+    assert [m["state"] for m in c["milestones"]] == ["merged", "pending"]
+    assert c["column"] == "ready"  # M1 is done, M2 is next
+
+
 def test_building_by_recent_state_file_and_current(tmp_path, monkeypatch):
     repo = make_repo(tmp_path, log=f"approved: {SHA}\n### 2026-11-28 10:00 M1\nState: SHIPPED\n")
     wt = add_worktree(repo, f"milestone/{SLUG}-M2")
