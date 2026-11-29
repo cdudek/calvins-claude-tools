@@ -278,6 +278,24 @@ def log_records(log, ids):
     return out
 
 
+def merged_into_target(repo, change, plan, mid):
+    """True when milestone/<change>-<mid> is an ancestor of the plan's target (integration, else base), by local refs only: origin/ first, then local. Never raises."""
+    target = plan.get("integration") or plan.get("base")
+    if not isinstance(target, str) or not target:
+        return False
+    branch = f"milestone/{change}-{mid}"
+    for pre in ("origin/", ""):
+        if run(["git", "-C", str(repo), "rev-parse", "--verify", "-q", f"{pre}{branch}"], None, 3) is None or run(["git", "-C", str(repo), "rev-parse", "--verify", "-q", f"{pre}{target}"], None, 3) is None:
+            continue
+        try:
+            tips = [run(["git", "-C", str(repo), "rev-parse", f"{pre}{x}"], None, 3) for x in (branch, target)]
+            # a branch still at the target's tip was just cut, not merged (shortcut: a fast-forward merge reads as not merged until the target moves on)
+            return tips[0] != tips[1] and subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", f"{pre}{branch}", f"{pre}{target}"], capture_output=True, timeout=5).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+    return False
+
+
 def fmt_age(secs):
     m = max(int(secs // 60), 0)
     return f"{m}m" if m < 60 else f"{m // 60}h{m % 60:02d}m"
@@ -381,6 +399,12 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
                 logstate[mid] = ("building", "", at)
         else:
             logstate[mid] = (st, note, at)
+    for mid in ids:  # an older run merged without HOLD-MERGED lines: git knows; stop at the first milestone that is not merged
+        if (logstate.get(mid) or ("",))[0] in ("shipped", "merged", "hold"):
+            continue
+        if not merged_into_target(repo, str(plan.get("change") or slug), plan, mid):
+            break
+        logstate[mid] = ("merged", "", None)
     am = re.search(r"\bapproved:\s*`?([0-9a-f]{7,40})", log, re.I)
     card["approved"] = bool(am)
     if am:
