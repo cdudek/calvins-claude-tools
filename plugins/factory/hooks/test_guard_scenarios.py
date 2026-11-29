@@ -92,7 +92,9 @@ def test_eval_mode_main_session_may_dispatch_the_verifier_only():
         p = subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps(event), capture_output=True, text=True, env=env)
         return json.loads(p.stdout) if p.stdout.strip() else None
     prompt = "read ~/.factory/scenarios/repo/s and verify"
-    assert go({"tool_name": "Agent", "tool_input": {"subagent_type": "factory:verifier", "prompt": prompt}}) is None
+    out = go({"tool_name": "Agent", "tool_input": {"subagent_type": "factory:verifier", "prompt": prompt}})
+    assert out["hookSpecificOutput"]["permissionDecision"] == "allow"  # allowed, and pinned to the foreground
+    assert out["hookSpecificOutput"]["updatedInput"]["run_in_background"] is False
     for sub in ("factory:builder", "verifier"):  # a bare alias could name another plugin's agent
         assert denied(go({"tool_name": "Agent", "tool_input": {"subagent_type": sub, "prompt": prompt}})), sub
     assert denied(go({"tool_name": "Bash", "tool_input": {"command": "cat ~/.factory/scenarios/x", "subagent_type": "verifier"}}))
@@ -100,8 +102,8 @@ def test_eval_mode_main_session_may_dispatch_the_verifier_only():
 
 def _bg(env_extra, cwd, bg):
     ti = {"subagent_type": "factory:builder", "prompt": "x"}
-    if bg:
-        ti["run_in_background"] = True
+    if bg is not None:
+        ti["run_in_background"] = bg
     env = {k: v for k, v in os.environ.items() if k != "FACTORY_EVAL"}
     p = subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps({"tool_name": "Agent", "cwd": str(cwd), "tool_input": ti}),
                        capture_output=True, text=True, env={**env, **env_extra})
@@ -120,6 +122,13 @@ def test_background_agent_denied_in_a_factory_run(tmp_path):
 
 def test_foreground_agent_allowed_in_a_factory_run(tmp_path):
     assert _bg({"FACTORY_EVAL": "1"}, tmp_path, False) is None
+
+
+def test_agent_without_the_flag_is_pinned_to_the_foreground_in_a_factory_run(tmp_path):
+    out = _bg({"FACTORY_EVAL": "1"}, tmp_path, None)["hookSpecificOutput"]
+    assert out["permissionDecision"] == "allow"
+    assert out["updatedInput"] == {"subagent_type": "factory:builder", "prompt": "x", "run_in_background": False}
+    assert _bg({}, tmp_path, None) is None  # outside a factory run nothing changes
 
 
 def test_background_agent_allowed_outside_a_factory_run(tmp_path):

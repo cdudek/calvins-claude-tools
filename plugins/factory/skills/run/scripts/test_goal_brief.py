@@ -487,7 +487,7 @@ def test_bad_plan_refused(tmp_path):
 def test_every_agent_runs_in_the_foreground(tmp_path):
     # an unattended run exits under a background agent (a beta milestone, 2026-11-25)
     code, out, kick = run(tmp_path, "M1")
-    assert code == 0 and "never with run_in_background" in kick.read_text()
+    assert code == 0 and "`run_in_background: false` on every Agent call" in kick.read_text()
 
 
 def test_sized_plan_names_model_effort_and_verifier(tmp_path):
