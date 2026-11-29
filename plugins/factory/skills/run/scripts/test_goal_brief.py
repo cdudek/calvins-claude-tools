@@ -707,3 +707,14 @@ def test_trigger_edits_hint_matches_directories_and_globs_like_integrity():
     assert gb.trigger_edits(plan, {"files": ["db/readme.md"]}) == []  # a plain file must match the glob
     assert gb.trigger_edits(plan, {"files": ["docs/"]}) == []
     assert gb.trigger_edits(plan, {"files": ["web/x/y.ts", "db/readme.md"]}) == ["web/a.test.ts"]
+
+
+def test_an_uncommitted_factory_refresh_fails_the_brief_until_it_is_committed(tmp_path):
+    plan, sha = repo(tmp_path)
+    (tmp_path / ".factory").mkdir()
+    (tmp_path / ".factory" / "check-plan.py").write_text("# refreshed by the hook\n")
+    p = brief(plan, "M1", "--approved", sha)
+    assert p.returncode == 1 and "BRIEF FAIL .factory/ has uncommitted script changes (.factory/check-plan.py)" in p.stdout, p.stdout
+    git(tmp_path, "add", ".factory")
+    git(tmp_path, "commit", "-q", "-m", "chore(factory): refresh scripts")
+    assert brief(plan, "M1", "--approved", sha).returncode == 0
