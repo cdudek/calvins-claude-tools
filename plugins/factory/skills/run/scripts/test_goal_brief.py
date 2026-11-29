@@ -800,3 +800,34 @@ def test_all_keeps_a_milestone_branch_just_cut_at_the_target_tip(tmp_path):
     git(work, "push", "-q", "origin", "HEAD:refs/heads/main", "HEAD:refs/heads/integration/v1-beta", f"HEAD:refs/heads/milestone/{CH}-M1")
     p = brief(plan, "--all", "--approved", sha)
     assert p.returncode == 0 and "SKIPPED" not in p.stdout, p.stdout
+
+
+def ux_kickoff(tmp_path, **top):
+    (tmp_path / "docs" / "ux").mkdir(parents=True)
+    (tmp_path / "docs" / "ux" / "guidelines.md").write_text("# rules\n")
+    (tmp_path / "docs" / "ux" / "sitemap.md").write_text("# sitemap\n")
+    code, out, kick = run(tmp_path, "M1", plan_text(**top))
+    assert code == 0, out
+    return kick.read_text()
+
+
+def test_ux_checks_absent_keeps_todays_brief(tmp_path):
+    code, out, kick = run(tmp_path, "M1")
+    k = kick.read_text()
+    assert code == 0 and "ux-verifier" in k and "Checks brief" not in k and "AI slop" not in k
+
+
+def test_ux_checks_brief_lists_exactly_the_enabled_checks(tmp_path):
+    k = ux_kickoff(tmp_path, uxChecks={"lawsOfUx": True, "interaction": "docs/ux/guidelines.md", "ia": True, "sitemap": "docs/ux/sitemap.md", "slop": True, "impeccable": True, "product": "docs/ux/sitemap.md"})
+    brief_text = k.split("Checks brief")[1].split("\n")[0]
+    assert "Laws of UX (all 30)" in brief_text and "interaction `docs/ux/guidelines.md`" in brief_text
+    assert "information architecture (sitemap `docs/ux/sitemap.md`)" in brief_text and "AI slop" in brief_text
+    assert "npx -y impeccable@4.12.0 detect --json" in brief_text and "product `docs/ux/sitemap.md`" in brief_text
+    assert "`check | verdict | evidence` block per optional check" in brief_text and "`gap`" in brief_text
+
+
+def test_ux_checks_all_off_and_backend_milestone(tmp_path):
+    k = ux_kickoff(tmp_path, uxChecks={})
+    assert "No optional check is on." in k
+    code, out, kick = run(tmp_path / "b", "M2", plan_text([M1, M2_RISKY, M3_OPEN], uxChecks={"slop": True}))  # backend milestone: no ux step at all
+    assert code == 0 and "Checks brief" not in kick.read_text()

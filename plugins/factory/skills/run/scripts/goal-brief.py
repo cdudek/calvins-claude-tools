@@ -214,6 +214,35 @@ def fill(block, **vals):
     return "\n".join(out)
 
 
+IMPECCABLE = "npx -y impeccable@4.12.0 detect"  # pinned: bump it together with slop-checks.md, after reading the new CLI's flags
+
+
+def ux_brief(plan):
+    """The checks brief for factory:ux-verifier. A plan without `uxChecks` keeps today's checks and adds nothing."""
+    ux = plan.get("uxChecks")
+    if ux is None:
+        return ""
+    paths = lambda *ks: ", ".join(f"{k} `{ux[k]}`" for k in ks if k in ux)
+    docs = paths("product", "design", "designSystem", "glossary")
+    on = []
+    if ux.get("lawsOfUx"):
+        on.append("Laws of UX (all 30)")
+    if "interaction" in ux:
+        on.append("interaction guidelines (" + paths("interaction", "glossary", "design", "designSystem") + "): every departure from an accepted rule is a finding, new behaviour no rule covers is a note")
+    if ux.get("ia"):
+        on.append("information architecture" + (" (" + paths("sitemap", "glossary") + ")" if "sitemap" in ux or "glossary" in ux else "")
+                  + ": every page reachable, one canonical address, labels match, depth, no dead ends or orphans, Back works, one name per place")
+    if ux.get("slop"):
+        on.append("AI slop on the screens and all user-facing copy this milestone adds (its list is in the agent's instructions)"
+                  + (f"; run `{IMPECCABLE} --json <the milestone's changed UI files>` and on the running app's URL first, paste the output as evidence: findings are fails for the builder, exit 1 is reported, not a fail" if ux.get("impeccable") else ""))
+    return ("\n   Checks brief for the ux-verifier. Always on: design fidelity, states, navigation, accessibility, copy. "
+            + ("Optional, the owner chose these at intake: " + "; ".join(on) + ". No other optional check runs. " if on else "No optional check is on. ")
+            + (f"Design documents to read where they exist: {docs}. " if docs else "")
+            + "Its report has one `check | verdict | evidence` block per optional check that is on. "
+              "A FAIL of any of them goes back to the builder of that task like a design-fidelity fail, at most 3 passes; "
+              "a finding in a file outside the milestone's tasks is a `gap` for the gap lane.")
+
+
 def section(plan, m, P, root, sha, h, preflight, record=True, every=False, run_last=None):
     """One milestone's Build, Verify and Ship, under headings of level h, from the template. P is the plan's repo-relative
     folder prefix; record=False when the milestone is cut later in a --all run, whose cut step records the target SHA."""
@@ -254,7 +283,8 @@ def section(plan, m, P, root, sha, h, preflight, record=True, every=False, run_l
     if ui:
         ui_step = (f"3. factory:ux-verifier against the design boards in `{P}design/`, which the owner approved "
                    f"at the single approval, per the factory ux-checks reference. Screenshots go to {P}evidence/{mid}/. Write the gallery to "
-                   f"{P}evidence/{mid}/gallery.md; Ship commits it with the progress entry. It is evidence, not a stop: the milestone merges like any other.")
+                   f"{P}evidence/{mid}/gallery.md; Ship commits it with the progress entry. It is evidence, not a stop: the milestone merges like any other."
+                   + ux_brief(plan))
     commit_what = ""
     if last:
         commit_what = (f"the delta, as your own commit: apply {P}delta.md to the spec files it names (this is the last milestone). "
