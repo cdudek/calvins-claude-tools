@@ -448,6 +448,16 @@ def print_run(out, g, turns, headless=False, nxt=""):
           f"--append-system-prompt-file {shlex.quote(str(out))} {shlex.quote(g)}")
 
 
+def factory_dirty(start):
+    """An uncommitted .factory/ (the SessionStart hook refreshed the scripts): later milestones are cut from the target and would
+    run the old committed copies, so the refresh must be committed on this milestone branch before the run."""
+    p = subprocess.run(["git", "-C", str(start), "status", "--porcelain", "--untracked-files=all", "--", ":/.factory"],
+                       capture_output=True, text=True)
+    files = [x[3:] for x in p.stdout.splitlines() if x.strip() and "__pycache__/" not in x]  # importing check-plan writes a cache
+    return ([f".factory/ has uncommitted script changes ({', '.join(files[:5])}): commit them on this milestone branch first: "
+             f"`git add {' '.join(files)} && git commit -m \"chore(factory): refresh scripts\"`"] if files else [])
+
+
 def main():
     args = sys.argv[1:]
     headless = "--headless" in args
@@ -474,6 +484,7 @@ def main():
         errs.append(f"no milestone {mid}")
     if not every:
         errs += [f"{x.get('id')} has no tasks: detail it in plan.md and get the plan revision approved first" for x in pick if not x.get("tasks")]
+    errs += factory_dirty(path.parent)
     g = goal(plan, pick, every) if not errs else ""
     if len(g) > GOAL_LIMIT:
         errs.append(f"goal is {len(g)} characters, the limit is {GOAL_LIMIT}")
