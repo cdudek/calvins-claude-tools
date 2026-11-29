@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { FactoryStatusBoard } from '../types/index'
+import type { FactoryStatusBoard, FactoryStatusProject } from '../types/index'
 import {
   BOARD_URL,
   ancestors,
@@ -9,13 +9,17 @@ import {
   join,
   jsonArgv,
   lineArgv,
+  overviewArgv,
   parseBoard,
   parseLine,
+  parseProjects,
   probeArgv,
 } from './status'
+import { paneLines } from './view'
 
 const PANE = 'factory-status'
 const HIDDEN_KEY = 'bandHidden'
+const OVERVIEW_TIMEOUT_MS = 20_000
 const EVERY_MS = 20_000
 const TIMEOUT_MS = 5_000
 
@@ -25,6 +29,12 @@ const board = atom(
   { plugin: 'factory-status', key: 'board' } as const,
   null as FactoryStatusBoard | null,
   { shape: 'board-1' },
+)
+
+const projects = atom(
+  { plugin: 'factory-status', key: 'projects' } as const,
+  null as FactoryStatusProject[] | null,
+  { shape: 'projects-1' },
 )
 
 const hidden = atom({ plugin: 'factory-status', key: 'hidden' } as const, false)
@@ -51,12 +61,18 @@ async function refresh($: EngineInterface, cwd?: string): Promise<void> {
     if (!dir) return
 
     const run = await $.process.run(lineArgv($.plugin.root, dir), { timeoutMs: TIMEOUT_MS })
-    if (run.exitCode !== 0) return
-    const text = parseLine(run.stdout)
-    await update($, line, () => text)
+    if (run.exitCode === 0) {
+      const text = parseLine(run.stdout)
+      await update($, line, () => text)
+    }
 
     const json = await $.process.run(jsonArgv($.plugin.root, dir), { timeoutMs: TIMEOUT_MS })
-    if (json.exitCode === 0) await update($, board, () => parseBoard(json.stdout))
+    if (json.exitCode === 0) {
+      await update($, board, () => parseBoard(json.stdout))
+      const all = parseProjects(json.stdout)
+      if (all) await update($, projects, () => all)
+    }
+    await update($, projects, cur => cur ?? [])
   } catch {
     // keep the last status
   }
@@ -86,6 +102,26 @@ async function openBoard($: EngineInterface): Promise<string> {
   }
 }
 
+/** The pane's data: the repo's change when the session is in a factory repo, else every project under ~/projects. */
+async function refreshPane($: EngineInterface): Promise<void> {
+  if (await read($, root)) return refresh($)
+  try {
+    const run = await $.process.run(overviewArgv($.plugin.root), { timeoutMs: OVERVIEW_TIMEOUT_MS })
+    const all = run.exitCode === 0 ? parseProjects(run.stdout) : null
+    await update($, projects, () => all ?? [])
+  } catch {
+    await update($, projects, cur => cur ?? [])
+  }
+}
+
+/** Opens the pane (it shows Loading… until the first read returns) and reads. */
+async function openPane($: EngineInterface, focus = false): Promise<void> {
+  await $.ui.open({ id: PANE, title: 'Factory', ...(focus ? { focus } : {}) }).catch(() => undefined)
+  await refreshPane($)
+}
+
+const closePane = ($: EngineInterface) => $.ui.close({ id: PANE }).catch(() => undefined)
+
 async function setHidden($: EngineInterface, value: boolean): Promise<void> {
   await update($, hidden, () => value)
   await $.store.set(HIDDEN_KEY, value).catch(() => undefined)
@@ -96,7 +132,7 @@ export const register: Register = on => {
     try {
       await $.command.register({
         name: 'factory-status',
-        description: 'Factory status: pane (default), web (open the board), band on|off',
+        description: 'Factory status: pane (default), close, web (open the board), band on|off',
       })
       const wasHidden = (await $.store.get(HIDDEN_KEY).catch(() => false)) === true
       await update($, hidden, () => wasHidden)
@@ -120,8 +156,11 @@ export const register: Register = on => {
       await setHidden($, second === 'off')
       return { text: second === 'off' ? 'Band hidden. /factory-status band on shows it again.' : 'Band shown.' }
     }
-    await refresh($)
-    await $.ui.open({ id: PANE, title: 'Factory' })
+    if (first === 'close') {
+      await closePane($)
+      return { text: 'Factory pane closed.' }
+    }
+    await openPane($)
     return { text: 'Factory pane opened.' }
   })
 
@@ -142,7 +181,7 @@ export const register: Register = on => {
         </Text>
         <Box flexGrow={1} width={2} />
         <Box flexDirection="row" gap={2}>
-          <Button key="pane" plain label="[pane]" onPress={() => void $.ui.open({ id: PANE, title: 'Factory', focus: true }).catch(() => undefined)} />
+          <Button key="pane" plain label="[pane]" onPress={() => void openPane($, true)} />
           <Button key="board" plain label="[board]" onPress={() => void openBoard($).then(t => $.ui.toast(t))} />
           <Button key="hide" plain dimColor label="[–]" onPress={() => void setHidden($, true).then(() => $.ui.toast('Band hidden. /factory-status band on shows it again.'))} />
         </Box>
@@ -151,25 +190,21 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
-    const b = await read($, board)
-    const l = await read($, line)
-
-    if (!b) return <Text dimColor>No factory change in this repo.</Text>
-
+    const { Box, Text, Button } = $.ui.resolve(e)
+    const rows = paneLines(await read($, projects), (await read($, root)) !== '', Date.now(), e.props.bodyColumns)
+    const draw = (l: (typeof rows)[number]) => (
+      <Text wrap={l.wrap ? 'wrap' : 'truncate-end'} bold={l.bold} dimColor={l.dim} color={l.color}>
+        {l.text}
+      </Text>
+    )
     return (
       <Box flexDirection="column">
-        <Text bold>{b.change}{b.title ? ` · ${b.title}` : ''} [{b.column}]</Text>
-        {l && <Text>{l}</Text>}
-        {b.needs && <Text color="yellow">Needs you: {b.needs}{b.where ? ` (${b.where})` : ''}</Text>}
-        <Text bold>Milestones</Text>
-        {b.milestones.map(m => (
-          <Text>{m.id} {m.state}</Text>
-        ))}
-        {b.tasks.length > 0 && <Text bold>Tasks</Text>}
-        {b.tasks.map(t => (
-          <Text>{t.id} {t.state}</Text>
-        ))}
+        <Box flexDirection="row" alignItems="center">
+          {draw(rows[0]!)}
+          <Box flexGrow={1} width={2} />
+          <Button key="close" plain label="[close]" onPress={() => void closePane($)} />
+        </Box>
+        {rows.slice(1).map(draw)}
       </Box>
     )
   })
