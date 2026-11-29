@@ -25,7 +25,7 @@ How state is read (the log is free text, so these are the rules, most conservati
   The freshest copy of plan.md (main checkout or a milestone worktree) wins, older copies fill the gaps.
 - building: the milestone's state file changed in the last 15 minutes, or an unmerged task worktree (branch <slug>-<M>-<T>) of the current milestone exists.
   A task is done when the state file records it merged (or empty) or its `factory-merge: <branch>` commit is on the milestone branch. `since` is when the state file was created (else last changed).
-- board lines (QUESTION, ANSWERED, VERIFY, ERROR) are read one per line, each once; `[NEEDS CLARIFICATION: ...]` in delta.md is an open question.
+- board lines (QUESTION, ANSWERED, DECIDED, VERIFY, ERROR) are read one per line, each once; `[NEEDS CLARIFICATION: ...]` in delta.md is an open question.
 - gap rounds: the highest `GAP-FIX <M> round=<n>` line; the cap is the milestone's gapRounds (default 3).
 - Not read: whether an approved revision still matches the files (that needs check-plan.py --approved), a PR's merged state, deploy state.
 """
@@ -145,6 +145,7 @@ REQS = r"(req-\d+(?:[ ,]+req-\d+)*)"
 LINE_KINDS = (
     ("question", re.compile(r"QUESTION (" + MS + r") (q\d+):\s*(.+)")),
     ("answered", re.compile(r"ANSWERED (" + MS + r") (q\d+):\s*(.+)")),
+    ("decided", re.compile(r"DECIDED (" + MS + r") (q\d+):\s*(.+)")),  # the run took the recommended option itself: closed, listed as decided, never a need
     ("verify-pass", re.compile(r"VERIFY (" + MS + r") PASS ([0-9a-f]{7,40})\b")),
     ("verify-fail", re.compile(r"VERIFY (" + MS + r") FAIL ([0-9a-f]{7,40}) " + REQS + r":\s*(.+)")),
     ("error", re.compile(r"ERROR (" + MS + r"):\s*(.+)")),
@@ -265,6 +266,13 @@ def log_records(log, ids):
                     out["questions"].append({"id": g[1], "milestone": g[0], "text": g[2].strip()[:300], "at": at, "n": n})
                 elif kind == "answered":
                     out["answered"][(g[0], g[1])] = g[2].strip()[:300]
+                elif kind == "decided":
+                    out["answered"][(g[0], g[1])] = g[2].strip()[:300]
+                    q = next((x for x in out["questions"] if (x["milestone"], x["id"]) == (g[0], g[1])), None)
+                    if q:
+                        q["decided"] = True
+                    else:
+                        out["questions"].append({"id": g[1], "milestone": g[0], "text": g[2].strip()[:300], "at": at, "n": n, "decided": True})
                 elif kind == "security":
                     out["security"].append({"milestone": g[0], "result": g[3].upper(), "sha": g[2][:7], "round": int(g[1])})
                 elif kind == "verify-pass":
@@ -557,7 +565,7 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
     plain = [re.sub(r"^[-*]\s+", "", re.sub(r"[*_`]", "", ln).strip()) for ln in log.splitlines()]
     seen_ll, lines = set(), []
     for ln in plain:
-        if re.match(r"(?:GAP-FIX|VERIFY|QUESTION|ANSWERED|ERROR|HOLD-MERGED|approved:)", ln) and ln not in seen_ll:
+        if re.match(r"(?:GAP-FIX|VERIFY|QUESTION|ANSWERED|DECIDED|ERROR|HOLD-MERGED|approved:)", ln) and ln not in seen_ll:
             seen_ll.add(ln)
             lines.append(ln[:300])
     card["run"] = {"state": "running" if any_active else "stopped" if card["approved"] and card["column"] != "done" and any(s != "pending" for s in states) else "idle",
@@ -583,7 +591,7 @@ def _intent_needs(card, delta_qs, run_cmd, repo):
 
 def _questions(card, delta_qs, log_qs, answered, mstate, shipped, run_cmd, where, needs=None):
     """card["questions"] (every question, open or answered) and, in `needs`, one question need per milestone with an open one on a milestone that is not shipped."""
-    qs = [{"id": q["id"], "milestone": q["milestone"], "text": q["text"], "source": "log", "open": (q["milestone"], q["id"]) not in answered, "at": q["at"]} for q in log_qs] + delta_qs
+    qs = [{"id": q["id"], "milestone": q["milestone"], "text": q["text"], "source": "log", "open": (q["milestone"], q["id"]) not in answered, "decided": bool(q.get("decided")), "at": q["at"]} for q in log_qs] + delta_qs
     card["questions"] = qs
     if needs is None or card["column"] == "done":
         return
