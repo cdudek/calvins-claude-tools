@@ -11,7 +11,7 @@ A bug or small feature uses the same file, with `kind` and one milestone with on
 3. **Not in scope.**
 4. **Milestones:** in layer order, one PR each.
    - Each has an observable result, a validation command with its expected output, and a recovery path: revert, or a forward fix migration where the repo's policy is forward-only. A down-migration only where the repo allows them.
-   - Tasks, requirement ids per task, owned files and what runs in parallel are detailed for every milestone you will run. A milestone you will run later, after a separate approval, gets one line. `--all` needs every milestone detailed.
+   - Tasks, requirement ids per task, owned files and what runs in parallel are detailed for every milestone you will run. A milestone you will run later, after a separate approval, gets one line. `--all` runs the milestones detailed so far, up to the first one without tasks; the rest wait for their own approval.
 5. **Risks:** what would hit a user or data, and how we would notice. Name the riskiest step. Name the options rejected and why. The plan review checks both.
 6. **Owner decisions:** each with a recommendation.
 7. **Turns:** goal turns per milestone session, plus the critical path.

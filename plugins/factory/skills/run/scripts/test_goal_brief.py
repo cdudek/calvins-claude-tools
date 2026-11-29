@@ -317,9 +317,9 @@ def test_all_without_integration_ends_on_the_last_milestone_pr(tmp_path):
     assert code == 0 and "all 3 milestones of 2026-11-24-saved-searches are merged into main" in goal and "Release:" not in kick.read_text()
 
 
-def test_all_needs_every_milestone_detailed_and_no_hold(tmp_path):
-    code, out, kick = run(tmp_path / "a", "--all")
-    assert code == 1 and "BRIEF FAIL M2 has no tasks" in out and "BRIEF FAIL M3 has no tasks" in out and not kick.exists()
+def test_all_needs_the_first_milestone_detailed_and_no_hold_without_integration(tmp_path):
+    code, out, kick = run(tmp_path / "a", "--all", plan_text([M2_OPEN, M3_OPEN]))
+    assert code == 1 and "BRIEF FAIL M2 has no tasks: nothing is ready" in out and not kick.exists()
     assert out.count("M2 has no tasks") == 1  # one source: check_plan.validate(..., every=True)
     code, out, kick = run(tmp_path / "b", "--all", plan_text(FULL, hold="owner restores billing"))
     assert code == 1 and "BRIEF FAIL --all cannot run with a hold and no `integration`" in out and not kick.exists()
@@ -420,6 +420,46 @@ def test_run_command_quotes_goal_and_kickoff_path(tmp_path):
     assert words[-1] == goal_of(out) and "owner's \"billing\" $HOME" in words[-1]
     assert words[words.index("--append-system-prompt-file") + 1] == str(kick)
     assert kick.exists() and " " in str(kick)
+
+
+M2_PART = {**M2, "covers": [R1], "tasks": [{**M2["tasks"][0], "covers": [R1]}]}
+M3_LATER = {**M3_OPEN, "covers": [R3]}
+PARTIAL = [M1, M2_PART, M3_LATER]  # M1, M2 ready; M3 has no tasks; req-3 is only M3's
+
+
+def test_all_on_a_partial_plan_runs_only_the_ready_milestones(tmp_path):
+    code, out, kick = run(tmp_path, "--all", plan_text(PARTIAL), headless=True)
+    goal, k = goal_of(out), kick.read_text()
+    assert code == 0 and kick.name == "kickoff-all.md"
+    assert "milestones M1 to M2 of 2026-11-24-saved-searches are merged into main" in goal and "all 3 milestones" not in goal
+    assert "req-1, req-2 on each milestone" in goal and "req-3" not in goal
+    assert "after 24 turns" in goal  # goalTurns x 2 ready milestones
+    assert "milestones M1 to M2" in k.splitlines()[0] and "every ready milestone in order (M1, M2)" in k
+    assert "## Milestone M1" in k and "## Milestone M2" in k and "## Milestone M3" not in k
+    assert "apply changes/" not in k and "plan.md" in k and "the delta, as your own commit" not in k  # M2 is not the plan's last milestone
+    assert "-#-#- PLAN-NEXT -#-#-\nPLAN-NEXT M3: M3 without tasks\n" in out
+    assert "append `PLAN-NEXT M3: M3 without tasks` to the progress log in plan.md" in k and "Never start a milestone without tasks" in k
+    assert "--max-turns 380 " in out and turns_of(out) == "380"  # M1 260 (UI, 3 tasks) + M2 120 (1 task, backend)
+
+
+def test_partial_plan_with_integration_opens_no_release_pr(tmp_path):
+    code, out, kick = run(tmp_path, "--all", plan_text(PARTIAL, integration="integ"))
+    goal, k = goal_of(out), kick.read_text()
+    assert code == 0 and "milestones M1 to M2 of 2026-11-24-saved-searches are merged into integ" in goal and "release PR" not in goal
+    assert "Release:" not in k and "PLAN-NEXT M3: M3 without tasks" in k
+
+
+def test_partial_plan_with_a_hold_ends_hold_after_the_last_ready_milestone(tmp_path):
+    code, out, kick = run(tmp_path, "--all", plan_text(PARTIAL, integration="integ", hold="owner restores billing"))
+    k = kick.read_text()
+    assert code == 0 and "branches milestone/2026-11-24-saved-searches-M1, milestone/2026-11-24-saved-searches-M2" in goal_of(out)
+    assert k.count("This was the last milestone: end HOLD.") == 1 and "which now holds M1" in k
+
+
+def test_full_plan_has_no_plan_next(tmp_path):
+    code, out, kick = run(tmp_path, "--all", plan_text(FULL))
+    assert code == 0 and "PLAN-NEXT" not in out and "PLAN-NEXT" not in kick.read_text()
+    assert "all 3 milestones of 2026-11-24-saved-searches" in goal_of(out)
 
 
 def test_undetailed_milestone_refused(tmp_path):

@@ -12,16 +12,18 @@ A lit factory. The person approves intent, requirements, plan and design boards 
 One command, `/factory:run`. The slug starts with the date: `2026-11-24-saved-searches`. Branches, worktrees and folders all use it. If an argument is missing, ask once.
 - `/factory:run <slug> <one-line intent>`: a new change. Stations 0 to 2: intake, grill, write, plan, approve.
 - `/factory:run <slug>`: continue a change, by the same person or another. Read `changes/<slug>/` and the plan's progress log. Reconcile with git and PR state: the merge SHA and PR state come from `gh pr view <n> --json state,mergeCommit` or git, never from the log. Then do the next step only:
-  1. `intent.md`, `delta.md` or `plan.md` missing or still open: continue the grill (station 1).
-  2. All written but not approved, or changed since the approved SHA: ask for the approval (station 2).
-  3. Otherwise launch the first unmet milestone (station 3).
+  First run `python3 .factory/check-plan.py changes/<slug>/plan.md --all --approved <sha>` and tell the owner its result in one line ("M3b to M6d ready, M7 to M13 without tasks") before anything else. Route on its output, not on reading the plan:
+  1. Files missing or open (`PLAN FAIL` on intent, delta or plan content, or `[NEEDS CLARIFICATION`): continue the grill (station 1).
+  2. Not approved, or changed since the approved SHA: ask for the approval (station 2).
+  3. Ready milestones not shipped yet: cut and print the `--all` run command (station 3). Do not grill.
+  4. Every ready milestone shipped and a `PLAN-NEXT` milestone remains: plan only that milestone's tasks (`references/plan-standard.md`; grill only for a decision the plan and delta leave open), get the revision approved, then run.
 - Auth failure, exhausted credit or context overflow clears a goal: `/factory:run <slug>` starts a new one from the progress log.
 
 ## The process, for every size
 1. **Grill.** Rounds of at most 5 numbered questions, each with a recommended answer, until no decision is open. Subagents look up facts. Method and question tree: `references/grilling.md` (or `mattpocock-skills:grilling` when installed).
 2. **Write.** `intent.md`, `delta.md`, the holdout scenarios and `plan.md`. A bug or small feature is a plan with `kind` and one milestone with one task, from `references/plan-small-template.md`.
 3. **Approve once.** The person approves all of it together. The approval is the commit SHA at that moment.
-4. **Run one `/goal`.** The whole plan (`--all`) unless the owner names one milestone. The owner starts it: you print the command. The run stops only for BLOCKED: an owner decision, a credential, money or an irreversible act. A finding inside an approved requirement goes to the gap lane.
+4. **Run one `/goal`.** Every ready milestone (`--all`: up to the first without tasks) unless the owner names one milestone. The owner starts it: you print the command. The run stops only for BLOCKED: an owner decision, a credential, money or an irreversible act. A finding inside an approved requirement goes to the gap lane.
 5. **Learn.** A BLOCKED that grilling could have prevented becomes a new question in `references/grilling.md`.
 
 ## Who uses it
@@ -102,8 +104,8 @@ One approval, one SHA. The person sees four short things: intent, requirements, 
 
 ## Scripts
 Run from `<repo>/.factory/`, where the SessionStart hook keeps them equal to the plugin's copies:
-- `check-plan.py <plan.md> [--all] [--approved <sha>]`: validates the plan, delta and intent, and that the approved files did not change (only appended progress entries may differ).
-- `goal-brief.py <plan.md> <M> --approved <sha>` or `<plan.md> --all --approved <sha>`: kickoff file (from `kickoff.md`), `/goal` line, run command. The plan path is repo-relative.
+- `check-plan.py <plan.md> [--all] [--approved <sha>]`: validates the plan, delta and intent, and that the approved files did not change (only appended progress entries may differ). With `--all` it also prints `PLAN-NEXT ...` when later milestones have no tasks.
+- `goal-brief.py <plan.md> <M> --approved <sha>` or `<plan.md> --all --approved <sha>` (the ready milestones): kickoff file (from `kickoff.md`), `/goal` line, run command. The plan path is repo-relative.
 - `task-step.py target|start|pin|finish|gate|status <plan.md> <M> [<T>] --approved <sha>`: the coordinator's per-task mechanics; reads the approved plan and derives checked commits from git.
 - `test-integrity.sh <worktree> <base-ref> [plan.md [--task <id> | --milestone <id>] [flags]]`: touched tests, paths outside the task (plus the logged gap rounds inside `mayTouch`), CI, `.github/`, `.factory/`, plan, baselines, spec, skips and added lint suppressions, and for every existing test a task may edit, anything but add-only changes (no test block removed, no fewer assertions, no new skip, no looser matcher, no longer timeout). The flags are in its header.
   Flags are documented in its header.

@@ -3,14 +3,16 @@
        goal-brief.py <plan.md> --all --approved <sha> [--headless]
 Run inside the milestone worktree (branch milestone/<slug>-<M>, cut from a base that already holds the
 merged plan PR). Turns the approved plan into the run briefing for one milestone, or with --all for every
-milestone in order (every milestone must already have tasks; a `hold` needs `integration`: each milestone is merged into it).
+ready milestone in order (check_plan.ready_prefix: up to the first milestone without tasks; a `hold` needs `integration`: each milestone is merged into it).
+When the ready prefix is not the whole plan, the kickoff tells the coordinator to append `PLAN-NEXT <id>: <ids> without tasks` to the progress log after the last
+ready milestone, and a `-#-#- PLAN-NEXT -#-#-` section prints that line; no release PR opens, the run never starts an untasked milestone.
 Writes kickoff-<M>.md (kickoff-all.md) next to plan.md, then prints three sections:
   -#-#- KICKOFF FILE -#-#-   path of the kickoff written
   -#-#- GOAL -#-#-           the /goal line (checked against the 4,000-character limit)
   -#-#- RUN -#-#-            the one command the owner pastes in a terminal at this worktree (interactive, no --max-turns);
                              --headless prints the old `claude -p ... --max-turns N` command instead (the eval harness only)
 Exit 1 with `BRIEF FAIL <reason>` if the plan fails check_plan.validate (which also fails a plan, delta.md or
-intent.md or standing.md that changed since <sha>, the commit the owner approved; with --all it also needs every milestone
+intent.md or standing.md that changed since <sha>, the commit the owner approved; with --all it also needs the first milestone
 detailed and, with a hold, `integration`) or the milestone is not detailed.
 If changes/<slug>/standing.md exists in the approved commit, the kickoff carries it verbatim as `## Standing approval (owner)`.
 The kickoff's fixed prose lives in ../templates/kickoff.md (blocks `@@ name`, {{key}} placeholders); this script fills it and
@@ -212,14 +214,15 @@ def fill(block, **vals):
     return "\n".join(out)
 
 
-def section(plan, m, P, root, sha, h, preflight, record=True, every=False):
+def section(plan, m, P, root, sha, h, preflight, record=True, every=False, run_last=None):
     """One milestone's Build, Verify and Ship, under headings of level h, from the template. P is the plan's repo-relative
     folder prefix; record=False when the milestone is cut later in a --all run, whose cut step records the target SHA."""
     change, mid, ui = plan["change"], m["id"], m["layer"] in UI_LAYERS
     branch = f"milestone/{change}-{mid}"
     tgt = target(plan)
     hold, bug = plan.get("hold"), plan.get("kind") == "bug"
-    last = mid == plan["milestones"][-1]["id"]
+    last = mid == plan["milestones"][-1]["id"]  # the plan's last milestone: applies the delta, opens the release PR
+    run_last = last if run_last is None else mid == run_last  # the run's last milestone: ends the hold
     ui_step = ""
     review = ""
     if risky(m):
@@ -260,7 +263,7 @@ def section(plan, m, P, root, sha, h, preflight, record=True, every=False):
     commit_what += "the gallery and " if ui else ""
     if hold and every:
         ship_tail = fill(template_blocks()["hold_merge"], hold=hold, branch=branch, tgt=tgt, mid=mid,
-                         after="This was the last milestone: end HOLD." if last else f"The next milestone is cut from `{tgt}`, which now holds {mid}.")
+                         after="This was the last milestone: end HOLD." if run_last else f"The next milestone is cut from `{tgt}`, which now holds {mid}.")
     elif hold:
         ship_tail = (f"4. Open no PR and merge nothing: the owner action `{hold}` comes first. Then push `{branch}` once, which is the <final SHA>, "
                      "and print the pushed SHA with the verifier PASS for that SHA.")
@@ -286,6 +289,19 @@ def section(plan, m, P, root, sha, h, preflight, record=True, every=False):
         commit_what=commit_what, verifier_tier=verifier_tier(m), ship_tail=ship_tail)
 
 
+def span(plan, ms):
+    """What a --all run covers: `all N milestones` for the whole plan, else `milestones M1 to M6d` (one milestone: `milestone M1`)."""
+    if len(ms) == len(plan["milestones"]):
+        return f"all {len(ms)} milestones"
+    return f"milestone {ms[0]['id']}" if len(ms) == 1 else f"milestones {ms[0]['id']} to {ms[-1]['id']}"
+
+
+def next_log_line(plan):
+    """The progress-log line a partial run ends with, `PLAN-NEXT <id>: <ids> without tasks`, or "" when every milestone is ready."""
+    todo = check_plan.untasked(plan)
+    return f"PLAN-NEXT {todo[0]}: {', '.join(todo)} without tasks" if todo and check_plan.ready_prefix(plan)[0] else ""
+
+
 def kickoff(plan, ms, plan_path, root, sha, every=False):
     """The kickoff for the milestones in ms (one, or all in order), filled into skills/run/templates/kickoff.md."""
     change, P, tgt = plan["change"], repo_prefix(plan_path), target(plan)
@@ -293,37 +309,41 @@ def kickoff(plan, ms, plan_path, root, sha, every=False):
     first = f"milestone/{change}-{ms[0]['id']}"
     pre = ([f"First run every preflight command and paste each output: {', '.join(f'`{c}`' for c in plan['preflight'])}. "
             "Any failure ends `BLOCKED: <tool or credential> missing: <exact fix>`."] if plan.get("preflight") else [])
-    scope = (f"every milestone in order ({', '.join(x['id'] for x in ms)}), starting from this worktree on branch `{first}`" if every
+    scope = (f"{'every ready milestone' if len(ms) < len(plan['milestones']) else 'every milestone'} in order ({', '.join(x['id'] for x in ms)}), starting from this worktree on branch `{first}`" if every
              else f"milestone {ms[0]['id']} only, from this worktree on branch `{first}`")
     h = "###" if every else "##"
     stand = check_plan.at_sha(plan_path.parent / "standing.md", sha)  # the approved commit, never the working file
     blocks, secs = template_blocks(), []
     for i, x in enumerate(ms):
         head = f"## Milestone {x['id']} ({x['layer']}), branch `milestone/{change}-{x['id']}`\n" if every else ""
-        secs.append(head + section(plan, x, P, root, sha, h, [] if every else pre, record=i == 0, every=every))
+        secs.append(head + section(plan, x, P, root, sha, h, [] if every else pre, record=i == 0, every=every, run_last=ms[-1]["id"]))
     return fill(
-        blocks["top"], title=f"{change}, " + (f"all {len(ms)} milestones" if every else f"milestone {ms[0]['id']} ({ms[0]['layer']})"),
+        blocks["top"], title=f"{change}, " + (span(plan, ms) if every else f"milestone {ms[0]['id']} ({ms[0]['layer']})"),
         change=change, scope=scope, tgt=tgt, P=P, sha=sha,
         standing=f"## Standing approval (owner)\n\n{stand.strip()}" if stand and stand.strip() else "",
         all_start=fill(blocks["all_start"], P=P, sha=sha, tgt=tgt, change=change, preflight="\n".join(pre),
-                       hold_note="A `HOLD-MERGED <M> <sha>` line in the progress log means that milestone is verified, pushed and merged into `" + tgt + "`: skip it." if hold else "") if every else "",
+                       hold_note="A `HOLD-MERGED <M> <sha>` line in the progress log means that milestone is verified, pushed and merged into `" + tgt + "`: skip it." if hold else "",
+                       next_note=(f"Only {', '.join(x['id'] for x in ms)} have tasks. After {ms[-1]['id']}, the last of them, is done, append `{log}` to the progress log in plan.md, "
+                                  f"commit it with {ms[-1]['id']}'s last progress entry, and end with the normal end state. Never start a milestone without tasks.") if (log := next_log_line(plan)) else "") if every else "",
         milestones="\n\n".join(secs), end_state="HOLD" if hold else "SHIPPED",
         hold_stop=(f"HOLD: {hold}. Only once " + ("each milestone's pushed SHA and verifier PASS for that SHA are in the transcript and the last is merged into `" + tgt + "`."
                    if every else "the pushed SHA and the verifier PASS for that SHA are in the transcript.")) if hold else "") + "\n"
 
 
-def goal(plan, m, every=False):
-    ms = plan["milestones"]
-    final = ms[-1] if every else m
-    ui = any(x["layer"] in UI_LAYERS for x in (ms if every else [m]))
+def goal(plan, pick, every=False):
+    """pick: the milestones the run covers (one, or with --all the ready prefix, in plan order)."""
+    ms, m = pick, pick[0]
+    whole = len(ms) == len(plan["milestones"])
+    ui = any(x["layer"] in UI_LAYERS for x in ms)
     extra = ", and the UX verdict" if ui else ""
-    ids = ", ".join(map(str, plan["requirements"] if every else m["covers"]))
+    reqs = plan["requirements"] if whole else list(dict.fromkeys(r for x in ms for r in x["covers"]))
+    ids = ", ".join(map(str, reqs if every else m["covers"]))
     # the verifier PASS belongs to the milestone branch's pushed SHA, never to the release PR's head
     ids += " on each milestone branch's pushed SHA" if every else f" on the pushed SHA of branch milestone/{plan['change']}-{m['id']}"
     tgt, base, integ, hold = target(plan), plan["base"], plan.get("integration"), plan.get("hold")
-    what = f"all {len(ms)} milestones of {plan['change']}" if every else f"milestone {m['id']} of {plan['change']}"
-    be = "are" if every else "is"
-    if integ and final["id"] == ms[-1]["id"]:
+    what = f"{span(plan, ms) if every else 'milestone ' + m['id']} of {plan['change']}"
+    be = "are" if every and (whole or len(ms) > 1) else "is"
+    if integ and ms[-1]["id"] == plan["milestones"][-1]["id"]:  # the release PR only follows the plan's last milestone
         rel = f"the release PR from {integ} into {base}"
         if needs_human(plan):
             done = (f"{what} {be} built and {rel} is ready for the owner: the transcript shows the PR number, its required CI conclusion, and "
@@ -408,9 +428,12 @@ def preflight_integration(plan_path, plan, sha):
     return True, f"created {integ} on origin from {sha}"
 
 
-def print_run(out, g, turns, headless=False):
+def print_run(out, g, turns, headless=False, nxt=""):
     print("-#-#- KICKOFF FILE -#-#-")
     print(out)
+    if nxt:
+        print("-#-#- PLAN-NEXT -#-#-")
+        print(nxt)
     print("-#-#- GOAL -#-#-")
     print(g)
     print("-#-#- RUN -#-#-")
@@ -446,12 +469,12 @@ def main():
     every = mid == "--all"
     errs = check_plan.validate(path, sha, every)[0]  # --all: every milestone detailed, no hold
     mss = plan.get("milestones", [])
-    pick = mss if every else [x for x in mss if x.get("id") == mid]
-    if not pick:
+    pick = check_plan.ready_prefix(plan)[0] if every else [x for x in mss if x.get("id") == mid]
+    if not pick and not every:
         errs.append(f"no milestone {mid}")
     if not every:
         errs += [f"{x.get('id')} has no tasks: detail it in plan.md and get the plan revision approved first" for x in pick if not x.get("tasks")]
-    g =goal(plan, pick[0], every) if not errs else ""
+    g = goal(plan, pick, every) if not errs else ""
     if len(g) > GOAL_LIMIT:
         errs.append(f"goal is {len(g)} characters, the limit is {GOAL_LIMIT}")
     if errs:
@@ -467,7 +490,7 @@ def main():
             print(f"-#-#- PREFLIGHT -#-#-\n{msg}")
     out = path.parent / f"kickoff-{'all' if every else mid}.md"
     out.write_text(kickoff(plan, pick, path, root, sha, every), encoding="utf-8")
-    print_run(out, g, sum(max_turns(x) for x in pick), headless)
+    print_run(out, g, sum(max_turns(x) for x in pick), headless, next_log_line(plan) if every else "")
     return 0
 
 
