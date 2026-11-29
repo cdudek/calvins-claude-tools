@@ -16,7 +16,7 @@ One command, `/factory:run`. The slug starts with the date: `2026-11-24-saved-se
   1. Files missing or open (`PLAN FAIL` on intent, delta or plan content, or `[NEEDS CLARIFICATION`): continue the grill (station 1).
   2. Not approved, or changed since the approved SHA: ask for the approval (station 2).
   3. Ready milestones not shipped yet: cut and print the `--all` run command (station 3). Do not grill.
-  4. Every ready milestone shipped and a `PLAN-NEXT` milestone remains: plan only that milestone's tasks (`references/plan-standard.md`; grill only for a decision the plan and delta leave open), get the revision approved, then run.
+  4. Every ready milestone shipped and a `PLAN-NEXT` milestone remains: plan only that milestone's tasks (`references/plan-standard.md`; grill only for a decision the plan and delta leave open), get the revision approved (station 2, in plannotator when the plan's `approval` says so), then run.
 - Auth failure, exhausted credit or context overflow clears a goal: `/factory:run <slug>` starts a new one from the progress log.
 
 ## The process, for every size
@@ -39,7 +39,7 @@ Layout, spec lifecycle, ADRs and the one-time rename of old repos: `references/f
 ## Stations
 
 ### 0. Intake
-Ask what the person brings and size it. Check the merge gate, the fast commands and, in repos where Actions minutes cost money, set `integration`. For a UI change ask once, after detecting what the repo has: which optional UX checks to run (Laws of UX, interaction rules, information architecture, AI slop), whether to use Impeccable and plannotator (both recommended, set up only on a yes), and which design documents exist (design system, `design.md`, `product.md`, `interaction.md`, glossary); the planner drafts a missing glossary. The plugin's scripts reach `.factory/` by a SessionStart hook; nobody copies them by hand. Detail: `references/intake.md`.
+Ask what the person brings and size it. Check the merge gate, the fast commands and, in repos where Actions minutes cost money, set `integration`. For a UI change ask once, after detecting what the repo has: which optional UX checks to run (Laws of UX, interaction rules, information architecture, AI slop), whether to use Impeccable (recommended, set up only on a yes), and which design documents exist (design system, `design.md`, `product.md`, `interaction.md`, glossary); the planner drafts a missing glossary. For every change, UI or not, ask once per repo where the owner approves: plannotator (recommended, installed only on a yes) or chat. The plugin's scripts reach `.factory/` by a SessionStart hook; nobody copies them by hand. Detail: `references/intake.md`.
 
 ### 1. Grill and spec
 - Grill per `references/grilling.md`. The tree covers test edits, who can see what, deferrals with probes, merge and production gate, holds, design boards and preflight tools.
@@ -59,7 +59,7 @@ Ask what the person brings and size it. Check the merge gate, the fast commands 
   - Elsewhere a plan PR on `plan/<slug>` holds them.
 - Check every new ADR number is unused on the base.
 - **The approval.** The person approves intent, delta, plan and boards together.
-  - With `"approval": "plannotator"` and `command -v plannotator` succeeding, write `changes/<slug>/approve.md` (`references/approval-brief.md`) and open it with `plannotator annotate changes/<slug>/approve.md --gate`. Approve there is the owner's approval; annotations go into the plan, then a new brief and a new round. Without the CLI, say so in one line and ask in chat.
+  - With `"approval": "plannotator"` and `command -v plannotator` succeeding, write `changes/<slug>/approve.md` (`references/approval-brief.md`) and open it with `plannotator annotate changes/<slug>/approve.md --gate`. Approve there is the owner's approval; annotations go into the plan, then a new brief and a new round. Never ask for this approval in chat as well. The same holds for every later approval of the change: a revision, a `PLAN-NEXT` milestone, a scope change after BLOCKED. Without the CLI, or when the call fails, say so in one line and ask in chat.
   - Set new ADRs to `accepted` first, so milestone 1 carries the exact approved blobs.
   - Commit, then record the SHA (`git rev-parse HEAD`) as `approved: <sha>` in the plan's first progress entry.
   - Changed scope later means a new revision and a new approval.

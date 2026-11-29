@@ -15,7 +15,7 @@ Use `mattpocock-skills:grilling` when it is installed. Otherwise use this method
 - Nothing may stay as `[NEEDS CLARIFICATION]`. A question the person cannot answer yet is resolved before approval.
 
 ## Asked once per repo
-The intake question about UX checks, design documents, Impeccable and the approval surface is asked once per repo. A later change finds the newest earlier plan in `changes/` (by the date in the slug), proposes its `uxChecks` and `approval` as the recommended answer, and asks again only when the owner changes them or a named file is gone.
+The intake question about UX checks, design documents, Impeccable and the approval surface is asked once per repo. A later change finds the newest earlier plan in `changes/` (by the date in the slug), proposes its `uxChecks` and `approval` as the recommended answer, and asks again only when the owner changes them or a named file is gone. An earlier plan without `approval` never answered that question: ask it.
 
 ## The tree
 Walk every branch. Skip one only when a subagent shows it does not apply.
