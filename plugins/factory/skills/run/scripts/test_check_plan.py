@@ -12,9 +12,9 @@ VALID = {
     "change": "2026-11-24-search", "base": "main", "goalTurns": 12,
     "requirements": ["req-1", "req-2"],
     "milestones": [
-        {"id": "M1", "layer": "components", "covers": ["req-1"],
+        {"id": "M1", "layer": "components", "covers": ["req-1"], "decision4": "undo",
          "tasks": [{"id": "T1", "covers": ["req-1"], "files": ["a.tsx"], "check": "npm test", "needs": []}]},
-        {"id": "M2", "layer": "backend", "covers": ["req-2"],
+        {"id": "M2", "layer": "backend", "covers": ["req-2"], "decision4": "undo",
          "tasks": [{"id": "T2", "covers": ["req-2"], "files": ["b.py"], "check": "pytest", "needs": ["T1"]}]},
         {"id": "M3", "layer": "screens", "covers": []},
     ],
@@ -412,7 +412,7 @@ def test_all_runs_the_ready_prefix_and_needs_no_hold_without_integration(tmp_pat
     code, out = run(tmp_path / "a2", VALID)  # without --all no PLAN-NEXT line
     assert code == 0 and out.strip() == "PLAN OK 3 milestones 2 tasks"
     detailed = mutated(lambda p: p["milestones"][2].update(
-        covers=[], tasks=[{"id": "T3", "covers": [], "files": ["c.py"], "check": "pytest", "needs": ["T2"]}]))
+        covers=[], decision4="undo", tasks=[{"id": "T3", "covers": [], "files": ["c.py"], "check": "pytest", "needs": ["T2"]}]))
     code, out = run_all(tmp_path / "b", detailed)
     assert code == 0 and out.strip() == "PLAN OK 3 milestones 3 tasks", out
     code, out = run_all(tmp_path / "c", {**detailed, "hold": "owner restores billing"})
@@ -934,3 +934,61 @@ def test_ux_checks_reject_bad_shapes(tmp_path):
     ]):
         code, out = ux_run(tmp_path / f"d{i}", **extra)
         assert code == 1 and msg in out, (extra, out)
+
+
+def lvl(level, **decision):
+    def f(p):
+        p["milestones"][1]["decision4"] = level
+        if decision:
+            p["milestones"][1]["decision"] = decision
+    return mutated(f)
+
+
+REPAIR = {"chose": "a column", "over": ["a table"], "why": "smaller", "tiesUs": "the column name"}
+MIGRATE = {"options": [{"option": "A", "tiesUs": "x"}, {"option": "B", "tiesUs": "y"}], "affected": ["support"], "who": "Dana"}
+ANSWER = {"facts": [{"fact": "mail reaches customers", "basis": "observed"}], "open": [], "decider": "Dana"}
+
+
+def test_decision4_undo_and_unknown_level(tmp_path):
+    code, out = run(tmp_path, lvl("undo"))
+    assert code == 0, out
+    code, out = run(tmp_path / "b", lvl("maybe"))
+    assert code == 1 and "PLAN FAIL M2 decision4 must be one of undo, repair, migrate, answer" in out
+
+
+def test_decision4_repair(tmp_path):
+    code, out = run(tmp_path, lvl("repair", **REPAIR))
+    assert code == 0, out
+    code, out = run(tmp_path / "b", lvl("repair", **{**REPAIR, "tiesUs": ""}))
+    assert code == 1 and "M2 decision4 repair needs a non-empty tiesUs" in out
+    code, out = run(tmp_path / "c", lvl("repair"))
+    assert code == 1 and "needs a non-empty chose" in out and "needs over" in out
+
+
+def test_decision4_migrate(tmp_path):
+    code, out = run(tmp_path, lvl("migrate", **MIGRATE))
+    assert code == 0, out
+    one = {**MIGRATE, "options": MIGRATE["options"][:1]}
+    code, out = run(tmp_path / "b", lvl("migrate", **one))
+    assert code == 1 and "M2 decision4 migrate needs at least two options, or one plus a constraint" in out
+    code, out = run(tmp_path / "c", lvl("migrate", **one, constraint="the vendor API"))
+    assert code == 0, out
+    code, out = run(tmp_path / "d", lvl("migrate", **{**MIGRATE, "affected": [], "who": ""}))
+    assert code == 1 and "needs affected" in out and "needs who" in out
+
+
+def test_decision4_answer(tmp_path):
+    code, out = run(tmp_path, lvl("answer", **ANSWER))
+    assert code == 0, out
+    code, out = run(tmp_path / "b", lvl("answer", **{**ANSWER, "facts": [{"fact": "x", "basis": "guess"}]}))
+    assert code == 1 and "M2 decision4 answer facts must be a non-empty list" in out
+    code, out = run(tmp_path / "c", lvl("answer", **{**ANSWER, "decider": " ", "recommendation": "ship"}))
+    assert "needs decider" in out and "must not carry a recommendation" in out
+    code, out = run(tmp_path / "d", lvl("answer", **{k: v for k, v in ANSWER.items() if k != "open"}))
+    assert code == 1 and "needs open" in out
+
+
+def test_missing_decision4_is_only_a_note(tmp_path):
+    code, out = run(tmp_path, mutated(lambda p: p["milestones"][0].pop("decision4")))
+    assert code == 0 and "PLAN NOTE M1 has tasks but no decision4 level" in out
+    assert "M2 has tasks" not in out and "M3" not in out

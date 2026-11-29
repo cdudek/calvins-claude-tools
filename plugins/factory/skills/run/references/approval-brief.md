@@ -26,8 +26,9 @@ Delete `approve-result.txt` before the commit; it is never committed.
 3. **What it will not do.**
 4. **Decisions you make by approving:** each with the recommended option.
 5. **Risks:** one line each.
-6. **Size:** how long, how many milestones.
-7. Last line: "Approve, or annotate what to change." Then the link to `plan.md`.
+6. **Risk:** one line per milestone with its Decision4 level, who must change something (🟠) or who decides (🔴), and what you chose.
+7. **Size:** how long, how many milestones.
+8. Last line: "Approve, or annotate what to change." Then the link to `plan.md`.
 
 A later approval starts with **What changed since you approved**, one line per change, and keeps the other sections only where they changed.
 
@@ -51,6 +52,10 @@ A later approval starts with **What changed since you approved**, one line per c
 
 ## Risks
 - Old search links may break. We add a redirect.
+
+## Risk
+- M1 saved-search list: 🟢 Undo. A revert fixes it.
+- M2 password reset: 🟠 Migrate. The support team changes its macros. You chose option 1.
 
 ## Size
 - Two milestones, about two days.

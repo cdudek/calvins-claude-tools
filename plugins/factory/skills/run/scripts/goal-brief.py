@@ -81,9 +81,14 @@ def risky(m):
     return bool(m.get("risky") or m.get("guards"))
 
 
+def answer(plan):
+    """The first milestone at Decision4 level answer (a customer, money or a public promise is hit and it cannot be unmade), or None."""
+    return next((x for x in plan["milestones"] if x.get("decision4") == "answer"), None)
+
+
 def needs_human(plan):
-    """The release PR waits for the owner when a milestone is risky, the merge deploys, or the plan says merge: owner."""
-    return any(risky(x) for x in plan["milestones"]) or plan.get("deployOnMerge") is True or plan.get("merge") == "owner"
+    """The release PR waits for the owner when a milestone is risky or 🔴 Answer, the merge deploys, or the plan says merge: owner."""
+    return any(risky(x) for x in plan["milestones"]) or answer(plan) is not None or plan.get("deployOnMerge") is True or plan.get("merge") == "owner"
 
 
 def merge_action(plan, tgt):
@@ -103,6 +108,7 @@ def release_line(plan):
             "evidence/<M>/gallery.md and the reports. Remote CI runs on it. ")
     if needs_human(plan):
         why = ("a milestone is risky" if any(risky(x) for x in plan["milestones"])
+               else f"a milestone is 🔴 Answer ({answer(plan).get('decision', {}).get('decider', 'the owner')} decides)" if answer(plan)
                else "deployOnMerge is true" if plan.get("deployOnMerge") else "merge is owner")
         return line + (f"Do not arm auto-merge ({why}): wait for its required CI in the foreground (`gh pr checks <n> --watch`), "
                        "then end with SHIPPED, the merge-ready release PR URL and its CI conclusion.")
