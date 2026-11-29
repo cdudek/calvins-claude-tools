@@ -903,3 +903,34 @@ def test_note_for_an_unowned_test_that_names_a_task_file(tmp_path):
     f = write_plan(tmp_path / "changes" / "x", plan)
     p = subprocess.run([sys.executable, str(SCRIPT), str(f)], capture_output=True, text=True)
     assert p.returncode == 0 and "PLAN NOTE" not in p.stdout, p.stdout
+
+
+def ux_run(tmp_path, **extra):
+    """A plan under <tmp>/changes/x with docs/ux/guidelines.md in the repo root <tmp>."""
+    (tmp_path / "docs" / "ux").mkdir(parents=True)
+    (tmp_path / "docs" / "ux" / "guidelines.md").write_text("# rules\n")
+    return run(tmp_path / "changes" / "x", {**VALID, **extra})
+
+
+def test_ux_checks_and_approval_are_optional_and_validated(tmp_path):
+    assert ux_run(tmp_path / "a")[0] == 0
+    ok = {"lawsOfUx": True, "interaction": "docs/ux/guidelines.md", "ia": False, "slop": True, "impeccable": True, "design": "docs/ux/guidelines.md"}
+    assert ux_run(tmp_path / "b", uxChecks=ok, approval="plannotator")[0] == 0
+    assert ux_run(tmp_path / "c", uxChecks={}, approval="chat")[0] == 0
+
+
+def test_ux_checks_reject_bad_shapes(tmp_path):
+    for i, (extra, msg) in enumerate([
+        ({"uxChecks": {"laws": True}}, "unknown key laws"),
+        ({"uxChecks": {"slop": "yes"}}, "uxChecks.slop must be true or false"),
+        ({"uxChecks": {"interaction": "docs/ux/missing.md"}}, "does not exist in the repo"),
+        ({"uxChecks": {"interaction": "/etc/hosts"}}, "must be a repo-relative path"),
+        ({"uxChecks": {"glossary": "../x.md"}}, "must be a repo-relative path"),
+        ({"uxChecks": {"sitemap": True}}, "must be a repo-relative path"),
+        ({"uxChecks": ["slop"]}, "uxChecks must be an object"),
+        ({"uxChecks": {"impeccable": True}}, "runs inside the slop check"),
+        ({"uxChecks": {"design": "docs/ux/design.md"}}, "does not exist in the repo"),
+        ({"approval": "email"}, 'approval must be "plannotator" or "chat"'),
+    ]):
+        code, out = ux_run(tmp_path / f"d{i}", **extra)
+        assert code == 1 and msg in out, (extra, out)
