@@ -15,6 +15,38 @@ export type FactoryStatusBoard = {
   where: string
 }
 
+export type FactoryStatusNeed = { kind: string; text: string; cmd: string; where: string; since: string; milestone: string }
+
+export type FactoryStatusTask = { id: string; state: string; title: string; model: string; effort: string }
+
+export type FactoryStatusMilestone = {
+  id: string
+  title: string
+  layer: string
+  state: string
+  tasks: FactoryStatusTask[]
+  gapRound: number
+  gapRounds: number
+  verifier: { result: string; sha: string } | null
+  security: { result: string; sha: string; round: string } | null
+}
+
+/** One change as the pane shows it; '' and [] where the reader gave nothing. */
+export type FactoryStatusChange = {
+  slug: string
+  title: string
+  column: string
+  stage: string
+  milestones: FactoryStatusMilestone[]
+  /** The running milestone and its place in the plan, or null. */
+  current: { milestone: string; index: number; count: number } | null
+  needs: FactoryStatusNeed[]
+  questions: { id: string; milestone: string; text: string }[]
+  failures: { milestone: string; text: string; sha: string }[]
+}
+
+export type FactoryStatusProject = { name: string; changes: FactoryStatusChange[] }
+
 declare module 'claude-code' {
   interface PluginState {
     'factory-status': {
@@ -25,6 +57,8 @@ declare module 'claude-code' {
       /** The band is hidden ([–] button); persisted in $.store. */
       hidden: boolean
       board: Shaped<FactoryStatusBoard | null>
+      /** What the pane draws: the repo's project, or every project outside a repo; null until the first read returns. */
+      projects: Shaped<FactoryStatusProject[] | null>
     }
   }
 }
