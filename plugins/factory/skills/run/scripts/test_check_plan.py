@@ -1,4 +1,5 @@
 import copy
+import importlib.util
 import json
 import subprocess
 import sys
@@ -405,19 +406,35 @@ def run_all(tmp_path, plan):
     return p.returncode, p.stdout
 
 
-def test_all_needs_every_milestone_detailed_and_no_hold(tmp_path):
-    code, out = run_all(tmp_path / "a", VALID)  # M3 has no tasks
-    assert code == 1 and "PLAN FAIL M3 has no tasks" in out and "M1 has no tasks" not in out
+def test_all_runs_the_ready_prefix_and_needs_no_hold_without_integration(tmp_path):
+    code, out = run_all(tmp_path / "a", VALID)  # M3 has no tasks: M1..M2 are ready
+    assert code == 0 and out.splitlines() == ["PLAN OK 3 milestones 2 tasks", "PLAN-NEXT M3: M3 without tasks; --all runs M1..M2"], out
+    code, out = run(tmp_path / "a2", VALID)  # without --all no PLAN-NEXT line
+    assert code == 0 and out.strip() == "PLAN OK 3 milestones 2 tasks"
     detailed = mutated(lambda p: p["milestones"][2].update(
         covers=[], tasks=[{"id": "T3", "covers": [], "files": ["c.py"], "check": "pytest", "needs": ["T2"]}]))
     code, out = run_all(tmp_path / "b", detailed)
-    assert code == 0 and out.startswith("PLAN OK"), out
+    assert code == 0 and out.strip() == "PLAN OK 3 milestones 3 tasks", out
     code, out = run_all(tmp_path / "c", {**detailed, "hold": "owner restores billing"})
     assert code == 1 and "PLAN FAIL --all cannot run with a hold and no `integration`: M1 stops at the hold" in out
     code, out = run_all(tmp_path / "e", {**detailed, "hold": "owner restores billing", "integration": "integration/x"})
     assert code == 0 and out.startswith("PLAN OK"), out
-    code, out = run(tmp_path / "d", VALID)  # without --all an open milestone is fine
-    assert code == 0
+
+
+def test_all_fails_when_the_first_milestone_has_no_tasks(tmp_path):
+    first_open = mutated(lambda p: p["milestones"][0].pop("tasks"))
+    code, out = run_all(tmp_path / "a", first_open)
+    assert code == 1 and "PLAN FAIL M1 has no tasks: nothing is ready" in out and "PLAN OK" not in out
+
+
+def test_ready_prefix_stops_at_the_first_untasked_milestone():
+    spec = importlib.util.spec_from_file_location("check_plan", SCRIPT)
+    cp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cp)
+    plan = mutated(lambda p: p["milestones"].append({"id": "M4", "layer": "screens", "covers": [], "tasks": [{"id": "T4", "covers": [], "files": ["d.py"], "check": "x", "needs": []}]}))
+    ready, rest = cp.ready_prefix(plan)
+    assert [m["id"] for m in ready] == ["M1", "M2"] and [m["id"] for m in rest] == ["M3", "M4"]
+    assert cp.untasked(plan) == ["M3"] and cp.next_line(plan) == "PLAN-NEXT M3: M3 without tasks; --all runs M1..M2"
 
 
 def out_of(f):

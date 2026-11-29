@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Usage: check-plan.py <plan.md> [--all] [--approved <sha>]
-With --all every milestone must have tasks, and a plan with a `hold` must have `integration` (what goal-brief.py --all needs).
+With --all the first milestone must have tasks (--all runs the ready prefix: the milestones in plan order up to the first one without tasks),
+and a plan with a `hold` must have `integration` (what goal-brief.py --all needs). With --all, when later milestones have no tasks yet, it prints one more line
+after PLAN OK: `PLAN-NEXT <first untasked id>: <untasked ids> without tasks; --all runs <first ready>..<last ready>`.
 With --approved plan.md through its json block, delta.md, intent.md and standing.md (the owner's standing approval, optional) must equal revision <sha> (only the text after the block may differ).
 Validates the first fenced block with info string `json factory`, delta.md and intent.md next to it
 (intent ids are list items `- outcome-1: ...` / `- constraint-1: ...`; every delta requirement line `- req-<n>: ...` cites one as `[outcome-1]`).
@@ -205,10 +207,28 @@ def approved_errs(plan_path, sha):
     return errs
 
 
-def ready_errs(plan):
-    """What `--all` needs on top: every milestone detailed, and a hold only with `integration` (each held milestone is merged into it)."""
+def ready_prefix(plan):
+    """(ready, rest): the milestones in plan order up to, not including, the first one without tasks, and the others. The one rule `--all` runs by."""
     ms = plan.get("milestones", [])
-    errs = [f"{m.get('id')} has no tasks: detail it in plan.md and get the plan revision approved first" for m in ms if not m.get("tasks")]
+    n = next((i for i, m in enumerate(ms) if not m.get("tasks")), len(ms))
+    return ms[:n], ms[n:]
+
+
+def untasked(plan):
+    """Ids of the milestones --all will not run: the ones after the ready prefix that have no tasks."""
+    return [str(m.get("id")) for m in ready_prefix(plan)[1] if not m.get("tasks")]
+
+
+def next_line(plan):
+    """`PLAN-NEXT <first untasked id>: <untasked ids> without tasks; --all runs <first>..<last>`, or "" when nothing is left or nothing is ready."""
+    ready, todo = ready_prefix(plan)[0], untasked(plan)
+    return f"PLAN-NEXT {todo[0]}: {', '.join(todo)} without tasks; --all runs {ready[0].get('id')}..{ready[-1].get('id')}" if ready and todo else ""
+
+
+def ready_errs(plan):
+    """What `--all` needs on top: the first milestone detailed (the later ones wait, see ready_prefix), and a hold only with `integration` (each held milestone is merged into it)."""
+    ms = plan.get("milestones", [])
+    errs = [f"{ms[0].get('id')} has no tasks: nothing is ready, detail it in plan.md and get the plan revision approved first"] if ms and not ms[0].get("tasks") else []
     if plan.get("hold") and not plan.get("integration") and ms:
         errs.append(f"--all cannot run with a hold and no `integration`: {ms[0].get('id')} stops at the hold and is not merged, so the next milestone has nothing to build on. Set `integration` or drop the hold")
     return errs
@@ -216,7 +236,7 @@ def ready_errs(plan):
 
 def validate(plan_path, approved=None, every=False):
     """One entry point: load the block, check it, require delta.md, compare with the approved revision.
-    every=True (`--all`) also requires every milestone to have tasks and a plan with a hold to have `integration`."""
+    every=True (`--all`) also requires the first milestone to have tasks and a plan with a hold to have `integration`."""
     try:
         text = open(plan_path, encoding="utf-8").read()
         plan = json.loads(block_text(text))
@@ -606,6 +626,8 @@ def main():
         print(f"PLAN FAIL {e}")
     if not errs:
         print(f"PLAN OK {nm} milestones {nt} tasks")
+        if every and (nxt := next_line(load(args[0]))):
+            print(nxt)
     return 1 if errs else 0
 
 
