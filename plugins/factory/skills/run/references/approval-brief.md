@@ -1,6 +1,6 @@
 # Approval brief (`approve.md`)
 
-Written at station 2 when the plan's `approval` is `plannotator` and `command -v plannotator` succeeds. The owner reads this, not the plan. It links `plan.md` for detail. The intake questions follow the same language rules.
+Written at station 2 when the plan's `approval` is `plannotator` and `command -v plannotator` succeeds, for the first approval and for every later one (a revision, a `PLAN-NEXT` milestone, a scope change after BLOCKED). The owner reads this, not the plan. It links `plan.md` for detail. The intake questions follow the same language rules.
 
 ## Open it
 `plannotator annotate changes/<slug>/approve.md --gate` waits until the owner approves or sends feedback. Add `--json` for machine output. Never run `plannotator` without arguments: that mode expects hook JSON on stdin.
@@ -23,6 +23,8 @@ Written at station 2 when the plan's `approval` is `plannotator` and `command -v
 5. **Risks:** one line each.
 6. **Size:** how long, how many milestones.
 7. Last line: "Approve, or annotate what to change." Then the link to `plan.md`.
+
+A later approval starts with **What changed since you approved**, one line per change, and keeps the other sections only where they changed.
 
 ## Example
 ```markdown
