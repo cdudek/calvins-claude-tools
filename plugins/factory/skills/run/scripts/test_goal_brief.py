@@ -718,3 +718,10 @@ def test_an_uncommitted_factory_refresh_fails_the_brief_until_it_is_committed(tm
     git(tmp_path, "add", ".factory")
     git(tmp_path, "commit", "-q", "-m", "chore(factory): refresh scripts")
     assert brief(plan, "M1", "--approved", sha).returncode == 0
+
+
+def test_the_import_cache_in_factory_is_not_an_uncommitted_refresh(tmp_path):
+    plan, sha = repo(tmp_path)
+    (tmp_path / ".factory" / "__pycache__").mkdir(parents=True)
+    (tmp_path / ".factory" / "__pycache__" / "check-plan.cpython-311.pyc").write_bytes(b"\0")
+    assert brief(plan, "M1", "--approved", sha).returncode == 0
