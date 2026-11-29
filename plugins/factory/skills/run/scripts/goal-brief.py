@@ -86,6 +86,34 @@ def answer(plan):
     return next((x for x in plan["milestones"] if x.get("decision4") == "answer"), None)
 
 
+ICONS = {"undo": "🟢 Undo", "repair": "🟡 Repair", "migrate": "🟠 Migrate", "answer": "🔴 Answer"}
+
+
+def decision4_line(m):
+    """The one line of the milestone's PR section, from its decision record."""
+    d, lvl = m.get("decision", {}), m["decision4"]
+    join = lambda v: ", ".join(v) if isinstance(v, list) else v
+    if lvl == "repair":
+        return f"Chose {d['chose']} over {join(d['over'])}: {d['why']}."
+    if lvl == "migrate":
+        return f"{join(d['affected'])} must change. {d['who']} chose {d['options'][0]['option']}."
+    if lvl == "answer":
+        return f"{d['decider']} decides. Open: {len(d['open'])} questions."
+    return "A revert fixes it."
+
+
+def decision4_step(m, root):
+    """Sub-steps for the milestone's PR: the ready-to-paste Decision4 section, or "" for a milestone without a level.
+    A PR template that already has a Decision4 heading gets this text in that section instead of a new one."""
+    if m.get("decision4") not in ICONS:
+        return ""
+    text = f"{ICONS[m['decision4']]}: {decision4_line(m)}"
+    tpl = root / ".github" / "PULL_REQUEST_TEMPLATE.md"
+    if tpl.is_file() and re.search(r"(?m)^#+\s*Decision4\b", tpl.read_text(encoding="utf-8")):
+        return f"\n   - The repo's PR template has a Decision4 heading: fill that section with `{text}` instead of adding a new one."
+    return f"\n   - Put this section in the PR body, as is:\n     ## Decision4\n     {text}"
+
+
 def needs_human(plan):
     """The release PR waits for the owner when a milestone is risky or 🔴 Answer, the merge deploys, or the plan says merge: owner."""
     return any(risky(x) for x in plan["milestones"]) or answer(plan) is not None or plan.get("deployOnMerge") is True or plan.get("merge") == "owner"
@@ -305,7 +333,7 @@ def section(plan, m, P, root, sha, h, preflight, record=True, every=False, run_l
                      "and print the pushed SHA with the verifier PASS for that SHA.")
     else:
         tail = [f"4. Push `{branch}`, which is the <final SHA>, print it with the verifier PASS for that SHA, and open the milestone's one PR into `{tgt}`, "
-                "linking the delta revision and the reports. Every push to an open PR runs CI again, so batch fixes into one push.",
+                "linking the delta revision and the reports. Every push to an open PR runs CI again, so batch fixes into one push." + decision4_step(m, root),
                 (lambda a: a[0].upper() + a[1:] + ".")(merge_action(plan, tgt)), wait_line(plan)]
         if last and plan.get("integration"):
             tail.append(release_line(plan))

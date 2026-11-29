@@ -32,7 +32,7 @@ Walk every branch. Skip one only when a subagent shows it does not apply.
 10. **Test tiers.** Which tests guard repo-wide invariants (schema, migrations, architecture, config), and on which paths? Start from `discover-tests.py`'s proposal (`test-strategy.md`) and confirm or fix only what it leaves open: the `related` command, the `triggers` with their paths and `why`, which existing test files must grow when those paths change (the trigger's `edits`, e.g. a table list or fixture), the full `suites` and which need `lock`.
 11. **Setup.** What must run in every new worktree (`npm ci`)? This becomes `setup`.
 12. **Scenarios.** Which journeys end to end? Each scenario (`scenario-<n>`) names the first milestone that can run it.
-13. **Decision4 level.** For every milestone: how hard is it to put right if it turns out wrong? Unsure: pick the higher. This becomes `decision4` and `decision`.
+13. **Decision4 level.** For every milestone: how hard is it to put right if it turns out wrong? Unsure: pick the higher. Never below the floor `boundary-map.yaml` gives the milestone's files. This becomes `decision4` and `decision`.
     - 🟢 **Undo:** a revert fixes it. Nothing to record.
     - 🟡 **Repair:** real work, only this team. Record what was chosen, over what, why, and what it ties us to.
     - 🟠 **Migrate:** other teams or people must change something. Grill the options (at least two, each with what it ties us to, or one plus the constraint that forces it) and the affected people, and record who chose.

@@ -17,7 +17,7 @@ Callers can double a number with the app. Covers the doubling rule (req-1).
 ```json factory
 {{"change": "{SLUG}", "base": "main", "goalTurns": 8, "requirements": ["req-1"],
  "milestones": [
-   {{"id": "M1", "layer": "backend", "covers": ["req-1"],
+   {{"id": "M1", "layer": "backend", "covers": ["req-1"], "decision4": "undo",
     "tasks": [
       {{"id": "T1", "covers": ["req-1"], "files": ["src/app.py", "tests/test_double.py"], "check": "python3 -m pytest -q tests", "needs": []}}]}}]}}
 ```
