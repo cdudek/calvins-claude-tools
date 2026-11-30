@@ -2,7 +2,6 @@ import copy
 import importlib.util
 import re
 import json
-import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -529,28 +528,24 @@ def digest_flag():
 def test_ui_milestone_brief(tmp_path):
     code, out, kick = run(tmp_path, "M1")
     assert code == 0
-    sha = git(tmp_path, "rev-parse", "HEAD")
     goal, k = goal_of(out), kick.read_text()
-    assert f"1) SHIPPED: the transcript shows `{done_cmd(sha, ' --scope M1')}` printing a line that starts with DONE SHIPPED" in goal
-    assert "2) PARKED:" in goal and "DONE PARKED" in goal and "3) INCOMPLETE: after 12 turns" in goal and "the UX verifier's verdict" in goal
+    assert "1) SHIPPED: the transcript shows `task-step.py done --scope M1` printing DONE SHIPPED" in goal
+    assert "2) PARKED:" in goal and "DONE PARKED" in goal and "3) INCOMPLETE: after 12 turns" in goal and "the UX verdict" in goal
     assert len(goal) < 1800 and not re.search(r"\b(BLOCKED|HOLD)\b", goal)
     assert "created by `start plan.md M1 <task id> --approved " in k and "never by the Agent tool's worktree isolation" in k
     assert "~/.factory/" + "scen" + "arios" + f"/{tmp_path.name}/2026-11-24-saved-searches/" in k and "ux-verifier" in k
     assert "Builder effort: high." in k and "gpt-6.2-astra" not in k  # M1 is not risky
-    run_line = out.split("-#-#- RUN -#-#-\n")[1].split("\n")[1]
-    assert run_line.startswith("claude --model sonnet --effort medium --advisor opus --permission-mode auto --append-system-prompt-file ")
-    assert "claude -p" not in out and "--max-turns" not in out
-    assert shlex.split(run_line)[-1] == goal and "--append-system-prompt-file " + shlex.quote(str(kick)) in run_line
+    assert "-#-#- RUN -#-#-" not in out and "claude" not in out.replace("claude.ai", "") and "append-system-prompt" not in out and "--max-turns" not in out
 
 
 def test_kickoff_names_the_commands_in_order_and_the_relaunch_command(tmp_path):
     code, out, kick = run(tmp_path, "M1")
-    sha = git(tmp_path, "rev-parse", "HEAD")
     k = kick.read_text()
     assert code == 0 and "{{" not in k
-    relaunch = f"python3 .factory/goal-brief.py plan.md M1 --approved {sha}"
+    relaunch = "/factory:run 2026-11-24-saved-searches"
     assert f'`launch --kickoff kickoff-M1.md --relaunch "{relaunch}"` first, before any dispatch' in k
-    assert f"end every entry with the relaunch command `{relaunch}`" in k
+    assert f"end every entry with `to continue: {relaunch}`" in k
+    assert "goal-brief.py" not in k and "claude " not in k.replace("claude.ai", "")  # no relaunch command with a SHA, no launch line
     order = [k.index(x) for x in ("1. `launch", "2. `preflight`", "3. `runnable`", "4. Per milestone", "5. `open", "6. `done`")]
     assert order == sorted(order)
     for needle in ("Every FAIL ends with one `NEXT:` line", "`DECIDE` (record it with `decide`", "`OPEN <command>`", "`RETRY <counter>`", "`FIX <command>`",
@@ -574,10 +569,10 @@ def test_the_end_block_uses_the_done_output_and_applies_the_delta_only_on_apply(
 
 def test_a_single_milestone_run_ends_on_its_own_scope_and_all_ends_on_the_plan(tmp_path):
     code, out, _ = run(tmp_path / "one", "M1")
-    assert code == 0 and "done plan.md --scope M1 --approved" in goal_of(out)
+    assert code == 0 and "`task-step.py done --scope M1`" in goal_of(out)
     code, out, kick = run(tmp_path / "all", "--all", plan_text(FULL))
     goal = goal_of(out)
-    assert code == 0 and "done plan.md --approved" in goal and "--scope" not in goal and "after 36 turns" in goal
+    assert code == 0 and "`task-step.py done`" in goal and "--scope" not in goal and "after 36 turns" in goal
     assert "every milestone in order (M1, M2, M3)" in kick.read_text()
 
 
@@ -655,7 +650,7 @@ def test_goal_has_three_end_states_and_no_stop_words(tmp_path):
     goal = goal_of(out)
     order = [goal.index(s) for s in ("1) SHIPPED:", "2) PARKED:", "3) INCOMPLETE: after 12 turns")]
     assert code == 0 and order == sorted(order) and not re.search(r"\b(BLOCKED|HOLD)\b", goal) and "4)" not in goal
-    assert "names the next step and the relaunch command" in goal
+    assert "names the next step and ends with `to continue: /factory:run 2026-11-24-saved-searches`" in goal
 
 
 def test_every_brief_fail_ends_with_a_next_line(tmp_path):
@@ -745,19 +740,20 @@ def test_the_plan_path_is_the_repo_relative_one(tmp_path):
     assert p.returncode == 0, p.stdout
     assert f"`finish {sub}/plan.md M1 <task id> --approved {sha}`" in k and f"`gate {sub}/plan.md M1 --approved {sha}`" in k
     assert f"git show {sha}:{sub}/plan.md" in k and f"{sub}/evidence/M1/gallery.md" in k and f"`{sub}/design/`" in k
-    assert f'--relaunch "python3 .factory/goal-brief.py {sub}/plan.md --all --approved {sha}"' in k
+    assert '--relaunch "/factory:run 2026-11-24-saved-searches"' in k
     assert str(tmp_path) not in k.replace(f"{tmp_path.resolve()}/.worktrees", "")
 
 
-def test_the_run_command_quotes_the_goal_and_the_kickoff_path(tmp_path):
+def test_the_owner_gets_a_one_line_goal_and_no_launch_command_or_sha(tmp_path):
     code, out, kick = run(tmp_path / "a b", "M2", plan_text([M1, M2_RISKY, M3_OPEN], hold="owner renews the owner's \"billing\" $HOME"))
     assert code == 0, out
-    cmd = out.split("-#-#- RUN -#-#-\n")[1].split("\n")[1]
-    script = tmp_path / "cmd.sh"
-    script.write_text(cmd + "\n")
-    assert subprocess.run(["bash", "-n", str(script)], capture_output=True).returncode == 0
-    words = shlex.split(cmd)
-    assert words[-1] == goal_of(out) and words[words.index("--append-system-prompt-file") + 1] == str(kick) and " " in str(kick)
+    sha = git(tmp_path / "a b", "rev-parse", "HEAD")
+    goal = goal_of(out)
+    assert "\n" not in goal and len(goal) < 900
+    shown = out.replace(str(kick), "")  # the kickoff path is for the skill to read, not for the owner
+    assert "-#-#- RUN -#-#-" not in out and "claude " not in shown and "--append-system-prompt" not in out
+    assert "goal-brief.py" not in shown and sha not in goal and sha[:7] not in goal
+    assert goal.count("to continue: /factory:run 2026-11-24-saved-searches") == 2  # PARKED and INCOMPLETE
 
 
 def test_gap_lane_without_may_touch_opens_an_item_instead_of_parking(tmp_path):

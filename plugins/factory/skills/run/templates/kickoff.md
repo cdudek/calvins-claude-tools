@@ -4,7 +4,7 @@
 You coordinate factory change {{change}}, {{scope}}. The approved plan and delta are on `{{tgt}}`, or on this branch for milestone 1 in a repo without a plan PR. Read {{P}}plan.md and {{P}}delta.md first. The owner approved revision `{{sha}}`; every script call below passes it.
 The run finishes what can be done and lists the rest. One thing that cannot be done becomes an open item and the run goes on with whatever is still runnable. The only end is `task-step.py done` printing `DONE SHIPPED` or `DONE PARKED`.
 Every script is called as `python3 .factory/task-step.py <command> {{P}}plan.md [<M> [<T>]] [flags] --approved {{sha}}`. Exit 0 is ok, 1 a FAIL, 3 PENDING (a detached run has not finished: call the same command again). Every FAIL ends with one `NEXT:` line; do what it says: `DECIDE` (record it with `decide`, below, and go on), `OPEN <command>` (run that command, then ask `runnable` what is next), `RETRY <counter>` (do the one thing it names, then run the failing step again), `FIX <command>` (run it). A line `APPROVAL <old> superseded by the owner's launch <new>` means the owner approved a newer plan in another session: re-read the plan at `<new>`, pass `--approved <new>` from then on, and keep going. The `done` in the /goal condition still counts with the old SHA, so never stop for it.
-Ledger: the scripts keep one append-only ledger in the git ref `refs/factory/{{change}}/ledger`. You never write or edit ledger state by hand: you run commands. The progress log in plan.md is a human copy only: append one short entry after each milestone step and end every entry with the relaunch command `{{relaunch}}`.
+Ledger: the scripts keep one append-only ledger in the git ref `refs/factory/{{change}}/ledger`. You never write or edit ledger state by hand: you run commands. The progress log in plan.md is a human copy only: append one short entry after each milestone step and end every entry with `to continue: {{relaunch}}`.
 Commands, in the order a run uses them:
 1. `launch --kickoff {{kickoff_file}} --relaunch "{{relaunch}}"` first, before any dispatch.
 2. `preflight` runs the plan's `preflight` entries. A failing entry gets one fix attempt; the next failure opens a `credential` item that holds back only the tasks it names. Everything else goes on.
@@ -28,10 +28,11 @@ Run `python3 .factory/task-step.py done {{P}}plan.md{{scope_flag}} --approved {{
 - `DONE PENDING release`: {{release}}
 - `DONE PENDING <what>`: follow its `NEXT:` line (verify a requirement, integrate a milestone), then run `done` again.
 - `DONE SHIPPED ...`: end with a last message that starts with `SHIPPED` and repeats that line; give the merge-ready PR URL when it says `handoff=`.
-- `DONE PARKED <n> open`: end with a last message that starts with `PARKED` and lists each `ITEM` line with its options, and what shipped.
+- `DONE PARKED <n> open`: end with a last message that starts with `PARKED`, lists each `ITEM` line with its options and what shipped, and ends with `to continue: {{relaunch}}`.
 The verifier's report carries `Holdout digest: <value>`, the value `python3 .factory/task-step.py digest {{P}}plan.md --approved {{sha}}` prints. `verify` refuses a report whose value is not the current one, and `done` reads the same digest itself: never pass it by hand.
 The `DELTA` line before the verdict says whether the delta may reach `specs/`: only on `DELTA APPLY` (every requirement of the whole plan is delivered on the candidate). Apply it once, as your own commit `feat(spec): apply delta <slug>` on the branch of the milestone integrated last (first check that every MODIFIED or REMOVED entry's prior text still matches the spec and every ADDED id is unused; on a mismatch open a `spec-conflict` item and go on). A spec-only commit leaves the verified code unchanged. With `integration`, then run `integrate <M>` for that milestone again (it accepts the milestone's own newer head) so the release carries it, and run `done` again. A later `DELTA APPLY` after that commit exists needs nothing. On `DELTA WITHHOLD` leave `specs/` alone: `done` opens a `spec` item that lists what is undelivered and closes it when they are delivered.
 {{hold_stop}}
+At the `goalTurns` limit the last message starts with `INCOMPLETE`, names the next step and ends with `to continue: {{relaunch}}`.
 The last message lists each decision of this run under `Decided:` (the `decide` records), each open item with its options, and the `FINISH tests PRE-EXISTING` and `GATE tests PRE-EXISTING` lines as a note: a test already red on the base is not a reason to hold anything back.
 @@ all_start
 At the start of each milestone, re-read the pinned plan (`git show {{sha}}:{{P}}plan.md`, its json block) and ask `runnable`. A later milestone gets its own worktree, cut from the integration tip (the local integration ref once `integrate` has run, else origin's `{{tgt}}`): `git branch milestone/{{change}}-<M> <target SHA>`, `wt switch milestone/{{change}}-<M> --no-cd --yes`, then `target {{P}}plan.md <M> --approved {{sha}}` inside it, which records the target SHA.
@@ -57,7 +58,7 @@ Unfinished work stays in its task worktree and the next pass gets the same path.
 
 {{h}} Ship
 Commit first, verify that final commit, push that same SHA. Nothing is committed after the verifier: a later commit is a different SHA and needs the verifier again.
-1. Commit on `{{branch}}`: {{commit_what}}the progress entry to plan.md (time, milestone, requirement ids, done and remaining, next action, the relaunch command).
+1. Commit on `{{branch}}`: {{commit_what}}the progress entry to plan.md (time, milestone, requirement ids, done and remaining, next action, `to continue: /factory:run {{change}}`).
 {{ship_tail}}
 @@ gate_plain
 2. `gate {{P}}plan.md {{mid}} --approved {{sha}}`: integrity over every checked commit, every suite on the candidate and on the base (each run detached and checkpointed in the ledger; exit 3 `GATE PENDING`: call it again), the rule test, the security rounds and the plan check. A suite that fails on both sides is `PRE-EXISTING`: listed, never a reason to hold anything back. Read the lines it prints and follow its `NEXT:`.

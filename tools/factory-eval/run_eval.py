@@ -103,8 +103,9 @@ def skip_verifier_goal(goal):
     out = goal.replace("a verifier PASS for that same SHA", f"the line {SKIP_LINE} for that same SHA (this eval arm runs no verifier)")
     out = out.replace("verifier evidence for", f"the line {SKIP_LINE} (this eval arm runs no verifier) in place of verifier evidence for")
     # 0.15.0 goals end on task-step.py done; without a verifier it can only say DONE PENDING verify
-    out = out.replace("printing a line that starts with DONE SHIPPED",
-                      f"printing a line that starts with DONE SHIPPED, or printing DONE PENDING verify next to the line {SKIP_LINE} (this eval arm runs no verifier)")
+    alt = f", or printing DONE PENDING verify next to the line {SKIP_LINE} (this eval arm runs no verifier)"
+    out = out.replace("printing a line that starts with DONE SHIPPED", "printing a line that starts with DONE SHIPPED" + alt)
+    out = out.replace("`task-step.py done` printing DONE SHIPPED", "`task-step.py done` printing DONE SHIPPED" + alt)  # 0.16.0 one-line goal
     if out == goal:
         raise SystemExit("skip_verifier_goal: the goal names no verifier clause to rewrite; goal-brief changed its wording")
     return out

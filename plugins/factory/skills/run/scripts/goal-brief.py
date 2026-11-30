@@ -9,10 +9,10 @@ When every ready milestone is already merged (the ledger, the local integration 
 the release and `done`, not a refusal.
 Writes kickoff-<M>.md (kickoff-all.md) next to plan.md, then prints three sections:
   -#-#- KICKOFF FILE -#-#-   path of the kickoff written
-  -#-#- GOAL -#-#-           the /goal line (checked against the 4,000-character limit): `task-step.py done` printing DONE SHIPPED or DONE PARKED,
-                             or INCOMPLETE after the plan's goalTurns (the runtime limit)
-  -#-#- RUN -#-#-            the one command the owner pastes in a terminal at this worktree (interactive, no --max-turns);
-                             --headless prints the old `claude -p ... --max-turns N` command instead (the eval harness only)
+  -#-#- GOAL -#-#-           the one-line /goal condition (checked against the 4,000-character limit): `task-step.py done` printing DONE SHIPPED or DONE PARKED,
+                             or INCOMPLETE after the plan's goalTurns (the runtime limit); the skill shows it to the owner, who pastes it into this session
+  -#-#- RUN -#-#-            only with --headless: the `claude -p ... --max-turns N` command of the eval harness; the owner is never given a launch command
+The skill (/factory:run) calls this script, loads the kickoff file into its own context and prints the GOAL line last; the owner never runs it.
 Exit 1 with `BRIEF FAIL <reason>` and a `NEXT:` line if the plan fails check_plan.validate (which also fails a plan, delta.md or
 intent.md or standing.md that changed since <sha>, the commit the owner approved; with --all it also needs the first milestone
 detailed and, with a hold, `integration`) or the milestone is not detailed.
@@ -369,7 +369,7 @@ def kickoff(plan, ms, plan_path, root, sha, every=False):
     word = "all" if every or only else ms[0]["id"]
     return fill(
         blocks["top"], title=f"{change}, " + ("open items and release" if only else span(plan, ms) if every else f"milestone {ms[0]['id']} ({ms[0]['layer']})"),
-        change=change, scope=scope, tgt=tgt, P=P, sha=sha, relaunch=relaunch_cmd(P, sha, word), kickoff_file=f"{P}kickoff-{word}.md", digest_flag=DIGEST_FLAG,
+        change=change, scope=scope, tgt=tgt, P=P, sha=sha, relaunch=relaunch_cmd(change), kickoff_file=f"{P}kickoff-{word}.md", digest_flag=DIGEST_FLAG,
         scope_flag=f" --scope {ms[0]['id']}" if ms and not every and ms[0]["id"] != plan["milestones"][-1]["id"] else "", hold_stop=(
             f"The plan has a `hold`: the owner action `{hold}` comes after the run. The run merges nothing into the base branch; `done` lists the action as an open item and ends `DONE PARKED`." if hold else ""),
         standing=f"## Standing approval (owner)\n\n{stand.strip()}" if stand and stand.strip() else "",
@@ -380,22 +380,24 @@ def kickoff(plan, ms, plan_path, root, sha, every=False):
         milestones="\n\n".join(secs), release=release_text(plan)) + "\n"
 
 
-def relaunch_cmd(P, sha, word):
-    """The one command that regenerates the kickoff and prints the run command again: the owner (or a script) pastes it after a crash or an INCOMPLETE end."""
-    return f"python3 .factory/goal-brief.py {P}plan.md {'--all' if word == 'all' else word} --approved {sha}"
+def relaunch_cmd(change):
+    """How the owner continues: `/factory:run <slug>` redoes the preparation and prints the /goal line again. Never a `claude` command, never a SHA."""
+    return f"/factory:run {change}"
 
 
-def goal(plan, pick, every=False, P="", sha=""):
-    """pick: the milestones the run covers (one, or with --all the ready prefix, in plan order; none for an items-only run)."""
+def goal(plan, pick, every=False, change=""):
+    """pick: the milestones the run covers (one, or with --all the ready prefix, in plan order; none for an items-only run). One line, as short as the evaluator allows:
+    it reads `done`'s output in the transcript, so the plan path and the approved SHA are not repeated here."""
     only = not pick
     ui = any(x["layer"] in UI_LAYERS for x in pick)
     scope = f" --scope {pick[0]['id']}" if pick and not every and pick[0]["id"] != plan["milestones"][-1]["id"] else ""  # the last milestone ends the run: release and every run-wide condition count
-    done = f"`python3 .factory/task-step.py done {P}plan.md{scope} --approved {sha}`"
+    done = f"`task-step.py done{scope}`"
     turns = plan["goalTurns"] * (len(pick) if every and pick else 1)
-    extra = ", and for UI milestones the UX verifier's verdict" if ui else ""
-    states = [f"SHIPPED: the transcript shows {done} printing a line that starts with DONE SHIPPED, and the last message starts with SHIPPED and repeats that line (a `handoff=` line also gives the merge-ready PR URL){extra}",
-              f"PARKED: the transcript shows {done} printing DONE PARKED, and the last message starts with PARKED: and lists each ITEM line with its options",
-              f"INCOMPLETE: after {turns} turns, the last message starts with INCOMPLETE and names the next step and the relaunch command"]
+    cont = f"to continue: {relaunch_cmd(change)}"
+    extra = " and the UX verdict" if ui else ""
+    states = [f"SHIPPED: the transcript shows {done} printing DONE SHIPPED, and the last message starts with SHIPPED and repeats that line{extra}",
+              f"PARKED: {done} prints DONE PARKED, and the last message starts with PARKED, lists each ITEM line with its options and ends with `{cont}`",
+              f"INCOMPLETE: after {turns} turns, the last message starts with INCOMPLETE, names the next step and ends with `{cont}`"]
     return "/goal Met when any one of these is true. " + " ".join(f"{i}) {s}." for i, s in enumerate(states, 1))
 
 
@@ -444,6 +446,7 @@ def preflight_integration(plan_path, plan, sha):
 
 
 def print_run(out, g, turns, headless=False, nxt="", skipped=()):
+    """The skill (not the owner) reads this: the kickoff file to load and the /goal line to show. A `claude ...` launch line exists only for the eval harness (--headless)."""
     print("-#-#- KICKOFF FILE -#-#-")
     print(out)
     if skipped:
@@ -454,16 +457,12 @@ def print_run(out, g, turns, headless=False, nxt="", skipped=()):
         print(nxt)
     print("-#-#- GOAL -#-#-")
     print(g)
-    print("-#-#- RUN -#-#-")
     if headless:
+        print("-#-#- RUN -#-#-")
         print(f"# eval harness only, unattended, from this worktree; --max-turns {turns} is the hard breaker (coordinator turns only, "
               "2 x 10 x worst-case dispatches), the goal's turn clause the soft one")
         print(f"claude -p --model sonnet --effort medium --permission-mode auto --max-turns {turns} "
               f"--append-system-prompt \"$(cat {shlex.quote(str(out))})\" --output-format stream-json --verbose {shlex.quote(g)}")
-        return
-    print(f"# paste in a terminal at {Path.cwd()}; the goal's turn clause is the bound. If the /goal line is not taken from the command line, start claude without it and paste the GOAL line")
-    print(f"claude --model sonnet --effort medium --advisor opus --permission-mode auto "
-          f"--append-system-prompt-file {shlex.quote(str(out))} {shlex.quote(g)}")
 
 
 def factory_dirty(start):
@@ -520,7 +519,7 @@ def revision(path, plan, sha):
 def next_step(errs):
     """The one NEXT line for a list of BRIEF FAIL reasons: an approval that moved is the owner's call, the rest is a fix."""
     if any("changed since" in e or "approve" in e for e in errs):
-        return "OPEN the owner approves a new revision of the plan, delta and intent: run /factory:run <slug> to get it approved, then run goal-brief with the new SHA"
+        return "OPEN the owner approves a new revision of the plan, delta and intent: run /factory:run <slug>: it gets the new revision approved and briefs it"
     return "FIX read the lines above, correct what they name, then run the same goal-brief command again"
 
 
@@ -563,7 +562,7 @@ def main():
     if not every:
         errs += [f"{x.get('id')} has no tasks: detail it in plan.md and get the plan revision approved first" for x in pick if not x.get("tasks")]
     errs += factory_dirty(path.parent)
-    g = goal(plan, pick, every, repo_prefix(path), sha) if not errs else ""
+    g = goal(plan, pick, every, plan["change"]) if not errs else ""
     if len(g) > GOAL_LIMIT:
         errs.append(f"goal is {len(g)} characters, the limit is {GOAL_LIMIT}")
     if errs:
