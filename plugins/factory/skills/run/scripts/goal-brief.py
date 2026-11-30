@@ -519,7 +519,7 @@ def revision(path, plan, sha):
 def next_step(errs):
     """The one NEXT line for a list of BRIEF FAIL reasons: an approval that moved is the owner's call, the rest is a fix."""
     if any("changed since" in e or "approve" in e for e in errs):
-        return "OPEN the owner approves a new revision of the plan, delta and intent: run /factory:run <slug> to get it approved, then run goal-brief with the new SHA"
+        return "OPEN the owner approves a new revision of the plan, delta and intent: run /factory:run <slug>: it gets the new revision approved and briefs it"
     return "FIX read the lines above, correct what they name, then run the same goal-brief command again"
 
 
