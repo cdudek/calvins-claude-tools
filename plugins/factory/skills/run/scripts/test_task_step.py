@@ -1049,7 +1049,11 @@ def gh_env(tmp_path, fx):
                   "key = ' '.join(sys.argv[1:3])\n"
                   "if key == 'pr view' and 'pr view after' in fx and any(l.startswith('[\"pr\", \"merge\"') for l in open(os.environ['GH_LOG'])): key = 'pr view after'\n"
                   "r = fx.get(key, {})\n"
-                  "sys.stdout.write(json.dumps(r['out']) if 'out' in r else '')\nsys.stderr.write(r.get('err', ''))\nsys.exit(r.get('rc', 0))\n")
+                  "o = r.get('out')\n"
+                  "if o is not None and '--json' in sys.argv:  # like gh: only the requested fields come back\n"
+                  "    want = sys.argv[sys.argv.index('--json') + 1].split(',')\n"
+                  "    o = [{k: v for k, v in x.items() if k in want} for x in o] if isinstance(o, list) else {k: v for k, v in o.items() if k in want}\n"
+                  "sys.stdout.write(json.dumps(o) if o is not None else '')\nsys.stderr.write(r.get('err', ''))\nsys.exit(r.get('rc', 0))\n")
     gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
     (tmp_path / "fx.json").write_text(json.dumps(fx))
     (tmp_path / "gh.log").write_text("")

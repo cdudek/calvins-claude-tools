@@ -1889,7 +1889,7 @@ def pr_info(c, o, ms):
         target = c.plan.get("integration") or (f"milestone/{c.change}-{ms}" if ms else None)
     if not target:
         return None
-    return gh_json(c, "pr", "view", target, "--json", "number,url,state,headRefOid,headRefName,baseRefName,mergeStateStatus,mergeCommit,isDraft")
+    return gh_json(c, "pr", "view", target, "--json", "number,url,state,headRefOid,headRefName,baseRefName,baseRefOid,mergeStateStatus,mergeCommit,isDraft")
 
 
 def pr_checks(c, num):
