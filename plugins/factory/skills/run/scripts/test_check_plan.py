@@ -843,7 +843,7 @@ def owned(f, rev, owner):
     return p.returncode, p.stdout
 
 
-DECIDED = {"file": "a.test.tsx", "block": "old", "remove": True, "why": "DECIDED q1: req-1 reset keeps this device signed in"}
+DECIDED = {"file": "a.test.tsx", "block": "old", "remove": True, "req": "req-1", "why": "DECIDED q1: req-1 reset keeps this device signed in"}
 
 
 def add_decided(p, entry=DECIDED, allow=("a.test.tsx",)):
@@ -1075,3 +1075,131 @@ def test_boundary_ignores_a_missing_level_and_a_missing_map(tmp_path):
 def test_boundary_unparseable_map_is_a_note(tmp_path):
     code, out = with_map(tmp_path, "entries:\n  - floor: Nonsense\n", owning("b.py"))
     assert code == 0 and "PLAN NOTE boundary-map.yaml could not be read" in out
+
+
+# ---- 0.15.0 phase B: new plan keys, whitelist, production refusal, NEXT lines ----
+def test_new_plan_keys_validate(tmp_path):
+    good = {"continueOnOpen": True, "spend": "release-pr", "production": {"patterns": [r"\bdeploy-prod\b"], "env": ["PROD_TOKEN"]},
+            "protected": ["db/migrations/*"], "baselines": {".fitness/b.json": "lower-is-better"}, "ownerActions": ["owner sets the DNS record"],
+            "preflight": ["command -v squawk", {"cmd": "gh auth status", "neededBy": ["T1", "release"]}], "hold": "owner restores billing"}
+    assert run(tmp_path, mutated(lambda p: p.update(good)))[0] == 0
+    for i, bad in enumerate([{"continueOnOpen": "yes"}, {"spend": "all"}, {"production": {"cmd": []}}, {"production": {"patterns": ["("]}}, {"protected": [""]},
+                             {"baselines": {"a.json": "bigger"}}, {"ownerActions": "x"}, {"preflight": [{"cmd": "x", "neededBy": ["deploy"]}]},
+                             {"preflight": [{"neededBy": ["build"]}]}]):
+        code, out = run(tmp_path / str(i), mutated(lambda p: p.update(bad)))
+        assert code == 1 and "PLAN FAIL" in out, (bad, out)
+
+
+def test_production_commands_are_refused(tmp_path):
+    for i, (key, val) in enumerate([("setup", "npm ci && vercel deploy --prod"), ("preflight", ["terraform apply -auto-approve"]),
+                                     ("tests", {"suites": [{"name": "s", "cmd": "supabase db push"}]}), ("setup", "DATABASE_URL=postgres://x/prod-db npm run seed")]):
+        code, out = run(tmp_path / str(i), mutated(lambda p: p.update({key: val})))
+        assert code == 1 and "runs a production act" in out and "NEXT: FIX" in out, out
+    code, out = run(tmp_path / "t", mutated(lambda p: p["milestones"][0]["tasks"][0].update(setup="fly deploy")))
+    assert code == 1 and "M1/T1 setup runs a production act" in out, out
+    pp = mutated(lambda p: p.update(setup="./ship-it --live", production={"patterns": [r"ship-it"]}))
+    assert "runs a production act (ship-it)" in run(tmp_path / "p", pp)[1]
+    assert run(tmp_path / "ok", mutated(lambda p: p.update(setup="npm ci", preflight=["command -v node"])))[0] == 0
+
+
+def test_all_with_merge_owner_requires_integration(tmp_path):
+    code, out = run(tmp_path, mutated(lambda p: p.update(merge="owner")), True, "--all")
+    assert code == 1 and "`merge: owner` and no `integration`" in out, out
+    assert run(tmp_path / "i", mutated(lambda p: p.update(merge="owner", integration="integration/x")), True, "--all")[0] == 0
+    assert run(tmp_path / "n", mutated(lambda p: p.update(merge="owner")))[0] == 0  # without --all nothing changes
+
+
+def test_every_plan_fail_has_a_next_line(tmp_path):
+    code, out = run(tmp_path, mutated(lambda p: p["milestones"][2].update(layer="layouts")))
+    lines = out.splitlines()
+    assert code == 1 and lines[0].startswith("PLAN FAIL") and lines[1].startswith("NEXT: FIX"), out
+    (tmp_path / "g").mkdir()
+    f, owner = committed(tmp_path / "g")
+    rev = revise(f, lambda p: p["milestones"][0]["tasks"][0].update(files=["a.tsx", "z.tsx"]))
+    code, out = owned(f, rev, owner)
+    assert code == 1 and "NEXT: OPEN" in out, out
+
+
+def test_old_ids_are_a_note_not_a_failure(tmp_path):
+    code, out = run(tmp_path, mutated(lambda p: p.update(requirements=["req-1", "guests/R9"])))
+    assert "PLAN NOTE requirement id guests/R9 must look like req-<n> (old form:" in out and "PLAN FAIL requirement id guests/R9" not in out, out
+
+
+# the whitelist: files, mayTouch, allowTestEdits and testChanges only, each decided entry with a req in covers
+def test_owner_whitelist_files_and_maytouch(tmp_path):
+    f, owner = committed(tmp_path)
+    dec = {"file": "z.tsx", "req": "req-1", "why": "DECIDED q2: the hook lives next to the screen"}
+    rev = revise(f, lambda p: p["milestones"][0]["tasks"][0].update(files=["a.tsx", "z.tsx"], decided=[dec]))
+    code, out = owned(f, rev, owner)
+    assert code == 0 and out.startswith("PLAN OK"), out
+    git(f.parent, "reset", "-q", "--hard", owner)
+    rev = revise(f, lambda p: p["milestones"][0].update(mayTouch=["src/api/*"], decided=[{"mayTouch": "src/api/*", "req": "req-1", "why": "DECIDED q3: gap fix"}]))
+    assert owned(f, rev, owner)[0] == 0
+    git(f.parent, "reset", "-q", "--hard", owner)
+    rev = revise(f, lambda p: p["milestones"][0]["tasks"][0].update(files=["a.tsx", "z.tsx"], decided=[{**dec, "req": "req-2"}]))  # req-2 is not in T1's covers
+    code, out = owned(f, rev, owner)
+    assert code == 1 and "needs a `req` that is in the task's covers" in out, out
+    git(f.parent, "reset", "-q", "--hard", owner)
+    rev = revise(f, lambda p: p["milestones"][0]["tasks"][0].update(files=["a.tsx", "z.tsx"], decided=[{k: v for k, v in dec.items() if k != "req"}]))
+    assert owned(f, rev, owner)[0] == 1
+    git(f.parent, "reset", "-q", "--hard", owner)
+    rev = revise(f, lambda p: p["milestones"][0]["tasks"][0].update(files=["a.tsx", "z.tsx"]))  # added without any entry
+    assert owned(f, rev, owner)[0] == 1
+
+
+def test_owner_refuses_other_keys_and_protected_paths(tmp_path):
+    f, owner = committed(tmp_path)
+    for fn in (lambda p: p.update(spend="release-pr"), lambda p: p.update(continueOnOpen=True), lambda p: p.update(protected=["x"]),
+               lambda p: p.update(production={"patterns": ["x"]}), lambda p: p.update(baselines={"a.json": "lower-is-better"}), lambda p: p.update(ownerActions=["x"]),
+               lambda p: p["milestones"][0]["tasks"][0].update(check="true")):
+        code, out = owned(f, revise(f, fn), owner)
+        assert code == 1 and "changes more than DECIDED test entries" in out, out
+        git(f.parent, "reset", "-q", "--hard", owner)
+    dec = {"file": "vitest.config.ts", "req": "req-1", "why": "DECIDED q4: raise the timeout"}
+    rev = revise(f, lambda p: p["milestones"][0]["tasks"][0].update(files=["a.tsx", "vitest.config.ts"], decided=[dec]))
+    code, out = owned(f, rev, owner)
+    assert code == 1 and "protected path vitest.config.ts" in out and "NEXT: OPEN" in out, out
+    git(f.parent, "reset", "-q", "--hard", owner)
+    rev = revise(f, lambda p: p["milestones"][0]["tasks"][0].update(files=["a.tsx", "lib/x.ts"], decided=[{**dec, "file": "lib/x.ts"}]))
+    assert owned(f, rev, owner)[0] == 0  # not protected without the plan's glob
+
+
+def test_owner_allow_test_edits_need_a_test_change(tmp_path):
+    f, owner = committed(tmp_path)
+    rev = revise(f, lambda p: p["milestones"][0]["tasks"][0].update(allowTestEdits=["a.test.tsx"]))  # no testChanges entry
+    assert owned(f, rev, owner)[0] == 1
+
+
+def test_test_change_forms_delete_file_and_remove_key(tmp_path):
+    def with_tc(e):
+        return mutated(lambda p: p["milestones"][0]["tasks"][0].update(allowTestEdits=["a.test.tsx", "i18n.json"], testChanges=[e]))
+    good = [{"file": "a.test.tsx", "deleteFile": True, "removed": ["lists"], "why": "the list view is gone"},
+            {"file": "i18n.json", "jsonKey": "list.title", "remove": True, "removed": ["shows the title"], "why": "the list view is gone"}]
+    for i, e in enumerate(good):
+        assert run(tmp_path / str(i), with_tc(e))[0] == 0, e
+    for i, e in enumerate([{"file": "a.test.tsx", "deleteFile": True, "why": "x"}, {"file": "a.test.tsx", "deleteFile": True, "removed": [], "why": "x"},
+                           {"file": "i18n.json", "jsonKey": "a", "removed": ["x"], "why": "x"}, {"file": "a.test.tsx", "block": "b", "remove": True, "removed": ["x"], "why": "x"},
+                           {"file": "a.test.tsx", "deleteFile": True, "jsonKey": "a", "remove": True, "removed": ["x"], "why": "x"}]):
+        code, out = run(tmp_path / f"b{i}", with_tc(e))
+        assert code == 1 and "testChanges[0]" in out, (e, out)
+
+
+def test_guards_count_the_owner_plans_tasks_only(tmp_path):
+    git(tmp_path, "init", "-q")
+    (tmp_path / "api").mkdir()
+    (tmp_path / "api/leak.py").write_text("db.from(comments)\n")
+    sub = tmp_path / "changes" / "x"
+    sub.mkdir(parents=True)
+
+    def guarded_plan(p):
+        p["milestones"][1]["tasks"][0]["ruleTest"] = True
+        p["milestones"][1].update(guards=[PAT], rule="only members read comments")
+    f = write_plan(sub, mutated(guarded_plan))
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-q", "-m", "owner")
+    owner = git(tmp_path, "rev-parse", "HEAD")
+    rev = revise(f, lambda p: (guarded_plan(p), p["milestones"][1]["tasks"][0].update(files=["b.py", "api/leak.py"])))  # the revision gives itself the leaking file
+    code, out = owned(f, rev, owner)
+    assert code == 1 and "api/leak.py reads it but no task of M2 or earlier owns it" in out, out
+    code, out = subprocess.run([sys.executable, str(SCRIPT), str(f)], capture_output=True, text=True).returncode, ""  # no --owner: the plan counts as written
+    assert code == 0

@@ -39,7 +39,7 @@ After a reload the saved search opens with its filters. Covers the reload rule (
 - **Per milestone session:** 8 goal turns.
 
 ```json factory
-{"change": "2026-11-25-fix-saved-search-reload", "base": "main", "goalTurns": 8, "kind": "bug",
+{"change": "2026-11-25-fix-saved-search-reload", "base": "main", "goalTurns": 8, "continueOnOpen": true, "kind": "bug",
  "requirements": ["req-4"],
  "milestones": [
    {"id": "M1", "layer": "backend", "covers": ["req-4"], "decision4": "undo",

@@ -32,7 +32,7 @@ Why each rule exists. UNVERIFIED means the research could not open the primary s
 - **Background agents pause the check.** Evaluation is skipped while they run. https://code.claude.com/docs/en/goal
 - **Auto mode.** It falls back to asking after three consecutive blocks. https://code.claude.com/docs/en/best-practices
 - **Subagent worktrees branch from the default branch.** Builders start from the milestone branch explicitly. https://code.claude.com/docs/en/sub-agents
-- **Terminal states.** SHIPPED, INCOMPLETE, BLOCKED; the cct incident of 11 November 2026 (goal never cleared after merge) is internal evidence, no URL.
+- **Terminal states.** SHIPPED, PARKED and the INCOMPLETE runtime limit (0.15.0 retired BLOCKED and HOLD: a run finishes what can be done and lists the rest); the cct incident of 11 November 2026 (goal never cleared after merge) is internal evidence, no URL.
 
 ## Pitfalls and guardrails
 - **Test tampering.** o3 stubbed evaluators; a Go port deleted about 70% of its tests and said all pass; "please do not cheat" barely helped (80% to 70%). Hence `test-integrity.sh` and holdouts. https://metr.org/blog/2025-06-05-recent-reward-hacking https://typia.io/blog/ai-deleted-my-tests-and-said-all-tests-pass/
@@ -66,4 +66,4 @@ Why each rule exists. UNVERIFIED means the research could not open the primary s
 - **Important versus Nit.** Review fails only on findings that break behaviour, leak data or break a policy; the rest is capped and never blocks (playbook, review section). https://assets.claude.com/5f640b0ae71b855ddd9989d43952da707f62866f.pdf
 - **Bug as two commits.** The failing test lands first and is frozen; the fix may not change it (playbook, bug-fix section). Same PDF.
 - **Numbers from git.** First-pass rate, plan revisions after approval and diff-matches-plan come from the progress log, not from feel. https://claude.com/blog/the-ai-native-sdlc-playbook
-- **A stop is a grilling miss.** The first beta-milestone run (2026-11-24) stopped on five guest leaks, unprobed deferrals and tools found mid-run; internal evidence, no URL.
+- **An open item is a grilling miss.** The first beta-milestone run (2026-11-24) ended on five guest leaks, unprobed deferrals and tools found mid-run; internal evidence, no URL.

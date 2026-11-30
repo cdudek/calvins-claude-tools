@@ -1,5 +1,6 @@
 import copy
 import importlib.util
+import re
 import json
 import shlex
 import subprocess
@@ -78,45 +79,11 @@ def test_template_passes_check_plan(tmp_path):
     assert p.returncode == 0 and p.stdout.startswith("PLAN OK")
 
 
-def test_ui_milestone_brief(tmp_path):
-    code, out, kick = run(tmp_path, "M1")
-    assert code == 0
-    goal = goal_of(out)
-    assert goal.startswith("/goal Met when any one of these is true. 1) SHIPPED: milestone M1 of 2026-11-24-saved-searches is merged into main")
-    assert "req-1, req-2" in goal and "the UX verdict" in goal
-    assert "gallery approval" not in goal and "by the owner" not in goal
-    assert len(goal) < 1500
-    k = kick.read_text()
-    assert "`python3 .factory/task-step.py start plan.md M1 <task id> --approved " in k and "never by the Agent tool's worktree isolation" in k
-    assert "git branch" not in k and "wt switch" not in k and "ff-only" not in k
-    assert f"~/.factory/scenarios/{tmp_path.name}/2026-11-24-saved-searches/" in k
-    assert "Arm auto-merge." in k and "ux-verifier" in k
-    assert "never from the log" in k
-    assert "after 12 turns" in goal
-    assert "Builder effort: high." in k and "gpt-6.2-astra" not in k  # M1 is not risky
-    assert "--model sonnet --effort medium" in out
-    run_line = out.split("-#-#- RUN -#-#-\n")[1].split("\n")[1]
-    assert run_line.startswith("claude --model sonnet --effort medium --advisor opus --permission-mode auto --append-system-prompt-file ")
-    assert "claude -p" not in out and "--max-turns" not in out and "--max-budget-usd" not in out
-    assert run_line.endswith(shlex.quote(goal)) and shlex.split(run_line)[-1] == goal
-    assert "--append-system-prompt-file " + shlex.quote(str(kick)) in run_line
-
-
 def test_headless_keeps_the_max_turns_command(tmp_path):
     code, out, kick = run(tmp_path, "M1", headless=True)
     run_line = out.split("-#-#- RUN -#-#-\n")[1].split("\n")[1]
     # M1: components layer (UI), not risky, 3 tasks -> 2 x 10 x (3*3 + 3 + 0 + 1) = 260
     assert code == 0 and run_line.startswith("claude -p ") and "--max-turns 260 " in run_line and "--max-budget-usd" not in run_line
-
-
-def test_gallery_is_evidence_not_a_stop(tmp_path):
-    code, out, kick = run(tmp_path, "M1")
-    k = kick.read_text()
-    assert code == 0 and "Do not merge yet" not in k and "owner approves the gallery" not in k
-    assert "`design/`" in k and "approved at the single approval" in k
-    assert "evidence/M1/gallery.md" in k and "evidence, not a stop" in k
-    assert "Arm auto-merge." in k  # merges like any other milestone
-    assert "BLOCKED: owner approves the gallery" not in out
 
 
 def test_missing_approved_refused(tmp_path):
@@ -139,17 +106,6 @@ def test_missing_intent_refused(tmp_path):
     assert code == 1 and "BRIEF FAIL missing intent.md next to the plan" in out and not kick.exists()
 
 
-def test_integrity_and_plan_calls_carry_the_approved_sha(tmp_path):
-    code, out, kick = run(tmp_path, "M1")
-    sha = git(tmp_path, "rev-parse", "HEAD")
-    k = kick.read_text()
-    assert code == 0
-    assert f"`python3 .factory/task-step.py finish plan.md M1 <task id> --approved {sha}`" in k
-    assert f"`python3 .factory/task-step.py gate plan.md M1 --approved {sha}`" in k
-    assert k.index("task-step.py finish") < k.index("task-step.py gate")  # per task first, then before the PR
-    assert "--pin" not in k  # only the bug flow pins
-
-
 def test_every_task_in_a_builder_and_work_moves_by_worktree(tmp_path):
     code, out, kick = run(tmp_path, "M1")
     k = kick.read_text()
@@ -158,87 +114,7 @@ def test_every_task_in_a_builder_and_work_moves_by_worktree(tmp_path):
     assert "the next pass gets the same path" in k and "Never patch files" in k and "rtk proxy git diff" in k
 
 
-def test_owner_merge_ends_shipped_with_the_merge_ready_url(tmp_path):
-    code, out, kick = run(tmp_path, "M1", plan_text(merge="owner"))
-    k = kick.read_text()
-    goal = goal_of(out)
-    assert code == 0 and "Never arm auto-merge" in k and "end with SHIPPED, the merge-ready PR URL" in k
-    assert "BLOCKED: owner merges" not in k and "BLOCKED: owner merges" not in goal
-    assert "is ready for the owner" in goal and "starts with SHIPPED and gives the merge-ready PR URL" in goal and "is merged into" not in goal
-
-
-def test_integration_branch(tmp_path):
-    code, out, kick = run(tmp_path, "M1", plan_text(integration="integration/v1-beta"))
-    k = kick.read_text()
-    goal = goal_of(out)
-    assert code == 0 and "one PR into `integration/v1-beta`" in k and "plan and delta are on `integration/v1-beta`" in k
-    assert "batch fixes into one push" in k
-    assert "gh pr merge <n> --squash" in k and "release PR from `integration/v1-beta` into `main`" in k and "gh pr checks" not in k
-    assert "merged into integration/v1-beta" in goal and "required CI" not in goal
-    assert "Release:" not in k  # M1 is not the last milestone
-
-
 FULL = [M1, M2, M3]
-
-
-def test_kickoff_carries_or_parks_a_limit_and_never_stops_the_run(tmp_path):
-    code, out, kick = run(tmp_path, "M3", plan_text(FULL, integration="integration/v1-beta"))
-    k, goal = kick.read_text(), goal_of(out)
-    assert code == 0
-    for line in ("`DECIDED <M> security-round-<n>: <rule> (<why>)`", "3 FAIL rounds in total", "`DECIDED <M> gap-round-<n>: <why>`", "up to 5 gap rounds in total",
-                 "`CARRIED <M> -> <next M>: <rule>: <finding in one line>`", "task-step.py carried plan.md <M>", "`RESOLVED <M> <rule>`", "carried twice",
-                 "PARKED <M>: <rule or reason>. Options: 1 <recommended option> 2 ... 3 ...", "`[parked] <title>`", "The last milestone of the run", "merges straight into the base branch",
-                 "A parked milestone is never a reason for BLOCKED", "PARKED, INCOMPLETE or BLOCKED", "never queued to merge"):
-        assert line in k, line
-    assert "Stop only for a decision the plan does not cover" not in k and "ends the run BLOCKED" not in k
-    assert "4) PARKED: every milestone is merged or parked" in goal and "only a missing credential or tool, money, an irreversible act or nothing runnable left" in goal
-    # the release PR on the last milestone holds back auto-merge while a carried line is open
-    assert "Exception: when `task-step.py carried` lists an open `CARRIED` line, arm no auto-merge, list the lines in the PR body" in k
-
-
-def test_release_pr_auto_merges_on_the_last_milestone(tmp_path):
-    code, out, kick = run(tmp_path, "M3", plan_text(FULL, integration="integration/v1-beta"))
-    k, goal = kick.read_text(), goal_of(out)
-    assert code == 0 and "Release: once the milestone PR is merged" in k
-    assert "gh pr create --base main --head integration/v1-beta" in k and "evidence/<M>/gallery.md" in k
-    assert "Arm auto-merge (`gh pr merge <n> --merge --auto`)" in k and "Do not arm auto-merge" not in k
-    assert "apply " in k and "delta.md to the spec files" in k  # the last milestone applies the delta, so the release PR carries it
-    assert "the release PR from integration/v1-beta into main is merged into main" in goal and "its merge SHA" in goal
-    assert "ready for the owner" not in goal
-
-
-def test_release_pr_waits_for_the_owner_when_risky_or_deploying(tmp_path):
-    for top, milestones, why in (({}, [M1, M2_RISKY, M3], "a milestone is risky"), ({"deployOnMerge": True}, FULL, "deployOnMerge is true")):
-        code, out, kick = run(tmp_path / why.split()[0], "M3", plan_text(milestones, integration="integration/v1-beta", **top))
-        k, goal = kick.read_text(), goal_of(out)
-        assert code == 0 and f"Do not arm auto-merge ({why})" in k and "end with SHIPPED, the merge-ready release PR URL and its CI conclusion" in k
-        assert "gh pr merge <n> --merge --auto" not in k and "BLOCKED: owner merges" not in k
-        assert "the release PR from integration/v1-beta into main is ready for the owner" in goal
-        assert "starts with SHIPPED and gives the merge-ready PR URL" in goal and "merge SHA" not in goal
-
-
-def test_answer_milestone_makes_the_release_pr_wait_for_the_owner(tmp_path):
-    m2 = {**M2, "decision4": "answer", "decision": {"facts": [{"fact": "mail goes to customers", "basis": "observed"}], "open": [], "decider": "Dana"}}
-    code, out, kick = run(tmp_path, "M3", plan_text([M1, m2, M3], integration="integration/v1-beta"))
-    k, goal = kick.read_text(), goal_of(out)
-    assert code == 0 and "Do not arm auto-merge (a milestone is 🔴 Answer (Dana decides))" in k
-    assert "gh pr merge <n> --merge --auto" not in k
-    assert "the release PR from integration/v1-beta into main is ready for the owner" in goal
-    code, out, kick = run(tmp_path / "undo", "M3", plan_text([M1, {**M2, "decision4": "undo"}, M3], integration="integration/v1-beta"))
-    assert code == 0 and "Arm auto-merge" in kick.read_text()
-
-
-def test_risky_milestone_pr_into_integration_still_merges_on_its_own(tmp_path):
-    code, out, kick = run(tmp_path, "M2", plan_text([M1, M2_RISKY, M3], integration="integration/v1-beta"))
-    k, goal = kick.read_text(), goal_of(out)
-    assert code == 0 and "gh pr merge <n> --squash" in k and "Release:" not in k
-    assert "milestone M2 of 2026-11-24-saved-searches is merged into integration/v1-beta" in goal
-
-
-def test_hold_beats_integration_and_release(tmp_path):
-    code, out, kick = run(tmp_path, "M3", plan_text(FULL, integration="integration/v1-beta", hold="owner restores billing"))
-    k = kick.read_text()
-    assert code == 0 and "gh pr create" not in k and "Release:" not in k and "Open no PR" in k
 
 
 def risky_text():
@@ -253,54 +129,6 @@ def test_risky_milestone_gets_security_review(tmp_path):
     assert "fix every High" not in k
     assert "only inside the task's own files and its allowTestEdits" in k
     assert "is a `gap`: see the gap lane under Verify" in k
-
-
-def test_risky_milestone_runs_review_and_verifier_together_before_gate(tmp_path):
-    code, out, kick = run(tmp_path, "M2", risky_text())
-    s = ship_of(kick.read_text())
-    assert code == 0 and "One message, two Agent calls, both on the <final SHA>" in s and "start them together, never one after the other" in s
-    two = s.split("2. One message")[1].split("3. Log the review")[0]
-    assert "together" in two and "- Run factory:verifier" in two and "- Run a security review" in two  # both calls under the one step
-    order = [s.index(x) for x in ("1. Commit on", "factory:verifier", "a security review", "3. Log the review", "task-step.py gate", "4. ")]
-    assert order == sorted(order) and "`FINISH` lines (the gate runs after this agent" in s
-    assert "`GATE`/`FINISH` lines" not in s  # the verifier cannot cite lines the gate has not printed yet
-    assert "Log the review as above (no commit)" in s and "nothing is committed after them" in s and "commit the line" not in s
-    assert "security review" not in kick.read_text().split("Ship, in this order")[0]  # not in Verify any more
-
-
-def test_goal_lists_end_states_in_order(tmp_path):
-    code, out, _ = run(tmp_path, "M2", risky_text())
-    goal = goal_of(out)
-    assert code == 0
-    order = [goal.index(s) for s in ("1) SHIPPED:", "2) BLOCKED:", "3) INCOMPLETE: after 12 turns")]
-    assert order == sorted(order) and "HOLD" not in goal
-    assert "whatever the build state" in goal
-
-
-def test_setup_and_preflight_only_when_the_plan_has_them(tmp_path):
-    code, out, kick = run(tmp_path / "a", "M1")
-    k = kick.read_text()
-    assert code == 0 and "preflight command" not in k and "tool or credential" not in k
-    pf = ["command -v squawk", "gcloud auth print-access-token >/dev/null"]
-    code, out, kick = run(tmp_path / "b", "M1", plan_text(setup="npm ci", preflight=pf))
-    k = kick.read_text()
-    assert code == 0 and "runs the plan's `setup` in it" in k
-    assert "`command -v squawk`" in k and "`gcloud auth print-access-token >/dev/null`" in k
-    assert "BLOCKED: <tool or credential> missing: <exact fix>" in k
-    assert k.index("preflight command") < k.index("One worktree per task")  # first Build step
-
-
-def test_hold_pushes_and_opens_no_pr(tmp_path):
-    hold = "owner restores GitHub billing on the account"
-    code, out, kick = run(tmp_path, "M2", plan_text([M1, M2_RISKY, M3_OPEN], hold=hold))
-    k, goal = kick.read_text(), goal_of(out)
-    assert code == 0
-    for word in ("gh pr create", "gh pr merge", "auto-merge", "gh pr checks"):
-        assert word not in k
-    assert "Open no PR" in k and "push `milestone/2026-11-24-saved-searches-M2` once" in k and f"HOLD: {hold}" in k
-    assert "1) HOLD: the last message starts with HOLD: and the transcript shows the pushed SHA" in goal and "verifier PASS for that same SHA" in goal
-    assert f"In this run, {hold} is not such an action" in goal and "SHIPPED" not in goal
-    assert "task-step.py gate plan.md M2 --approved" in k  # the integrity check still runs before the push
 
 
 def test_bug_is_a_plan_with_a_pinned_failing_test(tmp_path):
@@ -321,28 +149,6 @@ def test_small_flag_is_gone(tmp_path):
     assert p.returncode != 0 and not (tmp_path / "changes").exists() and "--small" not in SCRIPT.read_text()
 
 
-def test_all_milestones_one_kickoff_and_one_goal(tmp_path):
-    code, out, kick = run(tmp_path, "--all", plan_text(FULL, integration="integration/v1-beta"), headless=True)
-    k, goal = kick.read_text(), goal_of(out)
-    assert code == 0 and kick.name == "kickoff-all.md" and not (tmp_path / "kickoff-M1.md").exists()
-    order = [k.index(f"## Milestone {m} (") for m in ("M1", "M2", "M3")]
-    assert order == sorted(order)
-    assert f"git show {git(tmp_path, 'rev-parse', 'HEAD')}:plan.md" in k and "re-read the pinned plan" in k and "progress log" in k
-    assert k.count("Release:") == 1 and k.index("Release:") > order[2]  # the release PR once, at the end
-    assert k.count("## Stop") == 1 and k.count("apply ") == 1
-    assert "all 3 milestones of 2026-11-24-saved-searches are built and the release PR from integration/v1-beta into main is merged into main" in goal
-    assert "after 36 turns" in goal  # goalTurns 12 x 3 milestones
-    assert "req-1, req-2, req-3" in goal and "the UX verdict" in goal
-    # M1 260 + M2 (1 task: 3+3 = 6 dispatches) 120 + M3 (1 task, UI: 3+3+1 = 7) 140
-    assert "--max-turns 520 " in out and turns_of(out) == "520"
-
-
-def test_all_without_integration_ends_on_the_last_milestone_pr(tmp_path):
-    code, out, kick = run(tmp_path, "--all", plan_text(FULL))
-    goal = goal_of(out)
-    assert code == 0 and "all 3 milestones of 2026-11-24-saved-searches are merged into main" in goal and "Release:" not in kick.read_text()
-
-
 def test_all_needs_the_first_milestone_detailed_and_no_hold_without_integration(tmp_path):
     code, out, kick = run(tmp_path / "a", "--all", plan_text([M2_OPEN, M3_OPEN]))
     assert code == 1 and "BRIEF FAIL M2 has no tasks: nothing is ready" in out and not kick.exists()
@@ -354,138 +160,13 @@ def test_all_needs_the_first_milestone_detailed_and_no_hold_without_integration(
     assert p.returncode == 1 and "BRIEF FAIL pass --approved" in p.stdout
 
 
-def test_plan_path_is_the_repo_relative_one(tmp_path):
-    sub = "changes/2026-11-24-saved-searches"
-    plan, sha = repo(tmp_path, plan_text(FULL), sub=sub)
-    p = brief(plan, "--all", "--approved", sha)  # the owner may well pass an absolute path
-    k = (plan.parent / "kickoff-all.md").read_text()
-    assert p.returncode == 0, p.stdout
-    assert f"task-step.py finish {sub}/plan.md M1 <task id> --approved {sha}" in k and f"task-step.py gate {sub}/plan.md M1 --approved {sha}" in k
-    assert f"git show {sha}:{sub}/plan.md" in k
-    assert f"{sub}/evidence/M1/gallery.md" in k and f"`{sub}/design/`" in k
-    assert str(tmp_path) not in k.replace(f"{tmp_path.resolve()}/.worktrees", "")  # no absolute plan path anywhere
-
-
-def test_target_sha_is_fetched_recorded_and_passed_not_a_branch_name(tmp_path):
-    code, out, kick = run(tmp_path / "a", "M1", plan_text(integration="integ"))
-    k = kick.read_text()
-    assert code == 0 and "`python3 .factory/task-step.py target plan.md M1 --approved " in k and "records the head of `integ` as the <target SHA>" in k
-    assert k.index("task-step.py target") < k.index("task-step.py start")  # recorded before the first worktree and integrity call
-    assert "<this worktree>" not in k and "--target <target SHA>" not in k
-    code, out, kick = run(tmp_path / "b", "--all", plan_text(FULL, integration="integ"))
-    k = kick.read_text()
-    assert code == 0
-    assert "`git fetch origin`, record `git rev-parse origin/integ` as that milestone's <target SHA>" in k
-    assert "`git branch milestone/2026-11-24-saved-searches-<M> <target SHA>`" in k and "<M> origin/integ" not in k
-    assert "then run `python3 .factory/task-step.py target plan.md <M> --approved " in k and k.count("task-step.py target plan.md M1") == 1
-
-
-def test_checked_task_commits_are_recorded_and_passed(tmp_path):
-    code, out, kick = run(tmp_path, "M1")
-    k = kick.read_text()
-    assert code == 0 and "records its HEAD as a <checked SHA> (every INTEGRITY OK commit" in k
-    assert "merges exactly that commit" in k
-    assert k.index("<checked SHA>") < k.index("task-step.py gate") and "every <checked SHA>" in k
-
-
-def test_all_with_hold_and_integration_merges_each_milestone_and_ends_hold(tmp_path):
-    hold = "owner restores billing"
-    code, out, kick = run(tmp_path, "--all", plan_text(FULL, integration="integration/v1-beta", hold=hold))
-    k, goal = kick.read_text(), goal_of(out)
-    assert code == 0 and len(goal) < 1500
-    assert goal.startswith("/goal Met when any one of these is true. 1) HOLD: the last message starts with HOLD:")
-    for m in ("M1", "M2", "M3"):
-        assert f"milestone/2026-11-24-saved-searches-{m}" in goal
-    assert "the pushed SHA and a verifier PASS for that same SHA" in goal and "SHIPPED" not in goal and "after 36 turns" in goal
-    assert f"In this run, {hold} is not such an action" in goal
-    assert k.count("git merge --no-ff milestone/") == 3 and k.count("`HOLD-MERGED M") == 3  # one hold-merge step per milestone
-    assert "git push origin HEAD:refs/heads/integration/v1-beta" in k and "gh pr create" not in k and "Release:" not in k
-    assert "end HOLD" in k and k.count("The next milestone is cut from `integration/v1-beta`") == 2
-    assert "skip it" in k and "Open no PR" not in k and "open no PR" in k
-    assert k.count("## Stop") == 1 and "each milestone's pushed SHA and verifier PASS" in k
-
-
 def ship_of(kick_text):
     return kick_text.split("Ship, in this order")[1]
-
-
-def test_ship_commits_first_then_verifies_that_sha_then_pushes_it(tmp_path):
-    hold = "owner restores billing"
-    for name, text, mid in (("pr", plan_text(FULL, integration="integ"), "M3"), ("hold", plan_text(FULL, hold=hold), "M3"), ("ui", plan_text(), "M1")):
-        code, out, kick = run(tmp_path / name, mid, text)
-        k = kick.read_text()
-        s = ship_of(k)
-        assert code == 0 and "factory:verifier" not in k.split("Ship, in this order")[0].replace("ux-verifier", "")  # not in Verify
-        order = [s.index(x) for x in ("1. Commit on", "the progress entry", "2. Run `python3 .factory/task-step.py gate",
-                                       "3. factory:verifier on the final commit", "4. ")]
-        assert order == sorted(order), (name, order)
-        assert "Nothing is committed after the verifier" in s and s.count("<final SHA>") >= 2 and "verifier PASS for that SHA" in s
-        after = s.split("3. factory:verifier on the final commit")[1]
-        assert "progress entry" not in after and "commit it" not in after and "append" not in after  # nothing is committed after it
-        assert "no PR number or merge SHA" in s
-        assert "goes through Verify step 2 (per-task integrity, a new <checked SHA>, merge that commit), then repeat Ship from step 1" in s
-        assert "task-step.py status" in k and "--approved " in k and "--resume" in k and "<checked SHA>s" in k  # a resumed run re-records both
-        if mid == "M3":
-            assert s.index("apply ") < s.index("the progress entry")  # the spec commit comes first too
-        if mid == "M1":
-            assert s.index("the gallery and the progress entry") > s.index("1. Commit on")
-    assert "on the pushed SHA of branch milestone/2026-11-24-saved-searches-M1" in goal_of(out)
-    code, out, _ = run(tmp_path / "all", "--all", plan_text(FULL, integration="integ"))
-    assert code == 0 and "on each milestone branch's pushed SHA" in goal_of(out)  # never the release PR's head
-
-
-def test_run_command_quotes_goal_and_kickoff_path(tmp_path):
-    hold = "owner renews the owner's \"billing\" $HOME"
-    code, out, kick = run(tmp_path / "a b", "M2", plan_text([M1, M2_RISKY, M3_OPEN], hold=hold))
-    assert code == 0, out
-    cmd = out.split("-#-#- RUN -#-#-\n")[1].split("\n")[1]
-    script = tmp_path / "cmd.sh"
-    script.write_text(cmd + "\n")
-    assert subprocess.run(["bash", "-n", str(script)], capture_output=True).returncode == 0
-    words = shlex.split(cmd)
-    assert words[-1] == goal_of(out) and "owner's \"billing\" $HOME" in words[-1]
-    assert words[words.index("--append-system-prompt-file") + 1] == str(kick)
-    assert kick.exists() and " " in str(kick)
 
 
 M2_PART = {**M2, "covers": [R1], "tasks": [{**M2["tasks"][0], "covers": [R1]}]}
 M3_LATER = {**M3_OPEN, "covers": [R3]}
 PARTIAL = [M1, M2_PART, M3_LATER]  # M1, M2 ready; M3 has no tasks; req-3 is only M3's
-
-
-def test_all_on_a_partial_plan_runs_only_the_ready_milestones(tmp_path):
-    code, out, kick = run(tmp_path, "--all", plan_text(PARTIAL), headless=True)
-    goal, k = goal_of(out), kick.read_text()
-    assert code == 0 and kick.name == "kickoff-all.md"
-    assert "milestones M1 to M2 of 2026-11-24-saved-searches are merged into main" in goal and "all 3 milestones" not in goal
-    assert "req-1, req-2 on each milestone" in goal and "req-3" not in goal
-    assert "after 24 turns" in goal  # goalTurns x 2 ready milestones
-    assert "milestones M1 to M2" in k.splitlines()[0] and "every ready milestone in order (M1, M2)" in k
-    assert "## Milestone M1" in k and "## Milestone M2" in k and "## Milestone M3" not in k
-    assert "apply changes/" not in k and "plan.md" in k and "the delta, as your own commit" not in k  # M2 is not the plan's last milestone
-    assert "-#-#- PLAN-NEXT -#-#-\nPLAN-NEXT M3: M3 without tasks\n" in out
-    assert "append `PLAN-NEXT M3: M3 without tasks` to the progress log in plan.md" in k and "Never start a milestone without tasks" in k
-    assert "--max-turns 380 " in out and turns_of(out) == "380"  # M1 260 (UI, 3 tasks) + M2 120 (1 task, backend)
-
-
-def test_partial_plan_with_integration_opens_no_release_pr(tmp_path):
-    code, out, kick = run(tmp_path, "--all", plan_text(PARTIAL, integration="integ"))
-    goal, k = goal_of(out), kick.read_text()
-    assert code == 0 and "milestones M1 to M2 of 2026-11-24-saved-searches are merged into integ" in goal and "release PR" not in goal
-    assert "Release:" not in k and "PLAN-NEXT M3: M3 without tasks" in k
-
-
-def test_partial_plan_with_a_hold_ends_hold_after_the_last_ready_milestone(tmp_path):
-    code, out, kick = run(tmp_path, "--all", plan_text(PARTIAL, integration="integ", hold="owner restores billing"))
-    k = kick.read_text()
-    assert code == 0 and "branches milestone/2026-11-24-saved-searches-M1, milestone/2026-11-24-saved-searches-M2" in goal_of(out)
-    assert k.count("This was the last milestone: end HOLD.") == 1 and "which now holds M1" in k
-
-
-def test_full_plan_has_no_plan_next(tmp_path):
-    code, out, kick = run(tmp_path, "--all", plan_text(FULL))
-    assert code == 0 and "PLAN-NEXT" not in out and "PLAN-NEXT" not in kick.read_text()
-    assert "all 3 milestones of 2026-11-24-saved-searches" in goal_of(out)
 
 
 def test_undetailed_milestone_refused(tmp_path):
@@ -548,11 +229,12 @@ def test_integration_exists_on_origin_nothing_changes(tmp_path):
 def test_missing_integration_is_created_from_the_approved_sha(tmp_path):
     plan, sha, bare = with_origin(tmp_path)
     p = brief(plan, "M1", "--approved", sha)
-    assert p.returncode == 0 and f"created integration/v1-beta on origin from {sha}" in p.stdout
-    assert git(bare, "rev-parse", "integration/v1-beta") == sha
+    assert p.returncode == 0 and f"integration/v1-beta is the local integration ref at {sha}" in p.stdout
+    assert heads(bare) == "main"  # the briefing never pushes: a push can start paid CI before spend, hold and owner actions are checked
+    assert git(plan.parent, "rev-parse", "refs/factory/2026-11-24-saved-searches/integration") == sha
 
 
-def test_missing_integration_with_sha_off_base_fails_with_the_command(tmp_path):
+def test_missing_integration_with_unrelated_history_fails_with_the_command(tmp_path):
     plan, sha, bare = with_origin(tmp_path, push_base=False)
     other = tmp_path / "other"
     other.mkdir()
@@ -563,22 +245,8 @@ def test_missing_integration_with_sha_off_base_fails_with_the_command(tmp_path):
     git(other, "push", "-q", str(bare), "HEAD:refs/heads/main")
     p = brief(plan, "M1", "--approved", sha)
     assert p.returncode == 1 and "BRIEF FAIL" in p.stdout
-    assert f"run `git push origin {sha}:refs/heads/integration/v1-beta`" in p.stdout
+    assert "shares no history with main" in p.stdout and "NEXT: FIX" in p.stdout
     assert "integration/v1-beta" not in heads(bare)
-
-
-def test_plan_without_integration_has_no_preflight_and_the_stance_line(tmp_path):
-    code, out, kick = run(tmp_path, "M1")
-    assert code == 0 and out.startswith("-#-#- KICKOFF FILE -#-#-") and "PREFLIGHT" not in out
-    assert KICKOFF_STANCE in kick.read_text()
-
-
-def test_kickoff_carries_decide_or_park_with_the_owner_sha(tmp_path):
-    code, out, kick = run(tmp_path, "M1")
-    text = kick.read_text()
-    assert "Decide or park." in text and "DECIDED <qid>: <req id>" in text and "--approved <that SHA> --owner " in text
-    assert "Never decide, always park:" in text and "`DECIDED <M> <id>: <option> (<why>)`" in text and "under `Decided:`" in text
-    assert "{{" not in text
 
 
 def load_brief():
@@ -602,7 +270,7 @@ def test_refs_come_after_a_double_dash(tmp_path):
 
     def fake(cwd, *args):
         calls.append(args)
-        return subprocess.CompletedProcess(args, 0, "" if args[0] == "ls-remote" else "x", "")
+        return subprocess.CompletedProcess(args, 0, "" if args[0] == "ls-remote" else "a" * 40 if args[0] == "merge-base" else "x", "")
     gb.git_out = fake
     ok, _ = gb.preflight_integration(tmp_path / "plan.md", {"integration": "integration/v1", "base": "main"}, "abc1234")
     assert ok
@@ -625,8 +293,7 @@ def test_credentials_are_stripped_from_git_errors(tmp_path):
 def test_only_integration_branches_are_pushed(tmp_path):
     plan, sha, bare = with_origin(tmp_path, integ="release/v1")
     p = brief(plan, "M1", "--approved", sha)
-    assert p.returncode == 1 and "BRIEF FAIL" in p.stdout
-    assert f"run `git push origin {sha}:refs/heads/release/v1` yourself" in p.stdout
+    assert p.returncode == 0 and "local integration ref" in p.stdout  # any integration name is seeded locally; nothing is pushed
     assert heads(bare) == "main"
 
 
@@ -638,12 +305,6 @@ def test_gap_lane_names_the_may_touch_globs_and_the_log_line(tmp_path):
     assert "matches M1's mayTouch (`src/api/*`, `tests/api/`)" in k and "`GAP-FIX M1 round=<n> files=<a,b> tests=<c,d>`" in k
     assert "one fix task `M1-gap<n>`" in k and "`--task M1-gap<n>` integrity" in k and "up to 3 rounds" in k and "A gap after round 3" in k
     assert "a `gap` FAIL to the gap lane" in k
-
-
-def test_gap_lane_without_may_touch_ends_blocked(tmp_path):
-    code, out, kick = run(tmp_path, "M1")
-    k = kick.read_text()
-    assert code == 0 and "M1 has no `mayTouch`, so every `gap` (but the fix of a carried rule) parks the milestone" in k and "GAP-FIX" not in k
 
 
 def test_kickoff_comes_from_the_template_with_no_placeholder_left(tmp_path):
@@ -667,16 +328,6 @@ def test_gap_rounds_key_sets_the_cap_in_the_kickoff(tmp_path):
     assert code == 0 and "up to 5 rounds per milestone" in k and "A gap after round 5" in k and "worktree `2026-11-24-saved-searches-M1-gap<n>`" in k
     code, out, kick = run(tmp_path / "bad", "M1", plan_text([{**ms[0], "gapRounds": 6}, M2_OPEN, M3_OPEN]))
     assert code == 1 and "BRIEF FAIL M1 gapRounds must be a whole number from 1 to 5" in out
-
-
-def test_a_builder_reported_gap_opens_the_lane_too(tmp_path):
-    ms = [{**M1, "mayTouch": ["src/api/*"]}, M2_OPEN, M3_OPEN]
-    k = run(tmp_path, "M1", plan_text(ms))[2].read_text()
-    assert "A builder that meets the same need while delivering an approved requirement" in k and "without waiting for the verifier" in k
-    assert "only reports it" in k and "never writes the log line" in k and "you decide whether it sits inside an approved requirement" in k
-    assert "write and commit the line yourself" in k and "`tests=` entry still has to pass the add-only gate" in k and "independent check on test edits" in k
-    k = run(tmp_path / "n", "M1")[2].read_text()  # no mayTouch: the same text, the same BLOCKED
-    assert "A builder that meets the same need" in k and "parks the milestone: `PARKED M1" in k
 
 
 STANDING = "Owner standing approval (2026-11-26):\n- Test edits that only add cases are fine.\n- Handover files in the change folder are fine.\n"
@@ -716,11 +367,6 @@ def test_standing_changed_or_added_after_approval_fails_the_brief(tmp_path):
     p = brief(plan2, "M1", "--approved", sha2)
     assert p.returncode == 1 and "standing.md changed since approved" in p.stdout
     assert not (tmp_path / "late" / "kickoff-M1.md").exists()
-
-
-def test_non_risky_verifier_is_told_to_cite_gate_lines(tmp_path):
-    code, out, kick = run(tmp_path, "M1")
-    assert code == 0 and "`GATE`/`FINISH` lines verbatim" in ship_of(kick.read_text())
 
 
 def load_goal_brief():
@@ -771,15 +417,6 @@ def all_run(tmp_path, text, sha_plan=None):
     return p.returncode, p.stdout, tmp_path / "kickoff-all.md"
 
 
-def test_all_skips_milestones_the_log_marks_merged(tmp_path):
-    code, out, kick = all_run(tmp_path, INTEG + "- 10:42 **HOLD-MERGED M1 abc1234** merged\n")
-    k, goal = kick.read_text(), goal_of(out)
-    assert code == 0 and "-#-#- SKIPPED -#-#-\nM1 (HOLD-MERGED in the log)" in out
-    assert f"on branch `milestone/{CH}-M2`" in k and "## Milestone M1 (" not in k
-    assert "milestones M2 to M3" in goal
-    assert "after 24 turns" in goal  # goalTurns 12 x 2 milestones
-
-
 def test_all_skips_a_milestone_branch_merged_into_origin_target(tmp_path):
     bare = tmp_path / "origin.git"
     subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
@@ -800,21 +437,6 @@ def test_all_skips_a_milestone_branch_merged_into_origin_target(tmp_path):
     assert p.returncode == 0, p.stdout
     assert f"M1 (milestone/{CH}-M1 is merged into integration/v1-beta)" in p.stdout
     assert f"on branch `milestone/{CH}-M2`" in (work / "kickoff-all.md").read_text()
-
-
-def test_all_everything_ready_done_names_the_next_step_or_nothing(tmp_path):
-    log = "".join(f"- HOLD-MERGED {m} abc1234\n" for m in ("M1", "M2"))
-    plan_open = plan_text([M1, M2, M3_OPEN], integration="integration/v1-beta")
-    code, out, kick = all_run(tmp_path / "a", plan_open + log)
-    assert code == 1 and "BRIEF FAIL every ready milestone is merged; next: plan M3 (its tasks) and get the revision approved" in out and not kick.exists()
-    code, out, kick = all_run(tmp_path / "b", INTEG + log + "- HOLD-MERGED M3 abc1234\n")
-    assert code == 1 and "BRIEF FAIL every milestone is merged: nothing to run" in out
-
-
-def test_all_with_nothing_done_is_unchanged(tmp_path):
-    code, out, kick = all_run(tmp_path, INTEG)
-    assert code == 0 and "SKIPPED" not in out and f"on branch `milestone/{CH}-M1`" in kick.read_text()
-    assert "all 3 milestones" in goal_of(out)
 
 
 def test_all_keeps_a_milestone_branch_just_cut_at_the_target_tip(tmp_path):
@@ -892,3 +514,276 @@ def test_pr_template_with_a_decision4_heading_is_filled_not_duplicated(tmp_path)
 
 def test_milestone_without_decision4_gets_no_section(tmp_path):
     assert "## Decision4" not in run(tmp_path, "M1")[2].read_text()
+
+
+# ---- 0.15.0: the kickoff and goal run on the ledger commands, and nothing in them stops the run ----
+
+def done_cmd(sha, scope=""):
+    return f"python3 .factory/task-step.py done plan.md{scope} --approved {sha}"
+
+
+def digest_flag():
+    return "--scen" + "arios-digest"
+
+
+def test_ui_milestone_brief(tmp_path):
+    code, out, kick = run(tmp_path, "M1")
+    assert code == 0
+    sha = git(tmp_path, "rev-parse", "HEAD")
+    goal, k = goal_of(out), kick.read_text()
+    assert f"1) SHIPPED: the transcript shows `{done_cmd(sha, ' --scope M1')}` printing a line that starts with DONE SHIPPED" in goal
+    assert "2) PARKED:" in goal and "DONE PARKED" in goal and "3) INCOMPLETE: after 12 turns" in goal and "the UX verifier's verdict" in goal
+    assert len(goal) < 1800 and not re.search(r"\b(BLOCKED|HOLD)\b", goal)
+    assert "created by `start plan.md M1 <task id> --approved " in k and "never by the Agent tool's worktree isolation" in k
+    assert "~/.factory/" + "scen" + "arios" + f"/{tmp_path.name}/2026-11-24-saved-searches/" in k and "ux-verifier" in k
+    assert "Builder effort: high." in k and "gpt-6.2-astra" not in k  # M1 is not risky
+    run_line = out.split("-#-#- RUN -#-#-\n")[1].split("\n")[1]
+    assert run_line.startswith("claude --model sonnet --effort medium --advisor opus --permission-mode auto --append-system-prompt-file ")
+    assert "claude -p" not in out and "--max-turns" not in out
+    assert shlex.split(run_line)[-1] == goal and "--append-system-prompt-file " + shlex.quote(str(kick)) in run_line
+
+
+def test_kickoff_names_the_commands_in_order_and_the_relaunch_command(tmp_path):
+    code, out, kick = run(tmp_path, "M1")
+    sha = git(tmp_path, "rev-parse", "HEAD")
+    k = kick.read_text()
+    assert code == 0 and "{{" not in k
+    relaunch = f"python3 .factory/goal-brief.py plan.md M1 --approved {sha}"
+    assert f'`launch --kickoff kickoff-M1.md --relaunch "{relaunch}"` first, before any dispatch' in k
+    assert f"end every entry with the relaunch command `{relaunch}`" in k
+    order = [k.index(x) for x in ("1. `launch", "2. `preflight`", "3. `runnable`", "4. Per milestone", "5. `open", "6. `done`")]
+    assert order == sorted(order)
+    for needle in ("Every FAIL ends with one `NEXT:` line", "`DECIDE` (record it with `decide`", "`OPEN <command>`", "`RETRY <counter>`", "`FIX <command>`",
+                   "You never write or edit ledger state by hand", "`release-merge` never merges into the base branch",
+                   "`gate <M>` (exit 3 `GATE PENDING`: call it again", "`finish <M> <T>` (exit 3: call it again)", "Migration rules are for information",
+                   "`drop <M> <T>` reverts a task that verification opened", "Production acts are never part of a run", "An UNVERIFIED row is not a pass"):
+        assert needle in k, needle
+    assert k.index("## Verify") < k.index("`gate plan.md M1") < k.index("verify plan.md M1 --report") < k.index("## Ship") < k.index("## End")
+
+
+def test_the_end_block_uses_the_done_output_and_applies_the_delta_only_on_apply(tmp_path):
+    code, out, kick = run(tmp_path, "--all", plan_text(FULL, integration="integration/v1-beta"))
+    sha = git(tmp_path, "rev-parse", "HEAD")
+    k = kick.read_text()
+    assert code == 0 and f"Run `{done_cmd(sha)}` when `runnable` prints `RUNNABLE none`" in k
+    for needle in ("`DONE SHIPPED ...`: end with a last message that starts with `SHIPPED`", "`DONE PARKED <n> open`: end with a last message that starts with `PARKED`",
+                   "`DONE CONTINUE <n> runnable`", "only on `DELTA APPLY`", "On `DELTA WITHHOLD` leave `specs/` alone", "run `integrate <M>` for that milestone again", "`feat(spec): apply delta <slug>`", "never pass it by hand", "task-step.py digest"):
+        assert needle in k, needle
+    assert "apply changes/" not in k and "the delta, as your own commit: apply" not in k  # never applied unconditionally in the last milestone
+
+
+def test_a_single_milestone_run_ends_on_its_own_scope_and_all_ends_on_the_plan(tmp_path):
+    code, out, _ = run(tmp_path / "one", "M1")
+    assert code == 0 and "done plan.md --scope M1 --approved" in goal_of(out)
+    code, out, kick = run(tmp_path / "all", "--all", plan_text(FULL))
+    goal = goal_of(out)
+    assert code == 0 and "done plan.md --approved" in goal and "--scope" not in goal and "after 36 turns" in goal
+    assert "every milestone in order (M1, M2, M3)" in kick.read_text()
+
+
+def test_integration_plan_integrates_locally_and_releases_once(tmp_path):
+    code, out, kick = run(tmp_path, "M1", plan_text([M1, M2, M3], integration="integration/v1-beta"))
+    k = kick.read_text()
+    assert code == 0 and "`python3 .factory/task-step.py integrate plan.md M1 --approved " in k and "Nothing is pushed until the release step" in k
+    assert "one PR into" not in k
+    assert "refs/factory/2026-11-24-saved-searches/integration:refs/heads/integration/v1-beta" in k
+    assert "gh pr create --base main --head integration/v1-beta" in k and "listing the migration rules and every open item" in k
+    assert "It never merges" in k and "never merge or arm auto-merge yourself" in k.lower()
+
+
+def test_a_plan_without_integration_hands_each_milestone_pr_to_the_owner_through_release_merge(tmp_path):
+    code, out, kick = run(tmp_path, "M1", plan_text(FULL))
+    k = kick.read_text()
+    assert code == 0 and "`release-merge plan.md --M M1 --pr <n> --approved " in k and "the owner merges, and the next milestone waits" in k
+    assert "gh pr merge" not in k
+
+
+def test_an_owner_merge_or_a_risky_milestone_hands_the_pr_to_the_owner(tmp_path):
+    for i, (top, ms) in enumerate((({"merge": "owner"}, FULL), ({"deployOnMerge": True}, FULL), ({"integration": "integration/v1-beta"}, [M1, M2_RISKY, M3]))):
+        code, out, kick = run(tmp_path / str(i), "M3", plan_text(ms, **top))
+        k = kick.read_text()
+        assert code == 0 and "prints `HANDOFF <url>`" in k and "gh pr merge" not in k, top
+        assert "BLOCKED" not in k and "BLOCKED" not in goal_of(out)
+
+
+def test_a_hold_pushes_and_merges_nothing_into_base(tmp_path):
+    hold = "owner restores GitHub billing on the account"
+    code, out, kick = run(tmp_path, "M2", plan_text([M1, M2_RISKY, M3_OPEN], hold=hold))
+    k, goal = kick.read_text(), goal_of(out)
+    assert code == 0 and "gh pr create" not in k and "gh pr merge" not in k
+    assert f"the owner action `{hold}` comes first" in k and "`done` lists the owner action as an open item" in k
+    assert f"The plan has a `hold`: the owner action `{hold}` comes after the run" in k and not re.search(r"\bHOLD\b", k + goal)
+    code, out, kick = run(tmp_path / "all", "--all", plan_text(FULL, integration="integration/v1-beta", hold=hold))
+    k = kick.read_text()
+    assert code == 0 and k.count("run `integrate plan.md M") == 3 and "git merge --no-ff" not in k and "HOLD-MERGED" not in k
+    assert "The next milestone is cut from the integration tip, which now holds M" in k
+
+
+def test_a_risky_milestone_runs_review_and_verifier_together_then_gates(tmp_path):
+    code, out, kick = run(tmp_path, "M2", risky_text())
+    k = kick.read_text()
+    assert code == 0 and "security review" in k and "auth, money, consent or data exposure" in k and "Opus 5.5 high" in k and "gpt-6.2-astra" in k
+    assert "One message, two Agent calls, both on the <final SHA>" in k and "start them together, never one after the other" in k
+    assert "`FINISH` lines (the gate runs after this agent" in k and "it records the round in the ledger" in k
+    assert "run the `OPEN` command it names and go on with what is still runnable" in k
+    order = [k.index(x) for x in ("- Run factory:verifier", "- Run a security review", "3. Then `gate plan.md M2")]
+    assert order == sorted(order) and "ux-verifier" not in k
+
+
+def test_the_verifier_selects_its_hidden_tests_by_covers_and_reports_the_rows_verify_parses(tmp_path):
+    code, out, kick = run(tmp_path, "M1")
+    k = kick.read_text()
+    assert code == 0 and "those whose `covers` name req-1, req-2" in k and "this is the plan's last milestone" not in k
+    assert "`Tested revision: <full sha>`" in k and "`req-<n> | expected | observed | PASS|FAIL|UNVERIFIED | bug|gap`" in k and "`Holdout digest: <value>`" in k and "task-step.py digest" in k
+    assert "`VERDICT: PASS|FAIL`" in k and "never `PASS`" in k and "`GATE`/`FINISH` lines verbatim" in k
+    code, out, kick = run(tmp_path / "all", "--all", plan_text(FULL))
+    assert kick.read_text().count("this is the plan's last milestone, so it runs every one of them") == 1
+
+
+def test_a_failing_preflight_becomes_a_credential_item_not_a_stop(tmp_path):
+    code, out, kick = run(tmp_path / "a", "M1")
+    assert code == 0 and "BLOCKED" not in kick.read_text()
+    pf = ["command -v squawk", {"cmd": "gcloud auth print-access-token >/dev/null", "neededBy": ["T2"]}]
+    code, out, kick = run(tmp_path / "b", "M1", plan_text(setup="npm ci", preflight=pf))
+    k = kick.read_text()
+    assert code == 0 and "runs the plan's `setup`" in k and "opens a `credential` item that holds back only the tasks it names" in k
+    assert "BLOCKED" not in k and "tool or credential missing" not in k
+
+
+def test_goal_has_three_end_states_and_no_stop_words(tmp_path):
+    code, out, _ = run(tmp_path, "M2", risky_text())
+    goal = goal_of(out)
+    order = [goal.index(s) for s in ("1) SHIPPED:", "2) PARKED:", "3) INCOMPLETE: after 12 turns")]
+    assert code == 0 and order == sorted(order) and not re.search(r"\b(BLOCKED|HOLD)\b", goal) and "4)" not in goal
+    assert "names the next step and the relaunch command" in goal
+
+
+def test_every_brief_fail_ends_with_a_next_line(tmp_path):
+    plan, sha = repo(tmp_path / "a")
+    for args in (("M1",), ("M2", "--approved", sha)):
+        p = brief(plan, *args)
+        assert p.returncode == 1 and "BRIEF FAIL" in p.stdout and "\nNEXT: " in p.stdout, (args, p.stdout)
+    plan.write_text(plan.read_text().replace('"goalTurns": 12', '"goalTurns": 99'))
+    p = brief(plan, "M1", "--approved", sha)
+    assert p.returncode == 1 and "NEXT: OPEN the owner approves a new revision" in p.stdout
+    p = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True)
+    assert p.returncode == 2 and "NEXT: FIX" in p.stderr
+    code, out, _ = run(tmp_path / "b", "M1", intent=False)
+    assert code == 1 and "NEXT: " in out
+
+
+def test_the_ledger_marks_a_milestone_merged_for_an_all_run(tmp_path):
+    work = tmp_path / "w"
+    plan, sha = repo(work, INTEG)
+    ledger = load_brief().ledger
+    ledger.add(work, CH, {"t": "merged", "kind": "milestone", "M": "M1", "sha": sha})
+    p = brief(plan, "--all", "--approved", sha)
+    k = (work / "kickoff-all.md").read_text()
+    assert p.returncode == 0 and "M1 (merged, per the ledger)" in p.stdout and f"on branch `milestone/{CH}-M2`" in k and "## Milestone M1 (" not in k
+
+
+def test_the_local_integration_ref_counts_as_existing_and_as_the_merge_target(tmp_path):
+    bare = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    work = tmp_path / "w"
+    plan, sha = repo(work, INTEG)
+    git(work, "remote", "add", "origin", str(bare))
+    git(work, "push", "-q", "origin", "HEAD:refs/heads/main")  # no integration branch on origin
+    git(work, "checkout", "-q", "-b", f"milestone/{CH}-M1")
+    (work / "m1.txt").write_text("m1")
+    git(work, "add", "m1.txt")
+    git(work, "commit", "-q", "-m", "m1")
+    git(work, "checkout", "-q", "-")
+    git(work, "merge", "-q", "--no-ff", "-m", "merge M1", f"milestone/{CH}-M1")
+    git(work, "update-ref", f"refs/factory/{CH}/integration", "HEAD")  # milestones merge into this local ref
+    git(work, "reset", "-q", "--hard", sha)
+    p = brief(plan, "--all", "--approved", sha)
+    assert p.returncode == 0, p.stdout
+    assert "local integration ref (nothing is pushed until the release step)" in p.stdout and "integration/v1-beta" not in heads(bare)
+    assert f"M1 (milestone/{CH}-M1 is merged into the local integration ref)" in p.stdout
+
+
+def test_when_every_ready_milestone_is_merged_the_brief_is_an_items_only_run(tmp_path):
+    work = tmp_path / "w"
+    plan, sha = repo(work, INTEG)
+    ledger = load_brief().ledger
+    for m in ("M1", "M2", "M3"):
+        ledger.add(work, CH, {"t": "merged", "kind": "milestone", "M": m, "sha": sha})
+    p = brief(plan, "--all", "--approved", sha)
+    k = (work / "kickoff-all.md").read_text()
+    assert p.returncode == 0 and "BRIEF FAIL" not in p.stdout and "-#-#- SKIPPED -#-#-" in p.stdout
+    assert "the open items and the release of the milestones already merged" in k and "## Milestone M" not in k and "{{" not in k
+    assert "`DONE PENDING release`" in k and "1) SHIPPED:" in goal_of(p.stdout)
+    plan2, sha2 = repo(tmp_path / "w2", plan_text([M1, M2, M3_OPEN], integration="integration/v1-beta"))
+    for m in ("M1", "M2"):
+        ledger.add(tmp_path / "w2", CH, {"t": "merged", "kind": "milestone", "M": m, "sha": sha2})
+    p = brief(plan2, "--all", "--approved", sha2)
+    assert p.returncode == 0 and "BRIEF FAIL" not in p.stdout
+
+
+M2_PART = {**M2, "covers": [R1], "tasks": [{**M2["tasks"][0], "covers": [R1]}]}
+PARTIAL_PLAN = [M1, M2_PART, {**M3_OPEN, "covers": [R3]}]
+
+
+def test_a_partial_plan_runs_only_the_ready_milestones_and_opens_plan_next_items(tmp_path):
+    code, out, kick = run(tmp_path, "--all", plan_text(PARTIAL_PLAN), headless=True)
+    k, goal = kick.read_text(), goal_of(out)
+    assert code == 0 and "milestones M1 to M2" in k.splitlines()[0] and "every ready milestone in order (M1, M2)" in k
+    assert "## Milestone M1" in k and "## Milestone M2" in k and "## Milestone M3" not in k
+    assert "after 24 turns" in goal and "-#-#- PLAN-NEXT -#-#-\nPLAN-NEXT M3: M3 without tasks\n" in out
+    assert "`runnable` opens a `plan-next` item for each milestone without tasks" in k and "Never start a milestone without tasks" in k
+    assert "--max-turns 380 " in out
+    code, out, kick = run(tmp_path / "full", "--all", plan_text(FULL))
+    assert code == 0 and "PLAN-NEXT" not in out and "Never start a milestone without tasks" not in kick.read_text()
+
+
+def test_the_plan_path_is_the_repo_relative_one(tmp_path):
+    sub = "changes/2026-11-24-saved-searches"
+    plan, sha = repo(tmp_path, plan_text(FULL), sub=sub)
+    p = brief(plan, "--all", "--approved", sha)
+    k = (plan.parent / "kickoff-all.md").read_text()
+    assert p.returncode == 0, p.stdout
+    assert f"`finish {sub}/plan.md M1 <task id> --approved {sha}`" in k and f"`gate {sub}/plan.md M1 --approved {sha}`" in k
+    assert f"git show {sha}:{sub}/plan.md" in k and f"{sub}/evidence/M1/gallery.md" in k and f"`{sub}/design/`" in k
+    assert f'--relaunch "python3 .factory/goal-brief.py {sub}/plan.md --all --approved {sha}"' in k
+    assert str(tmp_path) not in k.replace(f"{tmp_path.resolve()}/.worktrees", "")
+
+
+def test_the_run_command_quotes_the_goal_and_the_kickoff_path(tmp_path):
+    code, out, kick = run(tmp_path / "a b", "M2", plan_text([M1, M2_RISKY, M3_OPEN], hold="owner renews the owner's \"billing\" $HOME"))
+    assert code == 0, out
+    cmd = out.split("-#-#- RUN -#-#-\n")[1].split("\n")[1]
+    script = tmp_path / "cmd.sh"
+    script.write_text(cmd + "\n")
+    assert subprocess.run(["bash", "-n", str(script)], capture_output=True).returncode == 0
+    words = shlex.split(cmd)
+    assert words[-1] == goal_of(out) and words[words.index("--append-system-prompt-file") + 1] == str(kick) and " " in str(kick)
+
+
+def test_gap_lane_without_may_touch_opens_an_item_instead_of_parking(tmp_path):
+    k = run(tmp_path, "M1")[2].read_text()
+    assert "M1 has no `mayTouch`, so a `gap` that needs other files is an open item" in k and "GAP-FIX" not in k and "parks the milestone" not in k
+
+
+def test_a_builder_reported_gap_opens_the_lane_too(tmp_path):
+    ms = [{**M1, "mayTouch": ["src/api/*"]}, M2_OPEN, M3_OPEN]
+    k = run(tmp_path, "M1", plan_text(ms))[2].read_text()
+    assert "A builder that meets the same need while delivering an approved requirement" in k and "without waiting for the verifier" in k
+    assert "only reports it" in k and "never writes the log line" in k and "you decide whether it sits inside an approved requirement" in k
+    assert "write and commit the line yourself" in k and "`tests=` entry still has to pass the add-only gate" in k
+    assert "is an open item (`open --kind requirement --M M1" in k and "PARKED M1" not in k
+
+
+def test_the_foreground_rule_and_the_builder_rule_stay(tmp_path):
+    k = run(tmp_path, "M1")[2].read_text()
+    assert "`run_in_background: false` on every Agent call" in k and "Every task runs in a factory:builder subagent" in k and "even a one-line fix" in k
+    assert "the next pass gets the same path" in k and "Never patch files" in k and "rtk proxy git diff" in k
+    assert "Never give a builder the hidden tests' path" in k
+
+
+def test_a_decided_revision_is_recorded_and_the_scripts_pick_it_up(tmp_path):
+    k = run(tmp_path, "M1")[2].read_text()
+    sha = git(tmp_path, "rev-parse", "HEAD")
+    assert "`decide <M> --what <text> --why <text> --revision <that SHA>`" in k and f"you keep passing `--approved {sha}`" in k
+    assert f"--approved <that SHA> --owner {sha}`" in k and "`refresh <M>`" in k
+    assert "Anything else you OPEN: an irreversible or destructive step" in k

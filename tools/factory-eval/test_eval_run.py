@@ -1,3 +1,4 @@
+import re
 import contextlib
 import io
 import json
@@ -158,7 +159,8 @@ class Run(unittest.TestCase):
         cmds = [l for l in out.splitlines() if l.startswith("  claude ")]
         self.assertEqual(len(cmds), 2)
         plain = next(c for c in cmds if "--plugin-dir" not in c)
-        goals = {c[c.index("'/goal"):] if "'/goal" in c else c[c.index("/goal"):] for c in cmds}
+        # each arm commits its own approval, so the goal's `--approved <sha>` differs; the condition itself must not
+        goals = {re.sub(r"--approved [0-9a-f]{7,40}", "--approved <sha>", c[c.index("'/goal"):] if "'/goal" in c else c[c.index("/goal"):]) for c in cmds}
         self.assertEqual(len(goals), 1, "plain and factory arms get the same goal condition")
         self.assertIn("claude -p", plain)
 

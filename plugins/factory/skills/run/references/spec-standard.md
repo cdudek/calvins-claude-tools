@@ -66,7 +66,7 @@ Table, one row per design board: `board | screen | components | states`, the boa
 ## Holdout scenarios
 - 3 to 10 end-to-end scenarios per feature (a bug or small feature: one), numbered `scenario-<n>`, stored in `~/.factory/scenarios/<repo>/<slug>/`.
 - Drafted by a separate agent from the intent's outcomes and the journeys; the person sees them once, at the approval.
-- Each scenario starts with `milestone: <id>`: the first milestone that can run it. A milestone's verifier runs its own scenarios and earlier ones. The last milestone, or the release candidate, runs all.
+- Each scenario starts with `milestone: <id>` (the first milestone that can run it) and `covers: req-<n>, ...` (the requirements it proves). A milestone's verifier selects the scenarios whose `covers` name the requirements that milestone covers; a scenario without `covers` is selected by its `milestone:` line and earlier ones. The last milestone, or the release candidate, runs all. The verifier reports a `Holdout digest:` (sha1 over the selected files), so a changed scenario needs a fresh verification.
 - Only the verifier reads them. The plugin hook `hooks/guard-scenarios.py` denies every other subagent any tool call that names the scenarios folder; the coordinator drafts them in the main session (with `FACTORY_EVAL=1`, the eval harness, even the main session is denied).
 - Known limit: the guard reads tool-input text, so a path assembled at runtime or reached through a symlink can bypass it. The verifier fails when the approved scenario set is missing.
 - A scenario is a user story with steps and an observable end state. No hints about implementation.

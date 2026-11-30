@@ -1,8 +1,11 @@
+import hashlib
 import importlib.util
 import json
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 HOOK = Path(__file__).parent / "sync-scripts.py"
 PLUGIN = Path(__file__).resolve().parent.parent
@@ -11,7 +14,17 @@ sync = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sync)
 
 
+@pytest.fixture(autouse=True)
+def home(tmp_path, monkeypatch):
+    """The manifest goes under the home folder: never the real one."""
+    h = tmp_path / "home"
+    h.mkdir()
+    monkeypatch.setenv("HOME", str(h))
+    return h
+
+
 def repo(tmp_path, files):
+    tmp_path.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
     for name, text in files.items():
         f = tmp_path / name
@@ -75,3 +88,41 @@ def test_inlined_agent_policies_match_their_reference_files():
         missing = [ln for ln in body if ln.strip() and not ln.startswith("Used by") and not ln.startswith("Run by")
                    and ln.lstrip("#").strip() not in agent_text]
         assert missing == [], (agent, missing)
+
+
+def test_the_ledger_compare_and_scrub_scripts_are_copied():
+    assert {"ledger.py", "compare.py", "spec-patch.py", "scrub.sh"} <= set(sync.FILES)
+
+
+def test_a_hash_manifest_is_written_under_home_and_keeps_older_hashes(tmp_path, home):
+    r = repo(tmp_path / "r", {"changes/x/plan.md": "p\n"})
+    sync.sync(r)
+    manifest = json.loads((home / ".factory" / "manifest.json").read_text())
+    for name, src in sync.FILES.items():
+        assert manifest[name][-1] == hashlib.sha256(src.read_bytes()).hexdigest(), name
+    (home / ".factory" / "manifest.json").write_text(json.dumps({**manifest, "check-plan.py": ["old"] + manifest["check-plan.py"]}))
+    sync.sync(r)
+    assert json.loads((home / ".factory" / "manifest.json").read_text())["check-plan.py"][0] == "old"
+
+
+def _launch(r, slug, extra=()):
+    sp = importlib.util.spec_from_file_location("ledger", PLUGIN / "skills/run/scripts/ledger.py")
+    led = importlib.util.module_from_spec(sp)
+    sp.loader.exec_module(led)
+    for rec in [{"t": "launch", "kickoff": "k", "relaunch": "c", "owner": "a" * 7}, *extra]:
+        led.add(r, slug, rec)
+
+
+def test_a_running_run_keeps_its_scripts_and_a_finished_one_does_not(tmp_path):
+    slug = "2026-11-30-x"
+    r = repo(tmp_path / "r", {f"changes/{slug}/plan.md": "p\n", ".factory/check-plan.py": "old\n"})
+    subprocess.run(["git", "-C", str(r), "checkout", "-q", "-b", f"milestone/{slug}-M1"], check=True)
+    assert "check-plan.py" in sync.sync(r)  # no launch record yet: an ordinary refresh
+    (r / ".factory/check-plan.py").write_text("old\n")
+    _launch(r, slug)
+    assert sync.sync(r) == "" and (r / ".factory/check-plan.py").read_text() == "old\n"  # running: untouched
+    _launch(r, slug, [{"t": "merged", "kind": "release", "pr": 1}])
+    assert "check-plan.py" in sync.sync(r)
+    other = repo(tmp_path / "o", {f"changes/{slug}/plan.md": "p\n", ".factory/check-plan.py": "old\n"})
+    _launch(other, slug)  # a launch record on a branch that is not milestone/*: refreshed
+    assert "check-plan.py" in sync.sync(other)

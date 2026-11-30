@@ -256,7 +256,7 @@ def test_milestone_scope_excludes_other_milestones(tmp_path):
 
 def test_specs_allowed_only_on_last_milestone_and_never_adr(tmp_path):
     repo = plan_repo(tmp_path)
-    commit(repo, {"src/c.ts": "c\n", "specs/2026-12/guest.md": "spec\n"})
+    commit(repo, {"src/c.ts": "c\n", "specs/2026-12/guest.md": "- req-2: b\n"})  # the applied delta names its requirement
     code, out = run(repo, "main", str(repo / PLAN_PATH), "--milestone", "M2", "--approved", appr(repo))
     assert code == 0, out
     commit(repo, {"specs/adr/0001-x.md": "adr\n"})
@@ -1122,3 +1122,172 @@ def test_trigger_edits_still_add_only(tmp_path):
     commit(repo, {"db/schema.sql": "create table x;\n", "tests/migrate.test.ts": "it('tables', () => {})\n"})
     code, out = run(repo, "main", str(repo / PLAN_PATH), "--task", "T1")
     assert code == 1 and "add-only gate: tests/migrate.test.ts" in out, out
+
+
+# ---- 0.15.0 phase B: NEXT lines, protected paths, baselines, pinned owner ----
+def task_run(repo, *extra, task="T1"):
+    return run(repo, "main", str(repo / PLAN_PATH), "--task", task, "--approved", appr(repo), *extra)
+
+
+def test_every_fail_has_a_next_line(tmp_path):
+    code, out = make(tmp_path, {".github/workflows/ci.yml": "x\n", "src/a.test.ts": "it('a', () => { /* weakened */ })\n", "src/a.ts": "// @ts-ignore\n"})
+    lines = out.splitlines()
+    fails = [i for i, l in enumerate(lines) if l.startswith("INTEGRITY FAIL")]
+    assert code == 1 and len(fails) == 3 and all(lines[i + 1].startswith("NEXT: ") for i in fails), out
+    assert "NEXT: OPEN" in lines[next(i for i in fails if "CI config" in lines[i]) + 1]
+    assert "NEXT: DECIDE" in lines[next(i for i in fails if "existing test" in lines[i]) + 1]
+
+
+def test_protected_config_path_needs_the_owner(tmp_path):
+    repo = plan_repo(tmp_path)
+    commit(repo, {"src/a.ts": "export const a = 2\n", "vitest.config.ts": "export default {}\n", "changes/2026-11-24-x/intent.md": "- outcome-1: changed\n"})
+    code, out = task_run(repo)
+    assert code == 1 and "INTEGRITY FAIL protected path changed: vitest.config.ts\nNEXT: OPEN" in out, out
+    assert "protected path changed: changes/2026-11-24-x/intent.md" in out, out
+
+
+def test_protected_config_path_owned_by_the_task_is_fine_but_plan_globs_never(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    plan["milestones"][0]["tasks"][0]["files"] += ["tsconfig.json", "db/locked/"]
+    repo = plan_repo(tmp_path, {**plan, "protected": ["db/locked/*"]})
+    commit(repo, {"tsconfig.json": "{}\n"})
+    code, out = task_run(repo)
+    assert code == 0, out  # the approved plan gives the task its own tsconfig.json
+    commit(repo, {"db/locked/m.sql": "alter table x;\n"})
+    code, out = task_run(repo)
+    assert code == 1 and "protected path changed: db/locked/m.sql" in out, out
+
+
+def test_package_json_scripts_are_protected_the_rest_is_not(tmp_path, monkeypatch):
+    monkeypatch.setitem(BASE_FILES, "package.json", json.dumps({"scripts": {"test": "vitest"}, "dependencies": {}}) + "\n")
+    plan = json.loads(json.dumps(PLAN))
+    plan["milestones"][0]["tasks"][0]["files"].append("package.json")
+    repo = plan_repo(tmp_path, plan)
+    commit(repo, {"package.json": json.dumps({"scripts": {"test": "vitest"}, "dependencies": {"left-pad": "1.0.0"}}) + "\n"})
+    code, out = task_run(repo)
+    assert code == 0, out
+    commit(repo, {"package.json": json.dumps({"scripts": {"test": "true"}, "dependencies": {"left-pad": "1.0.0"}}) + "\n"})
+    code, out = task_run(repo)
+    assert code == 1 and "protected path changed: the scripts of package.json" in out and "NEXT: OPEN" in out, out
+
+
+def baseline_plan(tmp_path, monkeypatch, old):
+    monkeypatch.setitem(BASE_FILES, ".fitness/baseline.json", json.dumps(old) + "\n")
+    monkeypatch.setitem(BASE_FILES, "tools/slop-baseline.json", json.dumps(old) + "\n")
+    return plan_repo(tmp_path, {**PLAN, "baselines": {".fitness/baseline.json": "lower-is-better", "tools/slop-baseline.json": "lower-is-better"}})
+
+
+def test_declared_baseline_may_improve_never_worsen(tmp_path, monkeypatch):
+    repo = baseline_plan(tmp_path, monkeypatch, {"a.ts": 5, "dead": ["x", "y"]})
+    commit(repo, {".fitness/baseline.json": json.dumps({"a.ts": 3, "dead": ["x"]})})
+    code, out = task_run(repo)
+    assert code == 0, out
+    commit(repo, {".fitness/baseline.json": json.dumps({"a.ts": 6, "dead": ["x"]})})
+    code, out = task_run(repo)
+    assert code == 1 and "declared baseline got worse: .fitness/baseline.json /a.ts got worse (5 to 6)\nNEXT: OPEN" in out, out
+    commit(repo, {".fitness/baseline.json": json.dumps({"a.ts": 3, "dead": ["x", "z"], "b.ts": 1})})
+    code, out = task_run(repo)
+    assert code == 1 and "declared baseline got worse" in out, out
+    commit(repo, {".fitness/baseline.json": json.dumps({"a.ts": 5, "dead": ["x", "y"]}), "tools/slop-baseline.json": json.dumps({"a.ts": 1, "dead": ["x", "y"]})})
+    assert task_run(repo)[0] == 0
+
+
+def test_undeclared_baseline_still_fails_with_next_open(tmp_path):
+    repo = plan_repo(tmp_path)
+    commit(repo, {".fitness/baseline.json": '{"a": 1}\n'})
+    code, out = task_run(repo)
+    assert code == 1 and "baseline changed: .fitness/baseline.json\nNEXT: OPEN" in out, out
+
+
+def test_declared_baseline_path_rename_with_same_content_is_fine(tmp_path, monkeypatch):
+    repo = baseline_plan(tmp_path, monkeypatch, {"a.ts": 5})
+    git(repo, "mv", "tools/slop-baseline.json", "tools/slop-baseline-v2.json")
+    git(repo, "commit", "-qm", "rename")
+    code, out = task_run(repo)
+    assert code == 0, out
+    commit(repo, {"tools/slop-baseline-v2.json": json.dumps({"a.ts": 4})})  # the renamed file is not a declared path: only a path-only rename is free
+    code, out = task_run(repo)
+    assert code == 1 and "baseline changed: tools/slop-baseline-v2.json\nNEXT: OPEN" in out, out
+
+
+def owner_repo(tmp_path):
+    """base0 = main; ms: O (owner commit, adds the approved spec own.md), R (the coordinator's revision, slips in spec slip.md), HEAD = R. Returns (repo, owner, revision)."""
+    repo = plan_repo(tmp_path)
+    git(repo, "branch", "base0", "main")
+    commit(repo, {"specs/2026-12/own.md": "approved\n"}, "owner approval")
+    owner = head(repo)
+    commit(repo, {"specs/2026-12/slip.md": "slipped in by the revision\n"}, "revision")
+    return repo, owner, head(repo)
+
+
+def test_owner_pin_exempts_only_what_the_owner_approved(tmp_path):
+    repo, owner, rev = owner_repo(tmp_path)
+    args = ("base0", str(repo / PLAN_PATH), "--milestone", "M1", "--approved", rev)
+    code, out = run(repo, *args)
+    assert code == 0, out  # today's behaviour without --owner: everything the revision carries is exempt
+    code, out = run(repo, *args, "--owner", owner)
+    assert code == 1 and "spec changed: specs/2026-12/slip.md" in out and "own.md" not in out and "NEXT: OPEN" in out, out
+
+
+def test_owner_pin_ends_when_the_target_changed_the_path(tmp_path):
+    repo, owner, rev = owner_repo(tmp_path)
+    git(repo, "switch", "-q", "-c", "tgt", "base0")
+    commit(repo, {"specs/2026-12/own.md": "someone else wrote this\n"}, "target moved")
+    tgt = head(repo)
+    git(repo, "switch", "-q", "ms")
+    args = ("base0", str(repo / PLAN_PATH), "--milestone", "M1", "--approved", rev, "--owner", owner)
+    code, out = run(repo, *args, "--target", tgt)
+    assert code == 1 and "spec changed: specs/2026-12/own.md" in out, out
+
+
+def test_owner_must_be_an_ancestor_of_the_revision(tmp_path):
+    repo, owner, rev = owner_repo(tmp_path)
+    code, out = run(repo, "base0", str(repo / PLAN_PATH), "--milestone", "M1", "--approved", owner, "--owner", rev)
+    assert code == 1 and "does not descend from the owner's approved" in out and "NEXT: OPEN" in out, out
+    assert run(repo, "base0", str(repo / PLAN_PATH), "--task", "T1", "--owner", owner)[0] == 2  # --owner needs --approved
+
+
+def test_delete_file_and_remove_key_test_changes(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    t = plan["milestones"][0]["tasks"][0]
+    t["allowTestEdits"] = ["src/a.test.ts", "src/i18n.json"]
+    t["testChanges"] = [{"file": "src/a.test.ts", "deleteFile": True, "removed": ["a"], "why": "gone"},
+                        {"file": "src/i18n.json", "jsonKey": "list.title", "remove": True, "removed": ["title"], "why": "gone"}]
+    repo = plan_repo(tmp_path, plan)
+    commit(repo, {"src/i18n.json": json.dumps({"list": {"title": "t", "x": 1}, "keep": 1})}, "on main-ish")
+    git(repo, "switch", "-q", "main")
+    git(repo, "merge", "-q", "ms")
+    git(repo, "switch", "-qc", "t1")
+    git(repo, "rm", "-q", "src/a.test.ts")
+    commit(repo, {"src/i18n.json": json.dumps({"list": {"x": 1}, "keep": 1})})
+    code, out = run(repo, "main", str(repo / PLAN_PATH), "--task", "T1", "--approved", appr(repo))
+    assert code == 0, out
+    commit(repo, {"src/i18n.json": json.dumps({"list": {"x": 1}})})  # dropped a key the plan did not name
+    code, out = run(repo, "main", str(repo / PLAN_PATH), "--task", "T1", "--approved", appr(repo))
+    assert code == 1 and "a JSON fixture may only gain keys" in out and "NEXT: DECIDE" in out, out
+
+
+def test_a_factory_file_set_to_a_manifest_hash_passes_and_any_other_edit_fails(tmp_path):
+    import hashlib
+    import json
+    import os
+    shipped = "shipped bytes\n"
+    home = tmp_path / "home"
+    (home / ".factory").mkdir(parents=True)
+    (home / ".factory" / "manifest.json").write_text(json.dumps({"goal-brief.py": ["0" * 64, hashlib.sha256(shipped.encode()).hexdigest()]}))
+    old = os.environ.get("HOME")
+    os.environ["HOME"] = str(home)
+    try:
+        for d in "abc":
+            (tmp_path / d).mkdir()
+        code, out = make(tmp_path / "a", {".factory/goal-brief.py": shipped})
+        assert code == 0 and out.strip() == "INTEGRITY OK", out
+        code, out = make(tmp_path / "b", {".factory/goal-brief.py": "hand edited\n"})
+        assert code == 1 and "INTEGRITY FAIL harness changed: .factory/goal-brief.py" in out and "NEXT: OPEN" in out
+        code, out = make(tmp_path / "c", {".factory/new.sh": shipped})  # a name the manifest does not list
+        assert code == 1 and "harness changed: .factory/new.sh" in out
+    finally:
+        if old is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = old
