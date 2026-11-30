@@ -291,3 +291,15 @@ def test_staggered_suite_results_of_one_candidate_charge_one_builder_attempt(tmp
         code, out = ok(repo, sha, "gate")
         assert "RETRY builder (retry 1 of 3)" in out and "NEXT: OPEN" not in out, out
     assert len([r for r in ledger_recs(repo) if r["t"] == "attempt" and r["kind"] == "builder"]) == 1
+
+
+def test_a_run_under_an_older_launch_follows_the_owners_newer_launch(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    assert step(repo, "launch", P, "--kickoff", "k.md", "--relaunch", "r", "--approved", sha)[0] == 0
+    rev = revise(repo, ownerActions=["review the posts"])  # another owner session approves and launches a revision
+    assert step(repo, "launch", P, "--kickoff", "k.md", "--relaunch", "r", "--approved", rev)[0] == 0
+    code, out = pw(repo, sha, "runnable")  # the running goal still passes the old SHA: it continues under the new plan
+    assert f"superseded by the owner's launch {rev[:12]}" in out and f"--approved {rev} from now on" in out and "not the owner's approved" not in out, out
+    git(repo, "checkout", "-q", "-b", "old", sha)  # a checkout without the new launch: a step the run can take, not a dead end
+    code, out = pw(repo, sha, "items")
+    assert code == 1 and f"git merge --no-edit {rev}" in out, out

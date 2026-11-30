@@ -211,6 +211,11 @@ class Ctx:
         text = git(self.repo, "show", f"{approved}:{plan_arg}")
         if text.returncode:
             raise Abort(f"{plan_arg} does not exist at approved {approved}")
+        if guard:
+            newer = self.superseding_launch(plan_arg, approved, text.stdout)
+            if newer:
+                print(f"APPROVAL {approved[:12]} superseded by the owner's launch {newer[:12]}: this call runs under it. Re-read the plan at {newer[:12]}, pass --approved {newer} from now on, and keep going")
+                approved, text = newer, git(self.repo, "show", f"{newer}:{plan_arg}")
         self.plan_arg, self.ms, self.approved = plan_arg, ms, approved  # `approved` is the owner's approved commit, the one the kickoff bakes in
         self.plan_file = self.repo / plan_arg
         self.plan = json.loads(check_plan.block_text(text.stdout))  # the owner-approved plan, not the working file
@@ -230,6 +235,25 @@ class Ctx:
         self.root = Path(common).parent  # the main checkout, which holds .worktrees/
         self.state_file = self.repo / ".factory" / "state" / f"{ms}.json" if ms else None
         self._recs = None
+
+    def superseding_launch(self, plan_arg, approved, text):
+        """The latest `launch` owner SHA when it supersedes `approved` (an earlier launch's owner SHA, or an ancestor of the new one), else None.
+        A launch is the owner's approval, so a run started under an older one follows it instead of ending on a refusal no step can clear."""
+        try:
+            slug = str(json.loads(check_plan.block_text(text)).get("change", ""))
+        except (ValueError, AttributeError):
+            return None
+        if not re.fullmatch(check_plan.SLUG, slug):
+            return None
+        launches = [out(self.repo, "rev-parse", "--verify", "--quiet", f"{r['owner']}^{{commit}}") for r in ledger.read(self.repo, slug) if r.get("t") == "launch" and r.get("owner")]
+        mine = out(self.repo, "rev-parse", "--verify", "--quiet", f"{approved}^{{commit}}")
+        new = launches[-1] if launches else None
+        if not new or new == mine or not (mine in launches[:-1] or git(self.repo, "merge-base", "--is-ancestor", mine, new).returncode == 0):
+            return None
+        if git(self.repo, "merge-base", "--is-ancestor", new, "HEAD").returncode or git(self.repo, "show", f"{new}:{plan_arg}").returncode:
+            raise Abort(f"the owner launched {new[:12]} over --approved {approved[:12]}, and this checkout does not contain it yet "
+                        f"(NEXT: FIX `git merge --no-edit {new}` into this branch, then call again with --approved {new})")
+        return new
 
     def owner_guard(self):
         """One cheap guard, not a defence: once a `launch` record names the owner's approved SHA, a different `--approved` is accepted only when that plan validates against the launch owner SHA
