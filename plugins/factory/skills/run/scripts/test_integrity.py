@@ -1158,6 +1158,43 @@ def test_protected_config_path_owned_by_the_task_is_fine_but_plan_globs_never(tm
     assert code == 1 and "protected path changed: db/locked/m.sql" in out, out
 
 
+def test_a_spec_file_the_owner_assigned_to_the_task_is_its_own_but_no_other_spec(tmp_path):
+    own, other = "specs/2026-11/2026-11-30__guest-links.md", "specs/2026-11/2026-11-30__other.md"
+    plan = json.loads(json.dumps(PLAN))
+    plan["milestones"][0]["tasks"][0]["files"].append(own)  # a "promote the delta into the living spec" task
+    plan["milestones"][0]["tasks"][1]["files"].append("specs/2026-11/")  # a folder is not an exact path
+    repo = plan_repo(tmp_path, plan)
+    commit(repo, {own: "- req-1: a\n"})
+    code, out = task_run(repo)
+    assert code == 0, out
+    code, out = run(repo, "main", str(repo / PLAN_PATH), "--task", "T1")  # without --approved nothing is owner-approved
+    assert code == 1 and f"spec changed: {own}" in out, out
+    code, out = run(repo, "main", str(repo / PLAN_PATH), "--milestone", "M1", "--approved", appr(repo))
+    assert code == 0, out  # the milestone carries its task's spec file, though M1 is not the last milestone
+    commit(repo, {other: "x\n"})
+    code, out = task_run(repo, task="T2")
+    assert code == 1 and f"spec changed: {other}\nNEXT: OPEN" in out, out
+    code, out = task_run(repo)
+    assert code == 1 and f"spec changed: {other}" in out and f"spec changed: {own}" not in out, out
+
+
+def test_a_spec_file_only_a_coordinator_revision_assigns_stays_protected(tmp_path):
+    own = "specs/2026-11/2026-11-30__guest-links.md"
+    repo = plan_repo(tmp_path)
+    git(repo, "branch", "base0", "main")
+    commit(repo, {"README.md": "owner\n"}, "owner approval")
+    owner = head(repo)
+    plan = json.loads(json.dumps(PLAN))
+    t1 = plan["milestones"][0]["tasks"][0]
+    t1["files"].append(own)
+    t1["decided"] = [{"file": own, "req": "req-1", "why": "DECIDED T1 promotes the delta into the living spec"}]  # a well-formed DECIDED entry
+    commit(repo, {PLAN_PATH: plan_text(plan)}, "revision")
+    rev = head(repo)
+    commit(repo, {own: "- req-1: a\n"})
+    code, out = run(repo, "base0", str(repo / PLAN_PATH), "--task", "T1", "--approved", rev, "--owner", owner)
+    assert code == 1 and f"DECIDED entry names the protected path {own}" in out and "NEXT: OPEN" in out, out
+
+
 def test_package_json_scripts_are_protected_the_rest_is_not(tmp_path, monkeypatch):
     monkeypatch.setitem(BASE_FILES, "package.json", json.dumps({"scripts": {"test": "vitest"}, "dependencies": {}}) + "\n")
     plan = json.loads(json.dumps(PLAN))

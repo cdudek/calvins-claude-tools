@@ -845,7 +845,7 @@ def test_done_reports_continue_parked_pending_and_scope(tmp_path):
 
 
 def test_a_scoped_done_ships_only_a_milestone_that_is_not_the_last(tmp_path):
-    repo, sha = milestone_repo(tmp_path, two_ms_plan(integration="integration/x"))
+    repo, sha = milestone_repo(tmp_path, two_ms_plan(integration="integration/x", continueOnOpen=True))
     git(repo, "push", "-q", "origin", "main:refs/heads/integration/x")
     ok(repo, sha, "target")
     for t in ("T1", "T2"):
@@ -1349,6 +1349,44 @@ def test_a_milestone_merged_before_the_ledger_existed_is_imported_not_rebuilt(tm
     again = len(ledger_recs(repo))
     pw(repo, sha, "runnable")
     assert len(ledger_recs(repo)) == again  # imported once
+
+
+def test_a_milestone_merged_after_the_first_import_is_recorded_on_a_later_call(tmp_path):
+    repo, sha = milestone_repo(tmp_path, two_ms_plan(integration="integration/x", continueOnOpen=True))
+    git(repo, "push", "-q", "origin", "main:refs/heads/integration/x")
+    ok(repo, sha, "target")
+    git(repo, "branch", f"milestone/{SLUG}-M2", "origin/integration/x")  # a sibling cut from the integration tip and left alone
+    build(repo, "src/a.ts")
+    git(repo, "push", "-q", "origin", f"milestone/{SLUG}-M1")
+    out = pw(repo, sha, "runnable")[1]
+    assert "needs T1, which is not merged into the integration tip" in out and [r for r in ledger_recs(repo) if r["t"] == "merged"] == [], out
+    # the owner squash-merges M1's PR, restores the ancestry with a merge that changes no file, and the remote milestone branch is deleted
+    git(repo, "switch", "-qc", "tmp-integration", "origin/integration/x")
+    git(repo, "merge", "-q", "--squash", f"milestone/{SLUG}-M1")
+    git(repo, "commit", "-qm", "M1 (squash)")
+    git(repo, "merge", "-q", "--no-ff", "-s", "ours", "-m", "restore M1 ancestry", f"milestone/{SLUG}-M1")
+    git(repo, "push", "-q", "origin", "tmp-integration:refs/heads/integration/x")
+    git(repo, "push", "-q", "origin", "--delete", f"milestone/{SLUG}-M1")
+    git(repo, "switch", "-q", f"milestone/{SLUG}-M1")
+    git(repo, "branch", "-qD", "tmp-integration")
+    out = pw(repo, sha, "runnable")[1]
+    assert "RUNNABLE M2 T3" in out and "needs T1" not in out and "RUNNABLE M1" not in out, out
+    assert [r["M"] for r in ledger_recs(repo) if r["t"] == "merged"] == ["M1"]  # the sibling M2 branch is not merged though the target moved past it
+    again = len(ledger_recs(repo))
+    pw(repo, sha, "runnable")
+    assert len(ledger_recs(repo)) == again
+
+
+def test_done_never_asks_to_drop_a_task_of_a_merged_milestone(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    ok(repo, sha, "target")
+    one_task(repo, sha)
+    ok(repo, sha, "nochange", "T2")
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--what", "re-verification fails")
+    assert "DONE PENDING drop M1 T1" in pw(repo, sha, "done")[1]  # unmerged: dropping the failed work is the next step
+    TS.ledger.append(repo, SLUG, lambda _: [{"t": "merged", "kind": "milestone", "M": "M1", "sha": git(repo, "rev-parse", "HEAD")}])
+    code, out = pw(repo, sha, "done")
+    assert "drop" not in out and "DONE PARKED" in out and "requirement-1" in out, out  # merged work is in the integration branch: the item stays open instead
 
 
 def test_an_unmerged_milestone_imports_nothing(tmp_path):
