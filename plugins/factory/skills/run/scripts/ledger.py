@@ -1,0 +1,197 @@
+"""The ledger: an append-only JSON-lines file in a git ref, written with git plumbing only.
+
+Ref: refs/factory/<slug>/ledger, a commit whose tree holds one blob, ledger.jsonl. No branch and no worktree HEAD moves when it is
+written, so a parked or unmerged branch can still publish to it. Every write is a compare-and-swap (`update-ref <ref> <new> <old>`),
+retried on a lost race. Loaded by task-step.py through a path relative to its own file (the scripts are copied into <repo>/.factory/).
+"""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import time
+
+ZERO = "0" * 40
+FILE = "ledger.jsonl"
+ENV = {"GIT_AUTHOR_NAME": "factory", "GIT_AUTHOR_EMAIL": "factory@localhost", "GIT_COMMITTER_NAME": "factory", "GIT_COMMITTER_EMAIL": "factory@localhost"}
+TYPES = {"verify", "checkpoint", "attempt", "open", "resolve", "decide", "accepted", "dropped", "nochange", "merged", "handoff", "launch", "imported", "gate", "retry"}
+
+
+def ref(slug):
+    return f"refs/factory/{slug}/ledger"
+
+
+def run(repo, *args, input=None):
+    env = {**os.environ, **{k: v for k, v in ENV.items() if not os.environ.get(k)}}  # a blank environment still gets an identity
+    return subprocess.run(["git", "-C", str(repo), *args], input=input, capture_output=True, text=True, env=env)
+
+
+def head(repo, slug):
+    p = run(repo, "rev-parse", "--verify", "--quiet", f"{ref(slug)}^{{commit}}")
+    return p.stdout.strip() if p.returncode == 0 else None
+
+
+def read(repo, slug):
+    """Every record of the ledger, oldest first; [] when it does not exist yet."""
+    p = run(repo, "cat-file", "blob", f"{ref(slug)}:{FILE}")
+    out = []
+    for line in (p.stdout if p.returncode == 0 else "").splitlines():
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            pass  # a torn line can never have been written by the CAS, so this only skips foreign text
+    return out
+
+
+def _write(repo, slug, old, text):
+    blob = run(repo, "hash-object", "-w", "--stdin", input=text).stdout.strip()
+    tree = run(repo, "mktree", input=f"100644 blob {blob}\t{FILE}\n").stdout.strip()
+    args = ["commit-tree", tree, "-m", "ledger"] + (["-p", old] if old else [])
+    new = run(repo, *args).stdout.strip()
+    if not blob or not tree or not new:
+        raise OSError("cannot write the ledger objects")
+    return new, run(repo, "update-ref", ref(slug), new, old or ZERO).returncode == 0
+
+
+def append(repo, slug, build, tries=8):
+    """Append what `build(records)` returns (a list of dicts, or None for nothing) to the ledger as one atomic step.
+    `build` runs again on a lost race, so it may decide from the records it is given. Returns the appended records."""
+    for _ in range(tries):
+        old = head(repo, slug)
+        records = read(repo, slug)
+        new = build(records)
+        if not new:
+            return []
+        stamped = []
+        for i, r in enumerate(new):
+            if r.get("t") not in TYPES:
+                raise ValueError(f"unknown ledger record type {r.get('t')!r}")
+            stamped.append({"n": len(records) + i + 1, **r, "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+        text = "".join(json.dumps(r, sort_keys=True) + "\n" for r in records + stamped)
+        _, won = _write(repo, slug, old, text)
+        if won:
+            return stamped
+    raise OSError("the ledger is being written too fast: could not win the compare-and-swap")
+
+
+def add(repo, slug, rec):
+    return append(repo, slug, lambda _: [rec])[0]
+
+
+def code_sha(repo, rev):
+    """The tree of `rev` without plan.md, changes/ and specs/ (the delta is applied there after verification): the key evidence is stored under, so log-only commits keep it valid. None if rev is unknown."""
+    p = run(repo, "ls-tree", rev)
+    if p.returncode:
+        return None
+    keep = [ln for ln in p.stdout.splitlines() if ln.split("\t", 1)[-1] not in ("changes", "plan.md", "specs")]
+    return run(repo, "mktree", input="\n".join(keep) + "\n").stdout.strip() or None
+
+
+def digest(*parts):
+    return hashlib.sha1("\x00".join(str(p) for p in parts).encode()).hexdigest()
+
+
+# ---- folding the records into the facts the commands need ----
+
+def items(records):
+    """{id: item} for every `open` record, with `resolved` set to the resolving record (or None). A resolve may name an item by id or by its `key`."""
+    found = {}
+    for r in records:
+        if r["t"] == "open":
+            found[r["id"]] = {**r, "resolved": None}
+        elif r["t"] == "retry" and r.get("id") in found:  # the owner's approved retry of an item that was already open
+            found[r["id"]]["retry"] = r["retry"]
+        elif r["t"] == "resolve":
+            for i in found.values():
+                if r.get("id") == i["id"] or (r.get("key") and r["key"] == f"{i.get('M')}:{i.get('rule')}"):
+                    i["resolved"] = r
+    return found
+
+
+def unresolved(records):
+    return [i for i in items(records).values() if not i["resolved"]]
+
+
+def outcome(records, m, t):
+    """The latest accepted | dropped | nochange record of task t in milestone m, as its type; None when there is none."""
+    last = None
+    for r in records:
+        if r["t"] in ("accepted", "dropped", "nochange") and r.get("M") == m and r.get("T") == t:
+            last = r["t"]
+    return last
+
+
+def latest(records, t, **match):
+    """The newest record of type t whose fields equal match."""
+    for r in reversed(records):
+        if r["t"] == t and all(r.get(k) == v for k, v in match.items()):
+            return r
+    return None
+
+
+def count(records, kind, **match):
+    return sum(1 for r in records if r["t"] == "attempt" and r.get("kind") == kind and all(r.get(k) == v for k, v in match.items()))
+
+
+def verified(records, req, code, inputs, holdout=None):
+    """True when the newest verify record for req at this code SHA and input hash is a PASS that saw exactly this holdout digest (None means there are no hidden tests, and matches only a record made without any)."""
+    r = latest(records, "verify", req=req, codeSha=code, inputHash=inputs)
+    return bool(r) and r["result"] == "PASS" and r.get("digest") == holdout
+
+
+def import_lines(log):
+    """Records for the 0.14.0 progress-log lines CARRIED, PARKED and RESOLVED (the log text of plan.md), in order."""
+    out = []
+    for m in re.finditer(r"^(?:\d\d:\d\d )?(CARRIED|PARKED|RESOLVED) (M\d+[a-z]?)(?: -> (M\d+[a-z]?))?[: ]+([a-z0-9]+(?:-[a-z0-9]+)*)", log, re.M):
+        kind, a, b, rule = m.groups()
+        if kind == "RESOLVED":
+            out.append({"t": "resolve", "key": f"{a}:{rule}", "evidence": "imported 0.14.0 RESOLVED line"})
+        else:
+            out.append({"t": "open", "kind": "security", "M": b or a, "rule": rule, "options": ["Owner decides"], "what": f"imported 0.14.0 {kind} line", "imported": True})
+    return out
+
+
+# ---- what git already says is merged (shared by goal-brief's done_why and task-step's one-time import) ----
+
+def git_merged(repo, change, branch, integration, base):
+    """(why, tip): why the milestone `branch` is already merged into its target (the local integration ref, else origin's integration branch or base), "" when it is not; tip is the branch tip.
+    Git only: the merged-PR check needs gh and stays with goal-brief."""
+    def rev(r):
+        p = run(repo, "rev-parse", "-q", "--verify", r)
+        return p.stdout.strip() if p.returncode == 0 else ""
+
+    def anc(a, b):
+        return run(repo, "merge-base", "--is-ancestor", a, b).returncode == 0
+    tip = rev(branch) or rev(f"origin/{branch}")
+    local = rev(f"refs/factory/{change}/integration") if integration else ""
+    if local and tip and tip != local and anc(tip, local):
+        return f"{branch} is merged into the local integration ref", tip
+    if run(repo, "remote", "get-url", "origin").returncode:
+        return "", tip
+    target = integration or base
+    tips = [rev(f"origin/{r}") for r in (branch, target)]
+    # a branch at the target's tip was just cut, not merged (shortcut: a fast-forward merge reads as open until the target moves on)
+    if all(tips) and tips[0] != tips[1] and anc(*tips):
+        return f"{branch} is merged into {target}", tips[0]
+    return "", tip
+
+
+def shipped(log, mid):
+    """True when the last progress-log entry of milestone mid (`### <date>, <M>, <STATE> ...`) says SHIPPED to the integration branch,
+    or says HOLD with a merge into it (the 0.14.0 local merge): the fallback for a milestone whose branch git no longer shows as merged."""
+    entries = list(re.finditer(rf"^### .*?\b{re.escape(mid)}, ([A-Z]+)\b([^\n]*)\n(.*?)(?=^#{{1,3}} |\Z)", log, re.M | re.S))
+    if not entries:
+        return False
+    state, rest, body = entries[-1].groups()
+    if state == "SHIPPED":
+        return "integration" in rest.lower() or "integration" in body.lower()
+    return state == "HOLD" and bool(re.search(r"merged.{0,200}integration|integration.{0,200}merged", body, re.I | re.S))
+
+
+def logged_merge(repo, log, mid, tip, under):
+    """True when the progress log says milestone mid is merged and git does not contradict it: a `HOLD-MERGED <M> <sha>` line (the 0.14.0 local merge) whose commit holds
+    the milestone's tip and sits under one of the revs `under` (HEAD, the integration tip), else the last `shipped` entry."""
+    for sha in re.findall(rf"^HOLD-MERGED {re.escape(mid)} ([0-9a-f]{{40}})\b", log, re.M):
+        if tip and run(repo, "merge-base", "--is-ancestor", tip, sha).returncode == 0 and any(run(repo, "merge-base", "--is-ancestor", sha, u).returncode == 0 for u in under):
+            return True
+    return shipped(log, mid)

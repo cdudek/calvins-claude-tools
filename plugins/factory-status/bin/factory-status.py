@@ -326,7 +326,7 @@ def _after_block(text):
 def _blank(slug):
     return {"slug": slug, "title": slug, "column": "backlog", "stage": "intent", "approved": False, "approvedSha": None, "approvedAt": None,
             "integration": None, "doneAt": None, "outcomes": [], "requirementCount": 0, "milestones": [], "current": None,
-            "needs": None, "needsAll": [], "questions": [], "failures": [],
+            "needs": None, "needsAll": [], "items": [], "questions": [], "failures": [],
             "run": {"state": "idle", "lastActivity": None, "lastEndState": None, "worktree": None, "logLines": []}, "prs": []}
 
 
@@ -360,6 +360,33 @@ def _has_github(repo):
     return "github.com" in (run(["git", "-C", str(repo), "remote", "get-url", "origin"], None) or "")
 
 
+def ledger_records(repo, slug):
+    """The run's ledger (git ref refs/factory/<slug>/ledger, file ledger.jsonl) as a list of records; [] when there is none. Same fold as ledger.py, copied: this file runs from ~/.factory/bin too."""
+    text = run(["git", "-C", str(repo), "show", f"refs/factory/{slug}/ledger:ledger.jsonl"], None) or ""
+    out = []
+    for ln in text.splitlines():
+        try:
+            r = json.loads(ln)
+            if isinstance(r, dict) and isinstance(r.get("t"), str):
+                out.append(r)
+        except ValueError:
+            pass
+    return out
+
+
+def ledger_items(recs):
+    """[open item records] in the ledger: an `open` record with no `resolve` that names its id (or its `M:rule` key)."""
+    found = {}
+    for r in recs:
+        if r["t"] == "open" and isinstance(r.get("id"), str):
+            found[r["id"]] = r
+        elif r["t"] == "resolve":
+            for i in list(found.values()):
+                if r.get("id") == i["id"] or (r.get("key") and r["key"] == f"{i.get('M')}:{i.get('rule')}"):
+                    found.pop(i["id"], None)
+    return list(found.values())
+
+
 def _need(kind, text, cmd, where, since=None, milestone=None):
     return {"kind": kind, "text": text, "cmd": cmd, "where": where, "since": since, "milestone": milestone}
 
@@ -369,6 +396,8 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
     The freshest copy of its folder (newest plan.md) supplies title, plan block and intent."""
     where = f"{repo.name}/changes/{slug}"
     card = _blank(slug)
+    lrecs = ledger_records(repo, slug)  # the run's ledger wins over the log lines it replaces (blocked, hold, parked, carried)
+    litems = ledger_items(lrecs)
     dirs = [Path(w) / "changes" / slug for w, _ in wts if (Path(w) / "changes" / slug).is_dir()]
     stamp = lambda d: max([(d / n).stat().st_mtime for n in ("plan.md", "intent.md") if (d / n).is_file()] or [0])  # noqa: E731
     dirs.sort(key=stamp)
@@ -538,9 +567,9 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
         held = [r for r in rows if r["state"] == "hold"]
         if blocked or held:
             card["column"] = "needs-you"
-        for r in blocked:
+        for r in [] if lrecs else blocked:
             needs.append(_need("blocked", r["_note"] or "The run stopped on a decision only you can make.", run_cmd, f"{in_repo} Fix the cause first, it resumes the run.", r["_at"], r["id"]))
-        for r in held:
+        for r in [] if lrecs else held:
             sha = (re.findall(r"\b[0-9a-f]{7,40}\b", r["_note"]) or [None])[0] or (run(["git", "-C", str(repo), "rev-parse", "--short", f"refs/heads/{r['branch']}"], None) or "").strip() or None
             cmd = f"gh browse --branch {shlex.quote(r['branch'])}" if _has_github(repo) else f"git log -1 {shlex.quote(sha or r['branch'])}"
             needs.append(_need("hold-review", r["_note"] or "A held milestone is pushed and waits for you.", cmd,
@@ -558,11 +587,16 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
         card["doneAt"] = next((at for _, st, _, at in reversed(events) if st in DONE), None)
     shipped = {r["id"] for r in rows if r["state"] in DONE}
     _questions(card, delta_qs, recs["questions"], recs["answered"], {r["id"]: r["state"] for r in rows}, shipped, run_cmd, f"Answer it in a new Claude session in {repo.name}.", needs)
-    if recs["parked"] and card["column"] != "building":
+    if (litems or (recs["parked"] and not lrecs)) and card["column"] != "building":
         card["column"] = "needs-you"
-    for x in recs["parked"]:
+    for i in litems:  # one need per open item, by kind: the run went on without it
+        opts = " | ".join(i.get("options", []))
+        needs.append(_need(i.get("kind") if isinstance(i.get("kind"), str) else "other", f"{i.get('what') or i.get('id')}" + (f" Options: {opts}." if opts else ""), run_cmd,
+                           f"{in_repo} Answer it; the next run turns the answer into a revision.", i.get("ts"), i.get("M") if i.get("M") in ids else None))
+    card["items"] = [{"id": i.get("id"), "kind": i.get("kind"), "milestone": i.get("M"), "what": i.get("what"), "options": i.get("options", [])} for i in litems]
+    for x in [] if lrecs else recs["parked"]:
         needs.append(_need("parked", f"{x['milestone']} is parked: {x['text']}", run_cmd, f"{in_repo} Pick an option, the rest of the run is done.", x["at"], x["milestone"]))
-    for x in recs["carried"]:
+    for x in [] if lrecs else recs["carried"]:
         if (x["milestone"], x["rule"]) not in recs["resolved"]:
             needs.append(_need("carried", f"{x['from']} carried into {x['milestone']}: {x['text']}", run_cmd, f"{in_repo} The next milestone fixes it first.", x["at"], x["milestone"]))
     _set_needs(card, needs)
@@ -578,6 +612,10 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
         rel = wt.relative_to(repo).as_posix() if wt else None
     except ValueError:
         rel = None
+    end_state = next((endmap[st] for _, st, _, _ in reversed(events) if st in endmap), None)
+    if lrecs:  # the ledger knows the end: a release merge or final handoff is SHIPPED, open items with nothing building is PARKED
+        shipped_l = any((r["t"] == "merged" and r.get("kind") == "release") or (r["t"] == "handoff" and r.get("final")) for r in lrecs)
+        end_state = "SHIPPED" if shipped_l and not litems else "PARKED" if litems and not any_active else end_state
     plain = [re.sub(r"^[-*]\s+", "", re.sub(r"[*_`]", "", ln).strip()) for ln in log.splitlines()]
     seen_ll, lines = set(), []
     for ln in plain:
@@ -585,7 +623,7 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
             seen_ll.add(ln)
             lines.append(ln[:300])
     card["run"] = {"state": "running" if any_active else "stopped" if card["approved"] and card["column"] != "done" and any(s != "pending" for s in states) else "idle",
-                   "lastActivity": max(acts) if acts else None, "lastEndState": next((endmap[st] for _, st, _, _ in reversed(events) if st in endmap), None), "worktree": rel, "logLines": lines[-12:]}
+                   "lastActivity": max(acts) if acts else None, "lastEndState": end_state, "worktree": rel, "logLines": lines[-12:]}
     card["stage"] = "done" if card["column"] == "done" else "plan" if not card["approved"] else "building" if (card["column"] == "building" or any(s != "pending" for s in states)) else "ready"
     if card["column"] in ("building", "needs-you") and cur is not None:
         card["current"] = _current(cur, rows, mss)

@@ -31,4 +31,4 @@ A check (a script, hook or gate) is reviewed against the threat model in its hea
 ## What fails
 - The verifier and the security review fail only on Important findings.
 - Nits never fail a run. They go in the report under their own heading.
-- A fix for an Important finding stays inside the task's own files and its `allowTestEdits`. Anything else is a `gap`: the coordinator's gap lane handles it inside the milestone's `mayTouch` (up to `gapRounds` rounds), or it ends `BLOCKED: owner approves plan revision for <finding>`.
+- A fix for an Important finding stays inside the task's own files and its `allowTestEdits`. Anything else is a `gap`: the coordinator's gap lane handles it inside the milestone's `mayTouch` (up to `gapRounds` rounds), or it becomes an open `requirement` item naming the files, and the run goes on.

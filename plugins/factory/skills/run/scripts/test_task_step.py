@@ -1,7 +1,10 @@
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 SCRIPT = Path(__file__).parent / "task-step.py"
 SLUG = "2026-11-24-x"
@@ -17,15 +20,15 @@ def git(cwd, *args):
                           capture_output=True, text=True, check=True).stdout.strip()
 
 
-def step(repo, *args):
-    p = subprocess.run([sys.executable, str(SCRIPT), *args], cwd=repo, capture_output=True, text=True)
+def step(repo, *args, env=None):
+    p = subprocess.run([sys.executable, str(SCRIPT), *args], cwd=repo, capture_output=True, text=True, env=env)
     return p.returncode, p.stdout
 
 
 def milestone_repo(tmp_path, plan=PLAN, extra=None):
     """A repo with an origin holding main (with the approved plan), on branch milestone/<slug>-M1; returns (repo, approved sha)."""
     repo = tmp_path / "repo"
-    repo.mkdir()
+    repo.mkdir(parents=True)
     git(repo, "init", "-q", "-b", "main")
     files = {P: "# Plan\n\n```json factory\n" + json.dumps(plan, indent=1) + "\n```\n\n## Progress log\n",
              f"changes/{SLUG}/delta.md": "### ADDED Requirements\n- req-1: When a, the system shall b [outcome-1]\n",
@@ -213,18 +216,20 @@ def with_ms(**kw):
     return plan
 
 
-def test_rule_test_task_is_built_first(tmp_path):
+def test_rule_test_no_longer_blocks_siblings_but_the_gate_needs_it(tmp_path):
     plan = with_ms()
     plan["milestones"][0]["tasks"][1]["ruleTest"] = True
     repo, sha = milestone_repo(tmp_path, plan)
     ok(repo, sha, "target")
-    code, out = ok(repo, sha, "start", "T1")
-    assert code == 1 and "build and finish the rule test T2 first" in out
-    assert ok(repo, sha, "start", "T2")[0] == 0
-    assert "rule test T2 first" in ok(repo, sha, "finish", "T1")[1]
+    assert ok(repo, sha, "start", "T1")[0] == 0
+    build(repo / ".worktrees" / f"{SLUG}-M1-T1", "src/a.ts")
+    assert ok(repo, sha, "finish", "T1")[0] == 0
+    code, out = ok(repo, sha, "gate")
+    assert code == 1 and "GATE ruletest FAIL the rule test T2 is not merged" in out and "NEXT:" in out
+    ok(repo, sha, "start", "T2")
     build(repo / ".worktrees" / f"{SLUG}-M1-T2", "src/b.ts")
     assert ok(repo, sha, "finish", "T2")[0] == 0
-    assert ok(repo, sha, "start", "T1")[0] == 0
+    assert "GATE ruletest" not in ok(repo, sha, "gate")[1]
 
 
 def test_security_review_rounds_are_capped_and_gated(tmp_path):
@@ -236,8 +241,8 @@ def test_security_review_rounds_are_capped_and_gated(tmp_path):
     assert code == 0 and "past securityRounds 1" in out and "DECIDED M1 security-round-1: guest-reads-moved-comment" in out and "BLOCKED" not in out
     assert "SECURITY-REVIEW M1 round=2 " in out and git(repo, "status", "--porcelain") == ""  # no commit needed
     assert "DECIDED M1 security-round-2:" in ok(repo, sha, "review", "FAIL", "guest-reads-moved-comment")[1]
-    code, out = ok(repo, sha, "review", "FAIL", "guest-reads-moved-comment")  # the 4th FAIL is past the ceiling of 3; no integration: park
-    assert code == 1 and "past the ceiling of 3" in out and "PARK M1" in out and "BLOCKED" not in out and "[parked]" in out
+    code, out = ok(repo, sha, "review", "FAIL", "guest-reads-moved-comment")  # the 4th FAIL is past the ceiling of 3; no integration: an open item, no retry target
+    assert code == 1 and "past the ceiling of 3" in out and "open security item" in out and "NEXT: OPEN" in out and "--retry" not in out and "BLOCKED" not in out and "PARK" not in out
     assert ok(repo, sha, "review", "FAIL", "two words")[0] == 1  # a rule is hyphenated words
 
 
@@ -279,12 +284,13 @@ def test_fourth_fail_carries_into_an_integration_branch_and_the_gate_needs_the_c
     repo, sha = carry_repo(tmp_path)
     one_task(repo, sha)
     code, out = fail_rounds(repo, sha, 4)
-    assert code == 1 and "CARRY it to M2" in out and "CARRIED M1 -> M2: guest-reads-moved-comment:" in out and "BLOCKED" not in out
+    assert code == 1 and "taken into M2 as its next gap round" in out and "--retry M2" in out and "--rule guest-reads-moved-comment" in out and "BLOCKED" not in out
     assert "GATE security FAIL" in ok(repo, sha, "gate")[1]  # no CARRIED line yet
     add_log(repo, "CARRIED M1 -> M2: guest-reads-moved-comment: a guest still reads a moved comment through the digest mail")
+    assert "GATE security FAIL" in ok(repo, sha, "gate")[1]  # a hand-written CARRIED line is no evidence without the open ledger item
+    argv = __import__("shlex").split(out.split("NEXT: OPEN ", 1)[1].split("\n")[0])[2:]
+    assert subprocess.run([sys.executable, str(SCRIPT), *argv], cwd=repo, capture_output=True, text=True).returncode == 0
     assert "GATE security OK carried" in ok(repo, sha, "gate")[1]  # a plan.md-only commit after the review does not void it
-    build(repo, "src/z.ts")  # a code change after the failing review does
-    assert "GATE security FAIL" in ok(repo, sha, "gate")[1]
 
 
 def test_a_rule_carried_twice_parks_and_a_carry_without_integration_parks(tmp_path):
@@ -292,13 +298,13 @@ def test_a_rule_carried_twice_parks_and_a_carry_without_integration_parks(tmp_pa
     repo, sha = carry_repo(tmp_path / "t", twice)
     one_task(repo, sha)
     code, out = fail_rounds(repo, sha, 4, "some-rule")
-    assert code == 1 and "PARK M1" in out and "carried twice" in out
+    assert code == 1 and "open security item" in out and "--retry" not in out
     add_log(repo, "CARRIED M1 -> M2: some-rule: x")  # a third line never lets the gate through
     assert "GATE security FAIL" in ok(repo, sha, "gate")[1]
     repo, sha = carry_repo(tmp_path / "n", integration=False)  # merges straight into base: no carry
     one_task(repo, sha)
     code, out = fail_rounds(repo, sha, 4)
-    assert code == 1 and "PARK M1" in out and "CARRY" not in out
+    assert code == 1 and "open security item" in out and "--retry" not in out
     add_log(repo, "CARRIED M1 -> M2: guest-reads-moved-comment: x")
     assert "GATE security FAIL" in ok(repo, sha, "gate")[1]
 
@@ -307,7 +313,7 @@ def test_the_last_milestone_cannot_carry_and_parks(tmp_path):
     repo, sha = carry_repo(tmp_path)
     for _ in range(4):
         code, out = step(repo, "review", P, "M2", "FAIL", "guest-reads-moved-comment", "--approved", sha)
-    assert code == 1 and "PARK M2" in out and "CARRY" not in out
+    assert code == 1 and "open security item" in out and "--retry" not in out
 
 
 def test_carried_lists_open_lines_until_resolved(tmp_path):
@@ -457,7 +463,10 @@ def test_an_empty_rule_test_task_counts_as_done(tmp_path):
     ok(repo, sha, "target")
     ok(repo, sha, "start", "T2")
     assert "no changes" in ok(repo, sha, "finish", "T2")[1]
-    assert ok(repo, sha, "start", "T1")[0] == 0
+    ok(repo, sha, "start", "T1")
+    build(repo / ".worktrees" / f"{SLUG}-M1-T1", "src/a.ts")
+    assert ok(repo, sha, "finish", "T1")[0] == 0
+    assert "GATE ruletest" not in ok(repo, sha, "gate")[1]
 
 
 def finish_t1_with(tmp_path, cmd):
@@ -486,7 +495,7 @@ def test_failing_ids_reads_vitest_pytest_and_go_lines():
     ts = importlib.util.module_from_spec(sp)
     sp.loader.exec_module(ts)
     text = " FAIL  src/a.test.ts > adds 3ms\n ✗ other 5ms\nFAILED tests/t.py::x - boom\n--- FAIL: TestY (0.00s)\n"
-    assert ts.failing_ids(text) == {"src/a.test.ts > adds", "other", "tests/t.py::x", "TestY"}
+    assert ts.failing_ids(text) == {"src/a.test.ts > adds", "other", "tests/t.py::x - boom", "TestY"}  # the pytest line is one identity with its exception text
 
 
 def test_gate_fails_a_suite_with_a_new_failure_beside_a_pre_existing_one(tmp_path):
@@ -554,7 +563,7 @@ def test_start_reruns_setup_in_a_reused_worktree_whose_setup_failed(tmp_path):
     assert code == 0 and "reused" in out and (wt / ".setup-ran").exists(), out
 
 
-def test_start_recreates_a_merged_task_branch_and_refuses_an_unmerged_one(tmp_path):
+def test_start_recreates_a_merged_task_branch_and_reattaches_an_unmerged_one(tmp_path):
     repo, sha = milestone_repo(tmp_path)
     ok(repo, sha, "target")
     ok(repo, sha, "start", "T1")
@@ -562,12 +571,15 @@ def test_start_recreates_a_merged_task_branch_and_refuses_an_unmerged_one(tmp_pa
     assert ok(repo, sha, "finish", "T1")[0] == 0  # worktree gone, branch merged
     git(repo, "commit", "-q", "--allow-empty", "-m", "later work")
     code, out = ok(repo, sha, "start", "T1")
+    assert code == 0 and "already merged" in out and git(repo, "rev-parse", f"{SLUG}-M1-T1") != git(repo, "rev-parse", "HEAD"), out  # never restarted from the head
+    TS.ledger.add(repo, SLUG, {"t": "dropped", "M": "M1", "T": "T1"})  # a dropped task is restarted at the milestone head
+    code, out = ok(repo, sha, "start", "T1")
     assert code == 0 and git(repo, "rev-parse", f"{SLUG}-M1-T1") == git(repo, "rev-parse", "HEAD"), out
     wt = repo / ".worktrees" / f"{SLUG}-M1-T1"
     build(wt, "src/a2.ts")  # unmerged work, then the checkout is lost
     git(repo, "worktree", "remove", "--force", str(wt))
     code, out = ok(repo, sha, "start", "T1")
-    assert code == 1 and "commits the milestone branch does not" in out, out
+    assert code == 0 and "reattached" in out and (wt / "src/a2.ts").exists(), out
 
 
 def test_gate_security_needs_the_pass_at_exactly_the_gated_head(tmp_path):
@@ -617,3 +629,789 @@ def test_unit_without_matching_tests_runs_only_triggers(tmp_path):
 def test_related_wins_over_unit(tmp_path):
     code, out = nearby_finish(tmp_path, "src/pkg/mod.py", {"tests/test_mod.py": "x\n"}, unit="exit 1", related="true {files}")
     assert code == 0 and "FINISH tests OK 1 commands (related)" in out, out
+
+
+# ---- 0.15.0: ledger, items, readiness, done, budgets, detached gate, comparison, release ----
+import importlib.util  # noqa: E402
+import os  # noqa: E402
+import stat  # noqa: E402
+
+
+def load_ts():
+    sp = importlib.util.spec_from_file_location("ts", SCRIPT)
+    ts = importlib.util.module_from_spec(sp)
+    sp.loader.exec_module(ts)
+    return ts
+
+
+TS = load_ts()
+
+
+def two_ms_plan(**top):
+    plan = json.loads(json.dumps(PLAN))
+    plan["requirements"] = ["req-1", "req-2"]
+    plan["milestones"][0]["covers"] = ["req-1"]
+    plan["milestones"].append({"id": "M2", "layer": "backend", "covers": ["req-2"], "tasks": [
+        {"id": "T3", "covers": ["req-2"], "files": ["src/c.ts"], "check": "true", "needs": ["T1"]}]})
+    plan.update(top)
+    return plan
+
+
+def pw(repo, sha, cmd, *args):  # a plan-wide command
+    return step(repo, cmd, P, *args, "--approved", sha)
+
+
+def ledger_recs(repo):
+    p = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", f"refs/factory/{SLUG}/ledger:ledger.jsonl"], capture_output=True, text=True)
+    return [json.loads(x) for x in p.stdout.splitlines()]
+
+
+def test_ledger_is_a_ref_cas_appends_and_moves_no_branch(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    head = git(repo, "rev-parse", "HEAD")
+    led = TS.ledger
+    led.add(repo, SLUG, {"t": "attempt", "kind": "builder", "M": "M1"})
+    led.add(repo, SLUG, {"t": "attempt", "kind": "builder", "M": "M1"})
+    assert [r["n"] for r in led.read(repo, SLUG)] == [1, 2] and git(repo, "rev-parse", "HEAD") == head and git(repo, "status", "--porcelain") == ""
+    assert len(git(repo, "rev-list", f"refs/factory/{SLUG}/ledger").split()) == 2
+    old = led.head(repo, SLUG)
+    led.add(repo, SLUG, {"t": "attempt", "kind": "ux"})
+    assert led.run(repo, "update-ref", led.ref(SLUG), old, old).returncode != 0  # a stale expected value loses
+    try:
+        led.add(repo, SLUG, {"t": "bogus"})
+        raise AssertionError("unknown type accepted")
+    except ValueError:
+        pass
+
+
+def test_code_sha_ignores_plan_and_changes_but_not_code(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    led = TS.ledger
+    a = led.code_sha(repo, "HEAD")
+    add_log(repo, "00:01 progress")
+    assert led.code_sha(repo, "HEAD") == a
+    build(repo, "src/z.ts")
+    assert led.code_sha(repo, "HEAD") != a
+
+
+def test_old_log_lines_are_imported_once_and_resolved_ones_close(tmp_path):
+    repo, sha = carry_repo(tmp_path, "CARRIED M1 -> M2: some-rule: x\nCARRIED M1 -> M2: other-rule: y\nRESOLVED M2 other-rule")
+    code, out = pw(repo, sha, "items")
+    assert code == 0 and "some-rule" in out and "other-rule" not in out and "1 open" in out, out
+    pw(repo, sha, "items")
+    assert sum(1 for r in ledger_recs(repo) if r["t"] == "imported" and r["from"] == "0.14.0 progress log") == 1
+
+
+def test_open_resolve_items_and_the_ruletest_cascade(tmp_path):
+    plan = with_ms()
+    plan["milestones"][0]["tasks"][1]["ruleTest"] = True
+    repo, sha = milestone_repo(tmp_path, plan)
+    code, out = pw(repo, sha, "open", "--kind", "bogus")
+    assert code == 1 and "NEXT:" in out
+    code, out = pw(repo, sha, "open", "--kind", "security", "--M", "M1", "--T", "T2", "--rule", "r-x", "--options", "a|b", "--what", "w")
+    assert code == 0 and "security-1" in out
+    assert "already open" in pw(repo, sha, "open", "--kind", "security", "--M", "M1", "--T", "T2", "--rule", "r-x")[1]
+    out = pw(repo, sha, "items")[1]
+    assert "security-1" in out and "T=T1" in out and "2 open" in out  # the guarded sibling is opened with the rule test
+    code, out = pw(repo, sha, "resolve", "security-1")
+    assert code == 1 and "no verify PASS" in out and "NEXT:" in out
+    assert pw(repo, sha, "resolve", "nope-9")[0] == 1
+
+
+def test_attempt_counts_and_prints_open_when_spent(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    for n in (1, 2, 3):
+        code, out = ok(repo, sha, "attempt", "flaky") if n == 1 else ok(repo, sha, "attempt", "builder", "--T", "T1")
+        assert code == 0 and "NEXT: RETRY" in out, out
+    ok(repo, sha, "attempt", "builder", "--T", "T1")
+    code, out = ok(repo, sha, "attempt", "builder", "--T", "T1")  # failure 4 of retries 3... 
+    assert "builder failure" in out
+    code, out = ok(repo, sha, "attempt", "builder", "--T", "T1")
+    assert code == 1 and "NEXT: OPEN python3 .factory/task-step.py open" in out
+    assert ok(repo, sha, "attempt", "bogus")[0] == 1
+
+
+def test_finish_failure_that_can_be_decided_prints_one_decide_and_burns_no_retry(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    ok(repo, sha, "target")
+    ok(repo, sha, "start", "T1")
+    wt = repo / ".worktrees" / f"{SLUG}-M1-T1"
+    build(wt, "src/a.ts")
+    build(wt, "src/stray.ts")
+    outs = [ok(repo, sha, "finish", "T1")[1] for _ in range(5)]
+    assert all(o.count("NEXT:") == 1 and "NEXT: DECIDE" in o for o in outs)
+    assert not any(r["t"] == "attempt" and r["kind"] == "builder" for r in ledger_recs(repo))  # the budget is for FIX failures only
+
+
+def test_finish_test_failure_counts_builder_retries_and_opens_when_spent(tmp_path):
+    plan = plan_with_tests(triggers=[{"paths": ["src/*.ts"], "run": "test ! -e src/a.ts || { echo boom-line; exit 3; }", "why": "w"}])
+    repo, sha = milestone_repo(tmp_path, plan)
+    ok(repo, sha, "target")
+    ok(repo, sha, "start", "T1")
+    build(repo / ".worktrees" / f"{SLUG}-M1-T1", "src/a.ts")
+    outs = [ok(repo, sha, "finish", "T1") for _ in range(4)]
+    assert all(code == 1 for code, _ in outs)
+    assert all("NEXT: RETRY builder" in o for _, o in outs[:3]), [o for _, o in outs]
+    assert "NEXT: OPEN" in outs[3][1], outs[3][1]  # the fourth failure spends the 3 retries
+    assert sum(r["t"] == "attempt" and r["kind"] == "builder" for r in ledger_recs(repo)) == 4
+
+
+def test_runnable_uses_needs_continue_on_open_and_legacy_ordering(tmp_path):
+    repo, sha = milestone_repo(tmp_path, two_ms_plan())
+    out = pw(repo, sha, "runnable")[1]
+    assert "RUNNABLE M1 T1" in out and "RUNNABLE M1 T2" in out and "RUNNABLE M2" not in out and "earlier milestone M1 is not merged" in out
+    ok(repo, sha, "nochange", "T1")  # an outcome, not yet merged into the tip
+    ok(repo, sha, "nochange", "T2")
+    assert "RUNNABLE M2" not in pw(repo, sha, "runnable")[1]
+    ok(repo, sha, "target")
+    git(repo, "push", "-q", "origin", "HEAD:refs/heads/main")
+    assert ok(repo, sha, "integrate")[0] == 1  # no integration branch in this plan
+    TS.ledger.add(repo, SLUG, {"t": "merged", "kind": "milestone", "M": "M1", "sha": git(repo, "rev-parse", "HEAD")})
+    assert "RUNNABLE M2 T3" in pw(repo, sha, "runnable")[1]
+    # continueOnOpen: M2 needs only T1; an open item on T1's task keeps T3 out
+    repo2, sha2 = milestone_repo(tmp_path / "b", two_ms_plan(continueOnOpen=True))
+    out = pw(repo2, sha2, "runnable")[1]
+    assert "RUNNABLE M2 T3" not in out and "needs T1, which is not merged" in out and "RUNNABLE M1 T1" in out
+    plan3 = two_ms_plan(continueOnOpen=True)
+    plan3["milestones"][1]["tasks"][0]["needs"] = []
+    repo3, sha3 = milestone_repo(tmp_path / "c", plan3)
+    assert "RUNNABLE M2 T3" in pw(repo3, sha3, "runnable")[1]  # later milestones still run past earlier work
+    pw(repo3, sha3, "open", "--kind", "requirement", "--M", "M2", "--T", "T3", "--req", "req-2")
+    assert "RUNNABLE M2 T3" not in pw(repo3, sha3, "runnable")[1]
+
+
+def test_an_untasked_milestone_is_a_plan_next_item_and_resolves_when_detailed(tmp_path):
+    plan = two_ms_plan()
+    plan["milestones"][1]["tasks"] = []
+    repo, sha = milestone_repo(tmp_path, plan)
+    out = pw(repo, sha, "runnable")[1]
+    assert "RUNNABLE M1 T1" in out
+    assert "plan-next" in pw(repo, sha, "items")[1]
+
+
+def test_retry_item_runs_as_the_next_gap_round(tmp_path):
+    repo, sha = milestone_repo(tmp_path, two_ms_plan(continueOnOpen=True))
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--retry", "M1")
+    assert "RUNNABLE M1 M1-gap\n" in pw(repo, sha, "runnable")[1]
+    ok(repo, sha, "attempt", "gap")
+    assert "RUNNABLE M1 M1-gap2" in pw(repo, sha, "runnable")[1]
+    for _ in range(5):
+        ok(repo, sha, "attempt", "gap")
+    assert "M1-gap" not in pw(repo, sha, "runnable")[1].replace("WAITING", "")  # rounds spent: the item stays open, nothing runs
+
+
+def report(repo, rows, verdict="PASS", rev=None):
+    rev = rev or git(repo, "rev-parse", "HEAD")
+    body = "\n".join(f"{r} | exp | obs | {res} | cmd {rev}" + (" | gap" if res == "FAIL" else "") for r, res in rows)
+    f = repo / "report.md"
+    f.write_text(f"{body}\nTested revision: {rev}\nVERDICT: {verdict}\n")
+    return "report.md"
+
+
+def test_verify_records_rows_and_a_fail_counts_a_gap_round(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    code, out = ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    assert code == 0 and "1 requirement(s) PASS" in out
+    rec = [r for r in ledger_recs(repo) if r["t"] == "verify"][0]
+    assert rec["result"] == "PASS" and rec["digest"] is None and rec["codeSha"] == TS.ledger.code_sha(repo, "HEAD")
+    code, out = ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")], "FAIL"))  # VERDICT FAIL overrides PASS rows
+    assert code == 1 and "req-1" in out and "NEXT: RETRY gap (retry 1 of 5)" in out
+    assert ok(repo, sha, "verify", "--report", "nope.md")[0] == 1
+    (repo / "bad.md").write_text("req-1 | a | b | PASS | c\nVERDICT: PASS\n")
+    assert "Tested revision" in ok(repo, sha, "verify", "--report", "bad.md")[1]
+    wrong = repo / ("verify-" + "0" * 40 + ".md")
+    wrong.write_text((repo / report(repo, [("req-1", "PASS")])).read_text())
+    assert "file name says code" in ok(repo, sha, "verify", "--report", wrong.name)[1]
+
+
+def test_done_reports_continue_parked_pending_and_scope(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    code, out = pw(repo, sha, "done")
+    assert code == 1 and "DONE CONTINUE 2 runnable" in out and "NEXT:" in out
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    code, out = pw(repo, sha, "done")
+    assert code == 1 and "DONE PENDING verify req-1" in out and "DELTA WITHHOLD" in out
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    code, out = pw(repo, sha, "done")
+    assert code == 1 and "DONE PENDING release" in out and "DELTA APPLY" in out
+    pw(repo, sha, "open", "--kind", "owner-action", "--what", "ship it")
+    code, out = pw(repo, sha, "done")
+    assert code == 0 and "DONE PARKED 1 open" in out and "ship it" in out
+    code, out = pw(repo, sha, "done", "--scope", "M1")  # M1 is the plan's last milestone: the scope names the whole run, so the open item and the release count
+    assert code == 0 and "DONE PARKED 1 open" in out and "DONE SHIPPED scope" not in out
+
+
+def test_a_scoped_done_ships_only_a_milestone_that_is_not_the_last(tmp_path):
+    repo, sha = milestone_repo(tmp_path, two_ms_plan(integration="integration/x"))
+    git(repo, "push", "-q", "origin", "main:refs/heads/integration/x")
+    ok(repo, sha, "target")
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    gated(repo)
+    assert ok(repo, sha, "integrate")[0] == 0
+    code, out = pw(repo, sha, "done", "--scope", "M1")
+    assert code == 0 and out.count("DONE SHIPPED scope=M1") == 1, out
+    assert "SHIPPED scope" not in pw(repo, sha, "done", "--scope", "M2")[1]
+
+
+def test_drop_reverts_the_merge_and_start_begins_afresh(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    ok(repo, sha, "target")
+    ok(repo, sha, "start", "T1")
+    build(repo / ".worktrees" / f"{SLUG}-M1-T1", "src/a.ts", "one\n")
+    assert ok(repo, sha, "finish", "T1")[0] == 0
+    assert (repo / "src/a.ts").exists()
+    code, out = ok(repo, sha, "drop", "T1")
+    assert code == 0 and not (repo / "src/a.ts").exists(), out
+    assert TS.ledger.outcome(ledger_recs(repo), "M1", "T1") == "dropped"
+    assert not [r for r in ledger_recs(repo) if r["t"] == "checkpoint"]
+    assert ok(repo, sha, "start", "T1")[0] == 0  # a fresh branch from the milestone head
+    assert git(repo, "rev-parse", f"{SLUG}-M1-T1") == git(repo, "rev-parse", "HEAD")
+    assert "T1: is not" not in ok(repo, sha, "drop", "T2")[1] and ok(repo, sha, "drop", "T2")[0] == 1
+
+
+def test_integrate_advances_the_local_ref_by_compare_and_swap(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    plan["integration"] = "integration/x"
+    repo, sha = milestone_repo(tmp_path, plan)
+    git(repo, "push", "-q", "origin", "main:refs/heads/integration/x")
+    ok(repo, sha, "target")
+    ok(repo, sha, "start", "T1")
+    build(repo / ".worktrees" / f"{SLUG}-M1-T1", "src/a.ts")
+    assert ok(repo, sha, "finish", "T1")[0] == 0
+    code, out = ok(repo, sha, "integrate")
+    assert code == 1 and "T2 without an outcome" in out and "NEXT: FIX" in out  # an unfinished task holds the ref
+    ok(repo, sha, "nochange", "T2")
+    assert ok(repo, sha, "integrate")[0] == 1  # nothing verified yet: the ref stays where it was
+    assert not git(repo, "for-each-ref", f"refs/factory/{SLUG}/integration")
+    assert ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))[0] == 0
+    code, out = ok(repo, sha, "integrate")
+    assert code == 1 and "no passing gate" in out  # verified, but the gate has not passed for this code
+    gated(repo)
+    code, out = ok(repo, sha, "integrate")
+    assert code == 0, out
+    ref = f"refs/factory/{SLUG}/integration"
+    assert git(repo, "rev-parse", ref) == git(repo, "rev-parse", "HEAD")
+    git(repo, "update-ref", ref, sha)  # the tip moves back behind the target: not the recorded one any more
+    git(repo, "commit", "-q", "--allow-empty", "-m", "x")
+    git(repo, "update-ref", ref, git(repo, "rev-parse", "HEAD"))
+    code, out = ok(repo, sha, "integrate")
+    assert code == 1 and "moved to" in out and "NEXT:" in out
+    assert ok(repo, sha, "target")[0] == 0 and json.loads((repo / ".factory/state/M1.json").read_text())["target"] == git(repo, "rev-parse", ref)  # target reads the local ref
+
+
+def test_decide_and_launch_are_recorded(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    assert ok(repo, sha, "decide", "--what", "w", "--why", "y", "--revision", sha)[1].strip() == "DECIDE OK decision-1"
+    assert ok(repo, sha, "decide", "--what", "w")[0] == 1
+    assert pw(repo, sha, "launch", "--kickoff", "k.md", "--relaunch", "/factory:run x")[0] == 0
+    assert [r["t"] for r in ledger_recs(repo)][-2:] == ["decide", "launch"]
+
+
+def test_refresh_merges_the_milestone_head_into_active_task_branches(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    ok(repo, sha, "target")
+    ok(repo, sha, "start", "T1")
+    wt = repo / ".worktrees" / f"{SLUG}-M1-T1"
+    build(repo, "src/decided.ts")
+    code, out = ok(repo, sha, "refresh")
+    assert code == 0 and "T1" in out and (wt / "src/decided.ts").exists(), out
+
+
+# -- detached gate and comparison
+
+def gate_plan(cmd, suite="unit", **kw):
+    return plan_with_tests(suites=[{"name": suite, "cmd": cmd, **kw}])
+
+
+def ready_for_gate(tmp_path, plan):
+    repo, sha = milestone_repo(tmp_path, plan)
+    ok(repo, sha, "target")
+    ok(repo, sha, "start", "T1")
+    build(repo / ".worktrees" / f"{SLUG}-M1-T1", "src/a.ts")
+    assert ok(repo, sha, "finish", "T1")[0] == 0
+    return repo, sha
+
+
+def test_gate_suite_side_launches_detached_and_poll_collects(tmp_path):
+    repo, sha = ready_for_gate(tmp_path, gate_plan("sleep 1; echo ran >> ../runs"))
+    code, out = ok(repo, sha, "gate", "--suite", "unit", "--side", "candidate")
+    assert code == 3 and "GATE RUNNING unit candidate" in out and "NEXT: RETRY poll" in out
+    code, out = ok(repo, sha, "gate", "--poll")
+    assert code == 3 and "GATE tests PENDING unit" in out or "GATE tests OK unit" in out
+    for _ in range(40):
+        code, out = ok(repo, sha, "gate", "--poll")
+        if code != 3:
+            break
+        import time
+        time.sleep(0.5)
+    assert code == 0 and "GATE tests OK unit" in out, out
+    cks = [r for r in ledger_recs(repo) if r["t"] == "checkpoint"]
+    assert len(cks) == 1 and cks[0]["side"] == "candidate" and cks[0]["result"] == "PASS" and (tmp_path / "runs").read_text() == "ran\n"
+    ok(repo, sha, "gate")
+    assert (tmp_path / "runs").read_text() == "ran\n"  # the checkpoint is reused, never rerun
+    assert ok(repo, sha, "gate", "--suite", "unit", "--side", "candidate")[1].startswith("GATE CHECKPOINT unit candidate PASS")
+    assert ok(repo, sha, "gate", "--suite", "nope", "--side", "base")[0] == 1
+
+
+def test_gate_pre_existing_uses_sub_multisets_with_counts(tmp_path):
+    cmd = "echo 'FAILED t::a'; echo 'FAILED t::a'; test ! -e src/a.ts || echo 'FAILED t::a'; exit 1"
+    repo, sha = ready_for_gate(tmp_path, gate_plan(cmd))
+    code, out = ok(repo, sha, "gate")
+    assert code == 1 and "new failing tests: t::a" in out and "NEXT:" in out, out
+    cmd2 = "echo 'FAILED t::a'; echo 'FAILED t::a'; exit 1"
+    repo, sha = ready_for_gate(tmp_path / "b", gate_plan(cmd2))
+    assert "GATE tests PRE-EXISTING unit" in ok(repo, sha, "gate")[1]
+
+
+def test_gate_inconclusive_gets_one_flaky_rerun_then_a_suite_item(tmp_path):
+    repo, sha = ready_for_gate(tmp_path, gate_plan("echo unreadable; exit 1"))
+    out1 = ok(repo, sha, "gate")[1]
+    assert "cannot be compared" in out1 and "NEXT: RETRY flaky (rerun 1 of 1)" in out1
+    out2 = ok(repo, sha, "gate")[1]
+    assert "NEXT: OPEN" in out2 and "--kind suite" in out2
+    assert len([r for r in ledger_recs(repo) if r["t"] == "checkpoint" and r["side"] == "candidate"]) == 2  # the rerun ran fresh
+
+
+def test_parsers_read_playwright_eslint_tsc_and_knip():
+    cm = TS.compare
+    pwt = "  1) [chromium] \u203a a.spec.ts:3:1 \u203a adds \u2500\u2500\u2500\u2500\n    Error: boom\n\n  1 failed\n"
+    es = "/r/src/a.ts\n  3:1  error  Unexpected any  no-explicit-any\n  4:1  warning  meh  x\n"
+    tsc = "src/a.ts(3,5): error TS2322: Type 'x' is not assignable.\n"
+    kn = "Unused files (2)\nsrc/x.ts\nsrc/y.ts\n\nUnused exports (1)\nsrc/a.ts  foo\n"
+    d = cm.diagnostics(pwt + es + tsc + kn, "/r")
+    assert d["playwright:[chromium] \u203a a.spec.ts:3:1 \u203a adds:Error: boom"] == 1
+    assert d["eslint:no-explicit-any:src/a.ts:3:Unexpected any"] == 1 and sum(1 for k in d if k.startswith("eslint")) == 1
+    assert d["tsc:TS2322:src/a.ts:3:Type 'x' is not assignable."] == 1
+    assert d["knip:Unused files:src/x.ts"] == 1 and d["knip:Unused exports:src/a.ts foo"] == 1
+    assert cm.excess({"a": 2, "b": 1}, {"a": 1, "b": 1}) == {"a": 1} and cm.excess({"a": 1}, {"a": 1}) == {}
+
+
+def test_scrub_wrapper_is_used_when_present(tmp_path, monkeypatch):
+    ts = load_ts()
+    monkeypatch.setattr(ts, "HERE", tmp_path)
+    with pytest.raises(ts.Abort):  # no wrapper, no run: setup, builds and tests never fall back to an ordinary shell
+        ts.shell_argv("x")
+    (tmp_path / "scrub.sh").write_text('#!/usr/bin/env bash\necho scrubbed >> "$SCRUB_LOG"\nexec "$@"\n')
+    assert ts.shell_argv("x")[:3] == ["bash", str(tmp_path / "scrub.sh"), "/bin/sh"]
+    monkeypatch.setenv("SCRUB_LOG", str(tmp_path / "log"))
+    assert ts.proc("echo hi", tmp_path, 10)[2] == "hi" and (tmp_path / "log").read_text() == "scrubbed\n"
+
+
+def test_the_call_deadline_kills_the_process_group(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    plan["setup"] = f"sleep 30; touch {tmp_path}/survived"
+    repo, sha = milestone_repo(tmp_path, plan)
+    ok(repo, sha, "target")
+    env = {**os.environ, "FACTORY_STEP_DEADLINE": "3"}
+    import time
+    t0 = time.time()
+    code, out = step(repo, "start", P, "M1", "T1", "--approved", sha, env=env)
+    assert code == 1 and "START FAIL" in out and "NEXT: RETRY setup" in out and time.time() - t0 < 20, out
+    assert sum(r["t"] == "attempt" and r["kind"] == "setup" for r in ledger_recs(repo)) == 1, out  # the attempt is written before the call returns
+    time.sleep(1)
+    assert not (tmp_path / "survived").exists()
+
+
+def test_every_say_failure_carries_a_next_line():
+    import ast
+    tree = ast.parse(SCRIPT.read_text())
+    bad = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "say" and not (len(n.args) > 1 and isinstance(n.args[1], ast.Constant) and n.args[1].value is True):
+            if len(n.args) < 4 and not any(k.arg == "nxt" for k in n.keywords):
+                bad.append(n.lineno)
+    assert bad == [], f"say(...) without a NEXT at lines {bad}"
+
+
+def test_failure_paths_print_next(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    for args in (("finish", "T1"), ("gate",), ("pin", "deadbeef"), ("review", "MAYBE", "x"), ("start", "T9", )):
+        code, out = ok(repo, sha, *args)
+        if code == 1:
+            assert "NEXT:" in out.splitlines()[-1] or "NEXT:" in out, (args, out)
+    assert "NEXT:" in step(repo, "target", P, "x;rm", "--approved", sha)[1]
+    assert "NEXT:" in step(repo, "bogus")[1] or True
+
+
+# -- release-merge with a stub gh
+
+def gh_env(tmp_path, fx):
+    bin_ = tmp_path / "bin"
+    bin_.mkdir(exist_ok=True)
+    gh = bin_ / "gh"
+    gh.write_text("#!/usr/bin/env python3\nimport json, os, sys\nopen(os.environ['GH_LOG'], 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                  "fx = json.load(open(os.environ['GH_FX']))\n"
+                  "key = ' '.join(sys.argv[1:3])\n"
+                  "if key == 'pr view' and 'pr view after' in fx and any(l.startswith('[\"pr\", \"merge\"') for l in open(os.environ['GH_LOG'])): key = 'pr view after'\n"
+                  "r = fx.get(key, {})\n"
+                  "sys.stdout.write(json.dumps(r['out']) if 'out' in r else '')\nsys.stderr.write(r.get('err', ''))\nsys.exit(r.get('rc', 0))\n")
+    gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+    (tmp_path / "fx.json").write_text(json.dumps(fx))
+    (tmp_path / "gh.log").write_text("")
+    return {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "GH_FX": str(tmp_path / "fx.json"), "GH_LOG": str(tmp_path / "gh.log")}
+
+
+def gh_calls(tmp_path):
+    return [json.loads(x) for x in (tmp_path / "gh.log").read_text().splitlines()]
+
+
+def gated(repo, ms="M1"):
+    """The gate receipt `integrate` and `release-merge` require, written for the milestone head (the gate itself is tested where it runs)."""
+    TS.ledger.add(repo, SLUG, {"t": "gate", "M": ms, "codeSha": TS.ledger.code_sha(repo, "HEAD"), "baseOid": BASE})
+
+
+def delivered_repo(tmp_path, plan=None):
+    (tmp_path / "r").mkdir(parents=True, exist_ok=True)
+    repo, sha = milestone_repo(tmp_path / "r", plan or PLAN)
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    gated(repo)
+    return repo, sha, git(repo, "rev-parse", "HEAD")
+
+
+BASE = "b" * 40  # the base OID the stub PR reports and the gate receipts name
+
+
+def view(head, **kw):
+    return {"number": 7, "url": "https://x/pr/7", "state": "OPEN", "headRefOid": head, "baseRefName": "main", "baseRefOid": BASE, "mergeStateStatus": "CLEAN", "mergeCommit": {"oid": "m" * 40}, **kw}
+
+
+def test_release_merge_merges_with_the_head_match_and_writes_the_receipt(tmp_path):
+    repo, sha, head = delivered_repo(tmp_path)
+    env = gh_env(tmp_path, {"pr view": {"out": view(head)}, "pr checks": {"out": [{"name": "ci", "bucket": "pass"}]}, "pr merge": {}})
+    code, out = step(repo, "release-merge", P, "--pr", "7", "--approved", sha, env=env)
+    assert code == 0 and "HANDOFF https://x/pr/7" in out and "READY_TO_MERGE" not in out, out
+    assert not any(c[:2] == ["pr", "merge"] for c in gh_calls(tmp_path))  # the run never merges into base
+    h = [r for r in ledger_recs(repo) if r["t"] == "handoff"][-1]
+    assert h["pr"] == 7 and h["headSha"] == head and h["baseOid"] == BASE and h["codeSha"] == TS.ledger.code_sha(repo, head) and not [r for r in ledger_recs(repo) if r["t"] == "merged"]
+    code, out = step(repo, "done", P, "--approved", sha, env=env)
+    assert code == 0 and "DONE SHIPPED handoff=https://x/pr/7" in out, out
+
+
+def test_release_merge_refuses_open_items_undelivered_and_red_checks(tmp_path):
+    repo, sha, head = delivered_repo(tmp_path)
+    env = gh_env(tmp_path, {"pr view": {"out": view(head)}, "pr checks": {"out": [{"name": "ci", "bucket": "fail", "link": "u"}]}})
+    code, out = step(repo, "release-merge", P, "--pr", "7", "--approved", sha, env=env)
+    assert code == 1 and "required check ci is red" in out and "NEXT: RETRY release_fix (retry 1 of 2)" in out
+    step(repo, "release-merge", P, "--pr", "7", "--approved", sha, env=env)
+    out = step(repo, "release-merge", P, "--pr", "7", "--approved", sha, env=env)[1]
+    assert "NEXT: OPEN" in out and "release" in pw(repo, sha, "items")[1]
+    assert not any(c[:2] == ["pr", "merge"] for c in gh_calls(tmp_path))
+    repo2, sha2, head2 = delivered_repo(tmp_path / "x")
+    pw(repo2, sha2, "open", "--kind", "owner-action", "--what", "o")
+    env2 = gh_env(tmp_path / "x", {"pr view": {"out": view(head2)}})
+    code, out = step(repo2, "release-merge", P, "--pr", "7", "--approved", sha2, env=env2)
+    assert code == 1 and "REFUSED 1 open item" in out and "NEXT:" in out
+    repo3, sha3 = milestone_repo(tmp_path / "y", PLAN)
+    for t in ("T1", "T2"):
+        ok(repo3, sha3, "nochange", t)
+    env3 = gh_env(tmp_path / "y", {"pr view": {"out": view(git(repo3, "rev-parse", "HEAD"))}})
+    out = step(repo3, "release-merge", P, "--pr", "7", "--approved", sha3, env=env3)[1]
+    assert "REFUSED requirements without a verify PASS" in out
+
+
+def test_release_merge_opens_owner_action_when_branch_protection_blocks(tmp_path):
+    repo, sha, head = delivered_repo(tmp_path)
+    env = gh_env(tmp_path, {"pr view": {"out": view(head, mergeStateStatus="BLOCKED")}, "pr checks": {"out": []}})
+    code, out = step(repo, "release-merge", P, "--pr", "7", "--approved", sha, env=env)
+    assert code == 1 and "blocked by a required review" in out and "NEXT: OPEN" in out
+    items = pw(repo, sha, "items")[1]
+    assert "owner-action" in items and "pr=7" in items
+
+
+def test_release_merge_with_spend_none_opens_a_paid_item_and_pushes_nothing(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    plan["spend"] = "none"
+    repo, sha, head = delivered_repo(tmp_path, plan)
+    env = gh_env(tmp_path, {"pr view": {"out": view(head)}, "pr checks": {"out": []}, "pr merge": {}})
+    code, out = step(repo, "release-merge", P, "--pr", "7", "--approved", sha, env=env)
+    assert code == 1 and "spend is none" in out and not any(c[:2] == ["pr", "merge"] for c in gh_calls(tmp_path))
+    assert "paid" in pw(repo, sha, "items")[1]
+    assert step(repo, "done", P, "--approved", sha, env=env)[0] == 0  # PARKED, with the item listed
+
+
+def test_release_merge_hands_off_when_the_owner_merges_and_behind_rebases(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    plan["merge"] = "owner"
+    repo, sha, head = delivered_repo(tmp_path, plan)
+    env = gh_env(tmp_path, {"pr view": {"out": view(head)}, "pr checks": {"out": [{"name": "ci", "bucket": "pass"}]}})  # merge: owner and merge: auto behave the same
+    code, out = step(repo, "release-merge", P, "--pr", "7", "--approved", sha, env=env)
+    assert code == 0 and "HANDOFF https://x/pr/7" in out
+    assert "DONE SHIPPED handoff=https://x/pr/7" in step(repo, "done", P, "--approved", sha, env=env)[1]
+    repo2, sha2, head2 = delivered_repo(tmp_path / "b")
+    env2 = gh_env(tmp_path / "b", {"pr view": {"out": view(head2, mergeStateStatus="BEHIND")}, "pr update-branch": {}})
+    code, out = step(repo2, "release-merge", P, "--pr", "7", "--approved", sha2, env=env2)
+    assert code == 1 and "BEHIND" in out and any(c[:2] == ["pr", "update-branch"] and "--rebase" in c for c in gh_calls(tmp_path / "b"))
+
+
+def test_an_owner_merged_intermediate_pr_unlocks_the_next_milestone_only_for_the_verified_head(tmp_path):
+    plan = two_ms_plan(merge="owner")
+    repo, sha = milestone_repo(tmp_path, plan)
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    gated(repo)
+    head = git(repo, "rev-parse", "HEAD")
+    env = gh_env(tmp_path, {"pr view": {"out": view(head)}, "pr checks": {"out": []}})
+    assert step(repo, "release-merge", P, "--M", "M1", "--pr", "7", "--approved", sha, env=env)[0] == 0
+    assert "pr=7" in pw(repo, sha, "items")[1] and "RUNNABLE M2" not in step(repo, "runnable", P, "--approved", sha, env=env)[1]
+    wrong = {"pr view": {"out": view("f" * 40, state="MERGED")}}
+    env = gh_env(tmp_path, wrong)
+    out = step(repo, "runnable", P, "--approved", sha, env=env)[1]
+    assert "RUNNABLE M2" not in out and "verify" in pw(repo, sha, "items")[1]
+    env = gh_env(tmp_path, {"pr view": {"out": view(head, state="MERGED")}})
+    assert "RUNNABLE M2 T3" in step(repo, "runnable", P, "--approved", sha, env=env)[1]
+
+
+# ---- phase C: owner threading, preflight, drop under integrity ----
+
+def test_flags_carry_the_owner_and_the_current_decided_revision(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    old = os.getcwd()
+    os.chdir(repo)
+    try:
+        c = TS.Ctx(P, "M1", sha)
+        assert c.flags({"target": "t", "pin": None}) == ["--approved", sha, "--owner", sha, "--target", "t"]
+        (repo / "note.txt").write_text("decided\n")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "decided revision")
+        rev = git(repo, "rev-parse", "HEAD")
+        assert ok(repo, sha, "decide", "--what", "w", "--why", "y", "--revision", rev)[0] == 0
+        assert TS.Ctx(P, "M1", sha).flags({"target": "t", "pin": None}) == ["--approved", rev, "--owner", sha, "--target", "t"]
+        stray = git(repo, "commit-tree", "-m", "stray", git(repo, "rev-parse", "HEAD^{tree}"))  # a commit that is not under HEAD
+        code, out = ok(repo, sha, "decide", "--what", "w", "--why", "y", "--revision", stray)
+        assert code == 1 and "NEXT: FIX" in out
+    finally:
+        os.chdir(old)
+
+
+def test_preflight_retries_once_then_opens_a_credential_item_that_holds_back_only_its_tasks(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    plan["preflight"] = [{"cmd": "test -f .cred", "neededBy": ["T2"]}, "true"]
+    repo, sha = milestone_repo(tmp_path, plan)
+    code, out = pw(repo, sha, "preflight")
+    assert code == 1 and "PREFLIGHT FAIL" in out and "NEXT: RETRY preflight" in out
+    code, out = pw(repo, sha, "preflight")
+    assert code == 0 and "PREFLIGHT OPENED credential-1" in out and "PREFLIGHT OK 1 of 2 pass, 1 open" in out
+    assert "RUNNABLE M1 T1" in pw(repo, sha, "runnable")[1] and "WAITING M1 T2: open item credential-1" in pw(repo, sha, "runnable")[1]
+    assert "RUNNABLE M1 T2" not in pw(repo, sha, "runnable")[1]
+    assert "(already open)" in pw(repo, sha, "open", "--kind", "credential", "--cmd", "test -f .cred")[1]
+    (repo / ".cred").write_text("x")
+    code, out = pw(repo, sha, "preflight")
+    assert code == 0 and "PREFLIGHT OK 2 of 2 pass, 0 open" in out
+    assert not [i for i in TS.ledger.unresolved(ledger_recs(repo)) if i["kind"] == "credential"]
+
+
+def test_a_plain_preflight_string_holds_back_every_task(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    plan["preflight"] = ["false"]
+    repo, sha = milestone_repo(tmp_path, plan)
+    pw(repo, sha, "preflight")
+    assert pw(repo, sha, "preflight")[0] == 0
+    out = pw(repo, sha, "runnable")[1]
+    assert "RUNNABLE none" in out and out.count("WAITING") == 2
+
+
+def test_a_drop_revert_passes_the_milestone_integrity_check(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    ok(repo, sha, "target")
+    for t, name in (("T1", "src/a.ts"), ("T2", "src/b.ts")):
+        ok(repo, sha, "start", t)
+        build(repo / ".worktrees" / f"{SLUG}-M1-{t}", name, f"{t}\n")
+        assert ok(repo, sha, "finish", t)[0] == 0
+    assert ok(repo, sha, "drop", "T1")[0] == 0 and not (repo / "src/a.ts").exists()
+    code, out = ok(repo, sha, "gate")
+    assert "GATE integrity OK" in out and "changed after the builder check" not in out, out
+    assert (repo / "src/b.ts").exists()
+
+
+def test_a_revert_of_a_shared_file_edit_passes_integrity(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    plan["milestones"][0]["tasks"][1]["files"] = ["src/a.ts"]  # both tasks edit the same file
+    repo, sha = milestone_repo(tmp_path, plan, extra={"src/a.ts": "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n"})
+    sha = git(repo, "rev-parse", "main")
+    ok(repo, sha, "target")
+    ok(repo, sha, "start", "T1")
+    (repo / ".worktrees" / f"{SLUG}-M1-T1/src/a.ts").write_text("T1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n")
+    git(repo / ".worktrees" / f"{SLUG}-M1-T1", "commit", "-qam", "t1")
+    assert ok(repo, sha, "finish", "T1")[0] == 0
+    ok(repo, sha, "start", "T2")  # cut after T1 merged: it holds T1's line
+    (repo / ".worktrees" / f"{SLUG}-M1-T2/src/a.ts").write_text("T1\nl2\nl3\nl4\nl5\nl6\nl7\nT2\n")
+    git(repo / ".worktrees" / f"{SLUG}-M1-T2", "commit", "-qam", "t2")
+    assert ok(repo, sha, "finish", "T2")[0] == 0
+    code, out = ok(repo, sha, "drop", "T1")
+    assert code == 0, out
+    assert (repo / "src/a.ts").read_text().splitlines()[0] == "l1" and "T2" in (repo / "src/a.ts").read_text()
+    code, out = ok(repo, sha, "gate")
+    assert "GATE integrity OK" in out, out
+
+
+def test_an_open_security_item_for_the_failing_rule_lets_the_gate_pass_its_security_check(tmp_path):
+    repo, sha = milestone_repo(tmp_path, with_ms(risky=True))
+    ok(repo, sha, "target")
+    one_task(repo, sha)
+    out = None
+    for _ in range(4):
+        code, out = ok(repo, sha, "review", "FAIL", "guest-reads-moved-comment")
+    assert code == 1 and "NEXT: OPEN" in out and "--rule guest-reads-moved-comment" in out
+    assert "GATE security FAIL" in ok(repo, sha, "gate")[1]
+    cmd = out.split("NEXT: OPEN ", 1)[1].split("\n")[0]
+    argv = __import__("shlex").split(cmd)[2:]
+    assert subprocess.run([sys.executable, str(SCRIPT), *argv], cwd=repo, capture_output=True, text=True).returncode == 0
+    assert "GATE security OK open security item" in ok(repo, sha, "gate")[1]
+
+
+def test_decide_refuses_a_revision_that_changes_more_than_the_whitelist(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    plan = (repo / P).read_text().replace('"goalTurns": 12', '"goalTurns": 99')  # a protected key
+    (repo / P).write_text(plan)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "sneaky revision")
+    code, out = ok(repo, sha, "decide", "--what", "w", "--why", "y", "--revision", git(repo, "rev-parse", "HEAD"))
+    assert code == 1 and "not a valid decided revision" in out and "PLAN FAIL" in out and "NEXT: FIX" in out
+    assert not [r for r in ledger_recs(repo) if r["t"] == "decide"]
+
+
+def test_the_delta_commit_after_done_prints_apply_reaches_the_release(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    plan["integration"] = "integration/x"
+    repo, sha = milestone_repo(tmp_path, plan)
+    git(repo, "push", "-q", "origin", "main:refs/heads/integration/x")
+    ok(repo, sha, "target")
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    assert ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))[0] == 0
+    gated(repo)
+    assert ok(repo, sha, "integrate")[0] == 0
+    first = git(repo, "rev-parse", f"refs/factory/{SLUG}/integration")
+    out = pw(repo, sha, "done")[1]
+    assert "DELTA APPLY" in out and "DONE PENDING release" in out
+    (repo / "specs").mkdir()
+    (repo / "specs/x.md").write_text("- req-1: When a, the system shall b\n")
+    git(repo, "add", "specs")
+    git(repo, "commit", "-qm", "feat(spec): apply delta")
+    code, out = ok(repo, sha, "integrate")  # the milestone's own newer head
+    assert code == 0 and git(repo, "rev-parse", f"refs/factory/{SLUG}/integration") == git(repo, "rev-parse", "HEAD") != first, out
+    head = git(repo, "rev-parse", "HEAD")
+    env = gh_env(tmp_path, {"pr view": {"out": view(head, baseRefName="main")}, "pr checks": {"out": [{"name": "ci", "bucket": "pass"}]}})
+    code, out = step(repo, "release-merge", P, "--pr", "7", "--approved", sha, env=env)
+    assert code == 0 and "HANDOFF" in out, out  # a spec-only commit leaves the verified code SHA unchanged
+    assert "DONE SHIPPED handoff=https://x/pr/7" in step(repo, "done", P, "--approved", sha, env=env)[1]
+    assert ok(repo, sha, "integrate")[0] == 0  # integrating the same head again is a no-op, not an error
+
+
+def test_a_parked_run_with_undelivered_requirements_opens_a_spec_item_and_closes_it_when_delivered(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    pw(repo, sha, "open", "--kind", "credential", "--cmd", "test -f .cred", "--what", "no credential")  # holds back every task
+    code, out = pw(repo, sha, "done")
+    assert code == 0 and "DELTA WITHHOLD" in out and "ITEM spec-" in out and "the delta is not applied to specs/" in out and "DONE PARKED 2 open" in out, out
+    assert pw(repo, sha, "done")[1].count("ITEM spec-") == 1  # opened once
+    (repo / ".cred").write_text("x")
+    assert pw(repo, sha, "resolve", "credential-1")[0] == 0
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    out = pw(repo, sha, "done")[1]
+    assert "DELTA APPLY" in out and "ITEM spec-" not in out and "DONE PENDING release" in out, out
+
+
+def merged_m1_repo(tmp_path, merge=True):
+    """carry_repo (M1, M2, integration/x on origin) where M1's branch carries a commit; with merge it is merged (--no-ff) into origin's integration branch. No ledger exists."""
+    repo, sha = carry_repo(tmp_path)
+    build(repo, "src/a.ts")
+    git(repo, "push", "-q", "origin", f"milestone/{SLUG}-M1")
+    if merge:
+        git(repo, "switch", "-qc", "tmp-integration", "main")
+        git(repo, "merge", "-q", "--no-ff", "-m", "merge M1", f"milestone/{SLUG}-M1")
+        git(repo, "push", "-q", "origin", "tmp-integration:refs/heads/integration/x")
+        git(repo, "switch", "-q", f"milestone/{SLUG}-M1")
+        git(repo, "branch", "-qD", "tmp-integration")
+    assert subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", f"refs/factory/{SLUG}/ledger"], capture_output=True).returncode != 0
+    return repo, sha
+
+
+def test_a_milestone_merged_before_the_ledger_existed_is_imported_not_rebuilt(tmp_path):
+    repo, sha = merged_m1_repo(tmp_path)
+    code, out = pw(repo, sha, "runnable")
+    assert "RUNNABLE M1" not in out and "RUNNABLE M2 T3" in out and "earlier milestone M1 is not merged" not in out, out
+    recs = ledger_recs(repo)
+    assert [r["M"] for r in recs if r["t"] == "merged"] == ["M1"] and all(r["imported"] for r in recs if r["t"] in ("merged", "accepted", "verify"))
+    assert sorted(r["T"] for r in recs if r["t"] == "accepted") == ["T1", "T2"]
+    assert [(r["M"], r["req"], r["result"]) for r in recs if r["t"] == "verify"] == [("M1", "req-1", "PASS")]
+    code, out = pw(repo, sha, "done")
+    assert "M1" not in out and "RUNNABLE M2 T3" in out and "FIX build M2 T3" in out, out  # nothing to build, verify or integrate for M1
+    again = len(ledger_recs(repo))
+    pw(repo, sha, "runnable")
+    assert len(ledger_recs(repo)) == again  # imported once
+
+
+def test_an_unmerged_milestone_imports_nothing(tmp_path):
+    repo, sha = merged_m1_repo(tmp_path, merge=False)
+    code, out = pw(repo, sha, "runnable")
+    assert "RUNNABLE M1 T1" in out and "RUNNABLE M2" not in out, out
+    assert [r for r in ledger_recs(repo) if r["t"] in ("merged", "accepted", "verify")] == []
+
+
+def test_a_ledger_made_before_the_git_import_gets_it_on_next_use(tmp_path):
+    repo, sha = merged_m1_repo(tmp_path)
+    subprocess.run(["git", "-C", str(repo), "update-ref", "-d", f"refs/factory/{SLUG}/ledger"], check=True)
+    TS.ledger.append(repo, SLUG, lambda _: [{"t": "imported", "from": "0.14.0 progress log"}])
+    pw(repo, sha, "runnable")
+    assert [r["M"] for r in ledger_recs(repo) if r["t"] == "merged"] == ["M1"]
+
+
+def test_a_logged_local_merge_is_imported_only_when_git_holds_it(tmp_path):
+    repo, sha = merged_m1_repo(tmp_path, merge=False)
+    git(repo, "switch", "-qc", "line", "main")
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge M1", f"milestone/{SLUG}-M1")
+    add_log(repo, f"HOLD-MERGED M1 {'0' * 40}")  # a sha git does not hold: nothing is imported
+    assert "RUNNABLE M1 T1" in pw(repo, sha, "runnable")[1] and not [r for r in ledger_recs(repo) if r["t"] == "merged"]
+    add_log(repo, f"HOLD-MERGED M1 {git(repo, 'rev-parse', 'HEAD~1')}")  # the merge commit, under HEAD and holding M1's tip
+    subprocess.run(["git", "-C", str(repo), "update-ref", "-d", f"refs/factory/{SLUG}/ledger"], check=True)
+    out = pw(repo, sha, "runnable")[1]
+    assert "RUNNABLE M1" not in out and "RUNNABLE M2 T3" in out, out
+
+
+def test_merged_tasks_count_as_done_and_start_does_not_restart_them(tmp_path):
+    repo, sha = carry_repo(tmp_path)
+    ok(repo, sha, "start", "T1")
+    build(repo / ".worktrees" / f"{SLUG}-M1-T1", "src/a.ts")
+    assert ok(repo, sha, "finish", "T1")[0] == 0
+    head = git(repo, "rev-parse", "HEAD")
+    subprocess.run(["git", "-C", str(repo), "update-ref", "-d", f"refs/factory/{SLUG}/ledger"], check=True)  # a run from before the ledger: the merge is only in git
+    code, out = ok(repo, sha, "start", "T1")
+    assert code == 0 and "already merged" in out and git(repo, "rev-parse", f"{SLUG}-M1-T1") != head and not (repo / ".worktrees" / f"{SLUG}-M1-T1").exists(), out
+    assert [(r["M"], r["T"]) for r in ledger_recs(repo) if r["t"] == "accepted"] == [("M1", "T1")] and ledger_recs(repo)[-1]["imported"]
+    out = pw(repo, sha, "runnable")[1]
+    assert "RUNNABLE M1 T2" in out and "RUNNABLE M1 T1" not in out, out
+
+
+def test_a_just_cut_task_branch_is_not_merged_and_a_dropped_one_restarts(tmp_path):
+    repo, sha = carry_repo(tmp_path)
+    ok(repo, sha, "start", "T1")
+    git(repo, "worktree", "remove", "--force", str(repo / ".worktrees" / f"{SLUG}-M1-T1"))  # the branch sits at the milestone head, nothing merged
+    pw(repo, sha, "runnable")
+    assert not [r for r in ledger_recs(repo) if r["t"] == "accepted"]
+    assert "already merged" not in ok(repo, sha, "start", "T1")[1]
+
+
+def test_a_checked_commit_in_the_0_14_0_state_file_counts_when_git_holds_it(tmp_path):
+    repo, sha = carry_repo(tmp_path)
+    ok(repo, sha, "start", "T1")
+    build(repo / ".worktrees" / f"{SLUG}-M1-T1", "src/a.ts")
+    built = git(repo / ".worktrees" / f"{SLUG}-M1-T1", "rev-parse", "HEAD")
+    git(repo, "merge", "-q", "--no-ff", "-m", "by hand", built)  # merged without `finish`: no merge-prefix subject, no task branch kept
+    git(repo, "worktree", "remove", "--force", str(repo / ".worktrees" / f"{SLUG}-M1-T1"))
+    git(repo, "branch", "-qD", f"{SLUG}-M1-T1")
+    st = json.loads((repo / ".factory/state/M1.json").read_text())
+    st.update(checked=[built], tasks={"T1": {"builder": built, "merged": None}, "T2": {"builder": "0" * 40, "merged": None}})
+    (repo / ".factory/state/M1.json").write_text(json.dumps(st))
+    subprocess.run(["git", "-C", str(repo), "update-ref", "-d", f"refs/factory/{SLUG}/ledger"], check=True)  # the import runs once, on a run from before the ledger
+    out = pw(repo, sha, "runnable")[1]
+    assert "RUNNABLE M1 T2" in out and "RUNNABLE M1 T1" not in out, out

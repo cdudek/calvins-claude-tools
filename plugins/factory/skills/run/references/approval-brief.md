@@ -1,6 +1,6 @@
 # Approval brief (`approve.md`)
 
-Written at station 2 when the plan's `approval` is `plannotator` and `command -v plannotator` succeeds, for the first approval and for every later one (a revision, a `PLAN-NEXT` milestone, a scope change after BLOCKED). The owner reads this, not the plan. It links `plan.md` for detail. The intake questions follow the same language rules.
+Written at station 2 when the plan's `approval` is `plannotator` and `command -v plannotator` succeeds, for the first approval and for every later one (a revision, a `PLAN-NEXT` milestone, a scope change after an item is answered). The owner reads this, not the plan. It links `plan.md` for detail. The intake questions follow the same language rules.
 
 ## Open it
 Run `plannotator annotate changes/<slug>/approve.md --gate --json > changes/<slug>/approve-result.txt` with Bash `run_in_background`. It waits for the owner as long as they need, and a foreground call would be killed at the Bash timeout. Tell the owner in one line that the approval is open in the browser, then wait for the completion notice. Never run `plannotator` without arguments: that mode expects hook JSON on stdin.

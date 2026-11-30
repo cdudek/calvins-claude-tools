@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Usage: spec-patch.py <repo> <merge-base> <delta-ref:path> <spec path> [<head>]
+Exit 0 when every changed line of <spec path> between <merge-base> and <head> (default HEAD) is exactly what the approved delta says for THIS file, else 1.
+An added line is an ADDED or MODIFIED entry (same id, same new text) listed under this file; a removed line is the prior line of a MODIFIED or REMOVED entry listed under this file
+(compared with the quoted `(was) ... (now) ...` prior text when the delta gives one); a REMOVED id may leave `req-n: removed ...`; blank lines are free, headings only in a file the patch creates.
+The file an entry belongs to is the enclosing `## specs/...md` heading (it stays in force over the ADDED, MODIFIED and REMOVED headings below it). Loaded by task-step.py and run by test-integrity.sh.
+"""
+import re
+import subprocess
+import sys
+
+ID = r"(req-\d+|[a-z0-9]+(?:-[a-z0-9]+)*/R\d+)"
+SPEC = re.compile(r"(specs/[^\s`)\]]+\.md)")
+TAGS = re.compile(r"\s*(\[[a-z]+-\d+(?:,\s*[a-z]+-\d+)*\]\s*)+$")
+
+
+def norm(t):
+    return TAGS.sub("", re.sub(r"\s+", " ", t)).strip()
+
+
+def entries(delta_text):
+    """[(section, id, prior text or None, new text, file or None)] of the delta."""
+    sect, level, dest, fdest, flevel, found = None, 0, None, None, 0, []
+    for line in delta_text.splitlines():
+        h = re.match(r"(#+)\s*(.*)$", line)
+        if h:
+            n, text = len(h.group(1)), h.group(2)
+            w = re.match(r"(ADDED|MODIFIED|REMOVED)\b", text)
+            if w:
+                sect, level, dest = w.group(1), n, fdest
+                continue
+            if sect and n <= level:
+                sect, dest = None, None
+            if fdest and n <= flevel:
+                fdest = None
+            if d := SPEC.search(text):
+                if sect:
+                    dest = d.group(1)  # a file heading inside a section (`## ADDED` then `### specs/x.md`)
+                else:
+                    fdest, flevel = d.group(1), n
+            continue
+        m = re.match(r"\s*-\s*" + ID + r"\s*:\s*(.*)$", line)
+        if m and sect:
+            body, prior = m.group(2), None
+            if sect == "MODIFIED" and (was := re.search(r"\(was\)\s*(.*?)\s*\(now\)\s*(.*)$", body)):
+                prior, body = norm(was.group(1)), was.group(2)
+            found.append((sect, m.group(1), prior, norm(body), dest))
+        elif sect and (d := SPEC.search(line)):
+            dest = d.group(1)
+    return found
+
+
+def check(repo, mb, delta, path, head="HEAD"):
+    def git(*a):
+        return subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True)
+    ents = entries(git("show", delta).stdout)
+    new_file = git("cat-file", "-e", mb + ":" + path).returncode != 0
+    here = lambda d: d in (None, path)  # noqa: E731 - an entry under no file heading applies to any file
+    for ln in git("diff", "-U0", "--no-renames", f"{mb}...{head}", "--", path).stdout.splitlines():
+        if ln[:1] not in "+-" or ln.startswith(("+++", "---")):
+            continue
+        body = ln[1:].strip()
+        if not body:
+            continue
+        if body.startswith("#"):
+            if new_file and ln[0] == "+":
+                continue
+            return False
+        m = re.match(r"-\s*" + ID + r"\s*:\s*(.*)$", body)
+        if not m:
+            return False
+        rid, text = m.group(1), norm(m.group(2))
+        if ln[0] == "+":
+            if not any(e[1] == rid and here(e[4]) and ((e[0] in ("ADDED", "MODIFIED") and e[3] == text) or (e[0] == "REMOVED" and text.startswith("removed"))) for e in ents):
+                return False
+        elif not any(e[1] == rid and here(e[4]) and e[0] in ("MODIFIED", "REMOVED") and (e[2] is None or e[2] == text) for e in ents):
+            return False
+    return bool(ents)
+
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    sys.exit(0 if len(a) in (4, 5) and check(*a) else 1)

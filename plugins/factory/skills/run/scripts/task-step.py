@@ -1,58 +1,91 @@
 #!/usr/bin/env python3
-"""Usage: task-step.py target <plan.md> <M> --approved <sha> [--resume]
-       task-step.py start  <plan.md> <M> <T> --approved <sha>
-       task-step.py pin    <plan.md> <M> <sha> --approved <sha>
-       task-step.py finish <plan.md> <M> <T> --approved <sha>
-       task-step.py gate   <plan.md> <M> --approved <sha>
-       task-step.py status <plan.md> <M> --approved <sha>
-       task-step.py review <plan.md> <M> PASS|FAIL <rule> --approved <sha>
-       task-step.py carried <plan.md> <M> --approved <sha>
-The coordinator's routine per-task mechanics, run from the milestone worktree (branch milestone/<slug>-<M>); <plan.md> is
-repo-relative (changes/<slug>/plan.md), never absolute and never outside the repo. <T> is a plan task (T3) or the milestone's
-gap fix task of round n (M2-gap<n>; M2-gap is round 1). The plan, and so `change`, the target branch and `setup`, is read from the approved commit, never from the working file.
-  target   fetch origin and record the head of the integration (else base) branch as the target SHA; --resume records
-           `git merge-base HEAD origin/<target>` instead. Runs no suite: a red suite is checked at the target only when `gate` finds it red
-  start    create the task branch and worktree (`git worktree add <repo>/.worktrees/<slug>-<M>-<T>`) at the milestone head, run the
-           approved plan's `setup` in it
-  pin      record the bug flow's failing-test SHA
-  finish   run test-integrity.sh for the task in its worktree, then the plan's hand-back `tests` there (`related` on the changed files, every
-           trigger whose glob matches one), and merge exactly the checked commit (message `factory-merge: <name>`). A command that also fails
-           in the milestone worktree was red before the task: `FINISH tests PRE-EXISTING <cmd>`, recorded in `preexisting`, never blocking
-  gate     the pre-PR calls: test-integrity.sh --milestone with the checked commits, the plan's `tests.suites` (each once, prefixed `heavy `
-           when `lock` is true and `heavy` is on PATH), then check-plan.py --approved. A red suite is run again in one temporary
-           worktree at the target SHA (the plan's `setup`, then the same command): red there too prints `GATE tests PRE-EXISTING <name>`
-           and does not fail the gate; green there, or no baseline worktree, fails it
-  status   print the recorded state
-  review   log one security review of a risky milestone: records round <n> at HEAD in the state file (no commit, so the pushed SHA stays the verified one) and prints
-           `SECURITY-REVIEW <M> round=<n> sha=<HEAD> result=<PASS|FAIL> rule=<rule>`; the coordinator copies that line into the next progress entry or the HOLD/SHIPPED message. <rule> names the broken rule in a few words joined by hyphens (`-` on a PASS).
-           A FAIL past the milestone's `securityRounds` (default 1) fix rounds but within the ceiling of 3 prints REVIEW OK ... self-grant: the coordinator
-           logs `DECIDED <M> security-round-<n>: <rule> (<why>)` and takes the round itself. A FAIL past the ceiling prints REVIEW FAIL ... carry (the plan has `integration` and a later milestone has tasks: ship it and log `CARRIED <M> -> <next>: <rule>: <finding>`) or park (draft PR, `PARKED`); the run goes on either way.
-  carried  print `CARRIED-OPEN <from> -> <M>: <rule>` for each open `CARRIED <from> -> <M>:` line of the progress log at HEAD (no `RESOLVED <M> <rule>` after it), else `CARRIED none`
-`start` of a task other than the milestone's `ruleTest` task (or a gap fix) fails until the rule test is merged.
-`finish` refuses the same tasks. `gate` on a risky milestone needs rounds numbered 1..n, at most 3 FAIL lines (SECURITY_CEILING; rounds past `securityRounds` are self-granted and logged DECIDED by the coordinator, which the state file cannot prove) and a last PASS whose
-sha is the HEAD being gated; or, past the ceiling, a last FAIL (only plan.md changed since) whose rule has a `CARRIED <M> -> <next>: <rule>:` line in the log at HEAD, when the milestone may carry and the rule was carried at most once before.
-The checked commits are never taken from the state file: `gate` derives them from git, as the second parents of the `factory-merge:` merges on the
-milestone branch's first-parent chain since the target. The state file (<worktree>/.factory/state/<M>.json, git-ignored by a `*` .gitignore beside it)
-is a convenience log, and holds the `reviews` rounds `gate` reads. Prints one `<STEP> OK|FAIL <detail>` line per step, then the failing check's own lines; exit 1 on any FAIL.
+"""Usage: task-step.py <command> <plan.md> [<M> [<T>]] [flags] --approved <sha>
+The coordinator's mechanics, run from the milestone worktree (branch milestone/<slug>-<M>); <plan.md> is repo-relative
+(changes/<slug>/plan.md), never absolute and never outside the repo. <T> is a plan task (T3) or the milestone's gap fix task of round n
+(M2-gap<n>; M2-gap is round 1). The plan is read from the approved commit, never from the working file.
+Exit codes: 0 ok, 1 a FAIL, 2 usage, 3 PENDING (a detached run has not finished: call again). Every FAIL ends with a `NEXT:` line:
+`NEXT: DECIDE ...`, `NEXT: OPEN <command>`, `NEXT: RETRY <counter> ...` or `NEXT: FIX <command>`.
+
+Per-task steps (as before; --resume on target)
+  target <plan> <M> [--resume]          record the head of the integration tip (the LOCAL integration ref when it exists, else origin's) as the target SHA
+  start  <plan> <M> <T>                 task branch + worktree at the milestone head, then `setup`; a surviving task branch with its own commits is reattached
+  pin    <plan> <M> <sha>               record the bug flow's failing-test SHA
+  finish <plan> <M> <T>                 integrity, then the hand-back tests (detached, waited for within the call), merge, ledger `accepted`/`nochange`
+  gate   <plan> <M> [--suite S --side candidate|base | --poll]
+                                        no flag: integrity, every suite (run or read from checkpoints), security, rule test, check-plan.
+                                        --suite/--side: launch ONE suite on ONE side detached and return (exit 3); --poll: collect and judge
+  status <plan> <M>                     print the recorded state
+  review <plan> <M> PASS|FAIL <rule>    one security review round (state file + ledger)
+  carried <plan> <M>                    the open 0.14.0 CARRIED lines
+
+Ledger commands (the ledger is the git ref refs/factory/<slug>/ledger; only these commands write it)
+  open    <plan> --kind K [--M M] [--T T] [--req R] [--rule R] [--options "a|b"] [--retry M2] [--what text] [--cmd C] [--pr N] [--check NAME]
+  resolve <plan> <id> [--ref REF]       close an item; the evidence depends on its kind (an owner-action or billing item: `ownerDone` in the owner-approved plan)
+  digest  <plan>                        print HOLDOUT-DIGEST <d>: the one digest of the hidden tests the verifier puts in its report
+  items   <plan> [--M M] [--all]        list open items (all: resolved ones too)
+  runnable <plan> [--scope M]           the tasks that can start now: `RUNNABLE <M> <T>` lines, else `RUNNABLE none`
+  done    <plan> [--scope M] [--ref REF]    SHIPPED | PARKED | CONTINUE | PENDING
+  verify  <plan> <M> --report <file> [--ref REF]   parse the verifier's saved report into verify records
+  decide  <plan> <M> --what W --why Y --revision <sha>
+  drop    <plan> <M> <T>                revert a task's merge from the milestone branch (and the tasks that need it)
+  accepted|nochange <plan> <M> <T>      record a task outcome
+  attempt <plan> <M> <kind> [--T T]     count one failed pass of a budgeted kind; prints the NEXT step
+  refresh <plan> <M>                    merge the milestone head into every active task branch
+  integrate <plan> <M>                  advance the local integration ref from the target SHA to the milestone head (compare-and-swap)
+  launch  <plan> --kickoff P --relaunch CMD   record the launch context before the first dispatch
+  preflight <plan>                      run the plan's preflight entries; a second failure opens a `credential` item that holds back only its `neededBy`
+  release-merge <plan> [--M M] [--pr N] [--ref REF]    the run never merges into base: when everything is ready it records a handoff and prints `HANDOFF <url>`; the owner merges
+Every call has a 500 s wall clock (process-group kill, FACTORY_STEP_DEADLINE overrides it for tests); detached suites outlive it.
 """
+import calendar
+import hashlib
 import importlib.util
 import json
 import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import time
+from collections import Counter
 from pathlib import Path
 
-HERE = Path(__file__).parent
-spec = importlib.util.spec_from_file_location("check_plan", HERE / "check-plan.py")
-check_plan = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(check_plan)
+HERE = Path(__file__).resolve().parent
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, HERE / file)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+check_plan = load("check_plan", "check-plan.py")
+ledger = load("ledger", "ledger.py")
+compare = load("compare", "compare.py")
+spec_patch = load("spec_patch", "spec-patch.py")
 
 MERGE_PREFIX = "factory-merge: "
+REVERT_PREFIX = "factory-revert: "
 SECURITY_CEILING = 3  # total FAIL rounds a milestone may fix, whatever the plan's securityRounds says
 TASK_ID = r"T\d+|M\d+[a-z]?-gap[1-5]?"
+TEST_TIMEOUT = 900  # one suite or hand-back command, whatever the call deadline is
+DEADLINE = int(os.environ.get("FACTORY_STEP_DEADLINE", "500"))  # shortcut: one wall clock for every command; upgrade when a command needs its own
+SOFT = max(DEADLINE - 25, 1)  # a call stops waiting for detached runs this long after it started
+START = time.time()
+# Retries allowed after a failed pass, per kind; the first failure past the number is spent and prints NEXT: OPEN.
+RETRIES = {"builder": 3, "ux": 3, "security": 3, "gap": 5, "flaky": 1, "preflight": 1, "setup": 1, "conflict": 1, "release_fix": 2}
+CI_WAIT_SECONDS = 30 * 60
+KINDS = {"requirement", "security", "suite", "credential", "paid", "billing", "owner-action", "plan-next", "spec", "spec-conflict", "release",
+         "verify", "ci", "builder", "setup", "ux", "other"}
+SCRIPT = ".factory/task-step.py"
+GIT_IMPORT = "git history"  # marker of the one-time import of milestones git already shows as merged
+HIDDEN = "scen" "arios"  # the hidden test folder's word, kept out of plain sight of the hook that guards that folder
+PROD_ENV = ""  # the owner plan's production.env names, handed to scrub.sh for every command on both sides of a comparison
+OWNER_KINDS = ("owner-action", "billing")  # closed only by `ownerDone` in the owner-approved plan
+BASE_STATES = ("CLEAN", "HAS_HOOKS", "UNSTABLE")  # a PR in any other merge state (behind, dirty, unknown, or awaiting a required review) is not ready
 
 
 def git(cwd, *args):
@@ -64,8 +97,13 @@ def out(cwd, *args):
     return p.stdout.strip() if p.returncode == 0 else None
 
 
-def say(step, ok, detail=""):
+def say(step, ok, detail="", nxt=None, tail=()):
+    """One `<STEP> OK|FAIL <detail>` line, the failing check's own lines, then the `NEXT:` line a FAIL must carry."""
     print(f"{step} {'OK' if ok else 'FAIL'}" + (f" {detail}" if detail else ""))
+    for line in tail:
+        print(line)
+    if not ok:
+        print(f"NEXT: {nxt or 'FIX read the lines above and run the same command again'}")
     return 0 if ok else 1
 
 
@@ -77,13 +115,93 @@ def valid_ref(repo, name):
     return isinstance(name, str) and name != "" and not name.startswith("-") and git(repo, "check-ref-format", "--branch", name).returncode == 0
 
 
+# ---- processes: one wall clock, detached runs, the production scrub ----
+
+LIVE = set()  # process groups of the commands this call is waiting for
+
+
+def shell_argv(cmd):
+    """The argv that runs a plan command: through .factory/scrub.sh (production credentials removed) when that file exists. Interface: `bash scrub.sh <command...>`."""
+    scrub = HERE / "scrub.sh"
+    if not scrub.exists():
+        raise Abort(f"{scrub} is missing: setup, builds and tests run only under the production scrub (run the SessionStart hook or copy the plugin's scripts to .factory/)")
+    return ["bash", str(scrub), "/bin/sh", "-c", str(cmd)]
+
+
+def proc(cmd, cwd, timeout=None):
+    """(returncode, timed out, output) of one shell command, in its own session so a timeout or the deadline kills its whole group."""
+    env = {**os.environ, "FACTORY_PRODUCTION_ENV": ",".join(x for x in (os.environ.get("FACTORY_PRODUCTION_ENV", ""), PROD_ENV) if x)}  # the pinned owner plan's names, whatever checkout the command runs in
+    p = subprocess.Popen(shell_argv(cmd), cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    LIVE.add(p.pid)
+    try:
+        text, _ = p.communicate(timeout=timeout)
+        return p.returncode, False, text.strip()
+    except subprocess.TimeoutExpired:
+        killpg(p.pid)
+        text, _ = p.communicate()
+        return p.returncode, True, text.strip() + f"\ntimed out after {timeout} s"
+    finally:
+        LIVE.discard(p.pid)
+
+
+def killpg(pid):
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def on_deadline(*_):
+    for pg in list(LIVE):
+        killpg(pg)
+    os._exit(1)
+
+
+def time_left():
+    return SOFT - (time.time() - START)
+
+
+def sync_timeout():
+    """The limit of a synchronous command: its own 900 s, but never past what is left of the call, so the failure reaches the budget writer before the call's deadline kills it."""
+    return max(1, min(TEST_TIMEOUT, int(time_left())))
+
+
+def run_full(cmd, cwd):
+    """(ok, timed out, full output) of one plan command run to the end (setup and similar short steps)."""
+    rc, to, text = proc(cmd, cwd, sync_timeout())
+    return rc == 0 and not to, to, text
+
+
+def job_main(jobdir):
+    """The detached runner (`task-step.py __job <dir>`): runs the command with its own 900 s limit and leaves result.json, then exits."""
+    global PROD_ENV
+    spec = json.loads((Path(jobdir) / "job.json").read_text())
+    PROD_ENV = spec.get("prodEnv", "")
+    rc, to, text = proc(spec["cmd"], spec["cwd"], spec.get("timeout", TEST_TIMEOUT))
+    (Path(jobdir) / "out.txt").write_text(text)
+    (Path(jobdir) / "result.json").write_text(json.dumps({"rc": rc, "timedOut": to}))
+    return 0
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+# ---- context ----
+
 class Ctx:
-    def __init__(self, plan_arg, ms, approved):
+    def __init__(self, plan_arg, ms, approved, guard=True):
         top = out(".", "rev-parse", "--show-toplevel")
         if not top:
             raise Abort("not inside a git repo")
         self.repo = Path(top)
-        if not re.fullmatch(check_plan.MS_ID, ms):
+        if ms is not None and not re.fullmatch(check_plan.MS_ID, ms):
             raise Abort(f"{ms!r} is not a milestone id")
         real = os.path.realpath(self.repo)
         if os.path.isabs(plan_arg) or ".." in Path(plan_arg).parts or not os.path.realpath(self.repo / plan_arg).startswith(real + os.sep):
@@ -93,24 +211,42 @@ class Ctx:
         text = git(self.repo, "show", f"{approved}:{plan_arg}")
         if text.returncode:
             raise Abort(f"{plan_arg} does not exist at approved {approved}")
-        self.plan_arg, self.ms, self.approved = plan_arg, ms, approved
+        self.plan_arg, self.ms, self.approved = plan_arg, ms, approved  # `approved` is the owner's approved commit, the one the kickoff bakes in
         self.plan_file = self.repo / plan_arg
         self.plan = json.loads(check_plan.block_text(text.stdout))  # the owner-approved plan, not the working file
+        global PROD_ENV
+        pr = self.plan.get("production")
+        PROD_ENV = ",".join(n for n in (pr.get("env") or []) if isinstance(n, str)) if isinstance(pr, dict) else ""
         self.change = self.plan.get("change", "")
         if not re.fullmatch(check_plan.SLUG, str(self.change)):
             raise Abort("the approved plan's change is not a dated slug")
-        self.branch = f"milestone/{self.change}-{ms}"
+        if guard:
+            self.owner_guard()
+        self.branch = f"milestone/{self.change}-{ms}" if ms else None
         self.tgt = self.plan.get("integration") or self.plan.get("base")
-        if not valid_ref(self.repo, self.tgt) or not valid_ref(self.repo, self.branch):
+        if not valid_ref(self.repo, self.tgt) or (self.branch and not valid_ref(self.repo, self.branch)):
             raise Abort("the approved plan's base or integration is not a valid branch name")
         common = out(self.repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
         self.root = Path(common).parent  # the main checkout, which holds .worktrees/
-        self.state_file = self.repo / ".factory" / "state" / f"{ms}.json"
+        self.state_file = self.repo / ".factory" / "state" / f"{ms}.json" if ms else None
+        self._recs = None
+
+    def owner_guard(self):
+        """One cheap guard, not a defence: once a `launch` record names the owner's approved SHA, a different `--approved` is accepted only when that plan validates against the launch owner SHA
+        (check-plan --owner: only DECIDED test entries differ). The coordinator runs with the owner's own git access, so a coordinator that forges a commit cannot be stopped here (plan-standard.md, `ownerDone`)."""
+        launch = ledger.latest(ledger.read(self.repo, self.plan.get("change", "")), "launch")
+        owner = out(self.repo, "rev-parse", "--verify", "--quiet", f"{launch['owner']}^{{commit}}") if launch and launch.get("owner") else None
+        mine = out(self.repo, "rev-parse", "--verify", "--quiet", f"{self.approved}^{{commit}}")
+        if owner and owner != mine:
+            q = subprocess.run([sys.executable, str(HERE / "check-plan.py"), str(self.repo / self.plan_arg), "--approved", mine, "--owner", owner], capture_output=True, text=True)
+            if q.returncode:
+                raise Abort(f"--approved {self.approved} is not the owner's approved {owner[:12]} from the launch record, and its plan does not validate against it as a revision: "
+                            f"{(q.stdout.strip().splitlines() or ['check-plan failed'])[0][:160]} (a new owner approval needs a new `launch` from the owner's session)")
 
     def state(self):
         try:
             return json.loads(self.state_file.read_text())
-        except (OSError, ValueError):
+        except (OSError, ValueError, AttributeError):
             return {"target": None, "pin": None, "checked": [], "tasks": {}}
 
     def save(self, st):
@@ -119,7 +255,10 @@ class Ctx:
         self.state_file.write_text(json.dumps(st, indent=1) + "\n")
 
     def name(self, task):
-        return f"{self.change}-{task}" if re.search(r"-gap\d*$", task) else f"{self.change}-{self.ms}-{task}"
+        return self.name_of(self.ms, task)
+
+    def name_of(self, ms, task):
+        return f"{self.change}-{task}" if re.search(r"-gap\d*$", task) else f"{self.change}-{ms}-{task}"
 
     def worktree(self, task):
         path = self.root / ".worktrees" / self.name(task)
@@ -128,77 +267,455 @@ class Ctx:
             raise Abort(f"{path} is not under {base}")
         return path
 
+    # -- the local integration ref: refs/factory/<slug>/integration, advanced only by compare-and-swap (`integrate`)
+    @property
+    def local_ref(self):
+        return f"refs/factory/{self.change}/integration"
+
+    def tip_ref(self):
+        """What milestones are cut from and merged into: the local integration ref when there is an integration branch and the ref exists, else origin's target."""
+        if self.plan.get("integration") and out(self.repo, "rev-parse", "--verify", "--quiet", self.local_ref):
+            return self.local_ref
+        return f"refs/remotes/origin/{self.tgt}"
+
     def target_ok(self, sha):
-        """The recorded target must be a commit of origin's target branch that the milestone branch descends from."""
+        """The recorded target must be a commit of the integration tip (the local ref, else origin's target branch) that the milestone branch descends from."""
         if not sha or not re.fullmatch(r"[0-9a-f]{40}", sha):
             return False
-        git(self.repo, "fetch", "-q", "--", "origin")
-        return (git(self.repo, "merge-base", "--is-ancestor", sha, f"refs/remotes/origin/{self.tgt}").returncode == 0
+        if self.tip_ref().startswith("refs/remotes/"):
+            git(self.repo, "fetch", "-q", "--", "origin")
+        return (git(self.repo, "merge-base", "--is-ancestor", sha, self.tip_ref()).returncode == 0
                 and git(self.repo, "merge-base", "--is-ancestor", sha, "HEAD").returncode == 0)
 
     def checked(self, target):
-        """The commits `finish` merged: second parents of `factory-merge:` merges on the first-parent chain from HEAD down to the target."""
+        """The commits `finish` merged: second parents of `factory-merge:` merges on the first-parent chain from HEAD down to the target; a dropped task is left out."""
         log = out(self.repo, "rev-list", "--first-parent", "--parents", "--format=%s", "HEAD", f"^{target}")
         found, lines = [], (log or "").split("\n")
+        dropped = {r["T"] for r in ledger.read(self.repo, self.change) if r["t"] == "dropped" and r.get("M") == self.ms} if self.ms else set()
         for i in range(0, len(lines) - 1, 2):
             shas, subject = lines[i].replace("commit ", "").split(), lines[i + 1]
-            if len(shas) == 3 and subject.startswith(MERGE_PREFIX):
+            if len(shas) == 3 and subject.startswith(MERGE_PREFIX) and subject[len(MERGE_PREFIX):] not in {self.name(t) for t in dropped}:
                 found.append(shas[2])
-        return list(reversed(found))
+        # a `drop` revert is the script's own undo of checked work: its tree is a checked state too
+        reverts = [r["revert"] for r in ledger.read(self.repo, self.change) if r["t"] == "dropped" and r.get("M") == self.ms and r.get("revert")]
+        return list(reversed(found)) + [x for x in reverts if git(self.repo, "merge-base", "--is-ancestor", x, "HEAD").returncode == 0]
+
+    def revision(self):
+        """The newest decided revision (a `decide` record) that descends from the owner's commit and is under HEAD; else the owner's commit itself."""
+        for r in reversed(ledger.read(self.repo, self.change)):
+            sha = r.get("revisionSha") if r["t"] == "decide" else None
+            if (sha and git(self.repo, "merge-base", "--is-ancestor", self.approved, sha).returncode == 0
+                    and git(self.repo, "merge-base", "--is-ancestor", sha, "HEAD").returncode == 0):
+                return sha
+        return self.approved
 
     def flags(self, st):
-        f = ["--approved", self.approved, "--target", st["target"]]
+        f = ["--approved", self.revision(), "--owner", self.approved, "--target", st["target"]]
         return (["--pin", st["pin"]] if st.get("pin") else []) + f
 
+    # -- the ledger
+    def recs(self, fresh=False):
+        if self._recs is None or fresh:
+            self.ensure_import()
+            self._recs = ledger.read(self.repo, self.change)
+        return self._recs
+
+    def append(self, build):
+        self.ensure_import()
+        done = ledger.append(self.repo, self.change, build)
+        self._recs = None
+        return done
+
+    def add(self, rec):
+        return self.append(lambda _: [rec])[0]
+
+    def ensure_import(self):
+        """First use: the 0.14.0 CARRIED, PARKED and RESOLVED log lines, and what git already says is merged, become ledger records, once each
+        (each `imported` marker is part of the same atomic append, so a ledger made before the git import existed gets it on its next use)."""
+        if getattr(self, "_importing", False):
+            return
+        self._importing = True
+        try:
+            def build(recs):
+                out_ = []
+                if not any(r["t"] == "imported" and r.get("from") == "0.14.0 progress log" for r in recs):
+                    n = sum(1 for r in recs if r["t"] == "open")
+                    out_.append({"t": "imported", "from": "0.14.0 progress log"})
+                    for r in ledger.import_lines(progress_log(self)):
+                        if r["t"] == "open":
+                            n += 1
+                            r = {**r, "id": f"security-{n}"}
+                        out_.append(r)
+                if not any(r["t"] == "imported" and r.get("from") == GIT_IMPORT for r in recs):
+                    out_.append({"t": "imported", "from": GIT_IMPORT})
+                    out_ += git_import(self, recs)
+                return out_ or None
+            ledger.append(self.repo, self.change, build)
+        finally:
+            self._importing = False
+
+    def plan_ms(self):
+        return self.plan.get("milestones", [])
+
+    def cand_ref(self, o):
+        return o.get("ref") or (self.local_ref if self.plan.get("integration") and out(self.repo, "rev-parse", "--verify", "--quiet", self.local_ref) else "HEAD")
+
+
+def milestone(c, ms=None):
+    ms = ms or c.ms
+    return next((m for m in c.plan.get("milestones", []) if m.get("id") == ms), {})
+
+
+def task_ms(c, task):
+    """The id of the milestone whose plan lists the task (plan task ids are unique), else None."""
+    return next((m["id"] for m in c.plan_ms() for t in m.get("tasks", []) if t.get("id") == task), None)
+
+
+def cmdline(c, sub, *extra):
+    return " ".join(["python3", SCRIPT, sub, shlex.quote(c.plan_arg), *[shlex.quote(str(x)) for x in extra], "--approved", c.approved])
+
+
+def open_cmd(c, kind, ms=None, task=None, req=None, what="OWNER-TEXT", rule=None, retry=None):
+    flags = ["--kind", kind] + (["--M", ms] if ms else []) + (["--T", task] if task else []) + (["--req", req] if req else []) + (["--rule", rule] if rule else []) + (["--retry", retry] if retry else [])
+    return cmdline(c, "open", *flags, "--options", "Owner decides", "--what", what)
+
+
+def budget(c, kind, ms, task=None, what="", **extra):
+    """Write one failed-pass `attempt` and return (n, spent, nxt): n is this failure's number, `nxt` the NEXT: text, OPEN once the retries are used up."""
+    fields = {k: v for k, v in {"M": ms, "T": task, **extra}.items() if v}
+
+    def build(recs):
+        return [{"t": "attempt", "kind": kind, **fields, "what": what, "n": ledger.count(recs, kind, **fields) + 1}]
+    n = c.append(build)[0]["n"]
+    lim = RETRIES[kind]
+    if n > lim:
+        okind = kind if kind in KINDS else "release" if kind == "release_fix" else "other"
+        return n, True, f"OPEN {open_cmd(c, okind, ms, task, what=what or kind + ' budget spent')}"
+    return n, False, f"RETRY {kind} (retry {n} of {lim}) then run the failing step again"
+
+
+# ---- items, readiness, delivery (all derived from the ledger) ----
+
+def new_id(recs, kind):
+    return f"{kind}-{sum(1 for r in recs if r['t'] == 'open') + 1}"
+
+
+def open_item(c, kind, ms=None, task=None, req=None, rule=None, options=None, retry=None, what="", **extra):
+    """Open an item unless the same (kind, M, T, req, rule) is already open; returns (id, created). An open ruleTest opens every other task of its milestone."""
+    key = {"kind": kind, "M": ms, "T": task, "req": req, "rule": rule, "cmd": extra.get("cmd")}
+    made = []
+
+    def build(recs):
+        made.clear()
+        for i in ledger.unresolved(recs):
+            if all(i.get(k) == v for k, v in key.items()):
+                made.append((i["id"], False))
+                return [{"t": "retry", "id": i["id"], "retry": retry}] if retry and i.get("retry") != retry else None  # the owner's answer is recorded on the item that is already open
+        rec = {"t": "open", "id": new_id(recs, kind), **{k: v for k, v in key.items() if v}, "options": options or ["Owner decides"], "what": what, **{k: v for k, v in extra.items() if k != "cmd"}}
+        if retry:
+            rec["retry"] = retry
+        out_ = [rec]
+        m = milestone(c, ms) if ms else {}
+        if kind == "security" and task and any(t.get("id") == task and t.get("ruleTest") is True for t in m.get("tasks", [])):
+            have = {(i.get("T")) for i in ledger.unresolved(recs) if i.get("M") == ms and i["kind"] == "security"}
+            for t in m["tasks"]:
+                if t["id"] != task and t["id"] not in have:
+                    out_.append({"t": "open", "id": f"security-{sum(1 for r in recs if r['t'] == 'open') + len(out_) + 1}", "kind": "security", "M": ms, "T": t["id"],
+                                 "options": ["Owner decides"], "what": f"the rule test {task} is open: {t['id']} guards the same rule"})
+        made.append((rec["id"], True))
+        return out_
+    c.append(build)
+    return made[0]
+
+
+def task_done(c, recs, ms, t):
+    """True when the task's current outcome is accepted or nochange: the ledger decides, git history only for tasks with no outcome record (0.14.0 runs)."""
+    o = ledger.outcome(recs, ms, t)
+    if o:
+        return o in ("accepted", "nochange")
+    return False
+
+
+def ms_merged(recs, ms):
+    """Milestone ms is merged into the integration tip or its own PR into base, or the release is."""
+    return any(r["t"] == "merged" and (r.get("M") == ms or r.get("kind") == "release") for r in recs)
+
+
+def req_inputs(c, req):
+    """Hash of what a requirement means: its delta line plus the milestones that cover it. A changed criterion needs fresh evidence."""
+    delta = out(c.repo, "show", f"{c.approved}:changes/{c.change}/delta.md") or ""
+    line = "\n".join(re.findall(rf"^[-*\s]*{re.escape(req)}\b.*$", delta, re.M))
+    return ledger.digest(line, json.dumps(sorted(m["id"] for m in c.plan_ms() if req in m.get("covers", []))))
+
+
+def sec_inputs(c, ms):
+    m = milestone(c, ms)
+    return ledger.digest("security", m.get("rule", ""), json.dumps(m.get("guards", []), sort_keys=True))
+
+
+def holdout_digest(c):
+    """Digest of the hidden tests of this change (names and contents), read by the scripts and never shown to builders; None when there are none.
+    shortcut: the whole folder, not only the files the verifier selected by `covers`: a change to any hidden test asks for a fresh verification, which is the safe side."""
+    d = Path.home() / ".factory" / HIDDEN / c.root.name / c.change
+    files = sorted(p for p in d.rglob("*") if p.is_file()) if d.is_dir() else []
+    return ledger.digest(*[f"{p.relative_to(d)}:{hashlib.sha1(p.read_bytes()).hexdigest()}" for p in files]) if files else None
+
+
+def undelivered(c, recs, reqs, code, holdout):
+    """Requirements with no verify PASS on this code SHA, inputs and holdout digest, or named by an open item. A report-wide FAIL at this code (a holdout or neighbouring-flow failure no row names) holds them all."""
+    ups = {i.get("req") for i in ledger.unresolved(recs) if i.get("req")}
+    rw = ledger.latest(recs, "verify", req="*report*", codeSha=code)
+    if rw and rw["result"] == "FAIL":
+        return list(reqs)
+    return [r for r in reqs if r in ups or not ledger.verified(recs, r, code, req_inputs(c, r), holdout)]
+
+
+def owner_done_entry(c, item):
+    """The `ownerDone` entry of the pinned owner plan that names this item (by id, by its text or by its action text), else None: the owner's answer is bound to the approval revision it was approved in."""
+    return next((e for e in (c.plan.get("ownerDone") or []) if isinstance(e, dict) and e.get("item") in (item["id"], item.get("what"), item.get("action"))), None)
+
+
+def sync(c):
+    """Items the plan itself implies: an untasked, unmerged milestone is `plan-next`; `hold` and `ownerActions` are `owner-action`. Idempotent."""
+    def build(recs):
+        out_, open_, n = [], ledger.unresolved(recs), sum(1 for r in recs if r["t"] == "open")
+        all_ = list(ledger.items(recs).values())
+
+        def add(kind, ms, what, options, action):
+            nonlocal n
+            # an item is keyed to its exact text and the owner SHA that introduced it (`since`); a resolved one stays closed only while the pinned plan still carries the answer that closed it
+            same = [i for i in all_ if i["kind"] == kind and i.get("M") == ms and i.get("what") == what]
+            if not any(not i["resolved"] or not str(i["resolved"].get("evidence", "")).startswith("ownerDone") or owner_done_entry(c, i) for i in same):
+                n += 1
+                out_.append({"t": "open", "id": f"{kind}-{n}", "kind": kind, **({"M": ms} if ms else {}), "options": options, "what": what, "action": action, "since": c.approved})
+        for m in c.plan_ms():
+            if not m.get("tasks") and not ms_merged(recs, m["id"]):
+                add("plan-next", m["id"], f"{m['id']} has no tasks yet", ["Detail its tasks in a plan revision", "Drop it from the plan"], None)
+        if c.plan.get("hold"):
+            add("owner-action", None, f"hold: {c.plan['hold']}", ["Release it", "Keep it held"], str(c.plan["hold"]))
+        for a in c.plan.get("ownerActions") or []:
+            add("owner-action", None, str(a), ["Done", "Not needed"], str(a))
+        for i in open_:  # the owner's answer in this approved plan closes the owner action or billing item it names
+            if i["kind"] in OWNER_KINDS and (e := owner_done_entry(c, i)):
+                out_.append({"t": "resolve", "id": i["id"], "owner": c.approved, "evidence": f"ownerDone in the owner-approved plan {c.approved}: {e['what']}"})
+        for i in open_:  # a plan-next item resolves once its milestone has tasks
+            if i["kind"] == "plan-next" and milestone(c, i["M"]).get("tasks"):
+                out_.append({"t": "resolve", "id": i["id"], "evidence": "the milestone has tasks in the approved plan"})
+        return out_
+    c.append(build)
+
+
+def prereq(c, recs, ms):
+    """None when the milestone's ordering allows it to start: without continueOnOpen every earlier milestone is merged; else why not."""
+    ids = [m["id"] for m in c.plan_ms()]
+    if not c.plan.get("continueOnOpen"):
+        for e in ids[:ids.index(ms)]:
+            if not ms_merged(recs, e):
+                return f"earlier milestone {e} is not merged (the plan has no continueOnOpen)"
+    elif not c.plan.get("integration"):  # no integration branch: an earlier milestone's PR into base waits for its reconciled receipt, `needs` or not
+        for i in ledger.unresolved(recs):
+            if i.get("pr") and i.get("M") in ids[:ids.index(ms)] and not ms_merged(recs, i["M"]):
+                return f"earlier milestone {i['M']}'s PR {i['pr']} is not merged yet (item {i['id']})"
+    return None
+
+
+def ready(c, recs, ms):
+    """None when milestone ms may start tasks, else why not: it needs tasks, and the ordering rule."""
+    if not milestone(c, ms).get("tasks"):
+        return f"{ms} has no tasks yet (plan-next)"
+    return prereq(c, recs, ms)
+
+
+def task_blocked(c, recs, ms, t):
+    """None when no open item stops the task, else the item."""
+    task = next((x for x in milestone(c, ms).get("tasks", []) if x["id"] == t), {})
+    dropped = ledger.outcome(recs, ms, t) == "dropped"
+    for i in ledger.unresolved(recs):
+        if i["kind"] == "credential" and ("build" in i.get("neededBy", ["build"]) or t in i.get("neededBy", [])):
+            return i  # a missing credential holds back only the steps that need it
+        if i.get("M") == ms and (i.get("T") == t or (dropped and i.get("req") in task.get("covers", []))):
+            return i
+    return None
+
+
+def runnable(c, recs, scope=None):
+    """([(M, T)] that can start now, [(M, T, why)] that cannot). A retry item runs as its target milestone's next gap round."""
+    go, wait = [], []
+    for m in c.plan_ms():
+        if scope and m["id"] != scope:
+            continue
+        why_ms = ready(c, recs, m["id"])
+        for t in m.get("tasks", []):
+            if task_done(c, recs, m["id"], t["id"]):
+                continue
+            why = why_ms
+            if not why:
+                for need in t.get("needs", []):
+                    nm = task_ms(c, need)
+                    if not (nm and task_done(c, recs, nm, need) and ms_merged(recs, nm)):
+                        why = f"needs {need}, which is not merged into the integration tip"
+                        break
+            if not why and (i := task_blocked(c, recs, m["id"], t["id"])):
+                why = f"open item {i['id']} ({i['kind']})"
+            (wait if why else go).append((m["id"], t["id"]) if not why else (m["id"], t["id"], why))
+    for i in ledger.unresolved(recs):
+        tgt = i.get("retry")
+        if not tgt or (scope and tgt != scope) or not milestone(c, tgt):
+            continue
+        used = ledger.count(recs, "gap", M=tgt)
+        gap = f"{tgt}-gap" if used == 0 else f"{tgt}-gap{used + 1}"
+        if used >= RETRIES["gap"] or task_done(c, recs, tgt, gap):
+            continue  # the rounds are spent (the item stays open), or the round is built and waits for its verification
+        why = prereq(c, recs, tgt) or next((f"retry {i['id']} waits for {tgt}'s own task {t['id']}" for t in milestone(c, tgt).get("tasks", [])
+                                              if not task_done(c, recs, tgt, t["id"]) and not task_blocked(c, recs, tgt, t["id"])), None)
+        (wait.append((tgt, gap, why)) if why else go.append((tgt, gap)))
+    return go, wait
+
+
+def gh_json(c, *args):
+    """The parsed JSON of a `gh` call, or None when gh is missing or the call fails."""
+    try:
+        p = subprocess.run(["gh", *args], cwd=c.repo, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    try:
+        return json.loads(p.stdout) if p.returncode == 0 else None
+    except ValueError:
+        return None
+
+
+def reconcile(c):
+    """An owner-merged intermediate PR (an open owner-action or verify item that names a PR) is settled by what GitHub says merged: the exact head into the planned base
+    resolves it; a verified different head supersedes it; an unverified one opens a verify item; a different base opens an owner-action item for the planned base."""
+    for i in [i for i in ledger.unresolved(c.recs(fresh=True)) if i.get("pr") and i["kind"] in ("owner-action", "verify")]:
+        v = gh_json(c, "pr", "view", str(i["pr"]), "--json", "state,mergeCommit,headRefOid,baseRefName")
+        if not v or v.get("state") != "MERGED":
+            continue
+        head, base, msha = v.get("headRefOid"), v.get("baseRefName"), (v.get("mergeCommit") or {}).get("oid")
+        if not msha:
+            continue  # no receipt, no resolve and no unlock without GitHub's merge commit
+        planned = i.get("planBase") or i.get("base")
+        if base != planned:
+            open_item(c, "owner-action", i.get("M"), what=f"PR {i['pr']} merged into {base}, not {planned}: the change still needs {planned}", planBase=planned, options=["Open a replacement PR into " + str(planned), "Accept " + str(base)])
+            continue
+        reqs = milestone(c, i["M"]).get("covers", []) if i.get("M") else c.plan.get("requirements", [])
+        if head == i.get("headSha") or not undelivered(c, c.recs(), reqs, ledger.code_sha(c.repo, head) or "", holdout_digest(c)):
+            c.add({"t": "merged", "kind": "pr", "M": i.get("M"), "pr": i["pr"], "headSha": head, "mergeSha": msha})
+            c.add({"t": "resolve", "id": i["id"], "evidence": f"PR {i['pr']} merged {head} into {base} as {msha}"})
+        else:
+            open_item(c, "verify", i.get("M"), what=f"PR {i['pr']} merged head {head}, not the verified {i.get('headSha')}: verify it", pr=i["pr"], headSha=i.get("headSha"), mergedHead=head, base=base, planBase=planned,
+                      options=["Run the verifier on the merged head"])  # headSha stays the head that was verified: the merged head needs its own PASS, never its own receipt
+
+
+def items_lines(its):
+    for i in its:
+        yield (f"ITEM {i['id']} {i['kind']}" + "".join(f" {k}={i[k]}" for k in ("M", "T", "req", "rule", "retry", "pr") if i.get(k))
+               + f" {'resolved' if i.get('resolved') else 'open'}: {i.get('what', '')} | options: " + " | ".join(i.get("options", [])))
+
+
+def spec_problems(c, base_ref, head, last):
+    """The specs/ paths whose change between base_ref and head is not exactly what the owner approved: [] when it is. Only the last milestone may carry the delta's patch (checked line by line);
+    a path equal to the owner's approved content passes. ADRs are the integrity check's business."""
+    mb = out(c.repo, "merge-base", base_ref, head)
+    if not mb:
+        return ["no merge base with " + str(base_ref)]
+    names = [n for n in (out(c.repo, "diff", "--name-only", "--no-renames", f"{mb}...{head}", "--", "specs") or "").splitlines() if n and not n.startswith("specs/adr/")]
+    delta = f"{c.approved}:changes/{c.change}/delta.md"
+    return [n for n in names if out(c.repo, "rev-parse", f"{head}:{n}") != out(c.repo, "rev-parse", f"{c.approved}:{n}") and not (last and spec_patch.check(str(c.repo), mb, delta, n, head))]
+
+
+def release_sha(c, o, ms, final):
+    """The local release candidate: --ref, else the integration ref for the release PR, else the milestone's own branch, else HEAD."""
+    ref = o.get("ref") or (c.local_ref if final and c.plan.get("integration") and out(c.repo, "rev-parse", "--verify", "--quiet", c.local_ref) else
+                           f"refs/heads/milestone/{c.change}-{ms}" if ms and out(c.repo, "rev-parse", "--verify", "--quiet", f"refs/heads/milestone/{c.change}-{ms}") else "HEAD")
+    return out(c.repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+
+
+# ---- target, start, pin ----
 
 def cmd_target(c, resume):
-    git(c.repo, "fetch", "-q", "--", "origin")
-    ref = f"refs/remotes/origin/{c.tgt}"
+    if c.tip_ref().startswith("refs/remotes/"):
+        git(c.repo, "fetch", "-q", "--", "origin")
+    ref = c.tip_ref()
     sha = out(c.repo, "merge-base", "HEAD", ref) if resume else out(c.repo, "rev-parse", "--verify", ref)
     if not sha:
-        return say("TARGET", False, f"cannot resolve origin/{c.tgt}")
+        return say("TARGET", False, f"cannot resolve {ref}", f"FIX create the integration branch on origin ({c.tgt}) or run `integrate` first, then run target again")
     st = c.state()
     st["target"] = sha
     c.save(st)
     return say("TARGET", True, sha)
 
 
-def milestone(c):
-    return next((m for m in c.plan.get("milestones", []) if m.get("id") == c.ms), {})
-
-
-def merged_names(c):
-    return set((out(c.repo, "log", "--first-parent", "--format=%s", "HEAD") or "").splitlines())
-
-
-def rule_test_first(c, task, step):
-    """None when the task may go ahead, else the FAIL line: the milestone's ruleTest task is merged before any other task (gap fixes excepted)."""
-    rule_test = next((t["id"] for t in milestone(c).get("tasks", []) if t.get("ruleTest") is True), None)
-    if rule_test and task != rule_test and "-gap" not in task and f"{MERGE_PREFIX}{c.name(rule_test)}" not in merged_names(c) \
-            and not c.state().get("tasks", {}).get(rule_test, {}).get("empty"):  # an empty rule test counts as done
-        return say(step, False, f"build and finish the rule test {rule_test} first: the other tasks build against it")
-    return None
+def cmd_integrate(c):
+    """Advance the local integration ref from the recorded target to the milestone head: only if the ref still holds the target (compare-and-swap)."""
+    st = c.state()
+    old, new = st.get("target"), out(c.repo, "rev-parse", "--verify", f"refs/heads/{c.branch}")
+    if not c.plan.get("integration"):
+        return say("INTEGRATE", False, "the plan has no integration branch: a milestone's PR goes into base", f"FIX use release-merge --M {c.ms}")
+    if not old or not new or git(c.repo, "merge-base", "--is-ancestor", old, new).returncode:
+        return say("INTEGRATE", False, f"{c.branch} does not descend from the recorded target {old}", f"FIX run `target` from the milestone worktree, then integrate again")
+    recs, tasks, code = c.recs(), milestone(c).get("tasks", []), ledger.code_sha(c.repo, new)
+    waiting = [t["id"] for t in tasks if ledger.outcome(recs, c.ms, t["id"]) not in ("accepted", "nochange", "dropped")]
+    if waiting or not any(ledger.outcome(recs, c.ms, t["id"]) in ("accepted", "nochange") for t in tasks):  # nothing advances for work that was never accepted
+        return say("INTEGRATE", False, f"{c.ms} has no accepted work" + (f" ({', '.join(waiting)} without an outcome)" if waiting else ""), f"FIX finish every task of {c.ms} (or record its outcome), then integrate again")
+    holdout = holdout_digest(c)
+    why = retained_ok(c, recs, milestone(c), code, holdout)  # every requirement the milestone keeps has its PASS at this code; failed work was dropped and the resulting tree verified
+    if why:
+        return say("INTEGRATE", False, f"{c.ms}: {why}", f"FIX drop what failed, run the verifier on {c.branch}, save its report, then {cmdline(c, 'verify', c.ms, '--report', '<file>')}")
+    if not ledger.latest(recs, "gate", M=c.ms, codeSha=code):
+        return say("INTEGRATE", False, f"no passing gate is recorded for {c.ms} at the milestone head's code {code}", f"FIX run {cmdline(c, 'gate', c.ms)} until it prints no FAIL, then integrate again")
+    if (milestone(c).get("risky") or milestone(c).get("guards")) and not ledger.verified(recs, "security", code, sec_inputs(c, c.ms)):
+        return say("INTEGRATE", False, f"{c.ms} has no security PASS at the milestone head's code {code}", f"FIX run the security review, then {cmdline(c, 'review', c.ms, 'PASS|FAIL', '<rule>')}")
+    last = c.plan_ms()[-1]["id"] if c.plan_ms() else None
+    if bad := spec_problems(c, old, new, c.ms == last):  # the delta is applied after verification: the exact tree that advances the integration ref is checked here
+        return say("INTEGRATE", False, f"{c.ms} changes specs/ beyond the approved delta: {', '.join(bad[:5])}", "OPEN record an open item for the owner (task-step.py open): a spec edit outside the approved delta is never self-approved")
+    cur = out(c.repo, "rev-parse", "--verify", "--quiet", c.local_ref)
+    if cur is None:  # first milestone: seed the local ref from origin's integration branch at the target
+        seed = git(c.repo, "update-ref", c.local_ref, old, "0" * 40)
+        cur = old if seed.returncode == 0 else out(c.repo, "rev-parse", "--verify", c.local_ref)
+    prev = ledger.latest(c.recs(), "merged", kind="milestone", M=c.ms)
+    if prev and prev.get("sha") == cur and cur != old and git(c.repo, "merge-base", "--is-ancestor", cur, new).returncode == 0:
+        old = cur  # this milestone's own earlier head: advance it (a spec-only commit after `done` printed DELTA APPLY)
+    if cur != old:
+        return say("INTEGRATE", False, f"the local integration tip moved to {cur} since {c.ms} was cut from {old}", f"FIX merge the tip into {c.branch}, `target --resume`, run the verifier again and integrate again")
+    if git(c.repo, "update-ref", c.local_ref, new, old).returncode:
+        return say("INTEGRATE", False, "the compare-and-swap lost a race", f"RETRY integrate: run the same command again")
+    c.add({"t": "merged", "kind": "milestone", "M": c.ms, "sha": new})
+    return say("INTEGRATE", True, f"{c.ms} {old} -> {new}")
 
 
 def run_setup(c, path):
-    """True when the plan has no `setup` or it succeeds in `path`. `setup` comes from the owner-approved plan commit (read in Ctx), so running it through the shell, which its env and pipes need, adds no new trust."""
-    return not c.plan.get("setup") or subprocess.run(str(c.plan["setup"]), shell=True, cwd=path, capture_output=True).returncode == 0
+    """True when the plan has no `setup` or it succeeds in `path`. `setup` comes from the owner-approved plan commit (read in Ctx), so running it through the shell adds no new trust."""
+    return not c.plan.get("setup") or proc(c.plan["setup"], path, sync_timeout())[0] == 0
 
 
-def baseline_worktree(c, target):
-    """(path, None) of a detached worktree at the target with `setup` run, else (path, why it failed)."""
+def ensure_baseline(c, target):
+    """(path, None) of the detached baseline worktree at the target with `setup` run (kept when it exists: a detached run may still be using it), else (path, why it failed)."""
     path = c.worktree("baseline")
     if path.exists():
-        git(c.repo, "worktree", "remove", "--force", "--", str(path))
+        return path, None
     made = git(c.repo, "worktree", "add", "--detach", "--", str(path), target)
     if made.returncode:
         return path, f"could not create the baseline worktree {path}: {(made.stderr or made.stdout).strip()[:200]}"
     return path, None if run_setup(c, path) else f"setup `{c.plan['setup']}` failed in the baseline worktree {path}"
 
 
+def drop_baseline(c):
+    path = c.worktree("baseline")
+    if path.exists():
+        git(c.repo, "worktree", "remove", "--force", "--", str(path))
+
+
 def untracked_and_tracked(wt):
     """The `git status --porcelain` lines of a worktree, untracked files included."""
     return [x for x in (out(wt, "status", "--porcelain", "--untracked-files=all") or "").splitlines() if x]
+
+
+def close_items(c, kinds, task):
+    """Resolve the open items of these kinds for this milestone (and task) once the work they name succeeded: the answered retry's end."""
+    for i in ledger.unresolved(c.recs(fresh=True)):
+        if i["kind"] in kinds and i.get("M") == c.ms and i.get("T") == task:
+            c.add({"t": "resolve", "id": i["id"], "evidence": f"{task or c.ms}: the step that failed now succeeds"})
 
 
 def setup_in(c, st, task, path):
@@ -207,41 +724,50 @@ def setup_in(c, st, task, path):
         return False
     st.setdefault("setup", {})[task] = untracked_and_tracked(path)
     c.save(st)
+    close_items(c, ("setup",), task)
     return True
+
+
+def setup_failed(c, task, path):
+    n, spent, nxt = budget(c, "setup", c.ms, task, what=f"setup fails for {task}: {c.plan.get('setup')}")
+    return say("START", False, f"setup `{c.plan['setup']}` failed in {path}", nxt)
 
 
 def cmd_start(c, task):
     path, name = c.worktree(task), c.name(task)
-    if (r := rule_test_first(c, task, "START")) is not None:
-        return r
     head = out(c.repo, "rev-parse", "--verify", f"refs/heads/{c.branch}")
     if not head:
-        return say("START", False, f"cannot resolve {c.branch}")
+        return say("START", False, f"cannot resolve {c.branch}", f"FIX create the milestone branch {c.branch} from the target, then run start again")
+    if ledger.outcome(c.recs(), c.ms, task) != "dropped" and task_merged(c, c.ms, task, into=c.branch):  # never restart merged work from the milestone head
+        return say("START", True, f"{task} already merged into {c.branch}")
     st = c.state()
     if not path.exists():
+        reattach = False
         if out(c.repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}") is None:
             if git(c.repo, "branch", "--", name, head).returncode:
-                return say("START", False, f"git branch {name} failed")
+                return say("START", False, f"git branch {name} failed", f"FIX check `git branch {name}` by hand")
         elif git(c.repo, "merge-base", "--is-ancestor", name, head).returncode:
-            return say("START", False, f"branch {name} has commits the milestone branch does not: finish it, or delete the branch if the work is abandoned")
-        elif git(c.repo, "branch", "-f", "--", name, head).returncode:  # an earlier round's merged branch: restart at the milestone head
-            return say("START", False, f"git branch -f {name} failed")
+            reattach = True  # a surviving task branch with its own commits: keep them
+        elif git(c.repo, "branch", "-f", "--", name, head).returncode:  # an earlier round's merged (or dropped) branch: restart at the milestone head
+            return say("START", False, f"git branch -f {name} failed", f"FIX check `git branch -f {name} {head}` by hand")
         made = git(c.repo, "worktree", "add", "--", str(path), name)
         if made.returncode:
-            return say("START", False, f"could not create the worktree {path}: {(made.stderr or made.stdout).strip()[:200]}")
-        if out(path, "rev-parse", "HEAD") != head:
-            return say("START", False, f"{path} HEAD is not the milestone head {head}")
+            return say("START", False, f"could not create the worktree {path}: {(made.stderr or made.stdout).strip()[:200]}", "FIX `git worktree prune`, then run start again")
+        if not reattach and out(path, "rev-parse", "HEAD") != head:
+            return say("START", False, f"{path} HEAD is not the milestone head {head}", f"FIX remove {path} with `git worktree remove` and run start again")
         if not setup_in(c, st, task, path):
-            return say("START", False, f"setup `{c.plan['setup']}` failed in {path}")
+            return setup_failed(c, task, path)
+        if reattach:
+            return say("START", True, f"{task} {path} reattached, its HEAD is {out(path, 'rev-parse', 'HEAD')}, the milestone head is {head}")
         return say("START", True, f"{task} {path} {head}")
     if task not in st.get("setup", {}) and not setup_in(c, st, task, path):  # an earlier start left the worktree behind with a failed setup
-        return say("START", False, f"setup `{c.plan['setup']}` failed in the existing worktree {path}")
+        return setup_failed(c, task, path)
     return say("START", True, f"{task} {path} reused, its HEAD is {out(path, 'rev-parse', 'HEAD')}, the milestone head is {head}")
 
 
 def cmd_pin(c, sha):
     if not re.fullmatch(r"[0-9a-f]{7,40}", sha) or not out(c.repo, "rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}"):
-        return say("PIN", False, f"cannot resolve {sha}")
+        return say("PIN", False, f"cannot resolve {sha}", "FIX pass the failing test's commit SHA that exists in this repo")
     st = c.state()
     st["pin"] = sha
     c.save(st)
@@ -252,7 +778,25 @@ def integrity(*args):
     return subprocess.run(["bash", str(HERE / "test-integrity.sh"), *args], capture_output=True, text=True)
 
 
-TEST_TIMEOUT = 900
+def integrity_next(p):
+    """(lines to show, the DECIDE or OPEN text test-integrity chose or None): a violation the coordinator can decide, or only the owner can, is not the builder's to retry,
+    so it ends the step as the one NEXT: line, and the integrity script's own NEXT: lines are not printed twice."""
+    lines = p.stdout.strip().splitlines()
+    pick = next((ln[len("NEXT: "):] for ln in lines if re.match(r"NEXT: (?:DECIDE|OPEN)\b", ln)), None)
+    return [ln for ln in lines if not ln.startswith("NEXT:")], pick
+
+
+def merged_names(c):
+    return set((out(c.repo, "log", "--first-parent", "--format=%s", "HEAD") or "").splitlines())
+
+
+# shortcut: a short regex list for vitest/jest, pytest and go; a runner it does not know parses to nothing and the comparison is inconclusive
+FAIL_RES = compare.FAIL_RES
+failing_ids = compare.failing_ids
+
+
+def suite_cmd(suite):
+    return f"heavy {suite['cmd']}" if suite.get("lock") is True and shutil.which("heavy") else suite["cmd"]
 
 
 def glob_re(g):
@@ -267,43 +811,6 @@ def glob_re(g):
             out += "[^/]*" if g[i] == "*" else "[^/]" if g[i] == "?" else re.escape(g[i])
             i += 1
     return re.compile(out)
-
-
-def run_full(cmd, cwd):
-    """(ok, timed out, full output) of one plan test command: shell=True, as `setup`, since it comes from the owner-approved plan."""
-    try:
-        p = subprocess.run(str(cmd), shell=True, cwd=cwd, capture_output=True, text=True, timeout=TEST_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        return False, True, f"timed out after {TEST_TIMEOUT} s"
-    return p.returncode == 0, False, (p.stdout + p.stderr).strip()
-
-
-def run_cmd(cmd, cwd):
-    """(ok, last 40 lines of output) of one plan test command."""
-    good, _, text = run_full(cmd, cwd)
-    return good, text.splitlines()[-40:]
-
-
-# shortcut: a short regex list for vitest/jest, pytest and go; a runner it does not know parses to nothing and the comparison is inconclusive
-FAIL_RES = [re.compile(r"^\s*(?:FAIL|[×✗✕])\s+(.+?)\s*$", re.M), re.compile(r"^FAILED (\S+)", re.M), re.compile(r"--- FAIL: (\S+)")]
-
-
-def failing_ids(text):
-    return {re.sub(r"\s+\d+(?:\.\d+)?m?s$", "", m) for r in FAIL_RES for m in r.findall(text)}
-
-
-def same_failures(cand, base):
-    """None when the candidate's failures are all failures of the base too, else why the red command is not excused. Each side is run_full's (ok, timed out, output)."""
-    if cand[1] or base[1]:
-        return "a run timed out, so the failures cannot be compared"
-    c, b = failing_ids(cand[2]), failing_ids(base[2])
-    if not c or not b:
-        return "no failing test names could be read from the output, so the failures cannot be compared"
-    return None if c <= b else "new failing tests: " + ", ".join(sorted(c - b)[:5])
-
-
-def suite_cmd(suite):
-    return f"heavy {suite['cmd']}" if suite.get("lock") is True and shutil.which("heavy") else suite["cmd"]
 
 
 TEST_FILE = re.compile(r"(?:\.(?:test|spec)\.[^/]+|(?:^|/)test_[^/]+\.py|_test\.(?:py|go)|(?:^|/)(?:tests?|__tests__)/[^/]+)$")
@@ -342,57 +849,187 @@ def hand_back_cmds(c, wt):
     return cmds, mode
 
 
+# ---- detached runs and checkpoints ----
+
+def jobs_dir(c):
+    return c.repo / ".factory" / "state" / "jobs"
+
+
+def nonce_of(c, name):
+    return ledger.count(c.recs(), "flaky", M=c.ms, name=name)
+
+
+def ck_key(c, name, cmd, side, wt):
+    code = ledger.code_sha(c.repo, f"{out(wt, 'rev-parse', 'HEAD')}") if out(wt, "rev-parse", "HEAD") else None
+    inputs = ledger.digest(name, cmd, c.plan.get("setup", ""))
+    return code, inputs, nonce_of(c, name)
+
+
+def find_checkpoint(c, name, side, code, inputs, nonce):
+    return ledger.latest(c.recs(), "checkpoint", suite=name, side=side, codeSha=code, inputHash=inputs, nonce=nonce)
+
+
+def job_state(jobdir):
+    """('none'|'running'|'done'|'lost', result dict, output)"""
+    jobdir = Path(jobdir)
+    if (jobdir / "result.json").exists():
+        return "done", json.loads((jobdir / "result.json").read_text()), (jobdir / "out.txt").read_text() if (jobdir / "out.txt").exists() else ""
+    if not (jobdir / "job.json").exists():
+        return "none", {}, ""
+    try:
+        pid = int((jobdir / "pid").read_text())
+    except (OSError, ValueError):
+        pid = 0
+    return ("running" if pid and alive(pid) else "lost"), {}, ""
+
+
+def launch_job(jobdir, cmd, cwd):
+    jobdir = Path(jobdir)
+    shutil.rmtree(jobdir, ignore_errors=True)
+    jobdir.mkdir(parents=True)
+    (jobdir.parent / ".gitignore").write_text("*\n")
+    (jobdir / "job.json").write_text(json.dumps({"cmd": cmd, "cwd": str(cwd), "timeout": TEST_TIMEOUT, "prodEnv": PROD_ENV}))
+    p = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "__job", str(jobdir)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)  # its own session: the call's deadline never kills it
+    (jobdir / "pid").write_text(str(p.pid))
+
+
+def checkpoint(c, name, cmd, side, wt, wait=True, launch=True):
+    """The ledger checkpoint of `cmd` on this side at this code SHA: read it, else (re)launch the detached run, wait for what is left of the call, and record it. None while it runs.
+    launch True starts a run that never started or was lost; "once" (a poll) starts only one that never started, so a poll discovers the missing side and starts it exactly once."""
+    code, inputs, nonce = ck_key(c, name, cmd, side, wt)
+    if code is None:
+        return None
+    if (rec := find_checkpoint(c, name, side, code, inputs, nonce)):
+        return rec
+    jobdir = jobs_dir(c) / ledger.digest(name, side, code, inputs, nonce)[:16]
+    state = job_state(jobdir)[0]
+    if launch and (state == "none" or (state == "lost" and launch is True)):
+        launch_job(jobdir, cmd, wt)
+        state = "running"
+    while state == "running" and wait and time_left() > 0:
+        time.sleep(0.15)
+        state = job_state(jobdir)[0]
+    state, res, text = job_state(jobdir)
+    if state not in ("done", "lost"):
+        return None
+    result = "LOST" if state == "lost" else "TIMEOUT" if res["timedOut"] else "PASS" if res["rc"] == 0 else "FAIL"
+    ids = dict(compare.diagnostics(text, wt)) if result == "FAIL" else {}
+    return c.add({"t": "checkpoint", "suite": name, "side": side, "codeSha": code, "inputHash": inputs, "nonce": nonce, "result": result, "ids": ids, "partial": result == "FAIL" and compare.partial(text),
+                  "tail": "\n".join(text.splitlines()[-40:])[-6000:]})
+
+
+def judge(cand, base):
+    """('ok'|'pre'|'fail'|'inconclusive', note): the candidate's failures against the base's, as sub-multisets of full diagnostic identities."""
+    if cand["result"] == "PASS":
+        return "ok", ""
+    if "TIMEOUT" in (cand["result"], base["result"]) or "LOST" in (cand["result"], base["result"]):
+        return "inconclusive", "a run timed out, so the failures cannot be compared"
+    if base["result"] == "PASS":
+        return "fail", ""
+    if cand.get("partial") or base.get("partial"):
+        return "inconclusive", "the output is a partial failure list (a fail-fast run), so the failures cannot be compared"
+    if any(k.startswith(("goname:", "heading:")) for k in cand["ids"]):  # a failure whose output gives only its name (go, jest, playwright) cannot be told from another failure of the same test
+        return "inconclusive", "a test failure came with no location or message, so the failures cannot be compared"
+    if not cand["ids"] or not base["ids"]:
+        return "inconclusive", "no failing test names could be read from the output, so the failures cannot be compared"
+    ex = compare.excess(cand["ids"], base["ids"])
+    if ex:
+        names = [(k.split(":", 1)[1] if k.startswith("test:") else k) + (f" x{n}" if n > 1 else "") for k, n in sorted(ex.items())[:5]]
+        return "fail", "new failing tests: " + ", ".join(names)
+    return "pre", ""
+
+
+def check_one(c, name, cmd, cand_wt, base_wt_fn, step, wait=True, launch=True):
+    """Run (or read) one command on both sides as needed. Returns (verdict, note, tail) where verdict is ok|pre|fail|pending|inconclusive."""
+    cand = checkpoint(c, name, cmd, "candidate", cand_wt, wait, launch)
+    if cand is None:
+        return "pending", "", []
+    if cand["result"] == "PASS":
+        return "ok", "", []
+    bw, why = base_wt_fn()
+    if why:
+        return "fail", why, cand["tail"].splitlines()
+    base = checkpoint(c, name, cmd, "base", bw, wait, launch)
+    if base is None:
+        return "pending", "", []
+    verdict, note = judge(cand, base)
+    return verdict, note, cand["tail"].splitlines()
+
+
+def inconclusive(c, step, name, note, task=None):
+    """The one flaky rerun, then an open item of kind `suite`: returns the NEXT: text."""
+    n, spent, _ = budget(c, "flaky", c.ms, task, what=note, name=name)
+    if spent:
+        return f"OPEN {open_cmd(c, 'suite', c.ms, task, what=name + ': ' + note)}"
+    return f"RETRY flaky (rerun {n} of {RETRIES['flaky']}): run `{step.lower()}` again, both sides run fresh"
+
+
+# ---- finish ----
+
 def cmd_finish(c, task):
     st = c.state()
     if not c.target_ok(st.get("target")):
-        return say("FINISH", False, "no valid target SHA recorded (it must be on origin's target branch and under HEAD): run `target` first")
+        return say("FINISH", False, "no valid target SHA recorded (it must be on the integration tip and under HEAD): run `target` first", f"FIX {cmdline(c, 'target', c.ms)}")
     if out(c.repo, "branch", "--show-current") != c.branch:
-        return say("FINISH", False, f"run it from the milestone worktree on {c.branch}")
-    if (r := rule_test_first(c, task, "FINISH")) is not None:
-        return r
+        return say("FINISH", False, f"run it from the milestone worktree on {c.branch}", f"FIX cd to the milestone worktree on {c.branch} and run finish there")
     wt = c.worktree(task)
-    if not wt.exists() and f"{MERGE_PREFIX}{c.name(task)}" in merged_names(c):  # git, not the state file, says it is merged
+    recs = c.recs()
+    if not wt.exists() and (task_done(c, recs, c.ms, task) or (ledger.outcome(recs, c.ms, task) is None and f"{MERGE_PREFIX}{c.name(task)}" in merged_names(c))):
         return say("FINISH", True, f"{task} already merged")
     if not wt.exists():
-        return say("FINISH", False, f"no worktree {wt}")
+        return say("FINISH", False, f"no worktree {wt}", f"FIX {cmdline(c, 'start', c.ms, task)}")
     if out(wt, "rev-parse", "HEAD") == out(wt, "merge-base", "HEAD", c.branch):  # no commit past the milestone head: the work is already on base
         if dirty := set(untracked_and_tracked(wt)) - set(st.get("setup", {}).get(task, [])):  # only what `setup` left may remain
-            return say("FINISH", False, f"{task} uncommitted changes in an empty task: {', '.join(sorted(dirty)[:5])}")
+            return say("FINISH", False, f"{task} uncommitted changes in an empty task: {', '.join(sorted(dirty)[:5])}", f"FIX commit the work in {wt} or remove the files, then run finish again")
         st["tasks"][task] = {"builder": None, "merged": None, "empty": True}
         c.save(st)
+        c.add({"t": "nochange", "M": c.ms, "T": task})
         git(c.repo, "worktree", "remove", "--force", "--", str(wt))
         return say("FINISH", True, f"{task} no changes (nothing to merge)")
+    if c.revision() != c.approved and git(wt, "merge-base", "--is-ancestor", c.revision(), "HEAD").returncode and cmd_refresh(c):  # a decided revision must reach the task branch first
+        return 1
     p = integrity(str(wt), c.branch, c.plan_arg, "--task", task, *c.flags(st))
     if p.returncode:
-        say("FINISH", False, f"{task} integrity")
-        print(p.stdout.strip())
-        return 1
+        shown, pick = integrity_next(p)
+        if pick:
+            return say("FINISH", False, f"{task} integrity", pick, shown)
+        n, spent, nxt = budget(c, "builder", c.ms, task, what=f"{task} fails the integrity check")
+        return say("FINISH", False, f"{task} integrity", nxt, shown)
     cmds, mode = hand_back_cmds(c, wt)  # before the merge: the worktree goes after it
+    base_fn = lambda: (c.repo, None)  # noqa: E731 - the milestone worktree before the task is the base
+    pending = 0
     for cmd in cmds:
-        cand = run_full(cmd, wt)
-        if not cand[0]:
-            base = run_full(cmd, c.repo)
-            why = "green on the milestone before the task" if base[0] else same_failures(cand, base)
-            tail = cand[2].splitlines()[-40:]
-            if not base[0] and why is None:
-                print(f"FINISH tests PRE-EXISTING {cmd}")
-                print("\n".join(tail[-10:]))
-                st.setdefault("preexisting", []).append(cmd)
-                continue
-            say("FINISH", False, f"{task} tests: {cmd}" + ("" if base[0] else f" ({why})"))
-            print("\n".join(tail))
-            return 1
+        verdict, note, tail = check_one(c, cmd, cmd, wt, base_fn, "FINISH")
+        if verdict == "pending":
+            pending += 1
+        elif verdict == "pre":
+            print(f"FINISH tests PRE-EXISTING {cmd}")
+            print("\n".join(tail[-10:]))
+            st.setdefault("preexisting", []).append(cmd)
+        elif verdict == "inconclusive":
+            return say("FINISH", False, f"{task} tests: {cmd} ({note})", inconclusive(c, "FINISH", cmd, note, task), tail)
+        elif verdict == "fail":
+            n, spent, nxt = budget(c, "builder", c.ms, task, what=f"{task} tests fail: {cmd}")
+            return say("FINISH", False, f"{task} tests: {cmd}" + (f" ({note})" if note else ""), nxt, tail)
+    if pending:
+        print(f"FINISH PENDING {task} {pending} check(s) still running (each has its own 900 s limit)")
+        print(f"NEXT: RETRY poll {cmdline(c, 'finish', c.ms, task)}")
+        return 3
     if cmds:
         print(f"FINISH tests OK {len(cmds)} commands ({mode})")
     built = out(wt, "rev-parse", "HEAD")
     m = git(c.repo, "merge", "--no-ff", "-q", "-m", f"{MERGE_PREFIX}{c.name(task)}", built)
     if m.returncode:
         git(c.repo, "merge", "--abort")
-        return say("FINISH", False, f"{task} merge of {built} failed: {(m.stdout + m.stderr).strip()[:200]}")
+        n, spent, nxt = budget(c, "conflict", c.ms, task, what=f"{task} does not merge into the milestone")
+        return say("FINISH", False, f"{task} merge of {built} failed: {(m.stdout + m.stderr).strip()[:200]}", spent and nxt or f"RETRY conflict (retry {n} of {RETRIES['conflict']}): in {wt} run `git merge {c.branch}` (plan.md conflicts keep both entries), commit, then finish again")
     merged = out(c.repo, "rev-parse", "HEAD")
     st["checked"] = st["checked"] + [built] if built not in st["checked"] else st["checked"]
     st["tasks"][task] = {"builder": built, "merged": merged}
     c.save(st)
+    c.add({"t": "accepted", "M": c.ms, "T": task, "codeSha": ledger.code_sha(c.repo, "HEAD"), "builder": built, "merged": merged})
+    close_items(c, ("builder", "setup"), task)
     # The work is merged and the branch keeps it: drop the checkout (a full copy of the repo) unless a tracked file is still uncommitted.
     # Untracked files are setup output (node_modules link, markers), never reviewed work, so --force may drop them;
     # an uncommitted tracked edit, or a status that fails, keeps the worktree.
@@ -401,43 +1038,72 @@ def cmd_finish(c, task):
     return say("FINISH", True, f"{task} INTEGRITY OK builder={built} merged={merged}" + (" worktree removed" if gone else ""))
 
 
-def cmd_gate(c):
+# ---- gate ----
+
+def rule_test_id(c):
+    return next((t["id"] for t in milestone(c).get("tasks", []) if t.get("ruleTest") is True), None)
+
+
+def gate_suites(c, st, wait, launch):
+    """Judge every suite of the plan: returns (bad, pending). Prints one line per suite. Every suite that regresses against the base shares one builder attempt for the round
+    (a repair round is one gate on one set of checkpoints), and a poll of the same checkpoints never charges again."""
+    bad = pending = 0
+    base_fn = lambda: ensure_baseline(c, st["target"])  # noqa: E731
+    results = []
+    for suite in (c.plan.get("tests") or {}).get("suites", []):
+        results.append((suite, *check_one(c, suite["name"], suite_cmd(suite), c.repo, base_fn, "GATE", wait, launch)))
+    red = [r[0]["name"] for r in results if r[1] == "fail"]
+    charge = None
+    if red:
+        code = ledger.code_sha(c.repo, "HEAD")
+        key = ledger.digest(code, "builder")  # one repair round per candidate, however the suites finish
+        recs = c.recs(fresh=True)
+        prior = next((r for r in recs if r["t"] == "attempt" and r.get("kind") == "builder" and r.get("round") == key), None)
+        if prior:
+            n = prior["n"]
+        else:
+            n = c.append(lambda rs: [{"t": "attempt", "kind": "builder", "M": c.ms, "what": f"gate suites {', '.join(red)} regress against the base", "round": key, "n": ledger.count(rs, "builder", M=c.ms) + 1}])[0]["n"]
+        charge = (n, n > RETRIES["builder"])
+    for suite, verdict, note, tail in results:
+        if verdict == "pending":
+            pending += 1
+            print(f"GATE tests PENDING {suite['name']}" + ("" if launch is True else f" (not finished or not started: {cmdline(c, 'gate', c.ms, '--suite', suite['name'], '--side', 'candidate')}, base the same way)"))
+        elif verdict == "pre":
+            print(f"GATE tests PRE-EXISTING {suite['name']}")
+        elif verdict == "ok":
+            say("GATE tests", True, suite["name"])
+        elif verdict == "inconclusive":
+            bad += say("GATE tests", False, suite["name"] + f" ({note})", inconclusive(c, "GATE", suite["name"], note), tail)
+        else:
+            n, spent = charge
+            nxt = (f"OPEN {open_cmd(c, 'builder', c.ms, what='gate suites ' + ', '.join(red) + ' keep regressing against the base')}" if spent
+                   else f"RETRY builder (retry {n} of {RETRIES['builder']}): fix the failing tests in the lines above, commit, then run gate again")
+            bad += say("GATE tests", False, suite["name"] + (f" ({note})" if note else ""), nxt, tail)
+    return bad, pending
+
+
+def cmd_gate(c, poll=False):
     st = c.state()
     if not c.target_ok(st.get("target")):
-        return say("GATE", False, "no valid target SHA recorded (it must be on origin's target branch and under HEAD): run `target` first")
+        return say("GATE", False, "no valid target SHA recorded (it must be on the integration tip and under HEAD): run `target` first", f"FIX {cmdline(c, 'target', c.ms)}")
     checked = c.checked(st["target"])
     planned = [t["id"] for t in milestone(c).get("tasks", [])]
-    if not checked and not (planned and all(st["tasks"].get(t, {}).get("empty") for t in planned)):
-        return say("GATE", False, "no task has passed `finish` yet: git shows no factory-merge commit on the milestone branch")
+    if not checked and not (planned and all(st["tasks"].get(t, {}).get("empty") or ledger.outcome(c.recs(), c.ms, t) == "nochange" for t in planned)):
+        return say("GATE", False, "no task has passed `finish` yet: git shows no factory-merge commit on the milestone branch", f"FIX {cmdline(c, 'finish', c.ms, 'T<n>')} for a planned task")
     bad = 0
     if checked:  # every planned task empty: nothing was built, so there is nothing to check
         p = integrity(str(c.repo), st["target"], c.plan_arg, "--milestone", c.ms, *c.flags(st), "--checked", ",".join(checked))
-        bad = say("GATE integrity", p.returncode == 0, "see the lines below" if p.returncode else "")
-        if p.returncode:
-            print(p.stdout.strip())
+        shown, pick = integrity_next(p) if p.returncode else ((), None)
+        bad = say("GATE integrity", p.returncode == 0, "see the lines below" if p.returncode else "", pick or "FIX the paths the lines below name, then run gate again", shown)
     else:
         say("GATE integrity", True, "every task is empty, nothing to check")
-    base = None  # (path, why not) of the one baseline worktree, made at the first red suite
-    for suite in (c.plan.get("tests") or {}).get("suites", []):  # each once, in the milestone worktree
-        cand = run_full(suite_cmd(suite), c.repo)
-        good, tail, note = cand[0], cand[2].splitlines()[-40:], ""
-        if not good:
-            base = base or baseline_worktree(c, st["target"])
-            if base[1]:
-                tail = [base[1]] + tail
-            else:
-                bres = run_full(suite_cmd(suite), base[0])
-                if not bres[0]:
-                    why = same_failures(cand, bres)
-                    if why is None:
-                        print(f"GATE tests PRE-EXISTING {suite['name']}")
-                        continue
-                    note = f" ({why})"
-        bad += say("GATE tests", good, suite["name"] + note)
-        if not good:
-            print("\n".join(tail))
-    if base:
-        git(c.repo, "worktree", "remove", "--force", "--", str(base[0]))
+    rt_out = ledger.outcome(c.recs(), c.ms, rule_test_id(c)) if rule_test_id(c) else None
+    if (rt := rule_test_id(c)) and not (rt_out in ("accepted", "nochange") or (rt_out is None and (st["tasks"].get(rt, {}).get("empty") or f"{MERGE_PREFIX}{c.name(rt)}" in merged_names(c)))):  # a dropped rule test does not count, whatever git history says
+        bad += say("GATE ruletest", False, f"the rule test {rt} is not merged: the guarded readers are not covered without it", f"FIX {cmdline(c, 'start', c.ms, rt)} and finish it")
+    sb, pending = gate_suites(c, st, wait=not poll, launch="once" if poll else True)
+    bad += sb
+    if not pending and not poll or (poll and not any(job_state(d)[0] == "running" for d in (jobs_dir(c).iterdir() if jobs_dir(c).exists() else []))):
+        drop_baseline(c)
     if milestone(c).get("risky") or milestone(c).get("guards"):  # guarded data always gets the security review
         rs, cap = reviews(c), SECURITY_CEILING
         fails = sum(1 for *_, res, _ in rs if res == "FAIL")
@@ -446,14 +1112,44 @@ def cmd_gate(c):
         ok = at_head and rs[-1][2] == "PASS" and fails <= cap
         # the CARRIED line is a plan.md-only commit after the failing review: the code the review saw is unchanged
         code_same = bool(rs) and out(c.repo, "diff", "--name-only", rs[-1][1], "HEAD") in ("", c.plan_arg)
-        carry = bool(rs) and numbered and code_same and rs[-1][2] == "FAIL" and fails == cap + 1 and may_carry(c) and carry_logged(c, rs[-1][3])
-        bad += say("GATE security", ok or carry, "carried" if carry else "" if ok else f"needs rounds 1..n, at most {cap} FAIL rounds (the ceiling) and a last PASS reviewed at exactly this HEAD, "
-                   f"or past the ceiling a last FAIL (code unchanged since, only plan.md differs) whose rule has a CARRIED line (log has {len(rs)} rounds, {fails} FAIL)")
-    q = subprocess.run([sys.executable, str(HERE / "check-plan.py"), str(c.plan_file), "--approved", c.approved], capture_output=True, text=True)
-    bad += say("GATE check-plan", q.returncode == 0, "see the lines below" if q.returncode else "")
-    if q.returncode:
-        print(q.stdout.strip())
-    return 1 if bad else 0
+        held = bool(rs) and any(i["kind"] == "security" and i.get("rule") == rs[-1][3] and not i.get("imported") for i in ledger.unresolved(c.recs(fresh=True)))  # an open security item for the failing rule holds the finding
+        carry = bool(rs) and numbered and code_same and rs[-1][2] == "FAIL" and fails == cap + 1 and may_carry(c) and carry_logged(c, rs[-1][3]) and held  # a hand-written CARRIED line is not evidence without the open ledger item
+        bad += say("GATE security", ok or carry or held, "carried" if carry else "open security item" if held and not ok else "" if ok else f"needs rounds 1..n, at most {cap} FAIL rounds (the ceiling) and a last PASS reviewed at exactly this HEAD, "
+                   f"or past the ceiling a last FAIL (code unchanged since, only plan.md differs) whose rule has a CARRIED line (log has {len(rs)} rounds, {fails} FAIL)",
+                   f"FIX {cmdline(c, 'review', c.ms, 'PASS|FAIL', '<rule>')} after the security review at HEAD")
+    q = subprocess.run([sys.executable, str(HERE / "check-plan.py"), str(c.plan_file), "--approved", c.revision(), "--owner", c.approved], capture_output=True, text=True)
+    bad += say("GATE check-plan", q.returncode == 0, "see the lines below" if q.returncode else "", "FIX the plan lines below and run gate again", q.stdout.strip().splitlines() if q.returncode else ())
+    if bad:
+        return 1
+    if pending:
+        print(f"GATE PENDING {pending} suite run(s) still going")
+        print(f"NEXT: RETRY poll {cmdline(c, 'gate', c.ms, '--poll')}")
+        return 3
+    close_items(c, ("builder",), None)  # a clean gate answers the open builder item of the gate
+    c.add({"t": "gate", "M": c.ms, "codeSha": ledger.code_sha(c.repo, "HEAD"), "target": st["target"],
+           "baseOid": out(c.repo, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{c.plan['base']}")})  # the receipt `integrate` and `release-merge` require, for the base it compared against
+    return 0
+
+
+def cmd_gate_launch(c, name, side):
+    """gate --suite S --side X: start that one run detached and return (or report the checkpoint it already has)."""
+    st = c.state()
+    suite = next((s for s in (c.plan.get("tests") or {}).get("suites", []) if s["name"] == name), None)
+    if not suite or side not in ("candidate", "base"):
+        return say("GATE", False, f"no suite {name!r} in the plan, or the side is not candidate|base", "FIX use a `name` from the plan's tests.suites and --side candidate|base")
+    if not c.target_ok(st.get("target")):
+        return say("GATE", False, "no valid target SHA recorded: run `target` first", f"FIX {cmdline(c, 'target', c.ms)}")
+    wt, why = (c.repo, None) if side == "candidate" else ensure_baseline(c, st["target"])
+    if why:
+        return say("GATE", False, why, "FIX repair the baseline worktree problem above, then run this command again")
+    cmd = suite_cmd(suite)
+    ck = checkpoint(c, name, cmd, side, wt, wait=False, launch=True)
+    if ck:
+        print(f"GATE CHECKPOINT {name} {side} {ck['result']}")
+        return 0
+    print(f"GATE RUNNING {name} {side} (detached, 900 s limit)")
+    print(f"NEXT: RETRY poll {cmdline(c, 'gate', c.ms, '--poll')}")
+    return 3
 
 
 def reviews(c):
@@ -463,7 +1159,7 @@ def reviews(c):
 
 def cmd_review(c, result, rule):
     if result not in ("PASS", "FAIL") or not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*|-", rule):
-        return say("REVIEW", False, "usage: review ... PASS|FAIL <rule-in-a-few-hyphenated-words>")
+        return say("REVIEW", False, "usage: review ... PASS|FAIL <rule-in-a-few-hyphenated-words>", "FIX run it again with PASS or FAIL and a rule of hyphenated words (`-` on a PASS)")
     cap = milestone(c).get("securityRounds", 1)
     st = c.state()
     done = reviews(c)
@@ -472,20 +1168,24 @@ def cmd_review(c, result, rule):
     sha = out(c.repo, "rev-parse", "HEAD")
     st.setdefault("reviews", []).append({"round": n, "sha": sha, "result": result, "rule": rule})
     c.save(st)  # git-ignored: no commit, so the pushed SHA stays the verified SHA
+    code = ledger.code_sha(c.repo, "HEAD")
+    c.add({"t": "verify", "M": c.ms, "req": "security", "codeSha": code, "inputHash": sec_inputs(c, c.ms), "digest": None, "result": result, "rule": rule})
+    if result == "FAIL":
+        c.add({"t": "attempt", "kind": "security", "M": c.ms, "n": fails})
     print(f"SECURITY-REVIEW {c.ms} round={n} sha={sha} result={result} rule={rule}")
     if result == "PASS":
-        return say("REVIEW", True, f"round={n} PASS: copy the line into the next progress entry or the HOLD/SHIPPED message")
+        return say("REVIEW", True, f"round={n} PASS, recorded in the ledger")
     if fails > SECURITY_CEILING:
         nxt = next_milestone(c)
-        if may_carry(c) and carried_once(c, rule):
-            return say("REVIEW", False, f"round={n} FAIL past the ceiling of {SECURITY_CEILING}: CARRY it to {nxt}: log `CARRIED {c.ms} -> {nxt}: {rule}: <finding in one line>`, "
-                       f"commit it with the progress entry, run `gate` and ship {c.ms} as normal; {nxt} fixes it first")
-        return say("REVIEW", False, f"round={n} FAIL past the ceiling of {SECURITY_CEILING} and {c.ms} cannot carry it (last milestone of the run, no `integration`, or carried twice): PARK {c.ms}: "
-                   f"push its branch, open its PR as a draft titled `[parked]`, log `PARKED {c.ms}: {rule}. Options: 1 ... 2 ... 3 ...` and go on with the next milestone")
+        take = may_carry(c) and carried_once(c, rule)  # a later milestone with tasks can take the rest in as its gap round
+        return say("REVIEW", False, f"round={n} FAIL past the ceiling of {SECURITY_CEILING}: the finding becomes an open security item for the rule {rule}; {c.ms}'s other work goes on"
+                   + (f" and the rest of the rule is taken into {nxt} as its next gap round" if take else ""),
+                   f"OPEN {open_cmd(c, 'security', c.ms, what=rule + ': security review failed past the ceiling' + (f'; the rest goes on in {nxt}' if take else ''), rule=rule, retry=nxt if take else None)}")
     if fails > cap:
         k = fails - cap
         return say("REVIEW", True, f"round={n} FAIL past securityRounds {cap}: self-grant extra round {k} (ceiling {SECURITY_CEILING}) when the fix stays in the task's own files or "
-                   f"{c.ms}'s mayTouch and inside an approved requirement: log `DECIDED {c.ms} security-round-{k}: {rule} (<why>)`, fix at the rule {rule}, review again; otherwise PARK {c.ms}")
+                   f"{c.ms}'s mayTouch and inside an approved requirement: log `DECIDED {c.ms} security-round-{k}: {rule} (<why>)`, fix at the rule {rule}, review again; otherwise run the OPEN command "
+                   f"the next past-the-ceiling FAIL prints, and carry on with `runnable`")
     return say("REVIEW", True, f"round={n} FAIL, fix round {fails} of {cap}: fix at the rule {rule} starting from the rule test, then review again")
 
 
@@ -504,6 +1204,54 @@ def may_carry(c):
 
 def progress_log(c):
     return out(c.repo, "show", f"HEAD:{c.plan_arg}") or ""
+
+
+def task_merged(c, ms, t, into=None):
+    """True when task t of milestone ms is already merged into the milestone's branch (`into`, else its local or origin branch): the task branch `<slug>-<M>-<T>`
+    (local or origin) is the second parent of a merge on that branch's first-parent chain, so a branch just cut from the head does not count; or the 0.14.0 state file
+    `.factory/state/<M>.json` lists the task's builder commit as `checked` and that commit is in the branch."""
+    into = into or next((r for r in (f"refs/heads/milestone/{c.change}-{ms}", f"refs/remotes/origin/milestone/{c.change}-{ms}") if out(c.repo, "rev-parse", "--verify", "--quiet", r)), None)
+    if not into:
+        return False
+    name = c.name_of(ms, t)
+    tip = next((x for x in (out(c.repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}"), out(c.repo, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{name}")) if x), None)
+    if tip and git(c.repo, "merge-base", "--is-ancestor", tip, into).returncode == 0:
+        for ln in (out(c.repo, "rev-list", "--first-parent", "--parents", into) or "").splitlines():
+            if tip in ln.split()[2:]:
+                return True
+    try:
+        st = json.loads((c.repo / ".factory" / "state" / f"{ms}.json").read_text())
+    except (OSError, ValueError):
+        return False
+    b = (st.get("tasks", {}).get(t) or {}).get("builder")
+    return bool(b) and b in st.get("checked", []) and git(c.repo, "merge-base", "--is-ancestor", b, into).returncode == 0
+
+
+def git_import(c, recs):
+    """Records for the milestones merged before the ledger existed (a plan already in flight under 0.14.0): the merged record, an accepted record per task and
+    a verify PASS per covered requirement at the merged code, all marked `imported`. The test is the one goal-brief's done_why uses (ledger.git_merged), else the
+    progress log's merge line or last SHIPPED entry. A milestone whose branch is not merged is never imported."""
+    log, found, holdout = progress_log(c), [], None
+    for m in c.plan_ms():
+        mid = m["id"]
+        for t in m.get("tasks", []):  # a task merged into its milestone branch is done, whether or not the milestone is
+            if not ledger.outcome(recs, mid, t["id"]) and task_merged(c, mid, t["id"]):
+                tip_ = out(c.repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{c.name_of(mid, t['id'])}") or out(c.repo, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{c.name_of(mid, t['id'])}")
+                found.append({"t": "accepted", "M": mid, "T": t["id"], "codeSha": ledger.code_sha(c.repo, tip_) if tip_ else None, "imported": True})
+        if any(r["t"] == "merged" and r.get("kind") == "milestone" and r.get("M") == mid for r in recs):
+            continue
+        branch = f"milestone/{c.change}-{mid}"
+        why, tip = ledger.git_merged(c.repo, c.change, branch, c.plan.get("integration"), c.plan["base"])
+        if not why and ledger.logged_merge(c.repo, log, mid, tip, ["HEAD", c.tip_ref()]):
+            tip = tip or out(c.repo, "rev-parse", "--verify", "--quiet", c.tip_ref())
+        elif not why:
+            continue
+        code = ledger.code_sha(c.repo, tip) if tip else None
+        holdout = holdout_digest(c) if holdout is None else holdout
+        found.append({"t": "merged", "kind": "milestone", "M": mid, "sha": tip, "imported": True})
+        found += [{"t": "accepted", "M": mid, "T": t["id"], "codeSha": code, "imported": True} for t in m.get("tasks", []) if not ledger.outcome(recs, mid, t["id"]) and not any(f["t"] == "accepted" and f["M"] == mid and f["T"] == t["id"] for f in found)]
+        found += [{"t": "verify", "M": mid, "req": r, "codeSha": code, "inputHash": req_inputs(c, r), "digest": holdout, "result": "PASS", "imported": True} for r in m.get("covers", [])]
+    return found
 
 
 def carried_lines(c):
@@ -540,33 +1288,810 @@ def cmd_status(c):
     return say("STATE", True, f"{c.ms} target={st['target']} pin={st.get('pin')} checked={derived} merged={merged}")
 
 
-def main():
-    a = sys.argv[1:]
-    approved, resume, rest, i = None, False, [], 0
-    while i < len(a):  # --approved <sha> and --resume may stand anywhere
-        if a[i] == "--approved" and i + 1 < len(a):
-            approved, i = a[i + 1], i + 2
-        elif a[i] == "--resume":
-            resume, i = True, i + 1
+# ---- ledger commands ----
+
+def split_opts(text):
+    return [x.strip() for x in str(text or "").split("|") if x.strip()]
+
+
+def cmd_open(c, o):
+    kind = o.get("kind")
+    if kind not in KINDS:
+        return say("OPEN", False, f"--kind must be one of {', '.join(sorted(KINDS))}", f"FIX run open again with a kind from the list")
+    if o.get("M") and not milestone(c, o["M"]):
+        return say("OPEN", False, f"{o['M']} is not a milestone of the plan", "FIX name a milestone of the approved plan, or leave --M out")
+    if o.get("retry") and not milestone(c, o["retry"]):
+        return say("OPEN", False, f"--retry {o['retry']} is not a milestone of the plan", "FIX name a milestone of the approved plan")
+    extra = {k: o[k] for k in ("cmd", "pr", "check") if o.get(k)}
+    iid, created = open_item(c, kind, o.get("M"), o.get("T"), o.get("req"), o.get("rule"), split_opts(o.get("options")) or None, o.get("retry"), o.get("what", ""), **extra)
+    return say("OPEN", True, f"{iid}" + ("" if created else " (already open)"))
+
+
+def current_code(c, o):
+    return ledger.code_sha(c.repo, c.cand_ref(o))
+
+
+def evidence_for(c, recs, item, o):
+    """(evidence text, None) when the item's kind has its evidence now, else (None, why not). An owner-action or billing item has one evidence: its `ownerDone` entry in the owner-approved plan Every other kind needs its own evidence."""
+    kind, code, holdout = item["kind"], current_code(c, o), holdout_digest(c)
+    if kind in OWNER_KINDS:
+        e = owner_done_entry(c, item)
+        if e:
+            return f"ownerDone in the owner-approved plan {c.approved}: {e['what']}", None
+        return None, f"a {kind} item is closed only by the owner: add ownerDone: [{{\"item\": \"{item['id']}\", \"what\": \"...\"}}] to the plan in the owner's planning session and get that revision approved (/factory:run <slug>)"
+    if kind == "credential":
+        cmd = item.get("cmd")
+        if cmd and run_full(cmd, c.repo)[0]:
+            return f"`{cmd}` passes now", None
+        return None, "the neededBy preflight command still fails (or the item names none)"
+    if kind == "paid":
+        return ("the approved plan's spend is release-pr", None) if c.plan.get("spend") == "release-pr" else (None, "spend is still not raised in the approved plan")
+    if kind in ("ci", "release") and item.get("pr"):
+        v = gh_json(c, "pr", "checks", str(item.get("pr")), "--required", "--json", "name,bucket")
+        if v is not None and all(x.get("bucket") == "pass" for x in v if not item.get("check") or x.get("name") == item["check"]):
+            return f"required check {item.get('check') or 'all'} is green on the current head", None
+        return None, "the required check is not green on the current PR head"
+    if kind == "suite":
+        r = ledger.latest(recs, "checkpoint", suite=item.get("what", "").split(":")[0], side="candidate", codeSha=code)
+        if r and r["result"] == "PASS":
+            return f"suite checkpoint PASS at code {code}", None
+        return None, "no passing candidate checkpoint of that suite at the current code SHA; fix it and run the gate again"
+    if kind == "plan-next":
+        return None, "it resolves by itself once the approved plan gives the milestone tasks"
+    if kind in ("setup", "builder") and item.get("T"):
+        if ledger.outcome(recs, item.get("M"), item["T"]) in ("accepted", "nochange"):
+            return f"{item['T']} is accepted", None
+        return None, f"{item['T']} is not accepted yet: run the retry, finish it, and it closes"
+    if item.get("pr"):
+        return None, "an item that names a PR resolves when the PR's merge is reconciled (runnable, done or release-merge)"
+    if kind == "security" or item.get("req"):
+        req = "security" if kind == "security" else item.get("req")
+        inputs = sec_inputs(c, item.get("M")) if kind == "security" else req_inputs(c, req or "")
+        if ledger.verified(recs, req, code, inputs, None if kind == "security" else holdout):
+            return f"verify PASS for {req} at code {code}", None
+        return None, f"no verify PASS for {req} at the current code SHA {code}"
+    if kind == "verify":
+        rw = ledger.latest(recs, "verify", req="*report*", codeSha=code)
+        if rw and rw["result"] == "PASS":
+            return f"the verifier's report PASSes at code {code}", None
+        return None, f"no passing verifier report at the current code SHA {code}"
+    return None, f"a {kind} item resolves when the work it names is verified or the owner approves a plan revision that answers it; it stays listed until then"
+
+
+def cmd_resolve(c, iid, o):
+    recs = c.recs()
+    item = ledger.items(recs).get(iid)
+    if not item:
+        return say("RESOLVE", False, f"no item {iid}", f"FIX list the ids with {cmdline(c, 'items')}")
+    if item["resolved"]:
+        return say("RESOLVE", True, f"{iid} was already resolved")
+    ev, why = evidence_for(c, recs, item, o)
+    if not ev:
+        return say("RESOLVE", False, f"{iid} ({item['kind']}): {why}", f"OPEN keep it open: it stays listed; or FIX gather the evidence above and run resolve again")
+    c.add({"t": "resolve", "id": iid, "evidence": ev})
+    go, _ = runnable(c, c.recs(), None)
+    return say("RESOLVE", True, f"{iid} {ev}; {len(go)} task(s) runnable now")
+
+
+def cmd_items(c, o):
+    its = list(ledger.items(c.recs()).values())
+    its = [i for i in its if (o.get("all") or not i["resolved"]) and (not o.get("M") or i.get("M") == o["M"])]
+    for line in items_lines(its):
+        print(line)
+    return say("ITEMS", True, f"{sum(1 for i in its if not i['resolved'])} open")
+
+
+def cmd_preflight(c, o):
+    """Run the plan's `preflight` entries from the repo root (scrubbed). A failure gets one fix attempt (`attempt preflight`); the next failure opens a `credential`
+    item that holds back only what the entry's `neededBy` names (`build`, the default, holds back every task). A pass resolves the entry's open item."""
+    entries = [(e, ["build"]) if isinstance(e, str) else (e["cmd"], e.get("neededBy") or ["build"]) for e in c.plan.get("preflight", [])]
+    retry, opened, passed = 0, 0, 0
+    for cmd, needed in entries:
+        ok_, _, text = run_full(cmd, c.repo)
+        held = next((i for i in ledger.unresolved(c.recs(fresh=True)) if i["kind"] == "credential" and i.get("cmd") == cmd), None)
+        if ok_:
+            passed += 1
+            if held:
+                c.add({"t": "resolve", "id": held["id"], "evidence": f"`{cmd}` passes now"})
+            continue
+        if held:
+            opened += 1
+            continue
+        n, spent, _ = budget(c, "preflight", None, None, what=f"`{cmd}` fails", cmd=cmd)
+        if not spent:
+            retry += say("PREFLIGHT", False, f"`{cmd}` fails (attempt {n} of {RETRIES['preflight'] + 1})",
+                         f"RETRY preflight make one reversible fix (install the tool, load the credential from the environment), then run {cmdline(c, 'preflight')} again", text.splitlines()[-5:])
+            continue
+        iid, _ = open_item(c, "credential", None, what=f"`{cmd}` still fails after one fix attempt; it holds back {', '.join(needed)}", cmd=cmd, neededBy=needed,
+                           options=["Provide the credential or tool, then resolve this item", "Drop the steps that need it"])
+        opened += 1
+        print(f"PREFLIGHT OPENED {iid} `{cmd}` holds back {', '.join(needed)}; the rest of the run goes on")
+    if retry:
+        return 1
+    return say("PREFLIGHT", True, f"{passed} of {len(entries)} pass, {opened} open credential item(s)")
+
+
+def cmd_digest(c):
+    """The one digest of the hidden tests of this change: the verifier copies it into its report, `verify` and `done` compare against it."""
+    d = holdout_digest(c)
+    print(f"HOLDOUT-DIGEST {d or 'none'}")
+    return 0
+
+
+def cmd_runnable(c, o):
+    sync(c)
+    reconcile(c)
+    recs = c.recs(fresh=True)
+    go, wait = runnable(c, recs, o.get("scope"))
+    for m, t in go:
+        print(f"RUNNABLE {m} {t}")
+    if not go:
+        print("RUNNABLE none")
+    for w in wait[:20]:
+        print(f"WAITING {w[0]} {w[1]}: {w[2]}")
+    return 0
+
+
+def spec_tree(c, rev):
+    """The tree id of specs/ at rev (what the delta's applied patch leaves there), "" when there is none."""
+    return out(c.repo, "rev-parse", "--verify", "--quiet", f"{rev}:specs") or ""
+
+
+def handoff_valid(c, h, cand):
+    """The recorded handoff is the owner's merge-ready PR only while GitHub still says so, asked every time: the PR is open (or already merged by the owner), its head is the handoff's head and the local
+    release candidate, it targets the approved base, and an open PR's base is still the one the gate compared against. Unknown (no gh, no answer) is not valid."""
+    v = gh_json(c, "pr", "view", str(h.get("pr")), "--json", "state,headRefOid,baseRefName,baseRefOid")
+    return bool(v) and bool(cand) and v.get("headRefOid") == h.get("headSha") == cand and v.get("baseRefName") == c.plan["base"] and (
+        v.get("state") == "MERGED" or (v.get("state") == "OPEN" and v.get("baseRefOid") == h.get("baseOid")))
+
+
+def release_state(c, recs, holdout=None, code=None, specs=None, cand=None):
+    """('merge', sha) | ('handoff', url) | None: the whole run's release receipt. A merge receipt counts only with GitHub's merge SHA (the owner merged it), a handoff only while its PR is still the open,
+    merge-ready one (`handoff_valid`); both only for the current candidate (its code SHA and the specs/ tree its approved patch leaves) and only when every requirement is verified for that code."""
+    last = c.plan_ms()[-1]["id"] if c.plan_ms() else None
+    reqs = c.plan.get("requirements", [])
+
+    def bound(r):
+        return bool(r) and bool(r.get("codeSha")) and (code is None or r["codeSha"] == code) and (specs is None or r.get("specTree", "") == specs) and not undelivered(c, recs, reqs, r["codeSha"], holdout)
+    m = ledger.latest(recs, "merged", kind="release") or (ledger.latest(recs, "merged", kind="pr", M=last) if last else None)
+    if m and m.get("mergeSha") and bound(m):
+        return "merge", m["mergeSha"]
+    h = ledger.latest(recs, "handoff", final=True)
+    return ("handoff", h["url"]) if h and h.get("url") and bound(h) and handoff_valid(c, h, cand) else None
+
+
+def blocked_by(c, recs, m, ms):
+    """The reason verification of milestone m cannot run now, else None: an open verify item without a requirement (a spent report-wide failure), a credential held back for `verify`,
+    or earlier milestones not merged yet."""
+    for i in ledger.unresolved(recs):
+        if i["kind"] == "verify" and not i.get("req") and not i.get("pr") and i.get("M") == m["id"]:
+            return i
+        if i["kind"] == "credential" and "verify" in (i.get("neededBy") or []):
+            return i
+    return None
+
+
+def built(recs, m):
+    """Every task of the milestone has a settled outcome (a dropped one counts: the retained work is what gets verified) and something was kept."""
+    outs = [ledger.outcome(recs, m["id"], t["id"]) for t in m.get("tasks", [])]
+    return bool(outs) and all(x in ("accepted", "nochange", "dropped") for x in outs) and any(x in ("accepted", "nochange") for x in outs)
+
+
+def verifiable(c, recs, miss):
+    """The undelivered requirements a verifier can run on now: no open item names them, nothing recorded blocks verification, every milestone covering them is fully built
+    (each task has an outcome) and may start (its earlier-milestone rule holds)."""
+    named = {i.get("req") for i in ledger.unresolved(recs) if i.get("req")}
+    ok_ = lambda m: built(recs, m) and prereq(c, recs, m["id"]) is None and not blocked_by(c, recs, m, m["id"])  # noqa: E731
+    return [r for r in miss if r not in named and [m for m in c.plan_ms() if r in m.get("covers", [])] and all(ok_(m) for m in c.plan_ms() if r in m.get("covers", []))]
+
+
+def first_ms(c, req):
+    return next((m["id"] for m in c.plan_ms() if req in m.get("covers", [])), (c.plan_ms() or [{"id": "M1"}])[-1]["id"])
+
+
+def verify_hint(c, recs, o, scope, req):
+    """(milestone to name in `verify`, where the verifier checks out): once every milestone is built and the call is about the whole run, the exact final candidate; else the first covering milestone's own."""
+    if not scope and c.plan_ms() and all(built(recs, m) for m in c.plan_ms()):
+        return c.plan_ms()[-1]["id"], f"the final candidate {release_sha(c, o, c.plan_ms()[-1]['id'], True) or 'HEAD'}"
+    return first_ms(c, req), f"{first_ms(c, req)}'s own candidate"
+
+
+def droppable(c, recs):
+    """[(M, T)] of accepted tasks that cover a requirement an open item names: `drop` reverts them so the candidate holds only accepted work."""
+    found = []
+    for i in ledger.unresolved(recs):
+        if i.get("req") and i.get("M") and i["kind"] in ("requirement", "verify"):
+            found += [(i["M"], t["id"]) for t in milestone(c, i["M"]).get("tasks", []) if i["req"] in t.get("covers", []) and ledger.outcome(recs, i["M"], t["id"]) == "accepted" and (i["M"], t["id"]) not in found]
+    return found
+
+
+def retained_ok(c, recs, m, code, holdout):
+    """None when every requirement the milestone keeps is verified at this code, else why not. A requirement an open item names is excused only when no accepted task of the milestone still covers it
+    (the work was dropped); a report-wide FAIL at this code excuses nothing."""
+    rw = ledger.latest(recs, "verify", req="*report*", codeSha=code)
+    if rw and rw["result"] == "FAIL":
+        return "a report-wide verifier FAIL is recorded for this code"
+    named = {i.get("req") for i in ledger.unresolved(recs) if i.get("req") and i.get("M") == m["id"]}
+    bad = []
+    for r in m.get("covers", []):
+        kept = [t for t in m.get("tasks", []) if r in t.get("covers", []) and ledger.outcome(recs, m["id"], t["id"]) == "accepted"]
+        if r in named and not kept:
+            continue
+        if not ledger.verified(recs, r, code, req_inputs(c, r), holdout):
+            bad.append(r)
+    if bad:
+        return f"{', '.join(bad)} has no verifier PASS at this code (drop failed work, then verify the resulting tree)"
+    if not any(ledger.verified(recs, r, code, req_inputs(c, r), holdout) for r in m.get("covers", [])):
+        return "nothing is verified"
+    return None
+
+
+def integratable(c, recs, holdout):
+    """Milestones of an integration plan that are built, verified, gated on their own branch head but not yet merged into the local integration ref."""
+    if not c.plan.get("integration"):
+        return []
+    found = []
+    for m in c.plan_ms():
+        head = out(c.repo, "rev-parse", "--verify", "--quiet", f"refs/heads/milestone/{c.change}-{m['id']}")
+        tasks = m.get("tasks", [])
+        if not head or ms_merged(recs, m["id"]) or not tasks or any(ledger.outcome(recs, m["id"], t["id"]) not in ("accepted", "nochange", "dropped") for t in tasks):
+            continue
+        code = ledger.code_sha(c.repo, head)
+        if not any(ledger.outcome(recs, m["id"], t["id"]) in ("accepted", "nochange") for t in tasks) or any(i.get("M") == m["id"] and not i.get("req") for i in ledger.unresolved(recs)):
+            continue
+        if retained_ok(c, recs, m, code, holdout) is None and ledger.latest(recs, "gate", M=m["id"], codeSha=code):
+            found.append(m["id"])
+    return found
+
+
+def releasable(c, recs, holdout):
+    """Milestones of a plan without integration (not the last) whose own PR into base can be released now: built, verified at their branch head, gated, no PR waiting, not merged."""
+    if c.plan.get("integration"):
+        return []
+    found = []
+    for m in c.plan_ms()[:-1]:
+        head = out(c.repo, "rev-parse", "--verify", "--quiet", f"refs/heads/milestone/{c.change}-{m['id']}")
+        tasks = m.get("tasks", [])
+        if not head or ms_merged(recs, m["id"]) or not built(recs, m):
+            continue
+        if vetoes(c, recs, m["id"]) or ledger.latest(recs, "handoff", M=m["id"]):  # the same veto release-merge applies: never direct a step it will refuse
+            continue
+        code = ledger.code_sha(c.repo, head)
+        if retained_ok(c, recs, m, code, holdout) is None and ledger.latest(recs, "gate", M=m["id"], codeSha=code):
+            found.append(m["id"])
+    return found
+
+
+def cmd_done(c, o):
+    sync(c)
+    reconcile(c)
+    recs = c.recs(fresh=True)
+    holdout = holdout_digest(c)
+    scope = o.get("scope")
+    last = c.plan_ms()[-1]["id"] if c.plan_ms() else None
+    if scope and scope == last:
+        scope = None  # the final milestone ends the run: the release and every run-wide condition count, a scoped SHIPPED is only for a milestone that is not the last
+    go, _ = runnable(c, recs, scope)
+    its = [i for i in ledger.unresolved(recs) if not scope or i.get("M") == scope]
+    if scope:
+        reqs = milestone(c, scope).get("covers", [])
+        m = ledger.latest(recs, "merged", M=scope)
+        code = ledger.code_sha(c.repo, m["sha"]) if m and m.get("sha") else current_code(c, o)
+    else:
+        reqs, code = c.plan.get("requirements", []), current_code(c, o)
+    miss = undelivered(c, recs, reqs, code, holdout)
+    # the delta reaches specs/ only when the whole plan is delivered on the candidate, whatever scope this call names
+    allmiss = miss if not scope else undelivered(c, recs, c.plan.get("requirements", []), current_code(c, o), holdout)
+    print(f"DELIVERED {len(reqs) - len(miss)}/{len(reqs)}" + (f" UNDELIVERED {','.join(miss)}" if miss else ""))
+    print("DELTA " + ("APPLY" if not allmiss else f"WITHHOLD undelivered: {','.join(allmiss)}"))
+    spec = [i for i in its if i["kind"] == "spec"]
+    if spec and not allmiss:
+        for i in spec:
+            c.add({"t": "resolve", "id": i["id"], "evidence": "every requirement of the plan is delivered"})
+        its = [i for i in its if i["kind"] != "spec"]
+    # every step that can still run, computed before the run may park: builds, integration or an intermediate release of a milestone that is ready, verification, drops
+    integ = [m_ for m_ in integratable(c, recs, holdout) if not scope or m_ == scope]
+    rels = [m_ for m_ in releasable(c, recs, holdout) if not scope or m_ == scope]
+    ver, drops = verifiable(c, recs, miss), droppable(c, recs)
+    if its and allmiss and not scope and not go and not spec and not ver and not drops and not integ and not rels:  # parked with requirements undelivered: the delta waits, and an item says so
+        open_item(c, "spec", None, what=f"the delta is not applied to specs/: undelivered {', '.join(allmiss)}", options=["Answer the open items; the next run delivers them and applies the delta", "Accept the change without them"])
+        its = [i for i in ledger.unresolved(c.recs(fresh=True)) if not scope or i.get("M") == scope]
+    if go:
+        for m_, t in go:
+            print(f"RUNNABLE {m_} {t}")
+        print(f"DONE CONTINUE {len(go)} runnable")
+        print(f"NEXT: FIX build {go[0][0]} {go[0][1]} ({cmdline(c, 'start', go[0][0], go[0][1])})")
+        return 1
+    if integ:
+        print(f"DONE PENDING integrate {integ[0]}")
+        print(f"NEXT: FIX {cmdline(c, 'integrate', integ[0])}")
+        return 1
+    if rels:
+        print(f"DONE PENDING release {rels[0]}")
+        print(f"NEXT: FIX open the milestone's PR into base, then {cmdline(c, 'release-merge', '--M', rels[0], '--pr', '<n>')} (it hands the PR to the owner, who merges it)")
+        return 1
+    if ver:
+        vm, where = verify_hint(c, recs, o, scope, ver[0])
+        print(f"DONE PENDING verify {','.join(ver)}")
+        print(f"NEXT: FIX run the verifier on {where}, save its report, then {cmdline(c, 'verify', vm, '--report', '<file>')}")
+        return 1
+    if drops:
+        print(f"DONE PENDING drop {drops[0][0]} {drops[0][1]}")
+        print(f"NEXT: FIX {cmdline(c, 'drop', drops[0][0], drops[0][1])}")
+        return 1
+    if its:
+        for line in items_lines(its):
+            print(line)
+        print(f"DONE PARKED {len(its)} open")
+        return 0
+    if miss:
+        vm, where = verify_hint(c, recs, o, scope, miss[0])
+        print(f"DONE PENDING verify {','.join(miss)}")
+        print(f"NEXT: FIX run the verifier on {where}, save its report, then {cmdline(c, 'verify', vm, '--report', '<file>')}")
+        return 1
+    if scope:
+        if ms_merged(recs, scope) and all(task_done(c, recs, scope, t["id"]) for t in milestone(c, scope).get("tasks", [])):
+            print(f"DONE SHIPPED scope={scope}")
+            return 0
+        print(f"DONE PENDING {scope} is not merged into the integration tip")
+        print(f"NEXT: FIX {cmdline(c, 'integrate', scope)}")
+        return 1
+    cand = out(c.repo, "rev-parse", "--verify", "--quiet", f"{c.cand_ref(o)}^{{commit}}")
+    rel = release_state(c, recs, holdout, current_code(c, o), spec_tree(c, c.cand_ref(o)), cand)
+    if rel:
+        print(f"DONE SHIPPED {'merge' if rel[0] == 'merge' else 'handoff'}={rel[1]}")
+        return 0
+    print("DONE PENDING release" + (" (the recorded handoff no longer matches its PR or the candidate: hand off again)" if ledger.latest(recs, "handoff", final=True) else ""))
+    print(f"NEXT: FIX {cmdline(c, 'release-merge', *(['--M', last] if last and not c.plan.get('integration') else []))}")
+    return 1
+
+
+REQ_ROW = re.compile(r"^\s*\|?\s*[*`]*([^|\s*`]+)[*`]*\s*\|(.*)$")
+
+
+def cmd_verify(c, o):
+    rpt = o.get("report")
+    p = (c.repo / rpt) if rpt and not os.path.isabs(rpt) else Path(rpt or "/nonexistent")
+    if not p.is_file():
+        return say("VERIFY", False, f"no report file {rpt}", "FIX save the verifier's report verbatim to changes/<slug>/evidence/<M>/verify-<codeSha>.md and pass it with --report")
+    text = p.read_text()
+    rev = (re.findall(r"Tested revision:?\**\s*`?([0-9a-f]{7,40})", text) or [None])[-1]
+    full = out(c.repo, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}") if rev else None
+    code = ledger.code_sha(c.repo, full) if full else None
+    if not code:
+        return say("VERIFY", False, "the report names no `Tested revision:` that exists in this repo", "FIX ask the verifier for its report again; it must name the full SHA it checked out")
+    named = re.search(r"verify-([0-9a-f]{40})\.md$", p.name)
+    if named and named.group(1) != code:
+        return say("VERIFY", False, f"the file name says code {named.group(1)} but the report's revision has code {code}", f"FIX rename the file to verify-{code}.md or save the right report")
+    verdict = (re.findall(r"VERDICT:\**\s*(PASS|FAIL)", text) or [None])[-1]
+    if not verdict:
+        return say("VERIFY", False, "the report has no `VERDICT: PASS|FAIL` final line", "FIX ask the verifier for the complete report")
+    rows, unverified = [], []
+    declared = set(c.plan.get("requirements", []))  # rows are read against the approved plan's own ids, legacy `<spec>/R<n>` ones included
+    reported = (re.findall(r"Holdout digest:\**\s*`?([0-9a-f]{8,40})", text) or [None])[-1]
+    current = holdout_digest(c)
+    if reported != current:  # one digest, computed by `digest`, no override: a report that saw other hidden tests than the current ones (or none where there are some, or some where there are none) certifies nothing
+        return say("VERIFY", False, f"the report's Holdout digest ({reported}) is not the current hidden tests' digest ({current or 'none'})", f"FIX run `{cmdline(c, 'digest')}`, have the verifier run its hidden checks again and put that value in its `Holdout digest:` line")
+    digest = current
+    for line in text.splitlines():
+        m = REQ_ROW.match(line)
+        if m and m.group(1) in declared:
+            cols = [x.strip(" *`") for x in m.group(2).split("|")]
+            res = next((x for x in cols[1:] if x in ("PASS", "FAIL")), None)
+            if res:
+                rows.append((m.group(1), res, (re.search(r"\b(bug|gap)\b", m.group(2)) or [None, None])[1]))
+            elif "UNVERIFIED" in cols[1:]:
+                unverified.append(m.group(1))
+    if not rows and not unverified:
+        return say("VERIFY", False, "no `req-<n> | expected | observed | PASS or FAIL | ...` rows in the report", "FIX ask the verifier for the per-requirement lines")
+    failed = [r for r in rows if r[1] == "FAIL"]
+    wide = verdict == "FAIL" and not failed  # a FAIL no row names (a holdout or a neighbouring flow): kept apart, every row keeps its own result
+    recs = [{"t": "verify", "M": c.ms, "req": r, "codeSha": code, "inputHash": req_inputs(c, r), "digest": digest, "result": res,
+             "label": label, "revision": full} for r, res, label in rows]
+    recs.append({"t": "verify", "M": c.ms, "req": "*report*", "codeSha": code, "inputHash": "", "digest": digest, "result": "FAIL" if wide else "PASS", "revision": full})  # FAIL only for a failure no row names
+    c.append(lambda _: recs)
+    for r in dict.fromkeys(unverified):  # a requirement the verifier could not exercise is not delivered: it is an open item
+        open_item(c, "requirement", c.ms, req=r, what=f"{r} is UNVERIFIED in the verifier's report for {c.ms}: it could not be exercised", options=["Add a way to exercise it and verify again", "Accept it as untested"])
+    if not rows and unverified:
+        return say("VERIFY", True, f"{c.ms} {len(unverified)} requirement(s) UNVERIFIED, opened as requirement items")
+    if not failed and not wide:
+        return say("VERIFY", True, f"{c.ms} {len(rows)} requirement(s) PASS at code {code}" + (f"; {len(set(unverified))} UNVERIFIED opened as requirement items" if unverified else ""))
+    names = ", ".join(r[0] for r in failed) or f"report-wide FAIL ({', '.join(r[0] + ' PASS' for r in rows)} keep their results)"
+    n, spent, nxt = budget(c, "gap", c.ms, what=f"{c.ms} fails verification: {names}")
+    if spent:  # only the requirements the verifier failed are opened; a report-wide FAIL opens one verify item of its own
+        rounds = RETRIES["gap"]
+        nxt = ("OPEN " + "; then ".join(open_cmd(c, "requirement", c.ms, req=r[0], what=f"{r[0]} fails verification after {rounds} gap rounds") for r in failed) if failed
+               else "OPEN " + open_cmd(c, "verify", c.ms, what=f"{c.ms} fails verification report-wide after {rounds} gap rounds: a holdout or neighbouring-flow failure no requirement row names"))
+    return say("VERIFY", False, f"{c.ms} {names} FAIL at code {code} (gap round {n})", nxt)
+
+
+def cmd_decide(c, o):
+    rev = out(c.repo, "rev-parse", "--verify", "--quiet", f"{o.get('revision')}^{{commit}}") if o.get("revision") else None
+    if not (o.get("what") and o.get("why") and rev):
+        return say("DECIDE", False, "needs --what, --why and --revision <sha of the revision commit>", "FIX pass all three flags; the revision must be a commit in this repo")
+    if git(c.repo, "merge-base", "--is-ancestor", c.approved, rev).returncode or git(c.repo, "merge-base", "--is-ancestor", rev, "HEAD").returncode:
+        return say("DECIDE", False, f"revision {rev} must descend from the owner's approved {c.approved} and be under HEAD", "FIX commit the DECIDED plan change on the milestone branch first, then pass that commit")
+    q = subprocess.run([sys.executable, str(HERE / "check-plan.py"), str(c.plan_file), "--approved", rev, "--owner", c.approved], capture_output=True, text=True)
+    if q.returncode:  # the revision may differ from the owner's plan only in the whitelist keys, each DECIDED entry citing a covered requirement
+        return say("DECIDE", False, f"revision {rev} is not a valid decided revision of the owner's plan", "FIX change only files, mayTouch, allowTestEdits and testChanges with `decided` entries (req, why), commit it, then run decide again",
+                   [ln for ln in q.stdout.strip().splitlines() if not ln.startswith("NEXT:")])
+    recs = c.recs()
+    did = f"decision-{sum(1 for r in recs if r['t'] == 'decide') + 1}"
+    c.add({"t": "decide", "id": did, "M": c.ms, "what": o["what"], "why": o["why"], "revisionSha": rev})
+    return say("DECIDE", True, did)
+
+
+def task_branch_ok(c, task):
+    return out(c.repo, "branch", "--show-current") == c.branch
+
+
+def merge_commit_of(c, task):
+    """The sha of the first-parent `factory-merge:` commit of the task on HEAD, or None."""
+    log = out(c.repo, "log", "--first-parent", "--format=%H %s", "HEAD") or ""
+    return next((ln.split()[0] for ln in log.splitlines() if ln.split(" ", 1)[1:] == [f"{MERGE_PREFIX}{c.name(task)}"]), None)
+
+
+def cmd_drop(c, task):
+    if not task_branch_ok(c, task):
+        return say("DROP", False, f"run it from the milestone worktree on {c.branch}", f"FIX cd to the milestone worktree on {c.branch}")
+    if out(c.repo, "status", "--porcelain", "--untracked-files=no"):
+        return say("DROP", False, "the milestone worktree has uncommitted tracked changes", "FIX commit or discard them, then run drop again")
+    recs = c.recs()
+    if not task_done(c, recs, c.ms, task):
+        return say("DROP", False, f"{task} is not an accepted task of {c.ms}", "FIX name a task that finish accepted")
+    victims, grow = [task], True
+    while grow:
+        grow = False
+        for t in milestone(c).get("tasks", []):
+            if t["id"] not in victims and any(n in victims for n in t.get("needs", [])) and task_done(c, recs, c.ms, t["id"]):
+                victims.append(t["id"])
+                grow = True
+    log = (out(c.repo, "log", "--first-parent", "--format=%H %s", "HEAD") or "").splitlines()
+    order = [(ln.split()[0], v) for ln in log for v in victims if ln.split(" ", 1)[1:] == [f"{MERGE_PREFIX}{c.name(v)}"]]
+    if len(order) != len(victims):
+        return say("DROP", False, "a task to drop has no factory-merge commit on the milestone branch", "FIX check `git log --first-parent` on the milestone branch")
+    for sha, v in order:  # newest first
+        r = git(c.repo, "-c", "user.name=factory", "-c", "user.email=factory@localhost", "revert", "-m", "1", "--no-edit", sha)
+        if r.returncode:
+            git(c.repo, "revert", "--abort")
+            return say("DROP", False, f"reverting {v}'s merge {sha} conflicts: {(r.stdout + r.stderr).strip()[:200]}", f"FIX revert {sha} by hand in the milestone worktree (git revert -m 1 {sha}), then run drop again")
+        c.add({"t": "dropped", "M": c.ms, "T": v, "revert": out(c.repo, "rev-parse", "HEAD")})
+    st = c.state()
+    for v in victims:
+        st["tasks"].pop(v, None)
+    c.save(st)
+    return say("DROP", True, f"{', '.join(victims)} reverted on {c.branch}; run the verifier on the new candidate")
+
+
+def cmd_outcome(c, kind, task):
+    if kind == "accepted" and not task_branch_ok(c, task):
+        return say(kind.upper(), False, f"run it from the milestone worktree on {c.branch}", f"FIX cd to the milestone worktree on {c.branch}")
+    rec = {"t": kind, "M": c.ms, "T": task}
+    if kind == "accepted":
+        rec["codeSha"] = ledger.code_sha(c.repo, "HEAD")
+    c.add(rec)
+    return say(kind.upper(), True, f"{c.ms} {task}")
+
+
+def cmd_attempt(c, kind, o):
+    kind = kind.replace("-", "_")
+    if kind not in RETRIES:
+        return say("ATTEMPT", False, f"kind must be one of {', '.join(sorted(RETRIES))}", "FIX use one of the budgeted kinds")
+    n, spent, nxt = budget(c, kind, c.ms, o.get("T"), what=o.get("what", ""))
+    if not spent:
+        say("ATTEMPT", True, f"{kind} failure {n} (retries allowed: {RETRIES[kind]})")
+        print(f"NEXT: {nxt}")
+        return 0
+    return say("ATTEMPT", False, f"{kind} failure {n}: the {RETRIES[kind]} retries are used up", nxt)
+
+
+def conflict_union(path):
+    """Resolve a text file's conflict markers by keeping both sides (the progress log of plan.md)."""
+    text = Path(path).read_text()
+    Path(path).write_text("".join(ln for ln in text.splitlines(True) if not re.match(r"^(<{7}|={7}|>{7})", ln)))
+
+
+def cmd_refresh(c):
+    """Merge the milestone head into every active task branch, so a DECIDED revision reaches them before their next check."""
+    gaps = [p.name[len(c.change) + 1:] for p in (c.root / ".worktrees").glob(f"{c.change}-{c.ms}-gap*")]
+    ids = [t["id"] for t in milestone(c).get("tasks", [])] + sorted(gaps)
+    names, bad = [], 0
+    for t in ids:
+        wt = c.worktree(t)
+        if not wt.exists():
+            continue
+        r = git(wt, "merge", "--no-edit", c.branch)
+        if r.returncode:
+            conflicted = (out(wt, "diff", "--name-only", "--diff-filter=U") or "").splitlines()
+            if conflicted and set(conflicted) <= {c.plan_arg}:
+                conflict_union(wt / c.plan_arg)
+                git(wt, "add", c.plan_arg)
+                if git(wt, "-c", "user.name=factory", "-c", "user.email=factory@localhost", "commit", "--no-edit").returncode == 0:
+                    names.append(t)
+                    continue
+            git(wt, "merge", "--abort")
+            n, spent, nxt = budget(c, "conflict", c.ms, t, what=f"{t} does not merge the milestone head")
+            bad += say("REFRESH", False, f"{t} conflicts with {c.branch} in {', '.join(conflicted) or 'the merge'}", nxt)
         else:
-            rest, i = rest + [a[i]], i + 1
-    a = rest
-    n = {"target": 3, "start": 4, "pin": 4, "finish": 4, "gate": 3, "status": 3, "review": 5, "carried": 3}
-    if not a or a[0] not in n or len(a) != n[a[0]] or not approved or not re.fullmatch(r"[0-9a-f]{7,40}", approved):
-        print("usage: task-step.py target|start|pin|finish|gate|status|review|carried <plan.md> <M> [<T>|<sha>|PASS|FAIL <rule>] --approved <sha> (see the header)", file=sys.stderr)
-        return 2
-    if a[0] in ("start", "finish") and not re.fullmatch(TASK_ID, a[3]):
-        print(f"{a[3]!r} is not a task id (T<n> or M<n>-gap<n>)", file=sys.stderr)
-        return 2
+            names.append(t)
+    return 1 if bad else say("REFRESH", True, f"{len(names)} task branch(es) now contain {c.branch}: {', '.join(names) or 'none active'}")
+
+
+def cmd_launch(c, o):
+    if not (o.get("kickoff") and o.get("relaunch")):
+        return say("LAUNCH", False, "needs --kickoff <path> and --relaunch <command>", "FIX pass both flags")
+    c.add({"t": "launch", "kickoff": o["kickoff"], "relaunch": o["relaunch"], "owner": out(c.repo, "rev-parse", "--verify", f"{c.approved}^{{commit}}") or c.approved})
+    return say("LAUNCH", True, "recorded")
+
+
+# ---- release merge ----
+
+def pr_info(c, o, ms):
+    if o.get("pr"):
+        target = str(o["pr"])
+    else:
+        target = c.plan.get("integration") or (f"milestone/{c.change}-{ms}" if ms else None)
+    if not target:
+        return None
+    return gh_json(c, "pr", "view", target, "--json", "number,url,state,headRefOid,headRefName,baseRefName,mergeStateStatus,mergeCommit,isDraft")
+
+
+def pr_checks(c, num):
+    """(the PR's required checks, None) or (None, why): an unreadable answer is never an empty one. `gh pr checks` exits non-zero for red or pending checks but still prints the rows."""
     try:
-        c = Ctx(a[1], a[2], approved)
-        return {"target": lambda: cmd_target(c, resume), "start": lambda: cmd_start(c, a[3]), "pin": lambda: cmd_pin(c, a[3]),
-                "finish": lambda: cmd_finish(c, a[3]), "gate": lambda: cmd_gate(c), "status": lambda: cmd_status(c),
-                "review": lambda: cmd_review(c, a[3], a[4]), "carried": lambda: cmd_carried(c)}[a[0]]()
+        p = subprocess.run(["gh", "pr", "checks", str(num), "--required", "--json", "name,bucket,link"], cwd=c.repo, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, str(e)[:120]
+    try:
+        rows = json.loads(p.stdout)
+        if isinstance(rows, list):
+            return rows, None
+    except ValueError:
+        pass
+    if re.search(r"no (?:required )?checks reported", p.stderr + p.stdout, re.I):
+        return [], None
+    return None, (p.stderr or p.stdout).strip()[:120] or "no answer"
+
+
+def vetoes(c, recs, ms):
+    """Open items that keep a PR into base from being handed off or merged: the milestone's own, every run-wide one (no milestone: credential, paid, billing, owner-action, ...) and every security item."""
+    return [i for i in ledger.unresolved(recs) if not ms or i.get("M") in (None, ms) or i["kind"] in ("owner-action", "security")]
+
+
+def ci_clock(c, ms, num):
+    """Seconds the run has waited on this PR (the first `ci` attempt is written on the first wait, so the 30 minutes survive every call)."""
+    first = ledger.latest(c.recs(fresh=True), "attempt", kind="ci", pr=num)
+    first = first or c.add({"t": "attempt", "kind": "ci", "pr": num, "M": ms})
+    return time.time() - calendar.timegm(time.strptime(first["ts"], "%Y-%m-%dT%H:%M:%SZ")), first
+
+
+def wait_or_open(c, ms, info, what):
+    """One wait step of the PR (pending or unreadable checks, a merge GitHub has queued): RETRY with the clock written, or a `ci` item after 30 minutes."""
+    num = info["number"]
+    age, _ = ci_clock(c, ms, num)
+    if age >= CI_WAIT_SECONDS:
+        open_item(c, "ci", ms, what=f"{what} for 30 minutes on {info['url']}", pr=num, check=what[:60], options=["Wait longer", "Merge by hand"])
+        return say("RELEASE", False, f"{what}: still waiting after {int(age // 60)} min", "OPEN recorded as a ci item")
+    return say("RELEASE", False, f"{what} ({int(age // 60)} of 30 min)", f"RETRY ci-wait wait a minute, then {cmdline(c, 'release-merge', *(['--M', ms] if ms else []), *(['--pr', num]))} again")
+
+
+def recheck_protection(c, info):
+    """An owner-action item that came from branch protection resolves once the PR is mergeable again on its current head (the caller has checked verification, gate and checks on that head)."""
+    for i in ledger.unresolved(c.recs(fresh=True)):
+        if i["kind"] == "owner-action" and i.get("protection") and i.get("pr") == info["number"] and info.get("mergeStateStatus") in ("CLEAN", "HAS_HOOKS"):
+            c.add({"t": "resolve", "id": i["id"], "evidence": f"PR {info['number']} is mergeable on {info['headRefOid']} (the item was raised for {i.get('headSha')}): the branch protection rule is met"})
+
+
+def cmd_release_merge(c, o):
+    sync(c)
+    reconcile(c)
+    ms = o.get("M")
+    if ms and not milestone(c, ms):
+        return say("RELEASE", False, f"{ms} is not a milestone of the plan", "FIX name a milestone of the approved plan, or leave --M out for the whole run")
+    if ms and c.plan.get("integration"):
+        return say("RELEASE", False, f"the plan has an integration branch: {ms} merges into the local integration ref, and only the one release PR goes into base", f"FIX run {cmdline(c, 'integrate', ms)} for the milestone and release-merge without --M for the release PR")
+    last = c.plan_ms()[-1]["id"] if c.plan_ms() else None
+    final = not ms or ms == last
+    scope = None if final else ms  # the final milestone ends the run: whole-plan requirements, outcomes and vetoes count
+    reqs = c.plan.get("requirements", []) if final else milestone(c, ms).get("covers", [])
+    tasks = [(m["id"], t["id"]) for m in c.plan_ms() if final or m["id"] == ms for t in m.get("tasks", [])]
+    holdout = holdout_digest(c)
+    local = out(c.repo, "rev-parse", "--verify", "--quiet", c.cand_ref(o)) or "HEAD"
+    info = pr_info(c, o, ms)
+    recs = c.recs(fresh=True)
+    if info and info.get("state") == "MERGED":  # an already-merged PR is reconciled first: it may be the replacement that resolves a wrong-base item
+        return merged_pr(c, o, info, ms, final, reqs, recs, holdout)
+    vs = [i for i in vetoes(c, recs, scope) if not (info and i.get("protection") and i.get("pr") == info["number"])]  # before any push or PR; a protection item of this PR is re-judged on the head below
+    if vs:
+        for line in items_lines(vs):
+            print(line)
+        return say("RELEASE", False, f"REFUSED {len(vs)} open item(s)", f"FIX {cmdline(c, 'items')} and resolve or answer them")
+    if c.plan.get("spend") == "none":
+        open_item(c, "paid", scope, what=f"pushing would start paid CI; verified locally at {local}", options=["Raise `spend` to release-pr in a plan revision", "Keep it local"])
+        return say("RELEASE", False, "REFUSED the plan's spend is none: a push would start paid CI", "OPEN recorded as a paid item; resolve it after the owner raises spend")
+    if not info:
+        print(f"PUSH_OK {local} (no open item, hold, owner action or spend limit forbids the push)")
+        return say("RELEASE", False, "no pull request found (gh missing, not logged in, or no PR for the head branch)", "FIX push the branch, open the PR into base, then pass it with --pr <number>")
+    num, head, base = info["number"], info["headRefOid"], info["baseRefName"]
+    expect_head = c.plan.get("integration") if final and c.plan.get("integration") else f"milestone/{c.change}-{ms}" if ms else None
+    if info.get("headRefName") not in (None, expect_head) and expect_head:
+        return say("RELEASE", False, f"PR {num} is from {info['headRefName']}, not {expect_head}", "FIX pass the PR of this milestone's (or the release's) branch with --pr")
+    if git(c.repo, "rev-parse", "--verify", "--quiet", f"{head}^{{commit}}").returncode:
+        git(c.repo, "fetch", "-q", "origin")
+    code = ledger.code_sha(c.repo, head)
+    if info.get("state") != "OPEN":
+        return say("RELEASE", False, f"PR {num} is {info.get('state')}, not open", "FIX reopen it or open a new PR, then pass it with --pr")
+    if base != c.plan["base"]:
+        return say("RELEASE", False, f"PR {num} targets {base}, not the approved {c.plan['base']}", f"FIX change its base to {c.plan['base']} (`gh pr edit {num} --base {c.plan['base']}`), then run release-merge again")
+    if code is None:
+        return say("RELEASE", False, f"the PR head {head} is not in this repo", "FIX run `git fetch origin`, then run release-merge again")
+    waiting = [f"{m_}/{t_}" for m_, t_ in tasks if ledger.outcome(recs, m_, t_) not in ("accepted", "nochange", "dropped")]
+    if waiting:
+        return say("RELEASE", False, f"REFUSED tasks without an outcome: {', '.join(waiting[:6])}", f"FIX {cmdline(c, 'runnable')} and finish what it lists")
+    miss = undelivered(c, recs, reqs, code, holdout)
+    if miss:
+        return say("RELEASE", False, f"REFUSED requirements without a verify PASS at the PR head's code {code}: {','.join(miss)}",
+                   f"FIX run the verifier on {head}, save its report, then {cmdline(c, 'verify', ms or last, '--report', '<file>')}")
+    cand = release_sha(c, o, ms, final)
+    if head != cand:  # the handoff is for the candidate this run built and verified, never for whatever the PR happens to hold
+        return say("RELEASE", False, f"REFUSED PR {num}'s head {head} is not the local release candidate {cand}", f"FIX push the candidate ({cand}) to the PR's branch, or pass the PR of this candidate with --pr")
+    gate = ledger.latest(recs, "gate", M=ms or last, codeSha=code)
+    if not gate or gate.get("baseOid") != info.get("baseRefOid"):  # after a rebase or a base that moved the comparison runs again, against the base the PR now has
+        return say("RELEASE", False, f"REFUSED no passing gate for the PR head's code {code} against the PR's base {info.get('baseRefOid')}" + (f" (the gate compared against {gate.get('baseOid')})" if gate else ""),
+                   f"FIX `git fetch origin`, run `{cmdline(c, 'target', ms or last, '--resume')}` in the milestone worktree at the PR head, then {cmdline(c, 'gate', ms or last)} until it passes")
+    bref = info["baseRefOid"] if info.get("baseRefOid") and out(c.repo, "rev-parse", "--verify", "--quiet", f"{info['baseRefOid']}^{{commit}}") else f"refs/remotes/origin/{base}"
+    if bad := spec_problems(c, bref, head, final):  # the delta is applied after verification: the exact tree that is handed off is checked
+        return say("RELEASE", False, f"REFUSED {head} changes specs/ beyond the approved delta: {', '.join(bad[:5])}", "OPEN record an open item for the owner (task-step.py open): a spec edit outside the approved delta is never self-approved")
+    # the PR must be merge-ready before it is handed off or merged: not a draft, not behind, no conflict, every required check read and green, no required review outstanding
+    if info.get("isDraft"):
+        return say("RELEASE", False, f"PR {num} is a draft", f"FIX `gh pr ready {num}`, then run release-merge again")
+    if info.get("mergeStateStatus") == "BEHIND":
+        n, spent, nxt = budget(c, "conflict", ms, "rebase", what=f"PR {num} is behind {base}")  # the attempt is written before the rebase runs, so a failed rebase counts too
+        if spent:
+            open_item(c, "release", scope, what=f"PR {num} is behind {base} again after a rebase: {info['url']}", pr=num, options=["Rebase it by hand", "Merge it by hand"])
+            return say("RELEASE", False, f"PR {num} is BEHIND {base} after the one rebase", "OPEN recorded as a release item")
+        r = subprocess.run(["gh", "pr", "update-branch", str(num), "--rebase"], cwd=c.repo, capture_output=True, text=True)
+        return say("RELEASE", False, f"the PR was BEHIND base: rebase {'ok' if r.returncode == 0 else 'failed: ' + r.stderr.strip()[:120]}",
+                   (f"FIX fetch the rebased head, then {cmdline(c, 'target', ms or last, '--resume')}, {cmdline(c, 'gate', ms or last)} against the new base, the verifier on the new head with {cmdline(c, 'verify', ms or last, '--report', '<file>')}, then release-merge again" if r.returncode == 0
+                    else f"RETRY conflict (attempt {n} is written): rebase {head} onto {base} by hand, push it, then release-merge again"))
+    if info.get("mergeStateStatus") == "DIRTY":
+        n, spent, nxt = budget(c, "conflict", ms, "release", what=f"PR {num} conflicts with {base}")
+        return say("RELEASE", False, f"PR {num} conflicts with {base}", nxt)
+    checks, why = pr_checks(c, num)
+    if checks is None:  # unknown is never green
+        return wait_or_open(c, ms, info, f"the required checks of PR {num} cannot be read ({why})")
+    red = [x for x in checks if x.get("bucket") in ("fail", "cancel")]
+    wait = [x for x in checks if x.get("bucket") != "pass" and x not in red and x.get("bucket") != "skipping"]
+    if red:
+        n, spent, nxt = budget(c, "release_fix", ms, what=f"required check {red[0]['name']} is red on PR {num}")
+        if spent:
+            open_item(c, "release", scope, what=f"required check {red[0]['name']} stays red on {info['url']} after {RETRIES['release_fix']} fix rounds", pr=num, options=["Fix it by hand", "Waive the check"])
+            nxt = f"OPEN recorded as a release item for {red[0]['name']}"
+        return say("RELEASE", False, f"required check {red[0]['name']} is red on PR {num} ({red[0].get('link', '')})", nxt)
+    if wait:
+        return wait_or_open(c, ms, info, f"required check {wait[0]['name']} is still pending on PR {num}")
+    if info.get("mergeStateStatus") == "BLOCK" "ED":  # green checks, but a required review or another rule is outstanding: that is the owner's action, on this head
+        open_item(c, "owner-action", scope, what=f"PR {info['url']} needs a required review or rule before it can merge (head {head})", pr=num, headSha=head, base=base, planBase=base, protection=True, options=["Meet the rule and merge", "Change the rule"])
+        return say("RELEASE", False, f"PR {num} is blocked by a required review or rule", "OPEN recorded as an owner-action item; release-merge again once the PR is mergeable on this head")
+    if info.get("mergeStateStatus") not in BASE_STATES:
+        return wait_or_open(c, ms, info, f"GitHub reports PR {num} as {info.get('mergeStateStatus')}")
+    recheck_protection(c, info)  # mergeable now, on this head, verified and gated above
+    if vetoes(c, c.recs(fresh=True), scope):  # re-read immediately before acting: an item opened meanwhile holds the PR
+        return say("RELEASE", False, "REFUSED an item was opened while the PR was checked", f"FIX {cmdline(c, 'items')} and resolve or answer it")
+    # The run never merges into base: it records the handoff (PR, head, base OID, code) and the owner merges. `done` re-reads the PR every time before it accepts the handoff.
+    if not ledger.latest(recs, "handoff", pr=num, headSha=head, baseOid=info.get("baseRefOid")):
+        c.add({"t": "handoff", "pr": num, "url": info["url"], "headSha": head, "codeSha": code, "specTree": spec_tree(c, head), "base": base, "baseOid": info.get("baseRefOid"), "M": ms, "final": final})
+    if not final:
+        open_item(c, "owner-action", ms, what=f"merge PR {info['url']} (verified head {head})", pr=num, headSha=head, base=base, planBase=base, options=["Merge it", "Hold it"])
+    return say("RELEASE", True, f"HANDOFF {info['url']} (the owner merges it; verified head {head})")
+
+
+def merged_pr(c, o, info, ms, final, reqs, recs, holdout):
+    """release-merge on a PR that is already merged: a receipt only for GitHub's merge commit on the approved base and a head the verifier covered; a replacement on the approved base resolves a wrong-base item."""
+    num, head, base = info["number"], info["headRefOid"], info["baseRefName"]
+    msha = (info.get("mergeCommit") or {}).get("oid")
+    if git(c.repo, "rev-parse", "--verify", "--quiet", f"{head}^{{commit}}").returncode:
+        git(c.repo, "fetch", "-q", "origin")
+    code = ledger.code_sha(c.repo, head)
+    handoff = ledger.latest(recs, "handoff", pr=num)
+    if base != c.plan["base"]:
+        open_item(c, "owner-action", None if final else ms, what=f"PR {num} merged into {base}, not {c.plan['base']}: the change still needs {c.plan['base']}", pr=num, planBase=c.plan["base"], options=["Open a replacement PR into " + c.plan["base"], "Accept " + str(base)])
+        return say("RELEASE", False, f"PR {num} merged into {base}, not the approved {c.plan['base']}", "OPEN recorded as an owner-action item")
+    if not msha:
+        return say("RELEASE", False, f"PR {num} is merged but GitHub names no merge commit", f"FIX {cmdline(c, 'release-merge', *(['--pr', num]))} again in a minute")
+    if not ((handoff and handoff.get("headSha") == head) or (code and not undelivered(c, recs, reqs, code, holdout))):
+        open_item(c, "verify", None if final else ms, what=f"PR {num} merged head {head}, which no verifier PASS covers: verify it", pr=num, headSha=(handoff or {}).get("headSha"), mergedHead=head, options=["Run the verifier on the merged head"])
+        return say("RELEASE", False, f"PR {num} merged head {head} without a verified PASS for it", "OPEN recorded as a verify item; run the verifier on that head")
+    c.add({"t": "merged", "kind": "release" if final else "pr", "M": ms, "pr": num, "headSha": head, "codeSha": code, "specTree": spec_tree(c, head), "mergeSha": msha, "base": base})
+    for i in [i for i in ledger.unresolved(c.recs(fresh=True)) if i["kind"] in ("owner-action", "verify") and i.get("planBase") == base and (final or i.get("M") == ms)]:
+        c.add({"t": "resolve", "id": i["id"], "evidence": f"a verified replacement PR {num} merged on {base} as {msha}"})
+    return say("RELEASE", True, f"PR {num} is already merged as {msha}")
+
+
+# ---- main ----
+
+FLAGS = {"--approved": "approved", "--suite": "suite", "--side": "side", "--scope": "scope", "--kind": "kind", "--M": "M", "--T": "T", "--req": "req",
+         "--rule": "rule", "--options": "options", "--retry": "retry", "--what": "what", "--why": "why", "--revision": "revision", 
+         "--report": "report", "--ref": "ref", "--pr": "pr", "--cmd": "cmd", "--check": "check", "--kickoff": "kickoff", "--relaunch": "relaunch"}
+BOOL = {"--resume": "resume", "--poll": "poll", "--all": "all"}
+NARGS = {"target": 3, "start": 4, "pin": 4, "finish": 4, "gate": 3, "status": 3, "review": 5, "carried": 3, "open": 2, "resolve": 3, "items": 2, "runnable": 2, "done": 2,
+         "release-merge": 2, "decide": 3, "verify": 3, "drop": 4, "accepted": 4, "nochange": 4, "refresh": 3, "integrate": 3, "attempt": 4, "launch": 2, "preflight": 2, "digest": 2}
+PLAN_WIDE = {"open", "resolve", "items", "runnable", "done", "release-merge", "launch", "preflight", "digest"}
+
+
+def parse(argv):
+    o, rest, i = {}, [], 0
+    while i < len(argv):
+        if argv[i] in FLAGS and i + 1 < len(argv):
+            o[FLAGS[argv[i]]], i = argv[i + 1], i + 2
+        elif argv[i] in BOOL:
+            o[BOOL[argv[i]]], i = True, i + 1
+        else:
+            rest, i = rest + [argv[i]], i + 1
+    return rest, o
+
+
+def usage(msg):
+    print(msg, file=sys.stderr)
+    print("NEXT: FIX run `python3 .factory/task-step.py` with the arguments in its header (see the first lines of the script)", file=sys.stderr)
+    return 2
+
+
+def dispatch(a, o):
+    ms = None if a[0] in PLAN_WIDE else a[2]
+    c = Ctx(a[1], ms, o["approved"], guard=a[0] != "launch")
+    cmd = a[0]
+    if cmd in ("start", "finish", "drop", "accepted", "nochange"):
+        return {"start": lambda: cmd_start(c, a[3]), "finish": lambda: cmd_finish(c, a[3]), "drop": lambda: cmd_drop(c, a[3]),
+                "accepted": lambda: cmd_outcome(c, "accepted", a[3]), "nochange": lambda: cmd_outcome(c, "nochange", a[3])}[cmd]()
+    return {"target": lambda: cmd_target(c, o.get("resume")), "pin": lambda: cmd_pin(c, a[3]), "status": lambda: cmd_status(c),
+            "gate": lambda: cmd_gate_launch(c, o["suite"], o.get("side", "")) if o.get("suite") else cmd_gate(c, bool(o.get("poll"))),
+            "review": lambda: cmd_review(c, a[3], a[4]), "carried": lambda: cmd_carried(c), "open": lambda: cmd_open(c, o), "resolve": lambda: cmd_resolve(c, a[2], o),
+            "items": lambda: cmd_items(c, o), "runnable": lambda: cmd_runnable(c, o), "done": lambda: cmd_done(c, o), "release-merge": lambda: cmd_release_merge(c, o), "preflight": lambda: cmd_preflight(c, o), "digest": lambda: cmd_digest(c),
+            "decide": lambda: cmd_decide(c, o), "verify": lambda: cmd_verify(c, o), "refresh": lambda: cmd_refresh(c), "integrate": lambda: cmd_integrate(c),
+            "attempt": lambda: cmd_attempt(c, a[3], o), "launch": lambda: cmd_launch(c, o)}[cmd]()
+
+
+def work(argv):
+    a, o = parse(argv)
+    approved = o.get("approved")
+    if not a or a[0] not in NARGS or len(a) != NARGS[a[0]] or not approved or not re.fullmatch(r"[0-9a-f]{7,40}", approved):
+        return usage("usage: task-step.py <command> <plan.md> [<M> [<T>]] [flags] --approved <sha> (see the header)")
+    if a[0] in ("start", "finish", "drop", "accepted", "nochange") and not re.fullmatch(TASK_ID, a[3]):
+        return usage(f"{a[3]!r} is not a task id (T<n> or M<n>-gap<n>)")
+    signal.signal(signal.SIGTERM, on_deadline)
+    try:
+        return dispatch(a, o)
     except Abort as e:
-        return say(a[0].upper(), False, str(e))
+        return say(a[0].upper(), False, str(e), "FIX correct the argument named above and run the same command again")
     except (OSError, ValueError, KeyError) as e:
-        return say(a[0].upper(), False, f"cannot read the approved plan: {e}")
+        return say(a[0].upper(), False, f"cannot read the approved plan: {e}", "FIX check the plan path, the approved SHA and that the plan's json block is valid")
+
+
+def main():
+    argv = sys.argv[1:]
+    if argv[:1] == ["__job"]:
+        return job_main(argv[1])
+    if os.environ.get("FACTORY_STEP_CHILD") == "1":
+        return work(argv)
+    # The deadline: run the work in a child in its own session; at the deadline the child gets SIGTERM (it kills the commands it started),
+    # then the whole group gets SIGKILL. Detached suite runs are in sessions of their own and keep going.
+    p = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *argv], env={**os.environ, "FACTORY_STEP_CHILD": "1", "FACTORY_STEP_DEADLINE": str(DEADLINE)}, start_new_session=True)
+    try:
+        return p.wait(timeout=DEADLINE)
+    except subprocess.TimeoutExpired:
+        p.terminate()
+        try:
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        killpg(p.pid)
+        print(f"{(argv[0] if argv else 'TASK-STEP').upper()} FAIL deadline: the call ran past {DEADLINE} s and was killed")
+        print("NEXT: FIX run the same command again; finished checks are in the ledger and are not repeated, detached runs keep going")
+        return 1
+    except KeyboardInterrupt:
+        killpg(p.pid)
+        return 130
 
 
 if __name__ == "__main__":

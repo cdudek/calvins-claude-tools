@@ -7,12 +7,15 @@ changes/<slug>/intent.md              problem, outcome-1.., constraint-1.. (refe
 changes/<slug>/delta.md               ADDED / MODIFIED / REMOVED requirements req-<n>, each citing [outcome-<n>] or [constraint-<n>]
 changes/<slug>/plan.md                plan, progress log at the bottom
 changes/<slug>/kickoff-<M>.md         run briefing per milestone, written by goal-brief.py
-changes/<slug>/evidence/<M>/          screenshots, verifier and UX reports, gallery.md
-.factory/                             the plugin's scripts, copied here at session start (commit it); .factory/state/ is git-ignored
-~/.factory/scenarios/<repo>/<slug>/   holdout scenarios, verifier only
+changes/<slug>/evidence/<M>/          screenshots, verifier and UX reports (verify-<codeSha>.md, which `task-step.py verify` reads), gallery.md
+.factory/                             the plugin's scripts (task-step.py, ledger.py, compare.py, spec-patch.py, scrub.sh, ...), copied here at session start (commit it); .factory/state/ is git-ignored
+~/.factory/scenarios/<repo>/<slug>/   hidden holdout tests, verifier only
+~/.factory/manifest.json              sha256 of every script version this machine's plugin ships (written at session start; test-integrity exempts a .factory/ file set to one of them)
+refs/factory/<slug>/ledger            git ref, ledger.jsonl: every open item, decision, verification, attempt and merge of the run, written only by task-step.py
+refs/factory/<slug>/integration       git ref: the local integration tip milestones merge into (compare-and-swap); nothing is pushed until the release step
 ```
 
-All of it except the scenarios lives in the app's own repository, versioned with the code. A multi-app change writes one delta per repo.
+All of it except the hidden tests lives in the app's own repository, versioned with the code. A multi-app change writes one delta per repo. The ledger and the local integration ref are git refs of that repository, outside every branch.
 
 ## Lifecycle
 - The intent stays in the change folder after shipping.

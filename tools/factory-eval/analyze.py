@@ -227,7 +227,7 @@ def failure_class(r):
         return "regression"
     if r["hidden_frac"] is not None and r["hidden_frac"] < 1:
         return "hidden fail"
-    return "none" if r["end_state"] in ("SHIPPED", "HOLD") else "no end state"
+    return "none" if r["end_state"] in ("SHIPPED", "HOLD") else "parked" if r["end_state"] == "PARKED" else "no end state"
 
 
 def taxonomy(rows):

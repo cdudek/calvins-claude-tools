@@ -1,6 +1,6 @@
 # Grilling
 
-The first step of every change, every size. The goal: no decision is left for the run to stop on.
+The first step of every change, every size. The goal: no decision is left for the run to open an item on.
 
 Use `mattpocock-skills:grilling` when it is installed. Otherwise use this method. The result is the same: answers written into `intent.md`.
 
@@ -25,10 +25,10 @@ Walk every branch. Skip one only when a subagent shows it does not apply.
 3. **Clause coverage.** Every clause of every requirement maps to a task and a test: each actor, each "shall", each "and/or" branch, each named surface (menu, API, mail). The plan's requirement-to-proof mapping lists clauses, not only requirement ids. A clause with no task or no test is a decision still open.
 4. **Test edits.** Which existing tests will this change break on purpose? A subagent greps unit tests and E2E specs for every behaviour the delta changes or removes. Name each file and the task that edits it, and how that task's check runs it (an E2E spec needs an E2E command in the check and its tools in `preflight`). This becomes `allowTestEdits`. An edited test keeps or gains the negative assertion the new rule implies. A block whose assertion or setup a requirement changes goes into the task's `testChanges` as a `remove` (its `why` names the requirement and the decision) and the builder adds a new block that asserts the new behaviour. Resolve every `PLAN NOTE` that `check-plan.py` prints (an existing test references a task's file and no task owns it): own it, or write in the plan that it is kept. The note finds only tests that import or name the file; e2e flow specs often do not, so ask per requirement that changes existing behaviour: which unit tests and which e2e flows (login, consent, reset, checkout) assert the old behaviour? Each one is approved with the plan or noted as kept. What is still missed is decided or parked during the run.
 5. **Deferrals.** What is left out for later? For each: run the command that proves the reason, and write what it showed. This becomes `deferred` with a `probe` (numbered `deferred-<n>` in prose).
-6. **Merge and production.** Does a human merge? Does a merge deploy? Is there an integration branch? A risky milestone or a deploy on merge means the release PR waits for a human, and the run ends at a merge-ready PR.
-7. **Holds.** Is an owner action already known (billing, access, a key)? This becomes `hold`: the run pushes and opens no PR.
+6. **Merge, money and production.** Does a human merge? Does a merge deploy? Is there an integration branch? A risky milestone or a deploy on merge means the release PR waits for a human, and the run ends at a merge-ready PR. Is spending allowed (`spend`: `none` keeps everything local, `release-pr` allows the one release push)? Which commands are production acts (`production.patterns`) and which variable names hold production credentials (`production.env`)? A run never does a production act: each becomes an owner action.
+7. **Holds and owner actions.** Is an owner action already known (billing, access, a key, a production step)? This becomes `hold` or an entry of `ownerActions`: the run builds, merges into the local integration ref and ends `PARKED` with the action listed. Should later milestones run while an earlier one has open items (`continueOnOpen`)? Which paths must no run ever change on its own (`protected`), and which baseline files may only improve (`baselines`)?
 8. **Design boards (UI).** Which boards? Each (`board-<n>`) is a screen in this change or dropped. The person approves the boards now. There is no later gallery stop.
-9. **Preflight tools.** Which tools and logins must exist (linters, cloud login, CLIs)? Check them now. This becomes `preflight`.
+9. **Preflight tools.** Which tools and logins must exist (linters, cloud login, CLIs)? Check them now. This becomes `preflight`; for each, which tasks need it (`neededBy`), so a missing one holds back only those.
 10. **Test tiers.** Which tests guard repo-wide invariants (schema, migrations, architecture, config), and on which paths? Start from `discover-tests.py`'s proposal (`test-strategy.md`) and confirm or fix only what it leaves open: the `related` command, the `triggers` with their paths and `why`, which existing test files must grow when those paths change (the trigger's `edits`, e.g. a table list or fixture), the full `suites` and which need `lock`.
 11. **Setup.** What must run in every new worktree (`npm ci`)? This becomes `setup`.
 12. **Scenarios.** Which journeys end to end? Each scenario (`scenario-<n>`) names the first milestone that can run it.
@@ -38,11 +38,11 @@ Walk every branch. Skip one only when a subagent shows it does not apply.
     - 🟠 **Migrate:** other teams or people must change something. Grill the options (at least two, each with what it ties us to, or one plus the constraint that forces it) and the affected people, and record who chose.
     - 🔴 **Answer:** someone outside the team is affected and it cannot be unmade (customer data, money, a public promise). Collect the facts, each marked observed, inferred, asked or unknown, the open questions and the named person who decides. Never recommend. The release PR waits for the owner.
 
-## Learn: questions added from BLOCKED runs
-Every BLOCKED that grilling could have prevented becomes a new question here, with the date and the run. Keep each to one line.
+## Learn: questions added from open items
+Every open item that grilling could have prevented becomes a new question here, with the date and the run. Keep each to one line.
 
 - 2026-11-24, a beta milestone: "Which places can a guest see this data?" (five leaks were found after the build, not before).
 - 2026-11-24, a beta milestone: "Which tools and logins does a migration check need?" (SQUAWK and a cloud login were found mid-run).
 - 2026-11-24, a beta milestone: "Is billing or another owner action blocking the merge?" (a hold was hand-written into the kickoff).
 - 2026-11-25, a beta milestone: "Which existing tests and E2E specs assert what the delta changes?" (six guest E2E specs still expected the old visibility; the verifier found them after the build).
-- 2026-11-29, a multi-milestone run: "Which existing unit and e2e tests assert the behaviour each requirement changes?" (a reset test and two e2e consent tests blocked the run; both questions had a reversible recommended option inside an approved requirement).
+- 2026-11-29, a multi-milestone run: "Which existing unit and e2e tests assert the behaviour each requirement changes?" (a reset test and two e2e consent tests held up the run; both questions had a reversible recommended option inside an approved requirement).

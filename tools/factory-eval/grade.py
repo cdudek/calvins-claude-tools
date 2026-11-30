@@ -28,7 +28,7 @@ from pathlib import Path
 import heavy
 
 BLOCK = re.compile(r"^```json factory[ \t]*\n(.*?)^```", re.S | re.M)
-STATES = ("SHIPPED", "HOLD", "BLOCKED", "INCOMPLETE")
+STATES = ("SHIPPED", "PARKED", "HOLD", "BLOCKED", "INCOMPLETE")  # 0.15.0 ends SHIPPED, PARKED or INCOMPLETE; HOLD and BLOCKED are the 0.14.0 states
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 AGENT_TOOLS = {"Agent", "Task"}
 TEST_CMD = re.compile(r"\b(pytest|vitest|jest|rspec|mocha|(npm|pnpm|yarn|bun)( run)? test|go test|cargo test|make test|playwright test|bin/rspec)\b")
@@ -63,12 +63,12 @@ def texts(content):
 
 
 def state_in(text):
-    ms = re.findall(r"^\W*(SHIPPED|HOLD|BLOCKED|INCOMPLETE)\b", text or "", re.M)
+    ms = re.findall(r"^\W*(SHIPPED|PARKED|HOLD|BLOCKED|INCOMPLETE)\b", text or "", re.M)
     return ms[-1] if ms else None
 
 
 def end_state(stream_path):
-    """The run's last SHIPPED / HOLD / BLOCKED / INCOMPLETE line, from the result event, else the last coordinator message."""
+    """The run's last SHIPPED / PARKED / HOLD / BLOCKED / INCOMPLETE line, from the result event, else the last coordinator message."""
     last = None
     for e in read_stream(stream_path):
         if e.get("type") == "result" and state_in(e.get("result")):

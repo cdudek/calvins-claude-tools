@@ -4,7 +4,8 @@ With --all the first milestone must have tasks (--all runs the ready prefix: the
 and a plan with a `hold` must have `integration` (what goal-brief.py --all needs). With --all, when later milestones have no tasks yet, it prints one more line
 after PLAN OK: `PLAN-NEXT <first untasked id>: <untasked ids> without tasks; --all runs <first ready>..<last ready>`.
 With --approved plan.md through its json block, delta.md, intent.md and standing.md (the owner's standing approval, optional) must equal revision <sha> (only the text after the block may differ).
-With --owner <owner sha> too, <sha> is a self-approved revision of the coordinator (a decided question): it must descend from the owner's commit, delta.md, intent.md, standing.md and the text before the json block must be unchanged, and the json block may differ only by added `allowTestEdits` paths and added `testChanges` entries whose `why` starts with `DECIDED` (every added path needs such an entry for its file).
+With --owner <owner sha> too, <sha> is a self-approved revision of the coordinator (a decided question): it must descend from the owner's commit, delta.md, intent.md, standing.md and the text before the json block must be unchanged, and the json block may differ only in the whitelist keys: a task's `files`, `allowTestEdits`, `testChanges` and a milestone's `mayTouch`. Each addition is a DECIDED entry (`why` starts with `DECIDED`) whose `req` is in the task's (milestone's) `covers`: `testChanges` entries, and `decided` entries `{file | mayTouch, req, why}` for added `files` and `mayTouch` globs. An added `allowTestEdits` path needs a `testChanges` entry for its file. No decided path may be protected (PROTECTED_GLOBS plus the plan's `protected`). Every other key, `spend`, `continueOnOpen`, `production`, `protected`, `baselines` and `ownerActions` among them, is protected by construction.
+New plan keys: `continueOnOpen` (bool), `spend` (none | release-pr), `production` ({patterns, env}), `protected` (globs), `baselines` ({path: lower-is-better | higher-is-better}), `ownerActions` (strings); `preflight` entries are strings or {cmd, neededBy} (neededBy: task ids, verify, release, build). A task `setup`, the plan `setup`, `tests` and `preflight` commands that match a production pattern (PROD_PATTERNS, plus `production.patterns`) are refused. Old `<spec>/R<n>` / `[I<n>]` ids are a `PLAN NOTE`, not a failure. Every `PLAN FAIL` is followed by a `NEXT: DECIDE|OPEN|RETRY|FIX ...` line.
 Notes (`PLAN NOTE`, never a failure): an existing test file (under test/, tests/, __tests__/, e2e/, or named *.test.* / *.spec.*) that references a task's file (its path or basename, `git grep` over tracked files) and is in no task's `files` or `allowTestEdits`. E2e flow specs often have no such link, so the note cannot catch every test that asserts old behaviour.
 Validates the first fenced block with info string `json factory`, delta.md and intent.md next to it
 (intent ids are list items `- outcome-1: ...` / `- constraint-1: ...`; every delta requirement line `- req-<n>: ...` cites one as `[outcome-1]`).
@@ -24,6 +25,7 @@ If the repo root has `boundary-map.yaml`, a milestone's `decision4` may not be b
 Prints `PLAN OK <n> milestones <m> tasks` (exit 0) or one `PLAN FAIL <reason>` per problem (exit 1).
 """
 import copy
+import fnmatch
 import json
 import os
 import re
@@ -36,6 +38,14 @@ REQ_ID = r"req-\d+"
 OLD_REQ = r"[a-z0-9]+(-[a-z0-9]+)*/R\d+"
 OLD_CITE = r"\[[IC]\d+\]"
 MIGRATE = "rewrite it as req-<n>, outcome-<n> or constraint-<n> by hand"
+# Built-in protected paths (bash `case` / fnmatch globs, `*` crosses `/`): a change opens an item, it is never self-approved. test-integrity.sh reads this list too.
+PROTECTED_GLOBS = ["specs/*", "changes/*/delta.md", "changes/*/intent.md", "changes/*/plan.md", ".github/*", ".factory/*"] + [
+    p for b in ("vitest.config.*", "vite.config.*", "jest.config.*", "playwright.config.*", "eslint.config.*", ".eslintrc*", "biome.json*", "knip.*", ".oxlintrc*",
+                "tsconfig*.json", "pytest.ini", "pyproject.toml", "conftest.py", "setup.cfg", "tox.ini") for p in (b, "*/" + b)]
+# Built-in production commands (case-insensitive regexes): never part of an autonomous run.
+PROD_PATTERNS = [r"--prod(?:uction)?\b", r"\bgcloud\s+run\s+deploy\b", r"\bterraform\s+apply\b", r"\bkubectl\s+apply\b", r"\bprisma\s+migrate\s+deploy\b",
+                 r"\bsupabase\s+db\s+push\b", r"\bfly\s+deploy\b", r"\bDROP\s+DATABASE\b", r"\bDATABASE_URL=\S*prod"]
+NEEDED_BY = ("verify", "release", "build")
 ID_WORD = r"\b(?:req|adr|outcome|constraint|scenario|journey|board|deferred|finding)-\d+\b"
 
 
@@ -108,7 +118,7 @@ PATH = re.compile(r"`([^`\s]+/[^`\s]*)`")
 def task_prose_errs(text, plan):
     """A task's prose bullet (starts with its id, like `**T3 ... (high effort).**`) must not name another effort or model than the task's json
     (no json effort counts as medium, no json model as sonnet), and every backticked path in its Owns/Edits/Creates/Adds sentences must be one of
-    the task's `files` or `allowTestEdits`: the scripts check the json, so a path named only in prose stops the run at `finish`, after the build.
+    the task's `files` or `allowTestEdits`: the scripts check the json, so a path named only in prose fails `finish`, after the build.
     A prose sentence that renames or removes an existing test needs a non-empty `testChanges` in the json: the test-integrity gate refuses the change mid-run otherwise."""
     errs = []
     for m in plan.get("milestones", []):
@@ -218,19 +228,67 @@ def _tasks(plan):
             for t in (m.get("tasks") or []) if isinstance(t, dict)}
 
 
+def is_protected(path, plan=None):
+    """A path the run never self-approves: the built-in list plus the plan's `protected` globs (fnmatch, `*` crosses `/`)."""
+    extra = plan.get("protected", []) if isinstance(plan, dict) and is_strs(plan.get("protected", [])) else []
+    return any(fnmatch.fnmatchcase(path, g) for g in PROTECTED_GLOBS + extra)
+
+
+def hits_protected(pattern, plan=None):
+    """True when a path or glob names a protected path, or a glob could match one: each protected glob is tried with its wildcards filled in (`*` as `x` and as the common extensions)."""
+    if is_protected(pattern, plan):
+        return True
+    if not re.search(r"[*?\[]", pattern):
+        return False
+    extra = plan.get("protected", []) if isinstance(plan, dict) and is_strs(plan.get("protected", [])) else []
+    for g in PROTECTED_GLOBS + extra:
+        for ext in ("x", "ts", "js", "json", "md", "yml", "py"):
+            sample = g.replace("*", ext, 1).replace("*", "x").replace("?", "x")
+            if fnmatch.fnmatchcase(sample, pattern):
+                return True
+    return False
+
+
+def _decided_ok(e, covers):
+    """A DECIDED entry: an object whose `why` starts with DECIDED and whose `req` is in `covers`."""
+    return isinstance(e, dict) and str(e.get("why", "")).startswith("DECIDED") and e.get("req") in (covers or [])
+
+
+def _new_decided(t, o):
+    tc = t.get("testChanges", []) if isinstance(t.get("testChanges", []), list) else []
+    return [e for e in tc if e not in o.get("testChanges", []) and isinstance(e, dict) and str(e.get("why", "")).startswith("DECIDED")]
+
+
 def strip_decided(plan, owner_plan):
-    """The revision's plan minus its DECIDED additions: new `testChanges` entries whose why starts with DECIDED, and new `allowTestEdits` paths those entries cover."""
+    """The revision's plan minus its DECIDED additions. The whitelist is `files`, `allowTestEdits`, `testChanges` (task) and `mayTouch` (milestone), nothing else is touched,
+    so every other key, new ones included, still has to equal the owner's plan. Each DECIDED entry needs a `req` in the task's (milestone's) `covers`:
+    a new `testChanges` entry, a task `decided` entry {file, req, why} for a new `files` path, a milestone `decided` entry {mayTouch, req, why} for a new glob.
+    An `allowTestEdits` path is stripped only together with a stripped `testChanges` entry for its file."""
     p = copy.deepcopy(plan)
     old = _tasks(owner_plan)
+    oldm = {m.get("id"): m for m in owner_plan.get("milestones", []) if isinstance(m, dict)}
     for m in p.get("milestones", []):
-        for t in (m.get("tasks") or []) if isinstance(m, dict) else []:
+        if not isinstance(m, dict):
+            continue
+        om = oldm.get(m.get("id"))
+        if om is not None:
+            dm = [e for e in m.get("decided", []) if e not in om.get("decided", []) and _decided_ok(e, m.get("covers")) and "mayTouch" in e] if isinstance(m.get("decided", []), list) else []
+            globs = {e["mayTouch"] for e in dm}
+            if isinstance(m.get("mayTouch"), list):
+                m["mayTouch"] = [g for g in m["mayTouch"] if g in om.get("mayTouch", []) or g not in globs]
+            if "mayTouch" not in om and m.get("mayTouch") == []:
+                m.pop("mayTouch")
+            if dm:
+                m["decided"] = [e for e in m["decided"] if not any(e is d for d in dm)]
+                if not m["decided"] and "decided" not in om:
+                    m.pop("decided")
+        for t in (m.get("tasks") or []):
             o = old.get((m.get("id"), t.get("id"))) if isinstance(t, dict) else None
             if o is None:
                 continue
-            tc = t.get("testChanges", []) if isinstance(t.get("testChanges", []), list) else []
-            decided = [e for e in tc if e not in o.get("testChanges", []) and isinstance(e, dict) and str(e.get("why", "")).startswith("DECIDED")]
+            decided = [e for e in _new_decided(t, o) if _decided_ok(e, t.get("covers"))]
             covered = {e.get("file") for e in decided}
-            keep_tc = [e for e in tc if not any(e is d for d in decided)]
+            keep_tc = [e for e in t.get("testChanges", []) if not any(e is d for d in decided)] if isinstance(t.get("testChanges", []), list) else t.get("testChanges")
             allow = t.get("allowTestEdits", []) if isinstance(t.get("allowTestEdits", []), list) else []
             keep_allow = [a for a in allow if a in o.get("allowTestEdits", []) or a not in covered]
             for key, keep in (("testChanges", keep_tc), ("allowTestEdits", keep_allow)):
@@ -238,11 +296,43 @@ def strip_decided(plan, owner_plan):
                     t[key] = keep
                 else:
                     t.pop(key, None)
+            dt = [e for e in t.get("decided", []) if e not in o.get("decided", []) and _decided_ok(e, t.get("covers")) and "file" in e] if isinstance(t.get("decided", []), list) else []
+            if dt:
+                paths = {e["file"] for e in dt}
+                t["files"] = [f for f in t.get("files", []) if f in o.get("files", []) or f not in paths]
+                t["decided"] = [e for e in t["decided"] if not any(e is d for d in dt)]
+                if not t["decided"] and "decided" not in o:
+                    t.pop("decided")
     return p
 
 
+def decided_errs(plan, owner_plan):
+    """What strip_decided cannot say on its own: a DECIDED entry without a `req` in `covers`, and a decided path that is protected."""
+    errs, old = [], _tasks(owner_plan)
+    for m in plan.get("milestones", []):
+        if not isinstance(m, dict):
+            continue
+        for t in (m.get("tasks") or []):
+            o = old.get((m.get("id"), t.get("id"))) if isinstance(t, dict) else None
+            if o is None:
+                continue
+            at = f"{m.get('id')}/{t.get('id')}"
+            news = _new_decided(t, o) + [e for e in t.get("decided", []) if e not in o.get("decided", [])] if isinstance(t.get("decided", []), list) else _new_decided(t, o)
+            for e in news:
+                if not _decided_ok(e, t.get("covers")):
+                    errs.append(f"{at} DECIDED entry for {e.get('file') if isinstance(e, dict) else e!r} needs a `req` that is in the task's covers and a `why` starting with DECIDED")
+                elif isinstance(e, dict) and hits_protected(str(e.get("file", "")), plan):
+                    errs.append(f"{at} DECIDED entry names the protected path {e['file']}: it is never self-approved, open an item for the owner")
+        for e in (m.get("decided", []) if isinstance(m.get("decided", []), list) else []):
+            if isinstance(e, dict) and "mayTouch" in e and not _decided_ok(e, m.get("covers")):
+                errs.append(f"{m.get('id')} DECIDED mayTouch entry needs a `req` in the milestone's covers and a `why` starting with DECIDED")
+            elif isinstance(e, dict) and "mayTouch" in e and hits_protected(str(e["mayTouch"]), plan):
+                errs.append(f"{m.get('id')} DECIDED mayTouch entry {e['mayTouch']} could reach a protected path: it is never self-approved, open an item for the owner")
+    return errs
+
+
 def owner_errs(plan_path, sha, owner):
-    """A coordinator's self-approved revision <sha> of the plan the owner approved at <owner>: the only change is DECIDED test entries."""
+    """A coordinator's self-approved revision <sha> of the plan the owner approved at <owner>: the only change is DECIDED entries in the whitelist keys."""
     d = os.path.dirname(os.path.abspath(plan_path))
     for c in (owner, sha):
         if subprocess.run(["git", "-C", d, "rev-parse", "--verify", "--quiet", f"{c}^{{commit}}"], capture_output=True).returncode:
@@ -260,8 +350,10 @@ def owner_errs(plan_path, sha, owner):
         bt, bn = block_match(then), block_match(now)
         if then[:bt.start()] != now[:bn.start()]:
             errs.append(f"the text before the json block changed between {owner} and {sha}: owner approves a new revision")
-        if strip_decided(json.loads(bn.group(1)), json.loads(bt.group(1))) != json.loads(bt.group(1)):
-            errs.append(f"revision {sha} changes more than DECIDED test entries (added allowTestEdits paths and testChanges whose why starts with DECIDED): owner approves a new revision")
+        pt, pn = json.loads(bt.group(1)), json.loads(bn.group(1))
+        errs += decided_errs(pn, pt)
+        if strip_decided(pn, pt) != pt:
+            errs.append(f"revision {sha} changes more than DECIDED test entries (added files, mayTouch, allowTestEdits paths and testChanges, each with a req in covers and a why starting with DECIDED): owner approves a new revision")
     except ValueError as e:
         errs.append(str(e))
     return errs
@@ -272,6 +364,11 @@ def ready_prefix(plan):
     ms = plan.get("milestones", [])
     n = next((i for i, m in enumerate(ms) if not m.get("tasks")), len(ms))
     return ms[:n], ms[n:]
+
+
+def briefed(plan):
+    """The milestones a `--all` run briefs: with `continueOnOpen`, every detailed one (the untasked wait as `plan-next` items); else the ready prefix."""
+    return [m for m in plan.get("milestones", []) if m.get("tasks")] if plan.get("continueOnOpen") else ready_prefix(plan)[0]
 
 
 def untasked(plan):
@@ -288,9 +385,11 @@ def next_line(plan):
 def ready_errs(plan):
     """What `--all` needs on top: the first milestone detailed (the later ones wait, see ready_prefix), and a hold only with `integration` (each held milestone is merged into it)."""
     ms = plan.get("milestones", [])
-    errs = [f"{ms[0].get('id')} has no tasks: nothing is ready, detail it in plan.md and get the plan revision approved first"] if ms and not ms[0].get("tasks") else []
+    errs = [f"{ms[0].get('id')} has no tasks: nothing is ready, detail it in plan.md and get the plan revision approved first"] if ms and not ms[0].get("tasks") and not plan.get("continueOnOpen") else []
     if plan.get("hold") and not plan.get("integration") and ms:
         errs.append(f"--all cannot run with a hold and no `integration`: {ms[0].get('id')} stops at the hold and is not merged, so the next milestone has nothing to build on. Set `integration` or drop the hold")
+    if plan.get("merge") == "owner" and not plan.get("integration") and ms:
+        errs.append("--all cannot run with `merge: owner` and no `integration`: the owner merges each milestone before the next can start. Set `integration`")
     return errs
 
 
@@ -306,8 +405,10 @@ def validate(plan_path, approved=None, every=False, owner=None):
     if errs:
         return errs, 0, 0, notes
     errs, nm, nt = check(plan, plan_path)
-    errs += guards_errs(plan, plan_path, notes)
-    related_notes(plan, plan_path, notes)
+    errs += production_errs(plan)
+    errs += guards_errs(plan, plan_path, notes, owner_plan(plan_path, owner))
+    if not approved:  # an approval-time note: a run's script calls (always with --approved) never pay for it
+        related_notes(plan, plan_path, notes)
     missing = [f"{m.get('id')} has tasks but no decision4 level: add undo, repair, migrate or answer" for m in plan.get("milestones", [])
                if isinstance(m, dict) and m.get("tasks") and "decision4" not in m]
     if approved:  # a plan approved before the level was required keeps passing
@@ -338,7 +439,8 @@ def validate(plan_path, approved=None, every=False, owner=None):
                 errs += owner_errs(plan_path, approved, owner)
         except ValueError as e:
             errs.append(str(e))
-    return errs, nm, nt, notes
+    fyi = [e for e in errs if MIGRATE in e]  # migration rules are FYI: the old id form is listed, never a stop
+    return [e for e in errs if e not in fyi], nm, nt, notes + fyi
 
 
 def is_strs(v):
@@ -358,9 +460,26 @@ def test_changes_errs(t, where):
         if not isinstance(e, dict):
             errs.append(f"{w} must be an object")
             continue
-        errs += [f"{w} has unknown key {k}" for k in sorted(set(e) - {"file", "block", "to", "remove", "why"})]
+        errs += [f"{w} has unknown key {k}" for k in sorted(set(e) - {"file", "block", "to", "remove", "why", "req", "removed", "deleteFile", "jsonKey"})]
         if e.get("file") not in allow:
             errs.append(f"{w} file {e.get('file')!r} is not in the task's allowTestEdits")
+        if "req" in e and not filled(e["req"]):
+            errs.append(f"{w} req must be a non-empty string")
+        if "deleteFile" in e or "jsonKey" in e:  # a whole file or one JSON key goes: the cases it held are named, each needs a replacement in the same task
+            form = "deleteFile" if "deleteFile" in e else "jsonKey"
+            if ("deleteFile" in e) == ("jsonKey" in e) or {"block", "to"} & set(e):
+                errs.append(f"{w} is exactly one of {{file, deleteFile: true, removed, why}} and {{file, jsonKey, remove: true, removed, why}}")
+            elif form == "deleteFile" and (e["deleteFile"] is not True or "remove" in e):
+                errs.append(f"{w} deleteFile must be true")
+            elif form == "jsonKey" and (not filled(e["jsonKey"]) or e.get("remove") is not True):
+                errs.append(f"{w} jsonKey needs a key path and remove: true")
+            if not (is_strs(e.get("removed")) and e["removed"] and all(x.strip() for x in e["removed"])):
+                errs.append(f"{w} removed must list the test cases that go, each with a replacement in the same task")
+            if not filled(e.get("why")):
+                errs.append(f"{w} why must be a non-empty string")
+            continue
+        if "removed" in e:
+            errs.append(f"{w} removed belongs to deleteFile and jsonKey entries")
         for k in ("block", "why"):
             if not (isinstance(e.get(k), str) and e[k].strip()):
                 errs.append(f"{w} {k} must be a non-empty string")
@@ -410,7 +529,15 @@ def covers(declared, f):
     return any(f == o or (o.endswith("/") and f.startswith(o)) for o in declared)
 
 
-def guards_errs(plan, plan_path, notes):
+def owner_plan(plan_path, owner):
+    """The plan the owner approved at <owner>, or None: guards count what the owner's tasks own, never a file a revision added to its own `files`."""
+    try:
+        return json.loads(block_text(at_sha(plan_path, owner))) if owner else None
+    except (ValueError, TypeError):
+        return None
+
+
+def guards_errs(plan, plan_path, notes, owned_by=None):
     """A milestone's `guards` are regexes for how the guarded data is read, e.g. `(from|join)\\(comments\\b`.
     One `git grep -l -P` per guard (PCRE, so `\\b` works on macOS and Linux) (tracked and untracked, gitignore respected, minus the change folder and
     `.factory/`). A source file it finds must be a task `files` or `allowTestEdits` path of this or an earlier
@@ -440,10 +567,13 @@ def guards_errs(plan, plan_path, notes):
     if folder.startswith(".."):
         return [f"guards: the plan folder {folder} is outside the repo"]
     skip = [":(exclude).factory", f":(exclude){folder}"]
-    owned, declared = set(), set()
+    declared = set()
+    owner_ms = [x for x in (owned_by or plan).get("milestones", []) if isinstance(x, dict)]  # ownership: the owner plan's tasks
     for m in plan["milestones"]:
-        for t in m.get("tasks", []):
-            owned |= set(t.get("files", [])) | set(t.get("allowTestEdits", []))
+        owned = set()  # a reader counts as covered only when a task of this milestone or an earlier one owns it: a later milestone's task is not evidence
+        for x in owner_ms[:[y.get("id") for y in owner_ms].index(m.get("id")) + 1 if m.get("id") in [y.get("id") for y in owner_ms] else len(owner_ms)]:
+            for t in x.get("tasks") or []:
+                owned |= set(t.get("files", [])) | set(t.get("allowTestEdits", []))
         for s in m.get("surface") or []:
             if isinstance(s, dict) and filled(s.get("exposure")) and filled(s.get("safe")):
                 declared.add(s["exposure"].strip())
@@ -466,8 +596,9 @@ def guards_errs(plan, plan_path, notes):
 
 
 def related_notes(plan, plan_path, notes):
-    """Notes only: existing tracked test files that name a task's file (its path without extension, or its basename; `index`-like names use the last two segments) and are in no task's
-    `files` or `allowTestEdits`. They may assert the old behaviour a requirement changes. Needs the plan inside a git repo; a glob or directory in `files` is skipped."""
+    """Notes only (an approval-time check): existing tracked test files that name a task's file (its path without extension, or its basename; `index`-like names use the last two segments)
+    and are in no task's `files` or `allowTestEdits`. They may assert the old behaviour a requirement changes. Needs the plan inside a git repo; a glob or directory in `files` is skipped.
+    One `git grep -l -w -F` with an `-e` per needle finds the candidate test files; each candidate is then read once and matched against the needles in Python."""
     d = os.path.dirname(os.path.abspath(plan_path))
     top = subprocess.run(["git", "-C", d, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
     if top.returncode:
@@ -481,7 +612,7 @@ def related_notes(plan, plan_path, notes):
     for m in plan.get("milestones", []):
         for t in m.get("tasks") or []:
             owned |= set(t.get("files", [])) | set(t.get("allowTestEdits", []))
-    seen = set()
+    wanted = []  # (milestone, task, file, needle) in plan order
     for m in plan.get("milestones", []):
         for t in m.get("tasks") or []:
             for f in t.get("files", []):
@@ -489,13 +620,28 @@ def related_notes(plan, plan_path, notes):
                     continue
                 segs = f.rsplit(".", 1)[0].split("/")
                 needle = "/".join(segs[-2:]) if segs[-1] in ("index", "main", "mod", "__init__") else segs[-1]
-                if len(needle) < 3:
-                    continue
-                p = subprocess.run(["git", "-C", root, "grep", "-l", "-w", "-F", "-e", needle, "--", ".", *skip], capture_output=True, text=True)
-                for g in p.stdout.split("\n"):
-                    if g and is_test_path(g) and not covers(owned, g) and (g, f) not in seen:
-                        seen.add((g, f))
-                        notes.append(f"{m.get('id')}/{t.get('id')} {f}: existing test {g} references it and no task owns it; if it asserts behaviour a requirement changes, add it to allowTestEdits with a testChanges entry, else say in the plan that it is kept")
+                if len(needle) >= 3:
+                    wanted.append((m, t, f, needle))
+    if not wanted:
+        return
+    needles = sorted({w[3] for w in wanted})
+    args = ["git", "-C", root, "grep", "-l", "-w", "-F"] + [x for n in needles for x in ("-e", n)] + ["--", ".", *skip]
+    hit = [g for g in subprocess.run(args, capture_output=True, text=True).stdout.split("\n") if g and is_test_path(g) and not covers(owned, g)]
+    found = {}  # needle -> the candidate test files that contain it as a word
+    for g in sorted(hit):
+        try:
+            text = open(os.path.join(root, g), encoding="utf-8", errors="ignore").read()
+        except OSError:
+            continue
+        for n in needles:
+            if re.search(r"(?<!\w)" + re.escape(n) + r"(?!\w)", text):
+                found.setdefault(n, []).append(g)
+    seen = set()
+    for m, t, f, needle in wanted:
+        for g in found.get(needle, []):
+            if (g, f) not in seen:
+                seen.add((g, f))
+                notes.append(f"{m.get('id')}/{t.get('id')} {f}: existing test {g} references it and no task owns it; if it asserts behaviour a requirement changes, add it to allowTestEdits with a testChanges entry, else say in the plan that it is kept")
 
 
 def may_touch_errs(m, mid):
@@ -746,6 +892,56 @@ def ux_errs(plan, plan_path):
     return errs
 
 
+def preflight_errs(plan):
+    """`preflight` entries are a command string, or {cmd, neededBy}: the commands (and tasks, verify, release, build) that wait while the entry fails."""
+    if "preflight" not in plan:
+        return []
+    pf = plan["preflight"]
+    if not isinstance(pf, list):
+        return ["preflight must be a list of non-empty strings"]
+    errs = []
+    for i, e in enumerate(pf):
+        if isinstance(e, str):
+            if not e.strip():
+                errs.append(f"preflight must be a list of non-empty strings (or {{cmd, neededBy}}): entry {i} is empty")
+        elif isinstance(e, dict) and set(e) <= {"cmd", "neededBy"} and filled(e.get("cmd")):
+            nb = e.get("neededBy", ["build"])
+            if not (is_strs(nb) and nb and all(re.fullmatch(TASK_ID, x) or x in NEEDED_BY for x in nb)):
+                errs.append(f"preflight[{i}] neededBy must be a list of task ids (T<n>), verify, release or build")
+        else:
+            errs.append(f"preflight must be a list of non-empty strings (or {{cmd, neededBy}} with a cmd): entry {i} is not")
+    return errs
+
+
+def preflight_cmds(plan):
+    return [e if isinstance(e, str) else e.get("cmd") for e in plan.get("preflight", []) if isinstance(e, str) or isinstance(e, dict)]
+
+
+def production_errs(plan):
+    """Refuse the commands an autonomous run must not contain: a task or plan `setup`, the plan's `tests` commands and `preflight` commands that match a production pattern."""
+    pats = list(PROD_PATTERNS)
+    pr = plan.get("production")
+    if isinstance(pr, dict) and is_strs(pr.get("patterns", [])):
+        for x in pr.get("patterns", []):
+            try:
+                re.compile(x)
+                pats.append(x)
+            except re.error:
+                pass
+    cmds = [("setup", plan.get("setup"))] + [(f"{m.get('id')}/{t.get('id')} {k}", t.get(k)) for m in plan.get("milestones", []) if isinstance(m, dict)
+                                              for t in (m.get("tasks") or []) if isinstance(t, dict) for k in ("setup", "check")]
+    tests = plan.get("tests") if isinstance(plan.get("tests"), dict) else {}
+    cmds += [("tests.related", tests.get("related")), ("tests.unit", tests.get("unit"))]
+    cmds += [(f"tests.{k}[{i}]", e.get(f)) for k, f in (("triggers", "run"), ("suites", "cmd")) for i, e in enumerate(tests.get(k) or []) if isinstance(e, dict)]
+    cmds += [(f"preflight[{i}]", c) for i, c in enumerate(preflight_cmds(plan))]
+    errs = []
+    for w, c in cmds:
+        hit = next((m for p in pats if isinstance(c, str) and (m := re.search(p, c, re.I))), None)
+        if hit:
+            errs.append(f"{w} runs a production act ({hit.group(0)}): a run never deploys, migrates or deletes in production, name it in ownerActions for the owner")
+    return errs
+
+
 def keys_errs(plan, plan_path="plan.md"):
     errs = []
     if "uxChecks" in plan:
@@ -759,10 +955,33 @@ def keys_errs(plan, plan_path="plan.md"):
     for k in ("hold", "setup"):
         if k in plan and (not isinstance(plan[k], str) or not plan[k].strip()):
             errs.append(f"{k} must be a non-empty string")
-    if "preflight" in plan and not (is_strs(plan["preflight"]) and all(x.strip() for x in plan["preflight"])):
-        errs.append("preflight must be a list of non-empty strings")
-    if "deployOnMerge" in plan and not isinstance(plan["deployOnMerge"], bool):
-        errs.append("deployOnMerge must be true or false")
+    errs += preflight_errs(plan)
+    for k in ("deployOnMerge", "continueOnOpen"):
+        if k in plan and not isinstance(plan[k], bool):
+            errs.append(f"{k} must be true or false")
+    if "spend" in plan and plan["spend"] not in ("none", "release-pr"):
+        errs.append('spend must be "none" or "release-pr"')
+    for k in ("protected", "ownerActions"):
+        if k in plan and not (is_strs(plan[k]) and all(x.strip() for x in plan[k])):
+            errs.append(f"{k} must be a list of non-empty strings")
+    if "ownerDone" in plan:  # the owner's answer to an owner-action or billing item: valid only in a plan revision the owner approves
+        od = plan["ownerDone"]
+        if not (isinstance(od, list) and all(isinstance(e, dict) and set(e) <= {"item", "what"} and filled(e.get("item")) and filled(e.get("what")) for e in od)):
+            errs.append('ownerDone must be a list of {"item": "<item id or action text>", "what": "<what the owner did>"}')
+    if "baselines" in plan:
+        b = plan["baselines"]
+        if not (isinstance(b, dict) and all(filled(p) and v in ("lower-is-better", "higher-is-better") for p, v in b.items())):
+            errs.append('baselines must map a path to "lower-is-better" or "higher-is-better"')
+    if "production" in plan:
+        pr = plan["production"]
+        if not (isinstance(pr, dict) and set(pr) <= {"patterns", "env"} and all(is_strs(pr.get(k, [])) and all(x.strip() for x in pr.get(k, [])) for k in ("patterns", "env"))):
+            errs.append("production must be {patterns: [regexes], env: [variable names]}")
+        else:
+            for x in pr.get("patterns", []):
+                try:
+                    re.compile(x)
+                except re.error as e:
+                    errs.append(f"production pattern {x} is not a valid regex: {e}")
     if "kind" in plan:
         ms = plan.get("milestones", [])
         if plan["kind"] not in ("bug", "feature"):
@@ -866,6 +1085,13 @@ def rule_errs(m, mid):
     return errs
 
 
+def next_step(err, plan_path):
+    """The one next step for a refusal (D8): OPEN when only the owner can approve it, FIX <command> when the plan or its files need editing. DECIDE and RETRY come from the scripts that record them."""
+    if "owner approves a new revision" in err or "protected path" in err or "does not descend from the owner" in err:
+        return f"OPEN record an open item for the owner (task-step.py open): {err[:80]}"
+    return f"FIX edit the plan or file named above, then run: python3 check-plan.py {plan_path}"
+
+
 def main():
     args = sys.argv[1:]
     every = "--all" in args
@@ -877,12 +1103,14 @@ def main():
     approved, owner = vals.get("--approved"), vals.get("--owner")
     if len(args) != 1 or (owner and not approved):
         print("usage: check-plan.py <plan.md> [--all] [--approved <sha> [--owner <sha>]]", file=sys.stderr)
+        print("NEXT: FIX run check-plan.py with the plan path and, for a decided revision, --approved <revision> --owner <owner sha>", file=sys.stderr)
         return 2
     errs, nm, nt, notes = validate(args[0], approved, every, owner)
     for n in notes:
         print(f"PLAN NOTE {n}")
     for e in errs:
         print(f"PLAN FAIL {e}")
+        print(f"NEXT: {next_step(e, args[0])}")
     if not errs:
         print(f"PLAN OK {nm} milestones {nt} tasks")
         if every and (nxt := next_line(load(args[0]))):

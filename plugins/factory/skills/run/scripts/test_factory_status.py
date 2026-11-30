@@ -390,3 +390,42 @@ def test_bundled_copies_in_the_mod_are_identical():
     for name in ("factory-status.py", "factory-board.py"):
         bundled = HERE.parents[3] / "factory-status" / "bin" / name
         assert bundled.read_bytes() == (HERE / name).read_bytes(), f"cp plugins/factory/skills/run/scripts/{name} plugins/factory-status/bin/"
+
+
+# ---- 0.15.0: the ledger ref is read first; open items are needs by kind ----
+
+def _ledger(repo, *recs):
+    spec_ = importlib.util.spec_from_file_location("ledger", HERE / "ledger.py")
+    led = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(led)
+    for r in recs:
+        led.add(repo, SLUG, r)
+
+
+def test_open_ledger_items_are_needs_by_kind_and_resolved_ones_are_not(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path, log=f"approved: {SHA}\n### 2026-11-28 M1\nPARKED M1: old log line. Options: 1 a 2 b\n")
+    _ledger(repo, {"t": "open", "id": "credential-1", "kind": "credential", "options": ["Provide it", "Drop it"], "what": "gcloud auth fails", "M": "M1"},
+            {"t": "open", "id": "owner-action-2", "kind": "owner-action", "options": ["Run it"], "what": "deploy to production"},
+            {"t": "open", "id": "paid-3", "kind": "paid", "options": ["Raise spend"], "what": "a push starts paid CI"},
+            {"t": "resolve", "id": "paid-3", "evidence": "spend raised"})
+    card, _ = card_of(tmp_path, monkeypatch, repo)
+    kinds = [n["kind"] for n in card["needsAll"]]
+    assert kinds.count("credential") == 1 and kinds.count("owner-action") == 1 and "paid" not in kinds
+    assert "parked" not in kinds  # the ledger replaces the log lines it covers
+    cred = next(n for n in card["needsAll"] if n["kind"] == "credential")
+    assert "gcloud auth fails" in cred["text"] and "Provide it | Drop it" in cred["text"] and cred["milestone"] == "M1" and cred["cmd"].startswith("/factory:run")
+    assert card["column"] == "needs-you" and [i["id"] for i in card["items"]] == ["credential-1", "owner-action-2"]
+    assert card["run"]["lastEndState"] == "PARKED"
+
+
+def test_without_a_ledger_the_log_lines_still_drive_the_needs(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path, log=f"approved: {SHA}\n### 2026-11-28 M1\nPARKED M1: old log line. Options: 1 a 2 b\n")
+    card, _ = card_of(tmp_path, monkeypatch, repo)
+    assert "parked" in [n["kind"] for n in card["needsAll"]] and card["items"] == []
+
+
+def test_a_release_merge_in_the_ledger_ends_shipped(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path)
+    _ledger(repo, {"t": "merged", "kind": "release", "pr": 3, "mergeSha": "b" * 40})
+    card, _ = card_of(tmp_path, monkeypatch, repo)
+    assert card["run"]["lastEndState"] == "SHIPPED" and card["items"] == []

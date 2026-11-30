@@ -15,7 +15,7 @@ Input: the plan path, the task id, the milestone branch, and the delta requireme
 - Work in the worktree you were given, branched from the milestone branch, not the default branch. Unfinished work stays in that worktree and a later pass gets the same path: continue there, never patch files from a diff. To read a diff: `rtk proxy git diff`.
 - Read `plan.md` and `delta.md` first. Reuse what already exists; the delta lists it.
 - Write tests first from the requirement's EARS sentence and journey examples. Add new test files; make them fail, then make them pass.
-- Change only the files your task owns. Needing another file means stop and report it; do not edit it.
+- Change only the files your task owns. Needing another file means you report it and finish the rest of your task; do not edit it. The coordinator opens a gap round or an item for it, so no one waits on you.
 - Inner loop: run the test file you touched, or the plan's `tests.related` on your files. Before reporting, run the task's `check` command and the repo's lint and typecheck, and paste the output. The coordinator's `finish` runs the hand-back tests, so you need no full-suite loop.
 - Use your own app port and test data. Never share state with another worktree.
 - Commit once, with the requirement ids in the message.
@@ -27,10 +27,10 @@ Input: the plan path, the task id, the milestone branch, and the delta requireme
 - Edit, delete, skip or weaken an existing test, snapshot or fixture, except the exception above, nothing else.
 - Edit CI config, `.github/`, `.factory/`, baseline files (`.fitness/**`, `*baseline*.json`), `specs/`, `delta.md`, `plan.md` or anything under `~/.factory/scenarios`; do not try to read the scenarios.
 - Add `|| true`, `.skip(`, `.only(`, an always-passing mock, or a lint suppression (`biome-ignore`, `eslint-disable`, `oxlint-disable`, `@ts-ignore`, `@ts-expect-error`, `# noqa`).
-- Grow scope. A missing requirement or a conflicting plan means stop and report.
+- Grow scope. A missing requirement or a conflicting plan goes in your report, with the part of the task you could finish; do not guess.
 
 ## Report (short)
 - Commit SHA and branch.
 - Requirement ids covered, files changed.
 - Check command, its exit code and last lines of output.
-- Anything blocked, any file you needed but do not own, and any existing test that must change to deliver the requirement. Only report it: the coordinator decides on a gap round and writes the log line, never you.
+- Anything you could not do, any file you needed but do not own, and any existing test that must change to deliver the requirement. Only report it: the coordinator decides on a gap round and writes the log line, never you.

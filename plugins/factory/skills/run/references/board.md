@@ -5,13 +5,13 @@
 ## What the board shows
 - **Overview (`/`):** "Needs you" first, longest waiting first: kind chip, change title (link to its project page, anchored at the milestone), age, text, where to paste, the exact command with a Copy button. Below, one row per project (most urgent first) with columns Intent, Plan, Ready, Building, Done: counts, at most two change cards per cell and "n more", a dash when empty. On a phone, one card per project.
 - **Project page (`/p/<project>/`, `/p/<project>/<slug>`, `/p/<project>/done`):** all needs of the project, a tab per change in stage order (Done collapsed as "Done (n)"), then the selected change (default: the first that needs you, else a building one, else the newest). A building change shows a summary sentence, a strip of milestones, the intent, a "Now" block (failures, question, verifier, tasks, covers, branch), all milestones grouped by layer with filter and expand/collapse, and an aside with Questions, Failures (newest first) and Run (state, last activity, last end state, log lines). Plan, ready, intent and done changes have their own short views. Unknown projects or changes give a 404 page.
-- **Stage:** `intent` (an idea with outcomes, no plan), `plan` (written, no `approved: <sha>`), `ready` (approved, nothing started), `building` (any milestone started or running, including blocked and held), `done` (every milestone SHIPPED or HOLD-MERGED). `column` is kept: needs-you, building, ready, backlog, done.
-- **Needs you** kinds: `approve-plan`, `blocked` (last entry of a milestone is BLOCKED), `parked` (a `PARKED` line), `carried` (a `CARRIED` line with no `RESOLVED` after it), `hold-review` (HOLD), `gallery`, `release-pr` (a PR waits for your merge), `question` (an unanswered `QUESTION`, or a `[NEEDS CLARIFICATION: ...]` in delta.md, on a milestone that is not shipped). Each carries the command to paste: `/factory:run <slug>` for approve-plan, blocked and question; `gh browse --branch <branch>` for hold-review (`git log -1 <sha>` when the repo has no GitHub remote); `gh pr view <url> --web` for gallery and release-pr.
+- **Stage:** `intent` (an idea with outcomes, no plan), `plan` (written, no `approved: <sha>`), `ready` (approved, nothing started), `building` (any milestone started or running), `done` (every milestone shipped). `column` is kept: needs-you, building, ready, backlog, done.
+- **Needs you** kinds: `approve-plan`, every ledger item kind (see Log lines the board reads), `release-pr` (a PR waits for your merge), `gallery`, `question` (an unanswered `QUESTION`, or a `[NEEDS CLARIFICATION: ...]` in delta.md, on a milestone that is not shipped), and for older runs `blocked`, `parked`, `carried` and `hold-review`. Each carries the command to paste: `/factory:run <slug>` for approve-plan, items and question; `gh pr view <url> --web` for gallery and release-pr; for an older hold, `gh browse --branch <branch>` (`git log -1 <sha>` when the repo has no GitHub remote).
 - **Honesty:** nothing is invented. A missing value is null in the JSON and the page says "no result recorded" or "not run yet".
 - Read only (GET), bound to `127.0.0.1`, Host header checked, refreshes every 15 seconds. A macOS notification fires once for each new needs item (keyed by project, change, kind and milestone).
 
 ## Log lines the board reads
-The coordinator writes these to the plan's progress log, one per line, in addition to the free-text entries (also in `templates/kickoff.md` and `references/goal-briefing.md`):
+The ledger is read first: `git show refs/factory/<slug>/ledger:ledger.jsonl`, written only by `task-step.py`. Every open item is a need whose `kind` is the item's kind (`requirement`, `security`, `suite`, `credential`, `paid`, `billing`, `owner-action`, `plan-next`, `spec`, `spec-conflict`, `release`, `verify`, `ci`, `builder`, `setup`, `ux`, `other`), with its plain text and options, and the command `/factory:run <slug>`; `lastEndState` is `PARKED` when items are open and nothing is building, `SHIPPED` after a release merge or final handoff. For a change with a ledger the log lines below that the ledger replaces (`PARKED`, `CARRIED`, `RESOLVED`, a BLOCKED or HOLD state) are ignored. A change without a ledger (an older run) keeps being read from the progress log, one line per format, each once:
 ```
 QUESTION <M> <id>: <text>            owner question raised in the run; id q1, q2, ...
 ANSWERED <M> <id>: <answer>          closes that question
@@ -48,13 +48,13 @@ It copies both scripts to `~/.factory/bin/`, writes `~/Library/LaunchAgents/dev.
    "needs": need | null,  "needsAll": [need],
    "questions": [{"id", "milestone", "text", "source": "log"|"delta.md", "open", "at"}],
    "failures": [{"milestone", "text", "sha", "at", "kind": "verify"|"error", "reqs"}],
-   "run": {"state": "running"|"stopped"|"idle", "lastActivity", "lastEndState": "SHIPPED"|"HOLD"|"BLOCKED"|"INCOMPLETE"|null, "worktree", "logLines": [str]},
+   "run": {"state": "running"|"stopped"|"idle", "lastActivity", "lastEndState": "SHIPPED"|"PARKED"|"INCOMPLETE"|"HOLD"|"BLOCKED"|null, "worktree", "logLines": [str]},
    "prs": [{"number", "url", "title", "state"}] }]}]}
 need = {"kind", "text", "cmd", "where", "since", "milestone"}
 ```
-- `stage`: intent, plan, ready, building, done. `column`: needs-you, building, ready, backlog, done. `current` is set for building cards and for blocked or hold cards.
+- `stage`: intent, plan, ready, building, done. `column`: needs-you, building, ready, backlog, done. `current` is set for building cards and for cards that need you. `items` lists the ledger's open items: `{id, kind, milestone, what, options}`.
 - `needs` is the first item of `needsAll` (null when empty). `where` is a plain sentence, `cmd` the exact command, `since` an iso time or null.
-- Milestone `state`: pending, building, incomplete, blocked, hold, merged, shipped. Task `state`: pending, building, done, failed; a failed gap round shows as a task `<M>-gap<n>` after the planned tasks. PR `state`: open, draft.
+- Milestone `state`: pending, building, incomplete, blocked, hold, merged, shipped (the last four from 0.14.0 logs). Task `state`: pending, building, done, failed; a failed gap round shows as a task `<M>-gap<n>` after the planned tasks. PR `state`: open, draft.
 - Titles come from the plan prose (`### M1 <layer>: <title>` headings, `**T1:** <title>.` bullets), `model` and `effort` from the plan's json; absent means null.
 - Times: a log time with a clock is read as local time and written in UTC (`...Z`); a bare date stays `YYYY-MM-DD`.
 - A malformed plan or state file adds a line to `warnings` and the run goes on.
@@ -62,5 +62,5 @@ need = {"kind", "text", "cmd", "where", "since", "milestone"}
 `factory-status.py --repo DIR --line` prints `M3a (4/20) · T2/6 building · gap 0/3 · 38m` for the run in that repo (a worktree is fine), and nothing when none runs.
 
 ## Limits
-- The progress log is free text. The reader takes each entry's first milestone id and last SHIPPED, HOLD, BLOCKED or INCOMPLETE word; keep one milestone per entry.
+- The progress log is free text. For a run without a ledger the reader takes each entry's first milestone id and last SHIPPED, HOLD, BLOCKED or INCOMPLETE word (the end states of 0.14.0 runs); keep one milestone per entry. A 0.15.0 run's state comes from the ledger.
 - Not derived: whether the approved revision still matches the files (`check-plan.py --approved`), a PR that is already merged, deploy state. Without `gh`, release PRs are not seen.

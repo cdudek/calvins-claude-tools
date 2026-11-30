@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: test-integrity.sh <repo-or-worktree> <base-ref> [plan.md [--task <id> | --milestone <id>] [--approved <sha>] [--pin <sha>] [--target <sha>] [--checked <sha>[,<sha>...]]]
+# Usage: test-integrity.sh <repo-or-worktree> <base-ref> [plan.md [--task <id> | --milestone <id>] [--approved <sha> [--owner <sha>]] [--pin <sha>] [--target <sha>] [--checked <sha>[,<sha>...]]]
 # Compares <base-ref>...HEAD of <repo-or-worktree>. Prints one `INTEGRITY FAIL <reason>` per
 # violation (exit 1) or `INTEGRITY OK` (exit 0). plan.md is a path inside the repo, relative to its root
 # (changes/<slug>/plan.md) or an absolute path in any worktree of it, read at --approved when given
@@ -11,6 +11,13 @@
 # --milestone <M> (all rounds), and are the whole scope of --task <M>-gap<n> (round n; <M>-gap is round 1), but only for paths matching the approved
 # milestone's mayTouch and gapRounds, both read from the plan at --approved (a gap task requires it; an invalid gapRounds fails); rounds are numbered 1..n once each (a line without round= is round 1), at most the milestone's gapRounds (default 3), then self-granted rounds with a `DECIDED <M> gap-round-<n>:` line, 5 in all.
 #
+# --owner <sha> (with --approved): <approved> is the coordinator's decided revision and <sha> the owner's approved commit. The revision only supplies the plan JSON; every call validates it
+# against the owner (check-plan.py --approved <rev> --owner <sha>), and the approved-content exemption covers only paths changed by <base>...<sha> that the target has not changed since.
+# A `.factory/<file>` whose content is exactly a version the machine's plugin ships (the hash manifest under $HOME/.factory/manifest.json, written by the SessionStart hook) is not a protected change.
+# Protected paths (the PROTECTED_GLOBS of check-plan.py, the plan's `protected` globs, the `scripts` key of package.json) are never self-approved: a change prints a FAIL with `NEXT: OPEN`.
+# Baselines the plan declares (`baselines`: {path: lower-is-better | higher-is-better}) may change only when no entry gets worse, or by a path-only rename with identical content.
+# Every FAIL line is followed by `NEXT: DECIDE|OPEN|FIX ...`: DECIDE what the coordinator may settle (test edits, scope), OPEN what only the owner approves, FIX what the builder repairs.
+#
 # Test blocks an approved requirement renames or makes obsolete: a task's `testChanges` (read from the plan at --approved only, for files in its allowTestEdits) maps an old block name to a new one, or lets one block go; the counts are then compared as usual.
 #
 # Threat model. Guards against: a builder agent that, by mistake or to make a check go green, edits or deletes an existing test, skips one,
@@ -20,45 +27,55 @@
 # cover those. A review of this script judges it against this model (references/review-policy.md, "Reviewing a check").
 set -euo pipefail
 
-U="usage: test-integrity.sh <repo-or-worktree> <base-ref> [plan.md [--task <id> | --milestone <id>] [--approved <sha>] [--pin <sha>] [--target <sha>] [--checked <sha>[,<sha>...]]]"
+U="usage: test-integrity.sh <repo-or-worktree> <base-ref> [plan.md [--task <id> | --milestone <id>] [--approved <sha> [--owner <sha>]] [--pin <sha>] [--target <sha>] [--checked <sha>[,<sha>...]]]"
+usage() { echo "$U" >&2; echo "NEXT: FIX run it again with the arguments its header lists" >&2; exit 2; }
+[ "$#" -ge 2 ] || usage
 repo="${1:?$U}"
 base="${2:?$U}"
 plan="${3:-}"
 if [ "$#" -ge 3 ]; then shift 3; else shift "$#"; fi
-task="" ms="" approved="" pin="" target="" checked=""
+task="" ms="" approved="" owner="" pin="" target="" checked=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --task) task="${2:?$U}" ;;
     --milestone) ms="${2:?$U}" ;;
     --approved) approved="${2:?$U}" ;;
+    --owner) owner="${2:?$U}" ;;
     --pin) pin="${2:?$U}" ;;
     --target) target="${2:?$U}" ;;
     --checked) checked="${2:?$U}" ;;
-    *) echo "$U" >&2; exit 2 ;;
+    *) usage ;;
   esac
   shift 2
 done
 mode=""
 [ -n "$task" ] && mode=task
 [ -n "$ms" ] && mode=milestone
-if [ -n "$mode" ] && [ -z "$plan" ]; then echo "$U" >&2; exit 2; fi
-if [ "$mode" = milestone ] && [ -z "$approved" ]; then echo "--milestone requires --approved" >&2; echo "$U" >&2; exit 2; fi
-if [[ "$task" =~ ^M[0-9]+[a-z]?-gap[1-9]?[0-9]*$ ]] && [ -z "$approved" ]; then echo "--task $task requires --approved" >&2; echo "$U" >&2; exit 2; fi
+if [ -n "$mode" ] && [ -z "$plan" ]; then usage; fi
+if [ -n "$owner" ] && [ -z "$approved" ]; then echo "--owner requires --approved" >&2; usage; fi
+if [ "$mode" = milestone ] && [ -z "$approved" ]; then echo "--milestone requires --approved" >&2; usage; fi
+if [[ "$task" =~ ^M[0-9]+[a-z]?-gap[1-9]?[0-9]*$ ]] && [ -z "$approved" ]; then echo "--task $task requires --approved" >&2; usage; fi
 
 fail=0
-say() { echo "INTEGRITY FAIL $1"; fail=1; }
+say() { echo "INTEGRITY FAIL $1"; echo "NEXT: ${2:-FIX undo or repair what the line above names, commit, then run the same check again}"; fail=1; }
+OPEN="OPEN record an open item for the owner (task-step.py open): a protected path is never self-approved"
+DECIDE="DECIDE record the call in the plan as a DECIDED entry (task-step.py decide), then run the same check again"
 
 # The approved-content exemption and the plan scope trust --approved, so it must be history of the checked tree.
 if [ -n "$approved" ]; then
   git -C "$repo" rev-parse --verify --quiet "$approved^{commit}" >/dev/null || { say "cannot resolve approved $approved in $repo"; exit 1; }
   git -C "$repo" merge-base --is-ancestor "$approved" HEAD 2>/dev/null || { say "approved $approved is not an ancestor of HEAD"; exit 1; }
 fi
+if [ -n "$owner" ]; then
+  git -C "$repo" rev-parse --verify --quiet "$owner^{commit}" >/dev/null || { say "cannot resolve owner $owner in $repo"; exit 1; }
+  git -C "$repo" merge-base --is-ancestor "$owner" "$approved" 2>/dev/null || { say "revision $approved does not descend from the owner's approved $owner" "$OPEN"; exit 1; }
+fi
 
-trig="" tchg="" allow="" files="" integ="" pbase="" slug="" last=0 planfile=""
+trig="" tchg="" allow="" files="" ofiles="" integ="" pbase="" slug="" last=0 planfile="" builtin="" prot="" baselines=""
 if [ -n "$plan" ]; then
   out=$(python3 -c '
 import fnmatch, json, os, re, subprocess, sys
-plan, repo, approved, task, ms = sys.argv[1:6]
+plan, repo, approved, task, ms, here, owner = sys.argv[1:8]
 def git(*a): return subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True, check=True).stdout
 top = os.path.realpath(git("rev-parse", "--show-toplevel").strip())
 rel = os.path.normpath(plan)  # repo-relative, the form the coordinator passes
@@ -73,6 +90,17 @@ print("PLANFILE\t" + (plan if loose else os.path.join(top, rel)))
 text = git("show", approved + ":" + rel) if approved else open(plan if loose else os.path.join(top, rel)).read()
 p = json.loads(re.search(r"^```json factory[ \t]*\n(.*?)^```", text, re.S | re.M).group(1))
 mss = p.get("milestones", [])
+import importlib.util
+cp = importlib.util.spec_from_file_location("check_plan", os.path.join(here, "check-plan.py")); cpm = importlib.util.module_from_spec(cp); cp.loader.exec_module(cpm)
+if approved and owner:  # the revision is validated against the owner commit on every call, not only when plan.md shows up in the diff
+    for e in cpm.owner_errs(os.path.join(top, rel), approved, owner): print("OWNERR\t" + e)
+otext = git("show", owner + ":" + rel) if owner else text
+omss = json.loads(re.search(r"^```json factory[ \t]*\n(.*?)^```", otext, re.S | re.M).group(1)).get("milestones", [])
+for t in ([t for m in omss for t in m.get("tasks", []) if t.get("id") == task] if task else [t for m in omss if m.get("id") == ms for t in m.get("tasks", [])] if ms else []):
+    for f in t.get("files", []): print("OFILE\t" + f)  # what the owner assigned: a protected built-in file is exempt only through this, never through a DECIDED addition
+for g in cpm.PROTECTED_GLOBS: print("BUILTIN\t" + g)
+for g in (p.get("protected") if isinstance(p.get("protected"), list) else []): print("PROT\t" + str(g))
+for k, v in (p.get("baselines") if isinstance(p.get("baselines"), dict) else {}).items(): print("BASELINE\t" + str(k) + "\t" + str(v))
 print("BASE\t" + str(p.get("base", ""))); print("INTEG\t" + str(p.get("integration", ""))); print("SLUG\t" + str(p.get("change", "")))
 if ms and mss and mss[-1].get("id") == ms: print("LAST\t1")
 sel = None
@@ -122,10 +150,12 @@ for t in sel:
     for a in t.get("allowTestEdits", []): print("ALLOW\t" + a)
     # testChanges (a listed rename or removal) come from the plan at --approved only, never HEAD or the working file, and only for a file the task may edit
     for e in (t.get("testChanges", []) if approved and isinstance(t.get("testChanges", []), list) else []):
-        if isinstance(e, dict) and e.get("file") in t.get("allowTestEdits", []): print("TCHG\t" + json.dumps(e))' "$plan" "$repo" "$approved" "$task" "$ms") || { say "cannot read plan $plan"; exit 1; }
+        if isinstance(e, dict) and e.get("file") in t.get("allowTestEdits", []): print("TCHG\t" + json.dumps(e))' "$plan" "$repo" "$approved" "$task" "$ms" "$(dirname "$0")" "$owner") || { say "cannot read plan $plan"; exit 1; }
   while IFS=$'\t' read -r k v; do
     case "$k" in
       PLANFILE) planfile="$v" ;; BASE) pbase="$v" ;; INTEG) integ="$v" ;; SLUG) slug="$v" ;; LAST) last=1 ;;
+      BUILTIN) builtin+="$v"$'\n' ;; PROT) prot+="$v"$'\n' ;; BASELINE) baselines+="$v"$'\n' ;;
+      OFILE) ofiles+="$v"$'\n' ;; OWNERR) say "$v" "$OPEN"; exit 1 ;;
       FILE) files+="$v"$'\n' ;; ALLOW) allow+="$v"$'\n' ;; TCHG) tchg+="$v"$'\n' ;; TRIG) trig+="$v"$'\n' ;;
       ERR) say "$v"; exit 1 ;;
     esac
@@ -198,6 +228,14 @@ in_files() {  # exact path, directory prefix ending in /, or glob
   return 1
 }
 
+in_ofiles() {  # like in_files, over the files the owner assigned
+  local f="$files"
+  files="$ofiles"
+  in_files "$1" && { files="$f"; return 0; }
+  files="$f"
+  return 1
+}
+
 unbuilt() {  # $1 path, implementation paths in milestone mode with --checked: its HEAD blob must be in a checked commit
   [ "${#chk[@]}" -gt 0 ] || return 1
   local h c
@@ -226,8 +264,116 @@ outside() {  # $1 status, $2 path: task and milestone modes only
   is_test "$2" && is_new "$1" "$2" && in_file_dirs "$2" && return 0  # a new test elsewhere is not exempt by its name
   is_test "$2" && ! is_new "$1" "$2" && ! printf '%s\n' "$allow" | grep -qxF -- "$2" && return 0  # reported as an existing test change
   printf '%s\n' "$allow" | grep -qxF -- "$2" && return 0
-  if [ "$mode" = task ]; then say "outside task $task: $2"; else say "outside milestone $ms: $2"; fi
+  if [ "$mode" = task ]; then say "outside task $task: $2" "$DECIDE (a files entry with a req in covers) or hand the path to the task that owns it"; else say "outside milestone $ms: $2" "$DECIDE (a files entry with a req in covers) or hand the path to the task that owns it"; fi
 }
+
+blob() { git -C "$repo" rev-parse --verify --quiet "$1:$2" || echo gone; }
+
+manifest_ok() {  # $1 .factory/<file>: its HEAD content is exactly a version the plugin on this machine ships (the hash manifest the SessionStart hook writes under $HOME/.factory)
+  local m="${HOME:-/nonexistent}/.factory/manifest.json"
+  [ -f "$m" ] && git -C "$repo" cat-file -e "HEAD:$1" 2>/dev/null || return 1
+  git -C "$repo" show "HEAD:$1" | python3 -c 'import hashlib, json, sys; m = json.load(open(sys.argv[1])); sys.exit(0 if hashlib.sha256(sys.stdin.buffer.read()).hexdigest() in m.get(sys.argv[2], []) else 1)' "$m" "${1#.factory/}"
+}
+
+owner_names=""
+[ -z "$owner" ] || owner_names=$(git -C "$repo" diff --no-renames --name-only "$base...$owner") || { say "git diff failed"; exit 1; }
+
+approved_content() {  # $1 path: milestone 1 carries the content the approval itself added
+  [ -n "$approved" ] || return 1
+  if [ -z "$owner" ]; then [ "$(blob HEAD "$1")" = "$(blob "$approved" "$1")" ]; return; fi
+  # with an owner: only paths the owner's approval changed (base...owner), and only while the target has not changed them since (its blob is the owner's or the pre-approval one)
+  printf '%s\n' "$owner_names" | grep -qxF -- "$1" || return 1
+  [ "$(blob HEAD "$1")" = "$(blob "$owner" "$1")" ] || return 1
+  [ -z "$iref" ] || [ "$(blob "$iref" "$1")" = "$(blob "$owner" "$1")" ] || [ "$(blob "$iref" "$1")" = "$(blob "$(git -C "$repo" merge-base "$base" "$owner")" "$1")" ]
+}
+
+is_prot() {  # $1 path: protected by the plan's `protected` globs (never exempt) or a built-in glob not owned by the task (rc 0 protected, rc 2 built-in and task-owned)
+  local g
+  while IFS= read -r g; do [ -n "$g" ] || continue; case "$1" in $g) return 0 ;; esac; done <<< "$prot"
+  while IFS= read -r g; do [ -n "$g" ] || continue; case "$1" in $g) in_ofiles "$1" && return 2; return 0 ;; esac; done <<< "$builtin"
+  return 1
+}
+
+spec_patch_ok() {  # $1 path: the last milestone applies the delta to specs/. Every changed line must be exactly what the approved delta says for THIS file: an added line is an ADDED or MODIFIED entry (same id and text) listed under this file,
+  # a removed line is the prior line of a MODIFIED or REMOVED entry listed under this file, a REMOVED id may leave `req-n: removed ...`; blank lines are free, headings only in a file the delta creates.
+  [ -n "$approved" ] || return 1
+  python3 "$(dirname "$0")/spec-patch.py" "$repo" "$mb" "${owner:-$approved}:changes/$slug/delta.md" "$1"
+}
+
+is_baseline() { printf '%s' "$baselines" | cut -f1 | grep -qxF -- "$1"; }
+
+baseline_dir() { printf '%s' "$baselines" | awk -F'\t' -v p="$1" '$1 == p {print $2; exit}'; }
+
+baseline_renamed() {  # $1 status, $2 path: a path-only rename (a declared baseline deleted, a file with the same blob added, or the reverse) is fine
+  local st p
+  while IFS=$'\t' read -r st p _; do
+    case "$1" in
+      D*) is_baseline "$2" || return 1; case "$st" in A*) [ "$(blob HEAD "$p")" = "$(blob "$mb" "$2")" ] && return 0 ;; esac ;;
+      A*) case "$st" in D*) is_baseline "$p" && [ "$(blob "$mb" "$p")" = "$(blob HEAD "$2")" ] && return 0 ;; esac ;;
+    esac
+  done <<< "$names"
+  return 1
+}
+
+# stdout: why the new JSON is worse than the old one for direction $4 (nothing when no entry gets worse). Numbers compare, lists compare as sets, a new key or a changed string is worse.
+baseline_worse() {
+  python3 - "$repo" "$mb" "$1" "$2" <<'PY'
+import json, subprocess, sys
+repo, mb, path, direction = sys.argv[1:5]
+def show(ref):
+    p = subprocess.run(["git", "-C", repo, "show", ref + ":" + path], capture_output=True, text=True)
+    return json.loads(p.stdout) if p.returncode == 0 else None
+lower = direction == "lower-is-better"
+def worse(o, n, at):
+    if isinstance(o, dict) and isinstance(n, dict):
+        for k in o:
+            if k not in n: return at + "/" + k + " was removed"  # a dropped threshold is the worst a baseline can get
+        for k, v in n.items():
+            if k not in o: return at + "/" + k + " is new"
+            w = worse(o[k], v, at + "/" + k)
+            if w: return w
+        return None
+    if isinstance(o, list) and isinstance(n, list):
+        a, b = {json.dumps(x, sort_keys=True) for x in o}, {json.dumps(x, sort_keys=True) for x in n}
+        return at + " grew" if lower and not b <= a else at + " shrank" if not lower and not a <= b else None
+    if isinstance(o, (int, float)) and isinstance(n, (int, float)) and not isinstance(o, bool):
+        return at + " got worse (" + str(o) + " to " + str(n) + ")" if (n > o if lower else n < o) else None
+    return None if o == n else at + " changed"
+try:
+    o, n = show(mb), show("HEAD")
+except ValueError:
+    print("is not valid JSON"); sys.exit()
+if o is None or n is None: print("was added or deleted")
+else: print(worse(o, n, "") or "", end="")
+PY
+}
+
+baseline_check() {  # $1 status, $2 path
+  local why
+  if baseline_renamed "$1" "$2"; then return 0
+  elif is_baseline "$2"; then
+    case "$1" in
+      D*) say "declared baseline deleted: $2" "$OPEN" ;;
+      *) why=$(baseline_worse "$2" "$(baseline_dir "$2")"); [ -z "$why" ] || say "declared baseline got worse: $2 $why" "$OPEN" ;;
+    esac
+  else say "baseline changed: $2" "$OPEN"; fi
+}
+
+# 1 when the `scripts` key of package.json differs between the merge base and HEAD (the rest of the file is the task's business)
+scripts_changed() {
+  python3 - "$repo" "$mb" "$1" <<'PY'
+import json, subprocess, sys
+repo, mb, path = sys.argv[1:4]
+def scripts(ref):
+    p = subprocess.run(["git", "-C", repo, "show", ref + ":" + path], capture_output=True, text=True)
+    if p.returncode: return None
+    try: return json.loads(p.stdout).get("scripts")
+    except (ValueError, AttributeError): return "unparseable"
+sys.exit(0 if scripts(mb) != scripts("HEAD") else 1)
+PY
+}
+
+mb=$(git -C "$repo" merge-base "$base" HEAD 2>/dev/null || echo "$base")
 
 # Any status counts for the harness, plan, CI, baselines, specs and deltas; new test files are fine.
 while IFS=$'\t' read -r status path _; do
@@ -235,32 +381,35 @@ while IFS=$'\t' read -r status path _; do
     case "$path" in
       "changes/$slug/plan.md")
         if [ -n "$approved" ]; then
-          cp_out=$(python3 "$(dirname "$0")/check-plan.py" "$planfile" --approved "$approved") || { echo "$cp_out"; say "plan changed: $path fails check-plan"; }
+          cp_out=$(python3 "$(dirname "$0")/check-plan.py" "$planfile" --approved "$approved" ${owner:+--owner "$owner"}) || { echo "$cp_out"; say "plan changed: $path fails check-plan"; }
         fi
         continue ;;
       "changes/$slug/evidence/"*) continue ;;
       # one path segment only (a case `*` also matches `/`): kickoff-a/plan.md or handover-x/delta.md fall through to the checks below, the plan, delta and spec rules among them
       "changes/$slug/kickoff-"*.md|"changes/$slug/handover-"*.md) case "${path#changes/$slug/}" in */*) ;; *) continue ;; esac ;;
       specs/adr/*) ;;
-      specs/*) [ "$last" -eq 1 ] && continue ;;
+      specs/*) [ "$last" -eq 1 ] && spec_patch_ok "$path" && continue ;;
     esac
     # approved content: milestone 1 carries the approved delta, intent, ADRs and .factory/ when there is no plan PR
-    if [ -n "$approved" ] && [ "$(git -C "$repo" rev-parse --verify --quiet "HEAD:$path" || echo gone)" = \
-         "$(git -C "$repo" rev-parse --verify --quiet "$approved:$path" || echo gone)" ]; then continue; fi
+    if approved_content "$path"; then continue; fi
   fi
+  if is_baseline "$path"; then baseline_check "$status" "$path"; continue; fi  # a declared baseline is checked by its declared path, whatever it is called
   case "$path" in
-    .factory/*) say "harness changed: $path" ;;
-    changes/*/plan.md) say "plan changed: $path" ;;
-    .github/*) say "CI config changed: $path" ;;
-    .fitness/*|*baseline*.json) say "baseline changed: $path" ;;
-    specs/adr/*) say "ADR changed: $path" ;;
-    specs/*) say "spec changed: $path" ;;
-    changes/*/delta.md) say "delta changed: $path" ;;
+    .factory/*) manifest_ok "$path" || say "harness changed: $path" "$OPEN" ;;
+    changes/*/plan.md) say "plan changed: $path" "$OPEN" ;;
+    .github/*) say "CI config changed: $path" "$OPEN" ;;
+    .fitness/*|*baseline*.json) baseline_check "$status" "$path" ;;
+    specs/adr/*) say "ADR changed: $path" "$OPEN" ;;
+    specs/*) say "spec changed: $path" "$OPEN" ;;
+    changes/*/delta.md) say "delta changed: $path" "$OPEN" ;;
     package.json|*/package.json)
       unbuilt "$path" && continue
+      if scripts_changed "$path"; then say "protected path changed: the scripts of $path" "$OPEN"; fi  # a deleted package.json that had scripts counts too
       outside "$status" "$path"
       case "$status" in D*) ;; *) scan+=("$path"); code+=("$path") ;; esac ;;
     *)
+      is_prot "$path" && rc=0 || rc=$?
+      if [ "$rc" -eq 0 ]; then say "protected path changed: $path" "$OPEN"; continue; fi
       unbuilt "$path" && continue
       outside "$status" "$path"
       case "$status:$path" in D*|*:*.md) ;; *)  # every new file gets both scans, whatever is_test says
@@ -271,7 +420,7 @@ while IFS=$'\t' read -r status path _; do
       fi
       case "$status" in D*) ;; *) scan+=("$path") ;; esac
       if is_new "$status" "$path"; then continue; fi
-      if ! printf '%s\n' "$allow" | grep -qxF -- "$path"; then say "existing test changed or deleted: $path"; fi ;;
+      if ! printf '%s\n' "$allow" | grep -qxF -- "$path"; then say "existing test changed or deleted: $path" "$DECIDE (allowTestEdits plus a testChanges entry with a req in covers), or restore the test"; fi ;;
   esac
 done <<< "$names"
 
@@ -413,12 +562,31 @@ for path in sorted(set(p for p in os.environ.get("ALLOW", "").split("\n") if p))
     old, new = show(base, path), show("HEAD", path)
     if old is None or new == old:
         continue  # a new file has nothing to keep, an untouched one nothing to verify
+    mine = [e for e in TC if e.get("file") == path]
+    if new is None and any(e.get("deleteFile") is True and e.get("removed") for e in mine):
+        # the plan lets the file go and names the cases; every test block the old file had must be named, else the rest would vanish unseen (the verifier then checks each one's replacement)
+        if not py and ext not in ("js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts"):
+            print("add-only gate: " + path + ": unsupported file type, cannot verify the removed cases")
+            continue
+        listed = {" ".join(str(x).split()) for e in mine if e.get("deleteFile") is True for x in (e.get("removed") or [])}
+        unlisted = sorted(n for n in (" ".join(k.split()) for k in parse(old, py)) if not n.startswith("<") and n not in listed)
+        if unlisted: print("add-only gate: " + path + ": the deleted file has test blocks no `removed` entry names: " + ", ".join(unlisted[:5]))
+        continue
     if ext == "json" and new is not None:  # a fixture: every key and list item it had must still be there
         def kept(o, n):
             if isinstance(o, dict): return isinstance(n, dict) and all(k in n and kept(v, n[k]) for k, v in o.items())
             if isinstance(o, list): return isinstance(n, list) and all(any(kept(x, y) for y in n) for x in o)
             return o == n
-        try: ok = kept(json.loads(old), json.loads(new))
+        def drop(o, key):  # a jsonKey entry of the plan lets that key (a.b.c) go
+            ks = key.split(".")
+            for k in ks[:-1]:
+                o = o.get(k) if isinstance(o, dict) else None
+            if isinstance(o, dict): o.pop(ks[-1], None)
+        try:
+            oj = json.loads(old)
+            for e in mine:
+                if isinstance(e.get("jsonKey"), str) and e.get("remove") is True and e.get("removed"): drop(oj, e["jsonKey"])
+            ok = kept(oj, json.loads(new))
         except ValueError: ok = False
         if not ok: print("add-only gate: " + path + ": a JSON fixture may only gain keys and list items")
         continue
@@ -460,7 +628,7 @@ PY
 if [ -n "$allow" ]; then
   mb=$(git -C "$repo" merge-base "$base" HEAD 2>/dev/null || echo "$base")
   addonly=$(ALLOW="$allow" TESTCHANGES="$tchg" addonly_py "$repo" "$mb") || { say "add-only gate could not run"; exit 1; }
-  while IFS= read -r line; do if [ -n "$line" ]; then say "$line"; fi; done <<< "$addonly"
+  while IFS= read -r line; do if [ -n "$line" ]; then say "$line" "$DECIDE (a testChanges entry, or removed: [cases] for a deleted file or key), or restore the test content"; fi; done <<< "$addonly"
 fi
 
 if [ -n "$pin" ]; then  # the bug flow's failing test must reach HEAD untouched

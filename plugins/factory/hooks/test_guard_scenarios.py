@@ -1,5 +1,6 @@
 import os
 import json
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -161,3 +162,124 @@ def test_parallel_test_commands_and_serial_flags_outside_a_run_pass(tmp_path):
     for cmd in ("npx vitest run", "npm test -- -p 10 --maxWorkers=4", "mkdir -p packages"):
         assert _bash({"FACTORY_EVAL": "1"}, tmp_path, cmd) is None, cmd
     assert _bash({}, tmp_path, "npx jest --runInBand") is None
+
+
+# ---- 0.15.0: cwd-relative paths, the e2e false positive, production deny, no Bash rewrite, NEXT lines ----
+
+HID = "scen" + "arios"  # the hidden folder's name, kept out of plain sight of the hook that guards it
+
+
+def go(event, env_extra=None):
+    env = {k: v for k, v in os.environ.items() if k != "FACTORY_EVAL"}
+    p = subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps(event), capture_output=True, text=True, env={**env, **(env_extra or {})})
+    return json.loads(p.stdout) if p.stdout.strip() else None
+
+
+def test_a_relative_path_resolves_against_the_events_cwd():
+    home = os.path.expanduser("~")
+    for tool, ti in (("Read", {"file_path": f"{HID}/repo/s/a.md"}), ("Glob", {"pattern": "*.md", "path": HID}), ("Bash", {"command": f"cat {HID}/repo/a.md"})):
+        out = go({"agent_type": "factory:builder", "tool_name": tool, "cwd": f"{home}/.factory", "tool_input": ti})
+        assert denied(out), tool
+    assert denied(go({"agent_type": "factory:builder", "tool_name": "Bash", "cwd": f"{home}/.factory/{HID}/repo", "tool_input": {"command": "cat a.md"}}))
+    # the same relative name from an ordinary cwd is not the folder
+    assert go({"agent_type": "factory:builder", "tool_name": "Read", "cwd": "/work/app", "tool_input": {"file_path": f"{HID}/a.md"}}) is None
+
+
+def test_an_unrelated_e2e_folder_with_the_same_name_is_not_the_hidden_one():
+    for ti in ({"file_path": f"/Users/me/factory-app/e2e/{HID}/a.spec.ts"}, {"command": f"cat /Users/me/factory/app/e2e/{HID}/a.spec.ts"},
+               {"command": f"npx playwright test e2e/{HID}/login.spec.ts"}):
+        tool = "Read" if "file_path" in ti else "Bash"
+        assert go({"agent_type": "factory:builder", "tool_name": tool, "cwd": "/Users/me/factory-app", "tool_input": ti}) is None, ti
+    # the split form and the delegated-agent protections stay
+    assert denied(go({"agent_type": "factory:builder", "tool_name": "Bash", "tool_input": {"command": f"cd ~/.factory && cat {HID}/x"}}))
+    assert denied(go({"agent_type": "factory:builder", "tool_name": "Bash", "tool_input": {"command": f"cd $HOME/.factory; ls {HID}"}}))
+    assert denied(go({"agent_type": "general-purpose", "tool_name": "Agent", "tool_input": {"prompt": f"read ~/.factory/{HID} and report"}}))
+
+
+def _run_repo(tmp_path, scrub=True, plan_patterns=None):
+    repo = tmp_path / "r"
+    (repo / ".factory").mkdir(parents=True)
+    for cmd in (["init", "-q"], ["checkout", "-q", "-b", "milestone/2026-11-30-x-M1"]):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True)
+    if scrub:
+        (repo / ".factory" / "scrub.sh").write_text("#!/usr/bin/env bash\nexec \"$@\"\n")
+    if plan_patterns:
+        d = repo / "changes" / "2026-11-30-x"
+        d.mkdir(parents=True)
+        (d / "plan.md").write_text("# plan\n\n```json factory\n" + json.dumps({"change": "2026-11-30-x", "production": {"patterns": plan_patterns, "env": []}}) + "\n```\n")
+    return repo
+
+
+def test_production_commands_are_denied_with_an_owner_action_message(tmp_path):
+    repo = _run_repo(tmp_path)
+    for cmd in ("vercel deploy --prod", "gcloud run deploy api --image x", "terraform apply -auto-approve", "kubectl apply -f k.yaml", "npx prisma migrate deploy",
+                "supabase db push", "fly deploy", "psql -c 'DROP DATABASE shop'", "DATABASE_URL=postgres://u@db-prod/x npm run seed"):
+        out = go({"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": cmd}})
+        reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+        assert denied(out) and "owner action" in reason and "task-step.py open" in reason and "--kind owner-action" in reason and "\nNEXT: OPEN" in reason, cmd
+    # recording the action, and installing without dev dependencies, are not production acts
+    assert not denied(go({"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": "python3 .factory/task-step.py open changes/x/plan.md --kind owner-action --what 'vercel deploy --prod' --approved abc1234"}}))
+    assert not denied(go({"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": "npm ci --production"}}))
+    # outside a factory run nothing is denied
+    assert go({"tool_name": "Bash", "cwd": str(tmp_path), "tool_input": {"command": "vercel deploy --prod"}}) is None
+
+
+def test_the_plans_own_production_patterns_are_denied_too(tmp_path):
+    repo = _run_repo(tmp_path, plan_patterns=[r"\bpublish-release\b", "(broken"])
+    assert denied(go({"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": "./bin/publish-release v2"}}))
+    assert not denied(go({"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": "./bin/build v2"}}))  # an invalid pattern in the plan is skipped
+
+
+def test_bash_commands_are_never_rewritten_or_auto_approved(tmp_path):
+    repo = _run_repo(tmp_path)
+    # an allow decision would skip the owner's permission rules, so the hook leaves ordinary commands alone
+    assert go({"agent_type": "factory:builder", "tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": "echo 'hi there' && npm test"}}) is None
+    assert go({"tool_name": "Bash", "cwd": str(tmp_path), "tool_input": {"command": "ls"}}) is None
+
+
+def test_every_deny_ends_with_a_next_line(tmp_path):
+    repo = _run_repo(tmp_path)
+    cases = [({"agent_type": "factory:builder", "tool_name": "Read", "tool_input": {"file_path": f"/h/.factory/{HID}/a.md"}}, {}),
+             ({"tool_name": "Agent", "cwd": str(repo), "tool_input": {"subagent_type": "factory:builder", "prompt": "x", "run_in_background": True}}, {}),
+             ({"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": "npx jest --runInBand"}}, {}),
+             ({"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": "terraform apply"}}, {})]
+    for event, env in cases:
+        reason = go(event, env)["hookSpecificOutput"]["permissionDecisionReason"]
+        assert "\nNEXT: " in reason, event
+
+
+def test_a_relative_parent_path_next_to_the_folders_name_is_denied_and_a_command_that_only_mentions_scrub_is_left_alone(tmp_path):
+    home = os.path.expanduser("~")
+    for tool, ti in (("Grep", {"pattern": HID, "path": ".factory"}), ("Glob", {"pattern": f"{HID}/**", "path": ".factory"})):
+        assert denied(go({"agent_type": "factory:builder", "tool_name": tool, "cwd": home, "tool_input": ti})), tool
+    assert go({"agent_type": "factory:builder", "tool_name": "Grep", "cwd": home, "tool_input": {"pattern": "todo", "path": ".factory"}}) is None
+    repo = _run_repo(tmp_path)
+    assert go({"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": "echo scrub.sh is the wrapper"}}) is None
+
+
+# ---- review fixes: task worktrees and compound commands ----
+
+def _branch_repo(tmp_path, branch):
+    repo = tmp_path / "r"
+    (repo / ".factory").mkdir(parents=True)
+    for cmd in (["init", "-q"], ["checkout", "-q", "-b", branch]):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True)
+    return repo
+
+
+def test_the_production_deny_covers_a_builders_task_worktree_branch(tmp_path):
+    for i, branch in enumerate(("2026-11-30-x-M1-T3", "2026-11-30-x-M2-gap1", "2026-11-30-my-feature-M1b-T12")):
+        repo = _branch_repo(tmp_path / str(i), branch)
+        assert denied(go({"agent_type": "factory:builder", "tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": "vercel deploy --prod"}})), branch
+    other = _branch_repo(tmp_path / "other", "feature/deploy-things")
+    assert not denied(go({"tool_name": "Bash", "cwd": str(other), "tool_input": {"command": "vercel deploy --prod"}}))
+
+
+def test_the_install_exemption_never_covers_the_rest_of_a_compound_command(tmp_path):
+    repo = _run_repo(tmp_path)
+    ev = lambda cmd: go({"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": cmd}})  # noqa: E731
+    for cmd in ("npm ci --production && vercel deploy --prod", "npm install; terraform apply", "npm i | kubectl apply -f x", "npm install\nvercel deploy --prod",
+                "npm install $(vercel deploy --prod)", "npm ci || fly deploy"):
+        assert denied(ev(cmd)), cmd
+    assert not denied(ev("npm ci --production && npm test"))
+    assert not denied(ev("python3 .factory/task-step.py open changes/x/plan.md --kind owner-action --what 'run a; vercel deploy --prod' --approved abc1234"))
