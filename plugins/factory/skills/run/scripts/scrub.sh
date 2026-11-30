@@ -46,7 +46,10 @@ done
 for n in AWS_SHARED_CREDENTIALS_FILE AWS_CONFIG_FILE GOOGLE_APPLICATION_CREDENTIALS KUBECONFIG; do export "$n=/dev/null"; done
 DOCKER_CONFIG=$(mktemp -d "${TMPDIR:-/tmp}/factory-scrub.XXXXXX")
 export DOCKER_CONFIG
+scrub_dir=$DOCKER_CONFIG
+# remove it with anything a command wrote into it (a docker login), also when interrupted
+trap 'case "$scrub_dir" in */factory-scrub.??????) rm -rf -- "$scrub_dir" ;; esac' EXIT
+trap 'exit 130' INT TERM
 rc=0
 "$@" || rc=$?
-rmdir "$DOCKER_CONFIG" 2>/dev/null || true
 exit "$rc"
