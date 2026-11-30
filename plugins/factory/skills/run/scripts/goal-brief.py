@@ -546,6 +546,10 @@ def main():
         print("NEXT: FIX run it from a checkout that holds the plan, with a plan path that exists and a valid json block")
         return 1
     every = mid == "--all"
+    if git_out(path.parent, "merge-base", "--is-ancestor", sha, "HEAD").returncode:  # an approval made in another checkout is not a plan change the owner must approve again
+        print(f"BRIEF FAIL approved {sha[:12]} is not in this checkout's branch, so its plan cannot be compared here")
+        print(f"NEXT: FIX run `git merge --no-edit {sha}` in this checkout (or run goal-brief from one that holds it), then run the same goal-brief command again")
+        return 1
     rev = revision(path, plan, sha)
     errs = check_plan.validate(path, rev, every, owner=sha if rev != sha else None)[0]  # a valid decided revision is checked against the pinned owner commit, never compared to it directly
     mss = plan.get("milestones", [])

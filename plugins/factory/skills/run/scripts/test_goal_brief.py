@@ -787,3 +787,17 @@ def test_a_decided_revision_is_recorded_and_the_scripts_pick_it_up(tmp_path):
     assert "`decide <M> --what <text> --why <text> --revision <that SHA>`" in k and f"you keep passing `--approved {sha}`" in k
     assert f"--approved <that SHA> --owner {sha}`" in k and "`refresh <M>`" in k
     assert "Anything else you OPEN: an irreversible or destructive step" in k
+
+
+def test_an_approval_from_another_checkout_is_a_merge_not_a_new_owner_approval(tmp_path):
+    plan, sha = repo(tmp_path)
+    git(tmp_path, "checkout", "-q", "-b", "run", f"{sha}")
+    git(tmp_path, "checkout", "-q", "-b", "other")
+    plan.write_text(plan_text(goalTurns=7))
+    git(tmp_path, "commit", "-qam", "revision launched in another session")
+    new = git(tmp_path, "rev-parse", "HEAD")
+    git(tmp_path, "checkout", "-q", "run")
+    p = brief(plan, "--all", "--approved", new)
+    assert p.returncode == 1 and f"git merge --no-edit {new}" in p.stdout and "owner approves" not in p.stdout, p.stdout
+    git(tmp_path, "merge", "-q", "--no-edit", new)
+    assert "is not in this checkout" not in brief(plan, "--all", "--approved", new).stdout
