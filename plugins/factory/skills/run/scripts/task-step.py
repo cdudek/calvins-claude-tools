@@ -1669,11 +1669,13 @@ def cmd_done(c, o):
             print(line)
         print(f"DONE PARKED {len(its)} open")
         return 0
-    if miss:
-        vm, where = verify_hint(c, recs, o, scope, miss[0])
-        print(f"DONE PENDING verify {','.join(miss)}")
-        print(f"NEXT: FIX run the verifier on {where}, save its report, then {cmdline(c, 'verify', vm, '--report', '<file>')}")
-        return 1
+    if miss:  # `ver` is empty here: nothing is verifiable now, so another `PENDING verify` would loop; an item names what is undelivered and the run parks
+        open_item(c, "verify", scope, what=f"nothing can be verified yet and {', '.join(miss)} is undelivered: finish what the milestones that cover it still wait for", options=["Answer what blocks it", "Accept the change without it"])
+        its = [i for i in ledger.unresolved(c.recs(fresh=True)) if not scope or i.get("M") == scope]
+        for line in items_lines(its):
+            print(line)
+        print(f"DONE PARKED {len(its)} open")
+        return 0
     if scope:
         if ms_merged(recs, scope) and all(task_done(c, recs, scope, t["id"]) for t in milestone(c, scope).get("tasks", [])):
             print(f"DONE SHIPPED scope={scope}")

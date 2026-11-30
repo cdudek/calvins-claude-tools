@@ -1522,3 +1522,13 @@ def test_done_schedules_the_gate_for_a_built_and_verified_milestone_before_it_ma
     assert code == 1 and "DONE PENDING gate M1" in out and "NEXT: FIX python3 .factory/task-step.py gate" in out and "PARKED" not in out, out
     gated(repo)
     assert "DONE PENDING integrate M1" in pw(repo, sha, "done")[1]
+
+
+def test_done_does_not_say_verify_when_nothing_is_verifiable_it_opens_one_item_and_parks(tmp_path):
+    repo, sha = carry_repo(tmp_path, integration=False)  # req-1 is covered by M1 and M2; M2 is not built, so a verifier cannot run on req-1 yet
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    for _ in range(2):  # the second call finds the item the first one opened and repeats nothing
+        code, out = pw(repo, sha, "done", "--scope", "M1")
+        assert code == 0 and "DONE PARKED 1 open" in out and "PENDING verify" not in out and "req-1" in out, out
+    assert len([r for r in ledger_recs(repo) if r["t"] == "open"]) == 1
