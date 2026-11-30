@@ -800,4 +800,7 @@ def test_a_requirement_passed_on_its_milestone_is_not_verified_again_and_the_blo
     T.build(repo, "src/later.ts")  # the run moved on: the candidate's code is no longer M1's
     pw(repo, sha, "open", "--kind", "requirement", "--M", "M2", "--req", "req-2", "--what", "needs the owner")
     code, out = pw(repo, sha, "done")
-    assert code == 0 and "DONE PARKED" in out and "DONE PENDING verify" not in out, out  # the old script sent the run back to verify req-1 on M1 forever
+    assert code == 1 and "DONE PENDING gate M1" in out and "DONE PENDING verify" not in out, out  # the old script sent the run back to verify req-1 on M1 forever; M1 is verified, so only its gate is left to run
+    TS.ledger.add(repo, SLUG, {"t": "gate", "M": "M1", "codeSha": TS.ledger.code_sha(repo, f"refs/heads/milestone/{SLUG}-M1"), "baseOid": "b" * 40})
+    out = pw(repo, sha, "done")[1]
+    assert "DONE PENDING verify" not in out and "DONE PENDING gate" not in out, out
