@@ -1,3 +1,4 @@
+import pathlib
 import os
 import subprocess
 from pathlib import Path
@@ -36,9 +37,16 @@ def test_credential_files_point_at_empty_files(tmp_path):
     names = ("AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE", "GOOGLE_APPLICATION_CREDENTIALS", "KUBECONFIG")
     env = {n: str(real) for n in names}
     for n in names:
-        code, out = scrub(tmp_path, "sh", "-c", f'test -f "${n}" && ! test -s "${n}" && echo empty', env=env)
-        assert code == 0 and out == "empty", n
-    assert scrub(tmp_path, "sh", "-c", 'test -d "$DOCKER_CONFIG" && echo dir', env={"DOCKER_CONFIG": str(tmp_path)})[1] == "dir"
+        code, out = scrub(tmp_path, "sh", "-c", f'echo "${n}"', env=env)
+        assert code == 0 and out == "/dev/null", n  # no fixed temp path another user could plant a file in
+
+
+def test_the_docker_folder_is_new_private_and_removed_after_each_call(tmp_path):
+    env = {"DOCKER_CONFIG": str(tmp_path), "TMPDIR": str(tmp_path)}
+    one = scrub(tmp_path, "sh", "-c", 'test -d "$DOCKER_CONFIG" && stat -f %Lp "$DOCKER_CONFIG" 2>/dev/null || stat -c %a "$DOCKER_CONFIG"; echo "$DOCKER_CONFIG"', env=env)[1].split()
+    two = scrub(tmp_path, "sh", "-c", 'echo "$DOCKER_CONFIG"', env=env)[1]
+    assert one[0] == "700" and one[1] != str(tmp_path) and one[1] != two
+    assert not pathlib.Path(one[1]).exists() and not pathlib.Path(two).exists()
 
 
 def test_runs_the_command_with_its_exit_code_and_needs_one(tmp_path):

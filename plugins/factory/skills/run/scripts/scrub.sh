@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Usage: scrub.sh <command> [args...]
-# Runs the command with production credentials taken out of its environment, then `exec`s it. Defence in depth for an autonomous run, not isolation.
+# Runs the command with production credentials taken out of its environment, then runs it and returns its exit code. Defence in depth for an autonomous run, not isolation.
 # Removed: variable names matching *_PROD*, *PRODUCTION*, VERCEL_TOKEN, FLY_API_TOKEN, NETLIFY_AUTH_TOKEN, CLOUDFLARE_API_TOKEN, an AWS_PROFILE that names a prod profile,
 # and every name in the plan's `production.env` (read from changes/*/plan.md of the repo the command runs in; FACTORY_PRODUCTION_ENV adds more, comma separated).
-# Pointed at an empty file or folder: AWS_SHARED_CREDENTIALS_FILE, AWS_CONFIG_FILE, GOOGLE_APPLICATION_CREDENTIALS, KUBECONFIG, DOCKER_CONFIG.
+# Pointed at /dev/null: AWS_SHARED_CREDENTIALS_FILE, AWS_CONFIG_FILE, GOOGLE_APPLICATION_CREDENTIALS, KUBECONFIG. DOCKER_CONFIG: a new private mktemp folder, removed afterwards.
 # Known limit: a tool that reads a credential from a fixed path under $HOME, not from a variable, is not affected; that needs a container.
-# Used by hooks/guard-*.py (every Bash command of a factory run) and by task-step.py (its setup, builds and tests).
+# Used by task-step.py for its setup, builds and tests. The hook never rewrites Bash commands.
 set -euo pipefail
 
 if [ "$#" -eq 0 ]; then
@@ -42,9 +42,11 @@ for n in ${listed[@]+"${listed[@]}"}; do
   [[ "$n" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && unset "$n" || true
 done
 
-dir="${TMPDIR:-/tmp}/factory-scrub-$(id -u)"
-mkdir -p "$dir/empty-dir"
-: > "$dir/empty"
-for n in AWS_SHARED_CREDENTIALS_FILE AWS_CONFIG_FILE GOOGLE_APPLICATION_CREDENTIALS KUBECONFIG; do export "$n=$dir/empty"; done
-export DOCKER_CONFIG="$dir/empty-dir"
-exec "$@"
+# no fixed temp path another user could pre-create: the files point at /dev/null, the Docker folder is new and private per call
+for n in AWS_SHARED_CREDENTIALS_FILE AWS_CONFIG_FILE GOOGLE_APPLICATION_CREDENTIALS KUBECONFIG; do export "$n=/dev/null"; done
+DOCKER_CONFIG=$(mktemp -d "${TMPDIR:-/tmp}/factory-scrub.XXXXXX")
+export DOCKER_CONFIG
+rc=0
+"$@" || rc=$?
+rmdir "$DOCKER_CONFIG" 2>/dev/null || true
+exit "$rc"
