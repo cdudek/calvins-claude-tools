@@ -254,6 +254,15 @@ def test_milestone_scope_excludes_other_milestones(tmp_path):
     assert code == 1 and "outside milestone M1: src/c.ts" in out
 
 
+def test_milestone_scope_takes_in_the_files_of_a_task_a_carry_placed_in_it(tmp_path):
+    repo = plan_repo(tmp_path)
+    commit(repo, {"src/c.ts": "c\n"})  # T3 belongs to M2 in the plan; a carry placed it in M1
+    code, out = run(repo, "main", str(repo / PLAN_PATH), "--milestone", "M1", "--approved", appr(repo), "--carried", "T3")
+    assert code == 0 and out.strip() == "INTEGRITY OK", out
+    code, out = run(repo, "main", str(repo / PLAN_PATH), "--milestone", "M1", "--approved", appr(repo), "--carried", "T9")
+    assert code == 1 and "outside milestone M1: src/c.ts" in out
+
+
 def test_specs_allowed_only_on_last_milestone_and_never_adr(tmp_path):
     repo = plan_repo(tmp_path)
     commit(repo, {"src/c.ts": "c\n", "specs/2026-12/guest.md": "- req-2: b\n"})  # the applied delta names its requirement

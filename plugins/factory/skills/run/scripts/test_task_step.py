@@ -1960,3 +1960,78 @@ def test_a_milestone_that_recovers_a_requirement_an_earlier_one_verified_is_veri
     assert code == 1 and "DONE PENDING verify M2 (own candidate: req-1)" in out and "verify" in out.splitlines()[-1] and "NEXT: FIX run the verifier on M2's own candidate for req-1" in out, out
     ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))  # the verifier's run at M2's candidate (the command names M1: it records at the report's revision)
     assert "PENDING verify M2" not in pw(repo, sha, "done")[1]
+
+
+# ---- a run-class item past its cap: quarantine and carry, then the owner (change 2) ----
+
+def run_item_repo(tmp_path):
+    """M1 (T1, T2) then M2 (T3, which needs T1), an integration branch; T1 is built. Returns (repo, sha)."""
+    plan = two_ms_plan(integration="integration/x")
+    repo, sha = milestone_repo(tmp_path, plan)
+    git(repo, "push", "-q", "origin", "main:refs/heads/integration/x")
+    ok(repo, sha, "target")
+    ok(repo, sha, "nochange", "T1")
+    return repo, sha
+
+
+def carries(repo):
+    return [(r["M"], r["T"], r["to"]) for r in ledger_recs(repo) if r["t"] == "carry"]
+
+
+def test_a_spent_run_item_quarantines_its_task_and_carries_the_same_id_to_the_next_milestone(tmp_path):
+    repo, sha = run_item_repo(tmp_path)
+    pw(repo, sha, "open", "--kind", "builder", "--M", "M1", "--T", "T2", "--what", "T2 fails the integrity check")  # what a spent budget opens
+    out = pw(repo, sha, "done")[1]
+    assert carries(repo) == [("M1", "T2", "M2")] and "DONE PARKED" not in out, out  # the rest of M1 goes on without it
+    assert any(r["t"] == "resolve" and r["id"] == "builder-1" and "quarantined" in r["evidence"] for r in ledger_recs(repo))
+    assert git(repo, "status", "--porcelain") == ""
+    assert "DONE PENDING verify M1" in out and "deferred: req-1" in out, out  # M2 covers req-1 now; M1's own work is verified on its own candidate
+    out = pw(repo, sha, "runnable")[1]
+    assert "WAITING M2 T2" in out and "WAITING M1 T2" not in out, out  # T2 now belongs to M2, under M2's ordering
+
+
+def test_a_task_is_placed_twice_at_most_then_its_item_is_an_owner_item_that_parks_only_that_task(tmp_path, monkeypatch):
+    repo, sha = run_item_repo(tmp_path)
+    for n, (frm, to) in enumerate([("M1", "M2"), ("M2", "M2")], start=1):  # M2 is the last milestone: its own lane
+        pw(repo, sha, "open", "--kind", "builder", "--M", frm, "--T", "T2", "--what", f"T2 fails the integrity check, round {n}")
+        pw(repo, sha, "done")
+        assert carries(repo)[-1] == (frm, "T2", to), carries(repo)
+    pw(repo, sha, "open", "--kind", "builder", "--M", "M2", "--T", "T2", "--what", "T2 fails the integrity check, round 3")
+    out = pw(repo, sha, "done")[1]
+    assert len(carries(repo)) == 2 and [r for r in ledger_recs(repo) if r["t"] == "escalate"], out
+    monkeypatch.chdir(repo)
+    c = TS.Ctx(P, None, sha, guard=False, tree=False)
+    recs = c.recs(fresh=True)
+    item = [i for i in TS.ledger.unresolved(recs) if i.get("T") == "T2"][0]
+    assert item["escalated"] and TS.item_class(c, item) == "owner"
+    bl = TS.blockers(c, recs, [])
+    assert bl["tasks"][("M2", "T2")][0] == "owner" and bl["terminal"](bl["tasks"][("M2", "T2")])  # an owner request now, naming that one task
+
+
+def test_a_run_item_naming_no_plan_task_or_merged_work_is_escalated_not_carried(tmp_path):
+    repo, sha = run_item_repo(tmp_path)
+    pw(repo, sha, "open", "--kind", "flaky", "--M", "M1", "--T", "release", "--what", "PR conflicts with base")
+    pw(repo, sha, "done")
+    assert carries(repo) == [] and [r["id"] for r in ledger_recs(repo) if r["t"] == "escalate"] == ["flaky-1"]
+
+
+def test_a_carried_in_task_is_built_and_integrated_in_its_new_milestone(tmp_path):
+    repo, sha = run_item_repo(tmp_path)
+    pw(repo, sha, "open", "--kind", "builder", "--M", "M1", "--T", "T2", "--what", "T2 fails the integrity check")
+    pw(repo, sha, "done")
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    gated(repo)
+    assert ok(repo, sha, "integrate")[0] == 0  # M1 integrates without T2
+    git(repo, "branch", f"milestone/{SLUG}-M2", f"refs/factory/{SLUG}/integration")
+    git(repo, "switch", "-q", f"milestone/{SLUG}-M2")
+    out = pw(repo, sha, "runnable")[1]
+    assert "RUNNABLE M2 T2" in out and "RUNNABLE M2 T3" in out, out
+
+
+def test_the_gate_hands_the_integrity_check_the_tasks_a_carry_placed_in_the_milestone(tmp_path, monkeypatch):
+    repo, sha = run_item_repo(tmp_path)
+    pw(repo, sha, "open", "--kind", "builder", "--M", "M1", "--T", "T2", "--what", "T2 fails the integrity check")
+    pw(repo, sha, "done")
+    monkeypatch.chdir(repo)
+    assert TS.carried_in(TS.Ctx(P, "M2", sha, guard=False, tree=False)) == ["--carried", "T2"]
+    assert TS.carried_in(TS.Ctx(P, "M1", sha, guard=False, tree=False)) == []

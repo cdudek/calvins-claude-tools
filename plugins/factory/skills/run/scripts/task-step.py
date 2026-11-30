@@ -240,6 +240,7 @@ class Ctx:
         self.root = Path(common).parent  # the main checkout, which holds .worktrees/
         self.state_file = self.repo / ".factory" / "state" / f"{ms}.json" if ms else None
         self._recs = None
+        self._ms = None
 
     def superseding_launch(self, plan_arg, approved, text):
         """The latest `launch` owner SHA when it supersedes `approved` (an earlier launch's owner SHA, or an ancestor of the new one), else None.
@@ -346,13 +347,13 @@ class Ctx:
     def recs(self, fresh=False):
         if self._recs is None or fresh:
             self.ensure_import()
-            self._recs = ledger.read(self.repo, self.change)
+            self._recs, self._ms = ledger.read(self.repo, self.change), None
         return self._recs
 
     def append(self, build):
         self.ensure_import()
         done = ledger.append(self.repo, self.change, build)
-        self._recs = None
+        self._recs = self._ms = None
         return done
 
     def add(self, rec):
@@ -388,15 +389,36 @@ class Ctx:
             self._importing = False
 
     def plan_ms(self):
-        return self.plan.get("milestones", [])
+        """The plan's milestones with every task a `carry` record placed elsewhere moved to its new milestone (same task id, same plan entry): the one place the carry is read."""
+        if self._ms is None:
+            self._ms = overlay(self.plan.get("milestones", []), [r for r in ledger.read(self.repo, self.change) if r["t"] == "carry"])
+        return self._ms
 
     def cand_ref(self, o):
         return o.get("ref") or (self.local_ref if self.plan.get("integration") and out(self.repo, "rev-parse", "--verify", "--quiet", self.local_ref) else "HEAD")
 
 
+def overlay(mss, carries):
+    """`mss` with each carried task moved to the milestone its newest carry record names; a requirement the task covers moves with it (the source keeps the ones another of its tasks covers)."""
+    mss = [{**m, "tasks": list(m.get("tasks", [])), "covers": list(m.get("covers", []))} for m in mss]
+    for r in carries:
+        task = next((t for m in mss for t in m["tasks"] if t["id"] == r.get("T")), None)
+        dst = next((m for m in mss if m["id"] == r.get("to")), None)
+        src = next((m for m in mss if task in m["tasks"]), None)
+        if not task or not dst or src is dst:
+            continue
+        src["tasks"].remove(task)
+        dst["tasks"].append(task)
+        for q in task.get("covers", []):
+            dst["covers"] += [q] if q not in dst["covers"] else []
+            if not any(q in t.get("covers", []) for t in src["tasks"]):
+                src["covers"] = [x for x in src["covers"] if x != q]
+    return mss
+
+
 def milestone(c, ms=None):
     ms = ms or c.ms
-    return next((m for m in c.plan.get("milestones", []) if m.get("id") == ms), {})
+    return next((m for m in c.plan_ms() if m.get("id") == ms), {})
 
 
 def task_ms(c, task):
@@ -1002,6 +1024,13 @@ def cmd_pin(c, sha):
     return say("PIN", True, sha)
 
 
+def carried_in(c):
+    """[`--carried`, ids] when a carry placed tasks of other milestones here: their files belong to this milestone's integrity scope. The plan the script reads still lists them under their own milestone."""
+    own = {t["id"] for m in c.plan.get("milestones", []) if m.get("id") == c.ms for t in m.get("tasks", [])}
+    moved = [t["id"] for t in milestone(c).get("tasks", []) if t["id"] not in own]
+    return ["--carried", ",".join(moved)] if moved else []
+
+
 def integrity(*args):
     return subprocess.run(["bash", str(HERE / "test-integrity.sh"), *args], capture_output=True, text=True)
 
@@ -1337,7 +1366,7 @@ def cmd_gate(c, poll=False):
         return say("GATE", False, "no task has passed `finish` yet: git shows no factory-merge commit on the milestone branch", f"FIX {cmdline(c, 'finish', c.ms, 'T<n>')} for a planned task")
     bad = 0
     if checked:  # every planned task empty: nothing was built, so there is nothing to check
-        p = integrity(str(c.repo), st["target"], c.plan_arg, "--milestone", c.ms, *c.flags(st), "--checked", ",".join(checked))
+        p = integrity(str(c.repo), st["target"], c.plan_arg, "--milestone", c.ms, *c.flags(st), "--checked", ",".join(checked), *carried_in(c))
         shown, pick = integrity_next(p) if p.returncode else ((), None)
         bad = say("GATE integrity", p.returncode == 0, "see the lines below" if p.returncode else "", pick or "FIX the paths the lines below name, then run gate again", shown)
     else:
@@ -1436,7 +1465,7 @@ def cmd_review(c, result, rule):
 
 def next_milestone(c):
     """The id of the plan milestone after this one that has tasks, else None."""
-    ms = c.plan.get("milestones", [])
+    ms = c.plan_ms()
     ids = [m.get("id") for m in ms]
     after = ms[ids.index(c.ms) + 1] if c.ms in ids and ids.index(c.ms) + 1 < len(ms) else None
     return after["id"] if after and after.get("tasks") else None
@@ -1889,6 +1918,32 @@ def releasable(c, recs, holdout, ungated=False):
     return found
 
 
+def settle_run_items(c):
+    """Every open run-class item with no repair left: quarantine and carry it, else hand it to the owner. The task id stays (no new plan task): its branch is kept and a ledger `carry` record places it, with the
+    unbuilt tasks of its milestone that need it, in the earliest later milestone (the last milestone is its own lane), at most twice per task; the item resolves. An item that names no plan task of an unmerged
+    milestone, a task already built, or a task already placed twice is escalated: the item turns owner-class and parks only what it names. Writes records only, so it needs no NEXT."""
+    recs = c.recs(fresh=True)
+    for i in ledger.unresolved(recs):
+        if item_class(c, i) != "run" or item_res(c, recs, i)[1] != "carry":
+            continue
+        m, t = i.get("M"), i.get("T")
+        ids = [x["id"] for x in c.plan_ms()]
+        mine = milestone(c, m).get("tasks", []) if m else []
+        placed = sum(1 for r in recs if r["t"] == "carry" and r.get("root") == t)
+        if not (m and t and any(x["id"] == t for x in mine)) or ms_merged(recs, m) or task_done(c, recs, m, t) or placed >= 2:
+            c.add({"t": "escalate", "id": i["id"], "why": "no placement left" if placed >= 2 else "nothing to place"})
+        else:
+            dst = ids[min(ids.index(m) + 1, len(ids) - 1)]  # shortcut: the next milestone in plan order; one that has its own `needs` ordering conflict is not checked beyond that
+            need, moving = {t}, [t]
+            for x in mine:  # a task of the milestone that needs a moved one moves too, or the milestone could never be integrated
+                if set(x.get("needs", [])) & need and not task_done(c, recs, m, x["id"]):
+                    need.add(x["id"])
+                    moving.append(x["id"])
+            c.append(lambda _: [{"t": "carry", "M": m, "T": x, "to": dst, "root": t, "item": i["id"]} for x in moving]
+                     + [{"t": "resolve", "id": i["id"], "evidence": f"{', '.join(moving)} quarantined (branch kept) and placed in {dst} (placement {placed + 1} of 2)"}])
+        recs = c.recs(fresh=True)
+
+
 SWEPT = ("credential", "suite", "builder", "setup", "verify")  # kinds whose evidence is a recorded fact; an owner's question, action, billing or spec answer is never closed by a PASS row
 
 
@@ -1952,6 +2007,7 @@ def cmd_done(c, o):
     sync(c)
     reconcile(c)
     sweep(c, o)
+    settle_run_items(c)
     recs = c.recs(fresh=True)
     holdout = holdout_digest(c)
     scope = o.get("scope")

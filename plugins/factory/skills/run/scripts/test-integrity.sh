@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: test-integrity.sh <repo-or-worktree> <base-ref> [plan.md [--task <id> | --milestone <id>] [--approved <sha> [--owner <sha>]] [--pin <sha>] [--target <sha>] [--checked <sha>[,<sha>...]]]
+# Usage: test-integrity.sh <repo-or-worktree> <base-ref> [plan.md [--task <id> | --milestone <id>] [--approved <sha> [--owner <sha>]] [--pin <sha>] [--target <sha>] [--checked <sha>[,<sha>...]] [--carried <task>[,<task>...]]]
 # Compares <base-ref>...HEAD of <repo-or-worktree>. Prints one `INTEGRITY FAIL <reason>` per
 # violation (exit 1) or `INTEGRITY OK` (exit 0). plan.md is a path inside the repo, relative to its root
 # (changes/<slug>/plan.md) or an absolute path in any worktree of it, read at --approved when given
@@ -27,14 +27,14 @@
 # cover those. A review of this script judges it against this model (references/review-policy.md, "Reviewing a check").
 set -euo pipefail
 
-U="usage: test-integrity.sh <repo-or-worktree> <base-ref> [plan.md [--task <id> | --milestone <id>] [--approved <sha> [--owner <sha>]] [--pin <sha>] [--target <sha>] [--checked <sha>[,<sha>...]]]"
+U="usage: test-integrity.sh <repo-or-worktree> <base-ref> [plan.md [--task <id> | --milestone <id>] [--approved <sha> [--owner <sha>]] [--pin <sha>] [--target <sha>] [--checked <sha>[,<sha>...]] [--carried <task>[,<task>...]]]"
 usage() { echo "$U" >&2; echo "NEXT: FIX run it again with the arguments its header lists" >&2; exit 2; }
 [ "$#" -ge 2 ] || usage
 repo="${1:?$U}"
 base="${2:?$U}"
 plan="${3:-}"
 if [ "$#" -ge 3 ]; then shift 3; else shift "$#"; fi
-task="" ms="" approved="" owner="" pin="" target="" checked=""
+task="" ms="" approved="" owner="" pin="" target="" checked="" carried=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --task) task="${2:?$U}" ;;
@@ -44,6 +44,7 @@ while [ "$#" -gt 0 ]; do
     --pin) pin="${2:?$U}" ;;
     --target) target="${2:?$U}" ;;
     --checked) checked="${2:?$U}" ;;
+    --carried) carried="${2:?$U}" ;;
     *) usage ;;
   esac
   shift 2
@@ -75,7 +76,8 @@ trig="" tchg="" allow="" files="" ofiles="" integ="" pbase="" slug="" last=0 pla
 if [ -n "$plan" ]; then
   out=$(python3 -c '
 import fnmatch, json, os, re, subprocess, sys
-plan, repo, approved, task, ms, here, owner = sys.argv[1:8]
+plan, repo, approved, task, ms, here, owner, carried = sys.argv[1:9]
+carried = set(filter(None, carried.split(",")))  # tasks a carry placed in --milestone from another milestone: their files count for it
 def git(*a): return subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True, check=True).stdout
 top = os.path.realpath(git("rev-parse", "--show-toplevel").strip())
 rel = os.path.normpath(plan)  # repo-relative, the form the coordinator passes
@@ -96,7 +98,7 @@ if approved and owner:  # the revision is validated against the owner commit on 
     for e in cpm.owner_errs(os.path.join(top, rel), approved, owner): print("OWNERR\t" + e)
 otext = git("show", owner + ":" + rel) if owner else text
 omss = json.loads(re.search(r"^```json factory[ \t]*\n(.*?)^```", otext, re.S | re.M).group(1)).get("milestones", [])
-for t in ([t for m in omss for t in m.get("tasks", []) if t.get("id") == task] if task else [t for m in omss if m.get("id") == ms for t in m.get("tasks", [])] if ms else []):
+for t in ([t for m in omss for t in m.get("tasks", []) if t.get("id") == task] if task else [t for m in omss for t in m.get("tasks", []) if m.get("id") == ms or t.get("id") in carried] if ms else []):
     for f in t.get("files", []): print("OFILE\t" + f)  # what the owner assigned: a protected built-in file is exempt only through this, never through a DECIDED addition
 for g in cpm.PROTECTED_GLOBS: print("BUILTIN\t" + g)
 for g in (p.get("protected") if isinstance(p.get("protected"), list) else []): print("PROT\t" + str(g))
@@ -105,7 +107,7 @@ print("BASE\t" + str(p.get("base", ""))); print("INTEG\t" + str(p.get("integrati
 if ms and mss and mss[-1].get("id") == ms: print("LAST\t1")
 sel = None
 if task: sel = [t for m in mss for t in m.get("tasks", []) if t.get("id") == task]
-elif ms: sel = [t for m in mss if m.get("id") == ms for t in m.get("tasks", [])]
+elif ms: sel = [t for m in mss for t in m.get("tasks", []) if m.get("id") == ms or t.get("id") in carried]
 # plan-gap lane: the fix rounds the coordinator logs as `GAP-FIX <M> round=<n> files=<a,b> tests=<c,d>` in the progress log (read at HEAD, not at --approved);
 # a legacy line without `round=` is round 1. At most the milestone gapRounds (default 3) plus self-granted DECIDED rounds up to 5, numbered 1..n once each.
 # Only paths matching the milestone mayTouch globs the owner approved count; the fix task of round n is `<M>-gap<n>` (`<M>-gap` is round 1).
@@ -150,7 +152,7 @@ for t in sel:
     for a in t.get("allowTestEdits", []): print("ALLOW\t" + a)
     # testChanges (a listed rename or removal) come from the plan at --approved only, never HEAD or the working file, and only for a file the task may edit
     for e in (t.get("testChanges", []) if approved and isinstance(t.get("testChanges", []), list) else []):
-        if isinstance(e, dict) and e.get("file") in t.get("allowTestEdits", []): print("TCHG\t" + json.dumps(e))' "$plan" "$repo" "$approved" "$task" "$ms" "$(dirname "$0")" "$owner") || { say "cannot read plan $plan"; exit 1; }
+        if isinstance(e, dict) and e.get("file") in t.get("allowTestEdits", []): print("TCHG\t" + json.dumps(e))' "$plan" "$repo" "$approved" "$task" "$ms" "$(dirname "$0")" "$owner" "$carried") || { say "cannot read plan $plan"; exit 1; }
   while IFS=$'\t' read -r k v; do
     case "$k" in
       PLANFILE) planfile="$v" ;; BASE) pbase="$v" ;; INTEG) integ="$v" ;; SLUG) slug="$v" ;; LAST) last=1 ;;
