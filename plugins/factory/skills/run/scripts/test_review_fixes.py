@@ -191,10 +191,12 @@ def test_the_owner_answers_an_owner_action_only_through_an_approved_plan_revisio
     pw(repo, owner2, "open", "--kind", "owner-action", "--what", "deploy to production")
     owner3 = with_owner_done(repo, owner2, [], "owner revision without it")
     assert pw(repo, owner3, "resolve", "owner-action-2")[0] == 1
-    # other kinds never close through ownerDone
-    pw(repo, owner3, "open", "--kind", "release", "--what", "red check")
-    owner4 = with_owner_done(repo, owner3, [{"item": "release-3", "what": "x"}], "owner revision naming a release item")
-    assert pw(repo, owner4, "resolve", "release-3")[0] == 1
+    # the owner can close an item of any kind by id: a task-scoped dependency wait nothing else can close
+    pw(repo, owner3, "open", "--kind", "requirement", "--M", "M1", "--T", "T1", "--what", "needs M5a integrated")
+    assert pw(repo, owner3, "resolve", "requirement-3")[0] == 1
+    owner4 = with_owner_done(repo, owner3, [{"item": "requirement-3", "what": "M5a is integrated"}], "owner revision naming a requirement item")
+    code, out = pw(repo, owner4, "resolve", "requirement-3")
+    assert code == 0 and "M5a is integrated" in out, out
 
 
 def test_owner_done_is_validated_by_the_plan_check(tmp_path):
@@ -419,6 +421,7 @@ def test_done_does_not_park_while_verification_integration_or_a_drop_can_still_r
     T.build(repo2 / ".worktrees" / f"{SLUG}-M1-T1", "src/a.ts")
     assert ok(repo2, sha2, "finish", "T1")[0] == 0
     ok(repo2, sha2, "nochange", "T2")
+    ok(repo2, sha2, "verify", "--report", report(repo2, [("req-1", "FAIL")]))
     pw(repo2, sha2, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--what", "fails verification")
     out = pw(repo2, sha2, "done")[1]
     assert "DONE PENDING drop M1 T1" in out and "DONE PARKED" not in out, out
@@ -797,4 +800,7 @@ def test_a_requirement_passed_on_its_milestone_is_not_verified_again_and_the_blo
     T.build(repo, "src/later.ts")  # the run moved on: the candidate's code is no longer M1's
     pw(repo, sha, "open", "--kind", "requirement", "--M", "M2", "--req", "req-2", "--what", "needs the owner")
     code, out = pw(repo, sha, "done")
-    assert code == 0 and "DONE PARKED" in out and "DONE PENDING verify" not in out, out  # the old script sent the run back to verify req-1 on M1 forever
+    assert code == 1 and "DONE PENDING gate M1" in out and "DONE PENDING verify" not in out, out  # the old script sent the run back to verify req-1 on M1 forever; M1 is verified, so only its gate is left to run
+    TS.ledger.add(repo, SLUG, {"t": "gate", "M": "M1", "codeSha": TS.ledger.code_sha(repo, f"refs/heads/milestone/{SLUG}-M1"), "baseOid": "b" * 40})
+    out = pw(repo, sha, "done")[1]
+    assert "DONE PENDING verify" not in out and "DONE PENDING gate" not in out, out

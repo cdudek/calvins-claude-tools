@@ -1049,7 +1049,11 @@ def gh_env(tmp_path, fx):
                   "key = ' '.join(sys.argv[1:3])\n"
                   "if key == 'pr view' and 'pr view after' in fx and any(l.startswith('[\"pr\", \"merge\"') for l in open(os.environ['GH_LOG'])): key = 'pr view after'\n"
                   "r = fx.get(key, {})\n"
-                  "sys.stdout.write(json.dumps(r['out']) if 'out' in r else '')\nsys.stderr.write(r.get('err', ''))\nsys.exit(r.get('rc', 0))\n")
+                  "o = r.get('out')\n"
+                  "if o is not None and '--json' in sys.argv:  # like gh: only the requested fields come back\n"
+                  "    want = sys.argv[sys.argv.index('--json') + 1].split(',')\n"
+                  "    o = [{k: v for k, v in x.items() if k in want} for x in o] if isinstance(o, list) else {k: v for k, v in o.items() if k in want}\n"
+                  "sys.stdout.write(json.dumps(o) if o is not None else '')\nsys.stderr.write(r.get('err', ''))\nsys.exit(r.get('rc', 0))\n")
     gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
     (tmp_path / "fx.json").write_text(json.dumps(fx))
     (tmp_path / "gh.log").write_text("")
@@ -1382,6 +1386,7 @@ def test_done_never_asks_to_drop_a_task_of_a_merged_milestone(tmp_path):
     ok(repo, sha, "target")
     one_task(repo, sha)
     ok(repo, sha, "nochange", "T2")
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "FAIL")]))
     pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--what", "re-verification fails")
     assert "DONE PENDING drop M1 T1" in pw(repo, sha, "done")[1]  # unmerged: dropping the failed work is the next step
     TS.ledger.append(repo, SLUG, lambda _: [{"t": "merged", "kind": "milestone", "M": "M1", "sha": git(repo, "rev-parse", "HEAD")}])
@@ -1453,3 +1458,97 @@ def test_a_checked_commit_in_the_0_14_0_state_file_counts_when_git_holds_it(tmp_
     subprocess.run(["git", "-C", str(repo), "update-ref", "-d", f"refs/factory/{SLUG}/ledger"], check=True)  # the import runs once, on a run from before the ledger
     out = pw(repo, sha, "runnable")[1]
     assert "RUNNABLE M1 T2" in out and "RUNNABLE M1 T1" not in out, out
+
+
+# ---- batch A: deadlocks ----
+
+def shared_file_repo(tmp_path):
+    """Two tasks that edit line 1 of the same file, T2 cut after T1 merged: reverting T1's merge conflicts."""
+    plan = json.loads(json.dumps(PLAN))
+    plan["milestones"][0]["tasks"][1]["files"] = ["src/a.ts"]
+    repo, sha = milestone_repo(tmp_path, plan, extra={"src/a.ts": "l1\nl2\nl3\n"})
+    sha = git(repo, "rev-parse", "main")
+    ok(repo, sha, "target")
+    for t, line in (("T1", "T1"), ("T2", "T2")):
+        ok(repo, sha, "start", t)
+        wt = repo / ".worktrees" / f"{SLUG}-M1-{t}"
+        (wt / "src/a.ts").write_text(f"{line}\nl2\nl3\n")
+        git(wt, "commit", "-qam", t)
+        assert ok(repo, sha, "finish", t)[0] == 0
+    return repo, sha
+
+
+def test_drop_of_a_merge_already_reverted_by_hand_counts_as_dropped(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    ok(repo, sha, "target")
+    one_task(repo, sha)
+    merge = git(repo, "rev-parse", "HEAD")
+    git(repo, "revert", "-m", "1", "--no-edit", merge)  # the manual revert the old NEXT line asked for
+    code, out = ok(repo, sha, "drop", "T1")
+    assert code == 0 and "DROP OK" in out, out
+    assert TS.ledger.outcome(ledger_recs(repo), "M1", "T1") == "dropped"
+
+
+def test_a_conflicting_drop_is_bounded_by_the_conflict_budget_and_stops_being_asked_for(tmp_path):
+    repo, sha = shared_file_repo(tmp_path)
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "FAIL")]))
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--what", "fails")
+    assert "DONE PENDING drop M1 T1" in pw(repo, sha, "done")[1]
+    code, out = ok(repo, sha, "drop", "T1")
+    assert code == 1 and "conflicts" in out and "NEXT: FIX revert" in out, out
+    code, out = ok(repo, sha, "drop", "T1")
+    assert code == 1 and "NEXT: OPEN" in out, out
+    assert [r["n"] for r in ledger_recs(repo) if r["t"] == "attempt" and r["kind"] == "conflict"] == [1, 2]
+    assert "DONE PENDING drop M1 T1" not in pw(repo, sha, "done")[1]
+
+
+def test_an_owner_question_about_a_requirement_parks_the_run_and_reverts_nothing(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    ok(repo, sha, "target")
+    one_task(repo, sha)
+    ok(repo, sha, "nochange", "T2")
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--what", "is the wording of req-1 right?")
+    code, out = pw(repo, sha, "done")
+    assert code == 0 and "PENDING drop" not in out and "DONE PARKED" in out, out
+
+
+def test_done_schedules_the_gate_for_a_built_and_verified_milestone_before_it_may_park(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    plan["integration"] = "integration/x"
+    repo, sha = milestone_repo(tmp_path, plan)
+    git(repo, "push", "-q", "origin", "main:refs/heads/integration/x")
+    ok(repo, sha, "target")
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    code, out = pw(repo, sha, "done")
+    assert code == 1 and "DONE PENDING gate M1" in out and "NEXT: FIX python3 .factory/task-step.py gate" in out and "PARKED" not in out, out
+    gated(repo)
+    assert "DONE PENDING integrate M1" in pw(repo, sha, "done")[1]
+
+
+def test_done_does_not_say_verify_when_nothing_is_verifiable_it_opens_one_item_and_parks(tmp_path):
+    repo, sha = carry_repo(tmp_path, integration=False)  # req-1 is covered by M1 and M2; M2 is not built, so a verifier cannot run on req-1 yet
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    for _ in range(2):  # the second call finds the item the first one opened and repeats nothing
+        code, out = pw(repo, sha, "done", "--scope", "M1")
+        assert code == 0 and "DONE PARKED 1 open" in out and "PENDING verify" not in out and "req-1" in out, out
+    assert len([r for r in ledger_recs(repo) if r["t"] == "open"]) == 1
+
+
+def test_a_worktree_without_the_approved_sha_runs_plan_reading_commands_and_is_told_how_to_merge_it_for_the_rest(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    git(repo, "switch", "-q", "--detach", "main")
+    f = repo / P
+    f.write_text(f.read_text() + "- owner revision\n")
+    git(repo, "commit", "-qam", "owner revision")
+    newer = git(repo, "rev-parse", "HEAD")  # committed on another branch: the milestone branch does not contain it
+    git(repo, "switch", "-q", f"milestone/{SLUG}-M1")
+    assert subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", newer, "HEAD"]).returncode == 1
+    assert ok(repo, newer, "target")[0] == 0 and pw(repo, newer, "runnable")[0] == 0 and pw(repo, newer, "done")[1].count("DONE") >= 1
+    code, out = ok(repo, newer, "start", "T1")
+    assert code == 1 and f"NEXT: FIX run `git merge --no-edit {newer}` in this worktree" in out, out
+    git(repo, "merge", "-q", "--no-edit", newer)
+    assert ok(repo, newer, "start", "T1")[0] == 0

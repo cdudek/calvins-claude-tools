@@ -108,7 +108,9 @@ def say(step, ok, detail="", nxt=None, tail=()):
 
 
 class Abort(Exception):
-    pass
+    def __init__(self, msg, nxt=None):
+        super().__init__(msg)
+        self.nxt = nxt
 
 
 def valid_ref(repo, name):
@@ -196,7 +198,7 @@ def alive(pid):
 # ---- context ----
 
 class Ctx:
-    def __init__(self, plan_arg, ms, approved, guard=True):
+    def __init__(self, plan_arg, ms, approved, guard=True, tree=True):
         top = out(".", "rev-parse", "--show-toplevel")
         if not top:
             raise Abort("not inside a git repo")
@@ -206,8 +208,10 @@ class Ctx:
         real = os.path.realpath(self.repo)
         if os.path.isabs(plan_arg) or ".." in Path(plan_arg).parts or not os.path.realpath(self.repo / plan_arg).startswith(real + os.sep):
             raise Abort("the plan path must be repo-relative and inside the repo")
-        if not out(self.repo, "rev-parse", "--verify", "--quiet", f"{approved}^{{commit}}") or git(self.repo, "merge-base", "--is-ancestor", approved, "HEAD").returncode:
-            raise Abort(f"approved {approved} is not a commit that is an ancestor of HEAD")
+        if not out(self.repo, "rev-parse", "--verify", "--quiet", f"{approved}^{{commit}}"):
+            raise Abort(f"approved {approved} is not a commit in this repo")
+        if tree and git(self.repo, "merge-base", "--is-ancestor", approved, "HEAD").returncode:  # only a command that works on this checkout's files needs the approval in its history; the rest read the plan with `git show`
+            raise Abort(f"approved {approved} is not an ancestor of HEAD", f"FIX run `git merge --no-edit {approved}` in this worktree, then run the same command again")
         text = git(self.repo, "show", f"{approved}:{plan_arg}")
         if text.returncode:
             raise Abort(f"{plan_arg} does not exist at approved {approved}")
@@ -523,8 +527,8 @@ def sync(c):
             add("owner-action", None, f"hold: {c.plan['hold']}", ["Release it", "Keep it held"], str(c.plan["hold"]))
         for a in c.plan.get("ownerActions") or []:
             add("owner-action", None, str(a), ["Done", "Not needed"], str(a))
-        for i in open_:  # the owner's answer in this approved plan closes the owner action or billing item it names
-            if i["kind"] in OWNER_KINDS and (e := owner_done_entry(c, i)):
+        for i in open_:  # the owner's answer in this approved plan closes the item it names, whatever its kind
+            if e := owner_done_entry(c, i):
                 out_.append({"t": "resolve", "id": i["id"], "owner": c.approved, "evidence": f"ownerDone in the owner-approved plan {c.approved}: {e['what']}"})
         for i in open_:  # a plan-next item resolves once its milestone has tasks
             if i["kind"] == "plan-next" and milestone(c, i["M"]).get("tasks"):
@@ -1342,10 +1346,10 @@ def current_code(c, o):
 def evidence_for(c, recs, item, o):
     """(evidence text, None) when the item's kind has its evidence now, else (None, why not). An owner-action or billing item has one evidence: its `ownerDone` entry in the owner-approved plan Every other kind needs its own evidence."""
     kind, code, holdout = item["kind"], current_code(c, o), holdout_digest(c)
+    e = owner_done_entry(c, item)
+    if e:  # the owner can always close an item of any kind by naming it in an approved plan revision
+        return f"ownerDone in the owner-approved plan {c.approved}: {e['what']}", None
     if kind in OWNER_KINDS:
-        e = owner_done_entry(c, item)
-        if e:
-            return f"ownerDone in the owner-approved plan {c.approved}: {e['what']}", None
         return None, f"a {kind} item is closed only by the owner: add ownerDone: [{{\"item\": \"{item['id']}\", \"what\": \"...\"}}] to the plan in the owner's planning session and get that revision approved (/factory:run <slug>)"
     if kind == "credential":
         cmd = item.get("cmd")
@@ -1533,12 +1537,15 @@ def verify_hint(c, recs, o, scope, req):
 
 
 def droppable(c, recs):
-    """[(M, T)] of accepted tasks that cover a requirement an open item names: `drop` reverts them so the candidate holds only accepted work.
+    """[(M, T)] of accepted tasks that cover a requirement an open item names AND whose newest verifier row at the milestone head is a FAIL: `drop` reverts them so the candidate holds only accepted work.
+    An item with no FAIL behind it (an owner question about the requirement) parks the run; it never reverts verified work.
     Never a task of a merged milestone: that work is already in the integration branch or base, so its item stays open instead."""
     found = []
     for i in ledger.unresolved(recs):
-        if i.get("req") and i.get("M") and i["kind"] in ("requirement", "verify") and not ms_merged(recs, i["M"]):
-            found += [(i["M"], t["id"]) for t in milestone(c, i["M"]).get("tasks", []) if i["req"] in t.get("covers", []) and ledger.outcome(recs, i["M"], t["id"]) == "accepted" and (i["M"], t["id"]) not in found]
+        head = out(c.repo, "rev-parse", "--verify", "--quiet", f"refs/heads/milestone/{c.change}-{i['M']}") if i.get("M") else None
+        if i.get("req") and head and i["kind"] in ("requirement", "verify") and not ms_merged(recs, i["M"]) and (ledger.latest(recs, "verify", req=i["req"], codeSha=ledger.code_sha(c.repo, head)) or {}).get("result") == "FAIL":
+            found += [(i["M"], t["id"]) for t in milestone(c, i["M"]).get("tasks", []) if i["req"] in t.get("covers", []) and ledger.outcome(recs, i["M"], t["id"]) == "accepted" and (i["M"], t["id"]) not in found
+                      and ledger.count(recs, "conflict", M=i["M"], T=t["id"]) <= RETRIES["conflict"]]
     return found
 
 
@@ -1563,8 +1570,8 @@ def retained_ok(c, recs, m, code, holdout):
     return None
 
 
-def integratable(c, recs, holdout):
-    """Milestones of an integration plan that are built, verified, gated on their own branch head but not yet merged into the local integration ref."""
+def integratable(c, recs, holdout, ungated=False):
+    """Milestones of an integration plan that are built, verified, gated on their own branch head but not yet merged into the local integration ref. With `ungated`: the ones that pass every check but lack the gate receipt."""
     if not c.plan.get("integration"):
         return []
     found = []
@@ -1576,12 +1583,12 @@ def integratable(c, recs, holdout):
         code = ledger.code_sha(c.repo, head)
         if not any(ledger.outcome(recs, m["id"], t["id"]) in ("accepted", "nochange") for t in tasks) or any(i.get("M") == m["id"] and not i.get("req") for i in ledger.unresolved(recs)):
             continue
-        if retained_ok(c, recs, m, code, holdout) is None and ledger.latest(recs, "gate", M=m["id"], codeSha=code):
+        if retained_ok(c, recs, m, code, holdout) is None and bool(ledger.latest(recs, "gate", M=m["id"], codeSha=code)) != ungated:
             found.append(m["id"])
     return found
 
 
-def releasable(c, recs, holdout):
+def releasable(c, recs, holdout, ungated=False):
     """Milestones of a plan without integration (not the last) whose own PR into base can be released now: built, verified at their branch head, gated, no PR waiting, not merged."""
     if c.plan.get("integration"):
         return []
@@ -1594,7 +1601,7 @@ def releasable(c, recs, holdout):
         if vetoes(c, recs, m["id"]) or ledger.latest(recs, "handoff", M=m["id"]):  # the same veto release-merge applies: never direct a step it will refuse
             continue
         code = ledger.code_sha(c.repo, head)
-        if retained_ok(c, recs, m, code, holdout) is None and ledger.latest(recs, "gate", M=m["id"], codeSha=code):
+        if retained_ok(c, recs, m, code, holdout) is None and bool(ledger.latest(recs, "gate", M=m["id"], codeSha=code)) != ungated:
             found.append(m["id"])
     return found
 
@@ -1630,6 +1637,7 @@ def cmd_done(c, o):
     integ = [m_ for m_ in integratable(c, recs, holdout) if not scope or m_ == scope]
     rels = [m_ for m_ in releasable(c, recs, holdout) if not scope or m_ == scope]
     ver, drops = verifiable(c, recs, miss, o, holdout), droppable(c, recs)
+    gates = [m_ for m_ in integratable(c, recs, holdout, True) + releasable(c, recs, holdout, True) if not scope or m_ == scope]  # built and verified, only the gate receipt is missing
     if its and allmiss and not scope and not go and not spec and not ver and not drops and not integ and not rels:  # parked with requirements undelivered: the delta waits, and an item says so
         open_item(c, "spec", None, what=f"the delta is not applied to specs/: undelivered {', '.join(allmiss)}", options=["Answer the open items; the next run delivers them and applies the delta", "Accept the change without them"])
         its = [i for i in ledger.unresolved(c.recs(fresh=True)) if not scope or i.get("M") == scope]
@@ -1652,6 +1660,10 @@ def cmd_done(c, o):
         print(f"DONE PENDING verify {','.join(ver)}")
         print(f"NEXT: FIX run the verifier on {where}, save its report, then {cmdline(c, 'verify', vm, '--report', '<file>')}")
         return 1
+    if gates:
+        print(f"DONE PENDING gate {gates[0]}")
+        print(f"NEXT: FIX {cmdline(c, 'gate', gates[0])} until it prints no FAIL, then done again")
+        return 1
     if drops:
         print(f"DONE PENDING drop {drops[0][0]} {drops[0][1]}")
         print(f"NEXT: FIX {cmdline(c, 'drop', drops[0][0], drops[0][1])}")
@@ -1661,11 +1673,13 @@ def cmd_done(c, o):
             print(line)
         print(f"DONE PARKED {len(its)} open")
         return 0
-    if miss:
-        vm, where = verify_hint(c, recs, o, scope, miss[0])
-        print(f"DONE PENDING verify {','.join(miss)}")
-        print(f"NEXT: FIX run the verifier on {where}, save its report, then {cmdline(c, 'verify', vm, '--report', '<file>')}")
-        return 1
+    if miss:  # `ver` is empty here: nothing is verifiable now, so another `PENDING verify` would loop; an item names what is undelivered and the run parks
+        open_item(c, "verify", scope, what=f"nothing can be verified yet and {', '.join(miss)} is undelivered: finish what the milestones that cover it still wait for", options=["Answer what blocks it", "Accept the change without it"])
+        its = [i for i in ledger.unresolved(c.recs(fresh=True)) if not scope or i.get("M") == scope]
+        for line in items_lines(its):
+            print(line)
+        print(f"DONE PARKED {len(its)} open")
+        return 0
     if scope:
         if ms_merged(recs, scope) and all(task_done(c, recs, scope, t["id"]) for t in milestone(c, scope).get("tasks", [])):
             print(f"DONE SHIPPED scope={scope}")
@@ -1791,7 +1805,12 @@ def cmd_drop(c, task):
         r = git(c.repo, "-c", "user.name=factory", "-c", "user.email=factory@localhost", "revert", "-m", "1", "--no-edit", sha)
         if r.returncode:
             git(c.repo, "revert", "--abort")
-            return say("DROP", False, f"reverting {v}'s merge {sha} conflicts: {(r.stdout + r.stderr).strip()[:200]}", f"FIX revert {sha} by hand in the milestone worktree (git revert -m 1 {sha}), then run drop again")
+            files = (out(c.repo, "diff", "--name-only", f"{sha}^1", sha) or "").splitlines()
+            if "nothing to commit" in r.stdout + r.stderr or (files and not git(c.repo, "diff", "--quiet", f"{sha}^1", "HEAD", "--", *files).returncode):  # reverted by hand already: that is the drop
+                c.add({"t": "dropped", "M": c.ms, "T": v, "revert": out(c.repo, "rev-parse", "HEAD")})
+                continue
+            _, spent, nxt = budget(c, "conflict", c.ms, v, what=f"reverting {v}'s merge {sha} conflicts")  # a real conflict is bounded: past the budget `done` stops asking for the drop and the item parks the run
+            return say("DROP", False, f"reverting {v}'s merge {sha} conflicts: {(r.stdout + r.stderr).strip()[:200]}", nxt if spent else f"FIX revert {sha} by hand in the milestone worktree (git revert -m 1 {sha}), then run drop again")
         c.add({"t": "dropped", "M": c.ms, "T": v, "revert": out(c.repo, "rev-parse", "HEAD")})
     st = c.state()
     for v in victims:
@@ -1870,7 +1889,7 @@ def pr_info(c, o, ms):
         target = c.plan.get("integration") or (f"milestone/{c.change}-{ms}" if ms else None)
     if not target:
         return None
-    return gh_json(c, "pr", "view", target, "--json", "number,url,state,headRefOid,headRefName,baseRefName,mergeStateStatus,mergeCommit,isDraft")
+    return gh_json(c, "pr", "view", target, "--json", "number,url,state,headRefOid,headRefName,baseRefName,baseRefOid,mergeStateStatus,mergeCommit,isDraft")
 
 
 def pr_checks(c, num):
@@ -2053,6 +2072,7 @@ FLAGS = {"--approved": "approved", "--suite": "suite", "--side": "side", "--scop
 BOOL = {"--resume": "resume", "--poll": "poll", "--all": "all"}
 NARGS = {"target": 3, "start": 4, "pin": 4, "finish": 4, "gate": 3, "status": 3, "review": 5, "carried": 3, "open": 2, "resolve": 3, "items": 2, "runnable": 2, "done": 2,
          "release-merge": 2, "decide": 3, "verify": 3, "drop": 4, "accepted": 4, "nochange": 4, "refresh": 3, "integrate": 3, "attempt": 4, "launch": 2, "preflight": 2, "digest": 2}
+TREE_CMDS = {"start", "finish", "gate", "drop", "accepted", "nochange", "decide", "review", "pin", "refresh"}  # commands that read or write this checkout's files under the plan
 PLAN_WIDE = {"open", "resolve", "items", "runnable", "done", "release-merge", "launch", "preflight", "digest"}
 
 
@@ -2076,7 +2096,7 @@ def usage(msg):
 
 def dispatch(a, o):
     ms = None if a[0] in PLAN_WIDE else a[2]
-    c = Ctx(a[1], ms, o["approved"], guard=a[0] != "launch")
+    c = Ctx(a[1], ms, o["approved"], guard=a[0] != "launch", tree=a[0] in TREE_CMDS)
     cmd = a[0]
     if cmd in ("start", "finish", "drop", "accepted", "nochange"):
         return {"start": lambda: cmd_start(c, a[3]), "finish": lambda: cmd_finish(c, a[3]), "drop": lambda: cmd_drop(c, a[3]),
@@ -2100,7 +2120,7 @@ def work(argv):
     try:
         return dispatch(a, o)
     except Abort as e:
-        return say(a[0].upper(), False, str(e), "FIX correct the argument named above and run the same command again")
+        return say(a[0].upper(), False, str(e), e.nxt or "FIX correct the argument named above and run the same command again")
     except (OSError, ValueError, KeyError) as e:
         return say(a[0].upper(), False, f"cannot read the approved plan: {e}", "FIX check the plan path, the approved SHA and that the plan's json block is valid")
 
