@@ -1880,8 +1880,62 @@ def test_update_undoes_a_conflict_in_code_and_opens_a_builder_item_that_holds_th
     code, out = update(repo, sha)
     assert code == 1 and "UPDATE FAIL" in out and "src/a.ts" in out and "builder-1" in out, out
     assert not (repo / ".git/MERGE_HEAD").exists() and git(repo, "status", "--porcelain") == ""
-    code, out = pw(repo, sha, "done")
-    assert code == 0 and "PENDING refresh" not in out and "ITEM builder-1 builder M=M2" in out and "stuck" not in out, out
+    code, out = pw(repo, sha, "done")  # superseded: the item used to park the run; a conflict is work a builder can do, so `done` offers its repair
+    assert code == 1 and "DONE PENDING repair M2" in out and "DONE PARKED" not in out and "refresh" not in out and "M2-repair1" in out, out
+
+
+def test_a_repair_step_merges_the_tip_resolves_the_conflict_and_resolves_the_item_on_finish(tmp_path):
+    repo, sha = stale_repo(tmp_path, None, ("src/a.ts", "m2 edit\n"))
+    update(repo, sha)
+    code, out = step(repo, "target", P, "M2", "--resume", "--approved", sha)
+    assert code == 0, out
+    nxt = pw(repo, sha, "done")[1].splitlines()[-1]
+    assert "start" in nxt and "M2-repair1" in nxt and "finish" in nxt and "target" in nxt, nxt
+    code, out = step(repo, "start", P, "M2", "M2-repair1", "--approved", sha)
+    assert code == 0 and "START OK" in out, out
+    assert [r for r in ledger_recs(repo) if r["t"] == "attempt" and r["kind"] == "repair" and r["item"] == "builder-1"], "start charges the item's budget"
+    assert step(repo, "start", P, "M2", "M2-repair1", "--approved", sha)[0] == 0
+    assert len([r for r in ledger_recs(repo) if r["t"] == "attempt" and r["kind"] == "repair"]) == 1  # a reuse is not a new attempt
+    wt = repo / ".worktrees" / f"{SLUG}-M2-repair1"
+    subprocess.run(["git", "-C", str(wt), "-c", "user.email=t@t", "-c", "user.name=t", "merge", "--no-edit", "refs/factory/" + SLUG + "/integration"], capture_output=True)
+    (wt / "src/a.ts").write_text("resolved\n")
+    git(wt, "add", "src")
+    git(wt, "commit", "-qm", "resolve the conflict")
+    code, out = step(repo, "finish", P, "M2", "M2-repair1", "--approved", sha)
+    assert code == 0 and "FINISH OK" in out, out
+    out = pw(repo, sha, "done")[1]
+    assert "PENDING refresh" not in out and "PENDING repair" not in out, out
+    assert any(r["t"] == "resolve" and r["id"] == "builder-1" and "integration tip" in r["evidence"] for r in ledger_recs(repo))
+
+
+def test_a_merge_conflict_item_with_repair_budget_left_is_a_run_blocker_with_a_step_never_a_park(tmp_path, monkeypatch):
+    repo, sha = stale_repo(tmp_path, None, ("src/a.ts", "m2 edit\n"))
+    update(repo, sha)
+    monkeypatch.chdir(repo)
+    c = TS.Ctx(P, None, sha, guard=False, tree=False)
+    recs = c.recs(fresh=True)
+    item = TS.ledger.unresolved(recs)[0]
+    assert TS.item_res(c, recs, item) == ("run", "repair") and "repair" in TS.MECHANICAL
+    for _ in range(TS.RETRIES["builder"]):  # every attempt charged: the budget is spent, the next step is the quarantine
+        c.add({"t": "attempt", "kind": "repair", "item": item["id"], "M": "M2", "T": f"M2-repair{_ + 1}", "n": _ + 1})
+        c.add({"t": "accepted", "M": "M2", "T": f"M2-repair{_ + 1}"})
+    assert TS.item_res(c, c.recs(fresh=True), item) == ("run", "carry")
+
+
+def test_a_repair_may_not_change_files_outside_the_milestone_and_the_conflict(tmp_path):
+    repo, sha = stale_repo(tmp_path, None, ("src/a.ts", "m2 edit\n"))
+    update(repo, sha)
+    step(repo, "target", P, "M2", "--resume", "--approved", sha)
+    step(repo, "start", P, "M2", "M2-repair1", "--approved", sha)
+    wt = repo / ".worktrees" / f"{SLUG}-M2-repair1"
+    subprocess.run(["git", "-C", str(wt), "-c", "user.email=t@t", "-c", "user.name=t", "merge", "--no-edit", "refs/factory/" + SLUG + "/integration"], capture_output=True)
+    (wt / "src/a.ts").write_text("resolved\n")
+    (wt / "elsewhere").mkdir()
+    (wt / "elsewhere/x.ts").write_text("sneaked in\n")
+    git(wt, "add", "src", "elsewhere")
+    git(wt, "commit", "-qm", "resolve and more")
+    code, out = step(repo, "finish", P, "M2", "M2-repair1", "--approved", sha)
+    assert code == 1 and "elsewhere/x.ts" in out and "FINISH FAIL" in out, out
 
 
 def test_a_milestone_that_recovers_a_requirement_an_earlier_one_verified_is_verified_on_its_own_candidate(tmp_path):

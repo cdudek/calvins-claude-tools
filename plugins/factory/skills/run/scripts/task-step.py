@@ -71,7 +71,7 @@ spec_patch = load("spec_patch", "spec-patch.py")
 MERGE_PREFIX = "factory-merge: "
 REVERT_PREFIX = "factory-revert: "
 SECURITY_CEILING = 3  # total FAIL rounds a milestone may fix, whatever the plan's securityRounds says
-TASK_ID = r"T\d+|M\d+[a-z]?-gap[1-5]?"
+TASK_ID = r"T\d+|M\d+[a-z]?-gap[1-5]?|M\d+[a-z]?-repair[1-9]\d*"
 TEST_TIMEOUT = 900  # one suite or hand-back command, whatever the call deadline is
 DEADLINE = int(os.environ.get("FACTORY_STEP_DEADLINE", "500"))  # shortcut: one wall clock for every command; upgrade when a command needs its own
 SOFT = max(DEADLINE - 25, 1)  # a call stops waiting for detached runs this long after it started
@@ -80,7 +80,7 @@ START = time.time()
 RETRIES = {"builder": 3, "ux": 3, "security": 3, "gap": 5, "flaky": 1, "preflight": 1, "setup": 1, "conflict": 1, "release_fix": 2}
 CI_WAIT_SECONDS = 30 * 60
 KINDS = {"requirement", "security", "suite", "credential", "paid", "billing", "owner-action", "plan-next", "spec", "spec-conflict", "release",
-         "verify", "ci", "builder", "setup", "ux", "other", "wait", "stuck"}
+         "verify", "ci", "builder", "setup", "ux", "conflict", "flaky", "other", "wait", "stuck"}
 SCRIPT = ".factory/task-step.py"
 GIT_IMPORT = "git history"  # marker of the one-time import of milestones git already shows as merged
 HIDDEN = "scen" "arios"  # the hidden test folder's word, kept out of plain sight of the hook that guards that folder
@@ -287,7 +287,7 @@ class Ctx:
         return self.name_of(self.ms, task)
 
     def name_of(self, ms, task):
-        return f"{self.change}-{task}" if re.search(r"-gap\d*$", task) else f"{self.change}-{ms}-{task}"
+        return f"{self.change}-{task}" if re.search(r"-(?:gap|repair)\d*$", task) else f"{self.change}-{ms}-{task}"
 
     def worktree(self, task):
         path = self.root / ".worktrees" / self.name(task)
@@ -623,9 +623,9 @@ def runnable(c, recs, scope=None):
 
 
 NEEDS = re.compile(r"\bNeeds?:\s*([^\n]*)", re.I)
-RUN_KINDS = ("builder", "setup", "ux", "suite")  # a retry budget spent on the work itself; there is no carry lane yet, so such an item parks its own task like an owner item
+RUN_KINDS = ("builder", "setup", "ux", "suite", "conflict", "flaky")  # a failure of the work itself: the run repairs it while its budget lasts, then quarantines and carries it; never an owner question
 MS_WIDE = ("verify", "security", "builder")  # an open item of one of these kinds on a milestone, naming no task or requirement, holds the whole milestone (a report-wide failure, spent security rounds, a merge a builder must resolve)
-MECHANICAL = ("build", "verify", "drop", "release")  # the `ref` of a `run` blocker the script can still act on
+MECHANICAL = ("build", "verify", "drop", "release", "repair", "carry")  # the `ref` of a `run` blocker the script can still act on
 
 
 def plan_ids(c):
@@ -651,7 +651,26 @@ def wait_of(c, i):
 
 def item_class(c, i):
     """`wait` (a producer's merge clears it), `run` (the retry budget of the work itself is spent) or `owner` (a question, credential, spec conflict, owner action, a defect in merged work: only the owner clears it)."""
-    return "wait" if wait_of(c, i) is not None else "run" if i["kind"] in RUN_KINDS else "owner"
+    return "wait" if wait_of(c, i) is not None else "run" if i["kind"] in RUN_KINDS and not i.get("escalated") else "owner"
+
+
+def repair_task(c, recs, i):
+    """The repair task id to run for an open merge-conflict item (a run-class item carrying the conflicting `conflict` paths), else None once its budget is spent: the attempt in flight
+    (its task is not accepted yet) is offered again; a new one is numbered per milestone and charged when `start` creates its worktree."""
+    tried = [r for r in recs if r["t"] == "attempt" and r.get("kind") == "repair" and r.get("item") == i["id"]]
+    if tried and not task_done(c, recs, i["M"], tried[-1]["T"]):
+        return tried[-1]["T"]
+    if len(tried) >= RETRIES.get(i["kind"], 1):
+        return None
+    return f"{i['M']}-repair{ledger.count(recs, 'repair', M=i['M']) + 1}"
+
+
+def item_res(c, recs, i):
+    """(class, ref) of an open item as a blocker. A run-class item is never terminal: `repair` while its merge-conflict budget lasts, else `carry` (the step that quarantines it, places it later or escalates it)."""
+    cls = item_class(c, i)
+    if cls != "run":
+        return cls, i["id"]
+    return cls, "repair" if i.get("conflict") and i.get("M") and repair_task(c, recs, i) else "carry"
 
 
 def producers_of(c, recs, m, t):
@@ -680,7 +699,7 @@ def blockers(c, recs, miss):
         for t in milestone(c, e).get("tasks", []):
             if not task_done(c, recs, e, t["id"]) and ledger.outcome(recs, e, t["id"]) != "dropped" and terminal(r := tcls(e, t["id"])):
                 return r
-        return next(((item_class(c, i), i["id"], f"open item {i['id']} ({i['kind']}) on {e}") for i in open_
+        return next(((*item_res(c, recs, i), f"open item {i['id']} ({i['kind']}) on {e}") for i in open_
                      if i.get("M") == e and not i.get("T") and not i.get("req") and i["kind"] in MS_WIDE and item_class(c, i) != "wait"), None)
 
     def unit_root(p):
@@ -699,7 +718,7 @@ def blockers(c, recs, miss):
         prods = producers_of(c, recs, m, t)
         if direct:
             i = min(direct, key=lambda x: item_class(c, x) != "owner")
-            res = (item_class(c, i), i["id"], f"open item {i['id']} ({i['kind']})")
+            res = (*item_res(c, recs, i), f"open item {i['id']} ({i['kind']})")
         elif roots := [(p, r) for p in prods if (r := unit_root(p))]:
             root = next((x for x in roots if x[1][0] == "owner"), roots[0])  # the owner's request is the one worth ranking when a builder item is behind the same task
             res = (root[1][0], root[1][1], f"waits for {root[0]}, held by {root[1][2]}")
@@ -719,7 +738,7 @@ def blockers(c, recs, miss):
         if named:
             i = min(named, key=lambda x: item_class(c, x) != "owner")
             mech = i.get("M") and any((i["M"], t["id"]) in dropset and r in t.get("covers", []) for t in milestone(c, i["M"]).get("tasks", []))
-            reqs[r] = ("run", "drop", f"{i['id']}: the failing work is dropped") if mech else (item_class(c, i), i["id"], f"open item {i['id']} ({i['kind']})")
+            reqs[r] = ("run", "drop", f"{i['id']}: the failing work is dropped") if mech else (*item_res(c, recs, i), f"open item {i['id']} ({i['kind']})")
         elif root := next((x for x in covering if terminal(x)), None):
             reqs[r] = root
         elif covering:
@@ -747,7 +766,7 @@ def progress_line(c, recs, bl, nreqs, nmiss):
     cls = Counter(x[0] for x in bl["tasks"].values())
     behind = Counter(x[1] for x in bl["tasks"].values() if bl["terminal"](x))
     for i in ledger.unresolved(recs):
-        if item_class(c, i) != "wait":
+        if item_class(c, i) == "owner":
             behind.setdefault(i["id"], 0)
     ranked = " ".join(f"{k}:{v}" for k, v in sorted(behind.items(), key=lambda kv: (-kv[1], kv[0])))
     return (f"PROGRESS tasks accepted={len(done_)} integrated={sum(1 for m, _ in done_ if ms_merged(recs, m))} unbuilt={len(bl['tasks'])} "
@@ -930,8 +949,18 @@ def setup_failed(c, task, path):
     return say("START", False, f"setup `{c.plan['setup']}` failed in {path}", nxt)
 
 
+REPAIR_ID = re.compile(r"M\d+[a-z]?-repair\d+")
+
+
+def open_conflict(c, recs):
+    """The open merge-conflict item of this milestone, else None."""
+    return next((i for i in ledger.unresolved(recs) if i.get("conflict") and i.get("M") == c.ms and item_class(c, i) == "run"), None)
+
+
 def cmd_start(c, task):
     path, name = c.worktree(task), c.name(task)
+    if REPAIR_ID.fullmatch(task) and not (item := open_conflict(c, c.recs())):
+        return say("START", False, f"{c.ms} has no open merge-conflict item to repair", "FIX run done again")
     head = out(c.repo, "rev-parse", "--verify", f"refs/heads/{c.branch}")
     if not head:
         return say("START", False, f"cannot resolve {c.branch}", f"FIX create the milestone branch {c.branch} from the target, then run start again")
@@ -954,6 +983,8 @@ def cmd_start(c, task):
             return say("START", False, f"{path} HEAD is not the milestone head {head}", f"FIX remove {path} with `git worktree remove` and run start again")
         if not setup_in(c, st, task, path):
             return setup_failed(c, task, path)
+        if REPAIR_ID.fullmatch(task):  # a new repair attempt: it charges the item's budget
+            c.add({"t": "attempt", "kind": "repair", "item": item["id"], "M": c.ms, "T": task, "what": item.get("what", ""), "n": ledger.count(c.recs(), "repair", item=item["id"]) + 1})
         if reattach:
             return say("START", True, f"{task} {path} reattached, its HEAD is {out(path, 'rev-parse', 'HEAD')}, the milestone head is {head}")
         return say("START", True, f"{task} {path} {head}")
@@ -1164,6 +1195,21 @@ def inconclusive(c, step, name, note, task=None):
 
 # ---- finish ----
 
+def repair_problems(c, wt):
+    """None when the repair worktree holds the integration tip and changed nothing beyond the conflict: a path whose content equals neither the milestone head nor the tip (a resolution, a renumbered file)
+    must be one the milestone's tasks own, a conflicting path of the item, or sit beside one. shortcut: the same-folder rule lets a renumbered migration through; tighten it when a family needs more."""
+    tip = c.tip_ref()
+    if git(wt, "merge-base", "--is-ancestor", tip, "HEAD").returncode:
+        return f"does not contain {tip}"
+    head = out(c.repo, "rev-parse", f"refs/heads/{c.branch}")
+    both = set((out(wt, "diff", "--name-only", head, "HEAD") or "").splitlines()) & set((out(wt, "diff", "--name-only", tip, "HEAD") or "").splitlines())
+    owned = [glob_re(g) for t in milestone(c).get("tasks", []) for g in t.get("files", [])]
+    paths = (open_conflict(c, c.recs()) or {}).get("conflict", [])
+    near = {os.path.dirname(x) for x in paths}
+    bad = sorted(f for f in both if f not in paths and os.path.dirname(f) not in near and not any(r.fullmatch(f) for r in owned))
+    return f"changes {', '.join(bad[:5])}, which no task of {c.ms} owns and no conflict names" if bad else None
+
+
 def cmd_finish(c, task):
     st = c.state()
     if not c.target_ok(st.get("target")):
@@ -1186,14 +1232,16 @@ def cmd_finish(c, task):
         return say("FINISH", True, f"{task} no changes (nothing to merge)")
     if c.revision() != c.approved and git(wt, "merge-base", "--is-ancestor", c.revision(), "HEAD").returncode and cmd_refresh(c):  # a decided revision must reach the task branch first
         return 1
-    p = integrity(str(wt), c.branch, c.plan_arg, "--task", task, *c.flags(st))
-    if p.returncode:
+    if REPAIR_ID.fullmatch(task):  # a repair holds the integration tip and a resolved conflict, not one task's files: its own scope check, and the gate runs the suites
+        if why := repair_problems(c, wt):
+            return say("FINISH", False, f"{task} {why}", f"FIX in {wt}: merge {c.tip_ref()}, resolve the conflicts inside the milestone's files and the conflicting paths, commit, then run finish again")
+    elif (p := integrity(str(wt), c.branch, c.plan_arg, "--task", task, *c.flags(st))).returncode:
         shown, pick = integrity_next(p)
         if pick:
             return say("FINISH", False, f"{task} integrity", pick, shown)
         n, spent, nxt = budget(c, "builder", c.ms, task, what=f"{task} fails the integrity check")
         return say("FINISH", False, f"{task} integrity", nxt, shown)
-    cmds, mode = hand_back_cmds(c, wt)  # before the merge: the worktree goes after it
+    cmds, mode = ([], "repair") if REPAIR_ID.fullmatch(task) else hand_back_cmds(c, wt)  # before the merge: the worktree goes after it
     base_fn = lambda: (c.repo, None)  # noqa: E731 - the milestone worktree before the task is the base
     pending = 0
     for cmd in cmds:
@@ -1545,7 +1593,9 @@ def evidence_for(c, recs, item, o):
         return None, "no passing candidate checkpoint of that suite at the current code SHA; fix it and run the gate again"
     if kind == "plan-next":
         return None, "it resolves by itself once the approved plan gives the milestone tasks"
-    if kind in ("setup", "builder") and item.get("T"):
+    if item.get("conflict") and item.get("M"):  # a merge-conflict item: the repair is done when the milestone branch holds the integration tip
+        return (f"{item['M']} now contains the integration tip", None) if not stale(c, item["M"]) else (None, f"{item['M']} still lacks the integration tip: run the repair task")
+    if kind in ("setup", "builder", "conflict", "flaky") and item.get("T"):
         if ledger.outcome(recs, item.get("M"), item["T"]) in ("accepted", "nochange"):
             return f"{item['T']} is accepted", None
         return None, f"{item['T']} is not accepted yet: run the retry, finish it, and it closes"
@@ -1942,6 +1992,11 @@ def cmd_done(c, o):
     steps = []  # (lines to print, the NEXT line) in the order they are offered
     if go:
         steps.append(([f"RUNNABLE {m_} {t}" for m_, t in go] + [f"DONE CONTINUE {len(go)} runnable"], f"NEXT: FIX build {go[0][0]} {go[0][1]} ({cmdline(c, 'start', go[0][0], go[0][1])})"))
+    for i in ledger.unresolved(recs):  # a run-class merge conflict is work: a builder repairs it in a task worktree while its budget lasts
+        if i.get("conflict") and i.get("M") and (not scope or i["M"] == scope) and item_class(c, i) == "run" and (rid := repair_task(c, recs, i)):
+            steps.append(([f"DONE PENDING repair {i['M']}"], f"NEXT: FIX repair {i['M']} ({i['id']}): {cmdline(c, 'start', i['M'], rid)}, dispatch a builder in that worktree to merge {c.tip_ref()} and resolve the conflict in "
+                           f"{', '.join(i['conflict'])}, commit, then from the milestone checkout {cmdline(c, 'finish', i['M'], rid)} and {cmdline(c, 'target', i['M'], '--resume')}, then done again"))
+            break
     fresh = sorted((m_ for m_ in refreshable(c, recs) if not scope or m_ == scope), key=lambda m_: -weight_ms(c, dep, m_))
     if fresh:
         steps.append(([f"DONE PENDING refresh {fresh[0]}"], f"NEXT: FIX in the checkout on milestone/{c.change}-{fresh[0]}: {cmdline(c, 'update', fresh[0])}, then {cmdline(c, 'target', fresh[0], '--resume')}, then done again"))
@@ -1980,6 +2035,10 @@ def cmd_done(c, o):
         if not scope:  # the invariant: PARKED only when every unbuilt task and undelivered requirement traces to an owner-class item
             bl = blockers(c, recs, allmiss)
             bad = next(((f"task {k[0]} {k[1]}", v) for k, v in bl["tasks"].items() if not bl["terminal"](v)), None) or next(((f"requirement {k}", v) for k, v in bl["reqs"].items() if not bl["terminal"](v)), None)
+            if bad and bad[1][0] == "run" and bad[1][1] in ("build", "repair") and steps:  # a run blocker with an available step is never parked behind: print the step
+                print(*steps[0][0], sep="\n")
+                print(steps[0][1])
+                return 1
             if bad and not any(i["kind"] == "stuck" and i.get("cmd") == f"blocker: {bad[0]}" for i in its):
                 open_item(c, "stuck", None, what=f"no mechanical step is left, yet {bad[0]} is class {bad[1][0]} on {bad[1][1]}: {bad[1][2]}", cmd=f"blocker: {bad[0]}",
                           options=["Name what it waits for with `open --kind wait`, or decide it", "Drop it"])
@@ -2208,8 +2267,8 @@ def cmd_update(c):
         if r.returncode:
             git(c.repo, "merge", "--abort")
             iid, _ = open_item(c, "builder", c.ms, what=f"merging {tip} into {c.branch} conflicts in {', '.join(conflicted) or 'the merge'}: resolve it on the milestone branch (migration numbers, generated files), then run the gate",
-                               options=["Resolve the merge on the milestone branch"])
-            return say("UPDATE", False, f"{tip} conflicts with {c.branch} in {', '.join(conflicted) or 'the merge'}; the merge is undone and {iid} holds the milestone", f"FIX hand {iid} to a builder, then run the gate")
+                               options=["Resolve the merge on the milestone branch"], conflict=conflicted or ["the merge"])
+            return say("UPDATE", False, f"{tip} conflicts with {c.branch} in {', '.join(conflicted) or 'the merge'}; the merge is undone and {iid} holds the milestone", f"FIX run done: it offers the repair of {iid} (a builder merges the tip and resolves the conflict)")
     return say("UPDATE", True, f"{c.branch} now contains {tip}", f"FIX {cmdline(c, 'target', c.ms, '--resume')}")
 
 
