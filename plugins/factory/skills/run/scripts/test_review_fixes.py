@@ -191,10 +191,12 @@ def test_the_owner_answers_an_owner_action_only_through_an_approved_plan_revisio
     pw(repo, owner2, "open", "--kind", "owner-action", "--what", "deploy to production")
     owner3 = with_owner_done(repo, owner2, [], "owner revision without it")
     assert pw(repo, owner3, "resolve", "owner-action-2")[0] == 1
-    # other kinds never close through ownerDone
-    pw(repo, owner3, "open", "--kind", "release", "--what", "red check")
-    owner4 = with_owner_done(repo, owner3, [{"item": "release-3", "what": "x"}], "owner revision naming a release item")
-    assert pw(repo, owner4, "resolve", "release-3")[0] == 1
+    # the owner can close an item of any kind by id: a task-scoped dependency wait nothing else can close
+    pw(repo, owner3, "open", "--kind", "requirement", "--M", "M1", "--T", "T1", "--what", "needs M5a integrated")
+    assert pw(repo, owner3, "resolve", "requirement-3")[0] == 1
+    owner4 = with_owner_done(repo, owner3, [{"item": "requirement-3", "what": "M5a is integrated"}], "owner revision naming a requirement item")
+    code, out = pw(repo, owner4, "resolve", "requirement-3")
+    assert code == 0 and "M5a is integrated" in out, out
 
 
 def test_owner_done_is_validated_by_the_plan_check(tmp_path):
