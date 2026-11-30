@@ -3,15 +3,14 @@
 Runs in the session's cwd repo only when it already uses the factory (a `changes/*/plan.md` or a `.factory/` folder).
 Copies check-plan.py, goal-brief.py, task-step.py, ledger.py, compare.py, spec-patch.py, scrub.sh, factory-status.py, test-integrity.sh and the kickoff template (as kickoff.md) when their bytes differ,
 and prints one line when it changed something. It also writes a hash manifest, <HOME>/.factory/manifest.json ({file: [sha256, ...]}, newest last), which test-integrity.sh reads
-so a commit that only sets .factory/* to shipped bytes passes the protected-path check. A running run keeps its scripts: on a milestone/<slug>-<M> branch whose ledger has a `launch`
-record and no release or final handoff yet, nothing is copied (the manifest is still written). A repo that still has the pre-0.3.0 folder (named in migrate-name.py) is left alone and told the one migration command.
+so a commit that only sets .factory/* to shipped bytes passes the protected-path check. A launched run gets the new scripts too: a run spans many sessions and relaunches,
+and a run frozen on the scripts of its first launch never receives a fix. A repo that still has the pre-0.3.0 folder (named in migrate-name.py) is left alone and told the one migration command.
 Never fails the session: any error prints nothing and exits 0.
 """
 import hashlib
 import importlib.util
 import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -56,23 +55,6 @@ def write_manifest():
         path.write_text(json.dumps(new, indent=1) + "\n")
 
 
-def run_in_progress(repo):
-    """True on a milestone/<slug>-<M> branch whose ledger has a `launch` record and no release or final handoff record: copying scripts now would change a running run's tools."""
-    branch = subprocess.run(["git", "-C", str(repo), "symbolic-ref", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
-    m = re.fullmatch(r"milestone/(\d{4}-\d{2}-\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*)-M\d+[a-z]?", branch)
-    if not m:
-        return False
-    p = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", f"refs/factory/{m.group(1)}/ledger:ledger.jsonl"], capture_output=True, text=True)
-    recs = []
-    for line in p.stdout.splitlines():
-        try:
-            recs.append(json.loads(line))
-        except ValueError:
-            pass
-    over = any((r.get("t") == "merged" and r.get("kind") == "release") or (r.get("t") == "handoff" and r.get("final")) for r in recs)
-    return any(r.get("t") == "launch" for r in recs) and not over
-
-
 def sync(cwd):
     """Returns the message to print, or ''."""
     repo = toplevel(cwd)
@@ -88,8 +70,6 @@ def sync(cwd):
         write_manifest()
     except OSError:
         pass  # the manifest only loosens a check; never fail the session for it
-    if run_in_progress(repo):
-        return ""
     dest = repo / ".factory"
     changed = []
     for name, src in FILES.items():
