@@ -1528,14 +1528,15 @@ def test_done_schedules_the_gate_for_a_built_and_verified_milestone_before_it_ma
     assert "DONE PENDING integrate M1" in pw(repo, sha, "done")[1]
 
 
-def test_done_does_not_say_verify_when_nothing_is_verifiable_it_opens_one_item_and_parks(tmp_path):
-    repo, sha = carry_repo(tmp_path, integration=False)  # req-1 is covered by M1 and M2; M2 is not built, so a verifier cannot run on req-1 yet
+def test_a_requirement_a_later_unbuilt_milestone_covers_is_deferred_once_and_never_asked_again(tmp_path):
+    repo, sha = carry_repo(tmp_path, integration=False)  # req-1 is covered by M1 and M2; M2 is not built, so M1 can only defer it
     for t in ("T1", "T2"):
         ok(repo, sha, "nochange", t)
-    for _ in range(2):  # the second call finds the item the first one opened and repeats nothing
-        code, out = pw(repo, sha, "done", "--scope", "M1")
-        assert code == 0 and "DONE PARKED 1 open" in out and "PENDING verify" not in out and "req-1" in out, out
-    assert len([r for r in ledger_recs(repo) if r["t"] == "open"]) == 1
+    code, out = pw(repo, sha, "done", "--scope", "M1")
+    assert code == 1 and "DONE PENDING verify M1 (deferred: req-1)" in out, out  # the one step that moves M1 on: a deferred row
+    ok(repo, sha, "verify", "--report", verify_with_deferred(repo, [], ["req-1"]))
+    out = pw(repo, sha, "done", "--scope", "M1")[1]
+    assert "PENDING verify M1" not in out and not [r for r in ledger_recs(repo) if r["t"] == "open" and r["kind"] == "stuck"], out  # recorded once, never asked again
 
 
 def test_a_worktree_without_the_approved_sha_runs_plan_reading_commands_and_is_told_how_to_merge_it_for_the_rest(tmp_path):
@@ -1552,3 +1553,356 @@ def test_a_worktree_without_the_approved_sha_runs_plan_reading_commands_and_is_t
     assert code == 1 and f"NEXT: FIX run `git merge --no-edit {newer}` in this worktree" in out, out
     git(repo, "merge", "-q", "--no-edit", newer)
     assert ok(repo, newer, "start", "T1")[0] == 0
+
+
+# ---- batch B step 1: blockers() and PROGRESS ----
+
+def chain_repo(tmp_path):
+    """M1 (T1, T2) and M2 (T3 needs T1); continueOnOpen so M2 is not held back by M1's merge."""
+    return milestone_repo(tmp_path, two_ms_plan(continueOnOpen=True))
+
+
+def progress(repo, sha, cmd="runnable"):
+    return next(x for x in pw(repo, sha, cmd)[1].splitlines() if x.startswith("PROGRESS "))
+
+
+def test_progress_line_counts_unbuilt_tasks_by_class(tmp_path):
+    repo, sha = chain_repo(tmp_path)
+    pw(repo, sha, "open", "--kind", "spec-conflict", "--M", "M1", "--T", "T2", "--what", "which behaviour wins?")
+    line = progress(repo, sha)
+    assert "tasks accepted=0 integrated=0 unbuilt=3 (wait=1 run=1 owner=1)" in line and "requirements verified=0/2" in line and "owner requests spec-conflict-1:1" in line, line
+    assert progress(repo, sha, "done") == line
+
+
+def test_a_task_behind_an_owner_blocked_producer_counts_for_the_same_root_item(tmp_path):
+    repo, sha = chain_repo(tmp_path)
+    pw(repo, sha, "open", "--kind", "spec-conflict", "--M", "M1", "--T", "T1", "--what", "which behaviour wins?")
+    line = progress(repo, sha)
+    assert "(wait=0 run=1 owner=2)" in line and "owner requests spec-conflict-1:2" in line, line  # T3 needs T1: one question, two tasks behind it
+
+
+def test_an_older_needs_item_counts_as_a_wait_and_prose_stays_an_owner_request(tmp_path):
+    repo, sha = chain_repo(tmp_path)
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M2", "--T", "T3", "--what", "T3 builds on T1's schema, which is not on the base.")  # a requirement item with no `Needs:` clause: a question
+    assert "(wait=0 run=2 owner=1)" in progress(repo, sha)  # T1, T2 run; T3 is held by the item
+    repo2, sha2 = chain_repo(tmp_path / "b")
+    TS.ledger.add(repo2, SLUG, {"t": "open", "id": "requirement-1", "kind": "requirement", "M": "M2", "T": "T3", "options": ["x"], "what": "T3 builds on T1's schema. Needs: T1."})  # the first runs filed waits this way
+    line = progress(repo2, sha2)
+    assert "(wait=1 run=2 owner=0)" in line and "requirement-1" not in line, line
+
+
+def test_blockers_classifies_requirements_and_the_release(tmp_path, monkeypatch):
+    repo, sha = chain_repo(tmp_path)
+    pw(repo, sha, "open", "--kind", "spec-conflict", "--M", "M1", "--T", "T1", "--what", "which behaviour wins?")
+    monkeypatch.chdir(repo)
+    c = TS.Ctx(P, None, sha, guard=False, tree=False)
+    bl = TS.blockers(c, c.recs(fresh=True), ["req-1", "req-2"])
+    assert bl["tasks"][("M1", "T1")][:2] == ("owner", "spec-conflict-1") and bl["tasks"][("M1", "T2")][:2] == ("run", "build")
+    assert bl["tasks"][("M2", "T3")][:2] == ("owner", "spec-conflict-1")
+    assert bl["reqs"]["req-1"][:2] == ("owner", "spec-conflict-1") and bl["reqs"]["req-2"][:2] == ("owner", "spec-conflict-1")
+    assert bl["release"][:2] == ("run", "build")  # T2 can still be built, so the release is not owner-held
+
+
+# ---- batch B step 2: the wait kind ----
+
+def merge_m1(repo, sha):
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    TS.ledger.add(repo, SLUG, {"t": "merged", "kind": "milestone", "M": "M1", "sha": git(repo, "rev-parse", "HEAD")})
+
+
+def test_open_wait_records_a_dependency_and_sync_resolves_it_when_the_producer_merges(tmp_path):
+    repo, sha = chain_repo(tmp_path)
+    code, out = pw(repo, sha, "open", "--kind", "wait", "--T", "T2", "--until", "M2")
+    assert code == 0 and "OPEN OK wait-1" in out, out
+    item = next(r for r in ledger_recs(repo) if r["t"] == "open")
+    assert item["M"] == "M1" and item["until"] == "M2" and item["what"] == "T2 waits for M2 to be merged"
+    assert "RUNNABLE M1 T2" not in pw(repo, sha, "runnable")[1] and "(wait=2 run=1 owner=0)" in progress(repo, sha)
+    assert "ITEM wait-1 wait M=M1 T=T2 open" in pw(repo, sha, "items")[1]
+    TS.ledger.add(repo, SLUG, {"t": "merged", "kind": "milestone", "M": "M2", "sha": git(repo, "rev-parse", "HEAD")})
+    out = pw(repo, sha, "runnable")[1]
+    assert "RUNNABLE M1 T2" in out and "ITEMS" not in out
+    assert "ITEM wait-1 wait M=M1 T=T2 resolved" in pw(repo, sha, "items", "--all")[1] and "merge receipt: M2 merged" in json.dumps(ledger_recs(repo))
+
+
+def test_a_wait_on_a_task_resolves_only_when_the_task_is_accepted_and_its_milestone_merged(tmp_path):
+    repo, sha = chain_repo(tmp_path)
+    pw(repo, sha, "open", "--kind", "wait", "--T", "T3", "--until", "T2")
+    ok(repo, sha, "nochange", "T2")
+    pw(repo, sha, "runnable")
+    assert "ITEM wait-1 wait M=M2 T=T3 open" in pw(repo, sha, "items")[1]  # accepted, not merged
+    merge_m1(repo, sha)
+    pw(repo, sha, "runnable")
+    assert "ITEM wait-1 wait M=M2 T=T3 open" not in pw(repo, sha, "items")[1]
+
+
+def test_open_wait_refuses_ids_that_are_not_in_the_plan(tmp_path):
+    repo, sha = chain_repo(tmp_path)
+    for args in (("--T", "T3", "--until", "M9"), ("--T", "T9", "--until", "M1"), ("--T", "T3"), ("--T", "T3", "--until", "T3")):
+        code, out = pw(repo, sha, "open", "--kind", "wait", *args)
+        assert code == 1 and "OPEN FAIL" in out and "NEXT: FIX" in out, (args, out)
+    assert not [r for r in ledger_recs(repo) if r["t"] == "open"]
+
+
+def test_open_refuses_a_requirement_item_that_only_says_it_needs_another_task_integrated(tmp_path):
+    repo, sha = chain_repo(tmp_path)
+    code, out = pw(repo, sha, "open", "--kind", "requirement", "--M", "M2", "--T", "T3", "--what", "T3 builds on T1's schema. Needs: T1.")
+    assert code == 1 and "is a wait" in out and "--kind wait --T T3 --until T1" in out, out
+    assert pw(repo, sha, "open", "--kind", "requirement", "--M", "M2", "--T", "T3", "--req", "req-2", "--what", "Needs: T1.")[0] == 0  # a real requirement
+    assert pw(repo, sha, "open", "--kind", "requirement", "--M", "M2", "--T", "T3", "--what", "is the wording right?")[0] == 0  # a question names no producer
+
+
+def test_an_older_needs_item_resolves_when_its_producers_merge(tmp_path):
+    repo, sha = chain_repo(tmp_path)
+    TS.ledger.add(repo, SLUG, {"t": "open", "id": "requirement-1", "kind": "requirement", "M": "M2", "T": "T3", "options": ["x"], "what": "T3 builds on M1. Needs: after M1 and T1 integrate."})
+    TS.ledger.add(repo, SLUG, {"t": "open", "id": "requirement-2", "kind": "requirement", "M": "M2", "T": "T3", "options": ["x"], "what": "Needs: the owner's answer. Needs: T9."})  # T9 is not a plan id: stays a question
+    pw(repo, sha, "runnable")
+    assert "ITEM requirement-1 requirement M=M2 T=T3 open" in pw(repo, sha, "items")[1]
+    merge_m1(repo, sha)
+    pw(repo, sha, "runnable")
+    items = pw(repo, sha, "items")[1]
+    assert "ITEM requirement-1 requirement M=M2 T=T3 open" not in items and "ITEM requirement-2 requirement M=M2 T=T3 open" in items, items
+
+
+# ---- batch B step 3: one next_action ----
+
+def test_done_resolves_a_credential_item_whose_stored_preflight_command_now_passes(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    pw(repo, sha, "open", "--kind", "credential", "--cmd", "test -f cred.flag", "--what", "the credential is missing")
+    out = pw(repo, sha, "done")[1]
+    assert "DONE PARKED 2 open" in out and "RUNNABLE" not in out and "credential-1:2" in out, out  # the delta item is the second
+    (repo / "cred.flag").write_text("x")
+    out = pw(repo, sha, "done")[1]
+    assert "DONE CONTINUE 2 runnable" in out and "credential-1" not in out, out
+    assert any(r["t"] == "resolve" and r["id"] == "credential-1" and "test -f cred.flag" in r["evidence"] for r in ledger_recs(repo))
+
+
+def test_done_never_resolves_an_owner_question_because_a_pass_row_exists(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    ok(repo, sha, "target")
+    one_task(repo, sha)
+    ok(repo, sha, "nochange", "T2")
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--what", "is the wording of req-1 right?")
+    assert "DONE PARKED" in pw(repo, sha, "done")[1] and not [r for r in ledger_recs(repo) if r["t"] == "resolve"]
+
+
+def two_unlock_repo(tmp_path):
+    plan = two_ms_plan(continueOnOpen=True)
+    plan["milestones"][1]["tasks"][0]["needs"] = ["T2"]  # T3 waits for T2, so building T2 first unlocks it
+    return milestone_repo(tmp_path, plan)
+
+
+def test_done_builds_first_the_task_that_unlocks_the_most_waiting_work(tmp_path):
+    repo, sha = two_unlock_repo(tmp_path)
+    out = pw(repo, sha, "done")[1]
+    assert "NEXT: FIX build M1 T2 " in out, out  # T1 comes first in the plan, but nothing waits for it
+
+
+def test_a_repeated_next_without_a_new_record_opens_a_stuck_item_and_is_not_printed_again(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    plan["integration"] = "integration/x"
+    repo, sha = milestone_repo(tmp_path, plan)
+    git(repo, "push", "-q", "origin", "main:refs/heads/integration/x")
+    ok(repo, sha, "target")
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    code, out = pw(repo, sha, "done")
+    assert code == 1 and "NEXT: FIX python3 .factory/task-step.py gate" in out and "ITEM stuck" not in out, out
+    TS.ledger.add(repo, SLUG, {"t": "attempt", "kind": "flaky", "M": "M1", "what": "unrelated", "n": 1})  # any new record makes the same NEXT fine again
+    assert "NEXT: FIX python3 .factory/task-step.py gate" in pw(repo, sha, "done")[1]
+    code, out = pw(repo, sha, "done")  # nothing was recorded since: the step did not advance
+    assert code == 0 and "NEXT:" not in out and "ITEM stuck-" in out and "DONE PARKED" in out and "same step twice" in out, out
+    code, out = pw(repo, sha, "done")
+    assert code == 0 and "NEXT: FIX python3 .factory/task-step.py gate" not in out and out.count("ITEM stuck-") == 1, out
+    gated(repo)  # real progress: the next step is a different one
+    assert "NEXT: FIX python3 .factory/task-step.py integrate" in pw(repo, sha, "done")[1]
+
+
+def test_done_does_not_park_while_an_unbuilt_task_waits_on_nothing_it_names_it_in_a_stuck_item(tmp_path):
+    plan = two_ms_plan(continueOnOpen=True)
+    plan["milestones"][1]["tasks"][0]["needs"] = ["T99"]  # a producer that is not in the plan: nothing will ever merge it
+    repo, sha = milestone_repo(tmp_path, plan)
+    ok(repo, sha, "target")
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    TS.ledger.add(repo, SLUG, {"t": "merged", "kind": "milestone", "M": "M1", "sha": git(repo, "rev-parse", "HEAD")})
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    pw(repo, sha, "open", "--kind", "owner-action", "--what", "approve the seed posts")
+    code, out = pw(repo, sha, "done")
+    assert code == 0 and "DONE PARKED 3 open" in out and "no mechanical step is left, yet task M2 T3 is class wait on T99" in out, out
+
+
+# ---- batch B step 4: an owner item parks only what it names ----
+
+def two_req_repo(tmp_path, later=False):
+    """M1 covers req-1 (T1) and req-2 (T2), with an integration branch; with `later`, M2 covers req-2 too and is not built."""
+    plan = json.loads(json.dumps(PLAN))
+    plan["requirements"] = ["req-1", "req-2"]
+    plan["integration"] = "integration/x"
+    plan["milestones"][0].update(covers=["req-1", "req-2"])
+    plan["milestones"][0]["tasks"][1]["covers"] = ["req-2"]
+    if later:
+        plan["continueOnOpen"] = True
+        plan["milestones"].append({"id": "M2", "layer": "backend", "covers": ["req-2"], "tasks": [{"id": "T3", "covers": ["req-2"], "files": ["src/c.ts"], "check": "true"}]})
+    repo, sha = milestone_repo(tmp_path, plan, extra={f"changes/{SLUG}/delta.md": "### ADDED Requirements\n- req-1: When a, the system shall b [outcome-1]\n- req-2: When c, the system shall d [outcome-1]\n"})
+    sha = git(repo, "rev-parse", "main")
+    git(repo, "push", "-q", "origin", "main:refs/heads/integration/x")
+    ok(repo, sha, "target")
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    return repo, sha
+
+
+def test_a_milestone_integrates_with_a_requirement_an_owner_item_names_and_that_requirement_stays_withheld(tmp_path):
+    repo, sha = two_req_repo(tmp_path)
+    ok(repo, sha, "accepted", "T2")  # T2 keeps req-2, so the old rule wanted a verifier PASS for it
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--T", "T2", "--req", "req-2", "--what", "is req-2 what the owner means?")
+    assert "DONE PENDING gate M1" in pw(repo, sha, "done")[1]  # the old script parked here: req-2 was neither verified nor dropped
+    gated(repo)
+    assert "DONE PENDING integrate M1" in pw(repo, sha, "done")[1]
+    assert ok(repo, sha, "integrate")[0] == 0
+    code, out = pw(repo, sha, "done")
+    assert code == 0 and "DONE PARKED" in out and "SHIPPED" not in out, out
+    assert "DELIVERED 1/2 UNDELIVERED req-2" in out and "DELTA WITHHOLD undelivered: req-2" in out and "ITEM requirement-1 requirement M=M1 T=T2 req=req-2 open" in out, out
+    assert TS.ledger.latest(ledger_recs(repo), "merged", kind="milestone", M="M1")
+
+
+def test_a_requirement_the_verifier_failed_is_not_excused_by_an_owner_item(tmp_path):
+    repo, sha = two_req_repo(tmp_path)
+    ok(repo, sha, "accepted", "T2")  # T2 keeps req-2: the work is not dropped
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS"), ("req-2", "FAIL")]))
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-2", "--what", "req-2 fails")
+    out = pw(repo, sha, "done")[1]
+    assert "PENDING gate" not in out and "PENDING integrate" not in out, out
+
+
+def verify_with_deferred(repo, rows, deferred, to="M2"):
+    rev = git(repo, "rev-parse", "HEAD")
+    body = "\n".join(f"{r} | exp | obs | PASS | cmd {rev}" for r in rows) + "\n" + "\n".join(f"{r} | exp | n/a | deferred to {to} | later milestone" for r in deferred)
+    (repo / "report.md").write_text(f"{body}\nTested revision: {rev}\nVERDICT: PASS\n")
+    return "report.md"
+
+
+def test_a_requirement_two_milestones_cover_is_deferred_by_a_verifier_row_so_the_first_integrates(tmp_path):
+    repo, sha = two_req_repo(tmp_path, later=True)
+    pw(repo, sha, "open", "--kind", "spec-conflict", "--M", "M2", "--T", "T3", "--what", "M2 waits for the owner")  # M2 is not built and cannot be built now
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    code, out = pw(repo, sha, "done")
+    assert code == 1 and "DONE PENDING verify M1 (deferred: req-2)" in out and "`deferred to <M>` rows" in out, out
+    code, out = ok(repo, sha, "verify", "--report", verify_with_deferred(repo, ["req-1"], ["req-2"], to="M1"))  # a row to the milestone itself excuses nothing
+    assert code == 0 and "1 deferred to a later milestone" in out, out
+    assert "DONE PENDING verify M1 (deferred: req-2)" in pw(repo, sha, "done")[1]
+    ok(repo, sha, "verify", "--report", verify_with_deferred(repo, ["req-1"], ["req-2"]))
+    assert [r for r in ledger_recs(repo) if r["t"] == "verify" and r["result"] == "DEFERRED" and r["to"] == "M2" and r["req"] == "req-2"]
+    assert "DONE PENDING gate M1" in pw(repo, sha, "done")[1]
+    gated(repo)
+    assert ok(repo, sha, "integrate")[0] == 0
+    out = pw(repo, sha, "done")[1]
+    assert "DELIVERED 1/2 UNDELIVERED req-2" in out and "SHIPPED" not in out, out  # deferred is not delivered
+
+
+def test_an_item_about_one_milestone_without_a_task_or_requirement_no_longer_holds_its_integration_unless_it_is_report_wide(tmp_path):
+    repo, sha = two_req_repo(tmp_path)
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS"), ("req-2", "PASS")]))
+    gated(repo)
+    pw(repo, sha, "open", "--kind", "owner-action", "--M", "M1", "--what", "tell the owner")
+    assert "DONE PENDING integrate M1" in pw(repo, sha, "done")[1]
+    pw(repo, sha, "open", "--kind", "security", "--M", "M1", "--what", "the security rounds are spent")
+    assert "DONE PENDING integrate" not in pw(repo, sha, "done")[1]
+
+
+def test_done_does_not_offer_integrate_for_a_risky_milestone_without_its_security_pass(tmp_path):
+    plan = with_ms(risky=True)
+    plan["integration"] = "integration/x"
+    repo, sha = milestone_repo(tmp_path, plan)
+    git(repo, "push", "-q", "origin", "main:refs/heads/integration/x")
+    ok(repo, sha, "target")
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    gated(repo)
+    out = pw(repo, sha, "done")[1]  # `integrate` would refuse here: the old `done` sent the run to it anyway
+    assert "DONE PENDING gate M1" in out and "PENDING integrate" not in out, out
+    assert ok(repo, sha, "review", "PASS", "-")[0] == 0
+    assert "DONE PENDING integrate M1" in pw(repo, sha, "done")[1]
+
+
+def stale_repo(tmp_path, m1_edit, m2_edit):
+    """M1 integrated (its branch carries `m1_edit`), M2 built on a branch cut before that: returns (repo, sha). Each edit is (path, text, commit message) or None."""
+    repo, sha = carry_repo(tmp_path)
+    git(repo, "branch", f"milestone/{SLUG}-M2", "main")  # M2 was cut before M1 was integrated
+    one_task(repo, sha)
+    if m1_edit:
+        add_log(repo, m1_edit)
+    ok(repo, sha, "nochange", "T2")
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    ok(repo, sha, "review", "PASS", "-")
+    gated(repo)
+    assert ok(repo, sha, "integrate")[0] == 0
+    git(repo, "switch", "-q", f"milestone/{SLUG}-M2")
+    if m2_edit:
+        (repo / m2_edit[0]).parent.mkdir(parents=True, exist_ok=True)
+        with open(repo / m2_edit[0], "a") as f:
+            f.write(m2_edit[1])
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "m2")
+    step(repo, "nochange", P, "M2", "T3", "--approved", sha)  # M2 is built, on a base without the work of M1
+    return repo, sha
+
+
+def update(repo, sha):
+    return step(repo, "update", P, "M2", "--approved", sha)
+
+
+def test_done_offers_the_update_of_a_built_milestone_whose_branch_lacks_the_integration_tip_before_anything_else(tmp_path):
+    repo, sha = stale_repo(tmp_path, None, None)
+    code, out = pw(repo, sha, "done")
+    assert code == 1 and "DONE PENDING refresh M2" in out and "task-step.py update" in out and "target" in out and "git merge" not in out, out
+    code, out = update(repo, sha)
+    assert code == 0 and "UPDATE OK" in out and "now contains" in out, out
+    assert "PENDING refresh" not in pw(repo, sha, "done")[1]
+    assert "already contains" in update(repo, sha)[1]
+
+
+def test_update_keeps_both_sides_of_a_progress_log_conflict(tmp_path):
+    repo, sha = stale_repo(tmp_path, "- m1 log line", (P, "- m2 log line\n"))
+    code, out = update(repo, sha)
+    text = (repo / P).read_text()
+    assert code == 0 and "<<<<<<<" not in text and "m1 log line" in text and "m2 log line" in text, out
+    assert git(repo, "status", "--porcelain") == ""
+
+
+def test_update_undoes_a_conflict_in_code_and_opens_a_builder_item_that_holds_the_milestone(tmp_path):
+    repo, sha = stale_repo(tmp_path, None, ("src/a.ts", "m2 edit\n"))
+    code, out = update(repo, sha)
+    assert code == 1 and "UPDATE FAIL" in out and "src/a.ts" in out and "builder-1" in out, out
+    assert not (repo / ".git/MERGE_HEAD").exists() and git(repo, "status", "--porcelain") == ""
+    code, out = pw(repo, sha, "done")
+    assert code == 0 and "PENDING refresh" not in out and "ITEM builder-1 builder M=M2" in out and "stuck" not in out, out
+
+
+def test_a_milestone_that_recovers_a_requirement_an_earlier_one_verified_is_verified_on_its_own_candidate(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    plan.update(requirements=["req-1", "req-2"], integration="integration/x", continueOnOpen=True)
+    plan["milestones"][0]["tasks"][1]["covers"] = ["req-1"]
+    plan["milestones"] += [{"id": "M2", "layer": "backend", "covers": ["req-1"], "tasks": [{"id": "T3", "covers": ["req-1"], "files": ["src/c.ts"], "check": "true"}]},
+                           {"id": "M3", "layer": "backend", "covers": ["req-2"], "tasks": [{"id": "T4", "covers": ["req-2"], "files": ["src/d.ts"], "check": "true"}]}]
+    repo, sha = milestone_repo(tmp_path, plan)
+    sha = git(repo, "rev-parse", "main")
+    git(repo, "push", "-q", "origin", "main:refs/heads/integration/x")
+    ok(repo, sha, "target")
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))  # req-1 is verified on M1's candidate
+    git(repo, "branch", f"milestone/{SLUG}-M2", "main")
+    git(repo, "switch", "-q", f"milestone/{SLUG}-M2")
+    build(repo, "src/c.ts")  # M2 changes code: req-1 needs a result on it
+    step(repo, "nochange", P, "M2", "T3", "--approved", sha)
+    pw(repo, sha, "open", "--kind", "spec-conflict", "--M", "M3", "--T", "T4", "--what", "M3 waits for the owner")
+    code, out = pw(repo, sha, "done")
+    assert code == 1 and "DONE PENDING verify M2 (own candidate: req-1)" in out and "verify" in out.splitlines()[-1] and "NEXT: FIX run the verifier on M2's own candidate for req-1" in out, out
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))  # the verifier's run at M2's candidate (the command names M1: it records at the report's revision)
+    assert "PENDING verify M2" not in pw(repo, sha, "done")[1]
