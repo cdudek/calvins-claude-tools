@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Runs the tests that ship inside plugins/cct (skills and hooks), then the agent-tracker mod's and the factory plugin's checks.
-# Each cct test runs in its own folder.
+# Each cct test runs in its own folder. Usage: run-plugin-tests.sh [all|cct|agent-tracker|factory] (default all; CI runs one part per job).
 set -u
+part="${1:-all}"
+want() { [ "$part" = all ] || [ "$part" = "$1" ]; }
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 root="$repo/plugins/cct"
 fail=0
@@ -23,7 +25,7 @@ run_one() { # <test file> <log folder>
   [ "$rc" = 0 ] || { echo "---- ${b} (failed, last 60 lines)"; tail -60 "$log.out"; }  # now, in case the job is cut off later
 }
 export -f run_one
-files="$(find "$root/hooks" "$root/skills" -type f \( -name 'test_*.py' -o -name 'test_*.sh' \) -not -path '*/templates/*' | sort)"
+files=""; want cct && files="$(find "$root/hooks" "$root/skills" -type f \( -name 'test_*.py' -o -name 'test_*.sh' \) -not -path '*/templates/*' | sort)"
 [ -n "$files" ] && printf '%s\n' "$files" | xargs -P "${TEST_JOBS:-4}" -I{} bash -c 'run_one "$1" "$2"' _ {} "$logs"
 while IFS= read -r f; do
   [ -n "$f" ] || continue
@@ -38,7 +40,7 @@ run_mod() { # <label> <command...>
   local label="$1"; shift
   if "$@" >"$suite_log" 2>&1; then echo "ok   $modname: $label"; else echo "FAIL $modname: $label"; cat "$suite_log"; fail=1; fi
 }
-if [ -d "$mod" ]; then
+if want agent-tracker && [ -d "$mod" ]; then
   if command -v claude >/dev/null 2>&1; then
     run_mod validate bash -c 'claude plugin validate --strict "$1" && claude plugin validate "$2"' _ "$mod" "$repo/.claude-plugin/marketplace.json"
     run_mod test claude plugin test "$mod"
@@ -47,7 +49,7 @@ if [ -d "$mod" ]; then
 fi
 # The factory plugin: validate the manifest, then its own pytest suite (hooks and the run skill's scripts).
 fac="$repo/plugins/factory"; modname=factory
-if [ -d "$fac" ]; then
+if want factory && [ -d "$fac" ]; then
   if command -v claude >/dev/null 2>&1; then run_mod validate claude plugin validate --strict "$fac"
   elif [ -n "${CI:-}" ]; then echo "skip factory validate: claude CLI not found"
   else echo "FAIL factory validate: claude CLI not found"; fail=1; fi

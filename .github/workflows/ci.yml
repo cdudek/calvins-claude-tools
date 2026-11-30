@@ -13,8 +13,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  tests:
-    runs-on: ubuntu-latest # 4 vCPUs: the plugin tests run four files at a time
+  spec:
+    name: spec check
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -24,10 +25,66 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - run: pip install pyyaml==6.0.3 pytest==9.0.2
-      - env:
+      - name: Install pyyaml
+        run: pip install pyyaml==6.0.3
+      - name: Check the specs against the base branch
+        env:
           BASE: ${{ github.base_ref || github.event.repository.default_branch }}
         run: python3 scripts/spec.py check --base "origin/$BASE"
-      - run: python3 -m unittest discover -s tests
-      - run: git config --global user.email ci@example.com && git config --global user.name ci && git config --global init.defaultBranch main
-      - run: scripts/run-plugin-tests.sh
+
+  suites:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: repo tests (taxonomy, marketplace, docs)
+            cmd: python3 -m unittest discover -s tests
+          - name: cct plugin (skills and hooks)
+            cmd: scripts/run-plugin-tests.sh cct
+          - name: "factory: task-step"
+            cmd: python3 -m pytest -q -p no:cacheprovider plugins/factory/skills/run/scripts/test_task_step.py
+          - name: "factory: review fixes"
+            cmd: python3 -m pytest -q -p no:cacheprovider plugins/factory/skills/run/scripts/test_review_fixes.py plugins/factory/skills/run/scripts/test_review_fixes3.py
+          - name: "factory: goal-brief"
+            cmd: python3 -m pytest -q -p no:cacheprovider plugins/factory/skills/run/scripts/test_goal_brief.py
+          # every other factory test file, new ones included, so a file never falls between the groups
+          - name: "factory: plan check, integrity, status, hooks"
+            cmd: >-
+              python3 -m pytest -q -p no:cacheprovider plugins/factory
+              --ignore=plugins/factory/skills/run/scripts/test_task_step.py
+              --ignore=plugins/factory/skills/run/scripts/test_review_fixes.py
+              --ignore=plugins/factory/skills/run/scripts/test_review_fixes3.py
+              --ignore=plugins/factory/skills/run/scripts/test_goal_brief.py
+          - name: factory eval harness
+            cmd: python3 -m pytest -q -p no:cacheprovider tools/factory-eval
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install pyyaml and pytest
+        run: pip install pyyaml==6.0.3 pytest==9.0.2
+      - name: Configure git for the test repos
+        run: git config --global user.email ci@example.com && git config --global user.name ci && git config --global init.defaultBranch main
+      - name: Run ${{ matrix.name }}
+        run: ${{ matrix.cmd }}
+
+  # The one required check: it always runs and passes only when every job above passed.
+  tests:
+    name: tests
+    if: always()
+    needs: [spec, suites]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for r in $RESULTS; do [ "$r" = success ] || exit 1; done
