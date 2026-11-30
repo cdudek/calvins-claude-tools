@@ -1533,11 +1533,13 @@ def verify_hint(c, recs, o, scope, req):
 
 
 def droppable(c, recs):
-    """[(M, T)] of accepted tasks that cover a requirement an open item names: `drop` reverts them so the candidate holds only accepted work.
+    """[(M, T)] of accepted tasks that cover a requirement an open item names AND whose newest verifier row at the milestone head is a FAIL: `drop` reverts them so the candidate holds only accepted work.
+    An item with no FAIL behind it (an owner question about the requirement) parks the run; it never reverts verified work.
     Never a task of a merged milestone: that work is already in the integration branch or base, so its item stays open instead."""
     found = []
     for i in ledger.unresolved(recs):
-        if i.get("req") and i.get("M") and i["kind"] in ("requirement", "verify") and not ms_merged(recs, i["M"]):
+        head = out(c.repo, "rev-parse", "--verify", "--quiet", f"refs/heads/milestone/{c.change}-{i['M']}") if i.get("M") else None
+        if i.get("req") and head and i["kind"] in ("requirement", "verify") and not ms_merged(recs, i["M"]) and (ledger.latest(recs, "verify", req=i["req"], codeSha=ledger.code_sha(c.repo, head)) or {}).get("result") == "FAIL":
             found += [(i["M"], t["id"]) for t in milestone(c, i["M"]).get("tasks", []) if i["req"] in t.get("covers", []) and ledger.outcome(recs, i["M"], t["id"]) == "accepted" and (i["M"], t["id"]) not in found
                       and ledger.count(recs, "conflict", M=i["M"], T=t["id"]) <= RETRIES["conflict"]]
     return found

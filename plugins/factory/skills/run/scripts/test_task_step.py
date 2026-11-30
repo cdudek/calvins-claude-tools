@@ -1382,6 +1382,7 @@ def test_done_never_asks_to_drop_a_task_of_a_merged_milestone(tmp_path):
     ok(repo, sha, "target")
     one_task(repo, sha)
     ok(repo, sha, "nochange", "T2")
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "FAIL")]))
     pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--what", "re-verification fails")
     assert "DONE PENDING drop M1 T1" in pw(repo, sha, "done")[1]  # unmerged: dropping the failed work is the next step
     TS.ledger.append(repo, SLUG, lambda _: [{"t": "merged", "kind": "milestone", "M": "M1", "sha": git(repo, "rev-parse", "HEAD")}])
@@ -1486,10 +1487,23 @@ def test_drop_of_a_merge_already_reverted_by_hand_counts_as_dropped(tmp_path):
 
 def test_a_conflicting_drop_is_bounded_by_the_conflict_budget_and_stops_being_asked_for(tmp_path):
     repo, sha = shared_file_repo(tmp_path)
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "FAIL")]))
     pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--what", "fails")
+    assert "DONE PENDING drop M1 T1" in pw(repo, sha, "done")[1]
     code, out = ok(repo, sha, "drop", "T1")
     assert code == 1 and "conflicts" in out and "NEXT: FIX revert" in out, out
     code, out = ok(repo, sha, "drop", "T1")
     assert code == 1 and "NEXT: OPEN" in out, out
     assert [r["n"] for r in ledger_recs(repo) if r["t"] == "attempt" and r["kind"] == "conflict"] == [1, 2]
     assert "DONE PENDING drop M1 T1" not in pw(repo, sha, "done")[1]
+
+
+def test_an_owner_question_about_a_requirement_parks_the_run_and_reverts_nothing(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    ok(repo, sha, "target")
+    one_task(repo, sha)
+    ok(repo, sha, "nochange", "T2")
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--what", "is the wording of req-1 right?")
+    code, out = pw(repo, sha, "done")
+    assert code == 0 and "PENDING drop" not in out and "DONE PARKED" in out, out

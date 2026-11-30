@@ -419,6 +419,7 @@ def test_done_does_not_park_while_verification_integration_or_a_drop_can_still_r
     T.build(repo2 / ".worktrees" / f"{SLUG}-M1-T1", "src/a.ts")
     assert ok(repo2, sha2, "finish", "T1")[0] == 0
     ok(repo2, sha2, "nochange", "T2")
+    ok(repo2, sha2, "verify", "--report", report(repo2, [("req-1", "FAIL")]))
     pw(repo2, sha2, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--what", "fails verification")
     out = pw(repo2, sha2, "done")[1]
     assert "DONE PENDING drop M1 T1" in out and "DONE PARKED" not in out, out
