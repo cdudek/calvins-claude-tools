@@ -13,6 +13,12 @@ claude plugin install agent-tracker@cct
 claude plugin install factory@cct
 ```
 
+The three plugins are independent: install only the ones you use.
+
+- **factory only:** the marketplace plus `factory@cct` is enough. `factory` needs neither `cct` nor `agent-tracker`.
+- **cct next to factory:** `cct` adds hooks to every session. Worktrees always land in `<repo>/.worktrees/`, and a guard refuses any command that names the sdlc run records, the plugin cache or the installed-plugins registry, so a factory builder that runs such a command is refused too.
+- **agent-tracker:** optional, early access, built against Claude Code 2.1.323.
+
 Inside a session: `/plugin marketplace add cdudek/calvins-claude-tools`, then `/plugin install cct@cct`. Restart Claude Code afterwards so the hooks load.
 
 Update later:
