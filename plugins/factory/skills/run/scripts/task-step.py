@@ -534,8 +534,8 @@ def sync(c):
             add("owner-action", None, f"hold: {c.plan['hold']}", ["Release it", "Keep it held"], str(c.plan["hold"]))
         for a in c.plan.get("ownerActions") or []:
             add("owner-action", None, str(a), ["Done", "Not needed"], str(a))
-        for i in open_:  # the owner's answer in this approved plan closes the item it names, whatever its kind
-            if e := owner_done_entry(c, i):
+        for i in open_:  # the owner's answer in this approved plan closes the item it names, whatever its kind but a credential: that one needs its probe (`sweep`)
+            if i["kind"] != "credential" and (e := owner_done_entry(c, i)):
                 out_.append({"t": "resolve", "id": i["id"], "owner": c.approved, "evidence": f"ownerDone in the owner-approved plan {c.approved}: {e['what']}"})
         for i in open_:  # a wait (the explicit kind or an older "Needs:" item) resolves when every producer it names has its merge receipt
             ps = wait_of(c, i)
@@ -1522,7 +1522,7 @@ def evidence_for(c, recs, item, o):
     """(evidence text, None) when the item's kind has its evidence now, else (None, why not). An owner-action or billing item has one evidence: its `ownerDone` entry in the owner-approved plan Every other kind needs its own evidence."""
     kind, code, holdout = item["kind"], current_code(c, o), holdout_digest(c)
     e = owner_done_entry(c, item)
-    if e:  # the owner can always close an item of any kind by naming it in an approved plan revision
+    if e and kind != "credential":  # the owner can close an item of any other kind by naming it in an approved plan revision; a credential closes only when its stored probe passes
         return f"ownerDone in the owner-approved plan {c.approved}: {e['what']}", None
     if kind in OWNER_KINDS:
         return None, f"a {kind} item is closed only by the owner: add ownerDone: [{{\"item\": \"{item['id']}\", \"what\": \"...\"}}] to the plan in the owner's planning session and get that revision approved (/factory:run <slug>)"

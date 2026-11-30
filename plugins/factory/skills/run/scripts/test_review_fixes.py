@@ -175,6 +175,19 @@ def with_owner_done(repo, sha, entries, msg="owner revision"):
     return git(repo, "rev-parse", "HEAD")
 
 
+def test_an_owner_answer_never_closes_a_credential_item_only_its_stored_probe_does(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    pw(repo, sha, "open", "--kind", "credential", "--cmd", "test -f cred.flag", "--what", "the package credential is missing")
+    owner2 = with_owner_done(repo, sha, [{"item": "credential-1", "what": "I provided it"}])
+    code, out = pw(repo, owner2, "resolve", "credential-1")
+    assert code == 1 and "preflight command still fails" in out, out  # "I provided it" is a claim, not evidence
+    pw(repo, owner2, "done")  # sync and sweep run here: neither takes the answer for the probe
+    assert [i["id"] for i in T.TS.ledger.unresolved(ledger_recs(repo)) if i["kind"] == "credential"] == ["credential-1"]
+    (repo / "cred.flag").write_text("x\n")
+    code, out = pw(repo, owner2, "resolve", "credential-1")
+    assert code == 0 and "test -f cred.flag" in out and "ownerDone" not in out, out
+
+
 def test_the_owner_answers_an_owner_action_only_through_an_approved_plan_revision(tmp_path):
     repo, sha = milestone_repo(tmp_path, owned(PLAN, ownerActions=["restore billing"]))
     pw(repo, sha, "runnable")
