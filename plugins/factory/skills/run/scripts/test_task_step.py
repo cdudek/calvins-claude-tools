@@ -1528,14 +1528,15 @@ def test_done_schedules_the_gate_for_a_built_and_verified_milestone_before_it_ma
     assert "DONE PENDING integrate M1" in pw(repo, sha, "done")[1]
 
 
-def test_done_does_not_say_verify_when_nothing_is_verifiable_it_opens_one_item_and_parks(tmp_path):
-    repo, sha = carry_repo(tmp_path, integration=False)  # req-1 is covered by M1 and M2; M2 is not built, so a verifier cannot run on req-1 yet
+def test_a_requirement_a_later_unbuilt_milestone_covers_is_deferred_once_and_never_asked_again(tmp_path):
+    repo, sha = carry_repo(tmp_path, integration=False)  # req-1 is covered by M1 and M2; M2 is not built, so M1 can only defer it
     for t in ("T1", "T2"):
         ok(repo, sha, "nochange", t)
-    for _ in range(2):  # the second call finds the item the first one opened and repeats nothing
-        code, out = pw(repo, sha, "done", "--scope", "M1")
-        assert code == 0 and "DONE PARKED 1 open" in out and "PENDING verify" not in out and "req-1" in out, out
-    assert len([r for r in ledger_recs(repo) if r["t"] == "open"]) == 1
+    code, out = pw(repo, sha, "done", "--scope", "M1")
+    assert code == 1 and "DONE PENDING verify M1 (deferred: req-1)" in out, out  # the one step that moves M1 on: a deferred row
+    ok(repo, sha, "verify", "--report", verify_with_deferred(repo, [], ["req-1"]))
+    out = pw(repo, sha, "done", "--scope", "M1")[1]
+    assert "PENDING verify M1" not in out and not [r for r in ledger_recs(repo) if r["t"] == "open" and r["kind"] == "stuck"], out  # recorded once, never asked again
 
 
 def test_a_worktree_without_the_approved_sha_runs_plan_reading_commands_and_is_told_how_to_merge_it_for_the_rest(tmp_path):
