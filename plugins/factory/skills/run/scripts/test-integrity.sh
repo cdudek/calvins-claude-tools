@@ -400,7 +400,8 @@ while IFS=$'\t' read -r status path _; do
     .github/*) say "CI config changed: $path" "$OPEN" ;;
     .fitness/*|*baseline*.json) baseline_check "$status" "$path" ;;
     specs/adr/*) say "ADR changed: $path" "$OPEN" ;;
-    specs/*) say "spec changed: $path" "$OPEN" ;;
+    specs/*)  # a spec file the owner's approved plan names exactly in the task's files is the task's own (never a DECIDED addition, a gap round or a folder)
+      if [ -n "$approved" ] && printf '%s' "$ofiles" | grep -qxF -- "$path"; then unbuilt "$path" || :; else say "spec changed: $path" "$OPEN"; fi ;;
     changes/*/delta.md) say "delta changed: $path" "$OPEN" ;;
     package.json|*/package.json)
       unbuilt "$path" && continue

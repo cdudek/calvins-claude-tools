@@ -331,7 +331,8 @@ class Ctx:
 
     def ensure_import(self):
         """First use: the 0.14.0 CARRIED, PARKED and RESOLVED log lines, and what git already says is merged, become ledger records, once each
-        (each `imported` marker is part of the same atomic append, so a ledger made before the git import existed gets it on its next use)."""
+        (each `imported` marker is part of the same atomic append, so a ledger made before the git import existed gets it on its next use). Later uses import only
+        a milestone git now shows merged that has no merged record, once per process, and do nothing once every milestone has one."""
         if getattr(self, "_importing", False):
             return
         self._importing = True
@@ -349,8 +350,11 @@ class Ctx:
                 if not any(r["t"] == "imported" and r.get("from") == GIT_IMPORT for r in recs):
                     out_.append({"t": "imported", "from": GIT_IMPORT})
                     out_ += git_import(self, recs)
+                elif not getattr(self, "_rescanned", False) and not all(ms_merged(recs, m["id"]) for m in self.plan_ms()):
+                    out_ += git_import(self, recs, first=False)  # a milestone merged outside the ledger since (a squash-merged PR whose ancestry was restored)
                 return out_ or None
             ledger.append(self.repo, self.change, build)
+            self._rescanned = True  # once per process: every load runs this
         finally:
             self._importing = False
 
@@ -1227,22 +1231,22 @@ def task_merged(c, ms, t, into=None):
     return bool(b) and b in st.get("checked", []) and git(c.repo, "merge-base", "--is-ancestor", b, into).returncode == 0
 
 
-def git_import(c, recs):
-    """Records for the milestones merged before the ledger existed (a plan already in flight under 0.14.0): the merged record, an accepted record per task and
-    a verify PASS per covered requirement at the merged code, all marked `imported`. The test is the one goal-brief's done_why uses (ledger.git_merged), else the
-    progress log's merge line or last SHIPPED entry. A milestone whose branch is not merged is never imported."""
-    log, found, holdout = progress_log(c), [], None
+def git_import(c, recs, first=True):
+    """Records for the milestones merged outside the ledger (a plan already in flight under 0.14.0, or a PR merged by its owner): the merged record, an accepted record per task and
+    a verify PASS per covered requirement at the merged code, all marked `imported`. The test is the one goal-brief's done_why uses (ledger.git_merged); the first import
+    also takes the progress log's merge line or last SHIPPED entry and the tasks merged into their milestone branch. A milestone whose branch is not merged is never imported."""
+    log, found, holdout = progress_log(c) if first else "", [], None
     for m in c.plan_ms():
         mid = m["id"]
-        for t in m.get("tasks", []):  # a task merged into its milestone branch is done, whether or not the milestone is
+        for t in m.get("tasks", []) if first else []:  # a task merged into its milestone branch is done, whether or not the milestone is
             if not ledger.outcome(recs, mid, t["id"]) and task_merged(c, mid, t["id"]):
                 tip_ = out(c.repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{c.name_of(mid, t['id'])}") or out(c.repo, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{c.name_of(mid, t['id'])}")
                 found.append({"t": "accepted", "M": mid, "T": t["id"], "codeSha": ledger.code_sha(c.repo, tip_) if tip_ else None, "imported": True})
-        if any(r["t"] == "merged" and r.get("kind") == "milestone" and r.get("M") == mid for r in recs):
+        if ms_merged(recs, mid):
             continue
         branch = f"milestone/{c.change}-{mid}"
         why, tip = ledger.git_merged(c.repo, c.change, branch, c.plan.get("integration"), c.plan["base"])
-        if not why and ledger.logged_merge(c.repo, log, mid, tip, ["HEAD", c.tip_ref()]):
+        if not why and first and ledger.logged_merge(c.repo, log, mid, tip, ["HEAD", c.tip_ref()]):
             tip = tip or out(c.repo, "rev-parse", "--verify", "--quiet", c.tip_ref())
         elif not why:
             continue
@@ -1497,10 +1501,11 @@ def verify_hint(c, recs, o, scope, req):
 
 
 def droppable(c, recs):
-    """[(M, T)] of accepted tasks that cover a requirement an open item names: `drop` reverts them so the candidate holds only accepted work."""
+    """[(M, T)] of accepted tasks that cover a requirement an open item names: `drop` reverts them so the candidate holds only accepted work.
+    Never a task of a merged milestone: that work is already in the integration branch or base, so its item stays open instead."""
     found = []
     for i in ledger.unresolved(recs):
-        if i.get("req") and i.get("M") and i["kind"] in ("requirement", "verify"):
+        if i.get("req") and i.get("M") and i["kind"] in ("requirement", "verify") and not ms_merged(recs, i["M"]):
             found += [(i["M"], t["id"]) for t in milestone(c, i["M"]).get("tasks", []) if i["req"] in t.get("covers", []) and ledger.outcome(recs, i["M"], t["id"]) == "accepted" and (i["M"], t["id"]) not in found]
     return found
 

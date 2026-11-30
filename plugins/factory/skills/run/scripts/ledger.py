@@ -160,19 +160,23 @@ def git_merged(repo, change, branch, integration, base):
         p = run(repo, "rev-parse", "-q", "--verify", r)
         return p.stdout.strip() if p.returncode == 0 else ""
 
-    def anc(a, b):
-        return run(repo, "merge-base", "--is-ancestor", a, b).returncode == 0
+    def merged(a, b):
+        """a is a merged parent (not the first) of a merge on b's first-parent chain. A branch cut from b and left alone sits on that chain, so it is never merged,
+        even after b moves on. shortcut: a fast-forward merge reads as open; the factory's own integrate records its merge in the ledger."""
+        if not (a and b and a != b and run(repo, "merge-base", "--is-ancestor", a, b).returncode == 0):
+            return False
+        return any(a in ln.split()[2:] for ln in run(repo, "rev-list", "--first-parent", "--parents", f"{a}..{b}").stdout.splitlines())
     tip = rev(branch) or rev(f"origin/{branch}")
     local = rev(f"refs/factory/{change}/integration") if integration else ""
-    if local and tip and tip != local and anc(tip, local):
+    if merged(tip, local):
         return f"{branch} is merged into the local integration ref", tip
     if run(repo, "remote", "get-url", "origin").returncode:
         return "", tip
     target = integration or base
-    tips = [rev(f"origin/{r}") for r in (branch, target)]
-    # a branch at the target's tip was just cut, not merged (shortcut: a fast-forward merge reads as open until the target moves on)
-    if all(tips) and tips[0] != tips[1] and anc(*tips):
-        return f"{branch} is merged into {target}", tips[0]
+    into = rev(f"origin/{target}")
+    for t in dict.fromkeys(x for x in (rev(f"origin/{branch}"), rev(branch)) if x):  # the remote branch is often deleted after the merge: the local tip counts too
+        if merged(t, into):
+            return f"{branch} is merged into {target}", t
     return "", tip
 
 
