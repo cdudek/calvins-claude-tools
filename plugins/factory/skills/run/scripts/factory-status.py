@@ -12,7 +12,7 @@ Needs python3 and git; `gh` is optional (without it `prs` is empty and a waiting
      "questions": [{"id", "milestone", "text", "source", "open", "at"}], "failures": [{"milestone", "text", "sha", "at", "kind", "reqs"}],
      "run": {"state", "lastActivity", "lastEndState", "worktree", "logLines"}, "prs": [{"number", "url", "title", "state"}]}]}]}
   need = {"kind", "text", "cmd", "where", "since", "milestone"}. Full contract: references/board.md.
-  column: needs-you | building | ready | backlog | done. stage: intent | plan | ready | building | done. need kind: approve-plan | blocked | hold-review | gallery | release-pr | question.
+  column: needs-you | building | ready | backlog | done. stage: intent | plan | ready | building | done. need kind: approve-plan | blocked | parked | carried | hold-review | gallery | release-pr | question.
   milestone state: pending | building | incomplete | blocked | hold | merged | shipped. task state: pending | building | done | failed. pr state: open | draft. Unknown values are null, never invented.
 --line   one line for the run active in the repo DIR (a worktree is fine): `M3a (4/20) · T2/6 building · gap 0/3 · 38m`; nothing, exit 0, when nothing runs.
 
@@ -149,6 +149,9 @@ LINE_KINDS = (
     ("verify-pass", re.compile(r"VERIFY (" + MS + r") PASS ([0-9a-f]{7,40})\b")),
     ("verify-fail", re.compile(r"VERIFY (" + MS + r") FAIL ([0-9a-f]{7,40}) " + REQS + r":\s*(.+)")),
     ("error", re.compile(r"ERROR (" + MS + r"):\s*(.+)")),
+    ("parked", re.compile(r"PARKED (" + MS + r"):\s*(.+)")),  # a milestone the run parked and went on without: needs the owner's choice
+    ("carried", re.compile(r"CARRIED (" + MS + r") -> (" + MS + r"):\s*(.+)")),  # a finding the run carried into the next milestone: attention until RESOLVED
+    ("resolved", re.compile(r"RESOLVED (" + MS + r") (\S+)")),
     ("security", re.compile(r"(?:[A-Za-z ]+:\s*)?SECURITY-REVIEW (" + MS + r") round=(\d+) sha=([0-9a-f]{7,40}) result=(\w+)")),
 )
 VERIFIER_RE = re.compile(r"Verifier(?: on ([0-9a-f]{7,40}))?:\s*(.+)")  # the prose bullet `- **Verifier on <sha>:** req-1 PASS; ...`
@@ -230,7 +233,7 @@ def log_events(log, ids):
 def log_records(log, ids):
     """The board's fixed one-line formats, in log order, each once (plan.md copies repeat the log):
     {"questions": [{id, milestone, text, at}], "answered": {(milestone, id): text}, "verifies": [{milestone, result, sha, reqs, text, at}], "errors": [{milestone, text, at}]}."""
-    out = {"questions": [], "answered": {}, "verifies": [], "errors": [], "security": []}
+    out = {"questions": [], "answered": {}, "verifies": [], "errors": [], "security": [], "parked": [], "carried": [], "resolved": set()}
     seen = set()
     for e in log_entries(log):
         hm = TS_RE.search(re.sub(r"[*_`]", "", e[0]))
@@ -280,6 +283,12 @@ def log_records(log, ids):
                 elif kind == "verify-fail":
                     reqs = re.findall(r"req-\d+", g[2])
                     out["verifies"].append({"milestone": g[0], "result": "FAIL", "sha": g[1], "reqs": reqs, "text": f"Verifier FAIL {', '.join(reqs)}: {g[3].strip()[:300]}", "at": at, "n": n})
+                elif kind == "parked":
+                    out["parked"].append({"milestone": g[0], "text": g[1].strip()[:300], "at": at})
+                elif kind == "carried":
+                    out["carried"].append({"milestone": g[1], "from": g[0], "rule": g[2].split(":")[0].strip(), "text": g[2].strip()[:300], "at": at})
+                elif kind == "resolved":
+                    out["resolved"].add((g[0], g[1]))
                 else:
                     out["errors"].append({"milestone": g[0], "text": g[1].strip()[:300], "at": at, "n": n})
                 break
@@ -549,6 +558,13 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
         card["doneAt"] = next((at for _, st, _, at in reversed(events) if st in DONE), None)
     shipped = {r["id"] for r in rows if r["state"] in DONE}
     _questions(card, delta_qs, recs["questions"], recs["answered"], {r["id"]: r["state"] for r in rows}, shipped, run_cmd, f"Answer it in a new Claude session in {repo.name}.", needs)
+    if recs["parked"] and card["column"] != "building":
+        card["column"] = "needs-you"
+    for x in recs["parked"]:
+        needs.append(_need("parked", f"{x['milestone']} is parked: {x['text']}", run_cmd, f"{in_repo} Pick an option, the rest of the run is done.", x["at"], x["milestone"]))
+    for x in recs["carried"]:
+        if (x["milestone"], x["rule"]) not in recs["resolved"]:
+            needs.append(_need("carried", f"{x['from']} carried into {x['milestone']}: {x['text']}", run_cmd, f"{in_repo} The next milestone fixes it first.", x["at"], x["milestone"]))
     _set_needs(card, needs)
     # failures, newest (last in the log) first
     fails = [{"milestone": v["milestone"], "text": v["text"], "sha": v["sha"], "at": v["at"], "kind": "verify", "reqs": v["reqs"], "n": v["n"]} for v in recs["verifies"] if v["result"] == "FAIL"]

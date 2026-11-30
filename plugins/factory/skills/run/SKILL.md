@@ -85,13 +85,14 @@ Defaults: Sonnet 5.5 medium for the coordinator, Sonnet 5.5 high for builders (t
 One approval, one SHA. The person sees four short things: intent, requirements, boards, a plain plan summary. Everything else is an exit code or the platform. The gallery is reviewed once, from the release PR, and stops nothing.
 
 ## Stop and ask
-- A decision the run cannot take itself (not reversible, outside the approved requirements and delta, a credential, money, a destructive migration) is parked: keep building what does not depend on it, then write BLOCKED with the exact action needed, and stop when nothing runnable is left. A reversible one inside an approved requirement is decided and logged (`DECIDED`).
-- Scope grows beyond the approved intent and delta, or a fix needs files or tests outside the milestone's `mayTouch` (or a gap past `gapRounds`): `BLOCKED: owner approves plan revision for <finding>`.
+- A decision the run cannot take itself (not reversible, outside the approved requirements and delta, a credential, money, a destructive migration) is parked: the milestone is `PARKED` (draft PR, never merged, options in plain words) and the run goes on. A reversible one inside an approved requirement is decided and logged (`DECIDED`). One milestone never stops the run: only a missing credential or tool, money, an irreversible act or nothing runnable left ends it `BLOCKED`.
+- A limit hit in a milestone is not a stop. A security FAIL past `securityRounds` or a gap past `gapRounds` is a round the run grants itself (`DECIDED`, 3 security and 5 gap rounds at most). Past those ceilings the milestone still ships when the plan has `integration` and a later milestone exists: the finding is `CARRIED` into that milestone, fixed there first, and `RESOLVED`. Otherwise (last milestone, or a merge straight into base) it is parked. Open `CARRIED` lines keep the release PR from auto-merging.
+- Scope grows beyond the approved intent and delta, or a fix needs files or tests outside the milestone's `mayTouch` (or a gap past its ceiling that cannot carry): the milestone is parked: `PARKED <M>: owner approves plan revision for <finding>. Options: ...`.
 - The merge gate is missing or unreadable: the owner merges by hand.
 - A CI file, spec, ADR or scenario must change: only the owner decides, and the coordinator makes the change, never a builder.
 - Verifier and builder disagree after 3 passes.
 - A preflight command fails: `BLOCKED: <tool or credential> missing: <exact fix>`.
-- State at any stop is `SHIPPED`, `HOLD`, `INCOMPLETE` or `BLOCKED`, appended to the plan's progress log.
+- State at any stop is `SHIPPED`, `HOLD`, `PARKED` (every milestone done or parked, one parked), `INCOMPLETE` or `BLOCKED`, appended to the plan's progress log.
 
 ## References (read when the station needs it)
 - `references/intake.md`: station 0, script delivery. `references/files.md`: layout, lifecycle, old repos.
