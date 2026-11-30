@@ -1731,3 +1731,83 @@ def test_done_does_not_park_while_an_unbuilt_task_waits_on_nothing_it_names_it_i
     pw(repo, sha, "open", "--kind", "owner-action", "--what", "approve the seed posts")
     code, out = pw(repo, sha, "done")
     assert code == 0 and "DONE PARKED 3 open" in out and "no mechanical step is left, yet task M2 T3 is class wait on T99" in out, out
+
+
+# ---- batch B step 4: an owner item parks only what it names ----
+
+def two_req_repo(tmp_path, later=False):
+    """M1 covers req-1 (T1) and req-2 (T2), with an integration branch; with `later`, M2 covers req-2 too and is not built."""
+    plan = json.loads(json.dumps(PLAN))
+    plan["requirements"] = ["req-1", "req-2"]
+    plan["integration"] = "integration/x"
+    plan["milestones"][0].update(covers=["req-1", "req-2"])
+    plan["milestones"][0]["tasks"][1]["covers"] = ["req-2"]
+    if later:
+        plan["continueOnOpen"] = True
+        plan["milestones"].append({"id": "M2", "layer": "backend", "covers": ["req-2"], "tasks": [{"id": "T3", "covers": ["req-2"], "files": ["src/c.ts"], "check": "true"}]})
+    repo, sha = milestone_repo(tmp_path, plan, extra={f"changes/{SLUG}/delta.md": "### ADDED Requirements\n- req-1: When a, the system shall b [outcome-1]\n- req-2: When c, the system shall d [outcome-1]\n"})
+    sha = git(repo, "rev-parse", "main")
+    git(repo, "push", "-q", "origin", "main:refs/heads/integration/x")
+    ok(repo, sha, "target")
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    return repo, sha
+
+
+def test_a_milestone_integrates_with_a_requirement_an_owner_item_names_and_that_requirement_stays_withheld(tmp_path):
+    repo, sha = two_req_repo(tmp_path)
+    ok(repo, sha, "accepted", "T2")  # T2 keeps req-2, so the old rule wanted a verifier PASS for it
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--T", "T2", "--req", "req-2", "--what", "is req-2 what the owner means?")
+    assert "DONE PENDING gate M1" in pw(repo, sha, "done")[1]  # the old script parked here: req-2 was neither verified nor dropped
+    gated(repo)
+    assert "DONE PENDING integrate M1" in pw(repo, sha, "done")[1]
+    assert ok(repo, sha, "integrate")[0] == 0
+    code, out = pw(repo, sha, "done")
+    assert code == 0 and "DONE PARKED" in out and "SHIPPED" not in out, out
+    assert "DELIVERED 1/2 UNDELIVERED req-2" in out and "DELTA WITHHOLD undelivered: req-2" in out and "ITEM requirement-1 requirement M=M1 T=T2 req=req-2 open" in out, out
+    assert TS.ledger.latest(ledger_recs(repo), "merged", kind="milestone", M="M1")
+
+
+def test_a_requirement_the_verifier_failed_is_not_excused_by_an_owner_item(tmp_path):
+    repo, sha = two_req_repo(tmp_path)
+    ok(repo, sha, "accepted", "T2")  # T2 keeps req-2: the work is not dropped
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS"), ("req-2", "FAIL")]))
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-2", "--what", "req-2 fails")
+    out = pw(repo, sha, "done")[1]
+    assert "PENDING gate" not in out and "PENDING integrate" not in out, out
+
+
+def verify_with_deferred(repo, rows, deferred, to="M2"):
+    rev = git(repo, "rev-parse", "HEAD")
+    body = "\n".join(f"{r} | exp | obs | PASS | cmd {rev}" for r in rows) + "\n" + "\n".join(f"{r} | exp | n/a | deferred to {to} | later milestone" for r in deferred)
+    (repo / "report.md").write_text(f"{body}\nTested revision: {rev}\nVERDICT: PASS\n")
+    return "report.md"
+
+
+def test_a_requirement_two_milestones_cover_is_deferred_by_a_verifier_row_so_the_first_integrates(tmp_path):
+    repo, sha = two_req_repo(tmp_path, later=True)
+    pw(repo, sha, "open", "--kind", "spec-conflict", "--M", "M2", "--T", "T3", "--what", "M2 waits for the owner")  # M2 is not built and cannot be built now
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    code, out = pw(repo, sha, "done")
+    assert code == 1 and "DONE PENDING verify M1 (deferred: req-2)" in out and "`deferred to <M>` rows" in out, out
+    code, out = ok(repo, sha, "verify", "--report", verify_with_deferred(repo, ["req-1"], ["req-2"], to="M1"))  # a row to the milestone itself excuses nothing
+    assert code == 0 and "1 deferred to a later milestone" in out, out
+    assert "DONE PENDING verify M1 (deferred: req-2)" in pw(repo, sha, "done")[1]
+    ok(repo, sha, "verify", "--report", verify_with_deferred(repo, ["req-1"], ["req-2"]))
+    assert [r for r in ledger_recs(repo) if r["t"] == "verify" and r["result"] == "DEFERRED" and r["to"] == "M2" and r["req"] == "req-2"]
+    assert "DONE PENDING gate M1" in pw(repo, sha, "done")[1]
+    gated(repo)
+    assert ok(repo, sha, "integrate")[0] == 0
+    out = pw(repo, sha, "done")[1]
+    assert "DELIVERED 1/2 UNDELIVERED req-2" in out and "SHIPPED" not in out, out  # deferred is not delivered
+
+
+def test_an_item_about_one_milestone_without_a_task_or_requirement_no_longer_holds_its_integration_unless_it_is_report_wide(tmp_path):
+    repo, sha = two_req_repo(tmp_path)
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS"), ("req-2", "PASS")]))
+    gated(repo)
+    pw(repo, sha, "open", "--kind", "owner-action", "--M", "M1", "--what", "tell the owner")
+    assert "DONE PENDING integrate M1" in pw(repo, sha, "done")[1]
+    pw(repo, sha, "open", "--kind", "security", "--M", "M1", "--what", "the security rounds are spent")
+    assert "DONE PENDING integrate" not in pw(repo, sha, "done")[1]

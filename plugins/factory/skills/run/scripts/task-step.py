@@ -1724,25 +1724,57 @@ def droppable(c, recs):
     return found
 
 
-def retained_ok(c, recs, m, code, holdout):
-    """None when every requirement the milestone keeps is verified at this code, else why not. A requirement an open item names is excused only when no accepted task of the milestone still covers it
-    (the work was dropped); a report-wide FAIL at this code excuses nothing."""
-    rw = ledger.latest(recs, "verify", req="*report*", codeSha=code)
-    if rw and rw["result"] == "FAIL":
-        return "a report-wide verifier FAIL is recorded for this code"
+def req_gaps(c, recs, m, code, holdout):
+    """(hard, soft): the requirements milestone m covers that have no verifier PASS at this code and nothing excusing them. Excused: dropped work an item names (no accepted task keeps it); a requirement an open
+    owner-class item names (a question, a credential, a spec conflict: it is withheld from delivery and the item stays open) unless the verifier FAILed it at this code; a `deferred to <M>` row at this code
+    for a later milestone that covers it too. `soft` is a hard one that only lacks that row: a later milestone that is not merged covers it too, so the verifier can defer it."""
     named = {i.get("req") for i in ledger.unresolved(recs) if i.get("req") and i.get("M") == m["id"]}
-    bad = []
+    owned = {i.get("req") for i in ledger.unresolved(recs) if i.get("req") and item_class(c, i) == "owner"}
+    ids = [x["id"] for x in c.plan_ms()]
+    later = c.plan_ms()[ids.index(m["id"]) + 1:]
+    hard, soft = [], []
     for r in m.get("covers", []):
         kept = [t for t in m.get("tasks", []) if r in t.get("covers", []) and ledger.outcome(recs, m["id"], t["id"]) == "accepted"]
         if r in named and not kept:
             continue
-        if not ledger.verified(recs, r, code, req_inputs(c, r), holdout):
-            bad.append(r)
+        inputs = req_inputs(c, r)
+        if ledger.verified(recs, r, code, inputs, holdout):
+            continue
+        row = ledger.latest(recs, "verify", req=r, codeSha=code, inputHash=inputs)
+        failed = bool(row) and row["result"] == "FAIL"
+        also = [x["id"] for x in later if r in x.get("covers", [])]
+        if (r in owned and not failed) or (row and row["result"] == "DEFERRED" and row.get("to") in also):
+            continue
+        (soft if not failed and any(not ms_merged(recs, x) for x in also) else hard).append(r)
+    return hard, soft
+
+
+def retained_ok(c, recs, m, code, holdout):
+    """None when every requirement the milestone keeps is verified at this code (or excused, see `req_gaps`), else why not. A report-wide FAIL at this code excuses nothing."""
+    rw = ledger.latest(recs, "verify", req="*report*", codeSha=code)
+    if rw and rw["result"] == "FAIL":
+        return "a report-wide verifier FAIL is recorded for this code"
+    bad = sum(req_gaps(c, recs, m, code, holdout), [])
     if bad:
         return f"{', '.join(bad)} has no verifier PASS at this code (drop failed work, then verify the resulting tree)"
     if not any(ledger.verified(recs, r, code, req_inputs(c, r), holdout) for r in m.get("covers", [])):
         return "nothing is verified"
     return None
+
+
+def deferrable(c, recs, holdout):
+    """[(M, [req])] of built, unmerged milestones whose only gap is requirements a later milestone covers too: a verifier run that lists them as `deferred to <M>` lets the milestone integrate."""
+    found = []
+    for m in c.plan_ms():
+        head = out(c.repo, "rev-parse", "--verify", "--quiet", f"refs/heads/milestone/{c.change}-{m['id']}")
+        if not head or ms_merged(recs, m["id"]) or not built(recs, m):
+            continue
+        code = ledger.code_sha(c.repo, head)
+        rw = ledger.latest(recs, "verify", req="*report*", codeSha=code)
+        hard, soft = req_gaps(c, recs, m, code, holdout)
+        if soft and not hard and not (rw and rw["result"] == "FAIL"):
+            found.append((m["id"], soft))
+    return found
 
 
 def integratable(c, recs, holdout, ungated=False):
@@ -1756,7 +1788,7 @@ def integratable(c, recs, holdout, ungated=False):
         if not head or ms_merged(recs, m["id"]) or not tasks or any(ledger.outcome(recs, m["id"], t["id"]) not in ("accepted", "nochange", "dropped") for t in tasks):
             continue
         code = ledger.code_sha(c.repo, head)
-        if not any(ledger.outcome(recs, m["id"], t["id"]) in ("accepted", "nochange") for t in tasks) or any(i.get("M") == m["id"] and not i.get("req") for i in ledger.unresolved(recs)):
+        if not any(ledger.outcome(recs, m["id"], t["id"]) in ("accepted", "nochange") for t in tasks) or any(i.get("M") == m["id"] and not i.get("req") and not i.get("T") and i["kind"] in ("verify", "security") for i in ledger.unresolved(recs)):  # a report-wide item holds its milestone; an item about one task or one requirement holds only that
             continue
         if retained_ok(c, recs, m, code, holdout) is None and bool(ledger.latest(recs, "gate", M=m["id"], codeSha=code)) != ungated:
             found.append(m["id"])
@@ -1891,6 +1923,10 @@ def cmd_done(c, o):
     if ver:
         vm, where = verify_hint(c, recs, o, scope, ver[0])
         steps.append(([f"DONE PENDING verify {','.join(ver)}"], f"NEXT: FIX run the verifier on {where}, save its report, then {cmdline(c, 'verify', vm, '--report', '<file>')}"))
+    defer = [(m_, rs) for m_, rs in deferrable(c, recs, holdout) if not scope or m_ == scope]
+    if defer:
+        m_, rs = defer[0]
+        steps.append(([f"DONE PENDING verify {m_} (deferred: {','.join(rs)})"], f"NEXT: FIX run the verifier on {m_}'s own candidate, list {', '.join(rs)} as `deferred to <M>` rows (a later milestone covers them too), save its report, then {cmdline(c, 'verify', m_, '--report', '<file>')}"))
     if gates:
         steps.append(([f"DONE PENDING gate {gates[0]}"], f"NEXT: FIX {cmdline(c, 'gate', gates[0])} until it prints no FAIL, then done again"))
     if drops:
@@ -1962,7 +1998,7 @@ def cmd_verify(c, o):
     verdict = (re.findall(r"VERDICT:\**\s*(PASS|FAIL)", text) or [None])[-1]
     if not verdict:
         return say("VERIFY", False, "the report has no `VERDICT: PASS|FAIL` final line", "FIX ask the verifier for the complete report")
-    rows, unverified = [], []
+    rows, unverified, deferred = [], [], []
     declared = set(c.plan.get("requirements", []))  # rows are read against the approved plan's own ids, legacy `<spec>/R<n>` ones included
     reported = (re.findall(r"Holdout digest:\**\s*`?([0-9a-f]{8,40})", text) or [None])[-1]
     current = holdout_digest(c)
@@ -1978,12 +2014,15 @@ def cmd_verify(c, o):
                 rows.append((m.group(1), res, (re.search(r"\b(bug|gap)\b", m.group(2)) or [None, None])[1]))
             elif "UNVERIFIED" in cols[1:]:
                 unverified.append(m.group(1))
-    if not rows and not unverified:
+            elif d := re.search(r"\bdeferred to (M\d+[a-z]?)\b", m.group(2), re.I):
+                deferred.append((m.group(1), d.group(1)))
+    if not rows and not unverified and not deferred:
         return say("VERIFY", False, "no `req-<n> | expected | observed | PASS or FAIL | ...` rows in the report", "FIX ask the verifier for the per-requirement lines")
     failed = [r for r in rows if r[1] == "FAIL"]
     wide = verdict == "FAIL" and not failed  # a FAIL no row names (a holdout or a neighbouring flow): kept apart, every row keeps its own result
     recs = [{"t": "verify", "M": c.ms, "req": r, "codeSha": code, "inputHash": req_inputs(c, r), "digest": digest, "result": res,
              "label": label, "revision": full} for r, res, label in rows]
+    recs += [{"t": "verify", "M": c.ms, "req": r, "codeSha": code, "inputHash": req_inputs(c, r), "digest": digest, "result": "DEFERRED", "to": to, "revision": full} for r, to in dict(deferred).items()]
     recs.append({"t": "verify", "M": c.ms, "req": "*report*", "codeSha": code, "inputHash": "", "digest": digest, "result": "FAIL" if wide else "PASS", "revision": full})  # FAIL only for a failure no row names
     c.append(lambda _: recs)
     for r in dict.fromkeys(unverified):  # a requirement the verifier could not exercise is not delivered: it is an open item
@@ -1991,7 +2030,8 @@ def cmd_verify(c, o):
     if not rows and unverified:
         return say("VERIFY", True, f"{c.ms} {len(unverified)} requirement(s) UNVERIFIED, opened as requirement items")
     if not failed and not wide:
-        return say("VERIFY", True, f"{c.ms} {len(rows)} requirement(s) PASS at code {code}" + (f"; {len(set(unverified))} UNVERIFIED opened as requirement items" if unverified else ""))
+        return say("VERIFY", True, f"{c.ms} {len(rows)} requirement(s) PASS at code {code}" + (f"; {len(set(unverified))} UNVERIFIED opened as requirement items" if unverified else "")
+                   + (f"; {len(dict(deferred))} deferred to a later milestone" if deferred else ""))
     names = ", ".join(r[0] for r in failed) or f"report-wide FAIL ({', '.join(r[0] + ' PASS' for r in rows)} keep their results)"
     n, spent, nxt = budget(c, "gap", c.ms, what=f"{c.ms} fails verification: {names}")
     if spent:  # only the requirements the verifier failed are opened; a report-wide FAIL opens one verify item of its own
