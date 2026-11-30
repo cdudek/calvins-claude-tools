@@ -1552,3 +1552,51 @@ def test_a_worktree_without_the_approved_sha_runs_plan_reading_commands_and_is_t
     assert code == 1 and f"NEXT: FIX run `git merge --no-edit {newer}` in this worktree" in out, out
     git(repo, "merge", "-q", "--no-edit", newer)
     assert ok(repo, newer, "start", "T1")[0] == 0
+
+
+# ---- batch B step 1: blockers() and PROGRESS ----
+
+def chain_repo(tmp_path):
+    """M1 (T1, T2) and M2 (T3 needs T1); continueOnOpen so M2 is not held back by M1's merge."""
+    return milestone_repo(tmp_path, two_ms_plan(continueOnOpen=True))
+
+
+def progress(repo, sha, cmd="runnable"):
+    return next(x for x in pw(repo, sha, cmd)[1].splitlines() if x.startswith("PROGRESS "))
+
+
+def test_progress_line_counts_unbuilt_tasks_by_class(tmp_path):
+    repo, sha = chain_repo(tmp_path)
+    pw(repo, sha, "open", "--kind", "spec-conflict", "--M", "M1", "--T", "T2", "--what", "which behaviour wins?")
+    line = progress(repo, sha)
+    assert "tasks accepted=0 integrated=0 unbuilt=3 (wait=1 run=1 owner=1)" in line and "requirements verified=0/2" in line and "owner requests spec-conflict-1:1" in line, line
+    assert progress(repo, sha, "done") == line
+
+
+def test_a_task_behind_an_owner_blocked_producer_counts_for_the_same_root_item(tmp_path):
+    repo, sha = chain_repo(tmp_path)
+    pw(repo, sha, "open", "--kind", "spec-conflict", "--M", "M1", "--T", "T1", "--what", "which behaviour wins?")
+    line = progress(repo, sha)
+    assert "(wait=0 run=1 owner=2)" in line and "owner requests spec-conflict-1:2" in line, line  # T3 needs T1: one question, two tasks behind it
+
+
+def test_an_older_needs_item_counts_as_a_wait_and_prose_stays_an_owner_request(tmp_path):
+    repo, sha = chain_repo(tmp_path)
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M2", "--T", "T3", "--what", "T3 builds on T1's schema, which is not on the base.")  # a requirement item with no `Needs:` clause: a question
+    assert "(wait=0 run=2 owner=1)" in progress(repo, sha)  # T1, T2 run; T3 is held by the item
+    repo2, sha2 = chain_repo(tmp_path / "b")
+    TS.ledger.add(repo2, SLUG, {"t": "open", "id": "requirement-1", "kind": "requirement", "M": "M2", "T": "T3", "options": ["x"], "what": "T3 builds on T1's schema. Needs: T1."})  # the first runs filed waits this way
+    line = progress(repo2, sha2)
+    assert "(wait=1 run=2 owner=0)" in line and "requirement-1" not in line, line
+
+
+def test_blockers_classifies_requirements_and_the_release(tmp_path, monkeypatch):
+    repo, sha = chain_repo(tmp_path)
+    pw(repo, sha, "open", "--kind", "spec-conflict", "--M", "M1", "--T", "T1", "--what", "which behaviour wins?")
+    monkeypatch.chdir(repo)
+    c = TS.Ctx(P, None, sha, guard=False, tree=False)
+    bl = TS.blockers(c, c.recs(fresh=True), ["req-1", "req-2"])
+    assert bl["tasks"][("M1", "T1")][:2] == ("owner", "spec-conflict-1") and bl["tasks"][("M1", "T2")][:2] == ("run", "build")
+    assert bl["tasks"][("M2", "T3")][:2] == ("owner", "spec-conflict-1")
+    assert bl["reqs"]["req-1"][:2] == ("owner", "spec-conflict-1") and bl["reqs"]["req-2"][:2] == ("owner", "spec-conflict-1")
+    assert bl["release"][:2] == ("run", "build")  # T2 can still be built, so the release is not owner-held

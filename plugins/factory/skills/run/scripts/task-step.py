@@ -537,18 +537,23 @@ def sync(c):
     c.append(build)
 
 
-def prereq(c, recs, ms):
-    """None when the milestone's ordering allows it to start: without continueOnOpen every earlier milestone is merged; else why not."""
+def prereq_block(c, recs, ms):
+    """None when the milestone's ordering allows it to start: without continueOnOpen every earlier milestone is merged; else (the milestone it waits for, why not)."""
     ids = [m["id"] for m in c.plan_ms()]
     if not c.plan.get("continueOnOpen"):
         for e in ids[:ids.index(ms)]:
             if not ms_merged(recs, e):
-                return f"earlier milestone {e} is not merged (the plan has no continueOnOpen)"
+                return e, f"earlier milestone {e} is not merged (the plan has no continueOnOpen)"
     elif not c.plan.get("integration"):  # no integration branch: an earlier milestone's PR into base waits for its reconciled receipt, `needs` or not
         for i in ledger.unresolved(recs):
             if i.get("pr") and i.get("M") in ids[:ids.index(ms)] and not ms_merged(recs, i["M"]):
-                return f"earlier milestone {i['M']}'s PR {i['pr']} is not merged yet (item {i['id']})"
+                return i["M"], f"earlier milestone {i['M']}'s PR {i['pr']} is not merged yet (item {i['id']})"
     return None
+
+
+def prereq(c, recs, ms):
+    b = prereq_block(c, recs, ms)
+    return b[1] if b else None
 
 
 def ready(c, recs, ms):
@@ -558,16 +563,18 @@ def ready(c, recs, ms):
     return prereq(c, recs, ms)
 
 
-def task_blocked(c, recs, ms, t):
-    """None when no open item stops the task, else the item."""
+def holding(c, recs, ms, t):
+    """Every open item that stops the task."""
     task = next((x for x in milestone(c, ms).get("tasks", []) if x["id"] == t), {})
     dropped = ledger.outcome(recs, ms, t) == "dropped"
-    for i in ledger.unresolved(recs):
-        if i["kind"] == "credential" and ("build" in i.get("neededBy", ["build"]) or t in i.get("neededBy", [])):
-            return i  # a missing credential holds back only the steps that need it
-        if i.get("M") == ms and (i.get("T") == t or (dropped and i.get("req") in task.get("covers", []))):
-            return i
-    return None
+    return [i for i in ledger.unresolved(recs)
+            if (i["kind"] == "credential" and ("build" in i.get("neededBy", ["build"]) or t in i.get("neededBy", [])))  # a missing credential holds back only the steps that need it
+            or (i.get("M") == ms and (i.get("T") == t or (dropped and i.get("req") in task.get("covers", []))))]
+
+
+def task_blocked(c, recs, ms, t):
+    """None when no open item stops the task, else the item."""
+    return next(iter(holding(c, recs, ms, t)), None)
 
 
 def runnable(c, recs, scope=None):
@@ -602,6 +609,130 @@ def runnable(c, recs, scope=None):
                                               if not task_done(c, recs, tgt, t["id"]) and not task_blocked(c, recs, tgt, t["id"])), None)
         (wait.append((tgt, gap, why)) if why else go.append((tgt, gap)))
     return go, wait
+
+
+NEEDS = re.compile(r"\bNeeds?:\s*([^\n]*)", re.I)
+RUN_KINDS = ("builder", "setup", "ux", "suite")  # a retry budget spent on the work itself; there is no carry lane yet, so such an item parks its own task like an owner item
+MECHANICAL = ("build", "verify", "drop", "release")  # the `ref` of a `run` blocker the script can still act on
+
+
+def plan_ids(c):
+    return {t["id"] for m in c.plan_ms() for t in m.get("tasks", [])} | {m["id"] for m in c.plan_ms()}
+
+
+def needs_ids(c, text, own=()):
+    """The plan task and milestone ids the `Needs:` clause of a text names, own ids left out. [] when there is no clause or any id in it is not the plan's."""
+    clause = NEEDS.search(text or "")
+    ids = list(dict.fromkeys(re.findall(r"\b(?:T\d+|M\d+[a-z]?)\b", clause.group(1)))) if clause else []
+    return [x for x in ids if x not in own] if all(x in plan_ids(c) for x in ids) else []
+
+
+def wait_of(c, i):
+    """The producers (task or milestone ids) an item waits for, else None. A `wait` item names them in `until`. An older `requirement` or `other` item of one task with no `req` and no `retry`
+    counts as a wait when its text has a `Needs:` clause that names only plan task or milestone ids (the way the first runs filed "needs X integrated"); prose without that clause stays what it was."""
+    if i["kind"] == "wait":
+        return [i["until"]] if i.get("until") else []
+    if i["kind"] in ("requirement", "other") and i.get("T") and not i.get("req") and not i.get("retry"):
+        return needs_ids(c, i.get("what"), own={i["T"], i.get("M")}) or None
+    return None
+
+
+def item_class(c, i):
+    """`wait` (a producer's merge clears it), `run` (the retry budget of the work itself is spent) or `owner` (a question, credential, spec conflict, owner action, a defect in merged work: only the owner clears it)."""
+    return "wait" if wait_of(c, i) is not None else "run" if i["kind"] in RUN_KINDS else "owner"
+
+
+def blockers(c, recs, miss):
+    """Read-only: what stands between the run and done. {"tasks": {(M, T): (class, ref, why)}, "reqs": {req: (class, ref, why)}, "release": (class, ref, why)}.
+    `wait`: a producer's merge clears it (ref = that task or milestone). `run`: the run can do it now (ref `build`, `verify`, `drop`, `release`) or its retries are spent (ref = the item).
+    `owner`: only the owner can (ref = the root item, found through `needs`, wait items and milestone order, so one credential counts every task behind it). `miss` is the undelivered requirements."""
+    ms_of = {t["id"]: m["id"] for m in c.plan_ms() for t in m.get("tasks", [])}
+    open_, memo = ledger.unresolved(recs), {}
+
+    def terminal(res):
+        return res[0] == "owner" or (res[0] == "run" and res[1] not in MECHANICAL)
+
+    def ms_root(e):
+        if ms_merged(recs, e):
+            return None
+        for t in milestone(c, e).get("tasks", []):
+            if not task_done(c, recs, e, t["id"]) and ledger.outcome(recs, e, t["id"]) != "dropped" and terminal(r := tcls(e, t["id"])):
+                return r
+        return next(((item_class(c, i), i["id"], f"open item {i['id']} ({i['kind']}) on {e}") for i in open_
+                     if i.get("M") == e and not i.get("T") and not i.get("req") and i["kind"] in ("verify", "security") and item_class(c, i) != "wait"), None)
+
+    def unit_root(p):
+        if p not in ms_of:
+            return ms_root(p)
+        m = ms_of[p]
+        if task_done(c, recs, m, p):
+            return ms_root(m)
+        return r if terminal(r := tcls(m, p)) else None
+
+    def producers(m, t):
+        task = next(x for x in milestone(c, m)["tasks"] if x["id"] == t)
+        prods = [p for i in holding(c, recs, m, t) for p in wait_of(c, i) or []]
+        prods += [n for n in task.get("needs", []) if not (ms_of.get(n) and task_done(c, recs, ms_of[n], n) and ms_merged(recs, ms_of[n]))]
+        prods += [b[0]] if (b := prereq_block(c, recs, m)) else []
+        return list(dict.fromkeys(prods))
+
+    def tcls(m, t):
+        if (m, t) in memo:
+            return memo[(m, t)]
+        memo[(m, t)] = ("wait", t, f"{t} waits on itself")  # a cycle in `needs` stops here
+        direct = [i for i in holding(c, recs, m, t) if wait_of(c, i) is None]
+        prods = producers(m, t)
+        if direct:
+            i = min(direct, key=lambda x: item_class(c, x) != "owner")
+            res = (item_class(c, i), i["id"], f"open item {i['id']} ({i['kind']})")
+        elif root := next(((p, r) for p in prods if (r := unit_root(p))), None):
+            res = (root[1][0], root[1][1], f"waits for {root[0]}, held by {root[1][2]}")
+        elif prods:
+            res = ("wait", prods[0], f"waits for {prods[0]} to be merged")
+        else:
+            res = ("run", "build", "runnable now")
+        memo[(m, t)] = res
+        return res
+    tasks = {(m["id"], t["id"]): tcls(m["id"], t["id"]) for m in c.plan_ms() for t in m.get("tasks", [])
+             if not task_done(c, recs, m["id"], t["id"]) and ledger.outcome(recs, m["id"], t["id"]) != "dropped"}
+    dropset = set(droppable(c, recs))
+    reqs = {}
+    for r in miss:
+        named = [i for i in open_ if i.get("req") == r]
+        covering = [tasks[(m["id"], t["id"])] for m in c.plan_ms() if r in m.get("covers", []) for t in m.get("tasks", []) if (m["id"], t["id"]) in tasks]
+        if named:
+            i = min(named, key=lambda x: item_class(c, x) != "owner")
+            mech = i.get("M") and any((i["M"], t["id"]) in dropset and r in t.get("covers", []) for t in milestone(c, i["M"]).get("tasks", []))
+            reqs[r] = ("run", "drop", f"{i['id']}: the failing work is dropped") if mech else (item_class(c, i), i["id"], f"open item {i['id']} ({i['kind']})")
+        elif root := next((x for x in covering if terminal(x)), None):
+            reqs[r] = root
+        elif covering:
+            reqs[r] = next((x for x in covering if x[0] == "wait"), covering[0])
+        else:
+            reqs[r] = ("run", "verify", "built, not verified on the candidate")
+    every = list(tasks.values()) + list(reqs.values())
+    held = [x for x in every if terminal(x)]
+    if not every:
+        release = ("run", "release", "every task and requirement is settled")
+    elif held and len(held) == len(every):
+        release = ("owner", held[0][1], held[0][2])
+    else:
+        other = next(x for x in every if not terminal(x))
+        release = (other[0], other[1], other[2])
+    return {"tasks": tasks, "reqs": reqs, "release": release, "terminal": terminal}
+
+
+def progress_line(c, recs, bl, nreqs, nmiss):
+    """One line: tasks accepted, integrated and unbuilt (by class), requirements verified on the candidate, and the owner requests ranked by the tasks behind each."""
+    done_ = [(m["id"], t["id"]) for m in c.plan_ms() for t in m.get("tasks", []) if task_done(c, recs, m["id"], t["id"])]
+    cls = Counter(x[0] for x in bl["tasks"].values())
+    behind = Counter(x[1] for x in bl["tasks"].values() if bl["terminal"](x))
+    for i in ledger.unresolved(recs):
+        if item_class(c, i) != "wait":
+            behind.setdefault(i["id"], 0)
+    ranked = " ".join(f"{k}:{v}" for k, v in sorted(behind.items(), key=lambda kv: (-kv[1], kv[0])))
+    return (f"PROGRESS tasks accepted={len(done_)} integrated={sum(1 for m, _ in done_ if ms_merged(recs, m))} unbuilt={len(bl['tasks'])} "
+            f"(wait={cls['wait']} run={cls['run']} owner={cls['owner']}) | requirements verified={nreqs - nmiss}/{nreqs} | owner requests {ranked or 'none'}")
 
 
 def gh_json(c, *args):
@@ -1461,6 +1592,9 @@ def cmd_runnable(c, o):
         print("RUNNABLE none")
     for w in wait[:20]:
         print(f"WAITING {w[0]} {w[1]}: {w[2]}")
+    reqs = c.plan.get("requirements", [])
+    miss = undelivered(c, recs, reqs, current_code(c, o), holdout_digest(c))
+    print(progress_line(c, recs, blockers(c, recs, miss), len(reqs), len(miss)))
     return 0
 
 
@@ -1628,6 +1762,7 @@ def cmd_done(c, o):
     allmiss = miss if not scope else undelivered(c, recs, c.plan.get("requirements", []), current_code(c, o), holdout)
     print(f"DELIVERED {len(reqs) - len(miss)}/{len(reqs)}" + (f" UNDELIVERED {','.join(miss)}" if miss else ""))
     print("DELTA " + ("APPLY" if not allmiss else f"WITHHOLD undelivered: {','.join(allmiss)}"))
+    print(progress_line(c, recs, blockers(c, recs, allmiss), len(c.plan.get("requirements", [])), len(allmiss)))
     spec = [i for i in its if i["kind"] == "spec"]
     if spec and not allmiss:
         for i in spec:
