@@ -43,7 +43,7 @@ def test_credential_files_point_at_empty_files(tmp_path):
 
 def test_the_docker_folder_is_new_private_and_removed_after_each_call(tmp_path):
     env = {"DOCKER_CONFIG": str(tmp_path), "TMPDIR": str(tmp_path)}
-    one = scrub(tmp_path, "sh", "-c", 'test -d "$DOCKER_CONFIG" && stat -f %Lp "$DOCKER_CONFIG" 2>/dev/null || stat -c %a "$DOCKER_CONFIG"; echo "$DOCKER_CONFIG"', env=env)[1].split()
+    one = scrub(tmp_path, "sh", "-c", 'test -d "$DOCKER_CONFIG" && python3 -c "import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])" "$DOCKER_CONFIG"; echo "$DOCKER_CONFIG"', env=env)[1].split()
     two = scrub(tmp_path, "sh", "-c", 'echo "$DOCKER_CONFIG"', env=env)[1]
     assert one[0] == "700" and one[1] != str(tmp_path) and one[1] != two
     assert not pathlib.Path(one[1]).exists() and not pathlib.Path(two).exists()
