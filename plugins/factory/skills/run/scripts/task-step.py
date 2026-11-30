@@ -6,6 +6,7 @@
        task-step.py gate   <plan.md> <M> --approved <sha>
        task-step.py status <plan.md> <M> --approved <sha>
        task-step.py review <plan.md> <M> PASS|FAIL <rule> --approved <sha>
+       task-step.py carried <plan.md> <M> --approved <sha>
 The coordinator's routine per-task mechanics, run from the milestone worktree (branch milestone/<slug>-<M>); <plan.md> is
 repo-relative (changes/<slug>/plan.md), never absolute and never outside the repo. <T> is a plan task (T3) or the milestone's
 gap fix task of round n (M2-gap<n>; M2-gap is round 1). The plan, and so `change`, the target branch and `setup`, is read from the approved commit, never from the working file.
@@ -24,10 +25,12 @@ gap fix task of round n (M2-gap<n>; M2-gap is round 1). The plan, and so `change
   status   print the recorded state
   review   log one security review of a risky milestone: records round <n> at HEAD in the state file (no commit, so the pushed SHA stays the verified one) and prints
            `SECURITY-REVIEW <M> round=<n> sha=<HEAD> result=<PASS|FAIL> rule=<rule>`; the coordinator copies that line into the next progress entry or the HOLD/SHIPPED message. <rule> names the broken rule in a few words joined by hyphens (`-` on a PASS).
-           A FAIL past the milestone's `securityRounds` (default 1) fix rounds prints REVIEW FAIL: the run ends BLOCKED with the owner's choice.
+           A FAIL past the milestone's `securityRounds` (default 1) fix rounds but within the ceiling of 3 prints REVIEW OK ... self-grant: the coordinator
+           logs `DECIDED <M> security-round-<n>: <rule> (<why>)` and takes the round itself. A FAIL past the ceiling prints REVIEW FAIL ... carry (the plan has `integration` and a later milestone has tasks: ship it and log `CARRIED <M> -> <next>: <rule>: <finding>`) or park (draft PR, `PARKED`); the run goes on either way.
+  carried  print `CARRIED-OPEN <from> -> <M>: <rule>` for each open `CARRIED <from> -> <M>:` line of the progress log at HEAD (no `RESOLVED <M> <rule>` after it), else `CARRIED none`
 `start` of a task other than the milestone's `ruleTest` task (or a gap fix) fails until the rule test is merged.
-`finish` refuses the same tasks. `gate` on a risky milestone needs rounds numbered 1..n, at most `securityRounds` FAIL lines and a last PASS whose
-sha is the HEAD being gated.
+`finish` refuses the same tasks. `gate` on a risky milestone needs rounds numbered 1..n, at most 3 FAIL lines (SECURITY_CEILING; rounds past `securityRounds` are self-granted and logged DECIDED by the coordinator, which the state file cannot prove) and a last PASS whose
+sha is the HEAD being gated; or, past the ceiling, a last FAIL (only plan.md changed since) whose rule has a `CARRIED <M> -> <next>: <rule>:` line in the log at HEAD, when the milestone may carry and the rule was carried at most once before.
 The checked commits are never taken from the state file: `gate` derives them from git, as the second parents of the `factory-merge:` merges on the
 milestone branch's first-parent chain since the target. The state file (<worktree>/.factory/state/<M>.json, git-ignored by a `*` .gitignore beside it)
 is a convenience log, and holds the `reviews` rounds `gate` reads. Prints one `<STEP> OK|FAIL <detail>` line per step, then the failing check's own lines; exit 1 on any FAIL.
@@ -48,6 +51,7 @@ check_plan = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check_plan)
 
 MERGE_PREFIX = "factory-merge: "
+SECURITY_CEILING = 3  # total FAIL rounds a milestone may fix, whatever the plan's securityRounds says
 TASK_ID = r"T\d+|M\d+[a-z]?-gap[1-5]?"
 
 
@@ -435,11 +439,16 @@ def cmd_gate(c):
     if base:
         git(c.repo, "worktree", "remove", "--force", "--", str(base[0]))
     if milestone(c).get("risky") or milestone(c).get("guards"):  # guarded data always gets the security review
-        rs, cap = reviews(c), milestone(c).get("securityRounds", 1)
+        rs, cap = reviews(c), SECURITY_CEILING
         fails = sum(1 for *_, res, _ in rs if res == "FAIL")
         numbered = [r[0] for r in rs] == list(range(1, len(rs) + 1))
-        ok = bool(rs) and numbered and rs[-1][2] == "PASS" and fails <= cap and rs[-1][1] == out(c.repo, "rev-parse", "HEAD")
-        bad += say("GATE security", ok, "" if ok else f"needs rounds 1..n, at most {cap} FAIL rounds and a last PASS reviewed at exactly this HEAD (log has {len(rs)} rounds, {fails} FAIL)")
+        at_head = bool(rs) and numbered and rs[-1][1] == out(c.repo, "rev-parse", "HEAD")
+        ok = at_head and rs[-1][2] == "PASS" and fails <= cap
+        # the CARRIED line is a plan.md-only commit after the failing review: the code the review saw is unchanged
+        code_same = bool(rs) and out(c.repo, "diff", "--name-only", rs[-1][1], "HEAD") in ("", c.plan_arg)
+        carry = bool(rs) and numbered and code_same and rs[-1][2] == "FAIL" and fails == cap + 1 and may_carry(c) and carry_logged(c, rs[-1][3])
+        bad += say("GATE security", ok or carry, "carried" if carry else "" if ok else f"needs rounds 1..n, at most {cap} FAIL rounds (the ceiling) and a last PASS reviewed at exactly this HEAD, "
+                   f"or past the ceiling a last FAIL (code unchanged since, only plan.md differs) whose rule has a CARRIED line (log has {len(rs)} rounds, {fails} FAIL)")
     q = subprocess.run([sys.executable, str(HERE / "check-plan.py"), str(c.plan_file), "--approved", c.approved], capture_output=True, text=True)
     bad += say("GATE check-plan", q.returncode == 0, "see the lines below" if q.returncode else "")
     if q.returncode:
@@ -466,10 +475,62 @@ def cmd_review(c, result, rule):
     print(f"SECURITY-REVIEW {c.ms} round={n} sha={sha} result={result} rule={rule}")
     if result == "PASS":
         return say("REVIEW", True, f"round={n} PASS: copy the line into the next progress entry or the HOLD/SHIPPED message")
+    if fails > SECURITY_CEILING:
+        nxt = next_milestone(c)
+        if may_carry(c) and carried_once(c, rule):
+            return say("REVIEW", False, f"round={n} FAIL past the ceiling of {SECURITY_CEILING}: CARRY it to {nxt}: log `CARRIED {c.ms} -> {nxt}: {rule}: <finding in one line>`, "
+                       f"commit it with the progress entry, run `gate` and ship {c.ms} as normal; {nxt} fixes it first")
+        return say("REVIEW", False, f"round={n} FAIL past the ceiling of {SECURITY_CEILING} and {c.ms} cannot carry it (last milestone of the run, no `integration`, or carried twice): PARK {c.ms}: "
+                   f"push its branch, open its PR as a draft titled `[parked]`, log `PARKED {c.ms}: {rule}. Options: 1 ... 2 ... 3 ...` and go on with the next milestone")
     if fails > cap:
-        return say("REVIEW", False, f"round={n} FAIL past securityRounds {cap}: end `BLOCKED: owner decides on {rule}: "
-                   "move it to a later milestone, or accept it as a known limit`")
+        k = fails - cap
+        return say("REVIEW", True, f"round={n} FAIL past securityRounds {cap}: self-grant extra round {k} (ceiling {SECURITY_CEILING}) when the fix stays in the task's own files or "
+                   f"{c.ms}'s mayTouch and inside an approved requirement: log `DECIDED {c.ms} security-round-{k}: {rule} (<why>)`, fix at the rule {rule}, review again; otherwise PARK {c.ms}")
     return say("REVIEW", True, f"round={n} FAIL, fix round {fails} of {cap}: fix at the rule {rule} starting from the rule test, then review again")
+
+
+def next_milestone(c):
+    """The id of the plan milestone after this one that has tasks, else None."""
+    ms = c.plan.get("milestones", [])
+    ids = [m.get("id") for m in ms]
+    after = ms[ids.index(c.ms) + 1] if c.ms in ids and ids.index(c.ms) + 1 < len(ms) else None
+    return after["id"] if after and after.get("tasks") else None
+
+
+def may_carry(c):
+    """A milestone may carry a finding forward only into an integration branch and only when a later milestone has tasks."""
+    return bool(c.plan.get("integration")) and next_milestone(c) is not None
+
+
+def progress_log(c):
+    return out(c.repo, "show", f"HEAD:{c.plan_arg}") or ""
+
+
+def carried_lines(c):
+    """[(from, to, rule)] of every CARRIED line in the committed progress log."""
+    return re.findall(r"^(?:\d\d:\d\d )?CARRIED (M\d+[a-z]?) -> (M\d+[a-z]?): ([a-z0-9]+(?:-[a-z0-9]+)*):", progress_log(c), re.M)
+
+
+def times_carried(c, rule):
+    return sum(1 for *_, r in carried_lines(c) if r == rule)
+
+
+def carried_once(c, rule):
+    """True when the rule may still be carried: it has been carried fewer than twice, else its next ceiling parks."""
+    return times_carried(c, rule) < 2
+
+
+def carry_logged(c, rule):
+    """The gate's check: this milestone has its CARRIED line for the rule, and the rule has been carried at most twice."""
+    return any(f == c.ms and r == rule for f, _, r in carried_lines(c)) and times_carried(c, rule) <= 2
+
+
+def cmd_carried(c):
+    log = progress_log(c)
+    open_ = [(f, t, r) for f, t, r in carried_lines(c) if t == c.ms and not re.search(rf"^(?:\d\d:\d\d )?RESOLVED {c.ms} {re.escape(r)}\b", log, re.M)]
+    for f, t, r in open_:
+        print(f"CARRIED-OPEN {f} -> {t}: {r}")
+    return say("CARRIED", True, f"{len(open_)} open for {c.ms}" if open_ else "none")
 
 
 def cmd_status(c):
@@ -490,9 +551,9 @@ def main():
         else:
             rest, i = rest + [a[i]], i + 1
     a = rest
-    n = {"target": 3, "start": 4, "pin": 4, "finish": 4, "gate": 3, "status": 3, "review": 5}
+    n = {"target": 3, "start": 4, "pin": 4, "finish": 4, "gate": 3, "status": 3, "review": 5, "carried": 3}
     if not a or a[0] not in n or len(a) != n[a[0]] or not approved or not re.fullmatch(r"[0-9a-f]{7,40}", approved):
-        print("usage: task-step.py target|start|pin|finish|gate|status|review <plan.md> <M> [<T>|<sha>|PASS|FAIL <rule>] --approved <sha> (see the header)", file=sys.stderr)
+        print("usage: task-step.py target|start|pin|finish|gate|status|review|carried <plan.md> <M> [<T>|<sha>|PASS|FAIL <rule>] --approved <sha> (see the header)", file=sys.stderr)
         return 2
     if a[0] in ("start", "finish") and not re.fullmatch(TASK_ID, a[3]):
         print(f"{a[3]!r} is not a task id (T<n> or M<n>-gap<n>)", file=sys.stderr)
@@ -501,7 +562,7 @@ def main():
         c = Ctx(a[1], a[2], approved)
         return {"target": lambda: cmd_target(c, resume), "start": lambda: cmd_start(c, a[3]), "pin": lambda: cmd_pin(c, a[3]),
                 "finish": lambda: cmd_finish(c, a[3]), "gate": lambda: cmd_gate(c), "status": lambda: cmd_status(c),
-                "review": lambda: cmd_review(c, a[3], a[4])}[a[0]]()
+                "review": lambda: cmd_review(c, a[3], a[4]), "carried": lambda: cmd_carried(c)}[a[0]]()
     except Abort as e:
         return say(a[0].upper(), False, str(e))
     except (OSError, ValueError, KeyError) as e:

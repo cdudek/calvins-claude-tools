@@ -81,6 +81,14 @@ def test_projects_are_sorted_most_urgent_first():
     assert rows == ["blocked-one", "held", "idle"]
 
 
+def test_parked_and_carried_needs_show_like_blocked_ones():
+    parked = card("p", "needs-you", needs={**NEED, "kind": "parked", "text": "M1 is parked: rule x"}, stage="building")
+    carried = card("c", "needs-you", needs={**NEED, "kind": "carried", "text": "M1 carried into M2: rule y"}, stage="building")
+    page = fb.render(data(parked, carried))
+    assert "Parked" in page and "Carried" in page and "1 parked milestone" in page and "1 carried finding" in page
+    assert fb.card_chip(parked) == fb.kind_chip("parked") and "Nothing waits on you" not in page
+
+
 def test_copy_button_carries_the_command_in_data_attributes_not_in_the_script():
     page = fb.render(data(card("a", "needs-you", needs={**NEED, "cmd": f"/factory:run {EVIL} {EVIL2}"})))
     assert 'class="btn s tonal copy"' in page and 'data-cmd="/factory:run &lt;img src=x onerror=alert(1)&gt; &quot;&gt;&lt;svg onload=alert(2)&gt;"' in page

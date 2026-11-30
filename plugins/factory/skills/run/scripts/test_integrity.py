@@ -555,16 +555,33 @@ def test_rounds_must_be_consecutive_and_unique(tmp_path):
     assert code == 1 and "each round once" in out
 
 
-def test_more_rounds_than_the_cap_fail(tmp_path):
-    four = tuple(f"GAP-FIX M1 round={n} files=src/api/a.ts" for n in (1, 2, 3, 4))  # the default cap is 3
-    code, out = ms_run(gap_repo(tmp_path / "d", *four, edits={"src/api/a.ts": "x\n"}))
-    assert code == 1 and "more than 3 gap rounds for M1" in out
+def test_rounds_past_the_cap_need_their_decided_line_up_to_the_ceiling_of_five(tmp_path):
+    rounds = tuple(f"GAP-FIX M1 round={n} files=src/api/a.ts" for n in (1, 2, 3, 4, 5, 6))  # the default cap is 3
+    edits = {"src/api/a.ts": "x\n"}
+    code, out = ms_run(gap_repo(tmp_path / "d", *rounds[:4], edits=edits))
+    assert code == 1 and "more than 3 gap rounds for M1" in out and "`DECIDED M1 gap-round-4: <why>`" in out
+    decided = ("DECIDED M1 gap-round-4: the same file, inside req-1", "09:30 DECIDED M1 gap-round-5: again")
+    code, out = ms_run(gap_repo(tmp_path / "e", *rounds[:5], *decided, edits=edits))
+    assert code == 0 and out.strip() == "INTEGRITY OK", out
+    code, out = ms_run(gap_repo(tmp_path / "f", *rounds[:5], decided[0], edits=edits))  # round 5 has no line
+    assert code == 1 and "round 5 needs" in out
+    code, out = ms_run(gap_repo(tmp_path / "g", *rounds, *decided, "DECIDED M1 gap-round-6: x", edits=edits))  # the ceiling is 5
+    assert code == 1 and "more than 5 gap rounds for M1" in out
     one = {**MAY_PLAN, "milestones": [{**MAY_PLAN["milestones"][0], "gapRounds": 1}, PLAN["milestones"][1]]}
-    code, out = ms_run(gap_repo(tmp_path / "o", *four[:2], edits={"src/api/a.ts": "x\n"}, plan=one))
+    code, out = ms_run(gap_repo(tmp_path / "o", *rounds[:2], edits=edits, plan=one))
     assert code == 1 and "more than 1 gap rounds for M1" in out
     five = {**MAY_PLAN, "milestones": [{**MAY_PLAN["milestones"][0], "gapRounds": 5}, PLAN["milestones"][1]]}
-    code, out = ms_run(gap_repo(tmp_path / "f", *four, edits={"src/api/a.ts": "x\n"}, plan=five))
+    code, out = ms_run(gap_repo(tmp_path / "h", *rounds[:5], edits=edits, plan=five))
     assert code == 0 and out.strip() == "INTEGRITY OK", out
+
+
+def test_a_carried_rule_may_be_fixed_in_the_files_of_the_milestone_it_came_from(tmp_path):
+    fix = "GAP-FIX M2 round=1 files=src/a.ts"  # src/a.ts belongs to M1's T1; M2 has no mayTouch
+    run2 = lambda repo: run(repo, "main", str(repo / PLAN_PATH), "--milestone", "M2", "--approved", appr(repo))
+    code, out = run2(gap_repo(tmp_path / "c", "CARRIED M1 -> M2: guest-reads: digest mail", fix, edits={"src/a.ts": "x\n"}))
+    assert code == 0 and out.strip() == "INTEGRITY OK", out
+    code, out = run2(gap_repo(tmp_path / "n", fix, edits={"src/a.ts": "x\n"}))
+    assert code == 1 and "outside milestone M2: src/a.ts" in out
 
 
 def test_fix_task_is_scoped_to_exactly_its_round(tmp_path):

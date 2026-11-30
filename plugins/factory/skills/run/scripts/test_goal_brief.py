@@ -181,6 +181,21 @@ def test_integration_branch(tmp_path):
 FULL = [M1, M2, M3]
 
 
+def test_kickoff_carries_or_parks_a_limit_and_never_stops_the_run(tmp_path):
+    code, out, kick = run(tmp_path, "M3", plan_text(FULL, integration="integration/v1-beta"))
+    k, goal = kick.read_text(), goal_of(out)
+    assert code == 0
+    for line in ("`DECIDED <M> security-round-<n>: <rule> (<why>)`", "3 FAIL rounds in total", "`DECIDED <M> gap-round-<n>: <why>`", "up to 5 gap rounds in total",
+                 "`CARRIED <M> -> <next M>: <rule>: <finding in one line>`", "task-step.py carried plan.md <M>", "`RESOLVED <M> <rule>`", "carried twice",
+                 "PARKED <M>: <rule or reason>. Options: 1 <recommended option> 2 ... 3 ...", "`[parked] <title>`", "The last milestone of the run", "merges straight into the base branch",
+                 "A parked milestone is never a reason for BLOCKED", "PARKED, INCOMPLETE or BLOCKED", "never queued to merge"):
+        assert line in k, line
+    assert "Stop only for a decision the plan does not cover" not in k and "ends the run BLOCKED" not in k
+    assert "4) PARKED: every milestone is merged or parked" in goal and "only a missing credential or tool, money, an irreversible act or nothing runnable left" in goal
+    # the release PR on the last milestone holds back auto-merge while a carried line is open
+    assert "Exception: when `task-step.py carried` lists an open `CARRIED` line, arm no auto-merge, list the lines in the PR body" in k
+
+
 def test_release_pr_auto_merges_on_the_last_milestone(tmp_path):
     code, out, kick = run(tmp_path, "M3", plan_text(FULL, integration="integration/v1-beta"))
     k, goal = kick.read_text(), goal_of(out)
@@ -501,7 +516,7 @@ def test_sized_plan_names_model_effort_and_verifier(tmp_path):
     assert "factory:verifier (pass model sonnet and effort high to the Agent call) on the final commit" in k
 
 
-KICKOFF_STANCE = "Do reversible steps yourself and keep going: create a missing branch, rerun a check, recreate a worktree. Stop only for a decision the plan does not cover or an irreversible step."
+KICKOFF_STANCE = "Do reversible steps yourself and keep going: create a missing branch, rerun a check, recreate a worktree. One milestone never stops the run: a limit hit in a milestone parks that milestone (see Decide or park) and the run goes on. Stop everything only for a missing credential or tool, money, or an irreversible or destructive act."
 
 
 def with_origin(tmp_path, integ="integration/v1-beta", push_base=True, **top):
@@ -628,7 +643,7 @@ def test_gap_lane_names_the_may_touch_globs_and_the_log_line(tmp_path):
 def test_gap_lane_without_may_touch_ends_blocked(tmp_path):
     code, out, kick = run(tmp_path, "M1")
     k = kick.read_text()
-    assert code == 0 and "M1 has no `mayTouch`, so every `gap` ends `BLOCKED" in k and "GAP-FIX" not in k
+    assert code == 0 and "M1 has no `mayTouch`, so every `gap` (but the fix of a carried rule) parks the milestone" in k and "GAP-FIX" not in k
 
 
 def test_kickoff_comes_from_the_template_with_no_placeholder_left(tmp_path):
@@ -661,7 +676,7 @@ def test_a_builder_reported_gap_opens_the_lane_too(tmp_path):
     assert "only reports it" in k and "never writes the log line" in k and "you decide whether it sits inside an approved requirement" in k
     assert "write and commit the line yourself" in k and "`tests=` entry still has to pass the add-only gate" in k and "independent check on test edits" in k
     k = run(tmp_path / "n", "M1")[2].read_text()  # no mayTouch: the same text, the same BLOCKED
-    assert "A builder that meets the same need" in k and "ends `BLOCKED" in k
+    assert "A builder that meets the same need" in k and "parks the milestone: `PARKED M1" in k
 
 
 STANDING = "Owner standing approval (2026-11-26):\n- Test edits that only add cases are fine.\n- Handover files in the change folder are fine.\n"

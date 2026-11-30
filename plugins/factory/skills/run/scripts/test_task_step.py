@@ -232,10 +232,94 @@ def test_security_review_rounds_are_capped_and_gated(tmp_path):
     ok(repo, sha, "target")
     code, out = ok(repo, sha, "review", "FAIL", "guest-reads-moved-comment")
     assert code == 0 and "round=1 FAIL, fix round 1 of 1" in out
-    code, out = ok(repo, sha, "review", "FAIL", "guest-reads-moved-comment")
-    assert code == 1 and "past securityRounds 1" in out and "BLOCKED: owner decides on guest-reads-moved-comment" in out
+    code, out = ok(repo, sha, "review", "FAIL", "guest-reads-moved-comment")  # past securityRounds, under the ceiling: self-granted, never BLOCKED
+    assert code == 0 and "past securityRounds 1" in out and "DECIDED M1 security-round-1: guest-reads-moved-comment" in out and "BLOCKED" not in out
     assert "SECURITY-REVIEW M1 round=2 " in out and git(repo, "status", "--porcelain") == ""  # no commit needed
+    assert "DECIDED M1 security-round-2:" in ok(repo, sha, "review", "FAIL", "guest-reads-moved-comment")[1]
+    code, out = ok(repo, sha, "review", "FAIL", "guest-reads-moved-comment")  # the 4th FAIL is past the ceiling of 3; no integration: park
+    assert code == 1 and "past the ceiling of 3" in out and "PARK M1" in out and "BLOCKED" not in out and "[parked]" in out
     assert ok(repo, sha, "review", "FAIL", "two words")[0] == 1  # a rule is hyphenated words
+
+
+def carry_repo(tmp_path, log="", integration=True, **ms1):
+    """M1 (risky) and M2 in a plan with an integration branch pushed to origin; `log` is appended to the progress log and committed."""
+    plan = json.loads(json.dumps(PLAN))
+    plan["milestones"][0].update(risky=True, **ms1)
+    plan["milestones"].append({"id": "M2", "layer": "backend", "covers": ["req-1"], "tasks": [{"id": "T3", "covers": ["req-1"], "files": ["src/c.ts"], "check": "true"}]})
+    if integration:
+        plan["integration"] = "integration/x"
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    repo, sha = milestone_repo(tmp_path, plan)
+    if integration:
+        git(repo, "push", "-q", "origin", "main:refs/heads/integration/x")
+    ok(repo, sha, "target")
+    if log:
+        add_log(repo, log)
+    return repo, sha
+
+
+def add_log(repo, text):
+    with open(repo / P, "a") as f:
+        f.write(text.strip("\n") + "\n")
+    git(repo, "add", P)
+    git(repo, "commit", "-qm", "progress")
+
+
+def one_task(repo, sha):
+    ok(repo, sha, "start", "T1")
+    build(repo / ".worktrees" / f"{SLUG}-M1-T1", "src/a.ts")
+    assert ok(repo, sha, "finish", "T1")[0] == 0
+
+
+def fail_rounds(repo, sha, n, rule="guest-reads-moved-comment"):
+    return [ok(repo, sha, "review", "FAIL", rule) for _ in range(n)][-1]
+
+
+def test_fourth_fail_carries_into_an_integration_branch_and_the_gate_needs_the_carried_line(tmp_path):
+    repo, sha = carry_repo(tmp_path)
+    one_task(repo, sha)
+    code, out = fail_rounds(repo, sha, 4)
+    assert code == 1 and "CARRY it to M2" in out and "CARRIED M1 -> M2: guest-reads-moved-comment:" in out and "BLOCKED" not in out
+    assert "GATE security FAIL" in ok(repo, sha, "gate")[1]  # no CARRIED line yet
+    add_log(repo, "CARRIED M1 -> M2: guest-reads-moved-comment: a guest still reads a moved comment through the digest mail")
+    assert "GATE security OK carried" in ok(repo, sha, "gate")[1]  # a plan.md-only commit after the review does not void it
+    build(repo, "src/z.ts")  # a code change after the failing review does
+    assert "GATE security FAIL" in ok(repo, sha, "gate")[1]
+
+
+def test_a_rule_carried_twice_parks_and_a_carry_without_integration_parks(tmp_path):
+    twice = "CARRIED M8 -> M1: some-rule: x\nCARRIED M9 -> M1: some-rule: x again"
+    repo, sha = carry_repo(tmp_path / "t", twice)
+    one_task(repo, sha)
+    code, out = fail_rounds(repo, sha, 4, "some-rule")
+    assert code == 1 and "PARK M1" in out and "carried twice" in out
+    add_log(repo, "CARRIED M1 -> M2: some-rule: x")  # a third line never lets the gate through
+    assert "GATE security FAIL" in ok(repo, sha, "gate")[1]
+    repo, sha = carry_repo(tmp_path / "n", integration=False)  # merges straight into base: no carry
+    one_task(repo, sha)
+    code, out = fail_rounds(repo, sha, 4)
+    assert code == 1 and "PARK M1" in out and "CARRY" not in out
+    add_log(repo, "CARRIED M1 -> M2: guest-reads-moved-comment: x")
+    assert "GATE security FAIL" in ok(repo, sha, "gate")[1]
+
+
+def test_the_last_milestone_cannot_carry_and_parks(tmp_path):
+    repo, sha = carry_repo(tmp_path)
+    for _ in range(4):
+        code, out = step(repo, "review", P, "M2", "FAIL", "guest-reads-moved-comment", "--approved", sha)
+    assert code == 1 and "PARK M2" in out and "CARRY" not in out
+
+
+def test_carried_lists_open_lines_until_resolved(tmp_path):
+    repo, sha = carry_repo(tmp_path, "CARRIED M1 -> M2: guest-reads-moved-comment: digest mail\nCARRIED M1 -> M2: other-rule: y")
+    code, out = step(repo, "carried", P, "M2", "--approved", sha)
+    assert code == 0 and "CARRIED-OPEN M1 -> M2: guest-reads-moved-comment" in out and "CARRIED-OPEN M1 -> M2: other-rule" in out
+    add_log(repo, "RESOLVED M2 guest-reads-moved-comment")
+    out = step(repo, "carried", P, "M2", "--approved", sha)[1]
+    assert "guest-reads-moved-comment" not in out and "other-rule" in out
+    add_log(repo, "RESOLVED M2 other-rule")
+    assert step(repo, "carried", P, "M2", "--approved", sha)[1].strip() == "CARRIED OK none"
+    assert step(repo, "carried", P, "M1", "--approved", sha)[1].strip() == "CARRIED OK none"
 
 
 def test_gate_security_passes_after_one_fix_round(tmp_path):

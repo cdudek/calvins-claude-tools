@@ -161,6 +161,18 @@ def test_needs_you_blocked(tmp_path, monkeypatch):
     assert c["current"]["milestone"] == "M1"
 
 
+def test_parked_and_open_carried_lines_need_you(tmp_path, monkeypatch):
+    log = (f"approved: {SHA}\n### 2026-11-28 M1\nPARKED M1: guest-reads-moved-comment. Options: 1 move it to a later milestone 2 accept it\n"
+           "CARRIED M1 -> M2: other-rule: digest mail\nCARRIED M1 -> M2: fixed-rule: x\nRESOLVED M2 fixed-rule\n")
+    repo = make_repo(tmp_path, log=log)
+    c, _ = card_of(tmp_path, monkeypatch, repo)
+    kinds = [n["kind"] for n in c["needsAll"]]
+    assert c["column"] == "needs-you" and kinds.count("parked") == 1 and kinds.count("carried") == 1
+    parked = next(n for n in c["needsAll"] if n["kind"] == "parked")
+    assert "guest-reads-moved-comment" in parked["text"] and parked["milestone"] == "M1" and parked["cmd"] == f"/factory:run {SLUG}"
+    assert "other-rule" in next(n for n in c["needsAll"] if n["kind"] == "carried")["text"]
+
+
 def test_blocked_but_running_again_is_building(tmp_path, monkeypatch):
     repo = make_repo(tmp_path, log=f"approved: {SHA}\n### M1\nBLOCKED: x\n")
     add_worktree(repo, f"{SLUG}-M1-T1")

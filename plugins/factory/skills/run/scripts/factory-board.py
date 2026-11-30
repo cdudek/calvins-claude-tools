@@ -188,7 +188,7 @@ if(document.body.hasAttribute('data-refresh'))setTimeout(function(){if(!touched)
 
 STAGES = [("intent", "Intent", "An idea with outcomes, no plan"), ("plan", "Plan", "Plan written, waiting for approval"), ("ready", "Ready", "Approved, not started"),
           ("building", "Building", "A goal is running or stopped"), ("done", "Done", "Every milestone shipped")]
-KINDS = {"blocked": ("Blocked", "st-late", 0), "hold-review": ("Review hold", "st-deciding", 1), "gallery": ("Gallery review", "st-deciding", 2), "release-pr": ("Release PR", "st-deciding", 2),
+KINDS = {"blocked": ("Blocked", "st-late", 0), "parked": ("Parked", "st-late", 0), "carried": ("Carried", "st-deciding", 1), "hold-review": ("Review hold", "st-deciding", 1), "gallery": ("Gallery review", "st-deciding", 2), "release-pr": ("Release PR", "st-deciding", 2),
          "approve-plan": ("Approve plan", "st-ready", 3), "question": ("Question", "qchip", 4)}
 MS_CHIP = {"shipped": ("Shipped", "st-accepted"), "merged": ("Merged", "st-accepted"), "building": ("Building", "st-progress"), "blocked": ("Blocked", "st-late"),
            "hold": ("Hold", "st-deciding"), "incomplete": ("Stopped", "st-deciding"), "pending": ("Pending", "st-open")}
@@ -343,7 +343,7 @@ def card_meta(c):
 
 def card_chip(c):
     kinds = [n.get("kind") for n in needs_of(c)]
-    for k in ("blocked", "hold-review", "release-pr", "gallery", "approve-plan"):
+    for k in ("blocked", "parked", "hold-review", "carried", "release-pr", "gallery", "approve-plan"):
         if k in kinds:
             return kind_chip(k)
     qn = sum(1 for q in c.get("questions", []) if q.get("open"))
@@ -382,9 +382,13 @@ def project_flag(p):
         bits.append(count_label(n("release-pr", "gallery"), "release") + " to merge")
     if n("approve-plan"):
         bits.append(count_label(n("approve-plan"), "plan") + " to approve")
+    if n("parked"):
+        bits.append(count_label(n("parked"), "parked milestone"))
+    if n("carried"):
+        bits.append(count_label(n("carried"), "carried finding"))
     if n("question"):
         bits.append(count_label(n("question"), "open question"))
-    cls = "f-late" if n("blocked") else "f-hold" if n("hold-review", "release-pr", "gallery") else "f-plan" if n("approve-plan") else "f-q" if n("question") else "f-none"
+    cls = "f-late" if n("blocked", "parked") else "f-hold" if n("hold-review", "release-pr", "gallery") else "f-plan" if n("approve-plan") else "f-q" if n("question") else "f-none"
     return (", ".join(bits) or "Nothing waits on you"), cls
 
 

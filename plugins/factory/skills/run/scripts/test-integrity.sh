@@ -9,7 +9,7 @@
 # --milestone) lists the commits the per-task checks passed: every changed implementation path must
 # have its HEAD blob in one of them. Plan-gap lane: `GAP-FIX <M> round=<n> files=<a,b> tests=<c,d>` lines in the plan's progress log (read at HEAD) extend
 # --milestone <M> (all rounds), and are the whole scope of --task <M>-gap<n> (round n; <M>-gap is round 1), but only for paths matching the approved
-# milestone's mayTouch and gapRounds, both read from the plan at --approved (a gap task requires it; an invalid gapRounds fails); rounds are numbered 1..n once each (a line without round= is round 1), at most the milestone's gapRounds (default 3).
+# milestone's mayTouch and gapRounds, both read from the plan at --approved (a gap task requires it; an invalid gapRounds fails); rounds are numbered 1..n once each (a line without round= is round 1), at most the milestone's gapRounds (default 3), then self-granted rounds with a `DECIDED <M> gap-round-<n>:` line, 5 in all.
 #
 # Test blocks an approved requirement renames or makes obsolete: a task's `testChanges` (read from the plan at --approved only, for files in its allowTestEdits) maps an old block name to a new one, or lets one block go; the counts are then compared as usual.
 #
@@ -79,7 +79,7 @@ sel = None
 if task: sel = [t for m in mss for t in m.get("tasks", []) if t.get("id") == task]
 elif ms: sel = [t for m in mss if m.get("id") == ms for t in m.get("tasks", [])]
 # plan-gap lane: the fix rounds the coordinator logs as `GAP-FIX <M> round=<n> files=<a,b> tests=<c,d>` in the progress log (read at HEAD, not at --approved);
-# a legacy line without `round=` is round 1. At most the milestone gapRounds (default 3), numbered 1..n once each.
+# a legacy line without `round=` is round 1. At most the milestone gapRounds (default 3) plus self-granted DECIDED rounds up to 5, numbered 1..n once each.
 # Only paths matching the milestone mayTouch globs the owner approved count; the fix task of round n is `<M>-gap<n>` (`<M>-gap` is round 1).
 gm = re.fullmatch(r"(M\d+[a-z]?)-gap([1-9]\d*)?", task)
 gap = ms or (gm.group(1) if gm else "")
@@ -94,12 +94,19 @@ if gap:
     # `*` never crosses `/`: a glob matches a path with the same number of segments, each by fnmatchcase; a trailing `/` is a directory prefix.
     # A glob needs a static first segment and no `**`, else it matches nothing (check-plan rejects it at approval too).
     static = lambda g: g != "" and not g.startswith("/") and ".." not in g.split("/") and "**" not in g and not re.search(r"[*?\[]", g.split("/")[0])
+    # a rule carried into this milestone (`CARRIED <from> -> <M>:`) may be fixed in the files of the milestone it came from, besides mayTouch
+    src = re.findall(r"^(?:\d\d:\d\d )?CARRIED (M\d+[a-z]?) -> " + gap + ":", cur, re.M)
+    cf = [f for m in mss if m.get("id") in src for t in m.get("tasks", []) for f in t.get("files", [])]
     def ok(f):
         fs = f.split("/")
-        return any(static(g) and ((g.endswith("/") and f.startswith(g)) or (not g.endswith("/") and len(g.split("/")) == len(fs)
+        return f in cf or any(g.endswith("/") and f.startswith(g) for g in cf) or any(static(g) and ((g.endswith("/") and f.startswith(g)) or (not g.endswith("/") and len(g.split("/")) == len(fs)
                    and all(fnmatch.fnmatchcase(a, b) for a, b in zip(fs, g.split("/"))))) for g in may)
     if sorted(r for r, _, _ in rounds) != list(range(1, len(rounds) + 1)): print("ERR\tgap rounds for " + gap + " must be numbered 1..n, each round once")
-    if len(rounds) > cap: print("ERR\tmore than " + str(cap) + " gap rounds for " + gap + " (gapRounds " + str(cap) + ")")
+    # a round past gapRounds is self-granted by the coordinator, up to the ceiling of 5, and needs its `DECIDED <M> gap-round-<n>:` line in the same log
+    decided = {int(n) for n in re.findall(r"^(?:\d\d:\d\d )?DECIDED " + gap + r" gap-round-(\d+):", cur, re.M)}
+    if len(rounds) > 5: print("ERR\tmore than 5 gap rounds for " + gap + " (the ceiling)")
+    for r in sorted(x for x, _, _ in rounds):
+        if r > cap and r not in decided: print("ERR\tmore than " + str(cap) + " gap rounds for " + gap + " (gapRounds " + str(cap) + "): round " + str(r) + " needs a `DECIDED " + gap + " gap-round-" + str(r) + ": <why>` line"); break
     want = rounds if ms else [x for x in rounds if x[0] == int(gm.group(2) or 1)]
     if want:
         extra = {"files": [f for _, a, _ in want for f in a.split(",") if f and ok(f)], "allowTestEdits": [t for _, _, b in want for t in b.split(",") if t and ok(t)]}

@@ -205,22 +205,23 @@ def verifier_tier(m):
 
 
 def gap_line(m, change):
-    """The plan-gap lane: up to `gapRounds` fix rounds per milestone (default 3), only inside the milestone's owner-approved `mayTouch` globs."""
+    """The plan-gap lane: up to `gapRounds` fix rounds per milestone (default 3), then self-granted ones to a ceiling of 5, only inside the milestone's owner-approved `mayTouch` globs."""
     mid, cap = m["id"], m.get("gapRounds", 3)
-    head = (f"Gap lane, up to {cap} rounds per milestone: the verifier labels every FAIL `bug` or `gap`. A `bug` goes back to the builder. "
+    head = (f"Gap lane, up to {cap} rounds per milestone (past that you grant yourself more, up to 5 in total, see below): the verifier labels every FAIL `bug` or `gap`. A `bug` goes back to the builder. "
             "A `gap` needs files no task owns, or an existing test that asserts the old behaviour. A builder that meets the same need while delivering "
             "an approved requirement (a file no task owns, or an edit to an existing test) only reports it, with the files and why, and never writes the log line: "
             "you decide whether it sits inside an approved requirement, then write and commit the line yourself, without waiting for the verifier. "
             "Every `tests=` entry still has to pass the add-only gate in test-integrity, the independent check on test edits. ")
     if not m.get("mayTouch"):
-        return head + f"{mid} has no `mayTouch`, so every `gap` ends `BLOCKED: owner approves plan revision for <files>`."
+        return head + f"{mid} has no `mayTouch`, so every `gap` (but the fix of a carried rule) parks the milestone: `PARKED {mid}: owner approves plan revision for <files>. Options: ...`."
     globs = ", ".join(f"`{g}`" for g in m["mayTouch"])
     return (head + f"When a gap sits inside an approved requirement and every file it needs matches {mid}'s mayTouch ({globs}), append one line "
             f"`GAP-FIX {mid} round=<n> files=<a,b> tests=<c,d>` (n counts rounds from 1, each once; comma-separated, no spaces; tests= only for existing tests to edit) "
             f"to the progress log in plan.md and commit it. Then run one fix task `{mid}-gap<n>` with exactly that round's files like any task: worktree "
             f"`{change}-{mid}-gap<n>` cut from the milestone head, a factory:builder, `--task {mid}-gap<n>` integrity, record its <checked SHA>, merge it, "
-            f"then repeat Ship from step 1. A gap after round {cap}, a file outside mayTouch or a gap outside an approved requirement "
-            "ends `BLOCKED: owner approves plan revision for <files>`.")
+            f"then repeat Ship from step 1. A gap after round {cap} that still sits inside mayTouch and an approved requirement is a round you grant yourself: "
+            f"append `DECIDED {mid} gap-round-<n>: <why>` with its `GAP-FIX` line, up to 5 rounds in total. A gap past round 5 carries (see the kickoff); a file outside mayTouch or a gap outside an approved requirement "
+            f"parks the milestone: `PARKED {mid}: owner approves plan revision for <files>. Options: ...`.")
 
 
 def template_blocks():
@@ -294,8 +295,9 @@ def section(plan, m, P, root, sha, h, preflight, record=True, every=False, run_l
                   "and fix a confirmed High only inside the task's own files and its allowTestEdits. A fix that needs other files "
                   "or another test edit is a `gap`: see the gap lane under Verify. The review names the rule each finding breaks and groups findings by it. "
                   f"After the review run `python3 .factory/task-step.py review {P}plan.md {mid} PASS|FAIL <rule-in-hyphenated-words> --approved {sha}`; it records the round without a commit. "
-                  f"A FAIL is fixed at that rule, starting from the rule test, never one hole at a time; at most {m.get('securityRounds', 1)} "
-                  "fix round(s). When the script prints REVIEW FAIL, end with the BLOCKED line it prints.")
+                  f"A FAIL is fixed at that rule, starting from the rule test, never one hole at a time; {m.get('securityRounds', 1)} "
+                  "fix round(s) are planned, and past them you grant yourself more (3 FAIL rounds in total) when the script says so: log the `DECIDED` line it prints. "
+                  "When the script prints REVIEW FAIL, carry the finding into the next milestone or park this one, as it says, and go on.")
     gate = f"`python3 .factory/task-step.py gate {P}plan.md {mid} --approved {sha}`: the pre-PR integrity call (every <checked SHA>, the recorded target) and the plan check; both must print OK."
     verifier = (f"factory:verifier{verifier_tier(m)} on the final commit (`git rev-parse HEAD` is the <final SHA>), with the delta, base, diff and the holdout scenarios in "
                 f"`~/.factory/scenarios/{root.name}/{change}/` for {', '.join(m['covers'])}, and the {'`FINISH` lines (the gate runs after this agent, so there are no `GATE` lines yet)' if review else '`GATE`/`FINISH` lines'} verbatim to cite, never to re-run. Never the builders' reasoning. "
@@ -334,9 +336,10 @@ def section(plan, m, P, root, sha, h, preflight, record=True, every=False, run_l
     else:
         tail = [f"4. Push `{branch}`, which is the <final SHA>, print it with the verifier PASS for that SHA, and open the milestone's one PR into `{tgt}`, "
                 "linking the delta revision and the reports. Every push to an open PR runs CI again, so batch fixes into one push." + decision4_step(m, root),
-                (lambda a: a[0].upper() + a[1:] + ".")(merge_action(plan, tgt)), wait_line(plan)]
+                (lambda a: a[0].upper() + a[1:] + ".")(merge_action(plan, tgt)), wait_line(plan),
+                "A parked milestone opens a draft PR titled `[parked]`, arms no auto-merge and merges nothing: see Carry or park in the system prompt."]
         if last and plan.get("integration"):
-            tail.append(release_line(plan))
+            tail.append(release_line(plan) + " Exception: when `task-step.py carried` lists an open `CARRIED` line, arm no auto-merge, list the lines in the PR body and end with the merge-ready URL.")
         ship_tail = "\n".join(tail)
     return fill(
         template_blocks()["milestone"], h=h, P=P, mid=mid, sha=sha, branch=branch, change=change, repo=root.name, covers=", ".join(m["covers"]),
@@ -439,12 +442,13 @@ def goal(plan, pick, every=False):
         states.append(f"SHIPPED: {done}")
     # "an exact owner action" failed a BLOCKED that offered the owner a choice (real /goal evaluator, 2026-11-25)
     blocked = ("BLOCKED: the last message starts with BLOCKED: and names the decision or action the owner must take "
-               "(one action or a choice of options), whatever the build state")
+               "(one action or a choice of options), whatever the build state; only a missing credential or tool, money, an irreversible act or nothing runnable left ends the run this way")
     if hold:
         blocked += f". In this run, {hold} is not such an action: it is the planned hold, which only 1) can end"
     states.append(blocked)
     turns = plan["goalTurns"] * (len(ms) if every else 1)
     states.append(f"INCOMPLETE: after {turns} turns, the last message starts with INCOMPLETE and names the next step")
+    states.append("PARKED: every milestone is merged or parked, at least one is parked, and the last message starts with PARKED: and lists each PARKED line with its options")
     return "/goal Met when any one of these is true. " + " ".join(f"{i}) {s}." for i, s in enumerate(states, 1))
 
 
