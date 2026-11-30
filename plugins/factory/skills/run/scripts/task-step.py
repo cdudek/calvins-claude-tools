@@ -31,6 +31,7 @@ Ledger commands (the ledger is the git ref refs/factory/<slug>/ledger; only thes
   accepted|nochange <plan> <M> <T>      record a task outcome
   attempt <plan> <M> <kind> [--T T]     count one failed pass of a budgeted kind; prints the NEXT step
   refresh <plan> <M>                    merge the milestone head into every active task branch
+  update  <plan> <M>                    merge the integration tip into the milestone branch (from its checkout); a conflict in plan.md alone keeps both sides, any other conflict opens a builder item
   integrate <plan> <M>                  advance the local integration ref from the target SHA to the milestone head (compare-and-swap)
   launch  <plan> --kickoff P --relaunch CMD   record the launch context before the first dispatch
   preflight <plan>                      run the plan's preflight entries; a second failure opens a `credential` item that holds back only its `neededBy`
@@ -623,6 +624,7 @@ def runnable(c, recs, scope=None):
 
 NEEDS = re.compile(r"\bNeeds?:\s*([^\n]*)", re.I)
 RUN_KINDS = ("builder", "setup", "ux", "suite")  # a retry budget spent on the work itself; there is no carry lane yet, so such an item parks its own task like an owner item
+MS_WIDE = ("verify", "security", "builder")  # an open item of one of these kinds on a milestone, naming no task or requirement, holds the whole milestone (a report-wide failure, spent security rounds, a merge a builder must resolve)
 MECHANICAL = ("build", "verify", "drop", "release")  # the `ref` of a `run` blocker the script can still act on
 
 
@@ -679,7 +681,7 @@ def blockers(c, recs, miss):
             if not task_done(c, recs, e, t["id"]) and ledger.outcome(recs, e, t["id"]) != "dropped" and terminal(r := tcls(e, t["id"])):
                 return r
         return next(((item_class(c, i), i["id"], f"open item {i['id']} ({i['kind']}) on {e}") for i in open_
-                     if i.get("M") == e and not i.get("T") and not i.get("req") and i["kind"] in ("verify", "security") and item_class(c, i) != "wait"), None)
+                     if i.get("M") == e and not i.get("T") and not i.get("req") and i["kind"] in MS_WIDE and item_class(c, i) != "wait"), None)
 
     def unit_root(p):
         if p not in ms_of:
@@ -698,7 +700,8 @@ def blockers(c, recs, miss):
         if direct:
             i = min(direct, key=lambda x: item_class(c, x) != "owner")
             res = (item_class(c, i), i["id"], f"open item {i['id']} ({i['kind']})")
-        elif root := next(((p, r) for p in prods if (r := unit_root(p))), None):
+        elif roots := [(p, r) for p in prods if (r := unit_root(p))]:
+            root = next((x for x in roots if x[1][0] == "owner"), roots[0])  # the owner's request is the one worth ranking when a builder item is behind the same task
             res = (root[1][0], root[1][1], f"waits for {root[0]}, held by {root[1][2]}")
         elif prods:
             res = ("wait", prods[0], f"waits for {prods[0]} to be merged")
@@ -1762,19 +1765,39 @@ def retained_ok(c, recs, m, code, holdout):
     return None
 
 
-def deferrable(c, recs, holdout):
-    """[(M, [req])] of built, unmerged milestones whose only gap is requirements a later milestone covers too: a verifier run that lists them as `deferred to <M>` lets the milestone integrate."""
+def reverifiable(c, recs, holdout):
+    """[(M, hard, soft)] of built, unmerged milestones whose branch is current and whose only gap is requirements nobody has recorded a result for at its code: `hard` ones a verifier run on its own candidate
+    checks (a requirement an earlier milestone delivered is re-checked on this milestone's code), `soft` ones a later milestone covers too, which that run may list as `deferred to <M>`. Never a requirement the
+    verifier already FAILed at this code: the gap and drop lanes own it."""
     found = []
     for m in c.plan_ms():
         head = out(c.repo, "rev-parse", "--verify", "--quiet", f"refs/heads/milestone/{c.change}-{m['id']}")
-        if not head or ms_merged(recs, m["id"]) or not built(recs, m):
+        if not head or ms_merged(recs, m["id"]) or not built(recs, m) or stale(c, m["id"]):
             continue
+        if blocked_by(c, recs, m, None) or any(i.get("M") == m["id"] and not i.get("req") and not i.get("T") and i["kind"] in MS_WIDE for i in ledger.unresolved(recs)):
+            continue  # a verify blocker or a milestone-wide item already holds it
         code = ledger.code_sha(c.repo, head)
         rw = ledger.latest(recs, "verify", req="*report*", codeSha=code)
         hard, soft = req_gaps(c, recs, m, code, holdout)
-        if soft and not hard and not (rw and rw["result"] == "FAIL"):
-            found.append((m["id"], soft))
+        failed = [r for r in hard if (ledger.latest(recs, "verify", req=r, codeSha=code, inputHash=req_inputs(c, r)) or {}).get("result") == "FAIL"]
+        if (hard or soft) and not failed and not (rw and rw["result"] == "FAIL"):
+            found.append((m["id"], hard, soft))
     return found
+
+
+def stale(c, mid):
+    """True when milestone mid's branch does not contain the integration tip: another milestone was integrated since it was cut, so `integrate` would refuse it."""
+    head = out(c.repo, "rev-parse", "--verify", "--quiet", f"refs/heads/milestone/{c.change}-{mid}")
+    tip = out(c.repo, "rev-parse", "--verify", "--quiet", c.tip_ref())
+    return bool(head and tip) and git(c.repo, "merge-base", "--is-ancestor", tip, head).returncode != 0
+
+
+def refreshable(c, recs):
+    """Built, unmerged milestones of an integration plan whose branch lacks the integration tip: the tip is merged into them before anything is verified, gated or integrated."""
+    if not c.plan.get("integration"):
+        return []
+    held = {i.get("M") for i in ledger.unresolved(recs) if i["kind"] == "builder" and not i.get("T") and not i.get("req")}  # a conflict a builder has to resolve is an item; the merge is not offered again
+    return [m["id"] for m in c.plan_ms() if m["id"] not in held and not ms_merged(recs, m["id"]) and built(recs, m) and out(c.repo, "rev-parse", "--verify", "--quiet", f"refs/heads/milestone/{c.change}-{m['id']}") and stale(c, m["id"])]
 
 
 def integratable(c, recs, holdout, ungated=False):
@@ -1787,10 +1810,13 @@ def integratable(c, recs, holdout, ungated=False):
         tasks = m.get("tasks", [])
         if not head or ms_merged(recs, m["id"]) or not tasks or any(ledger.outcome(recs, m["id"], t["id"]) not in ("accepted", "nochange", "dropped") for t in tasks):
             continue
-        code = ledger.code_sha(c.repo, head)
-        if not any(ledger.outcome(recs, m["id"], t["id"]) in ("accepted", "nochange") for t in tasks) or any(i.get("M") == m["id"] and not i.get("req") and not i.get("T") and i["kind"] in ("verify", "security") for i in ledger.unresolved(recs)):  # a report-wide item holds its milestone; an item about one task or one requirement holds only that
+        if stale(c, m["id"]):
             continue
-        if retained_ok(c, recs, m, code, holdout) is None and bool(ledger.latest(recs, "gate", M=m["id"], codeSha=code)) != ungated:
+        code = ledger.code_sha(c.repo, head)
+        if not any(ledger.outcome(recs, m["id"], t["id"]) in ("accepted", "nochange") for t in tasks) or any(i.get("M") == m["id"] and not i.get("req") and not i.get("T") and i["kind"] in MS_WIDE for i in ledger.unresolved(recs)):  # a report-wide item holds its milestone; an item about one task or one requirement holds only that
+            continue
+        secure = not (m.get("risky") or m.get("guards")) or ledger.verified(recs, "security", code, sec_inputs(c, m["id"]))  # `integrate` refuses a risky milestone without it, so it counts as part of the gate
+        if retained_ok(c, recs, m, code, holdout) is None and (bool(ledger.latest(recs, "gate", M=m["id"], codeSha=code)) and secure) != ungated:
             found.append(m["id"])
     return found
 
@@ -1916,6 +1942,9 @@ def cmd_done(c, o):
     steps = []  # (lines to print, the NEXT line) in the order they are offered
     if go:
         steps.append(([f"RUNNABLE {m_} {t}" for m_, t in go] + [f"DONE CONTINUE {len(go)} runnable"], f"NEXT: FIX build {go[0][0]} {go[0][1]} ({cmdline(c, 'start', go[0][0], go[0][1])})"))
+    fresh = sorted((m_ for m_ in refreshable(c, recs) if not scope or m_ == scope), key=lambda m_: -weight_ms(c, dep, m_))
+    if fresh:
+        steps.append(([f"DONE PENDING refresh {fresh[0]}"], f"NEXT: FIX in the checkout on milestone/{c.change}-{fresh[0]}: {cmdline(c, 'update', fresh[0])}, then {cmdline(c, 'target', fresh[0], '--resume')}, then done again"))
     if integ:
         steps.append(([f"DONE PENDING integrate {integ[0]}"], f"NEXT: FIX {cmdline(c, 'integrate', integ[0])}"))
     if rels:
@@ -1923,10 +1952,12 @@ def cmd_done(c, o):
     if ver:
         vm, where = verify_hint(c, recs, o, scope, ver[0])
         steps.append(([f"DONE PENDING verify {','.join(ver)}"], f"NEXT: FIX run the verifier on {where}, save its report, then {cmdline(c, 'verify', vm, '--report', '<file>')}"))
-    defer = [(m_, rs) for m_, rs in deferrable(c, recs, holdout) if not scope or m_ == scope]
-    if defer:
-        m_, rs = defer[0]
-        steps.append(([f"DONE PENDING verify {m_} (deferred: {','.join(rs)})"], f"NEXT: FIX run the verifier on {m_}'s own candidate, list {', '.join(rs)} as `deferred to <M>` rows (a later milestone covers them too), save its report, then {cmdline(c, 'verify', m_, '--report', '<file>')}"))
+    again = [x for x in reverifiable(c, recs, holdout) if not scope or x[0] == scope]
+    if again:
+        m_, hard, soft = again[0]
+        what = (f"own candidate: {','.join(hard)}" + (f"; deferred: {','.join(soft)}" if soft else "")) if hard else f"deferred: {','.join(soft)}"
+        steps.append(([f"DONE PENDING verify {m_} ({what})"], f"NEXT: FIX run the verifier on {m_}'s own candidate" + (f" for {', '.join(hard)}" if hard else "")
+                      + (f"; list {', '.join(soft)} as `deferred to <M>` rows (a later milestone covers them too) or verify them" if soft else "") + f", save its report, then {cmdline(c, 'verify', m_, '--report', '<file>')}"))
     if gates:
         steps.append(([f"DONE PENDING gate {gates[0]}"], f"NEXT: FIX {cmdline(c, 'gate', gates[0])} until it prints no FAIL, then done again"))
     if drops:
@@ -2158,6 +2189,30 @@ def cmd_refresh(c):
     return 1 if bad else say("REFRESH", True, f"{len(names)} task branch(es) now contain {c.branch}: {', '.join(names) or 'none active'}")
 
 
+def cmd_update(c):
+    """Merge the integration tip into the milestone branch, from its checkout: a built milestone whose base moved needs it before it can be verified, gated or integrated. A conflict in the plan's progress log alone
+    keeps both sides; any other conflict is undone and becomes a `builder` item on the milestone (a builder resolves it; a clean gate closes it)."""
+    if out(c.repo, "branch", "--show-current") != c.branch:
+        return say("UPDATE", False, f"run it from the milestone checkout on {c.branch}", f"FIX cd to the milestone checkout on {c.branch}")
+    tip = c.tip_ref()
+    if git(c.repo, "merge-base", "--is-ancestor", tip, "HEAD").returncode == 0:
+        return say("UPDATE", True, f"{c.branch} already contains {tip}")
+    ident = ["-c", "user.name=factory", "-c", "user.email=factory@localhost"]
+    r = git(c.repo, *ident, "merge", "--no-edit", tip)
+    if r.returncode:
+        conflicted = (out(c.repo, "diff", "--name-only", "--diff-filter=U") or "").splitlines()
+        if conflicted and set(conflicted) <= {c.plan_arg}:
+            conflict_union(c.repo / c.plan_arg)
+            git(c.repo, "add", c.plan_arg)
+            r = git(c.repo, *ident, "commit", "--no-edit")
+        if r.returncode:
+            git(c.repo, "merge", "--abort")
+            iid, _ = open_item(c, "builder", c.ms, what=f"merging {tip} into {c.branch} conflicts in {', '.join(conflicted) or 'the merge'}: resolve it on the milestone branch (migration numbers, generated files), then run the gate",
+                               options=["Resolve the merge on the milestone branch"])
+            return say("UPDATE", False, f"{tip} conflicts with {c.branch} in {', '.join(conflicted) or 'the merge'}; the merge is undone and {iid} holds the milestone", f"FIX hand {iid} to a builder, then run the gate")
+    return say("UPDATE", True, f"{c.branch} now contains {tip}", f"FIX {cmdline(c, 'target', c.ms, '--resume')}")
+
+
 def cmd_launch(c, o):
     if not (o.get("kickoff") and o.get("relaunch")):
         return say("LAUNCH", False, "needs --kickoff <path> and --relaunch <command>", "FIX pass both flags")
@@ -2356,7 +2411,7 @@ FLAGS = {"--approved": "approved", "--suite": "suite", "--side": "side", "--scop
          "--report": "report", "--ref": "ref", "--pr": "pr", "--cmd": "cmd", "--check": "check", "--until": "until", "--kickoff": "kickoff", "--relaunch": "relaunch"}
 BOOL = {"--resume": "resume", "--poll": "poll", "--all": "all"}
 NARGS = {"target": 3, "start": 4, "pin": 4, "finish": 4, "gate": 3, "status": 3, "review": 5, "carried": 3, "open": 2, "resolve": 3, "items": 2, "runnable": 2, "done": 2,
-         "release-merge": 2, "decide": 3, "verify": 3, "drop": 4, "accepted": 4, "nochange": 4, "refresh": 3, "integrate": 3, "attempt": 4, "launch": 2, "preflight": 2, "digest": 2}
+         "release-merge": 2, "decide": 3, "verify": 3, "drop": 4, "accepted": 4, "nochange": 4, "refresh": 3, "update": 3, "integrate": 3, "attempt": 4, "launch": 2, "preflight": 2, "digest": 2}
 TREE_CMDS = {"start", "finish", "gate", "drop", "accepted", "nochange", "decide", "review", "pin", "refresh"}  # commands that read or write this checkout's files under the plan
 PLAN_WIDE = {"open", "resolve", "items", "runnable", "done", "release-merge", "launch", "preflight", "digest"}
 
@@ -2390,7 +2445,7 @@ def dispatch(a, o):
             "gate": lambda: cmd_gate_launch(c, o["suite"], o.get("side", "")) if o.get("suite") else cmd_gate(c, bool(o.get("poll"))),
             "review": lambda: cmd_review(c, a[3], a[4]), "carried": lambda: cmd_carried(c), "open": lambda: cmd_open(c, o), "resolve": lambda: cmd_resolve(c, a[2], o),
             "items": lambda: cmd_items(c, o), "runnable": lambda: cmd_runnable(c, o), "done": lambda: cmd_done(c, o), "release-merge": lambda: cmd_release_merge(c, o), "preflight": lambda: cmd_preflight(c, o), "digest": lambda: cmd_digest(c),
-            "decide": lambda: cmd_decide(c, o), "verify": lambda: cmd_verify(c, o), "refresh": lambda: cmd_refresh(c), "integrate": lambda: cmd_integrate(c),
+            "decide": lambda: cmd_decide(c, o), "verify": lambda: cmd_verify(c, o), "refresh": lambda: cmd_refresh(c), "update": lambda: cmd_update(c), "integrate": lambda: cmd_integrate(c),
             "attempt": lambda: cmd_attempt(c, a[3], o), "launch": lambda: cmd_launch(c, o)}[cmd]()
 
 

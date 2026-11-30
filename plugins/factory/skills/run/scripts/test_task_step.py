@@ -1811,3 +1811,97 @@ def test_an_item_about_one_milestone_without_a_task_or_requirement_no_longer_hol
     assert "DONE PENDING integrate M1" in pw(repo, sha, "done")[1]
     pw(repo, sha, "open", "--kind", "security", "--M", "M1", "--what", "the security rounds are spent")
     assert "DONE PENDING integrate" not in pw(repo, sha, "done")[1]
+
+
+def test_done_does_not_offer_integrate_for_a_risky_milestone_without_its_security_pass(tmp_path):
+    plan = with_ms(risky=True)
+    plan["integration"] = "integration/x"
+    repo, sha = milestone_repo(tmp_path, plan)
+    git(repo, "push", "-q", "origin", "main:refs/heads/integration/x")
+    ok(repo, sha, "target")
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    gated(repo)
+    out = pw(repo, sha, "done")[1]  # `integrate` would refuse here: the old `done` sent the run to it anyway
+    assert "DONE PENDING gate M1" in out and "PENDING integrate" not in out, out
+    assert ok(repo, sha, "review", "PASS", "-")[0] == 0
+    assert "DONE PENDING integrate M1" in pw(repo, sha, "done")[1]
+
+
+def stale_repo(tmp_path, m1_edit, m2_edit):
+    """M1 integrated (its branch carries `m1_edit`), M2 built on a branch cut before that: returns (repo, sha). Each edit is (path, text, commit message) or None."""
+    repo, sha = carry_repo(tmp_path)
+    git(repo, "branch", f"milestone/{SLUG}-M2", "main")  # M2 was cut before M1 was integrated
+    one_task(repo, sha)
+    if m1_edit:
+        add_log(repo, m1_edit)
+    ok(repo, sha, "nochange", "T2")
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    ok(repo, sha, "review", "PASS", "-")
+    gated(repo)
+    assert ok(repo, sha, "integrate")[0] == 0
+    git(repo, "switch", "-q", f"milestone/{SLUG}-M2")
+    if m2_edit:
+        (repo / m2_edit[0]).parent.mkdir(parents=True, exist_ok=True)
+        with open(repo / m2_edit[0], "a") as f:
+            f.write(m2_edit[1])
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "m2")
+    step(repo, "nochange", P, "M2", "T3", "--approved", sha)  # M2 is built, on a base without the work of M1
+    return repo, sha
+
+
+def update(repo, sha):
+    return step(repo, "update", P, "M2", "--approved", sha)
+
+
+def test_done_offers_the_update_of_a_built_milestone_whose_branch_lacks_the_integration_tip_before_anything_else(tmp_path):
+    repo, sha = stale_repo(tmp_path, None, None)
+    code, out = pw(repo, sha, "done")
+    assert code == 1 and "DONE PENDING refresh M2" in out and "task-step.py update" in out and "target" in out and "git merge" not in out, out
+    code, out = update(repo, sha)
+    assert code == 0 and "UPDATE OK" in out and "now contains" in out, out
+    assert "PENDING refresh" not in pw(repo, sha, "done")[1]
+    assert "already contains" in update(repo, sha)[1]
+
+
+def test_update_keeps_both_sides_of_a_progress_log_conflict(tmp_path):
+    repo, sha = stale_repo(tmp_path, "- m1 log line", (P, "- m2 log line\n"))
+    code, out = update(repo, sha)
+    text = (repo / P).read_text()
+    assert code == 0 and "<<<<<<<" not in text and "m1 log line" in text and "m2 log line" in text, out
+    assert git(repo, "status", "--porcelain") == ""
+
+
+def test_update_undoes_a_conflict_in_code_and_opens_a_builder_item_that_holds_the_milestone(tmp_path):
+    repo, sha = stale_repo(tmp_path, None, ("src/a.ts", "m2 edit\n"))
+    code, out = update(repo, sha)
+    assert code == 1 and "UPDATE FAIL" in out and "src/a.ts" in out and "builder-1" in out, out
+    assert not (repo / ".git/MERGE_HEAD").exists() and git(repo, "status", "--porcelain") == ""
+    code, out = pw(repo, sha, "done")
+    assert code == 0 and "PENDING refresh" not in out and "ITEM builder-1 builder M=M2" in out and "stuck" not in out, out
+
+
+def test_a_milestone_that_recovers_a_requirement_an_earlier_one_verified_is_verified_on_its_own_candidate(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    plan.update(requirements=["req-1", "req-2"], integration="integration/x", continueOnOpen=True)
+    plan["milestones"][0]["tasks"][1]["covers"] = ["req-1"]
+    plan["milestones"] += [{"id": "M2", "layer": "backend", "covers": ["req-1"], "tasks": [{"id": "T3", "covers": ["req-1"], "files": ["src/c.ts"], "check": "true"}]},
+                           {"id": "M3", "layer": "backend", "covers": ["req-2"], "tasks": [{"id": "T4", "covers": ["req-2"], "files": ["src/d.ts"], "check": "true"}]}]
+    repo, sha = milestone_repo(tmp_path, plan)
+    sha = git(repo, "rev-parse", "main")
+    git(repo, "push", "-q", "origin", "main:refs/heads/integration/x")
+    ok(repo, sha, "target")
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))  # req-1 is verified on M1's candidate
+    git(repo, "branch", f"milestone/{SLUG}-M2", "main")
+    git(repo, "switch", "-q", f"milestone/{SLUG}-M2")
+    build(repo, "src/c.ts")  # M2 changes code: req-1 needs a result on it
+    step(repo, "nochange", P, "M2", "T3", "--approved", sha)
+    pw(repo, sha, "open", "--kind", "spec-conflict", "--M", "M3", "--T", "T4", "--what", "M3 waits for the owner")
+    code, out = pw(repo, sha, "done")
+    assert code == 1 and "DONE PENDING verify M2 (own candidate: req-1)" in out and "verify" in out.splitlines()[-1] and "NEXT: FIX run the verifier on M2's own candidate for req-1" in out, out
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))  # the verifier's run at M2's candidate (the command names M1: it records at the report's revision)
+    assert "PENDING verify M2" not in pw(repo, sha, "done")[1]
