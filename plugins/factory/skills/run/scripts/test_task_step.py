@@ -1532,3 +1532,19 @@ def test_done_does_not_say_verify_when_nothing_is_verifiable_it_opens_one_item_a
         code, out = pw(repo, sha, "done", "--scope", "M1")
         assert code == 0 and "DONE PARKED 1 open" in out and "PENDING verify" not in out and "req-1" in out, out
     assert len([r for r in ledger_recs(repo) if r["t"] == "open"]) == 1
+
+
+def test_a_worktree_without_the_approved_sha_runs_plan_reading_commands_and_is_told_how_to_merge_it_for_the_rest(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    git(repo, "switch", "-q", "--detach", "main")
+    f = repo / P
+    f.write_text(f.read_text() + "- owner revision\n")
+    git(repo, "commit", "-qam", "owner revision")
+    newer = git(repo, "rev-parse", "HEAD")  # committed on another branch: the milestone branch does not contain it
+    git(repo, "switch", "-q", f"milestone/{SLUG}-M1")
+    assert subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", newer, "HEAD"]).returncode == 1
+    assert ok(repo, newer, "target")[0] == 0 and pw(repo, newer, "runnable")[0] == 0 and pw(repo, newer, "done")[1].count("DONE") >= 1
+    code, out = ok(repo, newer, "start", "T1")
+    assert code == 1 and f"NEXT: FIX run `git merge --no-edit {newer}` in this worktree" in out, out
+    git(repo, "merge", "-q", "--no-edit", newer)
+    assert ok(repo, newer, "start", "T1")[0] == 0

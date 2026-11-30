@@ -108,7 +108,9 @@ def say(step, ok, detail="", nxt=None, tail=()):
 
 
 class Abort(Exception):
-    pass
+    def __init__(self, msg, nxt=None):
+        super().__init__(msg)
+        self.nxt = nxt
 
 
 def valid_ref(repo, name):
@@ -196,7 +198,7 @@ def alive(pid):
 # ---- context ----
 
 class Ctx:
-    def __init__(self, plan_arg, ms, approved, guard=True):
+    def __init__(self, plan_arg, ms, approved, guard=True, tree=True):
         top = out(".", "rev-parse", "--show-toplevel")
         if not top:
             raise Abort("not inside a git repo")
@@ -206,8 +208,10 @@ class Ctx:
         real = os.path.realpath(self.repo)
         if os.path.isabs(plan_arg) or ".." in Path(plan_arg).parts or not os.path.realpath(self.repo / plan_arg).startswith(real + os.sep):
             raise Abort("the plan path must be repo-relative and inside the repo")
-        if not out(self.repo, "rev-parse", "--verify", "--quiet", f"{approved}^{{commit}}") or git(self.repo, "merge-base", "--is-ancestor", approved, "HEAD").returncode:
-            raise Abort(f"approved {approved} is not a commit that is an ancestor of HEAD")
+        if not out(self.repo, "rev-parse", "--verify", "--quiet", f"{approved}^{{commit}}"):
+            raise Abort(f"approved {approved} is not a commit in this repo")
+        if tree and git(self.repo, "merge-base", "--is-ancestor", approved, "HEAD").returncode:  # only a command that works on this checkout's files needs the approval in its history; the rest read the plan with `git show`
+            raise Abort(f"approved {approved} is not an ancestor of HEAD", f"FIX run `git merge --no-edit {approved}` in this worktree, then run the same command again")
         text = git(self.repo, "show", f"{approved}:{plan_arg}")
         if text.returncode:
             raise Abort(f"{plan_arg} does not exist at approved {approved}")
@@ -2068,6 +2072,7 @@ FLAGS = {"--approved": "approved", "--suite": "suite", "--side": "side", "--scop
 BOOL = {"--resume": "resume", "--poll": "poll", "--all": "all"}
 NARGS = {"target": 3, "start": 4, "pin": 4, "finish": 4, "gate": 3, "status": 3, "review": 5, "carried": 3, "open": 2, "resolve": 3, "items": 2, "runnable": 2, "done": 2,
          "release-merge": 2, "decide": 3, "verify": 3, "drop": 4, "accepted": 4, "nochange": 4, "refresh": 3, "integrate": 3, "attempt": 4, "launch": 2, "preflight": 2, "digest": 2}
+TREE_CMDS = {"start", "finish", "gate", "drop", "accepted", "nochange", "decide", "review", "pin", "refresh"}  # commands that read or write this checkout's files under the plan
 PLAN_WIDE = {"open", "resolve", "items", "runnable", "done", "release-merge", "launch", "preflight", "digest"}
 
 
@@ -2091,7 +2096,7 @@ def usage(msg):
 
 def dispatch(a, o):
     ms = None if a[0] in PLAN_WIDE else a[2]
-    c = Ctx(a[1], ms, o["approved"], guard=a[0] != "launch")
+    c = Ctx(a[1], ms, o["approved"], guard=a[0] != "launch", tree=a[0] in TREE_CMDS)
     cmd = a[0]
     if cmd in ("start", "finish", "drop", "accepted", "nochange"):
         return {"start": lambda: cmd_start(c, a[3]), "finish": lambda: cmd_finish(c, a[3]), "drop": lambda: cmd_drop(c, a[3]),
@@ -2115,7 +2120,7 @@ def work(argv):
     try:
         return dispatch(a, o)
     except Abort as e:
-        return say(a[0].upper(), False, str(e), "FIX correct the argument named above and run the same command again")
+        return say(a[0].upper(), False, str(e), e.nxt or "FIX correct the argument named above and run the same command again")
     except (OSError, ValueError, KeyError) as e:
         return say(a[0].upper(), False, f"cannot read the approved plan: {e}", "FIX check the plan path, the approved SHA and that the plan's json block is valid")
 
