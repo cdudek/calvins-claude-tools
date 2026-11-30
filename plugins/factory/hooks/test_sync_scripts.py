@@ -113,16 +113,9 @@ def _launch(r, slug, extra=()):
         led.add(r, slug, rec)
 
 
-def test_a_running_run_keeps_its_scripts_and_a_finished_one_does_not(tmp_path):
+def test_a_launched_run_gets_the_new_scripts(tmp_path):
     slug = "2026-11-30-x"
     r = repo(tmp_path / "r", {f"changes/{slug}/plan.md": "p\n", ".factory/check-plan.py": "old\n"})
     subprocess.run(["git", "-C", str(r), "checkout", "-q", "-b", f"milestone/{slug}-M1"], check=True)
-    assert "check-plan.py" in sync.sync(r)  # no launch record yet: an ordinary refresh
-    (r / ".factory/check-plan.py").write_text("old\n")
     _launch(r, slug)
-    assert sync.sync(r) == "" and (r / ".factory/check-plan.py").read_text() == "old\n"  # running: untouched
-    _launch(r, slug, [{"t": "merged", "kind": "release", "pr": 1}])
-    assert "check-plan.py" in sync.sync(r)
-    other = repo(tmp_path / "o", {f"changes/{slug}/plan.md": "p\n", ".factory/check-plan.py": "old\n"})
-    _launch(other, slug)  # a launch record on a branch that is not milestone/*: refreshed
-    assert "check-plan.py" in sync.sync(other)
+    assert "check-plan.py" in sync.sync(r) and (r / ".factory/check-plan.py").read_text() != "old\n"  # a frozen run never received a fix

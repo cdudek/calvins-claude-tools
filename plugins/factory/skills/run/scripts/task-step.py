@@ -1505,12 +1505,20 @@ def built(recs, m):
     return bool(outs) and all(x in ("accepted", "nochange", "dropped") for x in outs) and any(x in ("accepted", "nochange") for x in outs)
 
 
-def verifiable(c, recs, miss):
+def verifiable(c, recs, miss, o, holdout):
     """The undelivered requirements a verifier can run on now: no open item names them, nothing recorded blocks verification, every milestone covering them is fully built
-    (each task has an outcome) and may start (its earlier-milestone rule holds)."""
+    (each task has an outcome) and may start (its earlier-milestone rule holds). Mid-run the verifier checks the first covering milestone's own candidate, so a requirement
+    that already has a PASS there is not verifiable again: it waits for the final candidate, and the run parks instead of looping on the same verification."""
     named = {i.get("req") for i in ledger.unresolved(recs) if i.get("req")}
     ok_ = lambda m: built(recs, m) and prereq(c, recs, m["id"]) is None and not blocked_by(c, recs, m, m["id"])  # noqa: E731
-    return [r for r in miss if r not in named and [m for m in c.plan_ms() if r in m.get("covers", [])] and all(ok_(m) for m in c.plan_ms() if r in m.get("covers", []))]
+    final = bool(c.plan_ms()) and all(built(recs, m) for m in c.plan_ms())
+
+    def news(r):
+        if final:
+            return True
+        sha = release_sha(c, o, first_ms(c, r), False)
+        return not (sha and ledger.verified(recs, r, ledger.code_sha(c.repo, sha), req_inputs(c, r), holdout))
+    return [r for r in miss if r not in named and [m for m in c.plan_ms() if r in m.get("covers", [])] and all(ok_(m) for m in c.plan_ms() if r in m.get("covers", [])) and news(r)]
 
 
 def first_ms(c, req):
@@ -1621,7 +1629,7 @@ def cmd_done(c, o):
     # every step that can still run, computed before the run may park: builds, integration or an intermediate release of a milestone that is ready, verification, drops
     integ = [m_ for m_ in integratable(c, recs, holdout) if not scope or m_ == scope]
     rels = [m_ for m_ in releasable(c, recs, holdout) if not scope or m_ == scope]
-    ver, drops = verifiable(c, recs, miss), droppable(c, recs)
+    ver, drops = verifiable(c, recs, miss, o, holdout), droppable(c, recs)
     if its and allmiss and not scope and not go and not spec and not ver and not drops and not integ and not rels:  # parked with requirements undelivered: the delta waits, and an item says so
         open_item(c, "spec", None, what=f"the delta is not applied to specs/: undelivered {', '.join(allmiss)}", options=["Answer the open items; the next run delivers them and applies the delta", "Accept the change without them"])
         its = [i for i in ledger.unresolved(c.recs(fresh=True)) if not scope or i.get("M") == scope]

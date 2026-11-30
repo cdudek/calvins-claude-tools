@@ -786,3 +786,15 @@ def test_related_notes_run_only_at_approval_time(tmp_path, monkeypatch):
     assert seen == []  # a run's own calls are always with --approved
     cp.validate(str(f))
     assert seen == [1]
+
+
+def test_a_requirement_passed_on_its_milestone_is_not_verified_again_and_the_blocked_run_parks(tmp_path):
+    repo, sha = milestone_repo(tmp_path, two_ms_plan(continueOnOpen=True))
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    git(repo, "switch", "-qc", f"milestone/{SLUG}-M2")
+    T.build(repo, "src/later.ts")  # the run moved on: the candidate's code is no longer M1's
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M2", "--req", "req-2", "--what", "needs the owner")
+    code, out = pw(repo, sha, "done")
+    assert code == 0 and "DONE PARKED" in out and "DONE PENDING verify" not in out, out  # the old script sent the run back to verify req-1 on M1 forever
