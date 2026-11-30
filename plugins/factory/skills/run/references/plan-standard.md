@@ -20,7 +20,7 @@ A bug or small feature uses the same file, with `kind` and one milestone with on
    - `firstPass`: true when every task passed the verifier on its first pass;
    - `planRevisionsAfterApproval`: how many times the plan needed a new approval after the first;
    - `diffMatchesPlan`: true when the milestone's integrity check found no path outside the tasks.
-   - End state: `SHIPPED` or `PARKED` (from `task-step.py done`), or `INCOMPLETE` at the turn limit, with the relaunch command as the entry's last line.
+   - End state: `SHIPPED` or `PARKED` (from `task-step.py done`), or `INCOMPLETE` at the turn limit, with `to continue: /factory:run <slug>` as the entry's last line.
    - The first entry records `approved: <sha>`.
 
 Learn tallies the three numbers every five milestones, together with the `STEPS_PER_DISPATCH` re-measure.

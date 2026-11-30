@@ -1,6 +1,6 @@
 # Goal briefing: three separate pieces
 
-`.factory/goal-brief.py changes/<slug>/plan.md <M> --approved <sha>` writes all of it from the approved plan. Never hand-write a goal line. `<sha>` is the commit the person approved.
+`/factory:run` calls `.factory/goal-brief.py changes/<slug>/plan.md <M> --approved <sha>`, which writes all of it from the approved plan. The owner never runs it and never sees `<sha>`, the commit the person approved. Never hand-write a goal line.
 
 | Piece | Holds | Never holds |
 |---|---|---|
@@ -17,8 +17,10 @@ Why the goal line stays short: after every turn a small model judges it against 
 ## The goal line
 It starts "Met when any one of these is true." and lists numbered end states, in this order. The end states come from `task-step.py done` (computed from the ledger), not from the coordinator's own words:
 1. **SHIPPED:** the transcript shows `done` printing a line that starts with `DONE SHIPPED` (`merge=<sha>`, `handoff=<url>` or `scope=<M>`), and the last message starts with SHIPPED and repeats it; a UI milestone's UX verdict is in the transcript too.
-2. **PARKED:** the transcript shows `done` printing `DONE PARKED <n> open` (nothing runnable, items open), and the last message starts with PARKED: and lists each `ITEM` line with its options.
-3. **INCOMPLETE:** after `goalTurns` turns (the runtime limit), the last message starts with INCOMPLETE and names the next step and the relaunch command.
+2. **PARKED:** the transcript shows `done` printing `DONE PARKED <n> open` (nothing runnable, items open), and the last message starts with PARKED, lists each `ITEM` line with its options and ends with `to continue: /factory:run <slug>`.
+3. **INCOMPLETE:** after `goalTurns` turns (the runtime limit), the last message starts with INCOMPLETE, names the next step and ends with `to continue: /factory:run <slug>`.
+
+The line is one line, short on purpose: it names `task-step.py done` without the plan path or the SHA (the evaluator reads `done`'s output in the transcript), and a PARKED message also ends with `to continue: /factory:run <slug>`.
 
 ## Starting the run
 - **File refresh first:** before `goal-brief.py` runs for a milestone, a read-only agent checks each task's `files` and `allowTestEdits` against the current tree (moved or renamed files, files the requirement obviously needs, existing tests the change will break). The coordinator records the result as a plan revision before cutting the milestone: under the standing approval, or, when it only adds `files`, `mayTouch`, `allowTestEdits` and `testChanges` entries with `DECIDED` reasons, as a decided revision (see Decide or open).
@@ -26,11 +28,10 @@ It starts "Met when any one of these is true." and lists numbered end states, in
 - **Whole plan (default):** `goal-brief.py <plan.md> --all --approved <sha>`. `--all` means every ready milestone: the milestones in plan order up to the first one without tasks (`check_plan.ready_prefix`); the first milestone must have tasks. When some have none yet, the goal names the range (`milestones M1 to M6d`), lists only their requirements, opens no release PR (with `integration` the run ends after the last ready milestone merges into it), and the kickoff has the coordinator append `PLAN-NEXT <id>: <ids> without tasks` to the progress log with the last progress entry; goal-brief prints the same line in a `PLAN-NEXT` section. The run never starts an untasked milestone. It prints one kickoff and one goal. The coordinator runs the milestones in order and, at each milestone start, re-reads the pinned plan and the progress log.
 - **One milestone:** `goal-brief.py <plan.md> <M> --approved <sha>`, only when the owner names one.
 - **Hold under `--all`:** allowed when the plan has `integration`, refused otherwise. Milestones keep merging into the local integration ref; only the merge into base waits for the owner's action, which `done` lists as an open item.
-- **Run command (default):** `/factory:run <slug>` ends by printing one command for the owner to paste in a terminal at the worktree: `claude --model sonnet --effort medium --advisor opus --permission-mode auto --append-system-prompt-file <kickoff> '/goal ...'`. The kickoff is system prompt, so it survives compaction; the progress log keeps a run resumable. The coordinator never launches it. "Unattended" means the run finishes without needing the owner mid-run, in a session the owner started and watches. The turn clause in the goal is the only bound (no `--max-turns`, no spend cap).
-- **Eval harness:** `goal-brief.py ... --headless` prints the old `claude -p ... --max-turns N ...` command; only `tools/factory-eval/run_eval.py` uses it.
-- **By hand:** start `claude`, paste the kickoff file, then paste the `/goal` line.
+- **Start (default):** `/factory:run <slug>` runs in the session the owner is already in. It does all preparation (check, approval, `launch`, file refresh, milestone cut, `goal-brief.py`), reads the kickoff file into its own context and ends by printing one fenced line, the `/goal` condition, for the owner to paste into the same session (a skill cannot start `/goal`). The progress log keeps a run resumable. The skill never starts the run itself. "Unattended" means the run finishes without needing the owner mid-run, in a session the owner watches. The turn clause in the goal is the only bound (no `--max-turns`, no spend cap). No `claude ...` command, no `goal-brief` command and no SHA is ever given to the owner.
+- **Eval harness:** `goal-brief.py ... --headless` prints the old `claude -p ... --max-turns N ...` command; only `tools/factory-eval/run_eval.py` uses it. Nothing in the owner's path reads it.
 - **A gallery stops nothing.** The ux-verifier checks UI milestones against the boards approved at the single approval, and writes `evidence/<M>/gallery.md`. The person reviews the gallery once, from the release PR.
-- **After INCOMPLETE, a crash or an answered item:** run the relaunch command (`goal-brief.py ... --approved <sha>`, also the last line of every progress entry) in a fresh session. The kickoff is regenerated on every relaunch; its first command, `launch`, records the new context, and the ledger tells the run where it stands.
+- **After INCOMPLETE, a crash or an answered item:** the owner runs `/factory:run <slug>` (also the last line of every progress entry and of every PARKED or INCOMPLETE message). On a parked run it first asks one dialog per open item, ranked by the tasks waiting behind it; a discharge becomes an `ownerDone` entry (the answer is the approval), a scope answer goes through the normal approval. Then it regenerates the kickoff, runs `launch` and prints the `/goal` line again. The ledger tells the run where it stands.
 
 ## Standing approval
 - **File:** `changes/<slug>/standing.md`, optional, written by the owner's decision. When it exists in the approved commit, `goal-brief.py` puts it in the kickoff verbatim as `## Standing approval (owner)`. Nobody re-appends it by hand after a regeneration.
@@ -69,7 +70,7 @@ Questions come up mid-run that grilling did not foresee. The approval of the pla
 - **Extra rounds:** a security FAIL past `securityRounds` or a gap past `gapRounds` is decided, not asked: when the fix stays in the task's own files or `mayTouch` and inside an approved requirement, take the round (3 security FAIL rounds, 5 gap rounds at most; `test-integrity.sh` refuses a gap round past `gapRounds` without its `DECIDED gap-round-<n>` log line). Past the ceiling `task-step.py` prints `NEXT: OPEN <command>`: the requirement, or the guarded tasks of the milestone, become open items; an open `ruleTest` opens every guarded task of its milestone, kind `security`. The milestone's verified work still merges.
 - **Budgets are counted by the scripts** as `attempt` records in the ledger (builder 3, ux 3, security 3, gap 5, flaky 1, preflight 1, setup 1, conflict 1, release fix 2, CI wait 30 minutes), so a worktree reset cannot clear them. `NEXT: RETRY` is printed only by a path that wrote an attempt.
 - **The last milestone with nothing merged:** one verifier pass on the integration tip before `done`, so earlier delivered requirements count.
-- **Answered items come back:** when the owner answers an open item, `/factory:run <slug>` turns the answer into a revision (a follow-up task in an existing or new milestone, or a `retry`); `goal-brief.py` then briefs an items-only run for milestones that are merged.
+- **Answered items come back:** when the owner answers an open item, `/factory:run <slug>` turns the answer into a revision (an `ownerDone` entry for a discharge, a follow-up task in an existing or new milestone, or a `retry`); `goal-brief.py` then briefs an items-only run for milestones that are merged.
 - **Reporting:** the final message (`SHIPPED`, `PARKED` or `INCOMPLETE`) lists every decision (`Decided:`) and every open item with its options, so the owner can reverse or answer any of them.
 - **Prevented at plan time:** `check-plan.py` prints a `PLAN NOTE` for each existing test that references a task's file and no task owns, and grilling asks which existing unit and e2e tests assert the old behaviour (`references/grilling.md`, "Test edits"). What they catch is approved with the plan; this section covers the rest.
 
@@ -98,6 +99,6 @@ With `--headless`, `goal-brief.py` prints `--max-turns = SAFETY x STEPS_PER_DISP
 - Re-measure `STEPS_PER_DISPATCH` after five milestones, with the progress-log tally (`firstPass`, `planRevisionsAfterApproval`, `diffMatchesPlan`). Raise it only when a healthy run hit the cap.
 
 ## Rules
-- `--all` in one session is the default: the milestones run in order under one goal, the kickoff (system prompt) survives compaction and the progress log keeps the run resumable.
+- `--all` in one session is the default: the milestones run in order under one goal; the kickoff is read into the session's context and the progress log keeps the run resumable after compaction.
 - Run in auto mode with routine actions allowlisted in the user `autoMode` settings. Auto mode asks after three blocks in a row, which stalls a run.
 - Auth failure, exhausted credit or context overflow clears the goal. The progress log is the source of truth for resuming.
