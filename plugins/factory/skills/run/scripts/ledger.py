@@ -14,7 +14,7 @@ import time
 ZERO = "0" * 40
 FILE = "ledger.jsonl"
 ENV = {"GIT_AUTHOR_NAME": "factory", "GIT_AUTHOR_EMAIL": "factory@localhost", "GIT_COMMITTER_NAME": "factory", "GIT_COMMITTER_EMAIL": "factory@localhost"}
-TYPES = {"verify", "checkpoint", "attempt", "open", "resolve", "decide", "accepted", "dropped", "nochange", "merged", "handoff", "launch", "imported", "gate", "retry"}
+TYPES = {"verify", "checkpoint", "attempt", "open", "resolve", "decide", "accepted", "dropped", "nochange", "merged", "handoff", "launch", "imported", "gate", "retry", "carry", "escalate"}
 
 
 def ref(slug):
@@ -101,6 +101,8 @@ def items(records):
             found[r["id"]] = {**r, "resolved": None}
         elif r["t"] == "retry" and r.get("id") in found:  # the owner's approved retry of an item that was already open
             found[r["id"]]["retry"] = r["retry"]
+        elif r["t"] == "escalate" and r.get("id") in found:  # a run-class item the run gave up on: only the owner clears it now
+            found[r["id"]]["escalated"] = True
         elif r["t"] == "resolve":
             for i in found.values():
                 if r.get("id") == i["id"] or (r.get("key") and r["key"] == f"{i.get('M')}:{i.get('rule')}"):
