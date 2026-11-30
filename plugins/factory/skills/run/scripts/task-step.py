@@ -1538,7 +1538,8 @@ def droppable(c, recs):
     found = []
     for i in ledger.unresolved(recs):
         if i.get("req") and i.get("M") and i["kind"] in ("requirement", "verify") and not ms_merged(recs, i["M"]):
-            found += [(i["M"], t["id"]) for t in milestone(c, i["M"]).get("tasks", []) if i["req"] in t.get("covers", []) and ledger.outcome(recs, i["M"], t["id"]) == "accepted" and (i["M"], t["id"]) not in found]
+            found += [(i["M"], t["id"]) for t in milestone(c, i["M"]).get("tasks", []) if i["req"] in t.get("covers", []) and ledger.outcome(recs, i["M"], t["id"]) == "accepted" and (i["M"], t["id"]) not in found
+                      and ledger.count(recs, "conflict", M=i["M"], T=t["id"]) <= RETRIES["conflict"]]
     return found
 
 
@@ -1791,7 +1792,12 @@ def cmd_drop(c, task):
         r = git(c.repo, "-c", "user.name=factory", "-c", "user.email=factory@localhost", "revert", "-m", "1", "--no-edit", sha)
         if r.returncode:
             git(c.repo, "revert", "--abort")
-            return say("DROP", False, f"reverting {v}'s merge {sha} conflicts: {(r.stdout + r.stderr).strip()[:200]}", f"FIX revert {sha} by hand in the milestone worktree (git revert -m 1 {sha}), then run drop again")
+            files = (out(c.repo, "diff", "--name-only", f"{sha}^1", sha) or "").splitlines()
+            if "nothing to commit" in r.stdout + r.stderr or (files and not git(c.repo, "diff", "--quiet", f"{sha}^1", "HEAD", "--", *files).returncode):  # reverted by hand already: that is the drop
+                c.add({"t": "dropped", "M": c.ms, "T": v, "revert": out(c.repo, "rev-parse", "HEAD")})
+                continue
+            _, spent, nxt = budget(c, "conflict", c.ms, v, what=f"reverting {v}'s merge {sha} conflicts")  # a real conflict is bounded: past the budget `done` stops asking for the drop and the item parks the run
+            return say("DROP", False, f"reverting {v}'s merge {sha} conflicts: {(r.stdout + r.stderr).strip()[:200]}", nxt if spent else f"FIX revert {sha} by hand in the milestone worktree (git revert -m 1 {sha}), then run drop again")
         c.add({"t": "dropped", "M": c.ms, "T": v, "revert": out(c.repo, "rev-parse", "HEAD")})
     st = c.state()
     for v in victims:

@@ -1453,3 +1453,43 @@ def test_a_checked_commit_in_the_0_14_0_state_file_counts_when_git_holds_it(tmp_
     subprocess.run(["git", "-C", str(repo), "update-ref", "-d", f"refs/factory/{SLUG}/ledger"], check=True)  # the import runs once, on a run from before the ledger
     out = pw(repo, sha, "runnable")[1]
     assert "RUNNABLE M1 T2" in out and "RUNNABLE M1 T1" not in out, out
+
+
+# ---- batch A: deadlocks ----
+
+def shared_file_repo(tmp_path):
+    """Two tasks that edit line 1 of the same file, T2 cut after T1 merged: reverting T1's merge conflicts."""
+    plan = json.loads(json.dumps(PLAN))
+    plan["milestones"][0]["tasks"][1]["files"] = ["src/a.ts"]
+    repo, sha = milestone_repo(tmp_path, plan, extra={"src/a.ts": "l1\nl2\nl3\n"})
+    sha = git(repo, "rev-parse", "main")
+    ok(repo, sha, "target")
+    for t, line in (("T1", "T1"), ("T2", "T2")):
+        ok(repo, sha, "start", t)
+        wt = repo / ".worktrees" / f"{SLUG}-M1-{t}"
+        (wt / "src/a.ts").write_text(f"{line}\nl2\nl3\n")
+        git(wt, "commit", "-qam", t)
+        assert ok(repo, sha, "finish", t)[0] == 0
+    return repo, sha
+
+
+def test_drop_of_a_merge_already_reverted_by_hand_counts_as_dropped(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    ok(repo, sha, "target")
+    one_task(repo, sha)
+    merge = git(repo, "rev-parse", "HEAD")
+    git(repo, "revert", "-m", "1", "--no-edit", merge)  # the manual revert the old NEXT line asked for
+    code, out = ok(repo, sha, "drop", "T1")
+    assert code == 0 and "DROP OK" in out, out
+    assert TS.ledger.outcome(ledger_recs(repo), "M1", "T1") == "dropped"
+
+
+def test_a_conflicting_drop_is_bounded_by_the_conflict_budget_and_stops_being_asked_for(tmp_path):
+    repo, sha = shared_file_repo(tmp_path)
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--what", "fails")
+    code, out = ok(repo, sha, "drop", "T1")
+    assert code == 1 and "conflicts" in out and "NEXT: FIX revert" in out, out
+    code, out = ok(repo, sha, "drop", "T1")
+    assert code == 1 and "NEXT: OPEN" in out, out
+    assert [r["n"] for r in ledger_recs(repo) if r["t"] == "attempt" and r["kind"] == "conflict"] == [1, 2]
+    assert "DONE PENDING drop M1 T1" not in pw(repo, sha, "done")[1]
