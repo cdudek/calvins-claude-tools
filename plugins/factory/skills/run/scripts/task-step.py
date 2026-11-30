@@ -1566,8 +1566,8 @@ def retained_ok(c, recs, m, code, holdout):
     return None
 
 
-def integratable(c, recs, holdout):
-    """Milestones of an integration plan that are built, verified, gated on their own branch head but not yet merged into the local integration ref."""
+def integratable(c, recs, holdout, ungated=False):
+    """Milestones of an integration plan that are built, verified, gated on their own branch head but not yet merged into the local integration ref. With `ungated`: the ones that pass every check but lack the gate receipt."""
     if not c.plan.get("integration"):
         return []
     found = []
@@ -1579,12 +1579,12 @@ def integratable(c, recs, holdout):
         code = ledger.code_sha(c.repo, head)
         if not any(ledger.outcome(recs, m["id"], t["id"]) in ("accepted", "nochange") for t in tasks) or any(i.get("M") == m["id"] and not i.get("req") for i in ledger.unresolved(recs)):
             continue
-        if retained_ok(c, recs, m, code, holdout) is None and ledger.latest(recs, "gate", M=m["id"], codeSha=code):
+        if retained_ok(c, recs, m, code, holdout) is None and bool(ledger.latest(recs, "gate", M=m["id"], codeSha=code)) != ungated:
             found.append(m["id"])
     return found
 
 
-def releasable(c, recs, holdout):
+def releasable(c, recs, holdout, ungated=False):
     """Milestones of a plan without integration (not the last) whose own PR into base can be released now: built, verified at their branch head, gated, no PR waiting, not merged."""
     if c.plan.get("integration"):
         return []
@@ -1597,7 +1597,7 @@ def releasable(c, recs, holdout):
         if vetoes(c, recs, m["id"]) or ledger.latest(recs, "handoff", M=m["id"]):  # the same veto release-merge applies: never direct a step it will refuse
             continue
         code = ledger.code_sha(c.repo, head)
-        if retained_ok(c, recs, m, code, holdout) is None and ledger.latest(recs, "gate", M=m["id"], codeSha=code):
+        if retained_ok(c, recs, m, code, holdout) is None and bool(ledger.latest(recs, "gate", M=m["id"], codeSha=code)) != ungated:
             found.append(m["id"])
     return found
 
@@ -1633,6 +1633,7 @@ def cmd_done(c, o):
     integ = [m_ for m_ in integratable(c, recs, holdout) if not scope or m_ == scope]
     rels = [m_ for m_ in releasable(c, recs, holdout) if not scope or m_ == scope]
     ver, drops = verifiable(c, recs, miss, o, holdout), droppable(c, recs)
+    gates = [m_ for m_ in integratable(c, recs, holdout, True) + releasable(c, recs, holdout, True) if not scope or m_ == scope]  # built and verified, only the gate receipt is missing
     if its and allmiss and not scope and not go and not spec and not ver and not drops and not integ and not rels:  # parked with requirements undelivered: the delta waits, and an item says so
         open_item(c, "spec", None, what=f"the delta is not applied to specs/: undelivered {', '.join(allmiss)}", options=["Answer the open items; the next run delivers them and applies the delta", "Accept the change without them"])
         its = [i for i in ledger.unresolved(c.recs(fresh=True)) if not scope or i.get("M") == scope]
@@ -1654,6 +1655,10 @@ def cmd_done(c, o):
         vm, where = verify_hint(c, recs, o, scope, ver[0])
         print(f"DONE PENDING verify {','.join(ver)}")
         print(f"NEXT: FIX run the verifier on {where}, save its report, then {cmdline(c, 'verify', vm, '--report', '<file>')}")
+        return 1
+    if gates:
+        print(f"DONE PENDING gate {gates[0]}")
+        print(f"NEXT: FIX {cmdline(c, 'gate', gates[0])} until it prints no FAIL, then done again")
         return 1
     if drops:
         print(f"DONE PENDING drop {drops[0][0]} {drops[0][1]}")

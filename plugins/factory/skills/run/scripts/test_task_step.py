@@ -1507,3 +1507,18 @@ def test_an_owner_question_about_a_requirement_parks_the_run_and_reverts_nothing
     pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--what", "is the wording of req-1 right?")
     code, out = pw(repo, sha, "done")
     assert code == 0 and "PENDING drop" not in out and "DONE PARKED" in out, out
+
+
+def test_done_schedules_the_gate_for_a_built_and_verified_milestone_before_it_may_park(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    plan["integration"] = "integration/x"
+    repo, sha = milestone_repo(tmp_path, plan)
+    git(repo, "push", "-q", "origin", "main:refs/heads/integration/x")
+    ok(repo, sha, "target")
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    code, out = pw(repo, sha, "done")
+    assert code == 1 and "DONE PENDING gate M1" in out and "NEXT: FIX python3 .factory/task-step.py gate" in out and "PARKED" not in out, out
+    gated(repo)
+    assert "DONE PENDING integrate M1" in pw(repo, sha, "done")[1]
