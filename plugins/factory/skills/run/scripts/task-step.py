@@ -652,6 +652,16 @@ def item_class(c, i):
     return "wait" if wait_of(c, i) is not None else "run" if i["kind"] in RUN_KINDS else "owner"
 
 
+def producers_of(c, recs, m, t):
+    """The producers (task and milestone ids) task t of milestone m still waits for: a wait item's `until`, a `needs` task that is not merged into the integration tip, the milestone its ordering waits for."""
+    ms_of = {x["id"]: mm["id"] for mm in c.plan_ms() for x in mm.get("tasks", [])}
+    task = next(x for x in milestone(c, m)["tasks"] if x["id"] == t)
+    prods = [p for i in holding(c, recs, m, t) for p in wait_of(c, i) or []]
+    prods += [n for n in task.get("needs", []) if not (ms_of.get(n) and task_done(c, recs, ms_of[n], n) and ms_merged(recs, ms_of[n]))]
+    prods += [b[0]] if (b := prereq_block(c, recs, m)) else []
+    return list(dict.fromkeys(prods))
+
+
 def blockers(c, recs, miss):
     """Read-only: what stands between the run and done. {"tasks": {(M, T): (class, ref, why)}, "reqs": {req: (class, ref, why)}, "release": (class, ref, why)}.
     `wait`: a producer's merge clears it (ref = that task or milestone). `run`: the run can do it now (ref `build`, `verify`, `drop`, `release`) or its retries are spent (ref = the item).
@@ -679,19 +689,12 @@ def blockers(c, recs, miss):
             return ms_root(m)
         return r if terminal(r := tcls(m, p)) else None
 
-    def producers(m, t):
-        task = next(x for x in milestone(c, m)["tasks"] if x["id"] == t)
-        prods = [p for i in holding(c, recs, m, t) for p in wait_of(c, i) or []]
-        prods += [n for n in task.get("needs", []) if not (ms_of.get(n) and task_done(c, recs, ms_of[n], n) and ms_merged(recs, ms_of[n]))]
-        prods += [b[0]] if (b := prereq_block(c, recs, m)) else []
-        return list(dict.fromkeys(prods))
-
     def tcls(m, t):
         if (m, t) in memo:
             return memo[(m, t)]
         memo[(m, t)] = ("wait", t, f"{t} waits on itself")  # a cycle in `needs` stops here
         direct = [i for i in holding(c, recs, m, t) if wait_of(c, i) is None]
-        prods = producers(m, t)
+        prods = producers_of(c, recs, m, t)
         if direct:
             i = min(direct, key=lambda x: item_class(c, x) != "owner")
             res = (item_class(c, i), i["id"], f"open item {i['id']} ({i['kind']})")
@@ -718,8 +721,11 @@ def blockers(c, recs, miss):
             reqs[r] = root
         elif covering:
             reqs[r] = next((x for x in covering if x[0] == "wait"), covering[0])
-        else:
+        elif not tasks:
             reqs[r] = ("run", "verify", "built, not verified on the candidate")
+        else:  # every task that covers it is built; it waits for the final candidate, which waits for what is still unbuilt
+            rest = list(tasks.values())
+            reqs[r] = next((x for x in rest if not terminal(x)), rest[0])
     every = list(tasks.values()) + list(reqs.values())
     held = [x for x in every if terminal(x)]
     if not every:
@@ -743,6 +749,21 @@ def progress_line(c, recs, bl, nreqs, nmiss):
     ranked = " ".join(f"{k}:{v}" for k, v in sorted(behind.items(), key=lambda kv: (-kv[1], kv[0])))
     return (f"PROGRESS tasks accepted={len(done_)} integrated={sum(1 for m, _ in done_ if ms_merged(recs, m))} unbuilt={len(bl['tasks'])} "
             f"(wait={cls['wait']} run={cls['run']} owner={cls['owner']}) | requirements verified={nreqs - nmiss}/{nreqs} | owner requests {ranked or 'none'}")
+
+
+def dependents(c, recs):
+    """{producer id: how many unbuilt tasks wait directly for it}."""
+    n = Counter()
+    for m in c.plan_ms():
+        for t in m.get("tasks", []):
+            if not task_done(c, recs, m["id"], t["id"]) and ledger.outcome(recs, m["id"], t["id"]) != "dropped":
+                n.update(producers_of(c, recs, m["id"], t["id"]))
+    return n
+
+
+def weight_ms(c, dep, mid):
+    """Tasks waiting for the milestone or for one of its tasks: what merging it unlocks."""
+    return dep[mid] + sum(dep[t["id"]] for t in milestone(c, mid).get("tasks", []))
 
 
 def gh_json(c, *args):
@@ -1760,9 +1781,69 @@ def releasable(c, recs, holdout, ungated=False):
     return found
 
 
+SWEPT = ("credential", "suite", "builder", "setup", "verify")  # kinds whose evidence is a recorded fact; an owner's question, action, billing or spec answer is never closed by a PASS row
+
+
+def sweep(c, o):
+    """Resolve every open item whose evidence now exists: a credential item re-runs the preflight command it stored (the preflight recheck), a suite or builder item closes on its passing work,
+    a report-wide verify item on a passing report. Never an item that names a PR (`reconcile`) or a requirement (a verifier PASS row is not the owner's answer)."""
+    for i in ledger.unresolved(c.recs(fresh=True)):
+        if i["kind"] in SWEPT and not i.get("pr") and not i.get("req"):
+            ev, _ = evidence_for(c, c.recs(), i, o)
+            if ev:
+                c.add({"t": "resolve", "id": i["id"], "evidence": ev})
+
+
+def memo_path(c):
+    return c.root / ".factory" / "state" / "done-next.json"
+
+
+def jobs_running(c):
+    d = jobs_dir(c)
+    return d.is_dir() and any(job_state(j)[0] == "running" for j in d.iterdir() if j.is_dir())
+
+
+def repeated(c, nxt):
+    """True when the previous `done` printed this same NEXT, nothing has been written to the ledger since and no detached run is live: the step it asked for cannot have advanced anything."""
+    try:
+        prev = json.loads(memo_path(c).read_text())
+    except (OSError, ValueError):
+        return False
+    return prev.get("next") == nxt and prev.get("head") == ledger.head(c.repo, c.change) and not jobs_running(c)
+
+
+def remember(c, nxt):
+    try:
+        memo_path(c).parent.mkdir(parents=True, exist_ok=True)
+        (memo_path(c).parent / ".gitignore").write_text("*\n")
+        memo_path(c).write_text(json.dumps({"next": nxt, "head": ledger.head(c.repo, c.change)}))
+    except OSError:
+        pass  # the memo only guards a loop; without it the guard is off
+
+
+def open_stuck(c, nxt):
+    open_item(c, "stuck", None, what=f"`done` offered the same step twice and nothing was recorded in between, so it does not advance: {nxt[len('NEXT: '):][:300]}", cmd=nxt,
+              options=["Fix what stops the step, then resolve this item", "Drop the work that needs it"])
+
+
+def emit(c, lines, nxt, scope):
+    """The last two NEXT lines of `done` (a scoped integrate, the release), with the same loop guard: a repeated one opens a `stuck` item and the run parks on it."""
+    if repeated(c, nxt) or any(i["kind"] == "stuck" and i.get("cmd") == nxt for i in ledger.unresolved(c.recs(fresh=True))):
+        open_stuck(c, nxt)
+        its = [i for i in ledger.unresolved(c.recs(fresh=True)) if not scope or i.get("M") == scope]
+        print(*items_lines(its), sep="\n")
+        print(f"DONE PARKED {len(its)} open")
+        return 0
+    print(*lines, sep="\n")
+    print(nxt)
+    remember(c, nxt)
+    return 1
+
+
 def cmd_done(c, o):
     sync(c)
     reconcile(c)
+    sweep(c, o)
     recs = c.recs(fresh=True)
     holdout = holdout_digest(c)
     scope = o.get("scope")
@@ -1796,34 +1877,46 @@ def cmd_done(c, o):
     if its and allmiss and not scope and not go and not spec and not ver and not drops and not integ and not rels:  # parked with requirements undelivered: the delta waits, and an item says so
         open_item(c, "spec", None, what=f"the delta is not applied to specs/: undelivered {', '.join(allmiss)}", options=["Answer the open items; the next run delivers them and applies the delta", "Accept the change without them"])
         its = [i for i in ledger.unresolved(c.recs(fresh=True)) if not scope or i.get("M") == scope]
+    dep = dependents(c, recs)  # the step that unlocks the most waiting tasks goes first; the category order below is the tie-break
+    go.sort(key=lambda x: -dep[x[1]])
+    integ.sort(key=lambda m_: -weight_ms(c, dep, m_))
+    gates.sort(key=lambda m_: -weight_ms(c, dep, m_))
+    steps = []  # (lines to print, the NEXT line) in the order they are offered
     if go:
-        for m_, t in go:
-            print(f"RUNNABLE {m_} {t}")
-        print(f"DONE CONTINUE {len(go)} runnable")
-        print(f"NEXT: FIX build {go[0][0]} {go[0][1]} ({cmdline(c, 'start', go[0][0], go[0][1])})")
-        return 1
+        steps.append(([f"RUNNABLE {m_} {t}" for m_, t in go] + [f"DONE CONTINUE {len(go)} runnable"], f"NEXT: FIX build {go[0][0]} {go[0][1]} ({cmdline(c, 'start', go[0][0], go[0][1])})"))
     if integ:
-        print(f"DONE PENDING integrate {integ[0]}")
-        print(f"NEXT: FIX {cmdline(c, 'integrate', integ[0])}")
-        return 1
+        steps.append(([f"DONE PENDING integrate {integ[0]}"], f"NEXT: FIX {cmdline(c, 'integrate', integ[0])}"))
     if rels:
-        print(f"DONE PENDING release {rels[0]}")
-        print(f"NEXT: FIX open the milestone's PR into base, then {cmdline(c, 'release-merge', '--M', rels[0], '--pr', '<n>')} (it hands the PR to the owner, who merges it)")
-        return 1
+        steps.append(([f"DONE PENDING release {rels[0]}"], f"NEXT: FIX open the milestone's PR into base, then {cmdline(c, 'release-merge', '--M', rels[0], '--pr', '<n>')} (it hands the PR to the owner, who merges it)"))
     if ver:
         vm, where = verify_hint(c, recs, o, scope, ver[0])
-        print(f"DONE PENDING verify {','.join(ver)}")
-        print(f"NEXT: FIX run the verifier on {where}, save its report, then {cmdline(c, 'verify', vm, '--report', '<file>')}")
-        return 1
+        steps.append(([f"DONE PENDING verify {','.join(ver)}"], f"NEXT: FIX run the verifier on {where}, save its report, then {cmdline(c, 'verify', vm, '--report', '<file>')}"))
     if gates:
-        print(f"DONE PENDING gate {gates[0]}")
-        print(f"NEXT: FIX {cmdline(c, 'gate', gates[0])} until it prints no FAIL, then done again")
-        return 1
+        steps.append(([f"DONE PENDING gate {gates[0]}"], f"NEXT: FIX {cmdline(c, 'gate', gates[0])} until it prints no FAIL, then done again"))
     if drops:
-        print(f"DONE PENDING drop {drops[0][0]} {drops[0][1]}")
-        print(f"NEXT: FIX {cmdline(c, 'drop', drops[0][0], drops[0][1])}")
+        steps.append(([f"DONE PENDING drop {drops[0][0]} {drops[0][1]}"], f"NEXT: FIX {cmdline(c, 'drop', drops[0][0], drops[0][1])}"))
+    skipped = {i.get("cmd") for i in its if i["kind"] == "stuck"}  # a NEXT that looped once is not offered again
+    for lines, nxt in steps:
+        if nxt in skipped:
+            continue
+        if repeated(c, nxt):
+            open_stuck(c, nxt)
+            its = [i for i in ledger.unresolved(c.recs(fresh=True)) if not scope or i.get("M") == scope]
+            skipped.add(nxt)
+            continue
+        print(*lines, sep="\n")
+        print(nxt)
+        remember(c, nxt)
         return 1
+    remember(c, None)
     if its:
+        if not scope:  # the invariant: PARKED only when every unbuilt task and undelivered requirement traces to an owner-class item
+            bl = blockers(c, recs, allmiss)
+            bad = next(((f"task {k[0]} {k[1]}", v) for k, v in bl["tasks"].items() if not bl["terminal"](v)), None) or next(((f"requirement {k}", v) for k, v in bl["reqs"].items() if not bl["terminal"](v)), None)
+            if bad and not any(i["kind"] == "stuck" and i.get("cmd") == f"blocker: {bad[0]}" for i in its):
+                open_item(c, "stuck", None, what=f"no mechanical step is left, yet {bad[0]} is class {bad[1][0]} on {bad[1][1]}: {bad[1][2]}", cmd=f"blocker: {bad[0]}",
+                          options=["Name what it waits for with `open --kind wait`, or decide it", "Drop it"])
+                its = [i for i in ledger.unresolved(c.recs(fresh=True))]
         for line in items_lines(its):
             print(line)
         print(f"DONE PARKED {len(its)} open")
@@ -1839,17 +1932,14 @@ def cmd_done(c, o):
         if ms_merged(recs, scope) and all(task_done(c, recs, scope, t["id"]) for t in milestone(c, scope).get("tasks", [])):
             print(f"DONE SHIPPED scope={scope}")
             return 0
-        print(f"DONE PENDING {scope} is not merged into the integration tip")
-        print(f"NEXT: FIX {cmdline(c, 'integrate', scope)}")
-        return 1
+        return emit(c, [f"DONE PENDING {scope} is not merged into the integration tip"], f"NEXT: FIX {cmdline(c, 'integrate', scope)}", scope)
     cand = out(c.repo, "rev-parse", "--verify", "--quiet", f"{c.cand_ref(o)}^{{commit}}")
     rel = release_state(c, recs, holdout, current_code(c, o), spec_tree(c, c.cand_ref(o)), cand)
     if rel:
         print(f"DONE SHIPPED {'merge' if rel[0] == 'merge' else 'handoff'}={rel[1]}")
         return 0
-    print("DONE PENDING release" + (" (the recorded handoff no longer matches its PR or the candidate: hand off again)" if ledger.latest(recs, "handoff", final=True) else ""))
-    print(f"NEXT: FIX {cmdline(c, 'release-merge', *(['--M', last] if last and not c.plan.get('integration') else []))}")
-    return 1
+    return emit(c, ["DONE PENDING release" + (" (the recorded handoff no longer matches its PR or the candidate: hand off again)" if ledger.latest(recs, "handoff", final=True) else "")],
+                f"NEXT: FIX {cmdline(c, 'release-merge', *(['--M', last] if last and not c.plan.get('integration') else []))}", scope)
 
 
 REQ_ROW = re.compile(r"^\s*\|?\s*[*`]*([^|\s*`]+)[*`]*\s*\|(.*)$")

@@ -1661,3 +1661,73 @@ def test_an_older_needs_item_resolves_when_its_producers_merge(tmp_path):
     pw(repo, sha, "runnable")
     items = pw(repo, sha, "items")[1]
     assert "ITEM requirement-1 requirement M=M2 T=T3 open" not in items and "ITEM requirement-2 requirement M=M2 T=T3 open" in items, items
+
+
+# ---- batch B step 3: one next_action ----
+
+def test_done_resolves_a_credential_item_whose_stored_preflight_command_now_passes(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    pw(repo, sha, "open", "--kind", "credential", "--cmd", "test -f cred.flag", "--what", "the credential is missing")
+    out = pw(repo, sha, "done")[1]
+    assert "DONE PARKED 2 open" in out and "RUNNABLE" not in out and "credential-1:2" in out, out  # the delta item is the second
+    (repo / "cred.flag").write_text("x")
+    out = pw(repo, sha, "done")[1]
+    assert "DONE CONTINUE 2 runnable" in out and "credential-1" not in out, out
+    assert any(r["t"] == "resolve" and r["id"] == "credential-1" and "test -f cred.flag" in r["evidence"] for r in ledger_recs(repo))
+
+
+def test_done_never_resolves_an_owner_question_because_a_pass_row_exists(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    ok(repo, sha, "target")
+    one_task(repo, sha)
+    ok(repo, sha, "nochange", "T2")
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--what", "is the wording of req-1 right?")
+    assert "DONE PARKED" in pw(repo, sha, "done")[1] and not [r for r in ledger_recs(repo) if r["t"] == "resolve"]
+
+
+def two_unlock_repo(tmp_path):
+    plan = two_ms_plan(continueOnOpen=True)
+    plan["milestones"][1]["tasks"][0]["needs"] = ["T2"]  # T3 waits for T2, so building T2 first unlocks it
+    return milestone_repo(tmp_path, plan)
+
+
+def test_done_builds_first_the_task_that_unlocks_the_most_waiting_work(tmp_path):
+    repo, sha = two_unlock_repo(tmp_path)
+    out = pw(repo, sha, "done")[1]
+    assert "NEXT: FIX build M1 T2 " in out, out  # T1 comes first in the plan, but nothing waits for it
+
+
+def test_a_repeated_next_without_a_new_record_opens_a_stuck_item_and_is_not_printed_again(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    plan["integration"] = "integration/x"
+    repo, sha = milestone_repo(tmp_path, plan)
+    git(repo, "push", "-q", "origin", "main:refs/heads/integration/x")
+    ok(repo, sha, "target")
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    code, out = pw(repo, sha, "done")
+    assert code == 1 and "NEXT: FIX python3 .factory/task-step.py gate" in out and "ITEM stuck" not in out, out
+    TS.ledger.add(repo, SLUG, {"t": "attempt", "kind": "flaky", "M": "M1", "what": "unrelated", "n": 1})  # any new record makes the same NEXT fine again
+    assert "NEXT: FIX python3 .factory/task-step.py gate" in pw(repo, sha, "done")[1]
+    code, out = pw(repo, sha, "done")  # nothing was recorded since: the step did not advance
+    assert code == 0 and "NEXT:" not in out and "ITEM stuck-" in out and "DONE PARKED" in out and "same step twice" in out, out
+    code, out = pw(repo, sha, "done")
+    assert code == 0 and "NEXT: FIX python3 .factory/task-step.py gate" not in out and out.count("ITEM stuck-") == 1, out
+    gated(repo)  # real progress: the next step is a different one
+    assert "NEXT: FIX python3 .factory/task-step.py integrate" in pw(repo, sha, "done")[1]
+
+
+def test_done_does_not_park_while_an_unbuilt_task_waits_on_nothing_it_names_it_in_a_stuck_item(tmp_path):
+    plan = two_ms_plan(continueOnOpen=True)
+    plan["milestones"][1]["tasks"][0]["needs"] = ["T99"]  # a producer that is not in the plan: nothing will ever merge it
+    repo, sha = milestone_repo(tmp_path, plan)
+    ok(repo, sha, "target")
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    TS.ledger.add(repo, SLUG, {"t": "merged", "kind": "milestone", "M": "M1", "sha": git(repo, "rev-parse", "HEAD")})
+    ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
+    pw(repo, sha, "open", "--kind", "owner-action", "--what", "approve the seed posts")
+    code, out = pw(repo, sha, "done")
+    assert code == 0 and "DONE PARKED 3 open" in out and "no mechanical step is left, yet task M2 T3 is class wait on T99" in out, out
