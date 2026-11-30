@@ -79,7 +79,7 @@ START = time.time()
 RETRIES = {"builder": 3, "ux": 3, "security": 3, "gap": 5, "flaky": 1, "preflight": 1, "setup": 1, "conflict": 1, "release_fix": 2}
 CI_WAIT_SECONDS = 30 * 60
 KINDS = {"requirement", "security", "suite", "credential", "paid", "billing", "owner-action", "plan-next", "spec", "spec-conflict", "release",
-         "verify", "ci", "builder", "setup", "ux", "other"}
+         "verify", "ci", "builder", "setup", "ux", "other", "wait", "stuck"}
 SCRIPT = ".factory/task-step.py"
 GIT_IMPORT = "git history"  # marker of the one-time import of milestones git already shows as merged
 HIDDEN = "scen" "arios"  # the hidden test folder's word, kept out of plain sight of the hook that guards that folder
@@ -434,7 +434,7 @@ def new_id(recs, kind):
 
 def open_item(c, kind, ms=None, task=None, req=None, rule=None, options=None, retry=None, what="", **extra):
     """Open an item unless the same (kind, M, T, req, rule) is already open; returns (id, created). An open ruleTest opens every other task of its milestone."""
-    key = {"kind": kind, "M": ms, "T": task, "req": req, "rule": rule, "cmd": extra.get("cmd")}
+    key = {"kind": kind, "M": ms, "T": task, "req": req, "rule": rule, "cmd": extra.get("cmd"), "until": extra.get("until")}
     made = []
 
     def build(recs):
@@ -443,7 +443,7 @@ def open_item(c, kind, ms=None, task=None, req=None, rule=None, options=None, re
             if all(i.get(k) == v for k, v in key.items()):
                 made.append((i["id"], False))
                 return [{"t": "retry", "id": i["id"], "retry": retry}] if retry and i.get("retry") != retry else None  # the owner's answer is recorded on the item that is already open
-        rec = {"t": "open", "id": new_id(recs, kind), **{k: v for k, v in key.items() if v}, "options": options or ["Owner decides"], "what": what, **{k: v for k, v in extra.items() if k != "cmd"}}
+        rec = {"t": "open", "id": new_id(recs, kind), **{k: v for k, v in key.items() if v}, "options": options or ["Owner decides"], "what": what, **{k: v for k, v in extra.items() if k not in ("cmd", "until")}}
         if retry:
             rec["retry"] = retry
         out_ = [rec]
@@ -471,6 +471,12 @@ def task_done(c, recs, ms, t):
 def ms_merged(recs, ms):
     """Milestone ms is merged into the integration tip or its own PR into base, or the release is."""
     return any(r["t"] == "merged" and (r.get("M") == ms or r.get("kind") == "release") for r in recs)
+
+
+def unit_merged(c, recs, p):
+    """The producer's merge receipt exists: a milestone id is merged, or a task id is accepted in a merged milestone."""
+    m = task_ms(c, p)
+    return (task_done(c, recs, m, p) and ms_merged(recs, m)) if m else ms_merged(recs, p)
 
 
 def req_inputs(c, req):
@@ -530,6 +536,10 @@ def sync(c):
         for i in open_:  # the owner's answer in this approved plan closes the item it names, whatever its kind
             if e := owner_done_entry(c, i):
                 out_.append({"t": "resolve", "id": i["id"], "owner": c.approved, "evidence": f"ownerDone in the owner-approved plan {c.approved}: {e['what']}"})
+        for i in open_:  # a wait (the explicit kind or an older "Needs:" item) resolves when every producer it names has its merge receipt
+            ps = wait_of(c, i)
+            if ps and all(unit_merged(c, recs, p) for p in ps):
+                out_.append({"t": "resolve", "id": i["id"], "evidence": f"merge receipt: {', '.join(ps)} merged"})
         for i in open_:  # a plan-next item resolves once its milestone has tasks
             if i["kind"] == "plan-next" and milestone(c, i["M"]).get("tasks"):
                 out_.append({"t": "resolve", "id": i["id"], "evidence": "the milestone has tasks in the approved plan"})
@@ -1465,7 +1475,17 @@ def cmd_open(c, o):
         return say("OPEN", False, f"{o['M']} is not a milestone of the plan", "FIX name a milestone of the approved plan, or leave --M out")
     if o.get("retry") and not milestone(c, o["retry"]):
         return say("OPEN", False, f"--retry {o['retry']} is not a milestone of the plan", "FIX name a milestone of the approved plan")
-    extra = {k: o[k] for k in ("cmd", "pr", "check") if o.get(k)}
+    extra = {k: o[k] for k in ("cmd", "pr", "check", "until") if o.get(k)}
+    if kind == "wait":
+        if not (task_ms(c, o.get("T")) and o.get("until") in plan_ids(c) and o["until"] != o["T"]):
+            return say("OPEN", False, "--kind wait needs --T <a task of the plan> and --until <another task or a milestone of the plan>", "FIX name the waiting task and the producer whose merge it waits for")
+        o["M"] = o.get("M") or task_ms(c, o["T"])
+        o.setdefault("what", f"{o['T']} waits for {o['until']} to be merged")
+    elif o.get("until"):
+        return say("OPEN", False, "--until belongs to --kind wait", f"FIX use --kind wait --T <task> --until {o['until']}")
+    elif kind == "requirement" and not o.get("req") and needs_ids(c, o.get("what")):
+        return say("OPEN", False, f"a requirement item with no --req that only says it needs {', '.join(needs_ids(c, o.get('what')))} is a wait, not a question for the owner",
+                   f"FIX {cmdline(c, 'open', '--kind', 'wait', '--T', o.get('T') or '<task>', '--until', needs_ids(c, o.get('what'))[0])}")
     iid, created = open_item(c, kind, o.get("M"), o.get("T"), o.get("req"), o.get("rule"), split_opts(o.get("options")) or None, o.get("retry"), o.get("what", ""), **extra)
     return say("OPEN", True, f"{iid}" + ("" if created else " (already open)"))
 
@@ -2203,7 +2223,7 @@ def merged_pr(c, o, info, ms, final, reqs, recs, holdout):
 
 FLAGS = {"--approved": "approved", "--suite": "suite", "--side": "side", "--scope": "scope", "--kind": "kind", "--M": "M", "--T": "T", "--req": "req",
          "--rule": "rule", "--options": "options", "--retry": "retry", "--what": "what", "--why": "why", "--revision": "revision", 
-         "--report": "report", "--ref": "ref", "--pr": "pr", "--cmd": "cmd", "--check": "check", "--kickoff": "kickoff", "--relaunch": "relaunch"}
+         "--report": "report", "--ref": "ref", "--pr": "pr", "--cmd": "cmd", "--check": "check", "--until": "until", "--kickoff": "kickoff", "--relaunch": "relaunch"}
 BOOL = {"--resume": "resume", "--poll": "poll", "--all": "all"}
 NARGS = {"target": 3, "start": 4, "pin": 4, "finish": 4, "gate": 3, "status": 3, "review": 5, "carried": 3, "open": 2, "resolve": 3, "items": 2, "runnable": 2, "done": 2,
          "release-merge": 2, "decide": 3, "verify": 3, "drop": 4, "accepted": 4, "nochange": 4, "refresh": 3, "integrate": 3, "attempt": 4, "launch": 2, "preflight": 2, "digest": 2}

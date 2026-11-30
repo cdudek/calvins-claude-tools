@@ -1600,3 +1600,64 @@ def test_blockers_classifies_requirements_and_the_release(tmp_path, monkeypatch)
     assert bl["tasks"][("M2", "T3")][:2] == ("owner", "spec-conflict-1")
     assert bl["reqs"]["req-1"][:2] == ("owner", "spec-conflict-1") and bl["reqs"]["req-2"][:2] == ("owner", "spec-conflict-1")
     assert bl["release"][:2] == ("run", "build")  # T2 can still be built, so the release is not owner-held
+
+
+# ---- batch B step 2: the wait kind ----
+
+def merge_m1(repo, sha):
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    TS.ledger.add(repo, SLUG, {"t": "merged", "kind": "milestone", "M": "M1", "sha": git(repo, "rev-parse", "HEAD")})
+
+
+def test_open_wait_records_a_dependency_and_sync_resolves_it_when_the_producer_merges(tmp_path):
+    repo, sha = chain_repo(tmp_path)
+    code, out = pw(repo, sha, "open", "--kind", "wait", "--T", "T2", "--until", "M2")
+    assert code == 0 and "OPEN OK wait-1" in out, out
+    item = next(r for r in ledger_recs(repo) if r["t"] == "open")
+    assert item["M"] == "M1" and item["until"] == "M2" and item["what"] == "T2 waits for M2 to be merged"
+    assert "RUNNABLE M1 T2" not in pw(repo, sha, "runnable")[1] and "(wait=2 run=1 owner=0)" in progress(repo, sha)
+    assert "ITEM wait-1 wait M=M1 T=T2 open" in pw(repo, sha, "items")[1]
+    TS.ledger.add(repo, SLUG, {"t": "merged", "kind": "milestone", "M": "M2", "sha": git(repo, "rev-parse", "HEAD")})
+    out = pw(repo, sha, "runnable")[1]
+    assert "RUNNABLE M1 T2" in out and "ITEMS" not in out
+    assert "ITEM wait-1 wait M=M1 T=T2 resolved" in pw(repo, sha, "items", "--all")[1] and "merge receipt: M2 merged" in json.dumps(ledger_recs(repo))
+
+
+def test_a_wait_on_a_task_resolves_only_when_the_task_is_accepted_and_its_milestone_merged(tmp_path):
+    repo, sha = chain_repo(tmp_path)
+    pw(repo, sha, "open", "--kind", "wait", "--T", "T3", "--until", "T2")
+    ok(repo, sha, "nochange", "T2")
+    pw(repo, sha, "runnable")
+    assert "ITEM wait-1 wait M=M2 T=T3 open" in pw(repo, sha, "items")[1]  # accepted, not merged
+    merge_m1(repo, sha)
+    pw(repo, sha, "runnable")
+    assert "ITEM wait-1 wait M=M2 T=T3 open" not in pw(repo, sha, "items")[1]
+
+
+def test_open_wait_refuses_ids_that_are_not_in_the_plan(tmp_path):
+    repo, sha = chain_repo(tmp_path)
+    for args in (("--T", "T3", "--until", "M9"), ("--T", "T9", "--until", "M1"), ("--T", "T3"), ("--T", "T3", "--until", "T3")):
+        code, out = pw(repo, sha, "open", "--kind", "wait", *args)
+        assert code == 1 and "OPEN FAIL" in out and "NEXT: FIX" in out, (args, out)
+    assert not [r for r in ledger_recs(repo) if r["t"] == "open"]
+
+
+def test_open_refuses_a_requirement_item_that_only_says_it_needs_another_task_integrated(tmp_path):
+    repo, sha = chain_repo(tmp_path)
+    code, out = pw(repo, sha, "open", "--kind", "requirement", "--M", "M2", "--T", "T3", "--what", "T3 builds on T1's schema. Needs: T1.")
+    assert code == 1 and "is a wait" in out and "--kind wait --T T3 --until T1" in out, out
+    assert pw(repo, sha, "open", "--kind", "requirement", "--M", "M2", "--T", "T3", "--req", "req-2", "--what", "Needs: T1.")[0] == 0  # a real requirement
+    assert pw(repo, sha, "open", "--kind", "requirement", "--M", "M2", "--T", "T3", "--what", "is the wording right?")[0] == 0  # a question names no producer
+
+
+def test_an_older_needs_item_resolves_when_its_producers_merge(tmp_path):
+    repo, sha = chain_repo(tmp_path)
+    TS.ledger.add(repo, SLUG, {"t": "open", "id": "requirement-1", "kind": "requirement", "M": "M2", "T": "T3", "options": ["x"], "what": "T3 builds on M1. Needs: after M1 and T1 integrate."})
+    TS.ledger.add(repo, SLUG, {"t": "open", "id": "requirement-2", "kind": "requirement", "M": "M2", "T": "T3", "options": ["x"], "what": "Needs: the owner's answer. Needs: T9."})  # T9 is not a plan id: stays a question
+    pw(repo, sha, "runnable")
+    assert "ITEM requirement-1 requirement M=M2 T=T3 open" in pw(repo, sha, "items")[1]
+    merge_m1(repo, sha)
+    pw(repo, sha, "runnable")
+    items = pw(repo, sha, "items")[1]
+    assert "ITEM requirement-1 requirement M=M2 T=T3 open" not in items and "ITEM requirement-2 requirement M=M2 T=T3 open" in items, items
