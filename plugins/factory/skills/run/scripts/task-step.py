@@ -2242,8 +2242,10 @@ def cmd_drop(c, task):
             if "nothing to commit" in r.stdout + r.stderr or (files and not git(c.repo, "diff", "--quiet", f"{sha}^1", "HEAD", "--", *files).returncode):  # reverted by hand already: that is the drop
                 c.add({"t": "dropped", "M": c.ms, "T": v, "revert": out(c.repo, "rev-parse", "HEAD")})
                 continue
-            _, spent, nxt = budget(c, "conflict", c.ms, v, what=f"reverting {v}'s merge {sha} conflicts")  # a real conflict is bounded: past the budget `done` stops asking for the drop and the item parks the run
-            return say("DROP", False, f"reverting {v}'s merge {sha} conflicts: {(r.stdout + r.stderr).strip()[:200]}", nxt if spent else f"FIX revert {sha} by hand in the milestone worktree (git revert -m 1 {sha}), then run drop again")
+            spent = False
+            while not spent:  # a revert that conflicts conflicts again: the whole budget is spent at once, `done` stops asking for the drop and the item parks the milestone
+                _, spent, nxt = budget(c, "conflict", c.ms, v, what=f"reverting {v}'s merge {sha} conflicts")
+            return say("DROP", False, f"reverting {v}'s merge {sha} conflicts: {(r.stdout + r.stderr).strip()[:200]}", nxt)
         c.add({"t": "dropped", "M": c.ms, "T": v, "revert": out(c.repo, "rev-parse", "HEAD")})
     st = c.state()
     for v in victims:
