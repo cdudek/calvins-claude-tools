@@ -22,7 +22,7 @@ One command, `/factory:run`. The slug starts with the date: `2026-11-24-saved-se
 
 ### Resume a parked run
 1. Run `task-step.py items` and `task-step.py runnable` (both with `--approved <sha>`). Each `WAITING` line names the item it waits behind; rank the open items by how many tasks wait behind each, most first.
-2. One AskUserQuestion dialog per open item, in that order, with the item's options (recommended first) and the number of tasks behind it in the question.
+2. One AskUserQuestion dialog per open item (each is owner-class by construction), in that order, with the item's options (recommended first) and the number of tasks behind it in the question.
 3. Record the answers. An answer that only discharges an item (the owner did the action, supplied the credential) becomes an `ownerDone` entry (`{"item": <id or action text>, "what": ...}`) in a revision the skill commits: the dialog answer is the approval, and that commit's SHA is the one the run uses. An answer that changes scope (a follow-up task, a retry, a dropped requirement) is a plan revision that goes through the normal approval (station 2).
 4. Prepare and print the `/goal` line (station 3). A run that is not parked, with a `launch` for the current approval already in the ledger, skips straight to printing the `/goal` line.
 
@@ -32,6 +32,13 @@ One command, `/factory:run`. The slug starts with the date: `2026-11-24-saved-se
 3. **Approve once.** The person approves all of it together. The approval is the commit SHA at that moment. It includes the decide-or-open rule (`references/goal-briefing.md`): during the run, a question whose recommended option is reversible, inside an approved requirement and inside the delta, and touches no protected path, is decided (`task-step.py decide`), never asked, and the final report lists every one so the owner can reverse it; anything else becomes an open item and the run goes on.
 4. **Run one `/goal`.** Every ready milestone (`--all`: up to the first without tasks) unless the owner names one milestone. You do all the preparation in this session, load the kickoff into your own context and end with one line, `/goal <condition>`, for the owner to paste into this same session (a skill cannot start `/goal` itself). A question is decided (reversible, inside an approved requirement, no protected path) or opened: the run keeps building what does not depend on it. The only end is `task-step.py done` printing `DONE SHIPPED` or `DONE PARKED`, computed from the ledger: nothing runnable left, every requirement delivered or listed. A finding inside an approved requirement goes to the gap lane.
 5. **Learn.** An open item that grilling could have prevented becomes a new question in `references/grilling.md`.
+
+## Who decides
+**Dialog only for owner-class questions:** product direction, scope (what is in or out), release, launch or audience, money, irreversible production acts, credentials. Nothing else gets `AskUserQuestion`, in planning or anywhere in this skill.
+- **Every technical call takes the recommended option** and goes into the **Decided for you** section of the approval brief (`references/approval-brief.md`): one line each with the call, what was chosen, one clause why, and the alternative. The owner can overrule any of them at approval; that is the one place they see them.
+- **Housekeeping is never a question** (worktree cleanup, branch pruning, stale files). Remove only what is clean and already contained in a kept branch (`wt remove` without `--force`), never discard uncommitted files, leave the rest untouched and name what was kept in one line at the end.
+- **A failing check or gate is never a question.** Read why it fails. Code wrong: fix the code. Check wrong (false positive) in a repo the owner owns: fix the check there in its own PR and re-pin; not owned: open an item. Only the step that needs that check waits. Never "merge as is" around a red check, never rename files to dodge a rule.
+- **A preference the owner already answered** (where to approve, which UX checks) is reused, never asked again: ask once per repo, record it in the change folder (`approval`, `uxChecks` in the plan; `references/grilling.md`).
 
 ## Who uses it
 - Product managers, product engineers and UX designers all run this one skill, alone or together. There are no role fields and no file ownership.
