@@ -5,17 +5,18 @@ The first step of every change, every size. The goal: no decision is left for th
 Use `mattpocock-skills:grilling` when it is installed. Otherwise use this method. The result is the same: answers written into `intent.md`.
 
 ## Method
-- Rounds of at most 5 numbered questions.
+- Rounds of at most 5 numbered questions, owner-class only (product direction, scope, release or audience, money, irreversible production acts, credentials), asked as dialogs. Every technical call takes its recommended option and goes into the approval brief's Decided for you (`SKILL.md`, "Who decides").
 - Every question has a recommended answer. The person can say "yes" or change it.
 - Start from what the person brings: an idea, a journey or screen, or a bug.
 - Facts are looked up by subagents (code, routes, specs, tools, billing state). Never ask the person what a subagent can read.
 - Write the answers into `intent.md` after each round, as `- outcome-1: ...` and `- constraint-1: ...`.
 - Name an id in a question only after an explainer: "who sees invite mail (req-159)?", never a bare id.
 - Keep going until no decision is open. Then write delta, scenarios and plan.
+- Offer the owner only scope or order options the plan can express: check them against `check-plan.py` first (a later milestone must be detailed; an empty later milestone opens an item that blocks the release PR). When a choice later turns out not to fit, never re-ask: take the closest feasible form (e.g. a separate follow-up change after this one), list it under Decided for you and add a `Follow-ups` line to the approval brief. Follow-ups never interrupt the session.
 - Nothing may stay as `[NEEDS CLARIFICATION]`. A question the person cannot answer yet is resolved before approval.
 
 ## Asked once per repo
-The intake question about UX checks, design documents, Impeccable and the approval surface is asked once per repo. A later change finds the newest earlier plan in `changes/` (by the date in the slug), proposes its `uxChecks` and `approval` as the recommended answer, and asks again only when the owner changes them or a named file is gone. An earlier plan without `approval` never answered that question: ask it.
+The intake choices about UX checks, design documents, Impeccable and the approval surface are made once per repo, never as a dialog. A later change finds the newest earlier plan in `changes/` (by the date in the slug), proposes its `uxChecks` and `approval` as the recommended answer, and asks again only when the owner changes them or a named file is gone. An earlier plan without `approval` never answered that question: ask it.
 
 ## The tree
 Walk every branch. Skip one only when a subagent shows it does not apply.

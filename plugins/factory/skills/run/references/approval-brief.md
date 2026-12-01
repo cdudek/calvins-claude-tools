@@ -28,7 +28,9 @@ Delete `approve-result.txt` before the commit; it is never committed.
 5. **Risks:** one line each.
 6. **Risk:** one line per milestone with its Decision4 level, who must change something (🟠) or who decides (🔴), and what you chose.
 7. **Size:** how long, how many milestones.
-8. Last line: "Approve, or annotate what to change." Then the link to `plan.md`.
+8. **Decided for you:** every technical call taken at the recommended option during planning, one line each: the call, what was chosen, one clause why, the alternative. Omit it only when there were none. The owner can overrule any line by annotating.
+9. **Follow-ups:** work moved to a later change, one line each. Omit when none.
+10. Last line: "Approve, or annotate what to change." Then the link to `plan.md`.
 
 A later approval starts with **What changed since you approved**, one line per change, and keeps the other sections only where they changed.
 
@@ -59,6 +61,10 @@ A later approval starts with **What changed since you approved**, one line per c
 
 ## Size
 - Two milestones, about two days.
+
+## Decided for you
+- Old search links: redirect them. Cheaper than a break; the alternative is a 404 page.
+- Optional UX checks: Laws of UX only. The screens are few; the alternative is all four checks.
 
 Approve, or annotate what to change. Detail: plan.md.
 ```
