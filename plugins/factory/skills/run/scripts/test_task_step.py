@@ -789,6 +789,14 @@ def test_an_untasked_milestone_is_a_plan_next_item_and_resolves_when_detailed(tm
     assert "plan-next" in pw(repo, sha, "items")[1]
 
 
+def test_a_plan_next_question_with_options_survives_on_a_milestone_with_tasks(tmp_path):
+    repo, sha = milestone_repo(tmp_path, two_ms_plan())
+    assert pw(repo, sha, "open", "--kind", "plan-next", "--M", "M1", "--options", "a|b", "--what", "which one?")[0] == 0
+    for cmd in ("runnable", "done"):  # both sync the ledger first
+        pw(repo, sha, cmd)
+    assert "plan-next M=M1 open: which one?" in pw(repo, sha, "items")[1]
+
+
 def test_a_plan_next_item_without_a_milestone_does_not_crash_sync(tmp_path):
     repo, sha = milestone_repo(tmp_path, two_ms_plan())
     assert pw(repo, sha, "open", "--kind", "plan-next", "--what", "detail the later work")[0] == 0
@@ -1322,15 +1330,15 @@ def test_a_parked_run_with_undelivered_requirements_opens_a_spec_item_and_closes
     repo, sha = milestone_repo(tmp_path)
     pw(repo, sha, "open", "--kind", "credential", "--cmd", "test -f .cred", "--what", "no credential")  # holds back every task
     code, out = pw(repo, sha, "done")
-    assert code == 0 and "DELTA WITHHOLD" in out and "ITEM spec-" in out and "the delta is not applied to specs/" in out and "DONE PARKED 2 open" in out, out
-    assert pw(repo, sha, "done")[1].count("ITEM spec-") == 1  # opened once
+    assert code == 0 and "DELTA WITHHOLD" in out and "DECISION 2 (spec-2): the delta is not applied to specs/" in out and "DONE PARKED 2 open (2 decisions" in out, out
+    assert pw(repo, sha, "done")[1].count("(spec-") == 1  # opened once
     (repo / ".cred").write_text("x")
     assert pw(repo, sha, "resolve", "credential-1")[0] == 0
     for t in ("T1", "T2"):
         ok(repo, sha, "nochange", t)
     ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
     out = pw(repo, sha, "done")[1]
-    assert "DELTA APPLY" in out and "ITEM spec-" not in out and "DONE PENDING release" in out, out
+    assert "DELTA APPLY" in out and "(spec-" not in out and "DONE PENDING release" in out, out
 
 
 def merged_m1_repo(tmp_path, merge=True):
@@ -1715,13 +1723,13 @@ def test_a_repeated_next_without_a_new_record_opens_a_stuck_item_and_is_not_prin
         ok(repo, sha, "nochange", t)
     ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
     code, out = pw(repo, sha, "done")
-    assert code == 1 and "NEXT: FIX python3 .factory/task-step.py gate" in out and "ITEM stuck" not in out, out
+    assert code == 1 and "NEXT: FIX python3 .factory/task-step.py gate" in out and "(stuck" not in out, out
     TS.ledger.add(repo, SLUG, {"t": "attempt", "kind": "flaky", "M": "M1", "what": "unrelated", "n": 1})  # any new record makes the same NEXT fine again
     assert "NEXT: FIX python3 .factory/task-step.py gate" in pw(repo, sha, "done")[1]
     code, out = pw(repo, sha, "done")  # nothing was recorded since: the step did not advance
-    assert code == 0 and "NEXT:" not in out and "ITEM stuck-" in out and "DONE PARKED" in out and "same step twice" in out, out
+    assert code == 0 and "NEXT:" not in out and "(stuck-" in out and "DONE PARKED" in out and "same step twice" in out, out
     code, out = pw(repo, sha, "done")
-    assert code == 0 and "NEXT: FIX python3 .factory/task-step.py gate" not in out and out.count("ITEM stuck-") == 1, out
+    assert code == 0 and "NEXT: FIX python3 .factory/task-step.py gate" not in out and out.count("(stuck-") == 1, out
     gated(repo)  # real progress: the next step is a different one
     assert "NEXT: FIX python3 .factory/task-step.py integrate" in pw(repo, sha, "done")[1]
 
@@ -1772,7 +1780,7 @@ def test_a_milestone_integrates_with_a_requirement_an_owner_item_names_and_that_
     assert ok(repo, sha, "integrate")[0] == 0
     code, out = pw(repo, sha, "done")
     assert code == 0 and "DONE PARKED" in out and "SHIPPED" not in out, out
-    assert "DELIVERED 1/2 UNDELIVERED req-2" in out and "DELTA WITHHOLD undelivered: req-2" in out and "ITEM requirement-1 requirement M=M1 T=T2 req=req-2 open" in out, out
+    assert "DELIVERED 1/2 UNDELIVERED req-2" in out and "DELTA WITHHOLD undelivered: req-2" in out and "DECISION 1 (requirement-1)" in out, out
     assert TS.ledger.latest(ledger_recs(repo), "merged", kind="milestone", M="M1")
 
 
@@ -1871,6 +1879,36 @@ def test_done_offers_the_update_of_a_built_milestone_whose_branch_lacks_the_inte
     assert code == 0 and "UPDATE OK" in out and "now contains" in out, out
     assert "PENDING refresh" not in pw(repo, sha, "done")[1]
     assert "already contains" in update(repo, sha)[1]
+
+
+def test_an_update_that_moved_the_branch_is_progress_even_though_it_writes_no_ledger_record(tmp_path):
+    """stuck-35: update merged the tip, the tip then moved again (target --resume fetches), and done offered the same NEXT: it read the unchanged ledger as no progress."""
+    repo, sha = stale_repo(tmp_path, None, None)
+    assert "DONE PENDING refresh M2" in pw(repo, sha, "done")[1]
+    assert update(repo, sha)[0] == 0
+    ref = f"refs/factory/{SLUG}/integration"
+    tree = git(repo, "rev-parse", f"{ref}^{{tree}}")
+    git(repo, "update-ref", ref, git(repo, "commit-tree", tree, "-p", ref, "-m", "the tip moved"))
+    code, out = pw(repo, sha, "done")
+    assert code == 1 and "DONE PENDING refresh M2" in out and "(stuck-" not in out, out
+
+
+def test_the_decision_sheet_folds_equal_questions_and_resolving_the_head_resolves_them(tmp_path):
+    repo, sha = milestone_repo(tmp_path, two_ms_plan())
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--options", "a|b (recommended)", "--what", "which one?")
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--T", "T2", "--options", "a|b", "--what", "same choice as requirement-1")
+    pw(repo, sha, "open", "--kind", "wait", "--T", "T3", "--until", "T1")
+    pw(repo, sha, "open", "--kind", "owner-action", "--options", "Done", "--what", "register the app")
+    code, out = pw(repo, sha, "items", "--sheet")
+    assert "DECISION 1 (requirement-1, also requirement-2): which one? | options: a) b (recommended) | b) a" in out, out
+    assert "RELEASE owner-action-4: register the app" in out and "WAITING 1: wait-3 on T1" in out and "DECISION 2" not in out, out
+    assert "ITEM requirement-2" in pw(repo, sha, "items")[1]  # the ledger keeps every item
+    pw(repo, sha, "open", "--kind", "credential", "--cmd", "test -f .cred", "--what", "no credential")
+    pw(repo, sha, "open", "--kind", "credential", "--cmd", "test -f .cred2", "--what", "same as credential-5, other file")
+    (repo / ".cred").write_text("x")
+    code, out = pw(repo, sha, "resolve", "credential-5")
+    items = pw(repo, sha, "items")[1]
+    assert code == 0 and "also credential-6" in out and "ITEM credential-5" not in items and "ITEM credential-6" not in items, (out, items)
 
 
 def test_update_keeps_both_sides_of_a_progress_log_conflict(tmp_path):
@@ -2057,3 +2095,23 @@ def test_missing_plan_points_at_the_worktree_that_holds_it(tmp_path):
     p = subprocess.run([sys.executable, str(SCRIPT), "items", f"changes/{SLUG}/plan.md", "--approved", sha], cwd=r, capture_output=True, text=True)
     assert p.returncode != 0 and f"the plan is on milestone/{SLUG}-M1" in p.stdout
     assert f"NEXT: FIX run /factory:run {SLUG} from " in p.stdout and ".worktrees/w" in p.stdout
+
+
+def test_widen_records_a_grant_and_refuses_what_only_the_owner_may_approve(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    plan["milestones"][0]["mayTouch"] = ["src/api/*"]
+    repo, sha = milestone_repo(tmp_path, plan, extra={"src/old.test.ts": "it('a', () => {})\n", "db/migrations/001_a.sql": "select 1;\n"})
+    ok(repo, sha, "target")
+
+    def widen(files, req="req-1"):
+        return ok(repo, sha, "widen", "--files", files, "--req", req, "--why", "the fix needs it")
+    code, out = widen("src/new.ts")
+    assert code == 0 and "WIDEN OK widen-1" in out
+    assert widen("src/x.ts", "req-9")[0] == 1  # a requirement the milestone does not cover
+    for bad in ("src/old.test.ts", "db/migrations/001_a.sql", "src/*.ts", ".github/workflows/ci.yml"):
+        code, out = widen(bad)
+        assert code == 1 and "NEXT:" in out, (bad, out)
+    assert widen("db/migrations/002_b.sql")[0] == 0  # a new forward migration is fine
+    st = json.loads((repo / ".factory/state/M1.json").read_text())
+    c = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", f"refs/factory/{SLUG}/ledger:ledger.jsonl"], capture_output=True, text=True).stdout
+    assert c.count('"t": "widen"') == 2 and st["target"] == sha

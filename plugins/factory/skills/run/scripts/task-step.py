@@ -22,11 +22,13 @@ Ledger commands (the ledger is the git ref refs/factory/<slug>/ledger; only thes
   open    <plan> --kind K [--M M] [--T T] [--req R] [--rule R] [--options "a|b"] [--retry M2] [--what text] [--cmd C] [--pr N] [--check NAME]
   resolve <plan> <id> [--ref REF]       close an item; the evidence depends on its kind (an owner-action or billing item: `ownerDone` in the owner-approved plan)
   digest  <plan>                        print HOLDOUT-DIGEST <d>: the one digest of the hidden tests the verifier puts in its report
-  items   <plan> [--M M] [--all]        list open items (all: resolved ones too)
+  items   <plan> [--M M] [--all] [--sheet]   list open items (all: resolved ones too); --sheet prints the decision sheet `done` prints when parked (DECISION 1.. with lettered options)
   runnable <plan> [--scope M]           the tasks that can start now: `RUNNABLE <M> <T>` lines, else `RUNNABLE none`
   done    <plan> [--scope M] [--ref REF]    SHIPPED | PARKED | CONTINUE | PENDING
   verify  <plan> <M> --report <file> [--ref REF]   parse the verifier's saved report into verify records
   decide  <plan> <M> --what W --why Y --revision <sha>
+  widen   <plan> <M> --files a,b --req R --why W   grant milestone M extra paths for a fix (a technical call recorded in the ledger, no plan edit): R must be a requirement M covers; new files and
+                                        non-test source only (an existing test file or an integrated migration is the owner's); the gap-round cap and the 3 security rounds stay as they are
   drop    <plan> <M> <T>                revert a task's merge from the milestone branch (and the tasks that need it)
   accepted|nochange <plan> <M> <T>      record a task outcome
   attempt <plan> <M> <kind> [--T T]     count one failed pass of a budgeted kind; prints the NEXT step
@@ -81,6 +83,7 @@ RETRIES = {"builder": 3, "ux": 3, "security": 3, "gap": 5, "flaky": 1, "prefligh
 CI_WAIT_SECONDS = 30 * 60
 KINDS = {"requirement", "security", "suite", "credential", "paid", "billing", "owner-action", "plan-next", "spec", "spec-conflict", "release",
          "verify", "ci", "builder", "setup", "ux", "conflict", "flaky", "other", "wait", "stuck"}
+NO_TASKS = "no-tasks"  # rule marker of the plan-next item sync opens itself
 SCRIPT = ".factory/task-step.py"
 GIT_IMPORT = "git history"  # marker of the one-time import of milestones git already shows as merged
 HIDDEN = "scen" "arios"  # the hidden test folder's word, kept out of plain sight of the hook that guards that folder
@@ -343,7 +346,11 @@ class Ctx:
 
     def flags(self, st):
         f = ["--approved", self.revision(), "--owner", self.approved, "--target", st["target"]]
-        return (["--pin", st["pin"]] if st.get("pin") else []) + f
+        return (["--pin", st["pin"]] if st.get("pin") else []) + (["--grants", ",".join(self.grants())] if self.grants() else []) + f
+
+    def grants(self):
+        """Paths the run granted this milestone with `widen` (ledger records, never the plan): the gap lane honours them next to the plan's mayTouch."""
+        return sorted({f for r in ledger.read(self.repo, self.change) if r["t"] == "widen" and r.get("M") == self.ms for f in r.get("files", [])})
 
     # -- the ledger
     def recs(self, fresh=False):
@@ -544,16 +551,16 @@ def sync(c):
         out_, open_, n = [], ledger.unresolved(recs), sum(1 for r in recs if r["t"] == "open")
         all_ = list(ledger.items(recs).values())
 
-        def add(kind, ms, what, options, action):
+        def add(kind, ms, what, options, action, rule=None):
             nonlocal n
             # an item is keyed to its exact text and the owner SHA that introduced it (`since`); a resolved one stays closed only while the pinned plan still carries the answer that closed it
             same = [i for i in all_ if i["kind"] == kind and i.get("M") == ms and i.get("what") == what]
             if not any(not i["resolved"] or not str(i["resolved"].get("evidence", "")).startswith("ownerDone") or owner_done_entry(c, i) for i in same):
                 n += 1
-                out_.append({"t": "open", "id": f"{kind}-{n}", "kind": kind, **({"M": ms} if ms else {}), "options": options, "what": what, "action": action, "since": c.approved})
+                out_.append({"t": "open", "id": f"{kind}-{n}", "kind": kind, **({"M": ms} if ms else {}), "options": options, "what": what, "action": action, "since": c.approved, **({"rule": rule} if rule else {})})
         for m in c.plan_ms():
             if not m.get("tasks") and not ms_merged(recs, m["id"]):
-                add("plan-next", m["id"], f"{m['id']} has no tasks yet", ["Detail its tasks in a plan revision", "Drop it from the plan"], None)
+                add("plan-next", m["id"], f"{m['id']} has no tasks yet", ["Detail its tasks in a plan revision", "Drop it from the plan"], None, rule=NO_TASKS)
         if c.plan.get("hold"):
             add("owner-action", None, f"hold: {c.plan['hold']}", ["Release it", "Keep it held"], str(c.plan["hold"]))
         for a in c.plan.get("ownerActions") or []:
@@ -561,12 +568,13 @@ def sync(c):
         for i in open_:  # the owner's answer in this approved plan closes the item it names, whatever its kind but a credential: that one needs its probe (`sweep`)
             if i["kind"] != "credential" and (e := owner_done_entry(c, i)):
                 out_.append({"t": "resolve", "id": i["id"], "owner": c.approved, "evidence": f"ownerDone in the owner-approved plan {c.approved}: {e['what']}"})
+                out_ += [{"t": "resolve", "id": x["id"], "evidence": f"folded under {i['id']}"} for x in folded_under(c, open_, i["id"])]
         for i in open_:  # a wait (the explicit kind or an older "Needs:" item) resolves when every producer it names has its merge receipt
             ps = wait_of(c, i)
             if ps and all(unit_merged(c, recs, p) for p in ps):
                 out_.append({"t": "resolve", "id": i["id"], "evidence": f"merge receipt: {', '.join(ps)} merged"})
-        for i in open_:  # a plan-next item resolves once its milestone has tasks
-            if i["kind"] == "plan-next" and i.get("M") and milestone(c, i["M"]).get("tasks"):
+        for i in open_:  # the script's own "has no tasks yet" item resolves once its milestone has tasks; a plan-next question the run opened with options stays the owner's
+            if i["kind"] == "plan-next" and i.get("M") and (i.get("rule") == NO_TASKS or i.get("what") == f"{i['M']} has no tasks yet") and milestone(c, i["M"]).get("tasks"):
                 out_.append({"t": "resolve", "id": i["id"], "evidence": "the milestone has tasks in the approved plan"})
         return out_
     c.append(build)
@@ -845,6 +853,106 @@ def reconcile(c):
         else:
             open_item(c, "verify", i.get("M"), what=f"PR {i['pr']} merged head {head}, not the verified {i.get('headSha')}: verify it", pr=i["pr"], headSha=i.get("headSha"), mergedHead=head, base=base, planBase=planned,
                       options=["Run the verifier on the merged head"])  # headSha stays the head that was verified: the merged head needs its own PASS, never its own receipt
+
+
+SAME = re.compile(r"\bsame (?:choice |decision |question )?as ((?:[a-z]+-)+\d+)", re.I)
+
+
+def fold(its):
+    """Display only: [(head, [folded...])] over the open items, in order. An item folds under an earlier one that names the same (M, req) or that its text names (`same as <id>`, `same choice as <id>`).
+    The ledger keeps every item; `resolve` of a head resolves the ones folded under it."""
+    heads, home, key = [], {}, {}
+    for i in its:
+        ref = SAME.search(i.get("what") or "")
+        tgt = home.get(ref.group(1)) if ref else None
+        if tgt is None and i.get("M") and i.get("req"):
+            tgt = key.get((i["M"], i["req"]))
+        if tgt is None:
+            heads.append((i, []))
+            tgt = i["id"]
+            if i.get("M") and i.get("req"):
+                key[(i["M"], i["req"])] = tgt
+        else:
+            next(h for h in heads if h[0]["id"] == tgt)[1].append(i)
+        home[i["id"]] = tgt
+    return heads
+
+
+def decisions(c, its):
+    return [i for i in its if i["kind"] != "owner-action" and item_class(c, i) == "owner"]
+
+
+def folded_under(c, its, iid):
+    return next((f for h, f in fold(decisions(c, its)) if h["id"] == iid), [])
+
+
+def rec_first(options):
+    """Options with the one the text marks as recommended moved to the front."""
+    pick = next((o for o in options if re.search(r"\(recommended\)|^recommended:", o, re.I)), None)
+    return ([pick] if pick else []) + [o for o in options if o is not pick]
+
+
+def holder_of(c, its, p):
+    """The open (non-stuck, non-wait) item that holds producer p (a task or milestone id): one naming the task, or its milestone without a task. None when nothing holds it."""
+    mid = task_ms(c, p) or p
+    return next((i for i in its if i["kind"] != "stuck" and item_class(c, i) != "wait" and (i.get("T") == p or (i.get("M") == mid and not i.get("T")))), None)
+
+
+def span(ids, order):
+    """Milestone ids as ranges of the plan's order: M1-M4b, M6."""
+    idx = sorted(order.index(x) for x in ids if x in order)
+    out_, k = [], 0
+    while k < len(idx):
+        j = k
+        while j + 1 < len(idx) and idx[j + 1] == idx[j] + 1:
+            j += 1
+        out_.append(order[idx[k]] if j == k else f"{order[idx[k]]}-{order[idx[j]]}")
+        k = j + 1
+    return ", ".join(out_)
+
+
+def sheet(c, o, its, recs=None, miss=None):
+    """The decision sheet: (counts, lines). DELIVERED, then one DECISION per folded owner question (numbered, options lettered), RELEASE (owner-action checklist), WAITING, RUN."""
+    recs = recs or c.recs(fresh=True)
+    reqs = c.plan.get("requirements", [])
+    if miss is None:
+        miss = undelivered(c, recs, reqs, current_code(c, o), holdout_digest(c))
+    order = [m["id"] for m in c.plan_ms()]
+    merged = [m for m in order if ms_merged(recs, m)]
+    cls = {i["id"]: item_class(c, i) for i in its}
+    decide = decisions(c, its)
+    release = [i for i in its if cls[i["id"]] == "owner" and i["kind"] == "owner-action"]
+    run = [i for i in its if cls[i["id"]] == "run"]
+    waits = [f"{i['id']} on {', '.join(wait_of(c, i))}" for i in its if cls[i["id"]] == "wait"]
+    bl = blockers(c, recs, miss)
+    by_holder = {}
+    for (m, t), res in bl["tasks"].items():
+        if res[0] == "wait" and (h := holder_of(c, its, res[1])):
+            by_holder.setdefault(h["id"], []).append(t)
+    waits += [f"{' '.join(ts)} on {h}" for h, ts in by_holder.items()]
+    for i in list(decide):  # an old stuck item that only says a task waits on a producer an open item holds is a wait on that item
+        w = re.search(r"class wait on ((?:T\d+|M\d+[a-z]?))\b", i.get("what", "")) if i["kind"] == "stuck" and str(i.get("cmd", "")).startswith("blocker:") else None
+        if w and (h := holder_of(c, its, w.group(1))):
+            decide.remove(i)
+            waits.append(f"{i['id']} on {h['id']}")
+    lines = [f"DELIVERED: {span(merged, order) + ' integrated, ' if merged else ''}{len(reqs) - len(miss)} of {len(reqs)} requirements verified"]
+    groups = fold(decide)
+    for k, (h, more) in enumerate(groups, 1):
+        opts = " | ".join(f"{chr(97 + n)}) {t}" for n, t in enumerate(rec_first(h.get("options", []))))
+        lines.append(f"DECISION {k} ({h['id']}{', also ' + ', '.join(x['id'] for x in more) if more else ''}): {h.get('what', '')} | options: {opts}")
+    lines += [f"RELEASE {i['id']}: {i.get('what', '')}" for i in release]
+    if waits:
+        lines.append(f"WAITING {len(waits)}: " + ", ".join(waits))
+    if run:
+        lines.append(f"RUN {len(run)}: " + ", ".join(i["id"] for i in run))
+    return (f"({len(groups)} decisions, {len(waits)} waiting, {len(run)} run, {len(release)} release checklist)", lines)
+
+
+def parked(c, o, its, recs=None, miss=None):
+    """The PARKED ending: the headline with counts first, then the sheet."""
+    counts, lines = sheet(c, o, its, recs, miss)
+    print(f"DONE PARKED {len(its)} open {counts}")
+    print(*lines, sep="\n")
 
 
 def items_lines(its):
@@ -1656,16 +1764,20 @@ def cmd_resolve(c, iid, o):
     ev, why = evidence_for(c, recs, item, o)
     if not ev:
         return say("RESOLVE", False, f"{iid} ({item['kind']}): {why}", f"OPEN keep it open: it stays listed; or FIX gather the evidence above and run resolve again")
-    c.add({"t": "resolve", "id": iid, "evidence": ev})
+    under = folded_under(c, ledger.unresolved(recs), iid)  # the ones the sheet folded under it
+    c.append(lambda _: [{"t": "resolve", "id": iid, "evidence": ev}] + [{"t": "resolve", "id": x["id"], "evidence": f"folded under {iid}"} for x in under])
     go, _ = runnable(c, c.recs(), None)
-    return say("RESOLVE", True, f"{iid} {ev}; {len(go)} task(s) runnable now")
+    return say("RESOLVE", True, f"{iid} {ev}{'; also ' + ', '.join(x['id'] for x in under) if under else ''}; {len(go)} task(s) runnable now")
 
 
 def cmd_items(c, o):
     its = list(ledger.items(c.recs()).values())
     its = [i for i in its if (o.get("all") or not i["resolved"]) and (not o.get("M") or i.get("M") == o["M"])]
-    for line in items_lines(its):
-        print(line)
+    if o.get("sheet"):  # the decision sheet `done` prints when parked, so a later session can map `1a` to an item id
+        print(*sheet(c, o, [i for i in its if not i["resolved"]])[1], sep="\n")
+    else:
+        for line in items_lines(its):
+            print(line)
     return say("ITEMS", True, f"{sum(1 for i in its if not i['resolved'])} open")
 
 
@@ -1968,20 +2080,26 @@ def jobs_running(c):
     return d.is_dir() and any(job_state(j)[0] == "running" for j in d.iterdir() if j.is_dir())
 
 
+def progress_key(c):
+    """What a step can change: the ledger head, the integration tip and every milestone branch of the change. `update` moves a branch and writes no ledger record, so the ledger head alone read it as no progress."""
+    refs = out(c.repo, "for-each-ref", "--format=%(refname) %(objectname)", f"refs/heads/milestone/{c.change}-*") or ""
+    return f"{ledger.head(c.repo, c.change)}|{out(c.repo, 'rev-parse', '--verify', '--quiet', c.tip_ref())}|{hashlib.sha1(refs.encode()).hexdigest()}"
+
+
 def repeated(c, nxt):
     """True when the previous `done` printed this same NEXT, nothing has been written to the ledger since and no detached run is live: the step it asked for cannot have advanced anything."""
     try:
         prev = json.loads(memo_path(c).read_text())
     except (OSError, ValueError):
         return False
-    return prev.get("next") == nxt and prev.get("head") == ledger.head(c.repo, c.change) and not jobs_running(c)
+    return prev.get("next") == nxt and prev.get("head") == progress_key(c) and not jobs_running(c)
 
 
 def remember(c, nxt):
     try:
         memo_path(c).parent.mkdir(parents=True, exist_ok=True)
         (memo_path(c).parent / ".gitignore").write_text("*\n")
-        memo_path(c).write_text(json.dumps({"next": nxt, "head": ledger.head(c.repo, c.change)}))
+        memo_path(c).write_text(json.dumps({"next": nxt, "head": progress_key(c)}))
     except OSError:
         pass  # the memo only guards a loop; without it the guard is off
 
@@ -1996,8 +2114,7 @@ def emit(c, lines, nxt, scope):
     if repeated(c, nxt) or any(i["kind"] == "stuck" and i.get("cmd") == nxt for i in ledger.unresolved(c.recs(fresh=True))):
         open_stuck(c, nxt)
         its = [i for i in ledger.unresolved(c.recs(fresh=True)) if not scope or i.get("M") == scope]
-        print(*items_lines(its), sep="\n")
-        print(f"DONE PARKED {len(its)} open")
+        parked(c, {}, its)
         return 0
     print(*lines, sep="\n")
     print(nxt)
@@ -2097,20 +2214,18 @@ def cmd_done(c, o):
                 print(*steps[0][0], sep="\n")
                 print(steps[0][1])
                 return 1
+            if bad and bad[1][0] == "wait" and holder_of(c, its, bad[1][1]):  # waiting on a producer an open item holds: that is a wait on the item (the sheet lists it), not a stuck run
+                bad = None
             if bad and not any(i["kind"] == "stuck" and i.get("cmd") == f"blocker: {bad[0]}" for i in its):
                 open_item(c, "stuck", None, what=f"no mechanical step is left, yet {bad[0]} is class {bad[1][0]} on {bad[1][1]}: {bad[1][2]}", cmd=f"blocker: {bad[0]}",
                           options=["Name what it waits for with `open --kind wait`, or decide it", "Drop it"])
                 its = [i for i in ledger.unresolved(c.recs(fresh=True))]
-        for line in items_lines(its):
-            print(line)
-        print(f"DONE PARKED {len(its)} open")
+        parked(c, o, its, miss=miss if not scope else None)
         return 0
     if miss:  # `ver` is empty here: nothing is verifiable now, so another `PENDING verify` would loop; an item names what is undelivered and the run parks
         open_item(c, "verify", scope, what=f"nothing can be verified yet and {', '.join(miss)} is undelivered: finish what the milestones that cover it still wait for", options=["Answer what blocks it", "Accept the change without it"])
         its = [i for i in ledger.unresolved(c.recs(fresh=True)) if not scope or i.get("M") == scope]
-        for line in items_lines(its):
-            print(line)
-        print(f"DONE PARKED {len(its)} open")
+        parked(c, o, its, miss=None)
         return 0
     if scope:
         if ms_merged(recs, scope) and all(task_done(c, recs, scope, t["id"]) for t in milestone(c, scope).get("tasks", [])):
@@ -2203,6 +2318,33 @@ def cmd_decide(c, o):
     did = f"decision-{sum(1 for r in recs if r['t'] == 'decide') + 1}"
     c.add({"t": "decide", "id": did, "M": c.ms, "what": o["what"], "why": o["why"], "revisionSha": rev})
     return say("DECIDE", True, did)
+
+
+def cmd_widen(c, o):
+    """Grant milestone M paths outside its mayTouch for a requirement it covers. Refused: globs, protected paths, an existing test file, an already integrated migration."""
+    files = [f for f in (o.get("files") or "").split(",") if f]
+    if not (files and o.get("req") and o.get("why")):
+        return say("WIDEN", False, "needs --files a,b --req <requirement> --why <reason>", "FIX pass all three flags")
+    req = o["req"]
+
+    def ask(what):
+        return "OPEN " + open_cmd(c, "requirement", c.ms, req=req, what=what)
+    if req not in (milestone(c).get("covers") or []):
+        return say("WIDEN", False, f"{req} is not a requirement {c.ms} covers", ask(f"{c.ms} needs files for {req}, which it does not cover"))
+    tip = c.tip_ref()
+    for f in files:
+        if f.startswith("/") or ".." in f.split("/") or re.search(r"[*?\[]", f) or f.endswith("/"):
+            return say("WIDEN", False, f"{f} is not one exact repo-relative file", "FIX name each file, no globs or directories")
+        if check_plan.hits_protected(f, c.plan):
+            return say("WIDEN", False, f"{f} is a protected path", ask(f"{c.ms} needs the protected path {f}: approve the files in a plan revision"))
+        exists = git(c.repo, "cat-file", "-e", f"{tip}:{f}").returncode == 0
+        if exists and re.search(r"(^|/)(tests?|__tests__|e2e)/|\.(test|spec)\.|_test\.|(^|/)test_[^/]*\.py$", f):
+            return say("WIDEN", False, f"{f} is an existing test file", ask(f"{c.ms} needs to edit the existing test {f}: approve the files in a plan revision"))
+        if exists and re.search(r"migrat", f):
+            return say("WIDEN", False, f"{f} is a migration already integrated", f"FIX add a new forward migration file instead, or {ask(f'{c.ms} needs to change the integrated migration {f}: approve the files in a plan revision')}")
+    wid = f"widen-{sum(1 for r in c.recs() if r['t'] == 'widen') + 1}"
+    c.add({"t": "widen", "id": wid, "M": c.ms, "req": req, "files": files, "why": o["why"]})
+    return say("WIDEN", True, f"{wid} {c.ms} may also change {', '.join(files)} for {req}")
 
 
 def task_branch_ok(c, task):
@@ -2313,6 +2455,8 @@ def cmd_update(c):
     keeps both sides; any other conflict is undone and becomes a `builder` item on the milestone (a builder resolves it; a clean gate closes it)."""
     if out(c.repo, "branch", "--show-current") != c.branch:
         return say("UPDATE", False, f"run it from the milestone checkout on {c.branch}", f"FIX cd to the milestone checkout on {c.branch}")
+    if c.tip_ref().startswith("refs/remotes/"):
+        git(c.repo, "fetch", "-q", "--", "origin")  # `target --resume` fetches too: merge the tip it will record, or `done` finds the branch stale again
     tip = c.tip_ref()
     if git(c.repo, "merge-base", "--is-ancestor", tip, "HEAD").returncode == 0:
         return say("UPDATE", True, f"{c.branch} already contains {tip}")
@@ -2526,12 +2670,12 @@ def merged_pr(c, o, info, ms, final, reqs, recs, holdout):
 # ---- main ----
 
 FLAGS = {"--approved": "approved", "--suite": "suite", "--side": "side", "--scope": "scope", "--kind": "kind", "--M": "M", "--T": "T", "--req": "req",
-         "--rule": "rule", "--options": "options", "--retry": "retry", "--what": "what", "--why": "why", "--revision": "revision", 
+         "--rule": "rule", "--options": "options", "--retry": "retry", "--what": "what", "--why": "why", "--revision": "revision", "--files": "files", 
          "--report": "report", "--ref": "ref", "--pr": "pr", "--cmd": "cmd", "--check": "check", "--until": "until", "--kickoff": "kickoff", "--relaunch": "relaunch"}
-BOOL = {"--resume": "resume", "--poll": "poll", "--all": "all"}
+BOOL = {"--resume": "resume", "--poll": "poll", "--all": "all", "--sheet": "sheet"}
 NARGS = {"target": 3, "start": 4, "pin": 4, "finish": 4, "gate": 3, "status": 3, "review": 5, "carried": 3, "open": 2, "resolve": 3, "items": 2, "runnable": 2, "done": 2,
-         "release-merge": 2, "decide": 3, "verify": 3, "drop": 4, "accepted": 4, "nochange": 4, "refresh": 3, "update": 3, "integrate": 3, "attempt": 4, "launch": 2, "preflight": 2, "digest": 2}
-TREE_CMDS = {"start", "finish", "gate", "drop", "accepted", "nochange", "decide", "review", "pin", "refresh"}  # commands that read or write this checkout's files under the plan
+         "release-merge": 2, "decide": 3, "widen": 3, "verify": 3, "drop": 4, "accepted": 4, "nochange": 4, "refresh": 3, "update": 3, "integrate": 3, "attempt": 4, "launch": 2, "preflight": 2, "digest": 2}
+TREE_CMDS = {"start", "finish", "gate", "drop", "accepted", "nochange", "decide", "widen", "review", "pin", "refresh"}  # commands that read or write this checkout's files under the plan
 PLAN_WIDE = {"open", "resolve", "items", "runnable", "done", "release-merge", "launch", "preflight", "digest"}
 
 
@@ -2564,7 +2708,7 @@ def dispatch(a, o):
             "gate": lambda: cmd_gate_launch(c, o["suite"], o.get("side", "")) if o.get("suite") else cmd_gate(c, bool(o.get("poll"))),
             "review": lambda: cmd_review(c, a[3], a[4]), "carried": lambda: cmd_carried(c), "open": lambda: cmd_open(c, o), "resolve": lambda: cmd_resolve(c, a[2], o),
             "items": lambda: cmd_items(c, o), "runnable": lambda: cmd_runnable(c, o), "done": lambda: cmd_done(c, o), "release-merge": lambda: cmd_release_merge(c, o), "preflight": lambda: cmd_preflight(c, o), "digest": lambda: cmd_digest(c),
-            "decide": lambda: cmd_decide(c, o), "verify": lambda: cmd_verify(c, o), "refresh": lambda: cmd_refresh(c), "update": lambda: cmd_update(c), "integrate": lambda: cmd_integrate(c),
+            "decide": lambda: cmd_decide(c, o), "widen": lambda: cmd_widen(c, o), "verify": lambda: cmd_verify(c, o), "refresh": lambda: cmd_refresh(c), "update": lambda: cmd_update(c), "integrate": lambda: cmd_integrate(c),
             "attempt": lambda: cmd_attempt(c, a[3], o), "launch": lambda: cmd_launch(c, o)}[cmd]()
 
 

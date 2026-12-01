@@ -1108,7 +1108,27 @@ def check(plan, plan_path="plan.md"):
         seen_tasks |= ids
         earlier |= ids  # only tasks of finished milestones are visible to the next one
     errs += [f"requirement {r} is covered by no milestone" for r in sorted(reqs - covered)]
+    errs += shared_file_errs(ms)
     return errs, len(ms), len(seen_tasks)
+
+
+def shared_file_errs(ms):
+    """Two tasks of different milestones that list the same file need a `needs` path (transitive) from the later task to the earlier one: without it both can be built at once and their merges conflict.
+    Exact file strings only (no glob matching); two tasks of one milestone are already refused as owners of the same file."""
+    needs = {t.get("id"): [n for n in t.get("needs", []) if isinstance(n, str)] if isinstance(t.get("needs", []), list) else [] for m in ms for t in m.get("tasks", [])}
+
+    def reaches(a, b, seen=()):
+        return any(n == b or (n not in seen and reaches(n, b, seen + (n,))) for n in needs.get(a, []))
+    listed, errs = {}, []
+    for m in ms:
+        for t in m.get("tasks", []):
+            for f in dict.fromkeys(t.get("files", []) if is_strs(t.get("files", [])) else []):
+                for pm, pt in listed.get(f, []):
+                    if pm != m.get("id") and not reaches(t.get("id"), pt):
+                        errs.append(f"{m.get('id')}/{t.get('id')} and {pm}/{pt} both list {f} and {t.get('id')} does not need {pt} (transitively): "
+                                    f"add `\"needs\": [\"{pt}\"]` to {t.get('id')}, or give the file to one task")
+                listed.setdefault(f, []).append((m.get("id"), t.get("id")))
+    return errs
 
 
 def rule_errs(m, mid):
