@@ -754,6 +754,7 @@ def test_the_owner_gets_a_one_line_goal_and_no_launch_command_or_sha(tmp_path):
     assert "-#-#- RUN -#-#-" not in out and "claude " not in shown and "--append-system-prompt" not in out
     assert "goal-brief.py" not in shown and sha not in goal and sha[:7] not in goal
     assert goal.count("to continue: /factory:run 2026-11-24-saved-searches") == 2  # PARKED and INCOMPLETE
+    assert "ends with `to continue: /factory:run 2026-11-24-saved-searches <your answers, e.g. 1a 3b>`" in goal  # PARKED resumes with the answers
 
 
 def test_gap_lane_without_may_touch_opens_an_item_instead_of_parking(tmp_path):
