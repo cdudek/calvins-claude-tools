@@ -289,6 +289,16 @@ approved_content() {  # $1 path: milestone 1 carries the content the approval it
   [ -z "$iref" ] || [ "$(blob "$iref" "$1")" = "$(blob "$owner" "$1")" ] || [ "$(blob "$iref" "$1")" = "$(blob "$(git -C "$repo" merge-base "$base" "$owner")" "$1")" ]
 }
 
+delta_addenda_ok() {  # $1 path: delta.md at HEAD differs from the approved text only by appended addenda (check-plan.py delta_same)
+  [ -n "$approved" ] || return 1
+  python3 - "$(dirname "$0")/check-plan.py" "$repo" "${owner:-$approved}" "$1" <<'PY'
+import importlib.util, subprocess, sys
+spec = importlib.util.spec_from_file_location("cp", sys.argv[1]); cp = importlib.util.module_from_spec(spec); spec.loader.exec_module(cp)
+show = lambda ref: (lambda r: r.stdout if r.returncode == 0 else None)(subprocess.run(["git", "-C", sys.argv[2], "show", f"{ref}:{sys.argv[4]}"], capture_output=True, text=True))
+sys.exit(0 if cp.delta_same(show(sys.argv[3]), show("HEAD")) else 1)
+PY
+}
+
 is_prot() {  # $1 path: protected by the plan's `protected` globs (never exempt) or a built-in glob not owned by the task (rc 0 protected, rc 2 built-in and task-owned)
   local g
   while IFS= read -r g; do [ -n "$g" ] || continue; case "$1" in $g) return 0 ;; esac; done <<< "$prot"
@@ -389,6 +399,7 @@ while IFS=$'\t' read -r status path _; do
       "changes/$slug/evidence/"*) continue ;;
       # one path segment only (a case `*` also matches `/`): kickoff-a/plan.md or handover-x/delta.md fall through to the checks below, the plan, delta and spec rules among them
       "changes/$slug/kickoff-"*.md|"changes/$slug/handover-"*.md) case "${path#changes/$slug/}" in */*) ;; *) continue ;; esac ;;
+      "changes/$slug/delta.md") delta_addenda_ok "$path" && continue ;;
       specs/adr/*) ;;
       specs/*) [ "$last" -eq 1 ] && spec_patch_ok "$path" && continue ;;
     esac

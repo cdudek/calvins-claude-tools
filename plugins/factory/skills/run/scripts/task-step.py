@@ -209,6 +209,8 @@ class Ctx:
         real = os.path.realpath(self.repo)
         if os.path.isabs(plan_arg) or ".." in Path(plan_arg).parts or not os.path.realpath(self.repo / plan_arg).startswith(real + os.sep):
             raise Abort("the plan path must be repo-relative and inside the repo")
+        if not (self.repo / plan_arg).exists() and (there := check_plan.plan_elsewhere(self.repo / plan_arg)):
+            raise Abort(f"the plan is on {there[0]}", f"FIX run /factory:run {Path(plan_arg).parent.name} from {there[1] or 'a worktree of ' + there[0]}")
         if not out(self.repo, "rev-parse", "--verify", "--quiet", f"{approved}^{{commit}}"):
             raise Abort(f"approved {approved} is not a commit in this repo")
         if tree and git(self.repo, "merge-base", "--is-ancestor", approved, "HEAD").returncode:  # only a command that works on this checkout's files needs the approval in its history; the rest read the plan with `git show`

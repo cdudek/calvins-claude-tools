@@ -1203,3 +1203,22 @@ def test_guards_count_the_owner_plans_tasks_only(tmp_path):
     assert code == 1 and "api/leak.py reads it but no task of M2 or earlier owns it" in out, out
     code, out = subprocess.run([sys.executable, str(SCRIPT), str(f)], capture_output=True, text=True).returncode, ""  # no --owner: the plan counts as written
     assert code == 0
+
+
+def test_approved_delta_addendum_appended_passes_but_edit_fails(tmp_path):
+    f, sha = committed(tmp_path)
+    d = f.parent / "delta.md"
+    base = d.read_text()
+    d.write_text(base + "\n## Addenda (decided during the run)\n- addendum-1 (req-1): an empty list shows the empty state.\n")
+    code, out = approved(f, sha)
+    assert code == 0 and out.startswith("PLAN OK"), out
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-q", "-m", "addendum")
+    sha2 = git(tmp_path, "rev-parse", "HEAD")
+    d.write_text(d.read_text() + "- addendum-2 (req-1): a second one.\n")
+    assert approved(f, sha2)[0] == 0
+    d.write_text(d.read_text().replace("empty state", "spinner"))  # an existing addendum line is edited
+    assert approved(f, sha2)[0] == 1
+    d.write_text(base.replace("req-1", "req-1 ", 1) + "\n## Addenda (decided during the run)\n- addendum-1 (req-1): x\n")  # a delta line edited next to an addendum
+    code, out = approved(f, sha)
+    assert code == 1 and "delta.md changed since approved" in out

@@ -2043,3 +2043,19 @@ def test_the_gate_hands_the_integrity_check_the_tasks_a_carry_placed_in_the_mile
     monkeypatch.chdir(repo)
     assert TS.carried_in(TS.Ctx(P, "M2", sha, guard=False, tree=False)) == ["--carried", "T2"]
     assert TS.carried_in(TS.Ctx(P, "M1", sha, guard=False, tree=False)) == []
+
+
+def test_missing_plan_points_at_the_worktree_that_holds_it(tmp_path):
+    r = tmp_path / "r"
+    (r / "changes" / SLUG).mkdir(parents=True)
+    git(r, "init", "-q", "-b", "main")
+    (r / "changes" / SLUG / "plan.md").write_text("p")
+    git(r, "add", "-A")
+    git(r, "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "p")
+    sha = git(r, "rev-parse", "HEAD")
+    git(r, "worktree", "add", "-q", "-b", f"milestone/{SLUG}-M1", str(r / ".worktrees" / "w"))
+    git(r, "rm", "-q", f"changes/{SLUG}/plan.md")
+    git(r, "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "rm")
+    p = subprocess.run([sys.executable, str(SCRIPT), "items", f"changes/{SLUG}/plan.md", "--approved", sha], cwd=r, capture_output=True, text=True)
+    assert p.returncode != 0 and f"the plan is on milestone/{SLUG}-M1" in p.stdout
+    assert f"NEXT: FIX run /factory:run {SLUG} from " in p.stdout and ".worktrees/w" in p.stdout
