@@ -410,12 +410,12 @@ def fold(its):
         ref = SAME.search(i.get("what") or "")
         tgt = home.get(ref.group(1)) if ref else None
         if tgt is None and i.get("M") and i.get("req"):
-            tgt = key.get((i["M"], i["req"]))
+            tgt = key.get((i["kind"], i["M"], i["req"]))
         if tgt is None:
             heads.append((i, []))
             tgt = i.get("id")
             if i.get("M") and i.get("req"):
-                key[(i["M"], i["req"])] = tgt
+                key[(i["kind"], i["M"], i["req"])] = tgt
         else:
             next(h for h in heads if h[0].get("id") == tgt)[1].append(i)
         home[i.get("id")] = tgt

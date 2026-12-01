@@ -859,19 +859,19 @@ SAME = re.compile(r"\bsame (?:choice |decision |question )?as ((?:[a-z]+-)+\d+)"
 
 
 def fold(its):
-    """Display only: [(head, [folded...])] over the open items, in order. An item folds under an earlier one that names the same (M, req) or that its text names (`same as <id>`, `same choice as <id>`).
+    """Display only: [(head, [folded...])] over the open items, in order. An item folds under an earlier one that names the same (kind, M, req) (a security item never folds under a requirement: answering one must not close the other) or that its text names (`same as <id>`, `same choice as <id>`).
     The ledger keeps every item; `resolve` of a head resolves the ones folded under it."""
     heads, home, key = [], {}, {}
     for i in its:
         ref = SAME.search(i.get("what") or "")
         tgt = home.get(ref.group(1)) if ref else None
         if tgt is None and i.get("M") and i.get("req"):
-            tgt = key.get((i["M"], i["req"]))
+            tgt = key.get((i["kind"], i["M"], i["req"]))
         if tgt is None:
             heads.append((i, []))
             tgt = i["id"]
             if i.get("M") and i.get("req"):
-                key[(i["M"], i["req"])] = tgt
+                key[(i["kind"], i["M"], i["req"])] = tgt
         else:
             next(h for h in heads if h[0]["id"] == tgt)[1].append(i)
         home[i["id"]] = tgt
