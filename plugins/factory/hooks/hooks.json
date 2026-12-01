@@ -13,7 +13,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Read|Grep|Glob|Bash|Edit|Write|NotebookEdit|Agent|Task",
+        "matcher": "Read|Grep|Glob|Bash|Edit|Write|NotebookEdit|Agent|Task|AskUserQuestion",
         "hooks": [
           {
             "type": "command",

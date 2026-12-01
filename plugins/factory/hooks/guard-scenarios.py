@@ -8,7 +8,9 @@
 3. It denies a Bash command that switches test parallelism off (--runInBand, -j1, --maxWorkers=1, --fileParallelism=false ...) in a factory run.
 4. It denies a Bash command that matches a production pattern in a factory run (check-plan.py's PROD_PATTERNS plus the plan's `production.patterns`): a production act is an owner action, never part of a run.
    The message names the `task-step.py open --kind owner-action` command that records it.
-5. It does not rewrite Bash commands: an allow decision would skip the owner's permission rules. task-step.py runs setup and checks under `.factory/scrub.sh` itself.
+5. It denies AskUserQuestion while a /goal run is active (the last user slash command in the transcript is `/goal` with args other than clear/stop/off/cancel) in a repo with .factory/:
+   a goal run never asks the owner. Fails open when the transcript is unreadable.
+6. It does not rewrite Bash commands: an allow decision would skip the owner's permission rules. task-step.py runs setup and checks under `.factory/scrub.sh` itself.
 Every deny message ends with a `NEXT:` line. Fails closed: a crash or a non-object input is denied when the text names the folder; only unreadable JSON passes.
 shortcut: matches the path as text (with ~, $HOME, // and /./ expanded), so a command that assembles the path at
 runtime gets through; upgrade to an OS-level read restriction if a builder is ever seen doing that.
@@ -47,6 +49,35 @@ SERIAL = re.compile(r"(?<![\w-])(?:--no-file-parallelism|--fileParallelism(?:=|\
 FALLBACK_PROD = [r"--prod(?:uction)?\b", r"\bterraform\s+apply\b", r"\bkubectl\s+apply\b", r"\bgcloud\s+run\s+deploy\b"]
 # recording the owner action must not trip the deny; installing dependencies without dev ones is a build step, not a deploy
 PROD_EXEMPT = re.compile(r"^\s*(?:python3?\s+)?\S*task-step\.py\s+open\b|^\s*(?:npm|yarn|pnpm|bun)\s+(?:install|i|ci|add)\b")
+
+
+ASK_DENY = out("a /goal run never asks the owner: take the recommended option when it is reversible and inside the approved scope and record it, otherwise open an item and go on (it lands in the final PARKED list)",
+               "OPEN python3 .factory/task-step.py open changes/<slug>/plan.md --kind <kind> --what \"<the question>\" --options \"<A>|<B>\"")
+SLASH = re.compile(r"<command-name>/([^<\s]+)</command-name>(?:.*?<command-args>(.*?)</command-args>)?", re.S)
+
+
+def goal_active(path):
+    """True when the last user slash command of the main session is /goal with args other than clear/stop/off/cancel; False on any read problem (fail open)."""
+    last = None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if "command-name>" not in line:
+                    continue
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(e, dict) or e.get("type") != "user" or e.get("isSidechain"):
+                    continue
+                c = (e.get("message") or {}).get("content")
+                text = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c or [] if isinstance(b, dict))
+                m = SLASH.search(text)
+                if m:
+                    last = (m.group(1), (m.group(2) or "").strip())
+    except (OSError, TypeError, AttributeError):
+        return False
+    return bool(last) and last[0] == "goal" and last[1].lower() not in ("", "clear", "stop", "off", "cancel")
 
 
 def git(cwd, *args):
@@ -182,6 +213,10 @@ def prod_deny(hit):
 
 def guard(event):
     ti = event.get("tool_input")
+    if event.get("tool_name") == "AskUserQuestion":
+        top = toplevel(event)
+        ok = top and os.path.isdir(os.path.join(top, ".factory")) and event.get("transcript_path") and goal_active(event["transcript_path"])
+        return ASK_DENY if ok else None
     run = factory_run(event) if event.get("tool_name") in ("Agent", "Task", "Bash") else False
     if event.get("tool_name") in ("Agent", "Task") and isinstance(ti, dict) and run:
         bg = ti.get("run_in_background")
