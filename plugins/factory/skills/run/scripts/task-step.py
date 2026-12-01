@@ -2424,6 +2424,20 @@ def conflict_union(path):
     Path(path).write_text("".join(ln for ln in text.splitlines(True) if not re.match(r"^(<{7}|={7}|>{7})", ln)))
 
 
+def take_run_files(path, conflicted, plan_arg):
+    """Settle a merge conflict that is only the run's own files: `.factory/*` takes the incoming copy (the integration tip's or the milestone head's, never a second version of the scripts)
+    and plan.md keeps both sides of its progress log. True when nothing else conflicted and the merge can be committed."""
+    if not conflicted or not all(f == plan_arg or f.startswith(".factory/") for f in conflicted):
+        return False
+    for f in conflicted:
+        if f == plan_arg:
+            conflict_union(Path(path) / f)
+        elif git(path, "checkout", "--theirs", "--", f).returncode:  # deleted on their side: it is gone
+            git(path, "rm", "-q", "--", f)
+        git(path, "add", "--", f)
+    return True
+
+
 def cmd_refresh(c):
     """Merge the milestone head into every active task branch, so a DECIDED revision reaches them before their next check."""
     gaps = [p.name[len(c.change) + 1:] for p in (c.root / ".worktrees").glob(f"{c.change}-{c.ms}-gap*")]
@@ -2436,9 +2450,7 @@ def cmd_refresh(c):
         r = git(wt, "merge", "--no-edit", c.branch)
         if r.returncode:
             conflicted = (out(wt, "diff", "--name-only", "--diff-filter=U") or "").splitlines()
-            if conflicted and set(conflicted) <= {c.plan_arg}:
-                conflict_union(wt / c.plan_arg)
-                git(wt, "add", c.plan_arg)
+            if take_run_files(wt, conflicted, c.plan_arg):
                 if git(wt, "-c", "user.name=factory", "-c", "user.email=factory@localhost", "commit", "--no-edit").returncode == 0:
                     names.append(t)
                     continue
@@ -2464,9 +2476,7 @@ def cmd_update(c):
     r = git(c.repo, *ident, "merge", "--no-edit", tip)
     if r.returncode:
         conflicted = (out(c.repo, "diff", "--name-only", "--diff-filter=U") or "").splitlines()
-        if conflicted and set(conflicted) <= {c.plan_arg}:
-            conflict_union(c.repo / c.plan_arg)
-            git(c.repo, "add", c.plan_arg)
+        if take_run_files(c.repo, conflicted, c.plan_arg):
             r = git(c.repo, *ident, "commit", "--no-edit")
         if r.returncode:
             git(c.repo, "merge", "--abort")

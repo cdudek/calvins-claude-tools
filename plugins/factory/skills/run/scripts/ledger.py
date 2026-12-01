@@ -79,11 +79,11 @@ def add(repo, slug, rec):
 
 
 def code_sha(repo, rev):
-    """The tree of `rev` without plan.md, changes/ and specs/ (the delta is applied there after verification): the key evidence is stored under, so log-only commits keep it valid. None if rev is unknown."""
+    """The tree of `rev` without plan.md, changes/, specs/ and .factory/ (the delta is applied there after verification, and the run's own scripts are refreshed by the session hook, so neither is the code under test): the key evidence is stored under, so log-only and script-refresh commits keep it valid. test-integrity still guards .factory/. None if rev is unknown."""
     p = run(repo, "ls-tree", rev)
     if p.returncode:
         return None
-    keep = [ln for ln in p.stdout.splitlines() if ln.split("\t", 1)[-1] not in ("changes", "plan.md", "specs")]
+    keep = [ln for ln in p.stdout.splitlines() if ln.split("\t", 1)[-1] not in ("changes", "plan.md", "specs", ".factory")]
     return run(repo, "mktree", input="\n".join(keep) + "\n").stdout.strip() or None
 
 

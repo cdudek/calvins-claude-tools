@@ -1849,7 +1849,12 @@ def stale_repo(tmp_path, m1_edit, m2_edit):
     repo, sha = carry_repo(tmp_path)
     git(repo, "branch", f"milestone/{SLUG}-M2", "main")  # M2 was cut before M1 was integrated
     one_task(repo, sha)
-    if m1_edit:
+    if isinstance(m1_edit, tuple):  # (path, text): a file committed on M1's branch
+        (repo / m1_edit[0]).parent.mkdir(parents=True, exist_ok=True)
+        (repo / m1_edit[0]).write_text(m1_edit[1])
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "m1 file")
+    elif m1_edit:
         add_log(repo, m1_edit)
     ok(repo, sha, "nochange", "T2")
     ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
@@ -1917,6 +1922,32 @@ def test_update_keeps_both_sides_of_a_progress_log_conflict(tmp_path):
     text = (repo / P).read_text()
     assert code == 0 and "<<<<<<<" not in text and "m1 log line" in text and "m2 log line" in text, out
     assert git(repo, "status", "--porcelain") == ""
+
+
+def test_update_takes_the_integration_tips_copy_of_the_runs_own_scripts_and_keeps_the_log(tmp_path):
+    """Each milestone branch commits its own `chore(factory): refresh scripts`, so two branches differ in .factory/*: a merge of the tip must take the tip's copy, never cost a round."""
+    repo, sha = stale_repo(tmp_path, (".factory/ledger.py", "# tip copy\n"), None)
+    git(repo, "switch", "-q", f"milestone/{SLUG}-M2")
+    (repo / ".factory").mkdir(exist_ok=True)
+    (repo / ".factory/ledger.py").write_text("# m2 copy\n")
+    (repo / ".factory/kickoff.md").write_text("m2 only\n")
+    add_log(repo, "- m2 log line")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "chore(factory): refresh scripts")
+    code, out = update(repo, sha)
+    assert code == 0 and "UPDATE OK" in out, out
+    assert (repo / ".factory/ledger.py").read_text() == "# tip copy\n" and "m2 log line" in (repo / P).read_text()
+    assert git(repo, "status", "--porcelain") == "" and not (repo / ".git/MERGE_HEAD").exists()
+
+
+def test_a_script_refresh_does_not_change_the_code_sha(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    a = TS.ledger.code_sha(repo, "HEAD")
+    (repo / ".factory").mkdir()
+    (repo / ".factory/task-step.py").write_text("# newer\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "chore(factory): refresh scripts")
+    assert TS.ledger.code_sha(repo, "HEAD") == a
 
 
 def test_update_undoes_a_conflict_in_code_and_opens_a_builder_item_that_holds_the_milestone(tmp_path):
