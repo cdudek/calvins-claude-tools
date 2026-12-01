@@ -11,7 +11,7 @@
 - Read only (GET), bound to `127.0.0.1`, Host header checked, refreshes every 15 seconds. A macOS notification fires once for each new needs item (keyed by project, change, kind and milestone).
 
 ## Log lines the board reads
-The ledger is read first: `git show refs/factory/<slug>/ledger:ledger.jsonl`, written only by `task-step.py`. Every open item is a need whose `kind` is the item's kind (`requirement`, `security`, `suite`, `credential`, `paid`, `billing`, `owner-action`, `plan-next`, `spec`, `spec-conflict`, `release`, `verify`, `ci`, `builder`, `setup`, `ux`, `other`), with its plain text and options, and the command `/factory:run <slug>`; `lastEndState` is `PARKED` when items are open and nothing is building, `SHIPPED` after a release merge or final handoff. For a change with a ledger the log lines below that the ledger replaces (`PARKED`, `CARRIED`, `RESOLVED`, a BLOCKED or HOLD state) are ignored. A change without a ledger (an older run) keeps being read from the progress log, one line per format, each once:
+The ledger is read first: `git show refs/factory/<slug>/ledger:ledger.jsonl`, written only by `task-step.py`. Every open item is a need whose `kind` is the item's kind (`requirement`, `security`, `suite`, `credential`, `paid`, `billing`, `owner-action`, `plan-next`, `spec`, `spec-conflict`, `release`, `verify`, `ci`, `builder`, `setup`, `ux`, `other`), with its plain text and options, and the command `/factory:run <slug>`. Only owner-class items are needs (an item that waits for a producer's merge, a `wait`, and a run-class item whose retry budget is not spent are counts, `waitCount` and `runCount` on the card), and owner items that name the same milestone and requirement, or say "same as <id>", are folded into one need (the same fold `task-step.py done` prints in its decision sheet); `lastEndState` is `PARKED` when items are open and nothing is building, `SHIPPED` after a release merge or final handoff. For a change with a ledger the log lines below that the ledger replaces (`PARKED`, `CARRIED`, `RESOLVED`, a BLOCKED or HOLD state) are ignored. A change without a ledger (an older run) keeps being read from the progress log, one line per format, each once:
 ```
 QUESTION <M> <id>: <text>            owner question raised in the run; id q1, q2, ...
 ANSWERED <M> <id>: <answer>          closes that question
@@ -48,6 +48,7 @@ It copies both scripts to `~/.factory/bin/`, writes `~/Library/LaunchAgents/dev.
    "needs": need | null,  "needsAll": [need],
    "questions": [{"id", "milestone", "text", "source": "log"|"delta.md", "open", "at"}],
    "failures": [{"milestone", "text", "sha", "at", "kind": "verify"|"error", "reqs"}],
+   "waitCount": n, "runCount": n,
    "run": {"state": "running"|"stopped"|"idle", "lastActivity", "lastEndState": "SHIPPED"|"PARKED"|"INCOMPLETE"|"HOLD"|"BLOCKED"|null, "worktree", "logLines": [str]},
    "prs": [{"number", "url", "title", "state"}] }]}]}
 need = {"kind", "text", "cmd", "where", "since", "milestone"}

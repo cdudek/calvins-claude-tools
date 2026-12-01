@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: test-integrity.sh <repo-or-worktree> <base-ref> [plan.md [--task <id> | --milestone <id>] [--approved <sha> [--owner <sha>]] [--pin <sha>] [--target <sha>] [--checked <sha>[,<sha>...]] [--carried <task>[,<task>...]]]
+# Usage: test-integrity.sh <repo-or-worktree> <base-ref> [plan.md [--task <id> | --milestone <id>] [--approved <sha> [--owner <sha>]] [--pin <sha>] [--target <sha>] [--checked <sha>[,<sha>...]] [--carried <task>[,<task>...]] [--grants <path>[,<path>...]]]
 # Compares <base-ref>...HEAD of <repo-or-worktree>. Prints one `INTEGRITY FAIL <reason>` per
 # violation (exit 1) or `INTEGRITY OK` (exit 0). plan.md is a path inside the repo, relative to its root
 # (changes/<slug>/plan.md) or an absolute path in any worktree of it, read at --approved when given
@@ -27,14 +27,14 @@
 # cover those. A review of this script judges it against this model (references/review-policy.md, "Reviewing a check").
 set -euo pipefail
 
-U="usage: test-integrity.sh <repo-or-worktree> <base-ref> [plan.md [--task <id> | --milestone <id>] [--approved <sha> [--owner <sha>]] [--pin <sha>] [--target <sha>] [--checked <sha>[,<sha>...]] [--carried <task>[,<task>...]]]"
+U="usage: test-integrity.sh <repo-or-worktree> <base-ref> [plan.md [--task <id> | --milestone <id>] [--approved <sha> [--owner <sha>]] [--pin <sha>] [--target <sha>] [--checked <sha>[,<sha>...]] [--carried <task>[,<task>...]] [--grants <path>[,<path>...]]]"
 usage() { echo "$U" >&2; echo "NEXT: FIX run it again with the arguments its header lists" >&2; exit 2; }
 [ "$#" -ge 2 ] || usage
 repo="${1:?$U}"
 base="${2:?$U}"
 plan="${3:-}"
 if [ "$#" -ge 3 ]; then shift 3; else shift "$#"; fi
-task="" ms="" approved="" owner="" pin="" target="" checked="" carried=""
+task="" ms="" approved="" owner="" pin="" target="" checked="" carried="" grants=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --task) task="${2:?$U}" ;;
@@ -45,6 +45,7 @@ while [ "$#" -gt 0 ]; do
     --target) target="${2:?$U}" ;;
     --checked) checked="${2:?$U}" ;;
     --carried) carried="${2:?$U}" ;;
+    --grants) grants="${2:?$U}" ;;
     *) usage ;;
   esac
   shift 2
@@ -76,7 +77,8 @@ trig="" tchg="" allow="" files="" ofiles="" integ="" pbase="" slug="" last=0 pla
 if [ -n "$plan" ]; then
   out=$(python3 -c '
 import fnmatch, json, os, re, subprocess, sys
-plan, repo, approved, task, ms, here, owner, carried = sys.argv[1:9]
+plan, repo, approved, task, ms, here, owner, carried, grants = sys.argv[1:10]
+grants = set(filter(None, grants.split(",")))  # exact paths the run granted the milestone (ledger `widen`), honoured next to mayTouch; the round caps below are untouched
 carried = set(filter(None, carried.split(",")))  # tasks a carry placed in --milestone from another milestone: their files count for it
 def git(*a): return subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True, check=True).stdout
 top = os.path.realpath(git("rev-parse", "--show-toplevel").strip())
@@ -129,7 +131,7 @@ if gap:
     cf = [f for m in mss if m.get("id") in src for t in m.get("tasks", []) for f in t.get("files", [])]
     def ok(f):
         fs = f.split("/")
-        return f in cf or any(g.endswith("/") and f.startswith(g) for g in cf) or any(static(g) and ((g.endswith("/") and f.startswith(g)) or (not g.endswith("/") and len(g.split("/")) == len(fs)
+        return f in cf or f in grants or any(g.endswith("/") and f.startswith(g) for g in cf) or any(static(g) and ((g.endswith("/") and f.startswith(g)) or (not g.endswith("/") and len(g.split("/")) == len(fs)
                    and all(fnmatch.fnmatchcase(a, b) for a, b in zip(fs, g.split("/"))))) for g in may)
     if sorted(r for r, _, _ in rounds) != list(range(1, len(rounds) + 1)): print("ERR\tgap rounds for " + gap + " must be numbered 1..n, each round once")
     # a round past gapRounds is self-granted by the coordinator, up to the ceiling of 5, and needs its `DECIDED <M> gap-round-<n>:` line in the same log
@@ -152,7 +154,7 @@ for t in sel:
     for a in t.get("allowTestEdits", []): print("ALLOW\t" + a)
     # testChanges (a listed rename or removal) come from the plan at --approved only, never HEAD or the working file, and only for a file the task may edit
     for e in (t.get("testChanges", []) if approved and isinstance(t.get("testChanges", []), list) else []):
-        if isinstance(e, dict) and e.get("file") in t.get("allowTestEdits", []): print("TCHG\t" + json.dumps(e))' "$plan" "$repo" "$approved" "$task" "$ms" "$(dirname "$0")" "$owner" "$carried") || { say "cannot read plan $plan"; exit 1; }
+        if isinstance(e, dict) and e.get("file") in t.get("allowTestEdits", []): print("TCHG\t" + json.dumps(e))' "$plan" "$repo" "$approved" "$task" "$ms" "$(dirname "$0")" "$owner" "$carried" "$grants") || { say "cannot read plan $plan"; exit 1; }
   while IFS=$'\t' read -r k v; do
     case "$k" in
       PLANFILE) planfile="$v" ;; BASE) pbase="$v" ;; INTEG) integ="$v" ;; SLUG) slug="$v" ;; LAST) last=1 ;;

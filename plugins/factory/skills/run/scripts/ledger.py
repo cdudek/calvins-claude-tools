@@ -14,7 +14,7 @@ import time
 ZERO = "0" * 40
 FILE = "ledger.jsonl"
 ENV = {"GIT_AUTHOR_NAME": "factory", "GIT_AUTHOR_EMAIL": "factory@localhost", "GIT_COMMITTER_NAME": "factory", "GIT_COMMITTER_EMAIL": "factory@localhost"}
-TYPES = {"verify", "checkpoint", "attempt", "open", "resolve", "decide", "accepted", "dropped", "nochange", "merged", "handoff", "launch", "imported", "gate", "retry", "carry", "escalate"}
+TYPES = {"verify", "checkpoint", "attempt", "open", "resolve", "decide", "widen", "accepted", "dropped", "nochange", "merged", "handoff", "launch", "imported", "gate", "retry", "carry", "escalate"}
 
 
 def ref(slug):

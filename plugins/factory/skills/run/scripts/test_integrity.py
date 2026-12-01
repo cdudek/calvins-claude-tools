@@ -1350,3 +1350,15 @@ def test_a_factory_file_set_to_a_manifest_hash_passes_and_any_other_edit_fails(t
             os.environ.pop("HOME", None)
         else:
             os.environ["HOME"] = old
+
+
+def test_grants_extend_may_touch_in_the_gap_lane_but_never_the_round_cap(tmp_path):
+    edits = {"src/api/list.ts": "x\n", "src/secret.ts": "x\n"}
+    repo = gap_repo(tmp_path, "GAP-FIX M1 files=src/api/list.ts,src/secret.ts", edits=edits)
+    assert ms_run(repo, "--grants", "src/secret.ts")[0] == 0  # a granted exact path counts like a mayTouch match
+    code, out = ms_run(repo, "--grants", "src/other.ts")
+    assert code == 1 and "outside milestone M1: src/secret.ts" in out
+    over = ("GAP-FIX M1 round=1 files=src/secret.ts", "GAP-FIX M1 round=2 files=src/api/b.ts", "GAP-FIX M1 round=3 files=src/api/c.ts", "GAP-FIX M1 round=4 files=src/api/d.ts")
+    repo = gap_repo(tmp_path / "cap", *over, edits={**edits, "src/api/b.ts": "x\n", "src/api/c.ts": "x\n", "src/api/d.ts": "x\n"})
+    code, out = ms_run(repo, "--grants", "src/secret.ts")
+    assert code == 1 and "more than 3 gap rounds for M1" in out

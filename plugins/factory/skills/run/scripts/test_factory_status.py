@@ -418,6 +418,17 @@ def test_open_ledger_items_are_needs_by_kind_and_resolved_ones_are_not(tmp_path,
     assert card["run"]["lastEndState"] == "PARKED"
 
 
+def test_needs_you_lists_only_folded_owner_items_and_waits_and_run_items_are_counts(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path, log=f"approved: {SHA}\n")
+    _ledger(repo, {"t": "open", "id": "requirement-1", "kind": "requirement", "M": "M1", "req": "req-1", "options": ["a", "b"], "what": "which one?"},
+            {"t": "open", "id": "requirement-2", "kind": "requirement", "M": "M1", "req": "req-1", "options": ["a", "b"], "what": "same choice as requirement-1"},
+            {"t": "open", "id": "wait-3", "kind": "wait", "T": "T2", "until": "T1", "options": ["x"], "what": "T2 waits for T1"},
+            {"t": "open", "id": "builder-4", "kind": "builder", "M": "M1", "options": ["x"], "what": "retries spent"})
+    card, _ = card_of(tmp_path, monkeypatch, repo)
+    assert [n["kind"] for n in card["needsAll"]] == ["requirement"] and "which one?" in card["needsAll"][0]["text"]
+    assert card["waitCount"] == 1 and card["runCount"] == 1 and {i["id"]: i["class"] for i in card["items"]}["wait-3"] == "wait"
+
+
 def test_without_a_ledger_the_log_lines_still_drive_the_needs(tmp_path, monkeypatch):
     repo = make_repo(tmp_path, log=f"approved: {SHA}\n### 2026-11-28 M1\nPARKED M1: old log line. Options: 1 a 2 b\n")
     card, _ = card_of(tmp_path, monkeypatch, repo)

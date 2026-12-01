@@ -326,7 +326,7 @@ def _after_block(text):
 def _blank(slug):
     return {"slug": slug, "title": slug, "column": "backlog", "stage": "intent", "approved": False, "approvedSha": None, "approvedAt": None,
             "integration": None, "doneAt": None, "outcomes": [], "requirementCount": 0, "milestones": [], "current": None,
-            "needs": None, "needsAll": [], "items": [], "questions": [], "failures": [],
+            "needs": None, "needsAll": [], "items": [], "waitCount": 0, "runCount": 0, "questions": [], "failures": [],
             "run": {"state": "idle", "lastActivity": None, "lastEndState": None, "worktree": None, "logLines": []}, "prs": []}
 
 
@@ -384,7 +384,42 @@ def ledger_items(recs):
             for i in list(found.values()):
                 if r.get("id") == i["id"] or (r.get("key") and r["key"] == f"{i.get('M')}:{i.get('rule')}"):
                     found.pop(i["id"], None)
+        elif r["t"] == "escalate" and r.get("id") in found:  # a run-class item the run gave up on: only the owner clears it now
+            found[r["id"]] = {**found[r["id"]], "escalated": True}
     return list(found.values())
+
+
+RUN_KINDS = ("builder", "setup", "ux", "suite", "conflict", "flaky")  # copied from task-step.py: this file runs from ~/.factory/bin
+NEEDS = re.compile(r"\bNeeds?:\s*([^\n]*)", re.I)
+SAME = re.compile(r"\bsame (?:choice |decision |question )?as ((?:[a-z]+-)+\d+)", re.I)
+
+
+def item_class(i, plan_ids):
+    """`wait` (a producer's merge clears it), `run` (the run's own retry budget is spent) or `owner`: the same rule as task-step.py's item_class."""
+    if i.get("kind") == "wait" or (i.get("kind") in ("requirement", "other") and i.get("T") and not i.get("req") and not i.get("retry")
+                                   and (clause := NEEDS.search(i.get("what") or "")) and (ids := re.findall(r"\b(?:T\d+|M\d+[a-z]?)\b", clause.group(1)))
+                                   and all(x in plan_ids for x in ids) and [x for x in ids if x not in (i["T"], i.get("M"))]):
+        return "wait"
+    return "run" if i.get("kind") in RUN_KINDS and not i.get("escalated") else "owner"
+
+
+def fold(its):
+    """[(head, [folded])]: an item folds under an earlier one with the same (M, req) or that its text names (`same as <id>`); same fold as task-step.py."""
+    heads, home, key = [], {}, {}
+    for i in its:
+        ref = SAME.search(i.get("what") or "")
+        tgt = home.get(ref.group(1)) if ref else None
+        if tgt is None and i.get("M") and i.get("req"):
+            tgt = key.get((i["kind"], i["M"], i["req"]))
+        if tgt is None:
+            heads.append((i, []))
+            tgt = i.get("id")
+            if i.get("M") and i.get("req"):
+                key[(i["kind"], i["M"], i["req"])] = tgt
+        else:
+            next(h for h in heads if h[0].get("id") == tgt)[1].append(i)
+        home[i.get("id")] = tgt
+    return heads
 
 
 def _need(kind, text, cmd, where, since=None, milestone=None):
@@ -587,13 +622,17 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
         card["doneAt"] = next((at for _, st, _, at in reversed(events) if st in DONE), None)
     shipped = {r["id"] for r in rows if r["state"] in DONE}
     _questions(card, delta_qs, recs["questions"], recs["answered"], {r["id"]: r["state"] for r in rows}, shipped, run_cmd, f"Answer it in a new Claude session in {repo.name}.", needs)
-    if (litems or (recs["parked"] and not lrecs)) and card["column"] != "building":
+    pids = {x for mm in mss for x in [mm["id"]] + [t.get("id") for t in mm.get("tasks", []) if isinstance(t, dict)]}
+    classes = {i.get("id"): item_class(i, pids) for i in litems}
+    owner_items = [h for h, _ in fold([i for i in litems if classes[i.get("id")] == "owner"])]  # only the owner's questions, folded: waits and run items are counts
+    card["waitCount"], card["runCount"] = sum(1 for v in classes.values() if v == "wait"), sum(1 for v in classes.values() if v == "run")
+    if (owner_items or (recs["parked"] and not lrecs)) and card["column"] != "building":
         card["column"] = "needs-you"
-    for i in litems:  # one need per open item, by kind: the run went on without it
+    for i in owner_items:  # one need per folded owner item, by kind: the run went on without it
         opts = " | ".join(i.get("options", []))
         needs.append(_need(i.get("kind") if isinstance(i.get("kind"), str) else "other", f"{i.get('what') or i.get('id')}" + (f" Options: {opts}." if opts else ""), run_cmd,
                            f"{in_repo} Answer it; the next run turns the answer into a revision.", i.get("ts"), i.get("M") if i.get("M") in ids else None))
-    card["items"] = [{"id": i.get("id"), "kind": i.get("kind"), "milestone": i.get("M"), "what": i.get("what"), "options": i.get("options", [])} for i in litems]
+    card["items"] = [{"id": i.get("id"), "kind": i.get("kind"), "milestone": i.get("M"), "what": i.get("what"), "options": i.get("options", []), "class": classes[i.get("id")]} for i in litems]
     for x in [] if lrecs else recs["parked"]:
         needs.append(_need("parked", f"{x['milestone']} is parked: {x['text']}", run_cmd, f"{in_repo} Pick an option, the rest of the run is done.", x["at"], x["milestone"]))
     for x in [] if lrecs else recs["carried"]:

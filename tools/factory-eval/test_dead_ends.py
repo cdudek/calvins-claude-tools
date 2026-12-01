@@ -303,4 +303,4 @@ def test_nothing_runnable_ends_parked_with_the_items_listed(tmp_path):
     rpt.write_text(f"Tested revision: {head}\nreq-1 | e | o | PASS | c\nreq-2 | e | o | PASS | c\nVERDICT: PASS\n")
     assert step(repo, sha, "verify", "--report", str(rpt.relative_to(repo)), ms="M1")[0] == 0
     code, out = step(repo, sha, "done")
-    assert code == 0 and "DONE PARKED" in out and "ITEM owner-action" in out and "ITEM credential" in out
+    assert code == 0 and "DONE PARKED" in out and "RELEASE owner-action" in out and "DECISION 1 (credential-" in out

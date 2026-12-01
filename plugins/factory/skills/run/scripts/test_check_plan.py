@@ -95,6 +95,15 @@ def test_shared_file(tmp_path):
     assert code == 1 and "both own a.tsx" in out
 
 
+def test_a_file_listed_by_tasks_of_two_milestones_needs_a_needs_path(tmp_path):
+    def shared(p, later_needs):
+        p["milestones"][1]["tasks"].append({"id": "T9", "covers": ["req-2"], "files": ["a.tsx"], "check": "npm test", "needs": later_needs})
+    code, out = run(tmp_path, mutated(lambda p: shared(p, [])))
+    assert code == 1 and "M2/T9 and M1/T1 both list a.tsx and T9 does not need T1 (transitively)" in out
+    code, out = run(tmp_path / "b", mutated(lambda p: shared(p, ["T1"])))  # a direct needs path
+    assert code == 0, out
+
+
 def test_uncovered_requirement(tmp_path):
     code, out = run(tmp_path, mutated(lambda p: p["requirements"].append("req-3")))
     assert code == 1 and "requirement req-3 is covered by no milestone" in out
