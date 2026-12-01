@@ -541,6 +541,10 @@ def main():
         plan = check_plan.load(path)
         root = main_root(path.parent)
     except (OSError, ValueError, subprocess.CalledProcessError) as e:
+        if not path.exists() and (there := check_plan.plan_elsewhere(path)):
+            print(f"BRIEF FAIL the plan is on {there[0]}")
+            print(f"NEXT: FIX run /factory:run {path.parent.name} from {there[1] or 'a worktree of ' + there[0]}")
+            return 1
         print(f"BRIEF FAIL {e}")
         print("NEXT: FIX run it from a checkout that holds the plan, with a plan path that exists and a valid json block")
         return 1

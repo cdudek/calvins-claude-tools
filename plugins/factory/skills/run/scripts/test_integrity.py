@@ -423,6 +423,19 @@ def test_milestone_accepts_approved_content_and_rejects_later_edits(tmp_path):
     assert code == 1 and "delta changed: changes/2026-11-24-x/delta.md" in out, out
 
 
+def test_milestone_accepts_an_appended_delta_addendum_but_not_an_edited_line(tmp_path):
+    repo = plan_repo(tmp_path)
+    approved = head(repo)
+    delta = (repo / "changes/2026-11-24-x/delta.md").read_text()
+    add = delta + "\n## Addenda (decided during the run)\n- addendum-1 (req-1): an empty list shows the empty state.\n"
+    commit(repo, {"changes/2026-11-24-x/delta.md": add})
+    code, out = run(repo, "main", str(repo / PLAN_PATH), "--milestone", "M1", "--approved", approved)
+    assert code == 0 and out.strip() == "INTEGRITY OK", out
+    commit(repo, {"changes/2026-11-24-x/delta.md": add.replace("req-1:", "req-1: weakened", 1)})
+    code, out = run(repo, "main", str(repo / PLAN_PATH), "--milestone", "M1", "--approved", approved)
+    assert code == 1 and "delta changed: changes/2026-11-24-x/delta.md" in out, out
+
+
 def test_milestone_without_approved_is_a_usage_error_not_a_skipped_plan_change(tmp_path):
     repo = plan_repo(tmp_path)
     commit(repo, {PLAN_PATH: plan_text(dict(PLAN, goalTurns=99))})  # a changed plan used to be skipped silently

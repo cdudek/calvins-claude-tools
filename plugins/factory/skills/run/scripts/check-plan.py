@@ -201,6 +201,48 @@ def at_sha(path, sha):
     return subprocess.run(["git", "-C", d, "show", ref], capture_output=True, text=True, check=True).stdout
 
 
+def plan_elsewhere(plan_path):
+    """When the plan file is missing here: (branch, worktree path or None) of the newest local branch that holds it (milestone branches first), else None."""
+    def git(*a):
+        return subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(plan_path)) if os.path.isdir(os.path.dirname(os.path.abspath(plan_path))) else ".", *a], capture_output=True, text=True)
+    top = git("rev-parse", "--show-toplevel").stdout.strip()
+    if not top:
+        return None
+    rel = os.path.relpath(os.path.abspath(plan_path), os.path.realpath(top))
+    trees = {}
+    cur = None
+    for ln in git("worktree", "list", "--porcelain").stdout.splitlines():
+        if ln.startswith("worktree "):
+            cur = ln[9:]
+        elif ln.startswith("branch refs/heads/") and cur:
+            trees[ln[18:]] = cur
+    found = []
+    for br in git("for-each-ref", "--format=%(refname:short)\t%(committerdate:unix)", "refs/heads").stdout.splitlines():
+        name, _, ts = br.partition("\t")
+        if git("cat-file", "-e", f"{name}:{rel}").returncode == 0:
+            found.append((name.startswith("milestone/"), int(ts or 0), name))
+    if not found:
+        return None
+    name = max(found)[2]
+    return name, trees.get(name)
+
+
+ADDENDA = re.compile(r"^## Addenda \(decided during the run\)[ \t]*$", re.M)
+
+
+def delta_same(then, now):
+    """delta.md may differ from the approved text only by addendum lines appended to the final `## Addenda (decided during the run)` section (clarifications the coordinator decided); every other line, and every earlier addendum, must be unchanged."""
+    if then == now:
+        return True
+    if then is None or now is None:
+        return False
+    cut = lambda t: (t[:m.start()], t[m.end():].splitlines()) if (m := ADDENDA.search(t)) else (t, None)  # noqa: E731
+    (hm, am), (hn, an) = cut(then), cut(now)
+    if am is None:  # the first addendum: the section is new, the text before it is the approved text (a blank line may separate them)
+        return an is not None and hm.rstrip("\n") == hn.rstrip("\n")
+    return an is not None and hm == hn and an[:len(am)] == am
+
+
 def approved_errs(plan_path, sha):
     """plan.md from its start through the json block, delta.md, intent.md and standing.md (when there is one) must equal the approved revision; only the text after the block may differ."""
     d = os.path.dirname(os.path.abspath(plan_path))
@@ -218,7 +260,7 @@ def approved_errs(plan_path, sha):
                 now = now[:block_match(now).end()] if now is not None else None
             except ValueError:
                 pass
-        if then != now:
+        if not (delta_same(then, now) if name == "delta.md" else then == now):
             errs.append(f"{name} changed since approved {sha}: owner approves a new revision")
     return errs
 
@@ -341,7 +383,8 @@ def owner_errs(plan_path, sha, owner):
         return [f"revision {sha} does not descend from the owner's approved {owner}"]
     errs = []
     for name in ("delta.md", "intent.md", "standing.md"):
-        if at_sha(os.path.join(d, name), owner) != at_sha(os.path.join(d, name), sha):
+        a, b = at_sha(os.path.join(d, name), owner), at_sha(os.path.join(d, name), sha)
+        if not (delta_same(a, b) if name == "delta.md" else a == b):
             errs.append(f"{name} changed between the owner's approved {owner} and revision {sha}: owner approves a new revision")
     then, now = at_sha(plan_path, owner), at_sha(plan_path, sha)
     if then is None or now is None:

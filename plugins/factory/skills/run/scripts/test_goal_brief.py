@@ -797,3 +797,18 @@ def test_an_approval_from_another_checkout_is_a_merge_not_a_new_owner_approval(t
     assert p.returncode == 1 and f"git merge --no-edit {new}" in p.stdout and "owner approves" not in p.stdout, p.stdout
     git(tmp_path, "merge", "-q", "--no-edit", new)
     assert "is not in this checkout" not in brief(plan, "--all", "--approved", new).stdout
+
+
+def test_missing_plan_names_the_branch_and_worktree_that_hold_it(tmp_path):
+    plan, sha = repo(tmp_path / "r", sub="changes/2026-12-01-x")
+    git(tmp_path / "r", "branch", "-M", "main")
+    wt = tmp_path / "r" / ".worktrees" / "milestone-2026-12-01-x-M1"
+    git(tmp_path / "r", "worktree", "add", "-q", "-b", "milestone/2026-12-01-x-M1", str(wt))
+    git(tmp_path / "r", "checkout", "-q", "--orphan", "bare")
+    git(tmp_path / "r", "rm", "-rq", "--cached", ".")
+    git(tmp_path / "r", "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "empty")
+    plan.unlink()
+    p = brief(plan, "M1", "--approved", sha)
+    assert p.returncode == 1
+    assert "BRIEF FAIL the plan is on milestone/2026-12-01-x-M1" in p.stdout
+    assert "NEXT: FIX run /factory:run 2026-12-01-x from " in p.stdout and "milestone-2026-12-01-x-M1" in p.stdout
