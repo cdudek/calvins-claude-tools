@@ -1497,15 +1497,13 @@ def test_drop_of_a_merge_already_reverted_by_hand_counts_as_dropped(tmp_path):
     assert TS.ledger.outcome(ledger_recs(repo), "M1", "T1") == "dropped"
 
 
-def test_a_conflicting_drop_is_bounded_by_the_conflict_budget_and_stops_being_asked_for(tmp_path):
+def test_a_conflicting_drop_spends_its_budget_at_once_and_stops_being_asked_for(tmp_path):
     repo, sha = shared_file_repo(tmp_path)
     ok(repo, sha, "verify", "--report", report(repo, [("req-1", "FAIL")]))
     pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--what", "fails")
     assert "DONE PENDING drop M1 T1" in pw(repo, sha, "done")[1]
     code, out = ok(repo, sha, "drop", "T1")
-    assert code == 1 and "conflicts" in out and "NEXT: FIX revert" in out, out
-    code, out = ok(repo, sha, "drop", "T1")
-    assert code == 1 and "NEXT: OPEN" in out, out
+    assert code == 1 and "conflicts" in out and "NEXT: OPEN" in out and "by hand" not in out, out
     assert [r["n"] for r in ledger_recs(repo) if r["t"] == "attempt" and r["kind"] == "conflict"] == [1, 2]
     assert "DONE PENDING drop M1 T1" not in pw(repo, sha, "done")[1]
 
