@@ -38,7 +38,7 @@ RUN node_modules/.bin/esbuild scripts/migrate.ts \
 
 # ── runtime-base: the public image includes BusyBox and npm; neither ships ──
 # latest: Node 26.13.0, verified 2026-11-08; public Chainguard tags do not pin a Node major.
-FROM cgr.dev/chainguard/node:latest@sha256:6a066f8decea77c67ef2772a78fad81df7a78a346d0b22a05fc9dac14537f2b0 AS runtime-base
+FROM cgr.dev/chainguard/node:latest@sha256:7433beeb774f19e8b435f7028d2ceac9866b66b1b19ca90c433f39c44a7f531f AS runtime-base
 USER 0
 # Use Node directly: the final runtime has no shell or package manager.
 RUN ["/usr/bin/node", "-e", "const fs = require('node:fs'); for (const name of fs.readdirSync('/bin')) { const path = '/bin/' + name; if (fs.lstatSync(path).isSymbolicLink() && fs.readlinkSync(path).includes('busybox')) fs.rmSync(path); } for (const path of ['/bin/busybox', '/usr/bin/npm', '/usr/bin/npx', '/usr/lib/node_modules/npm']) fs.rmSync(path, { recursive: true, force: true });"]
