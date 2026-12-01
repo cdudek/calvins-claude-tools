@@ -119,3 +119,10 @@ def test_a_launched_run_gets_the_new_scripts(tmp_path):
     subprocess.run(["git", "-C", str(r), "checkout", "-q", "-b", f"milestone/{slug}-M1"], check=True)
     _launch(r, slug)
     assert "check-plan.py" in sync.sync(r) and (r / ".factory/check-plan.py").read_text() != "old\n"  # a frozen run never received a fix
+
+
+def test_cli_from_the_skill_syncs_the_cwd_repo_without_stdin(tmp_path):
+    r = repo(tmp_path, {"changes/2026-11-24-x/plan.md": "# plan\n"})
+    p = subprocess.run([sys.executable, str(HOOK)], cwd=r, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    assert p.returncode == 0 and p.stdout.startswith("factory: updated .factory/")
+    assert (r / ".factory" / "task-step.py").read_bytes() == (PLUGIN / "skills/run/scripts/task-step.py").read_bytes()
