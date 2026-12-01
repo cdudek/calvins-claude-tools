@@ -14,6 +14,7 @@ Per-task steps (as before; --resume on target)
   gate   <plan> <M> [--suite S --side candidate|base | --poll]
                                         no flag: integrity, every suite (run or read from checkpoints), security, rule test, check-plan.
                                         --suite/--side: launch ONE suite on ONE side detached and return (exit 3); --poll: collect and judge
+                                        --round (a gap round only): integrity and the tests the round's changed files affect; no gate receipt, the full `gate` runs once before the merge
   status <plan> <M>                     print the recorded state
   review <plan> <M> PASS|FAIL <rule>    one security review round (state file + ledger)
   carried <plan> <M>                    the open 0.14.0 CARRIED lines
@@ -23,7 +24,8 @@ Ledger commands (the ledger is the git ref refs/factory/<slug>/ledger; only thes
   resolve <plan> <id> [--ref REF]       close an item; the evidence depends on its kind (an owner-action or billing item: `ownerDone` in the owner-approved plan)
   digest  <plan>                        print HOLDOUT-DIGEST <d>: the one digest of the hidden tests the verifier puts in its report
   items   <plan> [--M M] [--all] [--sheet]   list open items (all: resolved ones too); --sheet prints the decision sheet `done` prints when parked (DECISION 1.. with lettered options)
-  runnable <plan> [--scope M]           the tasks that can start now: `RUNNABLE <M> <T>` lines, else `RUNNABLE none`
+  runnable <plan> [--scope M]           the tasks that can start now: `RUNNABLE <M> <T>` lines, else `RUNNABLE none`; a milestone another live session holds is WAITING
+  lane    <plan>                        `LANE free` (no other session holds work), `LANE <M> ...` (the next milestone that needs nothing a live lane holds or an unmerged one) or `LANE none: <why>`
   done    <plan> [--scope M] [--ref REF]    SHIPPED | PARKED | CONTINUE | PENDING
   verify  <plan> <M> --report <file> [--ref REF]   parse the verifier's saved report into verify records
   decide  <plan> <M> --what W --why Y --revision <sha>
@@ -49,6 +51,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -505,6 +508,31 @@ def ms_merged(recs, ms):
     return any(r["t"] == "merged" and (r.get("M") == ms or r.get("kind") == "release") for r in recs)
 
 
+def session_id(c):
+    """Who holds a lease: FACTORY_SESSION, else the Claude Code session id, else this machine and checkout (a lane works from its own milestone worktree)."""
+    return os.environ.get("FACTORY_SESSION") or os.environ.get("CLAUDE_CODE_SESSION_ID") or f"{socket.gethostname()}:{c.repo}"
+
+
+def claim(c, key, minutes=30):
+    """Hold or renew the lease on key (a milestone id, or "integration"). None when it is mine, else the other live session's lease record."""
+    mine, rec = ledger.lease(c.repo, c.change, key, session_id(c), minutes)
+    return None if mine else rec
+
+
+def others(c, recs):
+    """{milestone: lease record} of unmerged milestones another live session holds."""
+    me, found = session_id(c), {}
+    for m in c.plan_ms():
+        h = ledger.holder(recs, m["id"])
+        if h and h["session"] != me and not ms_merged(recs, m["id"]):
+            found[m["id"]] = h
+    return found
+
+
+def held_text(h):
+    return f"held by session {h['session']} until {time.strftime('%H:%M:%SZ', time.gmtime(h['until']))}"
+
+
 def unit_merged(c, recs, p):
     """The producer's merge receipt exists: a milestone id is merged, or a task id is accepted in a merged milestone."""
     m = task_ms(c, p)
@@ -623,10 +651,11 @@ def task_blocked(c, recs, ms, t):
 def runnable(c, recs, scope=None):
     """([(M, T)] that can start now, [(M, T, why)] that cannot). A retry item runs as its target milestone's next gap round."""
     go, wait = [], []
+    away = others(c, recs)
     for m in c.plan_ms():
         if scope and m["id"] != scope:
             continue
-        why_ms = ready(c, recs, m["id"])
+        why_ms = (f"{m['id']} is {held_text(away[m['id']])}" if m["id"] in away else None) or ready(c, recs, m["id"])
         for t in m.get("tasks", []):
             if task_done(c, recs, m["id"], t["id"]):
                 continue
@@ -648,7 +677,7 @@ def runnable(c, recs, scope=None):
         gap = f"{tgt}-gap" if used == 0 else f"{tgt}-gap{used + 1}"
         if used >= RETRIES["gap"] or task_done(c, recs, tgt, gap):
             continue  # the rounds are spent (the item stays open), or the round is built and waits for its verification
-        why = prereq(c, recs, tgt) or next((f"retry {i['id']} waits for {tgt}'s own task {t['id']}" for t in milestone(c, tgt).get("tasks", [])
+        why = (f"{tgt} is {held_text(away[tgt])}" if tgt in away else None) or prereq(c, recs, tgt) or next((f"retry {i['id']} waits for {tgt}'s own task {t['id']}" for t in milestone(c, tgt).get("tasks", [])
                                               if not task_done(c, recs, tgt, t["id"]) and not task_blocked(c, recs, tgt, t["id"])), None)
         (wait.append((tgt, gap, why)) if why else go.append((tgt, gap)))
     return go, wait
@@ -1199,9 +1228,14 @@ def nearby_tests(wt, changed):
 def hand_back_cmds(c, wt):
     """The plan's `tests.related` (or, without it, `tests.unit` on the nearby tests) on the files the task changed, plus every trigger
     whose glob matches one of them; each command once. Returns (commands, mode)."""
-    tests = c.plan.get("tests") or {}
     base = out(wt, "merge-base", "HEAD", f"refs/heads/{c.branch}")
     changed = [f for f in (out(wt, "diff", "--name-only", f"{base}...HEAD") or "").splitlines() if f] if base else []
+    return affected_cmds(c, wt, changed)
+
+
+def affected_cmds(c, wt, changed):
+    """(commands, mode) for these changed files: the plan's `tests.related`, else `tests.unit` on the nearby tests, plus every matching trigger; each command once."""
+    tests = c.plan.get("tests") or {}
     cmds, mode = [], "triggers"
     if changed and tests.get("related"):
         cmds.append(tests["related"].replace("{files}", " ".join(shlex.quote(f) for f in changed)))
@@ -1428,13 +1462,13 @@ def rule_test_id(c):
     return next((t["id"] for t in milestone(c).get("tasks", []) if t.get("ruleTest") is True), None)
 
 
-def gate_suites(c, st, wait, launch):
+def gate_suites(c, st, wait, launch, suites=None):
     """Judge every suite of the plan: returns (bad, pending). Prints one line per suite. Every suite that regresses against the base shares one builder attempt for the round
     (a repair round is one gate on one set of checkpoints), and a poll of the same checkpoints never charges again."""
     bad = pending = 0
     base_fn = lambda: ensure_baseline(c, st["target"])  # noqa: E731
     results = []
-    for suite in (c.plan.get("tests") or {}).get("suites", []):
+    for suite in suites if suites is not None else (c.plan.get("tests") or {}).get("suites", []):
         results.append((suite, *check_one(c, suite["name"], suite_cmd(suite), c.repo, base_fn, "GATE", wait, launch)))
     red = [r[0]["name"] for r in results if r[1] == "fail"]
     charge = None
@@ -1466,7 +1500,20 @@ def gate_suites(c, st, wait, launch):
     return bad, pending
 
 
-def cmd_gate(c, poll=False):
+def round_suites(c):
+    """([{name, cmd}], why): the tests a gap round's changed files affect (`tests.related`, `tests.unit` on nearby tests, matching triggers), from the revision the verifier last saw to HEAD.
+    No commands and a reason when they cannot be known (no round, no verified revision, nothing but run files changed, no test command matches): the caller then runs the full suites."""
+    if not ledger.count(c.recs(), "gap", M=c.ms):
+        return [], f"{c.ms} has no gap round: `--round` is for the round that follows a verifier FAIL"
+    rev = next((r["revision"] for r in reversed(c.recs()) if r["t"] == "verify" and r.get("M") == c.ms and r.get("revision")), None)
+    if not rev or git(c.repo, "merge-base", "--is-ancestor", rev, "HEAD").returncode:
+        return [], "the revision the verifier saw is not under HEAD"
+    changed = [f for f in (out(c.repo, "diff", "--name-only", rev, "HEAD") or "").splitlines() if f and not f.startswith((".factory/", "changes/"))]
+    cmds, _ = affected_cmds(c, c.repo, changed) if changed else ([], "")
+    return ([{"name": x, "cmd": x} for x in cmds], "") if cmds else ([], "no test command of the plan matches the files the round changed")
+
+
+def cmd_gate(c, poll=False, rnd=False):
     st = c.state()
     if not c.target_ok(st.get("target")):
         return say("GATE", False, "no valid target SHA recorded (it must be on the integration tip and under HEAD): run `target` first", f"FIX {cmdline(c, 'target', c.ms)}")
@@ -1484,10 +1531,17 @@ def cmd_gate(c, poll=False):
     rt_out = ledger.outcome(c.recs(), c.ms, rule_test_id(c)) if rule_test_id(c) else None
     if (rt := rule_test_id(c)) and not (rt_out in ("accepted", "nochange") or (rt_out is None and (st["tasks"].get(rt, {}).get("empty") or f"{MERGE_PREFIX}{c.name(rt)}" in merged_names(c)))):  # a dropped rule test does not count, whatever git history says
         bad += say("GATE ruletest", False, f"the rule test {rt} is not merged: the guarded readers are not covered without it", f"FIX {cmdline(c, 'start', c.ms, rt)} and finish it")
-    sb, pending = gate_suites(c, st, wait=not poll, launch="once" if poll else True)
+    narrow, why = round_suites(c) if rnd else (None, "")
+    if rnd and not narrow:
+        print(f"GATE round: {why}; the full suites run")
+    sb, pending = gate_suites(c, st, wait=not poll, launch="once" if poll else True, suites=narrow or None)
     bad += sb
     if not pending and not poll or (poll and not any(job_state(d)[0] == "running" for d in (jobs_dir(c).iterdir() if jobs_dir(c).exists() else []))):
         drop_baseline(c)
+    if rnd and narrow:  # a gap round gate: integrity and the affected tests only. The receipt, the security rounds and the plan check belong to the final gate
+        if not bad and not pending:
+            print(f"GATE round OK {len(narrow)} affected command(s); the full suites run once at the final `gate`")
+        return 1 if bad else 3 if pending else 0
     if milestone(c).get("risky") or milestone(c).get("guards"):  # guarded data always gets the security review
         rs, cap = reviews(c), SECURITY_CEILING
         fails = sum(1 for *_, res, _ in rs if res == "FAIL")
@@ -1835,6 +1889,24 @@ def cmd_runnable(c, o):
     return 0
 
 
+def cmd_lane(c):
+    """The prep of `/factory:run` when a second session joins: the first milestone that can start now (no unmerged or held earlier milestone it needs, per `needs` and the plan's order) and that nobody holds."""
+    sync(c)
+    reconcile(c)
+    recs = c.recs(fresh=True)
+    away = others(c, recs)
+    if not away:
+        print("LANE free")
+        return 0
+    go, _ = runnable(c, recs)
+    pick = next((m for m, _t in go if m not in away), None)
+    if pick:
+        print(f"LANE {pick} independent of {', '.join(f'{m} ({held_text(h)})' for m, h in away.items())}")
+    else:
+        print(f"LANE none: {', '.join(f'{m} {held_text(h)}' for m, h in away.items())}; every other milestone needs it or an unmerged one")
+    return 0
+
+
 def spec_tree(c, rev):
     """The tree id of specs/ at rev (what the delta's applied patch leaves there), "" when there is none."""
     return out(c.repo, "rev-parse", "--verify", "--quiet", f"{rev}:specs") or ""
@@ -2133,6 +2205,11 @@ def cmd_done(c, o):
     last = c.plan_ms()[-1]["id"] if c.plan_ms() else None
     if scope and scope == last:
         scope = None  # the final milestone ends the run: the release and every run-wide condition count, a scoped SHIPPED is only for a milestone that is not the last
+    away = others(c, recs)
+    if scope and scope in away:
+        return say("DONE", False, f"{scope} is {held_text(away[scope])}", f"FIX another lane owns {scope}: run {cmdline(c, 'lane')} for a milestone that is free")
+    if scope:
+        claim(c, scope)  # a lane's own `done` renews its lease
     go, _ = runnable(c, recs, scope)
     its = [i for i in ledger.unresolved(recs) if not scope or i.get("M") == scope]
     if scope:
@@ -2153,10 +2230,10 @@ def cmd_done(c, o):
             c.add({"t": "resolve", "id": i["id"], "evidence": "every requirement of the plan is delivered"})
         its = [i for i in its if i["kind"] != "spec"]
     # every step that can still run, computed before the run may park: builds, integration or an intermediate release of a milestone that is ready, verification, drops
-    integ = [m_ for m_ in integratable(c, recs, holdout) if not scope or m_ == scope]
-    rels = [m_ for m_ in releasable(c, recs, holdout) if not scope or m_ == scope]
-    ver, drops = verifiable(c, recs, miss, o, holdout), droppable(c, recs)
-    gates = [m_ for m_ in integratable(c, recs, holdout, True) + releasable(c, recs, holdout, True) if not scope or m_ == scope]  # built and verified, only the gate receipt is missing
+    integ = [m_ for m_ in integratable(c, recs, holdout) if (not scope or m_ == scope) and m_ not in away]
+    rels = [m_ for m_ in releasable(c, recs, holdout) if (not scope or m_ == scope) and m_ not in away]
+    ver, drops = verifiable(c, recs, miss, o, holdout), [d for d in droppable(c, recs) if d[0] not in away]
+    gates = [m_ for m_ in integratable(c, recs, holdout, True) + releasable(c, recs, holdout, True) if (not scope or m_ == scope) and m_ not in away]  # built and verified, only the gate receipt is missing
     if its and allmiss and not scope and not go and not spec and not ver and not drops and not integ and not rels:  # parked with requirements undelivered: the delta waits, and an item says so
         open_item(c, "spec", None, what=f"the delta is not applied to specs/: undelivered {', '.join(allmiss)}", options=["Answer the open items; the next run delivers them and applies the delta", "Accept the change without them"])
         its = [i for i in ledger.unresolved(c.recs(fresh=True)) if not scope or i.get("M") == scope]
@@ -2172,7 +2249,7 @@ def cmd_done(c, o):
             steps.append(([f"DONE PENDING repair {i['M']}"], f"NEXT: FIX repair {i['M']} ({i['id']}): {cmdline(c, 'start', i['M'], rid)}, dispatch a builder in that worktree to merge {c.tip_ref()} and resolve the conflict in "
                            f"{', '.join(i['conflict'])}, commit, then from the milestone checkout {cmdline(c, 'finish', i['M'], rid)} and {cmdline(c, 'target', i['M'], '--resume')}, then done again"))
             break
-    fresh = sorted((m_ for m_ in refreshable(c, recs) if not scope or m_ == scope), key=lambda m_: -weight_ms(c, dep, m_))
+    fresh = sorted((m_ for m_ in refreshable(c, recs) if (not scope or m_ == scope) and m_ not in away), key=lambda m_: -weight_ms(c, dep, m_))
     if fresh:
         steps.append(([f"DONE PENDING refresh {fresh[0]}"], f"NEXT: FIX in the checkout on milestone/{c.change}-{fresh[0]}: {cmdline(c, 'update', fresh[0])}, then {cmdline(c, 'target', fresh[0], '--resume')}, then done again"))
     if integ:
@@ -2206,6 +2283,10 @@ def cmd_done(c, o):
         remember(c, nxt)
         return 1
     remember(c, None)
+    if away and not scope:  # another lane still holds work: this lane has nothing left, but the change is neither parked nor shipped
+        print(f"DONE PENDING lanes: {', '.join(f'{m_} {held_text(h)}' for m_, h in away.items())}")
+        print(f"NEXT: RETRY {cmdline(c, 'done')} once that lane has integrated its milestone (or its lease ran out); this lane's own scope is `done --scope <M>`")
+        return 1
     if its:
         if not scope:  # the invariant: PARKED only when every unbuilt task and undelivered requirement traces to an owner-class item
             bl = blockers(c, recs, allmiss)
@@ -2682,11 +2763,12 @@ def merged_pr(c, o, info, ms, final, reqs, recs, holdout):
 FLAGS = {"--approved": "approved", "--suite": "suite", "--side": "side", "--scope": "scope", "--kind": "kind", "--M": "M", "--T": "T", "--req": "req",
          "--rule": "rule", "--options": "options", "--retry": "retry", "--what": "what", "--why": "why", "--revision": "revision", "--files": "files", 
          "--report": "report", "--ref": "ref", "--pr": "pr", "--cmd": "cmd", "--check": "check", "--until": "until", "--kickoff": "kickoff", "--relaunch": "relaunch"}
-BOOL = {"--resume": "resume", "--poll": "poll", "--all": "all", "--sheet": "sheet"}
+BOOL = {"--resume": "resume", "--poll": "poll", "--all": "all", "--sheet": "sheet", "--round": "round"}
 NARGS = {"target": 3, "start": 4, "pin": 4, "finish": 4, "gate": 3, "status": 3, "review": 5, "carried": 3, "open": 2, "resolve": 3, "items": 2, "runnable": 2, "done": 2,
-         "release-merge": 2, "decide": 3, "widen": 3, "verify": 3, "drop": 4, "accepted": 4, "nochange": 4, "refresh": 3, "update": 3, "integrate": 3, "attempt": 4, "launch": 2, "preflight": 2, "digest": 2}
+         "release-merge": 2, "decide": 3, "widen": 3, "verify": 3, "drop": 4, "accepted": 4, "nochange": 4, "refresh": 3, "update": 3, "integrate": 3, "attempt": 4, "launch": 2, "preflight": 2, "digest": 2, "lane": 2}
 TREE_CMDS = {"start", "finish", "gate", "drop", "accepted", "nochange", "decide", "widen", "review", "pin", "refresh"}  # commands that read or write this checkout's files under the plan
-PLAN_WIDE = {"open", "resolve", "items", "runnable", "done", "release-merge", "launch", "preflight", "digest"}
+LEASED = {"target", "start", "pin", "finish", "gate", "drop", "accepted", "nochange", "review", "refresh", "update", "integrate", "verify", "attempt"}  # steps of one milestone: they take or renew its lease
+PLAN_WIDE = {"lane", "open", "resolve", "items", "runnable", "done", "release-merge", "launch", "preflight", "digest"}
 
 
 def parse(argv):
@@ -2711,15 +2793,29 @@ def dispatch(a, o):
     ms = None if a[0] in PLAN_WIDE else a[2]
     c = Ctx(a[1], ms, o["approved"], guard=a[0] != "launch", tree=a[0] in TREE_CMDS)
     cmd = a[0]
+    if cmd in LEASED and (h := claim(c, c.ms)):
+        return say(cmd.upper(), False, f"{c.ms} is {held_text(h)}", f"FIX another lane owns {c.ms}: run {cmdline(c, 'lane')} for a milestone that is free")
+    if cmd in ("integrate", "release-merge"):  # one lane integrates at a time
+        if h := claim(c, "integration", 10):
+            return say(cmd.upper(), False, f"another lane is integrating ({held_text(h)})", f"RETRY {cmd}: run the same command again in a minute")
+        try:
+            return run_cmd(c, a, o)
+        finally:
+            ledger.lease(c.repo, c.change, "integration", session_id(c), release=True)
+    return run_cmd(c, a, o)
+
+
+def run_cmd(c, a, o):
+    cmd = a[0]
     if cmd in ("start", "finish", "drop", "accepted", "nochange"):
         return {"start": lambda: cmd_start(c, a[3]), "finish": lambda: cmd_finish(c, a[3]), "drop": lambda: cmd_drop(c, a[3]),
                 "accepted": lambda: cmd_outcome(c, "accepted", a[3]), "nochange": lambda: cmd_outcome(c, "nochange", a[3])}[cmd]()
     return {"target": lambda: cmd_target(c, o.get("resume")), "pin": lambda: cmd_pin(c, a[3]), "status": lambda: cmd_status(c),
-            "gate": lambda: cmd_gate_launch(c, o["suite"], o.get("side", "")) if o.get("suite") else cmd_gate(c, bool(o.get("poll"))),
+            "gate": lambda: cmd_gate_launch(c, o["suite"], o.get("side", "")) if o.get("suite") else cmd_gate(c, bool(o.get("poll")), bool(o.get("round"))),
             "review": lambda: cmd_review(c, a[3], a[4]), "carried": lambda: cmd_carried(c), "open": lambda: cmd_open(c, o), "resolve": lambda: cmd_resolve(c, a[2], o),
             "items": lambda: cmd_items(c, o), "runnable": lambda: cmd_runnable(c, o), "done": lambda: cmd_done(c, o), "release-merge": lambda: cmd_release_merge(c, o), "preflight": lambda: cmd_preflight(c, o), "digest": lambda: cmd_digest(c),
             "decide": lambda: cmd_decide(c, o), "widen": lambda: cmd_widen(c, o), "verify": lambda: cmd_verify(c, o), "refresh": lambda: cmd_refresh(c), "update": lambda: cmd_update(c), "integrate": lambda: cmd_integrate(c),
-            "attempt": lambda: cmd_attempt(c, a[3], o), "launch": lambda: cmd_launch(c, o)}[cmd]()
+            "attempt": lambda: cmd_attempt(c, a[3], o), "launch": lambda: cmd_launch(c, o), "lane": lambda: cmd_lane(c)}[cmd]()
 
 
 def work(argv):

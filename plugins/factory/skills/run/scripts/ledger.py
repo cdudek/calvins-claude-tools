@@ -7,6 +7,7 @@ retried on a lost race. Loaded by task-step.py through a path relative to its ow
 import hashlib
 import json
 import os
+import random
 import re
 import subprocess
 import time
@@ -14,7 +15,7 @@ import time
 ZERO = "0" * 40
 FILE = "ledger.jsonl"
 ENV = {"GIT_AUTHOR_NAME": "factory", "GIT_AUTHOR_EMAIL": "factory@localhost", "GIT_COMMITTER_NAME": "factory", "GIT_COMMITTER_EMAIL": "factory@localhost"}
-TYPES = {"verify", "checkpoint", "attempt", "open", "resolve", "decide", "widen", "accepted", "dropped", "nochange", "merged", "handoff", "launch", "imported", "gate", "retry", "carry", "escalate"}
+TYPES = {"verify", "checkpoint", "attempt", "open", "resolve", "decide", "widen", "accepted", "dropped", "nochange", "merged", "handoff", "launch", "imported", "gate", "retry", "carry", "escalate", "lease"}
 
 
 def ref(slug):
@@ -53,10 +54,10 @@ def _write(repo, slug, old, text):
     return new, run(repo, "update-ref", ref(slug), new, old or ZERO).returncode == 0
 
 
-def append(repo, slug, build, tries=8):
+def append(repo, slug, build, tries=30):
     """Append what `build(records)` returns (a list of dicts, or None for nothing) to the ledger as one atomic step.
     `build` runs again on a lost race, so it may decide from the records it is given. Returns the appended records."""
-    for _ in range(tries):
+    for attempt in range(tries):
         old = head(repo, slug)
         records = read(repo, slug)
         new = build(records)
@@ -71,7 +72,34 @@ def append(repo, slug, build, tries=8):
         _, won = _write(repo, slug, old, text)
         if won:
             return stamped
+        time.sleep(random.uniform(0, 0.02 * (attempt + 1)))  # two lanes writing at once: the loser re-reads and retries a moment later
     raise OSError("the ledger is being written too fast: could not win the compare-and-swap")
+
+
+def holder(records, key, now=None):
+    """The live lease on key (a milestone id, or "integration"): the newest `lease` record while its `until` is in the future; `until` 0 is a release. None when the key is free or the lease ran out."""
+    last = latest(records, "lease", M=key)
+    return last if last and last.get("until", 0) > (time.time() if now is None else now) else None
+
+
+def lease(repo, slug, key, session, minutes=30, release=False):
+    """Take, renew or (with release) give up the lease on key as one compare-and-swap append. Returns (mine, record): mine is False when another live session holds it (record is theirs).
+    A holder is renewed only once less than half its term is left, so every step of a lane may call this without writing each time."""
+    seen = {}
+
+    def build(recs):
+        now = time.time()
+        h = seen["h"] = holder(recs, key, now)
+        if h and h["session"] != session:
+            return None
+        if release:
+            return [{"t": "lease", "M": key, "session": session, "until": 0}] if h else None
+        if h and h["until"] - now > minutes * 30:
+            return None
+        return [{"t": "lease", "M": key, "session": session, "until": int(now + minutes * 60)}]
+    new = append(repo, slug, build)
+    h = seen["h"]
+    return (not h or h["session"] == session), (new[0] if new else h)
 
 
 def add(repo, slug, rec):
