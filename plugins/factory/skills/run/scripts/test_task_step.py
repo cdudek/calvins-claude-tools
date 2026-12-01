@@ -789,6 +789,14 @@ def test_an_untasked_milestone_is_a_plan_next_item_and_resolves_when_detailed(tm
     assert "plan-next" in pw(repo, sha, "items")[1]
 
 
+def test_a_plan_next_item_without_a_milestone_does_not_crash_sync(tmp_path):
+    repo, sha = milestone_repo(tmp_path, two_ms_plan())
+    assert pw(repo, sha, "open", "--kind", "plan-next", "--what", "detail the later work")[0] == 0
+    for cmd in ("runnable", "done"):  # both sync the ledger first
+        code, out = pw(repo, sha, cmd)
+        assert "cannot read the approved plan" not in out, out
+
+
 def test_retry_item_runs_as_the_next_gap_round(tmp_path):
     repo, sha = milestone_repo(tmp_path, two_ms_plan(continueOnOpen=True))
     for t in ("T1", "T2"):

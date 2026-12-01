@@ -283,3 +283,33 @@ def test_the_install_exemption_never_covers_the_rest_of_a_compound_command(tmp_p
         assert denied(ev(cmd)), cmd
     assert not denied(ev("npm ci --production && npm test"))
     assert not denied(ev("python3 .factory/task-step.py open changes/x/plan.md --kind owner-action --what 'run a; vercel deploy --prod' --approved abc1234"))
+
+
+def _transcript(tmp_path, *cmds):
+    f = tmp_path / "t.jsonl"
+    lines = [json.dumps({"type": "user", "message": {"role": "user", "content": f"<command-name>/{n}</command-name>\n<command-args>{a}</command-args>"}}) for n, a in cmds]
+    f.write_text("\n".join(lines) + "\n")
+    return str(f)
+
+
+def _ask(tmp_path, transcript, factory=True):
+    repo = tmp_path / "repo"
+    (repo / (".factory" if factory else "x")).mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    return run({"tool_name": "AskUserQuestion", "tool_input": {}, "cwd": str(repo), "transcript_path": transcript})[1]
+
+
+def test_ask_user_question_denied_only_while_a_goal_is_active(tmp_path):
+    run_ = ("factory:run", "x")
+    goal = ("goal", "Met when done")
+    assert _ask(tmp_path, _transcript(tmp_path, run_)) is None
+    out = _ask(tmp_path, _transcript(tmp_path, run_, goal))
+    assert denied(out) and "NEXT:" in out["hookSpecificOutput"]["permissionDecisionReason"] and "--kind <kind>" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert _ask(tmp_path, _transcript(tmp_path, goal, run_)) is None
+    assert _ask(tmp_path, _transcript(tmp_path, run_, goal, ("goal", "Clear"))) is None
+
+
+def test_ask_user_question_allowed_outside_a_factory_repo_or_without_a_transcript(tmp_path):
+    t = _transcript(tmp_path, ("goal", "Met when done"))
+    assert _ask(tmp_path, t, factory=False) is None
+    assert _ask(tmp_path, str(tmp_path / "missing.jsonl")) is None

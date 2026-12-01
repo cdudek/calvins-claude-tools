@@ -564,7 +564,7 @@ def sync(c):
             if ps and all(unit_merged(c, recs, p) for p in ps):
                 out_.append({"t": "resolve", "id": i["id"], "evidence": f"merge receipt: {', '.join(ps)} merged"})
         for i in open_:  # a plan-next item resolves once its milestone has tasks
-            if i["kind"] == "plan-next" and milestone(c, i["M"]).get("tasks"):
+            if i["kind"] == "plan-next" and i.get("M") and milestone(c, i["M"]).get("tasks"):
                 out_.append({"t": "resolve", "id": i["id"], "evidence": "the milestone has tasks in the approved plan"})
         return out_
     c.append(build)

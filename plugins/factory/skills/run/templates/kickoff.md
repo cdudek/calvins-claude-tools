@@ -47,6 +47,8 @@ At the start of each milestone, re-read the pinned plan (`git show {{sha}}:{{P}}
 One worktree per task, created by `start {{P}}plan.md {{mid}} <task id> --approved {{sha}}` (never by the Agent tool's worktree isolation). It cuts the task branch at the milestone head, runs the plan's `setup` and prints `START OK <task id> <worktree path> <sha>`; use that path. A surviving task branch with commits is reattached.
 {{task_lines}}
 Every task runs in a factory:builder subagent (Sonnet 5.5, at the task's builder effort), even a one-line fix; you only start worktrees, run checks, merge and log. Run 2 or 3 at a time, in the foreground, each given its worktree path, owned files, requirement ids and check. Never give a builder the hidden tests' path. Brief builders with the plan's test commands verbatim and add no test-running advice: never "serial", never a parallelism-off flag.{{model_note}}
+During the goal never ask the owner a dialog (AskUserQuestion): take the recommended option when it is reversible and inside the approved scope and record it, otherwise open an item with `open` and go on.
+
 Every agent you start (builders, verifiers, reviews) runs in the foreground: pass `run_in_background: false` on every Agent call, because some versions start agents in the background by default and a background agent pauses the goal check.
 Unfinished work stays in its task worktree and the next pass gets the same path. Never patch files (no `git apply`, no copied diffs). To read a diff: `rtk proxy git diff`.
 {{bug_flow}}
