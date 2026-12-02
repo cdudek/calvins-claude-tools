@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Optional Telegram channel for the factory: notices out, answers in. Stdlib only.
 
-Usage: factory-telegram.py setup | pair | test | notify | ask | poll | serve | inbox   (see --help per command)
+Usage: factory-telegram.py setup | pair | test | notify | ask | poll | serve | close | inbox   (see --help per command)
 Long-polling getUpdates only: no server, no webhook. Without a token or a pairing every
 command except setup and pair prints "TELEGRAM off: <reason>" and exits 0.
 
@@ -404,11 +404,42 @@ def record(key, q, letter):
     entry = {"id": q["id"], "option": q["options"][letter], "letter": letter,
              "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "source": "telegram"}
     write_private(inbox_path(q["repo"], q["slug"]), json.dumps(entry) + "\n", append=True)
-    try:
-        os.remove(os.path.join(state_dir(), "questions", key + ".json"))
-    except OSError:
-        pass
+    mark_answered(key, q, entry["option"], "telegram")
     return entry
+
+
+def mark_answered(key, q, answer, source):
+    """Keep the mapping as a tombstone so a late tap can be told it is too late."""
+    q["answered"] = {"id": q["id"], "answer": answer, "source": source,
+                     "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    write_private(os.path.join(state_dir(), "questions", key + ".json"), json.dumps(q))
+
+
+def prune_tombstones(days=30):
+    d = os.path.join(state_dir(), "questions")
+    for k, mtime, q in load_questions():
+        if q.get("answered") and time.time() - mtime > days * 86400:
+            try:
+                os.remove(os.path.join(d, k + ".json"))
+            except OSError:
+                pass
+
+
+def cmd_close(args):
+    token, cfg = need_paired()
+    repo = os.path.abspath(args.repo)
+    for key, _, q in load_questions():
+        if q["repo"] == repo and q["slug"] == args.slug and q["id"] == args.id and not q.get("answered"):
+            try:
+                api(token, "editMessageText", {
+                    "chat_id": cfg["chat_id"], "message_id": q["message_id"], "parse_mode": "HTML",
+                    "text": f"{q['html']}\n\n\u2714 {esc(args.answer)} (answered in {esc(args.source)})",
+                    "reply_markup": {"inline_keyboard": []}})
+            except ApiError as e:
+                if e.code != 400:  # 400: message gone or unchanged; still close the mapping
+                    raise
+            mark_answered(key, q, args.answer, args.source)
+    return 0
 
 
 def show_choice(token, q, entry, chat_id, message_id):
@@ -426,6 +457,10 @@ def handle_callback(token, cfg, cb):
         api(token, "answerCallbackQuery", {"callback_query_id": cb["id"], "text": "Expired"})
         return
     key, q = found
+    if q.get("answered"):
+        api(token, "answerCallbackQuery", {"callback_query_id": cb["id"],
+                                           "text": ("already answered: " + q["answered"]["answer"])[:200]})
+        return
     msg = cb.get("message") or {}
     chat_id = msg.get("chat", {}).get("id", cfg["chat_id"])
     if m.group(1) == "d":
@@ -446,7 +481,7 @@ HELP = ("Factory bot. Tap a button under a question, or reply 'D1=b'. "
 
 
 def status_text():
-    qs = load_questions()
+    qs = [t for t in load_questions() if not t[2].get("answered")]
     lines = [f"Open questions: {len(qs)}"] + [f"- {q['repo'].rsplit('/', 1)[-1]}/{q['slug']} {q['id']}: {q['summary']}" for _, _, q in qs]
     d = os.path.join(state_dir(), "notices")
     notes = []
@@ -479,7 +514,10 @@ def handle_text(token, cfg, msg):
         letter = text
     else:
         return
-    if found and letter in found[1]["options"]:
+    if found and found[1].get("answered") and letter in found[1]["options"]:
+        api(token, "sendMessage", {"chat_id": cfg["chat_id"],
+                                   "text": "already answered: " + found[1]["answered"]["answer"]})
+    elif found and letter in found[1]["options"]:
         entry = record(found[0], found[1], letter)
         show_choice(token, found[1], entry, cfg["chat_id"], found[1]["message_id"])
 
@@ -494,6 +532,7 @@ def run_poll(args, forever):
         os.close(lock)
         print("another run is polling")
         return 0
+    prune_tombstones()
     offset_file = os.path.join(sd, "offset")
     try:
         with open(offset_file) as f:
@@ -581,6 +620,13 @@ def main(argv=None):
             s.add_argument("--option", action="append", required=True)
             s.add_argument("--why")
             s.add_argument("--recommended")
+    pc = sub.add_parser("close", help="another surface answered: update the Telegram message")
+    pc.add_argument("--repo", required=True)
+    pc.add_argument("--slug", required=True)
+    pc.add_argument("--id", required=True)
+    pc.add_argument("--answer", required=True)
+    pc.add_argument("--source", required=True, choices=["chat", "plannotator", "board"])
+    pc.set_defaults(fn=cmd_close)
     po = sub.add_parser("poll")
     po.add_argument("--seconds", type=int, default=0)
     po.set_defaults(fn=cmd_poll)

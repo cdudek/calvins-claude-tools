@@ -339,3 +339,58 @@ def test_pair_chat_id_prompt_strips_control_and_bidi(env, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "\x1b" not in out and "\u202e" not in out and "\u200b" not in out
     assert "Found: Ev[2Kil (@xy" in out and "Chat id: 42" in out and "z" * 41 not in out
+
+
+def close_args(tmp_path, answer="No", source="chat"):
+    return ["close", "--repo", str(tmp_path), "--slug", "s", "--id", "D1", "--answer", answer, "--source", source]
+
+
+def test_close_edits_message_and_removes_keyboard(env, monkeypatch, tmp_path):
+    monkeypatch.setenv("TELEGRAM_API_TOKEN", TOKEN)
+    pair_config()
+    ask(tmp_path)
+    assert ft.main(close_args(tmp_path)) == 0
+    edit = [c for c in env if c[0] == "editMessageText"][0][1]
+    assert edit["reply_markup"] == {"inline_keyboard": []} and "\u2714 No (answered in chat)" in edit["text"]
+    n = len(env)
+    assert ft.main(close_args(tmp_path)) == 0  # already closed: nothing more
+    assert len(env) == n
+
+
+def test_late_tap_and_late_text_after_close_are_refused(env, monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("TELEGRAM_API_TOKEN", TOKEN)
+    pair_config()
+    ask(tmp_path)
+    data = env[-1][1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+    ft.main(close_args(tmp_path, "No", "plannotator"))
+    fake.updates = [cb(20, data, 1), txt(20, "D1=a", 2)]
+    ft.main(["poll"])
+    answers = [c[1].get("text") for c in env if c[0] == "answerCallbackQuery"]
+    assert answers == ["already answered: No"]
+    assert any(c[0] == "sendMessage" and c[1]["text"] == "already answered: No" for c in env)
+    assert inbox(tmp_path, capsys) == []
+
+
+def test_double_tap_second_is_refused(env, monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("TELEGRAM_API_TOKEN", TOKEN)
+    pair_config()
+    ask(tmp_path)
+    kb = env[-1][1]["reply_markup"]["inline_keyboard"]
+    fake.updates = [cb(20, kb[0][0]["callback_data"], 1), cb(20, kb[1][0]["callback_data"], 2)]
+    ft.main(["poll"])
+    assert [x["letter"] for x in inbox(tmp_path, capsys)] == ["a"]
+    assert [c[1].get("text") for c in env if c[0] == "answerCallbackQuery"][-1] == "already answered: Yes"
+
+
+def test_close_when_off_and_tombstone_pruning(env, monkeypatch, tmp_path):
+    assert ft.main(close_args(tmp_path)) == 0  # no token: no-op
+    monkeypatch.setenv("TELEGRAM_API_TOKEN", TOKEN)
+    pair_config()
+    assert ft.main(close_args(tmp_path)) == 0  # no such question
+    ask(tmp_path)
+    ft.main(close_args(tmp_path))
+    f = next(Path(ft.state_dir(), "questions").iterdir())
+    old = ft.time.time() - 31 * 86400
+    os.utime(f, (old, old))
+    ft.main(["poll"])
+    assert not f.exists()
