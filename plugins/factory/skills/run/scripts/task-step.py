@@ -20,7 +20,7 @@ Per-task steps (as before; --resume on target)
   carried <plan> <M>                    the open 0.14.0 CARRIED lines
 
 Ledger commands (the ledger is the git ref refs/factory/<slug>/ledger; only these commands write it)
-  open    <plan> --kind K [--M M] [--T T] [--req R] [--rule R] [--options "a|b"] [--retry M2] [--what text] [--cmd C] [--pr N] [--check NAME]
+  open    <plan> --kind K [--M M] [--T T] [--req R] [--rule R] [--options "a|b"] [--retry M2] [--what text] [--why text] [--cmd C] [--pr N] [--check NAME]
   resolve <plan> <id> [--ref REF]       close an item; the evidence depends on its kind (an owner-action or billing item: `ownerDone` in the owner-approved plan)
   digest  <plan>                        print HOLDOUT-DIGEST <d>: the one digest of the hidden tests the verifier puts in its report
   items   <plan> [--M M] [--all] [--sheet]   list open items (all: resolved ones too); --sheet prints the decision sheet `done` prints when parked (DECISION 1.. with lettered options); --md [--out F] writes it as markdown (D1-a option lines, K1-keep/K1-change lines) for Plannotator
@@ -456,9 +456,16 @@ def cmdline(c, sub, *extra):
     return " ".join(["python3", SCRIPT, sub, shlex.quote(c.plan_arg), *[shlex.quote(str(x)) for x in extra], "--approved", c.approved])
 
 
-def open_cmd(c, kind, ms=None, task=None, req=None, what="OWNER-TEXT", rule=None, retry=None):
+def past_ceiling_options(c, ms, what):
+    """The real options of an item a run cannot settle by itself (a security review or gap rounds spent): each with its consequence, the recommended one first, never a bare "Owner decides"."""
+    return (f"fix round {ms}-F: fix the High and Medium findings, then {ms} is reviewed again (recommended)|"
+            f"accept the High and Medium findings for this release: record them as known issues and go on|"
+            f"drop {what} from this release: {ms} ships without it")
+
+
+def open_cmd(c, kind, ms=None, task=None, req=None, what="OWNER-TEXT", rule=None, retry=None, options="Owner decides", why=None):
     flags = ["--kind", kind] + (["--M", ms] if ms else []) + (["--T", task] if task else []) + (["--req", req] if req else []) + (["--rule", rule] if rule else []) + (["--retry", retry] if retry else [])
-    return cmdline(c, "open", *flags, "--options", "Owner decides", "--what", what)
+    return cmdline(c, "open", *flags, "--options", options, "--what", what, *(["--why", why] if why else []))
 
 
 def budget(c, kind, ms, task=None, what="", **extra):
@@ -947,6 +954,22 @@ def fold(its):
     return heads
 
 
+def question_head(h):
+    """What is decided, in plain words, naming where it belongs: `M5a (req-5): <what>`. The id (D1, security-80) is only the handle for answering, never the question."""
+    scope = " ".join(x for x in (h.get("M"), h.get("T") and f"task {h['T']}", h.get("req") and f"({h['req']})") if x)
+    what = h.get("what") or h["id"]
+    return f"{scope}: {what}" if scope and not what.startswith(scope) else what
+
+
+def question_why(h):
+    """Why it blocks, or what waits on it: the item's own `why` (open --why), else what the item names as held."""
+    if h.get("why"):
+        return h["why"]
+    if h.get("T"):
+        return f"task {h['T']}{' of ' + h['M'] if h.get('M') else ''} waits for your answer"
+    return f"{h['M']} waits for your answer" if h.get("M") else "the run cannot settle this part on its own"
+
+
 def decisions(c, its):
     return [i for i in its if i["kind"] != "owner-action" and item_class(c, i) in ASKS]
 
@@ -1011,7 +1034,7 @@ def sheet(c, o, its, recs=None, miss=None):
     groups = fold(decide)
     for k, (h, more) in enumerate(groups, 1):
         opts = " | ".join(f"{chr(97 + n)}) {t}" for n, t in enumerate(rec_first(h.get("options", []))))
-        lines.append(f"DECISION {k} ({h['id']}{', also ' + ', '.join(x['id'] for x in more) if more else ''}): {h.get('what', '')} | options: {opts}")
+        lines.append(f"DECISION {k} ({h['id']}{', also ' + ', '.join(x['id'] for x in more) if more else ''}): {question_head(h)} | why it blocks: {question_why(h)} | options: {opts}")
     lines += [f"RELEASE {i['id']}: {i.get('what', '')}" for i in release]
     arts = [i for i in its if cls[i["id"]] == "artifact"]
     lines += [f"ARTIFACT {i['id']}: {i.get('what', '')} | producer: {producer_of(i)}" for i in arts]
@@ -1053,7 +1076,7 @@ def sheet_md(c, o, its, recs):
     groups = fold(decisions(c, its))
     out_ += ["## Questions only you can answer", ""] if groups else ["## Questions only you can answer", "", "None.", ""]
     for k, (h, more) in enumerate(groups, 1):
-        out_ += [f"### D{k}: {h.get('what', '')}", "", f"Items: {', '.join([h['id'], *[x['id'] for x in more]])}", ""]
+        out_ += [f"### D{k}: {question_head(h)}", "", f"Why it blocks: {question_why(h)}", "", f"Items: {', '.join([h['id'], *[x['id'] for x in more]])}", ""]
         star = " (recommended)" if any(RECOMMENDED.search(x) for x in h.get("options", [])) else ""
         out_ += [f"- **D{k}-{chr(97 + n)}**{star if n == 0 else ''} {t}" for n, t in enumerate(rec_first(h.get("options", [])))] + [""]
     taken = decided_open(recs)
@@ -1087,9 +1110,18 @@ def parse_annotations(doc):
     return found
 
 
+def main_root(path):
+    """The repo's main checkout (the parent of the git common dir), so every milestone worktree shares one Telegram switch; the path itself when it is not a git repo. Same helper in factory-telegram.py."""
+    p = subprocess.run(["git", "-C", str(path), "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True)
+    return Path(p.stdout.strip()).parent if p.returncode == 0 and p.stdout.strip() else Path(path)
+
+
 def telegram(*args, timeout=15):
-    """stdout of `factory-telegram.py <args>`, or None. The channel is optional and per run (the checkout needs `.factory/state/telegram-on`): a missing script, a timeout, an unpaired bot or any error is silence, and nothing the child prints is ever shown (it could carry a token)."""
+    """stdout of `factory-telegram.py <args>`, or None. The channel is optional and per run (the repo's main checkout needs `.factory/state/telegram-on`, one switch for every worktree): a missing script, a timeout, an unpaired bot or any error is silence, and nothing the child prints is ever shown (it could carry a token)."""
     script = Path(os.environ.get("FACTORY_TELEGRAM_SCRIPT") or HERE / "factory-telegram.py")
+    args = list(args)
+    if "--repo" in args:
+        args[args.index("--repo") + 1] = str(main_root(args[args.index("--repo") + 1]))
     repo = args[args.index("--repo") + 1] if "--repo" in args else None
     if not script.is_file() or not repo or not (Path(repo) / ".factory" / "state" / "telegram-on").is_file():  # a run is silent until `factory-telegram.py enable` wrote this marker at kickoff
         return None
@@ -1129,6 +1161,8 @@ def record_answers(groups, taken, answers):
             if idx is not None and not 0 <= idx < len(opts):
                 return add, changed, closed, (f"D{k} has no option {letter}", f"FIX choose one of {', '.join(chr(97 + n) for n in range(len(opts)))}")
             text = opts[idx] if idx is not None else note
+            if text.strip().lower() == "owner decides":  # that is the absence of an answer: the item stays open
+                return add, changed, closed, (f"D{k} has no real option to choose, so it stays open", f"FIX open it again with real options, or answer in your own words: {{'D{k}': 'text'}}")
             tg = surface == "telegram"
             add += [{"t": "answer", "item": h["id"], "option": text, "note": note, "letter": letter, "source": "telegram" if tg else "end-of-goal sheet"}]
             add += [{"t": "resolve", "id": x["id"], "evidence": f"answered by the owner in {'Telegram' if tg else 'the end-of-goal sheet'}: {text}" if x is h else f"folded under {h['id']}"} for x in [h, *more]]
@@ -1191,19 +1225,21 @@ def owner_questions(c):
         rec = shown.setdefault(h["id"], {})
         if len([o for o in opts if o != "Owner decides"]) < 2:  # one option is not a question: a plain line, no buttons, nothing to answer by letter
             if not rec.get("chat"):
-                print(f"NOTICE D{k} ({h['id']}): {h.get('what', '')} (the owner decides)")
+                print(f"NOTICE D{k} ({h['id']}): {question_head(h)} (the owner decides; {question_why(h)})")
                 rec["chat"] = True
-            if not rec.get("telegram"):
-                notify(f"{h.get('what') or h['id']} (the owner decides)", c)
-                rec["telegram"] = True
+            if not rec.get("telegram") or rec["telegram"] is True:  # True is a 1.1.0 record that never reached Telegram: post it again
+                sent = notify(f"{question_head(h)} (the owner decides; {question_why(h)})", c)
+                if sent is not None and not sent.startswith("TELEGRAM off"):  # silence or "TELEGRAM off" is not a post
+                    rec["telegram"] = "notice"
             continue
         if not rec.get("chat"):
-            print(f"QUESTION D{k} ({h['id']}): {h.get('what', '')}")
+            print(f"QUESTION D{k} ({h['id']}): {question_head(h)}")
+            print(f"  Why it blocks: {question_why(h)}")
             print(*[f"  {chr(97 + n)}) {t}" + (" (recommended)" if n == 0 and mark and not RECOMMENDED.search(t) else "") for n, t in enumerate(opts)], sep="\n")
             print(f"  Answer with D{k}=b (your letter). The run keeps working; the first answer from any surface wins. Record it: {cmdline(c, 'answers', '--choose', f'D{k}=<letter>')}")
             rec["chat"] = True
-        if not rec.get("telegram"):
-            sent = telegram("ask", "--repo", c.root, "--slug", c.change, "--id", h["id"], "--question", h.get("what") or h["id"], *(["--milestone", h["M"]] if h.get("M") else []),
+        if not rec.get("telegram") or rec["telegram"] is True:
+            sent = telegram("ask", "--repo", c.root, "--slug", c.change, "--id", h["id"], "--question", question_head(h), "--why", question_why(h), *(["--milestone", h["M"]] if h.get("M") else []),
                             *[x for n, t in enumerate(opts) for x in ("--option", f"{chr(97 + n)}={t.replace('|', '/')}")], *(["--recommended", "a"] if mark else []), timeout=20)
             if sent and sent.strip().isdigit():  # "TELEGRAM off: ..." is not a message id: it is asked again on a later call, once the channel is on
                 rec["telegram"] = int(sent)
@@ -1912,7 +1948,7 @@ def cmd_review(c, result, rule):
         take = may_carry(c) and carried_once(c, rule)  # a later milestone with tasks can take the rest in as its gap round
         return say("REVIEW", False, f"round={n} FAIL past the ceiling of {SECURITY_CEILING}: the finding becomes an open security item for the rule {rule}; {c.ms}'s other work goes on"
                    + (f" and the rest of the rule is taken into {nxt} as its next gap round" if take else ""),
-                   f"OPEN {open_cmd(c, 'security', c.ms, what=rule + ': security review failed past the ceiling' + (f'; the rest goes on in {nxt}' if take else ''), rule=rule, retry=nxt if take else None)}")
+                   f"OPEN {open_cmd(c, 'security', c.ms, what=rule + ': security review failed past the ceiling' + (f'; the rest goes on in {nxt}' if take else ''), rule=rule, retry=nxt if take else None, options=past_ceiling_options(c, c.ms, rule), why=f'{c.ms} cannot be integrated until the {rule} review passes or you decide')}")
     if fails > cap:
         k = fails - cap
         return say("REVIEW", True, f"round={n} FAIL past securityRounds {cap}: self-grant extra round {k} (ceiling {SECURITY_CEILING}) when the fix stays in the task's own files or "
@@ -2034,7 +2070,7 @@ def cmd_open(c, o):
         return say("OPEN", False, f"{o['M']} is not a milestone of the plan", "FIX name a milestone of the approved plan, or leave --M out")
     if o.get("retry") and not milestone(c, o["retry"]):
         return say("OPEN", False, f"--retry {o['retry']} is not a milestone of the plan", "FIX name a milestone of the approved plan")
-    extra = {k: o[k] for k in ("cmd", "pr", "check", "until") if o.get(k)}
+    extra = {k: o[k] for k in ("cmd", "pr", "check", "until", "why") if o.get(k)}
     if kind == "wait":
         if not (task_ms(c, o.get("T")) and o.get("until") in plan_ids(c) and o["until"] != o["T"]):
             return say("OPEN", False, "--kind wait needs --T <a task of the plan> and --until <another task or a milestone of the plan>", "FIX name the waiting task and the producer whose merge it waits for")
@@ -2643,9 +2679,9 @@ def faulted(c):
 
 
 def notify(line, c=None):
-    """Push a NOTICE line to the optional Telegram channel (factory-telegram.py notify, best effort: off, unpaired, slow or failing is silence)."""
+    """Push a NOTICE line to the optional Telegram channel (factory-telegram.py notify, best effort: off, unpaired, slow or failing is silence, and returns None)."""
     if c is not None:
-        telegram("notify", "--repo", c.root, "--slug", c.change, "--text", line, *(["--milestone", c.ms] if c.ms else []), timeout=8)
+        return telegram("notify", "--repo", c.root, "--slug", c.change, "--text", line, *(["--milestone", c.ms] if c.ms else []), timeout=8)
 
 
 def notice(line, c=None):
@@ -3000,8 +3036,9 @@ def cmd_verify(c, o):
         nxt += f"; hand the builder every failing instance of {', '.join(x.split()[1] for x in swept)} listed above in this one round"
     if spent:  # only the requirements the verifier failed are opened; a report-wide FAIL opens one verify item of its own
         rounds = RETRIES["gap"]
-        nxt = ("OPEN " + "; then ".join(open_cmd(c, "requirement", c.ms, req=r[0], what=f"{r[0]} fails verification after {rounds} gap rounds") for r in failed) if failed
-               else "OPEN " + open_cmd(c, "verify", c.ms, what=f"{c.ms} fails verification report-wide after {rounds} gap rounds: a holdout or neighbouring-flow failure no requirement row names"))
+        nxt = ("OPEN " + "; then ".join(open_cmd(c, "requirement", c.ms, req=r[0], what=f"{r[0]} fails verification after {rounds} gap rounds", options=past_ceiling_options(c, c.ms, r[0]), why=f"{c.ms} cannot ship while {r[0]} fails verification") for r in failed) if failed
+               else "OPEN " + open_cmd(c, "verify", c.ms, what=f"{c.ms} fails verification report-wide after {rounds} gap rounds: a holdout or neighbouring-flow failure no requirement row names",
+                                options=past_ceiling_options(c, c.ms, "the failing flow"), why=f"{c.ms} cannot ship while a holdout or neighbouring flow fails"))
     return say("VERIFY", False, f"{c.ms} {names} FAIL at code {code} (gap round {n})", nxt, swept)
 
 

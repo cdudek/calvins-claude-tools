@@ -529,9 +529,9 @@ def test_ui_milestone_brief(tmp_path):
     code, out, kick = run(tmp_path, "M1")
     assert code == 0
     goal, k = goal_of(out), kick.read_text()
-    assert "1) SHIPPED: the transcript shows `task-step.py done --scope M1` printing DONE SHIPPED" in goal
+    assert "1) SHIPPED: `task-step.py done --scope M1` printed DONE SHIPPED" in goal
     assert "2) PARKED:" in goal and "DONE PARKED" in goal and "3) INCOMPLETE: after 12 turns" in goal and "the UX verdict" in goal
-    assert len(goal) < 1800 and not re.search(r"\b(BLOCKED|HOLD)\b", goal)
+    assert len(goal) < 700 and not re.search(r"\b(BLOCKED|HOLD)\b", goal)
     assert "created by `start plan.md M1 <task id> --approved " in k and "never by the Agent tool's worktree isolation" in k
     assert "~/.factory/" + "scen" + "arios" + f"/{tmp_path.name}/2026-11-24-saved-searches/" in k and "ux-verifier" in k
     assert "Builder effort: high." in k and "gpt-6.2-astra" not in k  # M1 is not risky
@@ -650,7 +650,7 @@ def test_goal_has_three_end_states_and_no_stop_words(tmp_path):
     goal = goal_of(out)
     order = [goal.index(s) for s in ("1) SHIPPED:", "2) PARKED:", "3) INCOMPLETE: after 12 turns")]
     assert code == 0 and order == sorted(order) and not re.search(r"\b(BLOCKED|HOLD)\b", goal) and "4)" not in goal
-    assert "names the next step and ends with `to continue: /factory:run 2026-11-24-saved-searches`" in goal
+    assert "the last message starts with INCOMPLETE and ends with `to continue: /factory:run 2026-11-24-saved-searches`" in goal
 
 
 def test_every_brief_fail_ends_with_a_next_line(tmp_path):
@@ -749,12 +749,12 @@ def test_the_owner_gets_a_one_line_goal_and_no_launch_command_or_sha(tmp_path):
     assert code == 0, out
     sha = git(tmp_path / "a b", "rev-parse", "HEAD")
     goal = goal_of(out)
-    assert "\n" not in goal and len(goal) < 900
+    assert "\n" not in goal and len(goal) < 700  # a longer paste becomes a paste block in Claude Code, which never runs as /goal
     shown = out.replace(str(kick), "")  # the kickoff path is for the skill to read, not for the owner
     assert "-#-#- RUN -#-#-" not in out and "claude " not in shown and "--append-system-prompt" not in out
     assert "goal-brief.py" not in shown and sha not in goal and sha[:7] not in goal
     assert goal.count("to continue: /factory:run 2026-11-24-saved-searches") == 2  # PARKED and INCOMPLETE
-    assert "ends with `to continue: /factory:run 2026-11-24-saved-searches <your answers, e.g. 1a 3b>`" in goal  # PARKED resumes with the answers
+    assert "ends with `to continue: /factory:run 2026-11-24-saved-searches <your answers>`" in goal  # PARKED resumes with the answers
 
 
 def test_gap_lane_without_may_touch_opens_an_item_instead_of_parking(tmp_path):
@@ -818,8 +818,9 @@ def test_missing_plan_names_the_branch_and_worktree_that_hold_it(tmp_path):
 def test_the_parked_clause_names_the_end_of_goal_review_and_its_recorded_answers(tmp_path):
     code, out, _ = run(tmp_path / "a b", "M2", plan_text([M1, M2_RISKY, M3_OPEN]))
     goal = goal_of(out)
-    parked = goal[goal.index("2) PARKED:"):goal.index("3) INCOMPLETE")]
-    assert code == 0 and "Plannotator when it is installed, else AskUserQuestion dialogs" in parked and "recorded with `task-step.py answers`, or the owner left it unanswered" in parked and "DECIDED" in parked, parked
+    assert code == 0 and "end-of-goal review was shown and answered" in goal
+    k = run(tmp_path / "k", "M2", risky_text())[2].read_text()  # the detail lives in the kickoff
+    assert "Plannotator when it is installed, else AskUserQuestion dialogs" in k and "recorded with `task-step.py answers`, or the owner left it unanswered" in k and "DECIDED" in k and "<your answers, e.g. 1a 3b>" in k
 
 
 def test_kickoff_names_each_tasks_module_and_points_the_verifier_at_the_design_note(tmp_path):
@@ -827,3 +828,13 @@ def test_kickoff_names_each_tasks_module_and_points_the_verifier_at_the_design_n
     text = kick.read_text()
     assert code == 0 and "Module: mod-ui: give the builder that `### mod-` section of `design.md`" in text
     assert "The plan has a design note: give it `" in text and "design.md` too" in text
+
+
+def test_the_kickoff_says_context_size_is_never_a_reason_to_stop_and_the_goal_stays_one_short_line(tmp_path):
+    code, out, kick = run(tmp_path, "M1")
+    k = kick.read_text()
+    assert code == 0 and "Context size is never a reason to pause, hand over or ask the owner for /clear" in k and "Keep running `done`" in k and "never a stop" in k
+    assert "\n" not in goal_of(out) and len(goal_of(out)) < 700
+    sk = (HERE.parent / "SKILL.md").read_text()
+    assert "Context size is never a reason to pause" in sk and 'never write a bare "reply D1=1"' in sk
+    assert "An open question is never a bare id" in k and 'never write a bare "reply D1=1"' in k and "each option as one line with its consequence" in k

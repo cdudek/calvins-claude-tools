@@ -1922,7 +1922,7 @@ def test_the_decision_sheet_folds_equal_questions_and_resolving_the_head_resolve
     pw(repo, sha, "open", "--kind", "wait", "--T", "T3", "--until", "T1")
     pw(repo, sha, "open", "--kind", "owner-action", "--options", "Done", "--what", "register the app")
     code, out = pw(repo, sha, "items", "--sheet")
-    assert "DECISION 1 (requirement-1, also requirement-2): which one? | options: a) b (recommended) | b) a" in out, out
+    assert "DECISION 1 (requirement-1, also requirement-2): M1 (req-1): which one? | why it blocks: M1 waits for your answer | options: a) b (recommended) | b) a" in out, out
     assert "RELEASE owner-action-4: register the app" in out and "WAITING 1: wait-3 on T1" in out and "DECISION 2" not in out, out
     assert "ITEM requirement-2" in pw(repo, sha, "items")[1]  # the ledger keeps every item
     pw(repo, sha, "open", "--kind", "credential", "--cmd", "test -f .cred", "--what", "no credential")
@@ -2368,7 +2368,7 @@ def test_the_sheet_as_markdown_has_tokens_for_every_answer_and_the_answers_are_r
     code, text = pw(repo, sha, "items", "--md", "--out", str(out))
     md = out.read_text()
     assert code == 0 and f"SHEET {out}" in text
-    assert "### D1: needs src/x.ts outside mayTouch" in md and "**D1-a** approve the files in a plan revision" in md and "**D1-b** drop the clause" in md
+    assert "needs src/x.ts outside mayTouch" in md, md; assert "### D1: " in md and "**D1-a** approve the files in a plan revision" in md and "**D1-b** drop the clause" in md
     assert "K1" not in md and "snapshot or release?" not in md and "1 decisions taken, see changes/" in md  # decided items are one summary line, never asked
     fx = Path(__file__).parent / "fixtures"
     code, text = pw(repo, sha, "answers", "--answers-json", str(fx / "plannotator-annotated.json"))
@@ -2431,7 +2431,7 @@ def test_the_sheet_holds_owner_questions_only_and_opens_nothing_without_one(tmp_
     pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-2", "--options", "a one|b two", "--what", "accept the High risk")
     code, text = pw(repo, sha, "items", "--md", "--out", str(out))
     md = out.read_text()
-    assert f"SHEET {out}" in text and "### D1: accept the High risk" in md and "K1-keep" not in md and "where does the event go?" not in md and "decisions taken, see changes/" in md
+    assert f"SHEET {out}" in text and "### D1: M1 (req-2): accept the High risk" in md and "K1-keep" not in md and "where does the event go?" not in md and "decisions taken, see changes/" in md
 
 
 def test_a_spent_budget_with_only_owner_decides_is_a_follow_up_not_an_owner_question(tmp_path, monkeypatch):

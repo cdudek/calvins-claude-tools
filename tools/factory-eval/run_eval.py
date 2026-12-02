@@ -106,6 +106,7 @@ def skip_verifier_goal(goal):
     alt = f", or printing DONE PENDING verify next to the line {SKIP_LINE} (this eval arm runs no verifier)"
     out = out.replace("printing a line that starts with DONE SHIPPED", "printing a line that starts with DONE SHIPPED" + alt)
     out = out.replace("`task-step.py done` printing DONE SHIPPED", "`task-step.py done` printing DONE SHIPPED" + alt)  # 0.16.0 one-line goal
+    out = out.replace(" printed DONE SHIPPED", " printed DONE SHIPPED" + alt)  # 1.1.1 short goal line
     if out == goal:
         raise SystemExit("skip_verifier_goal: the goal names no verifier clause to rewrite; goal-brief changed its wording")
     return out

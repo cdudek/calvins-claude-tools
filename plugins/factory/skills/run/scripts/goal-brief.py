@@ -402,10 +402,11 @@ def goal(plan, pick, every=False, change=""):
     turns = plan["goalTurns"] * (len(pick) if every and pick else 1)
     cont = f"to continue: {relaunch_cmd(change)}"
     extra = " and the UX verdict" if ui else ""
-    states = [f"SHIPPED: the transcript shows {done} printing DONE SHIPPED, and the last message starts with SHIPPED and repeats that line{extra}",
-              f"PARKED: {done} prints DONE PARKED, the end-of-goal review was shown in this session (the sheet in Plannotator when it is installed, else AskUserQuestion dialogs) and its answers recorded with `task-step.py answers`, or the owner left it unanswered, and the last message starts with PARKED, copies the decision sheet `done` printed (each DECISION with its lettered options, DECIDED, RELEASE, ARTIFACT, WAITING, RUN) and ends with `{cont} <your answers, e.g. 1a 3b>`",
-              f"INCOMPLETE: after {turns} turns, the last message starts with INCOMPLETE, names the next step and ends with `{cont}`"]
-    return "/goal Met when any one of these is true. " + " ".join(f"{i}) {s}." for i, s in enumerate(states, 1))
+    # Short on purpose: Claude Code turns a long or multi-line paste into a paste block, which is text and never runs as /goal. The detail is in the kickoff ("The end of the goal").
+    states = [f"SHIPPED: {done} printed DONE SHIPPED{extra} and the last message starts with SHIPPED",
+              f"PARKED: {done} printed DONE PARKED, the end-of-goal review was shown and answered, and the last message starts with PARKED and ends with `{cont} <your answers>`",
+              f"INCOMPLETE: after {turns} turns the last message starts with INCOMPLETE and ends with `{cont}`"]
+    return "/goal Met when any one of these is true. " + " ".join(f"{i}) {s}." for i, s in enumerate(states, 1)) + " Full wording: the kickoff, The end of the goal."
 
 
 def git_out(cwd, *args):

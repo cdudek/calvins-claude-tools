@@ -381,9 +381,16 @@ def cmd_ask(args):
     return 0
 
 
+def main_root(path):
+    """The repo's main checkout (the parent of the git common dir), so every milestone worktree shares one switch; the path itself when it is not a git repo. Same helper in task-step.py."""
+    p = subprocess.run(["git", "-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True)
+    return os.path.dirname(p.stdout.strip()) if p.returncode == 0 and p.stdout.strip() else path
+
+
 def cmd_enable(args):
-    """Kickoff step: opt this run's checkout in. The marker is written only when the bot is paired; task-step.py talks to Telegram for no checkout without it."""
+    """Kickoff step: opt this run's repo in. The marker is written (in the main checkout, shared by every worktree) only when the bot is paired; task-step.py talks to Telegram for no repo without it."""
     need_paired()
+    args.repo = main_root(args.repo)
     marker = os.path.join(args.repo, ".factory", "state", "telegram-on")
     os.makedirs(os.path.dirname(marker), exist_ok=True)
     open(marker, "w").close()

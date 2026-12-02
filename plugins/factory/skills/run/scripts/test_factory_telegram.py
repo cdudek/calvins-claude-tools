@@ -413,3 +413,17 @@ def test_factory_telegram_off_does_nothing_and_logs_the_call(env, tmp_path, monk
     assert ask(tmp_path) == 0 and env == []  # no API call at all
     assert "TELEGRAM off" in capsys.readouterr().out
     assert json.loads((tmp_path / "log").read_text())["off"] is True
+
+
+def test_enable_from_a_worktree_writes_the_marker_in_the_main_checkout(env, tmp_path, monkeypatch):
+    import subprocess
+    monkeypatch.setenv("TELEGRAM_API_TOKEN", TOKEN)
+    pair_config()
+    main, wt = tmp_path / "main", tmp_path / "wt"
+    main.mkdir()
+    g = ["git", "-C", str(main), "-c", "user.email=t@t", "-c", "user.name=t"]
+    subprocess.run([*g, "init", "-q", "-b", "main"], check=True)
+    subprocess.run([*g, "commit", "-q", "--allow-empty", "-m", "i"], check=True)
+    subprocess.run([*g, "worktree", "add", "-q", "-b", "side", str(wt)], check=True)
+    assert ft.main(["enable", "--repo", str(wt)]) == 0
+    assert (main.resolve() / ".factory" / "state" / "telegram-on").is_file() and not (wt / ".factory").exists()
