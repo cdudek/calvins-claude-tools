@@ -15,7 +15,7 @@ import time
 ZERO = "0" * 40
 FILE = "ledger.jsonl"
 ENV = {"GIT_AUTHOR_NAME": "factory", "GIT_AUTHOR_EMAIL": "factory@localhost", "GIT_COMMITTER_NAME": "factory", "GIT_COMMITTER_EMAIL": "factory@localhost"}
-TYPES = {"verify", "checkpoint", "attempt", "open", "resolve", "decide", "widen", "accepted", "dropped", "nochange", "merged", "handoff", "launch", "imported", "gate", "retry", "carry", "escalate", "lease", "decided", "fault", "answer"}
+TYPES = {"verify", "checkpoint", "attempt", "open", "resolve", "decide", "widen", "accepted", "dropped", "nochange", "merged", "handoff", "launch", "imported", "gate", "retry", "carry", "escalate", "lease", "decided", "fault", "answer", "rekey"}
 
 
 def ref(slug):
@@ -41,6 +41,10 @@ def read(repo, slug):
             out.append(json.loads(line))
         except ValueError:
             pass  # a torn line can never have been written by the CAS, so this only skips foreign text
+    alias = {r["old"]: r["new"] for r in out if r.get("t") == "rekey"}
+    for r in out:  # evidence stored under a legacy key counts under the new one (see rekey)
+        if r.get("codeSha") in alias:
+            r["codeSha"] = alias[r["codeSha"]]
     return out
 
 
@@ -113,6 +117,27 @@ def code_sha(repo, rev):
         return None
     keep = [ln for ln in p.stdout.splitlines() if ln.split("\t", 1)[-1] not in ("changes", "plan.md", "specs", ".factory")]
     return run(repo, "mktree", input="\n".join(keep) + "\n").stdout.strip() or None
+
+
+def rekey(repo, slug):
+    """Append one `rekey` {old, new} record per legacy code key still in use: before 0.20.0 the key kept `.factory`, so evidence stored under it stopped matching.
+    A legacy key is a tree with a `.factory` entry and none of changes/plan.md/specs; its new key is that same tree without `.factory`, so the alias can never join different code.
+    Idempotent: a key already aliased, or already a new key (no `.factory`), writes nothing. `read` then reads every such record under the new key."""
+    def build(recs):
+        done = {r["old"] for r in recs if r["t"] == "rekey"}
+        found = []
+        for old in sorted({r["codeSha"] for r in recs if isinstance(r.get("codeSha"), str)} - done):
+            p = run(repo, "ls-tree", old)
+            if p.returncode:
+                continue  # not a tree this repo has (or gone): nothing to map from, leave it
+            names = [ln.split("\t", 1)[-1] for ln in p.stdout.splitlines()]
+            if ".factory" in names and not {"changes", "plan.md", "specs"} & set(names):
+                keep = [ln for ln in p.stdout.splitlines() if ln.split("\t", 1)[-1] != ".factory"]
+                new = run(repo, "mktree", input="\n".join(keep) + "\n").stdout.strip()
+                if new:
+                    found.append({"t": "rekey", "old": old, "new": new})
+        return found
+    return append(repo, slug, build)
 
 
 def digest(*parts):

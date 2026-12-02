@@ -694,6 +694,18 @@ def test_code_sha_ignores_plan_and_changes_but_not_code(tmp_path):
     assert led.code_sha(repo, "HEAD") != a
 
 
+def test_a_command_rekeys_evidence_stored_under_the_pre_0_20_code_key(tmp_path):
+    repo, sha = milestone_repo(tmp_path, extra={".factory/s.py": "a\n"})
+    lines = git(repo, "ls-tree", "HEAD").splitlines()
+    old = subprocess.run(["git", "-C", str(repo), "mktree"], input="\n".join(ln for ln in lines if ln.split("\t", 1)[-1] not in ("changes", "plan.md", "specs")) + "\n",
+                         capture_output=True, text=True).stdout.strip()
+    TS.ledger.add(repo, SLUG, {"t": "verify", "M": "M1", "req": "req-1", "codeSha": old, "inputHash": "i", "digest": None, "result": "PASS"})
+    assert pw(repo, sha, "items")[0] == 0
+    new = TS.ledger.code_sha(repo, "HEAD")
+    assert old != new and [r["old"] for r in ledger_recs(repo) if r["t"] == "rekey"] == [old]
+    assert TS.ledger.verified(TS.ledger.read(repo, SLUG), "req-1", new, "i")
+
+
 def test_old_log_lines_are_imported_once_and_resolved_ones_close(tmp_path):
     repo, sha = carry_repo(tmp_path, "CARRIED M1 -> M2: some-rule: x\nCARRIED M1 -> M2: other-rule: y\nRESOLVED M2 other-rule")
     code, out = pw(repo, sha, "items")
