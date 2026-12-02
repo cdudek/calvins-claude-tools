@@ -7,6 +7,9 @@ With --approved plan.md through its json block, delta.md, intent.md and standing
 With --owner <owner sha> too, <sha> is a self-approved revision of the coordinator (a decided question): it must descend from the owner's commit, delta.md, intent.md, standing.md and the text before the json block must be unchanged, and the json block may differ only in the whitelist keys: a task's `files`, `allowTestEdits`, `testChanges` and a milestone's `mayTouch`. Each addition is a DECIDED entry (`why` starts with `DECIDED`) whose `req` is in the task's (milestone's) `covers`: `testChanges` entries, and `decided` entries `{file | mayTouch, req, why}` for added `files` and `mayTouch` globs. An added `allowTestEdits` path needs a `testChanges` entry for its file. No decided path may be protected (PROTECTED_GLOBS plus the plan's `protected`). Every other key, `spend`, `continueOnOpen`, `production`, `protected`, `baselines` and `ownerActions` among them, is protected by construction.
 New plan keys: `continueOnOpen` (bool), `spend` (none | release-pr), `production` ({patterns, env}), `protected` (globs), `baselines` ({path: lower-is-better | higher-is-better}), `ownerActions` (strings); `preflight` entries are strings or {cmd, neededBy} (neededBy: task ids, verify, release, build). A task `setup`, the plan `setup`, `tests` and `preflight` commands that match a production pattern (PROD_PATTERNS, plus `production.patterns`) are refused. Old `<spec>/R<n>` / `[I<n>]` ids are a `PLAN NOTE`, not a failure. Every `PLAN FAIL` is followed by a `NEXT: DECIDE|OPEN|RETRY|FIX ...` line.
 Notes (`PLAN NOTE`, never a failure): an existing test file (under test/, tests/, __tests__/, e2e/, or named *.test.* / *.spec.*) that references a task's file (its path or basename, `git grep` over tracked files) and is in no task's `files` or `allowTestEdits`. E2e flow specs often have no such link, so the note cannot catch every test that asserts old behaviour.
+check-plan.py <plan.md> --revises [<ref>...] fails a plan that drops what a run recorded on those refs (default: the local integration ref and every milestone branch of the change): GAP-FIX and DECIDED progress-log lines,
+DECIDED json entries, fixes.md tasks. `--carry [<ref>...]` writes them back (idempotent); goal-brief.py runs the check whenever an owner approval revises a plan a run already worked on.
+A requirement whose delta line names a backticked file path that no task's `files` or `allowTestEdits` and no milestone's `mayTouch` covers is a `PLAN FAIL` (a `PLAN NOTE` with --approved): its gap fix could not own the file.
 Validates the first fenced block with info string `json factory`, delta.md and intent.md next to it
 (intent ids are list items `- outcome-1: ...` / `- constraint-1: ...`; every delta requirement line `- req-<n>: ...` cites one as `[outcome-1]`).
 Old ids (`I1`, `C1`, `<spec>/R<n>`) fail with a one-line rewrite hint. In the plan (through its json block) and in intent.md,
@@ -475,6 +478,12 @@ def validate(plan_path, approved=None, every=False, owner=None):
         errs += [f"requirement {r} is not ADDED, MODIFIED or REMOVED in delta.md" for r in sorted(reqs - known)]
         errs += [f"delta requirement {r} is in no plan requirement" for r in sorted(known - reqs)]
     errs += intent_errs(plan_path, lines)
+    if delta is not None:
+        rf = req_files_errs(plan, lines)
+        if approved:  # a plan approved before this check keeps passing; the run reads it as a note
+            notes += rf
+        else:
+            errs += rf
     if approved:
         try:
             errs += approved_errs(plan_path, approved)
@@ -1267,6 +1276,143 @@ def next_step(err, plan_path):
     return f"FIX edit the plan or file named above, then run: python3 check-plan.py {plan_path}"
 
 
+PATH_IN_TICKS = re.compile(r"`([\w@.\-\[\]()]+(?:/[\w@.\-\[\]()*]+)+\.\w{1,6})`")  # a backticked path with a directory and an extension
+
+
+def req_files_errs(plan, lines):
+    """A requirement whose delta line names a file that no task owns (`files`, `allowTestEdits`) and no milestone's `mayTouch` covers: its gap fix could not own that file, and every round
+    spent finding that out is a verifier round (the 0.21 runs lost 18 and 31 hours to it). A protected path is the owner's and never counts."""
+    ms = [m for m in plan.get("milestones", []) if isinstance(m, dict)]
+    owned = [f for m in ms for t in (m.get("tasks") or []) if isinstance(t, dict) for f in [*(t.get("files") or []), *(t.get("allowTestEdits") or [])] if isinstance(f, str)]
+    owned += [g for m in ms for g in (m.get("mayTouch") or []) if isinstance(g, str)]
+    covered = lambda p: any(p == f or fnmatch.fnmatch(p, f) or (f.endswith("/") and p.startswith(f)) for f in owned)  # noqa: E731
+    return [f"requirement {r} names {p}, which no task owns and no milestone's mayTouch covers: add it to a task's `files` or a milestone's `mayTouch` before approval"
+            for r in plan.get("requirements", []) for p in dict.fromkeys(PATH_IN_TICKS.findall(lines.get(r, ""))) if not covered(p) and not is_protected(p, plan)]
+
+
+# ---- a plan revision carries the run's records ----
+LOG_LINE = re.compile(r"^(?:\d\d:\d\d )?(?:GAP-FIX|DECIDED) \S.*$", re.M)  # the progress-log lines the scripts read (`GAP-FIX <M> round=<n> files=...`, `DECIDED <M> <what>: <why>`)
+
+
+def _show(plan_path, ref, name):
+    d = os.path.dirname(os.path.abspath(plan_path))
+    pre = subprocess.run(["git", "-C", d, "rev-parse", "--show-prefix"], capture_output=True, text=True).stdout.strip()
+    p = subprocess.run(["git", "-C", d, "show", f"{ref}:{pre}{name}"], capture_output=True, text=True)
+    return p.stdout if p.returncode == 0 else None
+
+
+def run_refs(plan_path, plan):
+    """The refs that hold what the run recorded: the local integration ref and every milestone branch of the change."""
+    d, slug = os.path.dirname(os.path.abspath(plan_path)), plan.get("change", "")
+    p = subprocess.run(["git", "-C", d, "for-each-ref", "--format=%(refname)", f"refs/factory/{slug}/integration", f"refs/heads/milestone/{slug}-*"], capture_output=True, text=True)
+    return p.stdout.split()
+
+
+def _entries(plan):
+    """[(kind, milestone, task, entry)] of the DECIDED json entries a run writes: a milestone's or task's `decided` list and a task's `testChanges` entries whose why starts with DECIDED."""
+    found = []
+    for m in plan.get("milestones", []):
+        if not isinstance(m, dict):
+            continue
+        found += [("decided", m.get("id"), None, e) for e in (m.get("decided") if isinstance(m.get("decided"), list) else [])]
+        for t in (m.get("tasks") or []):
+            if isinstance(t, dict):
+                found += [("decided", m.get("id"), t.get("id"), e) for e in (t.get("decided") if isinstance(t.get("decided"), list) else [])]
+                found += [("testChanges", m.get("id"), t.get("id"), e) for e in (t.get("testChanges") if isinstance(t.get("testChanges"), list) else [])
+                          if isinstance(e, dict) and str(e.get("why", "")).startswith("DECIDED")]
+    return found
+
+
+def missing_records(plan_path, refs):
+    """(log lines, entries, fix tasks, fix milestones) that `refs` carry and the working plan.md and fixes.md lack."""
+    text = open(plan_path, encoding="utf-8").read()
+    bm = block_match(text)
+    have_log, have = set(LOG_LINE.findall(text[bm.end():])), _entries(json.loads(bm.group(1)))
+    fx_path = os.path.join(os.path.dirname(os.path.abspath(plan_path)), "fixes.md")
+    fx = read_fixes(open(fx_path, encoding="utf-8").read()) if os.path.exists(fx_path) else {}
+    have_t, have_m = {t.get("id") for t in fx.get("tasks", [])}, {m.get("id") for m in fx.get("milestones", [])}
+    lines, entries, tasks, mss = [], [], [], []
+    for ref in refs:
+        t = _show(plan_path, ref, os.path.basename(plan_path))
+        if t:
+            try:
+                b = block_match(t)
+                theirs = _entries(json.loads(b.group(1)))
+            except ValueError:
+                continue
+            lines += [x for x in LOG_LINE.findall(t[b.end():]) if x not in have_log and x not in lines]
+            entries += [e for e in theirs if e not in have and e not in entries]
+        f = _show(plan_path, ref, "fixes.md")
+        if f:
+            try:
+                d = read_fixes(f)
+            except ValueError:
+                continue
+            tasks += [x for x in d.get("tasks", []) if x.get("id") not in have_t and x.get("id") not in {y.get("id") for y in tasks}]
+            mss += [x for x in d.get("milestones", []) if x.get("id") not in have_m and x.get("id") not in {y.get("id") for y in mss}]
+    return lines, entries, tasks, mss
+
+
+def revision_errs(plan_path, plan, refs=None):
+    """A revision that drops what the run recorded (GAP-FIX and DECIDED log lines, DECIDED json entries, fixes.md tasks): one error per kind, with the command that carries them over."""
+    try:
+        lines, entries, tasks, mss = missing_records(plan_path, refs if refs is not None else run_refs(plan_path, plan))
+    except (OSError, ValueError):
+        return []
+    errs = []
+    if lines:
+        errs.append(f"the plan drops {len(lines)} run record(s) of the progress log, e.g. `{lines[0][:90]}`")
+    if entries:
+        errs.append(f"the plan drops {len(entries)} DECIDED entr{'y' if len(entries) == 1 else 'ies'}, e.g. {entries[0][0]} of {entries[0][1]}{'/' + entries[0][2] if entries[0][2] else ''}")
+    if tasks or mss:
+        errs.append(f"fixes.md drops {len(tasks)} fix task(s){' and ' + str(len(mss)) + ' follow-up milestone(s)' if mss else ''}, e.g. {(tasks or mss)[0].get('id')}")
+    return errs
+
+
+def carry(plan_path, refs=None):
+    """Write what a revision dropped back into plan.md (log lines, DECIDED entries with the file or glob they allow) and fixes.md (tasks, follow-up milestones); returns (lines, entries, tasks) counts. Idempotent."""
+    text = open(plan_path, encoding="utf-8").read()
+    plan = json.loads(block_text(text))
+    lines, entries, tasks, mss = missing_records(plan_path, refs if refs is not None else run_refs(plan_path, plan))
+    kept = 0
+    ms = {m.get("id"): m for m in plan.get("milestones", []) if isinstance(m, dict)}
+    for kind, mid, tid, e in entries:
+        m = ms.get(mid)
+        t = next((x for x in (m or {}).get("tasks", []) if x.get("id") == tid), None) if tid else None
+        if m is None or (tid and t is None):
+            continue  # the revision removed that milestone or task: nothing to hang the entry on
+        kept += 1
+        if kind == "testChanges":
+            t.setdefault("testChanges", []).append(e)
+            if e.get("file") and e["file"] not in t.setdefault("allowTestEdits", []):
+                t["allowTestEdits"].append(e["file"])
+        elif t is not None:
+            t.setdefault("decided", []).append(e)
+            if e.get("file") and e["file"] not in t.setdefault("files", []):
+                t["files"].append(e["file"])
+        else:
+            m.setdefault("decided", []).append(e)
+            if e.get("mayTouch") and e["mayTouch"] not in m.setdefault("mayTouch", []):
+                m["mayTouch"].append(e["mayTouch"])
+    bm = block_match(text)
+    if kept:
+        text = text[:bm.start(1)] + json.dumps(plan, indent=1) + "\n" + text[bm.end(1):]
+    if lines:
+        text = text.rstrip("\n") + "\n" + "\n".join(lines) + "\n"
+    open(plan_path, "w", encoding="utf-8").write(text)
+    if tasks or mss:
+        fx_path = os.path.join(os.path.dirname(os.path.abspath(plan_path)), "fixes.md")
+        if os.path.exists(fx_path):
+            ftext = open(fx_path, encoding="utf-8").read()
+        else:
+            ftext = "# Fixes\n\nRun-added fix tasks, carried over by `check-plan.py --carry`.\n\n```json fixes\n" + json.dumps({"milestones": [], "tasks": []}) + "\n```\n"
+        d = read_fixes(ftext)
+        d["milestones"], d["tasks"] = d.get("milestones", []) + mss, d.get("tasks", []) + tasks
+        fm = FIX_BLOCK.search(ftext)
+        open(fx_path, "w", encoding="utf-8").write(ftext[:fm.start(1)] + json.dumps(d, indent=1) + "\n" + ftext[fm.end(1):])
+    return len(lines), kept, len(tasks) + len(mss)
+
+
 def main():
     args = sys.argv[1:]
     every = "--all" in args
@@ -1283,6 +1429,20 @@ def main():
             print("NEXT: FIX change fixes.md as the line above says (plan.md is never edited), then run the same command again")
         if not errs:
             print(f"FIXES OK {len(read_fixes(open(args[2], encoding='utf-8').read()).get('tasks', []))} tasks")
+        return 1 if errs else 0
+    if len(args) >= 2 and args[1] in ("--revises", "--carry"):  # check-plan.py <plan.md> --revises|--carry [<ref>...]: the refs hold the run's records (default: the integration ref and every milestone branch)
+        plan_path, refs = args[0], args[2:] or None
+        if args[1] == "--carry":
+            n = carry(plan_path, refs)
+            print(f"CARRIED {n[0]} log line(s), {n[1]} DECIDED entr{'y' if n[1] == 1 else 'ies'}, {n[2]} fix task(s)")
+            return 0
+        errs = revision_errs(plan_path, load(plan_path), refs)
+        for e in errs:
+            print(f"PLAN FAIL {e}")
+        if errs:
+            print(f"NEXT: FIX run `python3 .factory/check-plan.py {plan_path} --carry` (it writes them back into plan.md and fixes.md), commit, then run the same command again")
+        else:
+            print("REVISION OK nothing the run recorded is dropped")
         return 1 if errs else 0
     if len(args) != 1 or (owner and not approved):
         print("usage: check-plan.py <plan.md> [--all] [--approved <sha> [--owner <sha>]] | <plan.md> --fixes <fixes.md>", file=sys.stderr)

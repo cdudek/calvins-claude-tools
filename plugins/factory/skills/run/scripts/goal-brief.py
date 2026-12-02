@@ -204,15 +204,19 @@ def gap_line(m, change):
             "Every `tests=` entry still has to pass the add-only gate in test-integrity, the independent check on test edits. "
             f"A gap round's gate is `gate {mid} --round`: integrity and only the tests the round's changed files affect, no receipt; the full `gate {mid}` runs once after the verifier's PASS, before the merge (`done` offers it). ")
     if not m.get("mayTouch"):
-        return head + f"{mid} has no `mayTouch`, so a `gap` that needs other files is an open item: `open --kind requirement --M {mid} --req <id> --options \"approve the files in a plan revision|drop the requirement\"`; keep building what does not need it."
+        return head + (f"{mid} has no `mayTouch`, so a `gap` that needs other files is a fix task, in the round that finds it (round 1), never after the budget is spent: append an `F<n>` task that owns those files and covers the requirement "
+                       f"to `changes/{change}/fixes.md` (`check-plan.py <plan> --fixes <fixes.md>`), commit it on the milestone branch and run it like any task. A protected path, or a gap outside an approved requirement, is an open item: "
+                       f"`open --kind requirement --M {mid} --req <id> --options \"drop the requirement|keep it as a follow-up\"`; keep building what does not need it.")
     globs = ", ".join(f"`{g}`" for g in m["mayTouch"])
     return (head + f"When a gap sits inside an approved requirement and every file it needs matches {mid}'s mayTouch ({globs}), append one line "
             f"`GAP-FIX {mid} round=<n> files=<a,b> tests=<c,d>` (n counts rounds from 1, each once; comma-separated, no spaces; tests= only for existing tests to edit) "
             f"to the progress log in plan.md and commit it. Then run one fix task `{mid}-gap<n>` with exactly that round's files like any task: worktree "
             f"`{change}-{mid}-gap<n>` cut from the milestone head, a factory:builder, `--task {mid}-gap<n>` integrity, record its <checked SHA>, merge it, "
             f"then repeat Ship from step 1. A gap after round {cap} that still sits inside mayTouch and an approved requirement is a round you grant yourself: "
-            f"append `DECIDED {mid} gap-round-<n>: <why>` with its `GAP-FIX` line, up to 5 rounds in total. A gap past round 5, a file outside mayTouch or a gap outside an approved requirement "
-            f"is an open item (`open --kind requirement --M {mid} --req <id> --options \"approve the files in a plan revision|drop the requirement\"`): keep building what does not need it.")
+            f"append `DECIDED {mid} gap-round-<n>: <why>` with its `GAP-FIX` line, up to 5 rounds in total. A gap past round 5 or outside an approved requirement, or a protected path, "
+            f"is an open item (`open --kind requirement --M {mid} --req <id> --options \"drop the requirement|keep it as a follow-up\"`): keep building what does not need it. "
+            f"A file outside mayTouch inside an approved requirement is not an item and not a wait for a plan revision: in the round that finds it (round 1) append an `F<n>` task that owns it and covers the requirement "
+            f"to `changes/{change}/fixes.md` (`check-plan.py <plan> --fixes <fixes.md>`) and commit it on the milestone branch.")
 
 
 def template_blocks():
@@ -517,8 +521,20 @@ def revision(path, plan, sha):
     return sha
 
 
+def revises(path, plan, sha):
+    """True when the ledger's last `launch` names another owner commit than `sha`: this approval revises a plan a run already worked on."""
+    cwd = path.parent
+    prev = next((r.get("owner") for r in reversed(ledger.read(cwd, plan.get("change", "")) if ledger else []) if r.get("t") == "launch" and r.get("owner")), None)
+    if not prev:
+        return False
+    a, b = (git_out(cwd, "rev-parse", "--verify", "--quiet", f"{x}^{{commit}}").stdout.strip() for x in (prev, sha))
+    return bool(a and b and a != b)
+
+
 def next_step(errs):
     """The one NEXT line for a list of BRIEF FAIL reasons: an approval that moved is the owner's call, the rest is a fix."""
+    if any("drops " in e for e in errs):
+        return "FIX run `python3 .factory/check-plan.py <plan.md> --carry`, commit what it wrote, then run the same goal-brief command again"
     if any("changed since" in e or "approve" in e for e in errs):
         return "OPEN the owner approves a new revision of the plan, delta and intent: run /factory:run <slug>: it gets the new revision approved and briefs it"
     return "FIX read the lines above, correct what they name, then run the same goal-brief command again"
@@ -556,6 +572,8 @@ def main():
         return 1
     rev = revision(path, plan, sha)
     errs = check_plan.validate(path, rev, every, owner=sha if rev != sha else None)[0]  # a valid decided revision is checked against the pinned owner commit, never compared to it directly
+    if revises(path, plan, sha):  # a new owner approval over a run that has recorded work: the revision must still hold it
+        errs += check_plan.revision_errs(path, plan)
     mss = plan.get("milestones", [])
     pick = check_plan.briefed(plan) if every else [x for x in mss if x.get("id") == mid]
     skipped = []

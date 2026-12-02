@@ -759,7 +759,7 @@ def test_the_owner_gets_a_one_line_goal_and_no_launch_command_or_sha(tmp_path):
 
 def test_gap_lane_without_may_touch_opens_an_item_instead_of_parking(tmp_path):
     k = run(tmp_path, "M1")[2].read_text()
-    assert "M1 has no `mayTouch`, so a `gap` that needs other files is an open item" in k and "GAP-FIX" not in k and "parks the milestone" not in k
+    assert "M1 has no `mayTouch`, so a `gap` that needs other files is a fix task, in the round that finds it (round 1)" in k and "fixes.md" in k and "GAP-FIX" not in k and "parks the milestone" not in k
 
 
 def test_a_builder_reported_gap_opens_the_lane_too(tmp_path):
