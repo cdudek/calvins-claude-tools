@@ -39,7 +39,7 @@ def milestone_repo(tmp_path, plan=PLAN, extra=None):
         f.write_text(text)
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "plan")
-    (repo / ".git/info/exclude").write_text(".worktrees/\n")
+    (repo / ".git/info/exclude").write_text(".worktrees/\n.setup-ran\n.setup-count\n")  # what the plan's setup leaves behind is ignored, like node_modules
     bare = tmp_path / "origin.git"
     subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
     git(repo, "remote", "add", "origin", str(bare))
@@ -1033,9 +1033,11 @@ def test_scrub_wrapper_is_used_when_present(tmp_path, monkeypatch):
 
 def test_the_call_deadline_kills_the_process_group(tmp_path):
     plan = json.loads(json.dumps(PLAN))
-    plan["setup"] = f"sleep 30; touch {tmp_path}/survived"
+    plan["setup"] = f"test -e {tmp_path}/ready || {{ sleep 30; touch {tmp_path}/survived; }}"  # `target` runs setup in the milestone checkout too: it returns at once while `ready` exists
     repo, sha = milestone_repo(tmp_path, plan)
+    (tmp_path / "ready").write_text("x")
     ok(repo, sha, "target")
+    (tmp_path / "ready").unlink()
     env = {**os.environ, "FACTORY_STEP_DEADLINE": "3"}
     import time
     t0 = time.time()

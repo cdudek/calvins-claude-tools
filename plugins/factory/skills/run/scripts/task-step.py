@@ -86,6 +86,10 @@ START = time.time()
 # Retries allowed after a failed pass, per kind; the first failure past the number is spent and prints NEXT: OPEN.
 RETRIES = {"builder": 3, "ux": 3, "security": 3, "gap": 5, "flaky": 1, "preflight": 1, "setup": 1, "conflict": 1, "release_fix": 2}
 CI_WAIT_SECONDS = 30 * 60
+FAULT_TTL = int(os.environ.get("FACTORY_FAULT_TTL", "1800"))  # seconds a filed fault keeps its step out of `done`; then the step is offered again (retried once, filed once more if it still does not advance)
+WAIT_POLL = int(os.environ.get("FACTORY_WAIT_POLL", "240"))  # seconds one `done` re-checks for a producer's merge itself before it prints WAIT (a bounded in-call wait: no foreground sleep is needed)
+WAIT_CAP = int(os.environ.get("FACTORY_WAIT_CAP", str(12 * 3600)))  # a wait with no progress for this long stops being a wait: the run parks as before
+NOTICE_AFTER = int(os.environ.get("FACTORY_NOTICE_AFTER", "300"))  # a wait older than this prints a NOTICE the coordinator shows and pushes
 KINDS = {"requirement", "security", "suite", "credential", "paid", "billing", "owner-action", "plan-next", "spec", "spec-conflict", "release",
          "verify", "ci", "builder", "setup", "ux", "conflict", "flaky", "other", "wait", "stuck"}
 NO_TASKS = "no-tasks"  # rule marker of the plan-next item sync opens itself
@@ -1139,6 +1143,7 @@ def parked(c, o, its, recs=None, miss=None):
     counts, lines = sheet(c, o, its, recs, miss)
     print(f"DONE PARKED {len(its)} open {counts}")
     print(*lines, sep="\n")
+    notice(f"parked with {len(its)} open {counts}")
 
 
 def items_lines(its):
@@ -1176,6 +1181,11 @@ def cmd_target(c, resume):
         return say("TARGET", False, f"cannot resolve {ref}", f"FIX create the integration branch on origin ({c.tgt}) or run `integrate` first, then run target again")
     st = c.state()
     st["target"] = sha
+    if c.plan.get("setup") and "milestone" not in st.get("setup", {}):  # the milestone checkout is a worktree like any other: the plan's setup runs here once, or the gate runs against a missing environment
+        if not run_setup(c, c.repo):
+            n, spent, nxt = budget(c, "setup", c.ms, None, what=f"setup fails in the milestone checkout: {c.plan.get('setup')}")
+            return say("TARGET", False, f"setup `{c.plan['setup']}` failed in {c.repo}", nxt)
+        st.setdefault("setup", {})["milestone"] = untracked_and_tracked(c.repo)
     c.save(st)
     return say("TARGET", True, sha)
 
@@ -1423,8 +1433,12 @@ def ck_key(c, name, cmd, side, wt):
     return code, inputs, nonce_of(c, name)
 
 
+ENV_FAIL = re.compile(r"MODULE_NOT_FOUND|Cannot find module|ModuleNotFoundError|command not found|(?:ENOENT|No such file or directory)[^\n]*node_modules|error while loading shared libraries", re.I)  # the checkout lacks what the plan's setup installs: not a result of the code
+
+
 def find_checkpoint(c, name, side, code, inputs, nonce):
-    return ledger.latest(c.recs(), "checkpoint", suite=name, side=side, codeSha=code, inputHash=inputs, nonce=nonce)
+    """The recorded result of this command at this code, never one that failed for the environment: that is not a result of the code and runs again."""
+    return next((r for r in reversed(c.recs()) if r["t"] == "checkpoint" and not r.get("env") and (r.get("suite"), r.get("side"), r.get("codeSha"), r.get("inputHash"), r.get("nonce")) == (name, side, code, inputs, nonce)), None)
 
 
 def job_state(jobdir):
@@ -1473,8 +1487,11 @@ def checkpoint(c, name, cmd, side, wt, wait=True, launch=True):
         return None
     result = "LOST" if state == "lost" else "TIMEOUT" if res["timedOut"] else "PASS" if res["rc"] == 0 else "FAIL"
     ids = dict(compare.diagnostics(text, wt)) if result == "FAIL" else {}
+    env = result == "FAIL" and bool(ENV_FAIL.search(text))
+    if env:
+        shutil.rmtree(jobdir, ignore_errors=True)  # the finished run is not kept either, or the next call would read the same environment failure back
     return c.add({"t": "checkpoint", "suite": name, "side": side, "codeSha": code, "inputHash": inputs, "nonce": nonce, "result": result, "ids": ids, "partial": result == "FAIL" and compare.partial(text),
-                  "tail": "\n".join(text.splitlines()[-40:])[-6000:]})
+                  "tail": "\n".join(text.splitlines()[-40:])[-6000:], **({"env": True} if env else {})})
 
 
 def judge(cand, base):
@@ -1503,6 +1520,8 @@ def check_one(c, name, cmd, cand_wt, base_wt_fn, step, wait=True, launch=True):
     cand = checkpoint(c, name, cmd, "candidate", cand_wt, wait, launch)
     if cand is None:
         return "pending", "", []
+    if cand.get("env"):
+        return "env", "", cand["tail"].splitlines()
     if cand["result"] == "PASS":
         return "ok", "", []
     bw, why = base_wt_fn()
@@ -1511,6 +1530,8 @@ def check_one(c, name, cmd, cand_wt, base_wt_fn, step, wait=True, launch=True):
     base = checkpoint(c, name, cmd, "base", bw, wait, launch)
     if base is None:
         return "pending", "", []
+    if base.get("env"):
+        return "env", "", base["tail"].splitlines()
     verdict, note = judge(cand, base)
     return verdict, note, cand["tail"].splitlines()
 
@@ -1582,6 +1603,8 @@ def cmd_finish(c, task):
             print(f"FINISH tests PRE-EXISTING {cmd}")
             print("\n".join(tail[-10:]))
             st.setdefault("preexisting", []).append(cmd)
+        elif verdict == "env":
+            return say("FINISH", False, f"{task} tests: {cmd} (the environment lacks something the plan's setup installs; nothing is cached, no retry is spent)", f"FIX run the plan's setup `{c.plan.get('setup')}` in {wt}, then run finish again", tail)
         elif verdict == "inconclusive":
             return say("FINISH", False, f"{task} tests: {cmd} ({note})", inconclusive(c, "FINISH", cmd, note, task), tail)
         elif verdict == "fail":
@@ -1647,6 +1670,8 @@ def gate_suites(c, st, wait, launch, suites=None):
             print(f"GATE tests PRE-EXISTING {suite['name']}")
         elif verdict == "ok":
             say("GATE tests", True, suite["name"])
+        elif verdict == "env":
+            bad += say("GATE tests", False, suite["name"] + " (the environment lacks something the plan's setup installs; nothing is cached, no retry is spent)", f"FIX run the plan's setup `{c.plan.get('setup')}` in {c.repo} (`target` does it once), then run gate again", tail)
         elif verdict == "inconclusive":
             bad += say("GATE tests", False, suite["name"] + f" ({note})", inconclusive(c, "GATE", suite["name"], note), tail)
         else:
@@ -2215,6 +2240,47 @@ def reverifiable(c, recs, holdout):
     return found
 
 
+def narrow_rows(c, recs, m, code, rev):
+    """A gap round's verify, narrowed: ({failed, touched, near}, why) or None when the whole milestone is verified. It applies only while a gap round is open (some row FAILed at an earlier code of this milestone)
+    and no row carries over at this code yet (a narrowed round that passed leaves the full verify for milestone close). `failed`: the rows that FAILed at the earlier code; `touched`: rows whose covering tasks
+    own a file the round changed (from the earlier tested revision to `rev`); `near`: at most two rows next to the failed ones in the milestone's order. Rows not in the set keep their earlier PASS, see `cmd_verify`."""
+    mine = [r for r in recs if r["t"] == "verify" and r.get("M") == m["id"] and r.get("req") != "*report*" and r.get("revision")]
+    prev = next((r for r in reversed(mine) if r["codeSha"] != code), None)
+    if not prev or any(r["codeSha"] == code and r["result"] == "CARRIED" for r in mine):
+        return None
+    last = {}
+    for r in mine:
+        if r["codeSha"] == prev["codeSha"]:
+            last[r["req"]] = r["result"]
+    failed = [x for x in m.get("covers", []) if last.get(x) == "FAIL"]
+    if not failed or git(c.repo, "merge-base", "--is-ancestor", prev["revision"], rev).returncode:
+        return None
+    changed = [f for f in (out(c.repo, "diff", "--name-only", prev["revision"], rev) or "").splitlines() if f and not f.startswith((".factory/", "changes/"))]
+    owns = lambda t, f: any(f == g or fnmatch.fnmatch(f, g) or (g.endswith("/") and f.startswith(g)) for g in t.get("files", []))  # noqa: E731
+    touched = [x for x in m.get("covers", []) if x not in failed and any(x in t.get("covers", []) and owns(t, f) for t in m.get("tasks", []) for f in changed)]
+    order = m.get("covers", [])
+    idx = [order.index(x) for x in failed]
+    near = [order[k] for k in (min(idx) - 1, max(idx) + 1) if 0 <= k < len(order) and order[k] not in failed + touched]
+    rows = failed + touched + near
+    return None if len(rows) >= len(order) else {"failed": failed, "touched": touched, "near": near, "from": prev["codeSha"]}
+
+
+def narrowed(c, recs, mid):
+    """narrow_rows for milestone `mid` at its branch head, else None."""
+    head = out(c.repo, "rev-parse", "--verify", "--quiet", f"refs/heads/milestone/{c.change}-{mid}")
+    return narrow_rows(c, recs, milestone(c, mid), ledger.code_sha(c.repo, head), head) if head else None
+
+
+def narrow_step(c, mid, nar):
+    """(lines, NEXT) of a gap round's narrowed verify: the failed rows, the rows the round's files touch and two neighbours."""
+    rows = nar["failed"] + nar["touched"] + nar["near"]
+    return ([f"DONE PENDING verify {mid} (narrowed to {','.join(rows)}: the gap round's rows)"],
+            f"NEXT: FIX run the verifier on {mid}'s own candidate, narrowed to {', '.join(rows)} (the failed rows {', '.join(nar['failed'])}"
+            + (f", the rows the round's files touch {', '.join(nar['touched'])}" if nar["touched"] else "") + (f", neighbours {', '.join(nar['near'])}" if nar["near"] else "")
+            + "): its report states `Scope: narrowed` and lists only those rows; `verify` carries the others over from their earlier PASS and the next verify covers them at this code, "
+            f"so every row still has a PASS at the final code; save its report, then {cmdline(c, 'verify', mid, '--report', '<file>')}")
+
+
 def stale(c, mid):
     """True when milestone mid's branch does not contain the integration tip: another milestone was integrated since it was cut, so `integrate` would refuse it."""
     head = out(c.repo, "rev-parse", "--verify", "--quiet", f"refs/heads/milestone/{c.change}-{mid}")
@@ -2346,7 +2412,7 @@ def settle_decisions(c):
         res = {"t": "resolve", "id": h["id"]}
         if h["kind"] == "stuck":
             cmd = str(h.get("cmd") or "")
-            prior = sum(1 for r in recs if r["t"] == "fault" and r.get("cmd") == cmd)
+            prior = sum(1 for r in recs if r["t"] == "fault" and r.get("cmd") == cmd and age_of(r) < FAULT_TTL)
             add.append({"t": "fault", "id": f"fault-{sum(1 for r in recs if r['t'] == 'fault') + sum(1 for r in add if r['t'] == 'fault') + 1}", "item": h["id"], "cmd": cmd, "what": txt, "filed": prior >= 1,
                         "why": "the same step twice with nothing recorded in between: a factory fault, never an owner question",
                         "option": "filed as a factory fault, the run goes on with every other runnable task" if prior >= 1 else "retried once after a fresh fetch"})
@@ -2354,6 +2420,8 @@ def settle_decisions(c):
             if prior < 1:
                 git(c.repo, "fetch", "-q", "--", "origin")
                 remember(c, None)
+            else:
+                notice(f"factory fault filed, the run goes on without it for {FAULT_TTL // 60} min: {cmd.removeprefix('NEXT: ')[:120]}")
         else:
             followup = h["kind"] in ("security", "requirement", "verify", "builder", "other") and (BUDGET.search(txt) or (h["kind"] == "security" and re.search(r"\blatent\b", txt, re.I)))
             n += 1
@@ -2448,9 +2516,27 @@ def remember(c, nxt):
         pass  # the memo only guards a loop; without it the guard is off
 
 
+def age_of(rec):
+    """Seconds since a ledger record was written; a record with no usable stamp is infinitely old."""
+    try:
+        return time.time() - calendar.timegm(time.strptime(rec["ts"], "%Y-%m-%dT%H:%M:%SZ"))
+    except (KeyError, ValueError, TypeError):
+        return float("inf")
+
+
 def faulted(c):
-    """The `cmd` of every step already filed as a factory fault: it is not offered again."""
-    return {r.get("cmd") for r in c.recs(fresh=True) if r["t"] == "fault" and r.get("filed")}
+    """The `cmd` of every step filed as a factory fault in the last FAULT_TTL seconds: it is not offered again until then. A filed fault never removes a step for good: its dependants would wait for it forever."""
+    return {r.get("cmd") for r in c.recs(fresh=True) if r["t"] == "fault" and r.get("filed") and age_of(r) < FAULT_TTL}
+
+
+def notify(line):
+    """Hook point of the optional Telegram channel (factory-telegram.py notify): a no-op until that channel is wired in. `notice` calls it for every NOTICE line."""
+
+
+def notice(line):
+    """One NOTICE line the coordinator shows in the chat and pushes (PushNotification tool when it has one): a wait over 5 minutes, a park, a filed fault."""
+    print(f"NOTICE {line}")
+    notify(line)
 
 
 def open_stuck(c, nxt):
@@ -2459,15 +2545,106 @@ def open_stuck(c, nxt):
     settle_decisions(c)  # a repeated step is a factory fault, never an owner question: retried once, then filed
 
 
-def emit(c, lines, nxt, scope):
-    """The last two NEXT lines of `done` (a scoped integrate, the release), with the same loop guard: a repeated one opens a `stuck` item and the run parks on it."""
-    if nxt in faulted(c):  # a filed fault: nothing else is runnable, so the run parks without a new item
+MOVED = ("accepted", "nochange", "merged", "verify", "gate", "dropped", "handoff", "carry", "checkpoint")  # the records that mean work happened, as opposed to bookkeeping
+
+
+def moved_key(c):
+    """Like progress_key, but the ledger part counts only work records: a wait, a decision or a fault the call itself writes is not progress."""
+    n = sum(1 for r in c.recs(fresh=True) if r["t"] in MOVED)
+    return f"{n}|" + progress_key(c).split("|", 1)[1]
+
+
+def wait_record(recs):
+    """The open wait: the newest `wait` record when no `waitend` follows it, else None."""
+    last = next((r for r in reversed(recs) if r["t"] in ("wait", "waitend")), None)
+    return last if last and last["t"] == "wait" else None
+
+
+def can_clear(c, recs, ref):
+    """True when what a task or requirement waits for can still happen: a plan task that is not dropped, a plan milestone, an open item. A producer the plan does not have, or a dropped one, never merges."""
+    ids = {t["id"]: m["id"] for m in c.plan_ms() for t in m.get("tasks", [])}
+    if ref in ids:
+        return ledger.outcome(recs, ids[ref], ref) != "dropped"
+    return ref in {m["id"] for m in c.plan_ms()} or any(i["id"] == ref for i in ledger.unresolved(recs))
+
+
+def waits_of(c, recs, its, bl, scope):
+    """What the run is waiting for, one line each: an open `wait` item, a task or requirement whose blocker is a producer that can still merge. Empty when nothing is a wait."""
+    found = [f"{i['id']} (until {', '.join(map(str, wait_of(c, i))) or 'its producer'})" for i in its if item_class(c, i) == "wait"]
+    found += [f"task {m} {t} waits for {v[1]}" for (m, t), v in bl["tasks"].items() if v[0] == "wait" and (not scope or m == scope) and can_clear(c, recs, v[1])]
+    if not scope:
+        found += [f"requirement {r} waits for {v[1]}" for r, v in bl["reqs"].items() if v[0] == "wait" and can_clear(c, recs, v[1])]
+    return list(dict.fromkeys(found))
+
+
+def wait_out(c, o, what):
+    """The end of a `done` that has nothing to run but something to wait for: NEXT: WAIT, exit 1, never a stuck item, never PARKED. The wait is one ledger record (what and since), written when it starts or its
+    reason changes, closed by `waitend` when the run moves again. This call itself re-checks for up to WAIT_POLL seconds (the ledger head, the integration tip, the milestone branches) and carries on when
+    something moved; the coordinator only runs `done` again. After WAIT_CAP seconds without progress it returns None and the caller parks as before."""
+    recs = c.recs(fresh=True)
+    key = ledger.digest(what)
+    cur = wait_record(recs)
+    if cur and cur.get("key") != key:
+        c.add({"t": "waitend", "why": "its reason changed"})
+        cur = None
+    if not cur:
+        if (cap := ledger.latest(recs, "waitend", capped=True)) and cap.get("head") == moved_key(c):
+            return None  # it hit the cap and nothing moved since: parked, not waited on again
+        cur = c.add({"t": "wait", "key": key, "what": what[:300], "head": moved_key(c)})
+    elif age_of(cur) > WAIT_CAP:
+        if cur.get("head") == moved_key(c):
+            c.add({"t": "waitend", "capped": True, "head": moved_key(c), "why": f"no progress for {WAIT_CAP // 3600} h"})
+            return None
+        c.add({"t": "waitend", "why": "something moved"})
+        cur = c.add({"t": "wait", "key": key, "what": what[:300], "head": moved_key(c)})
+    start, before = time.time(), progress_key(c)
+    while not o.get("polled") and WAIT_POLL > 0 and time.time() - start < min(WAIT_POLL, time_left() - 20):
+        time.sleep(min(15, max(0.2, WAIT_POLL / 20)))
+        if c.tip_ref().startswith("refs/remotes/"):
+            git(c.repo, "fetch", "-q", "--", "origin")
+        if progress_key(c) != before:
+            return cmd_done(c, {**o, "polled": True})
+    waited = age_of(cur)
+    if NOTICE_AFTER <= waited < float("inf"):
+        mark, stamp = c.root / ".factory" / "state" / "wait-noticed", f"{key}:{1 + int(waited) // 3600}"  # once when it crosses the limit, then once an hour
+        try:
+            seen = mark.read_text()
+        except OSError:
+            seen = ""
+        if seen != stamp:
+            asks = sum(1 for i in ledger.unresolved(recs) if item_class(c, i) in ASKS)
+            notice(f"waiting {int(waited) // 60} min for {what[:160]}" + (f"; {asks} owner question(s) open" if asks else ""))
+            try:
+                mark.parent.mkdir(parents=True, exist_ok=True)
+                mark.write_text(stamp)
+            except OSError:
+                pass
+    print(f"DONE PENDING wait {what}")
+    print(f"NEXT: WAIT {what[:200]} (re-check in {max(1, WAIT_POLL // 60)} min: nothing else can run; run {cmdline(c, 'done')} again, it re-checks for that long itself)")
+    return 1
+
+
+def wait_over(c):
+    """The run moves again: close an open wait record."""
+    if wait_record(c.recs()):
+        c.add({"t": "waitend", "why": "the run moves again"})
+
+
+def emit(c, lines, nxt, scope, o=None):
+    """The last two NEXT lines of `done` (a scoped integrate, the release), with the same loop guard: a repeated one is retried once after a fresh fetch, then filed as a factory fault and left out for
+    FAULT_TTL; with nothing else to run the call waits for that, it never parks the run."""
+    if nxt in faulted(c) or repeated(c, nxt) or any(i["kind"] == "stuck" and i.get("cmd") == nxt for i in ledger.unresolved(c.recs(fresh=True))):
+        if nxt not in faulted(c):
+            open_stuck(c, nxt)
+        if nxt not in faulted(c):  # the first repeat: retried once, after the fresh fetch settle_decisions made
+            print(*lines, sep="\n")
+            print(nxt)
+            remember(c, nxt)
+            return 1
+        remember(c, None)
+        if wait_out(c, o or {}, f"the step is filed as a factory fault ({nxt[len('NEXT: '):][:120]})"):
+            return 1
         parked(c, {}, [i for i in ledger.unresolved(c.recs(fresh=True)) if not scope or i.get("M") == scope])
-        return 0
-    if repeated(c, nxt) or any(i["kind"] == "stuck" and i.get("cmd") == nxt for i in ledger.unresolved(c.recs(fresh=True))):
-        open_stuck(c, nxt)
-        its = [i for i in ledger.unresolved(c.recs(fresh=True)) if not scope or i.get("M") == scope]
-        parked(c, {}, its)
         return 0
     print(*lines, sep="\n")
     print(nxt)
@@ -2505,7 +2682,8 @@ def cmd_done(c, o):
     allmiss = miss if not scope else undelivered(c, recs, c.plan.get("requirements", []), current_code(c, o), holdout)
     print(f"DELIVERED {len(reqs) - len(miss)}/{len(reqs)}" + (f" UNDELIVERED {','.join(miss)}" if miss else ""))
     print("DELTA " + ("APPLY" if not allmiss else f"WITHHOLD undelivered: {','.join(allmiss)}"))
-    print(progress_line(c, recs, blockers(c, recs, allmiss), len(c.plan.get("requirements", [])), len(allmiss)))
+    bl0 = blockers(c, recs, allmiss)
+    print(progress_line(c, recs, bl0, len(c.plan.get("requirements", [])), len(allmiss)))
     spec = [i for i in its if i["kind"] == "spec"]
     if spec and not allmiss:
         for i in spec:
@@ -2544,13 +2722,20 @@ def cmd_done(c, o):
         steps.append(([f"DONE PENDING release {rels[0]}"], f"NEXT: FIX open the milestone's PR into base, then {cmdline(c, 'release-merge', '--M', rels[0], '--pr', '<n>')} (it hands the PR to the owner, who merges it)"))
     if ver:
         vm, where = verify_hint(c, recs, o, scope, ver[0])
-        steps.append(([f"DONE PENDING verify {','.join(ver)}"], f"NEXT: FIX run the verifier on {where}, save its report, then {cmdline(c, 'verify', vm, '--report', '<file>')}"))
+        if (len(c.plan_ms()) == 1 or "final candidate" not in where) and (nar := narrowed(c, recs, vm)):
+            steps.append(narrow_step(c, vm, nar))  # a gap round's verify is narrowed; the final candidate of a plan of several milestones is verified whole
+        else:
+            steps.append(([f"DONE PENDING verify {','.join(ver)}"], f"NEXT: FIX run the verifier on {where}, save its report, then {cmdline(c, 'verify', vm, '--report', '<file>')}"))
     again = [x for x in reverifiable(c, recs, holdout) if not scope or x[0] == scope]
     if again:
         m_, hard, soft = again[0]
         what = (f"own candidate: {','.join(hard)}" + (f"; deferred: {','.join(soft)}" if soft else "")) if hard else f"deferred: {','.join(soft)}"
-        steps.append(([f"DONE PENDING verify {m_} ({what})"], f"NEXT: FIX run the verifier on {m_}'s own candidate" + (f" for {', '.join(hard)}" if hard else "")
-                      + (f"; list {', '.join(soft)} as `deferred to <M>` rows (a later milestone covers them too) or verify them" if soft else "") + f", save its report, then {cmdline(c, 'verify', m_, '--report', '<file>')}"))
+        nar = narrowed(c, recs, m_) if hard else None
+        if nar:
+            steps.append(narrow_step(c, m_, nar))
+        else:
+            steps.append(([f"DONE PENDING verify {m_} ({what})"], f"NEXT: FIX run the verifier on {m_}'s own candidate" + (f" for {', '.join(hard)}" if hard else "")
+                          + (f"; list {', '.join(soft)} as `deferred to <M>` rows (a later milestone covers them too) or verify them" if soft else "") + f", save its report, then {cmdline(c, 'verify', m_, '--report', '<file>')}"))
     if gates:
         steps.append(([f"DONE PENDING gate {gates[0]}"], f"NEXT: FIX {cmdline(c, 'gate', gates[0])} until it prints no FAIL, then done again"))
     if drops:
@@ -2562,6 +2747,7 @@ def cmd_done(c, o):
         if repeated(c, nxt):
             open_stuck(c, nxt)
             if nxt not in faulted(c):  # the first repeat is retried once, after the fresh fetch settle_decisions made
+                wait_over(c)
                 print(*lines, sep="\n")
                 print(nxt)
                 remember(c, nxt)
@@ -2569,6 +2755,7 @@ def cmd_done(c, o):
             its = [i for i in ledger.unresolved(c.recs(fresh=True)) if not scope or i.get("M") == scope]
             skipped.add(nxt)
             continue
+        wait_over(c)
         print(*lines, sep="\n")
         print(nxt)
         remember(c, nxt)
@@ -2578,11 +2765,17 @@ def cmd_done(c, o):
         print(f"DONE PENDING lanes: {', '.join(f'{m_} {held_text(h)}' for m_, h in away.items())}")
         print(f"NEXT: RETRY {cmdline(c, 'done')} once that lane has integrated its milestone (or its lease ran out); this lane's own scope is `done --scope <M>`")
         return 1
+    if waits := waits_of(c, recs, its, bl0, scope):  # nothing can run, something is awaited: the run waits in-session, it never parks on that
+        if wait_out(c, o, "; ".join(waits[:3]) + (f" (+{len(waits) - 3} more)" if len(waits) > 3 else "")):
+            return 1
+    else:
+        wait_over(c)
     if its:
         if not scope:  # the invariant: PARKED only when every unbuilt task and undelivered requirement traces to an owner-class item
             bl = blockers(c, recs, allmiss)
             bad = next(((f"task {k[0]} {k[1]}", v) for k, v in bl["tasks"].items() if not bl["terminal"](v)), None) or next(((f"requirement {k}", v) for k, v in bl["reqs"].items() if not bl["terminal"](v)), None)
             if bad and bad[1][0] == "run" and bad[1][1] in ("build", "repair") and steps:  # a run blocker with an available step is never parked behind: print the step
+                wait_over(c)
                 print(*steps[0][0], sep="\n")
                 print(steps[0][1])
                 return 1
@@ -2604,17 +2797,18 @@ def cmd_done(c, o):
         if ms_merged(recs, scope) and all(task_done(c, recs, scope, t["id"]) for t in milestone(c, scope).get("tasks", [])):
             print(f"DONE SHIPPED scope={scope}")
             return 0
-        return emit(c, [f"DONE PENDING {scope} is not merged into the integration tip"], f"NEXT: FIX {cmdline(c, 'integrate', scope)}", scope)
+        return emit(c, [f"DONE PENDING {scope} is not merged into the integration tip"], f"NEXT: FIX {cmdline(c, 'integrate', scope)}", scope, o)
     cand = out(c.repo, "rev-parse", "--verify", "--quiet", f"{c.cand_ref(o)}^{{commit}}")
     rel = release_state(c, recs, holdout, current_code(c, o), spec_tree(c, c.cand_ref(o)), cand)
     if rel:
         print(f"DONE SHIPPED {'merge' if rel[0] == 'merge' else 'handoff'}={rel[1]}")
         return 0
     return emit(c, ["DONE PENDING release" + (" (the recorded handoff no longer matches its PR or the candidate: hand off again)" if ledger.latest(recs, "handoff", final=True) else "")],
-                f"NEXT: FIX {cmdline(c, 'release-merge', *(['--M', last] if last and not c.plan.get('integration') else []))}", scope)
+                f"NEXT: FIX {cmdline(c, 'release-merge', *(['--M', last] if last and not c.plan.get('integration') else []))}", scope, o)
 
 
 REQ_ROW = re.compile(r"^\s*\|?\s*[*`]*([^|\s*`]+)[*`]*\s*\|(.*)$")
+INSTANCE = re.compile(r"^\s*[-*]\s*instances?\b[^:]*:\s*(.+)$", re.I)
 
 
 def cmd_verify(c, o):
@@ -2641,9 +2835,13 @@ def cmd_verify(c, o):
     if reported != current:  # one digest, computed by `digest`, no override: a report that saw other hidden tests than the current ones (or none where there are some, or some where there are none) certifies nothing
         return say("VERIFY", False, f"the report's Holdout digest ({reported}) is not the current hidden tests' digest ({current or 'none'})", f"FIX run `{cmdline(c, 'digest')}`, have the verifier run its hidden checks again and put that value in its `Holdout digest:` line")
     digest = current
+    cur, instances = None, {}  # a sweep requirement (contrast, focus, targets, revocation paths): every failing instance is a `- instance: ...` line under its row
     for line in text.splitlines():
         m = REQ_ROW.match(line)
+        if cur and (inst := INSTANCE.match(line)):
+            instances.setdefault(cur, []).append(inst.group(1).strip()[:300])
         if m and m.group(1) in declared:
+            cur = m.group(1)
             cols = [x.strip(" *`") for x in m.group(2).split("|")]
             res = next((x for x in cols[1:] if x in ("PASS", "FAIL")), None)
             if res:
@@ -2656,8 +2854,18 @@ def cmd_verify(c, o):
         return say("VERIFY", False, "no `req-<n> | expected | observed | PASS or FAIL | ...` rows in the report", "FIX ask the verifier for the per-requirement lines")
     failed = [r for r in rows if r[1] == "FAIL"]
     wide = verdict == "FAIL" and not failed  # a FAIL no row names (a holdout or a neighbouring flow): kept apart, every row keeps its own result
+    nar = narrow_rows(c, c.recs(fresh=True), milestone(c), code, full) if re.search(r"Scope:\**\s*narrowed", text, re.I) else None
+    if nar:
+        listed = {r[0] for r in rows} | set(unverified) | {d[0] for d in deferred}
+        miss = [x for x in nar["failed"] + nar["touched"] if x not in listed]
+        if miss:
+            return say("VERIFY", False, f"the narrowed report leaves out {', '.join(miss)}: the rows that failed or that the round's files touch are always re-checked", "FIX ask the verifier to run those rows too and save its report again")
     recs = [{"t": "verify", "M": c.ms, "req": r, "codeSha": code, "inputHash": req_inputs(c, r), "digest": digest, "result": res,
-             "label": label, "revision": full} for r, res, label in rows]
+             "label": label, "revision": full, **({"instances": instances[r]} if instances.get(r) else {})} for r, res, label in rows]
+    if nar:  # the rows the round did not touch keep their earlier PASS here, marked CARRIED: not a verdict at this code, so the full verify at milestone close still has to pass every row
+        kept = {r["req"]: r["result"] for r in c.recs() if r["t"] == "verify" and r.get("M") == c.ms and r["codeSha"] == nar["from"]}
+        recs += [{"t": "verify", "M": c.ms, "req": x, "codeSha": code, "inputHash": req_inputs(c, x), "digest": digest, "result": "CARRIED", "from": nar["from"], "revision": full}
+                 for x in milestone(c).get("covers", []) if x not in {r[0] for r in rows} | set(unverified) | {d[0] for d in deferred} and kept.get(x) in ("PASS", "CARRIED")]
     recs += [{"t": "verify", "M": c.ms, "req": r, "codeSha": code, "inputHash": req_inputs(c, r), "digest": digest, "result": "DEFERRED", "to": to, "revision": full} for r, to in dict(deferred).items()]
     recs.append({"t": "verify", "M": c.ms, "req": "*report*", "codeSha": code, "inputHash": "", "digest": digest, "result": "FAIL" if wide else "PASS", "revision": full})  # FAIL only for a failure no row names
     c.append(lambda _: recs)
@@ -2667,14 +2875,18 @@ def cmd_verify(c, o):
         return say("VERIFY", True, f"{c.ms} {len(unverified)} requirement(s) UNVERIFIED, opened as requirement items")
     if not failed and not wide:
         return say("VERIFY", True, f"{c.ms} {len(rows)} requirement(s) PASS at code {code}" + (f"; {len(set(unverified))} UNVERIFIED opened as requirement items" if unverified else "")
-                   + (f"; {len(dict(deferred))} deferred to a later milestone" if deferred else ""))
+                   + (f"; {len(dict(deferred))} deferred to a later milestone" if deferred else "")
+                   + (f"; {sum(1 for r in recs if r['result'] == 'CARRIED')} row(s) CARRIED from the earlier PASS (narrowed round): the next verify covers them at this code" if nar else ""))
     names = ", ".join(r[0] for r in failed) or f"report-wide FAIL ({', '.join(r[0] + ' PASS' for r in rows)} keep their results)"
     n, spent, nxt = budget(c, "gap", c.ms, what=f"{c.ms} fails verification: {names}")
+    swept = [f"INSTANCES {r[0]} ({len(instances[r[0]])} failing): " + " | ".join(instances[r[0]][:20]) for r in failed if instances.get(r[0])]
+    if swept and not spent:  # a sweep requirement: the first gap round gets every instance the verifier listed, not one per round
+        nxt += f"; hand the builder every failing instance of {', '.join(x.split()[1] for x in swept)} listed above in this one round"
     if spent:  # only the requirements the verifier failed are opened; a report-wide FAIL opens one verify item of its own
         rounds = RETRIES["gap"]
         nxt = ("OPEN " + "; then ".join(open_cmd(c, "requirement", c.ms, req=r[0], what=f"{r[0]} fails verification after {rounds} gap rounds") for r in failed) if failed
                else "OPEN " + open_cmd(c, "verify", c.ms, what=f"{c.ms} fails verification report-wide after {rounds} gap rounds: a holdout or neighbouring-flow failure no requirement row names"))
-    return say("VERIFY", False, f"{c.ms} {names} FAIL at code {code} (gap round {n})", nxt)
+    return say("VERIFY", False, f"{c.ms} {names} FAIL at code {code} (gap round {n})", nxt, swept)
 
 
 def cmd_decide(c, o):
