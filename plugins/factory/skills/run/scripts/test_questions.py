@@ -26,6 +26,9 @@ elif a[0] == "inbox" and os.path.exists(os.environ["FAKE_INBOX"]):
 def fake(tmp_path, mode=None):
     script = tmp_path / "fake-telegram.py"
     script.write_text(FAKE)
+    marker = tmp_path / "repo" / ".factory" / "state" / "telegram-on"  # what `factory-telegram.py enable` writes at kickoff
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.touch()
     env = {**os.environ, "FACTORY_TELEGRAM_SCRIPT": str(script), "FAKE_LOG": str(tmp_path / "log"), "FAKE_INBOX": str(tmp_path / "inbox")}
     if mode:
         env["FAKE_MODE"] = mode
@@ -143,3 +146,22 @@ def test_a_chat_answer_closes_the_telegram_message_and_a_stale_tap_is_dropped(tm
     out = done(repo, sha, env)[1]
     assert "NOTE the Telegram answer a for requirement-1 is ignored" in out, out
     assert len([r for r in ledger_recs(repo) if r["t"] == "answer"]) == 1
+
+
+def test_a_run_without_the_kickoff_marker_never_calls_the_script(tmp_path):
+    repo, sha = question_repo(tmp_path)
+    env = fake(tmp_path)
+    (repo / ".factory" / "state" / "telegram-on").unlink()
+    out = done(repo, sha, env)[1]
+    assert "QUESTION D1" in out and calls(tmp_path) == [], calls(tmp_path)
+
+
+def test_a_question_with_one_option_is_a_plain_notice_not_a_question(tmp_path):
+    repo, sha = milestone_repo(tmp_path, two_ms_plan())
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--options", "Owner decides", "--what", "req-1 fails")
+    env = fake(tmp_path)
+    out = done(repo, sha, env)[1]
+    assert "NOTICE D1 (requirement-1): req-1 fails" in out and "QUESTION" not in out and "a) " not in out, out
+    assert not calls(tmp_path, "ask") and len(calls(tmp_path, "notify")) == 1
+    done(repo, sha, env)
+    assert len(calls(tmp_path, "notify")) == 1  # once

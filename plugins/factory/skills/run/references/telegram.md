@@ -80,6 +80,8 @@ Claude Code's official Telegram channel (`claude-plugins-official`, started with
 
 ## What a run does with it (1.0.0)
 
+**Per run, opt-in.** `task-step.py` calls the script only for a checkout holding `.factory/state/telegram-on`; the coordinator writes it at kickoff with `factory-telegram.py enable --repo .` (only when paired). A checkout without it, a test fixture for one, is silent by construction. `FACTORY_TELEGRAM=off` makes the script itself do nothing (no token lookup, no network, exit 0; the test suite sets it), and `FACTORY_TELEGRAM_LOG=<file>` appends one line per call. A question with fewer than two real options is shown as a plain `NOTICE` and a notice message, never as a question with buttons.
+
 `task-step.py` talks to the script next to it (`.factory/factory-telegram.py`, kept current by the SessionStart hook), always best effort: a missing script, an unpaired bot, a timeout or any failure is silent, and nothing the script prints is shown, so a token can never reach the chat. With no token and no pairing nothing changes.
 
 - **Notices.** Every `NOTICE` line (a wait over 5 minutes, a park, a filed fault) is sent with `notify`, 8 seconds at most.
