@@ -475,3 +475,11 @@ def test_telegram_off_reason_follows_token_and_pairing(tmp_path, monkeypatch):
     (tmp_path / "factory").mkdir()
     (tmp_path / "factory" / "telegram.json").write_text('{"chat_id": 1}')
     assert fb.telegram_off_reason() is None
+
+
+def test_a_waiting_run_shows_its_reason_and_since():
+    run = {"state": "running", "lastActivity": None, "lastEndState": "WAITING", "waiting": {"what": "wait-1 (until M2)", "since": "2026-11-28T09:44:00Z"}, "worktree": None, "logLines": []}
+    page = fb.render_project(data(card("2026-11-24-v1", "building", stage="building", run=run, milestones=[ms("M1", "pending", tasks=[task("T1")])])), "app", "2026-11-24-v1")
+    assert "<b>Last end state</b> WAITING" in page and "<b>Waiting for</b> wait-1 (until M2)" in page and "<b>Since</b>" in page and "28 Nov" in page.split("<b>Since</b>")[1][:80]
+    idle = fb.render_project(data(card("2026-11-24-v1", "building", stage="building", milestones=[ms("M1", "pending", tasks=[task("T1")])])), "app", "2026-11-24-v1")
+    assert "Waiting for" not in idle

@@ -1087,13 +1087,127 @@ def parse_annotations(doc):
     return found
 
 
+def telegram(*args, timeout=15):
+    """stdout of `factory-telegram.py <args>`, or None. The channel is optional: a missing script, a timeout, an unpaired bot or any error is silence, and nothing the child prints is ever shown (it could carry a token)."""
+    script = Path(os.environ.get("FACTORY_TELEGRAM_SCRIPT") or HERE / "factory-telegram.py")
+    if not script.is_file():
+        return None
+    try:
+        r = subprocess.run([sys.executable, str(script), *map(str, args)], capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def telegram_answers(c, groups):
+    """The owner's taps waiting in this run's Telegram inbox, as ("D", k, letter, "") for the open question each names (k is its place in `groups`); reading empties the inbox. A tap for a question that is no longer open is dropped with one line."""
+    found, ids = [], {h["id"]: k for k, (h, _) in enumerate(groups, 1)}
+    for ln in (telegram("inbox", "--repo", c.root, "--slug", c.change) or "").splitlines():
+        try:
+            e = json.loads(ln)
+        except ValueError:
+            continue
+        if e.get("id") in ids and e.get("letter"):
+            found.append(("D", ids[e["id"]], e["letter"], ""))
+        else:
+            print(f"NOTE the Telegram answer {e.get('letter')} for {e.get('id')} is ignored: that question is already answered")
+    return found
+
+
+def record_answers(groups, taken, answers):
+    """(records, changed decisions, answered questions, error). answers: (kind, k, letter, note, surface). The first answer to a question wins: a later one is dropped with a one-line note."""
+    add, changed, closed, won = [], [], [], {}
+    for kind, k, letter, note, surface in answers:
+        if kind == "D" and 1 <= k <= len(groups):
+            h, more = groups[k - 1]
+            if h["id"] in won:
+                print(f"NOTE D{k} ({h['id']}) was answered first from {won[h['id']]}; the {surface} answer is ignored")
+                continue
+            opts = rec_first(h.get("options", []))
+            idx = ord(letter) - 97 if letter else None
+            if idx is not None and not 0 <= idx < len(opts):
+                return add, changed, closed, (f"D{k} has no option {letter}", f"FIX choose one of {', '.join(chr(97 + n) for n in range(len(opts)))}")
+            text = opts[idx] if idx is not None else note
+            tg = surface == "telegram"
+            add += [{"t": "answer", "item": h["id"], "option": text, "note": note, "letter": letter, "source": "telegram" if tg else "end-of-goal sheet"}]
+            add += [{"t": "resolve", "id": x["id"], "evidence": f"answered by the owner in {'Telegram' if tg else 'the end-of-goal sheet'}: {text}" if x is h else f"folded under {h['id']}"} for x in [h, *more]]
+            won[h["id"]] = surface
+            closed.append((h["id"], k, letter, text, surface))
+        elif kind == "K" and 1 <= k <= len(taken):
+            add.append({"t": "answer", "decided": taken[k - 1]["id"], "change": note, "item": taken[k - 1].get("item"), "source": "end-of-goal sheet"})
+            changed.append(f"{taken[k - 1]['id']} -> {note}")
+        else:
+            return add, changed, closed, (f"{kind}{k} is not on the sheet", "FIX see the current sheet with <sheet>")
+    return add, changed, closed, None
+
+
+def close_questions(c, closed):
+    """After an answer is recorded: close the question on the other surfaces (the Telegram message shows the answer) and, for an answer that came from Telegram, say so in the chat."""
+    for iid, k, letter, text, surface in closed:
+        telegram("close", "--repo", c.root, "--slug", c.change, "--id", iid, "--answer", text, "--source", surface, timeout=10)
+        if surface == "telegram":
+            print(f"D{k} answered from Telegram: {letter}")
+
+
+def owner_questions(c):
+    """Every closed-list owner question is on every surface, and the first answer wins. Called by `done` and `items --md`: answers waiting in the Telegram inbox are recorded first; then each question not shown yet
+    is printed for the chat (the run keeps working) and posted to Telegram when that is on. The Plannotator sheet is a background surface, never waited on. What was shown is kept in .factory/state/questions-posted.json."""
+    def open_groups():
+        return fold(decisions(c, [i for i in ledger.unresolved(c.recs(fresh=True)) if not i.get("resolved")]))
+    path = c.root / ".factory" / "state" / "questions-posted.json"
+    try:
+        shown = json.loads(path.read_text())
+    except (OSError, ValueError):
+        shown = {}
+
+    def save():
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(shown))
+        except OSError:
+            pass
+    groups = open_groups()
+    if not groups:  # a tap can still be on its way for a question another surface answered: read it once, say it is ignored
+        if any(r.get("telegram") and not r.get("closed") for r in shown.values()):
+            telegram_answers(c, groups)
+            for r in shown.values():
+                r["closed"] = True
+            save()
+        return
+    got = [(*a, "telegram") for a in telegram_answers(c, groups)]
+    if got:
+        add, _, closed, _ = record_answers(groups, [], got)
+        if add:
+            c.append(lambda _: add)
+        close_questions(c, closed)
+        for iid, *_ in closed:
+            shown.get(iid, {})["closed"] = True
+        if not (groups := open_groups()):
+            save()
+            return
+    for k, (h, _) in enumerate(groups, 1):
+        opts, mark = rec_first(h.get("options", [])), any(RECOMMENDED.search(x) for x in h.get("options", []))
+        rec = shown.setdefault(h["id"], {})
+        if not rec.get("chat"):
+            print(f"QUESTION D{k} ({h['id']}): {h.get('what', '')}")
+            print(*[f"  {chr(97 + n)}) {t}" + (" (recommended)" if n == 0 and mark and not RECOMMENDED.search(t) else "") for n, t in enumerate(opts)], sep="\n")
+            print(f"  Answer with D{k}=b (your letter). The run keeps working; the first answer from any surface wins. Record it: {cmdline(c, 'answers', '--choose', f'D{k}=<letter>')}")
+            rec["chat"] = True
+        if not rec.get("telegram"):
+            sent = telegram("ask", "--repo", c.root, "--slug", c.change, "--id", h["id"], "--question", h.get("what") or h["id"], *(["--milestone", h["M"]] if h.get("M") else []),
+                            *[x for n, t in enumerate(opts) for x in ("--option", f"{chr(97 + n)}={t.replace('|', '/')}")], *(["--recommended", "a"] if mark else []), timeout=20)
+            if sent and sent.strip().isdigit():  # "TELEGRAM off: ..." is not a message id: it is asked again on a later call, once the channel is on
+                rec["telegram"] = int(sent)
+    save()
+
+
 def cmd_answers(c, o):
     """Record the owner's answers to the end-of-goal sheet, from Plannotator's JSON (`--answers-json FILE`) or the dialog (`--choose "D1=b,D2=a"`, `--change "K1=text"`). An answered question resolves its item (and the ones folded
     under it); a changed decision is recorded and named in the NEXT line for a plan revision. No answers and an approved sheet accept the recommended options."""
     recs = c.recs(fresh=True)
     its = [i for i in ledger.unresolved(recs) if not i.get("resolved")]
     groups, taken = fold(decisions(c, its)), decided_open(recs)
-    answers = []
+    answers = [(*a, "telegram") for a in telegram_answers(c, groups)]  # a tap in Telegram came before this call: it is the first answer
     if o.get("answers_json"):
         try:
             doc = json.loads(Path(o["answers_json"]).read_text(encoding="utf-8"))
@@ -1101,37 +1215,26 @@ def cmd_answers(c, o):
                 raise ValueError("not an object")
         except (OSError, ValueError) as e:
             return say("ANSWERS", False, f"cannot read {o['answers_json']}: {e}", "FIX pass the file `plannotator annotate <sheet> --json` printed")
-        answers = parse_annotations(doc)
         if doc.get("decision") == "approved":
-            answers = [("D", k, "a", "approved the sheet: the recommended option") for k in range(1, len(groups) + 1)]
+            answers += [("D", k, "a", "approved the sheet: the recommended option", "plannotator") for k in range(1, len(groups) + 1)]
+        else:
+            answers += [(*a, "plannotator") for a in parse_annotations(doc)]
     for part in filter(None, re.split(r"[,\s]+", o.get("choose") or "")):
         m = re.fullmatch(r"D?(\d+)=?([a-z])", part)
         if not m:
             return say("ANSWERS", False, f"{part!r} is not an answer like D1=b", "FIX name the decision number and the option letter, for example --choose D1=b,D2=a")
-        answers.append(("D", int(m.group(1)), m.group(2), ""))
+        answers.append(("D", int(m.group(1)), m.group(2), "", "chat"))
     if o.get("change"):
         m = re.fullmatch(r"K?(\d+)=(.+)", o["change"], re.S)
         if not m:
             return say("ANSWERS", False, f"{o['change']!r} is not K<n>=<text>", "FIX pass --change K1='what you want instead'")
-        answers.append(("K", int(m.group(1)), None, m.group(2)))
-    add, changed = [], []
-    for kind, k, letter, note in answers:
-        if kind == "D" and 1 <= k <= len(groups):
-            h, more = groups[k - 1]
-            opts = rec_first(h.get("options", []))
-            idx = ord(letter) - 97 if letter else None
-            if idx is not None and not 0 <= idx < len(opts):
-                return say("ANSWERS", False, f"D{k} has no option {letter}", f"FIX choose one of {', '.join(chr(97 + n) for n in range(len(opts)))}")
-            text = opts[idx] if idx is not None else note
-            add += [{"t": "answer", "item": h["id"], "option": text, "note": note, "letter": letter, "source": "end-of-goal sheet"}]
-            add += [{"t": "resolve", "id": x["id"], "evidence": f"answered by the owner in the end-of-goal sheet: {text}" if x is h else f"folded under {h['id']}"} for x in [h, *more]]
-        elif kind == "K" and 1 <= k <= len(taken):
-            add.append({"t": "answer", "decided": taken[k - 1]["id"], "change": note, "item": taken[k - 1].get("item"), "source": "end-of-goal sheet"})
-            changed.append(f"{taken[k - 1]['id']} -> {note}")
-        else:
-            return say("ANSWERS", False, f"{kind}{k} is not on the sheet", f"FIX see the current sheet with {cmdline(c, 'items', '--sheet')}")
+        answers.append(("K", int(m.group(1)), None, m.group(2), "chat"))
+    add, changed, closed, err = record_answers(groups, taken, answers)
+    if err:
+        return say("ANSWERS", False, err[0], err[1].replace("<sheet>", cmdline(c, "items", "--sheet")))
     if add:
         c.append(lambda _: add)
+    close_questions(c, closed)
     nxt = f"NEXT: FIX revise the plan for {len(changed)} changed decision(s): {'; '.join(changed)} (a DECIDED revision, then continue)" if changed else "NEXT: RETRY run `done` again: the answers are in the ledger and the run goes on"
     say("ANSWERS", True, f"{len([a for a in add if a['t'] == 'answer'])} recorded")
     print(nxt)
@@ -1143,7 +1246,7 @@ def parked(c, o, its, recs=None, miss=None):
     counts, lines = sheet(c, o, its, recs, miss)
     print(f"DONE PARKED {len(its)} open {counts}")
     print(*lines, sep="\n")
-    notice(f"parked with {len(its)} open {counts}")
+    notice(f"parked with {len(its)} open {counts}", c)
 
 
 def items_lines(its):
@@ -1184,7 +1287,7 @@ def cmd_target(c, resume):
     if c.plan.get("setup") and "milestone" not in st.get("setup", {}):  # the milestone checkout is a worktree like any other: the plan's setup runs here once, or the gate runs against a missing environment
         if run_setup(c, c.repo):
             st.setdefault("setup", {})["milestone"] = untracked_and_tracked(c.repo)
-        else:  # a setup that is not repeatable (a link that exists) or a checkout that is already set up must not stop the run: say so, try again at the next `target`; the gate stops on a missing environment
+        else:  # a setup that is not repeatable (a link that exists) or a checkout that is already set up must not halt the run: say so, try again at the next `target`; the gate stops on a missing environment
             print(f"TARGET NOTE setup `{c.plan['setup']}` failed in the milestone checkout {c.repo}; the gate reports a missing environment and caches nothing")
     c.save(st)
     return say("TARGET", True, sha)
@@ -2013,6 +2116,7 @@ def cmd_items(c, o):
     if o.get("md") and not fold(decisions(c, open_)):  # no owner question: no sheet file, no review session, the run does not wait
         print(f"SHEET none: no owner question, open no dialog and no Plannotator session; {len(decided_open(c.recs(fresh=True)))} decisions taken are in changes/{c.change}/decisions.md")
     elif o.get("md"):  # the same sheet as markdown for the owner's review surface, in the change folder (or --out)
+        owner_questions(c)
         path = Path(o.get("out") or c.repo / "changes" / c.change / "decision-sheet.md")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(sheet_md(c, o, [i for i in its if not i["resolved"]], c.recs(fresh=True)), encoding="utf-8")
@@ -2421,7 +2525,7 @@ def settle_decisions(c):
                 git(c.repo, "fetch", "-q", "--", "origin")
                 remember(c, None)
             else:
-                notice(f"factory fault filed, the run goes on without it for {FAULT_TTL // 60} min: {cmd.removeprefix('NEXT: ')[:120]}")
+                notice(f"factory fault filed, the run goes on without it for {FAULT_TTL // 60} min: {cmd.removeprefix('NEXT: ')[:120]}", c)
         else:
             followup = h["kind"] in ("security", "requirement", "verify", "builder", "other") and (BUDGET.search(txt) or (h["kind"] == "security" and re.search(r"\blatent\b", txt, re.I)))
             n += 1
@@ -2529,14 +2633,16 @@ def faulted(c):
     return {r.get("cmd") for r in c.recs(fresh=True) if r["t"] == "fault" and r.get("filed") and age_of(r) < FAULT_TTL}
 
 
-def notify(line):
-    """Hook point of the optional Telegram channel (factory-telegram.py notify): a no-op until that channel is wired in. `notice` calls it for every NOTICE line."""
+def notify(line, c=None):
+    """Push a NOTICE line to the optional Telegram channel (factory-telegram.py notify, best effort: off, unpaired, slow or failing is silence)."""
+    if c is not None:
+        telegram("notify", "--repo", c.root, "--slug", c.change, "--text", line, *(["--milestone", c.ms] if c.ms else []), timeout=8)
 
 
-def notice(line):
-    """One NOTICE line the coordinator shows in the chat and pushes (PushNotification tool when it has one): a wait over 5 minutes, a park, a filed fault."""
+def notice(line, c=None):
+    """One NOTICE line the coordinator shows in the chat and pushes (PushNotification tool when it has one, Telegram when it is on): a wait over 5 minutes, a park, a filed fault."""
     print(f"NOTICE {line}")
-    notify(line)
+    notify(line, c)
 
 
 def open_stuck(c, nxt):
@@ -2613,7 +2719,7 @@ def wait_out(c, o, what):
             seen = ""
         if seen != stamp:
             asks = sum(1 for i in ledger.unresolved(recs) if item_class(c, i) in ASKS)
-            notice(f"waiting {int(waited) // 60} min for {what[:160]}" + (f"; {asks} owner question(s) open" if asks else ""))
+            notice(f"waiting {int(waited) // 60} min for {what[:160]}" + (f"; {asks} owner question(s) open" if asks else ""), c)
             try:
                 mark.parent.mkdir(parents=True, exist_ok=True)
                 mark.write_text(stamp)
@@ -2658,6 +2764,7 @@ def cmd_done(c, o):
     sweep(c, o)
     settle_run_items(c)
     settle_decisions(c)
+    owner_questions(c)
     recs = c.recs(fresh=True)
     holdout = holdout_digest(c)
     scope = o.get("scope")
