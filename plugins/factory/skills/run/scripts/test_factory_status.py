@@ -442,3 +442,14 @@ def test_a_release_merge_in_the_ledger_ends_shipped(tmp_path, monkeypatch):
     _ledger(repo, {"t": "merged", "kind": "release", "pr": 3, "mergeSha": "b" * 40})
     card, _ = card_of(tmp_path, monkeypatch, repo)
     assert card["run"]["lastEndState"] == "SHIPPED" and card["items"] == []
+
+
+def test_a_waiting_run_is_waiting_with_its_reason_and_since_not_parked(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path, log=f"approved: {SHA}\n")
+    _ledger(repo, {"t": "open", "id": "wait-1", "kind": "wait", "until": "M2", "what": "the seed data lands", "M": "M1"},
+            {"t": "wait", "key": "k", "what": "wait-1 (until M2)", "head": "h"})
+    card, _ = card_of(tmp_path, monkeypatch, repo)
+    assert card["run"]["lastEndState"] == "WAITING" and card["run"]["waiting"]["what"] == "wait-1 (until M2)" and card["run"]["waiting"]["since"]
+    _ledger(repo, {"t": "waitend", "why": "the run moves again"})
+    card, _ = card_of(tmp_path, monkeypatch, repo)
+    assert card["run"]["lastEndState"] != "WAITING" and card["run"]["waiting"] is None
