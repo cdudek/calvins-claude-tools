@@ -3,6 +3,7 @@
 A bug or a small feature is a plan with `kind`, one milestone and one task. Copy this file to `changes/<slug>/plan.md`. It passes `check-plan.py` as written, once `delta.md` and `intent.md` exist next to it.
 
 The other files are short too:
+- No `design.md`: a plan with `kind` skips the design note.
 - `intent.md`: Problem and Outcome in one or two sentences ([intent-template.md](intent-template.md)).
 - `delta.md`: one to three requirements, each citing an intent id, each a line like `- req-<n>: When the page reloads, the system shall show the saved search with its filters. [outcome-<n>]`
 - One holdout scenario outside the repo, with `milestone: M1`.
