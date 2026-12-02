@@ -149,5 +149,5 @@ Run from `<repo>/.factory/`, where the SessionStart hook keeps them equal to the
   Flags are documented in its header.
 - `factory-status.py --json [--roots DIR ...]` or `--repo DIR --line`: reads plans, progress logs, state files and open PRs; stores nothing. The board reads the ledger ref first (open items by kind, decisions, verification) and falls back to the `QUESTION`, `ANSWERED`, `DECIDED`, `VERIFY` and `ERROR` log lines of older runs (references/board.md).
 - `factory-board.py serve|install|uninstall [--dry-run]`: the local read-only board on 127.0.0.1, with a macOS notification when something needs you.
-- `factory-telegram.py setup|pair|notify|ask|poll|inbox`: optional Telegram channel, a no-op without a token and pairing (references/telegram.md).
+- `factory-telegram.py setup|pair|test|notify|ask|poll|serve|inbox`: optional Telegram channel, a no-op without a token and pairing (references/telegram.md).
 - `migrate-name.py <repo> | --home`: one-shot rename of a pre-0.3.0 repo or home folder; commits nothing.

@@ -16,7 +16,7 @@ CFG = {"chat_id": 10, "user_id": 20, "paired_at": "x"}
 
 def fake(calls, method, params):
     calls.append((method, params))
-    if fake.error and method == "getUpdates":
+    if fake.error and method == "getUpdates" and not fake.updates:
         raise fake.error
     if method == "getMe":
         return {"username": "fac_bot"}
@@ -169,3 +169,110 @@ def test_409_exits_zero(env, monkeypatch, capsys):
     fake.error = ft.ApiError(409, "Conflict")
     assert ft.main(["poll"]) == 0
     assert "409" in capsys.readouterr().out
+
+
+def test_setup_stores_keychain_and_rc_without_printing_the_token(env, monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("SHELL", "/bin/zsh")
+    monkeypatch.setattr(ft.getpass, "getpass", lambda prompt="": TOKEN)
+    monkeypatch.setattr(ft.shutil, "which", lambda n: "/usr/bin/security")
+    stored = []
+    monkeypatch.setattr(ft, "keychain_store", lambda t: stored.append(t) or (True, ""))
+    (tmp_path / ".zshrc").write_text("# mine\n")
+    os.chmod(tmp_path / ".zshrc", 0o640)
+    assert ft.main(["setup", "--shell-rc"]) == 0
+    io = capsys.readouterr()
+    assert TOKEN not in io.out + io.err and "token stored in macOS Keychain" in io.out
+    assert stored == [TOKEN]
+    assert f"export TELEGRAM_API_TOKEN='{TOKEN}'" in (tmp_path / ".zshrc").read_text()
+    assert oct(os.stat(tmp_path / ".zshrc").st_mode & 0o777) == "0o640"
+    ft.main(["setup", "--shell-rc"])  # second run adds no second line
+    assert (tmp_path / ".zshrc").read_text().count("TELEGRAM_API_TOKEN") == 1
+
+
+def test_setup_fish_and_bad_token(env, monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("SHELL", "/usr/bin/fish")
+    monkeypatch.setattr(ft.getpass, "getpass", lambda prompt="": TOKEN)
+    assert ft.main(["setup", "--shell-rc"]) == 0
+    assert f"set -gx TELEGRAM_API_TOKEN '{TOKEN}'" in (tmp_path / ".config/fish/config.fish").read_text()
+    monkeypatch.setattr(ft, "api", lambda *a, **k: (_ for _ in ()).throw(ft.ApiError(401, "Unauthorized")))
+    assert ft.main(["setup"]) == 1
+    assert TOKEN not in capsys.readouterr().out
+
+
+def test_message_context_and_escaping(env, monkeypatch, tmp_path):
+    monkeypatch.setenv("TELEGRAM_API_TOKEN", TOKEN)
+    pair_config()
+    ft.main(["ask", "--repo", str(tmp_path / "my<repo>"), "--slug", "s", "--id", "D1", "--milestone", "M2/T3",
+             "--session", "abcdef123456", "--question", "Use <b>x</b> & y?", "--why", "Because <i>.",
+             "--option", "a=Yes|Fast & cheap", "--option", "b=No|Slow", "--recommended", "a"])
+    method, p = env[-1]
+    t = p["text"]
+    assert p["parse_mode"] == "HTML"
+    assert "my&lt;repo&gt;" in t and "M2/T3" in t and "<code>abcdef12</code>" in t
+    assert "Use &lt;b&gt;x&lt;/b&gt; &amp; y?" in t and "Why it matters:" in t
+    assert "\u2605 <b>a)</b> Yes \u2014 Fast &amp; cheap" in t and "first answer wins" in t
+    assert [len(r) for r in p["reply_markup"]["inline_keyboard"]] == [1, 1]  # one per row, no Details
+
+
+def test_long_question_is_truncated_with_details_button(env, monkeypatch, tmp_path):
+    monkeypatch.setenv("TELEGRAM_API_TOKEN", TOKEN)
+    pair_config()
+    long = "<&>" * 3000
+    ft.main(["ask", "--repo", str(tmp_path), "--slug", "s", "--id", "D1", "--question", long,
+             "--option", "a=Yes", "--option", "b=No"])
+    p = env[-1][1]
+    assert len(p["text"]) <= ft.LIMIT - ft.RESERVE
+    details = p["reply_markup"]["inline_keyboard"][-1][0]
+    assert details["text"] == "Details" and len(details["callback_data"].encode()) <= 64
+    fake.updates = [cb(20, details["callback_data"], 1)]
+    before = len(env)
+    ft.main(["poll"])
+    sent = [c[1]["text"] for c in env[before:] if c[0] == "sendMessage"]
+    assert sum(len(x) for x in sent) >= len(long) and all(len(x) <= 4096 for x in sent)
+
+
+def test_answer_removes_the_keyboard(env, monkeypatch, tmp_path):
+    monkeypatch.setenv("TELEGRAM_API_TOKEN", TOKEN)
+    pair_config()
+    ask(tmp_path)
+    data = env[-1][1]["reply_markup"]["inline_keyboard"][1][0]["callback_data"]
+    fake.updates = [cb(20, data, 1)]
+    ft.main(["poll"])
+    edit = [c for c in env if c[0] == "editMessageText"][0][1]
+    assert edit["reply_markup"] == {"inline_keyboard": []} and "\u2714 No" in edit["text"]
+
+
+def test_status_command_lists_open_questions_and_last_notice(env, monkeypatch, tmp_path):
+    monkeypatch.setenv("TELEGRAM_API_TOKEN", TOKEN)
+    pair_config()
+    ft.main(["notify", "--repo", str(tmp_path), "--slug", "s", "--text", "M1 shipped"])
+    ask(tmp_path)
+    fake.updates = [txt(99, "/status", 1), txt(20, "/status", 2), txt(20, "/help", 3)]
+    ft.main(["poll"])
+    replies = [c[1]["text"] for c in env if c[0] == "sendMessage" and "reply_markup" not in c[1] and "parse_mode" not in c[1]]
+    assert len(replies) == 2  # foreign user got nothing
+    assert "Open questions: 1" in replies[0] and "D1: Q?" in replies[0] and "M1 shipped" in replies[0]
+    assert "/status" in replies[1]
+
+
+def test_serve_loops_until_409_and_respects_the_lock(env, monkeypatch, capsys):
+    monkeypatch.setenv("TELEGRAM_API_TOKEN", TOKEN)
+    pair_config()
+    fake.updates = [txt(20, "/help", 1)]
+    fake.error = ft.ApiError(409, "Conflict")
+    assert ft.main(["serve"]) == 0
+    assert any(c[0] == "sendMessage" for c in env) and "409" in capsys.readouterr().out
+    fd = os.open(os.path.join(ft.state_dir(), "poll.lock"), os.O_WRONLY | os.O_CREAT)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    assert ft.main(["serve"]) == 0
+    assert "another run is polling" in capsys.readouterr().out
+    os.close(fd)
+
+
+def test_test_command_sends_a_sample_question(env, monkeypatch):
+    monkeypatch.setenv("TELEGRAM_API_TOKEN", TOKEN)
+    pair_config()
+    assert ft.main(["test"]) == 0
+    assert env[-1][0] == "sendMessage" and len(env[-1][1]["reply_markup"]["inline_keyboard"]) == 2

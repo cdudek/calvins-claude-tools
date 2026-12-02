@@ -2,23 +2,65 @@
 
 Off by default. Without a token and a pairing, every `factory-telegram.py` command prints `TELEGRAM off: <reason>` and exits 0, so nothing changes for users who skip it. It long-polls `getUpdates`: no server, no webhook, Python stdlib only.
 
-## Set up
+The script lives at `<plugin>/skills/run/scripts/factory-telegram.py`. Inside a repo the SessionStart hook keeps a copy in `.factory/`, so `python3 .factory/factory-telegram.py ...` works there. Otherwise find the plugin copy with:
 
-1. Create a bot with @BotFather. Send it `/setjoingroups` and choose Disable, so nobody can add the bot to a group.
-2. Put the token in `TELEGRAM_API_TOKEN` (or the variable named by `FACTORY_TELEGRAM_TOKEN_VAR`, or `TELEGRAM_BOT_TOKEN`).
-3. macOS: `python3 .factory/factory-telegram.py setup` stores it in the Keychain (service `factory-telegram`, account `bot-token`); later runs need no env var.
-4. `python3 .factory/factory-telegram.py pair` prints `/start <code>` and the bot's t.me link. Send that message to the bot within 10 minutes. Only the first private chat that sends exactly that code is paired; the chat and user id are saved in `${XDG_CONFIG_HOME:-~/.config}/factory/telegram.json` (mode 600).
+```bash
+find ~/.claude/plugins -name factory-telegram.py -path '*factory*' | head -1
+```
+
+## Set up (two minutes)
+
+**Step 1, the bot.** Open https://t.me/BotFather, send `/newbot`, choose a name and a username ending in `bot`, and copy the token. Then send `/setjoingroups`, pick the bot, choose Disable. Optionally send `/setprivacy`, pick the bot, choose Enable.
+
+**Step 2, the token.**
+
+```bash
+python3 .factory/factory-telegram.py setup --shell-rc
+```
+
+`setup` asks for the token with a hidden prompt (never echoed, never in argv or shell history), checks it with `getMe`, then stores it in the macOS Keychain (service `factory-telegram`, account `bot-token`; the secret goes through a pty, not argv). With `--shell-rc` (or a `y` at the prompt) it also appends `export TELEGRAM_API_TOKEN='...'` to the rc file of `$SHELL` (zsh `~/.zshrc`, bash `~/.bashrc`, fish `set -gx` in `~/.config/fish/config.fish`), only if no line for that variable exists; the file's mode is left as is. It prints only `token stored in <places>`.
+
+If the pty route fails on a system, setup falls back to `security ... -w <token>`, which shows the token in `ps` for a moment; the code says so.
+
+Manual one-liner without the script (hidden read, nothing in history), zsh:
+
+```zsh
+read -rs "?Telegram bot token: " T && print -r -- "export TELEGRAM_API_TOKEN='$T'" >> ~/.zshrc && unset T
+```
+
+bash:
+
+```bash
+read -rsp "Telegram bot token: " T && printf 'export TELEGRAM_API_TOKEN=%q\n' "$T" >> ~/.bashrc && unset T
+```
+
+Token lookup order: the variable named by `FACTORY_TELEGRAM_TOKEN_VAR` (default `TELEGRAM_API_TOKEN`), then `TELEGRAM_BOT_TOKEN`, then the Keychain.
+
+**Step 3, pair.** `factory-telegram.py pair` prints `/start <code>` and the bot's t.me link. Send that message to the bot within 10 minutes. Only the first private chat that sends exactly that code is paired; chat and user id go to `${XDG_CONFIG_HOME:-~/.config}/factory/telegram.json` (mode 600). Pairing also registers the bot's `/status` and `/help` commands.
+
+**Step 4, test.** `factory-telegram.py test` sends a sample question with buttons. Tap one and the message turns into the question plus your choice.
 
 ## What it sends
 
-- `notify --repo R --slug S --text T`: one-line notice, prefixed with `[repo/slug]`.
-- `ask --repo R --slug S --id D1 --question Q --option a=... --option b=... [--recommended a]`: the question with one button per option (recommended marked with a star). Prints the message id.
-- `poll [--seconds N]`: reads the paired user's button presses and replies (`D1=b`, or a reply to the question with `b`), edits the message to show the choice, and appends the answer to a per-run inbox. One poller at a time (a lock in `${XDG_STATE_HOME:-~/.local/state}/factory/telegram/`); a second call exits 0. A 409 (another poller or a webhook on the same bot) also exits 0.
+Every message is HTML (user text is escaped) and starts with a header: factory emoji, repo, change slug, milestone or task, short session id.
+
+- `notify --repo R --slug S --text T [--milestone M] [--session ID]`: header plus one line.
+- `ask --repo R --slug S --id D1 --question Q [--why W] --option "a=text|consequence" --option "b=..." [--recommended a] [--milestone M] [--session ID]`: header, the question in one sentence, "Why it matters", each option with its one-line consequence (recommended marked with a star), and the footer "Answer here or in the run chat; first answer wins". One button per option, one per row. Prints the message id.
+- A question longer than the message limit is cut safely (before escaping) and gets a "Details" button that replies with the full text.
+- After an answer the message is edited to show the choice and the keyboard is removed.
+- Bot commands: `/status` lists the open questions and the last notice per run; `/help`.
+
+## Reading answers
+
+- `poll [--seconds N]`: one pass (N seconds, default one call). Button presses and replies (`D1=b`, or a reply to the question with `b`) are appended to a per-run inbox. One poller at a time (a lock in `${XDG_STATE_HOME:-~/.local/state}/factory/telegram/`); a second call prints "another run is polling" and exits 0. A 409 (another poller or a webhook on the same bot) also exits 0.
 - `inbox --repo R --slug S`: prints the run's answers as JSON lines and consumes them, so none is read twice.
+- `serve`: the same loop forever (blocking long-poll; network blips retry). When `serve` holds the lock, a run's `poll` returns at once and the run just reads its `inbox`. Without a server, each run keeps using the lock-based `poll`.
+
+Planned use by the board (`factory-board.py`, not changed in this PR): the board service starts `python3 factory-telegram.py serve` as a child process when a pairing exists, restarts it on exit, and stops it with the board. The board is then the single poller and runs only read `inbox`.
 
 ## Safety
 
-One paired user: every update from anyone else is ignored silently. The pairing code is random and single use. The token is never printed and is redacted from error text. State files are mode 600 in a 700 directory.
+One paired user: every update from anyone else is ignored silently. The pairing code is random and single use. The token is never printed and is redacted from error text. State files are mode 600 in a 700 directory. Disable groups in @BotFather with `/setjoingroups`.
 
 ## Not the official channel
 
