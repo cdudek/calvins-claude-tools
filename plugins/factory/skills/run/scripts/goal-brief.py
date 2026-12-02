@@ -397,7 +397,7 @@ def goal(plan, pick, every=False, change=""):
     cont = f"to continue: {relaunch_cmd(change)}"
     extra = " and the UX verdict" if ui else ""
     states = [f"SHIPPED: the transcript shows {done} printing DONE SHIPPED, and the last message starts with SHIPPED and repeats that line{extra}",
-              f"PARKED: {done} prints DONE PARKED, and the last message starts with PARKED, copies the decision sheet `done` printed (each DECISION with its lettered options, RELEASE, WAITING, RUN) and ends with `{cont} <your answers, e.g. 1a 3b>`",
+              f"PARKED: {done} prints DONE PARKED, the end-of-goal review was shown in this session (the sheet in Plannotator when it is installed, else AskUserQuestion dialogs) and its answers recorded with `task-step.py answers`, or the owner left it unanswered, and the last message starts with PARKED, copies the decision sheet `done` printed (each DECISION with its lettered options, DECIDED, RELEASE, ARTIFACT, WAITING, RUN) and ends with `{cont} <your answers, e.g. 1a 3b>`",
               f"INCOMPLETE: after {turns} turns, the last message starts with INCOMPLETE, names the next step and ends with `{cont}`"]
     return "/goal Met when any one of these is true. " + " ".join(f"{i}) {s}." for i, s in enumerate(states, 1))
 

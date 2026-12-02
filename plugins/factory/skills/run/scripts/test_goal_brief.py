@@ -813,3 +813,10 @@ def test_missing_plan_names_the_branch_and_worktree_that_hold_it(tmp_path):
     assert p.returncode == 1
     assert "BRIEF FAIL the plan is on milestone/2026-12-01-x-M1" in p.stdout
     assert "NEXT: FIX run /factory:run 2026-12-01-x from " in p.stdout and "milestone-2026-12-01-x-M1" in p.stdout
+
+
+def test_the_parked_clause_names_the_end_of_goal_review_and_its_recorded_answers(tmp_path):
+    code, out, _ = run(tmp_path / "a b", "M2", plan_text([M1, M2_RISKY, M3_OPEN]))
+    goal = goal_of(out)
+    parked = goal[goal.index("2) PARKED:"):goal.index("3) INCOMPLETE")]
+    assert code == 0 and "Plannotator when it is installed, else AskUserQuestion dialogs" in parked and "recorded with `task-step.py answers`, or the owner left it unanswered" in parked and "DECIDED" in parked, parked
