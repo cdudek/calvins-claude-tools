@@ -610,7 +610,9 @@ def building_view(ps, p, c):
     rstate = {"running": chip("Running", "st-progress"), "stopped": chip("Stopped", "st-open")}.get(run.get("state"), chip("Idle", "st-open"))
     last = fmt_at(run.get("lastActivity"))
     end = run.get("lastEndState") or ("none recorded: the run stopped without SHIPPED, HOLD or BLOCKED" if run.get("state") == "stopped" else "no result recorded")
-    wt = f'<span><b>Worktree</b> <span class="mono">{e(run["worktree"])}</span></span>' if run.get("worktree") else ""
+    w = run.get("waiting")  # a run waiting for a producer: the reason and since when, from the ledger's wait record
+    wait = f'<span><b>Waiting for</b> {e(w.get("what") or "a producer")}</span><span><b>Since</b> {e(fmt_at(w.get("since")) or "unknown")}</span>' if w else ""
+    wt = wait + (f'<span><b>Worktree</b> <span class="mono">{e(run["worktree"])}</span></span>' if run.get("worktree") else "")
     ll = "".join(e(x) + "\n" for x in run.get("logLines", []))
     aside = (f'<aside class="aside"><section aria-labelledby="qs" class="card pad col"><h2 id="qs">Questions <span class="mono-s">{sum(1 for q in qs if q.get("open"))} open</span></h2>'
              + (f"<ol>{qh}</ol>" if qs else '<span class="dim">None raised.</span>') + '</section>'
