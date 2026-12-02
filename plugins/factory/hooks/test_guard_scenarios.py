@@ -14,7 +14,7 @@ def run(event):
 
 
 def denied(out):
-    return out and out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    return bool(out) and out["hookSpecificOutput"].get("permissionDecision") == "deny"
 
 
 def test_builder_read_denied():
