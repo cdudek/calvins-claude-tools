@@ -646,13 +646,13 @@ def test_task_prose_must_match_json(tmp_path):
 
 
 def test_task_prose_default_and_match_pass(tmp_path):
-    f = write_plan(tmp_path, VALID)  # no json effort counts as medium
-    f.write_text(f.read_text().replace("# Plan\n", "# Plan\n- **T1 saved chip (medium effort).** ok\n- **T2:** says nothing\n", 1))
+    f = write_plan(tmp_path, VALID)  # no json effort counts as high
+    f.write_text(f.read_text().replace("# Plan\n", "# Plan\n- **T1 saved chip (high effort).** ok\n- **T2:** says nothing\n", 1))
     p = subprocess.run([sys.executable, str(SCRIPT), str(f)], capture_output=True, text=True)
     assert p.returncode == 0, p.stdout
-    f.write_text(f.read_text().replace("(medium effort)", "(high effort)"))
+    f.write_text(f.read_text().replace("(high effort)", "(medium effort)"))
     p = subprocess.run([sys.executable, str(SCRIPT), str(f)], capture_output=True, text=True)
-    assert p.returncode == 1 and "T1 prose says effort high but the json block says medium" in p.stdout
+    assert p.returncode == 1 and "T1 prose says effort medium but the json block says high" in p.stdout
 
 
 def test_prose_test_rename_needs_test_changes(tmp_path):
@@ -1231,3 +1231,4 @@ def test_approved_delta_addendum_appended_passes_but_edit_fails(tmp_path):
     d.write_text(base.replace("req-1", "req-1 ", 1) + "\n## Addenda (decided during the run)\n- addendum-1 (req-1): x\n")  # a delta line edited next to an addendum
     code, out = approved(f, sha)
     assert code == 1 and "delta.md changed since approved" in out
+
