@@ -201,7 +201,8 @@ def gap_line(m, change):
             "A `gap` needs files no task owns, or an existing test that asserts the old behaviour. A builder that meets the same need while delivering "
             "an approved requirement (a file no task owns, or an edit to an existing test) only reports it, with the files and why, and never writes the log line: "
             "you decide whether it sits inside an approved requirement, then write and commit the line yourself, without waiting for the verifier. "
-            "Every `tests=` entry still has to pass the add-only gate in test-integrity, the independent check on test edits. ")
+            "Every `tests=` entry still has to pass the add-only gate in test-integrity, the independent check on test edits. "
+            f"A gap round's gate is `gate {mid} --round`: integrity and only the tests the round's changed files affect, no receipt; the full `gate {mid}` runs once after the verifier's PASS, before the merge (`done` offers it). ")
     if not m.get("mayTouch"):
         return head + f"{mid} has no `mayTouch`, so a `gap` that needs other files is an open item: `open --kind requirement --M {mid} --req <id> --options \"approve the files in a plan revision|drop the requirement\"`; keep building what does not need it."
     globs = ", ".join(f"`{g}`" for g in m["mayTouch"])

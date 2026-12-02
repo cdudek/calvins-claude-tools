@@ -1352,7 +1352,7 @@ def merged_m1_repo(tmp_path, merge=True):
         git(repo, "push", "-q", "origin", "tmp-integration:refs/heads/integration/x")
         git(repo, "switch", "-q", f"milestone/{SLUG}-M1")
         git(repo, "branch", "-qD", "tmp-integration")
-    assert subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", f"refs/factory/{SLUG}/ledger"], capture_output=True).returncode != 0
+    assert {r["t"] for r in ledger_recs(repo)} <= {"lease"}  # nothing imported yet (`target` only takes the milestone's lease)
     return repo, sha
 
 
@@ -1849,7 +1849,12 @@ def stale_repo(tmp_path, m1_edit, m2_edit):
     repo, sha = carry_repo(tmp_path)
     git(repo, "branch", f"milestone/{SLUG}-M2", "main")  # M2 was cut before M1 was integrated
     one_task(repo, sha)
-    if m1_edit:
+    if isinstance(m1_edit, tuple):  # (path, text): a file committed on M1's branch
+        (repo / m1_edit[0]).parent.mkdir(parents=True, exist_ok=True)
+        (repo / m1_edit[0]).write_text(m1_edit[1])
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "m1 file")
+    elif m1_edit:
         add_log(repo, m1_edit)
     ok(repo, sha, "nochange", "T2")
     ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
@@ -1917,6 +1922,32 @@ def test_update_keeps_both_sides_of_a_progress_log_conflict(tmp_path):
     text = (repo / P).read_text()
     assert code == 0 and "<<<<<<<" not in text and "m1 log line" in text and "m2 log line" in text, out
     assert git(repo, "status", "--porcelain") == ""
+
+
+def test_update_takes_the_integration_tips_copy_of_the_runs_own_scripts_and_keeps_the_log(tmp_path):
+    """Each milestone branch commits its own `chore(factory): refresh scripts`, so two branches differ in .factory/*: a merge of the tip must take the tip's copy, never cost a round."""
+    repo, sha = stale_repo(tmp_path, (".factory/ledger.py", "# tip copy\n"), None)
+    git(repo, "switch", "-q", f"milestone/{SLUG}-M2")
+    (repo / ".factory").mkdir(exist_ok=True)
+    (repo / ".factory/ledger.py").write_text("# m2 copy\n")
+    (repo / ".factory/kickoff.md").write_text("m2 only\n")
+    add_log(repo, "- m2 log line")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "chore(factory): refresh scripts")
+    code, out = update(repo, sha)
+    assert code == 0 and "UPDATE OK" in out, out
+    assert (repo / ".factory/ledger.py").read_text() == "# tip copy\n" and "m2 log line" in (repo / P).read_text()
+    assert git(repo, "status", "--porcelain") == "" and not (repo / ".git/MERGE_HEAD").exists()
+
+
+def test_a_script_refresh_does_not_change_the_code_sha(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    a = TS.ledger.code_sha(repo, "HEAD")
+    (repo / ".factory").mkdir()
+    (repo / ".factory/task-step.py").write_text("# newer\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "chore(factory): refresh scripts")
+    assert TS.ledger.code_sha(repo, "HEAD") == a
 
 
 def test_update_undoes_a_conflict_in_code_and_opens_a_builder_item_that_holds_the_milestone(tmp_path):
@@ -2115,3 +2146,121 @@ def test_widen_records_a_grant_and_refuses_what_only_the_owner_may_approve(tmp_p
     st = json.loads((repo / ".factory/state/M1.json").read_text())
     c = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", f"refs/factory/{SLUG}/ledger:ledger.jsonl"], capture_output=True, text=True).stdout
     assert c.count('"t": "widen"') == 2 and st["target"] == sha
+
+
+
+# ---- lanes: concurrent ledger writers, leases, the integration lease, the lane prep ----
+
+
+
+def test_two_concurrent_writers_lose_no_record(tmp_path):
+    repo, _ = milestone_repo(tmp_path)
+    code = ("import importlib.util, sys\n"
+            "sp = importlib.util.spec_from_file_location('l', sys.argv[1]); l = importlib.util.module_from_spec(sp); sp.loader.exec_module(l)\n"
+            "for _ in range(15): l.add(sys.argv[2], sys.argv[3], {'t': 'attempt', 'kind': 'builder', 'M': sys.argv[4]})\n")
+    ps = [subprocess.Popen([sys.executable, "-c", code, str(Path(TS.__file__).parent / "ledger.py"), str(repo), SLUG, m]) for m in ("M1", "M2", "M3")]
+    assert [p.wait() for p in ps] == [0, 0, 0]
+    recs = TS.ledger.read(repo, SLUG)
+    assert [r["n"] for r in recs] == list(range(1, 46)) and {m: sum(1 for r in recs if r["M"] == m) for m in ("M1", "M2", "M3")} == {"M1": 15, "M2": 15, "M3": 15}
+
+
+def test_a_lease_is_held_renewed_refused_to_others_and_free_once_expired(tmp_path):
+    repo, _ = milestone_repo(tmp_path)
+    L = TS.ledger
+    assert L.lease(repo, SLUG, "M1", "A")[0] and not L.lease(repo, SLUG, "M1", "B")[0]
+    n = len(L.read(repo, SLUG))
+    assert L.lease(repo, SLUG, "M1", "A")[0] and len(L.read(repo, SLUG)) == n  # a fresh lease is not rewritten at every step
+    L.add(repo, SLUG, {"t": "lease", "M": "M1", "session": "A", "until": 1})  # A's lease ran out
+    assert L.holder(L.read(repo, SLUG), "M1") is None and L.lease(repo, SLUG, "M1", "B")[0]
+    assert L.lease(repo, SLUG, "M1", "B", release=True)[0] and L.holder(L.read(repo, SLUG), "M1") is None
+
+
+def lane_env(session):
+    import os
+    return {**os.environ, "FACTORY_SESSION": session}
+
+
+def test_a_milestone_leased_by_another_session_is_refused_skipped_and_the_lane_picks_an_independent_one(tmp_path):
+    plan = two_ms_plan(continueOnOpen=True)
+    plan["milestones"][1]["tasks"][0]["needs"] = []
+    repo, sha = milestone_repo(tmp_path, plan)
+    assert step(repo, "lane", P, "--approved", sha, env=lane_env("B"))[1].strip() == "LANE free"
+    assert step(repo, "target", P, "M1", "--approved", sha, env=lane_env("A"))[0] == 0  # A takes M1
+    code, out = step(repo, "start", P, "M1", "T1", "--approved", sha, env=lane_env("B"))
+    assert code == 1 and "M1 is held by session A" in out and "NEXT: FIX" in out, out
+    code, out = step(repo, "runnable", P, "--approved", sha, env=lane_env("B"))
+    assert "RUNNABLE M2 T3" in out and "RUNNABLE M1" not in out and "WAITING M1 T1: M1 is held by session A" in out, out
+    code, out = step(repo, "done", P, "--scope", "M1", "--approved", sha, env=lane_env("B"))
+    assert code == 1 and "DONE FAIL M1 is held by session A" in out, out
+    assert step(repo, "lane", P, "--approved", sha, env=lane_env("B"))[1].startswith("LANE M2 independent of M1")
+    assert "RUNNABLE M1 T1" in step(repo, "runnable", P, "--approved", sha, env=lane_env("A"))[1]  # the holder still sees its own work
+
+
+def test_the_lane_prep_says_so_when_nothing_is_independent_and_done_does_not_park_the_whole_change(tmp_path):
+    repo, sha = milestone_repo(tmp_path, two_ms_plan())  # M2's task needs T1 and the plan has no continueOnOpen
+    assert step(repo, "target", P, "M1", "--approved", sha, env=lane_env("A"))[0] == 0
+    code, out = step(repo, "lane", P, "--approved", sha, env=lane_env("B"))
+    assert code == 0 and out.startswith("LANE none: M1 held by session A") and out.count("\n") == 1, out
+    code, out = step(repo, "done", P, "--approved", sha, env=lane_env("B"))
+    assert code == 1 and "DONE PENDING lanes: M1 held by session A" in out and "PARKED" not in out and "SHIPPED" not in out, out
+
+
+def test_integration_is_one_lane_at_a_time(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    plan["integration"] = "integration/x"
+    repo, sha = milestone_repo(tmp_path, plan)
+    git(repo, "push", "-q", "origin", "main:refs/heads/integration/x")
+    TS.ledger.lease(repo, SLUG, "integration", "A", 10)
+    code, out = step(repo, "integrate", P, "M1", "--approved", sha, env=lane_env("B"))
+    assert code == 1 and "another lane is integrating" in out and "NEXT: RETRY" in out, out
+    TS.ledger.lease(repo, SLUG, "integration", "A", release=True)
+    code, out = step(repo, "integrate", P, "M1", "--approved", sha, env=lane_env("B"))
+    assert "another lane" not in out  # free now: it proceeds (and fails on its own checks here)
+    assert TS.ledger.holder(TS.ledger.read(repo, SLUG), "integration") is None  # released after the step
+
+
+# ---- gap rounds run only what they affect; the final gate runs everything ----
+
+def round_repo(tmp_path):
+    """M1 built (T1 touched src/a.ts), verified FAIL once, the round (T2) changed src/b.ts; one suite, and `related` appends the changed files to a marker."""
+    plan = plan_with_tests(related="echo {files} >> ../related-ran", suites=[{"name": "unit", "cmd": "echo u >> ../full-suite-ran; test ! -e src/broken"}])
+    repo, sha = milestone_repo(tmp_path, plan)
+    ok(repo, sha, "target")
+    ok(repo, sha, "start", "T1")
+    build(repo / ".worktrees" / f"{SLUG}-M1-T1", "src/a.ts")
+    assert ok(repo, sha, "finish", "T1")[0] == 0
+    assert ok(repo, sha, "verify", "--report", report(repo, [("req-1", "FAIL")], "FAIL"))[0] == 1  # gap round 1 is counted
+    ok(repo, sha, "start", "T2")
+    build(repo / ".worktrees" / f"{SLUG}-M1-T2", "src/b.ts")
+    assert (r := ok(repo, sha, "finish", "T2"))[0] == 0, r
+    for f in ("full-suite-ran",):  # the related command already ran for the round at `finish`: its checkpoint is the same code, so the gate reads it
+        (tmp_path / f).unlink(missing_ok=True)
+    return repo, sha
+
+
+def test_a_gap_round_gate_runs_only_the_affected_tests_and_writes_no_receipt(tmp_path):
+    repo, sha = round_repo(tmp_path)
+    code, out = ok(repo, sha, "gate", "--round")
+    assert code == 0 and "GATE round OK 1 affected command(s)" in out, out
+    assert "GATE tests OK echo src/b.ts" in out and "src/a.ts" not in out, out  # only the round's file reached the related command
+    assert not (tmp_path / "full-suite-ran").exists()  # the full suite did not run
+    assert not [r for r in ledger_recs(repo) if r["t"] == "gate"]  # and the round is no receipt: integrate would still refuse
+
+
+def test_the_final_gate_still_runs_everything_and_fails_on_a_break_the_round_missed(tmp_path):
+    repo, sha = round_repo(tmp_path)
+    (repo / "src").mkdir(exist_ok=True)
+    (repo / "src/broken").write_text("x")  # a break the narrow set cannot see: only the full suite looks for it
+    assert (r := ok(repo, sha, "gate", "--round"))[0] == 0, r
+    code, out = ok(repo, sha, "gate")
+    assert code == 1 and "GATE tests FAIL unit" in out, out
+    assert (tmp_path / "full-suite-ran").exists()
+
+
+def test_a_round_gate_falls_back_to_the_full_suites_when_nothing_is_known_to_be_affected(tmp_path):
+    repo, sha = milestone_repo(tmp_path, plan_with_tests(suites=[{"name": "unit", "cmd": "echo u >> ../full-suite-ran"}]))  # no related, unit or triggers
+    ok(repo, sha, "target")
+    ok(repo, sha, "nochange", "T1")
+    ok(repo, sha, "nochange", "T2")
+    code, out = ok(repo, sha, "gate", "--round")  # no gap round yet
+    assert "the full suites run" in out and (tmp_path / "full-suite-ran").exists(), out
