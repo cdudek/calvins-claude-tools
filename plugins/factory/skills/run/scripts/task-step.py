@@ -398,6 +398,8 @@ class Ctx:
                     out_ += git_import(self, recs, first=False)  # a milestone merged outside the ledger since (a squash-merged PR whose ancestry was restored)
                 return out_ or None
             ledger.append(self.repo, self.change, build)
+            if not getattr(self, "_rescanned", False):
+                ledger.rekey(self.repo, self.change)  # evidence stored under the pre-0.20.0 code key counts again
             self._rescanned = True  # once per process: every load runs this
         finally:
             self._importing = False

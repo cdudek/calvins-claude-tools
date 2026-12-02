@@ -401,6 +401,8 @@ while IFS=$'\t' read -r status path _; do
       "changes/$slug/evidence/"*) continue ;;
       # one path segment only (a case `*` also matches `/`): kickoff-a/plan.md or handover-x/delta.md fall through to the checks below, the plan, delta and spec rules among them
       "changes/$slug/kickoff-"*.md|"changes/$slug/handover-"*.md) case "${path#changes/$slug/}" in */*) ;; *) continue ;; esac ;;
+      # `done` and `items --md` write these two in the checkout they run from, exactly these names
+      "changes/$slug/decisions.md"|"changes/$slug/decision-sheet.md") continue ;;
       "changes/$slug/delta.md") delta_addenda_ok "$path" && continue ;;
       specs/adr/*) ;;
       specs/*) [ "$last" -eq 1 ] && spec_patch_ok "$path" && continue ;;

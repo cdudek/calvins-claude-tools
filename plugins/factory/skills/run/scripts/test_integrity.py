@@ -984,6 +984,20 @@ def test_kickoff_exemption_needs_the_md_extension_and_one_segment(tmp_path):
     assert code == 0 and out.strip() == "INTEGRITY OK", out
 
 
+def test_decisions_and_decision_sheet_directly_under_the_change_folder_are_allowed(tmp_path):
+    for i, name in enumerate(("decisions.md", "decision-sheet.md")):
+        (tmp_path / str(i)).mkdir()
+        repo = plan_repo(tmp_path / str(i))
+        commit(repo, {"src/a.ts": "export const a = 2\n", f"changes/2026-11-24-x/{name}": "d\n"})
+        code, out = run(repo, "main", str(repo / PLAN_PATH), "--milestone", "M1", "--approved", appr(repo))
+        assert code == 0 and out.strip() == "INTEGRITY OK", (name, out)
+    (tmp_path / "deep").mkdir()
+    repo = plan_repo(tmp_path / "deep")
+    commit(repo, {"src/a.ts": "export const a = 2\n", "changes/2026-11-24-x/sub/decisions.md": "d\n"})
+    code, out = run(repo, "main", str(repo / PLAN_PATH), "--milestone", "M1", "--approved", appr(repo))
+    assert code == 1 and "outside milestone M1" in out, out
+
+
 # ---- parameterised and modified blocks are blocks ----
 SEARCH_DOORS = """describe('search server door', () => {
   it.each([
