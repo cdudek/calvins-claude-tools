@@ -392,15 +392,29 @@ def ledger_items(recs):
 RUN_KINDS = ("builder", "setup", "ux", "suite", "conflict", "flaky")  # copied from task-step.py: this file runs from ~/.factory/bin
 NEEDS = re.compile(r"\bNeeds?:\s*([^\n]*)", re.I)
 SAME = re.compile(r"\bsame (?:choice |decision |question )?as ((?:[a-z]+-)+\d+)", re.I)
+OWNER_KINDS = ("owner-action", "billing")  # the closed-list constants below are copied from task-step.py
+CLOSED = re.compile(r"\b(production release|release to production|delete (?:the )?(?:production )?data|drop (?:the )?(?:table|database)|real secret|accept(?:ing)?\b[^|]{0,80}\b(?:High|Critical)\b)", re.I)
+WIDER = re.compile(r"approve (?:the |these )?files in a plan revision|protected path", re.I)
+BUDGET = re.compile(r"fix rounds? (?:are |is )?spent|rounds? (?:are |is )?spent|budget (?:is )?spent|\bgap round|finish refuses|security round", re.I)
+FILE_CHECK = re.compile(r"\btest -[fde]\b|\[ -[fde] |\bgit -C \S+ (?:fetch|show|cat-file|ls-tree|rev-parse)\b")
 
 
 def item_class(i, plan_ids):
-    """`wait` (a producer's merge clears it), `run` (the run's own retry budget is spent) or `owner`: the same rule as task-step.py's item_class."""
+    """`wait`, `run`, `park`, `artifact`, `owner` (the closed list only) or `decide` (the run takes the recommended option at `done`): the same rule as task-step.py's item_class."""
     if i.get("kind") == "wait" or (i.get("kind") in ("requirement", "other") and i.get("T") and not i.get("req") and not i.get("retry")
                                    and (clause := NEEDS.search(i.get("what") or "")) and (ids := re.findall(r"\b(?:T\d+|M\d+[a-z]?)\b", clause.group(1)))
                                    and all(x in plan_ids for x in ids) and [x for x in ids if x not in (i["T"], i.get("M"))]):
         return "wait"
-    return "run" if i.get("kind") in RUN_KINDS and not i.get("escalated") else "owner"
+    if i.get("kind") in RUN_KINDS:
+        return "park" if i.get("escalated") else "run"
+    if i.get("kind") in OWNER_KINDS or i.get("kind") == "paid":
+        return "owner"
+    if i.get("kind") == "credential":
+        return "artifact" if FILE_CHECK.search(str(i.get("cmd") or "")) else "owner"
+    text = " ".join([str(i.get("what") or ""), *map(str, i.get("options") or [])])
+    if CLOSED.search(text) or (WIDER.search(text) and not BUDGET.search(str(i.get("what") or ""))):
+        return "owner"
+    return "decide" if any(str(o).strip().lower() != "owner decides" for o in i.get("options") or []) else "owner"
 
 
 def fold(its):
