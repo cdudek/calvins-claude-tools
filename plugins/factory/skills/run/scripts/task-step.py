@@ -1182,10 +1182,10 @@ def cmd_target(c, resume):
     st = c.state()
     st["target"] = sha
     if c.plan.get("setup") and "milestone" not in st.get("setup", {}):  # the milestone checkout is a worktree like any other: the plan's setup runs here once, or the gate runs against a missing environment
-        if not run_setup(c, c.repo):
-            n, spent, nxt = budget(c, "setup", c.ms, None, what=f"setup fails in the milestone checkout: {c.plan.get('setup')}")
-            return say("TARGET", False, f"setup `{c.plan['setup']}` failed in {c.repo}", nxt)
-        st.setdefault("setup", {})["milestone"] = untracked_and_tracked(c.repo)
+        if run_setup(c, c.repo):
+            st.setdefault("setup", {})["milestone"] = untracked_and_tracked(c.repo)
+        else:  # a setup that is not repeatable (a link that exists) or a checkout that is already set up must not stop the run: say so, try again at the next `target`; the gate stops on a missing environment
+            print(f"TARGET NOTE setup `{c.plan['setup']}` failed in the milestone checkout {c.repo}; the gate reports a missing environment and caches nothing")
     c.save(st)
     return say("TARGET", True, sha)
 

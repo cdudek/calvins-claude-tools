@@ -12,12 +12,13 @@ def test_target_runs_setup_in_the_milestone_checkout_once(tmp_path):
     assert ok(repo, sha, "target", "--resume")[0] == 0 and (repo / ".setup-count").read_text() == "ran\n"  # the marker keeps it from running on every call
 
 
-def test_a_failing_milestone_setup_stops_target_with_a_next_line(tmp_path):
+def test_a_failing_milestone_setup_is_a_note_not_a_stop(tmp_path):
     plan = json.loads(json.dumps(PLAN))
     plan["setup"] = "exit 3"
     repo, sha = milestone_repo(tmp_path, plan)
     code, out = ok(repo, sha, "target")
-    assert code == 1 and "TARGET FAIL setup `exit 3` failed" in out and "NEXT:" in out, out
+    assert code == 0 and "TARGET NOTE setup `exit 3` failed in the milestone checkout" in out and f"TARGET OK {sha}" in out, out
+    assert not [r for r in ledger_recs(repo) if r["t"] == "attempt"], "an already set-up checkout must not spend a retry"
 
 
 def test_an_environment_failure_is_not_cached_and_charges_no_retry(tmp_path):
