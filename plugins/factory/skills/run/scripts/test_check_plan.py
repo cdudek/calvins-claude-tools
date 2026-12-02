@@ -13,9 +13,9 @@ VALID = {
     "requirements": ["req-1", "req-2"],
     "milestones": [
         {"id": "M1", "layer": "components", "covers": ["req-1"], "decision4": "undo",
-         "tasks": [{"id": "T1", "covers": ["req-1"], "files": ["a.tsx"], "check": "npm test", "needs": []}]},
+         "tasks": [{"id": "T1", "module": "mod-app", "covers": ["req-1"], "files": ["a.tsx"], "check": "npm test", "needs": []}]},
         {"id": "M2", "layer": "backend", "covers": ["req-2"], "decision4": "undo",
-         "tasks": [{"id": "T2", "covers": ["req-2"], "files": ["b.py"], "check": "pytest", "needs": ["T1"]}]},
+         "tasks": [{"id": "T2", "module": "mod-app", "covers": ["req-2"], "files": ["b.py"], "check": "pytest", "needs": ["T1"]}]},
         {"id": "M3", "layer": "screens", "covers": []},
     ],
 }
@@ -24,7 +24,16 @@ VALID = {
 INTENT = "# intent\n- outcome-1: people save a search\n- constraint-1: no change to guest search\n"
 
 
-def write_plan(tmp_path, plan, delta=True, log="", intent=True):
+SECTIONS = ("Modules and boundaries", "Interfaces and contracts", "Data model and migrations", "Data flow", "Error handling",
+            "Existing code reused", "Rejected alternatives", "ADRs raised")
+
+
+def design_note(modules="### mod-app: The app\n- paths: `**`\n", reused="- none\n"):
+    """A design.md with the eight sections; `modules` is the body of the first one."""
+    return "# design\n" + "".join(f"\n## {h}\n" + (modules if h == SECTIONS[0] else reused if h == SECTIONS[5] else "- none\n") for h in SECTIONS)
+
+
+def write_plan(tmp_path, plan, delta=True, log="", intent=True, design=True):
     tmp_path.mkdir(parents=True, exist_ok=True)
     f = tmp_path / "plan.md"
     f.write_text("# Plan\n\n```json factory\n" + json.dumps(plan) + "\n```\n" + log)
@@ -33,6 +42,8 @@ def write_plan(tmp_path, plan, delta=True, log="", intent=True):
             "# delta\n### ADDED Requirements\n" + "".join(f"- {r}: When ..., the system shall ... [outcome-1]\n" for r in plan["requirements"]))
     if intent:
         (tmp_path / "intent.md").write_text(INTENT)
+    if design and "kind" not in plan:  # a medium or large change has its design note
+        (tmp_path / "design.md").write_text(design if isinstance(design, str) else design_note())
     return f
 
 
@@ -421,7 +432,7 @@ def test_all_runs_the_ready_prefix_and_needs_no_hold_without_integration(tmp_pat
     code, out = run(tmp_path / "a2", VALID)  # without --all no PLAN-NEXT line
     assert code == 0 and out.strip() == "PLAN OK 3 milestones 2 tasks"
     detailed = mutated(lambda p: p["milestones"][2].update(
-        covers=[], decision4="undo", tasks=[{"id": "T3", "covers": [], "files": ["c.py"], "check": "pytest", "needs": ["T2"]}]))
+        covers=[], decision4="undo", tasks=[{"id": "T3", "module": "mod-app", "covers": [], "files": ["c.py"], "check": "pytest", "needs": ["T2"]}]))
     code, out = run_all(tmp_path / "b", detailed)
     assert code == 0 and out.strip() == "PLAN OK 3 milestones 3 tasks", out
     code, out = run_all(tmp_path / "c", {**detailed, "hold": "owner restores billing"})
@@ -548,7 +559,7 @@ def guarded(tmp_path, files=None, guards=(PAT,), track=True, **ms):
 
 
 def task(files=(), edits=()):
-    return [{"id": "T2", "covers": ["req-2"], "files": ["b.py", *files], "check": "pytest", "needs": ["T1"], "allowTestEdits": list(edits), "ruleTest": True}]
+    return [{"id": "T2", "module": "mod-app", "covers": ["req-2"], "files": ["b.py", *files], "check": "pytest", "needs": ["T1"], "allowTestEdits": list(edits), "ruleTest": True}]
 
 
 def test_guard_pattern_matches_reads_not_bare_name(tmp_path):
@@ -1275,3 +1286,134 @@ def test_fixes_cli_prints_ok_or_a_fail_with_next(tmp_path):
     fx.write_text(fixes_text(fix(covers=["req-9"])))
     p = subprocess.run([sys.executable, str(SCRIPT), str(f), "--fixes", str(fx)], capture_output=True, text=True)
     assert p.returncode == 1 and "PLAN FAIL" in p.stdout and "NEXT:" in p.stdout
+
+
+# ---- the design note (design.md) ----
+def design_run(tmp_path, plan=VALID, design=True, *extra):
+    f = write_plan(tmp_path, plan, design=design)
+    p = subprocess.run([sys.executable, str(SCRIPT), str(f), *extra], capture_output=True, text=True)
+    return p.returncode, p.stdout
+
+
+def two_modules():
+    return design_note("### mod-web: The web part\n- paths: `a.tsx`, `web/**`\n\n### mod-svc: The service\n- paths: `b.py`\n- may use: mod-web\n")
+
+
+def test_missing_design_note_fails_a_medium_plan_and_notes_an_approved_one(tmp_path):
+    code, out = design_run(tmp_path / "a", design=False)
+    assert code == 1 and "PLAN FAIL missing design.md next to the plan" in out and "NEXT: FIX" in out
+    (tmp_path / "b").mkdir()
+    f, _ = committed(tmp_path / "b")  # committed with a design note, then without
+    (f.parent / "design.md").unlink()
+    git(tmp_path / "b", "add", "-A")
+    git(tmp_path / "b", "commit", "-q", "-m", "no design")
+    sha = git(tmp_path / "b", "rev-parse", "HEAD")
+    code, out = approved(f, sha)  # a run approved before the note existed keeps running
+    assert code == 0 and "PLAN NOTE missing design.md" in out and out.splitlines()[-1].startswith("PLAN OK")
+
+
+def test_small_plan_needs_no_design_note(tmp_path):
+    plan = mutated(lambda p: p.update(kind="bug", requirements=["req-1"], milestones=[
+        {"id": "M1", "layer": "backend", "covers": ["req-1"], "decision4": "undo", "tasks": [{"id": "T1", "covers": ["req-1"], "files": ["a.py"], "check": "pytest", "needs": []}]}]))
+    code, out = design_run(tmp_path, plan, design=False)
+    assert code == 0 and out.strip() == "PLAN OK 1 milestones 1 tasks"
+    (tmp_path / "design.md").write_text("garbage")  # not read at all
+    assert design_run(tmp_path, plan, design=False)[0] == 0
+
+
+def test_design_note_sections_and_modules_are_required(tmp_path):
+    code, out = design_run(tmp_path / "a", design="# design\n## Modules and boundaries\nnothing here\n")
+    assert code == 1 and "design.md defines no module" in out
+    assert "design.md has no `## Data flow` section" in out and "design.md has no `## ADRs raised` section" in out
+    empty = design_note().replace("## Data flow\n- none\n", "## Data flow\n")
+    code, out = design_run(tmp_path / "b", design=empty)
+    assert code == 1 and "design.md `## Data flow` is empty" in out
+    code, out = design_run(tmp_path / "c", design=design_note("### mod-app: The app\n- no paths line\n"))
+    assert code == 1 and "design.md module mod-app has no `- paths:` globs" in out
+    code, out = design_run(tmp_path / "d", design=design_note("### mod-app: A\n- paths: `**`\n### mod-app: B\n- paths: `x`\n"))
+    assert code == 1 and "design.md defines module mod-app twice" in out
+
+
+def test_task_module_must_be_defined_and_files_must_sit_in_a_module(tmp_path):
+    ok = mutated(lambda p: [p["milestones"][0]["tasks"][0].update(module="mod-web"), p["milestones"][1]["tasks"][0].update(module=["mod-svc", "mod-web"])])
+    code, out = design_run(tmp_path / "a", ok, design=two_modules())
+    assert code == 0 and out.strip() == "PLAN OK 3 milestones 2 tasks", out
+    bad = mutated(lambda p: p["milestones"][0]["tasks"][0].update(module="mod-nope"))
+    code, out = design_run(tmp_path / "b", bad, design=two_modules())
+    assert code == 1 and "PLAN FAIL M1/T1 names module mod-nope, which design.md does not define" in out
+    odd = mutated(lambda p: p["milestones"][0]["tasks"][0].update(module=3))
+    assert "M1/T1 module must be a module id or a list of them" in design_run(tmp_path / "c", odd, design=two_modules())[1]
+    stray = mutated(lambda p: p["milestones"][0]["tasks"][0].update(module="mod-web", files=["a.tsx", "elsewhere/c.ts"]))
+    code, out = design_run(tmp_path / "d", stray, design=two_modules())
+    assert code == 1 and "PLAN FAIL M1/T1 file elsewhere/c.ts falls in no module of design.md" in out and "a.tsx falls" not in out
+
+
+def test_module_paths_follow_the_boundary_map_glob_rules(tmp_path):
+    glob_note = design_note("### mod-deep: Deep\n- paths: `src/**`, `docs/`, `one/*.py`\n")
+    plan = mutated(lambda p: [p["milestones"][0]["tasks"][0].update(module="mod-deep", files=["src/a/b/c.ts", "docs/", "one/x.py"]), p["milestones"][1]["tasks"][0].update(module="mod-deep", files=["src/z.ts"])])
+    code, out = design_run(tmp_path / "a", plan, design=glob_note)
+    assert code == 0, out
+    nested = mutated(lambda p: [p["milestones"][0]["tasks"][0].update(module="mod-deep", files=["one/two/x.py"]), p["milestones"][1]["tasks"][0].update(module="mod-deep", files=["src/z.ts"])])  # `*` stays in one folder
+    assert "one/two/x.py falls in no module" in design_run(tmp_path / "b", nested, design=glob_note)[1]
+    unticked = design_note("### mod-deep: Deep\n- paths: a.tsx, b.py\n")  # a comma list without backticks works too
+    assert design_run(tmp_path / "c", mutated(lambda p: [t.update(module="mod-deep") for m in p["milestones"] for t in m.get("tasks", [])]), design=unticked)[0] == 0
+
+
+def test_a_task_without_module_is_a_note_and_still_needs_a_module_for_its_files(tmp_path):
+    plain = mutated(lambda p: p["milestones"][0]["tasks"][0].pop("module"))
+    code, out = design_run(tmp_path / "a", plain)
+    assert code == 0 and 'PLAN NOTE M1/T1 names no module: add "module"' in out
+    code, out = design_run(tmp_path / "b", plain, design=two_modules().replace("`a.tsx`, ", ""))
+    assert code == 1 and "M1/T1 file a.tsx falls in no module" in out
+
+
+def test_existing_code_reused_paths_must_exist(tmp_path):
+    git(tmp_path, "init", "-q")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "real.py").write_text("x = 1\n")
+    note = design_note(reused="- `src/real.py`: the helper\n- `src/ghost.py`: a file nobody wrote\n- `plain_word` is not a path\n")
+    code, out = design_run(tmp_path / "changes", design=note)
+    assert code == 1 and "design.md Existing code reused names src/ghost.py, which does not exist in the repo" in out and "real.py" not in out and "plain_word" not in out
+
+
+def test_approved_design_note_is_frozen_and_files_outside_modules_are_notes(tmp_path):
+    f, sha = committed(tmp_path)
+    assert approved(f, sha)[0] == 0
+    (f.parent / "design.md").write_text((f.parent / "design.md").read_text() + "\nmore\n")
+    code, out = approved(f, sha)
+    assert code == 1 and f"design.md changed since approved {sha}: owner approves a new revision" in out
+    # a file outside every module is a note under --approved (a decided revision widens files), a failure before
+    (tmp_path / "n").mkdir()
+    g, sha2 = committed(tmp_path / "n")
+    (g.parent / "design.md").write_text(design_note("### mod-app: A\n- paths: `a.tsx`\n"))
+    git(tmp_path / "n", "add", "-A")
+    git(tmp_path / "n", "commit", "-q", "-m", "narrow")
+    sha2 = git(tmp_path / "n", "rev-parse", "HEAD")
+    code, out = approved(g, sha2)
+    assert code == 0 and "PLAN NOTE M2/T2 file b.py falls in no module" in out
+    assert "falls in no module" in subprocess.run([sys.executable, str(SCRIPT), str(g)], capture_output=True, text=True).stdout
+
+
+def test_design_note_is_a_protected_path():
+    spec = importlib.util.spec_from_file_location("cp", SCRIPT)
+    cp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cp)
+    assert cp.is_protected("changes/2026-12-01-x/design.md")
+
+
+def test_template_design_note_matches_the_template_plan(tmp_path):
+    """references/design-template.md and plan-template.md pass together once the example's existing files exist."""
+    refs = HERE.parent / "references"
+    plan_text = (refs / "plan-template.md").read_text()
+    sub = tmp_path / "changes" / "2026-11-24-saved-searches"
+    sub.mkdir(parents=True)
+    git(tmp_path, "init", "-q")
+    for rel in ("src/ui/Button.tsx", "src/api/session.ts"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("x\n")
+    (sub / "plan.md").write_text(plan_text)
+    (sub / "design.md").write_text((refs / "design-template.md").read_text())
+    (sub / "intent.md").write_text("- outcome-1: a\n- outcome-2: b\n- constraint-1: c\n")
+    (sub / "delta.md").write_text("### ADDED Requirements\n" + "".join(f"- req-{n}: When x, the system shall y [outcome-1]\n" for n in (1, 2, 3)))
+    p = subprocess.run([sys.executable, str(SCRIPT), str(sub / "plan.md"), "--all"], capture_output=True, text=True)
+    assert p.returncode == 0 and "PLAN OK 3 milestones 5 tasks" in p.stdout and "design.md" not in p.stdout, p.stdout

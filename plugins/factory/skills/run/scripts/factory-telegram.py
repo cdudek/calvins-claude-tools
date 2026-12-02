@@ -97,6 +97,8 @@ def get_token(use_env=True):
 
 def api(token, method, params=None, timeout=30):
     """One Bot API call; returns `result` or raises ApiError (token redacted)."""
+    if os.environ.get("FACTORY_TELEGRAM", "").lower() == "off":
+        raise Off("FACTORY_TELEGRAM=off")
     req = urllib.request.Request(API.format(token=token, method=method),
                                  data=json.dumps(params or {}).encode(),
                                  headers={"Content-Type": "application/json"})
@@ -379,6 +381,16 @@ def cmd_ask(args):
     return 0
 
 
+def cmd_enable(args):
+    """Kickoff step: opt this run's checkout in. The marker is written only when the bot is paired; task-step.py talks to Telegram for no checkout without it."""
+    need_paired()
+    marker = os.path.join(args.repo, ".factory", "state", "telegram-on")
+    os.makedirs(os.path.dirname(marker), exist_ok=True)
+    open(marker, "w").close()
+    print(f"TELEGRAM on for {os.path.abspath(args.repo)}")
+    return 0
+
+
 def cmd_test(args):
     args.repo, args.slug, args.id = os.getcwd(), "test", "T1"
     args.milestone, args.session, args.recommended = "M0", "test", "a"
@@ -600,6 +612,9 @@ def main(argv=None):
     ps.add_argument("--shell-rc", action="store_true", help="also append the export line to your shell rc file")
     ps.set_defaults(fn=cmd_setup)
     sub.add_parser("test").set_defaults(fn=cmd_test)
+    pe = sub.add_parser("enable", help="opt a run's checkout in (kickoff, only when paired)")
+    pe.add_argument("--repo", required=True)
+    pe.set_defaults(fn=cmd_enable)
     sub.add_parser("serve").set_defaults(fn=cmd_serve)
     pp = sub.add_parser("pair")
     pp.add_argument("--minutes", type=int, default=10)
@@ -632,6 +647,14 @@ def main(argv=None):
     po.add_argument("--seconds", type=int, default=0)
     po.set_defaults(fn=cmd_poll)
     args = p.parse_args(argv)
+    log = os.environ.get("FACTORY_TELEGRAM_LOG")  # one line per call, for a test run to prove what it did
+    off = os.environ.get("FACTORY_TELEGRAM", "").lower() == "off"
+    if log:
+        with open(log, "a") as f:
+            f.write(json.dumps({"cmd": args.cmd, "off": off, "xdg": os.environ.get("XDG_CONFIG_HOME"), "test": os.environ.get("PYTEST_CURRENT_TEST")}) + "\n")
+    if off:
+        print("TELEGRAM off: FACTORY_TELEGRAM=off")
+        return 0
     try:
         return args.fn(args)
     except Off as e:

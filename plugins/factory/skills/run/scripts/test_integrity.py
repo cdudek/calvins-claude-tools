@@ -1182,6 +1182,13 @@ def test_protected_config_path_needs_the_owner(tmp_path):
     assert "protected path changed: changes/2026-11-24-x/intent.md" in out, out
 
 
+def test_design_note_is_protected_like_the_intent(tmp_path):
+    repo = plan_repo(tmp_path)
+    commit(repo, {"src/a.ts": "export const a = 2\n", "changes/2026-11-24-x/design.md": "# design\n"})
+    code, out = task_run(repo)
+    assert code == 1 and "protected path changed: changes/2026-11-24-x/design.md" in out, out
+
+
 def test_protected_config_path_owned_by_the_task_is_fine_but_plan_globs_never(tmp_path):
     plan = json.loads(json.dumps(PLAN))
     plan["milestones"][0]["tasks"][0]["files"] += ["tsconfig.json", "db/locked/"]

@@ -1,6 +1,6 @@
 # Review policy
 
-Used by the verifier, the security review and the Codex plan review. It decides what fails a milestone.
+Used by the verifier, the security review, the Codex plan review and the architect's design review. It decides what fails a milestone.
 
 ## Important
 A finding is Important only if it does one of these:

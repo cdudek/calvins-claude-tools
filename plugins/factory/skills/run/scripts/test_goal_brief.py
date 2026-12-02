@@ -75,7 +75,7 @@ def turns_of(out):
 def test_template_passes_check_plan(tmp_path):
     plan, sha = repo(tmp_path, TEMPLATE.read_text())
     p = subprocess.run([sys.executable, str(HERE / "check-plan.py"), str(plan), "--approved", sha], capture_output=True, text=True)
-    assert p.returncode == 0 and p.stdout.startswith("PLAN OK")
+    assert p.returncode == 0 and "PLAN OK" in p.stdout and "PLAN FAIL" not in p.stdout  # a missing design.md is only a note under --approved
 
 
 def test_headless_keeps_the_max_turns_command(tmp_path):
@@ -820,3 +820,10 @@ def test_the_parked_clause_names_the_end_of_goal_review_and_its_recorded_answers
     goal = goal_of(out)
     parked = goal[goal.index("2) PARKED:"):goal.index("3) INCOMPLETE")]
     assert code == 0 and "Plannotator when it is installed, else AskUserQuestion dialogs" in parked and "recorded with `task-step.py answers`, or the owner left it unanswered" in parked and "DECIDED" in parked, parked
+
+
+def test_kickoff_names_each_tasks_module_and_points_the_verifier_at_the_design_note(tmp_path):
+    code, out, kick = run(tmp_path, "M1", TEMPLATE.read_text())
+    text = kick.read_text()
+    assert code == 0 and "Module: mod-ui: give the builder that `### mod-` section of `design.md`" in text
+    assert "The plan has a design note: give it `" in text and "design.md` too" in text

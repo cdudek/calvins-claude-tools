@@ -15,7 +15,7 @@ Callers can double a number with the app. Covers the doubling rule (req-1).
 - **Result:** double(2) returns 4.
 
 ```json factory
-{{"change": "{SLUG}", "base": "main", "goalTurns": 8, "requirements": ["req-1"],
+{{"change": "{SLUG}", "kind": "feature", "base": "main", "goalTurns": 8, "requirements": ["req-1"],
  "milestones": [
    {{"id": "M1", "layer": "backend", "covers": ["req-1"], "decision4": "undo",
     "tasks": [

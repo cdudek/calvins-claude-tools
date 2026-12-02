@@ -5,6 +5,7 @@ specs/<YYYY-MM>/<YYYY-MM-DD>__<feature>.md  living spec (requirements as req-<n>
 specs/adr/NNNN-<words>.md             architecture decisions, numbered; superseded ones stay
 changes/<slug>/intent.md              problem, outcome-1.., constraint-1.. (references/intent-template.md)
 changes/<slug>/delta.md               ADDED / MODIFIED / REMOVED requirements req-<n>, each citing [outcome-<n>] or [constraint-<n>]
+changes/<slug>/design.md              design note of a medium or large change: modules with paths, contracts, data, flow (references/design-template.md); approved with the plan
 changes/<slug>/plan.md                plan, progress log at the bottom
 changes/<slug>/kickoff-<M>.md         run briefing per milestone, written by goal-brief.py
 changes/<slug>/evidence/<M>/          screenshots, verifier and UX reports (verify-<codeSha>.md, which `task-step.py verify` reads), gallery.md

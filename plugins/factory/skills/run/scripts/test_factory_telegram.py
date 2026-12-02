@@ -30,7 +30,7 @@ def fake(calls, method, params):
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    for k in ("TELEGRAM_API_TOKEN", "TELEGRAM_BOT_TOKEN", "FACTORY_TELEGRAM_TOKEN_VAR"):
+    for k in ("TELEGRAM_API_TOKEN", "TELEGRAM_BOT_TOKEN", "FACTORY_TELEGRAM_TOKEN_VAR", "FACTORY_TELEGRAM", "FACTORY_TELEGRAM_LOG"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
@@ -394,3 +394,22 @@ def test_close_when_off_and_tombstone_pruning(env, monkeypatch, tmp_path):
     os.utime(f, (old, old))
     ft.main(["poll"])
     assert not f.exists()
+
+
+def test_enable_writes_the_run_marker_only_when_paired(env, tmp_path, monkeypatch):
+    monkeypatch.setenv("TELEGRAM_API_TOKEN", TOKEN)
+    assert ft.main(["enable", "--repo", str(tmp_path)]) == 0
+    assert not (tmp_path / ".factory" / "state" / "telegram-on").exists()  # not paired
+    pair_config()
+    assert ft.main(["enable", "--repo", str(tmp_path)]) == 0
+    assert (tmp_path / ".factory" / "state" / "telegram-on").is_file()
+
+
+def test_factory_telegram_off_does_nothing_and_logs_the_call(env, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("TELEGRAM_API_TOKEN", TOKEN)
+    pair_config()
+    monkeypatch.setenv("FACTORY_TELEGRAM", "off")
+    monkeypatch.setenv("FACTORY_TELEGRAM_LOG", str(tmp_path / "log"))
+    assert ask(tmp_path) == 0 and env == []  # no API call at all
+    assert "TELEGRAM off" in capsys.readouterr().out
+    assert json.loads((tmp_path / "log").read_text())["off"] is True

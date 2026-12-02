@@ -184,6 +184,7 @@ def task_lines(m, plan=None):
             f"- {t['id']} covers {', '.join(t['covers'])}. Owns only: {', '.join(t['files'])}. Uses {needs}. Its check: `{t['check']}`. "
             f"Builder effort: {t.get('effort', 'high')}." + (f" Builder model: {t['model']}." if "model" in t else "")
             + (f" Trigger tests to grow with your change (exact files, existing tests the plan lets you edit): {', '.join(edits)}." if (edits := trigger_edits(plan or {}, t)) else "")
+            + (f" Module: {', '.join([t['module']] if isinstance(t['module'], str) else t['module'])}: give the builder that `### mod-` section of `design.md` (its paths and `may use`) and the contracts it touches." if t.get("module") else "")
             + (f" Rule test of `{m.get('rule', '')}`: build and finish it before every other task." if t.get("ruleTest") else ""))
     return out
 
@@ -300,7 +301,8 @@ def section(plan, m, P, root, sha, h, preflight, record=True, every=False, run_l
                 f"`~/.factory/{HIDDEN}/{root.name}/{change}/`: those whose `covers` name {', '.join(m['covers'])}"
                 + ("; this is the plan's last milestone, so it runs every one of them" if mid == plan["milestones"][-1]["id"] else "")
                 + f", and the {'`FINISH` lines (the gate runs after this agent, so there are no `GATE` lines yet)' if review else '`GATE`/`FINISH` lines'} verbatim to cite, never to re-run. Never the builders' reasoning. "
-                f"It checks behaviour only: it starts the app only when a test needs it. Its report holds {EVIDENCE} (the digest is what `python3 .factory/task-step.py digest {P}plan.md --approved {sha}` prints); a requirement it cannot exercise is `UNVERIFIED`, never `PASS`. "
+                + ("The plan has a design note: give it `" + P + "design.md` too, it reports code that crosses a module boundary the note does not allow. " if any(t.get("module") for t in m["tasks"]) else "")
+                + f"It checks behaviour only: it starts the app only when a test needs it. Its report holds {EVIDENCE} (the digest is what `python3 .factory/task-step.py digest {P}plan.md --approved {sha}` prints); a requirement it cannot exercise is `UNVERIFIED`, never `PASS`. "
                 "A `bug` FAIL goes back to the builder of that task, a `gap` FAIL to the gap lane; the new commit goes through Verify step 1 again, then repeat Ship from step 1.")
     gate_verify = (fill(blocks["gate_risky"], P=P, mid=mid, sha=sha, verifier=verifier, review=review, save=blocks["save"].replace("{{P}}", P).replace("{{mid}}", mid).replace("{{sha}}", sha))
                    if review else

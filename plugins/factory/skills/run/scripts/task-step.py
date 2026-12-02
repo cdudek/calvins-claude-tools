@@ -1088,9 +1088,10 @@ def parse_annotations(doc):
 
 
 def telegram(*args, timeout=15):
-    """stdout of `factory-telegram.py <args>`, or None. The channel is optional: a missing script, a timeout, an unpaired bot or any error is silence, and nothing the child prints is ever shown (it could carry a token)."""
+    """stdout of `factory-telegram.py <args>`, or None. The channel is optional and per run (the checkout needs `.factory/state/telegram-on`): a missing script, a timeout, an unpaired bot or any error is silence, and nothing the child prints is ever shown (it could carry a token)."""
     script = Path(os.environ.get("FACTORY_TELEGRAM_SCRIPT") or HERE / "factory-telegram.py")
-    if not script.is_file():
+    repo = args[args.index("--repo") + 1] if "--repo" in args else None
+    if not script.is_file() or not repo or not (Path(repo) / ".factory" / "state" / "telegram-on").is_file():  # a run is silent until `factory-telegram.py enable` wrote this marker at kickoff
         return None
     try:
         r = subprocess.run([sys.executable, str(script), *map(str, args)], capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
@@ -1188,6 +1189,14 @@ def owner_questions(c):
     for k, (h, _) in enumerate(groups, 1):
         opts, mark = rec_first(h.get("options", [])), any(RECOMMENDED.search(x) for x in h.get("options", []))
         rec = shown.setdefault(h["id"], {})
+        if len([o for o in opts if o != "Owner decides"]) < 2:  # one option is not a question: a plain line, no buttons, nothing to answer by letter
+            if not rec.get("chat"):
+                print(f"NOTICE D{k} ({h['id']}): {h.get('what', '')} (the owner decides)")
+                rec["chat"] = True
+            if not rec.get("telegram"):
+                notify(f"{h.get('what') or h['id']} (the owner decides)", c)
+                rec["telegram"] = True
+            continue
         if not rec.get("chat"):
             print(f"QUESTION D{k} ({h['id']}): {h.get('what', '')}")
             print(*[f"  {chr(97 + n)}) {t}" + (" (recommended)" if n == 0 and mark and not RECOMMENDED.search(t) else "") for n, t in enumerate(opts)], sep="\n")

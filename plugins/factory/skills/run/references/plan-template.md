@@ -1,6 +1,6 @@
 # Plan: 2026-11-24-saved-searches
 
-Copy this file to `changes/<slug>/plan.md` and replace the example. It passes `check-plan.py` as written, once `intent.md` and a `delta.md` that lists the three requirements (req-1 to req-3, each citing an intent id) sit next to it. Every milestone is detailed with tasks, so it also passes `check-plan.py <plan.md> --all` and runs under `--all`; a milestone without tasks cannot. A broken copy is your edit. For a bug or small feature use `plan-small-template.md`.
+Copy this file to `changes/<slug>/plan.md` and replace the example. It passes `check-plan.py` as written, once `intent.md`, a `delta.md` that lists the three requirements (req-1 to req-3, each citing an intent id) and a `design.md` (`design-template.md`, whose modules `mod-ui`, `mod-api` and `mod-screens` the tasks name) sit next to it. Every milestone is detailed with tasks, so it also passes `check-plan.py <plan.md> --all` and runs under `--all`; a milestone without tasks cannot. A broken copy is your edit. For a bug or small feature use `plan-small-template.md`.
 
 ## Outcome
 A signed-in user saves a search and reopens it from the sidebar with the same filters. Covers saving a search (req-1), reopening it (req-2) and keeping it private (req-3).
@@ -64,9 +64,9 @@ A signed-in user saves a search and reopens it from the sidebar with the same fi
  "milestones": [
    {"id": "M1", "layer": "components", "covers": ["req-1", "req-2"], "decision4": "undo",
     "tasks": [
-      {"id": "T1", "covers": ["req-2"], "files": ["src/ui/SavedSearchChip.tsx", "src/ui/SavedSearchChip.test.tsx"], "check": "npm test -- SavedSearchChip", "needs": []},
-      {"id": "T2", "covers": ["req-1"], "files": ["src/ui/SaveButton.tsx", "src/ui/SaveButton.test.tsx"], "check": "npm test -- SaveButton", "needs": [], "allowTestEdits": ["src/ui/Button.test.tsx"]},
-      {"id": "T3", "covers": ["req-1", "req-2"], "files": ["src/app/preview/saved-search/page.tsx"], "check": "npm run typecheck", "needs": []}]},
+      {"id": "T1", "module": "mod-ui", "covers": ["req-2"], "files": ["src/ui/SavedSearchChip.tsx", "src/ui/SavedSearchChip.test.tsx"], "check": "npm test -- SavedSearchChip", "needs": []},
+      {"id": "T2", "module": "mod-ui", "covers": ["req-1"], "files": ["src/ui/SaveButton.tsx", "src/ui/SaveButton.test.tsx"], "check": "npm test -- SaveButton", "needs": [], "allowTestEdits": ["src/ui/Button.test.tsx"]},
+      {"id": "T3", "module": "mod-ui", "covers": ["req-1", "req-2"], "files": ["src/app/preview/saved-search/page.tsx"], "check": "npm run typecheck", "needs": []}]},
    {"id": "M2", "layer": "backend", "covers": ["req-1", "req-3"], "risky": true,
     "decision4": "repair", "decision": {"chose": "one table per user", "over": ["a JSON column on the user row"], "why": "cheap to list and limit", "tiesUs": "the table name and its migration"},
     "surface": [
@@ -74,10 +74,10 @@ A signed-in user saves a search and reopens it from the sidebar with the same fi
       {"exposure": "weekly digest mail", "requirement": "req-3", "deferred": {"reason": "no digest mail exists yet", "probe": "rg -n digest src/ shows no match"}}],
     "deferred": [{"item": "sharing a saved search", "reason": "out of appetite", "probe": "rg -n share src/app shows no sharing route"}],
     "tasks": [
-      {"id": "T4", "covers": ["req-1", "req-3"], "files": ["db/migrations/0042_saved_searches.sql", "src/api/saved-searches.ts", "src/api/saved-searches.test.ts"], "check": "npm test -- saved-searches", "needs": []}]},
+      {"id": "T4", "module": "mod-api", "covers": ["req-1", "req-3"], "files": ["db/migrations/0042_saved_searches.sql", "src/api/saved-searches.ts", "src/api/saved-searches.test.ts"], "check": "npm test -- saved-searches", "needs": []}]},
    {"id": "M3", "layer": "screens", "covers": ["req-2", "req-3"], "decision4": "undo",
     "tasks": [
-      {"id": "T5", "covers": ["req-2", "req-3"], "files": ["src/app/search/Sidebar.tsx", "src/app/search/SearchScreen.tsx", "src/app/search/SearchScreen.test.tsx"], "check": "npm test -- SearchScreen", "needs": ["T4"]}]}]}
+      {"id": "T5", "module": "mod-screens", "covers": ["req-2", "req-3"], "files": ["src/app/search/Sidebar.tsx", "src/app/search/SearchScreen.tsx", "src/app/search/SearchScreen.test.tsx"], "check": "npm test -- SearchScreen", "needs": ["T4"]}]}]}
 ```
 
 ## Progress log

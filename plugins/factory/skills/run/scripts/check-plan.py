@@ -25,10 +25,13 @@ The plan's optional `tests` is `{related, triggers, suites}` (see plan-standard.
 A milestone's `decision4` is undo, repair, migrate or answer, and `decision` carries the record that level needs (repair: chose, over, why, tiesUs; migrate: two options {option, tiesUs} or one plus
 `constraint`, affected, who; answer: facts {fact, basis}, open, decider, no recommendation). A milestone with tasks and no `decision4` is a `PLAN FAIL`, a `PLAN NOTE` with --approved.
 If the repo root has `boundary-map.yaml`, a milestone's `decision4` may not be below the highest floor (undo < repair < migrate < answer) its tasks' `files` and `allowTestEdits` match.
+A plan without `kind` (a medium or large change) needs `design.md` next to it (references/design-template.md): the eight `## ` sections filled, modules as `### mod-<id>` headings each with a `- paths:` glob list, every `Existing code reused` path real,
+every task `module` (a module id or a list) defined by it, and every task `files` entry inside some module's paths. A task with no `module` is a `PLAN NOTE`. With --approved a missing design.md and a file outside every module are `PLAN NOTE`s, and a design.md approved earlier must not change.
 Prints `PLAN OK <n> milestones <m> tasks` (exit 0) or one `PLAN FAIL <reason>` per problem (exit 1).
 """
 import copy
 import fnmatch
+import glob
 import json
 import os
 import re
@@ -42,7 +45,7 @@ OLD_REQ = r"[a-z0-9]+(-[a-z0-9]+)*/R\d+"
 OLD_CITE = r"\[[IC]\d+\]"
 MIGRATE = "rewrite it as req-<n>, outcome-<n> or constraint-<n> by hand"
 # Built-in protected paths (bash `case` / fnmatch globs, `*` crosses `/`): a change opens an item, it is never self-approved. test-integrity.sh reads this list too.
-PROTECTED_GLOBS = ["specs/*", "changes/*/delta.md", "changes/*/intent.md", "changes/*/plan.md", ".github/*", ".factory/*"] + [
+PROTECTED_GLOBS = ["specs/*", "changes/*/delta.md", "changes/*/intent.md", "changes/*/design.md", "changes/*/plan.md", ".github/*", ".factory/*"] + [
     p for b in ("vitest.config.*", "vite.config.*", "jest.config.*", "playwright.config.*", "eslint.config.*", ".eslintrc*", "biome.json*", "knip.*", ".oxlintrc*",
                 "tsconfig*.json", "pytest.ini", "pyproject.toml", "conftest.py", "setup.cfg", "tox.ini") for p in (b, "*/" + b)]
 # Built-in production commands (case-insensitive regexes): never part of an autonomous run.
@@ -253,9 +256,11 @@ def approved_errs(plan_path, sha):
     if ok.returncode:
         return [f"approved {sha} is not a commit in this repo"]
     errs = []
-    for name in (os.path.basename(plan_path), "delta.md", "intent.md", "standing.md"):
+    for name in (os.path.basename(plan_path), "delta.md", "intent.md", "standing.md", "design.md"):
         path = os.path.join(d, name)
         then = at_sha(path, sha)
+        if name == "design.md" and then is None:  # a run approved before the design note existed has none
+            continue
         now = open(path, encoding="utf-8").read() if os.path.exists(path) else None
         if name == os.path.basename(plan_path):
             try:
@@ -462,6 +467,7 @@ def validate(plan_path, approved=None, every=False, owner=None):
     else:
         errs += missing
     errs += boundary_errs(plan, plan_path, notes)
+    errs += design_errs(plan, plan_path, approved, notes)
     head = text[:block_match(text).end()]  # the log after the block stays free text
     errs += prose_errs(head, os.path.basename(plan_path)) + task_prose_errs(head, plan)
     if every:
@@ -493,6 +499,85 @@ def validate(plan_path, approved=None, every=False, owner=None):
             errs.append(str(e))
     fyi = [e for e in errs if MIGRATE in e]  # migration rules are FYI: the old id form is listed, never a stop
     return [e for e in errs if e not in fyi], nm, nt, notes + fyi
+
+
+DESIGN_SECTIONS = ("Modules and boundaries", "Interfaces and contracts", "Data model and migrations", "Data flow", "Error handling",
+                   "Existing code reused", "Rejected alternatives", "ADRs raised")
+MODULE_HEAD = re.compile(r"^#{2,6}\s+(mod-[a-z0-9]+(?:-[a-z0-9]+)*)\b", re.M)
+TICKED = re.compile(r"`([^`\s]+)`")
+
+
+def design_sections(text):
+    """{lower-case `## ` heading: body} of design.md (code fences are not looked into)."""
+    out, cur = {}, None
+    for ln in text.splitlines():
+        if re.match(r"##\s+\S", ln):
+            cur = ln[2:].strip().lower()
+            out[cur] = ""
+        elif cur is not None:
+            out[cur] += ln + "\n"
+    return out
+
+
+def design_modules(text):
+    """({module id: [path globs]}, [duplicate ids]) from design.md. A module is a heading `### mod-<id>: title`; its section holds a line `- paths: `a/**`, `b/x.py``
+    (globs in backticks, or comma separated; `*` stays in one folder, `**` spans folders, a trailing `/` is the whole folder). Any other heading ends the module."""
+    mods, dups, cur = {}, [], None
+    for ln in text.splitlines():
+        if re.match(r"#{1,6}\s", ln):
+            m = MODULE_HEAD.match(ln)
+            cur = m.group(1) if m else None
+            if cur in mods:
+                dups.append(cur)
+            if cur:
+                mods.setdefault(cur, [])
+        elif cur and (m := re.match(r"\s*[-*]\s*paths\s*:\s*(.*)$", ln, re.I)):
+            mods[cur] += TICKED.findall(m.group(1)) or [g.strip() for g in m.group(1).split(",") if g.strip()]
+    return mods, dups
+
+
+def design_errs(plan, plan_path, approved, notes):
+    """A medium or large change (no `kind`) has `design.md` next to the plan: the eight sections filled, every module with `paths`, every `Existing code reused` path real,
+    every task's `module` defined, every task file inside some module. A small change (`kind`) skips it. With --approved a missing note, and a task file outside every module, are notes only."""
+    if "kind" in plan:
+        return []
+    text = read_next(plan_path, "design.md")
+    if text is None:
+        msg = "missing design.md next to the plan: a medium or large change writes the design note first (references/design-template.md)"
+        if approved:
+            notes.append(msg)
+            return []
+        return [msg]
+    errs, secs = [], design_sections(text)
+    for want in DESIGN_SECTIONS:
+        body = next((b for h, b in secs.items() if h.startswith(want.lower())), None)
+        if body is None:
+            errs.append(f"design.md has no `## {want}` section")
+        elif not body.strip():
+            errs.append(f"design.md `## {want}` is empty: write what applies, or say none and why")
+    mods, dups = design_modules(text)
+    errs += [f"design.md defines module {m} twice" for m in dups]
+    if not mods:
+        errs.append("design.md defines no module: add `### mod-<id>: <title>` with a `- paths:` line under Modules and boundaries")
+    errs += [f"design.md module {m} has no `- paths:` globs" for m, g in mods.items() if not g]
+    top = subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(plan_path)), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    reused = next((b for h, b in secs.items() if h.startswith("existing code reused")), "")
+    if not top.returncode:  # outside a git repo the paths cannot be resolved: not checked
+        errs += [f"design.md Existing code reused names {p}, which does not exist in the repo" for p in dict.fromkeys(TICKED.findall(reused))
+                 if "/" in p and not glob.glob(os.path.join(top.stdout.strip(), p))]
+    globs = [glob_re(g + "**" if g.endswith("/") else g) for gs in mods.values() for g in gs]
+    for m in plan.get("milestones", []):
+        for t in (m.get("tasks") or []) if isinstance(m, dict) else []:
+            at, named = f"{m.get('id')}/{t.get('id')}", t.get("module")
+            if named is None:
+                notes.append(f"{at} names no module: add \"module\": \"mod-<id>\" from design.md")
+            elif not (isinstance(named, str) or is_strs(named)):
+                errs.append(f"{at} module must be a module id or a list of them")
+            else:
+                errs += [f"{at} names module {x}, which design.md does not define" for x in ([named] if isinstance(named, str) else named) if x not in mods]
+            outside = [f for f in (t.get("files") or []) if isinstance(f, str) and not any(g.fullmatch(f + "x" if f.endswith("/") else f) for g in globs)]
+            (notes if approved else errs).extend(f"{at} file {f} falls in no module of design.md: widen a module's paths or move the file" for f in outside)
+    return errs
 
 
 def is_strs(v):
