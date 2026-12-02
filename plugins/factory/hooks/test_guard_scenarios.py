@@ -309,6 +309,22 @@ def test_ask_user_question_denied_only_while_a_goal_is_active(tmp_path):
     assert _ask(tmp_path, _transcript(tmp_path, run_, goal, ("goal", "Clear"))) is None
 
 
+def _with_done(tmp_path, *dones):
+    f = tmp_path / "t.jsonl"
+    lines = [json.dumps({"type": "user", "message": {"role": "user", "content": "<command-name>/goal</command-name>\n<command-args>Met when done prints DONE SHIPPED or DONE PARKED</command-args>"}})]
+    lines += [json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": d}]}}) for d in dones]
+    f.write_text("\n".join(lines) + "\n")
+    return str(f)
+
+
+def test_ask_user_question_allowed_once_done_printed_a_terminal_line(tmp_path):
+    assert denied(_ask(tmp_path, _with_done(tmp_path)))  # the goal text itself names both words: that is not a terminal line
+    assert denied(_ask(tmp_path, _with_done(tmp_path, "DELIVERED 3/9\nDONE CONTINUE 2 runnable")))
+    assert _ask(tmp_path, _with_done(tmp_path, "DELIVERED 3/9\nDONE PARKED 4 open (2 decisions)")) is None
+    assert _ask(tmp_path, _with_done(tmp_path, "DONE SHIPPED merge=abc")) is None
+    assert denied(_ask(tmp_path, _with_done(tmp_path, "DONE PARKED 4 open", "DONE CONTINUE 1 runnable")))  # the run went on: the last `done` line decides
+
+
 def test_ask_user_question_allowed_outside_a_factory_repo_or_without_a_transcript(tmp_path):
     t = _transcript(tmp_path, ("goal", "Met when done"))
     assert _ask(tmp_path, t, factory=False) is None

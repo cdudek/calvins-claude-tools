@@ -80,6 +80,35 @@ def goal_active(path):
     return bool(last) and last[0] == "goal" and last[1].lower() not in ("", "clear", "stop", "off", "cancel")
 
 
+def done_terminal(path):
+    """True when the last `DONE <word>` line of the transcript after the last /goal command is a terminal one (PARKED or SHIPPED): the goal ended and the run may show its end-of-goal dialog.
+    The goal text itself names both words inside its own command line, which is skipped; any read problem is False (the dialog stays denied)."""
+    state = False
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(e, dict) or e.get("isSidechain"):
+                    continue
+                c = (e.get("message") or {}).get("content")
+                if "command-name>" in line:
+                    m = SLASH.search(c if isinstance(c, str) else " ".join(b.get("text", "") for b in c or [] if isinstance(b, dict)))
+                    if m and m.group(1) == "goal":
+                        state = False
+                    continue
+                blocks = [c] if isinstance(c, str) else [b.get("content", b.get("text", "")) for b in c or [] if isinstance(b, dict)]
+                for b in blocks:
+                    text = b if isinstance(b, str) else " ".join(x.get("text", "") for x in b or [] if isinstance(x, dict))
+                    for d in re.findall(r"^DONE (\w+)", text, re.M):
+                        state = d in ("PARKED", "SHIPPED")
+    except (OSError, TypeError, AttributeError):
+        return False
+    return state
+
+
 def git(cwd, *args):
     return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=5).stdout.strip()
 
@@ -215,7 +244,7 @@ def guard(event):
     ti = event.get("tool_input")
     if event.get("tool_name") == "AskUserQuestion":
         top = toplevel(event)
-        ok = top and os.path.isdir(os.path.join(top, ".factory")) and event.get("transcript_path") and goal_active(event["transcript_path"])
+        ok = top and os.path.isdir(os.path.join(top, ".factory")) and event.get("transcript_path") and goal_active(event["transcript_path"]) and not done_terminal(event["transcript_path"])
         return ASK_DENY if ok else None
     run = factory_run(event) if event.get("tool_name") in ("Agent", "Task", "Bash") else False
     if event.get("tool_name") in ("Agent", "Task") and isinstance(ti, dict) and run:

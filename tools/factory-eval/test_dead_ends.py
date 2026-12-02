@@ -292,7 +292,7 @@ def test_nothing_runnable_ends_parked_with_the_items_listed(tmp_path):
     step(repo, sha, "open", "--kind", "owner-action", "--what", "deploy to production", "--options", "Run it yourself|Drop it")
     step(repo, sha, "nochange", "T1", ms="M1")
     step(repo, sha, "nochange", "T2", ms="M1")
-    step(repo, sha, "open", "--kind", "credential", "--cmd", "test -f .cred", "--what", "no credential")
+    step(repo, sha, "open", "--kind", "credential", "--cmd", "test -n \"$APP_SECRET\"", "--what", "no credential")  # a real secret stays the owner's; a file check would be an artifact line
     out = step(repo, sha, "runnable")[1]
     assert "RUNNABLE none" in out
     code, out = step(repo, sha, "done")

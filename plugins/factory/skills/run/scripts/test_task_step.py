@@ -794,7 +794,8 @@ def test_a_plan_next_question_with_options_survives_on_a_milestone_with_tasks(tm
     assert pw(repo, sha, "open", "--kind", "plan-next", "--M", "M1", "--options", "a|b", "--what", "which one?")[0] == 0
     for cmd in ("runnable", "done"):  # both sync the ledger first
         pw(repo, sha, cmd)
-    assert "plan-next M=M1 open: which one?" in pw(repo, sha, "items")[1]
+    assert "plan-next M=M1 resolved: which one?" in pw(repo, sha, "items", "--all")[1]  # sync leaves it alone; `done` takes the first option and records it
+    assert [r["option"] for r in ledger_recs(repo) if r["t"] == "decided"] == ["a"]
 
 
 def test_a_plan_next_item_without_a_milestone_does_not_crash_sync(tmp_path):
@@ -1330,8 +1331,8 @@ def test_a_parked_run_with_undelivered_requirements_opens_a_spec_item_and_closes
     repo, sha = milestone_repo(tmp_path)
     pw(repo, sha, "open", "--kind", "credential", "--cmd", "test -f .cred", "--what", "no credential")  # holds back every task
     code, out = pw(repo, sha, "done")
-    assert code == 0 and "DELTA WITHHOLD" in out and "DECISION 2 (spec-2): the delta is not applied to specs/" in out and "DONE PARKED 2 open (2 decisions" in out, out
-    assert pw(repo, sha, "done")[1].count("(spec-") == 1  # opened once
+    assert code == 0 and "DELTA WITHHOLD" in out and "DECIDED 1 (decided-1, spec-2): the delta is not applied to specs/" in out and "DECISION" not in out and "DONE PARKED 1 open (0 decisions" in out, out  # the run applies the delta itself: never an owner question
+    assert "spec-3" not in pw(repo, sha, "done")[1]  # opened and decided once
     (repo / ".cred").write_text("x")
     assert pw(repo, sha, "resolve", "credential-1")[0] == 0
     for t in ("T1", "T2"):
@@ -1684,7 +1685,7 @@ def test_done_resolves_a_credential_item_whose_stored_preflight_command_now_pass
     repo, sha = milestone_repo(tmp_path)
     pw(repo, sha, "open", "--kind", "credential", "--cmd", "test -f cred.flag", "--what", "the credential is missing")
     out = pw(repo, sha, "done")[1]
-    assert "DONE PARKED 2 open" in out and "RUNNABLE" not in out and "credential-1:2" in out, out  # the delta item is the second
+    assert "DONE PARKED 1 open" in out and "RUNNABLE" not in out and "credential-1:2" in out and "ARTIFACT credential-1" in out, out  # a file check is an artifact line; the delta item was decided
     (repo / "cred.flag").write_text("x")
     out = pw(repo, sha, "done")[1]
     assert "DONE CONTINUE 2 runnable" in out and "credential-1" not in out, out
@@ -1698,7 +1699,7 @@ def test_done_never_resolves_an_owner_question_because_a_pass_row_exists(tmp_pat
     ok(repo, sha, "nochange", "T2")
     ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
     pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--what", "is the wording of req-1 right?")
-    assert "DONE PARKED" in pw(repo, sha, "done")[1] and not [r for r in ledger_recs(repo) if r["t"] == "resolve"]
+    assert "DONE PARKED" in pw(repo, sha, "done")[1] and not [r for r in ledger_recs(repo) if r["t"] == "resolve" and r["id"] == "requirement-1"]  # no option to take: it stays the owner's
 
 
 def two_unlock_repo(tmp_path):
@@ -1726,10 +1727,11 @@ def test_a_repeated_next_without_a_new_record_opens_a_stuck_item_and_is_not_prin
     assert code == 1 and "NEXT: FIX python3 .factory/task-step.py gate" in out and "(stuck" not in out, out
     TS.ledger.add(repo, SLUG, {"t": "attempt", "kind": "flaky", "M": "M1", "what": "unrelated", "n": 1})  # any new record makes the same NEXT fine again
     assert "NEXT: FIX python3 .factory/task-step.py gate" in pw(repo, sha, "done")[1]
-    code, out = pw(repo, sha, "done")  # nothing was recorded since: the step did not advance
-    assert code == 0 and "NEXT:" not in out and "(stuck-" in out and "DONE PARKED" in out and "same step twice" in out, out
-    code, out = pw(repo, sha, "done")
-    assert code == 0 and "NEXT: FIX python3 .factory/task-step.py gate" not in out and out.count("(stuck-") == 1, out
+    code, out = pw(repo, sha, "done")  # nothing was recorded since: a factory fault, retried once
+    assert code == 1 and "NEXT: FIX python3 .factory/task-step.py gate" in out and [r["filed"] for r in ledger_recs(repo) if r["t"] == "fault"] == [False], out
+    code, out = pw(repo, sha, "done")  # the retry did not advance either: the fault is filed and the step is not offered again
+    assert "NEXT: FIX python3 .factory/task-step.py gate" not in out and [r["filed"] for r in ledger_recs(repo) if r["t"] == "fault"] == [False, True] and "DECISION" not in out, out
+    assert "NEXT: FIX python3 .factory/task-step.py gate" not in pw(repo, sha, "done")[1]
     gated(repo)  # real progress: the next step is a different one
     assert "NEXT: FIX python3 .factory/task-step.py integrate" in pw(repo, sha, "done")[1]
 
@@ -1745,7 +1747,8 @@ def test_done_does_not_park_while_an_unbuilt_task_waits_on_nothing_it_names_it_i
     ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS")]))
     pw(repo, sha, "open", "--kind", "owner-action", "--what", "approve the seed posts")
     code, out = pw(repo, sha, "done")
-    assert code == 0 and "DONE PARKED 3 open" in out and "no mechanical step is left, yet task M2 T3 is class wait on T99" in out, out
+    assert code == 0 and "DONE PARKED" in out and "RELEASE owner-action-1" in out and "DECISION" not in out, out
+    assert any(r["t"] == "fault" and "no mechanical step is left, yet task M2 T3 is class wait on T99" in r["what"] for r in ledger_recs(repo))  # a factory fault, never an owner question
 
 
 # ---- batch B step 4: an owner item parks only what it names ----
@@ -2078,9 +2081,9 @@ def test_a_task_is_placed_twice_at_most_then_its_item_is_an_owner_item_that_park
     c = TS.Ctx(P, None, sha, guard=False, tree=False)
     recs = c.recs(fresh=True)
     item = [i for i in TS.ledger.unresolved(recs) if i.get("T") == "T2"][0]
-    assert item["escalated"] and TS.item_class(c, item) == "owner"
+    assert item["escalated"] and TS.item_class(c, item) == "park"
     bl = TS.blockers(c, recs, [])
-    assert bl["tasks"][("M2", "T2")][0] == "owner" and bl["terminal"](bl["tasks"][("M2", "T2")])  # an owner request now, naming that one task
+    assert bl["tasks"][("M2", "T2")][0] == "park" and bl["terminal"](bl["tasks"][("M2", "T2")])  # an owner request now, naming that one task
 
 
 def test_a_run_item_naming_no_plan_task_or_merged_work_is_escalated_not_carried(tmp_path):
@@ -2264,3 +2267,111 @@ def test_a_round_gate_falls_back_to_the_full_suites_when_nothing_is_known_to_be_
     ok(repo, sha, "nochange", "T2")
     code, out = ok(repo, sha, "gate", "--round")  # no gap round yet
     assert "the full suites run" in out and (tmp_path / "full-suite-ran").exists(), out
+
+
+# ---- 0.21.0: decide by default, recorded; a fault is never the owner's; the sheet as markdown; the owner's answers ----
+
+def ctx(repo, sha, monkeypatch):
+    monkeypatch.chdir(repo)
+    return TS.Ctx(P, None, sha, guard=False, tree=False)
+
+
+def klass(repo, sha, monkeypatch, iid):
+    c = ctx(repo, sha, monkeypatch)
+    return TS.item_class(c, TS.ledger.items(c.recs(fresh=True))[iid])
+
+
+def test_only_the_closed_list_is_owner_class(tmp_path, monkeypatch):
+    repo, sha = milestone_repo(tmp_path, two_ms_plan())
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--options", "a (recommended)|b", "--what", "which one?")  # requirement-1
+    pw(repo, sha, "open", "--kind", "owner-action", "--options", "Done", "--what", "register the app")  # owner-action-2
+    pw(repo, sha, "open", "--kind", "credential", "--cmd", "test -f ../other/pack.tgz", "--what", "pack missing")  # credential-3
+    pw(repo, sha, "open", "--kind", "credential", "--cmd", "test -n \"$STRIPE_KEY\"", "--what", "key missing")  # credential-4
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-2", "--options", "approve the files in a plan revision|drop it", "--what", "needs src/x.ts outside mayTouch")  # requirement-5
+    pw(repo, sha, "open", "--kind", "security", "--M", "M1", "--options", "accept the High risk for the beta|fix it", "--what", "a High point")  # security-6
+    pw(repo, sha, "open", "--kind", "security", "--M", "M1", "--rule", "r2", "--options", "approve the files in a plan revision|drop it", "--what", "security round 3 spent: fix rounds are spent")  # security-7
+    pw(repo, sha, "open", "--kind", "credential", "--cmd", "git -C ../other show origin/main:package.json | grep e2e", "--what", "harness missing")  # credential-8
+    got = {i: klass(repo, sha, monkeypatch, i) for i in ("requirement-1", "owner-action-2", "credential-3", "credential-4", "requirement-5", "security-6", "security-7", "credential-8")}
+    assert got == {"requirement-1": "decide", "owner-action-2": "owner", "credential-3": "artifact", "credential-4": "owner", "requirement-5": "owner", "security-6": "owner", "security-7": "decide", "credential-8": "artifact"}
+
+
+def test_done_takes_the_recommended_option_records_it_and_writes_the_decision_log(tmp_path):
+    repo, sha = milestone_repo(tmp_path, two_ms_plan())
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--options", "keep it|move it (recommended)", "--what", "where does the event go?")
+    pw(repo, sha, "open", "--kind", "owner-action", "--options", "Done", "--what", "register the app")
+    code, out = pw(repo, sha, "done")
+    recs = ledger_recs(repo)
+    dec = [r for r in recs if r["t"] == "decided"]
+    assert len(dec) == 1 and dec[0]["item"] == "requirement-1" and dec[0]["option"] == "move it (recommended)" and dec[0]["how"] == "default" and dec[0]["reverse"] and dec[0]["options"]
+    assert any(r["t"] == "resolve" and r["id"] == "requirement-1" and "decided by default" in r["evidence"] for r in recs)
+    log = (repo / "changes" / SLUG / "decisions.md").read_text()
+    assert "where does the event go?" in log and "**Taken:** move it (recommended)" in log and "**Options:** a) keep it | b) move it (recommended)" in log and "**Reverse:**" in log and "**Why:**" in log
+    assert "DECISION 1" not in out and "RELEASE owner-action-2" in pw(repo, sha, "items", "--sheet")[1]  # the owner list keeps only the closed-list question
+    assert "DECIDED 1 (decided-1, requirement-1)" in pw(repo, sha, "items", "--sheet")[1]
+
+
+def test_a_spent_fix_budget_or_a_latent_point_becomes_a_follow_up_in_a_later_milestone(tmp_path):
+    repo, sha = run_item_repo(tmp_path)
+    pw(repo, sha, "open", "--kind", "security", "--M", "M1", "--options", "fix them in M2 before it lands|accept", "--what", "review PASS with two Medium points, all latent until M2 lets guests write")
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--options", "approve the files in a plan revision|drop", "--what", "gap round 2: the fix in src/c.ts cannot be built inside M1's files")
+    pw(repo, sha, "done")
+    dec = {r["item"]: r for r in ledger_recs(repo) if r["t"] == "decided"}
+    assert dec["security-1"]["how"] == "followup" and dec["security-1"]["to"] == "M2" and "latent" in dec["security-1"]["why"]
+    assert dec["requirement-2"]["how"] == "followup" and dec["requirement-2"]["to"] == "M2" and "spent fix budget" in dec["requirement-2"]["why"]  # M2's T3 touches src/c.ts
+    assert all(any(r["t"] == "resolve" and r["id"] == i for r in ledger_recs(repo)) for i in dec)
+
+
+def test_an_escalated_item_is_parked_with_a_follow_up_and_asks_nobody(tmp_path, monkeypatch):
+    repo, sha = run_item_repo(tmp_path)
+    for n, frm in enumerate(["M1", "M2", "M2"], start=1):
+        pw(repo, sha, "open", "--kind", "builder", "--M", frm, "--T", "T2", "--what", f"T2 fails the integrity check, round {n}")
+        pw(repo, sha, "done")
+    assert klass(repo, sha, monkeypatch, "builder-3") == "park"
+    out = pw(repo, sha, "items", "--sheet")[1]
+    assert "PARKED builder-3" in out and "DECISION" not in out
+    assert [r for r in ledger_recs(repo) if r["t"] == "decided" and r["item"] == "builder-3" and r["how"] == "followup"]
+    assert any(r["t"] == "resolve" and r["id"] == "builder-3" for r in ledger_recs(repo)) is False  # only the capped milestone waits: the item stays open
+
+
+def test_a_repeated_step_is_a_factory_fault_retried_once_then_filed_never_an_owner_item(tmp_path):
+    repo, sha = milestone_repo(tmp_path, two_ms_plan())
+    for n in (1, 2):
+        pw(repo, sha, "open", "--kind", "stuck", "--cmd", "NEXT: FIX integrate M1", "--options", "Fix what stops the step|Drop the work", "--what", f"`done` offered the same step twice (round {n})")
+        pw(repo, sha, "done")
+        faults = [r for r in ledger_recs(repo) if r["t"] == "fault"]
+        assert len(faults) == n and faults[-1]["filed"] is (n == 2), faults
+    assert not [r for r in ledger_recs(repo) if r["t"] == "decided"]
+    assert "DECISION" not in pw(repo, sha, "items", "--sheet")[1]
+    assert "factory fault" in (repo / "changes" / SLUG / "decisions.md").read_text()
+
+
+def test_the_sheet_as_markdown_has_tokens_for_every_answer_and_the_answers_are_recorded(tmp_path):
+    repo, sha = milestone_repo(tmp_path, two_ms_plan())
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--options", "approve the files in a plan revision|drop the clause", "--what", "needs src/x.ts outside mayTouch")
+    pw(repo, sha, "open", "--kind", "plan-next", "--M", "M2", "--options", "keep it (recommended)|change it", "--what", "snapshot or release?")
+    pw(repo, sha, "done")
+    out = repo / "sheet.md"
+    code, text = pw(repo, sha, "items", "--md", "--out", str(out))
+    md = out.read_text()
+    assert code == 0 and f"SHEET {out}" in text
+    assert "### D1: needs src/x.ts outside mayTouch" in md and "**D1-a** approve the files in a plan revision" in md and "**D1-b** drop the clause" in md
+    assert "### K1: snapshot or release?" in md and "**K1-keep**" in md and "**K1-change**" in md and "Reverse:" in md
+    fx = Path(__file__).parent / "fixtures"
+    code, text = pw(repo, sha, "answers", "--answers-json", str(fx / "plannotator-annotated.json"))
+    recs = ledger_recs(repo)
+    ans = [r for r in recs if r["t"] == "answer"]
+    assert code == 0 and "ANSWERS OK 2 recorded" in text and "changed decision" in text, text  # D1-b and K1-change
+    assert ans[0]["option"] == "drop the clause" and ans[0]["note"] == "yes, drop it" and ans[1]["change"].startswith("keep the checklist visible")
+    assert any(r["t"] == "resolve" and r["id"] == "requirement-1" and "answered by the owner" in r["evidence"] for r in recs)
+
+
+def test_an_approved_sheet_accepts_the_recommended_options_and_the_dialog_answers_work_the_same(tmp_path):
+    repo, sha = milestone_repo(tmp_path, two_ms_plan())
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--options", "approve the files in a plan revision|drop the clause", "--what", "needs src/x.ts outside mayTouch")
+    fx = Path(__file__).parent / "fixtures"
+    assert pw(repo, sha, "answers", "--answers-json", str(fx / "plannotator-approved.json"))[0] == 0
+    assert [r["option"] for r in ledger_recs(repo) if r["t"] == "answer"] == ["approve the files in a plan revision"]
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-2", "--options", "a one|b two", "--what", "accept the High risk")
+    assert pw(repo, sha, "answers", "--choose", "D1=b")[0] == 0 and ledger_recs(repo)[-2]["option"] == "b two"
+    code, text = pw(repo, sha, "answers", "--choose", "D9=a")
+    assert code == 1 and "D9 is not on the sheet" in text
