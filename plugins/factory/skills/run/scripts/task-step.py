@@ -2763,7 +2763,7 @@ def conflict_union(path):
 
 
 def take_run_files(path, conflicted, plan_arg):
-    """Settle a merge conflict that is only the run's own files: `.factory/*` takes the incoming copy (the integration tip's or the milestone head's, never a second version of the scripts)
+    """Settle a merge conflict that is only the run's own files: `.factory/*` takes the incoming copy (the integration tip's or the milestone head's; the guard hook re-syncs the shipped bytes before the next script command, so old bytes in a merge never run)
     and plan.md keeps both sides of its progress log. True when nothing else conflicted and the merge can be committed."""
     if not conflicted or not all(f == plan_arg or f.startswith(".factory/") for f in conflicted):
         return False

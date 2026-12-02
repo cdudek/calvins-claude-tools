@@ -2,7 +2,6 @@
 name: run
 description: Runs a lit software factory for product managers, product engineers and UX designers, alone or together. One command, /factory:run <slug> [intent]: grill, write intent, delta, scenarios and plan, approve once, launch one /goal, learn, and continue a change from where it stands. Use when the user says "factory", "/factory:run", "run the factory on", or "spec this with the factory". Skip for ordinary feature work that does not name the factory.
 user_invocable: true
-allowed-tools: "Bash(python3 *hooks/sync-scripts.py*)"
 ---
 
 # factory
@@ -11,7 +10,7 @@ A lit factory. The person approves intent, requirements, plan and design boards 
 
 ## The command
 One command, `/factory:run`. The slug starts with the date: `2026-11-24-saved-searches`. Branches, worktrees and folders all use it. If an argument is missing, ask once.
-Step 0 of every call, before anything else: if `changes/<slug>/plan.md` is not in this checkout, find the worktree whose branch holds it (`git worktree list`, then `git cat-file -e <branch>:changes/<slug>/plan.md`, newest `milestone/<slug>-M*` first; `task-step.py` and `goal-brief.py` print `the plan is on <branch>` and the worktree on a missing plan) and work there: `cd` into it for every command of this call. Tell the owner in one line only when the owner's own session has to be in that worktree for the `/goal`. Then run `python3 "${CLAUDE_PLUGIN_ROOT}/hooks/sync-scripts.py" </dev/null` in the repo, the same sync the SessionStart hook runs, so a session that started before a plugin update never writes the goal from stale `.factory/` scripts; if it prints a line, tell the owner to commit `.factory/`.
+Step 0 of every call, before anything else: if `changes/<slug>/plan.md` is not in this checkout, find the worktree whose branch holds it (`git worktree list`, then `git cat-file -e <branch>:changes/<slug>/plan.md`, newest `milestone/<slug>-M*` first; `task-step.py` and `goal-brief.py` print `the plan is on <branch>` and the worktree on a missing plan) and work there: `cd` into it for every command of this call. Tell the owner in one line only when the owner's own session has to be in that worktree for the `/goal`. The `.factory/` scripts refresh themselves: a hook syncs the checkout's `.factory/` from the installed plugin before any command that runs one of them, in any worktree, so never run a sync yourself and never ask the owner to.
 - `/factory:run <slug> <one-line intent>`: a new change. Stations 0 to 2: intake, grill, write, plan, approve.
 - `/factory:run <slug>`: continue a change, by the same person or another. Read `changes/<slug>/` and the plan's progress log. Reconcile with git and PR state: the merge SHA and PR state come from `gh pr view <n> --json state,mergeCommit` or git, never from the log. Then do the next step only:
   First run `python3 .factory/check-plan.py changes/<slug>/plan.md --all --approved <sha>` and tell the owner its result in one line ("M3b to M6d ready, M7 to M13 without tasks") before anything else. Route on its output, not on reading the plan:

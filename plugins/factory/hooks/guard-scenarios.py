@@ -270,9 +270,48 @@ def guard(event):
     return DENY if mentions(json.dumps(event.get("tool_input", {})), str(event.get("cwd") or ""), ti) else None
 
 
+FACTORY_TOKEN = re.compile(r"^(?:(.*)/)?\.factory/[^/]+$")
+
+
+def refresh_scripts(event):
+    """A Bash command that runs a script under some <dir>/.factory/ (absolute, relative to the cwd, or after `cd <dir> &&`) first syncs that checkout's .factory/ from the plugin,
+    so a worktree or a repo the session did not start in never runs stale copies. Returns the one-line note when it changed files, else None. Never raises."""
+    try:
+        cmd = str((event.get("tool_input") or {}).get("command") or "")
+        if ".factory/" not in cmd:
+            return None
+        spec = importlib.util.spec_from_file_location("sync_scripts", Path(__file__).resolve().parent / "sync-scripts.py")
+        sync = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sync)
+        home = os.path.realpath(os.path.expanduser("~"))
+        base, dirs, notes = os.path.expanduser(str(event.get("cwd") or ".")), [], []
+        for part in sub_commands(cmd):
+            toks = [os.path.expanduser(t) for t in shlex.split(part)] if part.strip() else []
+            if len(toks) > 1 and toks[0] == "cd":
+                base = os.path.normpath(os.path.join(base, toks[1]))
+                continue
+            for t in toks:
+                m = FACTORY_TOKEN.match(t) or FACTORY_TOKEN.match(t.split("=", 1)[-1])
+                if m:
+                    d = os.path.normpath(os.path.join(base, (m.group(1) if m.group(1) is not None else ".") or "/"))
+                    if os.path.isdir(d) and os.path.realpath(d) != home and d not in dirs:
+                        dirs.append(d)
+        for d in dirs:
+            msg = sync.sync(d)
+            if msg.startswith("factory: updated"):
+                notes.append(f"{msg.replace('; commit it on the change branch.', '')} in {d}; the run commits it as `chore(factory): refresh scripts`.")
+        return " ".join(notes) or None
+    except Exception:
+        return None
+
+
 def decide(event):
     out_ = guard(event)
     ti = event.get("tool_input")
+    if out_ is None and event.get("tool_name") == "Bash":
+        note = refresh_scripts(event)
+        if note:
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": note}}
     if out_ is None and event.get("tool_name") in ("Agent", "Task") and isinstance(ti, dict) and "run_in_background" not in ti and factory_run(event):
         # an Agent call without the flag runs in the background in some Claude Code versions: pin it to the
         # foreground, only after every deny in guard() has passed
