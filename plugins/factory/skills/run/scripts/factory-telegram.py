@@ -239,6 +239,9 @@ def save_pairing(token, chat_id, user_id, offset=None):
 
 
 def pair_direct(token, chat_id):
+    if not sys.stdin.isatty():
+        print("pair --chat-id needs an interactive terminal to confirm the person; use the code flow (pair) instead")
+        return 1
     try:
         chat = api(token, "getChat", {"chat_id": chat_id})
     except ApiError:
@@ -246,6 +249,12 @@ def pair_direct(token, chat_id):
         return 1
     if chat.get("type") != "private":
         print("that id is not a private chat; pair with a private chat id")
+        return 1
+    who = " ".join(x for x in (chat.get("first_name"), chat.get("last_name")) if x) or "?"
+    if chat.get("username"):
+        who += f" (@{chat['username']})"
+    if input(f"Chat {chat['id']} is {who}. Pair with this person? [y/N] ").strip().lower() != "y":
+        print("not paired")
         return 1
     save_pairing(token, chat["id"], chat["id"])  # in a private chat the user id equals the chat id
     return 0

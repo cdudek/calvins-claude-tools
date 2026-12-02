@@ -278,19 +278,47 @@ def test_test_command_sends_a_sample_question(env, monkeypatch):
     assert env[-1][0] == "sendMessage" and len(env[-1][1]["reply_markup"]["inline_keyboard"]) == 2
 
 
-def test_pair_with_chat_id(env, monkeypatch, capsys):
-    monkeypatch.setenv("TELEGRAM_API_TOKEN", TOKEN)
+class Tty:
+    def isatty(self):
+        return True
+
+
+def chat_api(monkeypatch):
     orig = ft.api
+
     def api(token, method, params=None, timeout=30):
         if method == "getChat":
             if params["chat_id"] == 5:
                 raise ft.ApiError(400, "chat not found")
-            return {"id": 42, "type": "private"}
+            return {"id": 42, "type": "private", "first_name": "Ada", "username": "ada"}
         return orig(token, method, params, timeout)
     monkeypatch.setattr(ft, "api", api)
+
+
+def test_pair_with_chat_id(env, monkeypatch, capsys):
+    monkeypatch.setenv("TELEGRAM_API_TOKEN", TOKEN)
+    chat_api(monkeypatch)
+    monkeypatch.setattr(ft.sys, "stdin", Tty())
+    monkeypatch.setattr("builtins.input", lambda prompt="": answers.pop(0))
+    answers = []
     assert ft.main(["pair", "--chat-id", "5"]) == 1
     assert "send any message to the bot first" in capsys.readouterr().out
     assert not os.path.exists(ft.config_path())
+    answers[:] = ["y"]
     assert ft.main(["pair", "--chat-id", "42"]) == 0
-    assert json.load(open(ft.config_path()))["user_id"] == 42 and json.load(open(ft.config_path()))["chat_id"] == 42
+    cfg = json.load(open(ft.config_path()))
+    assert cfg["user_id"] == 42 and cfg["chat_id"] == 42
     assert {c[0] for c in env} >= {"setMyCommands", "sendMessage"}
+
+
+def test_pair_chat_id_refuses_without_tty_and_on_no(env, monkeypatch, capsys):
+    monkeypatch.setenv("TELEGRAM_API_TOKEN", TOKEN)
+    chat_api(monkeypatch)
+    assert ft.main(["pair", "--chat-id", "42"]) == 1  # pytest stdin is not a tty
+    assert "interactive terminal" in capsys.readouterr().out
+    monkeypatch.setattr(ft.sys, "stdin", Tty())
+    monkeypatch.setattr("builtins.input", lambda prompt="": "n")
+    assert ft.main(["pair", "--chat-id", "42"]) == 1
+    assert "not paired" in capsys.readouterr().out
+    assert not os.path.exists(ft.config_path())
+    assert not any(c[0] == "sendMessage" for c in env)
