@@ -38,6 +38,8 @@ Token lookup order: the variable named by `FACTORY_TELEGRAM_TOKEN_VAR` (default 
 
 **Step 3, pair.** `factory-telegram.py pair` prints `/start <code>` and the bot's t.me link. Send that message to the bot within 10 minutes. Only the first private chat that sends exactly that code is paired; chat and user id go to `${XDG_CONFIG_HOME:-~/.config}/factory/telegram.json` (mode 600). Pairing also registers the bot's `/status` and `/help` commands.
 
+Alternative to the code: if you already know your numeric id (@userinfobot tells you your id), run `factory-telegram.py pair --chat-id <id>`. Message the bot once first; the script checks with `getChat` that the bot can reach you, saves the pairing, and sends a confirmation. The code stays the default.
+
 **Step 4, test.** `factory-telegram.py test` sends a sample question with buttons. Tap one and the message turns into the question plus your choice.
 
 ## What it sends

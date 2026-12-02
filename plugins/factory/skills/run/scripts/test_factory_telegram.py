@@ -276,3 +276,21 @@ def test_test_command_sends_a_sample_question(env, monkeypatch):
     pair_config()
     assert ft.main(["test"]) == 0
     assert env[-1][0] == "sendMessage" and len(env[-1][1]["reply_markup"]["inline_keyboard"]) == 2
+
+
+def test_pair_with_chat_id(env, monkeypatch, capsys):
+    monkeypatch.setenv("TELEGRAM_API_TOKEN", TOKEN)
+    orig = ft.api
+    def api(token, method, params=None, timeout=30):
+        if method == "getChat":
+            if params["chat_id"] == 5:
+                raise ft.ApiError(400, "chat not found")
+            return {"id": 42, "type": "private"}
+        return orig(token, method, params, timeout)
+    monkeypatch.setattr(ft, "api", api)
+    assert ft.main(["pair", "--chat-id", "5"]) == 1
+    assert "send any message to the bot first" in capsys.readouterr().out
+    assert not os.path.exists(ft.config_path())
+    assert ft.main(["pair", "--chat-id", "42"]) == 0
+    assert json.load(open(ft.config_path()))["user_id"] == 42 and json.load(open(ft.config_path()))["chat_id"] == 42
+    assert {c[0] for c in env} >= {"setMyCommands", "sendMessage"}

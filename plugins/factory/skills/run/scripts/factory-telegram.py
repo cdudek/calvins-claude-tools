@@ -228,11 +228,36 @@ def cmd_setup(args):
     return 0 if places else 1
 
 
+def save_pairing(token, chat_id, user_id, offset=None):
+    cfg = {"chat_id": chat_id, "user_id": user_id, "paired_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    write_private(config_path(), json.dumps(cfg))
+    if offset is not None:
+        write_private(os.path.join(state_dir(), "offset"), str(offset))
+    api(token, "setMyCommands", {"commands": COMMANDS})
+    api(token, "sendMessage", {"chat_id": chat_id, "text": "Paired. The factory can reach you here."})
+    print("paired")
+
+
+def pair_direct(token, chat_id):
+    try:
+        chat = api(token, "getChat", {"chat_id": chat_id})
+    except ApiError:
+        print("send any message to the bot first, then run this again")
+        return 1
+    if chat.get("type") != "private":
+        print("that id is not a private chat; pair with a private chat id")
+        return 1
+    save_pairing(token, chat["id"], chat["id"])  # in a private chat the user id equals the chat id
+    return 0
+
+
 def cmd_pair(args):
     token = get_token()
     if not token:
         print("TELEGRAM off: no bot token (set TELEGRAM_API_TOKEN or run setup)")
         return 1
+    if args.chat_id:
+        return pair_direct(token, args.chat_id)
     code = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(6))
     me = api(token, "getMe")
     api(token, "deleteWebhook")
@@ -249,13 +274,7 @@ def cmd_pair(args):
             offset = u["update_id"] + 1
             m = u.get("message") or {}
             if m.get("chat", {}).get("type") == "private" and m.get("text") == f"/start {code}" and m.get("from"):
-                cfg = {"chat_id": m["chat"]["id"], "user_id": m["from"]["id"],
-                       "paired_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
-                write_private(config_path(), json.dumps(cfg))
-                write_private(os.path.join(state_dir(), "offset"), str(offset))
-                api(token, "setMyCommands", {"commands": COMMANDS})
-                api(token, "sendMessage", {"chat_id": cfg["chat_id"], "text": "Paired. The factory can reach you here."})
-                print("paired")
+                save_pairing(token, m["chat"]["id"], m["from"]["id"], offset)
                 return 0
     print("pairing timed out; run pair again")
     return 1
@@ -527,6 +546,7 @@ def main(argv=None):
     sub.add_parser("serve").set_defaults(fn=cmd_serve)
     pp = sub.add_parser("pair")
     pp.add_argument("--minutes", type=int, default=10)
+    pp.add_argument("--chat-id", type=int, help="pair directly with this chat id, no code")
     pp.set_defaults(fn=cmd_pair)
     for name, fn in (("notify", cmd_notify), ("ask", cmd_ask), ("inbox", cmd_inbox)):
         s = sub.add_parser(name)
