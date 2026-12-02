@@ -626,7 +626,7 @@ def main(argv=None):
     pc.add_argument("--slug", required=True)
     pc.add_argument("--id", required=True)
     pc.add_argument("--answer", required=True)
-    pc.add_argument("--source", required=True, choices=["chat", "plannotator", "board"])
+    pc.add_argument("--source", required=True, choices=["chat", "plannotator", "telegram", "board"])
     pc.set_defaults(fn=cmd_close)
     po = sub.add_parser("poll")
     po.add_argument("--seconds", type=int, default=0)

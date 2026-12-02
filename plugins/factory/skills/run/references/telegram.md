@@ -55,7 +55,7 @@ Every message is HTML (user text is escaped) and starts with a header: factory e
 ## Reading answers
 
 - `poll [--seconds N]`: one pass (N seconds, default one call). Button presses and replies (`D1=b`, or a reply to the question with `b`) are appended to a per-run inbox. One poller at a time (a lock in `${XDG_STATE_HOME:-~/.local/state}/factory/telegram/`); a second call prints "another run is polling" and exits 0. A 409 (another poller or a webhook on the same bot) also exits 0.
-- `close --repo R --slug S --id D1 --answer "<option text>" --source chat|plannotator|board`: first answer wins, other surfaces update. When a question is answered somewhere else, this edits the Telegram message to "answered in <source>" and removes the buttons. A later tap or `D1=b` reply gets "already answered: <answer>" and writes nothing to the inbox. An answer given in Telegram is closed the same way, so a second tap is refused. Closed questions stay as small tombstones for 30 days (pruned on `poll`). A no-op exit 0 when Telegram is off or the question does not exist.
+- `close --repo R --slug S --id D1 --answer "<option text>" --source chat|plannotator|telegram|board`: first answer wins, other surfaces update. When a question is answered somewhere else, this edits the Telegram message to "answered in <source>" and removes the buttons. A later tap or `D1=b` reply gets "already answered: <answer>" and writes nothing to the inbox. An answer given in Telegram is closed the same way, so a second tap is refused. Closed questions stay as small tombstones for 30 days (pruned on `poll`). A no-op exit 0 when Telegram is off or the question does not exist.
 - `inbox --repo R --slug S`: prints the run's answers as JSON lines and consumes them, so none is read twice.
 - `serve`: the same loop forever (blocking long-poll; network blips retry). When `serve` holds the lock, a run's `poll` returns at once and the run just reads its `inbox`. Without a server, each run keeps using the lock-based `poll`.
 
@@ -78,4 +78,13 @@ One paired user: every update from anyone else is ignored silently. The pairing 
 
 Claude Code's official Telegram channel (`claude-plugins-official`, started with `--channels`) is a different thing. Telegram allows one poller per token, so give that channel its own bot and keep this one separate.
 
-The stations do not call it yet; the board service is the only thing that starts `serve`.
+## What a run does with it (1.0.0)
+
+`task-step.py` talks to the script next to it (`.factory/factory-telegram.py`, kept current by the SessionStart hook), always best effort: a missing script, an unpaired bot, a timeout or any failure is silent, and nothing the script prints is shown, so a token can never reach the chat. With no token and no pairing nothing changes.
+
+- **Notices.** Every `NOTICE` line (a wait over 5 minutes, a park, a filed fault) is sent with `notify`, 8 seconds at most.
+- **Questions.** A closed-list owner question (`items --md`, `answers --choose`) is posted once with `ask` (the item id is the question id; the post is remembered in `.factory/state/questions-posted.json`, so a repeated `done` does not post again, and an off channel is asked again once it is on). The chat shows it at once as `QUESTION D1 (<id>)` and the run keeps working; the Plannotator sheet stays a background surface.
+- **Answers.** Every `done` and `answers` call reads `inbox` first and records each tap as an `answer` record (source `telegram`) that resolves the item. The first recorded answer for a question wins; a later one (a chat answer after a tap, a tap after a chat answer) is ignored with one `NOTE` line. After recording, `close --source chat|plannotator|telegram` updates the Telegram message, and an answer that came from Telegram prints `D1 answered from Telegram: b` in the chat.
+- A board service running `serve` is the single poller; without it a tap is only seen after a `poll` (`factory-telegram.py poll --seconds 30`).
+
+The board service is the only thing that starts `serve`.
