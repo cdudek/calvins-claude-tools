@@ -117,7 +117,7 @@ PATH = re.compile(r"`([^`\s]+/[^`\s]*)`")
 
 def task_prose_errs(text, plan):
     """A task's prose bullet (starts with its id, like `**T3 ... (high effort).**`) must not name another effort or model than the task's json
-    (no json effort counts as medium, no json model as sonnet), and every backticked path in its Owns/Edits/Creates/Adds sentences must be one of
+    (no json effort counts as high, no json model as sonnet), and every backticked path in its Owns/Edits/Creates/Adds sentences must be one of
     the task's `files` or `allowTestEdits`: the scripts check the json, so a path named only in prose fails `finish`, after the build.
     A prose sentence that renames or removes an existing test needs a non-empty `testChanges` in the json: the test-integrity gate refuses the change mid-run otherwise."""
     errs = []
@@ -127,7 +127,7 @@ def task_prose_errs(text, plan):
             for line in text.splitlines():
                 if not re.match(r"\s*[-*]\s*\**" + re.escape(tid) + r"\b", line):
                     continue
-                for word, found, want in (("effort", re.findall(r"\b(low|medium|high) effort\b", line), t.get("effort", "medium")),
+                for word, found, want in (("effort", re.findall(r"\b(low|medium|high) effort\b", line), t.get("effort", "high")),
                                           ("model", re.findall(r"\b(haiku|sonnet|opus)\b", line), t.get("model", "sonnet"))):
                     if found and found[0] != want:
                         errs.append(f"{m.get('id')}/{tid} prose says {word} {found[0]} but the json block says {want}: make them agree")
