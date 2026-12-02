@@ -78,7 +78,7 @@ spec_patch = load("spec_patch", "spec-patch.py")
 MERGE_PREFIX = "factory-merge: "
 REVERT_PREFIX = "factory-revert: "
 SECURITY_CEILING = 3  # total FAIL rounds a milestone may fix, whatever the plan's securityRounds says
-TASK_ID = r"T\d+|M\d+[a-z]?-gap[1-5]?|M\d+[a-z]?-repair[1-9]\d*"
+TASK_ID = r"T\d+|F\d+|M\d+[a-z]?-gap[1-5]?|M\d+[a-z]?-repair[1-9]\d*"
 TEST_TIMEOUT = 900  # one suite or hand-back command, whatever the call deadline is
 DEADLINE = int(os.environ.get("FACTORY_STEP_DEADLINE", "500"))  # shortcut: one wall clock for every command; upgrade when a command needs its own
 SOFT = max(DEADLINE - 25, 1)  # a call stops waiting for detached runs this long after it started
@@ -212,7 +212,7 @@ class Ctx:
         if not top:
             raise Abort("not inside a git repo")
         self.repo = Path(top)
-        if ms is not None and not re.fullmatch(check_plan.MS_ID, ms):
+        if ms is not None and not re.fullmatch(check_plan.FIX_MS_ID, ms):
             raise Abort(f"{ms!r} is not a milestone id")
         real = os.path.realpath(self.repo)
         if os.path.isabs(plan_arg) or ".." in Path(plan_arg).parts or not os.path.realpath(self.repo / plan_arg).startswith(real + os.sep):
@@ -234,6 +234,12 @@ class Ctx:
         self.plan_arg, self.ms, self.approved = plan_arg, ms, approved  # `approved` is the owner's approved commit, the one the kickoff bakes in
         self.plan_file = self.repo / plan_arg
         self.plan = json.loads(check_plan.block_text(text.stdout))  # the owner-approved plan, not the working file
+        fx = self.repo / Path(plan_arg).parent / "fixes.md"  # the fix tasks the run added itself: appended to the plan's tasks here, so every step sees them; plan.md is never edited
+        if fx.is_file():
+            try:
+                self.plan = check_plan.merge_fixes(self.plan, fx.read_text(encoding="utf-8"))
+            except ValueError as e:
+                raise Abort(f"fixes.md is not valid: {e}", f"FIX correct changes/{self.plan.get('change', '<slug>')}/fixes.md (`python3 .factory/check-plan.py <plan> --fixes <fixes.md>`), commit it, then run the same command again")
         global PROD_ENV
         pr = self.plan.get("production")
         PROD_ENV = ",".join(n for n in (pr.get("env") or []) if isinstance(n, str)) if isinstance(pr, dict) else ""
@@ -735,7 +741,10 @@ def item_class(c, i):
     text = " ".join([str(i.get("what") or ""), *map(str, i.get("options") or [])])
     if CLOSED.search(text) or (WIDER.search(text) and not BUDGET.search(str(i.get("what") or ""))):
         return "owner"
-    return "decide" if any(str(o).strip().lower() != "owner decides" for o in i.get("options") or []) else "owner"  # no real option: nothing to take by default
+    if any(str(o).strip().lower() != "owner decides" for o in i.get("options") or []):
+        return "decide"
+    # no real option: a spent fix budget is a follow-up (park), never an owner question; anything else has nothing to take by default
+    return "park" if i["kind"] in ("requirement", "verify", "security", "builder", "other") and BUDGET.search(str(i.get("what") or "")) else "owner"
 
 
 STOPS = ("owner", "decide", "park", "artifact")  # classes only a person (or, for the last three, a later step of the run) clears: the task behind one is blocked
@@ -1005,13 +1014,18 @@ def sheet(c, o, its, recs=None, miss=None):
     parks = [i for i in its if cls[i["id"]] == "park"]
     lines += [f"PARKED {i['id']}: {i.get('what', '')} | {i.get('M')} waits, the fix is a follow-up" for i in parks]
     taken = decided_open(recs or c.recs(fresh=True))
-    lines += [f"DECIDED {k} ({d['id']}, {d.get('item')}): {str(d.get('what', ''))[:160]} | taken: {d.get('option')}" for k, d in enumerate(taken, 1)]
+    if taken:  # decisions the run took are information, never a question: one summary line, the detail is in decisions.md
+        lines.append(decided_summary(c, taken))
     if waits:
         lines.append(f"WAITING {len(waits)}: " + ", ".join(waits))
     if run:
         lines.append(f"RUN {len(run)}: " + ", ".join(i["id"] for i in run))
     extra = "".join(f", {n} {w}" for n, w in ((len(arts), "artifacts missing"), (len(parks), "parked"), (len(taken), "decided for you")) if n)
     return (f"({len(groups)} decisions, {len(waits)} waiting, {len(run)} run, {len(release)} release checklist{extra})", lines)
+
+
+def decided_summary(c, taken):
+    return f"DECIDED {len(taken)} decisions taken, see changes/{c.change}/decisions.md; change one with `answers --change K<n>=<text>` (the n-th decision in that file)"
 
 
 def decided_open(recs):
@@ -1027,11 +1041,11 @@ def producer_of(i):
 
 
 def sheet_md(c, o, its, recs):
-    """The decision sheet as markdown for the owner's review surface (Plannotator): open questions D1.. with lettered options and a recommended one, the decisions taken for the owner K1.. with keep and change lines,
-    then the artifacts, parked work and the release checklist. Every answerable line carries its token (`D1-a`, `K2-change`) so an annotation on that line maps back to an item (see `parse_annotations`)."""
+    """The decision sheet as markdown for the owner's review surface (Plannotator): the closed-list owner questions D1.. with lettered options and a recommended one, one summary line for the decisions the run took
+    (never asked), then the artifacts, parked work and the release checklist. Every answerable line carries its token (`D1-a`) so an annotation on that line maps back to an item (see `parse_annotations`)."""
     counts, lines = sheet(c, o, its, recs)
     cls = {i["id"]: item_class(c, i) for i in its}
-    out_ = [f"# Decision sheet: {c.change}", "", counts.strip("()"), "", "Select an option line and add a comment to choose it; select a `change` line and write what you want instead. Approve the sheet to accept every recommended option and keep every decision.", ""]
+    out_ = [f"# Decision sheet: {c.change}", "", counts.strip("()"), "", "Select an option line and add a comment to choose it. Approve the sheet to accept every recommended option.", ""]
     groups = fold(decisions(c, its))
     out_ += ["## Questions only you can answer", ""] if groups else ["## Questions only you can answer", "", "None.", ""]
     for k, (h, more) in enumerate(groups, 1):
@@ -1039,9 +1053,8 @@ def sheet_md(c, o, its, recs):
         star = " (recommended)" if any(RECOMMENDED.search(x) for x in h.get("options", [])) else ""
         out_ += [f"- **D{k}-{chr(97 + n)}**{star if n == 0 else ''} {t}" for n, t in enumerate(rec_first(h.get("options", [])))] + [""]
     taken = decided_open(recs)
-    out_ += ["## Decided for you", ""] if taken else ["## Decided for you", "", "None.", ""]
-    for k, d in enumerate(taken, 1):
-        out_ += [f"### K{k}: {d.get('what', '')}"[:300], "", f"- Taken: {d.get('option')}", f"- Why: {d.get('why')}", f"- Reverse: {d.get('reverse')}", f"- **K{k}-keep** keep it", f"- **K{k}-change** change it: write what you want instead", ""]
+    if taken:  # information only: no keep or change lines, nothing to answer
+        out_ += [decided_summary(c, taken), ""]
     rest = [ln for ln in lines if ln.split(" ", 1)[0] in ("RELEASE", "ARTIFACT", "PARKED", "WAITING", "RUN")]
     if rest:
         out_ += ["## For the end message", "", *[f"- {ln}" for ln in rest], ""]
@@ -1971,7 +1984,10 @@ def cmd_resolve(c, iid, o):
 def cmd_items(c, o):
     its = list(ledger.items(c.recs()).values())
     its = [i for i in its if (o.get("all") or not i["resolved"]) and (not o.get("M") or i.get("M") == o["M"])]
-    if o.get("md"):  # the same sheet as markdown for the owner's review surface, in the change folder (or --out)
+    open_ = [i for i in its if not i["resolved"]]
+    if o.get("md") and not fold(decisions(c, open_)):  # no owner question: no sheet file, no review session, the run does not wait
+        print(f"SHEET none: no owner question, open no dialog and no Plannotator session; {len(decided_open(c.recs(fresh=True)))} decisions taken are in changes/{c.change}/decisions.md")
+    elif o.get("md"):  # the same sheet as markdown for the owner's review surface, in the change folder (or --out)
         path = Path(o.get("out") or c.repo / "changes" / c.change / "decision-sheet.md")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(sheet_md(c, o, [i for i in its if not i["resolved"]], c.recs(fresh=True)), encoding="utf-8")
@@ -2299,6 +2315,15 @@ def followup_to(c, recs, i):
     return (later[0]["id"], f"{later[0]['id']} is the next milestone in order") if later else (None, "no later milestone is left")
 
 
+REVISE = re.compile(r"\badd(?:ing)? (?:a |one |the )?(?:fix )?tasks?\b|plan revision|\bfix it\b", re.I)  # a taken option that adds work: the run appends the fix task to fixes.md itself
+
+
+def pending_revisions(c, recs):
+    """The `decided` records whose taken option adds a fix task and that no F task of fixes.md names yet (`item` or `items`)."""
+    named = {x for m in c.plan_ms() for t in m.get("tasks", []) if t.get("fix") for x in (t.get("items") or [t.get("item")])}
+    return [r for r in recs if r["t"] == "decided" and r.get("revise") and r.get("item") not in named]
+
+
 def settle_decisions(c):
     """Every open `decide`-class question gets its answer from the run, recorded as a `decided` record (what, options, the one taken and why, how to reverse) and the item resolves; `park` items get their follow-up recorded
     and stay open (only the capped milestone waits). A spent fix budget or a latent security point does not ask: the unfinished fix is a follow-up in the next milestone that touches those files. A `stuck` item is a factory
@@ -2343,7 +2368,7 @@ def settle_decisions(c):
                 why = "the option the item marks as recommended" if opts[0] != (h.get("options") or [None])[0] or re.search(r"\(recommended\)|^recommended:", opts[0], re.I) else "the first option: no recommendation was marked"
                 rev = f"answer it with `answers --change decided-{n}=<text>` (the run reopens it as a plan revision) or pick another option: {' | '.join(opts[1:]) or 'none left'}"
             add.append({"t": "decided", "id": f"decided-{n}", "item": h["id"], "kind": h["kind"], "M": h.get("M"), "T": h.get("T"), "how": how, "what": txt, "options": h.get("options") or [],
-                        "option": option, "to": to, "why": why, "reverse": rev})
+                        "option": option, "to": to, "why": why, "reverse": rev, **({"revise": True} if how == "default" and REVISE.search(option) else {})})
             add.append({**res, "evidence": f"decided by default ({how}): {option}"})
         add += [{"t": "resolve", "id": x["id"], "evidence": f"folded under {h['id']}"} for x in more]
     if add:
@@ -2357,12 +2382,17 @@ def write_decision_log(c):
     rows = [r for r in recs if r["t"] in ("decided", "fault")]
     if not rows:
         return None
-    lines = [f"# Decisions the run took ({c.change})", "", "The run took each of these itself and went on. Reverse one by answering it at the end of the goal (`answers --change <id>=<text>`).", ""]
+    lines = [f"# Decisions the run took ({c.change})", "", "The run took each of these itself and went on; none is a question. Change one with `answers --change K<n>=<text>` (the K number in its heading).", ""]
+    kn = {r["id"]: k for k, r in enumerate(decided_open(recs), 1)}
     for r in rows:
-        lines += [f"## {r['id']}: {r.get('item', '')}{' (' + r['M'] + ')' if r.get('M') else ''}", f"- **What:** {r.get('what', '')}",
+        lines += [f"## {r['id']}{' (K' + str(kn[r['id']]) + ')' if r['id'] in kn else ''}: {r.get('item', '')}{' (' + r['M'] + ')' if r.get('M') else ''}", f"- **What:** {r.get('what', '')}",
                   f"- **Taken:** {r.get('option', '')}", f"- **Why:** {r.get('why', '')}"]
         if r.get("options"):
             lines.append("- **Options:** " + " | ".join(f"{chr(97 + k)}) {o}" for k, o in enumerate(r["options"])))
+        for m_ in c.plan_ms():  # the F tasks of fixes.md that fix this item
+            for t in m_.get("tasks", []):
+                if t.get("fix") and r.get("item") in (t.get("items") or [t.get("item")]):
+                    lines.append(f"- **Fix task:** {t['id']} in {m_['id']} (changes/{c.change}/fixes.md)")
         if r.get("reverse"):
             lines.append(f"- **Reverse:** {r['reverse']}")
         lines.append("")
@@ -2495,6 +2525,9 @@ def cmd_done(c, o):
     integ.sort(key=lambda m_: -weight_ms(c, dep, m_))
     gates.sort(key=lambda m_: -weight_ms(c, dep, m_))
     steps = []  # (lines to print, the NEXT line) in the order they are offered
+    for d in pending_revisions(c, recs):  # a decision whose option adds work: the run appends the F task to fixes.md itself, no plan revision, no owner
+        steps.append(([f"DONE PENDING fix {d['id']}"], f"NEXT: FIX append an F<n> task for {d.get('item')} (item: {d.get('item')}, covers a requirement the plan already covers, M: {d.get('M') or 'a follow-up milestone M<x>-fix'}) "
+                       f"to changes/{c.change}/fixes.md, check it with `python3 .factory/check-plan.py {c.plan_arg} --fixes changes/{c.change}/fixes.md`, commit it on the milestone branch (never edit plan.md), then {cmdline(c, 'done')}"))
     if go:
         steps.append(([f"RUNNABLE {m_} {t}" for m_, t in go] + [f"DONE CONTINUE {len(go)} runnable"], f"NEXT: FIX build {go[0][0]} {go[0][1]} ({cmdline(c, 'start', go[0][0], go[0][1])})"))
     for i in ledger.unresolved(recs):  # a run-class merge conflict is work: a builder repairs it in a task worktree while its budget lasts
@@ -2652,7 +2685,7 @@ def cmd_decide(c, o):
         return say("DECIDE", False, f"revision {rev} must descend from the owner's approved {c.approved} and be under HEAD", "FIX commit the DECIDED plan change on the milestone branch first, then pass that commit")
     q = subprocess.run([sys.executable, str(HERE / "check-plan.py"), str(c.plan_file), "--approved", rev, "--owner", c.approved], capture_output=True, text=True)
     if q.returncode:  # the revision may differ from the owner's plan only in the whitelist keys, each DECIDED entry citing a covered requirement
-        return say("DECIDE", False, f"revision {rev} is not a valid decided revision of the owner's plan", "FIX change only files, mayTouch, allowTestEdits and testChanges with `decided` entries (req, why), commit it, then run decide again",
+        return say("DECIDE", False, f"revision {rev} is not a valid decided revision of the owner's plan", "FIX change only files, mayTouch, allowTestEdits and testChanges with `decided` entries (req, why), commit it, then run decide again; a NEW fix task is never a plan revision: append it to changes/<slug>/fixes.md (an F<n> task, see plan-standard.md), commit that, and continue",
                    [ln for ln in q.stdout.strip().splitlines() if not ln.startswith("NEXT:")])
     recs = c.recs()
     did = f"decision-{sum(1 for r in recs if r['t'] == 'decide') + 1}"

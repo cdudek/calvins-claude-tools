@@ -1232,3 +1232,46 @@ def test_approved_delta_addendum_appended_passes_but_edit_fails(tmp_path):
     code, out = approved(f, sha)
     assert code == 1 and "delta.md changed since approved" in out
 
+
+
+def fixes_text(*tasks):
+    return "# Fixes\n\n```json fixes\n" + json.dumps({"milestones": [], "tasks": list(tasks)}) + "\n```\n"
+
+
+def fix(**kw):
+    return {"id": "F1", "M": "M1", "covers": ["req-1"], "files": ["fix.py"], "check": "pytest", "item": "requirement-4", "why": "the digest line is missing", **kw}
+
+
+def load_cp():
+    spec = importlib.util.spec_from_file_location("cp", SCRIPT)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def test_fixes_md_accepts_fix_tasks_and_follow_up_milestones_and_merges_them_into_the_plan():
+    m = load_cp()
+    assert m.fixes_errs(VALID, fixes_text(fix())) == []
+    follow = "```json fixes\n" + json.dumps({"milestones": [{"id": "M3-fix", "decision4": "undo"}], "tasks": [fix(id="F2", M="M3-fix", items=["a", "b"], item=None)]}) + "\n```\n"
+    assert m.fixes_errs(VALID, follow) == []
+    merged = m.merge_fixes(VALID, follow)
+    assert merged["milestones"][-1]["id"] == "M3-fix" and merged["milestones"][-1]["tasks"][0]["fix"] is True and "fix" not in VALID["milestones"][0]["tasks"][0]
+
+
+def test_fixes_md_refuses_new_requirements_protected_paths_and_bad_ids():
+    m = load_cp()
+    for task, word in ((fix(covers=["req-9"]), "req-9"), (fix(files=[".github/workflows/ci.yml"]), "protected path"), (fix(id="T5"), "F<n>"), (fix(M="M9"), "not a milestone"), (fix(item=None), "item")):
+        errs = m.fixes_errs(VALID, fixes_text(task))
+        assert any(word in e for e in errs), (word, errs)
+    assert any("unique" in e for e in m.fixes_errs(VALID, fixes_text(fix(), fix())))
+
+
+def test_fixes_cli_prints_ok_or_a_fail_with_next(tmp_path):
+    f = write_plan(tmp_path, VALID)
+    fx = tmp_path / "fixes.md"
+    fx.write_text(fixes_text(fix()))
+    p = subprocess.run([sys.executable, str(SCRIPT), str(f), "--fixes", str(fx)], capture_output=True, text=True)
+    assert p.returncode == 0 and "FIXES OK 1 tasks" in p.stdout
+    fx.write_text(fixes_text(fix(covers=["req-9"])))
+    p = subprocess.run([sys.executable, str(SCRIPT), str(f), "--fixes", str(fx)], capture_output=True, text=True)
+    assert p.returncode == 1 and "PLAN FAIL" in p.stdout and "NEXT:" in p.stdout
