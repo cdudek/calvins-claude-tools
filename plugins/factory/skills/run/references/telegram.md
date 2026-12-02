@@ -59,7 +59,16 @@ Every message is HTML (user text is escaped) and starts with a header: factory e
 - `inbox --repo R --slug S`: prints the run's answers as JSON lines and consumes them, so none is read twice.
 - `serve`: the same loop forever (blocking long-poll; network blips retry). When `serve` holds the lock, a run's `poll` returns at once and the run just reads its `inbox`. Without a server, each run keeps using the lock-based `poll`.
 
-Planned use by the board (`factory-board.py`, not changed in this PR): the board service starts `python3 factory-telegram.py serve` as a child process when a pairing exists, restarts it on exit, and stops it with the board. The board is then the single poller and runs only read `inbox`.
+## With the board service
+
+`factory-board.py install --port 8765` installs the board as a user service (launchd on macOS) and copies `factory-telegram.py` next to it. While the board runs and Telegram is on (a token and a pairing, found by `factory-telegram.py`'s own lookup, rechecked every 5 s), the board runs `factory-telegram.py serve` as a supervised child and is then the single poller; runs only read `inbox`. When Telegram is off nothing starts.
+
+- Exit non-zero (crash): restart with backoff, 5 s doubling to 5 min, reset after a child ran a minute.
+- Exit 0 (another process holds the poll lock, or a 409): retry after 60 s.
+- Telegram turned off, or the board stops: the child is terminated.
+- The board overview header shows "Telegram: on" or "Telegram: off". `install` prints whether serve will run and why not.
+
+A launchd service has no shell rc variables, so only the Keychain token counts for it. That is why `setup` stores the token in the Keychain even when you also write the rc line. If you only set `TELEGRAM_API_TOKEN` in a shell, `install` says "off (no bot token in the Keychain)"; run `setup` and the board picks it up without a restart.
 
 ## Safety
 
@@ -69,4 +78,4 @@ One paired user: every update from anyone else is ignored silently. The pairing 
 
 Claude Code's official Telegram channel (`claude-plugins-official`, started with `--channels`) is a different thing. Telegram allows one poller per token, so give that channel its own bot and keep this one separate.
 
-The script is standalone; the stations do not call it yet.
+The stations do not call it yet; the board service is the only thing that starts `serve`.

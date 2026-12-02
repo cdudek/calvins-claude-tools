@@ -82,9 +82,10 @@ def safe_name(text, cap=40):
     return bad.sub("", str(text))[:cap]
 
 
-def get_token():
+def get_token(use_env=True):
+    """use_env=False: Keychain only, what a launchd service sees (no shell rc variables)."""
     for name in (os.environ.get("FACTORY_TELEGRAM_TOKEN_VAR") or "TELEGRAM_API_TOKEN", "TELEGRAM_BOT_TOKEN"):
-        if os.environ.get(name):
+        if use_env and os.environ.get(name):
             return os.environ[name]
     if shutil.which("security"):
         r = subprocess.run(["security", "find-generic-password", "-s", KEYCHAIN[0], "-a", KEYCHAIN[1], "-w"],
