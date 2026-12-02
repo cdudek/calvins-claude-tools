@@ -44,7 +44,7 @@ from pathlib import Path
 BLOCK = re.compile(r"^```json c?factory[ \t]*\n(.*?)^```", re.S | re.M)  # check-plan.py's fence, plus the old plugin name `cfactory`; no import, this file runs from ~/.factory/bin too
 ACTIVE_SECS = 15 * 60
 CACHE_SECS = 60
-MS = r"M\d+[a-z]?"
+MS = r"M\d+[a-z]?(?:-fix)?"  # `M<x>-fix`: a follow-up milestone the run defined in fixes.md
 STATE_RE = re.compile(r"\b(SHIPPED|BLOCKED|INCOMPLETE|HOLD)\b(?!-)(?!\s+pending)")  # "(HOLD pending)" says a hold is coming, not that it is here
 LINE_STATE = re.compile(r"^\s*(?:[-*]\s*)?(?:state|status)?\s*:?\s*(SHIPPED|BLOCKED|INCOMPLETE|HOLD)\b(?!-)(?!\s+pending)", re.I)
 SUPERSEDES = re.compile(r"\bsupersed\w*\s+(?:the\s+)?(?:SHIPPED|BLOCKED|INCOMPLETE|HOLD)\b")
@@ -414,7 +414,9 @@ def item_class(i, plan_ids):
     text = " ".join([str(i.get("what") or ""), *map(str, i.get("options") or [])])
     if CLOSED.search(text) or (WIDER.search(text) and not BUDGET.search(str(i.get("what") or ""))):
         return "owner"
-    return "decide" if any(str(o).strip().lower() != "owner decides" for o in i.get("options") or []) else "owner"
+    if any(str(o).strip().lower() != "owner decides" for o in i.get("options") or []):
+        return "decide"
+    return "park" if i.get("kind") in ("requirement", "verify", "security", "builder", "other") and BUDGET.search(str(i.get("what") or "")) else "owner"
 
 
 def fold(its):
@@ -482,6 +484,21 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
         warns.append(f"{where}: plan block unreadable ({e})")
         _intent_needs(card, delta_qs, run_cmd, repo)
         return card
+    fx = next((t for t in (read(d / "fixes.md") for d in reversed(dirs)) if t), None)
+    if fx:  # the run's own fix tasks (fixes.md, a json `fixes` block): shown under their milestone, marked run-added; plan.md is never edited
+        try:
+            fd = json.loads(re.search(r"^```json fixes[ \t]*\n(.*?)^```", fx, re.S | re.M).group(1))
+            for fm in fd.get("milestones", []):
+                if isinstance(fm, dict) and re.fullmatch(MS, str(fm.get("id"))) and fm["id"] not in [x["id"] for x in mss]:
+                    mss.append({"layer": "rest", **{k: v for k, v in fm.items() if k != "tasks"}, "tasks": [], "fix": True})
+            for ft in fd.get("tasks", []):
+                host = next((x for x in mss if isinstance(ft, dict) and x["id"] == ft.get("M")), None)
+                if host is not None and re.fullmatch(r"F\d+", str(ft.get("id"))):
+                    host.setdefault("tasks", []).append({**{k: v for k, v in ft.items() if k != "M"}, "fix": True, "title": str(ft.get("why") or ft.get("item") or "fix")})
+                    if host.get("fix"):
+                        host["covers"] = sorted(set(host.get("covers", [])) | {r for r in ft.get("covers", []) if isinstance(r, str)})
+        except (AttributeError, ValueError, TypeError):
+            warns.append(f"{where}: fixes.md is not readable")
     log = "\n".join(_after_block(read(p)) for p in copies)
     ids = [x["id"] for x in mss]
     events, gaps, gap_files = log_events(log, set(ids))
@@ -527,7 +544,7 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
                 pass
             except ValueError:
                 warns.append(f"{where}: state file {f.name} is not valid JSON")
-        tm = re.fullmatch(re.escape(change) + "-(" + MS + ")-(T\\d+|gap\\d*)", branch)
+        tm = re.fullmatch(re.escape(change) + "-(" + MS + ")-(T\\d+|F\\d+|gap\\d*)", branch)
         if tm:
             name = tm.group(2)
             if name.startswith("gap"):
@@ -555,7 +572,7 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
             if mid not in subjects:
                 subjects[mid] = set((run(["git", "-C", str(repo), "log", "--first-parent", "--format=%s", f"refs/heads/milestone/{change}-{mid}"], None) or "").splitlines())
             for t in building[mid]:
-                name = f"{change}-{mid}-{t}" if t.startswith("T") else f"{change}-{t}"
+                name = f"{change}-{mid}-{t}" if t[0] in "TF" else f"{change}-{t}"
                 if f"factory-merge: {name}" in subjects[mid]:
                     done.add(t)
                 else:
@@ -577,6 +594,8 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
             ts["title"] = _short(t["title"], 100) if isinstance(t.get("title"), str) else task_titles.get(t["id"])
             ts["model"] = t["model"] if t.get("model") in ("haiku", "sonnet", "opus") else None
             ts["effort"] = t["effort"] if t.get("effort") in ("low", "medium", "high") else None
+            if t.get("fix"):
+                ts["runAdded"] = True  # a fix task the run added itself (fixes.md), not part of the owner's plan
         gr = gaps.get(mid, 0)
         v = last_verify.get(mid)
         gtasks = []
