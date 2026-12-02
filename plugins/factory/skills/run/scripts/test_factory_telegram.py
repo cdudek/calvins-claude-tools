@@ -322,3 +322,20 @@ def test_pair_chat_id_refuses_without_tty_and_on_no(env, monkeypatch, capsys):
     assert "not paired" in capsys.readouterr().out
     assert not os.path.exists(ft.config_path())
     assert not any(c[0] == "sendMessage" for c in env)
+
+
+def test_pair_chat_id_prompt_strips_control_and_bidi(env, monkeypatch, capsys):
+    monkeypatch.setenv("TELEGRAM_API_TOKEN", TOKEN)
+    orig = ft.api
+
+    def api(token, method, params=None, timeout=30):
+        if method == "getChat":
+            return {"id": 42, "type": "private", "first_name": "Ev\x1b[2Kil\u202e", "username": "x\u200by" + "z" * 80}
+        return orig(token, method, params, timeout)
+    monkeypatch.setattr(ft, "api", api)
+    monkeypatch.setattr(ft.sys, "stdin", Tty())
+    monkeypatch.setattr("builtins.input", lambda prompt="": "n")
+    ft.main(["pair", "--chat-id", "42"])
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "\u202e" not in out and "\u200b" not in out
+    assert "Found: Ev[2Kil (@xy" in out and "Chat id: 42" in out and "z" * 41 not in out

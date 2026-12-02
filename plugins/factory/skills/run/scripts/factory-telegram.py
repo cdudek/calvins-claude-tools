@@ -76,6 +76,12 @@ def redact(text, token=None):
     return re.sub(r"bot\d+:[A-Za-z0-9_-]+", "bot<token>", text)
 
 
+def safe_name(text, cap=40):
+    """Remote text for the terminal: no control, bidi or zero-width characters, capped."""
+    bad = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
+    return bad.sub("", str(text))[:cap]
+
+
 def get_token():
     for name in (os.environ.get("FACTORY_TELEGRAM_TOKEN_VAR") or "TELEGRAM_API_TOKEN", "TELEGRAM_BOT_TOKEN"):
         if os.environ.get(name):
@@ -204,7 +210,7 @@ def cmd_setup(args):
     try:
         me = api(token, "getMe")
     except ApiError as e:
-        print(f"token check failed: {e}")
+        print(f"token check failed: {safe_name(e, 300)}")
         return 1
     places, notes = [], []
     if shutil.which("security"):
@@ -222,7 +228,7 @@ def cmd_setup(args):
             places.append(path)
         if note:
             notes.append(note)
-    print(f"bot @{me.get('username', '?')} ok; token stored in " + (", ".join(places) or "nowhere (use --shell-rc or run on macOS)"))
+    print(f"bot @{safe_name(me.get('username', '?'))} ok; token stored in " + (", ".join(places) or "nowhere (use --shell-rc or run on macOS)"))
     for n in notes:
         print(n)
     return 0 if places else 1
@@ -250,10 +256,12 @@ def pair_direct(token, chat_id):
     if chat.get("type") != "private":
         print("that id is not a private chat; pair with a private chat id")
         return 1
-    who = " ".join(x for x in (chat.get("first_name"), chat.get("last_name")) if x) or "?"
+    who = safe_name(" ".join(x for x in (chat.get("first_name"), chat.get("last_name")) if x)) or "?"
     if chat.get("username"):
-        who += f" (@{chat['username']})"
-    if input(f"Chat {chat['id']} is {who}. Pair with this person? [y/N] ").strip().lower() != "y":
+        who += f" (@{safe_name(chat['username'])})"
+    print(f"Found: {who}")
+    print(f"Chat id: {int(chat['id'])}")
+    if input("Pair with this person? [y/N] ").strip().lower() != "y":
         print("not paired")
         return 1
     save_pairing(token, chat["id"], chat["id"])  # in a private chat the user id equals the chat id
@@ -271,7 +279,7 @@ def cmd_pair(args):
     me = api(token, "getMe")
     api(token, "deleteWebhook")
     print(f"Send this to the bot: /start {code}")
-    print(f"https://t.me/{me.get('username', '')}")
+    print(f"https://t.me/{safe_name(me.get('username', ''))}")
     sys.stdout.flush()
     deadline = time.time() + args.minutes * 60
     offset = None
@@ -583,7 +591,7 @@ def main(argv=None):
         print(f"TELEGRAM off: {e}")
         return 0
     except ApiError as e:
-        print(f"TELEGRAM error: {e}", file=sys.stderr)
+        print(f"TELEGRAM error: {safe_name(e, 300)}", file=sys.stderr)
         return 1
 
 
