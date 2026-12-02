@@ -23,7 +23,8 @@ Ledger commands (the ledger is the git ref refs/factory/<slug>/ledger; only thes
   open    <plan> --kind K [--M M] [--T T] [--req R] [--rule R] [--options "a|b"] [--retry M2] [--what text] [--cmd C] [--pr N] [--check NAME]
   resolve <plan> <id> [--ref REF]       close an item; the evidence depends on its kind (an owner-action or billing item: `ownerDone` in the owner-approved plan)
   digest  <plan>                        print HOLDOUT-DIGEST <d>: the one digest of the hidden tests the verifier puts in its report
-  items   <plan> [--M M] [--all] [--sheet]   list open items (all: resolved ones too); --sheet prints the decision sheet `done` prints when parked (DECISION 1.. with lettered options)
+  items   <plan> [--M M] [--all] [--sheet]   list open items (all: resolved ones too); --sheet prints the decision sheet `done` prints when parked (DECISION 1.. with lettered options); --md [--out F] writes it as markdown (D1-a option lines, K1-keep/K1-change lines) for Plannotator
+  answers <plan> (--answers-json FILE | --choose "D1=b,D2=a" | --change "K1=text")   record the owner's answers to the end-of-goal sheet (Plannotator's JSON, or the dialog's answers)
   runnable <plan> [--scope M]           the tasks that can start now: `RUNNABLE <M> <T>` lines, else `RUNNABLE none`; a milestone another live session holds is WAITING
   lane    <plan>                        `LANE free` (no other session holds work), `LANE <M> ...` (the next milestone that needs nothing a live lane holds or an unmerged one) or `LANE none: <why>`
   done    <plan> [--scope M] [--ref REF]    SHIPPED | PARKED | CONTINUE | PENDING
@@ -43,6 +44,7 @@ Ledger commands (the ledger is the git ref refs/factory/<slug>/ledger; only thes
 Every call has a 500 s wall clock (process-group kill, FACTORY_STEP_DEADLINE overrides it for tests); detached suites outlive it.
 """
 import calendar
+import fnmatch
 import hashlib
 import importlib.util
 import json
@@ -710,9 +712,32 @@ def wait_of(c, i):
     return None
 
 
+CLOSED = re.compile(r"\b(production release|release to production|delete (?:the )?(?:production )?data|drop (?:the )?(?:table|database)|real secret|accept(?:ing)?\b[^|]{0,80}\b(?:High|Critical)\b)", re.I)
+WIDER = re.compile(r"approve (?:the |these )?files in a plan revision|protected path", re.I)  # scope beyond what `widen` allows
+BUDGET = re.compile(r"fix rounds? (?:are |is )?spent|rounds? (?:are |is )?spent|budget (?:is )?spent|\bgap round|finish refuses|security round", re.I)  # a spent fix budget: the unfinished fix moves on
+FILE_CHECK = re.compile(r"\btest -[fde]\b|\[ -[fde] |\bgit -C \S+ (?:fetch|show|cat-file|ls-tree|rev-parse)\b")  # a credential check that only tests for a file, or reads git state, another repo produces is an artifact check, not a secret
+
+
 def item_class(c, i):
-    """`wait` (a producer's merge clears it), `run` (the retry budget of the work itself is spent) or `owner` (a question, credential, spec conflict, owner action, a defect in merged work: only the owner clears it)."""
-    return "wait" if wait_of(c, i) is not None else "run" if i["kind"] in RUN_KINDS and not i.get("escalated") else "owner"
+    """`wait` (a producer's merge clears it), `run` (the retry budget of the work itself is spent), `park` (the run gave up on one task: only the capped milestone waits, a follow-up is recorded),
+    `artifact` (a file another repo produces is missing), `owner` (the closed list only: money, a production release, a real secret, accepting a known High or Critical security risk, deleting data, scope beyond `widen`)
+    or `decide` (anything else with options: the run takes the recommended one and records it, see settle_decisions)."""
+    if wait_of(c, i) is not None:
+        return "wait"
+    if i["kind"] in RUN_KINDS:
+        return "park" if i.get("escalated") else "run"
+    if i["kind"] in OWNER_KINDS or i["kind"] == "paid":
+        return "owner"
+    if i["kind"] == "credential":
+        return "artifact" if FILE_CHECK.search(str(i.get("cmd") or "")) else "owner"
+    text = " ".join([str(i.get("what") or ""), *map(str, i.get("options") or [])])
+    if CLOSED.search(text) or (WIDER.search(text) and not BUDGET.search(str(i.get("what") or ""))):
+        return "owner"
+    return "decide" if any(str(o).strip().lower() != "owner decides" for o in i.get("options") or []) else "owner"  # no real option: nothing to take by default
+
+
+STOPS = ("owner", "decide", "park", "artifact")  # classes only a person (or, for the last three, a later step of the run) clears: the task behind one is blocked
+ASKS = ("owner", "decide")  # what still needs an answer: `decide` until `done` settles it, then only `owner`
 
 
 def repair_task(c, recs, i):
@@ -752,7 +777,7 @@ def blockers(c, recs, miss):
     open_, memo = ledger.unresolved(recs), {}
 
     def terminal(res):
-        return res[0] == "owner" or (res[0] == "run" and res[1] not in MECHANICAL)
+        return res[0] in STOPS or (res[0] == "run" and res[1] not in MECHANICAL)
 
     def ms_root(e):
         if ms_merged(recs, e):
@@ -778,10 +803,10 @@ def blockers(c, recs, miss):
         direct = [i for i in holding(c, recs, m, t) if wait_of(c, i) is None]
         prods = producers_of(c, recs, m, t)
         if direct:
-            i = min(direct, key=lambda x: item_class(c, x) != "owner")
+            i = min(direct, key=lambda x: item_class(c, x) not in ASKS)
             res = (*item_res(c, recs, i), f"open item {i['id']} ({i['kind']})")
         elif roots := [(p, r) for p in prods if (r := unit_root(p))]:
-            root = next((x for x in roots if x[1][0] == "owner"), roots[0])  # the owner's request is the one worth ranking when a builder item is behind the same task
+            root = next((x for x in roots if x[1][0] in STOPS), roots[0])  # the owner's request is the one worth ranking when a builder item is behind the same task
             res = (root[1][0], root[1][1], f"waits for {root[0]}, held by {root[1][2]}")
         elif prods:
             res = ("wait", prods[0], f"waits for {prods[0]} to be merged")
@@ -797,7 +822,7 @@ def blockers(c, recs, miss):
         named = [i for i in open_ if i.get("req") == r]
         covering = [tasks[(m["id"], t["id"])] for m in c.plan_ms() if r in m.get("covers", []) for t in m.get("tasks", []) if (m["id"], t["id"]) in tasks]
         if named:
-            i = min(named, key=lambda x: item_class(c, x) != "owner")
+            i = min(named, key=lambda x: item_class(c, x) not in ASKS)
             mech = i.get("M") and any((i["M"], t["id"]) in dropset and r in t.get("covers", []) for t in milestone(c, i["M"]).get("tasks", []))
             reqs[r] = ("run", "drop", f"{i['id']}: the failing work is dropped") if mech else (*item_res(c, recs, i), f"open item {i['id']} ({i['kind']})")
         elif root := next((x for x in covering if terminal(x)), None):
@@ -827,11 +852,11 @@ def progress_line(c, recs, bl, nreqs, nmiss):
     cls = Counter(x[0] for x in bl["tasks"].values())
     behind = Counter(x[1] for x in bl["tasks"].values() if bl["terminal"](x))
     for i in ledger.unresolved(recs):
-        if item_class(c, i) == "owner":
+        if item_class(c, i) in ASKS:
             behind.setdefault(i["id"], 0)
     ranked = " ".join(f"{k}:{v}" for k, v in sorted(behind.items(), key=lambda kv: (-kv[1], kv[0])))
     return (f"PROGRESS tasks accepted={len(done_)} integrated={sum(1 for m, _ in done_ if ms_merged(recs, m))} unbuilt={len(bl['tasks'])} "
-            f"(wait={cls['wait']} run={cls['run']} owner={cls['owner']}) | requirements verified={nreqs - nmiss}/{nreqs} | owner requests {ranked or 'none'}")
+            f"(wait={cls['wait']} run={cls['run']} owner={sum(cls[k] for k in STOPS)}) | requirements verified={nreqs - nmiss}/{nreqs} | owner requests {ranked or 'none'}")
 
 
 def dependents(c, recs):
@@ -908,11 +933,14 @@ def fold(its):
 
 
 def decisions(c, its):
-    return [i for i in its if i["kind"] != "owner-action" and item_class(c, i) == "owner"]
+    return [i for i in its if i["kind"] != "owner-action" and item_class(c, i) in ASKS]
 
 
 def folded_under(c, its, iid):
-    return next((f for h, f in fold(decisions(c, its)) if h["id"] == iid), [])
+    return next((f for h, f in fold([i for i in its if i["kind"] != "owner-action" and item_class(c, i) in STOPS]) if h["id"] == iid), [])
+
+
+RECOMMENDED = re.compile(r"\(recommended\)|^recommended:", re.I)
 
 
 def rec_first(options):
@@ -970,11 +998,125 @@ def sheet(c, o, its, recs=None, miss=None):
         opts = " | ".join(f"{chr(97 + n)}) {t}" for n, t in enumerate(rec_first(h.get("options", []))))
         lines.append(f"DECISION {k} ({h['id']}{', also ' + ', '.join(x['id'] for x in more) if more else ''}): {h.get('what', '')} | options: {opts}")
     lines += [f"RELEASE {i['id']}: {i.get('what', '')}" for i in release]
+    arts = [i for i in its if cls[i["id"]] == "artifact"]
+    lines += [f"ARTIFACT {i['id']}: {i.get('what', '')} | producer: {producer_of(i)}" for i in arts]
+    parks = [i for i in its if cls[i["id"]] == "park"]
+    lines += [f"PARKED {i['id']}: {i.get('what', '')} | {i.get('M')} waits, the fix is a follow-up" for i in parks]
+    taken = decided_open(recs or c.recs(fresh=True))
+    lines += [f"DECIDED {k} ({d['id']}, {d.get('item')}): {str(d.get('what', ''))[:160]} | taken: {d.get('option')}" for k, d in enumerate(taken, 1)]
     if waits:
         lines.append(f"WAITING {len(waits)}: " + ", ".join(waits))
     if run:
         lines.append(f"RUN {len(run)}: " + ", ".join(i["id"] for i in run))
-    return (f"({len(groups)} decisions, {len(waits)} waiting, {len(run)} run, {len(release)} release checklist)", lines)
+    extra = "".join(f", {n} {w}" for n, w in ((len(arts), "artifacts missing"), (len(parks), "parked"), (len(taken), "decided for you")) if n)
+    return (f"({len(groups)} decisions, {len(waits)} waiting, {len(run)} run, {len(release)} release checklist{extra})", lines)
+
+
+def decided_open(recs):
+    """The `decided` records the owner has not changed yet, in order (the K numbers of the sheet)."""
+    changed = {r.get("decided") for r in recs if r["t"] == "answer" and r.get("change")}
+    return [r for r in recs if r["t"] == "decided" and r["id"] not in changed]
+
+
+def producer_of(i):
+    """Who makes the missing file, read from the check's path: the repo folder it names, else unknown."""
+    m = re.search(r"(~/[\w./-]+|/[\w./-]+)", str(i.get("cmd") or ""))
+    return (os.path.dirname(m.group(1)) or m.group(1)) if m else "unknown (name it in the end message)"
+
+
+def sheet_md(c, o, its, recs):
+    """The decision sheet as markdown for the owner's review surface (Plannotator): open questions D1.. with lettered options and a recommended one, the decisions taken for the owner K1.. with keep and change lines,
+    then the artifacts, parked work and the release checklist. Every answerable line carries its token (`D1-a`, `K2-change`) so an annotation on that line maps back to an item (see `parse_annotations`)."""
+    counts, lines = sheet(c, o, its, recs)
+    cls = {i["id"]: item_class(c, i) for i in its}
+    out_ = [f"# Decision sheet: {c.change}", "", counts.strip("()"), "", "Select an option line and add a comment to choose it; select a `change` line and write what you want instead. Approve the sheet to accept every recommended option and keep every decision.", ""]
+    groups = fold(decisions(c, its))
+    out_ += ["## Questions only you can answer", ""] if groups else ["## Questions only you can answer", "", "None.", ""]
+    for k, (h, more) in enumerate(groups, 1):
+        out_ += [f"### D{k}: {h.get('what', '')}", "", f"Items: {', '.join([h['id'], *[x['id'] for x in more]])}", ""]
+        star = " (recommended)" if any(RECOMMENDED.search(x) for x in h.get("options", [])) else ""
+        out_ += [f"- **D{k}-{chr(97 + n)}**{star if n == 0 else ''} {t}" for n, t in enumerate(rec_first(h.get("options", [])))] + [""]
+    taken = decided_open(recs)
+    out_ += ["## Decided for you", ""] if taken else ["## Decided for you", "", "None.", ""]
+    for k, d in enumerate(taken, 1):
+        out_ += [f"### K{k}: {d.get('what', '')}"[:300], "", f"- Taken: {d.get('option')}", f"- Why: {d.get('why')}", f"- Reverse: {d.get('reverse')}", f"- **K{k}-keep** keep it", f"- **K{k}-change** change it: write what you want instead", ""]
+    rest = [ln for ln in lines if ln.split(" ", 1)[0] in ("RELEASE", "ARTIFACT", "PARKED", "WAITING", "RUN")]
+    if rest:
+        out_ += ["## For the end message", "", *[f"- {ln}" for ln in rest], ""]
+    return "\n".join(out_)
+
+
+ANNOT = re.compile(r'^## \d+\. (?:\(line \d+\) )?Feedback on: "(.*?)"\n> (.*?)(?=\n\n## |\n\n---|\Z)', re.S | re.M)
+
+
+def parse_annotations(doc):
+    """The owner's answers from `plannotator annotate <file> --json` output: [("D", k, letter, note) | ("K", k, None, text)]. {"decision": "approved"} is [] (the recommended options and every decision stand);
+    {"decision": "annotated", "feedback": "# File Feedback ... ## 1. Feedback on: \"<selected text>\"\n> <comment>"} gives one answer per annotation whose selected text carries a token (`D1-b`, `K2-change`);
+    an annotation on a question's heading (`D1:`) with a comment is that question's free-text answer."""
+    data = doc if isinstance(doc, dict) else json.loads(doc)
+    found = []
+    for quote, comment in ANNOT.findall(str(data.get("feedback") or "")):
+        comment = comment.strip()
+        if m := re.search(r"\bD(\d+)-([a-z])\b", quote):
+            found.append(("D", int(m.group(1)), m.group(2), comment))
+        elif m := re.search(r"\bK(\d+)-change\b", quote):
+            found.append(("K", int(m.group(1)), None, comment))
+        elif m := re.search(r"\bD(\d+):", quote):
+            found.append(("D", int(m.group(1)), None, comment))
+        elif m := re.search(r"\bK(\d+):", quote):
+            found.append(("K", int(m.group(1)), None, comment))
+    return found
+
+
+def cmd_answers(c, o):
+    """Record the owner's answers to the end-of-goal sheet, from Plannotator's JSON (`--answers-json FILE`) or the dialog (`--choose "D1=b,D2=a"`, `--change "K1=text"`). An answered question resolves its item (and the ones folded
+    under it); a changed decision is recorded and named in the NEXT line for a plan revision. No answers and an approved sheet accept the recommended options."""
+    recs = c.recs(fresh=True)
+    its = [i for i in ledger.unresolved(recs) if not i.get("resolved")]
+    groups, taken = fold(decisions(c, its)), decided_open(recs)
+    answers = []
+    if o.get("answers_json"):
+        try:
+            doc = json.loads(Path(o["answers_json"]).read_text(encoding="utf-8"))
+            if not isinstance(doc, dict):
+                raise ValueError("not an object")
+        except (OSError, ValueError) as e:
+            return say("ANSWERS", False, f"cannot read {o['answers_json']}: {e}", "FIX pass the file `plannotator annotate <sheet> --json` printed")
+        answers = parse_annotations(doc)
+        if doc.get("decision") == "approved":
+            answers = [("D", k, "a", "approved the sheet: the recommended option") for k in range(1, len(groups) + 1)]
+    for part in filter(None, re.split(r"[,\s]+", o.get("choose") or "")):
+        m = re.fullmatch(r"D?(\d+)=?([a-z])", part)
+        if not m:
+            return say("ANSWERS", False, f"{part!r} is not an answer like D1=b", "FIX name the decision number and the option letter, for example --choose D1=b,D2=a")
+        answers.append(("D", int(m.group(1)), m.group(2), ""))
+    if o.get("change"):
+        m = re.fullmatch(r"K?(\d+)=(.+)", o["change"], re.S)
+        if not m:
+            return say("ANSWERS", False, f"{o['change']!r} is not K<n>=<text>", "FIX pass --change K1='what you want instead'")
+        answers.append(("K", int(m.group(1)), None, m.group(2)))
+    add, changed = [], []
+    for kind, k, letter, note in answers:
+        if kind == "D" and 1 <= k <= len(groups):
+            h, more = groups[k - 1]
+            opts = rec_first(h.get("options", []))
+            idx = ord(letter) - 97 if letter else None
+            if idx is not None and not 0 <= idx < len(opts):
+                return say("ANSWERS", False, f"D{k} has no option {letter}", f"FIX choose one of {', '.join(chr(97 + n) for n in range(len(opts)))}")
+            text = opts[idx] if idx is not None else note
+            add += [{"t": "answer", "item": h["id"], "option": text, "note": note, "letter": letter, "source": "end-of-goal sheet"}]
+            add += [{"t": "resolve", "id": x["id"], "evidence": f"answered by the owner in the end-of-goal sheet: {text}" if x is h else f"folded under {h['id']}"} for x in [h, *more]]
+        elif kind == "K" and 1 <= k <= len(taken):
+            add.append({"t": "answer", "decided": taken[k - 1]["id"], "change": note, "item": taken[k - 1].get("item"), "source": "end-of-goal sheet"})
+            changed.append(f"{taken[k - 1]['id']} -> {note}")
+        else:
+            return say("ANSWERS", False, f"{kind}{k} is not on the sheet", f"FIX see the current sheet with {cmdline(c, 'items', '--sheet')}")
+    if add:
+        c.append(lambda _: add)
+    nxt = f"NEXT: FIX revise the plan for {len(changed)} changed decision(s): {'; '.join(changed)} (a DECIDED revision, then continue)" if changed else "NEXT: RETRY run `done` again: the answers are in the ledger and the run goes on"
+    say("ANSWERS", True, f"{len([a for a in add if a['t'] == 'answer'])} recorded")
+    print(nxt)
+    return 0
 
 
 def parked(c, o, its, recs=None, miss=None):
@@ -1827,7 +1969,12 @@ def cmd_resolve(c, iid, o):
 def cmd_items(c, o):
     its = list(ledger.items(c.recs()).values())
     its = [i for i in its if (o.get("all") or not i["resolved"]) and (not o.get("M") or i.get("M") == o["M"])]
-    if o.get("sheet"):  # the decision sheet `done` prints when parked, so a later session can map `1a` to an item id
+    if o.get("md"):  # the same sheet as markdown for the owner's review surface, in the change folder (or --out)
+        path = Path(o.get("out") or c.repo / "changes" / c.change / "decision-sheet.md")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(sheet_md(c, o, [i for i in its if not i["resolved"]], c.recs(fresh=True)), encoding="utf-8")
+        print(f"SHEET {path}")
+    elif o.get("sheet"):  # the decision sheet `done` prints when parked, so a later session can map `1a` to an item id
         print(*sheet(c, o, [i for i in its if not i["resolved"]])[1], sep="\n")
     else:
         for line in items_lines(its):
@@ -1997,7 +2144,7 @@ def req_gaps(c, recs, m, code, holdout):
     owner-class item names (a question, a credential, a spec conflict: it is withheld from delivery and the item stays open) unless the verifier FAILed it at this code; a `deferred to <M>` row at this code
     for a later milestone that covers it too. `soft` is a hard one that only lacks that row: a later milestone that is not merged covers it too, so the verifier can defer it."""
     named = {i.get("req") for i in ledger.unresolved(recs) if i.get("req") and i.get("M") == m["id"]}
-    owned = {i.get("req") for i in ledger.unresolved(recs) if i.get("req") and item_class(c, i) == "owner"}
+    owned = {i.get("req") for i in ledger.unresolved(recs) if i.get("req") and item_class(c, i) in ASKS}
     ids = [x["id"] for x in c.plan_ms()]
     later = c.plan_ms()[ids.index(m["id"]) + 1:]
     hard, soft = [], []
@@ -2130,6 +2277,99 @@ def settle_run_items(c):
         recs = c.recs(fresh=True)
 
 
+def followup_to(c, recs, i):
+    """(milestone id or None, why): where an unfinished fix goes. A later unmerged milestone the item's text names (a latent point becomes live there), else the first later one whose `mayTouch` or task files
+    cover a path the text names, else the next one in order; None means a new follow-up milestone."""
+    ids = [m["id"] for m in c.plan_ms()]
+    later = [m for m in c.plan_ms()[(ids.index(i["M"]) + 1 if i.get("M") in ids else 0):] if not ms_merged(recs, m["id"])]
+    text = " ".join([str(i.get("what") or ""), *map(str, i.get("options") or [])])
+    named = [x for x in re.findall(r"\bM\d+[a-z]?\b", text) if x in [m["id"] for m in later]]
+    if named:
+        return named[0], f"the text names {named[0]}, where it becomes live"
+    paths = re.findall(r"[\w@.\[\]()/-]+\.[A-Za-z]{1,5}\b", text)
+
+    def touches(m):
+        pats = [*(m.get("mayTouch") or []), *[f for t in m.get("tasks", []) for f in t.get("files", [])]]
+        return any(fnmatch.fnmatch(p, g) or (g.rstrip("*/") and p.startswith(g.rstrip("*/"))) for p in paths for g in pats if g)
+    hit = next((m for m in later if touches(m)), None)
+    if hit:
+        return hit["id"], f"{hit['id']} touches the same files"
+    return (later[0]["id"], f"{later[0]['id']} is the next milestone in order") if later else (None, "no later milestone is left")
+
+
+def settle_decisions(c):
+    """Every open `decide`-class question gets its answer from the run, recorded as a `decided` record (what, options, the one taken and why, how to reverse) and the item resolves; `park` items get their follow-up recorded
+    and stay open (only the capped milestone waits). A spent fix budget or a latent security point does not ask: the unfinished fix is a follow-up in the next milestone that touches those files. A `stuck` item is a factory
+    fault: the step is retried once after a fresh fetch, then filed as a `fault` and left out. The closed owner list (item_class `owner`) is never touched."""
+    recs = c.recs(fresh=True)
+    open_ = ledger.unresolved(recs)
+    have = {r.get("item") for r in recs if r["t"] in ("decided", "fault")}
+    n = sum(1 for r in recs if r["t"] == "decided")
+    add = []
+    for i in open_:
+        cls = item_class(c, i)
+        if cls == "park" and i["id"] not in have:
+            n += 1
+            to, why = followup_to(c, recs, i)
+            add.append({"t": "decided", "id": f"decided-{n}", "item": i["id"], "kind": i["kind"], "M": i.get("M"), "T": i.get("T"), "how": "followup", "what": i.get("what", ""), "options": [],
+                        "option": f"the fix of {i.get('T') or i['id']} moves to {to or 'a new follow-up milestone'}; {i.get('M')} waits", "to": to, "why": f"its fix budget is spent: {why}",
+                        "reverse": f"give {i.get('T') or i['id']} budget again with `open` (a plan revision), or build it in {i.get('M')}"})
+    for h, more in fold([i for i in open_ if item_class(c, i) == "decide"]):
+        txt = str(h.get("what") or "")
+        res = {"t": "resolve", "id": h["id"]}
+        if h["kind"] == "stuck":
+            cmd = str(h.get("cmd") or "")
+            prior = sum(1 for r in recs if r["t"] == "fault" and r.get("cmd") == cmd)
+            add.append({"t": "fault", "id": f"fault-{sum(1 for r in recs if r['t'] == 'fault') + sum(1 for r in add if r['t'] == 'fault') + 1}", "item": h["id"], "cmd": cmd, "what": txt, "filed": prior >= 1,
+                        "why": "the same step twice with nothing recorded in between: a factory fault, never an owner question",
+                        "option": "filed as a factory fault, the run goes on with every other runnable task" if prior >= 1 else "retried once after a fresh fetch"})
+            add.append({**res, "evidence": "factory fault " + ("filed" if prior >= 1 else "retried once after a fresh fetch")})
+            if prior < 1:
+                git(c.repo, "fetch", "-q", "--", "origin")
+                remember(c, None)
+        else:
+            followup = h["kind"] in ("security", "requirement", "verify", "builder", "other") and (BUDGET.search(txt) or (h["kind"] == "security" and re.search(r"\blatent\b", txt, re.I)))
+            n += 1
+            if followup:
+                to, why = followup_to(c, recs, h)
+                option, how = f"follow-up in {to or 'a new follow-up milestone'}", "followup"
+                why = f"{'a spent fix budget' if BUDGET.search(txt) else 'a latent point'} does not ask: {why}"
+                rev = f"build it in {h.get('M') or 'its milestone'} instead (a plan revision), or drop the follow-up"
+            else:
+                opts = rec_first([str(o) for o in h.get("options") or []]) or ["Owner decides"]
+                option, how, to = opts[0], "default", None
+                why = "the option the item marks as recommended" if opts[0] != (h.get("options") or [None])[0] or re.search(r"\(recommended\)|^recommended:", opts[0], re.I) else "the first option: no recommendation was marked"
+                rev = f"answer it with `answers --change decided-{n}=<text>` (the run reopens it as a plan revision) or pick another option: {' | '.join(opts[1:]) or 'none left'}"
+            add.append({"t": "decided", "id": f"decided-{n}", "item": h["id"], "kind": h["kind"], "M": h.get("M"), "T": h.get("T"), "how": how, "what": txt, "options": h.get("options") or [],
+                        "option": option, "to": to, "why": why, "reverse": rev})
+            add.append({**res, "evidence": f"decided by default ({how}): {option}"})
+        add += [{"t": "resolve", "id": x["id"], "evidence": f"folded under {h['id']}"} for x in more]
+    if add:
+        c.append(lambda _: add)
+    write_decision_log(c)
+
+
+def write_decision_log(c):
+    """changes/<change>/decisions.md, rebuilt from the ledger: every decision the run took (what, why, the options, how to reverse) and every fault it filed."""
+    recs = c.recs(fresh=True)
+    rows = [r for r in recs if r["t"] in ("decided", "fault")]
+    if not rows:
+        return None
+    lines = [f"# Decisions the run took ({c.change})", "", "The run took each of these itself and went on. Reverse one by answering it at the end of the goal (`answers --change <id>=<text>`).", ""]
+    for r in rows:
+        lines += [f"## {r['id']}: {r.get('item', '')}{' (' + r['M'] + ')' if r.get('M') else ''}", f"- **What:** {r.get('what', '')}",
+                  f"- **Taken:** {r.get('option', '')}", f"- **Why:** {r.get('why', '')}"]
+        if r.get("options"):
+            lines.append("- **Options:** " + " | ".join(f"{chr(97 + k)}) {o}" for k, o in enumerate(r["options"])))
+        if r.get("reverse"):
+            lines.append(f"- **Reverse:** {r['reverse']}")
+        lines.append("")
+    path = c.repo / "changes" / c.change / "decisions.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
+
+
 SWEPT = ("credential", "suite", "builder", "setup", "verify")  # kinds whose evidence is a recorded fact; an owner's question, action, billing or spec answer is never closed by a PASS row
 
 
@@ -2176,13 +2416,22 @@ def remember(c, nxt):
         pass  # the memo only guards a loop; without it the guard is off
 
 
+def faulted(c):
+    """The `cmd` of every step already filed as a factory fault: it is not offered again."""
+    return {r.get("cmd") for r in c.recs(fresh=True) if r["t"] == "fault" and r.get("filed")}
+
+
 def open_stuck(c, nxt):
     open_item(c, "stuck", None, what=f"`done` offered the same step twice and nothing was recorded in between, so it does not advance: {nxt[len('NEXT: '):][:300]}", cmd=nxt,
               options=["Fix what stops the step, then resolve this item", "Drop the work that needs it"])
+    settle_decisions(c)  # a repeated step is a factory fault, never an owner question: retried once, then filed
 
 
 def emit(c, lines, nxt, scope):
     """The last two NEXT lines of `done` (a scoped integrate, the release), with the same loop guard: a repeated one opens a `stuck` item and the run parks on it."""
+    if nxt in faulted(c):  # a filed fault: nothing else is runnable, so the run parks without a new item
+        parked(c, {}, [i for i in ledger.unresolved(c.recs(fresh=True)) if not scope or i.get("M") == scope])
+        return 0
     if repeated(c, nxt) or any(i["kind"] == "stuck" and i.get("cmd") == nxt for i in ledger.unresolved(c.recs(fresh=True))):
         open_stuck(c, nxt)
         its = [i for i in ledger.unresolved(c.recs(fresh=True)) if not scope or i.get("M") == scope]
@@ -2199,6 +2448,7 @@ def cmd_done(c, o):
     reconcile(c)
     sweep(c, o)
     settle_run_items(c)
+    settle_decisions(c)
     recs = c.recs(fresh=True)
     holdout = holdout_digest(c)
     scope = o.get("scope")
@@ -2234,8 +2484,9 @@ def cmd_done(c, o):
     rels = [m_ for m_ in releasable(c, recs, holdout) if (not scope or m_ == scope) and m_ not in away]
     ver, drops = verifiable(c, recs, miss, o, holdout), [d for d in droppable(c, recs) if d[0] not in away]
     gates = [m_ for m_ in integratable(c, recs, holdout, True) + releasable(c, recs, holdout, True) if (not scope or m_ == scope) and m_ not in away]  # built and verified, only the gate receipt is missing
-    if its and allmiss and not scope and not go and not spec and not ver and not drops and not integ and not rels:  # parked with requirements undelivered: the delta waits, and an item says so
+    if its and allmiss and not scope and not go and not spec and not ledger.latest(recs, "decided", kind="spec") and not ver and not drops and not integ and not rels:  # parked with requirements undelivered: the delta waits, and an item says so
         open_item(c, "spec", None, what=f"the delta is not applied to specs/: undelivered {', '.join(allmiss)}", options=["Answer the open items; the next run delivers them and applies the delta", "Accept the change without them"])
+        settle_decisions(c)  # the item it just opened is a `decide` item too
         its = [i for i in ledger.unresolved(c.recs(fresh=True)) if not scope or i.get("M") == scope]
     dep = dependents(c, recs)  # the step that unlocks the most waiting tasks goes first; the category order below is the tie-break
     go.sort(key=lambda x: -dep[x[1]])
@@ -2269,12 +2520,17 @@ def cmd_done(c, o):
         steps.append(([f"DONE PENDING gate {gates[0]}"], f"NEXT: FIX {cmdline(c, 'gate', gates[0])} until it prints no FAIL, then done again"))
     if drops:
         steps.append(([f"DONE PENDING drop {drops[0][0]} {drops[0][1]}"], f"NEXT: FIX {cmdline(c, 'drop', drops[0][0], drops[0][1])}"))
-    skipped = {i.get("cmd") for i in its if i["kind"] == "stuck"}  # a NEXT that looped once is not offered again
+    skipped = {i.get("cmd") for i in its if i["kind"] == "stuck"} | faulted(c)  # a NEXT that looped once is not offered again
     for lines, nxt in steps:
         if nxt in skipped:
             continue
         if repeated(c, nxt):
             open_stuck(c, nxt)
+            if nxt not in faulted(c):  # the first repeat is retried once, after the fresh fetch settle_decisions made
+                print(*lines, sep="\n")
+                print(nxt)
+                remember(c, nxt)
+                return 1
             its = [i for i in ledger.unresolved(c.recs(fresh=True)) if not scope or i.get("M") == scope]
             skipped.add(nxt)
             continue
@@ -2297,9 +2553,10 @@ def cmd_done(c, o):
                 return 1
             if bad and bad[1][0] == "wait" and holder_of(c, its, bad[1][1]):  # waiting on a producer an open item holds: that is a wait on the item (the sheet lists it), not a stuck run
                 bad = None
-            if bad and not any(i["kind"] == "stuck" and i.get("cmd") == f"blocker: {bad[0]}" for i in its):
+            if bad and f"blocker: {bad[0]}" not in faulted(c) and not any(i["kind"] == "stuck" and i.get("cmd") == f"blocker: {bad[0]}" for i in its):
                 open_item(c, "stuck", None, what=f"no mechanical step is left, yet {bad[0]} is class {bad[1][0]} on {bad[1][1]}: {bad[1][2]}", cmd=f"blocker: {bad[0]}",
                           options=["Name what it waits for with `open --kind wait`, or decide it", "Drop it"])
+                settle_decisions(c)  # that stuck item is a factory fault: retried once, then filed
                 its = [i for i in ledger.unresolved(c.recs(fresh=True))]
         parked(c, o, its, miss=miss if not scope else None)
         return 0
@@ -2762,13 +3019,13 @@ def merged_pr(c, o, info, ms, final, reqs, recs, holdout):
 
 FLAGS = {"--approved": "approved", "--suite": "suite", "--side": "side", "--scope": "scope", "--kind": "kind", "--M": "M", "--T": "T", "--req": "req",
          "--rule": "rule", "--options": "options", "--retry": "retry", "--what": "what", "--why": "why", "--revision": "revision", "--files": "files", 
-         "--report": "report", "--ref": "ref", "--pr": "pr", "--cmd": "cmd", "--check": "check", "--until": "until", "--kickoff": "kickoff", "--relaunch": "relaunch"}
-BOOL = {"--resume": "resume", "--poll": "poll", "--all": "all", "--sheet": "sheet", "--round": "round"}
+         "--report": "report", "--ref": "ref", "--pr": "pr", "--cmd": "cmd", "--check": "check", "--until": "until", "--kickoff": "kickoff", "--relaunch": "relaunch", "--answers-json": "answers_json", "--choose": "choose", "--change": "change", "--out": "out"}
+BOOL = {"--resume": "resume", "--poll": "poll", "--all": "all", "--sheet": "sheet", "--md": "md", "--round": "round"}
 NARGS = {"target": 3, "start": 4, "pin": 4, "finish": 4, "gate": 3, "status": 3, "review": 5, "carried": 3, "open": 2, "resolve": 3, "items": 2, "runnable": 2, "done": 2,
-         "release-merge": 2, "decide": 3, "widen": 3, "verify": 3, "drop": 4, "accepted": 4, "nochange": 4, "refresh": 3, "update": 3, "integrate": 3, "attempt": 4, "launch": 2, "preflight": 2, "digest": 2, "lane": 2}
+         "release-merge": 2, "decide": 3, "widen": 3, "verify": 3, "drop": 4, "accepted": 4, "nochange": 4, "refresh": 3, "update": 3, "integrate": 3, "attempt": 4, "launch": 2, "preflight": 2, "digest": 2, "lane": 2, "answers": 2}
 TREE_CMDS = {"start", "finish", "gate", "drop", "accepted", "nochange", "decide", "widen", "review", "pin", "refresh"}  # commands that read or write this checkout's files under the plan
 LEASED = {"target", "start", "pin", "finish", "gate", "drop", "accepted", "nochange", "review", "refresh", "update", "integrate", "verify", "attempt"}  # steps of one milestone: they take or renew its lease
-PLAN_WIDE = {"lane", "open", "resolve", "items", "runnable", "done", "release-merge", "launch", "preflight", "digest"}
+PLAN_WIDE = {"answers", "lane", "open", "resolve", "items", "runnable", "done", "release-merge", "launch", "preflight", "digest"}
 
 
 def parse(argv):
@@ -2815,7 +3072,7 @@ def run_cmd(c, a, o):
             "review": lambda: cmd_review(c, a[3], a[4]), "carried": lambda: cmd_carried(c), "open": lambda: cmd_open(c, o), "resolve": lambda: cmd_resolve(c, a[2], o),
             "items": lambda: cmd_items(c, o), "runnable": lambda: cmd_runnable(c, o), "done": lambda: cmd_done(c, o), "release-merge": lambda: cmd_release_merge(c, o), "preflight": lambda: cmd_preflight(c, o), "digest": lambda: cmd_digest(c),
             "decide": lambda: cmd_decide(c, o), "widen": lambda: cmd_widen(c, o), "verify": lambda: cmd_verify(c, o), "refresh": lambda: cmd_refresh(c), "update": lambda: cmd_update(c), "integrate": lambda: cmd_integrate(c),
-            "attempt": lambda: cmd_attempt(c, a[3], o), "launch": lambda: cmd_launch(c, o), "lane": lambda: cmd_lane(c)}[cmd]()
+            "attempt": lambda: cmd_attempt(c, a[3], o), "launch": lambda: cmd_launch(c, o), "lane": lambda: cmd_lane(c), "answers": lambda: cmd_answers(c, o)}[cmd]()
 
 
 def work(argv):
