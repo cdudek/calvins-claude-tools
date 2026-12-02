@@ -8,6 +8,8 @@ A small local board of every factory change, read only. It imports factory-statu
              ~/.factory/board/seen.json; an item that is new there triggers one macOS notification (osascript, no shell; nothing off macOS).
   install    copies factory-board.py and factory-status.py to ~/.factory/bin/, writes ~/Library/LaunchAgents/dev.factory.board.plist
              (RunAtLoad, KeepAlive, log ~/.factory/board/board.log) and loads it with launchctl (a loaded copy is booted out first).
+             When Telegram is on (token in the Keychain, plus a pairing) the board runs `factory-telegram.py serve` as a supervised child: a crash restarts it with backoff,
+             a clean exit 0 ("another process holds the lock") retries after 60 s. Off: nothing starts. install says which. The service has no shell rc variables, so only the Keychain token counts.
   uninstall  boots the agent out and removes the plist; ~/.factory/bin stays.
   --dry-run  prints what install or uninstall would do and changes nothing.
 Env FACTORY_HOME overrides ~/.factory. Needs python3 3.9+.
@@ -31,6 +33,10 @@ from urllib.parse import quote, unquote, urlparse
 HERE = Path(__file__).resolve().parent
 LABEL = "dev.factory.board"
 TICK_SECS = 30
+TG_RETRY_SECS = 60       # child exited 0: another process holds the poll lock
+TG_BACKOFF = (5, 300)    # crash restart delay: first, cap (doubles)
+TG_POLL_SECS = 5
+TG_ON = False            # last state seen by the supervisor, shown on the board
 
 
 def load_reader():
@@ -42,6 +48,60 @@ def load_reader():
 
 def home():
     return Path(os.environ.get("FACTORY_HOME") or Path.home() / ".factory")
+
+
+# ---- telegram ------------------------------------------------------------------------------------------------------
+
+def telegram_off_reason(use_env=True):
+    """None when `factory-telegram.py serve` would run, else why not (factory-telegram.py's own token and pairing lookup)."""
+    spec = importlib.util.spec_from_file_location("factory_telegram", HERE / "factory-telegram.py")
+    tg = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(tg)
+    except Exception:
+        return "factory-telegram.py not found"
+    if not tg.get_token(use_env):
+        return "no bot token" + ("" if use_env else " in the Keychain")
+    return None if tg.load_config() else "not paired"
+
+
+def spawn_telegram():
+    return subprocess.Popen([sys.executable, str(HERE / "factory-telegram.py"), "serve"])
+
+
+class TelegramSupervisor:
+    """Keeps one `serve` child alive while Telegram is on. tick() is called every few seconds; spawn, is_on and clock are injectable."""
+
+    def __init__(self, spawn=spawn_telegram, is_on=lambda: telegram_off_reason() is None, clock=time.monotonic):
+        self.spawn, self.is_on, self.clock = spawn, is_on, clock
+        self.proc, self.started, self.next_at, self.backoff = None, 0.0, 0.0, TG_BACKOFF[0]
+
+    def stop(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+        self.proc = None
+
+    def tick(self):
+        global TG_ON
+        TG_ON = bool(self.is_on())
+        if not TG_ON:
+            self.stop()
+            return
+        now = self.clock()
+        if self.proc is not None:
+            rc = self.proc.poll()
+            if rc is None:
+                return
+            self.proc = None
+            if rc == 0:
+                self.next_at = now + TG_RETRY_SECS
+            else:
+                if now - self.started >= TG_RETRY_SECS:
+                    self.backoff = TG_BACKOFF[0]  # it ran a while: not a crash loop
+                self.next_at = now + self.backoff
+                self.backoff = min(self.backoff * 2, TG_BACKOFF[1])
+        if now >= self.next_at:
+            self.proc, self.started = self.spawn(), now
 
 
 # ---- notifications -------------------------------------------------------------------------------------------------
@@ -429,7 +489,7 @@ def render(data):
         summary = " · ".join(f"{name} {n}" for k, name, _ in STAGES for n in [sum(1 for c in p["changes"] if c.get("stage") == k)] if n)
         phone.append(f'<a href="{e(url_project(ps))}"><b>{e(p["name"])}</b><span class="flag {fcls}">{e(flag)}</span><span class="dim">{e(summary)}</span></a>')
     warns = "".join(f"<div>{e(w)}</div>" for w in data.get("warnings", []))
-    body = (f'<header class="hd"><h1>Factory</h1><span class="sub">{count_label(len(idx), "project")}. {e(as_of(data))}, refreshed every 15 seconds.</span></header>'
+    body = (f'<header class="hd"><h1>Factory</h1><span class="sub">{count_label(len(idx), "project")}. {e(as_of(data))}, refreshed every 15 seconds. Telegram: {"on" if TG_ON else "off"}.</span></header>'
             f'<section aria-labelledby="needs" class="sec"><h2 id="needs">Needs you <span class="cnt">{len(needs)}</span><small>Longest waiting first</small></h2>'
             + (f'<ol class="card needs">{n_html}</ol>' if needs else '<p class="empty">Nothing waits on you.</p>')
             + '<p role="status" aria-live="polite" class="live"></p></section>'
@@ -718,12 +778,25 @@ def serve(port, roots):
             time.sleep(TICK_SECS)
 
     threading.Thread(target=loop, daemon=True).start()
+    sup = TelegramSupervisor()
+
+    def tg_loop():
+        while True:
+            try:
+                sup.tick()
+            except Exception as e:  # a broken child must never take the board down
+                print(f"telegram supervisor failed: {e}", file=sys.stderr, flush=True)
+            time.sleep(TG_POLL_SECS)
+
+    threading.Thread(target=tg_loop, daemon=True).start()
     srv = make_server(snap, port)
     print(f"Factory board on http://127.0.0.1:{port}/", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        sup.stop()
     return 0
 
 
@@ -775,9 +848,14 @@ def wait_until(cond, seconds):
         time.sleep(0.25)
 
 
+def telegram_line():
+    why = telegram_off_reason(use_env=False)  # the service sees the Keychain, not shell rc variables
+    return "Telegram serve: will run with the board" if why is None else f"Telegram serve: off ({why}); `factory-telegram.py setup` stores the token in the Keychain, then pair"
+
+
 def install(port, roots, dry):
     bin_dir, log, plist = home() / "bin", home() / "board" / "board.log", plist_path()
-    for name in ("factory-board.py", "factory-status.py"):
+    for name in ("factory-board.py", "factory-status.py", "factory-telegram.py"):
         print(f"copy {HERE / name} -> {bin_dir / name}")
     print(f"write {plist}")
     if dry:
@@ -786,7 +864,7 @@ def install(port, roots, dry):
         bin_dir.mkdir(parents=True, exist_ok=True)
         log.parent.mkdir(parents=True, exist_ok=True)
         plist.parent.mkdir(parents=True, exist_ok=True)
-        for name in ("factory-board.py", "factory-status.py"):
+        for name in ("factory-board.py", "factory-status.py", "factory-telegram.py"):
             src, dst = HERE / name, bin_dir / name
             if not (dst.exists() and os.path.samefile(src, dst)):  # running the installed copy itself
                 shutil.copy2(src, dst)
@@ -795,6 +873,7 @@ def install(port, roots, dry):
     launchctl("bootout", f"gui/{uid}/{LABEL}", dry=dry)  # fails when not loaded: fine
     if dry:
         launchctl("bootstrap", f"gui/{uid}", str(plist), dry=True)
+        print(telegram_line())
         print(f"Board: http://127.0.0.1:{port}/ (dry run, nothing changed)")
         return 0
     wait_until(lambda: not service_loaded(uid), 5)  # bootout is asynchronous
@@ -808,6 +887,7 @@ def install(port, roots, dry):
     if not wait_until(lambda: probe(port), 10):
         print(f"The board did not answer on http://127.0.0.1:{port}/ within 10 s. See {log}", file=sys.stderr)
         return 1
+    print(telegram_line())
     print(f"Board: http://127.0.0.1:{port}/")
     return 0
 

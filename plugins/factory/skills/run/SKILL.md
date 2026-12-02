@@ -137,6 +137,7 @@ One approval, one SHA. The person sees four short things: intent, requirements, 
 - `references/review-policy.md`, `references/ux-checks.md`, `references/slop-checks.md`: Important versus Nit; per-screen UX checks and the AI slop list (the verifier agents carry a copy).
 - `references/approval-brief.md`: the plain-language approve.md for plannotator.
 - `references/research.md`: why each rule exists, with sources. Read before changing a rule.
+- `references/telegram.md`: optional Telegram notices and answers (`factory-telegram.py`), off by default.
 - `references/board.md`: where things stand. The `factory-status` mod shows a status line and a pane in the session; `factory-board.py install` runs a local board across projects with a "needs you" column.
 
 ## Scripts
@@ -148,4 +149,5 @@ Run from `<repo>/.factory/`, where the SessionStart hook keeps them equal to the
   Flags are documented in its header.
 - `factory-status.py --json [--roots DIR ...]` or `--repo DIR --line`: reads plans, progress logs, state files and open PRs; stores nothing. The board reads the ledger ref first (open items by kind, decisions, verification) and falls back to the `QUESTION`, `ANSWERED`, `DECIDED`, `VERIFY` and `ERROR` log lines of older runs (references/board.md).
 - `factory-board.py serve|install|uninstall [--dry-run]`: the local read-only board on 127.0.0.1, with a macOS notification when something needs you.
+- `factory-telegram.py setup|pair|test|notify|ask|poll|serve|inbox`: optional Telegram channel, a no-op without a token and pairing (references/telegram.md).
 - `migrate-name.py <repo> | --home`: one-shot rename of a pre-0.3.0 repo or home folder; commits nothing.
