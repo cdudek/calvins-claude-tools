@@ -541,6 +541,118 @@ def filled(v):
     return isinstance(v, str) and bool(v.strip())
 
 
+# ---- fixes.md: the fix tasks the run adds itself, never a change to plan.md ----
+FIX_MS_ID = r"M\d+[a-z]?(?:-fix)?"
+FIX_BLOCK = re.compile(r"^```json fixes[ \t]*\n(.*?)^```", re.S | re.M)
+
+
+def read_fixes(text):
+    """The json block of a fixes.md: {"milestones": [follow-up milestones], "tasks": [F tasks]}."""
+    m = FIX_BLOCK.search(text or "")
+    if not m:
+        raise ValueError("fixes.md has no json fixes block")
+    d = json.loads(m.group(1))
+    if not isinstance(d, dict):
+        raise ValueError("the json fixes block must be an object")
+    return d
+
+
+def _plan_covers(plan):
+    return {r for m in plan.get("milestones", []) if isinstance(m, dict) for r in (m.get("covers") or [])} | \
+        {r for m in plan.get("milestones", []) if isinstance(m, dict) for t in (m.get("tasks") or []) if isinstance(t, dict) for r in (t.get("covers") or [])}
+
+
+def fixes_errs(plan, text):
+    """What fixes.md may hold: fix tasks `F<n>` (unique) in a plan milestone or in a follow-up milestone `M<x>-fix` it defines, covering only requirements the owner's plan already covers, owning no protected path,
+    each with `item` (or `items`), `why`, a `check`, and the usual task keys. It never changes plan.md: it adds, never edits or removes."""
+    try:
+        d = read_fixes(text)
+    except ValueError as e:
+        return [f"fixes.md: {e}"]
+    errs, known = [], _plan_covers(plan)
+    plan_ids = [m.get("id") for m in plan.get("milestones", []) if isinstance(m, dict)]
+    ms, tasks = d.get("milestones", []), d.get("tasks", [])
+    if not isinstance(ms, list) or not isinstance(tasks, list):
+        return ["fixes.md: milestones and tasks must be lists"]
+    fix_ms = []
+    for m in ms:
+        mid = m.get("id") if isinstance(m, dict) else None
+        if not (isinstance(mid, str) and re.fullmatch(r"M\d+[a-z]?-fix", mid)) or mid in plan_ids or mid in fix_ms:
+            errs.append(f"fixes.md milestone {mid!r} must be a new id like M3-fix")
+            continue
+        fix_ms.append(mid)
+        if m.get("decision4") not in LEVELS:
+            errs.append(f"fixes.md {mid} decision4 must be one of {', '.join(LEVELS)}")
+        else:
+            errs += decision4_errs(m, mid)
+    seen = set()
+    for t in tasks:
+        if not isinstance(t, dict):
+            errs.append("fixes.md: a task must be an object")
+            continue
+        tid = str(t.get("id", ""))
+        at = f"fixes.md {tid or '?'}"
+        if not re.fullmatch(r"F\d+", tid) or tid in seen:
+            errs.append(f"{at}: the id must be F<n> and unique across the run")
+        seen.add(tid)
+        if t.get("M") not in plan_ids + fix_ms:
+            errs.append(f"{at}: M {t.get('M')!r} is not a milestone of the plan or a follow-up milestone this file defines")
+        cov = t.get("covers")
+        if not (is_strs(cov) and cov):
+            errs.append(f"{at}: covers must list the requirements it fixes")
+        else:
+            errs += [f"{at}: covers {r}, which the owner's approved plan does not cover: a fix adds no requirement" for r in cov if r not in known]
+        files, allow = t.get("files"), t.get("allowTestEdits", [])
+        if not (is_strs(files) and files):
+            errs.append(f"{at}: files must list the paths it owns")
+        if not is_strs(allow):
+            errs.append(f"{at}: allowTestEdits must be a list of strings")
+            allow = []
+        errs += [f"{at}: owns the protected path {f}: it is never self-approved, open an item for the owner" for f in (files if is_strs(files) else []) + allow if hits_protected(f, plan)]
+        items = t.get("items") if t.get("items") is not None else [t.get("item")]
+        if not (is_strs(items) and items and all(x.strip() for x in items)):
+            errs.append(f"{at}: item (or items) must name the ledger item or decided id it fixes")
+        for k in ("why", "check"):
+            if not filled(t.get(k)):
+                errs.append(f"{at}: {k} must be a non-empty string")
+        if t.get("effort", "medium") not in ("low", "medium", "high"):
+            errs.append(f"{at}: effort must be low, medium or high")
+        if t.get("model", "sonnet") not in ("haiku", "sonnet", "opus"):
+            errs.append(f"{at}: model must be haiku, sonnet or opus")
+        if not is_strs(t.get("needs", [])):
+            errs.append(f"{at}: needs must be a list of task ids")
+        errs += test_changes_errs(t, at)
+        tc = t.get("testChanges", []) if isinstance(t.get("testChanges", []), list) else []
+        for e in tc:
+            if isinstance(e, dict) and not (str(e.get("why", "")).startswith("DECIDED") and e.get("req") in (cov if is_strs(cov) else [])):
+                errs.append(f"{at}: a testChanges entry needs a `req` in covers and a `why` starting with DECIDED")
+        errs += [f"{at}: allowTestEdits path {a} needs a testChanges entry for its file" for a in allow if not any(isinstance(e, dict) and e.get("file") == a for e in tc)]
+    for m in fix_ms:
+        if not any(t.get("M") == m for t in tasks if isinstance(t, dict)):
+            errs.append(f"fixes.md follow-up milestone {m} has no task")
+    return errs
+
+
+def merge_fixes(plan, text):
+    """The plan with its fix tasks appended (a copy; `fix: true` marks what the run added). Follow-up milestones come after the plan's, their `covers` the union of their tasks'. Raises ValueError when fixes_errs fails."""
+    errs = fixes_errs(plan, text)
+    if errs:
+        raise ValueError("; ".join(errs))
+    d, p = read_fixes(text), copy.deepcopy(plan)
+    for m in d.get("milestones", []):
+        p["milestones"].append({"layer": "rest", "verifier": {}, **{k: v for k, v in m.items() if k != "tasks"}, "tasks": [], "fix": True})
+    byid = {m["id"]: m for m in p["milestones"]}
+    for t in d.get("tasks", []):
+        task = {k: v for k, v in t.items() if k != "M"}
+        task["fix"] = True
+        task.setdefault("needs", [])
+        m = byid[t["M"]]
+        m.setdefault("tasks", []).append(task)
+        if m.get("fix"):
+            m["covers"] = sorted(set(m.get("covers", [])) | set(t["covers"]))
+    return p
+
+
 TEST_DIR = re.compile(r"(tests?|__tests__|e2e)/")
 TEST_FILE = re.compile(r"[^/]*\.(test|spec)\.[^/]*")
 MS_ID, TASK_ID = r"M\d+[a-z]?", r"T\d+"
@@ -1164,8 +1276,16 @@ def main():
         if flag not in vals and flag in args and args.index(flag) == len(args) - 2:
             args, vals[flag] = args[:-2], args[-1]
     approved, owner = vals.get("--approved"), vals.get("--owner")
+    if len(args) == 3 and args[1] == "--fixes":  # check-plan.py <plan.md> --fixes <fixes.md>
+        errs = fixes_errs(load(args[0]), open(args[2], encoding="utf-8").read())
+        for e in errs:
+            print(f"PLAN FAIL {e}")
+            print("NEXT: FIX change fixes.md as the line above says (plan.md is never edited), then run the same command again")
+        if not errs:
+            print(f"FIXES OK {len(read_fixes(open(args[2], encoding='utf-8').read()).get('tasks', []))} tasks")
+        return 1 if errs else 0
     if len(args) != 1 or (owner and not approved):
-        print("usage: check-plan.py <plan.md> [--all] [--approved <sha> [--owner <sha>]]", file=sys.stderr)
+        print("usage: check-plan.py <plan.md> [--all] [--approved <sha> [--owner <sha>]] | <plan.md> --fixes <fixes.md>", file=sys.stderr)
         print("NEXT: FIX run check-plan.py with the plan path and, for a decided revision, --approved <revision> --owner <owner sha>", file=sys.stderr)
         return 2
     errs, nm, nt, notes = validate(args[0], approved, every, owner)

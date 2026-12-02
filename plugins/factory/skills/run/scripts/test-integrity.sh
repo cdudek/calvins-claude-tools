@@ -107,6 +107,10 @@ for g in (p.get("protected") if isinstance(p.get("protected"), list) else []): p
 for k, v in (p.get("baselines") if isinstance(p.get("baselines"), dict) else {}).items(): print("BASELINE\t" + str(k) + "\t" + str(v))
 print("BASE\t" + str(p.get("base", ""))); print("INTEG\t" + str(p.get("integration", ""))); print("SLUG\t" + str(p.get("change", "")))
 if ms and mss and mss[-1].get("id") == ms: print("LAST\t1")
+fx = os.path.join(os.path.dirname(os.path.join(top, rel)), "fixes.md")  # the own fix tasks of the run (check-plan.py --fixes): their files and tests count like a plan task; a follow-up milestone never takes over LAST
+if os.path.isfile(fx):
+    try: mss = cpm.merge_fixes(p, open(fx, encoding="utf-8").read()).get("milestones", [])
+    except ValueError as e: print("OWNERR\tfixes.md: " + str(e))
 sel = None
 if task: sel = [t for m in mss for t in m.get("tasks", []) if t.get("id") == task]
 elif ms: sel = [t for m in mss for t in m.get("tasks", []) if m.get("id") == ms or t.get("id") in carried]
@@ -402,7 +406,7 @@ while IFS=$'\t' read -r status path _; do
       # one path segment only (a case `*` also matches `/`): kickoff-a/plan.md or handover-x/delta.md fall through to the checks below, the plan, delta and spec rules among them
       "changes/$slug/kickoff-"*.md|"changes/$slug/handover-"*.md) case "${path#changes/$slug/}" in */*) ;; *) continue ;; esac ;;
       # `done` and `items --md` write these two in the checkout they run from, exactly these names
-      "changes/$slug/decisions.md"|"changes/$slug/decision-sheet.md") continue ;;
+      "changes/$slug/decisions.md"|"changes/$slug/decision-sheet.md"|"changes/$slug/fixes.md") continue ;;
       "changes/$slug/delta.md") delta_addenda_ok "$path" && continue ;;
       specs/adr/*) ;;
       specs/*) [ "$last" -eq 1 ] && spec_patch_ok "$path" && continue ;;

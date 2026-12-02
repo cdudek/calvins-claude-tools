@@ -1343,7 +1343,7 @@ def test_a_parked_run_with_undelivered_requirements_opens_a_spec_item_and_closes
     repo, sha = milestone_repo(tmp_path)
     pw(repo, sha, "open", "--kind", "credential", "--cmd", "test -f .cred", "--what", "no credential")  # holds back every task
     code, out = pw(repo, sha, "done")
-    assert code == 0 and "DELTA WITHHOLD" in out and "DECIDED 1 (decided-1, spec-2): the delta is not applied to specs/" in out and "DECISION" not in out and "DONE PARKED 1 open (0 decisions" in out, out  # the run applies the delta itself: never an owner question
+    assert code == 0 and "DELTA WITHHOLD" in out and "DECIDED 1 decisions taken, see changes/" in out and "DECISION" not in out and "DONE PARKED 1 open (0 decisions" in out, out  # the run applies the delta itself: never an owner question
     assert "spec-3" not in pw(repo, sha, "done")[1]  # opened and decided once
     (repo / ".cred").write_text("x")
     assert pw(repo, sha, "resolve", "credential-1")[0] == 0
@@ -2319,7 +2319,7 @@ def test_done_takes_the_recommended_option_records_it_and_writes_the_decision_lo
     log = (repo / "changes" / SLUG / "decisions.md").read_text()
     assert "where does the event go?" in log and "**Taken:** move it (recommended)" in log and "**Options:** a) keep it | b) move it (recommended)" in log and "**Reverse:**" in log and "**Why:**" in log
     assert "DECISION 1" not in out and "RELEASE owner-action-2" in pw(repo, sha, "items", "--sheet")[1]  # the owner list keeps only the closed-list question
-    assert "DECIDED 1 (decided-1, requirement-1)" in pw(repo, sha, "items", "--sheet")[1]
+    assert "DECIDED 1 decisions taken, see changes/" in pw(repo, sha, "items", "--sheet")[1]  # one summary line, never a question
 
 
 def test_a_spent_fix_budget_or_a_latent_point_becomes_a_follow_up_in_a_later_milestone(tmp_path):
@@ -2367,7 +2367,7 @@ def test_the_sheet_as_markdown_has_tokens_for_every_answer_and_the_answers_are_r
     md = out.read_text()
     assert code == 0 and f"SHEET {out}" in text
     assert "### D1: needs src/x.ts outside mayTouch" in md and "**D1-a** approve the files in a plan revision" in md and "**D1-b** drop the clause" in md
-    assert "### K1: snapshot or release?" in md and "**K1-keep**" in md and "**K1-change**" in md and "Reverse:" in md
+    assert "K1" not in md and "snapshot or release?" not in md and "1 decisions taken, see changes/" in md  # decided items are one summary line, never asked
     fx = Path(__file__).parent / "fixtures"
     code, text = pw(repo, sha, "answers", "--answers-json", str(fx / "plannotator-annotated.json"))
     recs = ledger_recs(repo)
@@ -2387,3 +2387,54 @@ def test_an_approved_sheet_accepts_the_recommended_options_and_the_dialog_answer
     assert pw(repo, sha, "answers", "--choose", "D1=b")[0] == 0 and ledger_recs(repo)[-2]["option"] == "b two"
     code, text = pw(repo, sha, "answers", "--choose", "D9=a")
     assert code == 1 and "D9 is not on the sheet" in text
+
+
+# ---- fixes.md: the run's own fix tasks, plan.md untouched ----
+FIXES = ("# Fixes\n\nRun-added.\n\n```json fixes\n"
+         + json.dumps({"milestones": [], "tasks": [{"id": "F1", "M": "M1", "covers": ["req-1"], "files": ["src/fix.ts"], "check": "true", "item": "requirement-9", "why": "the digest line is missing"}]})
+         + "\n```\n")
+
+
+def test_fixes_md_tasks_run_like_plan_tasks_and_plan_md_is_untouched(tmp_path):
+    repo, sha = milestone_repo(tmp_path, two_ms_plan())
+    (repo / "changes" / SLUG / "fixes.md").write_text(FIXES)
+    before = (repo / P).read_text()
+    code, out = pw(repo, sha, "runnable")
+    assert code == 0 and "RUNNABLE M1 F1" in out, out
+    assert (repo / P).read_text() == before
+    (repo / "changes" / SLUG / "fixes.md").write_text(FIXES.replace('"req-1"', '"req-7"'))  # a fix adds no requirement
+    code, out = pw(repo, sha, "runnable")
+    assert code != 0 and "fixes.md is not valid" in out and "req-7" in out, out
+
+
+def test_a_decision_that_adds_a_fix_task_points_at_fixes_md_never_at_the_owner(tmp_path):
+    repo, sha = milestone_repo(tmp_path, two_ms_plan())
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--options", "add a task for it (recommended)|drop it", "--what", "the digest line is missing")
+    code, out = pw(repo, sha, "done")
+    assert "NEXT: FIX append an F<n> task for requirement-1" in out and "fixes.md" in out and "DECISION" not in out, out
+    (repo / "changes" / SLUG / "fixes.md").write_text(FIXES.replace("requirement-9", "requirement-1"))
+    assert "append an F<n> task" not in pw(repo, sha, "done")[1]
+    assert "**Fix task:** F1 in M1" in (repo / "changes" / SLUG / "decisions.md").read_text()
+
+
+def test_the_sheet_holds_owner_questions_only_and_opens_nothing_without_one(tmp_path):
+    repo, sha = milestone_repo(tmp_path, two_ms_plan())
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--options", "keep it|move it (recommended)", "--what", "where does the event go?")
+    pw(repo, sha, "done")
+    out = repo / "sheet.md"
+    code, text = pw(repo, sha, "items", "--md", "--out", str(out))
+    assert code == 0 and "SHEET none" in text and not out.exists(), text
+    sheet = pw(repo, sha, "items", "--sheet")[1]
+    assert "decisions taken, see changes/" in sheet and "taken: " not in sheet
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-2", "--options", "a one|b two", "--what", "accept the High risk")
+    code, text = pw(repo, sha, "items", "--md", "--out", str(out))
+    md = out.read_text()
+    assert f"SHEET {out}" in text and "### D1: accept the High risk" in md and "K1-keep" not in md and "where does the event go?" not in md and "decisions taken, see changes/" in md
+
+
+def test_a_spent_budget_with_only_owner_decides_is_a_follow_up_not_an_owner_question(tmp_path, monkeypatch):
+    repo, sha = milestone_repo(tmp_path, two_ms_plan())
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--options", "Owner decides", "--what", "req-1 fails verification after 5 gap rounds")
+    assert klass(repo, sha, monkeypatch, "requirement-1") == "park"
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-2", "--options", "Owner decides", "--what", "what should the label say?")
+    assert klass(repo, sha, monkeypatch, "requirement-2") == "owner"
