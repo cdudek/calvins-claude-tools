@@ -393,3 +393,93 @@ def test_install_probe_never_answers_exits_nonzero_with_log_path(tmp_path, monke
     rc = fb.install(8765, None, False)
     cap = capsys.readouterr()
     assert rc == 1 and "board.log" in cap.err and "Board:" not in cap.out
+
+
+# ---- telegram supervisor (offline: fake child, fake clock) ----------------------------------------------------------
+
+class FakeProc:
+    def __init__(self):
+        self.rc, self.terminated = None, False
+
+    def poll(self):
+        return self.rc
+
+    def terminate(self):
+        self.terminated, self.rc = True, -15
+
+
+def make_sup(on=True):
+    t = {"now": 1000.0, "on": on, "spawned": []}
+
+    def spawn():
+        t["spawned"].append(FakeProc())
+        return t["spawned"][-1]
+    return fb.TelegramSupervisor(spawn=spawn, is_on=lambda: t["on"], clock=lambda: t["now"]), t
+
+
+def test_telegram_off_starts_nothing():
+    sup, t = make_sup(on=False)
+    sup.tick()
+    assert t["spawned"] == [] and fb.TG_ON is False
+
+
+def test_telegram_on_starts_one_child_once():
+    sup, t = make_sup()
+    sup.tick(); sup.tick()
+    assert len(t["spawned"]) == 1 and fb.TG_ON is True
+
+
+def test_telegram_crash_restarts_with_doubling_backoff():
+    sup, t = make_sup()
+    sup.tick()
+    t["spawned"][-1].rc = 1
+    sup.tick()
+    assert len(t["spawned"]) == 1          # inside the first backoff (5 s)
+    t["now"] += 5; sup.tick()
+    assert len(t["spawned"]) == 2
+    t["spawned"][-1].rc = 1
+    sup.tick()
+    t["now"] += 9; sup.tick()
+    assert len(t["spawned"]) == 2          # second backoff is 10 s
+    t["now"] += 1; sup.tick()
+    assert len(t["spawned"]) == 3
+
+
+def test_telegram_exit_zero_retries_after_60s():
+    sup, t = make_sup()
+    sup.tick()
+    t["spawned"][-1].rc = 0
+    sup.tick()
+    t["now"] += 59; sup.tick()
+    assert len(t["spawned"]) == 1
+    t["now"] += 1; sup.tick()
+    assert len(t["spawned"]) == 2
+
+
+def test_telegram_turned_off_stops_child():
+    sup, t = make_sup()
+    sup.tick()
+    t["on"] = False; sup.tick()
+    assert t["spawned"][0].terminated and fb.TG_ON is False
+
+
+def test_telegram_off_reason_follows_token_and_pairing(tmp_path, monkeypatch):
+    for v in ("TELEGRAM_API_TOKEN", "TELEGRAM_BOT_TOKEN", "FACTORY_TELEGRAM_TOKEN_VAR"):
+        monkeypatch.delenv(v, raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path))  # no `security`: Keychain lookup finds nothing
+    assert fb.telegram_off_reason() == "no bot token"
+    monkeypatch.setenv("TELEGRAM_API_TOKEN", "dummy")
+    assert fb.telegram_off_reason() == "not paired"
+    assert fb.telegram_off_reason(use_env=False) == "no bot token in the Keychain"  # a service has no rc variables
+    (tmp_path / "factory").mkdir()
+    (tmp_path / "factory" / "telegram.json").write_text('{"chat_id": 1}')
+    assert fb.telegram_off_reason() is None
+
+
+def test_a_waiting_run_shows_its_reason_and_since():
+    run = {"state": "running", "lastActivity": None, "lastEndState": "WAITING", "waiting": {"what": "wait-1 (until M2)", "since": "2026-11-28T09:44:00Z"}, "worktree": None, "logLines": []}
+    page = fb.render_project(data(card("2026-11-24-v1", "building", stage="building", run=run, milestones=[ms("M1", "pending", tasks=[task("T1")])])), "app", "2026-11-24-v1")
+    assert "<b>Last end state</b> WAITING" in page and "<b>Waiting for</b> wait-1 (until M2)" in page and "<b>Since</b>" in page and "28 Nov" in page.split("<b>Since</b>")[1][:80]
+    idle = fb.render_project(data(card("2026-11-24-v1", "building", stage="building", milestones=[ms("M1", "pending", tasks=[task("T1")])])), "app", "2026-11-24-v1")
+    assert "Waiting for" not in idle

@@ -17,6 +17,10 @@ The review policy, which says what counts as Important and what you must not rep
 
 **Scope.** On a milestone that is not the last, check only that milestone's `covers`, its observable result (the plan's Result and Validation) and the scenarios whose `covers` name those requirements. A requirement that a later milestone covers is never a FAIL here; list it as `deferred to <M>`. Full delta acceptance, every requirement and every scenario, happens only on the last milestone or the release candidate.
 
+**Narrowed round (a gap round).** When the brief says `narrowed to <rows>`, check only those rows (the rows that failed, the rows the round's files touch and two neighbours), put `Scope: narrowed` on its own line in the report and list only those rows; `verify` carries the other rows over from their earlier PASS. Never leave a listed row out. At milestone close and on the final candidate the brief names no rows: check every row in scope, no `Scope` line.
+
+**Sweep requirements.** A requirement that holds across many elements (contrast, focus order, target size, a revocation path, a guest pool) is checked as a sweep: enumerate every instance in this one round (scan every selector, route or pool), mark the row FAIL when any instance fails, and list each failing instance on its own line under the row as `- instance: <what> <measured value>`. `verify` hands the whole list to the first gap round; finding one instance per round was the slowest loop of the 0.21 runs.
+
 1. Read the delta. For each requirement in scope, write one counterexample: the input most likely to break it. Do this before reading the diff.
 2. Check out the candidate commit (read-only). Start the app (normal entry point, its own port and test data) only when a scenario needs the running app; otherwise prefer the tests and scenario probes that need no server.
 3. Run each counterexample.

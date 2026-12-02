@@ -10,7 +10,7 @@ Needs python3 and git; `gh` is optional (without it `prs` is empty and a waiting
      "outcomes": [{"id", "text"}], "requirementCount", "milestones": [{"id", "title", "layer", "risky", "requirements", "branch", "state", "tasks": [{"id", "state", "title", "model", "effort"}],
      "gapRound", "gapRounds", "verifier": {"result", "sha", "reqs"}, "security": {"result", "sha", "round"} | null}], "current": {...} | null, "needs": need | null, "needsAll": [need],
      "questions": [{"id", "milestone", "text", "source", "open", "at"}], "failures": [{"milestone", "text", "sha", "at", "kind", "reqs"}],
-     "run": {"state", "lastActivity", "lastEndState", "worktree", "logLines"}, "prs": [{"number", "url", "title", "state"}]}]}]}
+     "run": {"state", "lastActivity", "lastEndState" (WAITING while the run waits for a producer), "waiting": {"what", "since"} | null, "worktree", "logLines"}, "prs": [{"number", "url", "title", "state"}]}]}]}
   need = {"kind", "text", "cmd", "where", "since", "milestone"}. Full contract: references/board.md.
   column: needs-you | building | ready | backlog | done. stage: intent | plan | ready | building | done. need kind: approve-plan | blocked | parked | carried | hold-review | gallery | release-pr | question.
   milestone state: pending | building | incomplete | blocked | hold | merged | shipped. task state: pending | building | done | failed. pr state: open | draft. Unknown values are null, never invented.
@@ -688,6 +688,9 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
     if lrecs:  # the ledger knows the end: a release merge or final handoff is SHIPPED, open items with nothing building is PARKED
         shipped_l = any((r["t"] == "merged" and r.get("kind") == "release") or (r["t"] == "handoff" and r.get("final")) for r in lrecs)
         end_state = "SHIPPED" if shipped_l and not litems else "PARKED" if litems and not any_active else end_state
+    wait = next((r for r in reversed(lrecs or []) if r["t"] in ("wait", "waitend")), None)  # a run waiting for a producer is neither parked nor stopped: WAITING, with the reason and since when
+    waiting = {"what": wait.get("what"), "since": wait.get("ts")} if wait and wait["t"] == "wait" else None
+    end_state = "WAITING" if waiting else end_state
     plain = [re.sub(r"^[-*]\s+", "", re.sub(r"[*_`]", "", ln).strip()) for ln in log.splitlines()]
     seen_ll, lines = set(), []
     for ln in plain:
@@ -695,7 +698,7 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
             seen_ll.add(ln)
             lines.append(ln[:300])
     card["run"] = {"state": "running" if any_active else "stopped" if card["approved"] and card["column"] != "done" and any(s != "pending" for s in states) else "idle",
-                   "lastActivity": max(acts) if acts else None, "lastEndState": end_state, "worktree": rel, "logLines": lines[-12:]}
+                   "lastActivity": max(acts) if acts else None, "lastEndState": end_state, "waiting": waiting, "worktree": rel, "logLines": lines[-12:]}
     card["stage"] = "done" if card["column"] == "done" else "plan" if not card["approved"] else "building" if (card["column"] == "building" or any(s != "pending" for s in states)) else "ready"
     if card["column"] in ("building", "needs-you") and cur is not None:
         card["current"] = _current(cur, rows, mss)
