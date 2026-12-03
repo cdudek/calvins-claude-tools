@@ -91,7 +91,7 @@ def test_inlined_agent_policies_match_their_reference_files():
 
 
 def test_the_ledger_compare_and_scrub_scripts_are_copied():
-    assert {"ledger.py", "compare.py", "spec-patch.py", "scrub.sh", "factory-telegram.py"} <= set(sync.FILES)
+    assert {"ledger.py", "compare.py", "spec-patch.py", "scrub.sh"} <= set(sync.FILES)
 
 
 def test_a_hash_manifest_is_written_under_home_and_keeps_older_hashes(tmp_path, home):

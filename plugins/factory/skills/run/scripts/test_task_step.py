@@ -1345,7 +1345,7 @@ def test_a_parked_run_with_undelivered_requirements_opens_a_spec_item_and_closes
     repo, sha = milestone_repo(tmp_path)
     pw(repo, sha, "open", "--kind", "credential", "--cmd", "test -f .cred", "--what", "no credential")  # holds back every task
     code, out = pw(repo, sha, "done")
-    assert code == 0 and "DELTA WITHHOLD" in out and "DECIDED 1 decisions taken, see changes/" in out and "DECISION" not in out and "DONE PARKED 1 open (0 decisions" in out, out  # the run applies the delta itself: never an owner question
+    assert code == 0 and "DELTA WITHHOLD" in out and "DECIDED 1 decisions taken, see changes/" in out and "DECISION 1 (credential-1): .cred is missing in ." in out and "DONE PARKED 1 open (1 decisions" in out and "spec-" not in out.split("DECISION 1")[1].split("DECIDED")[0], out  # the artifact is the one question; the delta is applied by the run, never asked
     assert "spec-3" not in pw(repo, sha, "done")[1]  # opened and decided once
     (repo / ".cred").write_text("x")
     assert pw(repo, sha, "resolve", "credential-1")[0] == 0
@@ -1699,7 +1699,7 @@ def test_done_resolves_a_credential_item_whose_stored_preflight_command_now_pass
     repo, sha = milestone_repo(tmp_path)
     pw(repo, sha, "open", "--kind", "credential", "--cmd", "test -f cred.flag", "--what", "the credential is missing")
     out = pw(repo, sha, "done")[1]
-    assert "DONE PARKED 1 open" in out and "RUNNABLE" not in out and "credential-1:2" in out and "ARTIFACT credential-1" in out, out  # a file check is an artifact line; the delta item was decided
+    assert "DONE PARKED 1 open" in out and "RUNNABLE" not in out and "credential-1:2" in out and "DECISION 1 (credential-1): cred.flag is missing in ." in out, out  # a file check is a numbered question; the delta item was decided
     (repo / "cred.flag").write_text("x")
     out = pw(repo, sha, "done")[1]
     assert "DONE CONTINUE 2 runnable" in out and "credential-1" not in out, out
@@ -1762,6 +1762,7 @@ def test_done_does_not_park_while_an_unbuilt_task_waits_on_nothing_it_names_it_i
     pw(repo, sha, "open", "--kind", "owner-action", "--what", "approve the seed posts")
     code, out = pw(repo, sha, "done")
     assert code == 0 and "DONE PARKED" in out and "RELEASE owner-action-1" in out and "DECISION" not in out, out
+    assert out.rstrip().splitlines()[-2] == f"CONTINUE to continue: /factory:run {SLUG}" or f"CONTINUE to continue: /factory:run {SLUG}\n" in out and "your answers" not in out, out  # no question on the sheet: no answers slot
     assert any(r["t"] == "fault" and "no mechanical step is left, yet task M2 T3 is class wait on T99" in r["what"] for r in ledger_recs(repo))  # a factory fault, never an owner question
 
 
@@ -2440,3 +2441,70 @@ def test_a_spent_budget_with_only_owner_decides_is_a_follow_up_not_an_owner_ques
     assert klass(repo, sha, monkeypatch, "requirement-1") == "park"
     pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-2", "--options", "Owner decides", "--what", "what should the label say?")
     assert klass(repo, sha, monkeypatch, "requirement-2") == "owner"
+
+
+# ---- a missing artifact is a question the owner can answer ----
+
+def packs_repo(tmp_path, files):
+    packs = tmp_path / "kit-packs"
+    packs.mkdir()
+    for f in files:
+        (packs / f).write_text("x")
+    cmd = f"for p in ui tokens; do test -f {packs}/acme-$p-0.13.0.tgz || exit 1; done; echo ok"
+    plan = json.loads(json.dumps(PLAN))
+    plan["preflight"] = [cmd]
+    repo, sha = milestone_repo(tmp_path, plan)
+    pw(repo, sha, "preflight")
+    return repo, sha, packs, cmd
+
+
+def test_a_missing_file_check_is_expanded_and_near_files_are_found_newest_first(tmp_path):
+    packs = tmp_path / "kit-packs"
+    packs.mkdir()
+    for f in ("acme-ui-0.12.2.tgz", "acme-ui-0.13.0-dec.3.tgz", "acme-ui-0.13.0-main.abc1234.tgz", "acme-ui-0.11.0.tgz", "acme-other-0.13.1.tgz"):
+        (packs / f).write_text("x")
+    cmd = f"for p in ui tokens; do test -f {packs}/acme-$p-0.13.0.tgz || exit 1; done"
+    assert TS.art_paths(cmd) == [f"{packs}/acme-ui-0.13.0.tgz", f"{packs}/acme-tokens-0.13.0.tgz"]
+    assert TS.near_matches(f"{packs}/acme-ui-0.13.0.tgz") == ["acme-ui-0.13.0-main.abc1234.tgz", "acme-ui-0.13.0-dec.3.tgz", "acme-ui-0.12.2.tgz", "acme-ui-0.11.0.tgz"]
+    assert TS.near_matches(f"{packs}/acme-tokens-0.13.0.tgz") == []
+
+
+def test_a_missing_artifact_is_a_numbered_decision_with_plain_words_tasks_and_a_repoint_first(tmp_path):
+    repo, sha, packs, cmd = packs_repo(tmp_path, ["acme-ui-0.12.2.tgz", "acme-ui-0.13.0-dec.3.tgz"])
+    code, out = pw(repo, sha, "preflight")
+    assert "NEAR acme-ui-0.13.0.tgz is missing; the folder has acme-ui-0.13.0-dec.3.tgz, acme-ui-0.12.2.tgz" in out, out
+    out = pw(repo, sha, "done")[1]
+    dec = next(ln for ln in out.splitlines() if ln.startswith("DECISION 1"))
+    assert "acme-ui-0.13.0.tgz, acme-tokens-0.13.0.tgz are missing in" in dec and "for p in" not in dec and "ARTIFACT" not in out, out
+    assert "holds back 2 tasks (T1, T2)" in dec and "a) Re-point to what exists: use acme-ui-0.12.2.tgz for acme-ui-0.13.0.tgz" in dec, dec
+    assert "b) Provide it: release the producer and put acme-ui-0.13.0.tgz, acme-tokens-0.13.0.tgz in" in dec and "c) Drop 2 tasks (T1, T2) from this release" in dec, dec
+    assert out.rstrip().splitlines()[-2].endswith("<your answers, e.g. 1a 3b>") and "CONTINUE to continue: /factory:run" in out, out
+    md = pw(repo, sha, "items", "--md")[1]
+    assert "SHEET " in md and f"`{cmd}`" in (repo / "changes" / SLUG / "decision-sheet.md").read_text()  # the shell check is only in the sheet's detail
+
+
+def test_without_a_near_file_the_artifact_question_has_only_provide_and_drop(tmp_path):
+    repo, sha, packs, _ = packs_repo(tmp_path, [])
+    pw(repo, sha, "preflight")
+    dec = next(ln for ln in pw(repo, sha, "done")[1].splitlines() if ln.startswith("DECISION 1"))
+    assert "Re-point" not in dec and "a) Provide it:" in dec and "b) Drop 2 tasks (T1, T2)" in dec, dec
+
+
+def test_answering_the_artifact_question_with_drop_drops_the_tasks_it_held_back(tmp_path):
+    repo, sha, packs, _ = packs_repo(tmp_path, [])
+    pw(repo, sha, "preflight")
+    pw(repo, sha, "done")
+    code, out = pw(repo, sha, "answers", "--choose", "D1=b")
+    assert code == 0 and "ANSWERS OK" in out, out
+    recs = ledger_recs(repo)
+    assert {r["T"] for r in recs if r["t"] == "dropped"} == {"T1", "T2"}
+    assert any(r["t"] == "resolve" and r["id"] == "credential-1" for r in recs) and any(r["t"] == "answer" and r["item"] == "credential-1" and r["option"].startswith("Drop ") for r in recs)
+    assert "RUNNABLE none" in pw(repo, sha, "runnable")[1]
+
+
+def test_an_unchanged_park_shows_a_file_that_appeared_since(tmp_path):
+    repo, sha, packs, _ = packs_repo(tmp_path, [])
+    pw(repo, sha, "preflight")
+    assert "DECISION 1" in (first := pw(repo, sha, "done")[1]) and "Re-point" not in first
+    (packs / "acme-ui-0.12.2.tgz").write_text("x")
+    assert "a) Re-point to what exists: use acme-ui-0.12.2.tgz for acme-ui-0.13.0.tgz" in pw(repo, sha, "done")[1]
