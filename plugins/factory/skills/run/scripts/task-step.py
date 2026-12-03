@@ -2083,6 +2083,9 @@ def evidence_for(c, recs, item, o):
         cmd = item.get("cmd")
         if cmd and run_full(cmd, c.repo)[0]:
             return f"`{cmd}` passes now", None
+        current = {e if isinstance(e, str) else e.get("cmd") for e in c.plan.get("preflight", [])}
+        if cmd and item.get("neededBy") and cmd not in current:  # a preflight item whose check the approved plan replaced (e.g. re-pointed to the version that exists) can never pass: the new entry is checked instead
+            return f"preflight entry replaced in the owner-approved plan {c.approved}", None
         return None, "the neededBy preflight command still fails (or the item names none)"
     if kind == "paid":
         return ("the approved plan's spend is release-pr", None) if c.plan.get("spend") == "release-pr" else (None, "spend is still not raised in the approved plan")
