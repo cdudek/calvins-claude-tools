@@ -818,9 +818,9 @@ def test_missing_plan_names_the_branch_and_worktree_that_hold_it(tmp_path):
 def test_the_parked_clause_names_the_end_of_goal_review_and_its_recorded_answers(tmp_path):
     code, out, _ = run(tmp_path / "a b", "M2", plan_text([M1, M2_RISKY, M3_OPEN]))
     goal = goal_of(out)
-    assert code == 0 and "end-of-goal review was shown and answered" in goal
+    assert code == 0 and "every DECISION was shown in AskUserQuestion dialogs and answered" in goal
     k = run(tmp_path / "k", "M2", risky_text())[2].read_text()  # the detail lives in the kickoff
-    assert "Plannotator when it is installed, else AskUserQuestion dialogs" in k and "recorded with `task-step.py answers`, or the owner left it unanswered" in k and "DECIDED" in k and "<your answers, e.g. 1a 3b>" in k
+    assert "shown in AskUserQuestion dialogs in this session and the answers recorded with `task-step.py answers --choose`" in k and "Plannotator" not in k.split("The end of the goal")[1].split("\n")[0] and "DECIDED" in k and "<your answers, e.g. 1a 3b>" in k
 
 
 def test_kickoff_names_each_tasks_module_and_points_the_verifier_at_the_design_note(tmp_path):

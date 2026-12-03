@@ -1345,7 +1345,7 @@ def test_a_parked_run_with_undelivered_requirements_opens_a_spec_item_and_closes
     repo, sha = milestone_repo(tmp_path)
     pw(repo, sha, "open", "--kind", "credential", "--cmd", "test -f .cred", "--what", "no credential")  # holds back every task
     code, out = pw(repo, sha, "done")
-    assert code == 0 and "DELTA WITHHOLD" in out and "DECIDED 1 decisions taken, see changes/" in out and "DECISION 1 (credential-1): .cred is missing in ." in out and "DONE PARKED 1 open (1 decisions" in out and "spec-" not in out.split("DECISION 1")[1].split("DECIDED")[0], out  # the artifact is the one question; the delta is applied by the run, never asked
+    assert code == 0 and "DELTA WITHHOLD" in out and "DECIDED 1 decisions taken, see changes/" in out and "DECISION 1 (credential-1): .cred is missing in ." in out and "DONE PARKED 1 open (1 decisions" in out and "NEXT: ASK show D1..D1 in AskUserQuestion dialogs" in out and "spec-" not in out.split("DECISION 1")[1].split("DECIDED")[0], out  # the artifact is the one question; the delta is applied by the run, never asked
     assert "spec-3" not in pw(repo, sha, "done")[1]  # opened and decided once
     (repo / ".cred").write_text("x")
     assert pw(repo, sha, "resolve", "credential-1")[0] == 0

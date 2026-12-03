@@ -404,7 +404,7 @@ def goal(plan, pick, every=False, change=""):
     extra = " and the UX verdict" if ui else ""
     # Short on purpose: Claude Code turns a long or multi-line paste into a paste block, which is text and never runs as /goal. The detail is in the kickoff ("The end of the goal").
     states = [f"SHIPPED: {done} printed DONE SHIPPED{extra} and the last message starts with SHIPPED",
-              f"PARKED: {done} printed DONE PARKED, the end-of-goal review was shown and answered, and the last message starts with PARKED and ends with the CONTINUE line `done` printed (`{cont}`, plus the answers slot only when the sheet has decisions)",
+              f"PARKED: {done} printed DONE PARKED, every DECISION was shown in AskUserQuestion dialogs and answered, and the last message starts with PARKED and ends with the CONTINUE line `done` printed (`{cont}`, plus the answers slot only when the sheet has decisions)",
               f"INCOMPLETE: after {turns} turns the last message starts with INCOMPLETE and ends with `{cont}`"]
     return "/goal Met when any one of these is true. " + " ".join(f"{i}) {s}." for i, s in enumerate(states, 1)) + " Full wording: the kickoff, The end of the goal."
 
