@@ -678,7 +678,7 @@ def runnable(c, recs, scope=None):
             continue
         why_ms = (f"{m['id']} is {held_text(away[m['id']])}" if m["id"] in away else None) or ready(c, recs, m["id"])
         for t in m.get("tasks", []):
-            if task_done(c, recs, m["id"], t["id"]):
+            if task_done(c, recs, m["id"], t["id"]) or ledger.outcome(recs, m["id"], t["id"]) == "dropped":  # a dropped task is left out of the release, never rebuilt
                 continue
             why = why_ms
             if not why:
@@ -971,7 +971,9 @@ def question_why(h):
 
 
 def decisions(c, its):
-    return [i for i in its if i["kind"] != "owner-action" and item_class(c, i) in ASKS]
+    """The open questions for the owner: the closed-list and `decide` items as they are, a missing artifact as a self-contained question (`artifact_view`)."""
+    recs = c.recs(fresh=True)
+    return [artifact_view(c, recs, i) if item_class(c, i) == "artifact" else i for i in its if i["kind"] != "owner-action" and item_class(c, i) in ASKS + ("artifact",)]
 
 
 def folded_under(c, its, iid):
@@ -1036,8 +1038,6 @@ def sheet(c, o, its, recs=None, miss=None):
         opts = " | ".join(f"{chr(97 + n)}) {t}" for n, t in enumerate(rec_first(h.get("options", []))))
         lines.append(f"DECISION {k} ({h['id']}{', also ' + ', '.join(x['id'] for x in more) if more else ''}): {question_head(h)} | why it blocks: {question_why(h)} | options: {opts}")
     lines += [f"RELEASE {i['id']}: {i.get('what', '')}" for i in release]
-    arts = [i for i in its if cls[i["id"]] == "artifact"]
-    lines += [f"ARTIFACT {i['id']}: {i.get('what', '')} | producer: {producer_of(i)}" for i in arts]
     parks = [i for i in its if cls[i["id"]] == "park"]
     lines += [f"PARKED {i['id']}: {i.get('what', '')} | {i.get('M')} waits, the fix is a follow-up" for i in parks]
     taken = decided_open(recs or c.recs(fresh=True))
@@ -1047,7 +1047,7 @@ def sheet(c, o, its, recs=None, miss=None):
         lines.append(f"WAITING {len(waits)}: " + ", ".join(waits))
     if run:
         lines.append(f"RUN {len(run)}: " + ", ".join(i["id"] for i in run))
-    extra = "".join(f", {n} {w}" for n, w in ((len(arts), "artifacts missing"), (len(parks), "parked"), (len(taken), "decided for you")) if n)
+    extra = "".join(f", {n} {w}" for n, w in ((len(parks), "parked"), (len(taken), "decided for you")) if n)
     return (f"({len(groups)} decisions, {len(waits)} waiting, {len(run)} run, {len(release)} release checklist{extra})", lines)
 
 
@@ -1059,6 +1059,61 @@ def decided_open(recs):
     """The `decided` records the owner has not changed yet, in order (the K numbers of the sheet)."""
     changed = {r.get("decided") for r in recs if r["t"] == "answer" and r.get("change")}
     return [r for r in recs if r["t"] == "decided" and r["id"] not in changed]
+
+
+FOR_LOOP = re.compile(r"\bfor (\w+) in ([^;]+?);\s*do\b")
+TEST_PATH = re.compile(r"\btest -[fde] (\S+)")
+VERSIONED = re.compile(r"^(.*?)(\d+(?:\.\d+)+)(.*)$")
+
+
+def art_paths(cmd):
+    """The paths a file-existence check tests, `for v in a b; do test -f x-$v.tgz` expanded, `~` as written."""
+    cmd = str(cmd or "")
+    loop = FOR_LOOP.search(cmd)
+    found = []
+    for p in (x.strip("\"';") for x in TEST_PATH.findall(cmd)):
+        ref = re.compile(r"\$(?:\{%s\}|%s(?!\w))" % ((re.escape(loop.group(1)),) * 2)) if loop else None
+        found += [ref.sub(v, p) for v in loop.group(2).split()] if ref and ref.search(p) else [p]
+    return found
+
+
+def near_matches(path):
+    """Files in the missing file's folder that share the name before its version (`acme-ui-` for `acme-ui-0.13.0.tgz`), newest version first, a final release before its pre-release builds."""
+    d, name = os.path.split(os.path.expanduser(path))
+    m = VERSIONED.match(name)
+    if not m or not os.path.isdir(d):
+        return []
+    rows = []
+    for f in os.listdir(d):
+        fm = VERSIONED.match(f)
+        if f != name and fm and fm.group(1) == m.group(1):
+            rows.append(((tuple(int(x) for x in fm.group(2).split(".")), not fm.group(3).startswith("-")), f))
+    return [f for _, f in sorted(rows, reverse=True)]
+
+
+def needed_tasks(c, recs, needed):
+    """The unbuilt (M, T) a check held back for `needed` (`build` is every task) stops."""
+    return [(m["id"], t["id"]) for m in c.plan_ms() for t in m.get("tasks", []) if ("build" in needed or t["id"] in needed)
+            and not task_done(c, recs, m["id"], t["id"]) and ledger.outcome(recs, m["id"], t["id"]) != "dropped"]
+
+
+def artifact_view(c, recs, i):
+    """A missing artifact as a question of its own, computed from the check each time the sheet is built (so a file that appeared since is seen): what is missing in plain words (never the shell command),
+    which tasks it holds back and why, and lettered options with their consequence, re-pointing to a near match first when one exists."""
+    paths = [p for p in art_paths(i.get("cmd")) if not os.path.exists(os.path.expanduser(p))]
+    near = {os.path.basename(p): n[:4] for p in paths if (n := near_matches(p))}
+    needed = i.get("neededBy") or ["build"]
+    held = needed_tasks(c, recs, needed)
+    names, where = ", ".join(os.path.basename(p) for p in paths), ((os.path.dirname(paths[0]) or ".") if paths else producer_of(i))
+    ids = [t for _, t in held]
+    tasks = (f"{len(ids)} task{'s' * (len(ids) != 1)} ({', '.join(ids[:8])}{f' and {len(ids) - 8} more' if len(ids) > 8 else ''})" if ids else f"the {' and '.join(needed)} step")
+    what = f"{names} {'are' if len(paths) > 1 else 'is'} missing in {where}" if paths else f"a file another repo produces is not there yet (producer: {where})"
+    pairs = "; ".join(f"{next((f for f in fs if VERSIONED.match(f) and not VERSIONED.match(f).group(3).startswith('-')), fs[0])} for {m}" for m, fs in near.items())
+    options = ([f"Re-point to what exists: use {pairs}; the run updates the check and the pinned version and builds {tasks} against that version, not the planned one"] if near else []) + [
+        f"Provide it: release the producer and put {names or 'the file'} in {where}; then answer this and the run re-checks and builds {tasks}",
+        f"Drop {tasks if ids else 'what needs it'} from this release: it ships without {names or 'it'}"]
+    options[0] += " (recommended)"
+    return {**i, "what": what, "why": f"it holds back {tasks}: {'they' if len(ids) != 1 else 'it'} cannot be built without {names or 'it'}", "options": options, "near": near, "held": held}
 
 
 def producer_of(i):
@@ -1077,12 +1132,14 @@ def sheet_md(c, o, its, recs):
     out_ += ["## Questions only you can answer", ""] if groups else ["## Questions only you can answer", "", "None.", ""]
     for k, (h, more) in enumerate(groups, 1):
         out_ += [f"### D{k}: {question_head(h)}", "", f"Why it blocks: {question_why(h)}", "", f"Items: {', '.join([h['id'], *[x['id'] for x in more]])}", ""]
+        if h.get("held") is not None:  # a missing artifact: the check stays out of the question itself and is only here
+            out_ += [f"Check: `{h.get('cmd')}`", ""]
         star = " (recommended)" if any(RECOMMENDED.search(x) for x in h.get("options", [])) else ""
         out_ += [f"- **D{k}-{chr(97 + n)}**{star if n == 0 else ''} {t}" for n, t in enumerate(rec_first(h.get("options", [])))] + [""]
     taken = decided_open(recs)
     if taken:  # information only: no keep or change lines, nothing to answer
         out_ += [decided_summary(c, taken), ""]
-    rest = [ln for ln in lines if ln.split(" ", 1)[0] in ("RELEASE", "ARTIFACT", "PARKED", "WAITING", "RUN")]
+    rest = [ln for ln in lines if ln.split(" ", 1)[0] in ("RELEASE", "PARKED", "WAITING", "RUN")]
     if rest:
         out_ += ["## For the end message", "", *[f"- {ln}" for ln in rest], ""]
     return "\n".join(out_)
@@ -1110,43 +1167,6 @@ def parse_annotations(doc):
     return found
 
 
-def main_root(path):
-    """The repo's main checkout (the parent of the git common dir), so every milestone worktree shares one Telegram switch; the path itself when it is not a git repo. Same helper in factory-telegram.py."""
-    p = subprocess.run(["git", "-C", str(path), "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True)
-    return Path(p.stdout.strip()).parent if p.returncode == 0 and p.stdout.strip() else Path(path)
-
-
-def telegram(*args, timeout=15):
-    """stdout of `factory-telegram.py <args>`, or None. The channel is optional and per run (the repo's main checkout needs `.factory/state/telegram-on`, one switch for every worktree): a missing script, a timeout, an unpaired bot or any error is silence, and nothing the child prints is ever shown (it could carry a token)."""
-    script = Path(os.environ.get("FACTORY_TELEGRAM_SCRIPT") or HERE / "factory-telegram.py")
-    args = list(args)
-    if "--repo" in args:
-        args[args.index("--repo") + 1] = str(main_root(args[args.index("--repo") + 1]))
-    repo = args[args.index("--repo") + 1] if "--repo" in args else None
-    if not script.is_file() or not repo or not (Path(repo) / ".factory" / "state" / "telegram-on").is_file():  # a run is silent until `factory-telegram.py enable` wrote this marker at kickoff
-        return None
-    try:
-        r = subprocess.run([sys.executable, str(script), *map(str, args)], capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return r.stdout if r.returncode == 0 else None
-
-
-def telegram_answers(c, groups):
-    """The owner's taps waiting in this run's Telegram inbox, as ("D", k, letter, "") for the open question each names (k is its place in `groups`); reading empties the inbox. A tap for a question that is no longer open is dropped with one line."""
-    found, ids = [], {h["id"]: k for k, (h, _) in enumerate(groups, 1)}
-    for ln in (telegram("inbox", "--repo", c.root, "--slug", c.change) or "").splitlines():
-        try:
-            e = json.loads(ln)
-        except ValueError:
-            continue
-        if e.get("id") in ids and e.get("letter"):
-            found.append(("D", ids[e["id"]], e["letter"], ""))
-        else:
-            print(f"NOTE the Telegram answer {e.get('letter')} for {e.get('id')} is ignored: that question is already answered")
-    return found
-
-
 def record_answers(groups, taken, answers):
     """(records, changed decisions, answered questions, error). answers: (kind, k, letter, note, surface). The first answer to a question wins: a later one is dropped with a one-line note."""
     add, changed, closed, won = [], [], [], {}
@@ -1163,9 +1183,10 @@ def record_answers(groups, taken, answers):
             text = opts[idx] if idx is not None else note
             if text.strip().lower() == "owner decides":  # that is the absence of an answer: the item stays open
                 return add, changed, closed, (f"D{k} has no real option to choose, so it stays open", f"FIX open it again with real options, or answer in your own words: {{'D{k}': 'text'}}")
-            tg = surface == "telegram"
-            add += [{"t": "answer", "item": h["id"], "option": text, "note": note, "letter": letter, "source": "telegram" if tg else "end-of-goal sheet"}]
-            add += [{"t": "resolve", "id": x["id"], "evidence": f"answered by the owner in {'Telegram' if tg else 'the end-of-goal sheet'}: {text}" if x is h else f"folded under {h['id']}"} for x in [h, *more]]
+            add += [{"t": "answer", "item": h["id"], "option": text, "note": note, "letter": letter, "source": "end-of-goal sheet"}]
+            add += [{"t": "resolve", "id": x["id"], "evidence": f"answered by the owner in the end-of-goal sheet: {text}" if x is h else f"folded under {h['id']}"} for x in [h, *more]]
+            if text.startswith("Drop "):  # a missing artifact's drop: the tasks it held back are dropped like any other, the release ships without them
+                add += [{"t": "dropped", "M": m, "T": t} for m, t in h.get("held", [])]
             won[h["id"]] = surface
             closed.append((h["id"], k, letter, text, surface))
         elif kind == "K" and 1 <= k <= len(taken):
@@ -1176,74 +1197,35 @@ def record_answers(groups, taken, answers):
     return add, changed, closed, None
 
 
-def close_questions(c, closed):
-    """After an answer is recorded: close the question on the other surfaces (the Telegram message shows the answer) and, for an answer that came from Telegram, say so in the chat."""
-    for iid, k, letter, text, surface in closed:
-        telegram("close", "--repo", c.root, "--slug", c.change, "--id", iid, "--answer", text, "--source", surface, timeout=10)
-        if surface == "telegram":
-            print(f"D{k} answered from Telegram: {letter}")
-
-
 def owner_questions(c):
-    """Every closed-list owner question is on every surface, and the first answer wins. Called by `done` and `items --md`: answers waiting in the Telegram inbox are recorded first; then each question not shown yet
-    is printed for the chat (the run keeps working) and posted to Telegram when that is on. The Plannotator sheet is a background surface, never waited on. What was shown is kept in .factory/state/questions-posted.json."""
-    def open_groups():
-        return fold(decisions(c, [i for i in ledger.unresolved(c.recs(fresh=True)) if not i.get("resolved")]))
+    """Every closed-list owner question is printed once in the chat (the run keeps working). Called by `done` and `items --md`. The Plannotator sheet is a background surface, never waited on.
+    What was shown is kept in .factory/state/questions-posted.json."""
+    groups = fold(decisions(c, [i for i in ledger.unresolved(c.recs(fresh=True)) if not i.get("resolved")]))
+    if not groups:
+        return
     path = c.root / ".factory" / "state" / "questions-posted.json"
     try:
         shown = json.loads(path.read_text())
     except (OSError, ValueError):
         shown = {}
-
-    def save():
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(shown))
-        except OSError:
-            pass
-    groups = open_groups()
-    if not groups:  # a tap can still be on its way for a question another surface answered: read it once, say it is ignored
-        if any(r.get("telegram") and not r.get("closed") for r in shown.values()):
-            telegram_answers(c, groups)
-            for r in shown.values():
-                r["closed"] = True
-            save()
-        return
-    got = [(*a, "telegram") for a in telegram_answers(c, groups)]
-    if got:
-        add, _, closed, _ = record_answers(groups, [], got)
-        if add:
-            c.append(lambda _: add)
-        close_questions(c, closed)
-        for iid, *_ in closed:
-            shown.get(iid, {})["closed"] = True
-        if not (groups := open_groups()):
-            save()
-            return
     for k, (h, _) in enumerate(groups, 1):
         opts, mark = rec_first(h.get("options", [])), any(RECOMMENDED.search(x) for x in h.get("options", []))
         rec = shown.setdefault(h["id"], {})
-        if len([o for o in opts if o != "Owner decides"]) < 2:  # one option is not a question: a plain line, no buttons, nothing to answer by letter
-            if not rec.get("chat"):
-                print(f"NOTICE D{k} ({h['id']}): {question_head(h)} (the owner decides; {question_why(h)})")
-                rec["chat"] = True
-            if not rec.get("telegram") or rec["telegram"] is True:  # True is a 1.1.0 record that never reached Telegram: post it again
-                sent = notify(f"{question_head(h)} (the owner decides; {question_why(h)})", c)
-                if sent is not None and not sent.startswith("TELEGRAM off"):  # silence or "TELEGRAM off" is not a post
-                    rec["telegram"] = "notice"
+        if rec.get("chat"):
             continue
-        if not rec.get("chat"):
-            print(f"QUESTION D{k} ({h['id']}): {question_head(h)}")
-            print(f"  Why it blocks: {question_why(h)}")
-            print(*[f"  {chr(97 + n)}) {t}" + (" (recommended)" if n == 0 and mark and not RECOMMENDED.search(t) else "") for n, t in enumerate(opts)], sep="\n")
-            print(f"  Answer with D{k}=b (your letter). The run keeps working; the first answer from any surface wins. Record it: {cmdline(c, 'answers', '--choose', f'D{k}=<letter>')}")
-            rec["chat"] = True
-        if not rec.get("telegram") or rec["telegram"] is True:
-            sent = telegram("ask", "--repo", c.root, "--slug", c.change, "--id", h["id"], "--question", question_head(h), "--why", question_why(h), *(["--milestone", h["M"]] if h.get("M") else []),
-                            *[x for n, t in enumerate(opts) for x in ("--option", f"{chr(97 + n)}={t.replace('|', '/')}")], *(["--recommended", "a"] if mark else []), timeout=20)
-            if sent and sent.strip().isdigit():  # "TELEGRAM off: ..." is not a message id: it is asked again on a later call, once the channel is on
-                rec["telegram"] = int(sent)
-    save()
+        rec["chat"] = True
+        if len([o for o in opts if o != "Owner decides"]) < 2:  # one option is not a question: a plain line, nothing to answer by letter
+            print(f"NOTICE D{k} ({h['id']}): {question_head(h)} (the owner decides; {question_why(h)})")
+            continue
+        print(f"QUESTION D{k} ({h['id']}): {question_head(h)}")
+        print(f"  Why it blocks: {question_why(h)}")
+        print(*[f"  {chr(97 + n)}) {t}" + (" (recommended)" if n == 0 and mark and not RECOMMENDED.search(t) else "") for n, t in enumerate(opts)], sep="\n")
+        print(f"  Answer with D{k}=b (your letter). The run keeps working. Record it: {cmdline(c, 'answers', '--choose', f'D{k}=<letter>')}")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(shown))
+    except OSError:
+        pass
 
 
 def cmd_answers(c, o):
@@ -1252,7 +1234,7 @@ def cmd_answers(c, o):
     recs = c.recs(fresh=True)
     its = [i for i in ledger.unresolved(recs) if not i.get("resolved")]
     groups, taken = fold(decisions(c, its)), decided_open(recs)
-    answers = [(*a, "telegram") for a in telegram_answers(c, groups)]  # a tap in Telegram came before this call: it is the first answer
+    answers = []
     if o.get("answers_json"):
         try:
             doc = json.loads(Path(o["answers_json"]).read_text(encoding="utf-8"))
@@ -1274,12 +1256,11 @@ def cmd_answers(c, o):
         if not m:
             return say("ANSWERS", False, f"{o['change']!r} is not K<n>=<text>", "FIX pass --change K1='what you want instead'")
         answers.append(("K", int(m.group(1)), None, m.group(2), "chat"))
-    add, changed, closed, err = record_answers(groups, taken, answers)
+    add, changed, _, err = record_answers(groups, taken, answers)
     if err:
         return say("ANSWERS", False, err[0], err[1].replace("<sheet>", cmdline(c, "items", "--sheet")))
     if add:
         c.append(lambda _: add)
-    close_questions(c, closed)
     nxt = f"NEXT: FIX revise the plan for {len(changed)} changed decision(s): {'; '.join(changed)} (a DECIDED revision, then continue)" if changed else "NEXT: RETRY run `done` again: the answers are in the ledger and the run goes on"
     say("ANSWERS", True, f"{len([a for a in add if a['t'] == 'answer'])} recorded")
     print(nxt)
@@ -1291,6 +1272,7 @@ def parked(c, o, its, recs=None, miss=None):
     counts, lines = sheet(c, o, its, recs, miss)
     print(f"DONE PARKED {len(its)} open {counts}")
     print(*lines, sep="\n")
+    print(f"CONTINUE to continue: /factory:run {c.change}" + (" <your answers, e.g. 1a 3b>" if fold(decisions(c, its)) else ""))  # answers are asked for only when the sheet has questions
     notice(f"parked with {len(its)} open {counts}", c)
 
 
@@ -2174,6 +2156,11 @@ def cmd_items(c, o):
     return say("ITEMS", True, f"{sum(1 for i in its if not i['resolved'])} open")
 
 
+def near_lines(cmd):
+    """One NEAR line per missing file of a file-existence check that has look-alikes in its folder, newest version first."""
+    return [f"NEAR {os.path.basename(p)} is missing; the folder has {', '.join(n[:4])}" for p in art_paths(cmd) if not os.path.exists(os.path.expanduser(p)) and (n := near_matches(p))]
+
+
 def cmd_preflight(c, o):
     """Run the plan's `preflight` entries from the repo root (scrubbed). A failure gets one fix attempt (`attempt preflight`); the next failure opens a `credential`
     item that holds back only what the entry's `neededBy` names (`build`, the default, holds back every task). A pass resolves the entry's open item."""
@@ -2193,12 +2180,16 @@ def cmd_preflight(c, o):
         n, spent, _ = budget(c, "preflight", None, None, what=f"`{cmd}` fails", cmd=cmd)
         if not spent:
             retry += say("PREFLIGHT", False, f"`{cmd}` fails (attempt {n} of {RETRIES['preflight'] + 1})",
-                         f"RETRY preflight make one reversible fix (install the tool, load the credential from the environment), then run {cmdline(c, 'preflight')} again", text.splitlines()[-5:])
+                         f"RETRY preflight make one reversible fix (install the tool, load the credential from the environment), then run {cmdline(c, 'preflight')} again. A missing release artifact: look at the producer's real tags and releases and at the NEAR files first",
+                         text.splitlines()[-5:] + near_lines(cmd))
             continue
-        iid, _ = open_item(c, "credential", None, what=f"`{cmd}` still fails after one fix attempt; it holds back {', '.join(needed)}", cmd=cmd, neededBy=needed,
-                           options=["Provide the credential or tool, then resolve this item", "Drop the steps that need it"])
+        item = {"cmd": cmd, "neededBy": needed}
+        view = artifact_view(c, c.recs(fresh=True), item)
+        iid, _ = open_item(c, "credential", None, what=f"`{cmd}` still fails after one fix attempt; it holds back {', '.join(needed)}", cmd=cmd, neededBy=needed, near=view["near"],
+                           options=view["options"] if FILE_CHECK.search(cmd) else ["Provide the credential or tool, then resolve this item", "Drop the steps that need it"])
         opened += 1
         print(f"PREFLIGHT OPENED {iid} `{cmd}` holds back {', '.join(needed)}; the rest of the run goes on")
+        print(*near_lines(cmd), sep="\n")
     if retry:
         return 1
     return say("PREFLIGHT", True, f"{passed} of {len(entries)} pass, {opened} open credential item(s)")
@@ -2678,16 +2669,9 @@ def faulted(c):
     return {r.get("cmd") for r in c.recs(fresh=True) if r["t"] == "fault" and r.get("filed") and age_of(r) < FAULT_TTL}
 
 
-def notify(line, c=None):
-    """Push a NOTICE line to the optional Telegram channel (factory-telegram.py notify, best effort: off, unpaired, slow or failing is silence, and returns None)."""
-    if c is not None:
-        return telegram("notify", "--repo", c.root, "--slug", c.change, "--text", line, *(["--milestone", c.ms] if c.ms else []), timeout=8)
-
-
 def notice(line, c=None):
-    """One NOTICE line the coordinator shows in the chat and pushes (PushNotification tool when it has one, Telegram when it is on): a wait over 5 minutes, a park, a filed fault."""
+    """One NOTICE line the coordinator shows in the chat (and pushes with the PushNotification tool when it has one): a wait over 5 minutes, a park, a filed fault."""
     print(f"NOTICE {line}")
-    notify(line, c)
 
 
 def open_stuck(c, nxt):
