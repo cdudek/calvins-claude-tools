@@ -1706,6 +1706,25 @@ def test_done_resolves_a_credential_item_whose_stored_preflight_command_now_pass
     assert any(r["t"] == "resolve" and r["id"] == "credential-1" and "test -f cred.flag" in r["evidence"] for r in ledger_recs(repo))
 
 
+def test_done_resolves_a_preflight_credential_whose_check_the_approved_plan_replaced(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    plan["preflight"] = [{"cmd": "test -f kit-0.13.0.tgz", "neededBy": ["T2"]}]
+    repo, sha = milestone_repo(tmp_path, plan)
+    pw(repo, sha, "preflight")
+    assert "PREFLIGHT OPENED credential-1" in pw(repo, sha, "preflight")[1]
+    assert "preflight entry replaced" not in json.dumps(ledger_recs(repo))  # the check is still in the approved plan: it stays open
+    plan["preflight"] = [{"cmd": "true", "neededBy": ["T2"]}]  # the owner-approved revision re-points the check
+    git(repo, "switch", "-q", "main")
+    (repo / P).write_text("# Plan\n\n```json factory\n" + json.dumps(plan, indent=1) + "\n```\n\n## Progress log\n")
+    git(repo, "commit", "-qam", "re-point the kit check")
+    git(repo, "push", "-q", "origin", "main")
+    sha2 = git(repo, "rev-parse", "HEAD")
+    git(repo, "switch", "-q", f"milestone/{SLUG}-M1")
+    git(repo, "merge", "-q", "--ff-only", "main")
+    pw(repo, sha2, "done")
+    assert any(r["t"] == "resolve" and r["id"] == "credential-1" and "preflight entry replaced" in r["evidence"] for r in ledger_recs(repo))
+
+
 def test_done_never_resolves_an_owner_question_because_a_pass_row_exists(tmp_path):
     repo, sha = milestone_repo(tmp_path)
     ok(repo, sha, "target")
