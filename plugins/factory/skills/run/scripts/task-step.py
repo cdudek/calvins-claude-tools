@@ -1272,6 +1272,9 @@ def parked(c, o, its, recs=None, miss=None):
     counts, lines = sheet(c, o, its, recs, miss)
     print(f"DONE PARKED {len(its)} open {counts}")
     print(*lines, sep="\n")
+    n = len(fold(decisions(c, its)))
+    if n:
+        print(f"NEXT: ASK show D1..D{n} in AskUserQuestion dialogs now (one option per letter, recommended first, at most 4 questions per call), then `task-step.py answers --choose \"D1=b,...\"`, then run `done` again in this session")
     print(f"CONTINUE to continue: /factory:run {c.change}" + (" <your answers, e.g. 1a 3b>" if fold(decisions(c, its)) else ""))  # answers are asked for only when the sheet has questions
     notice(f"parked with {len(its)} open {counts}", c)
 
