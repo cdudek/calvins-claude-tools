@@ -741,6 +741,12 @@ def test_open_wizard_is_stored_printed_and_a_missing_file_is_refused(tmp_path):
     (repo / wiz).write_text("#!/usr/bin/env bash\n")
     assert pw(repo, sha, "open", "--kind", "requirement", "--options", "a|b", "--what", "w", "--wizard", wiz)[0] == 1  # only owner-action and credential
     assert pw(repo, sha, *base, "--wizard", "elsewhere/x.sh")[0] == 1
+    evil = f"changes/{SLUG}/wizards/x;rm -rf ~.sh"  # a name the owner would paste into a shell
+    (repo / evil).write_text("#!/usr/bin/env bash\n")
+    assert pw(repo, sha, *base, "--wizard", evil)[0] == 1
+    link = f"changes/{SLUG}/wizards/link.sh"  # a symlink out of the wizards folder
+    (repo / link).symlink_to(repo / "README.md" if (repo / "README.md").exists() else repo / wiz.replace("owner-action-1", "x;rm -rf ~"))
+    assert pw(repo, sha, *base, "--wizard", link)[0] == 1
     code, out = pw(repo, sha, *base, "--wizard", wiz)
     assert code == 0 and "already open" in out
     assert f"(run it with: bash {wiz})" in pw(repo, sha, "items")[1]

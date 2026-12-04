@@ -661,11 +661,14 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
     card["waitCount"], card["runCount"] = sum(1 for v in classes.values() if v == "wait"), sum(1 for v in classes.values() if v == "run")
     if (owner_items or (recs["parked"] and not lrecs)) and card["column"] != "building":
         card["column"] = "needs-you"
+    def wiz(i):  # the board tells the owner to paste `bash <path>`: only a plain changes/<slug>/wizards/<id>.sh path is shown
+        w = i.get("wizard")
+        return w if isinstance(w, str) and re.fullmatch(r"changes/[A-Za-z0-9._-]+/wizards/[A-Za-z0-9._-]+\.sh", w) else None
     for i in owner_items:  # one need per folded owner item, by kind: the run went on without it
         opts = " | ".join(i.get("options", []))
-        needs.append(_need(i.get("kind") if isinstance(i.get("kind"), str) else "other", f"{i.get('what') or i.get('id')}" + (f" Options: {opts}." if opts else "") + (f" Run: bash {i['wizard']}" if i.get("wizard") else ""), run_cmd,
+        needs.append(_need(i.get("kind") if isinstance(i.get("kind"), str) else "other", f"{i.get('what') or i.get('id')}" + (f" Options: {opts}." if opts else "") + (f" Run: bash {wiz(i)}" if wiz(i) else ""), run_cmd,
                            f"{in_repo} Answer it; the next run turns the answer into a revision.", i.get("ts"), i.get("M") if i.get("M") in ids else None))
-    card["items"] = [{"id": i.get("id"), "kind": i.get("kind"), "milestone": i.get("M"), "what": i.get("what"), "options": i.get("options", []), "wizard": i.get("wizard"), "class": classes[i.get("id")]} for i in litems]
+    card["items"] = [{"id": i.get("id"), "kind": i.get("kind"), "milestone": i.get("M"), "what": i.get("what"), "options": i.get("options", []), "wizard": wiz(i), "class": classes[i.get("id")]} for i in litems]
     for x in [] if lrecs else recs["parked"]:
         needs.append(_need("parked", f"{x['milestone']} is parked: {x['text']}", run_cmd, f"{in_repo} Pick an option, the rest of the run is done.", x["at"], x["milestone"]))
     for x in [] if lrecs else recs["carried"]:
