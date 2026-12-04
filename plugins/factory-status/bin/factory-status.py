@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Usage: factory-status.py --json [--roots DIR ...]
        factory-status.py --repo DIR --line
+       factory-status.py --stats [--roots DIR ...]
 The one reader of factory state. It stores nothing (only a 60 s `gh` cache in ~/.factory/cache/) and derives everything from what the factory writes:
 the `json factory` block and the progress log in changes/<slug>/plan.md, <worktree>/.factory/state/<M>.json, `git worktree list`, and `gh pr list`.
 Needs python3 and git; `gh` is optional (without it `prs` is empty and a waiting release PR is not seen). Env FACTORY_HOME overrides ~/.factory.
@@ -14,6 +15,8 @@ Needs python3 and git; `gh` is optional (without it `prs` is empty and a waiting
   need = {"kind", "text", "cmd", "where", "since", "milestone"}. Full contract: references/board.md.
   column: needs-you | building | ready | backlog | done. stage: intent | plan | ready | building | done. need kind: approve-plan | blocked | parked | carried | hold-review | gallery | release-pr | question.
   milestone state: pending | building | incomplete | blocked | hold | merged | shipped. task state: pending | building | done | failed. pr state: open | draft. Unknown values are null, never invented.
+--stats  one line per change with a ledger: first-pass acceptance (milestones whose first verifier report was a PASS / milestones reported on), question rate (owner items per milestone with tasks), time per milestone (first ledger record to its merge).
+         The same numbers are `stats` {firstPass: {passed, total}, parks: {count, milestones}, durations: [{id, seconds}]} on each change in --json.
 --line   one line for the run active in the repo DIR (a worktree is fine): `M3a (4/20) · T2/6 building · gap 0/3 · 38m`; nothing, exit 0, when nothing runs.
 
 How state is read (the log is free text, so these are the rules, most conservative reading wins):
@@ -325,7 +328,7 @@ def _after_block(text):
 
 def _blank(slug):
     return {"slug": slug, "title": slug, "column": "backlog", "stage": "intent", "approved": False, "approvedSha": None, "approvedAt": None,
-            "integration": None, "doneAt": None, "outcomes": [], "requirementCount": 0, "milestones": [], "current": None,
+            "integration": None, "doneAt": None, "stats": None, "outcomes": [], "requirementCount": 0, "milestones": [], "current": None,
             "needs": None, "needsAll": [], "items": [], "waitCount": 0, "runCount": 0, "questions": [], "failures": [],
             "run": {"state": "idle", "lastActivity": None, "lastEndState": None, "worktree": None, "logLines": []}, "prs": []}
 
@@ -668,6 +671,7 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
         opts = " | ".join(i.get("options", []))
         needs.append(_need(i.get("kind") if isinstance(i.get("kind"), str) else "other", f"{i.get('what') or i.get('id')}" + (f" Options: {opts}." if opts else "") + (f" Run: bash {wiz(i)}" if wiz(i) else ""), run_cmd,
                            f"{in_repo} Answer it; the next run turns the answer into a revision.", i.get("ts"), i.get("M") if i.get("M") in ids else None))
+    card["stats"] = run_stats(lrecs, mss, pids)
     card["items"] = [{"id": i.get("id"), "kind": i.get("kind"), "milestone": i.get("M"), "what": i.get("what"), "options": i.get("options", []), "wizard": wiz(i), "class": classes[i.get("id")]} for i in litems]
     for x in [] if lrecs else recs["parked"]:
         needs.append(_need("parked", f"{x['milestone']} is parked: {x['text']}", run_cmd, f"{in_repo} Pick an option, the rest of the run is done.", x["at"], x["milestone"]))
@@ -706,6 +710,48 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
     if card["column"] in ("building", "needs-you") and cur is not None:
         card["current"] = _current(cur, rows, mss)
     return card
+
+
+def _secs(a, b):
+    try:
+        return int((datetime.strptime(b, "%Y-%m-%dT%H:%M:%SZ") - datetime.strptime(a, "%Y-%m-%dT%H:%M:%SZ")).total_seconds())
+    except (TypeError, ValueError):
+        return None
+
+
+def run_stats(lrecs, milestones, plan_ids):
+    """What the ledger says about how the run went, nothing stored: {"firstPass": {passed, total}, "parks": {count, milestones}, "durations": [{id, seconds}]}.
+    firstPass: of the milestones the verifier reported on, those whose first report was a PASS. parks: owner-class items (a question the run could not decide or a closed-list act),
+    over the milestones with tasks. durations: first record of the milestone to its milestone merge, in seconds (a milestone not merged yet has none). None without a ledger."""
+    if not lrecs:
+        return None
+    first = {}
+    for r in lrecs:
+        if r["t"] == "verify" and r.get("req") == "*report*" and r.get("M") and r["M"] not in first:
+            first[r["M"]] = r.get("result")
+    escalated = {r.get("id") for r in lrecs if r["t"] == "escalate"}
+    parks = sum(1 for r in lrecs if r["t"] == "open" and item_class({**r, "escalated": r.get("id") in escalated}, plan_ids) in ("owner", "park"))
+    began, durations = {}, []
+    for r in lrecs:
+        m = r.get("M")
+        if m and m not in began and r.get("ts"):
+            began[m] = r["ts"]
+        if r["t"] == "merged" and r.get("kind") == "milestone" and m in began:
+            durations.append({"id": m, "seconds": _secs(began[m], r.get("ts"))})
+    return {"firstPass": {"passed": sum(1 for v in first.values() if v == "PASS"), "total": len(first)},
+            "parks": {"count": parks, "milestones": len([m for m in milestones if m.get("tasks")])},
+            "durations": durations}
+
+
+def stats_text(card):
+    """`first pass 3/4 · questions 0.5 per milestone (2/4) · M1 12m, M2 1h05m`, or "" when the run has no ledger."""
+    st = card.get("stats")
+    if not st:
+        return ""
+    fp, pk = st["firstPass"], st["parks"]
+    parts = [f"first pass {fp['passed']}/{fp['total']}", f"questions {pk['count'] / pk['milestones']:.1f} per milestone ({pk['count']}/{pk['milestones']})" if pk["milestones"] else f"questions {pk['count']}"]
+    parts += [", ".join(f"{d['id']} {fmt_age(d['seconds'])}" for d in st["durations"] if d["seconds"] is not None)]
+    return " · ".join(x for x in parts if x)
 
 
 def _set_needs(card, needs):
@@ -816,6 +862,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Reads factory state; see the file header.")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--line", action="store_true")
+    ap.add_argument("--stats", action="store_true")
     ap.add_argument("--repo")
     ap.add_argument("--roots", nargs="+")
     a = ap.parse_args(argv)
@@ -826,6 +873,12 @@ def main(argv=None):
             out = ""
         if out:
             print(out)
+        return 0
+    if a.stats:
+        for p in status(a.roots or [Path.home() / "projects"])["projects"]:
+            for c in p["changes"]:
+                if stats_text(c):
+                    print(f"{p['name']}/{c['slug']}: {stats_text(c)}")
         return 0
     if a.json:
         print(json.dumps(status(a.roots or [Path.home() / "projects"]), indent=1))

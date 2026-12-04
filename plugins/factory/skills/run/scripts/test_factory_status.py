@@ -453,3 +453,38 @@ def test_a_waiting_run_is_waiting_with_its_reason_and_since_not_parked(tmp_path,
     _ledger(repo, {"t": "waitend", "why": "the run moves again"})
     card, _ = card_of(tmp_path, monkeypatch, repo)
     assert card["run"]["lastEndState"] != "WAITING" and card["run"]["waiting"] is None
+
+
+# ---- 1.6.0: run stats from the ledger ----
+def _rec(t, ts, **kw):
+    return {"t": t, "ts": ts, **kw}
+
+
+def test_run_stats_first_pass_questions_and_durations():
+    ms = plan_of(3)["milestones"]
+    ids = {"M1", "M2", "M3", "T1", "T2"}
+    recs = [_rec("attempt", "2026-12-01T10:00:00Z", M="M1", kind="builder"),
+            _rec("verify", "2026-12-01T10:20:00Z", M="M1", req="*report*", result="PASS"),
+            _rec("merged", "2026-12-01T10:30:00Z", kind="milestone", M="M1"),
+            _rec("attempt", "2026-12-01T11:00:00Z", M="M2", kind="builder"),
+            _rec("verify", "2026-12-01T11:20:00Z", M="M2", req="*report*", result="FAIL"),
+            _rec("verify", "2026-12-01T11:50:00Z", M="M2", req="*report*", result="PASS"),  # a later PASS is not a first pass
+            _rec("merged", "2026-12-01T12:05:00Z", kind="milestone", M="M2"),
+            _rec("verify", "2026-12-01T12:10:00Z", M="M3", req="req-1", result="PASS"),  # a per-requirement row is not a report
+            _rec("open", "2026-12-01T12:11:00Z", id="requirement-1", kind="requirement", M="M3", options=["a", "b"], what="release to production now"),  # closed list: the owner's
+            _rec("open", "2026-12-01T12:12:00Z", id="builder-1", kind="builder", M="M3")]  # a run item, not a question
+    st = fs.run_stats(recs, ms, ids)
+    assert st["firstPass"] == {"passed": 1, "total": 2}
+    assert st["parks"] == {"count": 1, "milestones": 3}
+    assert st["durations"] == [{"id": "M1", "seconds": 1800}, {"id": "M2", "seconds": 3900}]
+    assert fs.run_stats([], ms, ids) is None
+    assert fs.stats_text({"stats": st}) == "first pass 1/2 · questions 0.3 per milestone (1/3) · M1 30m, M2 1h05m"
+
+
+def test_stats_reach_the_card_and_the_stats_flag(tmp_path, monkeypatch, capsys):
+    repo = make_repo(tmp_path)
+    _ledger(repo, {"t": "attempt", "M": "M1", "kind": "builder"}, {"t": "verify", "M": "M1", "req": "*report*", "codeSha": SHA, "result": "PASS"})
+    card, _ = card_of(tmp_path, monkeypatch, repo)
+    assert card["stats"]["firstPass"] == {"passed": 1, "total": 1}
+    assert fs.main(["--stats", "--roots", str(tmp_path)]) == 0
+    assert "app/" + SLUG + ": first pass 1/1 · questions 0.0 per milestone (0/2)" in capsys.readouterr().out
