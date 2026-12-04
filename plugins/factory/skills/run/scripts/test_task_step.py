@@ -2550,3 +2550,125 @@ def test_an_unchanged_park_shows_a_file_that_appeared_since(tmp_path):
     assert "DECISION 1" in (first := pw(repo, sha, "done")[1]) and "Re-point" not in first
     (packs / "acme-ui-0.12.2.tgz").write_text("x")
     assert "a) Re-point to what exists: use acme-ui-0.12.2.tgz for acme-ui-0.13.0.tgz" in pw(repo, sha, "done")[1]
+
+
+def test_hardener_records_rounds_and_only_round_one_sends_survivors_back(tmp_path):
+    repo, sha = milestone_repo(tmp_path, PLAN)
+    ok(repo, sha, "target")
+    assert ok(repo, sha, "hardener", "maybe")[0] == 1  # ran or skipped
+    assert ok(repo, sha, "hardener", "ran")[0] == 1 and ok(repo, sha, "hardener", "skipped")[0] == 1  # ran needs a count, skipped needs a reason
+    code, out = ok(repo, sha, "hardener", "ran", "--survivors", "3")
+    assert code == 0 and "HARDENER M1 round=1 survivors=3" in out and "test-gap list once" in out
+    code, out = ok(repo, sha, "hardener", "ran", "--survivors", "2")  # the second round records and never blocks
+    assert code == 0 and "round=2" in out and "not blocking" in out
+    code, out = ok(repo, sha, "hardener", "skipped", "--why", "no mutation tool for this stack")
+    assert code == 0 and "skipped, recorded" in out
+    recs = [r for r in TS.ledger.read(repo, SLUG) if r["t"] == "hardener"]
+    assert [(r["result"], r.get("round"), r.get("survivors")) for r in recs] == [("ran", 1, 3), ("ran", 2, 2), ("skipped", None, None)]
+
+
+# ---- 1.6.0: worktree lifecycle ----
+def wt_repo(tmp_path):
+    """A repo with an origin and the change's branches: M1 (pushed), M2 (cut, pushed), a merged task branch, an unmerged one, a plan revision branch."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "README.md").write_text("x\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "init")
+    (repo / ".git/info/exclude").write_text(".worktrees/\n.setup-ran\n")
+    bare = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    git(repo, "remote", "add", "origin", str(bare))
+    git(repo, "push", "-q", "origin", "main")
+    return repo
+
+
+def add_wt(repo, branch, name, base="main"):
+    path = repo / ".worktrees" / name
+    git(repo, "worktree", "add", "-q", "-b", branch, str(path), base)
+    return path
+
+
+def test_clean_removes_finished_worktrees_keeps_branches_and_names_what_stayed(tmp_path):
+    repo = wt_repo(tmp_path)
+    m1 = add_wt(repo, f"milestone/{SLUG}-M1", "ms1")
+    m2 = add_wt(repo, f"milestone/{SLUG}-M2", "ms2")
+    git(repo, "push", "-q", "origin", f"milestone/{SLUG}-M1", f"milestone/{SLUG}-M2")
+    done = add_wt(repo, f"{SLUG}-M1-T1", "t1", f"milestone/{SLUG}-M1")  # no commit past the milestone: merged
+    (done / ".setup-ran").write_text("setup output\n")  # untracked setup output may go with a task worktree
+    open_ = add_wt(repo, f"{SLUG}-M1-T2", "t2", f"milestone/{SLUG}-M1")
+    build(open_, "src/b.ts")  # its commit is in no kept branch
+    dirty = add_wt(repo, f"{SLUG}-M1-T3", "t3", f"milestone/{SLUG}-M1")
+    (dirty / "README.md").write_text("edited\n")  # an uncommitted tracked change
+    plan = add_wt(repo, f"plan/{SLUG}-rev1", "plan1", "main")
+    git(repo, "push", "-q", "origin", f"plan/{SLUG}-rev1")
+    other = add_wt(repo, "someone-elses", "other")  # not this change's: never touched
+    code, out = step(repo, "clean", SLUG)
+    assert code == 0 and out.startswith("CLEAN OK removed 3"), out
+    assert not m1.exists() and not done.exists() and not plan.exists()  # M2 is cut, so M1 goes
+    assert m2.exists() and "the next milestone is not cut yet" in out  # the last milestone stays until the run ends
+    assert open_.exists() and "no milestone, integration or origin branch" in out
+    assert dirty.exists() and "uncommitted tracked changes" in out and other.exists()
+    assert git(repo, "branch", "--list", f"{SLUG}-M1-T1") and git(repo, "branch", "--list", f"milestone/{SLUG}-M1")  # branches stay
+    code, out = step(repo, "clean", SLUG, "--end")
+    assert not m2.exists() and "removed 1" in out
+
+
+def test_clean_never_removes_the_current_worktree_or_one_with_untracked_files(tmp_path):
+    repo = wt_repo(tmp_path)
+    m1 = add_wt(repo, f"milestone/{SLUG}-M1", "ms1")
+    git(repo, "push", "-q", "origin", f"milestone/{SLUG}-M1")
+    task = add_wt(repo, f"{SLUG}-M1-T1", "t1", f"milestone/{SLUG}-M1")
+    code, out = step(task, "clean", SLUG, "--end")  # run from the task worktree: it is the current one
+    assert code == 0 and task.exists() and "it is the current worktree" in out and not m1.exists()
+    m1 = add_wt(repo, f"milestone/{SLUG}-M2", "ms2")
+    git(repo, "push", "-q", "origin", f"milestone/{SLUG}-M2")
+    (m1 / "notes.txt").write_text("mine\n")  # untracked, not factory-owned setup output: no --force for a milestone worktree
+    code, out = step(repo, "clean", SLUG, "--end")
+    assert m1.exists() and "kept" in out and f"milestone/{SLUG}-M2" in out
+
+
+def test_drop_and_manual_outcomes_release_the_task_worktree_but_keep_its_branch(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    ok(repo, sha, "target")
+    ok(repo, sha, "start", "T1")
+    wt = repo / ".worktrees" / f"{SLUG}-M1-T1"
+    assert wt.exists()
+    assert ok(repo, sha, "nochange", "T1")[0] == 0  # recorded by hand
+    assert not wt.exists() and git(repo, "branch", "--list", f"{SLUG}-M1-T1")
+
+
+def test_finish_keeps_the_worktree_only_for_real_tracked_edits(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    ok(repo, sha, "target")
+    ok(repo, sha, "start", "T1")
+    wt = repo / ".worktrees" / f"{SLUG}-M1-T1"
+    build(wt, "src/a.ts")
+    code, out = ok(repo, sha, "finish", "T1")
+    assert code == 0 and "worktree removed" in out and not wt.exists()
+
+
+def test_target_sweeps_finished_worktrees_at_a_milestone_start(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    git(repo, "push", "-q", "origin", f"milestone/{SLUG}-M1")
+    old = add_wt(repo, f"{SLUG}-M1-T9", "old", f"milestone/{SLUG}-M1")  # merged earlier, left behind
+    code, out = ok(repo, sha, "target")
+    assert code == 0 and "CLEAN removed 1" in out and not old.exists()
+
+
+def test_start_copies_ignored_output_with_worktrunk_only_when_the_plan_has_no_setup(tmp_path, monkeypatch):
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "wt").write_text('#!/bin/sh\necho "$@" > "$PWD/.cow-called"\n')
+    (bin_ / "wt").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_}:{__import__('os').environ['PATH']}")
+    no_setup = {k: v for k, v in PLAN.items() if k != "setup"}
+    repo, sha = milestone_repo(tmp_path / "a", no_setup)
+    ok(repo, sha, "target")
+    assert ok(repo, sha, "start", "T1")[0] == 0
+    assert (repo / ".worktrees" / f"{SLUG}-M1-T1" / ".cow-called").read_text().strip() == "step copy-ignored"
+    repo, sha = milestone_repo(tmp_path / "b", PLAN)  # the plan's own setup decides
+    ok(repo, sha, "target")
+    assert ok(repo, sha, "start", "T1")[0] == 0
+    assert not (repo / ".worktrees" / f"{SLUG}-M1-T1" / ".cow-called").exists()

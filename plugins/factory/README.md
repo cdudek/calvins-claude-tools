@@ -22,6 +22,15 @@ The plugin's version lives in one place, its manifest (`.claude-plugin/plugin.js
 
 `/factory:lead` makes one session the lead for every run on the machine. Runs ask it for facts and send it their owner decisions with SendMessage; it answers facts itself, batches the decisions of all runs into one dialog, replies with each run's `D1=b,...` answer string and flags a run that is gone or idle for 2 hours. `factory-host.py lead` tells a run whether a lead is alive (`$FACTORY_HOME/lead.json` plus `claude agents --json`); with none, a park opens its own dialog exactly as before. `factory-host.py card` also mirrors a run's state (started, building, parked, shipped) onto the host app's workspace card when the host exports one; it does nothing elsewhere.
 
+## Deterministic checks first (1.6.0)
+
+- **Checks in the plan:** an optional `checks` key holds a complexity limit (cyclomatic 10, or CRAP 6) and a list of dependency rules, written by the design step and reviewed by the architect. Each runs as a gate suite; a threshold only goes down. `references/checks.md`.
+- **Hardener:** at milestone close, before the verifier, mutation testing on the changed files (Stryker, mutmut, pitest). Round 1 survivors go back to the builder once as a test-gap list; round 2 is recorded only. `task-step.py hardener`, `references/hardener.md`.
+- **Standards reviewer:** judges only what the checks cannot, and lists a `could-be-a-check` line for any standard a tool could enforce.
+- **Glossary:** the grill writes `changes/<slug>/glossary.md` (term, meaning, code name, words to avoid); the plan, builders, verifier and standards reviewer read it.
+- **Worktree cleanup:** merged, dropped and superseded task worktrees, finished milestone worktrees and plan revision worktrees are removed (branches stay) by `task-step.py clean <slug>`, which also runs at each milestone start and at the run's end; new worktrees copy ignored build output copy-on-write when worktrunk is installed.
+- **Run stats:** `factory-status.py --stats` (and `stats` in `--json`) shows first-pass acceptance, owner questions per milestone and time per milestone, from the ledger.
+
 ## Wizards, retro and seams (1.5.0)
 
 - **Owner steps as a script:** an `owner-action` or `credential` item made of human-only steps gets `changes/<slug>/wizards/<item-id>.sh`, written from the `wizard.sh` template and attached with `task-step.py open ... --wizard <path>`. The owner runs `bash <path>`; secrets are typed hidden and never reach the chat or a log.
