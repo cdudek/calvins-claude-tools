@@ -730,6 +730,23 @@ def test_open_resolve_items_and_the_ruletest_cascade(tmp_path):
     assert pw(repo, sha, "resolve", "nope-9")[0] == 1
 
 
+def test_open_wizard_is_stored_printed_and_a_missing_file_is_refused(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    wiz = f"changes/{SLUG}/wizards/owner-action-1.sh"
+    base = ("open", "--kind", "owner-action", "--options", "Done|Not needed", "--what", "register the app")
+    assert "owner-action-1" in pw(repo, sha, *base)[1]
+    code, out = pw(repo, sha, *base, "--wizard", wiz)  # the id is known only after the first open: no file yet
+    assert code == 1 and "NEXT:" in out and "wizard" not in pw(repo, sha, "items")[1]
+    (repo / wiz).parent.mkdir(parents=True)
+    (repo / wiz).write_text("#!/usr/bin/env bash\n")
+    assert pw(repo, sha, "open", "--kind", "requirement", "--options", "a|b", "--what", "w", "--wizard", wiz)[0] == 1  # only owner-action and credential
+    assert pw(repo, sha, *base, "--wizard", "elsewhere/x.sh")[0] == 1
+    code, out = pw(repo, sha, *base, "--wizard", wiz)
+    assert code == 0 and "already open" in out
+    assert f"(run it with: bash {wiz})" in pw(repo, sha, "items")[1]
+    assert f"RELEASE owner-action-1: register the app (run it with: bash {wiz})" in pw(repo, sha, "items", "--sheet")[1]
+
+
 def test_attempt_counts_and_prints_open_when_spent(tmp_path):
     repo, sha = milestone_repo(tmp_path)
     for n in (1, 2, 3):

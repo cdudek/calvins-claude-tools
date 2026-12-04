@@ -7,6 +7,9 @@ The single source for how the factory runs tests. `plan-standard.md` holds the `
 - **Task hand-back:** `task-step.py finish` runs `tests.related` on the changed files, plus every `tests.triggers` entry whose `paths` match a changed file.
 - **Milestone close:** `task-step.py gate` runs every `tests.suites` entry once. Nothing else runs the full suite.
 
+## Seams
+The plan names the test seams of every milestone (`seams`, `plan-standard.md`): the public interface a requirement's tests drive (an HTTP route, an exported function, a screen), one per requirement where possible, the highest seam that is fast and deterministic. The owner approves them with the plan (`approval-brief.md`). Builders test only at the approved seams (`agents/builder.md`); a test that reaches into an internal, or at a seam the plan does not name, is an Important finding of the standards reviewer.
+
 ## Rules
 - **Scripts run the tests, not memory.** `finish` and `gate` are the runners. A task that breaks an old test is not merged.
 - **Parallel by default.** Serial flags are banned (`check-plan.py` fails the plan, the guard hook denies the call). Isolation (a database or port per worker) is the project's job. Use `lock: true` only for a truly shared resource: E2E, an app server, a fixed port.

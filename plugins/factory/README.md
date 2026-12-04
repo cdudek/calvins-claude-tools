@@ -21,3 +21,9 @@ The plugin's version lives in one place, its manifest (`.claude-plugin/plugin.js
 ## Lead session (1.4.0)
 
 `/factory:lead` makes one session the lead for every run on the machine. Runs ask it for facts and send it their owner decisions with SendMessage; it answers facts itself, batches the decisions of all runs into one dialog, replies with each run's `D1=b,...` answer string and flags a run that is gone or idle for 2 hours. `factory-host.py lead` tells a run whether a lead is alive (`$FACTORY_HOME/lead.json` plus `claude agents --json`); with none, a park opens its own dialog exactly as before. `factory-host.py card` also mirrors a run's state (started, building, parked, shipped) onto the host app's workspace card when the host exports one; it does nothing elsewhere.
+
+## Wizards, retro and seams (1.5.0)
+
+- **Owner steps as a script:** an `owner-action` or `credential` item made of human-only steps gets `changes/<slug>/wizards/<item-id>.sh`, written from the `wizard.sh` template and attached with `task-step.py open ... --wizard <path>`. The owner runs `bash <path>`; secrets are typed hidden and never reach the chat or a log.
+- **Retro:** after `DONE SHIPPED` or `DONE PARKED` a fresh agent reads the run's transcripts and ledger (`retro-inputs.py`) and writes `changes/<slug>/retro.md`: proposed environment changes with evidence, most severe first, factory defects under their own heading. No new owner stop.
+- **Test seams:** a milestone's optional `seams` names the interfaces its tests drive. The approval brief lists them, builders test only there, and the new `factory:standards-reviewer` agent reviews the diff against the repo's documented standards (a separate report after the verifier; smells are Nits).
