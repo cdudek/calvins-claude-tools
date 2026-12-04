@@ -60,7 +60,7 @@ Unfinished work stays in its task worktree and the next pass gets the same path.
 {{bug_flow}}
 
 {{h}} Verify, in this order
-1. Per task: `finish {{P}}plan.md {{mid}} <task id> --approved {{sha}}` runs the integrity check and the hand-back tests (detached; exit 3 `FINISH PENDING`: call it again), merges exactly that commit into `{{branch}}` and records `accepted` or `nochange`. It must print `FINISH OK`. A FAIL goes back to the builder (3 passes, then its `NEXT: OPEN`).
+1. Per task: `finish {{P}}plan.md {{mid}} <task id> --approved {{sha}}` runs the integrity check and the hand-back tests (detached; exit 3 `FINISH PENDING`: call it again), merges exactly that commit into `{{branch}}` and records `accepted` or `nochange`. It must print `FINISH OK`. A FAIL goes back to the builder (3 passes, then its `NEXT: OPEN`). When the last task of the milestone is merged and before the gate, run the hardener (`references/hardener.md`): mutation testing on the milestone's changed source files (Stryker, mutmut or pitest; skip with a reason when the stack has none or it would take over 15 minutes). Record it with `hardener {{P}}plan.md {{mid}} ran --survivors <n> --approved {{sha}}` (or `skipped --why <reason>`); round 1 survivors go to a builder as a test-gap list (new tests only), round 2 is recorded and never blocks.
 {{ux_step}}
 {{gate_verify}}
 {{gap_line}}
