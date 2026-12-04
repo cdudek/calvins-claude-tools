@@ -1273,10 +1273,14 @@ def parked(c, o, its, recs=None, miss=None):
     print(f"DONE PARKED {len(its)} open {counts}")
     print(*lines, sep="\n")
     n = len(fold(decisions(c, its)))
-    if n:
+    lead = host("lead") if n else ""
+    if n and lead.startswith("LEAD ") and lead != "LEAD none":
+        print(f"NEXT: LEAD send D1..D{n} to the lead session {lead[5:]} with SendMessage (each decision self-contained: what, why, options with consequences, recommendation), end the turn, and when its reply arrives run task-step.py answers --choose \"D1=b,...\" then run `done` again in this session")
+    elif n:
         print(f"NEXT: ASK show D1..D{n} in AskUserQuestion dialogs now (one option per letter, recommended first, at most 4 questions per call), then `task-step.py answers --choose \"D1=b,...\"`, then run `done` again in this session")
     print(f"CONTINUE to continue: /factory:run {c.change}" + (" <your answers, e.g. 1a 3b>" if fold(decisions(c, its)) else ""))  # answers are asked for only when the sheet has questions
     notice(f"parked with {len(its)} open {counts}", c)
+    card("parked", c, f"parked, {len(its)} open")
 
 
 def items_lines(its):
@@ -1448,6 +1452,7 @@ def cmd_start(c, task):
             c.add({"t": "attempt", "kind": "repair", "item": item["id"], "M": c.ms, "T": task, "what": item.get("what", ""), "n": ledger.count(c.recs(), "repair", item=item["id"]) + 1})
         if reattach:
             return say("START", True, f"{task} {path} reattached, its HEAD is {out(path, 'rev-parse', 'HEAD')}, the milestone head is {head}")
+        card("building", c, f"{c.ms} {task}")
         return say("START", True, f"{task} {path} {head}")
     if task not in st.get("setup", {}) and not setup_in(c, st, task, path):  # an earlier start left the worktree behind with a failed setup
         return setup_failed(c, task, path)
@@ -2675,6 +2680,18 @@ def faulted(c):
     return {r.get("cmd") for r in c.recs(fresh=True) if r["t"] == "fault" and r.get("filed") and age_of(r) < FAULT_TTL}
 
 
+def host(*args):
+    """factory-host.py <args> (the lead check and the host card), its stdout or ''. Best effort: a missing script, a timeout or any error is silence, never a failure of the step."""
+    try:
+        return subprocess.run([sys.executable, str(HERE / "factory-host.py"), *args], capture_output=True, text=True, timeout=12).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def card(state, c, what=""):
+    host("card", state, "--text", f"{c.change} {what}".strip()[:120])
+
+
 def notice(line, c=None):
     """One NOTICE line the coordinator shows in the chat (and pushes with the PushNotification tool when it has one): a wait over 5 minutes, a park, a filed fault."""
     print(f"NOTICE {line}")
@@ -2944,6 +2961,7 @@ def cmd_done(c, o):
     rel = release_state(c, recs, holdout, current_code(c, o), spec_tree(c, c.cand_ref(o)), cand)
     if rel:
         print(f"DONE SHIPPED {'merge' if rel[0] == 'merge' else 'handoff'}={rel[1]}")
+        card("shipped", c, "shipped")
         return 0
     return emit(c, ["DONE PENDING release" + (" (the recorded handoff no longer matches its PR or the candidate: hand off again)" if ledger.latest(recs, "handoff", final=True) else "")],
                 f"NEXT: FIX {cmdline(c, 'release-merge', *(['--M', last] if last and not c.plan.get('integration') else []))}", scope, o)
@@ -3218,6 +3236,7 @@ def cmd_launch(c, o):
     if not (o.get("kickoff") and o.get("relaunch")):
         return say("LAUNCH", False, "needs --kickoff <path> and --relaunch <command>", "FIX pass both flags")
     c.add({"t": "launch", "kickoff": o["kickoff"], "relaunch": o["relaunch"], "owner": out(c.repo, "rev-parse", "--verify", f"{c.approved}^{{commit}}") or c.approved})
+    card("started", c, "started")
     return say("LAUNCH", True, "recorded")
 
 

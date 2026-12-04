@@ -2,3 +2,4 @@
 import os
 
 os.environ.setdefault("FACTORY_WAIT_POLL", "0")
+os.environ.setdefault("FACTORY_HOME", "/nonexistent-factory-home")  # no lead.json: tests never ask a real claude session

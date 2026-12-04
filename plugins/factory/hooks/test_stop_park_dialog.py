@@ -44,3 +44,9 @@ def test_allows_without_decision_lines_or_when_not_parked(tmp_path):
 def test_allows_outside_a_factory_repo_and_when_the_stop_hook_is_active(tmp_path):
     assert stop(tmp_path, result(PARK), factory=False) is None
     assert stop(tmp_path, result(PARK), active=True) is None
+
+
+def test_a_message_to_the_lead_counts_as_handled(tmp_path):
+    send = {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "SendMessage", "input": {}}]}}
+    assert stop(tmp_path, result(PARK), send) is None
+    assert stop(tmp_path, result(PARK), send, result("DONE CONTINUE 1 runnable"), result(PARK))["decision"] == "block"

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """SessionStart hook: keep <repo>/.factory/ equal to the plugin's own scripts, so the model never reads and rewrites them.
 Runs in the session's cwd repo only when it already uses the factory (a `changes/*/plan.md` or a `.factory/` folder).
-Copies check-plan.py, goal-brief.py, task-step.py, ledger.py, compare.py, spec-patch.py, scrub.sh, factory-status.py, test-integrity.sh and the kickoff template (as kickoff.md) when their bytes differ,
+Copies check-plan.py, goal-brief.py, task-step.py, ledger.py, compare.py, spec-patch.py, scrub.sh, factory-status.py, factory-host.py, test-integrity.sh and the kickoff template (as kickoff.md) when their bytes differ,
 and prints one line when it changed something. It also writes a hash manifest, <HOME>/.factory/manifest.json ({file: [sha256, ...]}, newest last), which test-integrity.sh reads
 so a commit that only sets .factory/* to shipped bytes passes the protected-path check. A launched run gets the new scripts too: a run spans many sessions and relaunches,
 and a run frozen on the scripts of its first launch never receives a fix. A repo that still has the pre-0.3.0 folder (named in migrate-name.py) is left alone and told the one migration command.
@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(os.environ.get("CLAUDE_PLUGIN_ROOT") or Path(__file__).resolve().parent.parent)
 RUN = ROOT / "skills" / "run"
 FILES = {"check-plan.py": RUN / "scripts" / "check-plan.py", "goal-brief.py": RUN / "scripts" / "goal-brief.py",
-         "task-step.py": RUN / "scripts" / "task-step.py", "factory-status.py": RUN / "scripts" / "factory-status.py",
+         "task-step.py": RUN / "scripts" / "task-step.py", "factory-status.py": RUN / "scripts" / "factory-status.py", "factory-host.py": RUN / "scripts" / "factory-host.py",
          "ledger.py": RUN / "scripts" / "ledger.py", "compare.py": RUN / "scripts" / "compare.py", "spec-patch.py": RUN / "scripts" / "spec-patch.py", "scrub.sh": RUN / "scripts" / "scrub.sh",
          "test-integrity.sh": RUN / "scripts" / "test-integrity.sh",
          "kickoff.md": RUN / "templates" / "kickoff.md"}

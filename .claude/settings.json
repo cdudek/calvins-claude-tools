@@ -3,7 +3,26 @@
     "deny": [
       "Read(.env*)",
       "Read(**/secrets/**)",
-      "Read(**/.secrets/**)"
+      "Read(**/.secrets/**)",
+      "Bash(git reset --hard*)",
+      "Bash(git * reset --hard*)",
+      "Bash(git clean -f*)",
+      "Bash(git stash push*)",
+      "Bash(git stash pop*)",
+      "Bash(git stash drop*)",
+      "Bash(git stash)",
+      "Bash(git push --force*)",
+      "Bash(git push * --force*)",
+      "Bash(git * push * --force*)",
+      "Bash(git commit --no-verify*)",
+      "Bash(git commit * --no-verify*)",
+      "Bash(gh run rerun*)",
+      "Bash(gh pr merge * --admin*)",
+      "Bash(wt remove --force*)",
+      "Bash(wt remove -D*)",
+      "Bash(*--max-budget-usd*)",
+      "Read(**/*.pem)",
+      "Read(**/*.key)"
     ]
   },
   "hooks": {
