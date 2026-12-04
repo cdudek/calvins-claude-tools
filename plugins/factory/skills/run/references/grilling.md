@@ -13,6 +13,7 @@ Use `mattpocock-skills:grilling` when it is installed. Otherwise use this method
 - Name an id in a question only after an explainer: "who sees invite mail (req-159)?", never a bare id.
 - Keep going until no decision is open. Then write delta, scenarios and plan.
 - Offer the owner only scope or order options the plan can express: check them against `check-plan.py` first (a later milestone must be detailed; an empty later milestone opens an item that blocks the release PR). When a choice later turns out not to fit, never re-ask: take the closest feasible form (e.g. a separate follow-up change after this one), list it under Decided for you and add a `Follow-ups` line to the approval brief. Follow-ups never interrupt the session.
+- **Glossary.** Every term the owner uses that the code will need a name for (and every word they avoid on purpose) goes into `changes/<slug>/glossary.md` as it comes up: `- <term>: <meaning in one line> | code: <the name used in code> | avoid: <words not to use>`. Add the same entries to the repo's own glossary (`GLOSSARY.md` or `docs/glossary.md`) when one exists; never create one. Keep it to the terms that matter, one line each. It is read, not approved: no new owner stop, and it ships with the plan. The plan, the builders, the verifier and the standards reviewer read it, and a name in code that differs from its `code:` entry is a finding.
 - Nothing may stay as `[NEEDS CLARIFICATION]`. A question the person cannot answer yet is resolved before approval.
 
 ## Asked once per repo

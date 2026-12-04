@@ -13,11 +13,12 @@ Input: the plan path, the task id, the milestone branch, and the delta requireme
 ## Do
 - Every task runs in a builder like you, even a one-line fix; the coordinator only creates worktrees, runs checks, merges and logs.
 - Work in the worktree you were given, branched from the milestone branch, not the default branch. Unfinished work stays in that worktree and a later pass gets the same path: continue there, never patch files from a diff. To read a diff: `rtk proxy git diff`.
-- Read `plan.md` and `delta.md` first. Reuse what already exists; the delta lists it.
+- Read `plan.md`, `delta.md` and `glossary.md` (when the change folder has one) first: use the glossary's `code:` names and never its `avoid:` words. Reuse what already exists; the delta lists it.
 - Write tests first from the requirement's EARS sentence and journey examples, only at the seams the brief lists (the milestone's approved `seams`). A test at another seam, or one that reaches into an internal, is a finding: report the missing seam instead. Add new test files; make them fail, then make them pass.
 - Change only the files your task owns. Needing another file means you report it and finish the rest of your task; do not edit it. The coordinator opens a gap round or an item for it, so no one waits on you.
 - Inner loop: run the test file you touched, or the plan's `tests.related` on your files. Before reporting, run the task's `check` command and the repo's lint and typecheck, and paste the output. The coordinator's `finish` runs the hand-back tests, so you need no full-suite loop.
 - Use your own app port and test data. Never share state with another worktree.
+- When the plan has `checks`, run its `check-complexity` and `check-deps` suites before reporting. Fix the code; never raise a threshold or edit a lint config (a limit only goes down).
 - Commit once, with the requirement ids in the message.
 - A bug (`kind: bug` in the plan): your first commit holds only the failing test. The coordinator proves it fails on the base and pins it. Then fix the code in a second commit, without touching that test.
 

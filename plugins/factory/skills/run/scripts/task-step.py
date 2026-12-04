@@ -18,6 +18,8 @@ Per-task steps (as before; --resume on target)
   status <plan> <M>                     print the recorded state
   review <plan> <M> PASS|FAIL <rule>    one security review round (state file + ledger)
   carried <plan> <M>                    the open 0.14.0 CARRIED lines
+  clean <slug> [--end]                  remove the change's worktrees whose work a kept branch holds (no --approved needed); runs at `target` and at the end of `done` too. Branches stay
+  hardener <plan> <M> ran|skipped [--survivors N] [--why text]   record the mutation-testing result of the milestone close (ledger); round 1 survivors go back to the builder once, later rounds are recorded only
 
 Ledger commands (the ledger is the git ref refs/factory/<slug>/ledger; only these commands write it)
   open    <plan> --kind K [--M M] [--T T] [--req R] [--rule R] [--options "a|b"] [--retry M2] [--what text] [--why text] [--cmd C] [--pr N] [--check NAME] [--wizard changes/<slug>/wizards/<id>.sh]
@@ -1319,6 +1321,8 @@ def release_sha(c, o, ms, final):
 # ---- target, start, pin ----
 
 def cmd_target(c, resume):
+    if not resume:
+        sweep_say(c, False)  # a new milestone starts: the finished ones leave the disk
     if c.tip_ref().startswith("refs/remotes/"):
         git(c.repo, "fetch", "-q", "--", "origin")
     ref = c.tip_ref()
@@ -1431,6 +1435,124 @@ def open_conflict(c, recs):
     return next((i for i in ledger.unresolved(recs) if i.get("conflict") and i.get("M") == c.ms and item_class(c, i) == "run"), None)
 
 
+# ---- worktree lifecycle: nothing a run creates stays on disk once its work is kept in a branch ----
+
+def wt_entries(root):
+    """[(path, branch or "", head)] of `git worktree list`, the main checkout first."""
+    res = []
+    for block in (out(root, "worktree", "list", "--porcelain") or "").split("\n\n"):
+        path = branch = head = ""
+        for ln in block.splitlines():
+            if ln.startswith("worktree "):
+                path = ln[9:]
+            elif ln.startswith("HEAD "):
+                head = ln[5:]
+            elif ln.startswith("branch refs/heads/"):
+                branch = ln[18:]
+        if path:
+            res.append((Path(path), branch, head))
+    return res
+
+
+def tracked_dirty(wt, ignore=()):
+    """The tracked-file changes of a worktree (untracked files do not count), minus the lines `setup` left; None when status fails."""
+    p = git(wt, "status", "--porcelain", "--untracked-files=no")
+    if p.returncode:
+        return None
+    return sorted(set(x for x in p.stdout.splitlines() if x) - set(ignore))
+
+
+def sweep_worktrees(root, change, current=None, end=False):
+    """Remove every worktree of the change whose work a kept branch holds: its HEAD is contained in a milestone branch of the change, the local integration ref or an origin branch
+    (its own local branch does not count), and it has no uncommitted tracked changes. A milestone worktree also needs a later milestone to be cut (or `end`). The branches are never touched.
+    A task worktree (factory-owned, untracked setup output only) is removed with --force like `finish` does; a milestone or plan worktree without it, so a stray untracked file keeps it.
+    Returns (removed names, [(name, reason)] kept)."""
+    base = os.path.realpath(Path(root) / ".worktrees")
+    cur = os.path.realpath(current) if current else None
+    mids = sorted({m.group(1) for r in (out(root, "for-each-ref", "--format=%(refname:short)", f"refs/heads/milestone/{change}-*") or "").splitlines()
+                   if (m := re.fullmatch(rf"milestone/{re.escape(change)}-(M\d+[a-z]?(?:-fix)?)", r))}, key=lambda x: (int(re.match(r"M(\d+)", x).group(1)), x))
+    removed, kept = [], []
+    for path, br, head in wt_entries(root)[1:]:
+        real = os.path.realpath(path)
+        if not real.startswith(base + os.sep):
+            continue
+        mm = re.fullmatch(rf"milestone/{re.escape(change)}-(M\d+[a-z]?(?:-fix)?)", br)
+        kind = "milestone" if mm else "plan" if br.startswith(f"plan/{change}") else "task" if br.startswith(f"{change}-") or (not br and path.name.startswith(f"{change}-")) else None
+        if kind is None:
+            continue
+        name = br or path.name
+        if real == cur:
+            kept.append((name, "it is the current worktree"))
+            continue
+        if (dirty := tracked_dirty(path)) is None or dirty:
+            kept.append((name, "uncommitted tracked changes" if dirty else "its status cannot be read"))
+            continue
+        refs = (out(root, "for-each-ref", "--contains", head, "--format=%(refname)", f"refs/heads/milestone/{change}-*", f"refs/factory/{change}/integration", "refs/remotes/origin") or "").split()
+        holders = [r for r in refs if r != f"refs/heads/{br}"]
+        if not holders:
+            kept.append((name, "its commits are in no milestone, integration or origin branch"))
+            continue
+        if kind == "milestone" and not end and not any(m != mm.group(1) and (int(re.match(r"M(\d+)", m).group(1)), m) > (int(re.match(r"M(\d+)", mm.group(1)).group(1)), mm.group(1)) for m in mids):
+            kept.append((name, "the next milestone is not cut yet"))
+            continue
+        gone = git(root, "worktree", "remove", *(["--force"] if kind == "task" else []), "--", str(path))
+        if gone.returncode:
+            kept.append((name, (gone.stderr.strip().splitlines() or ["git refused"])[0][:100]))
+        else:
+            removed.append(name)
+    git(root, "worktree", "prune")
+    return removed, kept
+
+
+def cmd_clean(change, end):
+    """`clean <slug> [--end]`: the sweep above, from any worktree of the repo. One line says what went and what stayed, and why."""
+    top = out(Path.cwd(), "rev-parse", "--show-toplevel")
+    common = out(Path.cwd(), "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not top or not common or not re.fullmatch(r"[A-Za-z0-9._-]+", change):
+        return say("CLEAN", False, "run it inside the repo with the change slug", "FIX run `python3 .factory/task-step.py clean <slug>` from a worktree of the repo")
+    removed, kept = sweep_worktrees(Path(common).parent, change, top, end)
+    return say("CLEAN", True, f"removed {len(removed)}" + (f" ({', '.join(removed)})" if removed else "") + "; kept " + (", ".join(f"{n}: {w}" for n, w in kept) if kept else "none"))
+
+
+def release_worktree(c, task):
+    """An abandoned, superseded or already merged task: drop its checkout, keep its branch. Not when a tracked file is uncommitted. True when it went."""
+    wt = c.worktree(task)
+    if not wt.exists() or tracked_dirty(wt, c.state().get("setup", {}).get(task, [])):
+        return False
+    return git(c.repo, "worktree", "remove", "--force", "--", str(wt)).returncode == 0
+
+
+def sweep_say(c, end):
+    removed, kept = sweep_worktrees(c.root, c.change, c.repo, end)
+    if removed or kept:
+        print(f"CLEAN removed {len(removed)}" + (f" ({', '.join(removed)})" if removed else "") + "; kept " + (", ".join(f"{n}: {w}" for n, w in kept) if kept else "none"))
+
+
+class Tee:
+    """Stdout that also remembers what was printed."""
+    def __init__(self, real):
+        self.real, self.buf = real, []
+
+    def write(self, x):
+        self.buf.append(x)
+        return self.real.write(x)
+
+    def flush(self):
+        self.real.flush()
+
+    def text(self):
+        return "".join(self.buf)
+
+
+def cow_ignored(path):
+    """A new worktree of a plan without `setup` copies the ignored build output (node_modules and the like) copy-on-write when worktrunk is installed, so it costs almost nothing on disk. Best effort, never a failure."""
+    if shutil.which("wt"):
+        try:
+            subprocess.run(["wt", "step", "copy-ignored"], cwd=path, capture_output=True, timeout=300)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
 def cmd_start(c, task):
     path, name = c.worktree(task), c.name(task)
     if REPAIR_ID.fullmatch(task) and not (item := open_conflict(c, c.recs())):
@@ -1455,6 +1577,11 @@ def cmd_start(c, task):
             return say("START", False, f"could not create the worktree {path}: {(made.stderr or made.stdout).strip()[:200]}", "FIX `git worktree prune`, then run start again")
         if not reattach and out(path, "rev-parse", "HEAD") != head:
             return say("START", False, f"{path} HEAD is not the milestone head {head}", f"FIX remove {path} with `git worktree remove` and run start again")
+        if not c.plan.get("setup"):  # a plan with its own `setup` decides how dependencies get there (an `ln -s` or `npm ci` must not meet a copy)
+            cow_ignored(path)
+        if re.search(r"-(?:gap|repair)\d*$", task):  # a later round supersedes the earlier ones: their checkouts go, their branches stay
+            for t in [x for x in (c.state().get("tasks") or {}) if x != task and re.search(r"-(?:gap|repair)\d*$", x) and task_done(c, c.recs(), c.ms, x)]:
+                release_worktree(c, t)
         if not setup_in(c, st, task, path):
             return setup_failed(c, task, path)
         if REPAIR_ID.fullmatch(task):  # a new repair attempt: it charges the item's budget
@@ -1778,8 +1905,8 @@ def cmd_finish(c, task):
     # The work is merged and the branch keeps it: drop the checkout (a full copy of the repo) unless a tracked file is still uncommitted.
     # Untracked files are setup output (node_modules link, markers), never reviewed work, so --force may drop them;
     # an uncommitted tracked edit, or a status that fails, keeps the worktree.
-    status = git(wt, "status", "--porcelain", "--untracked-files=no")
-    gone = status.returncode == 0 and not status.stdout.strip() and git(c.repo, "worktree", "remove", "--force", "--", str(wt)).returncode == 0
+    dirty = tracked_dirty(wt, st.get("setup", {}).get(task, []))  # what `setup` left (a rewritten lockfile) is not reviewed work
+    gone = dirty == [] and git(c.repo, "worktree", "remove", "--force", "--", str(wt)).returncode == 0
     return say("FINISH", True, f"{task} INTEGRITY OK builder={built} merged={merged}" + (" worktree removed" if gone else ""))
 
 
@@ -1954,6 +2081,28 @@ def cmd_review(c, result, rule):
                    f"{c.ms}'s mayTouch and inside an approved requirement: log `DECIDED {c.ms} security-round-{k}: {rule} (<why>)`, fix at the rule {rule}, review again; otherwise run the OPEN command "
                    f"the next past-the-ceiling FAIL prints, and carry on with `runnable`")
     return say("REVIEW", True, f"round={n} FAIL, fix round {fails} of {cap}: fix at the rule {rule} starting from the rule test, then review again")
+
+
+def cmd_hardener(c, result, o):
+    """The hardener (references/hardener.md): mutation testing on the milestone's changed files, before the verifier. `ran --survivors N` records a round: round 1 with survivors
+    sends the test-gap list back to the builder once; a later round's survivors are recorded and never block. `skipped --why <reason>` records why it did not run."""
+    if result not in ("ran", "skipped"):
+        return say("HARDENER", False, "usage: hardener <plan> <M> ran|skipped [--survivors N] [--why text]", "FIX run it again with ran (and --survivors N) or skipped (and --why <reason>)")
+    why = (o.get("why") or "").strip()
+    if result == "skipped":
+        if not why:
+            return say("HARDENER", False, "skipped needs --why: the stack has no mutation tool, or the run would take more than about 15 minutes", "FIX run it again with --why <reason>")
+        c.add({"t": "hardener", "M": c.ms, "result": "skipped", "why": why[:300]})
+        return say("HARDENER", True, f"{c.ms} skipped, recorded in the ledger: {why[:120]}")
+    if not re.fullmatch(r"\d+", str(o.get("survivors", ""))):
+        return say("HARDENER", False, "ran needs --survivors <n>, the number of mutants that survived in changed code", "FIX run it again with --survivors 0 when none survived")
+    survivors = int(o["survivors"])
+    rounds = 1 + sum(1 for r in ledger.read(c.repo, c.change) if r["t"] == "hardener" and r.get("M") == c.ms and r.get("result") == "ran")
+    c.add({"t": "hardener", "M": c.ms, "result": "ran", "round": rounds, "survivors": survivors, **({"why": why[:300]} if why else {})})
+    print(f"HARDENER {c.ms} round={rounds} survivors={survivors}")
+    if survivors and rounds == 1:
+        return say("HARDENER", True, f"round=1 {survivors} surviving mutants in changed code: send the builder the test-gap list once (new tests only), then run the hardener again on the changed files")
+    return say("HARDENER", True, f"round={rounds} {survivors} surviving mutants recorded, not blocking: list them in the final report" if survivors else f"round={rounds} no survivors")
 
 
 def next_milestone(c):
@@ -3151,6 +3300,7 @@ def cmd_drop(c, task):
         c.add({"t": "dropped", "M": c.ms, "T": v, "revert": out(c.repo, "rev-parse", "HEAD")})
     st = c.state()
     for v in victims:
+        release_worktree(c, v)
         st["tasks"].pop(v, None)
     c.save(st)
     return say("DROP", True, f"{', '.join(victims)} reverted on {c.branch}; run the verifier on the new candidate")
@@ -3163,6 +3313,7 @@ def cmd_outcome(c, kind, task):
     if kind == "accepted":
         rec["codeSha"] = ledger.code_sha(c.repo, "HEAD")
     c.add(rec)
+    release_worktree(c, task)  # recorded by hand (a merge done elsewhere): the checkout is done with
     return say(kind.upper(), True, f"{c.ms} {task}")
 
 
@@ -3442,12 +3593,12 @@ def merged_pr(c, o, info, ms, final, reqs, recs, holdout):
 
 FLAGS = {"--approved": "approved", "--suite": "suite", "--side": "side", "--scope": "scope", "--kind": "kind", "--M": "M", "--T": "T", "--req": "req",
          "--rule": "rule", "--options": "options", "--retry": "retry", "--what": "what", "--why": "why", "--revision": "revision", "--files": "files", 
-         "--report": "report", "--ref": "ref", "--pr": "pr", "--cmd": "cmd", "--check": "check", "--wizard": "wizard", "--until": "until", "--kickoff": "kickoff", "--relaunch": "relaunch", "--answers-json": "answers_json", "--choose": "choose", "--change": "change", "--out": "out"}
-BOOL = {"--resume": "resume", "--poll": "poll", "--all": "all", "--sheet": "sheet", "--md": "md", "--round": "round"}
-NARGS = {"target": 3, "start": 4, "pin": 4, "finish": 4, "gate": 3, "status": 3, "review": 5, "carried": 3, "open": 2, "resolve": 3, "items": 2, "runnable": 2, "done": 2,
+         "--report": "report", "--ref": "ref", "--pr": "pr", "--cmd": "cmd", "--check": "check", "--wizard": "wizard", "--until": "until", "--kickoff": "kickoff", "--relaunch": "relaunch", "--answers-json": "answers_json", "--choose": "choose", "--change": "change", "--out": "out", "--survivors": "survivors"}
+BOOL = {"--resume": "resume", "--poll": "poll", "--all": "all", "--sheet": "sheet", "--md": "md", "--round": "round", "--end": "end"}
+NARGS = {"target": 3, "start": 4, "pin": 4, "finish": 4, "gate": 3, "status": 3, "review": 5, "hardener": 4, "carried": 3, "open": 2, "resolve": 3, "items": 2, "runnable": 2, "done": 2,
          "release-merge": 2, "decide": 3, "widen": 3, "verify": 3, "drop": 4, "accepted": 4, "nochange": 4, "refresh": 3, "update": 3, "integrate": 3, "attempt": 4, "launch": 2, "preflight": 2, "digest": 2, "lane": 2, "answers": 2}
 TREE_CMDS = {"start", "finish", "gate", "drop", "accepted", "nochange", "decide", "widen", "review", "pin", "refresh"}  # commands that read or write this checkout's files under the plan
-LEASED = {"target", "start", "pin", "finish", "gate", "drop", "accepted", "nochange", "review", "refresh", "update", "integrate", "verify", "attempt"}  # steps of one milestone: they take or renew its lease
+LEASED = {"target", "start", "pin", "finish", "gate", "drop", "accepted", "nochange", "review", "hardener", "refresh", "update", "integrate", "verify", "attempt"}  # steps of one milestone: they take or renew its lease
 PLAN_WIDE = {"answers", "lane", "open", "resolve", "items", "runnable", "done", "release-merge", "launch", "preflight", "digest"}
 
 
@@ -3492,14 +3643,28 @@ def run_cmd(c, a, o):
                 "accepted": lambda: cmd_outcome(c, "accepted", a[3]), "nochange": lambda: cmd_outcome(c, "nochange", a[3])}[cmd]()
     return {"target": lambda: cmd_target(c, o.get("resume")), "pin": lambda: cmd_pin(c, a[3]), "status": lambda: cmd_status(c),
             "gate": lambda: cmd_gate_launch(c, o["suite"], o.get("side", "")) if o.get("suite") else cmd_gate(c, bool(o.get("poll")), bool(o.get("round"))),
-            "review": lambda: cmd_review(c, a[3], a[4]), "carried": lambda: cmd_carried(c), "open": lambda: cmd_open(c, o), "resolve": lambda: cmd_resolve(c, a[2], o),
-            "items": lambda: cmd_items(c, o), "runnable": lambda: cmd_runnable(c, o), "done": lambda: cmd_done(c, o), "release-merge": lambda: cmd_release_merge(c, o), "preflight": lambda: cmd_preflight(c, o), "digest": lambda: cmd_digest(c),
+            "review": lambda: cmd_review(c, a[3], a[4]), "hardener": lambda: cmd_hardener(c, a[3], o), "carried": lambda: cmd_carried(c), "open": lambda: cmd_open(c, o), "resolve": lambda: cmd_resolve(c, a[2], o),
+            "items": lambda: cmd_items(c, o), "runnable": lambda: cmd_runnable(c, o), "done": lambda: done_and_clean(c, o), "release-merge": lambda: cmd_release_merge(c, o), "preflight": lambda: cmd_preflight(c, o), "digest": lambda: cmd_digest(c),
             "decide": lambda: cmd_decide(c, o), "widen": lambda: cmd_widen(c, o), "verify": lambda: cmd_verify(c, o), "refresh": lambda: cmd_refresh(c), "update": lambda: cmd_update(c), "integrate": lambda: cmd_integrate(c),
             "attempt": lambda: cmd_attempt(c, a[3], o), "launch": lambda: cmd_launch(c, o), "lane": lambda: cmd_lane(c), "answers": lambda: cmd_answers(c, o)}[cmd]()
 
 
+def done_and_clean(c, o):
+    tee, real = Tee(sys.stdout), sys.stdout
+    sys.stdout = tee
+    try:
+        rc = cmd_done(c, o)
+    finally:
+        sys.stdout = real
+    if re.search(r"^DONE (?:SHIPPED|PARKED)", tee.text(), re.M):
+        sweep_say(c, True)
+    return rc
+
+
 def work(argv):
     a, o = parse(argv)
+    if a[:1] == ["clean"] and len(a) == 2:
+        return cmd_clean(a[1], bool(o.get("end")))
     approved = o.get("approved")
     if not a or a[0] not in NARGS or len(a) != NARGS[a[0]] or not approved or not re.fullmatch(r"[0-9a-f]{7,40}", approved):
         return usage("usage: task-step.py <command> <plan.md> [<M> [<T>]] [flags] --approved <sha> (see the header)")

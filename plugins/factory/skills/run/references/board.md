@@ -62,6 +62,9 @@ need = {"kind", "text", "cmd", "where", "since", "milestone"}
 
 `factory-status.py --repo DIR --line` prints `M3a (4/20) · T2/6 building · gap 0/3 · 38m` for the run in that repo (a worktree is fine), and nothing when none runs.
 
+## Run stats
+`factory-status.py --json` carries `stats` per change, derived from the ledger (nothing is stored): `firstPass` `{passed, total}` (milestones whose first verifier report was a PASS), `parks` `{count, milestones}` (owner-class items per milestone with tasks) and `durations` `[{id, seconds}]` (first ledger record of a milestone to its merge). `factory-status.py --stats` prints one line per change.
+
 ## Limits
 - The progress log is free text. For a run without a ledger the reader takes each entry's first milestone id and last SHIPPED, HOLD, BLOCKED or INCOMPLETE word (the end states of 0.14.0 runs); keep one milestone per entry. A 0.15.0 run's state comes from the ledger.
 - Not derived: whether the approved revision still matches the files (`check-plan.py --approved`), a PR that is already merged, deploy state. Without `gh`, release PRs are not seen.

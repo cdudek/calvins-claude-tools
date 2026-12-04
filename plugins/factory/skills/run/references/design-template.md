@@ -10,6 +10,7 @@ Ground every line in the real code: read the repo first (an Explore agent), name
 - A task in the plan names its modules in the json block: `"module": "mod-api"` or `"module": ["mod-api", "mod-db"]`. Every id must be defined here, and every file the task owns must match the paths of some module. A file no module covers: widen a module's paths or add a module.
 - Optional per module: `- may use:` the modules it may call. The verifier reports code that reaches a module not listed there.
 - Backticked paths under Existing code reused must exist in the repo.
+- Boundaries a tool can check go into the plan's `checks.dependency_rules` (a module that `may use: none` of another is a rule), next to a complexity limit: `references/checks.md`. Terms and the names used in code come from `changes/<slug>/glossary.md`.
 - Approved with the plan: after the approval this file is frozen like `delta.md`. A change needs a new revision and approval.
 
 ## Modules and boundaries

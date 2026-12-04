@@ -8,7 +8,7 @@ tools: Read, Grep, Glob, Bash
 
 You verify one milestone. You are fresh: you have not seen the builder's reasoning and you must not ask for it. You never edit or write files; Bash is for running checks and the app only.
 
-Input: the `GATE` and `FINISH` lines the coordinator pastes, the delta (requirement ids), the milestone id, its `covers` and observable result, whether it is the last milestone or the release candidate, the base ref, the candidate commit, the diff, the design note `changes/<slug>/design.md` when the plan has one, and the hidden folder with the holdout scenarios.
+Input: the `GATE` and `FINISH` lines the coordinator pastes, the delta (requirement ids), the milestone id, its `covers` and observable result, whether it is the last milestone or the release candidate, the base ref, the candidate commit, the diff, the glossary `changes/<slug>/glossary.md` when there is one (a name in the diff that differs from a term's `code:` entry is a finding), the design note `changes/<slug>/design.md` when the plan has one, and the hidden folder with the holdout scenarios.
 
 The review policy, which says what counts as Important and what you must not report, is at the end of this prompt.
 
