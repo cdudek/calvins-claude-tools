@@ -962,9 +962,12 @@ def question_head(h):
     return (f"{scope}: {what}" if scope and not what.startswith(scope) else what) + wizard_note(h)
 
 
+WIZARD_RE = re.compile(r"^changes/[A-Za-z0-9._-]+/wizards/[A-Za-z0-9._-]+\.sh$")  # the owner pastes `bash <path>`: no shell metacharacters reach that line
+
+
 def wizard_note(i):
     """The one command that runs an item's wizard script, appended wherever the item is printed."""
-    return f" (run it with: bash {i['wizard']})" if i.get("wizard") else ""
+    return f" (run it with: bash {i['wizard']})" if isinstance(i.get("wizard"), str) and WIZARD_RE.match(i["wizard"]) else ""
 
 
 def question_why(h):
@@ -2066,7 +2069,10 @@ def cmd_open(c, o):
         return say("OPEN", False, f"{o['M']} is not a milestone of the plan", "FIX name a milestone of the approved plan, or leave --M out")
     if o.get("retry") and not milestone(c, o["retry"]):
         return say("OPEN", False, f"--retry {o['retry']} is not a milestone of the plan", "FIX name a milestone of the approved plan")
-    if o.get("wizard") and not (Path(o["wizard"]).parent == Path(f"changes/{c.change}/wizards") and o["wizard"].endswith(".sh") and (c.repo / o["wizard"]).is_file() and kind in ("owner-action", "credential")):
+    w = o.get("wizard")
+    wdir = (c.repo / f"changes/{c.change}/wizards").resolve()
+    if w and not (WIZARD_RE.match(w) and Path(w).parent == Path(f"changes/{c.change}/wizards") and (c.repo / w).is_file()
+                  and not (c.repo / w).is_symlink() and (c.repo / w).resolve().parent == wdir and kind in ("owner-action", "credential")):
         return say("OPEN", False, f"--wizard {o['wizard']} must be an existing changes/{c.change}/wizards/<item-id>.sh on an owner-action or credential item", f"FIX open the item, write the wizard from .factory/wizard.sh as <item-id>.sh, then run the same open again with --wizard")
     extra = {k: o[k] for k in ("cmd", "pr", "check", "until", "why", "wizard") if o.get(k)}
     if kind == "wait":
