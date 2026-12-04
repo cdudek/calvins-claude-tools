@@ -5,7 +5,7 @@ and a plan with a `hold` must have `integration` (what goal-brief.py --all needs
 after PLAN OK: `PLAN-NEXT <first untasked id>: <untasked ids> without tasks; --all runs <first ready>..<last ready>`.
 With --approved plan.md through its json block, delta.md, intent.md and standing.md (the owner's standing approval, optional) must equal revision <sha> (only the text after the block may differ).
 With --owner <owner sha> too, <sha> is a self-approved revision of the coordinator (a decided question): it must descend from the owner's commit, delta.md, intent.md, standing.md and the text before the json block must be unchanged, and the json block may differ only in the whitelist keys: a task's `files`, `allowTestEdits`, `testChanges` and a milestone's `mayTouch`. Each addition is a DECIDED entry (`why` starts with `DECIDED`) whose `req` is in the task's (milestone's) `covers`: `testChanges` entries, and `decided` entries `{file | mayTouch, req, why}` for added `files` and `mayTouch` globs. An added `allowTestEdits` path needs a `testChanges` entry for its file. No decided path may be protected (PROTECTED_GLOBS plus the plan's `protected`). Every other key, `spend`, `continueOnOpen`, `production`, `protected`, `baselines` and `ownerActions` among them, is protected by construction.
-New plan keys: `continueOnOpen` (bool), `spend` (none | release-pr), `production` ({patterns, env}), `protected` (globs), `baselines` ({path: lower-is-better | higher-is-better}), `ownerActions` (strings); `preflight` entries are strings or {cmd, neededBy} (neededBy: task ids, verify, release, build). A task `setup`, the plan `setup`, `tests` and `preflight` commands that match a production pattern (PROD_PATTERNS, plus `production.patterns`) are refused. Old `<spec>/R<n>` / `[I<n>]` ids are a `PLAN NOTE`, not a failure. Every `PLAN FAIL` is followed by a `NEXT: DECIDE|OPEN|RETRY|FIX ...` line.
+New plan keys: `checks` ({complexity: {tool, max, metric?, was?}, dependency_rules: [{from, may_not_import, why?}]}, protected, optional; max only at or below `was`, else 10 cyclomatic / 6 CRAP), `continueOnOpen` (bool), `spend` (none | release-pr), `production` ({patterns, env}), `protected` (globs), `baselines` ({path: lower-is-better | higher-is-better}), `ownerActions` (strings); `preflight` entries are strings or {cmd, neededBy} (neededBy: task ids, verify, release, build). A task `setup`, the plan `setup`, `tests` and `preflight` commands that match a production pattern (PROD_PATTERNS, plus `production.patterns`) are refused. Old `<spec>/R<n>` / `[I<n>]` ids are a `PLAN NOTE`, not a failure. Every `PLAN FAIL` is followed by a `NEXT: DECIDE|OPEN|RETRY|FIX ...` line.
 Notes (`PLAN NOTE`, never a failure): an existing test file (under test/, tests/, __tests__/, e2e/, or named *.test.* / *.spec.*) that references a task's file (its path or basename, `git grep` over tracked files) and is in no task's `files` or `allowTestEdits`. E2e flow specs often have no such link, so the note cannot catch every test that asserts old behaviour.
 check-plan.py <plan.md> --revises [<ref>...] fails a plan that drops what a run recorded on those refs (default: the local integration ref and every milestone branch of the change): GAP-FIX and DECIDED progress-log lines,
 DECIDED json entries, fixes.md tasks. `--carry [<ref>...]` writes them back (idempotent); goal-brief.py runs the check whenever an owner approval revises a plan a run already worked on.
@@ -1196,6 +1196,49 @@ def production_errs(plan):
     return errs
 
 
+CHECK_DEFAULT = {"cyclomatic": 10, "crap": 6}  # the ceilings: a plan may be stricter, never looser (a ratchet)
+
+
+def checks_errs(c, plan=None):
+    """The plan's optional `checks` (protected, written by the design step, reviewed by the architect): deterministic checks the milestone's local gate runs.
+    `complexity` is {tool, max, metric?, was?}: `metric` is cyclomatic (default, ceiling 10 per function) or crap (ceiling 6); `was` is the limit the repo enforces today, when it has one:
+    `max` may only be at or below it (a threshold goes down, never up), else at or below the ceiling. `dependency_rules` is [{from, may_not_import, why?}], path globs.
+    The local gate runs suites, so each declared check needs one in `tests.suites`: `check-complexity`, `check-deps`."""
+    if not isinstance(c, dict) or not c or set(c) - {"complexity", "dependency_rules"}:
+        return ["checks must be {complexity?, dependency_rules?} with at least one"]
+    errs = []
+    if "complexity" in c:
+        x = c["complexity"]
+        if not (isinstance(x, dict) and set(x) <= {"tool", "max", "metric", "was"} and filled(x.get("tool"))):
+            errs.append("checks.complexity must be {tool, max, metric?, was?} with a non-empty tool")
+        else:
+            metric = x.get("metric", "cyclomatic")
+            whole = lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 1  # noqa: E731
+            if metric not in CHECK_DEFAULT:
+                errs.append("checks.complexity metric must be cyclomatic or crap")
+            elif not whole(x.get("max")) or ("was" in x and not whole(x["was"])):
+                errs.append("checks.complexity max (and was) must be a whole number of 1 or more")
+            else:
+                ceiling = x.get("was", CHECK_DEFAULT[metric])
+                if x["max"] > ceiling:
+                    errs.append(f"checks.complexity max {x['max']} is above {ceiling}: a threshold only goes down, never up")
+    if "dependency_rules" in c:
+        rules = c["dependency_rules"]
+        glob_ok = lambda g: filled(g) and not g.startswith("/") and ".." not in g.split("/")  # noqa: E731
+        if not (isinstance(rules, list) and rules):
+            errs.append("checks.dependency_rules must be a non-empty list of {from, may_not_import, why?}")
+        else:
+            for i, r in enumerate(rules):
+                if not (isinstance(r, dict) and set(r) <= {"from", "may_not_import", "why"} and glob_ok(r.get("from")) and glob_ok(r.get("may_not_import"))):
+                    errs.append(f"checks.dependency_rules[{i}] must be {{from, may_not_import, why?}} with relative path globs")
+                elif r["from"] == r["may_not_import"]:
+                    errs.append(f"checks.dependency_rules[{i}] forbids a module from importing itself")
+    suites = [x.get("name") for x in ((plan or {}).get("tests") or {}).get("suites", []) if isinstance(x, dict)] if isinstance((plan or {}).get("tests"), dict) else []
+    errs += [f"checks.{k} needs a suite named {name} in tests.suites: the gate runs it (references/checks.md)" for k, name in (("complexity", "check-complexity"), ("dependency_rules", "check-deps"))
+             if k in c and name not in suites]
+    return errs
+
+
 def keys_errs(plan, plan_path="plan.md"):
     errs = []
     if "uxChecks" in plan:
@@ -1226,6 +1269,8 @@ def keys_errs(plan, plan_path="plan.md"):
         b = plan["baselines"]
         if not (isinstance(b, dict) and all(filled(p) and v in ("lower-is-better", "higher-is-better") for p, v in b.items())):
             errs.append('baselines must map a path to "lower-is-better" or "higher-is-better"')
+    if "checks" in plan:
+        errs += checks_errs(plan["checks"], plan)
     if "production" in plan:
         pr = plan["production"]
         if not (isinstance(pr, dict) and set(pr) <= {"patterns", "env"} and all(is_strs(pr.get(k, [])) and all(x.strip() for x in pr.get(k, [])) for k in ("patterns", "env"))):

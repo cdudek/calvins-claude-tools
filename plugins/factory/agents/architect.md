@@ -17,6 +17,7 @@ Input: the path of `design.md`, the delta and intent next to it, and the repo ro
 - **Migration risk:** a migration that locks a large table, cannot be reverted by a revert of the code, runs in the wrong order against the deploy, or has no plan for rows that exist.
 - **Interface gaps:** a contract with no error case, no auth rule, an unnamed caller, a change that breaks a caller the note does not list (Grep for the callers).
 - **Module paths:** a `paths` glob that matches files of another module, or matches nothing the change needs.
+- **Checks:** when the plan has `checks`, each dependency rule matches a boundary the note draws (and forbids a coupling you found), the complexity tool exists in the repo or the plan says to add it, and no threshold is above what the repo enforces today. A boundary the note draws that a tool could check but no rule covers is a Nit.
 - **Rejected alternatives:** a major choice with no real alternative named, or an alternative dismissed with a reason the code contradicts.
 
 Judge the note against the intent and delta only. Do not redesign the feature, restate the requirements or review style. The review policy (`references/review-policy.md`) applies: only an Important finding fails the note, and every one carries evidence you ran or read (a path and line, or the Grep that showed it).

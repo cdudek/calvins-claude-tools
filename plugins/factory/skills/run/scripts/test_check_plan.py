@@ -1178,6 +1178,7 @@ def test_owner_refuses_other_keys_and_protected_paths(tmp_path):
     f, owner = committed(tmp_path)
     for fn in (lambda p: p.update(spend="release-pr"), lambda p: p.update(continueOnOpen=True), lambda p: p.update(protected=["x"]),
                lambda p: p.update(production={"patterns": ["x"]}), lambda p: p.update(baselines={"a.json": "lower-is-better"}), lambda p: p.update(ownerActions=["x"]),
+               lambda p: p.update(checks={"complexity": {"tool": "ruff C901", "max": 8}}),
                lambda p: p["milestones"][0]["tasks"][0].update(check="true")):
         code, out = owned(f, revise(f, fn), owner)
         assert code == 1 and "changes more than DECIDED test entries" in out, out
@@ -1424,3 +1425,29 @@ def test_template_design_note_matches_the_template_plan(tmp_path):
     (sub / "delta.md").write_text("### ADDED Requirements\n" + "".join(f"- req-{n}: When x, the system shall y [outcome-1]\n" for n in (1, 2, 3)))
     p = subprocess.run([sys.executable, str(SCRIPT), str(sub / "plan.md"), "--all"], capture_output=True, text=True)
     assert p.returncode == 0 and "PLAN OK 3 milestones 5 tasks" in p.stdout and "design.md" not in p.stdout, p.stdout
+
+
+# ---- 1.6.0: the plan's `checks` ----
+def test_checks_section_validates(tmp_path):
+    good = {"complexity": {"tool": "eslint complexity", "max": 10}, "dependency_rules": [{"from": "src/ui/**", "may_not_import": "src/api/**", "why": "ui talks to the api layer only"}]}
+    suites = {"suites": [{"name": "check-complexity", "cmd": "npx eslint ."}, {"name": "check-deps", "cmd": "npx depcruise src"}]}
+    assert run(tmp_path, mutated(lambda p: p.update(checks=good, tests=suites)))[0] == 0
+    code, out = run(tmp_path / "nosuite", mutated(lambda p: p.update(checks=good)))  # declared but never run by the gate
+    assert code == 1 and "needs a suite named check-complexity" in out and "needs a suite named check-deps" in out, out
+    legacy = {"complexity": {"tool": "gocyclo", "max": 15, "was": 20}}  # a repo already at 20 may ratchet to 15
+    cx = {"suites": [{"name": "check-complexity", "cmd": "gocyclo -over 15 ."}]}
+    assert run(tmp_path / "legacy", mutated(lambda p: p.update(checks=legacy, tests=cx)))[0] == 0
+    assert run(tmp_path / "crap", mutated(lambda p: p.update(checks={"complexity": {"tool": "crap4j", "metric": "crap", "max": 6}}, tests=cx)))[0] == 0
+
+
+def test_checks_section_refuses_a_loose_or_malformed_check(tmp_path):
+    bad = [{}, {"other": 1}, {"complexity": {"max": 5}}, {"complexity": {"tool": "x", "max": 0}}, {"complexity": {"tool": "x", "max": True}},
+           {"complexity": {"tool": "x", "metric": "loc", "max": 5}},
+           {"complexity": {"tool": "x", "max": 11}},  # above the cyclomatic ceiling
+           {"complexity": {"tool": "x", "metric": "crap", "max": 7}},  # above the CRAP ceiling
+           {"complexity": {"tool": "x", "max": 12, "was": 10}},  # above what the repo enforces today: a threshold never goes up
+           {"dependency_rules": []}, {"dependency_rules": [{"from": "a/**"}]}, {"dependency_rules": [{"from": "/abs", "may_not_import": "b/**"}]},
+           {"dependency_rules": [{"from": "a/../b", "may_not_import": "c/**"}]}, {"dependency_rules": [{"from": "a/**", "may_not_import": "a/**"}]}]
+    for i, c in enumerate(bad):
+        code, out = run(tmp_path / str(i), mutated(lambda p: p.update(checks=c)))
+        assert code == 1 and "PLAN FAIL" in out and "checks" in out, (c, out)
