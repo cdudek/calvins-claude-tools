@@ -695,6 +695,13 @@ def test_may_touch_shape(tmp_path):
         assert code == 1 and "M1 mayTouch" in out, bad
 
 
+def test_seams_are_optional_and_must_be_a_list_of_strings(tmp_path):
+    assert run(tmp_path / "a", mutated(lambda p: p["milestones"][0].update(seams=["req-1: POST /saved-searches"])))[0] == 0
+    for i, bad in enumerate(("POST /x", [], [""], [1])):
+        code, out = run(tmp_path / f"b{i}", mutated(lambda p: p["milestones"][0].update(seams=bad)))
+        assert code == 1 and "M1 seams" in out, bad
+
+
 def test_milestone_id_may_carry_one_letter_suffix(tmp_path):
     def rename(p):
         p["milestones"][0]["id"], p["milestones"][1]["id"] = "M2a", "M6d"

@@ -909,6 +909,11 @@ def may_touch_errs(m, mid):
     return errs + [f"{mid} mayTouch {x!r} must be a relative path under a static directory (`src/api/*`, `tests/api/`): `*` stays in one path segment, no `**`, no spaces or commas" for x in g if bad(x)]
 
 
+def seams_errs(m, mid):
+    """`seams` (optional): the public interfaces this milestone's tests drive, one string per seam ("req-3: POST /saved-searches"), the highest seam that is fast and deterministic."""
+    return [] if "seams" not in m or (is_strs(m["seams"]) and m["seams"] and all(x.strip() for x in m["seams"])) else [f"{mid} seams must be a non-empty list of strings, one per seam the tests drive"]
+
+
 def surface_errs(m, mid):
     """A risky milestone with tasks lists every exposure with a scenario, or a deferral with its reason and probe."""
     surface = m.get("surface")
@@ -1279,7 +1284,7 @@ def check(plan, plan_path="plan.md"):
         v = m.get("verifier", {})
         if not isinstance(v, dict) or v.get("model", "opus") not in ("sonnet", "opus") or v.get("effort", "high") not in ("medium", "high"):
             errs.append(f"{mid} verifier must be {{model: sonnet or opus, effort: medium or high}}")
-        errs += surface_errs(m, mid) + deferred_errs(m, mid) + may_touch_errs(m, mid) + rule_errs(m, mid) + decision4_errs(m, mid)
+        errs += surface_errs(m, mid) + deferred_errs(m, mid) + may_touch_errs(m, mid) + seams_errs(m, mid) + rule_errs(m, mid) + decision4_errs(m, mid)
         mc = set(m.get("covers", []))
         covered |= mc
         errs += [f"{mid} covers unknown requirement {r}" for r in sorted(mc - reqs)]

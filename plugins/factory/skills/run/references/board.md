@@ -53,7 +53,7 @@ It copies both scripts to `~/.factory/bin/`, writes `~/Library/LaunchAgents/dev.
    "prs": [{"number", "url", "title", "state"}] }]}]}
 need = {"kind", "text", "cmd", "where", "since", "milestone"}
 ```
-- `stage`: intent, plan, ready, building, done. `column`: needs-you, building, ready, backlog, done. `current` is set for building cards and for cards that need you. `items` lists the ledger's open items: `{id, kind, milestone, what, options}`.
+- `stage`: intent, plan, ready, building, done. `column`: needs-you, building, ready, backlog, done. `current` is set for building cards and for cards that need you. `items` lists the ledger's open items: `{id, kind, milestone, what, options, wizard}` (`wizard` is the item's script path or null).
 - `needs` is the first item of `needsAll` (null when empty). `where` is a plain sentence, `cmd` the exact command, `since` an iso time or null.
 - Milestone `state`: pending, building, incomplete, blocked, hold, merged, shipped (the last four from 0.14.0 logs). Task `state`: pending, building, done, failed; a failed gap round shows as a task `<M>-gap<n>` after the planned tasks. PR `state`: open, draft.
 - Titles come from the plan prose (`### M1 <layer>: <title>` headings, `**T1:** <title>.` bullets), `model` and `effort` from the plan's json; absent means null.

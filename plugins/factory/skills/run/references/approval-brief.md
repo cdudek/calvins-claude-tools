@@ -26,6 +26,7 @@ Delete `approve-result.txt` before the commit; it is never committed.
 3. **What it will not do.**
 4. **Decisions you make by approving:** each with the recommended option.
 5. **Risks:** one line each.
+5a. **Test seams:** per milestone, the interfaces its tests drive, one line each in plain words ("saved searches are tested through the save and list screens' API"). Omit when the plan has no `seams`. The owner approves them with the plan.
 5b. **Design:** for a medium or large change, the design note in plain words: the modules touched (one line each), what contracts or data change, the migration risk, and the one alternative rejected per major choice. Link `design.md`; the owner can annotate it like the plan.
 6. **Risk:** one line per milestone with its Decision4 level, who must change something (🟠) or who decides (🔴), and what you chose.
 7. **Size:** how long, how many milestones.

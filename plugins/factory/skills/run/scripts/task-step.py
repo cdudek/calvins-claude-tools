@@ -20,7 +20,7 @@ Per-task steps (as before; --resume on target)
   carried <plan> <M>                    the open 0.14.0 CARRIED lines
 
 Ledger commands (the ledger is the git ref refs/factory/<slug>/ledger; only these commands write it)
-  open    <plan> --kind K [--M M] [--T T] [--req R] [--rule R] [--options "a|b"] [--retry M2] [--what text] [--why text] [--cmd C] [--pr N] [--check NAME]
+  open    <plan> --kind K [--M M] [--T T] [--req R] [--rule R] [--options "a|b"] [--retry M2] [--what text] [--why text] [--cmd C] [--pr N] [--check NAME] [--wizard changes/<slug>/wizards/<id>.sh]
   resolve <plan> <id> [--ref REF]       close an item; the evidence depends on its kind (an owner-action or billing item: `ownerDone` in the owner-approved plan)
   digest  <plan>                        print HOLDOUT-DIGEST <d>: the one digest of the hidden tests the verifier puts in its report
   items   <plan> [--M M] [--all] [--sheet]   list open items (all: resolved ones too); --sheet prints the decision sheet `done` prints when parked (DECISION 1.. with lettered options); --md [--out F] writes it as markdown (D1-a option lines, K1-keep/K1-change lines) for Plannotator
@@ -498,7 +498,8 @@ def open_item(c, kind, ms=None, task=None, req=None, rule=None, options=None, re
         for i in ledger.unresolved(recs):
             if all(i.get(k) == v for k, v in key.items()):
                 made.append((i["id"], False))
-                return [{"t": "retry", "id": i["id"], "retry": retry}] if retry and i.get("retry") != retry else None  # the owner's answer is recorded on the item that is already open
+                upd = ([{"t": "retry", "id": i["id"], "retry": retry}] if retry and i.get("retry") != retry else []) + ([{"t": "wizard", "id": i["id"], "wizard": extra["wizard"]}] if extra.get("wizard") and i.get("wizard") != extra["wizard"] else [])
+                return upd or None  # the owner's answer, or the wizard written once the id was known, is recorded on the item that is already open
         rec = {"t": "open", "id": new_id(recs, kind), **{k: v for k, v in key.items() if v}, "options": options or ["Owner decides"], "what": what, **{k: v for k, v in extra.items() if k not in ("cmd", "until")}}
         if retry:
             rec["retry"] = retry
@@ -958,7 +959,12 @@ def question_head(h):
     """What is decided, in plain words, naming where it belongs: `M5a (req-5): <what>`. The id (D1, security-80) is only the handle for answering, never the question."""
     scope = " ".join(x for x in (h.get("M"), h.get("T") and f"task {h['T']}", h.get("req") and f"({h['req']})") if x)
     what = h.get("what") or h["id"]
-    return f"{scope}: {what}" if scope and not what.startswith(scope) else what
+    return (f"{scope}: {what}" if scope and not what.startswith(scope) else what) + wizard_note(h)
+
+
+def wizard_note(i):
+    """The one command that runs an item's wizard script, appended wherever the item is printed."""
+    return f" (run it with: bash {i['wizard']})" if i.get("wizard") else ""
 
 
 def question_why(h):
@@ -1037,7 +1043,7 @@ def sheet(c, o, its, recs=None, miss=None):
     for k, (h, more) in enumerate(groups, 1):
         opts = " | ".join(f"{chr(97 + n)}) {t}" for n, t in enumerate(rec_first(h.get("options", []))))
         lines.append(f"DECISION {k} ({h['id']}{', also ' + ', '.join(x['id'] for x in more) if more else ''}): {question_head(h)} | why it blocks: {question_why(h)} | options: {opts}")
-    lines += [f"RELEASE {i['id']}: {i.get('what', '')}" for i in release]
+    lines += [f"RELEASE {i['id']}: {i.get('what', '')}{wizard_note(i)}" for i in release]
     parks = [i for i in its if cls[i["id"]] == "park"]
     lines += [f"PARKED {i['id']}: {i.get('what', '')} | {i.get('M')} waits, the fix is a follow-up" for i in parks]
     taken = decided_open(recs or c.recs(fresh=True))
@@ -1286,7 +1292,7 @@ def parked(c, o, its, recs=None, miss=None):
 def items_lines(its):
     for i in its:
         yield (f"ITEM {i['id']} {i['kind']}" + "".join(f" {k}={i[k]}" for k in ("M", "T", "req", "rule", "retry", "pr") if i.get(k))
-               + f" {'resolved' if i.get('resolved') else 'open'}: {i.get('what', '')} | options: " + " | ".join(i.get("options", [])))
+               + f" {'resolved' if i.get('resolved') else 'open'}: {i.get('what', '')}{wizard_note(i)} | options: " + " | ".join(i.get("options", [])))
 
 
 def spec_problems(c, base_ref, head, last):
@@ -2060,7 +2066,9 @@ def cmd_open(c, o):
         return say("OPEN", False, f"{o['M']} is not a milestone of the plan", "FIX name a milestone of the approved plan, or leave --M out")
     if o.get("retry") and not milestone(c, o["retry"]):
         return say("OPEN", False, f"--retry {o['retry']} is not a milestone of the plan", "FIX name a milestone of the approved plan")
-    extra = {k: o[k] for k in ("cmd", "pr", "check", "until", "why") if o.get(k)}
+    if o.get("wizard") and not (Path(o["wizard"]).parent == Path(f"changes/{c.change}/wizards") and o["wizard"].endswith(".sh") and (c.repo / o["wizard"]).is_file() and kind in ("owner-action", "credential")):
+        return say("OPEN", False, f"--wizard {o['wizard']} must be an existing changes/{c.change}/wizards/<item-id>.sh on an owner-action or credential item", f"FIX open the item, write the wizard from .factory/wizard.sh as <item-id>.sh, then run the same open again with --wizard")
+    extra = {k: o[k] for k in ("cmd", "pr", "check", "until", "why", "wizard") if o.get(k)}
     if kind == "wait":
         if not (task_ms(c, o.get("T")) and o.get("until") in plan_ids(c) and o["until"] != o["T"]):
             return say("OPEN", False, "--kind wait needs --T <a task of the plan> and --until <another task or a milestone of the plan>", "FIX name the waiting task and the producer whose merge it waits for")
@@ -3428,7 +3436,7 @@ def merged_pr(c, o, info, ms, final, reqs, recs, holdout):
 
 FLAGS = {"--approved": "approved", "--suite": "suite", "--side": "side", "--scope": "scope", "--kind": "kind", "--M": "M", "--T": "T", "--req": "req",
          "--rule": "rule", "--options": "options", "--retry": "retry", "--what": "what", "--why": "why", "--revision": "revision", "--files": "files", 
-         "--report": "report", "--ref": "ref", "--pr": "pr", "--cmd": "cmd", "--check": "check", "--until": "until", "--kickoff": "kickoff", "--relaunch": "relaunch", "--answers-json": "answers_json", "--choose": "choose", "--change": "change", "--out": "out"}
+         "--report": "report", "--ref": "ref", "--pr": "pr", "--cmd": "cmd", "--check": "check", "--wizard": "wizard", "--until": "until", "--kickoff": "kickoff", "--relaunch": "relaunch", "--answers-json": "answers_json", "--choose": "choose", "--change": "change", "--out": "out"}
 BOOL = {"--resume": "resume", "--poll": "poll", "--all": "all", "--sheet": "sheet", "--md": "md", "--round": "round"}
 NARGS = {"target": 3, "start": 4, "pin": 4, "finish": 4, "gate": 3, "status": 3, "review": 5, "carried": 3, "open": 2, "resolve": 3, "items": 2, "runnable": 2, "done": 2,
          "release-merge": 2, "decide": 3, "widen": 3, "verify": 3, "drop": 4, "accepted": 4, "nochange": 4, "refresh": 3, "update": 3, "integrate": 3, "attempt": 4, "launch": 2, "preflight": 2, "digest": 2, "lane": 2, "answers": 2}
