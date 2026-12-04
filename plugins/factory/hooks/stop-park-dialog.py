@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Stop hook for factory runs: a park with owner questions must end in AskUserQuestion dialogs.
+"""Stop hook for factory runs: a park with owner questions must end in AskUserQuestion dialogs, or in a SendMessage to the lead session.
 Blocks the stop in a repo with .factory/ when the last `task-step.py done` output in the transcript is `DONE PARKED` with `DECISION` lines
-and no AskUserQuestion call came after it (answered or not, one dialog is enough). Allows when stop_hook_active is true (no loop), outside factory repos,
+and no AskUserQuestion or SendMessage call came after it (answered or not, one dialog or one message to the lead is enough). Allows when stop_hook_active is true (no loop), outside factory repos,
 and on any read problem (fails open).
 """
 import json
@@ -13,11 +13,11 @@ import sys
 REASON = ("`done` printed DONE PARKED with owner DECISION lines and no dialog was shown. Show every DECISION now in AskUserQuestion dialogs "
           "(at most 4 questions per call, one option per letter, the recommended option first and labelled \"(Recommended)\", the consequence in each option description, "
           "a command the owner must run verbatim in the option description). "
-          "NEXT: ASK AskUserQuestion, then `python3 .factory/task-step.py answers --choose \"D1=b,...\" --approved <sha>`, then run `done` again in this session.")
+          "When `done` printed `NEXT: LEAD`, send them to that session with SendMessage instead. NEXT: ASK AskUserQuestion, then `python3 .factory/task-step.py answers --choose \"D1=b,...\" --approved <sha>`, then run `done` again in this session.")
 
 
 def pending(path):
-    """True when the last `DONE <word>` output has the park shape (DONE PARKED plus DECISION lines) and no AskUserQuestion tool_use followed it."""
+    """True when the last `DONE <word>` output has the park shape (DONE PARKED plus DECISION lines) and no AskUserQuestion or SendMessage tool_use followed it."""
     state = False
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
@@ -30,7 +30,7 @@ def pending(path):
             c = (e.get("message") or {}).get("content")
             for b in [c] if isinstance(c, str) else [b for b in c or [] if isinstance(b, dict)]:
                 if isinstance(b, dict) and b.get("type") == "tool_use":
-                    if b.get("name") == "AskUserQuestion":
+                    if b.get("name") in ("AskUserQuestion", "SendMessage"):
                         state = False
                     continue
                 if e.get("type") != "user":
