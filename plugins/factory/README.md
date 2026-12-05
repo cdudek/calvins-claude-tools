@@ -46,3 +46,10 @@ The plugin's version lives in one place, its manifest (`.claude-plugin/plugin.js
 - **Standing rules:** `decide --standing` lists a rule under Previous decisions and standing rules.
 - **Same style elsewhere:** the board's "Data as of" is Berlin time, the kickoff, goal briefing and retro ask first and open with the identity. Rules: `skills/run/references/decision-sheet.md`.
 - **Gate fixes:** the add-only check no longer counts `}, property);` closing `evaluate(fn, arg)` as a timeout, and a `testChanges` entry for `<top of file>` with `remove: true` lets a dead top-level helper go.
+
+## Run scores and self-improvement (1.8.0)
+
+- **Run scores:** after the verifier and the standards report, the read-only `factory:run-scorer` agent (Sonnet, effort medium) scores each finished milestone against the catalogue in `skills/run/references/scorers.md` (`redundant-test`, `test-weakened`, `owner-decides-park`, `question-not-self-contained`, `factory-defect-as-owner-ask`, `scope-creep`, `gate-workaround`, `rework-round`). `task-step.py score` records one `score` ledger record per hit, or `none` for a clean milestone. Best effort: a scorer failure never blocks or parks a milestone. `factory-status.py --stats` adds `scores <id> xN`.
+- **Aggregator:** `skills/run/scripts/factory-patterns.py` counts hits and tagged retro findings by scorer id across every run it finds (`--roots`, `--repo`). A pattern with 3 or more hits in 2 or more runs is a candidate with a draft proposal (likely file, proposed change); below that it is `watching`. Output hides repo names, run slugs, file paths and secrets.
+- **End message:** `done` prints `IMPROVE <scorer> seen <n> times in <r> runs` for the top candidates when a run ends.
+- **`/factory:improve`:** runs the aggregator in the plugin repo, fixes the top candidates on a branch (a failing test first for a script fix) and opens one PR per batch with the counts. These PRs are never auto-merged.

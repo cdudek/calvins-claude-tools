@@ -20,6 +20,7 @@ Per-task steps (as before; --resume on target)
   carried <plan> <M>                    the open 0.14.0 CARRIED lines
   clean <slug> [--end]                  remove the change's worktrees whose work a kept branch holds (no --approved needed); runs at `target` and at the end of `done` too. Branches stay
   hardener <plan> <M> ran|skipped [--survivors N] [--why text]   record the mutation-testing result of the milestone close (ledger); round 1 survivors go back to the builder once, later rounds are recorded only
+  score   <plan> <M> --report <file>    record the run-scorer's SCORE lines (ledger `score`: one per hit, `none` for a clean milestone); best effort, always exit 0
 
 Ledger commands (the ledger is the git ref refs/factory/<slug>/ledger; only these commands write it)
   open    <plan> --kind K [--M M] [--T T] [--req R] [--rule R] [--options "a|b"] [--question "<=15 words, no ids"] [--norec "why no recommendation"] [--retry M2] [--what text] [--why text] [--cmd C] [--pr N] [--check NAME] [--wizard changes/<slug>/wizards/<id>.sh]
@@ -2344,6 +2345,33 @@ def cmd_review(c, result, rule):
     return say("REVIEW", True, f"round={n} FAIL, fix round {fails} of {cap}: fix at the rule {rule} starting from the rule test, then review again")
 
 
+# the ids of references/scorers.md (a test keeps the two equal)
+SCORERS = {"redundant-test", "test-weakened", "owner-decides-park", "question-not-self-contained", "factory-defect-as-owner-ask", "scope-creep", "gate-workaround", "rework-round"}
+
+
+def cmd_score(c, o):
+    """Best effort (references/scorers.md): a missing or unreadable report, an unknown scorer id or a milestone already scored is logged on the SCORE line and never blocks, parks or fails."""
+    p = (c.repo / o["report"]) if o.get("report") and not os.path.isabs(o["report"]) else Path(o.get("report") or "/nonexistent")
+    try:
+        text = p.read_text()
+    except OSError:
+        return say("SCORE", True, f"skipped, no report file {o.get('report')}")
+    hits = []
+    for ln in text.splitlines():
+        m = re.match(r"\s*SCORE\s+([a-z][a-z-]*)\s*(?:\|(.*))?$", ln)
+        if m and m.group(1) in SCORERS | {"none"}:
+            f = [x.strip() for x in (m.group(2) or "").split("|")] + ["", "", ""]
+            hits.append({"t": "score", "M": c.ms, "scorer": m.group(1), "task": f[0] if f[0] not in ("", "-") else None, "evidence": f[1][:300], "where": f[2][:200]})
+    if not hits:
+        return say("SCORE", True, "skipped, the report has no SCORE line")
+    hits = [h for h in hits if h["scorer"] != "none"] or hits[:1]
+    try:
+        new = ledger.append(c.repo, c.change, lambda recs: None if any(r["t"] == "score" and r.get("M") == c.ms for r in recs) else hits)
+    except (OSError, ValueError) as e:
+        return say("SCORE", True, f"skipped, cannot write the ledger: {e}")
+    return say("SCORE", True, f"{c.ms}: " + (", ".join(h["scorer"] for h in new) if new else "already scored"))
+
+
 def cmd_hardener(c, result, o):
     """The hardener (references/hardener.md): mutation testing on the milestone's changed files, before the verifier. `ran --survivors N` records a round: round 1 with survivors
     sends the test-gap list back to the builder once; a later round's survivors are recorded and never block. `skipped --why <reason>` records why it did not run."""
@@ -3868,7 +3896,7 @@ FLAGS = {"--approved": "approved", "--suite": "suite", "--side": "side", "--scop
          "--rule": "rule", "--options": "options", "--retry": "retry", "--what": "what", "--why": "why", "--revision": "revision", "--files": "files", 
          "--report": "report", "--ref": "ref", "--pr": "pr", "--cmd": "cmd", "--check": "check", "--wizard": "wizard", "--until": "until", "--kickoff": "kickoff", "--relaunch": "relaunch", "--answers-json": "answers_json", "--choose": "choose", "--change": "change", "--out": "out", "--rev": "rev", "--question": "question", "--norec": "norec", "--survivors": "survivors"}
 BOOL = {"--standing": "standing", "--resume": "resume", "--poll": "poll", "--all": "all", "--sheet": "sheet", "--md": "md", "--round": "round", "--end": "end"}
-NARGS = {"target": 3, "start": 4, "pin": 4, "finish": 4, "gate": 3, "status": 3, "review": 5, "hardener": 4, "carried": 3, "open": 2, "resolve": 3, "items": 2, "runnable": 2, "done": 2,
+NARGS = {"target": 3, "start": 4, "pin": 4, "finish": 4, "gate": 3, "status": 3, "review": 5, "hardener": 4, "score": 3, "carried": 3, "open": 2, "resolve": 3, "items": 2, "runnable": 2, "done": 2,
          "release-merge": 2, "decide": 3, "widen": 3, "verify": 3, "drop": 4, "accepted": 4, "nochange": 4, "refresh": 3, "update": 3, "integrate": 3, "attempt": 4, "launch": 2, "preflight": 2, "digest": 2, "lane": 2, "answers": 2}
 TREE_CMDS = {"start", "finish", "gate", "drop", "accepted", "nochange", "decide", "widen", "review", "pin", "refresh"}  # commands that read or write this checkout's files under the plan
 LEASED = {"target", "start", "pin", "finish", "gate", "drop", "accepted", "nochange", "review", "hardener", "refresh", "update", "integrate", "verify", "attempt"}  # steps of one milestone: they take or renew its lease
@@ -3916,10 +3944,20 @@ def run_cmd(c, a, o):
                 "accepted": lambda: cmd_outcome(c, "accepted", a[3]), "nochange": lambda: cmd_outcome(c, "nochange", a[3])}[cmd]()
     return {"target": lambda: cmd_target(c, o.get("resume")), "pin": lambda: cmd_pin(c, a[3]), "status": lambda: cmd_status(c),
             "gate": lambda: cmd_gate_launch(c, o["suite"], o.get("side", "")) if o.get("suite") else cmd_gate(c, bool(o.get("poll")), bool(o.get("round"))),
-            "review": lambda: cmd_review(c, a[3], a[4]), "hardener": lambda: cmd_hardener(c, a[3], o), "carried": lambda: cmd_carried(c), "open": lambda: cmd_open(c, o), "resolve": lambda: cmd_resolve(c, a[2], o),
+            "review": lambda: cmd_review(c, a[3], a[4]), "hardener": lambda: cmd_hardener(c, a[3], o), "score": lambda: cmd_score(c, o), "carried": lambda: cmd_carried(c), "open": lambda: cmd_open(c, o), "resolve": lambda: cmd_resolve(c, a[2], o),
             "items": lambda: cmd_items(c, o), "runnable": lambda: cmd_runnable(c, o), "done": lambda: done_and_clean(c, o), "release-merge": lambda: cmd_release_merge(c, o), "preflight": lambda: cmd_preflight(c, o), "digest": lambda: cmd_digest(c),
             "decide": lambda: cmd_decide(c, o), "widen": lambda: cmd_widen(c, o), "verify": lambda: cmd_verify(c, o), "refresh": lambda: cmd_refresh(c), "update": lambda: cmd_update(c), "integrate": lambda: cmd_integrate(c),
             "attempt": lambda: cmd_attempt(c, a[3], o), "launch": lambda: cmd_launch(c, o), "lane": lambda: cmd_lane(c), "answers": lambda: cmd_answers(c, o)}[cmd]()
+
+
+def improve_say(c):
+    """The top improvement candidates for the end message (`IMPROVE <scorer> seen <n> times in <r> runs`), from the repos beside this one. Best effort: any failure prints nothing."""
+    try:
+        p = subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "factory-patterns.py"), "--roots", str(c.root.parent), "--repo", str(c.root), "--lines", "--top", "3"],
+                           capture_output=True, text=True, timeout=30)
+        print(*[ln for ln in p.stdout.splitlines() if ln.startswith("IMPROVE ")], sep="\n", end="\n" if p.stdout.strip() else "")
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def done_and_clean(c, o):
@@ -3931,6 +3969,7 @@ def done_and_clean(c, o):
         sys.stdout = real
     if re.search(r"^DONE (?:SHIPPED|PARKED)", tee.text(), re.M):
         sweep_say(c, True)
+        improve_say(c)
     return rc
 
 
