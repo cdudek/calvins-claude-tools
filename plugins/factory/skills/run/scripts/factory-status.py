@@ -15,7 +15,7 @@ Needs python3 and git; `gh` is optional (without it `prs` is empty and a waiting
   need = {"kind", "text", "cmd", "where", "since", "milestone"}. Full contract: references/board.md.
   column: needs-you | building | ready | backlog | done. stage: intent | plan | ready | building | done. need kind: approve-plan | blocked | parked | carried | hold-review | gallery | release-pr | question.
   milestone state: pending | building | incomplete | blocked | hold | merged | shipped. task state: pending | building | done | failed. pr state: open | draft. Unknown values are null, never invented.
---stats  one line per change with a ledger: first-pass acceptance (milestones whose first verifier report was a PASS / milestones reported on), question rate (owner items per milestone with tasks), time per milestone (first ledger record to its merge).
+--stats  one line per change with a ledger: first-pass acceptance (milestones whose first verifier report was a PASS / milestones reported on), question rate (owner items per milestone with tasks), time per milestone (first ledger record to its merge), run-score hits per scorer id (`scores`, only when there are any).
          The same numbers are `stats` {firstPass: {passed, total}, parks: {count, milestones}, durations: [{id, seconds}]} on each change in --json.
 --line   one line for the run active in the repo DIR (a worktree is fine): `M3a (4/20) · T2/6 building · gap 0/3 · 38m`; nothing, exit 0, when nothing runs.
 
@@ -738,9 +738,14 @@ def run_stats(lrecs, milestones, plan_ids):
             began[m] = r["ts"]
         if r["t"] == "merged" and r.get("kind") == "milestone" and m in began:
             durations.append({"id": m, "seconds": _secs(began[m], r.get("ts"))})
-    return {"firstPass": {"passed": sum(1 for v in first.values() if v == "PASS"), "total": len(first)},
-            "parks": {"count": parks, "milestones": len([m for m in milestones if m.get("tasks")])},
-            "durations": durations}
+    st = {"firstPass": {"passed": sum(1 for v in first.values() if v == "PASS"), "total": len(first)},
+          "parks": {"count": parks, "milestones": len([m for m in milestones if m.get("tasks")])},
+          "durations": durations}
+    scores = {}
+    for r in lrecs:  # run scores (references/scorers.md): hits per scorer id, `none` (a clean milestone) not counted
+        if r["t"] == "score" and r.get("scorer") not in (None, "none"):
+            scores[r["scorer"]] = scores.get(r["scorer"], 0) + 1
+    return {**st, "scores": scores} if scores else st
 
 
 def stats_text(card):
@@ -751,6 +756,7 @@ def stats_text(card):
     fp, pk = st["firstPass"], st["parks"]
     parts = [f"first pass {fp['passed']}/{fp['total']}", f"questions {pk['count'] / pk['milestones']:.1f} per milestone ({pk['count']}/{pk['milestones']})" if pk["milestones"] else f"questions {pk['count']}"]
     parts += [", ".join(f"{d['id']} {fmt_age(d['seconds'])}" for d in st["durations"] if d["seconds"] is not None)]
+    parts += ["scores " + ", ".join(f"{k} x{v}" for k, v in sorted(st["scores"].items()))] if st.get("scores") else []
     return " · ".join(x for x in parts if x)
 
 
