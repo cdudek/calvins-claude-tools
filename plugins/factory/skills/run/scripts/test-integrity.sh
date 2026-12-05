@@ -537,6 +537,20 @@ def num(tok):
     try: return float(int(t, 16)) if t[:2].lower() == "0x" else float(t)
     except ValueError: return INF
 
+def closes_test_call(sc, i):
+    """True unless the `)` that ends line i closes a plain call that is not it/test/describe, e.g. `page.evaluate(fn, arg)`: its last argument is not a timeout. An unreadable owner counts as a test."""
+    depth = 0
+    for j in range(i, -1, -1):
+        l = sc[j][0]
+        for k in range(len(l) - 1, -1, -1):
+            if l[k] == ")": depth += 1
+            elif l[k] == "(":
+                depth -= 1
+                if depth == 0:
+                    m = re.search(r"([\w$.]+)\s*$", l[:k])
+                    return not m or re.fullmatch(r"x?(?:it|test|describe)(?:\.\w+)*", m.group(1)) is not None
+    return True
+
 def parse(text, py):
     """{block name: totals summed over every block with that name}; the lines before the first block are <top of file>."""
     lines = text.split("\n")
@@ -568,7 +582,9 @@ def parse(text, py):
             c["loose"] += len(LOOSE.findall(l)) + (1 if bare and "==" not in l else 0)
             if not py:
                 pats = TIMEOUT + ([TIMEOUT_ON_TEST_LINE] if JS_HEAD.match(lines[i]) else [])
+                other = set(tok.strip() for t in pats if t is not TIMEOUT[2] for tok in t.findall(l))
                 for tok in set(tok.strip() for t in pats for tok in t.findall(l)):  # one count per token per line, whichever pattern saw it
+                    if tok not in other and num(tok) == INF and not closes_test_call(sc, i): continue  # `}, property);` closing evaluate(fn, arg) is an argument, not a timeout
                     c["ntimeouts"] += 1
                     v = num(tok)
                     if v == INF: c["odd"].append(tok)
@@ -633,6 +649,8 @@ for path in sorted(set(p for p in os.environ.get("ALLOW", "").split("\n") if p))
         if target not in nb:
             if name not in rem or name in ren: bad(name, "test block removed or renamed")
             continue
+        if name == "<top of file>" and name in rem:
+            continue  # the plan lists the file's top level for removal (a dead helper goes): its assertions and timeouts may drop; blocks are checked on their own
         n = nb[target]
         if n["blocks"] < o["blocks"]: bad(name, "block count dropped from %d to %d" % (o["blocks"], n["blocks"]))
         if n["assertions"] < o["assertions"]: bad(name, "assertions dropped from %d to %d" % (o["assertions"], n["assertions"]))
