@@ -22,16 +22,16 @@ Per-task steps (as before; --resume on target)
   hardener <plan> <M> ran|skipped [--survivors N] [--why text]   record the mutation-testing result of the milestone close (ledger); round 1 survivors go back to the builder once, later rounds are recorded only
 
 Ledger commands (the ledger is the git ref refs/factory/<slug>/ledger; only these commands write it)
-  open    <plan> --kind K [--M M] [--T T] [--req R] [--rule R] [--options "a|b"] [--retry M2] [--what text] [--why text] [--cmd C] [--pr N] [--check NAME] [--wizard changes/<slug>/wizards/<id>.sh]
+  open    <plan> --kind K [--M M] [--T T] [--req R] [--rule R] [--options "a|b"] [--question "<=15 words, no ids"] [--norec "why no recommendation"] [--retry M2] [--what text] [--why text] [--cmd C] [--pr N] [--check NAME] [--wizard changes/<slug>/wizards/<id>.sh]
   resolve <plan> <id> [--ref REF]       close an item; the evidence depends on its kind (an owner-action or billing item: `ownerDone` in the owner-approved plan)
   digest  <plan>                        print HOLDOUT-DIGEST <d>: the one digest of the hidden tests the verifier puts in its report
   items   <plan> [--M M] [--all] [--sheet]   list open items (all: resolved ones too); --sheet prints the decision sheet `done` prints when parked (DECISION 1.. with lettered options); --md [--out F] writes it as markdown (D1-a option lines, K1-keep/K1-change lines) for Plannotator
-  answers <plan> (--answers-json FILE | --choose "D1=b,D2=a" | --change "K1=text")   record the owner's answers to the end-of-goal sheet (Plannotator's JSON, or the dialog's answers)
+  answers <plan> (--answers-json FILE | --choose "D1=b,D2=a" [--rev <sheet digest>] | --change "K1=text")   record the owner's answers to the end-of-goal sheet (Plannotator's JSON, or the dialog's answers)
   runnable <plan> [--scope M]           the tasks that can start now: `RUNNABLE <M> <T>` lines, else `RUNNABLE none`; a milestone another live session holds is WAITING
   lane    <plan>                        `LANE free` (no other session holds work), `LANE <M> ...` (the next milestone that needs nothing a live lane holds or an unmerged one) or `LANE none: <why>`
   done    <plan> [--scope M] [--ref REF]    SHIPPED | PARKED | CONTINUE | PENDING
   verify  <plan> <M> --report <file> [--ref REF]   parse the verifier's saved report into verify records
-  decide  <plan> <M> --what W --why Y --revision <sha>
+  decide  <plan> <M> --what W --why Y --revision <sha> [--standing]   (--standing: a rule that holds for the whole change, listed under "Previous decisions and standing rules")
   widen   <plan> <M> --files a,b --req R --why W   grant milestone M extra paths for a fix (a technical call recorded in the ledger, no plan edit): R must be a requirement M covers; new files and
                                         non-test source only (an existing test file or an integrated migration is the owner's); the gap-round cap and the 3 security rounds stay as they are
   drop    <plan> <M> <T>                revert a task's merge from the milestone branch (and the tasks that need it)
@@ -60,7 +60,10 @@ import subprocess
 import sys
 import time
 from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
 
@@ -500,7 +503,7 @@ def open_item(c, kind, ms=None, task=None, req=None, rule=None, options=None, re
         for i in ledger.unresolved(recs):
             if all(i.get(k) == v for k, v in key.items()):
                 made.append((i["id"], False))
-                upd = ([{"t": "retry", "id": i["id"], "retry": retry}] if retry and i.get("retry") != retry else []) + ([{"t": "wizard", "id": i["id"], "wizard": extra["wizard"]}] if extra.get("wizard") and i.get("wizard") != extra["wizard"] else [])
+                upd = ([{"t": "reoption", "id": i["id"], "options": options}] if options and not real_opts(i) and any(str(x).strip().lower() != "owner decides" for x in options) else []) + ([{"t": "retry", "id": i["id"], "retry": retry}] if retry and i.get("retry") != retry else []) + ([{"t": "wizard", "id": i["id"], "wizard": extra["wizard"]}] if extra.get("wizard") and i.get("wizard") != extra["wizard"] else [])
                 return upd or None  # the owner's answer, or the wizard written once the id was known, is recorded on the item that is already open
         rec = {"t": "open", "id": new_id(recs, kind), **{k: v for k, v in key.items() if v}, "options": options or ["Owner decides"], "what": what, **{k: v for k, v in extra.items() if k not in ("cmd", "until")}}
         if retry:
@@ -512,7 +515,7 @@ def open_item(c, kind, ms=None, task=None, req=None, rule=None, options=None, re
             for t in m["tasks"]:
                 if t["id"] != task and t["id"] not in have:
                     out_.append({"t": "open", "id": f"security-{sum(1 for r in recs if r['t'] == 'open') + len(out_) + 1}", "kind": "security", "M": ms, "T": t["id"],
-                                 "options": ["Owner decides"], "what": f"the rule test {task} is open: {t['id']} guards the same rule"})
+                                 "options": ["fix the rule test first, then build this task again (recommended)", f"drop {t['id']} from this release"], "what": f"the rule test {task} is open: {t['id']} guards the same rule"})
         made.append((rec["id"], True))
         return out_
     c.append(build)
@@ -1029,7 +1032,8 @@ def sheet(c, o, its, recs=None, miss=None):
     merged = [m for m in order if ms_merged(recs, m)]
     cls = {i["id"]: item_class(c, i) for i in its}
     decide = decisions(c, its)
-    release = [i for i in its if cls[i["id"]] == "owner" and i["kind"] == "owner-action"]
+    ux = unasked(c, its)  # no real option: an owner-only kind is the owner's action, anything else is the run's work (never "Owner decides")
+    release = [i for i in its if cls[i["id"]] == "owner" and i["kind"] == "owner-action"] + [i for i in ux if i["kind"] in OWN_WORDS]
     run = [i for i in its if cls[i["id"]] == "run"]
     waits = [f"{i['id']} on {', '.join(wait_of(c, i))}" for i in its if cls[i["id"]] == "wait"]
     bl = blockers(c, recs, miss)
@@ -1044,11 +1048,13 @@ def sheet(c, o, its, recs=None, miss=None):
             decide.remove(i)
             waits.append(f"{i['id']} on {h['id']}")
     lines = [f"DELIVERED: {span(merged, order) + ' integrated, ' if merged else ''}{len(reqs) - len(miss)} of {len(reqs)} requirements verified"]
-    groups = fold(decide)
+    groups = [(h, more) for h, more in fold(decide) if real_opts(h)]
+    agent = [i for i in ux if i["kind"] not in OWN_WORDS]
     for k, (h, more) in enumerate(groups, 1):
-        opts = " | ".join(f"{chr(97 + n)}) {t}" for n, t in enumerate(rec_first(h.get("options", []))))
-        lines.append(f"DECISION {k} ({h['id']}{', also ' + ', '.join(x['id'] for x in more) if more else ''}): {question_head(h)} | why it blocks: {question_why(h)} | options: {opts}")
+        opts = " | ".join(f"{chr(97 + n)}) {t}" for n, t in enumerate(rec_first(real_opts(h))))
+        lines.append(f"DECISION {k} ({h['id']}{', also ' + ', '.join(x['id'] for x in more) if more else ''}): {question_text(h)}{wizard_note(h)} | why it blocks: {question_why(h)} | options: {opts} | refs: {refs_of(h, more)}")
     lines += [f"RELEASE {i['id']}: {i.get('what', '')}{wizard_note(i)}" for i in release]
+    lines += [f"AGENT {i['id']}: {i.get('what', '')} | no options were recorded: the run adds them or settles it, nothing for you to choose" for i in agent]
     parks = [i for i in its if cls[i["id"]] == "park"]
     lines += [f"PARKED {i['id']}: {i.get('what', '')} | {i.get('M')} waits, the fix is a follow-up" for i in parks]
     taken = decided_open(recs or c.recs(fresh=True))
@@ -1058,8 +1064,13 @@ def sheet(c, o, its, recs=None, miss=None):
         lines.append(f"WAITING {len(waits)}: " + ", ".join(waits))
     if run:
         lines.append(f"RUN {len(run)}: " + ", ".join(i["id"] for i in run))
-    extra = "".join(f", {n} {w}" for n, w in ((len(parks), "parked"), (len(taken), "decided for you")) if n)
-    return (f"({len(groups)} decisions, {len(waits)} waiting, {len(run)} run, {len(release)} release checklist{extra})", lines)
+    plural = lambda n, one, many: f"{n} {one if n == 1 else many}"  # noqa: E731
+    named = [plural(len(groups), "question awaiting your answer", "questions awaiting your answer"), plural(len(release), "action only you can take", "actions only you can take"),
+             plural(len(agent) + len(run), "item the run still owes", "items the run still owes"), plural(len(waits), "wait on other work", "waits on other work"),
+             plural(len(parks), "deferred to a follow-up", "deferred to a follow-up"), plural(len(taken), "decision the run took for you", "decisions the run took for you")]
+    ns = (len(groups), len(release), len(agent) + len(run), len(waits), len(parks), len(taken))
+    yours, others = [x for x, n in zip(named[:2], ns[:2]) if n], [x for x, n in zip(named[2:], ns[2:]) if n]  # what you must do, then what is not yours
+    return (f"({', '.join(yours) or 'nothing needs you'}" + (f"; not yours: {', '.join(others)}" if others else "") + ")", lines)
 
 
 def decided_summary(c, taken):
@@ -1133,26 +1144,213 @@ def producer_of(i):
     return (os.path.dirname(m.group(1)) or m.group(1)) if m else "unknown (name it in the end message)"
 
 
-def sheet_md(c, o, its, recs):
-    """The decision sheet as markdown for the owner's review surface (Plannotator): the closed-list owner questions D1.. with lettered options and a recommended one, one summary line for the decisions the run took
-    (never asked), then the artifacts, parked work and the release checklist. Every answerable line carries its token (`D1-a`) so an annotation on that line maps back to an item (see `parse_annotations`)."""
+# ---- the decision sheet: who it is for, what it asks, how to answer (references/decision-sheet.md) ----
+
+BERLIN = ZoneInfo("Europe/Berlin")
+CODES = re.compile(r"\b(?:requirement|security|credential|stuck|other|verify|suite|builder|release|spec|billing|paid)-\d+\b|\b(?:req|decided|decision|outcome|scenario)-\d+\b|\b[MTFDK]\d+[a-z]?\b|\([^)]*\)")  # diagnostic codes and the parentheses that hold them
+OWN_WORDS = ("credential", "billing", "paid", "owner-action")  # kinds that are an action only the owner can take, with or without options
+
+
+def berlin(ts=None):
+    """`Friday 5 December 2026, 2:30 PM CET`: weekday, date and 12-hour time in Europe/Berlin with the CET or CEST label."""
+    d = (datetime.fromtimestamp(ts, timezone.utc) if ts else datetime.now(timezone.utc)).astimezone(BERLIN)
+    return f"{d:%A} {d.day} {d:%B %Y}, {d.hour % 12 or 12}:{d:%M} {'AM' if d.hour < 12 else 'PM'} {d.tzname()}"
+
+
+def real_opts(h):
+    """The options that are a choice: `Owner decides` is the absence of one."""
+    return [str(o) for o in h.get("options") or [] if str(o).strip().lower() != "owner decides"]
+
+
+def asks(c, its):
+    """The questions the owner can answer: folded heads with at least one real option, numbered D1.. everywhere (sheet, chat, answers). The rest is `unasked`."""
+    return [(h, more) for h, more in fold(decisions(c, its)) if real_opts(h)]
+
+
+def unasked(c, its):
+    """Heads with no real option: no question can be asked. (owner-only kinds are the owner's action, anything else is work the run owes.)"""
+    return [h for h, _ in fold(decisions(c, its)) if not real_opts(h)]
+
+
+def plan_titles(c):
+    """(change title, {milestone id: title}, first outcome) from the approved plan's prose and the intent: the words people wrote, else None. Never invented."""
+    text = out(c.repo, "show", f"{c.approved}:{c.plan_arg}") or ""
+    h = re.search(r"^#\s+(?:Plan:\s*)?(?!Plan\s*$)(.+)$", text, re.M)
+    ms = {m.group(1): m.group(2).strip("*_` ") for m in re.finditer(r"^#{2,5}\s+(?:Milestone\s+)?(M\d+[a-z]?)\b(?:\s+[a-z]+)?\s*[:—–-]\s*(.+)$", text, re.M)}
+    intent = out(c.repo, "show", f"{c.approved}:{Path(c.plan_arg).parent / 'intent.md'}") or ""
+    o = re.search(r"^\s*-\s*outcome-\d+\s*:\s*(.+)$", intent, re.M)
+    return (h.group(1).strip() if h else None), ms, (o.group(1).strip() if o else None)
+
+
+def project_name(c):
+    """The product's name as the plan records it (`product`), else `unknown`; the repository is the folder (`c.root.name`)."""
+    return str(c.plan.get("product") or "unknown")
+
+
+def ms_name(mst, m):
+    return f"{m}: {mst.get(m, 'name unknown')}"
+
+
+def identity_line(c, its=None):
+    """`Acme · 2026-11-24-v1-beta · M13: final release check · Friday 5 December 2026, 2:30 PM CET`: the one line that says what a message is about."""
+    _, mst, _ = plan_titles(c)
+    ms = sorted({i["M"] for i in (its or []) if i.get("M")})
+    return " · ".join([project_name(c), c.change, *([", ".join(ms_name(mst, m) for m in ms[:3])] if ms else []), berlin()])
+
+
+def question_text(h):
+    """The question in at most 15 words with no diagnostic code: the item's own `question`, else its `what` without ids and parentheses, cut to 15 words. The full `what` stays visible under it."""
+    q = str(h.get("question") or "").strip()
+    if not q:
+        q = re.sub(r"\s+", " ", CODES.sub("", str(h.get("what") or h["id"]))).strip(" :;,-")
+        q = re.split(r"(?<=[.?!])\s", q)[0]
+    words = q.split()
+    q = " ".join(words[:15]) + ("…" if len(words) > 15 else "")
+    return q[:1].upper() + q[1:] if words else "What should the run do next?"
+
+
+def refs_of(h, more):
+    ids = [*(x for x in (h.get("M"), h.get("T"), h.get("req")) if x), *[x["id"] for x in [h, *more]]]
+    return ", ".join(dict.fromkeys(ids))
+
+
+def action_when(i):
+    """When an owner action must be done: `Blocked now` (it holds back tasks), before the release PR, before merge or before deploy."""
+    need = i.get("neededBy") or []
+    if i["kind"] == "credential" and not (need and set(need) <= {"release"}):
+        return 0, "Blocked now"
+    if need and set(need) <= {"release"}:
+        return 1, "Before the release PR"
+    if re.search(r"\b(deploy|production|go live|scheduler|cron)\b", str(i.get("what") or ""), re.I):
+        return 3, "Before deploy"
+    return 2, "Before merge"
+
+
+def sheet_digest(groups):
+    return hashlib.sha1(json.dumps([[h["id"], h.get("options"), h.get("what")] for h, _ in groups], sort_keys=True).encode()).hexdigest()[:8]
+
+
+def sheet_state(c):
+    path = c.root / ".factory" / "state" / f"sheet-revision-{c.change}.json"
+    try:
+        return path, json.loads(path.read_text())
+    except (OSError, ValueError):
+        return path, {}
+
+
+def changed_since(prev, groups):
+    """The decisions whose options or text changed, or that are new, since the sheet the owner last saw (empty on a first sheet)."""
+    old = prev.get("items") or {}
+    now = {h["id"] for h, _ in groups}
+    return [h["id"] for h, _ in groups if old and old.get(h["id"]) != sheet_digest([(h, [])])] + [i for i in old if i not in now]
+
+
+def sheet_md(c, o, its, recs, path=None):
+    """The decision sheet as markdown for the owner's review surface (Plannotator): who and what it is for first, then how to answer, the questions (D1.. with lettered options, one recommended when the record has one),
+    the owner's actions by urgency, the agent's own work, waits, deferred work and the standing rules. Every answerable line carries its token (`D1-a`) so an annotation on that line maps back to an item (see `parse_annotations`).
+    Empty sections are left out; counts name what they count."""
     counts, lines = sheet(c, o, its, recs)
     cls = {i["id"]: item_class(c, i) for i in its}
-    out_ = [f"# Decision sheet: {c.change}", "", counts.strip("()"), "", "Select an option line and add a comment to choose it. Approve the sheet to accept every recommended option.", ""]
-    groups = fold(decisions(c, its))
-    out_ += ["## Questions only you can answer", ""] if groups else ["## Questions only you can answer", "", "None.", ""]
-    for k, (h, more) in enumerate(groups, 1):
-        out_ += [f"### D{k}: {question_head(h)}", "", f"Why it blocks: {question_why(h)}", "", f"Items: {', '.join([h['id'], *[x['id'] for x in more]])}", ""]
-        if h.get("held") is not None:  # a missing artifact: the check stays out of the question itself and is only here
-            out_ += [f"Check: `{h.get('cmd')}`", ""]
-        star = " (recommended)" if any(RECOMMENDED.search(x) for x in h.get("options", [])) else ""
-        out_ += [f"- **D{k}-{chr(97 + n)}**{star if n == 0 else ''} {t}" for n, t in enumerate(rec_first(h.get("options", [])))] + [""]
+    groups = asks(c, its)
+    title, mst, outcome = plan_titles(c)
+    spath, prev = sheet_state(c)
+    digest = sheet_digest(groups)
+    n = (prev.get("n") or 0) + (0 if prev.get("digest") == digest else 1) if prev else 1
+    moved = changed_since(prev, groups)
+    dest = Path(path) if path else c.repo / "changes" / c.change / "decision-sheet.md"
+    blocked = sorted({i["M"] for h, more in groups for i in [h, *more] if i.get("M")})
+    sid = os.environ.get("FACTORY_SESSION") or os.environ.get("CLAUDE_CODE_SESSION_ID") or "unknown"
+    last = recs[-1] if recs else {}
+    out_ = [f"# {project_name(c)} — {title or c.change} — Decisions needed", ""]
+    out_ += ["## Context and status", "",
+             f"- **Project:** {project_name(c)}; repository `{c.root.name}`",
+                     f"- **Change:** `{c.change}`" + (f" · {', '.join(ms_name(mst, m) for m in blocked[:3])}" if blocked else ""),
+             f"- **Sheet:** [{dest}](file://{quote(str(dest))}), revision {n} (`{digest}`)",
+             f"- **Origin:** session {sid}; worktree `{c.repo}`",
+             f"- **Generated:** {berlin()}",
+             f"- **Source:** plan at `{c.approved[:8]}`, ledger up to record {last.get('n', 'unknown')}" + (f" ({berlin(calendar.timegm(time.strptime(last['ts'], '%Y-%m-%dT%H:%M:%SZ')))})" if last.get("ts") else "") + "; status as of generation, not rechecked per item",
+             f"- **Delivers:** {outcome or 'unknown (no outcome recorded in intent.md)'}",
+             f"- **Needs you:** {counts.strip('()').split('; not yours: ')[0]}"] + ([f"- **Not yours:** {counts.strip('()').split('; not yours: ')[1]}"] if "; not yours: " in counts else [])
+    if groups:
+        out_ += [f"- **Blocked:** {', '.join(blocked) or 'the release'} wait{'s' * (len(blocked) == 1)} for your answers; the run keeps working on everything else that can move",
+                 "- **After your answer:** the run records it and continues; an answer authorizes the described step, it does not prove the step succeeded"]
+    if moved:
+        out_ += [f"- **Changed since last review:** new or changed: {', '.join(moved)}"]
+    out_ += [""]
+    approvable = [(k, h) for k, (h, _) in enumerate(groups, 1) if any(RECOMMENDED.search(x) for x in h.get("options", []))]
+    if groups:
+        first = rec_first(real_opts(groups[0][0]))
+        cmd = cmdline(c, "answers", "--choose", "D1=a", "--rev", digest)
+        out_ += ["## How to answer", "",
+                 "- **Where:** in this session's dialog, by selecting an option line here in Plannotator and commenting, or with the command below",
+                 f"- **Command (run in `{c.repo}`):** `{cmd}`",
+                 f"- **Example:** `D1=a` picks option a of D1: {first[0].split(' (recommended)')[0][:80]}",
+                 f"- **Your own answer:** comment on the question heading (`D1:`) in Plannotator; a letter cannot carry words. The question stays open until it is answered",
+                 "- **Revision:** the command refuses an answer made against an older sheet (`--rev`), and names the decision that changed"]
+        out_ += ["- **Approving the sheet accepts exactly:** " + (", ".join(f"D{k} option a (recommended)" for k, _ in approvable) if approvable else "nothing: no question carries a recommendation"),
+                 "- **Approving does not:** answer a question without a recommendation" + (f" ({', '.join(f'D{k}' for k in range(1, len(groups) + 1) if k not in {a for a, _ in approvable})})" if len(approvable) != len(groups) else "")
+                 + ", complete a checklist item, re-approve an earlier decision, merge or deploy", ""]
+        out_ += ["## Decisions needed", ""]
+        for k, (h, more) in enumerate(groups, 1):
+            ro = rec_first(real_opts(h))
+            what = str(h.get("what") or "")
+            out_ += [f"### D{k}: {question_text(h)}", "", f"- **Why you:** {question_why(h)}"]
+            if what and what.lower() != question_text(h).lower():
+                out_ += [f"- **Detail:** {question_head(h)}"]
+            if h.get("held") is not None:  # a missing artifact: the check stays out of the question and is only here
+                out_ += [f"- **Check:** `{h.get('cmd')}`"]
+            star = any(RECOMMENDED.search(x) for x in ro)
+            if len(ro) == 1:
+                out_ += [f"- **D{k}-a** Authorize: {ro[0]}"]
+            else:
+                out_ += [f"- **D{k}-{chr(97 + j)}**{' (recommended)' if star and j == 0 and not RECOMMENDED.search(t) else ''} {t}" for j, t in enumerate(ro)]
+            if not star:
+                out_ += [f"- **Recommendation:** none. {h.get('norec') or 'the record names no recommended option, so this needs your explicit answer'}"]
+            out_ += [f"- **Next:** you answer; the run applies the chosen option and goes on", f"- **Refs:** {refs_of(h, more)}", ""]
+    ux = unasked(c, its)
+    mine = [i for i in its if cls[i["id"]] == "owner" and i["kind"] == "owner-action"] + [i for i in ux if i["kind"] in OWN_WORDS]
+    theirs = [i for i in its if cls[i["id"]] == "run"] + [i for i in ux if i["kind"] not in OWN_WORDS]
+    if mine:
+        out_ += ["## Your actions", ""]
+        grouped = {}
+        for i in sorted(mine, key=lambda i: action_when(i)[0]):
+            grouped.setdefault((action_when(i), re.sub(r"\W+", " ", str(i.get("what") or "")).strip().lower()), []).append(i)
+        for k, ((when, _), items) in enumerate(grouped.items(), 1):
+            i = items[0]
+            done_when = "an approved plan revision lists it in ownerDone" if i["kind"] in ("owner-action", "billing") else "the preflight check that failed passes" if i["kind"] == "credential" else "you say it is done"
+            out_ += [f"### A{k}: {question_text(i)}", "", "- **Who:** you", f"- **Next:** {i.get('what', '')}{wizard_note(i)}", f"- **When:** {when[1]}", f"- **Done when:** {done_when}", f"- **Refs:** {', '.join(x['id'] for x in items)}", ""]
+    if theirs:
+        out_ += ["## Agent work remaining", "", "These need no judgment from you. The run does them within its authority.", ""]
+        out_ += [f"- **{i['id']}:** {i.get('what', '')}" + (" (no options were recorded, so it cannot be asked: the run adds them or settles it)" if not real_opts(i) and i in ux else "") for i in theirs]
+        out_ += [""]
+    waits = [ln for ln in lines if ln.startswith("WAITING")]
+    if waits:
+        out_ += ["## External dependencies", "", f"- **Waiting:** {waits[0].split(': ', 1)[1]}", "- **Unblocks when:** the work it waits on is merged or resolved; nothing for you to choose", ""]
+    parks = [i for i in its if cls[i["id"]] == "park"]
+    deferred = [(m["id"], d) for m in c.plan_ms() for d in m.get("deferred") or [] if isinstance(d, dict)]
+    if parks or deferred:
+        out_ += ["## Deferred work", ""]
+        out_ += [f"- **{i['id']}:** {i.get('what', '')} (not done: {i.get('M')} waits, the fix is a follow-up)" for i in parks]
+        out_ += [f"- **{m}:** {d.get('item')}: {d.get('reason')}" for m, d in deferred]
+        out_ += ["- **Deferral is not completion:** each item above is unfinished until its own record says delivered", ""]
     taken = decided_open(recs)
-    if taken:  # information only: no keep or change lines, nothing to answer
-        out_ += [decided_summary(c, taken), ""]
-    rest = [ln for ln in lines if ln.split(" ", 1)[0] in ("RELEASE", "PARKED", "WAITING", "RUN")]
-    if rest:
-        out_ += ["## For the end message", "", *[f"- {ln}" for ln in rest], ""]
+    standing = [r for r in recs if r["t"] in ("decide", "decided") and r.get("standing")]
+    prior = [r for r in recs if r["t"] in ("decided", "decide", "answer") and not r.get("standing")]
+    if taken or standing or prior:
+        out_ += ["## Previous decisions and standing rules", ""]
+        out_ += [f"- **Standing rule:** {r.get('what', '')} (recorded {str(r.get('ts', 'date unknown'))[:10]}, {r['id']})" for r in standing]
+        if prior:
+            link = c.repo / "changes" / c.change / "decisions.md"
+            out_ += [f"- **History:** {len(prior)} previous decision{'s' * (len(prior) != 1)} recorded" + (f", see [decisions.md](file://{quote(str(link))})" if link.exists() else "")]
+        if taken:
+            out_ += [f"- **Taken by the run, change one if you disagree:** {len(taken)} (`answers --change K<n>=<text>`, the n-th decision in decisions.md)"]
+        out_ += [""]
+    try:
+        spath.parent.mkdir(parents=True, exist_ok=True)
+        per = {h["id"]: sheet_digest([(h, [])]) for h, _ in groups}
+        spath.write_text(json.dumps({"digest": digest, "n": n, "items": per, "shown": digest, "shownItems": per, "order": [h["id"] for h, _ in groups]}))
+    except OSError:
+        pass
     return "\n".join(out_)
 
 
@@ -1187,7 +1385,7 @@ def record_answers(groups, taken, answers):
             if h["id"] in won:
                 print(f"NOTE D{k} ({h['id']}) was answered first from {won[h['id']]}; the {surface} answer is ignored")
                 continue
-            opts = rec_first(h.get("options", []))
+            opts = rec_first(real_opts(h))
             idx = ord(letter) - 97 if letter else None
             if idx is not None and not 0 <= idx < len(opts):
                 return add, changed, closed, (f"D{k} has no option {letter}", f"FIX choose one of {', '.join(chr(97 + n) for n in range(len(opts)))}")
@@ -1211,27 +1409,30 @@ def record_answers(groups, taken, answers):
 def owner_questions(c):
     """Every closed-list owner question is printed once in the chat (the run keeps working). Called by `done` and `items --md`. The Plannotator sheet is a background surface, never waited on.
     What was shown is kept in .factory/state/questions-posted.json."""
-    groups = fold(decisions(c, [i for i in ledger.unresolved(c.recs(fresh=True)) if not i.get("resolved")]))
+    groups = asks(c, [i for i in ledger.unresolved(c.recs(fresh=True)) if not i.get("resolved")])
     if not groups:
         return
+    digest = sheet_digest(groups)
+    remember_sheet(c, groups)
     path = c.root / ".factory" / "state" / "questions-posted.json"
     try:
         shown = json.loads(path.read_text())
     except (OSError, ValueError):
         shown = {}
     for k, (h, _) in enumerate(groups, 1):
-        opts, mark = rec_first(h.get("options", [])), any(RECOMMENDED.search(x) for x in h.get("options", []))
+        opts, mark = rec_first(real_opts(h)), any(RECOMMENDED.search(x) for x in h.get("options", []))
         rec = shown.setdefault(h["id"], {})
         if rec.get("chat"):
             continue
         rec["chat"] = True
-        if len([o for o in opts if o != "Owner decides"]) < 2:  # one option is not a question: a plain line, nothing to answer by letter
-            print(f"NOTICE D{k} ({h['id']}): {question_head(h)} (the owner decides; {question_why(h)})")
+        if len(opts) < 2:  # one option is an authorization request: a plain line, one letter
+            print(f"NOTICE D{k} ({h['id']}): {question_text(h)}{wizard_note(h)} (needs your authorization: {opts[0]}; {question_why(h)})")
             continue
-        print(f"QUESTION D{k} ({h['id']}): {question_head(h)}")
+        print(f"QUESTION D{k} ({h['id']}): {question_text(h)}{wizard_note(h)}")
+        print(f"  Refs: {refs_of(h, [])}")
         print(f"  Why it blocks: {question_why(h)}")
         print(*[f"  {chr(97 + n)}) {t}" + (" (recommended)" if n == 0 and mark and not RECOMMENDED.search(t) else "") for n, t in enumerate(opts)], sep="\n")
-        print(f"  Answer with D{k}=b (your letter). The run keeps working. Record it: {cmdline(c, 'answers', '--choose', f'D{k}=<letter>')}")
+        print(f"  Answer with D{k}=b (your letter). The run keeps working. Record it: {cmdline(c, 'answers', '--choose', f'D{k}=<letter>', '--rev', digest)}")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(shown))
@@ -1239,13 +1440,53 @@ def owner_questions(c):
         pass
 
 
+def stale_answers(c, groups, answers, rev, from_sheet):
+    """A one-line reason when an answer addresses a question whose options or text changed since the sheet it was made against (`--rev <digest>`, or for Plannotator's answers the sheet last written), else None.
+    The digest of the whole sheet moves after each answer, so the check is per question: the sheet's own digest must be the one last written and every answered question must be unchanged since."""
+    _, prev = sheet_state(c)
+    rev = rev or (prev.get("shown") if from_sheet else None)
+    if not rev or rev == sheet_digest(groups):
+        return None
+    old = prev.get("shownItems") or {}
+    asked = [groups[k - 1][0]["id"] for kind, k, *_ in answers if kind == "D" and 1 <= k <= len(groups)]
+    gone = [i for i in old if i not in {h["id"] for h, _ in groups}]
+    hit = [i for i in asked if old.get(i) != sheet_digest([(h, []) for h, _ in groups if h["id"] == i])]
+    if rev == prev.get("shown") and not hit:
+        return None
+    return f"the sheet changed since revision {rev} (now {sheet_digest(groups)}): {', '.join(hit or asked or gone) or 'no question is open any more'}"
+
+
+def remember_sheet(c, groups):
+    """Keep the digest and per-question digests of the sheet the owner is shown (chat or file), so a later answer can be checked against it; the revision number only moves when the sheet file is written."""
+    path, prev = sheet_state(c)
+    digest = sheet_digest(groups)
+    if prev.get("shown") != digest:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({**prev, "shown": digest, "order": [h["id"] for h, _ in groups], "shownItems": {h["id"]: sheet_digest([(h, [])]) for h, _ in groups}}))
+        except OSError:
+            pass
+
+
+def plural_q(n):
+    return f"{n} question{'s' * (n != 1)}"
+
+
 def cmd_answers(c, o):
     """Record the owner's answers to the end-of-goal sheet, from Plannotator's JSON (`--answers-json FILE`) or the dialog (`--choose "D1=b,D2=a"`, `--change "K1=text"`). An answered question resolves its item (and the ones folded
     under it); a changed decision is recorded and named in the NEXT line for a plan revision. No answers and an approved sheet accept the recommended options."""
     recs = c.recs(fresh=True)
     its = [i for i in ledger.unresolved(recs) if not i.get("resolved")]
-    groups, taken = fold(decisions(c, its)), decided_open(recs)
-    answers = []
+    groups, taken = asks(c, its), decided_open(recs)
+    digest, answers = sheet_digest(groups), []
+    _, prev = sheet_state(c)
+
+    def renumber(k, by_rev):
+        """A D number means the question at that place on the sheet the owner saw (stored order), not on today's shorter list: 0 when that question is no longer open."""
+        order = prev.get("order") if by_rev and prev.get("shown") == (o.get("rev") or prev.get("shown")) else None
+        if not order or k > len(order):
+            return k
+        return next((n for n, (h, more) in enumerate(groups, 1) if order[k - 1] in [h["id"], *[x["id"] for x in more]]), 0)
     if o.get("answers_json"):
         try:
             doc = json.loads(Path(o["answers_json"]).read_text(encoding="utf-8"))
@@ -1254,26 +1495,36 @@ def cmd_answers(c, o):
         except (OSError, ValueError) as e:
             return say("ANSWERS", False, f"cannot read {o['answers_json']}: {e}", "FIX pass the file `plannotator annotate <sheet> --json` printed")
         if doc.get("decision") == "approved":
-            answers += [("D", k, "a", "approved the sheet: the recommended option", "plannotator") for k in range(1, len(groups) + 1)]
+            answers += [("D", k, "a", "approved the sheet: the recommended option", "plannotator") for k, (h, _) in enumerate(groups, 1) if any(RECOMMENDED.search(x) for x in h.get("options", []))]  # only a marked recommendation is accepted
         else:
-            answers += [(*a, "plannotator") for a in parse_annotations(doc)]
+            answers += [(a[0], renumber(a[1], True) if a[0] == "D" else a[1], *a[2:], "plannotator") for a in parse_annotations(doc)]
     for part in filter(None, re.split(r"[,\s]+", o.get("choose") or "")):
-        m = re.fullmatch(r"D?(\d+)=?([a-z])", part)
+        m = re.fullmatch(r"D?(\d+)=?([a-z])", part) or re.fullmatch(r"([a-z]+-\d+)=([a-z])", part)  # D1=b, or the stable item id: requirement-1=b
         if not m:
-            return say("ANSWERS", False, f"{part!r} is not an answer like D1=b", "FIX name the decision number and the option letter, for example --choose D1=b,D2=a")
-        answers.append(("D", int(m.group(1)), m.group(2), "", "chat"))
+            return say("ANSWERS", False, f"{part!r} is not an answer like D1=b", "FIX name the decision number (or its item id) and the option letter, for example --choose D1=b,D2=a")
+        k = renumber(int(m.group(1)), bool(o.get("rev"))) if m.group(1).isdigit() else next((n for n, (h, more) in enumerate(groups, 1) if m.group(1) in [h["id"], *[x["id"] for x in more]]), 0)
+        if not k:
+            return say("ANSWERS", False, (f"question D{m.group(1)} of the sheet you answered is not open any more" if m.group(1).isdigit() else f"item {m.group(1)} is not an open question") + " (answered already, or changed)", f"FIX read the current sheet with {cmdline(c, 'items', '--md')}; nothing was recorded")
+        answers.append(("D", k, m.group(2), "", "chat"))
     if o.get("change"):
         m = re.fullmatch(r"K?(\d+)=(.+)", o["change"], re.S)
         if not m:
             return say("ANSWERS", False, f"{o['change']!r} is not K<n>=<text>", "FIX pass --change K1='what you want instead'")
         answers.append(("K", int(m.group(1)), None, m.group(2), "chat"))
-    add, changed, _, err = record_answers(groups, taken, answers)
+    if any(a[0] == "D" and a[1] == 0 for a in answers):
+        return say("ANSWERS", False, "a question of the sheet you answered is not open any more (answered already, or changed)", f"FIX read the current sheet with {cmdline(c, 'items', '--md')}; nothing was recorded")
+    if bad := stale_answers(c, groups, answers, o.get("rev"), bool(o.get("answers_json"))):  # the sheet the owner answered is not the question that is open now: apply nothing, name what changed
+        return say("ANSWERS", False, bad, f"FIX read the current sheet with {cmdline(c, 'items', '--md')} and answer the changed question(s) again; nothing was recorded")
+    add, changed, closed, err = record_answers(groups, taken, answers)
     if err:
         return say("ANSWERS", False, err[0], err[1].replace("<sheet>", cmdline(c, "items", "--sheet")))
     if add:
         c.append(lambda _: add)
     nxt = f"NEXT: FIX revise the plan for {len(changed)} changed decision(s): {'; '.join(changed)} (a DECIDED revision, then continue)" if changed else "NEXT: RETRY run `done` again: the answers are in the ledger and the run goes on"
     say("ANSWERS", True, f"{len([a for a in add if a['t'] == 'answer'])} recorded")
+    for iid, k, _, text, _ in closed:
+        print(f"ACCEPTED D{k} ({iid}): {text}")
+    print(f"REMAINING {plural_q(len(groups) - len(closed))} still open" + (": answering does not complete checklist items, re-approve earlier decisions, merge or deploy" if closed else ""))
     print(nxt)
     return 0
 
@@ -1282,14 +1533,20 @@ def parked(c, o, its, recs=None, miss=None):
     """The PARKED ending: the headline with counts first, then the sheet."""
     counts, lines = sheet(c, o, its, recs, miss)
     print(f"DONE PARKED {len(its)} open {counts}")
+    print(f"FOR {identity_line(c, its)}")
     print(*lines, sep="\n")
-    n = len(fold(decisions(c, its)))
+    ag = asks(c, its)
+    n = len(ag)
+    remember_sheet(c, ag)
+    rev = sheet_digest(ag)
+    for h in (x for x in unasked(c, its) if x["kind"] not in OWN_WORDS):  # an item opened with no real option cannot be asked and nobody else owns it: give it options (same flags) so the next `done` can ask
+        print(f"NEXT: FIX {h['id']} has no real option: run {open_cmd(c, h['kind'], h.get('M'), h.get('T'), h.get('req'), what=h.get('what') or h['id'], rule=h.get('rule'), options='<the outcome you recommend> (recommended)|<the other real outcome>')} with the real outcomes (it adds them to the open item), then `done` again")
     lead = host("lead") if n else ""
     if n and lead.startswith("LEAD ") and lead != "LEAD none":
-        print(f"NEXT: LEAD send D1..D{n} to the lead session {lead[5:]} with SendMessage (each decision self-contained: what, why, options with consequences, recommendation), end the turn, and when its reply arrives run task-step.py answers --choose \"D1=b,...\" then run `done` again in this session")
+        print(f"NEXT: LEAD send D1..D{n} to the lead session {lead[5:]} with SendMessage (each decision self-contained: what, why, options with consequences, recommendation), end the turn, and when its reply arrives run task-step.py answers --choose \"D1=b,...\" --rev {rev} then run `done` again in this session")
     elif n:
-        print(f"NEXT: ASK show D1..D{n} in AskUserQuestion dialogs now (one option per letter, recommended first, at most 4 questions per call), then `task-step.py answers --choose \"D1=b,...\"`, then run `done` again in this session")
-    print(f"CONTINUE to continue: /factory:run {c.change}" + (" <your answers, e.g. 1a 3b>" if fold(decisions(c, its)) else ""))  # answers are asked for only when the sheet has questions
+        print(f"NEXT: ASK show D1..D{n} in AskUserQuestion dialogs now (one option per letter, recommended first, at most 4 questions per call), then `task-step.py answers --choose \"D1=b,...\" --rev {rev}`, then run `done` again in this session")
+    print(f"CONTINUE to continue: /factory:run {c.change}" + (" <your answers, e.g. 1a 3b>" if n else ""))  # answers are asked for only when the sheet has questions
     notice(f"parked with {len(its)} open {counts}", c)
     card("parked", c, f"parked, {len(its)} open")
 
@@ -2223,7 +2480,16 @@ def cmd_open(c, o):
     if w and not (WIZARD_RE.match(w) and Path(w).parent == Path(f"changes/{c.change}/wizards") and (c.repo / w).is_file()
                   and not (c.repo / w).is_symlink() and (c.repo / w).resolve().parent == wdir and kind in ("owner-action", "credential")):
         return say("OPEN", False, f"--wizard {o['wizard']} must be an existing changes/{c.change}/wizards/<item-id>.sh on an owner-action or credential item", f"FIX open the item, write the wizard from .factory/wizard.sh as <item-id>.sh, then run the same open again with --wizard")
-    extra = {k: o[k] for k in ("cmd", "pr", "check", "until", "why", "wizard") if o.get(k)}
+    opts_ = split_opts(o.get("options"))
+    real = [x for x in opts_ if x.lower() != "owner decides"]
+    q = str(o.get("question") or "").strip()
+    if len(real) > 3:
+        return say("OPEN", False, f"{len(real)} options: a question has two or three real options", "FIX cut it to the two or three outcomes that are really available, the recommended one first, or split it into separate questions")
+    if q and (len(q.split()) > 15 or CODES.search(q) or len(real) < 2):
+        return say("OPEN", False, "--question must be at most 15 words, with no ids or codes in it, and needs two or three real options", "FIX put ids in --what, keep the question plain, or leave --question out and give a single path as an owner-action")
+    if o.get("norec") and any(RECOMMENDED.search(x) for x in real):
+        return say("OPEN", False, "--norec says why there is no recommendation, but an option is marked (recommended)", "FIX drop --norec or the (recommended) mark")
+    extra = {k: o[k] for k in ("cmd", "pr", "check", "until", "why", "wizard", "question", "norec") if o.get(k)}
     if kind == "wait":
         if not (task_ms(c, o.get("T")) and o.get("until") in plan_ids(c) and o["until"] != o["T"]):
             return say("OPEN", False, "--kind wait needs --T <a task of the plan> and --until <another task or a milestone of the plan>", "FIX name the waiting task and the producer whose merge it waits for")
@@ -2314,15 +2580,16 @@ def cmd_items(c, o):
     its = list(ledger.items(c.recs()).values())
     its = [i for i in its if (o.get("all") or not i["resolved"]) and (not o.get("M") or i.get("M") == o["M"])]
     open_ = [i for i in its if not i["resolved"]]
-    if o.get("md") and not fold(decisions(c, open_)):  # no owner question: no sheet file, no review session, the run does not wait
+    if o.get("md") and not asks(c, open_):  # no owner question: no sheet file, no review session, the run does not wait
         print(f"SHEET none: no owner question, open no dialog and no Plannotator session; {len(decided_open(c.recs(fresh=True)))} decisions taken are in changes/{c.change}/decisions.md")
     elif o.get("md"):  # the same sheet as markdown for the owner's review surface, in the change folder (or --out)
         owner_questions(c)
         path = Path(o.get("out") or c.repo / "changes" / c.change / "decision-sheet.md")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(sheet_md(c, o, [i for i in its if not i["resolved"]], c.recs(fresh=True)), encoding="utf-8")
+        path.write_text(sheet_md(c, o, [i for i in its if not i["resolved"]], c.recs(fresh=True), path), encoding="utf-8")
         print(f"SHEET {path}")
     elif o.get("sheet"):  # the decision sheet `done` prints when parked, so a later session can map `1a` to an item id
+        print(f"FOR {identity_line(c, [i for i in its if not i['resolved']])}")
         print(*sheet(c, o, [i for i in its if not i["resolved"]])[1], sep="\n")
     else:
         for line in items_lines(its):
@@ -3118,12 +3385,14 @@ def cmd_done(c, o):
     if scope:
         if ms_merged(recs, scope) and all(task_done(c, recs, scope, t["id"]) for t in milestone(c, scope).get("tasks", [])):
             print(f"DONE SHIPPED scope={scope}")
+            print(f"FOR {identity_line(c)}")
             return 0
         return emit(c, [f"DONE PENDING {scope} is not merged into the integration tip"], f"NEXT: FIX {cmdline(c, 'integrate', scope)}", scope, o)
     cand = out(c.repo, "rev-parse", "--verify", "--quiet", f"{c.cand_ref(o)}^{{commit}}")
     rel = release_state(c, recs, holdout, current_code(c, o), spec_tree(c, c.cand_ref(o)), cand)
     if rel:
         print(f"DONE SHIPPED {'merge' if rel[0] == 'merge' else 'handoff'}={rel[1]}")
+        print(f"FOR {identity_line(c)}")
         card("shipped", c, "shipped")
         return 0
     return emit(c, ["DONE PENDING release" + (" (the recorded handoff no longer matches its PR or the candidate: hand off again)" if ledger.latest(recs, "handoff", final=True) else "")],
@@ -3225,7 +3494,7 @@ def cmd_decide(c, o):
                    [ln for ln in q.stdout.strip().splitlines() if not ln.startswith("NEXT:")])
     recs = c.recs()
     did = f"decision-{sum(1 for r in recs if r['t'] == 'decide') + 1}"
-    c.add({"t": "decide", "id": did, "M": c.ms, "what": o["what"], "why": o["why"], "revisionSha": rev})
+    c.add({"t": "decide", "id": did, "M": c.ms, "what": o["what"], "why": o["why"], "revisionSha": rev, **({"standing": True} if o.get("standing") else {})})  # a standing rule is listed under "Previous decisions and standing rules", never asked again
     return say("DECIDE", True, did)
 
 
@@ -3237,7 +3506,7 @@ def cmd_widen(c, o):
     req = o["req"]
 
     def ask(what):
-        return "OPEN " + open_cmd(c, "requirement", c.ms, req=req, what=what)
+        return "OPEN " + open_cmd(c, "requirement", c.ms, req=req, what=what, options="approve the files in a plan revision (recommended)|drop the clause that needs them")
     if req not in (milestone(c).get("covers") or []):
         return say("WIDEN", False, f"{req} is not a requirement {c.ms} covers", ask(f"{c.ms} needs files for {req}, which it does not cover"))
     tip = c.tip_ref()
@@ -3593,8 +3862,8 @@ def merged_pr(c, o, info, ms, final, reqs, recs, holdout):
 
 FLAGS = {"--approved": "approved", "--suite": "suite", "--side": "side", "--scope": "scope", "--kind": "kind", "--M": "M", "--T": "T", "--req": "req",
          "--rule": "rule", "--options": "options", "--retry": "retry", "--what": "what", "--why": "why", "--revision": "revision", "--files": "files", 
-         "--report": "report", "--ref": "ref", "--pr": "pr", "--cmd": "cmd", "--check": "check", "--wizard": "wizard", "--until": "until", "--kickoff": "kickoff", "--relaunch": "relaunch", "--answers-json": "answers_json", "--choose": "choose", "--change": "change", "--out": "out", "--survivors": "survivors"}
-BOOL = {"--resume": "resume", "--poll": "poll", "--all": "all", "--sheet": "sheet", "--md": "md", "--round": "round", "--end": "end"}
+         "--report": "report", "--ref": "ref", "--pr": "pr", "--cmd": "cmd", "--check": "check", "--wizard": "wizard", "--until": "until", "--kickoff": "kickoff", "--relaunch": "relaunch", "--answers-json": "answers_json", "--choose": "choose", "--change": "change", "--out": "out", "--rev": "rev", "--question": "question", "--norec": "norec", "--survivors": "survivors"}
+BOOL = {"--standing": "standing", "--resume": "resume", "--poll": "poll", "--all": "all", "--sheet": "sheet", "--md": "md", "--round": "round", "--end": "end"}
 NARGS = {"target": 3, "start": 4, "pin": 4, "finish": 4, "gate": 3, "status": 3, "review": 5, "hardener": 4, "carried": 3, "open": 2, "resolve": 3, "items": 2, "runnable": 2, "done": 2,
          "release-merge": 2, "decide": 3, "widen": 3, "verify": 3, "drop": 4, "accepted": 4, "nochange": 4, "refresh": 3, "update": 3, "integrate": 3, "attempt": 4, "launch": 2, "preflight": 2, "digest": 2, "lane": 2, "answers": 2}
 TREE_CMDS = {"start", "finish", "gate", "drop", "accepted", "nochange", "decide", "widen", "review", "pin", "refresh"}  # commands that read or write this checkout's files under the plan

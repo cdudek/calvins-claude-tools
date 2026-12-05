@@ -15,7 +15,7 @@ import time
 ZERO = "0" * 40
 FILE = "ledger.jsonl"
 ENV = {"GIT_AUTHOR_NAME": "factory", "GIT_AUTHOR_EMAIL": "factory@localhost", "GIT_COMMITTER_NAME": "factory", "GIT_COMMITTER_EMAIL": "factory@localhost"}
-TYPES = {"verify", "checkpoint", "attempt", "open", "resolve", "decide", "widen", "accepted", "dropped", "nochange", "merged", "handoff", "launch", "imported", "gate", "retry", "carry", "escalate", "lease", "decided", "fault", "wizard", "answer", "rekey", "wait", "waitend", "hardener"}
+TYPES = {"verify", "checkpoint", "attempt", "open", "resolve", "decide", "widen", "accepted", "dropped", "nochange", "merged", "handoff", "launch", "imported", "gate", "retry", "carry", "escalate", "lease", "decided", "fault", "wizard", "reoption", "answer", "rekey", "wait", "waitend", "hardener"}
 
 
 def ref(slug):
@@ -156,6 +156,8 @@ def items(records):
             found[r["id"]]["retry"] = r["retry"]
         elif r["t"] == "wizard" and r.get("id") in found:  # the owner-only steps of the item as a script, written after the item had its id
             found[r["id"]]["wizard"] = r["wizard"]
+        elif r["t"] == "reoption" and r.get("id") in found:  # real options given to an item that was opened with none
+            found[r["id"]]["options"] = r["options"]
         elif r["t"] == "escalate" and r.get("id") in found:  # a run-class item the run gave up on: only the owner clears it now
             found[r["id"]]["escalated"] = True
         elif r["t"] == "resolve":

@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
+from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
 LABEL = "dev.factory.board"
@@ -406,7 +407,10 @@ def page(title, body, refresh=False):
 
 def as_of(data):
     d = parse_ts(data.get("generated"))
-    return f"Data as of {d.astimezone():%H:%M}" if d else "Data time unknown"
+    if not d:
+        return "Data time unknown"
+    d = d.astimezone(ZoneInfo("Europe/Berlin"))  # weekday, date and 12-hour time with CET or CEST, the same stamp the decision sheet uses
+    return f"Data as of {d:%A} {d.day} {d:%B %Y}, {d.hour % 12 or 12}:{d:%M} {'AM' if d.hour < 12 else 'PM'} {d.tzname()}"
 
 
 def render(data):
