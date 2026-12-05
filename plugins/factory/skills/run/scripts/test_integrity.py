@@ -1383,3 +1383,29 @@ def test_grants_extend_may_touch_in_the_gap_lane_but_never_the_round_cap(tmp_pat
     repo = gap_repo(tmp_path / "cap", *over, edits={**edits, "src/api/b.ts": "x\n", "src/api/c.ts": "x\n", "src/api/d.ts": "x\n"})
     code, out = ms_run(repo, "--grants", "src/secret.ts")
     assert code == 1 and "more than 3 gap rounds for M1" in out
+
+
+# ---- 1.7.0: the closing line of evaluate(fn, arg) is not a timeout, and the top level of a file can be listed for removal ----
+EVAL_HELPER = "async function waitFor(page, property) {\n  await page.evaluate((p) => {\n    document.title = p\n  }, property);\n}\n"
+
+
+def test_add_only_does_not_count_the_argument_closing_an_evaluate_call_as_a_timeout(tmp_path):
+    old = EVAL_HELPER + "it('t', () => {\n  expect(a()).toBe(1)\n})\n"
+    new = old.replace("document.title = p", "document.title = p + '!'")
+    assert addonly(tmp_path / "a", "src/a.test.ts", old, new)[0] == 0
+    assert addonly(tmp_path / "b", "src/a.test.ts", old, old.replace(EVAL_HELPER, "") + "// helper gone\n")[0] == 0  # removing the helper no longer reads as a removed timeout
+    base = "it('t', async () => {\n  expect(a()).toBe(1)\n}, LIMIT)\n"
+    ao_fail(tmp_path / "c", "src/a.test.ts", base, base.replace("LIMIT", "OTHER"), "timeout OTHER is not a literal and changed")  # a test's own non-literal timeout still fails closed
+
+
+def test_a_top_of_file_test_change_lets_a_dead_top_level_helper_go(tmp_path):
+    old = "const SLOW = 1\nfunction dead(page) {\n  expect(page).toBeTruthy()\n  return page.locator('x', { timeout: 4000 })\n}\nit('t', () => {\n  expect(a()).toBe(1)\n})\n"
+    new = "const SLOW = 1\nit('t', () => {\n  expect(a()).toBe(1)\n})\n"
+    code, out = addonly_tc(tmp_path / "a", "src/a.test.ts", old, new, [])
+    assert code == 1 and "block <top of file>: assertions dropped" in out, out
+    top = {"file": "src/a.test.ts", "block": "<top of file>", "remove": True, "why": "the helper is dead since the owner dropped the flow"}
+    code, out = addonly_tc(tmp_path / "b", "src/a.test.ts", old, new, [top])
+    assert code == 0 and out.strip() == "INTEGRITY OK", out
+    gone = new.replace("it('t', () => {\n  expect(a()).toBe(1)\n})\n", "")
+    code, out = addonly_tc(tmp_path / "c", "src/a.test.ts", old, gone, [top])
+    assert code == 1 and "block t: test block removed or renamed" in out, out  # the entry lists the top level only, never a test

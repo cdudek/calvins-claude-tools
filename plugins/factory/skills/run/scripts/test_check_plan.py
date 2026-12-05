@@ -253,6 +253,13 @@ def test_new_keys_wrong_types(tmp_path):
     assert "preflight must be a list of non-empty strings" in out
 
 
+def test_product_is_an_optional_non_empty_string(tmp_path):
+    code, out = run(tmp_path, mutated(lambda p: p.update(product="Acme")))
+    assert code == 0 and out.startswith("PLAN OK")
+    code, out = run(tmp_path, mutated(lambda p: p.update(product=" ")))
+    assert code != 0 and "product must be a non-empty string" in out
+
+
 def one_task_plan(**extra):
     return {"change": "2026-11-24-fix", "base": "main", "goalTurns": 5, "requirements": ["req-1"],
             "milestones": [{"id": "M1", "layer": "rest", "covers": ["req-1"], "decision4": "undo",

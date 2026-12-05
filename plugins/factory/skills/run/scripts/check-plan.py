@@ -1249,7 +1249,7 @@ def keys_errs(plan, plan_path="plan.md"):
         errs += tests_errs(plan["tests"])
     if "allowTestEdits" in plan:
         errs.append("move allowTestEdits into the task that edits them")
-    for k in ("hold", "setup"):
+    for k in ("hold", "setup", "product"):
         if k in plan and (not isinstance(plan[k], str) or not plan[k].strip()):
             errs.append(f"{k} must be a non-empty string")
     errs += preflight_errs(plan)

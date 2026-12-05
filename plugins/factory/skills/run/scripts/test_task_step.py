@@ -1368,7 +1368,7 @@ def test_a_parked_run_with_undelivered_requirements_opens_a_spec_item_and_closes
     repo, sha = milestone_repo(tmp_path)
     pw(repo, sha, "open", "--kind", "credential", "--cmd", "test -f .cred", "--what", "no credential")  # holds back every task
     code, out = pw(repo, sha, "done")
-    assert code == 0 and "DELTA WITHHOLD" in out and "DECIDED 1 decisions taken, see changes/" in out and "DECISION 1 (credential-1): .cred is missing in ." in out and "DONE PARKED 1 open (1 decisions" in out and "NEXT: ASK show D1..D1 in AskUserQuestion dialogs" in out and "spec-" not in out.split("DECISION 1")[1].split("DECIDED")[0], out  # the artifact is the one question; the delta is applied by the run, never asked
+    assert code == 0 and "DELTA WITHHOLD" in out and "DECIDED 1 decisions taken, see changes/" in out and "DECISION 1 (credential-1): .cred is missing in ." in out and "DONE PARKED 1 open (1 question awaiting your answer" in out and "NEXT: ASK show D1..D1 in AskUserQuestion dialogs" in out and "spec-" not in out.split("DECISION 1")[1].split("DECIDED")[0], out  # the artifact is the one question; the delta is applied by the run, never asked
     assert "spec-3" not in pw(repo, sha, "done")[1]  # opened and decided once
     (repo / ".cred").write_text("x")
     assert pw(repo, sha, "resolve", "credential-1")[0] == 0
@@ -1722,7 +1722,7 @@ def test_done_resolves_a_credential_item_whose_stored_preflight_command_now_pass
     repo, sha = milestone_repo(tmp_path)
     pw(repo, sha, "open", "--kind", "credential", "--cmd", "test -f cred.flag", "--what", "the credential is missing")
     out = pw(repo, sha, "done")[1]
-    assert "DONE PARKED 1 open" in out and "RUNNABLE" not in out and "credential-1:2" in out and "DECISION 1 (credential-1): cred.flag is missing in ." in out, out  # a file check is a numbered question; the delta item was decided
+    assert "DONE PARKED 1 open" in out and "RUNNABLE" not in out and "credential-1:2" in out and "DECISION 1 (credential-1): Cred.flag is missing in ." in out, out  # a file check is a numbered question; the delta item was decided
     (repo / "cred.flag").write_text("x")
     out = pw(repo, sha, "done")[1]
     assert "DONE CONTINUE 2 runnable" in out and "credential-1" not in out, out
@@ -1840,7 +1840,7 @@ def test_a_milestone_integrates_with_a_requirement_an_owner_item_names_and_that_
     assert ok(repo, sha, "integrate")[0] == 0
     code, out = pw(repo, sha, "done")
     assert code == 0 and "DONE PARKED" in out and "SHIPPED" not in out, out
-    assert "DELIVERED 1/2 UNDELIVERED req-2" in out and "DELTA WITHHOLD undelivered: req-2" in out and "DECISION 1 (requirement-1)" in out, out
+    assert "DELIVERED 1/2 UNDELIVERED req-2" in out and "DELTA WITHHOLD undelivered: req-2" in out and "AGENT requirement-1" in out and "NEXT: FIX requirement-1 has no real option" in out and "DECISION 1" not in out, out
     assert TS.ledger.latest(ledger_recs(repo), "merged", kind="milestone", M="M1")
 
 
@@ -1965,7 +1965,7 @@ def test_the_decision_sheet_folds_equal_questions_and_resolving_the_head_resolve
     pw(repo, sha, "open", "--kind", "wait", "--T", "T3", "--until", "T1")
     pw(repo, sha, "open", "--kind", "owner-action", "--options", "Done", "--what", "register the app")
     code, out = pw(repo, sha, "items", "--sheet")
-    assert "DECISION 1 (requirement-1, also requirement-2): M1 (req-1): which one? | why it blocks: M1 waits for your answer | options: a) b (recommended) | b) a" in out, out
+    assert "DECISION 1 (requirement-1, also requirement-2): Which one? | why it blocks: M1 waits for your answer | options: a) b (recommended) | b) a | refs: M1, req-1, requirement-1, requirement-2" in out, out
     assert "RELEASE owner-action-4: register the app" in out and "WAITING 1: wait-3 on T1" in out and "DECISION 2" not in out, out
     assert "ITEM requirement-2" in pw(repo, sha, "items")[1]  # the ledger keeps every item
     pw(repo, sha, "open", "--kind", "credential", "--cmd", "test -f .cred", "--what", "no credential")
@@ -2411,8 +2411,8 @@ def test_the_sheet_as_markdown_has_tokens_for_every_answer_and_the_answers_are_r
     code, text = pw(repo, sha, "items", "--md", "--out", str(out))
     md = out.read_text()
     assert code == 0 and f"SHEET {out}" in text
-    assert "needs src/x.ts outside mayTouch" in md, md; assert "### D1: " in md and "**D1-a** approve the files in a plan revision" in md and "**D1-b** drop the clause" in md
-    assert "K1" not in md and "snapshot or release?" not in md and "1 decisions taken, see changes/" in md  # decided items are one summary line, never asked
+    assert "Needs src/x.ts outside mayTouch" in md, md; assert "### D1: " in md and "**D1-a** approve the files in a plan revision" in md and "**D1-b** drop the clause" in md
+    assert "K1" not in md and "snapshot or release?" not in md and "Taken by the run, change one if you disagree:** 1" in md  # decided items are one summary line, never asked
     fx = Path(__file__).parent / "fixtures"
     code, text = pw(repo, sha, "answers", "--answers-json", str(fx / "plannotator-annotated.json"))
     recs = ledger_recs(repo)
@@ -2424,10 +2424,10 @@ def test_the_sheet_as_markdown_has_tokens_for_every_answer_and_the_answers_are_r
 
 def test_an_approved_sheet_accepts_the_recommended_options_and_the_dialog_answers_work_the_same(tmp_path):
     repo, sha = milestone_repo(tmp_path, two_ms_plan())
-    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--options", "approve the files in a plan revision|drop the clause", "--what", "needs src/x.ts outside mayTouch")
+    pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-1", "--options", "approve the files in a plan revision (recommended)|drop the clause", "--what", "needs src/x.ts outside mayTouch")
     fx = Path(__file__).parent / "fixtures"
     assert pw(repo, sha, "answers", "--answers-json", str(fx / "plannotator-approved.json"))[0] == 0
-    assert [r["option"] for r in ledger_recs(repo) if r["t"] == "answer"] == ["approve the files in a plan revision"]
+    assert [r["option"] for r in ledger_recs(repo) if r["t"] == "answer"] == ["approve the files in a plan revision (recommended)"]
     pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-2", "--options", "a one|b two", "--what", "accept the High risk")
     assert pw(repo, sha, "answers", "--choose", "D1=b")[0] == 0 and ledger_recs(repo)[-2]["option"] == "b two"
     code, text = pw(repo, sha, "answers", "--choose", "D9=a")
@@ -2474,7 +2474,7 @@ def test_the_sheet_holds_owner_questions_only_and_opens_nothing_without_one(tmp_
     pw(repo, sha, "open", "--kind", "requirement", "--M", "M1", "--req", "req-2", "--options", "a one|b two", "--what", "accept the High risk")
     code, text = pw(repo, sha, "items", "--md", "--out", str(out))
     md = out.read_text()
-    assert f"SHEET {out}" in text and "### D1: M1 (req-2): accept the High risk" in md and "K1-keep" not in md and "where does the event go?" not in md and "decisions taken, see changes/" in md
+    assert f"SHEET {out}" in text and "### D1: Accept the High risk" in md and "K1-keep" not in md and "where does the event go?" not in md and "Taken by the run, change one if you disagree:** 1" in md
 
 
 def test_a_spent_budget_with_only_owner_decides_is_a_follow_up_not_an_owner_question(tmp_path, monkeypatch):
@@ -2517,7 +2517,7 @@ def test_a_missing_artifact_is_a_numbered_decision_with_plain_words_tasks_and_a_
     assert "NEAR acme-ui-0.13.0.tgz is missing; the folder has acme-ui-0.13.0-dec.3.tgz, acme-ui-0.12.2.tgz" in out, out
     out = pw(repo, sha, "done")[1]
     dec = next(ln for ln in out.splitlines() if ln.startswith("DECISION 1"))
-    assert "acme-ui-0.13.0.tgz, acme-tokens-0.13.0.tgz are missing in" in dec and "for p in" not in dec and "ARTIFACT" not in out, out
+    assert "Acme-ui-0.13.0.tgz, acme-tokens-0.13.0.tgz are missing in" in dec and "for p in" not in dec and "ARTIFACT" not in out, out
     assert "holds back 2 tasks (T1, T2)" in dec and "a) Re-point to what exists: use acme-ui-0.12.2.tgz for acme-ui-0.13.0.tgz" in dec, dec
     assert "b) Provide it: release the producer and put acme-ui-0.13.0.tgz, acme-tokens-0.13.0.tgz in" in dec and "c) Drop 2 tasks (T1, T2) from this release" in dec, dec
     assert out.rstrip().splitlines()[-2].endswith("<your answers, e.g. 1a 3b>") and "CONTINUE to continue: /factory:run" in out, out

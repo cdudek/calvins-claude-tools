@@ -6,6 +6,8 @@ After `DONE SHIPPED` or `DONE PARKED`, one fresh agent turns what happened in th
 Run `python3 .factory/retro-inputs.py <slug>`. It lists `TRANSCRIPT <path>` (the JSONL session transcripts of every worktree of the run) and a ledger digest: `FAULT`, `STUCK` and `REPEAT` lines. Pass the agent those paths and lines, `changes/<slug>/decisions.md` and `evidence/`. The agent has no builder or verifier context and reads the transcripts itself (Grep for `error`, `denied`, `refused`, `FAIL`, repeated commands).
 
 ## Output: `changes/<slug>/retro.md`
+Start the file with the identity line `<project> · <change> · <Berlin weekday date, 12-hour time, CET or CEST>` and, under it, one labelled bullet per category with a count (`3 proposals for Navigation`, no zero counts), the ask first. A fact the run did not record prints `unknown`. Same rules as `references/decision-sheet.md`.
+
 Proposed changes to the environment, most severe first, under these headings (omit an empty one):
 - **Navigation:** where the agent searched too long or went to the wrong file; a pointer that belongs in AGENTS.md or an index.
 - **Automated checks:** a mechanical mistake becomes a deterministic check or hook, never a prose rule.

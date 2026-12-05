@@ -56,6 +56,7 @@ Run in this order, paste the output into the transcript:
 - The handoff PR URL and CI conclusion appear in the `release-merge` output. The owner's merge is what ships; deploy state is theirs.
 
 ## 6. Learn
+- **Owner-facing wording (1.7.0).** The end message, the sheet and the retro open with project · change · milestone · Berlin time, ask first, use labelled bullets and named counts, and route items by who must act (`references/decision-sheet.md`).
 - **Retro (1.5.0).** After `DONE SHIPPED` or `DONE PARKED`, a fresh agent reads the run's transcripts and ledger (`python3 .factory/retro-inputs.py <slug>`) and writes `changes/<slug>/retro.md`, proposed changes to the environment by category with evidence; no owner stop, listed in the final report. `references/retro.md`.
 - Every escaped failure becomes a regression test that fails on the base, or a lint rule with remediation text.
 - Every open item that grilling could have prevented becomes a new question in `references/grilling.md`.

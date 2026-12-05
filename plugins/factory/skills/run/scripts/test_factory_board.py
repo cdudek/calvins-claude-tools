@@ -51,7 +51,7 @@ def test_overview_has_header_needs_and_table_with_counts():
              card("b", "building", title="Build one", stage="building", needs=NEED, current=CUR, milestones=[ms("M1", "shipped"), ms("M2", "blocked"), ms("M3", "pending")]),
              card("c", "backlog", title="Idea", outcomes=[{"id": "outcome-1", "text": "x"}]), card("d", "done", title="Old", doneAt="2026-11-01T10:00:00Z"))
     page = fb.render(d)
-    assert re.search(r"Data as of \d\d:\d\d", page) and 'http-equiv="refresh" content="15"' in page and "prefers-color-scheme:dark" in page and "width=device-width" in page
+    assert re.search(r"Data as of [A-Z][a-z]+day \d{1,2} [A-Z][a-z]+ \d{4}, \d{1,2}:\d\d (AM|PM) (CET|CEST)", page) and 'http-equiv="refresh" content="15"' in page and "prefers-color-scheme:dark" in page and "width=device-width" in page
     assert re.search(r'<h2 id="needs">Needs you <span class="cnt">2</span>', page)
     assert page.index("Owner decides the retention period.") < page.index("Waits for approval.")  # longest waiting first: the blocked one has a since, the plan one has not
     assert 'href="/p/app/b#M2"' in page and 'href="/p/app/a"' in page  # title links go to the change, anchored at the milestone
