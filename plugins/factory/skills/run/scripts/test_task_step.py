@@ -2672,3 +2672,21 @@ def test_start_copies_ignored_output_with_worktrunk_only_when_the_plan_has_no_se
     ok(repo, sha, "target")
     assert ok(repo, sha, "start", "T1")[0] == 0
     assert not (repo / ".worktrees" / f"{SLUG}-M1-T1" / ".cow-called").exists()
+
+
+def test_a_pass_after_the_owner_chose_a_fix_round_past_the_ceiling_clears_the_gate(tmp_path):
+    repo, sha = carry_repo(tmp_path, integration=False)  # no carry: the fourth FAIL parks as an owner item
+    one_task(repo, sha)
+    code, out = fail_rounds(repo, sha, 4)
+    argv = __import__("shlex").split(out.split("NEXT: OPEN ", 1)[1].split("\n")[0])[2:]
+    assert subprocess.run([sys.executable, str(SCRIPT), *argv], cwd=repo, capture_output=True, text=True).returncode == 0
+    ok(repo, sha, "review", "PASS", "-")
+    assert "GATE security FAIL" in ok(repo, sha, "gate")[1]  # no owner answer yet, and the item is open
+    item = next(x for x in __import__("re").findall(r"security-\d+", step(repo, "items", P, "--approved", sha)[1]))
+    assert step(repo, "answers", P, "--choose", f"{item}=a", "--approved", sha)[0] == 0  # a: fix round M1-F
+    assert step(repo, "resolve", P, item, "--ref", "HEAD", "--approved", sha)[0] == 0
+    assert "GATE security OK owner fix round past the ceiling" in ok(repo, sha, "gate")[1]
+    ok(repo, sha, "start", "T2")  # new code after the PASS needs a new review
+    build(repo / ".worktrees" / f"{SLUG}-M1-T2", "src/b.ts")
+    ok(repo, sha, "finish", "T2")
+    assert "GATE security FAIL" in ok(repo, sha, "gate")[1]

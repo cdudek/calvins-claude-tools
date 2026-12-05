@@ -2260,12 +2260,16 @@ def cmd_gate(c, poll=False, rnd=False):
         fails = sum(1 for *_, res, _ in rs if res == "FAIL")
         numbered = [r[0] for r in rs] == list(range(1, len(rs) + 1))
         at_head = bool(rs) and numbered and rs[-1][1] == out(c.repo, "rev-parse", "HEAD")
-        ok = at_head and rs[-1][2] == "PASS" and fails <= cap
+        recs_now = c.recs(fresh=True)
+        # past the ceiling, the owner's answer "fix round <M>-F" on a security item buys more rounds: a last PASS at HEAD then counts once no security item of this milestone is open
+        owner_fix = fails > cap and any(r["t"] == "answer" and str(r.get("option", "")).startswith(f"fix round {c.ms}-F") for r in recs_now) \
+            and not any(i["kind"] == "security" and i.get("M") == c.ms for i in ledger.unresolved(recs_now))
+        ok = at_head and rs[-1][2] == "PASS" and (fails <= cap or owner_fix)
         # the CARRIED line is a plan.md-only commit after the failing review: the code the review saw is unchanged
         code_same = bool(rs) and out(c.repo, "diff", "--name-only", rs[-1][1], "HEAD") in ("", c.plan_arg)
         held = bool(rs) and any(i["kind"] == "security" and i.get("rule") == rs[-1][3] and not i.get("imported") for i in ledger.unresolved(c.recs(fresh=True)))  # an open security item for the failing rule holds the finding
         carry = bool(rs) and numbered and code_same and rs[-1][2] == "FAIL" and fails == cap + 1 and may_carry(c) and carry_logged(c, rs[-1][3]) and held  # a hand-written CARRIED line is not evidence without the open ledger item
-        bad += say("GATE security", ok or carry or held, "carried" if carry else "open security item" if held and not ok else "" if ok else f"needs rounds 1..n, at most {cap} FAIL rounds (the ceiling) and a last PASS reviewed at exactly this HEAD, "
+        bad += say("GATE security", ok or carry or held, "carried" if carry else "open security item" if held and not ok else "owner fix round past the ceiling" if ok and fails > cap else "" if ok else f"needs rounds 1..n, at most {cap} FAIL rounds (the ceiling) and a last PASS reviewed at exactly this HEAD, "
                    f"or past the ceiling a last FAIL (code unchanged since, only plan.md differs) whose rule has a CARRIED line (log has {len(rs)} rounds, {fails} FAIL)",
                    f"FIX {cmdline(c, 'review', c.ms, 'PASS|FAIL', '<rule>')} after the security review at HEAD")
     q = subprocess.run([sys.executable, str(HERE / "check-plan.py"), str(c.plan_file), "--approved", c.revision(), "--owner", c.approved], capture_output=True, text=True)
