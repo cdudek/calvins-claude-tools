@@ -3,3 +3,4 @@ import os
 
 os.environ.setdefault("FACTORY_WAIT_POLL", "0")
 os.environ.setdefault("FACTORY_HOME", "/nonexistent-factory-home")  # no lead.json: tests never ask a real claude session
+os.environ.setdefault("FACTORY_HEAVY_LOCK", os.path.join(__import__("tempfile").mkdtemp(prefix="factory-heavy-"), "heavy.lock"))  # never the machine-wide lock a live run may hold

@@ -572,3 +572,13 @@ def test_line_of_a_real_repo_with_an_owner_ask(tmp_path):
     _ledger(repo, {"t": "open", "id": "owner-action-2", "kind": "owner-action", "options": ["Run it"], "what": "deploy to production", "M": "M1", "question": "Deploy to production?"})
     p = run_cli("--repo", str(repo), "--line", env={"FACTORY_HOME": str(tmp_path / "fh")})
     assert re.fullmatch(r"acme-web M1 · ❗ Deploy to production\? · \d+m", p.stdout.strip()), p.stdout
+
+
+def test_line_leaves_out_todos_due_at_release(tmp_path):
+    """An owner to-do due before the release PR is not a ❗ ask while the run goes on."""
+    repo = make_repo(tmp_path, name="acme-web", log=f"approved: {SHA}\n")
+    add_worktree(repo, f"milestone/{SLUG}-M1")
+    _ledger(repo, {"t": "open", "id": "owner-action-2", "kind": "owner-action", "M": "M1", "what": "Owner registers the GitHub App before the release PR merges"})
+    _ledger(repo, {"t": "open", "id": "owner-action-3", "kind": "owner-action", "M": "M1", "what": "When you register the app (with owner-action-2): give it Members read"})
+    p = run_cli("--repo", str(repo), "--line", env={"FACTORY_HOME": str(tmp_path / "fh")})
+    assert "❗" not in p.stdout, p.stdout

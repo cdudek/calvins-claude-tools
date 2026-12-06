@@ -58,3 +58,15 @@ The plugin's version lives in one place, its manifest (`.claude-plugin/plugin.js
 
 - **Band line:** `factory-status.py --line` now prints one short segment per change, with the project: `acme-web M4a 10/27 · T2/6 · 38m`, `acme-web M3 · ❗ Approve the visual review? · 14m`, `acme-web M4a 10/27 · T2/6 · ❗ 6 asks · 7d`, `acme-web · M4 parked`. Changes with an owner ask (❗) come first.
 - **Need fields:** each need carries `short` (the ask in at most 32 characters, from the item's `question` when it has one) and `agent` (factory work such as a suite timeout, shown as `fixing: <short>` without a ❗, never as an owner ask).
+
+## Faster runs, less disk (1.9.0)
+
+- **One machine-wide heavy lock:** `lock: true` suites and every full gate suite take one `flock` at `~/.cache/factory/heavy.lock`, whichever session runs them. A queued job returns `PENDING` at once and says `queued behind <suite> in <repo>`; its 900 s limit starts when it holds the lock. Admission pauses while macOS memory pressure is critical. The `heavy` PATH tool is no longer used.
+- **No wait loops:** the guard hook denies a Bash command that wraps `task-step.py` in `for`, `while`, `until` or `sleep`; it waits itself.
+- **Narrow hand-back tests:** `finish` runs the task's own tests and each changed source's nearby tests through `tests.unit`, and `related` only for sources with no test. A plan with only `vitest related ... {files}` or `jest --findRelatedTests {files}` gets its file runner derived, with no plan revision. The gate still runs the full suites.
+- **Verifier scope:** a milestone close checks that milestone's requirements and holdouts plus two neighbouring flows; earlier milestones' holdouts run only at the final verify of the release candidate.
+- **Release-candidate stations:** the hardener, standards reviewer and run scorer run once on the release candidate, not at every milestone close.
+- **Cleanup sooner:** `finish` and `integrate` sweep finished worktrees; a milestone worktree goes once `integrate` merged it, a plan worktree once a newer revision is decided. Worktrees in use by a live job or another session's lease stay.
+- **Shared dependencies (opt-in):** `"cloneDeps": true` in the plan clones the main checkout's verified `node_modules` copy-on-write into new worktrees; setup still runs with `FACTORY_DEPS_CLONED` set.
+- **Timings:** each job and step writes enqueue, start and end to `.factory/state/timings.jsonl`, outside the ledger.
+- **Band line:** owner to-dos due before the release PR, standing hold rules and old questions of a shipped change no longer show as ❗ asks.

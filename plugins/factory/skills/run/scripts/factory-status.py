@@ -445,6 +445,7 @@ def fold(its):
 
 
 NEVER_AGENT = ("approve-plan", "release-pr", "gallery", "hold-review", "owner-action", "billing", "credential", "paid")  # always the owner's
+LATER = re.compile(r"\bbefore (?:the )?release(?: PR)?\b|\bwith owner-action-\d+|^\s*hold:", re.I)  # a to-do for the release or a standing hold rule, not an ask now
 FACTORY_DEFECT = re.compile(r"time[sd]? ?out|timed? out|flaky|fails only|passes \d+ of \d+|load average|refused (?:the )?commit|test-integrity|pre-commit hook|gate'?s candidate run", re.I)
 
 
@@ -883,10 +884,10 @@ def _age(since, now):
 def _segment(name, c, now):
     """One change as `<project> <M> <idx/count> · <T i/n | gap fix r/n> · ❗ <ask> · <age>`; None when it has nothing to show."""
     cur, needs = c.get("current"), c.get("needsAll") or []
-    owner, agent = [n for n in needs if not n["agent"]], [n for n in needs if n["agent"]]
+    owner, agent = [n for n in needs if not n["agent"] and not LATER.search(n["text"])], [n for n in needs if n["agent"]]
     building = c["column"] == "building"
     parked = c["run"]["lastEndState"] == "PARKED"
-    if not (building or c["column"] == "needs-you" or parked):
+    if not (building or c["column"] == "needs-you" or parked) or (c["run"]["lastEndState"] == "SHIPPED" and not building):  # shipped: every ledger item closed, old log questions are not asks
         return None
     ms = (cur or {}).get("milestone") or next((n["milestone"] for n in owner + agent if n.get("milestone")), None)
     head = " ".join([name, *([ms] if ms else []), *([f"{cur['milestoneIndex']}/{cur['milestoneCount']}"] if building and cur else [])])

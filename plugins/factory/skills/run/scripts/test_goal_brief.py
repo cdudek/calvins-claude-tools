@@ -635,6 +635,15 @@ def test_the_verifier_selects_its_hidden_tests_by_covers_and_reports_the_rows_ve
     assert kick.read_text().count("this is the plan's last milestone, so it runs every one of them") == 1
 
 
+def test_release_candidate_pass_is_in_the_release_step_not_in_a_milestone_close(tmp_path):
+    code, out, kick = run(tmp_path / "all", "--all", plan_text(FULL))
+    k = kick.read_text()
+    assert code == 0 and k.count("release-candidate pass") == 1 and "run the hardener" not in k
+    assert "factory:standards-reviewer" in k and "factory:run-scorer" in k and "never from a partial run's last milestone" in k
+    code, out, kick = run(tmp_path / "one", "M1")  # a single-milestone run gets the same rule, never a pass at its own close
+    assert code == 0 and "never from a partial run's last milestone" in kick.read_text() and "run the hardener" not in kick.read_text()
+
+
 def test_a_failing_preflight_becomes_a_credential_item_not_a_stop(tmp_path):
     code, out, kick = run(tmp_path / "a", "M1")
     assert code == 0 and "BLOCKED" not in kick.read_text()
