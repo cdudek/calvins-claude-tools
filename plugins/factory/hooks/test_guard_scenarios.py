@@ -329,3 +329,28 @@ def test_ask_user_question_allowed_outside_a_factory_repo_or_without_a_transcrip
     t = _transcript(tmp_path, ("goal", "Met when done"))
     assert _ask(tmp_path, t, factory=False) is None
     assert _ask(tmp_path, str(tmp_path / "missing.jsonl")) is None
+
+
+# ---- no wait loops around task-step.py ----
+
+def test_loops_and_sleep_around_task_step_denied_in_a_factory_run(tmp_path):
+    for cmd in ("for i in $(seq 1 9); do python3 .factory/task-step.py gate changes/x/plan.md M1 --approved abc; done",
+                "until python3 .factory/task-step.py finish p M1 T1; do sleep 20; done",
+                "while true; do python3 .factory/task-step.py gate p M1; [ $? -ne 3 ] && break; done",
+                "python3 .factory/task-step.py gate p M1; sleep 30; python3 .factory/task-step.py gate p M1",
+                "sleep 5 && python3 .factory/task-step.py gate p M1"):
+        out = _bash({"FACTORY_EVAL": "1"}, tmp_path, cmd)
+        assert denied(out) and "once per Bash call" in out["hookSpecificOutput"]["permissionDecisionReason"], cmd
+
+
+def test_single_task_step_call_and_loops_without_it_pass(tmp_path):
+    for cmd in ("python3 .factory/task-step.py gate changes/x/plan.md M1 --approved abc | tail -5",
+                "cd /work/app && python3 .factory/task-step.py finish p M1 T1 --approved abc",
+                "python3 .factory/task-step.py open changes/sleep-for-while/plan.md --kind requirement",
+                "for f in a b; do echo $f; done",
+                "sleep 2"):
+        assert _bash({"FACTORY_EVAL": "1"}, tmp_path, cmd) is None, cmd
+
+
+def test_loop_around_task_step_passes_outside_a_factory_run(tmp_path):
+    assert _bash({}, tmp_path, "for i in 1 2; do python3 .factory/task-step.py gate p M1; done") is None

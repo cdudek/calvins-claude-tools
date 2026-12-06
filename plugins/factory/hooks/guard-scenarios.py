@@ -10,7 +10,8 @@
    The message names the `task-step.py open --kind owner-action` command that records it.
 5. It denies AskUserQuestion while a /goal run is active (the last user slash command in the transcript is `/goal` with args other than clear/stop/off/cancel) in a repo with .factory/:
    a goal run never asks the owner. Fails open when the transcript is unreadable.
-6. It does not rewrite Bash commands: an allow decision would skip the owner's permission rules. task-step.py runs setup and checks under `.factory/scrub.sh` itself.
+6. It denies a Bash command that runs task-step.py and also holds a shell loop (for, while, until) or sleep at a command-word position in a factory run: every task-step call waits for its detached runs itself and prints PENDING.
+7. It does not rewrite Bash commands: an allow decision would skip the owner's permission rules. task-step.py runs setup and checks under `.factory/scrub.sh` itself.
 Every deny message ends with a `NEXT:` line. Fails closed: a crash or a non-object input is denied when the text names the folder; only unreadable JSON passes.
 shortcut: matches the path as text (with ~, $HOME, // and /./ expanded), so a command that assembles the path at
 runtime gets through; upgrade to an OS-level read restriction if a builder is ever seen doing that.
@@ -49,6 +50,12 @@ SERIAL = re.compile(r"(?<![\w-])(?:--no-file-parallelism|--fileParallelism(?:=|\
 FALLBACK_PROD = [r"--prod(?:uction)?\b", r"\bterraform\s+apply\b", r"\bkubectl\s+apply\b", r"\bgcloud\s+run\s+deploy\b"]
 # recording the owner action must not trip the deny; installing dependencies without dev ones is a build step, not a deploy
 PROD_EXEMPT = re.compile(r"^\s*(?:python3?\s+)?\S*task-step\.py\s+open\b|^\s*(?:npm|yarn|pnpm|bun)\s+(?:install|i|ci|add)\b")
+
+
+LOOP_DENY = out("call task-step.py once per Bash call: every step waits for its detached runs itself and prints PENDING when it needs another call; a shell loop or sleep around it only runs to the 10-minute Bash limit",
+                "FIX run the one task-step.py command alone; on exit 3 (PENDING) run the same command again in a new Bash call")
+# a loop keyword or sleep at a command-word position: start, after ; & | ( or a newline, or after do / then / else
+LOOP_WORD = re.compile(r"(?:^|[;&|(\n]|\b(?:do|then|else))\s*(?:for|while|until|sleep)(?=[\s(;]|$)")
 
 
 ASK_DENY = out("a /goal run never asks the owner: take the recommended option when it is reversible and inside the approved scope and record it, otherwise open an item and go on (it lands in the final PARKED list)",
@@ -255,6 +262,8 @@ def guard(event):
         cmd = str(ti.get("command") or "")
         if SERIAL.search(cmd):
             return SERIAL_DENY
+        if "task-step.py" in cmd and LOOP_WORD.search(cmd):
+            return LOOP_DENY
         hit = production_hit(cmd, toplevel(event))
         if hit:
             return prod_deny(hit)
