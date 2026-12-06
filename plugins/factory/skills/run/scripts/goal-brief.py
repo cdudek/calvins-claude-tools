@@ -132,6 +132,12 @@ def release_text(plan):
     head = (f"run `release-merge` once before any push: it prints `PUSH_OK <sha>` only when no open item, `hold`, owner action or `spend` limit forbids a push (otherwise it has recorded the item: push nothing, and a billing refusal from the host is `open --kind billing`); "
             f"then push the local integration ref (`git push origin refs/factory/{plan['change']}/integration:refs/heads/{integ}`) and open the one release PR "
             f"(`gh pr create --base {base} --head {integ}`), linking the delta revision, every milestone's evidence/<M>/gallery.md and the reports, and listing the migration rules and every open item. ") if integ else ""
+    last = plan["milestones"][-1]["id"]
+    rc = (f"First the release-candidate pass, once per run (1.9.0), when `done` prints `DONE PENDING release` (every milestone of the change built and verified; never from a partial run's last milestone) and before any push, on the candidate (the integration tip, else the last milestone's head), over the whole change diff `<base>..<candidate>`, recorded under `{last}`: "
+          f"1) the hardener (`references/hardener.md`: `hardener <plan> {last} ran --survivors <n> | skipped --why <reason>`; round 1 survivors go to a builder as a test-gap list, new tests only); "
+          f"2) `factory:standards-reviewer` after the final verifier PASS on the same SHA (`evidence/{last}/standards-<codeSha>.md`), then `factory:run-scorer` (`evidence/{last}/scores.md`, `score <plan> {last} --report <file>`, best effort). "
+          "An Important standards finding or a test-gap commit goes through one fix round and changes the candidate: rerun the gate and the final verifier (all hidden tests) on the new SHA, and `integrate` again, before the push; Nits and `could-be-a-check` lines go to the final report. A milestone's own close keeps the gate, the verifier and its own reviews, not these three. ")
+    head = rc + head
     wait = "Do not wait on the checks yourself: run `release-merge --pr <n>` (a minute apart); it reads the required checks, keeps the 30-minute clock and prints `RETRY ci-wait` until they are green. "
     if needs_human(plan):
         why = ("a milestone is risky" if any(risky(x) for x in plan["milestones"])

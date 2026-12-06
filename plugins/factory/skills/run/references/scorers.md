@@ -1,6 +1,6 @@
 # Scorer catalogue (run scores, 1.8.0)
 
-One judge (`factory:run-scorer`) applies this list to one finished milestone. Each scorer is a failure mode of the factory or the run, not of the app. `scripts/factory-patterns.py` counts hits by id across runs, so the ids are fixed: rename one and the history splits.
+One judge (`factory:run-scorer`) applies this list once per run (1.9.0), on the release candidate, over every milestone of the change; before 1.9.0 it ran per milestone. Each scorer is a failure mode of the factory or the run, not of the app. `scripts/factory-patterns.py` counts hits by id across runs, so the ids are fixed: rename one and the history splits.
 
 Report a hit only with evidence you can cite (a ledger record, a diff line, a report line). A scorer with no evidence is not a hit. When in doubt it is not a hit.
 
