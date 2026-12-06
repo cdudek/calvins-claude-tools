@@ -4,7 +4,7 @@ import type { Engine } from 'claude-code/testing'
 
 import { ancestors, parseBoard, parseLine } from './status'
 
-const LINE = 'M3a (4/20) · T2/6 building · gap 0/3 · 38m'
+const LINE = 'acme-web M3a 4/20 · T2/6 · 38m'
 const BOARD = JSON.stringify({
   generated: '2026-11-28T19:00:00Z',
   warnings: [],
@@ -170,25 +170,33 @@ const rows = async (ui: { findAll: (q: object) => Promise<{ text?: string }[]> }
 const run = ($: Engine, args: string) =>
   $.command.run({ command: 'factory-status', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
 
-test('the band shows needs-you first, the line and the three buttons; the status line is never set', async ($, on) => {
-  const seen = engine(on, { script: true, line: LINE + '\n' })
+test('the band shows the line in red when it carries an ask, with the three buttons; the status line is never set', async ($, on) => {
+  const ask = 'acme-web M3 · ❗ Approve the visual review? · 14m'
+  const seen = engine(on, { script: true, line: ask + '\n' })
   await start($, '/repo/sub')
   const ui = await mountBand($)
-  const row = await texts(ui)
-  expect(row).toMatch(/^factory\s+needs you: pick a color\s+M3a \(4\/20\)/)
+  expect(await texts(ui)).toContain(`factory  ${ask}`)
+  expect(JSON.stringify(await ui.findAll({ type: 'Text', color: 'red' }))).toContain('❗')
   for (const key of ['pane', 'board', 'hide']) expect(await ui.find({ key })).toBeDefined()
   expect(seen.status).toBe(0)
   await ui.unmount()
 })
 
-test('the band shows the line alone when nothing needs you, and nothing when no run is active', async ($, on) => {
-  const quiet = JSON.stringify({ projects: [{ changes: [{ slug: 'x', column: 'building', milestones: [], current: null, needs: null }] }] })
-  engine(on, { script: true, line: LINE, board: quiet })
+test('the band shows the line alone when nothing asks, never a needs-you text', async ($, on) => {
+  engine(on, { script: true, line: LINE })
   await start($)
   const ui = await mountBand($)
   const row = await texts(ui)
   expect(row).toContain(`factory  ${LINE}`)
   expect(row).not.toContain('needs you')
+  await ui.unmount()
+})
+
+test('the band is empty when the line is empty', async ($, on) => {
+  engine(on, { script: true, line: '' })
+  await start($)
+  const ui = await mountBand($)
+  expect(await ui.find({ key: 'pane' })).toBeUndefined()
   await ui.unmount()
 })
 

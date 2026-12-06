@@ -274,7 +274,7 @@ def test_cli_json_and_line(tmp_path, monkeypatch):
     for target in (repo, wt):  # the main checkout and a worktree give the same line
         p = run_cli("--repo", str(target), "--line", env=env)
         assert p.returncode == 0
-        assert re.fullmatch(r"M3 \(3/20\) · T2/2 building · gap 0/3 · \d+m", p.stdout.strip()), p.stdout
+        assert re.fullmatch(r"app M3 3/20 · T2/2 · \d+m", p.stdout.strip()), p.stdout
 
 
 def test_line_names_a_gap_task_without_a_count(tmp_path):
@@ -282,7 +282,7 @@ def test_line_names_a_gap_task_without_a_count(tmp_path):
     add_worktree(repo, f"milestone/{SLUG}-M1")
     add_worktree(repo, f"{SLUG}-M1-gap3")
     p = run_cli("--repo", str(repo), "--line", env={"FACTORY_HOME": str(tmp_path / "fh")})
-    assert re.fullmatch(r"M1 \(1/\d+\) · gap fix building · gap \d+/3", p.stdout.strip()), p.stdout
+    assert re.fullmatch(r"app M1 1/\d+ · gap fix 3/3( · \d+m)?", p.stdout.strip()), p.stdout
 
 
 def test_line_is_empty_when_nothing_runs(tmp_path):
@@ -488,3 +488,87 @@ def test_stats_reach_the_card_and_the_stats_flag(tmp_path, monkeypatch, capsys):
     assert card["stats"]["firstPass"] == {"passed": 1, "total": 1}
     assert fs.main(["--stats", "--roots", str(tmp_path)]) == 0
     assert "app/" + SLUG + ": first pass 1/1 · questions 0.0 per milestone (0/2)" in capsys.readouterr().out
+
+
+# ---- 1.8.1: the band line is one short segment per change: project, milestone, progress, the ask, the wait ----
+
+LONG = "unit suite: tests/x.test.ts fails only in the gate's candidate run, on its afterAll browser.close() hitting the default 10 s hook timeout while the machine is loaded"
+
+
+def test_short_is_a_label_of_at_most_32_characters():
+    s = fs._label(LONG)
+    assert len(s) <= 32 and s.startswith("Unit suite") and s[0].isupper()
+    assert fs._label("Question: Which colour (red or blue)? See https://example.com/x for owner-action-27 and req-12.") == "Which colour?"
+    assert fs._label("Owner registers the Acme App (webhook) before M4a merges") == "Registers the Acme App before…"
+    assert fs._label("hold: local merge while Actions billing is broken") == "Local merge while Actions…"
+    assert fs._label("") == "Open question" and fs._label("req-12") == "Open question"
+    assert fs._label("x" * 50) == "X" + "x" * 30 + "…"
+
+
+def test_short_prefers_the_items_own_question_field():
+    n = fs._need("requirement", "a long diagnostic paragraph that nobody can scan at a glance", "c", "w", question="Ship the red one?")
+    assert n["short"] == "Ship the red one?"
+
+
+def test_agent_routing_is_display_only_and_never_claims_an_owner_ask():
+    assert fs._need("other", LONG, "c", "w")["agent"] is True
+    assert fs._need("suite", "anything", "c", "w")["agent"] is True
+    for kind in ("owner-action", "approve-plan", "release-pr", "billing", "credential", "paid", "gallery", "hold-review"):
+        assert fs._need(kind, LONG, "c", "w")["agent"] is False
+    assert fs._need("other", "flaky test; release to production now", "c", "w")["agent"] is False  # CLOSED stays the owner's
+    assert fs._need("other", "Pick a colour", "c", "w")["agent"] is False
+
+
+def test_ledger_question_field_reaches_the_need(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path, name="acme-web", log=f"approved: {SHA}\n")
+    _ledger(repo, {"t": "open", "id": "owner-action-2", "kind": "owner-action", "options": ["Run it"], "what": "a very long explanation of the production deploy " * 3, "question": "Deploy to production?"})
+    card, _ = card_of(tmp_path, monkeypatch, repo)
+    assert card["needsAll"][0]["short"] == "Deploy to production?" and card["needsAll"][0]["agent"] is False
+
+
+def _cur(**kw):
+    return {"milestone": "M4a", "milestoneIndex": 10, "milestoneCount": 27, "task": "T2", "taskIndex": 2, "taskCount": 6, "gapRound": 0, "gapRounds": 3,
+            "since": fs.iso(time.time() - 38 * 60), **kw}
+
+
+def _card(column="building", cur=None, needs=(), end=None):
+    return {"column": column, "current": cur, "needsAll": list(needs), "run": {"lastEndState": end}}
+
+
+def _n(short, agent=False, since=None, ms=None):
+    return {"kind": "x", "text": short, "short": short, "agent": agent, "since": since, "milestone": ms}
+
+
+def test_line_segments():
+    now = time.time()
+    ago = lambda secs: fs.iso(now - secs)  # noqa: E731
+    seg = lambda c: fs._segment("acme-web", c, now)  # noqa: E731
+    assert seg(_card(cur=_cur())) == "acme-web M4a 10/27 · T2/6 · 38m"
+    assert seg(_card(cur=_cur(task="M4a-gap2", taskIndex=None, gapRound=2))) == "acme-web M4a 10/27 · gap fix 2/3 · 38m"
+    asks = [_n(f"q{i}", since=ago(7 * 86400 + i)) for i in range(6)]
+    assert seg(_card(cur=_cur(), needs=asks)) == "acme-web M4a 10/27 · T2/6 · ❗ 6 asks · 7d"
+    assert seg(_card("needs-you", needs=[_n("Approve the visual review?", since=ago(14 * 60), ms="M3")])) == "acme-web M3 · ❗ Approve the visual review? · 14m"
+    assert seg(_card("needs-you", needs=[_n("Approve the visual review?", ms="M3")])) == "acme-web M3 · ❗ Approve the visual review?"  # no since, no age
+    assert seg(_card("needs-you", needs=[_n("Flaky test", agent=True, since=ago(12 * 60), ms="M1")])) == "acme-web M1 · fixing: Flaky test · 12m"
+    assert "❗" not in seg(_card("needs-you", needs=[_n("Flaky test", agent=True, ms="M1")]))
+    assert seg(_card("ready", needs=[_n("x", agent=True)], end="PARKED")) == "acme-web · parked"
+    assert seg(_card("needs-you", needs=[_n("x", agent=True, ms="M4")], end="PARKED")) == "acme-web · M4 parked"
+    assert seg(_card("done")) is None and seg(_card("ready")) is None and seg(_card("backlog")) is None
+
+
+def test_line_orders_asks_first_and_joins_changes(monkeypatch):
+    building = _card(cur=_cur())
+    asking = _card("needs-you", needs=[_n("Pick one", ms="M2")])
+    monkeypatch.setattr(fs, "project", lambda repo, **k: {"name": "acme-web", "changes": [building, asking, _card("done")]})
+    out = fs.line("/nonexistent")
+    assert out.split("  |  ")[0] == "acme-web M2 · ❗ Pick one" and out.split("  |  ")[1].startswith("acme-web M4a 10/27") and out.count("  |  ") == 1
+    monkeypatch.setattr(fs, "project", lambda repo, **k: {"name": "acme-web", "changes": [_card("done")]})
+    assert fs.line("/nonexistent") == ""
+
+
+def test_line_of_a_real_repo_with_an_owner_ask(tmp_path):
+    repo = make_repo(tmp_path, name="acme-web", log=f"approved: {SHA}\n")
+    add_worktree(repo, f"milestone/{SLUG}-M1")
+    _ledger(repo, {"t": "open", "id": "owner-action-2", "kind": "owner-action", "options": ["Run it"], "what": "deploy to production", "M": "M1", "question": "Deploy to production?"})
+    p = run_cli("--repo", str(repo), "--line", env={"FACTORY_HOME": str(tmp_path / "fh")})
+    assert re.fullmatch(r"acme-web M1 · ❗ Deploy to production\? · \d+m", p.stdout.strip()), p.stdout
