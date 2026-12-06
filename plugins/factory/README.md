@@ -53,3 +53,8 @@ The plugin's version lives in one place, its manifest (`.claude-plugin/plugin.js
 - **Aggregator:** `skills/run/scripts/factory-patterns.py` counts hits and tagged retro findings by scorer id across every run it finds (`--roots`, `--repo`). A pattern with 3 or more hits in 2 or more runs is a candidate with a draft proposal (likely file, proposed change); below that it is `watching`. Output hides repo names, run slugs, file paths and secrets.
 - **End message:** `done` prints `IMPROVE <scorer> seen <n> times in <r> runs` for the top candidates when a run ends.
 - **`/factory:improve`:** runs the aggregator in the plugin repo, fixes the top candidates on a branch (a failing test first for a script fix) and opens one PR per batch with the counts. These PRs are never auto-merged.
+
+## A band line you can read (1.8.1)
+
+- **Band line:** `factory-status.py --line` now prints one short segment per change, with the project: `acme-web M4a 10/27 · T2/6 · 38m`, `acme-web M3 · ❗ Approve the visual review? · 14m`, `acme-web M4a 10/27 · T2/6 · ❗ 6 asks · 7d`, `acme-web · M4 parked`. Changes with an owner ask (❗) come first.
+- **Need fields:** each need carries `short` (the ask in at most 32 characters, from the item's `question` when it has one) and `agent` (factory work such as a suite timeout, shown as `fixing: <short>` without a ❗, never as an owner ask).

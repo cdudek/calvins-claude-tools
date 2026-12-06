@@ -52,9 +52,10 @@ It copies both scripts to `~/.factory/bin/`, writes `~/Library/LaunchAgents/dev.
    "waitCount": n, "runCount": n,
    "run": {"state": "running"|"stopped"|"idle", "lastActivity", "lastEndState": "SHIPPED"|"PARKED"|"INCOMPLETE"|"HOLD"|"BLOCKED"|null, "worktree", "logLines": [str]},
    "prs": [{"number", "url", "title", "state"}] }]}]}
-need = {"kind", "text", "cmd", "where", "since", "milestone"}
+need = {"kind", "text", "cmd", "where", "since", "milestone", "short", "agent"}
 ```
 - `stage`: intent, plan, ready, building, done. `column`: needs-you, building, ready, backlog, done. `current` is set for building cards and for cards that need you. `items` lists the ledger's open items: `{id, kind, milestone, what, options, wizard}` (`wizard` is the item's script path or null).
+- `short` is the ask as a label of at most 32 characters: the ledger item's own `question` when it has one, else the text with markdown, ids, URLs, parentheses and a leading `Question:` or `Owner` removed, cut to its first clause at a word boundary (never empty, fallback `Open question`). `agent` is true when the ask is factory or agent work, not an owner decision: the item's kind is a run kind, or its text reads like a test or gate defect (timeout, flaky, `fails only`, `refused the commit`, ...) and is not on the closed list; `approve-plan`, `release-pr`, `gallery`, `hold-review`, `owner-action`, `billing`, `credential` and `paid` are never agent. Both are display only, they do not change what the run does. The band line (`factory-status.py --line`) shows `short`, or `<n> asks` when several, with a ❗ for an owner ask and `fixing: <short>` for agent work.
 - `needs` is the first item of `needsAll` (null when empty). `where` is a plain sentence, `cmd` the exact command, `since` an iso time or null.
 - Milestone `state`: pending, building, incomplete, blocked, hold, merged, shipped (the last four from 0.14.0 logs). Task `state`: pending, building, done, failed; a failed gap round shows as a task `<M>-gap<n>` after the planned tasks. PR `state`: open, draft.
 - Titles come from the plan prose (`### M1 <layer>: <title>` headings, `**T1:** <title>.` bullets), `model` and `effort` from the plan's json; absent means null.

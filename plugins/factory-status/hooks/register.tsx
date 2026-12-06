@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { FactoryStatusBoard, FactoryStatusProject } from '../types/index'
+import type { FactoryStatusProject } from '../types/index'
 import {
   BOARD_URL,
   ancestors,
@@ -10,7 +10,6 @@ import {
   jsonArgv,
   lineArgv,
   overviewArgv,
-  parseBoard,
   parseLine,
   parseProjects,
   probeArgv,
@@ -25,11 +24,6 @@ const TIMEOUT_MS = 5_000
 
 const root = atom({ plugin: 'factory-status', key: 'root' } as const, '')
 const line = atom({ plugin: 'factory-status', key: 'line' } as const, '')
-const board = atom(
-  { plugin: 'factory-status', key: 'board' } as const,
-  null as FactoryStatusBoard | null,
-  { shape: 'board-1' },
-)
 
 const projects = atom(
   { plugin: 'factory-status', key: 'projects' } as const,
@@ -68,7 +62,6 @@ async function refresh($: EngineInterface, cwd?: string): Promise<void> {
 
     const json = await $.process.run(jsonArgv($.plugin.root, dir), { timeoutMs: TIMEOUT_MS })
     if (json.exitCode === 0) {
-      await update($, board, () => parseBoard(json.stdout))
       const all = parseProjects(json.stdout)
       if (all) await update($, projects, () => all)
     }
@@ -167,17 +160,14 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey || (await read($, hidden)) || !(await read($, root))) return next(e)
     const text = await read($, line)
-    const b = await read($, board)
-    const needs = b && b.column === 'needs-you' ? b.needs : ''
-    if (!text && !needs) return next(e)
+    if (!text) return next(e)
 
     const { Box, Text, Button } = $.ui.resolve(e)
     return (
       <Box flexDirection="row" alignItems="center" width={e.surface === 'terminal' ? e.props.bodyColumns : undefined}>
         <Text wrap="truncate-end">
           <Text bold>factory</Text>
-          {needs && <Text color="red">{`  needs you: ${needs}`}</Text>}
-          {text && <Text dimColor={needs !== ''}>{`  ${text}`}</Text>}
+          <Text color={text.includes('❗') ? 'red' : undefined}>{`  ${text}`}</Text>
         </Text>
         <Box flexGrow={1} width={2} />
         <Box flexDirection="row" gap={2}>

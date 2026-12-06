@@ -12,12 +12,15 @@ Needs python3 and git; `gh` is optional (without it `prs` is empty and a waiting
      "gapRound", "gapRounds", "verifier": {"result", "sha", "reqs"}, "security": {"result", "sha", "round"} | null}], "current": {...} | null, "needs": need | null, "needsAll": [need],
      "questions": [{"id", "milestone", "text", "source", "open", "at"}], "failures": [{"milestone", "text", "sha", "at", "kind", "reqs"}],
      "run": {"state", "lastActivity", "lastEndState" (WAITING while the run waits for a producer), "waiting": {"what", "since"} | null, "worktree", "logLines"}, "prs": [{"number", "url", "title", "state"}]}]}]}
-  need = {"kind", "text", "cmd", "where", "since", "milestone"}. Full contract: references/board.md.
+  need = {"kind", "text", "cmd", "where", "since", "milestone", "short", "agent"}. `short`: the ask as a label of at most 32 chars (the ledger item's own `question`, else the text with markdown, ids, URLs, parentheses and a leading `Question:`/`Owner` stripped, first clause, cut at a word).
+  `agent`: true when the ask is factory work, not an owner decision (kind in RUN_KINDS, or a test/gate-defect text that is not on the CLOSED list; approve-plan, release-pr, gallery, hold-review, owner-action, billing, credential and paid never). Display only. Full contract: references/board.md.
   column: needs-you | building | ready | backlog | done. stage: intent | plan | ready | building | done. need kind: approve-plan | blocked | parked | carried | hold-review | gallery | release-pr | question.
   milestone state: pending | building | incomplete | blocked | hold | merged | shipped. task state: pending | building | done | failed. pr state: open | draft. Unknown values are null, never invented.
 --stats  one line per change with a ledger: first-pass acceptance (milestones whose first verifier report was a PASS / milestones reported on), question rate (owner items per milestone with tasks), time per milestone (first ledger record to its merge), run-score hits per scorer id (`scores`, only when there are any).
          The same numbers are `stats` {firstPass: {passed, total}, parks: {count, milestones}, durations: [{id, seconds}]} on each change in --json.
---line   one line for the run active in the repo DIR (a worktree is fine): `M3a (4/20) · T2/6 building · gap 0/3 · 38m`; nothing, exit 0, when nothing runs.
+--line   the band line for the repo DIR (a worktree is fine): one segment per change that is building, needs you or is PARKED, ask first, joined by "  |  ", each at most ~45 chars:
+         `acme-web M4a 10/27 · T2/6 · 38m` | `acme-web M4a 10/27 · gap fix 2/3 · 38m` | `acme-web M3 · ❗ Approve the visual review? · 14m` | `acme-web M4a 10/27 · T2/6 · ❗ 6 asks · 7d`
+         | `acme-web M1 · fixing: flaky test · 12m` (agent work only, no ❗) | `acme-web · M4 parked`. The age after an ask is how long it has waited. Nothing, exit 0, when nothing qualifies.
 
 How state is read (the log is free text, so these are the rules, most conservative reading wins):
 - approved: the plan's progress log has `approved: <sha>`. No such line, no approval.
@@ -318,7 +321,7 @@ def merged_into_target(repo, change, plan, mid):
 
 def fmt_age(secs):
     m = max(int(secs // 60), 0)
-    return f"{m}m" if m < 60 else f"{m // 60}h{m % 60:02d}m"
+    return f"{m}m" if m < 60 else f"{m // 60}h{m % 60:02d}m" if m < 24 * 60 else f"{m // 1440}d"
 
 
 def _after_block(text):
@@ -441,8 +444,32 @@ def fold(its):
     return heads
 
 
-def _need(kind, text, cmd, where, since=None, milestone=None):
-    return {"kind": kind, "text": text, "cmd": cmd, "where": where, "since": since, "milestone": milestone}
+NEVER_AGENT = ("approve-plan", "release-pr", "gallery", "hold-review", "owner-action", "billing", "credential", "paid")  # always the owner's
+FACTORY_DEFECT = re.compile(r"time[sd]? ?out|timed? out|flaky|fails only|passes \d+ of \d+|load average|refused (?:the )?commit|test-integrity|pre-commit hook|gate'?s candidate run", re.I)
+
+
+def _label(text, n=32):
+    """The ask as a glanceable label of at most n characters: markdown, ids, URLs, parentheses and the leading `Question:` / `Owner` stripped, first clause, cut at a word."""
+    t = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", str(text or ""))
+    t = re.sub(r"[*_`#>]", "", re.sub(r"https?://\S+", "", t))
+    t = re.sub(r"^\s*(?:question|owner(?: action)?)\b[:\s]*", "", t, flags=re.I)
+    t = re.sub(r"\([^)]*\)?", "", t)
+    t = re.sub(r"\b(?:[a-z]+-)+\d+\b|\bM\d+[a-z]?(?:-fix)?\b", "", t, flags=re.I)
+    t = re.sub(r"\s+([?,.])", r"\1", re.sub(r"\s+", " ", t))
+    cl = [c.strip(" \t\n,.:;-—") for c in re.split(r"\.\s|:\s|;|(?<=\?)\s|\s—\s|\bOptions:", t) if re.search(r"\w", c)]
+    t = next((c for c in cl if len(c) >= 8), cl[0] if cl else "")  # a one-word first clause (`hold: ...`) says nothing
+    if len(t) > n:
+        cut = t[:n - 1]
+        if t[n - 1] != " " and " " in cut:
+            cut = cut.rsplit(" ", 1)[0]
+        t = cut.rstrip(" ,.;:-—") + "…"
+    return (t[:1].upper() + t[1:]) or "Open question"
+
+
+def _need(kind, text, cmd, where, since=None, milestone=None, question=None):
+    """`short` is the label of `question` (a ledger item's own) else of `text`; `agent` is True when the ask is factory work, not an owner decision (display only: item_class decides what the run does)."""
+    agent = kind not in NEVER_AGENT and (kind in RUN_KINDS or bool(FACTORY_DEFECT.search(text) and not CLOSED.search(text)))
+    return {"kind": kind, "text": text, "cmd": cmd, "where": where, "since": since, "milestone": milestone, "short": _label(question or text), "agent": agent}
 
 
 def analyze(repo, slug, wts, now, warns, prs_fn):
@@ -626,7 +653,7 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
             since = iso(max((p.stat().st_mtime for p in copies)))
         except (OSError, ValueError):
             since = None
-        needs.append(_need("approve-plan", "The plan is written and waits for your approval.", run_cmd, f"{in_repo} It shows the plan and asks for approval.", since))
+        needs.append(_need("approve-plan", "The plan is written and waits for your approval.", run_cmd, f"{in_repo} It shows the plan and asks for approval.", since, question="Approve the plan"))
     else:
         card["column"] = "ready"
     prs = []
@@ -644,14 +671,14 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
             sha = (re.findall(r"\b[0-9a-f]{7,40}\b", r["_note"]) or [None])[0] or (run(["git", "-C", str(repo), "rev-parse", "--short", f"refs/heads/{r['branch']}"], None) or "").strip() or None
             cmd = f"gh browse --branch {shlex.quote(r['branch'])}" if _has_github(repo) else f"git log -1 {shlex.quote(sha or r['branch'])}"
             needs.append(_need("hold-review", r["_note"] or "A held milestone is pushed and waits for you.", cmd,
-                               f"Paste it in a terminal in {repo.name}. " + ("It opens the branch on GitHub." if cmd.startswith("gh ") else "It prints the held commit."), r["_at"], r["id"]))
+                               f"Paste it in a terminal in {repo.name}. " + ("It opens the branch on GitHub." if cmd.startswith("gh ") else "It prints the held commit."), r["_at"], r["id"], question="Review the held milestone"))
         if not blocked and not held and (release := _release(prs, plan, mss)) is not None:
             gal = any(g.is_file() for w, _ in wts for g in (Path(w) / "changes" / slug / "evidence").glob("*/gallery.md"))
             url = str(release.get("url") or "")
             ref = url if url.startswith("https://") else str(release.get("number"))
             card["column"] = "needs-you"
             needs.append(_need("gallery" if gal else "release-pr", (f"Review the gallery, then merge release PR #{release['number']}." if gal else f"Release PR #{release['number']} waits for your merge."),
-                               f"gh pr view {shlex.quote(ref)} --web", f"Paste it in a terminal in {repo.name}. It opens the pull request in your browser."))
+                               f"gh pr view {shlex.quote(ref)} --web", f"Paste it in a terminal in {repo.name}. It opens the pull request in your browser.", question="Review the gallery" if gal else "Merge the release PR"))
         elif not blocked and not held and all(s in DONE for s in states):
             card["column"] = "done"
     if card["column"] == "done":
@@ -670,7 +697,7 @@ def analyze(repo, slug, wts, now, warns, prs_fn):
     for i in owner_items:  # one need per folded owner item, by kind: the run went on without it
         opts = " | ".join(i.get("options", []))
         needs.append(_need(i.get("kind") if isinstance(i.get("kind"), str) else "other", f"{i.get('what') or i.get('id')}" + (f" Options: {opts}." if opts else "") + (f" Run: bash {wiz(i)}" if wiz(i) else ""), run_cmd,
-                           f"{in_repo} Answer it; the next run turns the answer into a revision.", i.get("ts"), i.get("M") if i.get("M") in ids else None))
+                           f"{in_repo} Answer it; the next run turns the answer into a revision.", i.get("ts"), i.get("M") if i.get("M") in ids else None, question=i.get("question") if isinstance(i.get("question"), str) else None))
     card["stats"] = run_stats(lrecs, mss, pids)
     card["items"] = [{"id": i.get("id"), "kind": i.get("kind"), "milestone": i.get("M"), "what": i.get("what"), "options": i.get("options", []), "wizard": wiz(i), "class": classes[i.get("id")]} for i in litems]
     for x in [] if lrecs else recs["parked"]:
@@ -846,22 +873,47 @@ def status(roots):
     return {"generated": iso(now), "warnings": warns, "projects": projects}
 
 
+def _age(since, now):
+    try:
+        return fmt_age(now - datetime.strptime(since, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()) if since else ""
+    except (TypeError, ValueError):
+        return ""
+
+
+def _segment(name, c, now):
+    """One change as `<project> <M> <idx/count> · <T i/n | gap fix r/n> · ❗ <ask> · <age>`; None when it has nothing to show."""
+    cur, needs = c.get("current"), c.get("needsAll") or []
+    owner, agent = [n for n in needs if not n["agent"]], [n for n in needs if n["agent"]]
+    building = c["column"] == "building"
+    parked = c["run"]["lastEndState"] == "PARKED"
+    if not (building or c["column"] == "needs-you" or parked):
+        return None
+    ms = (cur or {}).get("milestone") or next((n["milestone"] for n in owner + agent if n.get("milestone")), None)
+    head = " ".join([name, *([ms] if ms else []), *([f"{cur['milestoneIndex']}/{cur['milestoneCount']}"] if building and cur else [])])
+    tail = []
+    if building and cur and cur["task"]:
+        gap = re.search(r"gap(\d+)", cur["task"])  # the live gap task names its round
+        tail.append(f"gap fix {max(cur['gapRound'], int(gap[1]))}/{cur['gapRounds']}" if gap else f"T{cur['taskIndex'] or cur['task'].lstrip('T')}/{cur['taskCount']}")
+    if owner:  # the age is the ask's, not the build's
+        tail += ["❗ " + (owner[0]["short"] if len(owner) == 1 else f"{len(owner)} asks"), _age(min((n["since"] for n in owner if n.get("since")), default=None), now)]
+    elif building:
+        tail.append(_age((cur or {}).get("since"), now))
+    elif parked:
+        return f"{name} · {ms} parked" if ms else f"{name} · parked"
+    elif agent:
+        tail += [f"fixing: {agent[0]['short']}", _age(agent[0].get("since"), now)]
+    else:
+        return None
+    return " · ".join([head, *filter(None, tail)])
+
+
 def line(repo_arg):
     p = run(["git", "-C", repo_arg, "rev-parse", "--path-format=absolute", "--git-common-dir"], None)
     repo = Path(p.strip()).parent if p else Path(repo_arg)
     proj = project(repo, with_prs=False)
-    for c in (proj or {}).get("changes", []):
-        cur = c["current"]
-        if c["column"] == "building" and cur:
-            parts = [f"{cur['milestone']} ({cur['milestoneIndex']}/{cur['milestoneCount']})"]
-            if cur["task"]:
-                # a gap task is not one of the milestone's planned tasks, so it has no n/total
-                parts.append("gap fix building" if "gap" in cur["task"] else f"{cur['task']}/{cur['taskCount']} building")
-            parts.append(f"gap {cur['gapRound']}/{cur['gapRounds']}")
-            if cur["since"]:
-                parts.append(fmt_age(time.time() - datetime.strptime(cur["since"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()))
-            return " · ".join(parts)
-    return ""
+    now = time.time()
+    segs = [(s, "❗" in s) for c in (proj or {}).get("changes", []) if (s := _segment(proj["name"], c, now))]
+    return "  |  ".join(s for s, _ in sorted(segs, key=lambda x: not x[1]))
 
 
 def main(argv=None):
