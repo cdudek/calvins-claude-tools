@@ -178,7 +178,7 @@ def test_finish_and_gate_need_a_valid_target(tmp_path):
     repo, sha = milestone_repo(tmp_path)
     assert ok(repo, sha, "finish", "T1")[0] == 1 and "no valid target SHA" in ok(repo, sha, "finish", "T1")[1]
     f = repo / ".factory/state/M1.json"
-    f.parent.mkdir(parents=True)
+    f.parent.mkdir(parents=True, exist_ok=True)  # the timing log may have made it
     f.write_text(json.dumps({"target": "0" * 40, "pin": None, "checked": [], "tasks": {}}))
     assert "no valid target SHA" in ok(repo, sha, "gate")[1]
 
@@ -626,8 +626,8 @@ def test_unit_without_matching_tests_runs_only_triggers(tmp_path):
     assert code == 0 and "FINISH tests OK 1 commands (triggers)" in out, out
 
 
-def test_related_wins_over_unit(tmp_path):
-    code, out = nearby_finish(tmp_path, "src/pkg/mod.py", {"tests/test_mod.py": "x\n"}, unit="exit 1", related="true {files}")
+def test_related_is_the_fallback_when_no_nearby_test_is_found(tmp_path):
+    code, out = nearby_finish(tmp_path, "src/pkg/mod.py", {"tests/test_other.py": "x\n"}, unit="exit 1", related="true {files}")
     assert code == 0 and "FINISH tests OK 1 commands (related)" in out, out
 
 
@@ -992,7 +992,7 @@ def ready_for_gate(tmp_path, plan):
 def test_gate_suite_side_launches_detached_and_poll_collects(tmp_path):
     repo, sha = ready_for_gate(tmp_path, gate_plan("sleep 1; echo ran >> ../runs"))
     code, out = ok(repo, sha, "gate", "--suite", "unit", "--side", "candidate")
-    assert code == 3 and "GATE RUNNING unit candidate" in out and "NEXT: RETRY poll" in out
+    assert code == 3 and "GATE RUNNING unit candidate" in out and "NEXT: RETRY dispatch any runnable builder work first" in out
     code, out = ok(repo, sha, "gate", "--poll")
     assert code == 3 and "GATE tests PENDING unit" in out or "GATE tests OK unit" in out
     for _ in range(40):

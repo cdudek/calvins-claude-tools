@@ -292,7 +292,7 @@ def test_vitest_change_runs_only_the_related_test_and_merges(tmp_path, marks, no
     repo, sha, wt = task_repo(tmp_path, vt_files(), vt_block, ["src/add.ts"], node_modules)
     T.build(wt, "src/add.ts", "export const add = (a: number, b: number): number => b + a;\n")
     code, out = T.ok(repo, sha, "finish", "T1")
-    assert code == 0 and "FINISH tests OK 1 commands (related)" in out and "FINISH OK T1 INTEGRITY OK" in out, out
+    assert code == 0 and "FINISH tests OK 1 commands (nearby tests)" in out and "FINISH OK T1 INTEGRITY OK" in out, out
     assert lines(marks / "add-ran") == ["x"] and not (marks / "mul-ran").exists() and not (marks / "schema-ran").exists()
     assert "b + a" in (repo / "src/add.ts").read_text()  # merged
 
@@ -331,7 +331,7 @@ def test_vitest_type_error_passes_finish_by_design_and_fails_the_gates_typecheck
     repo, sha, wt = task_repo(tmp_path, vt_files(), vt_block, ["src/add.ts"], node_modules)
     T.build(wt, "src/add.ts", "export const add = (a: number, b: number): number => {\n  const unused: string = 0;\n  return a + b;\n};\n")  # runtime-correct, TS2322
     code, out = T.ok(repo, sha, "finish", "T1")
-    assert code == 0 and "FINISH tests OK 1 commands (related)" in out and "FINISH OK T1" in out, out
+    assert code == 0 and "FINISH tests OK 1 commands (nearby tests)" in out and "FINISH OK T1" in out, out
     code, out = T.ok(repo, sha, "gate")
     assert code == 1 and "GATE tests OK unit" in out and "GATE tests FAIL typecheck" in out and "TS2322" in out, out
 
@@ -364,7 +364,7 @@ def test_jest_change_runs_only_its_related_test_and_merges(tmp_path, marks, node
     repo, sha, wt = task_repo(tmp_path, JEST, jest_block, ["src/add.ts"], node_modules)
     T.build(wt, "src/add.ts", "export const add = (a: number, b: number): number => b + a;\n")
     code, out = T.ok(repo, sha, "finish", "T1")
-    assert code == 0 and "FINISH tests OK 1 commands (related)" in out and "FINISH OK T1" in out, out
+    assert code == 0 and "FINISH tests OK 1 commands (nearby tests)" in out and "FINISH OK T1" in out, out
     assert lines(marks / "add-ran") == ["x"] and not (marks / "mul-ran").exists()
     assert "b + a" in (repo / "src/add.ts").read_text()
 
@@ -374,5 +374,5 @@ def test_jest_break_is_blocked(tmp_path, node_modules, jest_block):
     T.build(wt, "src/mul.ts", "export const mul = (a: number, b: number): number => a + b;\n")
     before = T.git(repo, "rev-parse", "HEAD")
     code, out = T.ok(repo, sha, "finish", "T1")
-    assert code == 1 and "FINISH FAIL T1 tests: npx jest --passWithNoTests --findRelatedTests src/mul.ts" in out, out
+    assert code == 1 and "FINISH FAIL T1 tests: npx jest test/mul.test.ts" in out, out
     assert T.git(repo, "rev-parse", "HEAD") == before

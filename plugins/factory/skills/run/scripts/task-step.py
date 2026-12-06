@@ -19,7 +19,7 @@ Per-task steps (as before; --resume on target)
   review <plan> <M> PASS|FAIL <rule>    one security review round (state file + ledger)
   carried <plan> <M>                    the open 0.14.0 CARRIED lines
   clean <slug> [--end]                  remove the change's worktrees whose work a kept branch holds (no --approved needed); runs at `target` and at the end of `done` too. Branches stay
-  hardener <plan> <M> ran|skipped [--survivors N] [--why text]   record the mutation-testing result of the milestone close (ledger); round 1 survivors go back to the builder once, later rounds are recorded only
+  hardener <plan> <M> ran|skipped [--survivors N] [--why text]   record the mutation-testing result of the release candidate (ledger); round 1 survivors go back to the builder once, later rounds are recorded only
   score   <plan> <M> --report <file>    record the run-scorer's SCORE lines (ledger `score`: one per hit, `none` for a clean milestone); best effort, always exit 0
 
 Ledger commands (the ledger is the git ref refs/factory/<slug>/ledger; only these commands write it)
@@ -47,6 +47,7 @@ Ledger commands (the ledger is the git ref refs/factory/<slug>/ledger; only thes
 Every call has a 500 s wall clock (process-group kill, FACTORY_STEP_DEADLINE overrides it for tests); detached suites outlive it.
 """
 import calendar
+import fcntl
 import fnmatch
 import hashlib
 import importlib.util
@@ -149,11 +150,13 @@ def shell_argv(cmd):
     return ["bash", str(scrub), "/bin/sh", "-c", str(cmd)]
 
 
-def proc(cmd, cwd, timeout=None):
+def proc(cmd, cwd, timeout=None, pgfile=None):
     """(returncode, timed out, output) of one shell command, in its own session so a timeout or the deadline kills its whole group."""
     env = {**os.environ, "FACTORY_PRODUCTION_ENV": ",".join(x for x in (os.environ.get("FACTORY_PRODUCTION_ENV", ""), PROD_ENV) if x)}  # the pinned owner plan's names, whatever checkout the command runs in
     p = subprocess.Popen(shell_argv(cmd), cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
     LIVE.add(p.pid)
+    if pgfile:
+        Path(pgfile).write_text(str(p.pid))  # its process group: a crashed worker's suite is killed before a relaunch
     try:
         text, _ = p.communicate(timeout=timeout)
         return p.returncode, False, text.strip()
@@ -193,14 +196,115 @@ def run_full(cmd, cwd):
     return rc == 0 and not to, to, text
 
 
-def job_main(jobdir):
-    """The detached runner (`task-step.py __job <dir>`): runs the command with its own 900 s limit and leaves result.json, then exits."""
+HEAVY_LOCK = Path(os.environ.get("FACTORY_HEAVY_LOCK") or Path.home() / ".cache" / "factory" / "heavy.lock")  # one fixed machine-wide path: $TMPDIR differs per session
+
+
+def heavy_holders_dir():
+    return HEAVY_LOCK.with_name(HEAVY_LOCK.name + ".holders")
+
+
+def heavy_holder(default="another run"):
+    """'<suite> in <repo> (pid N)' of a live run holding a heavy slot, else `default`; a holder file of a dead pid is removed."""
+    d = heavy_holders_dir()
+    for f in sorted(d.glob("*.json")) if d.is_dir() else ():
+        try:
+            h = json.loads(f.read_text())
+            if alive(h["pid"]):
+                return f"{h['suite']} in {h['repo']} (pid {h['pid']})"
+        except (OSError, ValueError, KeyError):
+            pass
+        f.unlink(missing_ok=True)
+    return default
+
+
+def pressure_critical():
+    """True while the machine's memory pressure is critical (macOS: kern.memorystatus_vm_pressure_level 4). FACTORY_PRESSURE_FILE holds a level for tests. shortcut: no Linux PSI, calibrate its thresholds first."""
+    try:
+        if os.environ.get("FACTORY_PRESSURE_FILE"):
+            return Path(os.environ["FACTORY_PRESSURE_FILE"]).read_text().strip() == "critical"
+        if sys.platform == "darwin":
+            return subprocess.run(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"], capture_output=True, text=True, timeout=5).stdout.strip() == "4"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return False
+
+
+def take_heavy(jobdir, heavy):
+    """Block until this run holds the one machine-wide heavy lock (a flock on one file; it goes with the process); the 900 s limit starts after.
+    Admission pauses while memory pressure is critical and resumes after three calm reads. Returns (open lock file, holder file)."""
+    HEAVY_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    f = open(HEAVY_LOCK, "a+")
+    marker, poll = Path(jobdir) / "queued", float(os.environ.get("FACTORY_PRESSURE_POLL", "1"))
+    mark = lambda **kw: marker.write_text(json.dumps({"suite": heavy.get("suite", ""), **kw}))  # noqa: E731 - the marker `queue_note` reads
+    paused, calm = False, 0
+    while True:
+        if pressure_critical():
+            paused, calm = True, 0
+            mark(reason="memory pressure is critical")
+            time.sleep(poll)
+            continue
+        if paused:
+            calm += 1
+            if calm < 3:
+                time.sleep(poll)
+                continue
+            paused = False
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            mark(behind=heavy_holder())
+            time.sleep(0.2)
+    marker.unlink(missing_ok=True)
+    holders = heavy_holders_dir()
+    holders.mkdir(parents=True, exist_ok=True)
+    mine = holders / f"{os.getpid()}.json"
+    mine.write_text(json.dumps({"pid": os.getpid(), "repo": heavy.get("repo", ""), "suite": heavy.get("suite", ""), "since": int(time.time())}))
+    return f, mine
+
+
+def log_timing(state_dir, rec):
+    """One line of `<main checkout>/.factory/state/timings.jsonl` (outside the ledger): job enqueue/start/end and each step's start/end, so a milestone's critical path can be rebuilt. Never fails a run."""
+    try:
+        state_dir = Path(state_dir)
+        state_dir.mkdir(parents=True, exist_ok=True)
+        if not (state_dir / ".gitignore").exists():
+            (state_dir / ".gitignore").write_text("*\n")
+        with open(state_dir / "timings.jsonl", "a") as f:
+            f.write(json.dumps(rec) + "\n")
+    except OSError:
+        pass
+
+
+def main_state_dir(cwd):
+    """`.factory/state` of the main checkout (the repo root that holds the ledger), never a disposable worktree; None outside a repo."""
+    common = out(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return Path(common).parent / ".factory" / "state" if common else None
+
+
+def job_main(jobdir, live_fd=None):
+    """The detached runner (`task-step.py __job <dir> <fd>`): holds the exclusive `live` lock it inherited for its whole life, takes the heavy lock when the job is heavy, checks the checkout is still at the
+    code the job was started for (else the result is `stale` and never certifies anything), runs the command with its own 900 s limit (counted from when the heavy lock is taken) and leaves result.json (published by rename)."""
     global PROD_ENV
-    spec = json.loads((Path(jobdir) / "job.json").read_text())
+    jobdir = Path(jobdir)
+    spec = json.loads((jobdir / "job.json").read_text())
     PROD_ENV = spec.get("prodEnv", "")
-    rc, to, text = proc(spec["cmd"], spec["cwd"], spec.get("timeout", TEST_TIMEOUT))
-    (Path(jobdir) / "out.txt").write_text(text)
-    (Path(jobdir) / "result.json").write_text(json.dumps({"rc": rc, "timedOut": to}))
+    lock = take_heavy(jobdir, spec["heavy"]) if spec.get("heavy") else None
+    start = time.time()
+    head = lambda: (out(spec["cwd"], "rev-parse", "HEAD") or "")  # noqa: E731
+    stale = bool(spec.get("sha")) and head() != spec["sha"]
+    rc, to, text = (None, False, "") if stale else proc(spec["cmd"], spec["cwd"], spec.get("timeout", TEST_TIMEOUT), pgfile=jobdir / "pgid")
+    stale = stale or (bool(spec.get("sha")) and head() != spec["sha"])  # the checkout moved while the suite ran: its result is for other code
+    (jobdir / "out.txt").write_text(text)
+    (jobdir / "result.json.tmp").write_text(json.dumps({"rc": rc, "timedOut": to, **({"stale": True} if stale else {})}))
+    os.replace(jobdir / "result.json.tmp", jobdir / "result.json")
+    if lock:
+        lock[1].unlink(missing_ok=True)
+        lock[0].close()
+    t = spec.get("timing") or {}
+    if t.get("dir"):
+        log_timing(t["dir"], {"kind": "job", "change": t.get("change"), "M": t.get("M"), "task": t.get("task"), "digest": t.get("digest"), "suite": (spec.get("heavy") or {}).get("suite") or t.get("name"),
+                              "heavy": bool(spec.get("heavy")), "enqueue": spec.get("t0"), "start": start, "end": time.time(), "rc": rc, "timedOut": to, "stale": stale})
     return 0
 
 
@@ -536,9 +640,13 @@ def ms_merged(recs, ms):
     return any(r["t"] == "merged" and (r.get("M") == ms or r.get("kind") == "release") for r in recs)
 
 
+def session_of(repo):
+    return os.environ.get("FACTORY_SESSION") or os.environ.get("CLAUDE_CODE_SESSION_ID") or f"{socket.gethostname()}:{repo}"
+
+
 def session_id(c):
     """Who holds a lease: FACTORY_SESSION, else the Claude Code session id, else this machine and checkout (a lane works from its own milestone worktree)."""
-    return os.environ.get("FACTORY_SESSION") or os.environ.get("CLAUDE_CODE_SESSION_ID") or f"{socket.gethostname()}:{c.repo}"
+    return session_of(c.repo)
 
 
 def claim(c, key, minutes=30):
@@ -1590,7 +1698,7 @@ def cmd_target(c, resume):
     st = c.state()
     st["target"] = sha
     if c.plan.get("setup") and "milestone" not in st.get("setup", {}):  # the milestone checkout is a worktree like any other: the plan's setup runs here once, or the gate runs against a missing environment
-        if run_setup(c, c.repo):
+        if run_setup(c, c.repo, clone_deps(c, c.repo)):
             st.setdefault("setup", {})["milestone"] = untracked_and_tracked(c.repo)
         else:  # a setup that is not repeatable (a link that exists) or a checkout that is already set up must not halt the run: say so, try again at the next `target`; the gate stops on a missing environment
             print(f"TARGET NOTE setup `{c.plan['setup']}` failed in the milestone checkout {c.repo}; the gate reports a missing environment and caches nothing")
@@ -1633,12 +1741,22 @@ def cmd_integrate(c):
     if git(c.repo, "update-ref", c.local_ref, new, old).returncode:
         return say("INTEGRATE", False, "the compare-and-swap lost a race", f"RETRY integrate: run the same command again")
     c.add({"t": "merged", "kind": "milestone", "M": c.ms, "sha": new})
-    return say("INTEGRATE", True, f"{c.ms} {old} -> {new}")
+    rc = say("INTEGRATE", True, f"{c.ms} {old} -> {new}")
+    sweep_say(c, False, quiet=True)
+    return rc
 
 
-def run_setup(c, path):
-    """True when the plan has no `setup` or it succeeds in `path`. `setup` comes from the owner-approved plan commit (read in Ctx), so running it through the shell adds no new trust."""
-    return not c.plan.get("setup") or proc(c.plan["setup"], path, sync_timeout())[0] == 0
+def run_setup(c, path, cloned=()):
+    """True when the plan has no `setup` or it succeeds in `path`. `setup` comes from the owner-approved plan commit (read in Ctx), so running it through the shell adds no new trust.
+    cloned: the dependency dirs `clone_deps` placed, handed to the setup as FACTORY_DEPS_CLONED."""
+    if not c.plan.get("setup"):
+        return True
+    if cloned:
+        os.environ["FACTORY_DEPS_CLONED"] = ",".join(cloned)
+    try:
+        return proc(c.plan["setup"], path, sync_timeout())[0] == 0
+    finally:
+        os.environ.pop("FACTORY_DEPS_CLONED", None)
 
 
 def ensure_baseline(c, target):
@@ -1649,7 +1767,7 @@ def ensure_baseline(c, target):
     made = git(c.repo, "worktree", "add", "--detach", "--", str(path), target)
     if made.returncode:
         return path, f"could not create the baseline worktree {path}: {(made.stderr or made.stdout).strip()[:200]}"
-    return path, None if run_setup(c, path) else f"setup `{c.plan['setup']}` failed in the baseline worktree {path}"
+    return path, None if run_setup(c, path, clone_deps(c, path)) else f"setup `{c.plan['setup']}` failed in the baseline worktree {path}"
 
 
 def drop_baseline(c):
@@ -1670,9 +1788,9 @@ def close_items(c, kinds, task):
             c.add({"t": "resolve", "id": i["id"], "evidence": f"{task or c.ms}: the step that failed now succeeds"})
 
 
-def setup_in(c, st, task, path):
-    """Run `setup` in path and record in the state what it left, so a reuse knows setup finished; False when it fails."""
-    if not run_setup(c, path):
+def setup_in(c, st, task, path, cloned=()):
+    """Run `setup` in path (cloned: the dependency dirs already placed) and record in the state what it left, so a reuse knows setup finished; False when it fails."""
+    if not run_setup(c, path, cloned):
         return False
     st.setdefault("setup", {})[task] = untracked_and_tracked(path)
     c.save(st)
@@ -1720,37 +1838,75 @@ def tracked_dirty(wt, ignore=()):
     return sorted(set(x for x in p.stdout.splitlines() if x) - set(ignore))
 
 
-def sweep_worktrees(root, change, current=None, end=False):
+def live_cwds(root):
+    """Real working dirs of the detached runs still alive (running or queued) in any checkout's jobs dir: a worktree one of them runs in is in use."""
+    live = set()
+    for path, _, _ in wt_entries(root):
+        jobs = Path(path) / ".factory" / "state" / "jobs"
+        for d in jobs.iterdir() if jobs.is_dir() else ():
+            try:
+                if d.is_dir() and job_state(d)[0] in ("running", "queued"):
+                    live.add(os.path.realpath(json.loads((d / "job.json").read_text())["cwd"]))
+            except (OSError, ValueError, KeyError):
+                pass
+    return live
+
+
+def sweep_worktrees(root, change, current=None, end=False, tasks=True):
     """Remove every worktree of the change whose work a kept branch holds: its HEAD is contained in a milestone branch of the change, the local integration ref or an origin branch
-    (its own local branch does not count), and it has no uncommitted tracked changes. A milestone worktree also needs a later milestone to be cut (or `end`). The branches are never touched.
-    A task worktree (factory-owned, untracked setup output only) is removed with --force like `finish` does; a milestone or plan worktree without it, so a stray untracked file keeps it.
+    (its own local branch does not count), and it has no uncommitted tracked changes. A milestone worktree also needs a later milestone to be cut (or `end`), unless its head is in the local
+    integration ref and a `merged` record says `integrate` put it there. A plan-revision worktree also goes once a newer decided revision contains it.
+    Branch names match the factory's exact shapes (`plan/<slug>`, `plan/<slug>-rev<n>`, `<slug>-M<n>-T<n>`...), never a prefix: another change `<slug>-more` is untouched. A worktree a live lease of another
+    session (its milestone), a live detached run (its cwd) or the current checkout uses is kept. `tasks=False` leaves task worktrees alone (a builder may be working in one).
+    A milestone or plan worktree is removed without --force (git refuses one with untracked or modified files: it is kept and listed) and only when it sits directly under `<repo>/.worktrees`. The branches are never touched.
     Returns (removed names, [(name, reason)] kept)."""
     base = os.path.realpath(Path(root) / ".worktrees")
     cur = os.path.realpath(current) if current else None
+    slug = re.escape(change)
+    ms_re, plan_re, task_re = rf"milestone/{slug}-(M\d+[a-z]?(?:-fix)?)", rf"plan/{slug}(?:-rev\d+)?", rf"{slug}-(?:M\d+[a-z]?-)?(?:{TASK_ID}|baseline)"
     mids = sorted({m.group(1) for r in (out(root, "for-each-ref", "--format=%(refname:short)", f"refs/heads/milestone/{change}-*") or "").splitlines()
-                   if (m := re.fullmatch(rf"milestone/{re.escape(change)}-(M\d+[a-z]?(?:-fix)?)", r))}, key=lambda x: (int(re.match(r"M(\d+)", x).group(1)), x))
+                   if (m := re.fullmatch(ms_re, r))}, key=lambda x: (int(re.match(r"M(\d+)", x).group(1)), x))
     removed, kept = [], []
+    recs = ledger.read(root, change)
+    revs = [r["revisionSha"] for r in recs if r.get("t") == "decide" and r.get("revisionSha")]
+    live = live_cwds(root)
+    me = session_of(current or root)
     for path, br, head in wt_entries(root)[1:]:
         real = os.path.realpath(path)
         if not real.startswith(base + os.sep):
             continue
-        mm = re.fullmatch(rf"milestone/{re.escape(change)}-(M\d+[a-z]?(?:-fix)?)", br)
-        kind = "milestone" if mm else "plan" if br.startswith(f"plan/{change}") else "task" if br.startswith(f"{change}-") or (not br and path.name.startswith(f"{change}-")) else None
-        if kind is None:
+        mm = re.fullmatch(ms_re, br)
+        kind = "milestone" if mm else "plan" if re.fullmatch(plan_re, br) else "task" if re.fullmatch(task_re, br or path.name) else None
+        if kind is None or (kind == "task" and not tasks):
             continue
         name = br or path.name
         if real == cur:
             kept.append((name, "it is the current worktree"))
+            continue
+        if os.path.dirname(real) != base:
+            kept.append((name, "it is not directly under .worktrees"))
+            continue
+        if any(w == real or w.startswith(real + os.sep) for w in live):
+            kept.append((name, "a running job uses it"))
+            continue
+        owner = mm.group(1) if mm else (re.search(r"-(M\d+[a-z]?)-", name) or [None, None])[1]
+        lease = ledger.holder(recs, owner) if owner else None
+        if lease and lease.get("session") != me:
+            kept.append((name, f"{owner} is leased by another live session"))
             continue
         if (dirty := tracked_dirty(path)) is None or dirty:
             kept.append((name, "uncommitted tracked changes" if dirty else "its status cannot be read"))
             continue
         refs = (out(root, "for-each-ref", "--contains", head, "--format=%(refname)", f"refs/heads/milestone/{change}-*", f"refs/factory/{change}/integration", "refs/remotes/origin") or "").split()
         holders = [r for r in refs if r != f"refs/heads/{br}"]
+        if kind == "plan" and not holders and any(r != head and git(root, "merge-base", "--is-ancestor", head, r).returncode == 0 for r in revs):
+            holders = revs  # a newer decided revision holds this one's work
         if not holders:
             kept.append((name, "its commits are in no milestone, integration or origin branch"))
             continue
-        if kind == "milestone" and not end and not any(m != mm.group(1) and (int(re.match(r"M(\d+)", m).group(1)), m) > (int(re.match(r"M(\d+)", mm.group(1)).group(1)), mm.group(1)) for m in mids):
+        integrated = kind == "milestone" and any(r.get("t") == "merged" and r.get("kind") == "milestone" and r.get("M") == mm.group(1) for r in recs) \
+            and git(root, "merge-base", "--is-ancestor", head, f"refs/factory/{change}/integration").returncode == 0
+        if kind == "milestone" and not end and not integrated and not any(m != mm.group(1) and (int(re.match(r"M(\d+)", m).group(1)), m) > (int(re.match(r"M(\d+)", mm.group(1)).group(1)), mm.group(1)) for m in mids):
             kept.append((name, "the next milestone is not cut yet"))
             continue
         gone = git(root, "worktree", "remove", *(["--force"] if kind == "task" else []), "--", str(path))
@@ -1758,7 +1914,6 @@ def sweep_worktrees(root, change, current=None, end=False):
             kept.append((name, (gone.stderr.strip().splitlines() or ["git refused"])[0][:100]))
         else:
             removed.append(name)
-    git(root, "worktree", "prune")
     return removed, kept
 
 
@@ -1780,9 +1935,10 @@ def release_worktree(c, task):
     return git(c.repo, "worktree", "remove", "--force", "--", str(wt)).returncode == 0
 
 
-def sweep_say(c, end):
-    removed, kept = sweep_worktrees(c.root, c.change, c.repo, end)
-    if removed or kept:
+def sweep_say(c, end, quiet=False):
+    """The one CLEAN line; quiet (after `finish` and `integrate`, which run it every time) prints only when something went. Quiet leaves task worktrees alone: a builder may be in one."""
+    removed, kept = sweep_worktrees(c.root, c.change, c.repo, end, tasks=not quiet)
+    if removed or (kept and not quiet):
         print(f"CLEAN removed {len(removed)}" + (f" ({', '.join(removed)})" if removed else "") + "; kept " + (", ".join(f"{n}: {w}" for n, w in kept) if kept else "none"))
 
 
@@ -1811,6 +1967,49 @@ def cow_ignored(path):
             pass
 
 
+def install_matches(root, path):
+    """True when the main checkout's node_modules is a real install of the lockfile the worktree also has (byte-identical): npm's hidden lockfile (node_modules/.package-lock.json)
+    lists the same version for every package the lockfile pins (an optional package may be absent), or pnpm's current lockfile (node_modules/.pnpm/lock.yaml) equals pnpm-lock.yaml.
+    A lockfile alone proves nothing: it can name versions the installed tree does not hold. Yarn and bun are not verifiable here, so they never clone."""
+    nm = root / "node_modules"
+    try:
+        lock = root / "package-lock.json"
+        if lock.is_file() and (path / "package-lock.json").is_file() and lock.read_bytes() == (path / "package-lock.json").read_bytes():
+            data = json.loads(lock.read_text())
+            pins, held = data.get("packages"), json.loads((nm / ".package-lock.json").read_text()).get("packages")
+            if data.get("lockfileVersion") not in (2, 3) or not isinstance(pins, dict) or not pins or not isinstance(held, dict) or not held:
+                return False  # a v1 lockfile has no `packages` map: nothing to compare, never a vacuous match
+            return all(held.get(k, {}).get("version") == v.get("version") or (v.get("optional") and k not in held)
+                       for k, v in pins.items() if k.startswith("node_modules/") and not v.get("link"))
+        lock = root / "pnpm-lock.yaml"
+        return lock.is_file() and (path / "pnpm-lock.yaml").is_file() and lock.read_bytes() == (path / "pnpm-lock.yaml").read_bytes() == (nm / ".pnpm" / "lock.yaml").read_bytes()
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def clone_deps(c, path):
+    """Only with `"cloneDeps": true` in the plan. ['node_modules'] when the main checkout's installed, lockfile-verified node_modules was cloned copy-on-write into the new worktree, else []. The clone is staged under a temp name and renamed into place,
+    so no partial copy is ever left; a symlinked source, a lockfile that differs, an install that does not match its lockfile, or a failed clone all fall back to the plan's `setup` alone.
+    The plan's `setup` still runs afterwards (it may provision more than packages) with FACTORY_DEPS_CLONED=node_modules set, so a setup can skip its install step: `[ -n "$FACTORY_DEPS_CLONED" ] || npm ci`."""
+    if c.plan.get("cloneDeps") is not True:  # opt-in: `"cloneDeps": true` in the plan's json block; otherwise today's behaviour exactly
+        return []
+    root, path = Path(c.root), Path(path)
+    src, dst = root / "node_modules", path / "node_modules"
+    if os.path.realpath(root) == os.path.realpath(path) or not src.is_dir() or src.is_symlink() or dst.exists() or not install_matches(root, path):
+        return []
+    tmp = path / f".node_modules.cloning-{os.getpid()}"
+    shutil.rmtree(tmp, ignore_errors=True)
+    cp = ["cp", "-c", "-R"] if sys.platform == "darwin" else ["cp", "--reflink=always", "-R"]  # =always: where the filesystem cannot clone, fall back instead of silently copying gigabytes
+    try:
+        if subprocess.run([*cp, str(src), str(tmp)], capture_output=True, timeout=300).returncode == 0:
+            os.rename(tmp, dst)
+            return ["node_modules"]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    shutil.rmtree(tmp, ignore_errors=True)
+    return []
+
+
 def cmd_start(c, task):
     path, name = c.worktree(task), c.name(task)
     if REPAIR_ID.fullmatch(task) and not (item := open_conflict(c, c.recs())):
@@ -1835,12 +2034,13 @@ def cmd_start(c, task):
             return say("START", False, f"could not create the worktree {path}: {(made.stderr or made.stdout).strip()[:200]}", "FIX `git worktree prune`, then run start again")
         if not reattach and out(path, "rev-parse", "HEAD") != head:
             return say("START", False, f"{path} HEAD is not the milestone head {head}", f"FIX remove {path} with `git worktree remove` and run start again")
-        if not c.plan.get("setup"):  # a plan with its own `setup` decides how dependencies get there (an `ln -s` or `npm ci` must not meet a copy)
+        cloned = clone_deps(c, path)
+        if not cloned and not c.plan.get("setup"):  # a plan with its own `setup` decides how dependencies get there (an `ln -s` or `npm ci` must not meet a copy)
             cow_ignored(path)
         if re.search(r"-(?:gap|repair)\d*$", task):  # a later round supersedes the earlier ones: their checkouts go, their branches stay
             for t in [x for x in (c.state().get("tasks") or {}) if x != task and re.search(r"-(?:gap|repair)\d*$", x) and task_done(c, c.recs(), c.ms, x)]:
                 release_worktree(c, t)
-        if not setup_in(c, st, task, path):
+        if not setup_in(c, st, task, path, cloned):
             return setup_failed(c, task, path)
         if REPAIR_ID.fullmatch(task):  # a new repair attempt: it charges the item's budget
             c.add({"t": "attempt", "kind": "repair", "item": item["id"], "M": c.ms, "T": task, "what": item.get("what", ""), "n": ledger.count(c.recs(), "repair", item=item["id"]) + 1})
@@ -1891,7 +2091,7 @@ failing_ids = compare.failing_ids
 
 
 def suite_cmd(suite):
-    return f"heavy {suite['cmd']}" if suite.get("lock") is True and shutil.which("heavy") else suite["cmd"]
+    return suite["cmd"]
 
 
 def glob_re(g):
@@ -1925,22 +2125,54 @@ def nearby_tests(wt, changed):
 
 
 def hand_back_cmds(c, wt):
-    """The plan's `tests.related` (or, without it, `tests.unit` on the nearby tests) on the files the task changed, plus every trigger
-    whose glob matches one of them; each command once. Returns (commands, mode)."""
+    """What `finish` runs: with a `tests.unit` file runner, the task's own changed tests and the nearby tests of each changed source, and `tests.related` only on the sources
+    that have none; else as before. Plus every trigger whose glob matches. Each command once. Returns (commands, mode)."""
     base = out(wt, "merge-base", "HEAD", f"refs/heads/{c.branch}")
     changed = [f for f in (out(wt, "diff", "--name-only", f"{base}...HEAD") or "").splitlines() if f] if base else []
-    return affected_cmds(c, wt, changed)
+    return affected_cmds(c, wt, changed, narrow=True)
 
 
-def affected_cmds(c, wt, changed):
-    """(commands, mode) for these changed files: the plan's `tests.related`, else `tests.unit` on the nearby tests, plus every matching trigger; each command once."""
+def derive_unit(related):
+    """The file runner a plan with only `tests.related` implies, so live plans narrow without a revision: `... vitest related <flags> {files}` -> `... vitest run <flags> {tests}`,
+    `... jest <flags> --findRelatedTests {files}` -> `... jest <flags> {tests}`. Any other command, or one with anything after {files}, derives nothing. Computed on the fly, never written to the plan."""
+    if not isinstance(related, str):
+        return None
+    if m := re.fullmatch(r"(.*\bvitest) related (.*) \{files\}", related):
+        return re.sub(r" --run(?= )", "", f"{m[1]} run {m[2]} {{tests}}")
+    if m := re.fullmatch(r"(.*\bjest\b.*?) --findRelatedTests \{files\}", related):
+        return f"{m[1]} {{tests}}"
+    return None
+
+
+def affected_cmds(c, wt, changed, narrow=False):
+    """(commands, mode) for these changed files: the plan's `tests.related`, else `tests.unit` on the nearby tests, plus every matching trigger; each command once.
+    narrow (`finish` only) and a plan with a file runner (`tests.unit`): the task's own changed tests and each changed source's nearby tests go to `unit`, and only the sources
+    with no test of their own go to `related` (a repo-wide `related` ran ~40% of the suite per task). Without `tests.unit` nothing narrows: test paths are never fed to `related`."""
     tests = c.plan.get("tests") or {}
     cmds, mode = [], "triggers"
-    if changed and tests.get("related"):
-        cmds.append(tests["related"].replace("{files}", " ".join(shlex.quote(f) for f in changed)))
+    q = lambda fs: " ".join(shlex.quote(f) for f in fs)  # noqa: E731
+    unit = tests.get("unit") or derive_unit(tests.get("related"))
+    if narrow and changed and unit:
+        own = [f for f in changed if TEST_FILE.search(f)]
+        found, bare = set(nearby_tests(wt, own)), []
+        for f in changed:
+            if TEST_FILE.search(f):
+                continue
+            hit = nearby_tests(wt, [f])
+            found |= set(hit)
+            if not hit and (wt / f).exists():
+                bare.append(f)
+        if found:
+            cmds.append(unit.replace("{tests}", q(sorted(found))))
+            mode = "nearby tests"
+        if bare and tests.get("related"):
+            cmds.append(tests["related"].replace("{files}", q(bare)))
+            mode = "nearby tests + related" if found else "related"
+    elif changed and tests.get("related"):
+        cmds.append(tests["related"].replace("{files}", q(changed)))
         mode = "related"
     elif changed and tests.get("unit") and (found := nearby_tests(wt, changed)):
-        cmds.append(tests["unit"].replace("{tests}", " ".join(shlex.quote(f) for f in found)))
+        cmds.append(tests["unit"].replace("{tests}", q(found)))
         mode = "nearby tests"
     for t in tests.get("triggers", []):
         res = [glob_re(g) for g in t["paths"]]
@@ -1973,32 +2205,93 @@ def find_checkpoint(c, name, side, code, inputs, nonce):
     return next((r for r in reversed(c.recs()) if r["t"] == "checkpoint" and not r.get("env") and (r.get("suite"), r.get("side"), r.get("codeSha"), r.get("inputHash"), r.get("nonce")) == (name, side, code, inputs, nonce)), None)
 
 
+def lock_held(path):
+    """True while some process holds the flock on `path` (tested by a non-blocking try; a dead holder's lock is gone with it)."""
+    try:
+        fd = os.open(path, os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+
+
 def job_state(jobdir):
-    """('none'|'running'|'done'|'lost', result dict, output)"""
+    """('none'|'queued'|'running'|'done'|'lost', result dict, output). A run is alive exactly while its worker holds the exclusive flock on <jobdir>/live (taken by the launcher before the worker exists and
+    inherited by it), so a dead launcher or a reused pid never reads as alive; queued is a live run waiting for the heavy lock and counts as running everywhere."""
     jobdir = Path(jobdir)
     if (jobdir / "result.json").exists():
         return "done", json.loads((jobdir / "result.json").read_text()), (jobdir / "out.txt").read_text() if (jobdir / "out.txt").exists() else ""
     if not (jobdir / "job.json").exists():
         return "none", {}, ""
+    if not lock_held(jobdir / "live"):
+        return "lost", {}, ""
+    return ("queued" if (jobdir / "queued").exists() else "running"), {}, ""
+
+
+def reap(jobdir):
+    """Kill the process group a crashed worker left behind (its suite), before the run starts again."""
     try:
-        pid = int((jobdir / "pid").read_text())
+        os.killpg(int((Path(jobdir) / "pgid").read_text()), signal.SIGKILL)
     except (OSError, ValueError):
-        pid = 0
-    return ("running" if pid and alive(pid) else "lost"), {}, ""
+        pass
 
 
-def launch_job(jobdir, cmd, cwd):
+def launch_job(jobdir, cmd, cwd, heavy=None, sha=None, timing=None):
+    """Start the detached run unless another caller is launching it or it is live. True when this call started it. The launcher takes the `live` lock first and hands the open descriptor to the worker."""
     jobdir = Path(jobdir)
-    shutil.rmtree(jobdir, ignore_errors=True)
-    jobdir.mkdir(parents=True)
-    (jobdir.parent / ".gitignore").write_text("*\n")
-    (jobdir / "job.json").write_text(json.dumps({"cmd": cmd, "cwd": str(cwd), "timeout": TEST_TIMEOUT, "prodEnv": PROD_ENV}))
-    p = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "__job", str(jobdir)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)  # its own session: the call's deadline never kills it
-    (jobdir / "pid").write_text(str(p.pid))
+    jobdir.parent.mkdir(parents=True, exist_ok=True)
+    claim = open(jobdir.with_name(jobdir.name + ".claim"), "a+")
+    try:
+        fcntl.flock(claim, fcntl.LOCK_EX | fcntl.LOCK_NB)  # one launcher at a time; a dead one's claim is gone with it
+    except BlockingIOError:
+        claim.close()
+        return False
+    try:
+        if job_state(jobdir)[0] not in ("none", "lost"):
+            return False
+        reap(jobdir)
+        shutil.rmtree(jobdir, ignore_errors=True)
+        jobdir.mkdir(parents=True)
+        (jobdir.parent / ".gitignore").write_text("*\n")
+        live = os.open(jobdir / "live", os.O_CREAT | os.O_RDWR)
+        try:
+            fcntl.flock(live, fcntl.LOCK_EX)
+            (jobdir / "job.json").write_text(json.dumps({"cmd": cmd, "cwd": str(cwd), "timeout": TEST_TIMEOUT, "prodEnv": PROD_ENV, "t0": time.time(),
+                                                         **({"heavy": heavy} if heavy else {}), **({"sha": sha} if sha else {}), **({"timing": timing} if timing else {})}))
+            p = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "__job", str(jobdir), str(live)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(live,))  # its own session: the call's deadline never kills it
+        finally:
+            os.close(live)  # the worker's copy keeps the lock
+        (jobdir / "pid").write_text(str(p.pid))
+        return True
+    finally:
+        claim.close()
 
 
-def checkpoint(c, name, cmd, side, wt, wait=True, launch=True):
+def queue_note(c, name=None):
+    """' (queued behind <holder>)' or ' (paused: <reason>)' for this repo's waiting heavy runs (of suite `name` when given), else ''."""
+    d, notes = jobs_dir(c), []
+    for j in sorted(d.iterdir()) if d.is_dir() else ():
+        if not j.is_dir() or job_state(j)[0] != "queued":
+            continue
+        try:
+            suite = (json.loads((j / "job.json").read_text()).get("heavy") or {}).get("suite", "")
+            mark = json.loads((j / "queued").read_text())
+        except (OSError, ValueError):
+            continue
+        if name is None or suite.startswith(f"{name} "):
+            note = f"paused: {mark['reason']}" if mark.get("reason") else f"queued behind {mark.get('behind') or heavy_holder()}"
+            if note not in notes:
+                notes.append(note)
+    return f" ({'; '.join(notes)})" if notes else ""
+
+
+def checkpoint(c, name, cmd, side, wt, wait=True, launch=True, heavy=False):
     """The ledger checkpoint of `cmd` on this side at this code SHA: read it, else (re)launch the detached run, wait for what is left of the call, and record it. None while it runs.
     launch True starts a run that never started or was lost; "once" (a poll) starts only one that never started, so a poll discovers the missing side and starts it exactly once."""
     code, inputs, nonce = ck_key(c, name, cmd, side, wt)
@@ -2009,13 +2302,17 @@ def checkpoint(c, name, cmd, side, wt, wait=True, launch=True):
     jobdir = jobs_dir(c) / ledger.digest(name, side, code, inputs, nonce)[:16]
     state = job_state(jobdir)[0]
     if launch and (state == "none" or (state == "lost" and launch is True)):
-        launch_job(jobdir, cmd, wt)
+        launch_job(jobdir, cmd, wt, {"repo": str(c.repo), "suite": f"{name} {side}"} if heavy else None, sha=out(wt, "rev-parse", "HEAD"),
+                   timing={"dir": str(c.root / ".factory" / "state"), "change": c.change, "M": c.ms, "task": getattr(c, "cur_task", None), "digest": jobdir.name, "name": name})
         state = "running"
-    while state == "running" and wait and time_left() > 0:
+    while state == "running" and wait and time_left() > 0:  # a queued run returns PENDING at once: waiting out the call for a slot would burn its 475 s
         time.sleep(0.15)
         state = job_state(jobdir)[0]
     state, res, text = job_state(jobdir)
     if state not in ("done", "lost"):
+        return None
+    if state == "done" and res.get("stale"):  # the checkout moved under the run: no certification, no checkpoint; the next call starts it again
+        shutil.rmtree(jobdir, ignore_errors=True)
         return None
     result = "LOST" if state == "lost" else "TIMEOUT" if res["timedOut"] else "PASS" if res["rc"] == 0 else "FAIL"
     ids = dict(compare.diagnostics(text, wt)) if result == "FAIL" else {}
@@ -2047,9 +2344,9 @@ def judge(cand, base):
     return "pre", ""
 
 
-def check_one(c, name, cmd, cand_wt, base_wt_fn, step, wait=True, launch=True):
+def check_one(c, name, cmd, cand_wt, base_wt_fn, step, wait=True, launch=True, heavy=False):
     """Run (or read) one command on both sides as needed. Returns (verdict, note, tail) where verdict is ok|pre|fail|pending|inconclusive."""
-    cand = checkpoint(c, name, cmd, "candidate", cand_wt, wait, launch)
+    cand = checkpoint(c, name, cmd, "candidate", cand_wt, wait, launch, heavy)
     if cand is None:
         return "pending", "", []
     if cand.get("env"):
@@ -2059,7 +2356,7 @@ def check_one(c, name, cmd, cand_wt, base_wt_fn, step, wait=True, launch=True):
     bw, why = base_wt_fn()
     if why:
         return "fail", why, cand["tail"].splitlines()
-    base = checkpoint(c, name, cmd, "base", bw, wait, launch)
+    base = checkpoint(c, name, cmd, "base", bw, wait, launch, heavy)
     if base is None:
         return "pending", "", []
     if base.get("env"):
@@ -2094,6 +2391,7 @@ def repair_problems(c, wt):
 
 
 def cmd_finish(c, task):
+    c.cur_task = task  # for the timing lines of the runs it starts
     st = c.state()
     if not c.target_ok(st.get("target")):
         return say("FINISH", False, "no valid target SHA recorded (it must be on the integration tip and under HEAD): run `target` first", f"FIX {cmdline(c, 'target', c.ms)}")
@@ -2165,7 +2463,9 @@ def cmd_finish(c, task):
     # an uncommitted tracked edit, or a status that fails, keeps the worktree.
     dirty = tracked_dirty(wt, st.get("setup", {}).get(task, []))  # what `setup` left (a rewritten lockfile) is not reviewed work
     gone = dirty == [] and git(c.repo, "worktree", "remove", "--force", "--", str(wt)).returncode == 0
-    return say("FINISH", True, f"{task} INTEGRITY OK builder={built} merged={merged}" + (" worktree removed" if gone else ""))
+    rc = say("FINISH", True, f"{task} INTEGRITY OK builder={built} merged={merged}" + (" worktree removed" if gone else ""))
+    sweep_say(c, False, quiet=True)
+    return rc
 
 
 # ---- gate ----
@@ -2181,7 +2481,8 @@ def gate_suites(c, st, wait, launch, suites=None):
     base_fn = lambda: ensure_baseline(c, st["target"])  # noqa: E731
     results = []
     for suite in suites if suites is not None else (c.plan.get("tests") or {}).get("suites", []):
-        results.append((suite, *check_one(c, suite["name"], suite_cmd(suite), c.repo, base_fn, "GATE", wait, launch)))
+        heavy = suites is None or suite.get("lock") is True  # a full suite or a `lock: true` one takes the heavy lock; a gap round's affected commands do not
+        results.append((suite, *check_one(c, suite["name"], suite_cmd(suite), c.repo, base_fn, "GATE", wait, launch, heavy)))
     red = [r[0]["name"] for r in results if r[1] == "fail"]
     charge = None
     if red:
@@ -2197,7 +2498,7 @@ def gate_suites(c, st, wait, launch, suites=None):
     for suite, verdict, note, tail in results:
         if verdict == "pending":
             pending += 1
-            print(f"GATE tests PENDING {suite['name']}" + ("" if launch is True else f" (not finished or not started: {cmdline(c, 'gate', c.ms, '--suite', suite['name'], '--side', 'candidate')}, base the same way)"))
+            print(f"GATE tests PENDING {suite['name']}{queue_note(c, suite['name'])}" + ("" if launch is True else f" (not finished or not started: {cmdline(c, 'gate', c.ms, '--suite', suite['name'], '--side', 'candidate')}, base the same way)"))
         elif verdict == "pre":
             print(f"GATE tests PRE-EXISTING {suite['name']}")
         elif verdict == "ok":
@@ -2250,7 +2551,7 @@ def cmd_gate(c, poll=False, rnd=False):
         print(f"GATE round: {why}; the full suites run")
     sb, pending = gate_suites(c, st, wait=not poll, launch="once" if poll else True, suites=narrow or None)
     bad += sb
-    if not pending and not poll or (poll and not any(job_state(d)[0] == "running" for d in (jobs_dir(c).iterdir() if jobs_dir(c).exists() else []))):
+    if not pending and not poll or (poll and not any(job_state(d)[0] in ("running", "queued") for d in (jobs_dir(c).iterdir() if jobs_dir(c).exists() else []))):
         drop_baseline(c)
     if rnd and narrow:  # a gap round gate: integrity and the affected tests only. The receipt, the security rounds and the plan check belong to the final gate
         if not bad and not pending:
@@ -2278,13 +2579,17 @@ def cmd_gate(c, poll=False, rnd=False):
     if bad:
         return 1
     if pending:
-        print(f"GATE PENDING {pending} suite run(s) still going")
-        print(f"NEXT: RETRY poll {cmdline(c, 'gate', c.ms, '--poll')}")
+        print(f"GATE PENDING {pending} suite run(s) still going{queue_note(c)}")
+        print(gate_wait_next(c))
         return 3
     close_items(c, ("builder",), None)  # a clean gate answers the open builder item of the gate
     c.add({"t": "gate", "M": c.ms, "codeSha": ledger.code_sha(c.repo, "HEAD"), "target": st["target"],
            "baseOid": out(c.repo, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{c.plan['base']}")})  # the receipt `integrate` and `release-merge` require, for the base it compared against
     return 0
+
+
+def gate_wait_next(c):
+    return f"NEXT: RETRY dispatch any runnable builder work first; if nothing is runnable, run {cmdline(c, 'gate', c.ms)} once more (it waits up to ~8 min itself)"
 
 
 def cmd_gate_launch(c, name, side):
@@ -2299,12 +2604,12 @@ def cmd_gate_launch(c, name, side):
     if why:
         return say("GATE", False, why, "FIX repair the baseline worktree problem above, then run this command again")
     cmd = suite_cmd(suite)
-    ck = checkpoint(c, name, cmd, side, wt, wait=False, launch=True)
+    ck = checkpoint(c, name, cmd, side, wt, wait=False, launch=True, heavy=True)
     if ck:
         print(f"GATE CHECKPOINT {name} {side} {ck['result']}")
         return 0
-    print(f"GATE RUNNING {name} {side} (detached, 900 s limit)")
-    print(f"NEXT: RETRY poll {cmdline(c, 'gate', c.ms, '--poll')}")
+    print(f"GATE RUNNING {name} {side} (detached, 900 s limit){queue_note(c, name)}")
+    print(gate_wait_next(c))
     return 3
 
 
@@ -2373,7 +2678,7 @@ def cmd_score(c, o):
 
 
 def cmd_hardener(c, result, o):
-    """The hardener (references/hardener.md): mutation testing on the milestone's changed files, before the verifier. `ran --survivors N` records a round: round 1 with survivors
+    """The hardener (references/hardener.md): mutation testing on the release candidate's changed files, once, before the PR. `ran --survivors N` records a round: round 1 with survivors
     sends the test-gap list back to the builder once; a later round's survivors are recorded and never block. `skipped --why <reason>` records why it did not run."""
     if result not in ("ran", "skipped"):
         return say("HARDENER", False, "usage: hardener <plan> <M> ran|skipped [--survivors N] [--why text]", "FIX run it again with ran (and --survivors N) or skipped (and --why <reason>)")
@@ -2490,7 +2795,8 @@ def cmd_status(c):
     st = c.state()
     merged = ",".join(f"{t}:{v['merged'] or 'empty'}" for t, v in st["tasks"].items())
     derived = ",".join(c.checked(st["target"])) if c.target_ok(st.get("target")) else ""
-    return say("STATE", True, f"{c.ms} target={st['target']} pin={st.get('pin')} checked={derived} merged={merged}")
+    holder = heavy_holder(None)
+    return say("STATE", True, f"{c.ms} target={st['target']} pin={st.get('pin')} checked={derived} merged={merged}" + (f" heavy={holder}" if holder else "") + queue_note(c))
 
 
 # ---- ledger commands ----
@@ -3102,7 +3408,7 @@ def memo_path(c):
 
 def jobs_running(c):
     d = jobs_dir(c)
-    return d.is_dir() and any(job_state(j)[0] == "running" for j in d.iterdir() if j.is_dir())
+    return d.is_dir() and any(job_state(j)[0] in ("running", "queued") for j in d.iterdir() if j.is_dir())
 
 
 def progress_key(c):
@@ -3973,6 +4279,19 @@ def done_and_clean(c, o):
     return rc
 
 
+def timed_dispatch(a, o):
+    """dispatch, with its start and end appended to the main checkout's .factory/state/timings.jsonl (outside the ledger)."""
+    t0, rc = time.time(), None
+    try:
+        rc = dispatch(a, o)
+        return rc
+    finally:
+        d = main_state_dir(".")
+        if d:
+            log_timing(d, {"kind": "step", "cmd": a[0], "change": Path(a[1]).parent.name if len(a) > 1 else None, "M": a[2] if len(a) > 2 else None, "task": a[3] if len(a) > 3 else None,
+                           "start": t0, "end": time.time(), "rc": rc})
+
+
 def work(argv):
     a, o = parse(argv)
     if a[:1] == ["clean"] and len(a) == 2:
@@ -3984,7 +4303,7 @@ def work(argv):
         return usage(f"{a[3]!r} is not a task id (T<n> or M<n>-gap<n>)")
     signal.signal(signal.SIGTERM, on_deadline)
     try:
-        return dispatch(a, o)
+        return timed_dispatch(a, o)
     except Abort as e:
         return say(a[0].upper(), False, str(e), e.nxt or "FIX correct the argument named above and run the same command again")
     except (OSError, ValueError, KeyError) as e:
@@ -3994,7 +4313,7 @@ def work(argv):
 def main():
     argv = sys.argv[1:]
     if argv[:1] == ["__job"]:
-        return job_main(argv[1])
+        return job_main(argv[1], int(argv[2]) if len(argv) > 2 else None)
     if os.environ.get("FACTORY_STEP_CHILD") == "1":
         return work(argv)
     # The deadline: run the work in a child in its own session; at the deadline the child gets SIGTERM (it kills the commands it started),
