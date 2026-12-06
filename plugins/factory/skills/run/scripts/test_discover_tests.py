@@ -145,16 +145,16 @@ def test_unsafe_trigger_paths_are_skipped(tmp_path):
 def test_unit_fallback_for_pytest_and_go(tmp_path):
     put(tmp_path, "requirements.txt", "pytest\n")
     block, notes = discover(tmp_path)
-    assert block["unit"] == "pytest {tests}" and "nearby-tests fallback" in notes
+    assert block["unit"] == "pytest {tests}" and "is the file runner" in notes
     go = tmp_path / "g"
     put(go, "go.mod", "module x\n")
     assert discover(go)[0]["unit"] == "go test {tests}"
 
 
-def test_node_root_has_related_not_unit(tmp_path):
+def test_node_root_has_related_and_a_file_runner(tmp_path):
     put(tmp_path, "package.json", json.dumps({"scripts": {"test": "vitest run"}, "devDependencies": {"vitest": "^2"}}))
     block, _ = discover(tmp_path)
-    assert "unit" not in block and "related" in block
+    assert block["unit"] == "npx vitest run {tests}" and "related" in block
 
 
 def test_app_in_subdirectory(tmp_path):

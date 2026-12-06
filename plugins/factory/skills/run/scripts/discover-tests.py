@@ -106,7 +106,7 @@ class Proposal:
             self.notes.append(f"suggested tests.unit (check-plan.py does not accept it yet): {unit}")
             unit = None
         if unit:
-            self.notes.append("`unit` is the nearby-tests fallback: finish runs it on test files beside the changed files when `related` is absent")
+            self.notes.append("`unit` is the file runner: finish runs it on the task's own tests and the tests beside the changed files, and `related` only for sources with no nearby test")
         return {**({"related": self.related} if self.related else {}), **({"unit": unit} if unit else {}), "triggers": self.triggers, "suites": self.suites}
 
 
@@ -127,7 +127,7 @@ def node(repo, pr):
         pr.set_related(f"{exe} vitest related --run --passWithNoTests {{files}}")
     elif stack == "jest":
         pr.set_related(f"{exe} jest --passWithNoTests --findRelatedTests {{files}}")
-    if stack and not pr.related:
+    if stack:  # finish runs a task's own and nearby tests through `unit`; `related` covers only sources with no nearby test
         pr.fallback(f"{exe} {stack} {'run ' if stack == 'vitest' else ''}{{tests}}", substring_filter=True)
     bodies = " ".join(str(v) for v in scripts.values())
     if "test" in scripts:
