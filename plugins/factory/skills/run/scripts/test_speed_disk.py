@@ -215,7 +215,16 @@ def deps_repo(tmp_path, lock_in_worktree="same\n", installed="1.0.0"):
     return SimpleNamespace(root=root, plan={"cloneDeps": True}), wt
 
 
+def _can_clone(tmp_path):
+    """True when this filesystem supports copy-on-write clones (APFS, btrfs, xfs); ext4 CI runners do not, and clone_deps then falls back by design."""
+    (tmp_path / "probe").write_text("p")
+    cp = ["cp", "-c"] if os.uname().sysname == "Darwin" else ["cp", "--reflink=always"]
+    return subprocess.run([*cp, str(tmp_path / "probe"), str(tmp_path / "probe2")], capture_output=True).returncode == 0
+
+
 def test_clone_deps_copies_node_modules_when_the_install_matches_the_identical_lockfile(tmp_path):
+    if not _can_clone(tmp_path):
+        pytest.skip("no copy-on-write clones on this filesystem")
     c, wt = deps_repo(tmp_path)
     assert TS.clone_deps(c, wt) == ["node_modules"]
     assert (wt / "node_modules" / "pkg" / "index.js").read_text() == "x\n" and not list(wt.glob(".node_modules.cloning-*"))
@@ -281,6 +290,8 @@ def deps_start(tmp_path, clone):
 
 
 def test_start_clones_the_dependencies_when_the_plan_opts_in_and_still_runs_the_plan_setup(tmp_path):
+    if not _can_clone(tmp_path):
+        pytest.skip("no copy-on-write clones on this filesystem")
     wt = deps_start(tmp_path, True)
     assert (wt / "node_modules" / "dep.js").read_text() == "d\n" and (wt / ".setup-ran").exists()
     assert (wt / ".deps-cloned").read_text().strip() == "node_modules"
