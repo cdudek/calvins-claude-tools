@@ -1,0 +1,152 @@
+"""The agent port: one `run` that starts `claude` or `codex` per the step's role (D7).
+
+`plan` builds the command without side effects (`factory run --dry-run` prints it); `run` writes
+the profile, mounts the holdouts for the verifier, starts the child and reads the answer.
+
+Rules decided here, where the plan left them open:
+
+* Only a builder retry resumes (`config.BUILDER_ROLES`). For any other role a session handed in by
+  the executor is ignored and the full prompt goes again, with the correction or feedback added,
+  so a reviewer never continues its own earlier reasoning.
+* The prompt is the step's prompt file, the inputs as JSON, the mount path (verifier only), and
+  the feedback or correction. The answer must end with `<result>{json}</result>`; the JSON is the
+  step's output, and its `outcome` key (when a string) is the step's outcome.
+* A failed child, a timeout or a missing envelope gives a result with no output, so the executor
+  asks once for a correction and then blocks. Plain text is never accepted.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from factory_engine.agents import claude, codex
+from factory_engine.agents.parse import AgentRun, extract_envelope
+from factory_engine.agents.proc import run_child
+from factory_engine.config import BUILDER_ROLES
+from factory_engine.context import VERIFIER, RunContext
+from factory_engine.holdouts import mount_path, mounted
+from factory_engine.ports import Result, StepCall
+from factory_engine.profiles import build_profile, write_profile
+from factory_engine.scrub import scrubbed
+
+ENVELOPE_RULE = (
+    "Finish with exactly one `<result>{...}</result>` block holding a single JSON object, "
+    "your answer to this step. Plain text without that block is discarded."
+)
+
+
+@dataclass
+class Planned:
+    """What one agent call would start."""
+
+    argv: list[str]
+    stdin: str
+    kind: str
+    role: str | None
+    profile: dict[str, Any] | None = None
+    profile_path: Path | None = None
+    identity: bool = False  # the child gets FACTORY_ROLE and FACTORY_TOKEN (verifier only)
+    resumed: bool = False
+
+
+def compose_prompt(base: str, call: StepCall, *, resumed: bool, mount: Path | None) -> str:
+    parts = (
+        [] if resumed else [base.rstrip(), "## Inputs\n```json\n" + _json(call.inputs) + "\n```"]
+    )
+    if mount is not None and not resumed:
+        parts.append(f"## Holdouts\nThe holdout scenarios are mounted read-only at {mount}.")
+    if call.feedback:
+        parts.append(f"## The last attempt failed\n{call.feedback}")
+    if call.correction:
+        parts.append(f"## Correction\n{call.correction}\nAnswer again.")
+    parts.append(ENVELOPE_RULE)
+    return "\n\n".join(parts) + "\n"
+
+
+def _json(v: Any) -> str:
+    return json.dumps(v, indent=1, sort_keys=True, default=str)
+
+
+def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) -> Planned:
+    role = ctx.role(call.role)
+    builder = call.role in BUILDER_ROLES
+    resume = call.session if builder and call.session else None
+    stdin = compose_prompt(base_prompt, call, resumed=bool(resume), mount=mount)
+    name = f"{call.step}-v{call.visit}-i{call.iteration}"
+    identity = call.role == VERIFIER and call.phase == "run"
+    if role.kind == "codex":
+        argv = codex.build_argv(
+            role, ctx.cwd, sandbox="workspace-write" if builder else "read-only", resume=resume
+        )
+        return Planned(argv, stdin, "codex", call.role, identity=identity, resumed=bool(resume))
+    folder = "private-logs" if call.role == VERIFIER else "profiles"
+    path = ctx.runs / folder / f"{name}-profile.json"
+    inputs: Mapping[str, Any] = call.inputs
+    profile = build_profile(
+        call.role,
+        worktree=ctx.cwd,
+        repo=ctx.repo,
+        runs=ctx.runs,
+        record_ref=ctx.record_ref,
+        commands=_strings(inputs.get("commands")),
+        protected=_strings(inputs.get("protected")),
+        mount=mount,
+    )
+    argv = claude.build_argv(role, path, resume=resume)
+    return Planned(argv, stdin, "claude", call.role, profile, path, identity, bool(resume))
+
+
+def _strings(v: Any) -> list[str]:
+    return [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+
+
+class AgentRouter:
+    def __init__(self, ctx: RunContext) -> None:
+        self.ctx = ctx
+
+    def run(self, call: StepCall) -> Result:
+        ctx = self.ctx
+        path = ctx.find(call.name)
+        if path is None:
+            return Result(log=f"prompt `{call.name}` not found in the step folders")
+        role = ctx.role(call.role)
+        src = ctx.holdouts if call.role == VERIFIER else None
+        try:
+            with (
+                mounted(src, mount_path(ctx.runs, call.step, call.visit)) as mount,
+                scrubbed(ctx.base_env, ctx.cwd) as env,
+            ):
+                p = plan(ctx, call, mount, path.read_text())
+                if p.profile is not None and p.profile_path is not None:
+                    write_profile(p.profile_path, p.profile)
+                res = run_child(
+                    p.argv, stdin=p.stdin, cwd=ctx.cwd, env=ctx.child_env(env, call),
+                    log_path=ctx.log_path(call), idle=role.idle_timeout, deadline=role.deadline,
+                )  # fmt: skip
+        except OSError as e:
+            return Result(log=f"cannot prepare the agent call: {e}")
+        if res.timeout or res.error or res.code is None:
+            return Result(log=res.error or f"killed after the {res.timeout} timeout")
+        run = (claude.parse if p.kind == "claude" else codex.parse)(res.stdout)
+        return _result(run, res.code, res.stderr)
+
+
+def _result(run: AgentRun, code: int, stderr: str) -> Result:
+    def made(**fields: Any) -> Result:
+        return Result(
+            session=run.session, model=run.model, tokens=run.tokens, cost=run.cost, **fields
+        )
+
+    if run.error or not run.text or code != 0:
+        tail = f"\n{stderr[-1000:]}" if stderr.strip() else ""
+        return made(log=f"{run.error or 'no final text'} (exit {code}){tail}")
+    env, why = extract_envelope(run.text)
+    if env is None:
+        return made(log=f"{why}\n{run.text[-1000:]}")
+    outcome = env.get("outcome") if isinstance(env.get("outcome"), str) else None
+    commits = [c for c in env.get("commits", []) if isinstance(c, str)] if "commits" in env else []
+    return made(output=env, log=run.text, outcome=outcome, commits=commits)
