@@ -1,0 +1,119 @@
+"""Parsers for what the agent CLIs print, and the `<result>` envelope of the final text.
+
+The Claude `stream-json` format is documented. The Codex `--json` events are parsed tolerantly
+(thread id and usage are looked up by shape), because the format has changed between versions.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from typing import Any
+
+_ENVELOPE = re.compile(r"<result>(.*?)</result>", re.S)
+
+
+@dataclass
+class AgentRun:
+    text: str = ""  # the final text; empty when the run failed
+    session: str | None = None
+    model: str | None = None
+    tokens: int | None = None
+    cost: float | None = None
+    error: str | None = None  # the CLI reported a failure
+
+
+def extract_envelope(text: str) -> tuple[dict[str, Any] | None, str | None]:
+    """The JSON object of the last `<result>...</result>` in `text`, or (None, why not).
+
+    Plain text without an envelope is not accepted: the caller gets no output at all."""
+    found = _ENVELOPE.findall(text)
+    if not found:
+        return None, "the final message has no <result>{...}</result> envelope"
+    try:
+        value = json.loads(found[-1])
+    except ValueError as e:
+        return None, f"the <result> envelope is not valid JSON: {e}"
+    if not isinstance(value, dict):
+        return None, "the <result> envelope must hold a JSON object"
+    return value, None
+
+
+def _events(stdout: str) -> list[dict[str, Any]]:
+    events = []
+    for line in stdout.splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict):
+            events.append(e)
+    return events
+
+
+def _int(v: Any) -> int:
+    return v if isinstance(v, int) and not isinstance(v, bool) else 0
+
+
+def parse_claude_stream(stdout: str) -> AgentRun:
+    run, last_text = AgentRun(), ""
+    got_result = False
+    for e in _events(stdout):
+        kind = e.get("type")
+        if kind == "system" and e.get("subtype") == "init":
+            run.session = e.get("session_id") or run.session
+            run.model = e.get("model") or run.model
+        elif kind == "assistant":
+            blocks = (e.get("message") or {}).get("content")
+            if isinstance(blocks, list):
+                texts = [b.get("text", "") for b in blocks if b.get("type") == "text"]
+                last_text = "".join(texts) or last_text
+        elif kind == "result":
+            got_result = True
+            run.session = e.get("session_id") or run.session
+            cost = e.get("total_cost_usd")
+            run.cost = float(cost) if isinstance(cost, int | float) else run.cost
+            u = e.get("usage") or {}
+            total = sum(
+                _int(u.get(k))
+                for k in (
+                    "input_tokens", "output_tokens",
+                    "cache_creation_input_tokens", "cache_read_input_tokens",
+                )
+            )  # fmt: skip
+            run.tokens = total or run.tokens
+            if e.get("is_error") or str(e.get("subtype", "success")) != "success":
+                run.error = (
+                    f"claude reported {e.get('subtype') or 'an error'}: "
+                    + str(e.get("result") or "")[:300]
+                )
+            else:
+                run.text = str(e.get("result") or last_text)
+    if not got_result:
+        run.error = "claude printed no result event"
+    return run
+
+
+def parse_codex_stream(stdout: str) -> AgentRun:
+    run, texts = AgentRun(), []
+    tokens = 0
+    for e in _events(stdout):
+        kind = e.get("type")
+        if kind == "thread.started":
+            run.session = e.get("thread_id") or run.session
+        elif kind == "item.completed":
+            item = e.get("item") or {}
+            if item.get("type") == "agent_message":
+                texts.append(str(item.get("text", "")))
+        elif kind == "turn.completed":
+            u = e.get("usage") or {}
+            tokens += _int(u.get("input_tokens")) + _int(u.get("output_tokens"))
+        elif kind in ("error", "turn.failed"):
+            msg = e.get("message") or (e.get("error") or {}).get("message") or kind
+            run.error = f"codex reported: {str(msg)[:300]}"
+    run.tokens = tokens or None
+    if run.error is None and not texts:
+        run.error = "codex printed no agent message"
+    run.text = "" if run.error else texts[-1]
+    return run
