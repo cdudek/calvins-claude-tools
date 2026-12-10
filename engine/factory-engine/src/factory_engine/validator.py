@@ -18,6 +18,7 @@ from factory_engine.refs import (
 from factory_engine.schema import (
     CONTINUING_EXITS,
     DONE,
+    INVALID,
     RESERVED,
     SKIPPED,
     Flow,
@@ -131,7 +132,7 @@ def _check_step_def(s: FlowStep, sd: StepDef, add: Add) -> None:
         if outcome not in s.next:
             add(s.id, "unrouted-outcome", f"outcome `{outcome}` of `{sd.name}` has no route")
     for outcome in s.next:
-        if outcome not in declared and outcome != SKIPPED:
+        if outcome not in declared and outcome not in (SKIPPED, INVALID):
             add(s.id, "unknown-outcome", f"`{sd.name}` never emits `{outcome}`")
     proceed = s.next.get(sd.proceed_outcome or "")
     exits = {*s.next.values(), s.on_exhausted} & set(CONTINUING_EXITS)
