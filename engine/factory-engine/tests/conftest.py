@@ -1,0 +1,39 @@
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from factory_engine.loader import SHIPPED, load_stepdefs, parse_flow
+from factory_engine.schema import Flow, StepDef
+
+
+@pytest.fixture
+def defs() -> dict[str, StepDef]:
+    return load_stepdefs(SHIPPED / "steps")
+
+
+@pytest.fixture
+def milestone_doc() -> dict[str, Any]:
+    return copy.deepcopy(yaml.safe_load((SHIPPED / "flows" / "milestone.yaml").read_text()))
+
+
+def flow_of(doc: dict[str, Any]) -> Flow:
+    return parse_flow(doc, "test.yaml")
+
+
+def step_of(doc: dict[str, Any], sid: str) -> dict[str, Any]:
+    return next(s for s in doc["steps"] if s["id"] == sid)
+
+
+@pytest.fixture
+def write(tmp_path: Path):  # type: ignore[no-untyped-def]
+    def _write(name: str, text: str) -> Path:
+        p = tmp_path / name
+        p.write_text(text)
+        return p
+
+    return _write

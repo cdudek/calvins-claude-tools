@@ -1,0 +1,3 @@
+# Stub: inputs and outcomes only. The real step is M4.
+outcomes: [passed, failed, pending]
+mandatory: true
