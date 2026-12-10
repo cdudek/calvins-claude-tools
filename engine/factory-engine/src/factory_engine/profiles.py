@@ -1,0 +1,100 @@
+"""Per-visit permission profiles: the JSON that `claude --settings` loads (D7, D8).
+
+A profile holds the role's `permissions.allow`, the protected paths in `permissions.deny`, and
+the PreToolUse guard. Builders write only inside their worktree; every other role (an unknown
+one included) is read-only plus the commands its step declares in `with: {commands: [...]}`.
+Bypass is switched off explicitly, because `--settings` merges with the user's own settings.
+No profile holds a holdout path or the verifier token: the guard finds the token hash itself.
+"""
+
+from __future__ import annotations
+
+import json
+import shlex
+import sys
+from pathlib import Path
+from typing import Any
+
+from factory_engine.config import BUILDER_ROLES
+from factory_engine.guards import scenarios
+
+BUILDER_COMMANDS = (
+    "git", "make", "pnpm", "npx", "npm", "uv", "python3", "pytest", "node", "ruff", "mypy",
+    "tsc", "eslint",
+)  # fmt: skip
+# Edits nobody but the owner makes (the protected globs of check-plan.py, relative to the cwd).
+PROTECTED = (
+    "specs/**", "changes/*/delta.md", "changes/*/intent.md", "changes/*/design.md",
+    "changes/*/plan.md", ".github/**", ".factory/**", ".claude/**",
+)  # fmt: skip
+# A child never starts another agent or asks for a bypass.
+NEVER = ("Bash(claude *)", "Bash(codex *)", "Bash(*--dangerously-*)", "Bash(*bypassPermissions*)")
+
+
+def abs_rule(path: Path) -> str:
+    """Claude's absolute path syntax: a leading double slash."""
+    return "//" + str(path).lstrip("/")
+
+
+def guard_command(repo: Path, record_ref: str | None) -> str:
+    argv = [sys.executable, str(Path(scenarios.__file__).resolve())]
+    if record_ref:
+        argv += ["--repo", str(repo), "--ref", record_ref]
+    return shlex.join(argv)
+
+
+def build_profile(
+    role: str | None,
+    *,
+    worktree: Path,
+    repo: Path,
+    runs: Path,
+    record_ref: str | None,
+    commands: list[str] | tuple[str, ...] = (),
+    protected: list[str] | tuple[str, ...] = (),
+    mount: Path | None = None,
+) -> dict[str, Any]:
+    wt = abs_rule(worktree.resolve())
+    builder = role in BUILDER_ROLES
+    allow = [f"Read({wt}/**)"]
+    deny = [*NEVER]
+    if builder:
+        allow += [f"Edit({wt}/**)", f"Write({wt}/**)"]
+        allow += [f"Bash({c} *)" for c in BUILDER_COMMANDS]
+        for p in (*PROTECTED, *protected):
+            deny += [f"Edit({p})", f"Write({p})"]
+        logs = abs_rule(runs / "private-logs")
+        deny += [f"Read({logs}/**)", f"Edit({logs}/**)", f"Write({logs}/**)"]
+    else:
+        deny += ["Edit", "Write", "NotebookEdit"]
+    if mount is not None and role == scenarios.VERIFIER:
+        allow.append(f"Read({abs_rule(mount)}/**)")
+    allow += [f"Bash({c})" for c in commands]
+    return {
+        "permissions": {
+            "defaultMode": "default",
+            "disableBypassPermissionsMode": "disable",
+            "allow": allow,
+            "deny": deny,
+        },
+        "hooks": {
+            "PreToolUse": [
+                {
+                    "matcher": scenarios.MATCHER,
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": guard_command(repo, record_ref),
+                            "timeout": 10,
+                        }
+                    ],
+                }
+            ]
+        },
+    }
+
+
+def write_profile(path: Path, profile: dict[str, Any]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(profile, indent=1, sort_keys=True) + "\n")
+    return path
