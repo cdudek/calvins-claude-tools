@@ -260,9 +260,12 @@ class Executor:
 
     def _visit(self, step: FlowStep, sd: StepDef, inputs: dict[str, Any], visit: int) -> _Visit:
         kind, name = (sd.run.kind, sd.run.target) if sd.run else ("script", sd.name)
-        port = {"prompt": self.ports.agent, "script": self.ports.script, "shell": self.ports.shell}[
-            kind
-        ]
+        port = {
+            "prompt": self.ports.agent,
+            "script": self.ports.script,
+            "shell": self.ports.shell,
+            "native": self.ports.native or self.ports.script,
+        }[kind]
         max_iterations = step.max_iterations or sd.max_iterations
         v = _Visit()
 
@@ -275,6 +278,11 @@ class Executor:
             if prep.output and prep.output.get("skip"):
                 skip_run, v.output, v.outcome = True, prep.output.get("output") or {}, prep.outcome
                 v.log = prep.log
+            elif prep.output and isinstance(prep.output.get("inputs"), dict):
+                inputs = {
+                    **inputs,
+                    **prep.output["inputs"],
+                }  # what prepare derived, for run and eval
 
         session: str | None = None
         feedback: str | None = None

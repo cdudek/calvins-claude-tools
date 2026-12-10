@@ -72,6 +72,7 @@ def _json(v: Any) -> str:
 
 
 def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) -> Planned:
+    cwd = Path(call.cwd) if call.cwd else ctx.cwd
     role = ctx.role(call.role)
     builder = call.role in BUILDER_ROLES
     resume = call.session if builder and call.session else None
@@ -80,7 +81,7 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
     identity = call.role == VERIFIER and call.phase == "run"
     if role.kind == "codex":
         argv = codex.build_argv(
-            role, ctx.cwd, sandbox="workspace-write" if builder else "read-only", resume=resume
+            role, cwd, sandbox="workspace-write" if builder else "read-only", resume=resume
         )
         return Planned(argv, stdin, "codex", call.role, identity=identity, resumed=bool(resume))
     folder = "private-logs" if call.role == VERIFIER else "profiles"
@@ -88,16 +89,24 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
     inputs: Mapping[str, Any] = call.inputs
     profile = build_profile(
         call.role,
-        worktree=ctx.cwd,
+        worktree=cwd,
         repo=ctx.repo,
         runs=ctx.runs,
         record_ref=ctx.record_ref,
         commands=_strings(inputs.get("commands")),
         protected=_strings(inputs.get("protected")),
         mount=mount,
+        deny_read=wall_paths(ctx),
     )
     argv = claude.build_argv(role, path, resume=resume)
     return Planned(argv, stdin, "claude", call.role, profile, path, identity, bool(resume))
+
+
+def wall_paths(ctx: RunContext) -> list[Path]:
+    """What no builder or reviewer may read: the holdout store of this change, a verifier's
+    per-visit mount and its private logs."""
+    paths = [ctx.runs / "holdout", ctx.runs / "private-logs"]
+    return [*([ctx.holdouts] if ctx.holdouts else []), *paths]
 
 
 def _strings(v: Any) -> list[str]:
@@ -114,17 +123,18 @@ class AgentRouter:
         if path is None:
             return Result(log=f"prompt `{call.name}` not found in the step folders")
         role = ctx.role(call.role)
+        cwd = Path(call.cwd) if call.cwd else ctx.cwd
         src = ctx.holdouts if call.role == VERIFIER else None
         try:
             with (
                 mounted(src, mount_path(ctx.runs, call.step, call.visit)) as mount,
-                scrubbed(ctx.base_env, ctx.cwd) as env,
+                scrubbed(ctx.base_env, cwd) as env,
             ):
                 p = plan(ctx, call, mount, path.read_text())
                 if p.profile is not None and p.profile_path is not None:
                     write_profile(p.profile_path, p.profile)
                 res = run_child(
-                    p.argv, stdin=p.stdin, cwd=ctx.cwd, env=ctx.child_env(env, call),
+                    p.argv, stdin=p.stdin, cwd=cwd, env=ctx.child_env(env, call),
                     log_path=ctx.log_path(call), idle=role.idle_timeout, deadline=role.deadline,
                 )  # fmt: skip
         except OSError as e:

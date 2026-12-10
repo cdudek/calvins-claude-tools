@@ -166,7 +166,13 @@ def test_the_profile_each_role_was_started_with(env: Env) -> None:
 
 
 def blob(c: dict[str, Any]) -> str:
-    return json.dumps([c["argv"], c["env"], c["stdin"], c["settings"], c["cwd"]])
+    """What a builder could be told or read. The wall itself (the sandbox's denyRead and the
+    Read denies in the settings file) names the holdout paths: the OS enforces it, and the model
+    is never shown the file, so it is left out here."""
+    settings = json.loads(c["settings"]) if c["settings"] else {}
+    settings.pop("sandbox", None)
+    settings.get("permissions", {}).pop("deny", None)
+    return json.dumps([c["argv"], c["env"], c["stdin"], settings, c["cwd"]])
 
 
 @pytest.mark.parametrize("kind", ["claude", "codex"])

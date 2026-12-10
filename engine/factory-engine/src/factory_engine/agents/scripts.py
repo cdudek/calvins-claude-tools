@@ -9,14 +9,15 @@ role, inputs, output, feedback}`. The stdout JSON object is the step's `output`,
 from __future__ import annotations
 
 import json
+import sys
 from typing import Any
 
 from factory_engine.agents.proc import run_child
 from factory_engine.context import RunContext
-from factory_engine.ports import Result, StepCall
+from factory_engine.ports import PendingJob, Result, StepCall
 from factory_engine.scrub import scrubbed
 
-_CONTROL = {"output", "outcome", "retry", "log", "commits"}
+_CONTROL = {"output", "outcome", "retry", "log", "commits", "pending"}
 
 
 def parse_stdout(stdout: str) -> Result | None:
@@ -29,7 +30,14 @@ def parse_stdout(stdout: str) -> Result | None:
     if not _CONTROL & set(obj):
         return Result(output=obj)
     out = obj.get("output")
+    pend = obj.get("pending")
+    job = (
+        PendingJob(str(pend["id"]), float(pend["deadline"]))
+        if isinstance(pend, dict) and "id" in pend and "deadline" in pend
+        else None
+    )
     return Result(
+        pending=job,
         output=out if isinstance(out, dict) else None,
         outcome=obj["outcome"] if isinstance(obj.get("outcome"), str) else None,
         retry=bool(obj.get("retry")),
@@ -43,7 +51,11 @@ def argv_for(ctx: RunContext, call: StepCall, kind: str) -> list[str] | str:
     if kind == "shell" and call.phase == "run":
         return ["bash", "-c", call.name]
     path = ctx.find(call.name) or (ctx.cwd / call.name if (ctx.cwd / call.name).is_file() else None)
-    return ["python3", str(path)] if path else f"script `{call.name}` not found in the step folders"
+    return (
+        [sys.executable, str(path)]
+        if path
+        else f"script `{call.name}` not found in the step folders"
+    )
 
 
 class CommandPort:

@@ -21,6 +21,7 @@ class StepCall:
     feedback: str | None = None  # the eval log of the failed iteration before
     correction: str | None = None  # the schema error: fix the output and answer again
     output: dict[str, Any] | None = None  # the run result, for the eval phase
+    cwd: str | None = None  # run in this checkout instead of the run's one (a task worktree)
 
 
 @dataclass
@@ -55,8 +56,13 @@ class ShellPort(Protocol):
     def run(self, call: StepCall) -> Result: ...
 
 
+class NativePort(Protocol):
+    def run(self, call: StepCall) -> Result: ...
+
+
 @dataclass
 class Ports:
     agent: AgentPort
     script: ScriptPort
     shell: ShellPort
+    native: NativePort | None = None  # steps that start agents themselves; None: the script port

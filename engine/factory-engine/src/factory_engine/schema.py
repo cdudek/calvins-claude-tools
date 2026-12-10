@@ -60,7 +60,7 @@ class InputSpec:
 
 @dataclass
 class RunSpec:
-    kind: str  # prompt | script | shell
+    kind: str  # prompt | script | shell | native
     target: str  # prompt file, script name or shell command
 
 
@@ -76,6 +76,7 @@ class StepDef:
     max_iterations: int = 1
     mandatory: bool = False  # an override may not remove or replace it (A1-8)
     proceed: str | None = None  # the outcome meaning "carry on"; default: the first outcome
+    code_digest: str = ""  # sha256 of the step folder's files, frozen at GO (A1-8)
 
     @property
     def proceed_outcome(self) -> str | None:

@@ -53,6 +53,7 @@ def build_profile(
     commands: list[str] | tuple[str, ...] = (),
     protected: list[str] | tuple[str, ...] = (),
     mount: Path | None = None,
+    deny_read: list[Path] | tuple[Path, ...] = (),
 ) -> dict[str, Any]:
     wt = abs_rule(worktree.resolve())
     builder = role in BUILDER_ROLES
@@ -70,7 +71,7 @@ def build_profile(
     if mount is not None and role == scenarios.VERIFIER:
         allow.append(f"Read({abs_rule(mount)}/**)")
     allow += [f"Bash({c})" for c in commands]
-    return {
+    profile: dict[str, Any] = {
         "permissions": {
             "defaultMode": "default",
             "disableBypassPermissionsMode": "disable",
@@ -91,6 +92,23 @@ def build_profile(
                 }
             ]
         },
+    }
+    if role != scenarios.VERIFIER and deny_read:
+        profile["sandbox"] = sandbox_wall(deny_read)
+        deny += [f"Read({abs_rule(d)}/**)" for d in deny_read]
+    return profile
+
+
+def sandbox_wall(paths: list[Path] | tuple[Path, ...]) -> dict[str, Any]:
+    """The filesystem wall: Claude Code's OS sandbox (Seatbelt, bubblewrap) denies a Bash child
+    every read under these paths. Checked against claude 2.1.332: `sandbox.filesystem.denyRead`
+    gave `Operation not permitted` to `cat`. The Read tool is not covered by it, so the same
+    paths are also `Read(...)` denies. Strict: no unsandboxed retry, no start without a sandbox."""
+    return {
+        "enabled": True,
+        "failIfUnavailable": True,
+        "allowUnsandboxedCommands": False,
+        "filesystem": {"denyRead": [str(p.resolve()) for p in paths]},
     }
 
 

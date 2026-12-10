@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -140,9 +141,9 @@ def parse_stepdef(name: str, data: dict[str, Any]) -> StepDef:
     run: RunSpec | None = None
     if (raw_run := data.get("run")) is not None:
         raw_run = _check_keys(raw_run, "`run`", name)
-        kinds = [k for k in ("prompt", "script", "shell") if k in raw_run]
+        kinds = [k for k in ("prompt", "script", "shell", "native") if k in raw_run]
         if len(kinds) != 1 or len(raw_run) != 1 or not isinstance(raw_run[kinds[0]], str):
-            raise SchemaError("`run` takes exactly one of prompt, script, shell", name)
+            raise SchemaError("`run` takes exactly one of prompt, script, shell, native", name)
         run = RunSpec(kinds[0], raw_run[kinds[0]])
     output = data.get("output")
     if output is not None:
@@ -162,12 +163,35 @@ def parse_stepdef(name: str, data: dict[str, Any]) -> StepDef:
     )
 
 
+def _folder_def(folder: Path) -> StepDef:
+    """`<dir>/<name>/step.yaml`: file names in `run`, `prepare` and `eval` are relative to the
+    folder, so they are stored as `<name>/<file>` (what the step directories are searched for)."""
+    name = folder.name
+    data = _load_yaml(folder / "step.yaml")
+    sd = parse_stepdef(name, data)
+    if sd.run:
+        sd.run = RunSpec(
+            sd.run.kind,
+            sd.run.target if sd.run.kind in ("shell", "native") else f"{name}/{sd.run.target}",
+        )
+    sd.prepare = f"{name}/{sd.prepare}" if sd.prepare else None
+    sd.eval = f"{name}/{sd.eval}" if sd.eval else None
+    h = hashlib.sha256()
+    for f in sorted(p for p in folder.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
+        h.update(f.relative_to(folder).as_posix().encode() + b"\0" + f.read_bytes() + b"\0")
+    sd.code_digest = h.hexdigest()
+    return sd
+
+
 def load_stepdefs(*dirs: Path) -> dict[str, StepDef]:
-    """Step definitions are `<dir>/<name>.yaml`; a later directory overrides an earlier one."""
+    """A step is `<dir>/<name>/step.yaml` with its prompt, script and eval beside it, or a flat
+    `<dir>/<name>.yaml` (stubs and tests). A later directory overrides an earlier one."""
     defs: dict[str, StepDef] = {}
     for d in dirs:
         for path in sorted(d.glob("*.yaml")):
             defs[path.stem] = parse_stepdef(path.stem, _load_yaml(path))
+        for path in sorted(d.glob("*/step.yaml")):
+            defs[path.parent.name] = _folder_def(path.parent)
     return defs
 
 
