@@ -1,0 +1,12 @@
+inputs:
+  milestone: { required: true }
+  legacy: { required: false }
+  commands: { required: false }
+outcomes: [passed, findings]
+run: { prompt: prompt.md }
+eval: eval.py
+output:
+  required: [verdict, checks]
+  properties:
+    verdict: { enum: [PASS, FAIL] }
+    checks: { type: array }

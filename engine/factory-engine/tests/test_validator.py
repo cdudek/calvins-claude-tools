@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from factory_engine.loader import SHIPPED
+from factory_engine.loader import SHIPPED, load_stepdefs
 from factory_engine.schema import InputSpec, StepDef
 from factory_engine.validator import validate_file, validate_flow
 from tests.conftest import flow_of, step_of
@@ -14,8 +14,10 @@ from tests.conftest import flow_of, step_of
 Doc = dict[str, Any]
 
 
-def test_shipped_flow_validates_clean(defs: dict[str, StepDef]) -> None:
-    assert validate_file(SHIPPED / "flows" / "milestone.yaml", defs) == []
+@pytest.mark.parametrize("name", ["milestone", "release", "change", "bench"])
+def test_every_shipped_flow_validates_clean(name: str) -> None:
+    real = load_stepdefs(SHIPPED / "steps")
+    assert validate_file(SHIPPED / "flows" / f"{name}.yaml", real) == []
 
 
 def _dup(d: Doc) -> None:
@@ -94,20 +96,22 @@ def test_problem_format(milestone_doc: Doc, defs: dict[str, StepDef]) -> None:
 
 
 def test_override_may_replace_a_step_but_not_remove_a_mandatory_one(
-    write,
-    defs: dict[str, StepDef],  # type: ignore[no-untyped-def]
+    write,  # type: ignore[no-untyped-def]
 ) -> None:
+    defs = load_stepdefs(SHIPPED / "steps")
     ok = write(
         "ok.yaml",
         "version: 1\nentry: ''\nextends: milestone\nsteps:\n"
-        "  - { id: ux, uses: ux-verifier, maxVisits: 5, onExhausted: open-item,\n"
-        "      skipUnless: plan.milestone.ui, next: { passed: ship, findings: repair } }\n",
+        "  - { id: ux, uses: ux-verifier, agent: ux-verifier, maxVisits: 5,\n"
+        "      onExhausted: open-item,\n"
+        "      skipUnless: plan.milestone.ui, with: { milestone: plan.milestone },\n"
+        "      next: { passed: ship, findings: fix-ux } }\n",
     )
     assert validate_file(ok, defs) == []
     bad = write(
         "bad.yaml",
         "version: 1\nentry: ''\nextends: milestone\nremove: [verify]\nsteps:\n"
-        "  - { id: gate, uses: gate-receipt, next: { passed: ship, failed: repair } }\n",
+        "  - { id: gate, uses: gate-receipt, next: { passed: ship, failed: fix-gate } }\n",
     )
     rules = {(p.id, p.rule) for p in validate_file(bad, defs)}
     assert ("verify", "mandatory-removed") in rules

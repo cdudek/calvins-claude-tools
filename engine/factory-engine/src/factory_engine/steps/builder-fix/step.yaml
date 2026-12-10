@@ -1,0 +1,9 @@
+# One fix visit. The budget is per task and kind, counted by the 1.x `attempt` ledger.
+inputs:
+  milestone: { required: true }
+  legacy: { required: true }
+  kind: { required: true }
+  log: { required: false }
+outcomes: [done, exhausted]
+run: { native: builder_fix }
+eval: eval.py

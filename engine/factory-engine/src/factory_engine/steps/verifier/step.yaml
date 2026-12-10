@@ -1,0 +1,19 @@
+# Fresh session, holdouts mounted for this visit only. The report is typed and checked
+# against the request that `prepare` builds from the repo (A1-6).
+inputs:
+  milestone: { required: true }
+  milestones: { required: false }
+  legacy: { required: true }
+  commands: { required: false }
+outcomes: [passed, bug, gap, unverified]
+mandatory: true
+run: { prompt: prompt.md }
+prepare: prepare.py
+eval: eval.py
+maxIterations: 2
+output:
+  required: [verdict, testedRevision, holdoutDigest, requirements]
+  properties:
+    verdict: { enum: [PASS, FAIL] }
+    testedRevision: { type: string }
+    requirements: { type: array }

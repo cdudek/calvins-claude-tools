@@ -9,10 +9,12 @@ plan: { securityRounds: 2, gapRounds: 1, milestone: { risky: true, ui: false } }
 outcomes:
   build: [done]
   suites: [failed, passed, passed]
-  repair: [done]
+  fix-suites: [done]
   security: [passed]
   gate: [passed]
-  verify: [passed]
+  verify:
+    - outcome: passed
+      output: { verdict: PASS, testedRevision: abc1234, holdoutDigest: none, requirements: [] }
   ship: [local]
 """
 
@@ -44,8 +46,8 @@ def test_graph_prints_mermaid(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["graph", "milestone"]) == 0
     out = capsys.readouterr().out
     assert out.startswith("flowchart TD")
-    assert "suites -->|failed| repair" in out
-    assert "gap_round -.->|exhausted| x_open_item" in out
+    assert "suites -->|failed| fix_suites" in out
+    assert "fix_gap -.->|exhausted| drop_failed" in out
 
 
 def test_walk_prints_the_visited_path(
@@ -56,7 +58,8 @@ def test_walk_prints_the_visited_path(
     assert main(["walk", "milestone", "--script", str(script)]) == 0
     out = capsys.readouterr().out
     assert out.strip() == (
-        "build > suites > repair > suites > security > gate > verify > ux(skipped) > ship -> done"
+        "build > suites > fix-suites > suites > security > gate > verify > ux(skipped) "
+        "> ship -> done"
     )
 
 

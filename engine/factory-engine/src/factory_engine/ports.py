@@ -39,6 +39,7 @@ class Result:
     session: str | None = None
     commits: list[str] = field(default_factory=list)
     pending: PendingJob | None = None  # a detached job is still running
+    items: list[dict[str, Any]] = field(default_factory=list)  # open items the step records
     model: str | None = None
     tokens: int | None = None
     cost: float | None = None

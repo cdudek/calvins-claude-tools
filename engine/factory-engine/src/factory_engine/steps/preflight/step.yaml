@@ -1,0 +1,5 @@
+# The plan's preflight commands (1.x `preflight`): credentials and tools the build needs.
+inputs: { legacy: { required: true } }
+outcomes: [passed, failed]
+run: { script: run.py }
+eval: eval.py

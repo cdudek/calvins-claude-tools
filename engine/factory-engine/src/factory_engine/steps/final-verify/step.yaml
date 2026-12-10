@@ -1,0 +1,19 @@
+# The verifier on the release candidate: every requirement, every holdout (A1-2, A1-6).
+inputs:
+  milestone: { required: true }
+  milestones: { required: true }
+  legacy: { required: true }
+  scope: { required: false }
+  commands: { required: false }
+outcomes: [passed, bug, gap, unverified]
+mandatory: true
+run: { prompt: ../verifier/prompt.md }
+prepare: prepare.py
+eval: eval.py
+maxIterations: 2
+output:
+  required: [verdict, testedRevision, holdoutDigest, requirements]
+  properties:
+    verdict: { enum: [PASS, FAIL] }
+    testedRevision: { type: string }
+    requirements: { type: array }

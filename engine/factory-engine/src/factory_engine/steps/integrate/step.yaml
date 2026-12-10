@@ -1,0 +1,6 @@
+# Compare-and-swap on the local integration ref. Checks the mandatory receipts itself (A1-8).
+inputs: { milestone: { required: true }, legacy: { required: true } }
+outcomes: [merged, moved, refused]
+mandatory: true
+run: { script: run.py }
+eval: eval.py

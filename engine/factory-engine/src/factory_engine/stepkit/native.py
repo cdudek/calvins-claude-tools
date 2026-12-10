@@ -1,0 +1,344 @@
+"""Native steps: the ones that start agents or whole flows themselves.
+
+They run in the engine's own process through `NativeRouter`, so every agent call goes through the
+agent port (profiles, holdout isolation, logs), never around it:
+
+* build-tasks: the fan-out. 2-3 builder visits at a time, each in its own task worktree.
+* builder-fix: one fix visit (per-task-and-kind budget from the 1.x `attempt` ledger).
+* security-review: two reviewers (claude and codex roles) in parallel on one candidate SHA.
+* run-flow: a flow of its own (a milestone per plan milestone, or the release) as a child run.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from factory_engine.context import RunContext
+from factory_engine.legacy import Legacy, LegacyPort
+from factory_engine.ports import AgentPort, Result, StepCall
+from factory_engine.record import RunRecord
+from factory_engine.scrub import scrubbed
+from factory_engine.stepkit.kit import Shell
+from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
+
+PARALLEL = 3  # builder visits at a time
+MAX_ROUNDS = 20
+TASK_TRIES = 4  # 1.x allows 3 retries of a builder pass
+KIND_MAP = {  # flow kind -> 1.x attempt kind (its budgets: builder 3, ux 3, security 3, gap 5)
+    "builder": "builder", "suites": "builder", "gate": "builder", "bug": "builder",
+    "tests": "builder", "security": "security", "ux": "ux", "gap": "gap",
+    "conflict": "conflict", "release_fix": "release_fix", "standards": "builder",
+}  # fmt: skip
+Subflow = Callable[[str, dict[str, Any], str, Path | None], RunRecord]
+
+
+@dataclass
+class NativeEnv:
+    ctx: RunContext
+    agent: AgentPort
+    plan: dict[str, Any]
+    shell: Shell
+    subflow: Subflow | None = None
+    make_legacy: Callable[[dict[str, Any], Path], LegacyPort] | None = None
+
+    def legacy(self, call: StepCall) -> LegacyPort:
+        cwd = Path(call.cwd) if call.cwd else self.ctx.cwd
+        info = dict(call.inputs.get("legacy") or self.plan.get("legacy") or {})
+        if self.make_legacy:
+            return self.make_legacy(info, cwd)
+        with scrubbed(self.ctx.base_env, cwd) as env:
+            leg = Legacy.from_inputs(info, self.ctx.repo)
+            leg.env = dict(env)  # the scrubbed environment outlives the block as a copy
+            return leg
+
+
+class NativeRouter:
+    def __init__(self, env: NativeEnv) -> None:
+        self.env = env
+
+    def run(self, call: StepCall) -> Result:
+        fn = NATIVE.get(call.name)
+        if fn is None:
+            return Result(log=f"no native step `{call.name}`")
+        return fn(call, self.env)
+
+
+def cwd_of(call: StepCall, env: NativeEnv) -> Path:
+    return Path(call.cwd) if call.cwd else env.ctx.cwd
+
+
+def _agent_call(
+    call: StepCall, prompt: str, inputs: dict[str, Any], role: str, cwd: Path | None
+) -> StepCall:
+    return StepCall(
+        call.step,
+        "run",
+        prompt,
+        call.visit,
+        call.iteration,
+        inputs,
+        role=role,
+        cwd=str(cwd) if cwd else None,
+    )
+
+
+# ---- build-tasks ----
+
+
+def build_tasks(call: StepCall, env: NativeEnv) -> Result:
+    m = dict(call.inputs["milestone"])
+    ms, cwd, leg = m["id"], cwd_of(call, env), env.legacy(call)
+    plan_tasks = {t["id"]: t for t in m.get("tasks", [])}
+    tries: dict[str, int] = {}
+    leg.run("target", milestone=ms, cwd=cwd)
+    rounds = 0
+    for rounds in range(1, MAX_ROUNDS + 1):  # noqa: B007
+        r = leg.run("runnable", "--scope", ms, cwd=cwd)
+        go = [t for t in _runnable(r.text, ms) if tries.get(t, 0) < TASK_TRIES]
+        if not go:
+            break
+        batch = go[:PARALLEL]
+        for t in batch:
+            tries[t] = tries.get(t, 0) + 1
+        with ThreadPoolExecutor(len(batch)) as ex:
+            list(
+                ex.map(
+                    lambda t: _task_visit(call, env, leg, m, plan_tasks.get(t, {"id": t}), cwd),
+                    batch,
+                )
+            )
+    recs = leg.records()
+    tasks = {t: outcome(recs, ms, t) or "open" for t in plan_tasks}
+    kept = [t for t, o in tasks.items() if o in KEPT]
+    done = bool(tasks) and all(o in SETTLED for o in tasks.values()) and bool(kept)
+    status = "done" if done else "partial" if kept else "none"
+    return Result(
+        output={"status": status, "tasks": tasks, "rounds": rounds}, log=f"{status}: {tasks}"
+    )
+
+
+def _runnable(text: str, ms: str) -> list[str]:
+    found = (re.match(r"RUNNABLE (\S+) (\S+)$", ln) for ln in text.splitlines())
+    return [g.group(2) for g in found if g and g.group(1) == ms]
+
+
+def _task_visit(
+    call: StepCall,
+    env: NativeEnv,
+    leg: LegacyPort,
+    m: dict[str, Any],
+    task: dict[str, Any],
+    cwd: Path,
+) -> str:
+    started = leg.run("start", task["id"], milestone=m["id"], cwd=cwd)
+    line = started.line("START OK")
+    if started.code != 0 or not line:
+        return "start-failed"
+    wt = Path(line.split()[3])
+    brief = {"milestone": m, "task": task, "worktree": str(wt)}
+    env.agent.run(_agent_call(call, "build-tasks/prompt.md", brief, "builder", wt))
+    fin = leg.run("finish", task["id"], milestone=m["id"], cwd=cwd)
+    return "accepted" if fin.code == 0 else "pending" if fin.code == 3 else "failed"
+
+
+def build_eval_outcome(output: dict[str, Any] | None) -> str:
+    return str((output or {}).get("status", "none"))
+
+
+# ---- builder-fix ----
+
+
+def builder_fix(call: StepCall, env: NativeEnv) -> Result:
+    ins = call.inputs
+    m = dict(ins["milestone"])
+    ms, cwd, leg = m["id"], cwd_of(call, env), env.legacy(call)
+    kind = str(ins.get("kind", "builder"))
+    log = ins.get("log")
+    what = (log if isinstance(log, str) else str(log))[:200]
+    spent = leg.run("attempt", KIND_MAP.get(kind, "builder"), "--what", what, milestone=ms, cwd=cwd)
+    n = int((re.search(r"failure (\d+)", spent.text) or [0, 1])[1])
+    if spent.code != 0:
+        return Result(output={"status": "exhausted", "kind": kind, "attempt": n}, log=spent.tail(3))
+    task = f"{ms}-repair{n}" if kind == "conflict" else f"{ms}-gap{n}"
+    if kind != "conflict":
+        files = sorted({f for t in m.get("tasks", []) for f in t.get("files", [])})
+        _commit_gap_line(env, cwd, leg, ms, n, files)
+    started = leg.run("start", task, milestone=ms, cwd=cwd)
+    line = started.line("START OK")
+    if started.code != 0 or not line:
+        return Result(output={"status": "failed", "kind": kind, "attempt": n}, log=started.tail(5))
+    wt = Path(line.split()[3])
+    brief = {"milestone": m, "task": task, "kind": kind, "log": log, "worktree": str(wt)}
+    env.agent.run(_agent_call(call, "builder-fix/prompt.md", brief, "builder", wt))
+    fin = leg.run("finish", task, milestone=ms, cwd=cwd)
+    return Result(
+        output={
+            "status": "done" if fin.code == 0 else "failed",
+            "kind": kind,
+            "attempt": n,
+            "task": task,
+        },
+        log=fin.tail(5),
+    )
+
+
+def _commit_gap_line(
+    env: NativeEnv, cwd: Path, leg: LegacyPort, ms: str, n: int, files: list[str]
+) -> None:
+    """1.x derives a gap task from a `GAP-FIX` line in the plan's progress log; the line is the
+    record that this round is inside the approved requirements (`mayTouch`)."""
+    info = dict(env.plan.get("legacy") or {})
+    plan_path = cwd / str(info.get("planPath", "plan.md"))
+    if not plan_path.is_file():
+        return
+    with plan_path.open("a") as f:
+        f.write(f"\nGAP-FIX {ms} round={n} files={','.join(files)} tests=\n")
+    env.shell.run(["git", "add", "--", str(plan_path)], cwd)
+    env.shell.run(
+        [
+            "git",
+            "-c",
+            "user.name=factory",
+            "-c",
+            "user.email=factory@localhost",
+            "commit",
+            "-q",
+            "-m",
+            f"factory: GAP-FIX {ms} round {n}",
+        ],
+        cwd,
+    )
+
+
+# ---- security-review (A1-1) ----
+
+REVIEWERS = ("security-claude", "security-codex")
+
+
+def security_review(call: StepCall, env: NativeEnv) -> Result:
+    cwd = cwd_of(call, env)
+
+    def head() -> str:
+        return env.shell.run(["git", "rev-parse", "HEAD"], cwd)[1].strip()
+
+    sha = head()
+
+    def one(role: str) -> dict[str, Any]:
+        brief = {**call.inputs, "candidate": sha, "reviewer": role}
+        res = env.agent.run(_agent_call(call, "security-review/prompt.md", brief, role, cwd))
+        if res.output is None and role != REVIEWERS[0]:  # codex absent or failed: a fresh claude
+            res = env.agent.run(
+                _agent_call(call, "security-review/prompt.md", brief, REVIEWERS[0], cwd)
+            )
+        out = res.output or {}
+        return {
+            "reviewer": role,
+            "verdict": out.get("verdict") if out.get("verdict") in ("PASS", "FAIL") else "FAIL",
+            "sha": out.get("sha"),
+            "rule": out.get("rule") or ("review-incomplete" if res.output is None else "-"),
+            "findings": out.get("findings", []),
+        }
+
+    with ThreadPoolExecutor(2) as ex:
+        reviews = list(ex.map(one, REVIEWERS))
+    if head() != sha:  # the tree moved under the reviewers: neither review counts
+        reviews = [{**r, "sha": None} for r in reviews]
+    return Result(output={"sha": sha, "reviews": reviews}, log=f"reviewed {sha}")
+
+
+# ---- run-flow ----
+
+
+def deps_of(milestones: list[dict[str, Any]]) -> dict[str, set[str]]:
+    """Milestone dependencies: explicit `needs`, plus the milestones that own a task another
+    milestone's task needs."""
+    owner = {t["id"]: m["id"] for m in milestones for t in m.get("tasks", [])}
+    deps: dict[str, set[str]] = {}
+    for m in milestones:
+        d = {x for x in m.get("needs", [])}
+        d |= {owner[n] for t in m.get("tasks", []) for n in t.get("needs", []) if n in owner}
+        deps[m["id"]] = d - {m["id"]}
+    return deps
+
+
+def ensure_worktree(env: NativeEnv, slug: str, name: str, ref: str) -> Path:
+    path = env.ctx.repo / ".worktrees" / f"{slug}-{name}"
+    if not path.exists():
+        env.shell.run(
+            [
+                "git",
+                "worktree",
+                "add",
+                "-b",
+                f"milestone/{slug}-{name}" if name != "release" else f"release/{slug}",
+                str(path),
+                ref,
+            ],
+            env.ctx.repo,
+        )
+    return path
+
+
+def run_flow(call: StepCall, env: NativeEnv) -> Result:
+    if env.subflow is None:
+        return Result(log="no sub-flow runner")
+    flow = str(call.inputs["flow"])
+    plan = dict(env.plan)
+    slug = str((plan.get("legacy") or {}).get("slug", "change"))
+    ship = dict(plan.get("shipping") or {})
+    base = str(ship.get("integration") or ship.get("base") or "main")
+    milestones = list(plan.get("milestones") or [])
+    if flow != "milestone":
+        last = milestones[-1] if milestones else {}
+        ref = (
+            f"refs/factory/{slug}/integration"
+            if ship.get("integration")
+            else f"milestone/{slug}-{last.get('id')}"
+        )
+        wt = ensure_worktree(env, slug, "release", ref)
+        rec = env.subflow(flow, {**plan, "milestone": last}, "release", wt)
+        status = {"done": "done", "park": "parked", "blocked": "blocked"}.get(rec.status, "blocked")
+        return Result(output={"runs": {"release": rec.status}}, outcome=status, log=rec.reason)
+    deps = deps_of(milestones)
+    finished: dict[str, str] = {}
+    running: dict[Any, str] = {}
+    pending = {m["id"]: m for m in milestones}
+    with ThreadPoolExecutor(max(1, len(milestones))) as ex:
+        while pending or running:
+            for mid in [
+                i for i in pending if deps[i] <= {k for k, v in finished.items() if v == "done"}
+            ]:
+                m = pending.pop(mid)
+                wt = ensure_worktree(env, slug, mid, base)
+                running[ex.submit(env.subflow, "milestone", {**plan, "milestone": m}, mid, wt)] = (
+                    mid
+                )
+            blocked = [
+                i
+                for i in pending
+                if any(finished.get(d) in ("park", "blocked", "skipped") for d in deps[i])
+            ]
+            for i in blocked:
+                finished[i] = "skipped"
+                pending.pop(i)
+            if not running:
+                break
+            fin, _ = wait(running, return_when=FIRST_COMPLETED)
+            for fut in fin:
+                finished[running.pop(fut)] = fut.result().status
+    done = [k for k, v in finished.items() if v == "done"]
+    status = "done" if len(done) == len(milestones) else "partial" if done else "none"
+    return Result(output={"runs": finished}, outcome=status, log=str(finished))
+
+
+NATIVE: dict[str, Callable[[StepCall, NativeEnv], Result]] = {
+    "build_tasks": build_tasks,
+    "builder_fix": builder_fix,
+    "security_review": security_review,
+    "run_flow": run_flow,
+}

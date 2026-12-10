@@ -1,0 +1,131 @@
+"""delta-apply: the approved delta reaches specs/ once, only on fresh full coverage (A1-6).
+
+Fresh full coverage means a verifier PASS for every requirement of the plan (a requirement whose
+work was all dropped is excused) at the current candidate's code SHA and holdout digest. The
+entries come from the kept 1.x parser (`spec-patch.py`), and the result is checked by its `check`,
+the same function `integrate` uses, so a patch that goes beyond the delta is undone.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import re
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+from factory_engine.stepkit import receipts
+from factory_engine.stepkit.kit import Kit, inputs, result
+from factory_engine.stepkit.simple import status_eval
+
+LINE = r"^\s*-\s*{id}\s*:.*$"
+
+
+def load_spec_patch(scripts: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        "factory_spec_patch", Path(scripts) / "spec-patch.py"
+    )
+    if spec is None or spec.loader is None:
+        raise FileNotFoundError(f"no spec-patch.py in {scripts}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def apply_entries(text: str, entries: list[Any], slug: str) -> tuple[str, list[str]]:
+    """The spec text after the entries, and the ids that could not be placed."""
+    missing: list[str] = []
+    for section, rid, prior, new, _dest in entries:
+        rx = re.compile(LINE.format(id=re.escape(rid)), re.M)
+        if section == "ADDED":
+            text = (
+                text.rstrip("\n") + f"\n- {rid}: {new}\n" if text else f"# Spec\n\n- {rid}: {new}\n"
+            )
+            continue
+        m = rx.search(text)
+        if not m or (prior is not None and prior not in m.group(0)):
+            missing.append(rid)
+            continue
+        replacement = f"- {rid}: {new}" if section == "MODIFIED" else f"- {rid}: removed by {slug}"
+        text = text[: m.start()] + replacement + text[m.end() :]
+    return text, missing
+
+
+def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    ins = inputs(doc)
+    leg = ins["legacy"]
+    milestones = list(ins.get("milestones") or [])
+    recs = kit.legacy.records()
+    code = kit.legacy.code_sha("HEAD", kit.cwd) or ""
+    holdout = kit.legacy.holdout_digest()
+    excused = {
+        r
+        for m in milestones
+        for r in m.get("covers", [])
+        if r not in receipts.kept_requirements(recs, m)
+    }
+    gaps = [
+        r
+        for r in ins.get("requirements") or []
+        if r not in excused and not receipts.verified(recs, r, code, holdout)
+    ]
+    if gaps:
+        return result(
+            output={"status": "withheld", "undelivered": gaps},
+            log=f"no fresh verifier PASS at code {code} for {', '.join(gaps)}",
+        )
+    delta_ref = f"{leg['approved']}:changes/{leg['slug']}/delta.md"
+    rc, delta = kit.shell.run(["git", "show", delta_ref], kit.cwd)
+    if rc != 0:
+        return result(output={"status": "conflict", "why": "no delta"}, log=delta[-300:])
+    sp = load_spec_patch(leg["scripts"])
+    entries = sp.entries(delta)
+    by_file: dict[str, list[Any]] = {}
+    for e in entries:
+        by_file.setdefault(e[4] or "", []).append(e)
+    if "" in by_file:
+        return result(output={"status": "conflict", "why": "an entry under no specs/ file"})
+    files = []
+    for path, ents in by_file.items():
+        target = kit.cwd / path
+        old = target.read_text() if target.is_file() else ""
+        new, missing = apply_entries(old, ents, leg["slug"])
+        if missing:
+            return result(
+                output={
+                    "status": "conflict",
+                    "why": f"prior text of {', '.join(missing)} differs in {path}",
+                }
+            )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(new)
+        files.append(path)
+    if files:
+        kit.shell.run(["git", "add", "--", *files], kit.cwd)
+        kit.shell.run(
+            [
+                "git",
+                "-c",
+                "user.name=factory",
+                "-c",
+                "user.email=factory@localhost",
+                "commit",
+                "-q",
+                "-m",
+                f"factory: apply the delta of {leg['slug']} to specs/",
+            ],
+            kit.cwd,
+        )
+        bad = [p for p in files if not sp.check(str(kit.cwd), leg["approved"], delta_ref, p)]
+        if bad:
+            kit.shell.run(["git", "reset", "-q", "--hard", "HEAD~1"], kit.cwd)
+            return result(
+                output={"status": "conflict", "why": f"the patch goes beyond the delta: {bad}"}
+            )
+    return result(
+        output={"status": "applied", "files": files}, log=f"applied to {', '.join(files)}"
+    )
+
+
+def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    return status_eval(doc, ("applied", "withheld", "conflict"), "conflict")

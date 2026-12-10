@@ -1,0 +1,8 @@
+# The delta reaches specs/ once, on fresh full coverage (A1-6).
+inputs:
+  legacy: { required: true }
+  milestones: { required: true }
+  requirements: { required: true }
+outcomes: [applied, withheld, conflict]
+run: { script: run.py }
+eval: eval.py

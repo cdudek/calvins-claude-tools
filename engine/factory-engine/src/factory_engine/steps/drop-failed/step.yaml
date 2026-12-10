@@ -1,0 +1,6 @@
+# Budget spent (A1-5): revert the failed requirement's tasks and their dependents. The rest is
+# verified again and ships; the requirement stays an open item.
+inputs: { milestone: { required: true }, legacy: { required: true } }
+outcomes: [dropped, none]
+run: { script: run.py }
+eval: eval.py

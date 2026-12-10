@@ -1,51 +1,113 @@
-# The key is `next`, never a bare `on`: YAML 1.1 reads `on` as true and the loader rejects it.
+# One milestone, from build to ship. The key is `next`, never a bare `on`: YAML 1.1 reads `on` as
+# true and the loader rejects it. `&ms` / `*ms` are YAML anchors for the inputs every step shares.
+#
+# Budgets, so the flow cannot cycle:
+# * a failing suite, gate or security round goes to a fix step; the fix step's per-task-and-kind
+#   budget (the 1.x `attempt` ledger) ends in `exhausted`;
+# * a verifier gap gets `plan.gapRounds` visits of fix-gap; then, and for an exhausted bug fix,
+#   `drop-failed` reverts that requirement's tasks and their dependents and records the
+#   requirement item (A1-5). The rest is verified again at the new SHA and ships. The dropped
+#   requirement is no longer asked of the verifier, so verify is never re-entered for it;
+# * drop-failed itself has a visit cap, and parks when there is nothing left to drop.
 version: 1
 entry: build
 steps:
   - id: build
     uses: build-tasks          # fans out tasks 2-3 at a time; per-task outcomes in the run record
+    with: &ms { legacy: plan.legacy, milestone: plan.milestone }
     next: { done: suites, partial: suites, none: park }
   - id: suites
     uses: gate-suites          # candidate vs base, detached job, checkpointed
-    next: { passed: security, failed: repair, pending: suites }
-  - id: repair
+    with: *ms
+    next: { passed: security, failed: fix-suites, pending: suites }
+  - id: fix-suites
     uses: builder-fix
     agent: builder
-    with: { log: steps.suites.log }
-    budget: per-task-and-kind  # 1.x attempt kinds
-    onExhausted: drop-task     # drop the task and its dependents, keep the rest
-    next: { done: suites }
+    with: { <<: *ms, kind: suites, log: steps.suites.log }
+    next: { done: suites, exhausted: park }
   - id: security
     uses: security-review      # Claude and Codex in parallel, same candidate SHA
     skipUnless: plan.milestone.risky or plan.milestone.guards
     maxVisits: plan.securityRounds
-    onExhausted: open-item
-    next: { passed: gate, findings: repair }
+    onExhausted: park
+    with: *ms
+    next: { passed: gate, findings: fix-security }
+  - id: fix-security
+    uses: builder-fix
+    agent: builder
+    with: { <<: *ms, kind: security, log: steps.security.log }
+    next: { done: suites, exhausted: park }
   - id: gate
     uses: gate-receipt         # needs suites + integrity + security on this SHA
-    next: { passed: verify, failed: repair }
+    with: { <<: *ms, suites: steps.suites.output, security: steps.security.output }
+    next: { passed: verify, failed: fix-gate, pending: gate }
+  - id: fix-gate
+    uses: builder-fix
+    agent: builder
+    with: { <<: *ms, kind: gate, log: steps.gate.log }
+    next: { done: suites, exhausted: park }
   - id: verify
     uses: verifier
     agent: verifier            # fresh session, holdouts mounted only here
-    next: { passed: ux, bug: repair, gap: gap-round, unverified: open-item }
-  - id: gap-round
+    with: { <<: *ms, milestones: plan.milestones }
+    next: { passed: ux, bug: fix-bug, gap: fix-gap, unverified: open-item }
+  - id: fix-bug
+    uses: builder-fix
+    agent: builder
+    with: { <<: *ms, kind: bug, log: steps.verify.log }
+    next: { done: suites, exhausted: drop-failed }
+  - id: fix-gap
     uses: builder-fix
     agent: builder
     maxVisits: plan.gapRounds
-    onExhausted: open-item
-    next: { done: suites }
+    onExhausted: drop-failed
+    with: { <<: *ms, kind: gap, log: steps.verify.log }
+    next: { done: suites, exhausted: drop-failed }
+  - id: drop-failed
+    uses: drop-failed
+    maxVisits: 8
+    onExhausted: park
+    with: *ms
+    next: { dropped: suites, none: park }
   - id: ux
     uses: ux-verifier
+    agent: ux-verifier
     skipUnless: plan.milestone.ui
-    maxVisits: 3
+    maxVisits: 6
     onExhausted: open-item
-    next: { passed: ship, findings: repair }
+    with: { <<: *ms, commands: plan.uxCommands }
+    next: { passed: ship, findings: fix-ux }
+  - id: fix-ux
+    uses: builder-fix
+    agent: builder
+    with: { <<: *ms, kind: ux, log: steps.ux.log }
+    next: { done: suites, exhausted: park }
   - id: ship
     uses: ship-policy          # routes by the approved shipping policy (A1-3)
-    next: { integrate: integrate, handoff: done, hold: done, local: done }
+    with: { shipping: plan.shipping, milestone: plan.milestone, milestones: plan.milestones }
+    next: { integrate: integrate, handoff: handoff, hold: done, local: done }
   - id: integrate
-    uses: integrate
-    next: { merged: done, moved: refresh }
+    uses: integrate            # refuses without the mandatory receipts, whatever this flow says
+    with: *ms
+    next: { merged: done, moved: refresh, refused: park }
   - id: refresh
-    uses: refresh-from-tip     # merge the new tip, conflict repair, then fresh receipts
-    next: { clean: suites, conflict: repair }
+    uses: refresh-from-tip     # merge the new tip, conflict repair, then fresh receipts (A1-4)
+    with: *ms
+    next: { clean: suites, conflict: fix-conflict }
+  - id: fix-conflict
+    uses: builder-fix
+    agent: builder
+    with: { <<: *ms, kind: conflict, log: steps.refresh.log }
+    next: { done: suites, exhausted: park }
+  - id: handoff
+    uses: release-pr           # a milestone PR into base for the owner (no integration branch)
+    maxVisits: 40
+    onExhausted: park
+    with:
+      legacy: plan.legacy
+      shipping: plan.shipping
+      milestones: plan.milestones
+      requirements: plan.requirements
+      milestone: plan.milestone
+      scope: milestone
+    next: { handoff: done, held: done, waiting: handoff, ci-red: park, refused: park }

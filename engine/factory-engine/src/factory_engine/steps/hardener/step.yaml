@@ -1,0 +1,13 @@
+# Mutation testing on the changed files of the release candidate (references/hardener.md).
+inputs:
+  milestone: { required: true }
+  legacy: { required: true }
+  commands: { required: false }
+outcomes: [clean, survivors]
+run: { prompt: prompt.md }
+eval: eval.py
+output:
+  required: [ran]
+  properties:
+    ran: { type: boolean }
+    survivors: { type: integer }

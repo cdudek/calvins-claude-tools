@@ -8,12 +8,12 @@ import pytest
 from factory_engine.events import EventLog
 from factory_engine.executor import Executor, walk
 from factory_engine.fakes import ScriptedPorts
-from factory_engine.loader import SHIPPED, load_flow
+from factory_engine.loader import load_flow
 from factory_engine.ports import Result, StepCall
 from factory_engine.record import RunRecord
 from factory_engine.schema import RunSpec, StepDef
 from factory_engine.store import MemoryStore
-from tests.conftest import flow_of
+from tests.conftest import M1, flow_of
 
 PLAN: dict[str, Any] = {
     "securityRounds": 2,
@@ -31,7 +31,7 @@ def plan(**milestone: bool) -> dict[str, Any]:
 def milestone_walk(
     defs: dict[str, StepDef], script: dict[str, list[Any]], p: dict[str, Any] | None = None
 ) -> tuple[RunRecord, list[str], ScriptedPorts]:
-    flow = load_flow(SHIPPED / "flows" / "milestone.yaml")
+    flow = load_flow(M1 / "flows" / "milestone.yaml")
     ports = ScriptedPorts(script)
     rec, path = walk(flow, defs, ports.ports, p or plan())
     return rec, path, ports
@@ -178,7 +178,7 @@ def test_loop_guard_does_not_trip_on_a_live_pending_job(defs: dict[str, StepDef]
         "suites": [{"outcome": "pending", "pending": job}] * 6 + ["passed"],
         "gate": ["passed"], "verify": ["passed"], "ship": ["local"],
     }  # fmt: skip
-    flow = load_flow(SHIPPED / "flows" / "milestone.yaml")
+    flow = load_flow(M1 / "flows" / "milestone.yaml")
     ports = ScriptedPorts(script)
     ex = Executor(flow, defs, MemoryStore(), ports.ports, clock=lambda: 1000.0)
     ex.start(plan())
@@ -190,7 +190,7 @@ def test_loop_guard_does_not_trip_on_a_live_pending_job(defs: dict[str, StepDef]
 def test_an_expired_pending_job_no_longer_exempts_the_guard(defs: dict[str, StepDef]) -> None:
     job = {"id": "job-1", "deadline": 500.0}
     script = {"build": ["done"], "suites": [{"outcome": "pending", "pending": job}] * 6}
-    flow = load_flow(SHIPPED / "flows" / "milestone.yaml")
+    flow = load_flow(M1 / "flows" / "milestone.yaml")
     ex = Executor(flow, defs, MemoryStore(), ScriptedPorts(script).ports, clock=lambda: 1000.0)
     ex.start(plan())
     rec = ex.run()
@@ -206,7 +206,7 @@ def with_evals(defs: dict[str, StepDef]) -> dict[str, StepDef]:
 def blocked_at_suites(
     defs: dict[str, StepDef], ports: ScriptedPorts
 ) -> tuple[Executor, MemoryStore]:
-    flow = load_flow(SHIPPED / "flows" / "milestone.yaml")
+    flow = load_flow(M1 / "flows" / "milestone.yaml")
     store = MemoryStore()
     ex = Executor(flow, defs, store, ports.ports)
     ex.start(plan())
@@ -365,7 +365,7 @@ def test_prepare_may_skip_the_agent() -> None:
 
 
 def test_the_flow_and_steps_are_frozen_at_go(defs: dict[str, StepDef]) -> None:
-    flow = load_flow(SHIPPED / "flows" / "milestone.yaml")
+    flow = load_flow(M1 / "flows" / "milestone.yaml")
     store = MemoryStore()
     Executor(flow, defs, store, ScriptedPorts({}).ports).start(plan())
     weaker = copy.deepcopy(defs)
@@ -387,7 +387,7 @@ def test_events_record_spans_with_usage_and_nothing_controls_the_run(
         "build": [{"outcome": "done", "model": "m1", "tokens": 10, "cost": 0.5}],
         "suites": ["passed"], "gate": ["passed"], "verify": ["passed"], "ship": ["local"],
     }  # fmt: skip
-    flow = load_flow(SHIPPED / "flows" / "milestone.yaml")
+    flow = load_flow(M1 / "flows" / "milestone.yaml")
     events = EventLog()
     ex = Executor(flow, defs, MemoryStore(), ScriptedPorts(script).ports, events)
     ex.start(plan())
@@ -401,7 +401,7 @@ def test_events_record_spans_with_usage_and_nothing_controls_the_run(
 def test_pending_job_is_recorded_in_the_run_record(defs: dict[str, StepDef]) -> None:
     job = {"id": "j", "deadline": 9e12}
     script = {"build": ["done"], "suites": [{"outcome": "pending", "pending": job}]}
-    flow = load_flow(SHIPPED / "flows" / "milestone.yaml")
+    flow = load_flow(M1 / "flows" / "milestone.yaml")
     ex = Executor(flow, defs, MemoryStore(), ScriptedPorts(script).ports)
     ex.start(plan())
     with pytest.raises(LookupError):  # the script ran out: the poll ran again, as it should

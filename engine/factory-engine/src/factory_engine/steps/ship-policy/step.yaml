@@ -1,0 +1,8 @@
+# Reads the approved plan and picks the route before any push (A1-3).
+inputs:
+  shipping: { required: true }
+  milestone: { required: true }
+  milestones: { required: false }
+outcomes: [integrate, handoff, hold, local]
+run: { script: run.py }
+eval: eval.py

@@ -7,18 +7,20 @@ from typing import Any
 import pytest
 import yaml
 
-from factory_engine.loader import SHIPPED, load_stepdefs, parse_flow
+from factory_engine.loader import load_stepdefs, parse_flow
 from factory_engine.schema import Flow, StepDef
+
+M1 = Path(__file__).parent / "fixtures" / "m1"  # the M1 stub flow and steps the executor tests walk
 
 
 @pytest.fixture
 def defs() -> dict[str, StepDef]:
-    return load_stepdefs(SHIPPED / "steps")
+    return load_stepdefs(M1 / "steps")
 
 
 @pytest.fixture
 def milestone_doc() -> dict[str, Any]:
-    return copy.deepcopy(yaml.safe_load((SHIPPED / "flows" / "milestone.yaml").read_text()))
+    return copy.deepcopy(yaml.safe_load((M1 / "flows" / "milestone.yaml").read_text()))
 
 
 def flow_of(doc: dict[str, Any]) -> Flow:

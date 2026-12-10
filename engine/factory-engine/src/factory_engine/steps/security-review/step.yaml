@@ -1,0 +1,7 @@
+# Claude and Codex review in parallel on the same candidate SHA (A1-1).
+inputs: { milestone: { required: true }, legacy: { required: true } }
+outcomes: [passed, findings]
+mandatory: true
+run: { native: security_review }
+eval: eval.py
+maxIterations: 2

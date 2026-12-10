@@ -17,7 +17,7 @@ from factory_engine.context import RunContext
 from factory_engine.ports import PendingJob, Result, StepCall
 from factory_engine.scrub import scrubbed
 
-_CONTROL = {"output", "outcome", "retry", "log", "commits", "pending"}
+_CONTROL = {"output", "outcome", "retry", "log", "commits", "pending", "items"}
 
 
 def parse_stdout(stdout: str) -> Result | None:
@@ -36,7 +36,9 @@ def parse_stdout(stdout: str) -> Result | None:
         if isinstance(pend, dict) and "id" in pend and "deadline" in pend
         else None
     )
+    items = obj.get("items")
     return Result(
+        items=[i for i in items if isinstance(i, dict)] if isinstance(items, list) else [],
         pending=job,
         output=out if isinstance(out, dict) else None,
         outcome=obj["outcome"] if isinstance(obj.get("outcome"), str) else None,

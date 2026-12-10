@@ -1,0 +1,124 @@
+# The release candidate: the stations run once, in the 1.x order (A1-2). Hardener, survivors back
+# to a builder once, mutation testing again, gate, verify every holdout, standards (a fix needs
+# fresh evidence: it goes back through the suites), score, delta, then ship. `plan.milestone` is
+# the last milestone: its id keys the receipts.
+version: 1
+entry: harden
+steps:
+  - id: harden
+    uses: hardener
+    agent: hardener
+    maxVisits: 2
+    onExhausted: suites        # round 2 is recorded and never blocks
+    with: { legacy: plan.legacy, milestone: plan.milestone, commands: plan.hardenerCommands }
+    next: { clean: suites, survivors: fix-survivors }
+  - id: fix-survivors
+    uses: builder-fix
+    agent: builder
+    maxVisits: 1
+    onExhausted: suites
+    with: { legacy: plan.legacy, milestone: plan.milestone, kind: tests, log: steps.harden.output }
+    next: { done: harden, exhausted: suites }
+  - id: suites
+    uses: gate-suites
+    with: { legacy: plan.legacy, milestone: plan.milestone }
+    next: { passed: security, failed: fix-suites, pending: suites }
+  - id: fix-suites
+    uses: builder-fix
+    agent: builder
+    with: { legacy: plan.legacy, milestone: plan.milestone, kind: suites, log: steps.suites.log }
+    next: { done: suites, exhausted: park }
+  - id: security
+    uses: security-review
+    skipUnless: plan.milestone.risky or plan.milestone.guards
+    maxVisits: plan.securityRounds
+    onExhausted: park
+    with: { legacy: plan.legacy, milestone: plan.milestone }
+    next: { passed: gate, findings: fix-security }
+  - id: fix-security
+    uses: builder-fix
+    agent: builder
+    with: { legacy: plan.legacy, milestone: plan.milestone, kind: security, log: steps.security.log }
+    next: { done: suites, exhausted: park }
+  - id: gate
+    uses: gate-receipt
+    with:
+      legacy: plan.legacy
+      milestone: plan.milestone
+      suites: steps.suites.output
+      security: steps.security.output
+    next: { passed: final-verify, failed: fix-gate, pending: gate }
+  - id: fix-gate
+    uses: builder-fix
+    agent: builder
+    with: { legacy: plan.legacy, milestone: plan.milestone, kind: gate, log: steps.gate.log }
+    next: { done: suites, exhausted: park }
+  - id: final-verify
+    uses: final-verify         # every requirement, every holdout, the release candidate
+    agent: verifier
+    with:
+      legacy: plan.legacy
+      milestone: plan.milestone
+      milestones: plan.milestones
+      scope: final
+    next: { passed: standards, bug: fix-bug, gap: fix-gap, unverified: open-item }
+  - id: fix-bug
+    uses: builder-fix
+    agent: builder
+    maxVisits: 2
+    onExhausted: park
+    with: { legacy: plan.legacy, milestone: plan.milestone, kind: bug, log: steps.final-verify.log }
+    next: { done: suites, exhausted: park }
+  - id: fix-gap
+    uses: builder-fix
+    agent: builder
+    maxVisits: plan.gapRounds
+    onExhausted: park
+    with: { legacy: plan.legacy, milestone: plan.milestone, kind: gap, log: steps.final-verify.log }
+    next: { done: suites, exhausted: park }
+  - id: standards
+    uses: standards-review     # separate report, never merged with the verifier's
+    agent: standards-reviewer
+    maxVisits: 2
+    onExhausted: open-item     # the second report's findings go to the final report
+    with: { legacy: plan.legacy, milestone: plan.milestone }
+    next: { clean: score, findings: fix-standards }
+  - id: fix-standards
+    uses: builder-fix
+    agent: builder
+    with:
+      legacy: plan.legacy
+      milestone: plan.milestone
+      kind: standards
+      log: steps.standards.log
+    next: { done: suites, exhausted: score }
+  - id: score
+    uses: run-scorer
+    agent: run-scorer
+    with: { legacy: plan.legacy, milestone: plan.milestone }
+    next: { scored: delta }
+  - id: delta
+    uses: delta-apply
+    with: { legacy: plan.legacy, milestones: plan.milestones, requirements: plan.requirements }
+    next: { applied: ship, withheld: ship, conflict: park }
+  - id: ship
+    uses: ship-policy
+    with: { shipping: plan.shipping, milestone: plan.milestone, milestones: plan.milestones }
+    next: { integrate: release-pr, handoff: release-pr, hold: done, local: done }
+  - id: release-pr
+    uses: release-pr
+    maxVisits: 40
+    onExhausted: park
+    with:
+      legacy: plan.legacy
+      shipping: plan.shipping
+      milestones: plan.milestones
+      requirements: plan.requirements
+    next: { handoff: done, held: done, waiting: release-pr, ci-red: fix-ci, refused: park }
+  - id: fix-ci
+    uses: builder-fix
+    agent: builder
+    maxVisits: 2
+    onExhausted: park
+    with: { legacy: plan.legacy, milestone: plan.milestone, kind: release_fix, log: steps.release-pr.log }
+    next: { done: suites, exhausted: park }

@@ -1,0 +1,3 @@
+outcomes: [ok]
+run: { script: run.py }
+eval: eval.py

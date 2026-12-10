@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +61,7 @@ class _Visit:
     commits: list[str] | None = None
     session: str | None = None
     pending: PendingJob | None = None
+    items: list[dict[str, Any]] = field(default_factory=list)
     model: str | None = None
     tokens: int | None = None
     cost: float | None = None
@@ -71,6 +72,7 @@ class _Visit:
         self.commits = res.commits or self.commits
         self.session = res.session or self.session
         self.pending = res.pending
+        self.items += res.items
         self.model = res.model or self.model
         if res.tokens is not None:
             self.tokens = (self.tokens or 0) + res.tokens
@@ -227,6 +229,10 @@ class Executor:
         def record(r: RunRecord) -> None:
             if outcome is not None:
                 r.outcomes[sid] = outcome
+            r.items += [
+                {"id": f"item-{len(r.items) + i + 1}", "step": sid, **it}
+                for i, it in enumerate(v.items)
+            ]
             r.data[sid] = {"log": v.log, "output": v.output, "commits": v.commits or []}
             if v.session:
                 r.sessions[sid] = v.session

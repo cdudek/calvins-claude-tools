@@ -1,0 +1,59 @@
+"""What a step module is given: the 1.x port, the checkout, a shell, a clock."""
+
+from __future__ import annotations
+
+import subprocess
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+from factory_engine.legacy import Legacy, LegacyPort
+
+
+class Shell(Protocol):
+    def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]: ...
+
+
+class RealShell:
+    def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
+        try:
+            p = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=300)
+        except (OSError, subprocess.SubprocessError) as e:
+            return 127, str(e)
+        return p.returncode, p.stdout + p.stderr
+
+
+@dataclass
+class Kit:
+    legacy: LegacyPort
+    cwd: Path
+    shell: Shell = field(default_factory=RealShell)
+    now: Callable[[], float] = time.time
+
+    @classmethod
+    def from_doc(cls, doc: dict[str, Any]) -> Kit:
+        cwd = Path.cwd()
+        top = subprocess.run(
+            ["git", "-C", str(cwd), "rev-parse", "--show-toplevel"], capture_output=True, text=True
+        ).stdout.strip()
+        legacy = doc.get("inputs", {}).get("legacy")
+        port = Legacy.from_inputs(legacy, Path(top or cwd)) if legacy else None
+        return cls(legacy=port, cwd=cwd)  # type: ignore[arg-type]
+
+
+def inputs(doc: dict[str, Any]) -> dict[str, Any]:
+    return dict(doc.get("inputs") or {})
+
+
+def milestone_of(doc: dict[str, Any]) -> dict[str, Any]:
+    return dict(inputs(doc).get("milestone") or {})
+
+
+def result(outcome: str | None = None, **fields: Any) -> dict[str, Any]:
+    """A script step's answer: `output` is the step's typed result, the rest is control."""
+    out: dict[str, Any] = {k: v for k, v in fields.items() if v is not None}
+    if outcome is not None:
+        out["outcome"] = outcome
+    return out

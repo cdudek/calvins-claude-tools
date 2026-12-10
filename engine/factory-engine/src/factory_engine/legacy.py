@@ -1,0 +1,141 @@
+"""The 1.x factory scripts, called as they are (D10).
+
+`task-step.py` is a 4,000-line command line program with module state (a deadline timer, a
+signal handler, `sys.exit`) and a stable contract: one `<STEP> OK|FAIL <detail>` line per call and
+an exit code the 1.x prompts and tests already pin. Wrapping it as a subprocess keeps that
+contract, its own deadline and process-group kill, and its git working directory semantics, and
+needs no import of anything that is not a plain function. `ledger.py` is the opposite case (pure
+git plumbing, no state), so it is loaded in-process to read the evidence.
+
+Facts about a run the steps need arrive in the plan dict under `legacy`:
+`{planPath, approved, scripts, slug}` (the plan file relative to the repo, the owner's approved
+SHA, the folder that holds `task-step.py`, the change's slug).
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import ModuleType
+from typing import Any, Protocol
+
+PLAN_WIDE = {"done", "preflight", "digest", "release-merge", "runnable", "items", "open", "lane"}
+
+
+@dataclass
+class LegacyResult:
+    code: int
+    text: str = ""
+
+    @property
+    def lines(self) -> list[str]:
+        return self.text.splitlines()
+
+    def line(self, prefix: str) -> str | None:
+        return next((ln for ln in self.lines if ln.startswith(prefix)), None)
+
+    def tail(self, n: int = 12) -> str:
+        return "\n".join(self.lines[-n:])
+
+
+class LegacyPort(Protocol):
+    def run(
+        self, cmd: str, *args: str, milestone: str | None = None, cwd: Path | None = None
+    ) -> LegacyResult: ...
+
+    def records(self) -> list[dict[str, Any]]: ...
+
+    def code_sha(self, rev: str = "HEAD", cwd: Path | None = None) -> str | None: ...
+
+    def holdout_digest(self) -> str | None: ...
+
+    def req_hash(self, req: str, covering: list[str]) -> str: ...
+
+
+@dataclass
+class Legacy:
+    """The real port. `cwd` of a call is the checkout it runs in (default: the repo)."""
+
+    repo: Path
+    plan_path: str
+    approved: str
+    scripts: Path
+    slug: str
+    env: Mapping[str, str] = field(default_factory=lambda: dict(os.environ), repr=False)
+    timeout: float = 900.0
+    _ledger: ModuleType | None = field(default=None, init=False, repr=False)
+
+    @classmethod
+    def from_inputs(cls, legacy: Mapping[str, Any], repo: Path) -> Legacy:
+        return cls(
+            repo=repo,
+            plan_path=str(legacy["planPath"]),
+            approved=str(legacy["approved"]),
+            scripts=Path(str(legacy["scripts"])),
+            slug=str(legacy["slug"]),
+        )
+
+    @property
+    def ledger(self) -> ModuleType:
+        if self._ledger is None:
+            spec = importlib.util.spec_from_file_location(
+                "factory_legacy_ledger", self.scripts / "ledger.py"
+            )
+            if spec is None or spec.loader is None:
+                raise FileNotFoundError(f"no ledger.py in {self.scripts}")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            self._ledger = mod
+        return self._ledger
+
+    def run(
+        self, cmd: str, *args: str, milestone: str | None = None, cwd: Path | None = None
+    ) -> LegacyResult:
+        argv = [sys.executable, str(self.scripts / "task-step.py"), cmd, self.plan_path]
+        if milestone and cmd not in PLAN_WIDE:
+            argv.append(milestone)
+        argv += [*args, "--approved", self.approved]
+        try:
+            p = subprocess.run(
+                argv,
+                cwd=cwd or self.repo,
+                capture_output=True,
+                text=True,
+                env=dict(self.env),
+                timeout=self.timeout,
+            )
+        except subprocess.TimeoutExpired:
+            return LegacyResult(1, f"{cmd.upper()} FAIL timeout after {self.timeout:.0f} s")
+        return LegacyResult(p.returncode, p.stdout + (p.stderr if p.returncode == 2 else ""))
+
+    def records(self) -> list[dict[str, Any]]:
+        recs: list[dict[str, Any]] = self.ledger.read(self.repo, self.slug)
+        return recs
+
+    def code_sha(self, rev: str = "HEAD", cwd: Path | None = None) -> str | None:
+        sha: str | None = self.ledger.code_sha(cwd or self.repo, rev)
+        return sha
+
+    def holdout_digest(self) -> str | None:
+        r = self.run("digest")
+        word = r.text.strip().split()
+        return word[-1] if r.code == 0 and word and word[-1] != "none" else None
+
+    def req_hash(self, req: str, covering: list[str]) -> str:
+        """What a requirement means: its delta line and the milestones that cover it (the same
+        formula as 1.x `req_inputs`, so a changed criterion needs fresh evidence)."""
+        spec = f"{self.approved}:changes/{self.slug}/delta.md"
+        p = subprocess.run(
+            ["git", "-C", str(self.repo), "show", spec], capture_output=True, text=True
+        )
+        pattern = re.compile(rf"^[-*\s]*{re.escape(req)}\b.*$", re.M)
+        line = "\n".join(pattern.findall(p.stdout)) if p.returncode == 0 else ""
+        digest: str = self.ledger.digest(line, json.dumps(sorted(covering)))
+        return digest

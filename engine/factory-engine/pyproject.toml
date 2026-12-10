@@ -27,6 +27,8 @@ select = ["E", "F", "I", "UP", "B"]
 [tool.mypy]
 python_version = "3.12"
 strict = true
+# the step folders hold 8-line shims over factory_engine.stepkit (typed); their file names repeat
+exclude = ["src/factory_engine/steps/"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
