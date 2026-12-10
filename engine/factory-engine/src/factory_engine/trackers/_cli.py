@@ -45,5 +45,5 @@ class SubprocessRunner:
 
 def fail(tool: str, argv: Sequence[str], result: RunResult) -> TrackerError:
     """An error naming the command (no stdin, so no bodies) and the CLI's own message."""
-    said = (result.stderr.strip() or result.stdout.strip())[:400]
+    said = (result.stderr.strip() or result.stdout.strip()).split("\nUsage:")[0][:400]
     return TrackerError(f"{tool} {' '.join(argv[:2])} failed (exit {result.code}): {said}")
