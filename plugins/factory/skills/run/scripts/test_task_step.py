@@ -824,6 +824,21 @@ def test_an_untasked_milestone_is_a_plan_next_item_and_resolves_when_detailed(tm
     assert "plan-next" in pw(repo, sha, "items")[1]
 
 
+def test_an_untasked_milestone_waits_for_a_plan_revision_and_is_never_decided_into_a_fix_task(tmp_path):
+    plan = two_ms_plan()
+    plan["milestones"][1]["tasks"] = []
+    repo, sha = milestone_repo(tmp_path, plan)
+    for _ in range(2):
+        code, out = pw(repo, sha, "done")
+        assert "DONE PENDING fix decided" not in out and "append an F<n> task for plan-next" not in out, out
+    recs = ledger_recs(repo)
+    assert not [r for r in recs if r["t"] == "decided"], recs
+    assert "plan-next-1" in pw(repo, sha, "items")[1]  # still open, not resolved by default
+    TS.ledger.add(repo, SLUG, {"t": "decided", "id": "decided-9", "item": "plan-next-1", "kind": "plan-next", "M": "M2", "how": "default", "options": [], "option": "Detail its tasks in a plan revision", "revise": True})
+    assert "DONE PENDING fix decided" not in pw(repo, sha, "done")[1]  # a decision recorded by an older run is not routed to fixes.md either
+    assert "PLAN plan-next-1" in pw(repo, sha, "items", "--sheet")[1]
+
+
 def test_a_plan_next_question_with_options_survives_on_a_milestone_with_tasks(tmp_path):
     repo, sha = milestone_repo(tmp_path, two_ms_plan())
     assert pw(repo, sha, "open", "--kind", "plan-next", "--M", "M1", "--options", "a|b", "--what", "which one?")[0] == 0

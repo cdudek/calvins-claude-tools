@@ -97,3 +97,14 @@ def test_the_faulted_last_step_waits_instead_of_parking(tmp_path):
         pw(repo, sha, "open", "--kind", "stuck", "--cmd", "NEXT: FIX integrate M1", "--options", "Fix what stops the step|Drop the work", "--what", f"round {n}")
         pw(repo, sha, "done")
     assert [r["filed"] for r in ledger_recs(repo) if r["t"] == "fault"] == [False, True]
+
+
+def test_a_wait_behind_a_producer_held_only_by_an_owner_item_parks_instead_of_waiting(tmp_path):
+    repo, sha = milestone_repo(tmp_path, two_ms_plan(continueOnOpen=True))
+    ok(repo, sha, "target")
+    ok(repo, sha, "nochange", "T2")
+    pw(repo, sha, "open", "--kind", "owner-action", "--M", "M1", "--T", "T1", "--what", "approve the seed posts")
+    pw(repo, sha, "open", "--kind", "wait", "--M", "M2", "--T", "T3", "--until", "M1", "--what", "M1 lands")
+    code, out = pw(repo, sha, "done")
+    assert code == 0 and "DONE PARKED" in out and "NEXT: WAIT" not in out, out
+    assert "approve the seed posts" in out and "WAITING 1: wait-" in out, out
