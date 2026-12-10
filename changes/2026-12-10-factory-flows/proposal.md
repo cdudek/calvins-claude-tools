@@ -263,6 +263,14 @@ maxIterations: 2
 
 - **Kept from 1.x:** spec-anchored intent and delta, hidden holdouts, an independent verifier, the gate's candidate-versus-base comparison, add-only tests, one approval before build, the owner merges the release PR, strict semver.
 
+## Owner decisions (2026-12-11)
+
+- **Approved:** build M1 to M8 in order. The superseded rules 1 to 5 are accepted.
+- **Mid-run questions:** a comment on the issue plus `factory answer` (1a).
+- **Packaging:** the engine is a `uv tool` package, plus the plugin for the interactive phase (2a).
+- **Default tracker:** GitHub issues (3b), not beans.
+- **Lead and board:** drop the lead session and keep the board, which reads the run record. `factory watch` is off by default.
+
 ## v1.1 amendments (Codex round 1, tagged [A1-n])
 
 - **[A1-1] Security before the gate receipt.** Security runs when a milestone is `risky` **or** `guards`. The two reviews must be on the same candidate SHA, and only then is the gate receipt issued (D3 example).
