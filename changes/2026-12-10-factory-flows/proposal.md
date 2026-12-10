@@ -268,7 +268,9 @@ maxIterations: 2
 - **Approved:** build M1 to M8 in order. The superseded rules 1 to 5 are accepted.
 - **Mid-run questions:** a comment on the issue plus `factory answer` (1a).
 - **Packaging:** the engine is a `uv tool` package, plus the plugin for the interactive phase (2a).
-- **Default tracker:** GitHub issues (3b), not beans.
+- **Default tracker:** Linear (3d), changed from GitHub issues on 2026-12-11.
+  - **Without a key:** if `LINEAR_API_KEY` is missing, `factory init` and `factory validate` say so and print the one-line fix. They never fall back to another tracker silently.
+  - **Build order:** the Linear adapter is built first in M3, before the others.
 - **Lead and board:** drop the lead session and keep the board, which reads the run record. `factory watch` is off by default.
 - **Hook check (D8), done 2026-12-11:**
   - **Test:** a `PreToolUse` hook passed through `--settings` to `claude -p` denied a Bash call, and the agent saw the reason.
