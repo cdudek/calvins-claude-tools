@@ -270,8 +270,8 @@ outside() {  # $1 status, $2 path: task and milestone modes only
   [ -n "$mode" ] || return 0
   in_files "$2" && return 0
   is_test "$2" && is_new "$1" "$2" && in_file_dirs "$2" && return 0  # a new test elsewhere is not exempt by its name
-  is_test "$2" && ! is_new "$1" "$2" && ! printf '%s\n' "$allow" | grep -qxF -- "$2" && return 0  # reported as an existing test change
-  printf '%s\n' "$allow" | grep -qxF -- "$2" && return 0
+  is_test "$2" && ! is_new "$1" "$2" && ! grep -qxF -- "$2" <<< "$allow" && return 0  # reported as an existing test change
+  grep -qxF -- "$2" <<< "$allow" && return 0
   if [ "$mode" = task ]; then say "outside task $task: $2" "$DECIDE (a files entry with a req in covers) or hand the path to the task that owns it"; else say "outside milestone $ms: $2" "$DECIDE (a files entry with a req in covers) or hand the path to the task that owns it"; fi
 }
 
@@ -290,7 +290,7 @@ approved_content() {  # $1 path: milestone 1 carries the content the approval it
   [ -n "$approved" ] || return 1
   if [ -z "$owner" ]; then [ "$(blob HEAD "$1")" = "$(blob "$approved" "$1")" ]; return; fi
   # with an owner: only paths the owner's approval changed (base...owner), and only while the target has not changed them since (its blob is the owner's or the pre-approval one)
-  printf '%s\n' "$owner_names" | grep -qxF -- "$1" || return 1
+  grep -qxF -- "$1" <<< "$owner_names" || return 1
   [ "$(blob HEAD "$1")" = "$(blob "$owner" "$1")" ] || return 1
   [ -z "$iref" ] || [ "$(blob "$iref" "$1")" = "$(blob "$owner" "$1")" ] || [ "$(blob "$iref" "$1")" = "$(blob "$(git -C "$repo" merge-base "$base" "$owner")" "$1")" ]
 }
@@ -318,9 +318,9 @@ spec_patch_ok() {  # $1 path: the last milestone applies the delta to specs/. Ev
   python3 "$(dirname "$0")/spec-patch.py" "$repo" "$mb" "${owner:-$approved}:changes/$slug/delta.md" "$1"
 }
 
-is_baseline() { printf '%s' "$baselines" | cut -f1 | grep -qxF -- "$1"; }
+is_baseline() { grep -qxF -- "$1" < <(cut -f1 <<< "$baselines"); }
 
-baseline_dir() { printf '%s' "$baselines" | awk -F'\t' -v p="$1" '$1 == p {print $2; exit}'; }
+baseline_dir() { awk -F'\t' -v p="$1" '$1 == p {print $2; exit}' <<< "$baselines"; }
 
 baseline_renamed() {  # $1 status, $2 path: a path-only rename (a declared baseline deleted, a file with the same blob added, or the reverse) is fine
   local st p
@@ -422,7 +422,7 @@ while IFS=$'\t' read -r status path _; do
     .fitness/*|*baseline*.json) baseline_check "$status" "$path" ;;
     specs/adr/*) say "ADR changed: $path" "$OPEN" ;;
     specs/*)  # a spec file the owner's approved plan names exactly in the task's files is the task's own (never a DECIDED addition, a gap round or a folder)
-      if [ -n "$approved" ] && printf '%s' "$ofiles" | grep -qxF -- "$path"; then unbuilt "$path" || :; else say "spec changed: $path" "$OPEN"; fi ;;
+      if [ -n "$approved" ] && grep -qxF -- "$path" <<< "$ofiles"; then unbuilt "$path" || :; else say "spec changed: $path" "$OPEN"; fi ;;
     changes/*/delta.md) say "delta changed: $path" "$OPEN" ;;
     package.json|*/package.json)
       unbuilt "$path" && continue
@@ -442,7 +442,7 @@ while IFS=$'\t' read -r status path _; do
       fi
       case "$status" in D*) ;; *) scan+=("$path") ;; esac
       if is_new "$status" "$path"; then continue; fi
-      if ! printf '%s\n' "$allow" | grep -qxF -- "$path"; then say "existing test changed or deleted: $path" "$DECIDE (allowTestEdits plus a testChanges entry with a req in covers), or restore the test"; fi ;;
+      if ! grep -qxF -- "$path" <<< "$allow"; then say "existing test changed or deleted: $path" "$DECIDE (allowTestEdits plus a testChanges entry with a req in covers), or restore the test"; fi ;;
   esac
 done <<< "$names"
 
@@ -687,7 +687,7 @@ if [ "${#scan[@]}" -gt 0 ]; then
   added=$(printf '%s\n' "$patch" | grep -E '^\+[^+]' || true)
 fi
 for pat in '|| true' '.skip(' 'xit(' 'it.only(' 'test.only(' 'describe.only(' '@pytest.mark.skip'; do
-  if printf '%s\n' "$added" | grep -qF -- "$pat"; then say "added line contains $pat"; fi
+  if grep -qF -- "$pat" <<< "$added"; then say "added line contains $pat"; fi
 done
 
 sup=""
@@ -696,7 +696,7 @@ if [ "${#code[@]}" -gt 0 ]; then
   sup=$(printf '%s\n' "$patch" | grep -E '^\+[^+]' || true)
 fi
 for pat in 'biome-ignore' 'eslint-disable' 'oxlint-disable' '@ts-ignore' '@ts-expect-error' '# noqa'; do
-  if printf '%s\n' "$sup" | grep -qF -- "$pat"; then say "added lint suppression $pat"; fi
+  if grep -qF -- "$pat" <<< "$sup"; then say "added lint suppression $pat"; fi
 done
 
 [ "$fail" -eq 0 ] && echo "INTEGRITY OK"
