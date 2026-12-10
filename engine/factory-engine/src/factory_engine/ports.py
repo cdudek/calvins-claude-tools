@@ -1,0 +1,62 @@
+"""Ports to the outside world. The executor only knows these; M2 and M4 plug real ones in."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+
+@dataclass(frozen=True)
+class StepCall:
+    """One call through a port. `phase` is run, prepare or eval."""
+
+    step: str
+    phase: str
+    name: str  # prompt file, script name or shell command
+    visit: int
+    iteration: int
+    inputs: dict[str, Any]
+    role: str | None = None  # the flow step's `agent`
+    session: str | None = None  # resume this agent session (a retry inside one visit)
+    feedback: str | None = None  # the eval log of the failed iteration before
+    correction: str | None = None  # the schema error: fix the output and answer again
+    output: dict[str, Any] | None = None  # the run result, for the eval phase
+
+
+@dataclass
+class PendingJob:
+    id: str
+    deadline: float  # epoch seconds
+
+
+@dataclass
+class Result:
+    output: dict[str, Any] | None = None
+    log: str = ""
+    outcome: str | None = None  # an eval names it; a script or shell step may name it directly
+    retry: bool = False  # eval only: run the agent again with this log, if iterations remain
+    session: str | None = None
+    commits: list[str] = field(default_factory=list)
+    pending: PendingJob | None = None  # a detached job is still running
+    model: str | None = None
+    tokens: int | None = None
+    cost: float | None = None
+
+
+class AgentPort(Protocol):
+    def run(self, call: StepCall) -> Result: ...
+
+
+class ScriptPort(Protocol):
+    def run(self, call: StepCall) -> Result: ...
+
+
+class ShellPort(Protocol):
+    def run(self, call: StepCall) -> Result: ...
+
+
+@dataclass
+class Ports:
+    agent: AgentPort
+    script: ScriptPort
+    shell: ShellPort
