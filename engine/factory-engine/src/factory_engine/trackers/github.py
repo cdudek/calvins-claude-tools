@@ -1,0 +1,218 @@
+"""GitHub issues through the `gh` CLI.
+
+Choices the plan left open:
+- Milestones are GitHub sub-issues, through `gh api` on the REST sub-issues endpoints
+  (`/issues/N/sub_issues`, `/issues/N/parent`); the child is linked by its database id.
+- Blockers use GitHub's issue dependency API (`/issues/N/dependencies/blocked_by`), not a
+  section in the issue body, so GitHub itself shows and enforces them. Same-repository
+  blockers only: a blocker is a plain issue number.
+- State labels are repository labels `factory:<state>`, created on demand with
+  `gh label create --force`.
+- Comment authors are GitHub logins, which is what the owner check compares.
+- Bodies travel on stdin (`--body-file -`), never on the command line.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Sequence
+from typing import Any
+
+from ._cli import Runner, fail
+from .port import (
+    LABEL_PREFIX,
+    ClaimError,
+    Comment,
+    Issue,
+    IssueNotFound,
+    State,
+    Tracker,
+    TrackerError,
+    id_sort_key,
+    label_of,
+    state_of,
+)
+
+_FIELDS = "number,title,body,state,labels,url"
+
+
+class GitHubTracker(Tracker):
+    def __init__(self, run: Runner, repo: str | None = None) -> None:
+        self._run = run
+        self._repo = repo
+        self._labels_made: set[str] = set()
+
+    # plumbing --------------------------------------------------------------------------
+
+    def _gh(self, *args: str, stdin: str | None = None) -> str:
+        argv = ["gh", *args]
+        result = self._run(argv, stdin)
+        if result.code != 0:
+            text = f"{result.stderr}\n{result.stdout}"
+            if "Could not resolve to an issue" in text or "HTTP 404" in text:
+                raise IssueNotFound(f"gh {' '.join(args[:2])}: not found")
+            raise fail("gh", argv[1:], result)
+        return result.stdout
+
+    def _json(self, *args: str) -> Any:
+        out = self._gh(*args)
+        try:
+            return json.loads(out)
+        except ValueError:
+            raise TrackerError(f"gh {' '.join(args[:2])} printed no JSON") from None
+
+    def _repo_name(self) -> str:
+        if self._repo is None:
+            data = self._json("repo", "view", "--json", "nameWithOwner")
+            self._repo = str(data["nameWithOwner"])
+        return self._repo
+
+    @staticmethod
+    def _num(issue_id: str) -> str:
+        if not re.fullmatch(r"[0-9]+", issue_id):
+            raise IssueNotFound(f"`{issue_id}` is not a GitHub issue number")
+        return issue_id
+
+    def _api(self, issue_id: str, tail: str, *fields: str) -> Any:
+        path = f"repos/{self._repo_name()}/issues/{self._num(issue_id)}{tail}"
+        method = ["--method", "POST"] if fields else []
+        return self._json("api", path, *method, *fields)
+
+    def _db_id(self, issue_id: str) -> str:
+        return str(self._api(issue_id, "")["id"])
+
+    @staticmethod
+    def _issue(data: dict[str, Any]) -> Issue:
+        labels = tuple(str(label["name"]) for label in data["labels"])
+        return Issue(
+            id=str(data["number"]),
+            title=str(data["title"]),
+            body=str(data.get("body") or ""),
+            state=state_of(labels),
+            closed=str(data["state"]).upper() == "CLOSED",
+            labels=labels,
+            url=str(data.get("url") or ""),
+        )
+
+    def _view(self, issue_id: str) -> dict[str, Any]:
+        data = self._json(
+            "issue", "view", self._num(issue_id), "-R", self._repo_name(), "--json", _FIELDS
+        )
+        assert isinstance(data, dict)
+        return data
+
+    # port ------------------------------------------------------------------------------
+
+    def get(self, issue_id: str) -> Issue:
+        return self._issue(self._view(issue_id))
+
+    def children(self, issue_id: str) -> list[str]:
+        subs = self._api(issue_id, "/sub_issues?per_page=100")
+        return [str(s["number"]) for s in subs]
+
+    def parent(self, issue_id: str) -> str | None:
+        try:
+            return str(self._api(issue_id, "/parent")["number"])
+        except IssueNotFound:
+            self.get(issue_id)  # a missing issue raises, a top-level one has no parent
+            return None
+
+    def blockers(self, issue_id: str) -> list[str]:
+        deps = self._api(issue_id, "/dependencies/blocked_by?per_page=100")
+        return [str(d["number"]) for d in deps if str(d["state"]).lower() == "open"]
+
+    def claim(self, issue_id: str, run: str) -> None:
+        issue = self.get(issue_id)
+        if issue.closed or issue.state in ("blocked", "parked", "done"):
+            raise ClaimError(f"#{issue_id} cannot be claimed (state {issue.state})")
+        if issue.state != "running":
+            self.set_state(issue_id, "running")
+
+    def set_state(self, issue_id: str, state: State) -> None:
+        issue = self._view(issue_id)
+        target = label_of(state)
+        if target not in self._labels_made:
+            self._gh("label", "create", target, "--force", "-R", self._repo_name())
+            self._labels_made.add(target)
+        stale = [
+            str(label["name"])
+            for label in issue["labels"]
+            if str(label["name"]).startswith(LABEL_PREFIX) and label["name"] != target
+        ]
+        args = [
+            "issue",
+            "edit",
+            self._num(issue_id),
+            "-R",
+            self._repo_name(),
+            "--add-label",
+            target,
+        ]
+        if stale:
+            args += ["--remove-label", ",".join(stale)]
+        self._gh(*args)
+
+    def comment(self, issue_id: str, body: str) -> None:
+        self._gh(
+            "issue", "comment", self._num(issue_id), "-R", self._repo_name(), "--body-file", "-",
+            stdin=body,
+        )  # fmt: skip
+
+    def comments(self, issue_id: str) -> list[Comment]:
+        data = self._json(
+            "issue", "view", self._num(issue_id), "-R", self._repo_name(), "--json", "comments"
+        )
+        rows = sorted(data["comments"], key=lambda c: c["createdAt"])
+        return [
+            Comment(
+                str((c.get("author") or {}).get("login") or "unknown"),
+                str(c["createdAt"]),
+                str(c["body"]),
+            )
+            for c in rows
+        ]
+
+    def block(self, issue_id: str, reason: str) -> None:
+        self.set_state(issue_id, "blocked")
+        self.comment(issue_id, reason)
+
+    def close(self, issue_id: str, comment: str | None = None) -> None:
+        if comment is not None:
+            self.comment(issue_id, comment)
+        self.set_state(issue_id, "done")
+        self._gh("issue", "close", self._num(issue_id), "-R", self._repo_name())
+
+    def create(self, title: str, body: str) -> str:
+        out = self._gh(
+            "issue", "create", "-R", self._repo_name(), "--title", title, "--body-file", "-",
+            stdin=body,
+        )  # fmt: skip
+        match = re.search(r"/issues/(\d+)\s*$", out.strip())
+        if match is None:
+            raise TrackerError("gh issue create printed no issue url")
+        return match.group(1)
+
+    def create_child(
+        self, parent: str, title: str, body: str, blocked_by: Sequence[str] = ()
+    ) -> str:
+        self._num(parent)
+        blocker_ids = [self._db_id(b) for b in blocked_by]
+        new_id = self.create(title, body)
+        self._api(parent, "/sub_issues", "-F", f"sub_issue_id={self._db_id(new_id)}")
+        for blocker in blocker_ids:
+            self._api(new_id, "/dependencies/blocked_by", "-F", f"issue_id={blocker}")
+        return new_id
+
+    def set_body(self, issue_id: str, body: str) -> None:
+        self._gh(
+            "issue", "edit", self._num(issue_id), "-R", self._repo_name(), "--body-file", "-",
+            stdin=body,
+        )  # fmt: skip
+
+    def _open_with_state(self, state: State) -> list[Issue]:
+        rows = self._json(
+            "issue", "list", "-R", self._repo_name(), "--label", label_of(state),
+            "--state", "open", "--limit", "200", "--json", _FIELDS,
+        )  # fmt: skip
+        return sorted((self._issue(r) for r in rows), key=lambda i: id_sort_key(i.id))
