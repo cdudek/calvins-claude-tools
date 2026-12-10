@@ -270,6 +270,9 @@ maxIterations: 2
 - **Packaging:** the engine is a `uv tool` package, plus the plugin for the interactive phase (2a).
 - **Default tracker:** GitHub issues (3b), not beans.
 - **Lead and board:** drop the lead session and keep the board, which reads the run record. `factory watch` is off by default.
+- **Hook check (D8), done 2026-12-11:**
+  - **Test:** a `PreToolUse` hook passed through `--settings` to `claude -p` denied a Bash call, and the agent saw the reason.
+  - **Result:** this holds for Claude step profiles. Codex isolation is still checked in M2, as [A1-7] says.
 
 ## v1.1 amendments (Codex round 1, tagged [A1-n])
 
