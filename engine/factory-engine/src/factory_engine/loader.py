@@ -1,0 +1,205 @@
+"""YAML to dataclasses. Strict on shape: unknown keys and bare boolean keys are errors."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from factory_engine.schema import Flow, FlowStep, InputSpec, RunSpec, SchemaError, StepDef
+
+SHIPPED = Path(__file__).parent
+_STEP_KEYS = {
+    "id", "uses", "agent", "with", "next", "maxVisits", "onExhausted", "skipUnless",
+    "maxIterations", "budget",
+}  # fmt: skip
+_FLOW_KEYS = {"version", "entry", "steps", "extends", "remove"}
+_DEF_KEYS = {
+    "inputs", "outcomes", "proceed", "run", "output", "prepare", "eval", "maxIterations",
+    "mandatory",
+}  # fmt: skip
+
+
+def _check_keys(node: Any, where: str, step_id: str = "") -> dict[str, Any]:
+    if not isinstance(node, dict):
+        raise SchemaError(f"{where} must be a mapping", step_id)
+    for key in node:
+        if isinstance(key, bool):
+            raise SchemaError(
+                f"{where} has the boolean key `{str(key).lower()}`: YAML 1.1 reads a bare "
+                "`on`, `off`, `yes` or `no` as a boolean. Routes use `next`; quote any other "
+                "key that collides",
+                step_id,
+            )
+        if not isinstance(key, str):
+            raise SchemaError(f"{where} has a non-string key {key!r}", step_id)
+    return node
+
+
+def _load_yaml(path: Path) -> dict[str, Any]:
+    try:
+        text = path.read_text()
+    except OSError as e:
+        raise SchemaError(f"cannot read: {e.strerror}") from e
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        raise SchemaError(f"invalid YAML: {e}") from e
+    return _check_keys(data, "document")
+
+
+def _int(value: Any, what: str, step_id: str = "") -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise SchemaError(f"{what} must be an integer", step_id)
+    return value
+
+
+def _opt_str(node: dict[str, Any], key: str, step_id: str = "") -> str | None:
+    value = node.get(key)
+    if value is not None and not isinstance(value, str):
+        raise SchemaError(f"`{key}` must be a string", step_id)
+    return value
+
+
+def _step(node: Any) -> FlowStep:
+    hint = node.get("id") if isinstance(node, dict) else None
+    raw = _check_keys(node, "a step", hint if isinstance(hint, str) else "")
+    sid = raw.get("id")
+    if not isinstance(sid, str) or not sid:
+        raise SchemaError("a step needs a string `id`")
+    unknown = set(raw) - _STEP_KEYS
+    if unknown:
+        raise SchemaError(f"unknown key(s) {sorted(unknown)}", sid)
+    uses = raw.get("uses")
+    if not isinstance(uses, str):
+        raise SchemaError("`uses` must name a step definition", sid)
+    with_ = _check_keys(raw.get("with", {}), "`with`", sid)
+    nxt = _check_keys(raw.get("next", {}), "`next`", sid)
+    if not all(isinstance(v, str) for v in nxt.values()):
+        raise SchemaError("every `next` target must be a string", sid)
+    mv = raw.get("maxVisits")
+    if mv is not None and not isinstance(mv, str):
+        mv = _int(mv, "`maxVisits`", sid)
+    mi = raw.get("maxIterations")
+    return FlowStep(
+        id=sid,
+        uses=uses,
+        agent=_opt_str(raw, "agent", sid),
+        with_=dict(with_),
+        next=dict(nxt),
+        max_visits=mv,
+        on_exhausted=_opt_str(raw, "onExhausted", sid),
+        skip_unless=_opt_str(raw, "skipUnless", sid),
+        max_iterations=None if mi is None else _int(mi, "`maxIterations`", sid),
+        budget=_opt_str(raw, "budget", sid),
+    )
+
+
+def parse_flow(data: dict[str, Any], source: str = "<flow>") -> Flow:
+    unknown = set(data) - _FLOW_KEYS
+    if unknown:
+        raise SchemaError(f"unknown key(s) {sorted(unknown)}")
+    steps = data.get("steps", [])
+    if not isinstance(steps, list):
+        raise SchemaError("`steps` must be a list")
+    remove = data.get("remove", [])
+    if not isinstance(remove, list) or not all(isinstance(r, str) for r in remove):
+        raise SchemaError("`remove` must be a list of step ids")
+    extends = data.get("extends")
+    if extends is not None and not isinstance(extends, str):
+        raise SchemaError("`extends` must be a flow name or path")
+    entry = data.get("entry", "")
+    if not isinstance(entry, str):
+        raise SchemaError("`entry` must be a step id")
+    return Flow(
+        version=_int(data.get("version"), "`version`"),
+        entry=entry,
+        steps=[_step(s) for s in steps],
+        extends=extends,
+        remove=list(remove),
+        source=source,
+    )
+
+
+def load_flow(path: Path) -> Flow:
+    return parse_flow(_load_yaml(path), str(path))
+
+
+def parse_stepdef(name: str, data: dict[str, Any]) -> StepDef:
+    unknown = set(data) - _DEF_KEYS
+    if unknown:
+        raise SchemaError(f"unknown key(s) {sorted(unknown)}", name)
+    inputs: dict[str, InputSpec] = {}
+    for key, spec in _check_keys(data.get("inputs", {}), "`inputs`", name).items():
+        spec = _check_keys(spec or {}, f"input `{key}`", name)
+        inputs[key] = InputSpec(required=bool(spec.get("required", False)))
+    outcomes = data.get("outcomes", [])
+    if not isinstance(outcomes, list) or not all(isinstance(o, str) for o in outcomes):
+        raise SchemaError("`outcomes` must be a list of names", name)
+    run: RunSpec | None = None
+    if (raw_run := data.get("run")) is not None:
+        raw_run = _check_keys(raw_run, "`run`", name)
+        kinds = [k for k in ("prompt", "script", "shell") if k in raw_run]
+        if len(kinds) != 1 or len(raw_run) != 1 or not isinstance(raw_run[kinds[0]], str):
+            raise SchemaError("`run` takes exactly one of prompt, script, shell", name)
+        run = RunSpec(kinds[0], raw_run[kinds[0]])
+    output = data.get("output")
+    if output is not None:
+        output = _check_keys(output, "`output`", name)
+    mi = data.get("maxIterations", 1)
+    return StepDef(
+        name=name,
+        inputs=inputs,
+        outcomes=tuple(outcomes),
+        run=run,
+        output=output,
+        prepare=_opt_str(data, "prepare", name),
+        eval=_opt_str(data, "eval", name),
+        max_iterations=_int(mi, "`maxIterations`", name),
+        mandatory=bool(data.get("mandatory", False)),
+        proceed=_opt_str(data, "proceed", name),
+    )
+
+
+def load_stepdefs(*dirs: Path) -> dict[str, StepDef]:
+    """Step definitions are `<dir>/<name>.yaml`; a later directory overrides an earlier one."""
+    defs: dict[str, StepDef] = {}
+    for d in dirs:
+        for path in sorted(d.glob("*.yaml")):
+            defs[path.stem] = parse_stepdef(path.stem, _load_yaml(path))
+    return defs
+
+
+def resolve_flow_path(ref: str) -> Path:
+    """A path, or the name of a shipped flow."""
+    p = Path(ref)
+    return p if p.exists() else SHIPPED / "flows" / f"{ref}.yaml"
+
+
+def merge_flows(base: Flow, override: Flow) -> Flow:
+    """Apply an `extends` override: entries replace or are appended by id, `remove` drops ids."""
+    steps = {s.id: s for s in base.steps}
+    for s in override.steps:
+        steps[s.id] = s
+    for sid in override.remove:
+        steps.pop(sid, None)
+    return Flow(
+        version=override.version,
+        entry=override.entry or base.entry,
+        steps=list(steps.values()),
+        source=override.source,
+    )
+
+
+def load_merged(path: Path) -> tuple[Flow, Flow | None]:
+    """The flow with `extends` applied, plus the base it extends (None when it extends nothing)."""
+    flow = load_flow(path)
+    if not flow.extends:
+        return flow, None
+    candidates = [path.parent / flow.extends, Path(flow.extends), resolve_flow_path(flow.extends)]
+    base_path = next((c for c in candidates if c.is_file()), None)
+    if base_path is None:
+        raise SchemaError(f"`extends` names no flow: {flow.extends}")
+    base, _ = load_merged(base_path)
+    return merge_flows(base, flow), base
