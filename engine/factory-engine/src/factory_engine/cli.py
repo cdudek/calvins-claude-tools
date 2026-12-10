@@ -1,21 +1,68 @@
-"""`factory validate | graph | walk`. Exit code 2 means the flow is invalid."""
+"""`factory validate | graph | walk | run`. Exit code 2 means the flow is invalid."""
 
 from __future__ import annotations
 
 import argparse
 import sys
+import time
 from pathlib import Path
 
-from factory_engine.executor import walk
+import yaml
+
+from factory_engine.config import load_roles
+from factory_engine.context import RunContext
+from factory_engine.events import EventLog
+from factory_engine.executor import Executor, walk
 from factory_engine.fakes import ScriptedPorts
 from factory_engine.graph import mermaid
+from factory_engine.holdouts import sweep
 from factory_engine.loader import SHIPPED, load_merged, load_stepdefs, resolve_flow_path
+from factory_engine.portset import PortSet, bind_token, dry_run
+from factory_engine.record import RunRecord
 from factory_engine.schema import SchemaError, StepDef
+from factory_engine.store import GitRefStore
 from factory_engine.validator import validate_file
 
 
 def _defs(extra: list[str]) -> dict[str, StepDef]:
     return load_stepdefs(SHIPPED / "steps", *(Path(d) for d in extra))
+
+
+def _run(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
+    path = resolve_flow_path(args.flow)
+    repo = Path(args.repo).resolve()
+    run_id = args.run_id or f"{path.stem}-{time.strftime('%Y%m%dT%H%M%S')}"
+    ctx = RunContext(
+        repo=repo,
+        run_id=run_id,
+        roles=load_roles(repo),
+        worktree=Path(args.worktree).resolve() if args.worktree else None,
+        step_dirs=(repo / ".factory" / "steps", *(Path(d) for d in args.steps), SHIPPED / "steps"),
+        holdouts=Path(args.holdouts).resolve() if args.holdouts else None,
+        record_ref=f"refs/factory/{run_id}/run",
+    )
+    flow = load_merged(path)[0]
+    if args.dry_run:
+        print(*dry_run(flow, defs, ctx), sep="\n")
+        return 0
+    plan = yaml.safe_load(Path(args.plan).read_text()) if args.plan else {}
+    store = GitRefStore(repo, run_id)
+    events = EventLog(ctx.runs / "events.jsonl")
+    ex = Executor(flow, defs, store, PortSet.real(ctx), events, run_id=run_id)
+    ex.start(plan)
+    bind_token(store, ctx)
+    sweep(ctx.runs)
+    rec = ex.run(resume=True)
+    _report(rec)
+    return 0 if rec.status == "done" else 1
+
+
+def _report(rec: RunRecord) -> None:
+    print(f"{rec.run_id}: {rec.status}")
+    if rec.reason and rec.status != "done":
+        print(f"{rec.status}: {rec.reason}")
+    for item in rec.items:
+        print(f"item: {item['step']}: {item['reason']}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -28,6 +75,14 @@ def main(argv: list[str] | None = None) -> int:
     w = sub.add_parser("walk", help="run a flow against scripted outcomes")
     w.add_argument("flow")
     w.add_argument("--script", required=True, help="YAML with `outcomes` per step and a `plan`")
+    r = sub.add_parser("run", help="run a flow with real agents (or --dry-run it)")
+    r.add_argument("flow")
+    r.add_argument("--dry-run", action="store_true", help="print the planned commands, run nothing")
+    r.add_argument("--repo", default=".", help="the repository that holds .factory/")
+    r.add_argument("--run-id", help="default: <flow>-<timestamp>")
+    r.add_argument("--plan", help="YAML file with the plan the flow reads")
+    r.add_argument("--worktree", help="the checkout the steps work in (default: the repo)")
+    r.add_argument("--holdouts", help="this change's folder in the holdout store")
     args = ap.parse_args(argv)
 
     try:
@@ -40,6 +95,13 @@ def main(argv: list[str] | None = None) -> int:
                 bad |= bool(problems)
                 print(*problems, sep="\n") if problems else print(f"{path}: ok")
             return 2 if bad else 0
+
+        if args.cmd == "run":
+            problems = validate_file(resolve_flow_path(args.flow), defs)
+            if problems:
+                print(*problems, sep="\n", file=sys.stderr)
+                return 2
+            return _run(args, defs)
 
         path = resolve_flow_path(args.flow)
         if args.cmd == "graph":

@@ -27,6 +27,7 @@ class RunRecord:
     frozen: dict[str, Any] = field(default_factory=dict)  # flow and step digests, set at GO
     items: list[dict[str, Any]] = field(default_factory=list)  # open items recorded on the way
     dropped: list[dict[str, Any]] = field(default_factory=list)  # tasks dropped (A1-5)
+    token_hash: str = ""  # sha256 of this process's verifier token (never the token itself)
     plan: dict[str, Any] = field(default_factory=dict)
     issue: dict[str, Any] = field(default_factory=dict)
 

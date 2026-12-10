@@ -41,6 +41,10 @@ def mounted(src: Path | None, dest: Path) -> Iterator[Path | None]:
         yield dest
     finally:
         shutil.rmtree(dest, ignore_errors=True)
+        try:
+            dest.parent.rmdir()  # the `holdout/` folder too, once it is empty
+        except OSError:
+            pass
 
 
 def sweep(runs: Path) -> None:
