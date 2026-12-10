@@ -64,9 +64,8 @@ def _build(kind: str, tmp_path: Path) -> Tracker:
         repo = os.environ.get("FACTORY_LIVE_GH_REPO")
         if not repo:
             pytest.skip("set FACTORY_LIVE_GH_REPO=<owner/repo> to run the GitHub contract live")
-        from factory_engine.trackers.github import GitHubTracker
-
         from factory_engine.trackers._cli import SubprocessRunner
+        from factory_engine.trackers.github import GitHubTracker
 
         return GitHubTracker(SubprocessRunner(), repo=repo)
     team = os.environ.get("FACTORY_LIVE_LINEAR_TEAM")
