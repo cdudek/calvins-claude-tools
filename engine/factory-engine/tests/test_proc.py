@@ -84,11 +84,12 @@ def test_a_grandchild_holding_the_pipe_is_swept_after_the_leader_exits(tmp_path:
 def test_roles_config() -> None:
     roles = parse_roles(
         {"tracker": {"type": "beans"},
-         "roles": {"builder": {"kind": "codex", "model": "m", "idleTimeout": 5}}}
+         "roles": {"verifier": {"kind": "codex", "model": "m", "idleTimeout": 5}}}
     )  # fmt: skip
-    assert roles["builder"].kind == "codex" and roles["builder"].idle_timeout == 5.0
+    assert roles["verifier"].kind == "codex" and roles["verifier"].idle_timeout == 5.0
     assert parse_roles({"tracker": {}}) == {} and parse_roles(None) == {}
     for bad in ({"roles": {"x": {"kind": "gpt"}}}, {"roles": {"x": {"nope": 1}}},
-                {"roles": {"x": {"deadline": -1}}}, {"roles": []}):  # fmt: skip
+                {"roles": {"x": {"deadline": -1}}}, {"roles": []},
+                {"roles": {"builder": {"kind": "codex"}}}):  # fmt: skip
         with pytest.raises(SchemaError):
             parse_roles(bad)

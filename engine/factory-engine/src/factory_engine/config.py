@@ -42,6 +42,10 @@ def parse_roles(doc: Any) -> dict[str, Role]:
         kind = node.get("kind", "claude")
         if kind not in KINDS:
             raise SchemaError(f"{where}: `kind` must be one of {list(KINDS)}")
+        # A codex child can read any file on disk, holdouts included ([A1-7]); a builder that
+        # could read them would write to the test. Codex runs reviewer roles only.
+        if kind == "codex" and str(name) in BUILDER_ROLES:
+            raise SchemaError(f"{where}: a builder must run on claude; codex can read the holdouts")
         for key in ("model", "effort"):
             if node.get(key) is not None and not isinstance(node[key], str):
                 raise SchemaError(f"{where}: `{key}` must be a string")
