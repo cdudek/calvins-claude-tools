@@ -463,6 +463,17 @@ def test_new_test_file_outside_task_scope_fails(tmp_path):
     assert "outside task T1: src/near.test.ts" not in out and "outside task T1: lib/deep/n.spec.ts" not in out
 
 
+def test_membership_in_a_list_over_the_pipe_buffer_holds_under_pipefail(tmp_path):
+    # grep -q on the first entry used to SIGPIPE the feeding printf (141), so pipefail made it "not listed"
+    plan = json.loads(json.dumps(PLAN))
+    plan["milestones"][0]["tasks"][0]["allowTestEdits"] = ["src/a.test.ts"] + [f"pad/{i:05d}/{'x' * 40}.test.ts" for i in range(1300)]
+    assert len("\n".join(plan["milestones"][0]["tasks"][0]["allowTestEdits"])) > 65536
+    repo = plan_repo(tmp_path, plan)
+    commit(repo, {"src/a.test.ts": "it('a', () => { /* edited */ })\n"})
+    code, out = run(repo, "main", str(repo / PLAN_PATH), "--task", "T1")
+    assert code == 0 and out.strip() == "INTEGRITY OK", out
+
+
 def test_new_test_file_allowed_by_allow_test_edits_anywhere(tmp_path):
     plan = json.loads(json.dumps(PLAN))
     plan["milestones"][0]["tasks"][0]["allowTestEdits"].append("e2e/new.test.ts")
