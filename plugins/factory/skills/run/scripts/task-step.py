@@ -738,7 +738,7 @@ def sync(c):
             if ps and all(unit_merged(c, recs, p) for p in ps):
                 out_.append({"t": "resolve", "id": i["id"], "evidence": f"merge receipt: {', '.join(ps)} merged"})
         for i in open_:  # the script's own "has no tasks yet" item resolves once its milestone has tasks; a plan-next question the run opened with options stays the owner's
-            if i["kind"] == "plan-next" and i.get("M") and (i.get("rule") == NO_TASKS or i.get("what") == f"{i['M']} has no tasks yet") and milestone(c, i["M"]).get("tasks"):
+            if no_tasks(i) and milestone(c, i["M"]).get("tasks"):
                 out_.append({"t": "resolve", "id": i["id"], "evidence": "the milestone has tasks in the approved plan"})
         return out_
     c.append(build)
@@ -852,10 +852,17 @@ BUDGET = re.compile(r"fix rounds? (?:are |is )?spent|rounds? (?:are |is )?spent|
 FILE_CHECK = re.compile(r"\btest -[fde]\b|\[ -[fde] |\bgit -C \S+ (?:fetch|show|cat-file|ls-tree|rev-parse)\b")  # a credential check that only tests for a file, or reads git state, another repo produces is an artifact check, not a secret
 
 
+def no_tasks(i):
+    """The script's own plan-next item: a milestone without tasks. It waits for an owner-approved plan revision; it is no question, no work and no fix task."""
+    return i["kind"] == "plan-next" and bool(i.get("M")) and (i.get("rule") == NO_TASKS or i.get("what") == f"{i['M']} has no tasks yet")
+
+
 def item_class(c, i):
     """`wait` (a producer's merge clears it), `run` (the retry budget of the work itself is spent), `park` (the run gave up on one task: only the capped milestone waits, a follow-up is recorded),
     `artifact` (a file another repo produces is missing), `owner` (the closed list only: money, a production release, a real secret, accepting a known High or Critical security risk, deleting data, scope beyond `widen`)
-    or `decide` (anything else with options: the run takes the recommended one and records it, see settle_decisions)."""
+    `plan` (a milestone without tasks: it waits for a plan revision, nothing to decide) or `decide` (anything else with options: the run takes the recommended one and records it, see settle_decisions)."""
+    if no_tasks(i):
+        return "plan"
     if wait_of(c, i) is not None:
         return "wait"
     if i["kind"] in RUN_KINDS:
@@ -1164,6 +1171,8 @@ def sheet(c, o, its, recs=None, miss=None):
         lines.append(f"DECISION {k} ({h['id']}{', also ' + ', '.join(x['id'] for x in more) if more else ''}): {question_text(h)}{wizard_note(h)} | why it blocks: {question_why(h)} | options: {opts} | refs: {refs_of(h, more)}")
     lines += [f"RELEASE {i['id']}: {i.get('what', '')}{wizard_note(i)}" for i in release]
     lines += [f"AGENT {i['id']}: {i.get('what', '')} | no options were recorded: the run adds them or settles it, nothing for you to choose" for i in agent]
+    plans = [i for i in its if cls[i["id"]] == "plan"]
+    lines += [f"PLAN {i['id']}: {i.get('what', '')} | waits for an owner-approved plan revision after the ready milestones ship, nothing for you to choose now" for i in plans]
     parks = [i for i in its if cls[i["id"]] == "park"]
     lines += [f"PARKED {i['id']}: {i.get('what', '')} | {i.get('M')} waits, the fix is a follow-up" for i in parks]
     taken = decided_open(recs or c.recs(fresh=True))
@@ -1176,8 +1185,8 @@ def sheet(c, o, its, recs=None, miss=None):
     plural = lambda n, one, many: f"{n} {one if n == 1 else many}"  # noqa: E731
     named = [plural(len(groups), "question awaiting your answer", "questions awaiting your answer"), plural(len(release), "action only you can take", "actions only you can take"),
              plural(len(agent) + len(run), "item the run still owes", "items the run still owes"), plural(len(waits), "wait on other work", "waits on other work"),
-             plural(len(parks), "deferred to a follow-up", "deferred to a follow-up"), plural(len(taken), "decision the run took for you", "decisions the run took for you")]
-    ns = (len(groups), len(release), len(agent) + len(run), len(waits), len(parks), len(taken))
+             plural(len(parks), "deferred to a follow-up", "deferred to a follow-up"), plural(len(taken), "decision the run took for you", "decisions the run took for you"), plural(len(plans), "milestone waiting for a plan revision", "milestones waiting for a plan revision")]
+    ns = (len(groups), len(release), len(agent) + len(run), len(waits), len(parks), len(taken), len(plans))
     yours, others = [x for x, n in zip(named[:2], ns[:2]) if n], [x for x, n in zip(named[2:], ns[2:]) if n]  # what you must do, then what is not yours
     return (f"({', '.join(yours) or 'nothing needs you'}" + (f"; not yours: {', '.join(others)}" if others else "") + ")", lines)
 
@@ -3306,7 +3315,7 @@ REVISE = re.compile(r"\badd(?:ing)? (?:a |one |the )?(?:fix )?tasks?\b|plan revi
 def pending_revisions(c, recs):
     """The `decided` records whose taken option adds a fix task and that no F task of fixes.md names yet (`item` or `items`)."""
     named = {x for m in c.plan_ms() for t in m.get("tasks", []) if t.get("fix") for x in (t.get("items") or [t.get("item")])}
-    return [r for r in recs if r["t"] == "decided" and r.get("revise") and r.get("item") not in named]
+    return [r for r in recs if r["t"] == "decided" and r.get("revise") and r.get("kind") != "plan-next" and r.get("item") not in named]  # a milestone without tasks needs a plan revision, never a fix task
 
 
 def settle_decisions(c):
@@ -3503,6 +3512,14 @@ def waits_of(c, recs, its, bl, scope):
     return list(dict.fromkeys(found))
 
 
+def owner_held(c, recs, its, bl, scope):
+    """True when every producer a wait names is held by an open owner-class item (nothing but the owner can move it), so waiting only restarts a clock that every ledger write resets."""
+    prods = [p for i in its if item_class(c, i) == "wait" for p in wait_of(c, i) or [None]]
+    prods += [v[1] for (m, t), v in bl["tasks"].items() if v[0] == "wait" and (not scope or m == scope) and can_clear(c, recs, v[1])]
+    prods += [] if scope else [v[1] for v in bl["reqs"].values() if v[0] == "wait" and can_clear(c, recs, v[1])]
+    return bool(prods) and all(p and any(item_class(c, i) in STOPS and i["kind"] != "stuck" and (i.get("T") == p or i.get("M") == (task_ms(c, p) or p)) for i in its) for p in prods)
+
+
 def wait_out(c, o, what):
     """The end of a `done` that has nothing to run but something to wait for: NEXT: WAIT, exit 1, never a stuck item, never PARKED. The wait is one ledger record (what and since), written when it starts or its
     reason changes, closed by `waitend` when the run moves again. This call itself re-checks for up to WAIT_POLL seconds (the ledger head, the integration tip, the milestone branches) and carries on when
@@ -3692,7 +3709,9 @@ def cmd_done(c, o):
         print(f"DONE PENDING lanes: {', '.join(f'{m_} {held_text(h)}' for m_, h in away.items())}")
         print(f"NEXT: RETRY {cmdline(c, 'done')} once that lane has integrated its milestone (or its lease ran out); this lane's own scope is `done --scope <M>`")
         return 1
-    if waits := waits_of(c, recs, its, bl0, scope):  # nothing can run, something is awaited: the run waits in-session, it never parks on that
+    if (waits := waits_of(c, recs, its, bl0, scope)) and owner_held(c, recs, its, bl0, scope):  # every producer waits for the owner: park with those items on the sheet, the waits listed behind them
+        wait_over(c)
+    elif waits:  # nothing can run, something is awaited: the run waits in-session, it never parks on that
         if wait_out(c, o, "; ".join(waits[:3]) + (f" (+{len(waits) - 3} more)" if len(waits) > 3 else "")):
             return 1
     else:
