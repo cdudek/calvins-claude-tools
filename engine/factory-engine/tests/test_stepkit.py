@@ -271,6 +271,39 @@ def test_the_engine_runs_the_projects_check_and_it_proves_a_mechanical_requireme
     assert f"CHEAP PASS {head}" in ev and "(exit 0)" in ev  # ran in a worktree at the candidate
 
 
+def test_a_check_with_when_runs_only_when_the_diff_touches_that_folder(tmp_path: Path) -> None:
+    from factory_engine.stepkit import checks
+    from factory_engine.stepkit.kit import RealShell
+
+    cfg = "checks:\n  - command: echo web-ran\n    when: web\n  - command: echo always\n"
+    root, head = _check_repo(tmp_path, "#!/usr/bin/env bash\n", cfg)
+    k = Kit(legacy=FakeLegacy(), cwd=root, shell=RealShell())
+    first = checks.run_checks(k, head, head)  # an empty diff: the `web` check is skipped
+    assert first.ok and "always" in first.transcript and "web-ran" not in first.transcript
+    (root / "web").mkdir()
+    (root / "web" / "a.txt").write_text("x")
+    import subprocess
+
+    subprocess.run(["git", "add", "."], cwd=root, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "w"],
+        cwd=root,
+        check=True,
+    )
+    new = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True
+    ).stdout.strip()
+    second = checks.run_checks(k, new, head)
+    assert "web-ran" in second.transcript and "always" in second.transcript
+
+
+def test_no_configured_checks_leaves_a_warning_in_the_evidence(tmp_path: Path) -> None:
+    from factory_engine.stepkit import checks
+
+    out = checks.run_checks(kit(FakeLegacy(), tmp=tmp_path), SHA)
+    assert out.ok and out.ran and out.transcript.startswith("WARN: no checks configured")
+
+
 def test_a_failing_project_check_fails_the_step_in_code(tmp_path: Path) -> None:
     from factory_engine.stepkit.kit import RealShell
 
