@@ -1480,3 +1480,14 @@ def test_adrs_is_an_optional_list_of_adr_paths(tmp_path):
     for bad in ("docs/adr/0007-use-a-queue.md", ["docs/adr/7-x.md"], ["docs/adr/../x/0001-a.md"], ["src/0001-a.md"], ["docs/adr/0001-a.md"] * 2):
         code, out = run(tmp_path, mutated(lambda p: p.update(adrs=bad)))
         assert code != 0 and "adrs " in out, bad
+
+
+def test_open_questions_section_is_parsed_and_none_counts_as_empty(tmp_path):
+    f = write_plan(tmp_path, VALID)
+    intent = f.parent / "intent.md"
+    base = intent.read_text()
+    for body, fails in (("None.", False), ("None. (Every question is answered.)", False), ("", False),
+                        ("- Should shared searches expire?", True)):
+        intent.write_text(base + f"\n## Open questions\n{body}\n\n## Success signal\nx\n")
+        out = subprocess.run([sys.executable, str(SCRIPT), str(f)], capture_output=True, text=True).stdout
+        assert ("intent.md has an open question: - Should shared searches expire?" in out) == fails, out
