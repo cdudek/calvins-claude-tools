@@ -38,14 +38,15 @@ def route(
 ) -> str:
     """Decided from the approved plan before any push, in this order: a hold pushes nothing; an
     integration branch means integrate; the last milestone is shipped by the release flow (local
-    here); no spend means nothing that starts paid CI; otherwise the owner gets a handoff."""
+    here); `spend: none` means nothing that starts paid CI (an absent `spend` is no limit, as in
+    1.x); otherwise the owner gets a handoff."""
     if shipping.get("hold"):
         return "hold"
     if shipping.get("integration"):
         return "integrate"
     if milestones and milestone.get("id") == milestones[-1].get("id"):
         return "local"
-    return "local" if shipping.get("spend", "none") == "none" else "handoff"
+    return "local" if shipping.get("spend") == "none" else "handoff"
 
 
 def ship_policy_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:

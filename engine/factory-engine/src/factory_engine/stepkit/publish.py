@@ -49,7 +49,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     milestones = list(ins.get("milestones") or [])
     if ship.get("hold"):  # nothing is pushed: the owner restores the hold
         return result(output={"status": "held", "why": "the plan holds the release"}, log="hold")
-    if ship.get("spend", "none") == "none":
+    if ship.get("spend") == "none":  # absent: no limit, as in 1.x
         return result(
             output={"status": "held", "why": "spend is none: a push would start paid CI"},
             log="spend none",

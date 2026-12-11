@@ -241,6 +241,13 @@ def test_release_pr_checks_hold_and_spend_before_any_push() -> None:
         assert sh.calls == []  # no push, no gh
 
 
+def test_release_pr_absent_spend_is_no_limit_like_1x() -> None:
+    ship = {k: v for k, v in SHIP.items() if k != "spend"}
+    leg, sh = FakeLegacy(recs=[], holdout="d1"), FakeShell()
+    out = publish.release_pr_run(release_doc(shipping=ship), kit(leg, sh))["output"]
+    assert out["status"] == "refused"  # it got past the spend check to the receipts
+
+
 def test_release_pr_refuses_without_receipts_before_pushing() -> None:
     sh = FakeShell()
     leg = FakeLegacy(recs=[], holdout="d1")
@@ -292,6 +299,7 @@ def test_release_pr_waits_on_pending_ci_with_a_job() -> None:
         ({"spend": "release-pr"}, "M2", "local"),  # the last milestone: the release flow ships it
         ({"spend": "release-pr"}, "M1", "handoff"),
         ({"spend": "none"}, "M1", "local"),
+        ({}, "M1", "handoff"),  # absent spend is no limit (1.x); only `hold` or `none` keeps local
     ],
 )
 def test_ship_policy_routes_before_any_push(ship: dict[str, Any], ms: str, route: str) -> None:
