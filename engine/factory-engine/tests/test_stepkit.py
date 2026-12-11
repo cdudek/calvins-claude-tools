@@ -360,6 +360,20 @@ def test_release_pr_pushes_opens_the_pr_and_hands_off() -> None:
     assert pushed[3] == "refs/factory/x/integration:refs/heads/integ"
 
 
+def test_a_release_ok_handoff_line_is_the_end_state_and_a_refusal_is_not() -> None:
+    sh = FakeShell({"git rev-parse": (0, SHA), "gh pr": (0, "7")})
+    line = f"RELEASE OK HANDOFF https://x/pull/7 (the owner merges it; verified head {SHA})"
+    leg = FakeLegacy(
+        {"release-merge": LegacyResult(0, line)}, recs=full_release_ledger(), holdout="d1"
+    )
+    out = publish.release_pr_run(release_doc(), kit(leg, sh))["output"]
+    assert out["status"] == "handoff" and out["url"] == "https://x/pull/7"
+    assert out["verifiedHead"] == SHA
+    nope = FakeLegacy({"release-merge": LegacyResult(1, "RELEASE FAIL the PR is not mergeable")},
+                      recs=full_release_ledger(), holdout="d1")  # fmt: skip
+    assert publish.release_pr_run(release_doc(), kit(nope, sh))["output"]["status"] == "refused"
+
+
 def test_release_pr_waits_on_pending_ci_with_a_job() -> None:
     sh = FakeShell({"git rev-parse": (0, SHA), "gh pr": (0, "12")})
     leg = FakeLegacy({"release-merge": LegacyResult(1, "RELEASE FAIL 2 check(s) still pending")},

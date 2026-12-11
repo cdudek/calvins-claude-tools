@@ -42,6 +42,11 @@ CI_WAIT = 1800.0  # 1.x waits 30 minutes for a pending check, then opens an item
 POLL = 240.0
 
 
+HANDOFF = re.compile(
+    r"^(?:RELEASE OK )?HANDOFF (?P<url>\S+)(?:.*verified head (?P<head>[0-9a-f]{7,40}))?"
+)
+
+
 def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ins = inputs(doc)
     ship = dict(ins.get("shipping") or {})
@@ -109,8 +114,19 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         "release-merge", "--pr", number, *(["--M", only["id"]] if only else []), cwd=kit.cwd
     )
     low = r.text.lower()
-    if r.line("HANDOFF "):
-        return result(output={"status": "handoff", "pr": number}, log=r.tail(3))
+    # `RELEASE OK HANDOFF <pr url> (the owner merges it; verified head <sha>)`: with merge: owner
+    # that is the intended end state, so the step reports it as one and the flow ends `done`.
+    hand = next((m for ln in r.lines if (m := HANDOFF.search(ln))), None)
+    if hand:
+        return result(
+            output={
+                "status": "handoff",
+                "pr": number,
+                "url": hand["url"],
+                "verifiedHead": hand["head"] or "",
+            },
+            log=r.tail(3),
+        )
     # pending checks, or GitHub still computing mergeability right after the PR opened
     if "pending" in low or "next: retry" in low or " unknown " in f" {low} ":
         job = {"id": f"ci-{number}", "deadline": kit.now() + CI_WAIT}
