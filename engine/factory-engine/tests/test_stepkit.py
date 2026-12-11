@@ -703,3 +703,32 @@ def test_evidence_is_written_where_1x_reads_it_and_never_dirties_the_tree(tmp_pa
     assert status == ""
     exclude = (tmp_path / ".git/info/exclude").read_text()
     assert exclude.count("changes/*/evidence/") == 1
+
+
+def test_release_pr_publishes_the_verified_candidate_not_a_stale_integration_ref() -> None:
+    new, old = "b" * 40, "a" * 40
+
+    class Sh(FakeShell):
+        def run(self, argv: list[str], cwd: Any = None) -> tuple[int, str]:
+            self.calls.append(argv)
+            if argv[:2] == ["git", "rev-parse"]:
+                return 0, new if argv[2] == "HEAD" else old
+            if argv[:2] == ["git", "merge-base"]:
+                return self.replies.get("ancestor", (0, ""))
+            return self.replies.get(" ".join(argv[:2]), (0, "7"))
+
+    def go(sh: Sh) -> dict[str, Any]:
+        leg = FakeLegacy({"release-merge": LegacyResult(0, "HANDOFF http://x/pull/7")},
+                         recs=full_release_ledger(), holdout="d1")  # fmt: skip
+        return publish.release_pr_run(release_doc(), kit(leg, sh))["output"]
+
+    sh = Sh()
+    assert go(sh)["status"] == "handoff"
+    assert ["git", "update-ref", "refs/factory/x/integration", new, old] in sh.calls
+    assert sh.calls.index(["git", "update-ref", "refs/factory/x/integration", new, old]) < next(
+        i for i, c in enumerate(sh.calls) if c[:2] == ["git", "push"]
+    )
+    diverged = Sh({"ancestor": (1, "")})
+    out = go(diverged)
+    assert out["status"] == "refused" and "not the verified candidate" in out["why"]
+    assert not [c for c in diverged.calls if c[:2] == ["git", "push"]]

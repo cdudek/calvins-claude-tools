@@ -79,7 +79,32 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     branch = ship.get("integration") or ship.get("releaseBranch") or f"release/{leg['slug']}"
     base = ship.get("base") or "main"
     rc, sha = kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)
-    src = ship.get("integration") and f"refs/factory/{leg['slug']}/integration" or sha.strip()
+    src_head = sha.strip()
+    src = sha.strip()
+    if ship.get("integration"):
+        # the receipts bind to HEAD, so HEAD is the candidate: a fix after the last milestone
+        # (fix-architecture, a gap round) lives only there. Publish the ref only when it is
+        # that candidate, or an ancestor of it that we advance; never a stale or diverged tip.
+        src = f"refs/factory/{leg['slug']}/integration"
+        _, tip = kit.shell.run(["git", "rev-parse", src], kit.cwd)
+        if tip.strip() != src_head and tip.strip():
+            up, _ = kit.shell.run(
+                ["git", "merge-base", "--is-ancestor", tip.strip(), src_head], kit.cwd
+            )
+            moved, _ = (
+                kit.shell.run(["git", "update-ref", src, src_head, tip.strip()], kit.cwd)
+                if up == 0
+                else (1, "")
+            )
+            if up != 0 or moved != 0:
+                return result(
+                    output={
+                        "status": "refused",
+                        "why": f"the integration ref {tip.strip()[:7]} is not the verified "
+                        f"candidate {src_head[:7]}",
+                    },
+                    log="integration ref differs from the verified candidate",
+                )
     rc, out = kit.shell.run(["git", "push", "origin", f"{src}:refs/heads/{branch}"], kit.cwd)
     if rc != 0:
         return result(output={"status": "refused", "why": "push failed"}, log=out[-600:])
