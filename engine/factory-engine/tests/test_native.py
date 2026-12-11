@@ -249,3 +249,43 @@ def test_release_runs_in_a_checkout_of_the_candidate_with_the_last_milestone(
 def test_the_router_dispatches_by_name_and_reports_an_unknown_step(tmp_path: Path) -> None:
     r = NativeRouter(env(FakeAgent(), FakeLegacy(), tmp_path))
     assert "no native step" in r.run(call("ghost")).log
+
+
+# ---- architecture-fix (D12) ----
+
+
+def arch_call() -> StepCall:
+    return StepCall(
+        "fix-architecture", "run", "architecture_fix", 1, 1,
+        {"milestone": MS, "findings": {"stale": ["Modules"], "missing": []}}, role="builder",
+    )  # fmt: skip
+
+
+def test_architecture_fix_commits_only_architecture_files_with_a_narrow_brief(
+    tmp_path: Path,
+) -> None:
+    status = " M ARCHITECTURE.md\n?? docs/adr/0003-a-queue.md\n M src/app.py\n"
+    shell = FakeShell({"git status": (0, status)})
+    agent = FakeAgent()
+    res = native.architecture_fix(arch_call(), env(agent, FakeLegacy(), tmp_path, shell=shell))
+    assert res.output is not None and res.output["status"] == "done"
+    assert res.output["files"] == ["ARCHITECTURE.md", "docs/adr/0003-a-queue.md"]
+    assert res.output["stray"] == ["src/app.py"]  # never committed
+    brief = agent.calls[0].inputs
+    assert brief["editOnly"] == ["ARCHITECTURE.md", "docs/ARCHITECTURE.md", "docs/adr/**"]
+    assert agent.calls[0].role == "builder" and agent.calls[0].cwd == str(tmp_path)
+    add = next(c for c in shell.calls if c[3:5] == ["add", "--"] or c[:2] == ["git", "add"])
+    assert add[-2:] == ["ARCHITECTURE.md", "docs/adr/0003-a-queue.md"]
+    assert any("commit" in c for c in shell.calls)
+
+
+def test_architecture_fix_that_changes_nothing_is_exhausted_and_keeps_an_item(
+    tmp_path: Path,
+) -> None:
+    shell = FakeShell({"git status": (0, " M src/app.py\n")})
+    res = native.architecture_fix(
+        arch_call(), env(FakeAgent(), FakeLegacy(), tmp_path, shell=shell)
+    )
+    assert res.output is not None and res.output["status"] == "exhausted"
+    assert res.items and res.items[0]["kind"] == "architecture"
+    assert not any("commit" in c for c in shell.calls)

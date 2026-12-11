@@ -25,6 +25,7 @@ VALID: dict[str, dict[str, Any]] = {
     "ux-verifier": {"verdict": "PASS", "checks": []},
     "hardener": {"ran": True},
     "standards-review": {"findings": [], "report": "r"},
+    "architecture-check": {"stale": [], "missing": [], "report": "r"},
     "run-scorer": {"scores": []},
 }
 VALID["final-verify"] = VALID["verifier"]
@@ -232,7 +233,7 @@ def test_nothing_built_parks() -> None:
 # ---- release: the stations once, in the 1.x order (A1-2) ----
 
 SHIPPED_OK = {"suites": ["passed"], "gate": ["passed"], "final-verify": ["passed"],
-              "standards": ["clean"], "score": ["scored"], "delta": ["applied"],
+              "standards": ["clean"], "architecture-check": ["current"], "score": ["scored"], "delta": ["applied"],
               "ship": ["integrate"], "release-pr": ["handoff"]}  # fmt: skip
 
 
@@ -240,7 +241,7 @@ def test_release_runs_every_station_once_in_the_1x_order() -> None:
     rec, path = run("release", {"harden": ["clean"], **SHIPPED_OK})
     assert rec.status == "done"
     assert path == ["harden", "suites", "security(skipped)", "gate", "final-verify", "standards",
-                    "score", "delta", "ship", "release-pr"]  # fmt: skip
+                    "architecture-check", "score", "delta", "ship", "release-pr"]  # fmt: skip
 
 
 def test_survivors_go_back_once_then_mutation_testing_runs_again() -> None:
@@ -264,11 +265,64 @@ def test_standards_findings_need_fresh_evidence_before_the_second_report() -> No
                                  "final-verify", "standards"]  # fmt: skip
 
 
+ARCH = {"outcome": "stale", "output": {"stale": ["Modules"], "missing": [], "report": "r"}}
+ADR = {"outcome": "adr-missing", "output": {"stale": [], "missing": ["a queue"], "report": "r"}}
+
+
+@pytest.mark.parametrize("finding", [ARCH, ADR])
+def test_a_stale_architecture_or_a_missing_adr_goes_to_the_architecture_fix_then_the_suites(
+    finding: dict[str, Any],
+) -> None:  # D12
+    out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
+           "final-verify": ["passed"] * 2, "standards": ["clean"] * 2,
+           "architecture-check": [finding, "current"], "fix-architecture": ["done"],
+           "score": ["scored"], "delta": ["applied"]}  # fmt: skip
+    rec, path = run("release", out)
+    assert rec.status == "done", rec.reason
+    at = path.index("fix-architecture")
+    assert path[at - 2 : at] == ["standards", "architecture-check"]
+    assert path[at : at + 8] == ["fix-architecture", "suites", "security(skipped)", "gate",
+                                 "final-verify", "standards", "architecture-check", "score"]  # fmt: skip
+
+
+def test_the_architecture_check_is_budgeted_at_two_visits_then_an_open_item() -> None:  # D12
+    out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 3, "gate": ["passed"] * 3,
+           "final-verify": ["passed"] * 3, "standards": ["clean"] * 3,
+           "architecture-check": [ARCH, ARCH], "fix-architecture": ["done"] * 2}  # fmt: skip
+    rec, path = run("release", out)
+    assert rec.status == "done" and path.count("architecture-check") == 2
+    assert path.count("fix-architecture") == 2
+    assert any(i["step"] == "architecture-check" for i in rec.items)  # the open item
+    assert path.index("score") > path.index("fix-architecture")
+
+
+def test_an_architecture_fix_that_changes_nothing_goes_on_to_the_score() -> None:  # D12
+    out = {**SHIPPED_OK, "harden": ["clean"], "architecture-check": [ARCH],
+           "fix-architecture": ["exhausted"]}  # fmt: skip
+    rec, path = run("release", out)
+    at = path.index("fix-architecture(exhausted)")
+    assert rec.status == "done" and path[at + 1] == "score"  # no suites: nothing was committed
+
+
+def test_a_standards_fix_still_reaches_the_architecture_check() -> None:  # D12
+    out = {
+        **SHIPPED_OK,
+        "harden": ["clean"],
+        "standards": ["findings"],
+        "fix-standards": ["exhausted"],
+    }
+    rec, path = run("release", out)
+    assert rec.status == "done"
+    at = path.index("fix-standards(exhausted)")
+    assert path[at + 1] == "architecture-check"
+
+
 def test_release_ship_hold_pushes_nothing_and_ci_red_goes_back_through_the_suites() -> None:
     rec, path = run("release", {"harden": ["clean"], **{**SHIPPED_OK, "ship": ["hold"]}})
     assert rec.status == "done" and "release-pr" not in path
     out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
-           "final-verify": ["passed"] * 2, "standards": ["clean"] * 2, "score": ["scored"] * 2,
+           "final-verify": ["passed"] * 2, "standards": ["clean"] * 2, "architecture-check": ["current"] * 2,
+           "score": ["scored"] * 2,
            "delta": ["applied"] * 2, "ship": ["integrate"] * 2,
            "release-pr": ["waiting", "ci-red", "handoff"], "fix-ci": ["done"]}  # fmt: skip
     rec, path = run("release", out)

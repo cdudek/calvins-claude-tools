@@ -27,6 +27,16 @@ PROTECTED = (
     "specs/**", "changes/*/delta.md", "changes/*/intent.md", "changes/*/design.md",
     "changes/*/plan.md", ".github/**", ".factory/**", ".claude/**",
 )  # fmt: skip
+# D12: the only paths the architecture fix visit may edit, and the read-only git it may run.
+ARCHITECTURE_FILES = ("ARCHITECTURE.md", "docs/ARCHITECTURE.md")
+ARCHITECTURE_EDITS = (*ARCHITECTURE_FILES, "docs/adr/**")
+EDIT_ONLY_COMMANDS = ("git diff *", "git log *", "git show *", "git status *")
+
+
+def is_architecture_path(path: str) -> bool:
+    return path in ARCHITECTURE_FILES or path.startswith("docs/adr/")
+
+
 # Hosts a sandboxed builder may reach: package registries and git hosts. Everything else is
 # refused by the sandbox proxy (checked with a real `claude -p`: example.com got a 403).
 # shortcut: one fixed list; read `sandbox.allowedDomains` from factory.yaml when a project
@@ -62,14 +72,21 @@ def build_profile(
     protected: list[str] | tuple[str, ...] = (),
     mount: Path | None = None,
     deny_read: list[Path] | tuple[Path, ...] = (),
+    edit_only: list[str] | tuple[str, ...] = (),
 ) -> dict[str, Any]:
+    """`edit_only` narrows a builder: it may edit those paths of its worktree and run read-only
+    git, nothing else (a deny cannot narrow an allow, so the broad allow is never written)."""
     wt = abs_rule(worktree.resolve())
     builder = role in BUILDER_ROLES
     allow = [f"Read({wt}/**)"]
     deny = [*NEVER]
-    if builder:
+    if builder and edit_only:
+        allow += [f"{tool}({wt}/{p})" for p in edit_only for tool in ("Edit", "Write")]
+        allow += [f"Bash({c})" for c in EDIT_ONLY_COMMANDS]
+    elif builder:
         allow += [f"Edit({wt}/**)", f"Write({wt}/**)"]
         allow += [f"Bash({c} *)" for c in BUILDER_COMMANDS]
+    if builder:
         # Edit(path) covers every file-editing tool; claude ignores Write(path) deny rules.
         deny += [f"Edit({p})" for p in (*PROTECTED, *protected)]
         logs = abs_rule(runs / "private-logs")
@@ -102,7 +119,8 @@ def build_profile(
         },
     }
     if role != scenarios.VERIFIER and deny_read:
-        profile["sandbox"] = sandbox_wall(deny_read, [repo / ".git"] if builder else [])
+        writable = [repo / ".git"] if builder and not edit_only else []
+        profile["sandbox"] = sandbox_wall(deny_read, writable)
         deny += [f"Read({abs_rule(d)}/**)" for d in deny_read]
     return profile
 

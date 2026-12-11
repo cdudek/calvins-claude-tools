@@ -5,6 +5,7 @@ agent port (profiles, holdout isolation, logs), never around it:
 
 * build-tasks: the fan-out. 2-3 builder visits at a time, each in its own task worktree.
 * builder-fix: one fix visit (per-task-and-kind budget from the 1.x `attempt` ledger).
+* architecture-fix: one visit of a builder that may edit only ARCHITECTURE.md and docs/adr (D12).
 * security-review: two reviewers (claude and codex roles) in parallel on one candidate SHA.
 * run-flow: a flow of its own (a milestone per plan milestone, or the release) as a child run.
 """
@@ -21,6 +22,7 @@ from typing import Any
 from factory_engine.context import RunContext
 from factory_engine.legacy import Legacy, LegacyPort
 from factory_engine.ports import AgentPort, Result, StepCall
+from factory_engine.profiles import ARCHITECTURE_EDITS, is_architecture_path
 from factory_engine.record import RunRecord
 from factory_engine.scrub import scrubbed
 from factory_engine.stepkit.kit import Shell
@@ -230,6 +232,44 @@ def _commit_gap_line(
     )
 
 
+# ---- architecture-fix (D12) ----
+
+
+def architecture_fix(call: StepCall, env: NativeEnv) -> Result:
+    """One builder visit in the release checkout with a profile that edits only the architecture
+    files; the engine commits what it changed there. Nothing changed is `exhausted`, and the
+    finding is kept as an open item. The visit count is the check's `maxVisits`, so no 1.x task,
+    attempt or gap round is involved."""
+    cwd = cwd_of(call, env)
+    brief = {
+        "milestone": call.inputs.get("milestone"),
+        "findings": call.inputs.get("findings"),
+        "editOnly": list(ARCHITECTURE_EDITS),
+    }
+    role = call.role or "builder"
+    env.agent.run(_agent_call(call, "architecture-fix/prompt.md", brief, role, cwd))
+    _, status = env.shell.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd)
+    dirty = [ln[3:].strip().strip('"') for ln in status.splitlines() if len(ln) > 3]
+    mine = [p for p in dirty if is_architecture_path(p)]
+    stray = [p for p in dirty if not is_architecture_path(p)]
+    if not mine:
+        why = "the architecture fix changed no architecture file"
+        item = {
+            "kind": "architecture",
+            "reason": f"ARCHITECTURE.md or an ADR is out of date: {why}",
+        }
+        return Result(output={"status": "exhausted", "stray": stray}, log=why, items=[item])
+    env.shell.run(["git", "add", "--", *mine], cwd)
+    code, out = env.shell.run(
+        ["git", "-c", "user.name=factory", "-c", "user.email=factory@localhost",
+         "commit", "-q", "-m", "factory: update ARCHITECTURE.md and ADRs"],
+        cwd,
+    )  # fmt: skip
+    if code != 0:
+        return Result(output={"status": "exhausted", "stray": stray}, log=out[-500:])
+    return Result(output={"status": "done", "files": mine, "stray": stray}, log=f"updated {mine}")
+
+
 # ---- security-review (A1-1) ----
 
 REVIEWERS = ("security-claude", "security-codex")
@@ -354,6 +394,7 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
 NATIVE: dict[str, Callable[[StepCall, NativeEnv], Result]] = {
     "build_tasks": build_tasks,
     "builder_fix": builder_fix,
+    "architecture_fix": architecture_fix,
     "security_review": security_review,
     "run_flow": run_flow,
 }

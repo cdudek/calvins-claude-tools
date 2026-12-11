@@ -426,3 +426,15 @@ def test_delta_apply_needs_fresh_full_coverage_then_patches_specs(tmp_path: Path
     text = (tmp_path / "specs/a.md").read_text()
     assert "- req-1: When a, the system shall b" in text and "- req-9: new text" in text
     assert _git(tmp_path, "log", "-1", "--format=%s").startswith("factory: apply the delta")
+
+
+def test_architecture_eval_names_stale_sections_and_missing_decisions(tmp_path: Path) -> None:
+    k = kit(FakeLegacy(), tmp=tmp_path)
+    ok = doc({"stale": [], "missing": [], "report": "current"})
+    assert review.architecture_eval(ok, k)["outcome"] == "current"
+    stale = doc({"stale": ["Modules"], "missing": ["a queue"], "report": "r"})
+    out = review.architecture_eval(stale, k)
+    assert out["outcome"] == "stale" and "Modules" in out["log"] and "a queue" in out["log"]
+    gone = doc({"stale": [], "missing": ["a queue"], "report": "r"})
+    assert review.architecture_eval(gone, k)["outcome"] == "adr-missing"
+    assert list((tmp_path / "changes" / "x" / "evidence" / "M1").glob("architecture-*.md"))

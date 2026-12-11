@@ -1,0 +1,17 @@
+# Is ARCHITECTURE.md still true after this change, and does every architecture decision have an ADR?
+# A fresh read-only architect; `stale` and `adr-missing` both go to a builder visit that may edit
+# only ARCHITECTURE.md and docs/adr (D12).
+inputs:
+  milestone: { required: true }
+  legacy: { required: true }
+  shipping: { required: true }
+  commands: { required: false }
+outcomes: [current, stale, adr-missing]
+run: { prompt: prompt.md }
+eval: eval.py
+output:
+  required: [stale, missing, report]
+  properties:
+    stale: { type: array }
+    missing: { type: array }
+    report: { type: string }

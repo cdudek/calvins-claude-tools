@@ -170,3 +170,7 @@ def fix_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if out.get("status") == "failed":
         out["status"] = "done"
     return status_eval({"output": out}, ("done", "exhausted"), "done")
+
+
+def architecture_fix_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    return status_eval(doc, ("done", "exhausted"), "exhausted")

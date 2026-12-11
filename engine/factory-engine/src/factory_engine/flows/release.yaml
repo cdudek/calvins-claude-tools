@@ -1,7 +1,7 @@
 # The release candidate: the stations run once, in the 1.x order (A1-2). Hardener, survivors back
 # to a builder once, mutation testing again, gate, verify every holdout, standards (a fix needs
-# fresh evidence: it goes back through the suites), score, delta, then ship. `plan.milestone` is
-# the last milestone: its id keys the receipts.
+# fresh evidence: it goes back through the suites), architecture check (the same), score, delta,
+# then ship. `plan.milestone` is the last milestone: its id keys the receipts.
 version: 1
 entry: harden
 steps:
@@ -82,7 +82,7 @@ steps:
     maxVisits: 2
     onExhausted: open-item     # the second report's findings go to the final report
     with: { legacy: plan.legacy, milestone: plan.milestone }
-    next: { clean: score, findings: fix-standards }
+    next: { clean: architecture-check, findings: fix-standards }
   - id: fix-standards
     uses: builder-fix
     agent: builder
@@ -91,6 +91,24 @@ steps:
       milestone: plan.milestone
       kind: standards
       log: steps.standards.log
+    next: { done: suites, exhausted: architecture-check }
+  - id: architecture-check
+    uses: architecture-check   # D12: ARCHITECTURE.md and the ADRs still match the diff
+    agent: architecture-reviewer
+    maxVisits: 2
+    onExhausted: open-item     # what is still stale goes to the final report
+    with:
+      legacy: plan.legacy
+      milestone: plan.milestone
+      shipping: plan.shipping
+      commands: ["git diff *", "git log *", "git show *", "git rev-parse *"]
+    next: { current: score, stale: fix-architecture, adr-missing: fix-architecture }
+  - id: fix-architecture
+    uses: architecture-fix     # a builder that may edit only ARCHITECTURE.md and docs/adr
+    agent: builder
+    with:
+      milestone: plan.milestone
+      findings: steps.architecture-check.output
     next: { done: suites, exhausted: score }
   - id: score
     uses: run-scorer
