@@ -39,7 +39,7 @@ Then:
 - `Tested revision: <full sha>`: the full SHA you checked out, on its own line. A later edit invalidates the report.
 - `Holdout digest: <value>`: run the digest command your brief names (`python3 .factory/task-step.py digest <plan> --approved <sha>`) and copy what it prints, on its own line. `verify` refuses any other value.
 - A two-line note: what changed and why, for the owner.
-- Final line: `VERDICT: PASS` unless a requirement in scope, a scenario or a neighbouring flow fails or an Important finding stands; then `VERDICT: FAIL`.
+- No verdict line: code computes it. It is PASS only when every requirement in scope and every scenario is PASS and no Important finding stands, so report each one's own result truthfully.
 
 Never claim a pass from reading code alone. If you could not run something, say so and mark it UNVERIFIED.
 
@@ -78,9 +78,11 @@ A check (a script, hook or gate) is reviewed against the threat model in its hea
 ## Typed answer (factory 2.0)
 The report is JSON, not text rows. `inputs.expected` is the request: `candidate` (the full SHA you check out), `holdoutDigest` and `requirements` (each with its `id` and `inputHash`). Answer for every id in it, none left out. Finish with one `<result>` block:
 ```json
-{"verdict": "PASS|FAIL", "testedRevision": "<full candidate SHA>", "holdoutDigest": "<expected.holdoutDigest, or none>",
+{"testedRevision": "<full candidate SHA>", "holdoutDigest": "<expected.holdoutDigest, or none>",
  "narrow": false,
  "requirements": [{"id": "req-1", "result": "PASS|FAIL|UNVERIFIED", "inputHash": "<copied from expected>", "candidate": "<candidate SHA>",
-   "expected": "...", "observed": "...", "command": "...", "label": "bug|gap (FAIL only)", "instances": []}]}
+   "expected": "...", "observed": "...", "command": "...", "label": "bug|gap (FAIL only)", "instances": []}],
+ "scenarios": [{"id": "<scenario file or name>", "result": "PASS|FAIL|UNVERIFIED", "observed": "..."}],
+ "findings": [{"severity": "blocker|major|minor|nit", "file": "<path>", "line": 0, "message": "<a neighbouring-flow or Important finding>"}]}
 ```
-A PASS without the matching `inputHash` and `candidate` does not count; a missing id fails the whole report. The `VERDICT:` and `Tested revision:` text lines of this prompt are replaced by this JSON.
+A PASS without the matching `inputHash` and `candidate` does not count; a missing id fails the whole report. The `Tested revision:` and `Holdout digest:` text lines of this prompt are replaced by this JSON, which has no verdict: code computes it from your rows. Every holdout scenario you ran is one `scenarios` row; a neighbouring flow that breaks is a `blocker` or `major` finding. A `PASS` row over a failing item still fails the report.

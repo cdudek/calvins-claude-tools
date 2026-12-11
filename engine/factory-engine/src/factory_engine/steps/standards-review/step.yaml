@@ -6,5 +6,15 @@ eval: eval.py
 output:
   required: [findings, report]
   properties:
-    findings: { type: array }
+    findings:
+      type: array
+      items:
+        type: object
+        required: [severity, file, message]
+        properties:
+          severity: { enum: [blocker, major, minor, nit] }
+          file: { type: string }
+          line: { type: integer }
+          message: { type: string }
+          rule: { type: string }
     report: { type: string }

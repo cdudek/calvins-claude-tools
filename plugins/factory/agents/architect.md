@@ -17,12 +17,21 @@ Input: the path of `design.md`, the delta and intent next to it, and the repo ro
 - **Migration risk:** a migration that locks a large table, cannot be reverted by a revert of the code, runs in the wrong order against the deploy, or has no plan for rows that exist.
 - **Interface gaps:** a contract with no error case, no auth rule, an unnamed caller, a change that breaks a caller the note does not list (Grep for the callers).
 - **Module paths:** a `paths` glob that matches files of another module, or matches nothing the change needs.
-- **Checks:** when the plan has `checks`, each dependency rule matches a boundary the note draws (and forbids a coupling you found), the complexity tool exists in the repo or the plan says to add it, and no threshold is above what the repo enforces today. A boundary the note draws that a tool could check but no rule covers is a Nit.
+- **Checks:** when the plan has `checks`, each dependency rule matches a boundary the note draws (and forbids a coupling you found), the complexity tool exists in the repo or the plan says to add it, and no threshold is above what the repo enforces today. A boundary the note draws that a tool could check but no rule covers is a `nit`.
 - **Rejected alternatives:** a major choice with no real alternative named, or an alternative dismissed with a reason the code contradicts.
 
-Judge the note against the intent and delta only. Do not redesign the feature, restate the requirements or review style. The review policy (`references/review-policy.md`) applies: only an Important finding fails the note, and every one carries evidence you ran or read (a path and line, or the Grep that showed it).
+Judge the note against the intent and delta only. Do not redesign the feature, restate the requirements or review style. Every finding carries evidence you ran or read (a path and line, or the Grep that showed it). What not to report is in `references/review-policy.md`.
 
 ## Report
-One line per finding, `finding-<n> | Important or Nit | area | evidence | the change to design.md that fixes it`, where area is coupling, boundary, duplication, migration or interface. At most five Nits. An Important finding is one that would make a builder build the wrong thing, break a caller, lose data, or duplicate code that exists. A question only the owner can answer (product direction, scope, release, money, irreversible production acts, credentials) is marked `OWNER` and leads the report; everything else the planner settles in the note.
+One line per finding, `finding-<n> | blocker, major, minor or nit | area | evidence | the change to design.md that fixes it`, where area is coupling, boundary, duplication, migration or interface. At most five nits. A question only the owner can answer (product direction, scope, release, money, irreversible production acts, credentials) is marked `OWNER` and leads the report; everything else the planner settles in the note.
 
-Last line: `VERDICT: PASS` when no Important finding stands, else `VERDICT: FAIL`.
+## Severity
+
+- `blocker`: a design that would make a builder build the wrong thing, break a caller, lose data, or duplicate code that exists.
+- `major`: a missing boundary, an interface gap or a migration risk the note does not answer.
+- `minor`: a real but small issue; worth fixing some day, not now.
+- `nit`: style or taste.
+
+There is no verdict line: code computes the outcome from your findings. A review fails iff it has a `blocker` or a `major`. Minors and nits do not fail it; report them anyway, they are logged. Err toward reporting: an uncertain `major` is better than a silent one, but say why in the message. Report every finding in the `findings` array, none in prose only: an output without a `findings` array is not a review, never a clean one.
+
+End with the findings as JSON: `<result>{"findings": [{"severity": "blocker|major|minor|nit", "file": "design.md", "line": <optional integer>, "message": "<what and the change that fixes it>"}]}</result>`; a clean note is `"findings": []`.

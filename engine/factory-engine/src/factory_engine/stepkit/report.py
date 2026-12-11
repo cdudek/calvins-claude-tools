@@ -11,6 +11,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from factory_engine.stepkit.findings import findings_of, is_blocking
+
 RESULTS = ("PASS", "FAIL", "UNVERIFIED")
 NO_DIGEST = "none"
 
@@ -19,6 +21,8 @@ NO_DIGEST = "none"
 class Checked:
     problems: list[str] = field(default_factory=list)
     rows: dict[str, dict[str, Any]] = field(default_factory=dict)  # accepted rows by id
+    scenarios: list[dict[str, Any]] = field(default_factory=list)  # `{id, result}` per holdout run
+    findings: list[dict[str, Any]] = field(default_factory=list)  # neighbouring-flow findings
 
     @property
     def ok(self) -> bool:
@@ -57,6 +61,14 @@ def check(report: dict[str, Any] | None, expected: dict[str, Any]) -> Checked:
             )
             continue
         out.rows[rid] = row
+    for sc in report.get("scenarios") or []:
+        if not isinstance(sc, dict) or sc.get("result") not in RESULTS:
+            out.problems.append(
+                f"scenario {sc.get('id') if isinstance(sc, dict) else sc!r} has no result"
+            )
+        else:
+            out.scenarios.append(sc)
+    out.findings = findings_of(report) or []
     return out
 
 
@@ -79,17 +91,33 @@ def to_legacy_markdown(report: dict[str, Any], expected: dict[str, Any]) -> str:
         )
         lines += [f"  - instance: {i}" for i in row.get("instances", [])]
     digest = expected.get("holdoutDigest") or NO_DIGEST
-    verdict = "PASS" if all(r.get("result") != "FAIL" for r in report["requirements"]) else "FAIL"
     scope = "Scope: narrowed\n" if report.get("narrow") else ""
     return (
         scope + "\n".join(lines) + f"\nTested revision: {rev}\nHoldout digest: {digest}\n"
-        f"VERDICT: {report.get('verdict', verdict)}\n"
+        f"VERDICT: {verdict_of(report, expected)}\n"
     )
 
 
-def outcome_of(rows: dict[str, dict[str, Any]]) -> str:
-    """passed | bug | gap | unverified from the accepted rows. A FAIL without a label is a bug."""
+def verdict_of(report: dict[str, Any], expected: dict[str, Any]) -> str:
+    """Computed, never read from the report: PASS iff the report names the candidate and the
+    holdout digest, every expected requirement and every scenario is PASS, no finding blocks."""
+    chk = check(report, expected)
+    if not chk.ok:
+        return "FAIL"
+    return "PASS" if outcome_of(chk.rows, chk.scenarios, chk.findings) == "passed" else "FAIL"
+
+
+def outcome_of(
+    rows: dict[str, dict[str, Any]],
+    scenarios: list[dict[str, Any]] = (),  # type: ignore[assignment]
+    findings: list[dict[str, Any]] = (),  # type: ignore[assignment]
+) -> str:
+    """passed | bug | gap | unverified from the accepted rows, scenarios and findings. A FAIL
+    without a label is a bug; a failed scenario or a blocking finding is a bug."""
     fails = [r for r in rows.values() if r.get("result") == "FAIL"]
+    if any(s.get("result") == "FAIL" for s in scenarios) or any(is_blocking(f) for f in findings):
+        return "bug"
     if fails:
         return "bug" if any(r.get("label", "bug") != "gap" for r in fails) else "gap"
-    return "unverified" if any(r.get("result") == "UNVERIFIED" for r in rows.values()) else "passed"
+    unverified = [*rows.values(), *scenarios]
+    return "unverified" if any(r.get("result") == "UNVERIFIED" for r in unverified) else "passed"

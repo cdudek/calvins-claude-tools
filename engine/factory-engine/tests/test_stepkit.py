@@ -9,7 +9,17 @@ from typing import Any
 import pytest
 
 from factory_engine.legacy import LegacyResult
-from factory_engine.stepkit import delta, gate, publish, receipts, report, review, simple, verify
+from factory_engine.stepkit import (
+    delta,
+    findings,
+    gate,
+    publish,
+    receipts,
+    report,
+    review,
+    simple,
+    verify,
+)
 from factory_engine.stepkit.fake import FakeLegacy, FakeShell
 from factory_engine.stepkit.kit import Kit
 
@@ -105,7 +115,7 @@ def good_report(exp: dict[str, Any], **row: Any) -> dict[str, Any]:
         {"id": r["id"], "result": "PASS", "inputHash": r["inputHash"], "candidate": SHA, **row}
         for r in exp["requirements"]
     ]
-    return {"verdict": "PASS", "testedRevision": SHA, "holdoutDigest": "d1", "requirements": rows}
+    return {"testedRevision": SHA, "holdoutDigest": "d1", "requirements": rows}
 
 
 def test_a_complete_report_passes() -> None:
@@ -143,6 +153,35 @@ def test_report_outcomes() -> None:
     rep = good_report(exp)
     rep["requirements"][1].update(result="UNVERIFIED")
     assert report.outcome_of(report.check(rep, exp).rows) == "unverified"
+
+
+def test_a_model_made_verdict_never_decides_the_verifier() -> None:
+    exp = request()
+    rep = {**good_report(exp), "verdict": "PASS"}
+    rep["requirements"][0].update(result="FAIL")
+    assert report.verdict_of(rep, exp) == "FAIL"
+    assert "VERDICT: FAIL" in report.to_legacy_markdown(rep, exp)
+    rep = {**good_report(exp), "verdict": "PASS", "scenarios": [{"id": "s1", "result": "FAIL"}]}
+    chk = report.check(rep, exp)
+    assert report.outcome_of(chk.rows, chk.scenarios, chk.findings) == "bug"
+    assert report.verdict_of(rep, exp) == "FAIL"
+    blocker = {"severity": "blocker", "file": "a.py", "message": "neighbour broke"}
+    rep = {**good_report(exp), "findings": [blocker]}
+    assert report.verdict_of(rep, exp) == "FAIL"
+    rep = {**good_report(exp), "scenarios": [{"id": "s1", "result": "PASS"}], "findings": []}
+    assert report.verdict_of(rep, exp) == "PASS"
+    assert report.verdict_of({**good_report(exp), "testedRevision": "f" * 40}, exp) == "FAIL"
+    rep = {**good_report(exp), "scenarios": [{"id": "s1"}]}  # a scenario without a result
+    assert not report.check(rep, exp).ok
+
+
+def test_findings_are_the_sous_port() -> None:
+    f = {"severity": "major", "file": "a.py", "line": 4, "message": "m"}
+    assert findings.is_blocking(f) and not findings.is_blocking({**f, "severity": "minor"})
+    assert findings.format_finding(f) == "major a.py:4 m"
+    assert findings.findings_of({"findings": [f, {"severity": 1}]}) == [f]  # non-findings dropped
+    assert findings.findings_of({"verdict": "PASS"}) is None
+    assert findings.findings_of(None) is None
 
 
 def test_verifier_prepare_asks_for_kept_requirements_only(tmp_path: Path) -> None:
@@ -343,21 +382,37 @@ def test_drop_failed_reverts_the_failing_requirements_tasks_and_records_the_item
 
 def test_ux_security_hardener_standards_and_scorer_evals(tmp_path: Path) -> None:
     k = kit(FakeLegacy(), tmp=tmp_path)
-    assert review.ux_eval(doc({"verdict": "PASS", "checks": []}), k)["outcome"] == "passed"
-    bad = {"verdict": "FAIL", "checks": [{"check": "a11y", "verdict": "FAIL"}]}
+    ok_check = {"check": "a11y", "verdict": "PASS"}
+    assert review.ux_eval(doc({"checks": [ok_check]}), k)["outcome"] == "passed"
+    bad = {"checks": [{"check": "a11y", "verdict": "FAIL"}]}
     assert review.ux_eval(doc(bad), k)["outcome"] == "findings"
+    # a model-made verdict never decides: PASS over a failing check fails, no checks is no report
+    assert review.ux_eval(doc({"verdict": "PASS", **bad}), k)["outcome"] == "findings"
+    assert review.ux_eval(doc({"verdict": "PASS", "checks": []}), k)["outcome"] == "findings"
+    assert review.ux_eval(doc({"verdict": "PASS"}), k)["outcome"] == "findings"
 
-    both = {"sha": SHA, "reviews": [{"reviewer": r, "verdict": "PASS", "sha": SHA} for r in "ab"]}
+    clean = [{"reviewer": r, "sha": SHA, "findings": []} for r in "ab"]
+    both = {"sha": SHA, "reviews": clean}
     leg = FakeLegacy()
     assert review.security_eval(doc(both), kit(leg))["outcome"] == "passed"
     assert leg.calls[0][:2] == ("review", ("PASS", "-"))
-    split = {**both, "reviews": [both["reviews"][0], {**both["reviews"][1], "sha": "other"}]}
+    split = {**both, "reviews": [clean[0], {**clean[1], "sha": "other"}]}
     res = review.security_eval(doc(split), kit(FakeLegacy()))
     assert res["outcome"] == "findings" and res["retry"] is True  # not the same SHA: ask again
-    fail = {**both, "reviews": [both["reviews"][0], {"verdict": "FAIL", "sha": SHA, "rule": "xss"}]}
+    blocker = {"severity": "blocker", "file": "a.py", "line": 3, "message": "xss", "rule": "xss"}
+    fail = {**both, "reviews": [clean[0], {**clean[1], "findings": [blocker]}]}
     leg = FakeLegacy()
-    assert review.security_eval(doc(fail), kit(leg))["outcome"] == "findings"
+    res = review.security_eval(doc(fail), kit(leg))
+    assert res["outcome"] == "findings" and "blocker a.py:3 xss" in res["log"]
     assert leg.calls[0][1] == ("FAIL", "xss")
+    minor = {"severity": "minor", "file": "a.py", "message": "hardening"}
+    soft = {**both, "reviews": [clean[0], {**clean[1], "findings": [minor]}]}
+    assert review.security_eval(doc(soft), kit(FakeLegacy()))["outcome"] == "passed"
+    # a model-made verdict is ignored; no findings array is not a review, never a clean one
+    claim = {**both, "reviews": [clean[0], {"reviewer": "b", "sha": SHA, "verdict": "PASS"}]}
+    leg = FakeLegacy()
+    assert review.security_eval(doc(claim), kit(leg))["outcome"] == "findings"
+    assert leg.calls[0][1] == ("FAIL", "review-incomplete")
 
     leg = FakeLegacy()
     assert (
@@ -369,12 +424,22 @@ def test_ux_security_hardener_standards_and_scorer_evals(tmp_path: Path) -> None
     assert skipped["outcome"] == "clean"
 
     shell = FakeShell({"git rev-parse": (0, SHA)})
-    std = {"findings": [{"severity": "important"}], "report": "# r"}
+    major = {"severity": "major", "file": "a.py", "message": "breaks a rule"}
+    std = {"findings": [major], "report": "# r"}
     out = review.standards_eval(doc(std), kit(FakeLegacy(), shell, tmp_path))
-    assert out["outcome"] == "findings"
+    assert out["outcome"] == "findings" and "major a.py breaks a rule" in out["log"]
     assert (tmp_path / "changes/x/evidence/M1" / "standards-c0de.md").read_text() == "# r\n"
-    nit = {"findings": [{"severity": "nit"}], "report": "r"}
+    nit = {"findings": [{"severity": "nit", "file": "a.py", "message": "taste"}], "report": "r"}
     assert review.standards_eval(doc(nit), kit(FakeLegacy(), shell, tmp_path))["outcome"] == "clean"
+    empty = review.standards_eval(
+        doc({"findings": [], "report": "r"}), kit(FakeLegacy(), shell, tmp_path)
+    )
+    assert empty["outcome"] == "clean"
+    for notreview in ({"verdict": "PASS", "report": "r"}, {"report": "r"}):  # no findings array
+        res = review.standards_eval(doc(notreview), kit(FakeLegacy(), shell, tmp_path))
+        assert (
+            res["outcome"] == "findings" and res["retry"] is True and "not a review" in res["log"]
+        )
 
     leg = FakeLegacy()
     hit = {"scores": [{"scorer": "scope-creep", "evidence": "e", "where": "w"}]}

@@ -12,8 +12,9 @@ prepare: prepare.py
 eval: eval.py
 maxIterations: 2
 output:
-  required: [verdict, testedRevision, holdoutDigest, requirements]
+  required: [testedRevision, holdoutDigest, requirements]
   properties:
-    verdict: { enum: [PASS, FAIL] }
     testedRevision: { type: string }
     requirements: { type: array }
+    scenarios: { type: array }
+    findings: { type: array }

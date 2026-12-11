@@ -184,7 +184,7 @@ def test_builder_fix_runs_a_builder_in_a_gap_task_worktree(tmp_path: Path) -> No
 
 
 def test_security_review_runs_both_reviewers_on_one_sha_in_parallel(tmp_path: Path) -> None:
-    ok = {"verdict": "PASS", "sha": SHA, "rule": "-"}
+    ok = {"sha": SHA, "findings": []}
     agent = FakeAgent({"security-claude": ok, "security-codex": ok})
     res = native.security_review(call("x", milestone=MS), env(agent, FakeLegacy(), tmp_path))
     assert res.output is not None
@@ -194,12 +194,12 @@ def test_security_review_runs_both_reviewers_on_one_sha_in_parallel(tmp_path: Pa
 
 
 def test_security_review_falls_back_to_claude_and_voids_a_moved_tree(tmp_path: Path) -> None:
-    agent = FakeAgent({"security-claude": {"verdict": "PASS", "sha": SHA}, "security-codex": None})
+    agent = FakeAgent({"security-claude": {"sha": SHA, "findings": []}, "security-codex": None})
     res = native.security_review(call("x", milestone=MS), env(agent, FakeLegacy(), tmp_path))
     assert res.output is not None
     codex = res.output["reviews"][1]
     assert (
-        codex["verdict"] == "PASS"
+        codex["findings"] == []
         and len([c for c in agent.calls if c.role == "security-claude"]) == 2
     )
 

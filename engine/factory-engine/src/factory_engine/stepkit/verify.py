@@ -65,7 +65,7 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     path = final_path(slug, m["id"], str(code), "verify")
     write_evidence(kit.cwd, path, report.to_legacy_markdown(rep, exp))
     r = kit.legacy.run("verify", "--report", path, milestone=m["id"], cwd=kit.cwd)
-    outcome = report.outcome_of(chk.rows)
+    outcome = report.outcome_of(chk.rows, chk.scenarios, chk.findings)
     log = r.tail(8)
     if outcome == "passed" and r.code != 0:  # 1.x refuses it (a digest it computes itself)
         return {"outcome": "unverified", "retry": False, "log": log}

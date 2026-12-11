@@ -163,7 +163,6 @@ class Shadow:
             return self.real(call)
         self.outcome[sid] = self.evidence(call)
         out = {
-            "verdict": "PASS",
             "testedRevision": "x",
             "holdoutDigest": "none",
             "requirements": [],

@@ -17,12 +17,11 @@ from factory_engine.record import RunRecord
 DEFS = load_stepdefs(SHIPPED / "steps")
 VALID: dict[str, dict[str, Any]] = {
     "verifier": {
-        "verdict": "PASS",
         "testedRevision": "abc1234",
         "holdoutDigest": "none",
         "requirements": [],
     },  # fmt: skip
-    "ux-verifier": {"verdict": "PASS", "checks": []},
+    "ux-verifier": {"checks": []},
     "hardener": {"ran": True},
     "standards-review": {"findings": [], "report": "r"},
     "architecture-check": {"stale": [], "missing": [], "report": "r"},

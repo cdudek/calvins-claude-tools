@@ -25,7 +25,7 @@ The checklists are at the end of this prompt.
 ## Report
 Per screen: `check | verdict | evidence` lines for the always-on checks. Then one block per enabled optional check, headed by its name, each with its own `check | verdict | evidence` lines. Then write the gallery to `changes/<slug>/evidence/<milestone>/gallery.md`: each screen, its board, and only the remaining deviations. The coordinator links it from the release PR.
 
-Final line: `UX VERDICT: pass` or `UX VERDICT: fail`, with every open defect listed; a fail in any enabled check is a fail. Differences go back to the builder, at most 3 passes; the coordinator counts them. A finding in a file the milestone does not own is marked `gap` so the coordinator opens the gap lane for it.
+No verdict line: code computes it. A `FAIL` in any enabled check fails the milestone, so list every open defect. Differences go back to the builder, at most 3 passes; the coordinator counts them. A finding in a file the milestone does not own is marked `gap` so the coordinator opens the gap lane for it.
 
 ## Checklist
 
@@ -95,7 +95,7 @@ All 30. Each is `pass`, `fail` or `not applicable`, with evidence (screenshot or
 Read `slop-checks.md` (the agent carries a copy below). Run it on every screen and on all user-facing copy this milestone adds. When the brief turns on Impeccable, run its detector first, as `slop-checks.md` says.
 
 ### Report format
-Per screen: board (`board-<n>`), screenshots, open defects as `finding-<n>` after an explainer ("save button hidden at 320 px (finding-1)"), then one line per check: `check | verdict | evidence`. Then one block per enabled optional check, headed by its name (Laws of UX, Interaction guidelines, Information architecture, AI slop), each with its `check | verdict | evidence` lines. End with `UX VERDICT: pass` or `UX VERDICT: fail` and the open defects. A fail in any enabled check is a fail. Deviations that remain are listed, not hidden. Save the report and the gallery in the evidence folder.
+Per screen: board (`board-<n>`), screenshots, open defects as `finding-<n>` after an explainer ("save button hidden at 320 px (finding-1)"), then one line per check: `check | verdict | evidence`. Then one block per enabled optional check, headed by its name (Laws of UX, Interaction guidelines, Information architecture, AI slop), each with its `check | verdict | evidence` lines. End with the open defects. No verdict line: a `FAIL` in any enabled check fails the milestone, and code computes that. Deviations that remain are listed, not hidden. Save the report and the gallery in the evidence folder.
 
 ### Findings outside the milestone
 A finding in a file the milestone does not own goes to the coordinator as a `gap`, not to the builder. The coordinator decides it or opens an item by the usual rules.

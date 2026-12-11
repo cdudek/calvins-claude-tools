@@ -332,10 +332,8 @@ def security_review(call: StepCall, env: NativeEnv) -> Result:
         out = res.output or {}
         return {
             "reviewer": role,
-            "verdict": out.get("verdict") if out.get("verdict") in ("PASS", "FAIL") else "FAIL",
             "sha": out.get("sha"),
-            "rule": out.get("rule") or ("review-incomplete" if res.output is None else "-"),
-            "findings": out.get("findings", []),
+            "findings": out.get("findings"),  # no array: the eval counts it as not a review
         }
 
     with ThreadPoolExecutor(2) as ex:
