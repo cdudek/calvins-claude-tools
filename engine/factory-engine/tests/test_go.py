@@ -218,7 +218,9 @@ def test_a_milestone_without_tasks_blocks_go(
 
 
 def test_go_refuses_a_repo_without_architecture_md_and_writes_nothing(
-    repo: Path, defs, capsys: pytest.CaptureFixture[str]  # type: ignore[no-untyped-def]
+    repo: Path,
+    defs,
+    capsys: pytest.CaptureFixture[str],  # type: ignore[no-untyped-def]
 ) -> None:
     git(repo, "rm", "-q", "ARCHITECTURE.md")
     git(repo, "commit", "-qm", "no map")

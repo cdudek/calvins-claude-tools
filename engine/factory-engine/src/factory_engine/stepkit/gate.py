@@ -7,13 +7,15 @@ guarded milestone it also prints `GATE security FAIL` until the reviews are reco
 not a suite failure, the security step comes next and gate-receipt needs both on the same SHA.
 
 gate-receipt re-runs the full 1.x gate, which writes the receipt, but only after it has checked
-that the suites result in the run record and the security PASS are for the current candidate.
+that the suites result in the run record and the security PASS are for the current candidate,
+and that every ADR the approved plan lists exists with its sections filled in (D12).
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from factory_engine.stepkit.adr import adr_problems
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
 
 JOB_WINDOW = 960.0  # one detached suite has a 900 s limit
@@ -76,6 +78,7 @@ def receipt_problems(doc: dict[str, Any], kit: Kit) -> list[str]:
         ]
         if not rows or rows[-1].get("result") != "PASS":
             problems.append(f"no security PASS for the candidate code {sha}")
+    problems += adr_problems(dict(ins.get("legacy") or {}), kit.cwd, kit.shell)  # D12, mandatory
     return problems
 
 

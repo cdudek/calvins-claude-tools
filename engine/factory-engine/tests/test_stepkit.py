@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -62,20 +63,28 @@ def test_suites_fail_names_the_part_and_security_alone_is_not_a_suite_failure() 
     assert gate.suites_eval({"output": plain}, kit(FakeLegacy()))["outcome"] == "failed"
 
 
+def plan_shell(adrs: list[str] | None = None) -> FakeShell:
+    """A shell whose `git show <approved>:<plan>` answers a plan block that lists `adrs`."""
+    block = "```json factory\n" + json.dumps({"milestones": [], "adrs": adrs or []}) + "\n```"
+    return FakeShell({"git -C": (0, block)})
+
+
 def test_receipt_needs_suites_and_security_on_the_candidate_sha() -> None:
     risky = {**M1, "risky": True}
     suites = {"sha": "c0de", "code": 0, "pending": False}
     sec = {"t": "verify", "req": "security", "codeSha": "c0de", "result": "PASS"}
     leg = FakeLegacy(recs=[sec])
-    k = kit(leg)
+    k = kit(leg, plan_shell())
     out = gate.receipt_run(doc(milestone=risky, suites=suites), k)["output"]
     assert out["code"] == 0 and leg.cmds() == ["gate"]
     assert gate.receipt_eval({"output": out}, k) == {"outcome": "passed"}
     stale = FakeLegacy(recs=[{**sec, "codeSha": "old"}])
-    out = gate.receipt_run(doc(milestone=risky, suites=suites), kit(stale))["output"]
+    out = gate.receipt_run(doc(milestone=risky, suites=suites), kit(stale, plan_shell()))["output"]
     assert "no security PASS" in out["problems"][0] and stale.cmds() == []  # never asked the gate
     assert gate.receipt_eval({"output": out}, k)["outcome"] == "failed"
-    other = gate.receipt_run(doc(suites={**suites, "sha": "zzz"}), kit(FakeLegacy()))["output"]
+    other = gate.receipt_run(doc(suites={**suites, "sha": "zzz"}), kit(FakeLegacy(), plan_shell()))[
+        "output"
+    ]
     assert "suites evidence" in other["problems"][0]
 
 
