@@ -109,6 +109,29 @@ def standards_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     return {"outcome": "clean"}
 
 
+# ---- architecture-check (D12) ----
+
+
+def architecture_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    out = doc.get("output") or {}
+    m = milestone_of(doc)
+    code = kit.legacy.code_sha(head_rev(kit), kit.cwd)
+    _write(
+        kit,
+        final_path(_slug(doc), m["id"], str(code), "architecture"),
+        str(out.get("report") or "(no report text)") + "\n",
+    )
+    stale = [str(x) for x in out.get("stale") or []]
+    missing = [str(x) for x in out.get("missing") or []]
+    parts = []
+    if stale:
+        parts.append(f"stale sections: {', '.join(stale)}")
+    if missing:
+        parts.append(f"decisions without an ADR: {', '.join(missing)}")
+    outcome = "stale" if stale else "adr-missing" if missing else "current"
+    return {"outcome": outcome, "log": "; ".join(parts)}
+
+
 # ---- run-scorer (best effort: never blocks) ----
 
 

@@ -74,6 +74,7 @@ def write_change(repo: Path, block: dict[str, object]) -> Path:
         for i, h in enumerate(SECTIONS)
     )
     (folder / "design.md").write_text("# design\n" + notes)
+    (repo / "ARCHITECTURE.md").write_text("# Architecture\n")
     return folder
 
 
@@ -214,6 +215,30 @@ def test_a_milestone_without_tasks_blocks_go(
     code, _ = run_go(repo, t, defs)
     assert code == 1 and "PLAN-NEXT M3" in capsys.readouterr().err
     assert not t._rows and GitRefStore(repo, SLUG).load() is None  # type: ignore[attr-defined]
+
+
+def test_go_refuses_a_repo_without_architecture_md_and_writes_nothing(
+    repo: Path,
+    defs,
+    capsys: pytest.CaptureFixture[str],  # type: ignore[no-untyped-def]
+) -> None:
+    git(repo, "rm", "-q", "ARCHITECTURE.md")
+    git(repo, "commit", "-qm", "no map")
+    t = FakeTracker()
+    code, _ = run_go(repo, t, defs)
+    err = capsys.readouterr().err
+    assert code == 1 and "no ARCHITECTURE.md at the root or in docs/" in err
+    assert "/factory:plan" in err and err.count("\n") == 1  # one line, the fix inside it
+    assert not t._rows and GitRefStore(repo, SLUG).load() is None  # type: ignore[attr-defined]
+
+
+def test_go_accepts_architecture_md_in_docs(repo: Path, defs) -> None:  # type: ignore[no-untyped-def]
+    git(repo, "mv", "ARCHITECTURE.md", "docs-arch.md")
+    (repo / "docs").mkdir()
+    git(repo, "mv", "docs-arch.md", "docs/ARCHITECTURE.md")
+    git(repo, "commit", "-qm", "map in docs")
+    code, _ = run_go(repo, FakeTracker(), defs)
+    assert code == 0
 
 
 def test_go_without_a_tracker_config_points_at_init(

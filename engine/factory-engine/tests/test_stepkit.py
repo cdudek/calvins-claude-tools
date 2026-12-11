@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -62,20 +63,28 @@ def test_suites_fail_names_the_part_and_security_alone_is_not_a_suite_failure() 
     assert gate.suites_eval({"output": plain}, kit(FakeLegacy()))["outcome"] == "failed"
 
 
+def plan_shell(adrs: list[str] | None = None) -> FakeShell:
+    """A shell whose `git show <approved>:<plan>` answers a plan block that lists `adrs`."""
+    block = "```json factory\n" + json.dumps({"milestones": [], "adrs": adrs or []}) + "\n```"
+    return FakeShell({"git -C": (0, block)})
+
+
 def test_receipt_needs_suites_and_security_on_the_candidate_sha() -> None:
     risky = {**M1, "risky": True}
     suites = {"sha": "c0de", "code": 0, "pending": False}
     sec = {"t": "verify", "req": "security", "codeSha": "c0de", "result": "PASS"}
     leg = FakeLegacy(recs=[sec])
-    k = kit(leg)
+    k = kit(leg, plan_shell())
     out = gate.receipt_run(doc(milestone=risky, suites=suites), k)["output"]
     assert out["code"] == 0 and leg.cmds() == ["gate"]
     assert gate.receipt_eval({"output": out}, k) == {"outcome": "passed"}
     stale = FakeLegacy(recs=[{**sec, "codeSha": "old"}])
-    out = gate.receipt_run(doc(milestone=risky, suites=suites), kit(stale))["output"]
+    out = gate.receipt_run(doc(milestone=risky, suites=suites), kit(stale, plan_shell()))["output"]
     assert "no security PASS" in out["problems"][0] and stale.cmds() == []  # never asked the gate
     assert gate.receipt_eval({"output": out}, k)["outcome"] == "failed"
-    other = gate.receipt_run(doc(suites={**suites, "sha": "zzz"}), kit(FakeLegacy()))["output"]
+    other = gate.receipt_run(doc(suites={**suites, "sha": "zzz"}), kit(FakeLegacy(), plan_shell()))[
+        "output"
+    ]
     assert "suites evidence" in other["problems"][0]
 
 
@@ -417,3 +426,15 @@ def test_delta_apply_needs_fresh_full_coverage_then_patches_specs(tmp_path: Path
     text = (tmp_path / "specs/a.md").read_text()
     assert "- req-1: When a, the system shall b" in text and "- req-9: new text" in text
     assert _git(tmp_path, "log", "-1", "--format=%s").startswith("factory: apply the delta")
+
+
+def test_architecture_eval_names_stale_sections_and_missing_decisions(tmp_path: Path) -> None:
+    k = kit(FakeLegacy(), tmp=tmp_path)
+    ok = doc({"stale": [], "missing": [], "report": "current"})
+    assert review.architecture_eval(ok, k)["outcome"] == "current"
+    stale = doc({"stale": ["Modules"], "missing": ["a queue"], "report": "r"})
+    out = review.architecture_eval(stale, k)
+    assert out["outcome"] == "stale" and "Modules" in out["log"] and "a queue" in out["log"]
+    gone = doc({"stale": [], "missing": ["a queue"], "report": "r"})
+    assert review.architecture_eval(gone, k)["outcome"] == "adr-missing"
+    assert list((tmp_path / "changes" / "x" / "evidence" / "M1").glob("architecture-*.md"))

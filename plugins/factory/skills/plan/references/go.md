@@ -5,6 +5,7 @@
 ## Order
 1. **Tracker config first.** `.factory/factory.yaml` `tracker:` (Linear by default; the `team: TEAM` placeholder stops GO with the fix). A Linear config without its key stops here: `export LINEAR_API_KEY=<key>`. There is no fallback to another tracker.
 2. **The commit.** The approval SHA is `--approved`, else `HEAD`. `plan.md` must be in that commit and the change folder must have no uncommitted change.
+2a. **`ARCHITECTURE.md`** must be in the approved commit, at the root or in `docs/` (checked on a first GO only). Missing: `factory go: no ARCHITECTURE.md at the root or in docs/ in commit <sha>: run /factory:plan to draft it from design.md, commit it with the plan, approve, then run GO again`. Nothing is written. `architecture.md` says what goes in it.
 3. **`check-plan.py <plan.md> --all --approved <sha>`** from the scripts folder (`--scripts`, `$FACTORY_SCRIPTS`, else `.factory/`). Its output is printed on failure. A `PLAN-NEXT` line (a milestone without tasks) also stops GO: 2.0 has no per-milestone re-approval yet.
 4. **`factory validate`** on `change`, `milestone`, `release` and every `.factory/flows/*.yaml`.
 5. **The run record** at `refs/factory/<slug>/run` is created with the engine plan and the digests of the merged flows and of the step definitions they use (`frozen`). An existing record is kept.

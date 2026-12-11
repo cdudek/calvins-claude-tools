@@ -1472,3 +1472,11 @@ def test_checks_section_refuses_a_loose_or_malformed_check(tmp_path):
     for i, c in enumerate(bad):
         code, out = run(tmp_path / str(i), mutated(lambda p: p.update(checks=c)))
         assert code == 1 and "PLAN FAIL" in out and "checks" in out, (c, out)
+
+
+def test_adrs_is_an_optional_list_of_adr_paths(tmp_path):
+    code, out = run(tmp_path, mutated(lambda p: p.update(adrs=["docs/adr/0007-use-a-queue.md"])))
+    assert code == 0 and out.startswith("PLAN OK")
+    for bad in ("docs/adr/0007-use-a-queue.md", ["docs/adr/7-x.md"], ["docs/adr/../x/0001-a.md"], ["src/0001-a.md"], ["docs/adr/0001-a.md"] * 2):
+        code, out = run(tmp_path, mutated(lambda p: p.update(adrs=bad)))
+        assert code != 0 and "adrs " in out, bad

@@ -69,3 +69,28 @@ def test_the_guard_is_a_pretooluse_hook_by_absolute_path_and_holds_no_secret() -
     assert str(Path(scenarios.__file__).resolve()) in cmd and f"--ref {REF}" in cmd
     assert "FACTORY_TOKEN" not in json.dumps(profile("verifier"))
     assert guard_command(REPO, None).count("--ref") == 0
+
+
+def test_the_architecture_builder_edits_only_the_architecture_files() -> None:  # D12
+    from factory_engine.profiles import ARCHITECTURE_EDITS, is_architecture_path
+
+    p = profile("builder", edit_only=list(ARCHITECTURE_EDITS))
+    allow, deny = p["permissions"]["allow"], p["permissions"]["deny"]
+    assert "Edit(//r/.worktrees/t1/ARCHITECTURE.md)" in allow
+    assert "Write(//r/.worktrees/t1/docs/adr/**)" in allow
+    assert "Edit(//r/.worktrees/t1/**)" not in allow and "Write(//r/.worktrees/t1/**)" not in allow
+    assert not any(
+        a.startswith("Bash(")
+        and a
+        not in ("Bash(git diff *)", "Bash(git log *)", "Bash(git show *)", "Bash(git status *)")
+        for a in allow
+    )  # no python3, sed, npm: a shell write would get round the Edit list
+    assert "Edit(.github/**)" in deny and "Read(//r/.factory/runs/r1/private-logs/**)" in deny
+    assert "writable" not in json.dumps(p) and "allowWrite" not in json.dumps(
+        profile("builder", edit_only=["ARCHITECTURE.md"], deny_read=[Path("/r/h")])
+    )  # the sandbox gets no write to .git: the engine commits
+    assert is_architecture_path("docs/adr/0001-x.md") and is_architecture_path("ARCHITECTURE.md")
+    assert not is_architecture_path("src/ARCHITECTURE.md") and not is_architecture_path("docs/x.md")
+    # a reviewer never gets the narrow edit rights, whatever it is handed
+    r = profile("standards", edit_only=["ARCHITECTURE.md"])["permissions"]
+    assert {"Edit", "Write"} <= set(r["deny"]) and not any("ARCHITECTURE" in a for a in r["allow"])

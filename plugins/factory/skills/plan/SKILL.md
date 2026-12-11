@@ -25,24 +25,26 @@ Run `factory init` first when `.factory/factory.yaml` is missing; stop and tell 
 2. **Grill and glossary.** Rounds of at most 5 numbered questions, each with a recommended answer, until nothing is open. Subagents look up facts. Write `changes/<slug>/glossary.md`. `../run/references/grilling.md`.
 3. **Intent and delta.** `intent.md`, then `delta.md` with journeys; every requirement cites an outcome. `../run/references/intent-template.md`, `../run/references/spec-standard.md`.
 4. **Hidden holdouts.** A separate agent that never sees builder output drafts 3 to 10 scenarios (one for a bug) into the holdout store outside the repo, never committed. `../run/references/spec-standard.md`, "Holdout scenarios".
-5. **Design and architect review** (medium and large changes). `design.md` from `../run/references/design-template.md`, grounded in the real code; then a fresh `factory:architect` agent, and a Codex second opinion with the same prompt (a second fresh architect when `codex` is absent or fails). Fix every Important finding.
+5. **Design and architect review** (medium and large changes). `design.md` from `../run/references/design-template.md`, grounded in the real code; then a fresh `factory:architect` agent, and a Codex second opinion with the same prompt (a second fresh architect when `codex` is absent or fails). Fix every Important finding. Each architecture decision in `design.md` writes its ADR under `docs/adr/` now (station 6a).
 6. **Plan.** Copy `../run/references/plan-template.md` (or `plan-small-template.md`) to `changes/<slug>/plan.md`. Every key is in `../run/references/plan-standard.md`; the keys the 2.0 steps add are below.
+6a. **ARCHITECTURE.md and ADRs.** `factory go` refuses a repo without `ARCHITECTURE.md` (root or `docs/`). When it is missing, draft it from `design.md` and the architect review (from the code when the change is small and has no design note); when it exists, update what this change makes untrue. Write one `docs/adr/NNNN-<slug>.md` per architecture decision (4-digit repo numbering, the five sections the gate checks), list them under `adrs`, and keep superseded ADRs, marked as such. How, with the ADR template: `references/architecture.md`.
 7. **check-plan.** `python3 .factory/check-plan.py changes/<slug>/plan.md --all`. It must print `PLAN OK`. Settle every `PLAN NOTE`. Run every `preflight` command now.
 8. **Codex plan review.** One fresh review by Codex against the intent and delta only, as in `../run/references/review-policy.md`; a fresh Opus agent when `codex` is absent or fails.
-9. **Approval, in this session.** Intent, delta, design note, plan and boards, together, with `../run/references/approval-brief.md` (plannotator when the plan's `approval` says so, chat otherwise). Annotations go into the files and the round repeats.
-10. **GO.** Commit `changes/<slug>/` (the holdouts stay outside the repo), record `git rev-parse HEAD` as `approved: <sha>` in the plan's first progress entry and commit that too (the 1.x board reads it), then:
+9. **Approval, in this session.** Intent, delta, design note, plan, boards, `ARCHITECTURE.md` and the new ADRs, together, with `../run/references/approval-brief.md` (plannotator when the plan's `approval` says so, chat otherwise). Annotations go into the files and the round repeats.
+10. **GO.** Commit `changes/<slug>/`, `ARCHITECTURE.md` and `docs/adr/` (the holdouts stay outside the repo), record `git rev-parse HEAD` as `approved: <sha>` in the plan's first progress entry and commit that too (the 1.x board reads it), then:
 
 ```bash
 git rev-parse HEAD
 factory go changes/<slug> --approved <the approved sha>
 ```
 
-`factory go` re-runs check-plan on the approved commit (every milestone must have tasks: `PLAN-NEXT` blocks GO), validates the merged flows, records the flow and step digests in the run record, creates one issue plus one child per milestone (blockers from the plan's `needs`) labelled `factory:ready`, and prints `factory run <issue>`. A rerun creates nothing twice. A failing check or a missing tracker key stops it with one line; fix that and run `factory go` again. Give the owner the printed `factory run <issue>` line as the last thing you say, in a fenced block, and stop. Detail and failure messages: `references/go.md`.
+`factory go` refuses without `ARCHITECTURE.md` in the approved commit, re-runs check-plan on it (every milestone must have tasks: `PLAN-NEXT` blocks GO), validates the merged flows, records the flow and step digests in the run record, creates one issue plus one child per milestone (blockers from the plan's `needs`) labelled `factory:ready`, and prints `factory run <issue>`. A rerun creates nothing twice. A failing check or a missing tracker key stops it with one line; fix that and run `factory go` again. Give the owner the printed `factory run <issue>` line as the last thing you say, in a fenced block, and stop. Detail and failure messages: `references/go.md`.
 
 ## Plan keys the 2.0 steps read
 The `json factory` block stays the 1.x block. These keys are optional and checked by `check-plan.py`; `factory go` derives the rest of the engine's plan from the block.
 - `uxCommands` (list of strings): commands the UX verifier runs on a UI milestone. Default none.
 - `hardenerCommands` (list of strings): commands the hardener runs on the release candidate (mutation testing). Default none.
+- `adrs` (list of `docs/adr/NNNN-<slug>.md` paths): the ADR files this change adds. The gate fails when a listed file is missing or has an empty Context, Decision, Alternatives, Consequences or Status section. Default none.
 - `releaseBranch` (string): the release PR's branch. Default `release/<slug>`.
 - A milestone's `ui` (bool): turns on the UX verifier for that milestone. Default: true for the `components`, `layouts` and `screens` layers.
 - Derived at GO, never written by hand: `securityRounds` (the largest milestone value, default 1), `gapRounds` (the largest, default 3), `shipping` (`base`, `integration`, `hold`, `spend`, `merge`, `releaseBranch`), and the milestone dependencies (a task's `needs` makes its milestone depend on the milestone that owns the needed task).

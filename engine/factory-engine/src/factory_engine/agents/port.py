@@ -95,6 +95,7 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
         record_ref=ctx.record_ref,
         commands=_strings(inputs.get("commands")),
         protected=_strings(inputs.get("protected")),
+        edit_only=_strings(inputs.get("editOnly")),
         mount=mount,
         deny_read=wall_paths(ctx),
     )

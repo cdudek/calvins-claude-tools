@@ -54,4 +54,4 @@ Save button, `POST /api/saved-searches`, table row. Sidebar load, `GET /api/save
 - **Where the limit lives:** in the screen only. Rejected: the API must enforce it for every client.
 
 ## ADRs raised
-- none. (A choice that is expensive to reverse becomes a `proposed` ADR in `specs/adr/`, cited here as `adr-<n>`.)
+- none. (A choice that is expensive to reverse becomes an ADR file `docs/adr/NNNN-<slug>.md` with Context, Decision, Alternatives, Consequences and Status, listed under the plan's `adrs`: `../../plan/references/architecture.md`. A 1.x run keeps `specs/adr/`.)

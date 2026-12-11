@@ -299,6 +299,22 @@ maxIterations: 2
 - **[A1-11] Parity is checked on traces, not ledgers alone.** The M4 shadow test captures git refs, live jobs, PR state and the stations 1.x actually ran, from the transcripts of real runs. It includes a parked partial delivery and a moved integration tip.
 - **[A1-12] YAML key.** Routes use `next:`. M1 parses every published example in its tests.
 
+## D12. Architecture and ADRs (owner, 2026-12-11)
+
+- **`ARCHITECTURE.md` required at GO.**
+  - **Where:** the repo root or `docs/ARCHITECTURE.md`.
+  - **Missing file:** `factory go` refuses without it and prints the fix. `/factory:plan` drafts it from `design.md` and the architect review, and the owner approves it with the plan.
+- **Kept current before release.**
+  - **Step:** `release.yaml` runs an `architecture-check` step after standards. A fresh, read-only architect compares base..candidate with `ARCHITECTURE.md`.
+  - **Outcomes:** `current`, `stale` (names the sections) or `adr-missing` (names the decisions).
+  - **On `stale` or `adr-missing`:** a builder visit (`fix-architecture`) may edit only `ARCHITECTURE.md` and `docs/adr/**`, then the check reruns.
+  - **Budget:** 2 visits, then `open-item`.
+- **An ADR for every architecture decision.**
+  - **Format:** each decision in `design.md` marked as architecture writes `docs/adr/NNNN-<slug>.md` in the planning phase, with context, decision, alternatives, consequences and status.
+  - **Superseded ADRs:** they stay, marked superseded.
+  - **Plan key:** the plan lists the ADR files it adds under `adrs`.
+  - **Gate check:** a deterministic gate check fails when a listed ADR is missing or has an empty section. The architecture check reports a decision in the diff with no ADR as `adr-missing`.
+
 ## Review record
 
 - **Inputs:** a Claude and a Codex analysis of sous (2026-12-10), and an inventory of 1.x stations and the places where the model routes.

@@ -1,0 +1,8 @@
+# One visit of a builder whose profile may edit only ARCHITECTURE.md and docs/adr. The engine
+# commits the result; the suites and the architecture check run again after it (D12).
+inputs:
+  milestone: { required: true }
+  findings: { required: false }
+outcomes: [done, exhausted]
+run: { native: architecture_fix }
+eval: eval.py
