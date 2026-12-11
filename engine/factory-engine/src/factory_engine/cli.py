@@ -48,7 +48,7 @@ def _run(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
     plan = yaml.safe_load(Path(args.plan).read_text()) if args.plan else {}
     store = GitRefStore(repo, run_id)
     events = EventLog(ctx.runs / "events.jsonl")
-    ex = Executor(flow, defs, store, PortSet.real(ctx), events, run_id=run_id)
+    ex = Executor(flow, defs, store, PortSet.real(ctx, plan, defs), events, run_id=run_id)
     ex.start(plan)
     bind_token(store, ctx)
     sweep(ctx.runs)

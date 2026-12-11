@@ -89,3 +89,33 @@ def test_the_ship_policy_shim_decides_from_its_inputs(tmp_path: Path) -> None:
     res = port.run(StepCall("ship", "run", sd.run.target, 1, 1, ins))  # type: ignore[union-attr]
     ev = port.run(StepCall("ship", "eval", sd.eval or "", 1, 1, ins, output=res.output))
     assert ev.outcome == "hold"
+
+
+def test_dry_run_lists_every_shipped_flow_including_native_and_agent_steps(tmp_path: Path) -> None:
+    from factory_engine.loader import load_merged
+    from factory_engine.portset import dry_run
+
+    ctx = RunContext(repo=tmp_path, run_id="r", step_dirs=(STEPS,), worktree=tmp_path)
+    for name in ("milestone", "release", "change", "bench"):
+        flow = load_merged(SHIPPED / "flows" / f"{name}.yaml")[0]
+        lines = dry_run(flow, DEFS, ctx)
+        assert len(lines) >= len(flow.steps)
+    text = "\n".join(dry_run(load_merged(SHIPPED / "flows" / "milestone.yaml")[0], DEFS, ctx))
+    assert "(native)" in text and "claude" in text and "--settings" in text
+    assert "FACTORY_ROLE=verifier" in text
+
+
+def test_the_bench_flow_runs_for_real_through_the_cli_and_touches_nothing(tmp_path: Path) -> None:
+    import subprocess
+
+    from factory_engine.cli import main
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    before = sorted(p.name for p in tmp_path.iterdir())
+    assert main(["run", "bench", "--repo", str(tmp_path), "--run-id", "b1"]) == 0
+    after = sorted(p.name for p in tmp_path.iterdir())
+    assert after == sorted([*before, ".factory"])  # only the run's own folder
+    ref = subprocess.run(
+        ["git", "-C", str(tmp_path), "rev-parse", "refs/factory/b1/run"], capture_output=True
+    )
+    assert ref.returncode == 0
