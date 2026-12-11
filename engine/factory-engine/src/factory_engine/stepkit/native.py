@@ -394,6 +394,24 @@ def cut_ref(env: NativeEnv, slug: str, ship: dict[str, Any], approved: str) -> s
     return local
 
 
+def release_checkout(env: NativeEnv, call: StepCall, slug: str, last: str, ref: str) -> Path:
+    """Where the release flow runs: the last milestone's own checkout when it holds the candidate.
+    The 1.x gate keeps its state there (the milestone's target and its merged tasks), so a fresh
+    checkout would see no task merged. Otherwise a new checkout of the candidate with its target
+    recorded and the plan's setup run."""
+    own = env.ctx.repo / ".worktrees" / f"{slug}-{last}"
+    git = env.shell.run
+    if last and own.exists():
+        head = git(["git", "-C", str(own), "rev-parse", "HEAD"], env.ctx.repo)
+        tip = git(["git", "rev-parse", ref], env.ctx.repo)
+        if head[0] == 0 and tip[0] == 0 and head[1].strip() == tip[1].strip():
+            return own
+    wt = ensure_worktree(env, slug, "release", ref)
+    if last:
+        env.legacy(_agent_call(call, "", {}, "", wt)).run("target", milestone=last, cwd=wt)
+    return wt
+
+
 def run_flow(call: StepCall, env: NativeEnv) -> Result:
     if env.subflow is None:
         return Result(log="no sub-flow runner")
@@ -410,10 +428,7 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
             if ship.get("integration")
             else f"milestone/{slug}-{last.get('id')}"
         )
-        wt = ensure_worktree(env, slug, "release", ref)
-        if last.get("id"):  # the gate keeps its state per checkout: record the target, set up
-            leg = env.legacy(_agent_call(call, "", {}, "", wt))
-            leg.run("target", milestone=str(last["id"]), cwd=wt)
+        wt = release_checkout(env, call, slug, str(last.get("id") or ""), ref)
         rec = env.subflow(flow, {**plan, "milestone": last}, "release", wt)
         status = {"done": "done", "park": "parked", "blocked": "blocked"}.get(rec.status, "blocked")
         return Result(output={"runs": {"release": rec.status}}, outcome=status, log=rec.reason)

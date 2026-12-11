@@ -386,3 +386,50 @@ def test_without_continue_on_open_every_earlier_milestone_comes_first() -> None:
     ms = [{"id": "M1", "tasks": [{"id": "T1"}]}, {"id": "M2", "tasks": [{"id": "T2"}]}]
     assert native.deps_of(ms) == {"M1": set(), "M2": set()}
     assert native.deps_of(ms, ordered=True) == {"M1": set(), "M2": {"M1"}}
+
+
+def test_the_release_runs_in_the_last_milestone_checkout_when_it_holds_the_candidate(
+    tmp_path: Path,
+) -> None:
+    from factory_engine.stepkit.kit import RealShell
+
+    origin, repo = tmp_path / "origin", tmp_path / "repo"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    _git(tmp_path, "clone", "-q", str(origin), str(repo))
+    _git(
+        repo,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "s",
+    )
+    tip = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/factory/s/integration", tip)
+    _git(
+        repo,
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "milestone/s-M2",
+        str(repo / ".worktrees" / "s-M2"),
+        tip,
+    )
+    leg = FakeLegacy()
+    e = NativeEnv(
+        ctx=RunContext(repo=repo, run_id="r", worktree=repo),
+        agent=FakeAgent(),
+        plan={},
+        shell=RealShell(),
+        make_legacy=lambda info, cwd: leg,
+    )
+    c = call("run_flow", flow="release")
+    assert native.release_checkout(e, c, "s", "M2", "refs/factory/s/integration") == (
+        repo / ".worktrees" / "s-M2"
+    )
+    assert leg.calls == []  # its own state stays: no new target
