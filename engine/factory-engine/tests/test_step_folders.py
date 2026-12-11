@@ -120,3 +120,33 @@ def test_the_bench_flow_runs_for_real_through_the_cli_and_touches_nothing(tmp_pa
         ["git", "-C", str(tmp_path), "rev-parse", "refs/factory/b1/run"], capture_output=True
     )
     assert ref.returncode == 0
+
+
+def test_every_prompt_references_only_declared_inputs() -> None:
+    import re
+
+    derived = {"candidate", "reviewer", "expected"}  # added by a step's prepare or native code
+    for folder in sorted(STEPS.glob("*/prompt.md")):
+        owners = [
+            d
+            for d in DEFS.values()
+            if d.run and (STEPS / d.run.target).resolve() == folder.resolve()
+        ]
+        owners += [DEFS[folder.parent.name]] if folder.parent.name in DEFS else []
+        declared = derived.union(*(set(d.inputs) for d in owners))
+        used = set(re.findall(r"inputs\.([A-Za-z]+)", folder.read_text()))
+        assert used <= declared, (folder.parent.name, used - declared)
+
+
+def test_the_prompt_ends_with_the_steps_output_schema() -> None:
+    from factory_engine.agents.port import compose_prompt
+
+    call = StepCall(
+        "s", "run", "p.md", 1, 1, {}, schema={"type": "object", "required": ["findings"]}
+    )
+    text = compose_prompt("base", call, resumed=False, mount=None)
+    assert "## Output contract" in text and '"required": [' in text and "findings" in text
+    plain = compose_prompt(
+        "base", StepCall("s", "run", "p.md", 1, 1, {}), resumed=False, mount=None
+    )
+    assert "## Output contract" not in plain and "<result>" in plain

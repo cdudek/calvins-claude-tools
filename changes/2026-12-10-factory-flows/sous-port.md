@@ -28,7 +28,7 @@ supersedes: none
   - err toward reporting and say why
   - report tautological, weakened or deleted tests
   - the read-only wording
-- [ ] **A2. The output schema in every prompt.** `agents/port.py::compose_prompt` appends the step's JSON Schema, as sous `outputContract()` does. A unit test checks that every prompt references only declared inputs.
+- [x] **A2. The output schema in every prompt.** `agents/port.py::compose_prompt` appends the step's JSON Schema, as sous `outputContract()` does. A unit test checks that every prompt references only declared inputs.
 - [ ] **A3. The agent cannot set the outcome.** `_result` ignores an `outcome` key in the agent's envelope; only evals and scripts set outcomes.
 - [ ] **A4. Checks.** Add `when:` (a folder the diff must touch) to `checks.py` entries. With no checks configured, write `WARN: no checks configured` into the evidence file.
 - [ ] **A5. Conflicts.** Add a conflict section to the builder-fix prompt, copying sous's sync-resolve rules:

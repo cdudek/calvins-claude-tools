@@ -286,6 +286,7 @@ class Executor:
         v = _Visit()
 
         def call(phase: str, nm: str, it: int, **kw: Any) -> StepCall:
+            kw.setdefault("schema", sd.output if phase == "run" else None)
             return StepCall(step.id, phase, nm, visit, it, inputs, role=step.agent, **kw)
 
         skip_run = False

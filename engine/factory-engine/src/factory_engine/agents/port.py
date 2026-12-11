@@ -39,6 +39,17 @@ ENVELOPE_RULE = (
 )
 
 
+def output_contract(schema: Mapping[str, Any]) -> str:
+    """Appended to every agentic prompt, as sous's `outputContract()`: the envelope and the schema
+    the step's output is checked against."""
+    return (
+        "## Output contract\n\n"
+        "Finish your final message with exactly one block of this form, JSON only inside the "
+        "tags, no code fences: `<result>{...}</result>`. Plain text without that block is "
+        "discarded. The JSON must match this JSON Schema:\n\n```json\n" + _json(schema) + "\n```"
+    )
+
+
 @dataclass
 class Planned:
     """What one agent call would start."""
@@ -63,7 +74,7 @@ def compose_prompt(base: str, call: StepCall, *, resumed: bool, mount: Path | No
         parts.append(f"## The last attempt failed\n{call.feedback}")
     if call.correction:
         parts.append(f"## Correction\n{call.correction}\nAnswer again.")
-    parts.append(ENVELOPE_RULE)
+    parts.append(output_contract(call.schema) if call.schema else ENVELOPE_RULE)
     return "\n\n".join(parts) + "\n"
 
 

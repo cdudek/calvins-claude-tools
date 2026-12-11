@@ -90,6 +90,7 @@ def _agent_call(
         inputs,
         role=role,
         cwd=str(cwd) if cwd else None,
+        schema=call.schema,
     )
 
 
