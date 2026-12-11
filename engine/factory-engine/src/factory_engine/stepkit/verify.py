@@ -94,8 +94,11 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         }
     if not gate.ok:
         return {"outcome": "bug", "log": gate.transcript[-1500:]}
+    clash = ""
     if isinstance(rep, dict) and gate.proved:  # a requirement the gate proves needs no model row
-        rep = {**rep, "requirements": proven(rep.get("requirements"), exp, gate, exp["candidate"])}
+        rows = proven(rep.get("requirements"), exp, gate, exp["candidate"])
+        rep = {**rep, "requirements": rows}
+        clash = contradictions(rows, gate, exp["candidate"])
     chk = report.check(rep, exp)
     if not chk.ok or rep is None:
         return {"outcome": "unverified", "retry": True, "log": "; ".join(chk.problems)}
@@ -109,7 +112,7 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         return {"outcome": "unverified", "retry": False, "log": log}
     if outcome == "unverified" and (why := unproven(chk.rows, exp, ins.get("scope"))):
         return {"outcome": "unproven", "log": why + "\n" + log}
-    return {"outcome": outcome, "log": log}
+    return {"outcome": outcome, "log": "\n".join(x for x in (clash, log) if x)}
 
 
 def unproven(rows: dict[str, dict[str, Any]], exp: dict[str, Any], scope: Any) -> str:
@@ -125,17 +128,30 @@ def unproven(rows: dict[str, dict[str, Any]], exp: dict[str, Any], scope: Any) -
 
 
 def proven(rows: Any, exp: dict[str, Any], gate: checks.Outcome, cand: str) -> list[dict[str, Any]]:
-    """The report's rows with the gate-proved requirements replaced by the check's own PASS."""
-    keep = [r for r in rows or [] if isinstance(r, dict) and r.get("id") not in gate.proved]
+    """The report's rows with the gate-proved requirements the model could not verify (UNVERIFIED
+    or no row) replaced by the check's own PASS. A FAIL the model observed stays: the check
+    passing does not erase it, the contradiction goes to a builder as a bug."""
+    rows = [r for r in rows or [] if isinstance(r, dict)]
+    failed = {r.get("id") for r in rows if r.get("result") == "FAIL"}
+    keep = [r for r in rows if r.get("id") not in gate.proved or r.get("id") in failed]
     mine = [
         {
             "id": r["id"], "result": "PASS", "inputHash": r["inputHash"], "candidate": cand,
             "expected": "the project's check passes", "observed": f"check PASS at {cand[:12]}",
             "command": "the engine's own check run (changes/.../checks-*.md)",
         }
-        for r in exp["requirements"] if r["id"] in gate.proved
+        for r in exp["requirements"] if r["id"] in gate.proved and r["id"] not in failed
     ]  # fmt: skip
     return [*keep, *mine]
+
+
+def contradictions(rows: list[dict[str, Any]], gate: checks.Outcome, cand: str) -> str:
+    """One line per gate-proved requirement the model saw FAIL: both observations, for the log."""
+    return "\n".join(
+        f"{r['id']}: the check that proves it passed at {cand[:12]}, the verifier observed FAIL: "
+        + (str(r.get("observed") or "").strip().splitlines() or ["-"])[0][:200]
+        for r in rows if r.get("id") in gate.proved and r.get("result") == "FAIL"
+    )  # fmt: skip
 
 
 def final_path(slug: str, ms: str, code: str, name: str) -> str:

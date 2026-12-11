@@ -271,6 +271,25 @@ def test_the_engine_runs_the_projects_check_and_it_proves_a_mechanical_requireme
     assert f"CHEAP PASS {head}" in ev and "(exit 0)" in ev  # ran in a worktree at the candidate
 
 
+def test_a_fail_the_verifier_observed_stands_against_a_passing_check(tmp_path: Path) -> None:
+    from factory_engine.stepkit.kit import RealShell
+
+    root, head = _check_repo(
+        tmp_path, "#!/usr/bin/env bash\necho CHEAP PASS\n",
+        "checks:\n  - command: scripts/ci-local --cheap\n    proves: [req-2]\n",
+    )  # fmt: skip
+    exp = {**request(), "candidate": head}
+    rep = {**good_report(exp), "testedRevision": head}
+    for r in rep["requirements"]:
+        r["candidate"] = head
+    rep["requirements"][1].update(result="FAIL", observed="the CI runs on push")
+    k = Kit(legacy=FakeLegacy(code="c0de"), cwd=root, shell=RealShell())
+    out = verify.evaluate(doc(rep, expected=exp), k)
+    assert out["outcome"] == "bug", out  # never `passed`: the check does not erase the FAIL
+    first = out["log"].splitlines()[0]
+    assert first.startswith("req-2: the check that proves it passed") and "runs on push" in first
+
+
 def test_a_check_with_when_runs_only_when_the_diff_touches_that_folder(tmp_path: Path) -> None:
     from factory_engine.stepkit import checks
     from factory_engine.stepkit.kit import RealShell
