@@ -111,7 +111,8 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     low = r.text.lower()
     if r.line("HANDOFF "):
         return result(output={"status": "handoff", "pr": number}, log=r.tail(3))
-    if "pending" in low:
+    # pending checks, or GitHub still computing mergeability right after the PR opened
+    if "pending" in low or "next: retry" in low or " unknown " in f" {low} ":
         job = {"id": f"ci-{number}", "deadline": kit.now() + CI_WAIT}
         return result(output={"status": "waiting", "pr": number}, log=r.tail(5), pending=job)
     if "failing" in low or "failed" in low or "red" in low.split():

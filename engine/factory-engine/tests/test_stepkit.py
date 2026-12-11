@@ -296,6 +296,9 @@ def test_release_pr_waits_on_pending_ci_with_a_job() -> None:
     red = FakeLegacy({"release-merge": LegacyResult(1, "RELEASE FAIL required check lint failing")},
                      recs=full_release_ledger(), holdout="d1")  # fmt: skip
     assert publish.release_pr_run(release_doc(), kit(red, sh))["output"]["status"] == "ci-red"
+    fresh = FakeLegacy({"release-merge": LegacyResult(1, "RELEASE FAIL GitHub reports PR 12 as UNKNOWN (0 of 30 min)\nNEXT: RETRY ci-wait wait a minute")},
+                       recs=full_release_ledger(), holdout="d1")  # fmt: skip
+    assert publish.release_pr_run(release_doc(), kit(fresh, sh))["output"]["status"] == "waiting"
 
 
 # ---- the small steps ----
