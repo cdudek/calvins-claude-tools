@@ -1,7 +1,7 @@
 ---
-name: docs-slop-fix
+name: copy-slop-fix
 description: 'Edits a draft so it stops reading as AI-written: reviews it for its reader, scores it with a regex checker for AI vocabulary, sentence patterns, punctuation, three-item lists and unsupported proof, rewrites, gets a second pass from a different model family (Codex for a Claude draft, Claude for a GPT draft), and checks again. For READMEs, landing pages, emails and scripts; the checker is English only. Use when the user says "de-slop this", "antislop", "humanize this", "does this sound like AI", "remove the AI tells", "slop check", or "run slopmonster".'
-allowed-tools: "Bash(python3 */docs-slop-fix/scripts/*) Bash(bash */docs-slop-fix/scripts/*) Bash(DESLOP_WRITER=* bash */docs-slop-fix/scripts/*) Read Write Edit Grep Glob"
+allowed-tools: "Bash(python3 */copy-slop-fix/scripts/*) Bash(bash */copy-slop-fix/scripts/*) Bash(DESLOP_WRITER=* bash */copy-slop-fix/scripts/*) Read Write Edit Grep Glob"
 user_invocable: true
 metadata:
   version: 1.0.0

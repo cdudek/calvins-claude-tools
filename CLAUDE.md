@@ -8,7 +8,7 @@ Three Claude Code plugins: `cct` in `plugins/cct/` (skills, agents, hooks), `age
 
 Full rules and the old-to-new table: `docs/adr/0001-skill-taxonomy.md`.
 
-- Action: `<family>-<object>-<verb>`, object omitted when the family supplies it (`ux-audit` style). Families: sdlc, project, product, ux, design, arch, db, review, test, git, data, tracking, docs. UX owns behavior and words; design owns visual expression.
+- Action: `<family>-<object>-<verb>`, object omitted when the family supplies it (`ux-audit` style). Families: sdlc, project, product, ux, design, arch, db, review, test, git, data, tracking, docs, copy. UX owns behavior and words; copy owns prose and marketing copy outside the interface; design owns visual expression.
 - The last segment is a verb from `VERBS` in `scripts/taxonomy.py`. Synonyms are rejected: write not author, create not generate, run not execute, validate not check or verify.
 - write authors language; create makes a finished non-language artifact; scaffold makes boilerplate; design specifies something to be built; audit judges against a standard; review examines an authored change; analyze returns insight and writes nothing; validate returns a binary verdict.
 - A process ends in `-run`. A knowledge skill ends in a noun and needs a `NOUN_TAILS` entry with a reason; its description never dispatches creation. Vendor adapters are `<vendor>-<verb>`. Internal helpers are `role-<subject>` with `user_invocable: false`; every other skill sets `user_invocable: true`.
