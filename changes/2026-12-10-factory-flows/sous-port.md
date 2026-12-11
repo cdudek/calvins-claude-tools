@@ -48,7 +48,8 @@ supersedes: none
   - Left out: only standards-review (release flow) reads `refuted`; security-review (native) and the milestone flow do not yet. `decisions` is kept in the fix step output, no reviewer reads it yet (B5 divergence lines).
 - [x] **B4. Plan rules.** A choice is an open question only if the readings differ in observable behaviour or it is expensive to reverse; everything else is a recorded assumption. Sections are parsed in code, and "None." counts as empty. Each task gets a `## Where` touch list. The applicable blueprint rules are cited as acceptance text.
   - Left out: `## Where` is the task's `files` list, documented as the measured touch list (plan-standard) but not enforced; blueprint-rule citation is documented only, no check.
-- [ ] **B5. Premise check.** Runs once per milestone when the base moved since GO. A blocking verdict needs evidence. Divergence lines go to the builder and the reviewer, never to the verifier.
+- [x] **B5. Premise check.** Runs once per milestone when the base moved since GO. A blocking verdict needs evidence. Divergence lines go to the builder and the reviewer, never to the verifier.
+  - Left out: the milestone flow's `premise` step runs when `plan.baseMoved` (the engine sets it from the approved commit's merge-base with the base). The builder gets the divergence lines; the reviewer does not yet (the release flow is a separate run, so standards-review cannot read the milestone's step output). No test of `base_moved` against a real git repo.
 
 ## Later
 

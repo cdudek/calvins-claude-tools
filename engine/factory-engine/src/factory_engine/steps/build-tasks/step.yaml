@@ -1,5 +1,8 @@
 # Fan-out: 2-3 builder visits at a time, each in its own task worktree (1.x start/finish).
-inputs: { milestone: { required: true }, legacy: { required: true } }
+inputs:
+  milestone: { required: true }
+  legacy: { required: true }
+  divergence: { required: false }  # what the premise check found false against the code
 outcomes: [done, partial, none]
 run: { native: build_tasks }
 eval: eval.py

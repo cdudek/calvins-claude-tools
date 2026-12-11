@@ -1,0 +1,25 @@
+# Does the milestone still hold against the code, now that the base moved since GO? Runs once per
+# milestone, only when the base moved (plan.baseMoved). A fresh read-only reviewer; code decides:
+# `fixed` or `false-premise` blocks only with evidence (a command and its result). The divergence
+# lines go to the builder and the reviewer, never to the verifier.
+inputs:
+  milestone: { required: true }
+  legacy: { required: true }
+  shipping: { required: true }
+  commands: { required: false }
+outcomes: [holds, blocked]
+run: { prompt: prompt.md }
+eval: eval.py
+output:
+  required: [verdict, evidence, divergence]
+  properties:
+    verdict: { enum: [holds, fixed, false-premise, unclear] }
+    evidence:
+      type: array
+      items:
+        type: object
+        required: [command, result]
+        properties:
+          command: { type: string }
+          result: { type: string }
+    divergence: { type: array, items: { type: string } }

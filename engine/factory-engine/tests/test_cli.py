@@ -58,7 +58,7 @@ def test_walk_prints_the_visited_path(
     assert main(["walk", "milestone", "--script", str(script)]) == 0
     out = capsys.readouterr().out
     assert out.strip() == (
-        "build > suites > fix-suites > suites > security > gate > verify > ux(skipped) "
+        "premise(skipped) > build > suites > fix-suites > suites > security > gate > verify > ux(skipped) "
         "> ship -> done"
     )
 

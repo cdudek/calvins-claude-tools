@@ -758,3 +758,16 @@ def test_the_fix_ledger_keeps_only_well_formed_refutations_and_decisions() -> No
         "decisions": ["kept the old name"],
     }
     assert _ledger(None) == {"refuted": [], "decisions": []}
+
+
+def test_premise_verdict_is_computed_in_code_and_needs_evidence() -> None:
+    from factory_engine.stepkit.premise import premise_eval
+
+    k = kit(FakeLegacy())
+    proof = [{"command": "git grep -n foo", "result": "src/a.py:3: def foo"}]
+    assert (
+        premise_eval({"output": {"verdict": "fixed", "evidence": proof}}, k)["outcome"] == "blocked"
+    )
+    no_proof = premise_eval({"output": {"verdict": "false-premise", "evidence": []}}, k)
+    assert no_proof["outcome"] == "holds" and "without evidence" in no_proof["log"]
+    assert premise_eval({"output": {"verdict": "unclear"}}, k)["outcome"] == "holds"

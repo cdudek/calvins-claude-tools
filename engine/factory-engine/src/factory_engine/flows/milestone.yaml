@@ -10,11 +10,22 @@
 #   requirement is no longer asked of the verifier, so verify is never re-entered for it;
 # * drop-failed itself has a visit cap, and parks when there is nothing left to drop.
 version: 1
-entry: build
+entry: premise
 steps:
+  - id: premise
+    uses: premise-check        # only when the base moved since GO (B5); a verdict needs evidence
+    agent: architecture-reviewer
+    skipUnless: plan.baseMoved
+    maxVisits: 1
+    onExhausted: build
+    with:
+      <<: &ms { legacy: plan.legacy, milestone: plan.milestone }
+      shipping: plan.shipping
+      commands: ["git diff *", "git log *", "git show *", "git rev-parse *", "git grep *", "git ls-files *"]
+    next: { holds: build, blocked: park }
   - id: build
     uses: build-tasks          # fans out tasks 2-3 at a time; per-task outcomes in the run record
-    with: &ms { legacy: plan.legacy, milestone: plan.milestone }
+    with: { <<: *ms, divergence: steps.premise.output.divergence }
     next: { done: suites, partial: suites, none: park }
   - id: suites
     uses: gate-suites          # candidate vs base, detached job, checkpointed

@@ -168,6 +168,8 @@ def _task_visit(
         return f"start-failed: {started.tail(3)}"
     wt = Path(line.split()[3])
     brief: dict[str, Any] = {"milestone": m, "task": task, "worktree": str(wt)}
+    if call.inputs.get("divergence"):  # what the premise check found false: build to the code
+        brief["divergence"] = call.inputs["divergence"]
     if refused:
         brief["refused"] = refused
     env.agent.run(_agent_call(call, "build-tasks/prompt.md", brief, "builder", wt))
@@ -437,6 +439,14 @@ def cut_ref(env: NativeEnv, slug: str, ship: dict[str, Any], approved: str) -> s
     return local
 
 
+def base_moved(env: NativeEnv, ship: dict[str, Any], approved: str) -> bool:
+    """True when the base branch has commits the approved plan was not cut from (B5)."""
+    base, git, repo = str(ship.get("base") or "main"), env.shell.run, env.ctx.repo
+    tip = git(["git", "rev-parse", "--verify", base], repo)
+    fork = git(["git", "merge-base", base, approved or "HEAD"], repo)
+    return tip[0] == 0 and fork[0] == 0 and tip[1].strip() != fork[1].strip()
+
+
 def release_checkout(env: NativeEnv, call: StepCall, slug: str, last: str, ref: str) -> Path:
     """Where the release flow runs: the last milestone's own checkout when it holds the candidate.
     The 1.x gate keeps its state there (the milestone's target and its merged tasks), so a fresh
@@ -487,9 +497,8 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
             ]:
                 m = pending.pop(mid)
                 wt = ensure_worktree(env, slug, mid, cut_ref(env, slug, ship, approved))
-                running[ex.submit(env.subflow, "milestone", {**plan, "milestone": m}, mid, wt)] = (
-                    mid
-                )
+                mplan = {**plan, "milestone": m, "baseMoved": base_moved(env, ship, approved)}
+                running[ex.submit(env.subflow, "milestone", mplan, mid, wt)] = mid
             blocked = [
                 i
                 for i in pending

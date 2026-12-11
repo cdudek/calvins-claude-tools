@@ -57,7 +57,7 @@ def test_milestone_happy_path_integrates_with_every_station_in_order() -> None:
          "ship": ["integrate"], "integrate": ["merged"]},
     )  # fmt: skip
     assert rec.status == "done"
-    assert path == ["build", "suites", "security(skipped)", "gate", "verify", "ux(skipped)",
+    assert path == ["premise(skipped)", "build", "suites", "security(skipped)", "gate", "verify", "ux(skipped)",
                     "ship", "integrate"]  # fmt: skip
 
 
@@ -70,7 +70,15 @@ def test_security_runs_before_the_gate_on_a_risky_milestone_and_findings_go_back
         milestone=risky,
     )  # fmt: skip
     assert rec.status == "done"
-    assert path[:7] == ["build", "suites", "security", "fix-security", "suites", "security", "gate"]
+    assert path[1:8] == [
+        "build",
+        "suites",
+        "security",
+        "fix-security",
+        "suites",
+        "security",
+        "gate",
+    ]
 
 
 def test_guards_alone_also_require_security() -> None:
@@ -226,7 +234,7 @@ def test_ui_milestones_run_the_ux_verifier_and_findings_go_back_through_the_suit
 
 def test_nothing_built_parks() -> None:
     rec, path = run("milestone", {"build": ["none"]})
-    assert rec.status == "park" and path == ["build"]
+    assert rec.status == "park" and path == ["premise(skipped)", "build"]
 
 
 # ---- release: the stations once, in the 1.x order (A1-2) ----
@@ -373,3 +381,24 @@ def test_change_runs_preflight_milestones_then_the_release() -> None:
 def test_bench_touches_nothing() -> None:
     rec, path = run("bench", {"ping": ["ok"], "pong": ["ok"]})
     assert rec.status == "done" and path == ["ping", "pong"]
+
+
+def test_a_moved_base_runs_the_premise_check_and_only_evidence_blocks() -> None:
+
+    ok = {"outcome": "holds", "output": {"verdict": "holds", "evidence": [], "divergence": ["x"]}}
+    rec, path = run("milestone", {"premise": [ok], "build": ["none"]}, baseMoved=True)
+    assert path[:2] == ["premise", "build"] and rec.data["premise"]["output"]["divergence"] == ["x"]
+    blocked = {
+        "outcome": "blocked",
+        "output": {"verdict": "fixed", "evidence": [], "divergence": []},
+    }
+    rec, path = run("milestone", {"premise": [blocked]}, baseMoved=True)
+    assert rec.status == "park" and path == ["premise"]
+
+
+def test_the_divergence_reaches_the_builder_and_never_the_verifier() -> None:
+    flow = load_merged(SHIPPED / "flows" / "milestone.yaml")[0]
+    wired = {s.id: s.with_ for s in flow.steps}
+    assert "divergence" in wired["build"]
+    assert not [i for i in ("verify", "ux", "security") if "divergence" in wired[i]]
+    assert "divergence" not in DEFS["verifier"].inputs
