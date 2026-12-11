@@ -112,8 +112,28 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
         mount=mount,
         deny_read=wall_paths(ctx),
     )
+    if role.fast:
+        if claude.fast_ok(role):
+            profile = {**profile, "fastMode": True}  # one --settings file, never the flag twice
+        else:
+            _say_once(
+                ctx, f"role `{call.role}`: fast mode needs an opus or fable model; running without"
+            )
     argv = claude.build_argv(role, path, resume=resume)
     return Planned(argv, stdin, "claude", call.role, profile, path, identity, bool(resume))
+
+
+_SAID: set[str] = set()
+
+
+def _say_once(ctx: RunContext, line: str) -> None:
+    key = f"{ctx.runs}:{line}"
+    if key in _SAID:
+        return
+    _SAID.add(key)
+    ctx.runs.mkdir(parents=True, exist_ok=True)
+    with (ctx.runs / "run.log").open("a") as f:
+        f.write(line + "\n")
 
 
 def wall_paths(ctx: RunContext) -> list[Path]:

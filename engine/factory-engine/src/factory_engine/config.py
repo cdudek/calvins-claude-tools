@@ -14,7 +14,7 @@ from factory_engine.schema import SchemaError
 KINDS = ("claude", "codex")
 # The only roles whose retry may resume their own session (D7). Everything else starts fresh.
 BUILDER_ROLES = frozenset({"builder"})
-_ROLE_KEYS = {"kind", "model", "effort", "idleTimeout", "deadline"}
+_ROLE_KEYS = {"kind", "model", "effort", "fast", "idleTimeout", "deadline"}
 
 
 @dataclass(frozen=True)
@@ -22,6 +22,7 @@ class Role:
     kind: str = "claude"
     model: str | None = None
     effort: str | None = None
+    fast: bool = False  # claude fast mode; only on an opus or fable model
     idle_timeout: float = 600.0  # seconds without a line of output
     deadline: float = 3600.0  # seconds in total
 
@@ -49,6 +50,8 @@ def parse_roles(doc: Any) -> dict[str, Role]:
         for key in ("model", "effort"):
             if node.get(key) is not None and not isinstance(node[key], str):
                 raise SchemaError(f"{where}: `{key}` must be a string")
+        if not isinstance(node.get("fast", False), bool):
+            raise SchemaError(f"{where}: `fast` must be true or false")
         times = {}
         for key, attr in (("idleTimeout", "idle_timeout"), ("deadline", "deadline")):
             v = node.get(key)
@@ -56,7 +59,9 @@ def parse_roles(doc: Any) -> dict[str, Role]:
                 if isinstance(v, bool) or not isinstance(v, int | float) or v <= 0:
                     raise SchemaError(f"{where}: `{key}` must be a positive number of seconds")
                 times[attr] = float(v)
-        roles[str(name)] = Role(kind, node.get("model"), node.get("effort"), **times)
+        roles[str(name)] = Role(
+            kind, node.get("model"), node.get("effort"), bool(node.get("fast")), **times
+        )
     return roles
 
 

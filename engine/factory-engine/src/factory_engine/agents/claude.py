@@ -24,5 +24,10 @@ def build_argv(role: Role, settings: Path, *, resume: str | None = None) -> list
     return argv
 
 
+def fast_ok(role: Role) -> bool:
+    """Fast mode only works on Opus and Fable models."""
+    return role.fast and any(m in (role.model or "").lower() for m in ("opus", "fable"))
+
+
 def parse(stdout: str) -> AgentRun:
     return parse_claude_stream(stdout)

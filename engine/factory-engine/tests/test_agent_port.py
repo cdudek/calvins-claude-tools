@@ -287,3 +287,31 @@ def test_the_timeout_kills_the_agent_and_its_children(env: Env) -> None:
     env.extra["FAKE_SLEEP"] = "30"
     res = AgentRouter(env.ctx({"builder": Role(idle_timeout=0.5, deadline=5)})).run(call("builder"))
     assert res.output is None and "idle timeout" in res.log
+
+
+def test_fast_mode_is_in_the_settings_for_an_opus_role_only(env: Env) -> None:
+    import json
+
+    from factory_engine.config import parse_roles
+
+    roles = parse_roles(
+        {
+            "roles": {
+                "builder": {"model": "opus", "fast": True},
+                "verifier": {"model": "sonnet", "fast": True},
+            }
+        }
+    )
+    env.extra["FAKE_REPLY"] = '<result>{"n": 1}</result>'
+    ctx = env.ctx(roles)
+    AgentRouter(ctx).run(call("builder"))
+    AgentRouter(ctx).run(call("verifier", step="v"))
+    prof = lambda name: json.loads(  # noqa: E731
+        (env.repo / f".factory/runs/r1/{name}").read_text()
+    )
+    assert prof("profiles/s-v1-i1-profile.json").get("fastMode") is True
+    assert "fastMode" not in prof("private-logs/v-v1-i1-profile.json")
+    said = (env.repo / ".factory/runs/r1/run.log").read_text()
+    assert said.count("fast mode needs an opus or fable model") == 1
+    c1, c2 = env.calls()
+    assert c1["argv"].count("--settings") == 1 and c2["argv"].count("--settings") == 1
