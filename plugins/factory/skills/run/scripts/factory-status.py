@@ -22,6 +22,11 @@ Needs python3 and git; `gh` is optional (without it `prs` is empty and a waiting
          `acme-web M4a 10/27 · T2/6 · 38m` | `acme-web M4a 10/27 · gap fix 2/3 · 38m` | `acme-web M3 · ❗ Approve the visual review? · 14m` | `acme-web M4a 10/27 · T2/6 · ❗ 6 asks · 7d`
          | `acme-web M1 · fixing: flaky test · 12m` (agent work only, no ❗) | `acme-web · M4 parked`. The age after an ask is how long it has waited. Nothing, exit 0, when nothing qualifies.
 
+2.0 runs (the engine's run record at refs/factory/<run-id>/run in the repo's git, one JSON document): a repo that has one is read from the record instead of the 1.x ledger, and every run becomes a card
+  in `changes` with `engine: {status, step, visit, started, stats}` (run id as slug with `/` as `-`, a child run `<parent>/<milestone>` as milestone). `needs` holds the open question of a blocked or parked run, and `❗` means exactly that
+  (the record mirrors the issue's factory:blocked / factory:parked label and wins). The band segment is `<project> [<milestone>] · <step> #<visit> · ❗ <short question> · <age>`; --stats prints visits, questions, cost and time from events.jsonl.
+  1.x runs are read as before.
+
 How state is read (the log is free text, so these are the rules, most conservative reading wins):
 - approved: the plan's progress log has `approved: <sha>`. No such line, no approval.
 - A progress entry starts at a heading or a dated line (else at each paragraph). Its first milestone id (M<n>[letter], the heading's first) is its subject. Its state is the
@@ -95,7 +100,7 @@ def find_repos(roots, depth=3):
         base = len(root.parts)
         for d, dirs, _ in os.walk(root):
             if (Path(d) / ".git").is_dir():  # a main checkout; a linked worktree has a .git file and is reached through its repo
-                if (Path(d) / "changes").is_dir() or any(Path(d).glob(".worktrees/*/changes")):
+                if (Path(d) / "changes").is_dir() or any(Path(d).glob(".worktrees/*/changes")) or run_refs(Path(d)):
                     found.append(Path(d))
                 dirs[:] = []
             elif len(Path(d).parts) - base >= depth:
@@ -839,6 +844,87 @@ def _current(cur, rows, mss):
             "since": iso(since) if since else None}
 
 
+def run_refs(repo):
+    """The 2.0 run refs of the repo: ["refs/factory/<run-id>/run"], sorted; [] without git or without any."""
+    out = run(["git", "-C", str(repo), "for-each-ref", "--format=%(refname)", "refs/factory/"], None) or ""
+    return sorted(r for r in out.split() if r.endswith("/run"))
+
+
+def engine_records(repo):
+    """The 2.0 run records of the repo as dicts, read straight from the ref's one JSON file; an unreadable one is skipped."""
+    recs = []
+    for ref in run_refs(repo):
+        try:
+            rec = json.loads(run(["git", "-C", str(repo), "cat-file", "blob", f"{ref}:run.json"], None))
+        except (TypeError, ValueError):
+            continue
+        if isinstance(rec, dict) and isinstance(rec.get("run_id"), str):
+            recs.append(rec)
+    return recs
+
+
+def engine_events(repo, run_id):
+    try:
+        lines = (Path(repo) / ".factory" / "runs" / run_id / "events.jsonl").read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return []
+    out = []
+    for ln in lines:
+        try:
+            out.append(json.loads(ln))
+        except ValueError:
+            pass  # a half-written last line
+    return [e for e in out if isinstance(e, dict)]
+
+
+def _ask_short(text, n=32):
+    t = str(text or "").strip().rstrip("?.")
+    return t if len(t) <= n else t[:n].rsplit(" ", 1)[0].rstrip(",;:")
+
+
+def run_card(repo, rec):
+    """One 2.0 run as a change card, so the board and the band read it like any other change."""
+    rid, status = rec["run_id"], rec.get("status")
+    ms = rid.rsplit("/", 1)[1] if "/" in rid else ""
+    step = rec.get("current") if isinstance(rec.get("current"), str) else None
+    visit = as_int((rec.get("visits") or {}).get(step), 0)
+    started = rec.get("started") if isinstance(rec.get("started"), (int, float)) and rec.get("started") else None
+    issue = (rec.get("issue") or {}).get("id")
+    qs = [q for q in rec.get("questions") or [] if isinstance(q, dict)]
+    ask = next((q for q in qs if q.get("status") == "open"), None) if status in ("blocked", "park") else None
+    needs = []
+    if ask:
+        cmd = f"factory answer {issue or rid} {ask.get('id')}=<option> --rev {ask.get('digest')}"
+        n = _need("parked" if status == "park" else "blocked", str(ask.get("text")), cmd, "Answer it on the issue, or in a terminal in this repo.",
+                  iso(ask["at"]) if isinstance(ask.get("at"), (int, float)) else None, ms or None)
+        needs = [{**n, "short": _ask_short(ask.get("text")), "agent": False}]
+    ev = engine_events(repo, rid)
+    card = _blank(rid.replace("/", "-"))  # the board routes by slug: no slash in it
+    done = status == "done"
+    card.update({
+        "title": f"{rid} ({rec.get('flow')})", "approved": True, "stage": "done" if done else "building",
+        "column": "done" if done else "needs-you" if status in ("blocked", "park") else "building",
+        "needs": needs[0] if needs else None, "needsAll": needs, "ms": ms,
+        "current": None if done else {"milestone": ms or rid, "milestoneIndex": 1, "milestoneCount": 1, "task": step, "taskIndex": visit, "taskCount": visit,
+                                      "gapRound": 0, "gapRounds": 0, "since": iso(started) if started else None},
+        "engine": {"status": status, "reason": rec.get("reason") or "", "step": step, "visit": visit, "started": iso(started) if started else None,
+                   "stats": {"visits": sum(as_int(v, 0) for v in (rec.get("visits") or {}).values()),
+                             "asksOpen": sum(1 for q in qs if q.get("status") == "open"), "asksAnswered": sum(1 for q in qs if q.get("status") == "answered"),
+                             "cost": round(sum(e["cost"] for e in ev if isinstance(e.get("cost"), (int, float))), 4),
+                             "seconds": round(sum(e["end"] - e["start"] for e in ev if isinstance(e.get("end"), (int, float)) and isinstance(e.get("start"), (int, float))), 1)}},
+    })
+    card["run"].update({"state": "running" if status == "running" else "stopped" if not done else "idle", "lastActivity": iso(started) if started else None,
+                        "lastEndState": "PARKED" if status == "park" else "SHIPPED" if done else None})
+    if done:
+        card["column"] = "done"
+    return card
+
+
+def engine_stats_text(card):
+    st = card["engine"]["stats"]
+    return " · ".join([f"{st['visits']} visits", f"questions {st['asksOpen']} open, {st['asksAnswered']} answered", f"cost ${st['cost']:.2f}", f"took {fmt_age(st['seconds'])}"])
+
+
 def project(repo, now=None, warns=None, with_prs=True):
     """{"repo", "name", "changes"} for one main checkout, or None when it holds no change folder."""
     now, warns = now or time.time(), warns if warns is not None else []
@@ -854,7 +940,11 @@ def project(repo, now=None, warns=None, with_prs=True):
 
     changes = []
     slugs = sorted({p.name for w, _ in wts if (Path(w) / "changes").is_dir() for p in (Path(w) / "changes").iterdir() if p.is_dir()})
+    recs = engine_records(repo)
+    claimed = {r["run_id"].split("/")[0] for r in recs} | {(r.get("plan") or {}).get("change") for r in recs}  # a change a 2.0 run works on is read from its record, not its 1.x plan
     for slug in slugs:
+        if slug in claimed:
+            continue
         try:
             card = analyze(Path(repo), slug, wts, now, warns, prs_fn)
         except Exception as e:  # one broken folder must not hide the others
@@ -862,6 +952,11 @@ def project(repo, now=None, warns=None, with_prs=True):
             continue
         if card:
             changes.append(card)
+    for rec in recs:  # 2.0 runs: the record replaces the 1.x ledger
+        try:
+            changes.append(run_card(repo, rec))
+        except Exception as e:
+            warns.append(f"{repo.name}/refs/factory/{rec.get('run_id')}: {type(e).__name__}: {e}")
     return {"repo": str(repo), "name": Path(repo).name, "changes": changes} if changes else None
 
 
@@ -908,12 +1003,26 @@ def _segment(name, c, now):
     return " · ".join([head, *filter(None, tail)])
 
 
+def _run_segment(name, c, now):
+    """One 2.0 run as `<project> [<milestone>] · <step> #<visit> · ❗ <short question> · <age>`; None when it is done."""
+    eng = c["engine"]
+    if c["column"] == "done":
+        return None
+    head = " ".join(x for x in (name, c.get("ms")) if x)
+    tail = [f"{eng['step'] or '?'} #{eng['visit']}"]
+    if c["needsAll"]:
+        tail += ["❗ " + c["needsAll"][0]["short"], _age(c["needsAll"][0].get("since"), now)]
+    else:
+        tail += [eng["status"] if eng["status"] in ("blocked", "park") else "", _age(eng["started"], now)]
+    return " · ".join([head, *filter(None, tail)])
+
+
 def line(repo_arg):
     p = run(["git", "-C", repo_arg, "rev-parse", "--path-format=absolute", "--git-common-dir"], None)
     repo = Path(p.strip()).parent if p else Path(repo_arg)
     proj = project(repo, with_prs=False)
     now = time.time()
-    segs = [(s, "❗" in s) for c in (proj or {}).get("changes", []) if (s := _segment(proj["name"], c, now))]
+    segs = [(s, "❗" in s) for c in (proj or {}).get("changes", []) if (s := (_run_segment if c.get("engine") else _segment)(proj["name"], c, now))]
     return "  |  ".join(s for s, _ in sorted(segs, key=lambda x: not x[1]))
 
 
@@ -936,7 +1045,9 @@ def main(argv=None):
     if a.stats:
         for p in status(a.roots or [Path.home() / "projects"])["projects"]:
             for c in p["changes"]:
-                if stats_text(c):
+                if c.get("engine"):
+                    print(f"{p['name']}/{c['slug']}: {engine_stats_text(c)}")
+                elif stats_text(c):
                     print(f"{p['name']}/{c['slug']}: {stats_text(c)}")
         return 0
     if a.json:

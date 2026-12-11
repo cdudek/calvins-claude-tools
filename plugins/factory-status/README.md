@@ -7,6 +7,7 @@ A Claude Code mod that shows where the factory run in your repo stands, inside t
 ## What it shows
 
 - **Band:** one row above the prompt, only in a factory repo with a building, needs-you or parked change: `factory  acme-web M4a 10/27 · T2/6 · 38m`. An owner ask shows as `❗ <ask> · <wait>` (or `❗ 6 asks`) and the line turns red; factory work shows as `fixing: <ask>` without a ❗. Several changes are joined by `  |  `, asks first. It updates at session start, at each turn end and every 20 seconds.
+- **2.0 runs:** a repo with run records (`refs/factory/<run>/run`, written by the factory engine) is read from the record, not the 1.x ledger: `acme-web m2 · verify #1 · ❗ Run suites again · 14m`. The `❗` means a blocked or parked run with an open question for you; answer it with `factory answer`. 1.x changes in the same repo show as before.
 - **Buttons:** `[pane]` opens the pane, `[board]` opens the factory board in the browser, `[–]` hides the band (remembered between sessions).
 - **Pane:** `/factory-status` opens a "Factory" pane. It shows `Loading…` until the first read returns, never opens unasked and is read-only. In a factory repo it shows the change (slug, stage), then:
   - **Needs you:** each need's text, how long it has waited and its exact command.
