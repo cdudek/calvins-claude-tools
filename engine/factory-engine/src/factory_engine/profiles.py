@@ -21,8 +21,10 @@ from factory_engine.guards import scenarios
 
 BUILDER_COMMANDS = (
     "git", "make", "pnpm", "npx", "npm", "uv", "python3", "pytest", "node", "ruff", "mypy",
-    "tsc", "eslint",
+    "tsc", "eslint", "bash", "sh", "head", "tail",
 )  # fmt: skip
+# bash/sh: a task's `check` is often `bash scripts/...`; a builder that cannot run its own check
+# hands an unchecked commit to finish (shakedown s12: a format break reached the verifier).
 # Edits nobody but the owner makes (the protected globs of check-plan.py, relative to the cwd).
 PROTECTED = (
     "specs/**", "changes/*/delta.md", "changes/*/intent.md", "changes/*/design.md",
@@ -56,7 +58,7 @@ CACHES = tuple(
 # edits a file with a tool (Edit/Write stay denied below). 1.x's verifier had plain Bash.
 VERIFYING_ROLES = frozenset({scenarios.VERIFIER, "ux-verifier", "hardener"})
 VERIFY_COMMANDS = (
-    *BUILDER_COMMANDS, "bash", "sh", "curl", "cat", "ls", "test", "sleep", "kill", "mktemp",
+    *BUILDER_COMMANDS, "curl", "cat", "ls", "test", "sleep", "kill", "mktemp",
     "pnpm exec", "agent-browser",
 )  # fmt: skip
 # A child never starts another agent or asks for a bypass.
