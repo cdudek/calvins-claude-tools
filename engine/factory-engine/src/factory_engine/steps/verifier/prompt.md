@@ -25,6 +25,12 @@ The review policy, which says what counts as Important and what you must not rep
    - **Boundaries.** When the plan has `changes/<slug>/design.md`, read its module list (`### mod-<id>` sections with `paths` and optional `may use`). In the diff, a file of one module that imports from, calls into or edits the internals of another module the note does not allow (not in its `may use`, or not through the contract under Interfaces and contracts) is an Important finding, label `bug` (it goes back to the builder; `gap` only when the fix needs files the task does not own): name both modules, the file and line, and the line of the note it breaks. Do not judge the design itself, only the code against it; a file outside every module is a Nit.
 9. Second model pass: when the milestone is marked risky, say so; the coordinator also runs the security review, by two independent reviews on the same SHA with the same inputs: one Opus 5.5 high agent, and a Codex pass (a second Opus 5.5 high agent with the Codex prompt when `codex` is absent or fails).
 
+## How to verify
+
+- Finish over the whole diff before you write the report. A failing review still lists every `major` you found, not the first ones: the fix step works from your list, and a `major` you left unread comes back as a new finding on its next review.
+- Report tests that are tautological, implementation-coupled, weakened or deleted.
+- Err toward reporting: an uncertain `major` is better than a silent one, but say why in the message.
+
 ## Report
 Per requirement, one line in exactly this shape, because `task-step.py verify` parses it: `req-<n> | expected | observed | PASS or FAIL or UNVERIFIED | command and revision`. A requirement you could not exercise is `UNVERIFIED`, never `PASS`: the coordinator records it as an open requirement, not a delivery. Label every FAIL, here and in every other finding that fails the run, `bug` or `gap`:
 - `bug`: the code does not do what an approved requirement says. It goes back to the builder.
@@ -69,6 +75,14 @@ Everything else that is true but small. Report at most five Nits, the five that 
 A check (a script, hook or gate) is reviewed against the threat model in its header, never against an attacker it does not claim to stop.
 - A finding outside the stated model is a Nit, listed for the check's known-limits section. It never fails the change.
 - One review round per change to a check. What a later round finds goes to the known limits, unless it breaks the stated model.
+
+### Severity
+- `blocker`: wrong behaviour against the acceptance text, data loss, security, a test that was weakened or removed to pass, a build that cannot pass.
+- `major`: a requirement missing or only partly met, a documented rule violated, a missing test for an acceptance criterion.
+- `minor`: a real but small issue; worth fixing some day, not now.
+- `nit`: style or taste.
+
+An Important finding of the policy above is a `blocker` or a `major` in the `findings` array of the typed answer; a Nit is a `minor` or a `nit`.
 
 ### What fails
 - The verifier and the security review fail only on Important findings.
