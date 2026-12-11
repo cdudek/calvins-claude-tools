@@ -221,15 +221,19 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
             log=f"{kind}: the gap rounds are spent ({RETRY_LIMIT['gap']})",
         )
     task = f"{ms}-repair{n}" if kind == "conflict" else f"{ms}-gap{k}"
+    # the release run passes `milestones`: its candidate holds every milestone, so its round owns
+    # the files of every task of the change (test-integrity allows that at the last milestone)
+    scope = ins.get("milestones") or [m]
+    files = sorted({f for x in scope for t in x.get("tasks", []) for f in t.get("files", [])})
     if kind != "conflict":
-        files = sorted({f for t in m.get("tasks", []) for f in t.get("files", [])})
         _commit_gap_line(env, cwd, leg, ms, k, files)
     started = leg.run("start", task, milestone=ms, cwd=cwd)
     line = started.line("START OK")
     if started.code != 0 or not line:
         return Result(output={"status": "failed", "kind": kind, "attempt": n}, log=started.tail(5))
     wt = Path(line.split()[3])
-    brief = {"milestone": m, "task": task, "kind": kind, "log": log, "worktree": str(wt)}
+    brief = {"milestone": m, "task": task, "kind": kind, "log": log, "worktree": str(wt),
+             "owned": files}  # fmt: skip
     said = env.agent.run(_agent_call(call, "builder-fix/prompt.md", brief, "builder", wt))
     ledger = _ledger(said.output)
     fin = leg.run("finish", task, milestone=ms, cwd=cwd)
@@ -237,9 +241,11 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         # a fix that changed nothing cannot fix anything: verifying the same commit again would
         # only burn another round. Stop here with the failure's first line as the reason.
         head = next((ln for ln in str(log).splitlines() if ln.strip()), what)[:200]
+        notes = str((said.output or {}).get("notes") or "").strip()[:300]
+        why = f" The builder said ({(said.output or {}).get('status')}): {notes}" if notes else ""
         return Result(
             output={"status": "exhausted", "kind": kind, "attempt": n, "task": task, **ledger},
-            log=f"{kind}: the fix changed nothing; stopped. {head}",
+            log=f"{kind}: the fix changed nothing; stopped. {head}{why}",
         )
     return Result(
         output={

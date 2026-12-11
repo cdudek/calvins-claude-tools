@@ -153,9 +153,12 @@ def _references(inputs: Mapping[str, Any]) -> list[Path]:
 
 
 def _owned(inputs: Mapping[str, Any]) -> list[str]:
-    """The files the approved plan gives the task in hand (a fix step names its task by id)."""
+    """The files the approved plan gives the task in hand; a fix visit names its task by id and
+    carries what it owns in `owned` (every task's files in the release run)."""
     task = inputs.get("task")
-    return _strings(task.get("files")) if isinstance(task, Mapping) else []
+    return (
+        _strings(task.get("files")) if isinstance(task, Mapping) else _strings(inputs.get("owned"))
+    )
 
 
 def _strings(v: Any) -> list[str]:

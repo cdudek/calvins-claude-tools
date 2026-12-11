@@ -2,7 +2,8 @@
 # to a builder once, mutation testing again, gate, verify every holdout, standards (a fix needs
 # fresh evidence: it goes back through the suites), architecture check (the same), score, delta,
 # then ship: merge the moved base in (a merge is a new candidate, verified again), then the PR.
-# `plan.milestone` is the last milestone: its id keys the receipts.
+# `plan.milestone` is the last milestone: its id keys the receipts. Every builder-fix gets
+# `plan.milestones`: the candidate holds every milestone, so a fix round owns every task's files.
 version: 1
 entry: harden
 steps:
@@ -18,7 +19,7 @@ steps:
     agent: builder
     maxVisits: 1
     onExhausted: suites
-    with: { legacy: plan.legacy, milestone: plan.milestone, kind: tests, log: steps.harden.output }
+    with: { legacy: plan.legacy, milestone: plan.milestone, milestones: plan.milestones, kind: tests, log: steps.harden.output }
     next: { done: harden, exhausted: suites }
   - id: suites
     uses: gate-suites
@@ -27,7 +28,7 @@ steps:
   - id: fix-suites
     uses: builder-fix
     agent: builder
-    with: { legacy: plan.legacy, milestone: plan.milestone, kind: suites, log: steps.suites.log }
+    with: { legacy: plan.legacy, milestone: plan.milestone, milestones: plan.milestones, kind: suites, log: steps.suites.log }
     next: { done: suites, exhausted: park }
   - id: security
     uses: security-review
@@ -40,7 +41,7 @@ steps:
   - id: fix-security
     uses: builder-fix
     agent: builder
-    with: { legacy: plan.legacy, milestone: plan.milestone, kind: security, log: steps.security.log }
+    with: { legacy: plan.legacy, milestone: plan.milestone, milestones: plan.milestones, kind: security, log: steps.security.log }
     next: { done: suites, exhausted: park }
   - id: gate
     uses: gate-receipt
@@ -53,7 +54,7 @@ steps:
   - id: fix-gate
     uses: builder-fix
     agent: builder
-    with: { legacy: plan.legacy, milestone: plan.milestone, kind: gate, log: steps.gate.log }
+    with: { legacy: plan.legacy, milestone: plan.milestone, milestones: plan.milestones, kind: gate, log: steps.gate.log }
     next: { done: suites, exhausted: park }
   - id: final-verify
     uses: final-verify         # every requirement, every holdout, the release candidate
@@ -70,14 +71,14 @@ steps:
     agent: builder
     maxVisits: 2
     onExhausted: park
-    with: { legacy: plan.legacy, milestone: plan.milestone, kind: bug, log: steps.final-verify.log }
+    with: { legacy: plan.legacy, milestone: plan.milestone, milestones: plan.milestones, kind: bug, log: steps.final-verify.log }
     next: { done: suites, exhausted: park }
   - id: fix-gap
     uses: builder-fix
     agent: builder
     maxVisits: plan.gapRounds
     onExhausted: park
-    with: { legacy: plan.legacy, milestone: plan.milestone, kind: gap, log: steps.final-verify.log }
+    with: { legacy: plan.legacy, milestone: plan.milestone, milestones: plan.milestones, kind: gap, log: steps.final-verify.log }
     next: { done: suites, exhausted: park }
   - id: standards
     uses: standards-review     # separate report, never merged with the verifier's
@@ -93,6 +94,7 @@ steps:
     with:
       legacy: plan.legacy
       milestone: plan.milestone
+      milestones: plan.milestones
       kind: standards
       log: steps.standards.log
     next: { done: suites, exhausted: architecture-check }
@@ -173,5 +175,5 @@ steps:
     agent: builder
     maxVisits: 2
     onExhausted: park
-    with: { legacy: plan.legacy, milestone: plan.milestone, kind: release_fix, log: steps.release-pr.log }
+    with: { legacy: plan.legacy, milestone: plan.milestone, milestones: plan.milestones, kind: release_fix, log: steps.release-pr.log }
     next: { done: suites, exhausted: park }

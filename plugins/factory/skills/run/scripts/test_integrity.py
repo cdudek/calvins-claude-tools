@@ -658,10 +658,12 @@ def test_rounds_past_the_cap_need_their_decided_line_up_to_the_ceiling_of_five(t
 
 def test_a_carried_rule_may_be_fixed_in_the_files_of_the_milestone_it_came_from(tmp_path):
     fix = "GAP-FIX M2 round=1 files=src/a.ts"  # src/a.ts belongs to M1's T1; M2 has no mayTouch
+    # an M3 after M2: the last milestone's round owns every task's files anyway, so M2 must not be last here
+    plan = {**MAY_PLAN, "milestones": [*MAY_PLAN["milestones"], {"id": "M3", "layer": "screens", "covers": [], "tasks": [{"id": "T4", "check": "true", "files": ["src/d.ts"]}]}]}
     run2 = lambda repo: run(repo, "main", str(repo / PLAN_PATH), "--milestone", "M2", "--approved", appr(repo))
-    code, out = run2(gap_repo(tmp_path / "c", "CARRIED M1 -> M2: guest-reads: digest mail", fix, edits={"src/a.ts": "x\n"}))
+    code, out = run2(gap_repo(tmp_path / "c", "CARRIED M1 -> M2: guest-reads: digest mail", fix, edits={"src/a.ts": "x\n"}, plan=plan))
     assert code == 0 and out.strip() == "INTEGRITY OK", out
-    code, out = run2(gap_repo(tmp_path / "n", fix, edits={"src/a.ts": "x\n"}))
+    code, out = run2(gap_repo(tmp_path / "n", fix, edits={"src/a.ts": "x\n"}, plan=plan))
     assert code == 1 and "outside milestone M2: src/a.ts" in out
 
 
@@ -1491,3 +1493,28 @@ def test_a_gap_round_of_the_last_milestone_may_edit_the_architecture_docs(tmp_pa
     _, early = run(repo, ms, plan, "--task", "M1-gap1", "--approved", appr(repo))
     assert last.strip() == "INTEGRITY OK", last
     assert "outside task M1-gap1: ARCHITECTURE.md" in early, early
+
+
+def test_a_gap_round_of_the_last_milestone_may_fix_any_milestones_task_files(tmp_path):
+    """The release candidate holds every milestone, so the last milestone's round owns every task's files (live run r12:
+    the fix was in M1/T1's next.config.ts and the M2 round could not touch it). An earlier milestone keeps its own scope."""
+    repo = gap_repo(tmp_path, "GAP-FIX M2 round=1 files=src/a.ts,src/c.ts", "GAP-FIX M1 round=1 files=src/a.ts,src/c.ts")
+    base = head(repo)
+    plan = str(repo / PLAN_PATH)
+    commit(repo, {"src/a.ts": "export const a = 9\n"})  # M1/T1's file
+    code, out = run(repo, base, plan, "--task", "M2-gap1", "--approved", appr(repo))
+    assert code == 0 and out.strip() == "INTEGRITY OK", out
+    code, out = run(repo, "main", plan, "--milestone", "M2", "--approved", appr(repo))
+    assert code == 0 and out.strip() == "INTEGRITY OK", out
+    repo = gap_repo(tmp_path / "early", "GAP-FIX M1 round=1 files=src/c.ts")
+    base = head(repo)
+    commit(repo, {"src/c.ts": "export const c = 9\n"})  # M2/T3's file, from M1's round
+    code, out = run(repo, base, str(repo / PLAN_PATH), "--task", "M1-gap1", "--approved", appr(repo))
+    assert code == 1 and "outside task M1-gap1: src/c.ts" in out, out
+    repo = gap_repo(tmp_path / "none", "GAP-FIX M2 round=1 files=src/secret.ts")
+    base = head(repo)
+    commit(repo, {"src/secret.ts": "x\n"})  # no task owns it
+    code, out = run(repo, base, str(repo / PLAN_PATH), "--task", "M2-gap1", "--approved", appr(repo))
+    assert code == 1 and "outside task M2-gap1: src/secret.ts" in out, out
+    code, out = run(repo, "main", str(repo / PLAN_PATH), "--milestone", "M2", "--approved", appr(repo))
+    assert code == 1 and "outside milestone M2: src/secret.ts" in out, out

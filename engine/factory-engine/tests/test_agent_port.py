@@ -315,3 +315,10 @@ def test_fast_mode_is_in_the_settings_for_an_opus_role_only(env: Env) -> None:
     assert said.count("fast mode needs an opus or fable model") == 1
     c1, c2 = env.calls()
     assert c1["argv"].count("--settings") == 1 and c2["argv"].count("--settings") == 1
+
+
+def test_a_fix_visit_owns_what_its_brief_lists() -> None:
+    from factory_engine.agents.port import _owned
+
+    assert _owned({"task": "M2-gap1", "owned": ["next.config.ts"]}) == ["next.config.ts"]
+    assert _owned({"task": {"id": "T1", "files": ["a.ts"]}, "owned": ["b.ts"]}) == ["a.ts"]

@@ -197,6 +197,52 @@ def test_a_fix_that_changes_nothing_stops_instead_of_looping(tmp_path: Path) -> 
     assert "changed nothing" in res.log and "CHEAP FAIL: biome failed" in res.log
 
 
+def test_a_release_fix_round_owns_every_task_of_every_milestone(tmp_path: Path) -> None:
+    # live run r12: final verify found a bug in M1/T1's next.config.ts; the round of the last
+    # milestone owned only M2's files, so the builder made no commit and the release parked
+    m1 = {"id": "M1", "tasks": [{"id": "T1", "files": ["next.config.ts"]}]}
+    m2 = {"id": "M2", "tasks": [{"id": "T3", "files": ["app/page.tsx"]}]}
+    leg = FakeLegacy(code=SHA)
+    leg.replies["attempt"] = LegacyResult(0, "ATTEMPT OK gap failure 1")
+    leg.replies["start"] = lambda t, *a: LegacyResult(0, f"START OK {t} {tmp_path}/g sha")
+    plan = tmp_path / "changes/x/plan.md"
+    plan.parent.mkdir(parents=True)
+    plan.write_text("# plan\n")
+    agent = FakeAgent()
+    native.builder_fix(
+        call("x", milestone=m2, milestones=[m1, m2], kind="bug", log="next.config.ts is wrong"),
+        env(agent, leg, tmp_path),
+    )
+    assert agent.calls[0].inputs["owned"] == ["app/page.tsx", "next.config.ts"]
+    assert "GAP-FIX M2 round=1 files=app/page.tsx,next.config.ts" in plan.read_text()
+    alone = FakeAgent()  # a milestone run's round keeps its own milestone's files
+    native.builder_fix(call("x", milestone=m2, kind="bug", log="x"), env(alone, leg, tmp_path))
+    assert alone.calls[0].inputs["owned"] == ["app/page.tsx"]
+
+
+def test_every_release_builder_fix_gets_every_milestone() -> None:
+    import yaml
+
+    flow = Path(native.__file__).parents[1] / "flows/release.yaml"
+    steps = yaml.safe_load(flow.read_text())["steps"]
+    fixes = [s for s in steps if s["uses"] == "builder-fix"]
+    assert fixes and all(s["with"].get("milestones") == "plan.milestones" for s in fixes)
+
+
+def test_a_blocked_fix_carries_the_builders_reason_into_the_park(tmp_path: Path) -> None:
+    leg = FakeLegacy(code=SHA)
+    leg.replies["attempt"] = LegacyResult(0, "ATTEMPT OK gap failure 1")
+    leg.replies["start"] = lambda t, *a: LegacyResult(0, f"START OK {t} {tmp_path}/g sha")
+    leg.replies["finish"] = LegacyResult(0, "FINISH OK M1-gap1 no changes (nothing to merge)")
+    said = {"status": "blocked", "commits": [], "notes": "needs next.config.ts, not owned"}
+    res = native.builder_fix(
+        call("x", milestone=MS, kind="bug", log="the finding"),
+        env(FakeAgent({"builder": said}), leg, tmp_path),
+    )
+    assert res.output is not None and res.output["status"] == "exhausted"
+    assert "changed nothing" in res.log and "(blocked): needs next.config.ts, not owned" in res.log
+
+
 def test_gap_rounds_past_the_ceiling_are_exhausted_without_calling_start(tmp_path: Path) -> None:
     done = [{"t": "accepted", "M": "M1", "T": f"M1-gap{i}"} for i in range(1, 6)]
     leg = FakeLegacy(code=SHA, recs=done)

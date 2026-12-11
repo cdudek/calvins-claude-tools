@@ -8,7 +8,7 @@
 # new tests (inside a task file's directory; in a gap round anywhere) and allowTestEdits; --milestone requires --approved; --pin <sha> keeps that commit's tests as is; --checked (with
 # --milestone) lists the commits the per-task checks passed: every changed implementation path must
 # have its HEAD blob in one of them. Plan-gap lane: `GAP-FIX <M> round=<n> files=<a,b> tests=<c,d>` lines in the plan's progress log (read at HEAD) extend
-# --milestone <M> (all rounds), and are the whole scope of --task <M>-gap<n> (round n; <M>-gap is round 1), but only for paths matching the approved
+# --milestone <M> (all rounds), and are the whole scope of --task <M>-gap<n> (round n; <M>-gap is round 1), but only for paths matching the approved milestone's files (at the last milestone: every task's files of the plan) or the approved
 # milestone's mayTouch and gapRounds, both read from the plan at --approved (a gap task requires it; an invalid gapRounds fails); rounds are numbered 1..n once each (a line without round= is round 1), at most the milestone's gapRounds (default 3), then self-granted rounds with a `DECIDED <M> gap-round-<n>:` line, 5 in all.
 #
 # --owner <sha> (with --approved): <approved> is the coordinator's decided revision and <sha> the owner's approved commit. The revision only supplies the plan JSON; every call validates it
@@ -107,7 +107,8 @@ for g in (p.get("protected") if isinstance(p.get("protected"), list) else []): p
 for k, v in (p.get("baselines") if isinstance(p.get("baselines"), dict) else {}).items(): print("BASELINE\t" + str(k) + "\t" + str(v))
 print("BASE\t" + str(p.get("base", ""))); print("INTEG\t" + str(p.get("integration", ""))); print("SLUG\t" + str(p.get("change", "")))
 gapm = re.match(r"(.+)-gap\d*$", task or "")  # a gap round of the last milestone is the release own: D12 docs
-if mss and mss[-1].get("id") == (ms or (gapm and gapm.group(1))): print("LAST\t1")
+last = bool(mss) and mss[-1].get("id") == (ms or (gapm and gapm.group(1)))
+if last: print("LAST\t1")
 fx = os.path.join(os.path.dirname(os.path.join(top, rel)), "fixes.md")  # the own fix tasks of the run (check-plan.py --fixes): their files and tests count like a plan task; a follow-up milestone never takes over LAST
 if os.path.isfile(fx):
     try: mss = cpm.merge_fixes(p, open(fx, encoding="utf-8").read()).get("milestones", [])
@@ -135,6 +136,7 @@ if gap:
     src = re.findall(r"^(?:\d\d:\d\d )?CARRIED (M\d+[a-z]?) -> " + gap + ":", cur, re.M)
     cf = [f for m in mss if m.get("id") in src for t in m.get("tasks", []) for f in t.get("files", [])]
     cf += [f for t in m0.get("tasks", []) for f in t.get("files", [])]  # the own approved files of the milestone: a repair round fixes its own work
+    if last: cf += [f for m in mss for t in m.get("tasks", []) for f in t.get("files", [])]  # the last milestone fixes the release candidate, which holds every milestone: its round may touch the files of every task
     def ok(f):
         fs = f.split("/")
         return f in cf or f in grants or any(g.endswith("/") and f.startswith(g) for g in cf) or any(static(g) and ((g.endswith("/") and f.startswith(g)) or (not g.endswith("/") and len(g.split("/")) == len(fs)
