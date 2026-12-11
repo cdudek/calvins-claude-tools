@@ -364,6 +364,21 @@ def test_a_moved_base_is_merged_then_the_candidate_is_verified_again() -> None: 
     assert rec.rejections["sync"] == 1  # `current` spent nothing
 
 
+def test_a_merge_that_left_the_code_alone_regates_and_publishes_without_a_review_round() -> None:
+    out = {**SHIPPED_OK, "harden": ["clean"], "sync": ["same-code"], "regate": ["passed"]}
+    rec, path = run("release", out)
+    assert rec.status == "done", rec.reason
+    at = path.index("sync")
+    assert path[at + 1 :] == ["regate", "release-pr"]
+    assert path.count("final-verify") == 1 and path.count("suites") == 1
+    # a regate that fails goes back through the whole round, as a code merge does
+    out = {**TWICE, "harden": ["clean"], "sync": ["same-code", "current"], "regate": ["failed"],
+           "release-pr": ["handoff"]}  # fmt: skip
+    rec, path = run("release", out)
+    assert rec.status == "done", rec.reason
+    assert path[path.index("regate") + 1 :] == [*AGAIN, "release-pr"]
+
+
 def test_a_base_conflict_goes_to_a_builder_then_through_the_suites() -> None:  # defect 63
     out = {**TWICE, "harden": ["clean"], "sync": ["conflict", "current"], "fix-sync": ["done"],
            "release-pr": ["handoff"]}  # fmt: skip

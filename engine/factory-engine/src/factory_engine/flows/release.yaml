@@ -134,8 +134,17 @@ steps:
     countVisits: rejected      # `current` (nothing came in) spends nothing
     onExhausted: park
     with: { shipping: plan.shipping, legacy: plan.legacy }
-    # a merge is a new candidate: the suites, the gate and every review run on it again
-    next: { current: release-pr, merged: suites, conflict: fix-sync, refused: park }
+    # a merge is a new candidate: the suites, the gate and every review run on it again. A merge
+    # that left the code sha alone keeps every receipt; only the gate names the new base.
+    next: { current: release-pr, merged: suites, same-code: regate, conflict: fix-sync, refused: park }
+  - id: regate
+    uses: gate-receipt         # 1.x release-merge wants a gate against the PR's base (baseOid)
+    with:
+      legacy: plan.legacy
+      milestone: plan.milestone
+      suites: steps.suites.output
+      security: steps.security.output
+    next: { passed: release-pr, failed: suites, pending: regate }
   - id: fix-sync
     uses: builder-fix          # resolves the merge in progress in the release checkout
     agent: builder

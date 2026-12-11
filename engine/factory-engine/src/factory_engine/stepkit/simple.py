@@ -122,7 +122,9 @@ def unmerged(kit: Kit) -> list[str]:
 def sync_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """Merge the base tip into the release candidate before the PR. Nothing came in: `current`.
     A merge that moved HEAD (plan.md's progress log union-resolved here) is `merged`, which the
-    flow verifies again; any other conflict stays in progress for a builder (`conflict`)."""
+    flow verifies again, or `same-code` when the code sha and the holdouts did not change (only
+    changes/, plan.md or specs/ came in): the evidence still holds, only the gate is re-recorded
+    against the new base. Any other conflict stays in progress for a builder (`conflict`)."""
     ins = inputs(doc)
     base = (ins.get("shipping") or {}).get("base") or "main"
     plan = str((ins.get("legacy") or {}).get("planPath") or "")
@@ -139,11 +141,19 @@ def sync_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     up, _ = kit.shell.run(["git", "merge-base", "--is-ancestor", ref, "HEAD"], kit.cwd)
     if up == 0:
         return result(output={"status": "current"}, log=f"the candidate already contains {base}")
+    before = (kit.legacy.code_sha("HEAD", kit.cwd), kit.legacy.holdout_digest())
+
+    def merged(log: str) -> dict[str, Any]:
+        after = (kit.legacy.code_sha("HEAD", kit.cwd), kit.legacy.holdout_digest())
+        if before[0] and after == before:  # no holdouts is a None digest on both sides
+            return result(output={"status": "same-code"}, log=f"{log}; the code did not change")
+        return result(output={"status": "merged"}, log=log)
+
     rc, out = kit.shell.run(
         ["git", *IDENT, "-c", "merge.conflictStyle=merge", "merge", "--no-edit", ref], kit.cwd
     )
     if rc == 0:
-        return result(output={"status": "merged"}, log=f"merged {base} cleanly")
+        return merged(f"merged {base} cleanly")
     conflicted = unmerged(kit)
     if not conflicted:  # the merge stopped before touching the tree (a dirty checkout, ...)
         return result(output={"status": "refused", "why": f"merging {base} failed"}, log=out[-600:])
@@ -155,7 +165,7 @@ def sync_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if not rest:
         rc, out = kit.shell.run(["git", *IDENT, "commit", "--no-edit"], kit.cwd)
         if rc == 0:
-            return result(output={"status": "merged"}, log=f"merged {base}; {plan} kept both logs")
+            return merged(f"merged {base}; {plan} kept both logs")
     return result(
         output={"status": "conflict", "conflicted": conflicted},
         log=f"merging {base} conflicts in {', '.join(rest) or plan}: resolve it, commit the merge\n"
@@ -164,7 +174,7 @@ def sync_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
 
 def sync_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
-    return status_eval(doc, ("current", "merged", "conflict", "refused"), "refused")
+    return status_eval(doc, ("current", "merged", "same-code", "conflict", "refused"), "refused")
 
 
 # ---- drop-failed (A1-5) ----

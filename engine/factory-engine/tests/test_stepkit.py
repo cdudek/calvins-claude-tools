@@ -736,11 +736,19 @@ def _repos(tmp_path: Path) -> tuple[Path, Path]:
     return seed, work
 
 
+class TreeLegacy(FakeLegacy):
+    """code_sha is the real tree of the code (app.py, lib.py), never changes/."""
+
+    def code_sha(self, rev: str = "HEAD", cwd: Path | None = None) -> str | None:
+        assert cwd
+        return _git(cwd, "rev-parse", f"{rev}:app.py") + _git(cwd, "ls-tree", rev, "lib.py")
+
+
 def _sync(work: Path) -> dict[str, Any]:
     from factory_engine.stepkit.kit import RealShell
 
     ins = {"shipping": SHIP, "legacy": LEGACY}
-    k = Kit(legacy=FakeLegacy(), cwd=work, shell=RealShell())
+    k = Kit(legacy=TreeLegacy(), cwd=work, shell=RealShell())
     out = simple.sync_run({"inputs": ins}, k)
     assert simple.sync_eval(out, k)["outcome"] == out["output"]["status"]
     return dict(out["output"])
@@ -759,13 +767,25 @@ def test_sync_unions_the_progress_log_and_merges(tmp_path: Path) -> None:  # r6
         f.write("approved: abc1234\n")
     _git(seed, "commit", "-qam", "approved")
     _git(seed, "push", "-q", "origin", "HEAD:main")
-    assert _sync(work)["status"] == "merged"
+    pre = _git(work, "rev-parse", "HEAD")
+    assert _sync(work)["status"] == "same-code"  # only plan.md came in: the receipts still hold
+    # the verified candidate is the merge's first parent: release-pr advances the integration ref
+    assert _git(work, "rev-parse", "HEAD^1") == pre
     text = (work / PLAN_MD).read_text()
     assert text == "# plan\n\n## Progress\n- created\nGAP-FIX M1 round=1 files=app.py tests=\n" \
                    "approved: abc1234\n"  # fmt: skip
     assert _git(work, "status", "--porcelain") == ""
     assert _git(work, "rev-list", "--parents", "-1", "HEAD").count(" ") == 2  # a merge commit
     assert _sync(work)["status"] == "current"
+
+
+def test_sync_of_a_base_that_changed_code_is_a_new_candidate(tmp_path: Path) -> None:
+    seed, work = _repos(tmp_path)
+    (seed / "lib.py").write_text("y = 1\n")
+    _git(seed, "add", "lib.py")
+    _git(seed, "commit", "-qm", "base code")
+    _git(seed, "push", "-q", "origin", "HEAD:main")
+    assert _sync(work)["status"] == "merged"
 
 
 def test_sync_leaves_any_other_conflict_in_progress_for_a_builder(tmp_path: Path) -> None:
