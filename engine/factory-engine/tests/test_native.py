@@ -183,6 +183,19 @@ def test_builder_fix_runs_a_builder_in_a_gap_task_worktree(tmp_path: Path) -> No
     assert conflict.output is not None and conflict.output["task"] == "M1-repair2"
 
 
+def test_a_fix_that_changes_nothing_stops_instead_of_looping(tmp_path: Path) -> None:
+    leg = FakeLegacy(code=SHA)
+    leg.replies["attempt"] = LegacyResult(0, "ATTEMPT OK gap failure 1")
+    leg.replies["start"] = lambda t, *a: LegacyResult(0, f"START OK {t} {tmp_path}/g sha")
+    leg.replies["finish"] = LegacyResult(0, "FINISH OK M1-gap1 no changes (nothing to merge)")
+    res = native.builder_fix(
+        call("x", milestone=MS, kind="bug", log="CHEAP FAIL: biome failed\nmore"),
+        env(FakeAgent(), leg, tmp_path),
+    )
+    assert res.output is not None and res.output["status"] == "exhausted"
+    assert "changed nothing" in res.log and "CHEAP FAIL: biome failed" in res.log
+
+
 def test_gap_rounds_past_the_ceiling_are_exhausted_without_calling_start(tmp_path: Path) -> None:
     done = [{"t": "accepted", "M": "M1", "T": f"M1-gap{i}"} for i in range(1, 6)]
     leg = FakeLegacy(code=SHA, recs=done)

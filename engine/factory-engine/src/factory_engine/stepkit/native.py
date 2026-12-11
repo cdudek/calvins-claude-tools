@@ -226,10 +226,14 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     brief = {"milestone": m, "task": task, "kind": kind, "log": log, "worktree": str(wt)}
     env.agent.run(_agent_call(call, "builder-fix/prompt.md", brief, "builder", wt))
     fin = leg.run("finish", task, milestone=ms, cwd=cwd)
-    return Result(
-        output={"status": "exhausted", "kind": kind, "attempt": n, "task": task},
-        log=f"{kind}: the fix changed nothing; stopped. {head}",
-    )
+    if fin.code == 0 and "no changes" in fin.text and kind != "conflict":
+        # a fix that changed nothing cannot fix anything: verifying the same commit again would
+        # only burn another round. Stop here with the failure's first line as the reason.
+        head = next((ln for ln in str(log).splitlines() if ln.strip()), what)[:200]
+        return Result(
+            output={"status": "exhausted", "kind": kind, "attempt": n, "task": task},
+            log=f"{kind}: the fix changed nothing; stopped. {head}",
+        )
     return Result(
         output={
             "status": "done" if fin.code == 0 else "failed",
