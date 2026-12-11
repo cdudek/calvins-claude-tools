@@ -39,6 +39,7 @@ UI_LAYERS = ("components", "layouts", "screens")  # a milestone in these layers 
 SHIPPING_KEYS = ("base", "integration", "hold", "spend", "merge", "releaseBranch")
 _BLOCK = re.compile(r"^```json factory\s*\n(.*?)\n```", re.S | re.M)
 _PLACEHOLDER_TEAM = "TEAM"
+_TEAM_FIX = "set tracker.team in .factory/factory.yaml to your Linear team key"
 
 
 class GoError(Exception):
@@ -88,7 +89,11 @@ def freeze(flow_paths: list[Path], defs: dict[str, StepDef]) -> dict[str, Any]:
         for s in flow.steps:
             if s.uses in defs:
                 steps[s.uses] = stepdef_digest(defs[s.uses])
-    return {"flows": flows, "steps": dict(sorted(steps.items()))}
+    return {
+        "flow": flows.get("change", ""),  # the shape Executor.start records for one flow
+        "flows": flows,
+        "steps": dict(sorted(steps.items())),
+    }
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -149,6 +154,12 @@ def _check_plan(repo: Path, scripts: Path, plan_rel: str, sha: str) -> None:
     )
     if p.returncode != 0:
         raise GoError("check-plan failed:\n" + (p.stdout + p.stderr).strip())
+    if next_line := next((ln for ln in p.stdout.splitlines() if ln.startswith("PLAN-NEXT")), None):
+        # 2.0 has no per-milestone re-approval yet: a milestone without tasks would only park
+        raise GoError(
+            f"{next_line}\nGO needs every milestone detailed with tasks: plan the rest, or cut the "
+            "plan to the milestones that are ready, and approve again"
+        )
 
 
 def _validate_flows(repo: Path, defs: dict[str, StepDef]) -> list[Path]:
@@ -299,7 +310,7 @@ def init(
     fixes: list[str] = []
     if cfg.type == "linear":
         if not (cfg.team and cfg.team != _PLACEHOLDER_TEAM):
-            fixes.append("set tracker.team in .factory/factory.yaml to your Linear team key")
+            fixes.append(_TEAM_FIX)
         if not env.get(cfg.api_key_env, "").strip():
             fixes.append(
                 f"export {cfg.api_key_env}=<your Linear personal API key> "
@@ -351,8 +362,12 @@ def dispatch(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
             file=sys.stderr,
         )
         return 2
+    cfg = load_tracker_config(repo)
+    if cfg.type == "linear" and cfg.team in (None, _PLACEHOLDER_TEAM):
+        print(f"factory go: {_TEAM_FIX} (`factory init` writes the file)", file=sys.stderr)
+        return 2
     try:
-        tracker = create_tracker(load_tracker_config(repo), repo)
+        tracker = create_tracker(cfg, repo)
     except ConfigError as e:
         print(
             f"factory go: {e} (run `factory init` to write .factory/factory.yaml)", file=sys.stderr

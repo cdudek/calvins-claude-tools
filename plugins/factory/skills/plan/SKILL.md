@@ -30,14 +30,14 @@ Run `factory init` first when `.factory/factory.yaml` is missing; stop and tell 
 7. **check-plan.** `python3 .factory/check-plan.py changes/<slug>/plan.md --all`. It must print `PLAN OK`. Settle every `PLAN NOTE`. Run every `preflight` command now.
 8. **Codex plan review.** One fresh review by Codex against the intent and delta only, as in `../run/references/review-policy.md`; a fresh Opus agent when `codex` is absent or fails.
 9. **Approval, in this session.** Intent, delta, design note, plan and boards, together, with `../run/references/approval-brief.md` (plannotator when the plan's `approval` says so, chat otherwise). Annotations go into the files and the round repeats.
-10. **GO.** Commit `changes/<slug>/` (the holdouts stay outside the repo), then:
+10. **GO.** Commit `changes/<slug>/` (the holdouts stay outside the repo), record `git rev-parse HEAD` as `approved: <sha>` in the plan's first progress entry and commit that too (the 1.x board reads it), then:
 
 ```bash
 git rev-parse HEAD
-factory go changes/<slug> --approved <that sha>
+factory go changes/<slug> --approved <the approved sha>
 ```
 
-`factory go` re-runs check-plan on the approved commit, validates the merged flows, records the flow and step digests in the run record, creates one issue plus one child per milestone (blockers from the plan's `needs`) labelled `factory:ready`, and prints `factory run <issue>`. A rerun creates nothing twice. A failing check or a missing tracker key stops it with one line; fix that and run `factory go` again. Give the owner the printed `factory run <issue>` line as the last thing you say, in a fenced block, and stop. Detail and failure messages: `references/go.md`.
+`factory go` re-runs check-plan on the approved commit (every milestone must have tasks: `PLAN-NEXT` blocks GO), validates the merged flows, records the flow and step digests in the run record, creates one issue plus one child per milestone (blockers from the plan's `needs`) labelled `factory:ready`, and prints `factory run <issue>`. A rerun creates nothing twice. A failing check or a missing tracker key stops it with one line; fix that and run `factory go` again. Give the owner the printed `factory run <issue>` line as the last thing you say, in a fenced block, and stop. Detail and failure messages: `references/go.md`.
 
 ## Plan keys the 2.0 steps read
 The `json factory` block stays the 1.x block. These keys are optional and checked by `check-plan.py`; `factory go` derives the rest of the engine's plan from the block.
@@ -49,7 +49,7 @@ The `json factory` block stays the 1.x block. These keys are optional and checke
 
 ## Rules
 - **Approval stays here.** The engine never asks for it and never changes an approved plan. A different approval after GO needs a new change folder.
-- **The approval SHA is the commit.** Do not write an `approved:` progress entry; the run record and the issue body carry the SHA.
+- **The approval SHA is the approved commit** (not the progress-entry commit after it). The run record and the issue body carry it.
 - **Public repo.** No employer, client or private names in files that get committed.
 - **Questions to the owner** are `AskUserQuestion` dialogs: self-contained, options with consequences, the recommended one first.
 - **1.x runs.** A change already running through `/factory:run` finishes there. Do not mix.

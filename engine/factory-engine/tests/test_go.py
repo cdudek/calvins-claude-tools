@@ -119,6 +119,7 @@ def test_go_writes_the_tracker_once_and_records_it(repo: Path, defs) -> None:  #
     assert rec.plan["shipping"] == {"base": "main"}
     assert (rec.plan["securityRounds"], rec.plan["gapRounds"]) == (1, 3)
     assert set(rec.frozen["flows"]) == {"change", "milestone", "release"}
+    assert rec.frozen["flow"] == rec.frozen["flows"]["change"]
     assert all(len(d) == 64 for d in rec.frozen["flows"].values())
     assert {"build-tasks", "gate-suites", "run-flow"} <= set(rec.frozen["steps"])
 
@@ -176,11 +177,43 @@ def test_a_linear_config_without_its_key_stops_with_the_fix(
 ) -> None:
     monkeypatch.delenv("LINEAR_API_KEY", raising=False)
     (repo / ".factory").mkdir()
-    (repo / ".factory" / "factory.yaml").write_text(cli_go.init_text("linear"))
+    (repo / ".factory" / "factory.yaml").write_text(
+        cli_go.init_text("linear").replace("team: TEAM", "team: ENG")
+    )
     rc = main(["go", f"changes/{SLUG}", "--repo", str(repo), "--scripts", str(SCRIPTS)])
     err = capsys.readouterr().err
     assert rc == 2 and "export LINEAR_API_KEY=" in err
     assert GitRefStore(repo, SLUG).load() is None
+
+
+def test_the_placeholder_team_stops_with_the_fix(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("LINEAR_API_KEY", "k")
+    (repo / ".factory").mkdir()
+    (repo / ".factory" / "factory.yaml").write_text(cli_go.init_text("linear"))
+    rc = main(["go", f"changes/{SLUG}", "--repo", str(repo), "--scripts", str(SCRIPTS)])
+    assert rc == 2 and "set tracker.team" in capsys.readouterr().err
+    assert GitRefStore(repo, SLUG).load() is None
+
+
+def test_a_milestone_without_tasks_blocks_go(
+    repo: Path,
+    defs,  # type: ignore[no-untyped-def]
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    later = {
+        **BLOCK,
+        "milestones": [*BLOCK["milestones"], {"id": "M3", "layer": "screens", "covers": []}],
+    }  # type: ignore[list-item]
+    (repo / "changes" / SLUG / "plan.md").write_text(
+        f"# Plan\n\n```json factory\n{json.dumps(later)}\n```\n"
+    )
+    git(repo, "commit", "-qam", "add an untasked milestone")
+    t = FakeTracker()
+    code, _ = run_go(repo, t, defs)
+    assert code == 1 and "PLAN-NEXT M3" in capsys.readouterr().err
+    assert not t._rows and GitRefStore(repo, SLUG).load() is None  # type: ignore[attr-defined]
 
 
 def test_go_without_a_tracker_config_points_at_init(

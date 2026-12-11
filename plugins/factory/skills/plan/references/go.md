@@ -3,9 +3,9 @@
 `factory go <change-folder> [--approved <sha>] [--repo <dir>] [--scripts <dir>]`. The folder holds the committed, approved `plan.md`, `intent.md`, `delta.md` and `design.md`. Exit 0: GO done. Exit 1: a check failed and nothing was written to the tracker. Exit 2: the tracker or the scripts are not configured.
 
 ## Order
-1. **Tracker config first.** `.factory/factory.yaml` `tracker:` (Linear by default). A Linear config without its key stops here: `export LINEAR_API_KEY=<key>`. There is no fallback to another tracker.
+1. **Tracker config first.** `.factory/factory.yaml` `tracker:` (Linear by default; the `team: TEAM` placeholder stops GO with the fix). A Linear config without its key stops here: `export LINEAR_API_KEY=<key>`. There is no fallback to another tracker.
 2. **The commit.** The approval SHA is `--approved`, else `HEAD`. `plan.md` must be in that commit and the change folder must have no uncommitted change.
-3. **`check-plan.py <plan.md> --all --approved <sha>`** from the scripts folder (`--scripts`, `$FACTORY_SCRIPTS`, else `.factory/`). Its output is printed on failure.
+3. **`check-plan.py <plan.md> --all --approved <sha>`** from the scripts folder (`--scripts`, `$FACTORY_SCRIPTS`, else `.factory/`). Its output is printed on failure. A `PLAN-NEXT` line (a milestone without tasks) also stops GO: 2.0 has no per-milestone re-approval yet.
 4. **`factory validate`** on `change`, `milestone`, `release` and every `.factory/flows/*.yaml`.
 5. **The run record** at `refs/factory/<slug>/run` is created with the engine plan and the digests of the merged flows and of the step definitions they use (`frozen`). An existing record is kept.
 6. **The tracker.** One issue titled with the slug (body: intent, milestone list, approval SHA), then one child per milestone in plan order with its blockers. Every id goes into the run record the moment it exists. Last, the parent gets `factory:ready` (only when it has no factory state, so a rerun never resets a running issue).
