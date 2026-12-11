@@ -15,12 +15,13 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 from factory_engine.loader import load_merged, resolve_flow_path
-from factory_engine.record import RunRecord
+from factory_engine.record import READY, RunRecord
 from factory_engine.schema import SchemaError, StepDef, flow_digest, stepdef_digest
 from factory_engine.stepkit.native import deps_of
 from factory_engine.store import GitRefStore
@@ -162,9 +163,25 @@ def _check_plan(repo: Path, scripts: Path, plan_rel: str, sha: str) -> None:
         )
 
 
-def _validate_flows(repo: Path, defs: dict[str, StepDef]) -> list[Path]:
+def flow_paths(repo: Path) -> list[Path]:
+    """The shipped flows and the repo's overrides: what GO freezes and `run` re-checks."""
     paths = [resolve_flow_path(f) for f in FLOWS]
-    paths += sorted((repo / ".factory" / "flows").glob("*.yaml"))
+    return paths + sorted((repo / ".factory" / "flows").glob("*.yaml"))
+
+
+def frozen_changes(repo: Path, rec: RunRecord, defs: dict[str, StepDef]) -> list[str]:
+    """What differs from the digests GO froze into `rec`, by name (A1-8); empty when nothing."""
+    now = freeze(flow_paths(repo), defs)
+    return [
+        f"{kind} `{name}` changed since GO"
+        for kind, key in (("flow", "flows"), ("step", "steps"))
+        for name, dg in rec.frozen.get(key, {}).items()
+        if now[key].get(name) != dg
+    ]
+
+
+def _validate_flows(repo: Path, defs: dict[str, StepDef]) -> list[Path]:
+    paths = flow_paths(repo)
     problems = [p for path in paths for p in validate_file(path, defs)]
     if problems:
         raise GoError("flow validation failed:\n" + "\n".join(str(p) for p in problems))
@@ -237,7 +254,14 @@ def _go(
         block, {"planPath": plan_rel, "approved": sha, "scripts": str(scripts), "slug": slug}
     )
     rec = store.init(
-        RunRecord(run_id=slug, flow="change", plan=plan, frozen=freeze(flow_paths, defs))
+        RunRecord(
+            run_id=slug,
+            flow="change",
+            status=READY,
+            plan=plan,
+            started=time.time(),
+            frozen=freeze(flow_paths, defs),
+        )  # fmt: skip
     )
 
     ms: list[dict[str, Any]] = plan["milestones"]

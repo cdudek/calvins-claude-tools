@@ -125,3 +125,14 @@ def test_a_change_a_2_0_run_works_on_is_not_also_read_from_its_1x_plan(tmp_path)
     assert all(c.get("engine") for c in changes)
     assert not any(n["kind"] == "approve-plan" for c in changes for n in c["needsAll"])
     assert fs.line(str(repo)).count("Approve") == 0
+
+
+def test_a_run_go_set_up_is_ready_not_running(tmp_path):
+    repo = make_repo(tmp_path)
+    put_record(repo, record("2026-12-11-search", flow="change", status="ready", current=None, visits={}, issue={"id": "7"}))
+    c = cards(repo)["2026-12-11-search"]
+    assert (c["column"], c["stage"], c["current"], c["run"]["state"], c["engine"]["status"]) == ("ready", "ready", None, "idle", "ready")
+    assert fs.line(str(repo)).endswith("· ready")
+    data = fs.status([tmp_path])
+    ps = fb.project_index(data)[0][0]
+    assert fb.render(data) and fb.render_project(data, ps, "2026-12-11-search") is not None

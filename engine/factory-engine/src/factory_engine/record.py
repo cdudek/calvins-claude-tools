@@ -7,13 +7,14 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 RUNNING = "running"
+READY = "ready"  # set up by GO, not started: `factory run <issue>` starts it
 
 
 @dataclass
 class RunRecord:
     run_id: str
     flow: str
-    status: str = RUNNING  # running | done | blocked | park
+    status: str = RUNNING  # ready | running | done | blocked | park
     reason: str = ""  # why it is blocked or parked
     current: str | None = None  # the step to run next, or the one that stopped the run
     visits: dict[str, int] = field(default_factory=dict)
@@ -31,6 +32,7 @@ class RunRecord:
     plan: dict[str, Any] = field(default_factory=dict)
     issue: dict[str, Any] = field(default_factory=dict)  # the tracker issue: {"id": ...}
     questions: list[dict[str, Any]] = field(default_factory=list)  # asked of the owner (D9)
+    lease: dict[str, Any] = field(default_factory=dict)  # {pid, host} of the process running it
     started: float = 0.0  # epoch seconds at GO
 
     def to_json(self) -> str:

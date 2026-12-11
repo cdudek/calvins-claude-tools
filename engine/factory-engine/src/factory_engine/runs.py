@@ -61,6 +61,8 @@ def line(project: str, run_id: str, rec: RunRecord, now: float) -> str:
     head = " ".join(x for x in (project, milestone_of(run_id)) if x)
     if rec.status == "done":
         return f"{head} · done"
+    if rec.status == "ready":
+        return f"{head} · ready"
     step = rec.current or "?"
     parts = [head, f"{step} #{rec.visits.get(step, 0)}"]
     if q := open_question(rec):
@@ -106,7 +108,9 @@ def stats(repo: Path, runs: list[tuple[str, RunRecord]]) -> dict[str, Any]:
 
 def status_json(repo: Path, runs: list[tuple[str, RunRecord]], now: float) -> dict[str, Any]:
     project = repo.resolve().name
-    board: dict[str, list[dict[str, Any]]] = {"needsYou": [], "running": [], "done": []}
+    board: dict[str, list[dict[str, Any]]] = {
+        "needsYou": [], "ready": [], "running": [], "done": []
+    }  # fmt: skip
     for run_id, rec in runs:
         q = open_question(rec)
         card = {
@@ -119,6 +123,8 @@ def status_json(repo: Path, runs: list[tuple[str, RunRecord]], now: float) -> di
             if q or rec.status in ("blocked", "park")
             else "done"
             if rec.status == "done"
+            else "ready"
+            if rec.status == "ready"
             else "running"
         ].append(card)
     return {

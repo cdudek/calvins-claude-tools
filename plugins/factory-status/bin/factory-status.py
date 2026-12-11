@@ -900,12 +900,12 @@ def run_card(repo, rec):
         needs = [{**n, "short": _ask_short(ask.get("text")), "agent": False}]
     ev = engine_events(repo, rid)
     card = _blank(rid.replace("/", "-"))  # the board routes by slug: no slash in it
-    done = status == "done"
+    done, ready = status == "done", status == "ready"  # ready: GO set it up, `factory run` has not started it
     card.update({
-        "title": f"{rid} ({rec.get('flow')})", "approved": True, "stage": "done" if done else "building",
-        "column": "done" if done else "needs-you" if status in ("blocked", "park") else "building",
+        "title": f"{rid} ({rec.get('flow')})", "approved": True, "stage": "done" if done else "ready" if ready else "building",
+        "column": "done" if done else "ready" if ready else "needs-you" if status in ("blocked", "park") else "building",
         "needs": needs[0] if needs else None, "needsAll": needs, "ms": ms,
-        "current": None if done else {"milestone": ms or rid, "milestoneIndex": 1, "milestoneCount": 1, "task": step, "taskIndex": visit, "taskCount": visit,
+        "current": None if done or ready else {"milestone": ms or rid, "milestoneIndex": 1, "milestoneCount": 1, "task": step, "taskIndex": visit, "taskCount": visit,
                                       "gapRound": 0, "gapRounds": 0, "since": iso(started) if started else None},
         "engine": {"status": status, "reason": rec.get("reason") or "", "step": step, "visit": visit, "started": iso(started) if started else None,
                    "stats": {"visits": sum(as_int(v, 0) for v in (rec.get("visits") or {}).values()),
@@ -913,7 +913,7 @@ def run_card(repo, rec):
                              "cost": round(sum(e["cost"] for e in ev if isinstance(e.get("cost"), (int, float))), 4),
                              "seconds": round(sum(e["end"] - e["start"] for e in ev if isinstance(e.get("end"), (int, float)) and isinstance(e.get("start"), (int, float))), 1)}},
     })
-    card["run"].update({"state": "running" if status == "running" else "stopped" if not done else "idle", "lastActivity": iso(started) if started else None,
+    card["run"].update({"state": "running" if status == "running" else "idle" if done or ready else "stopped", "lastActivity": iso(started) if started else None,
                         "lastEndState": "PARKED" if status == "park" else "SHIPPED" if done else None})
     if done:
         card["column"] = "done"
@@ -1009,6 +1009,8 @@ def _run_segment(name, c, now):
     if c["column"] == "done":
         return None
     head = " ".join(x for x in (name, c.get("ms")) if x)
+    if eng["status"] == "ready":
+        return f"{head} · ready"
     tail = [f"{eng['step'] or '?'} #{eng['visit']}"]
     if c["needsAll"]:
         tail += ["❗ " + c["needsAll"][0]["short"], _age(c["needsAll"][0].get("since"), now)]
