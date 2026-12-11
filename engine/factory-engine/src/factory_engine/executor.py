@@ -91,6 +91,7 @@ class Executor:
         *,
         run_id: str = "run",
         clock: Callable[[], float] = time.time,
+        after_run: Callable[[RunRecord], RunRecord] | None = None,
     ) -> None:
         self.flow = flow
         self.steps = flow.by_id()
@@ -100,6 +101,7 @@ class Executor:
         self.events = events or EventLog()
         self.run_id = run_id
         self.clock = clock
+        self.after_run = after_run  # D9: ask the owner on the issue when the run stops
 
     # ---- lifecycle ----
 
@@ -115,6 +117,7 @@ class Executor:
             run_id=self.run_id,
             flow=Path(self.flow.source).stem,
             current=self.flow.entry,
+            started=self.clock(),
             frozen=frozen,
             plan=plan or {},
             issue=issue or {},
@@ -125,8 +128,13 @@ class Executor:
         """Run to a terminal state (done, blocked or park) and return the record.
 
         With `resume`, a blocked run is reopened and the current step's eval runs first: if it
-        yields a routable outcome the run moves on without a new agent call.
+        yields a routable outcome the run moves on without a new agent call. `after_run` sees the
+        record the run ends with (it posts the owner's questions).
         """
+        rec = self._loop(resume)
+        return self.after_run(rec) if self.after_run else rec
+
+    def _loop(self, resume: bool) -> RunRecord:
         rec = self.store.load()
         if rec is None:
             raise StoreError("no run record: call start() first")

@@ -29,7 +29,9 @@ class RunRecord:
     dropped: list[dict[str, Any]] = field(default_factory=list)  # tasks dropped (A1-5)
     token_hash: str = ""  # sha256 of this process's verifier token (never the token itself)
     plan: dict[str, Any] = field(default_factory=dict)
-    issue: dict[str, Any] = field(default_factory=dict)
+    issue: dict[str, Any] = field(default_factory=dict)  # the tracker issue: {"id": ...}
+    questions: list[dict[str, Any]] = field(default_factory=list)  # asked of the owner (D9)
+    started: float = 0.0  # epoch seconds at GO
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), sort_keys=True, indent=1) + "\n"
