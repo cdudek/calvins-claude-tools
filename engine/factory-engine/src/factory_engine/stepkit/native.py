@@ -324,19 +324,48 @@ def deps_of(milestones: list[dict[str, Any]]) -> dict[str, set[str]]:
 def ensure_worktree(env: NativeEnv, slug: str, name: str, ref: str) -> Path:
     path = env.ctx.repo / ".worktrees" / f"{slug}-{name}"
     if not path.exists():
-        env.shell.run(
-            [
-                "git",
-                "worktree",
-                "add",
-                "-b",
-                f"milestone/{slug}-{name}" if name != "release" else f"release/{slug}",
-                str(path),
-                ref,
-            ],
-            env.ctx.repo,
+        branch = f"milestone/{slug}-{name}" if name != "release" else f"release/{slug}"
+        code, out = env.shell.run(
+            ["git", "worktree", "add", "-b", branch, str(path), ref], env.ctx.repo
         )
+        if code != 0:  # a missing ref or a taken branch: say so, never run steps in no checkout
+            raise RuntimeError(f"git worktree add {branch} from {ref} failed: {out.strip()[-300:]}")
     return path
+
+
+ZERO = "0" * 40
+
+
+def cut_ref(env: NativeEnv, slug: str, ship: dict[str, Any], approved: str) -> str:
+    """Where the next milestone is cut from. Without `integration`: base. With it: the local
+    integration ref, seeded (as 1.x goal-brief's preflight did) at the fork point of the
+    approved commit and origin's base when neither the ref nor origin's branch exists; nothing
+    is pushed. While the tip is still an ancestor of the approval, the cut is the approval
+    itself, so the first milestone carries the plan."""
+    base = str(ship.get("base") or "main")
+    integ = ship.get("integration")
+    if not integ:
+        return base
+    repo, local = env.ctx.repo, f"refs/factory/{slug}/integration"
+    git = env.shell.run
+    if git(["git", "rev-parse", "--verify", "--quiet", local], repo)[0] != 0:
+        remote = git(["git", "ls-remote", "--exit-code", "--heads", "origin", str(integ)], repo)
+        src = str(integ) if remote[0] == 0 else base
+        code, out = git(["git", "fetch", "-q", "origin", src], repo)
+        if code != 0:
+            raise RuntimeError(f"git fetch origin {src} failed: {out.strip()[-300:]}")
+        tip = "FETCH_HEAD"
+        if src == base:
+            code, tip = git(["git", "merge-base", approved or "HEAD", "FETCH_HEAD"], repo)
+            tip = tip.strip()
+            if code != 0 or not tip:
+                raise RuntimeError(f"the approved {approved} shares no history with {base}")
+        code, out = git(["git", "update-ref", local, tip, ZERO], repo)
+        if code != 0 and git(["git", "rev-parse", "--verify", "--quiet", local], repo)[0] != 0:
+            raise RuntimeError(f"could not seed {local}: {out.strip()[-300:]}")
+    if approved and git(["git", "merge-base", "--is-ancestor", local, approved], repo)[0] == 0:
+        return approved
+    return local
 
 
 def run_flow(call: StepCall, env: NativeEnv) -> Result:
@@ -346,7 +375,7 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
     plan = dict(env.plan)
     slug = str((plan.get("legacy") or {}).get("slug", "change"))
     ship = dict(plan.get("shipping") or {})
-    base = str(ship.get("integration") or ship.get("base") or "main")
+    approved = str((plan.get("legacy") or {}).get("approved") or "")
     milestones = list(plan.get("milestones") or [])
     if flow != "milestone":
         last = milestones[-1] if milestones else {}
@@ -369,7 +398,7 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
                 i for i in pending if deps[i] <= {k for k, v in finished.items() if v == "done"}
             ]:
                 m = pending.pop(mid)
-                wt = ensure_worktree(env, slug, mid, base)
+                wt = ensure_worktree(env, slug, mid, cut_ref(env, slug, ship, approved))
                 running[ex.submit(env.subflow, "milestone", {**plan, "milestone": m}, mid, wt)] = (
                     mid
                 )
