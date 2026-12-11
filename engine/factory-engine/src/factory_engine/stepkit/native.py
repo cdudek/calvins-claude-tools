@@ -209,6 +209,11 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     # gap rounds are numbered 1..n per milestone across every kind (the integrity gate checks it),
     # so the next round follows the highest one the ledger knows, not this kind's attempt count
     k = next_gap_round(env, cwd, leg, ms)
+    if kind != "conflict" and k > RETRY_LIMIT["gap"]:  # 1.x rejects `M1-gap6` as not a task id
+        return Result(
+            output={"status": "exhausted", "kind": kind, "attempt": n},
+            log=f"{kind}: the gap rounds are spent ({RETRY_LIMIT['gap']})",
+        )
     task = f"{ms}-repair{n}" if kind == "conflict" else f"{ms}-gap{k}"
     if kind != "conflict":
         files = sorted({f for t in m.get("tasks", []) for f in t.get("files", [])})
@@ -221,6 +226,10 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     brief = {"milestone": m, "task": task, "kind": kind, "log": log, "worktree": str(wt)}
     env.agent.run(_agent_call(call, "builder-fix/prompt.md", brief, "builder", wt))
     fin = leg.run("finish", task, milestone=ms, cwd=cwd)
+    return Result(
+        output={"status": "exhausted", "kind": kind, "attempt": n, "task": task},
+        log=f"{kind}: the fix changed nothing; stopped. {head}",
+    )
     return Result(
         output={
             "status": "done" if fin.code == 0 else "failed",

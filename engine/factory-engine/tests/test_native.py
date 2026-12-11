@@ -183,6 +183,17 @@ def test_builder_fix_runs_a_builder_in_a_gap_task_worktree(tmp_path: Path) -> No
     assert conflict.output is not None and conflict.output["task"] == "M1-repair2"
 
 
+def test_gap_rounds_past_the_ceiling_are_exhausted_without_calling_start(tmp_path: Path) -> None:
+    done = [{"t": "accepted", "M": "M1", "T": f"M1-gap{i}"} for i in range(1, 6)]
+    leg = FakeLegacy(code=SHA, recs=done)
+    leg.replies["attempt"] = LegacyResult(0, "ATTEMPT OK gap failure 1")
+    res = native.builder_fix(
+        call("x", milestone=MS, kind="gap", log="req-1 fails"), env(FakeAgent(), leg, tmp_path)
+    )
+    assert res.output is not None and res.output["status"] == "exhausted"
+    assert "start" not in leg.cmds()  # task-step would reject M1-gap6 as not a task id
+
+
 def test_security_review_runs_both_reviewers_on_one_sha_in_parallel(tmp_path: Path) -> None:
     ok = {"sha": SHA, "findings": []}
     agent = FakeAgent({"security-claude": ok, "security-codex": ok})
