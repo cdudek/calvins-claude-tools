@@ -62,7 +62,8 @@ steps:
     uses: verifier
     agent: verifier            # fresh session, holdouts mounted only here
     with: { <<: *ms, milestones: plan.milestones, setup: plan.setup }
-    next: { passed: ux, bug: fix-bug, gap: fix-gap, unverified: open-item }
+    # unproven: a requirement has no PASS here, so the receipts refuse it: park now (71)
+    next: { passed: ux, bug: fix-bug, gap: fix-gap, unverified: open-item, unproven: park }
   - id: fix-bug
     uses: builder-fix
     agent: builder

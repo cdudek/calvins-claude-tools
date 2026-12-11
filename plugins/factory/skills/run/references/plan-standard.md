@@ -38,6 +38,7 @@ Milestones run in this order; an empty layer is skipped; the same layer may repe
 - **Append points:** shared registries (i18n, routes, nav, migrations index) are split earlier, by their own task, into one file per series. No task owns a folder.
 - **Parallelism:** start with 2 or 3 builders; add one only while the owner's queue stays flat. A blocker shared by all tasks is fixed once, by one task.
 - **Checks:** every check fails on the base. No `|| true`. The last milestone proves the outcome sentence end to end.
+- **Unrunnable requirements:** a requirement no local run can exercise (a CI trigger, a hosted service) names a check in `.factory/factory.yaml` with `proves: [req-n]`, or the verifier marks it UNVERIFIED and the run parks.
 - **Own tests stay green:** a milestone that removes a route moves or deletes its tests in that milestone, and lists them in the `allowTestEdits` of the task that does it.
 - **Isolation:** each worktree gets its own app instance, port and test data.
 - **Approved means frozen:** after the approval, the json block, `intent.md` and `delta.md` do not change. Any change needs a new approval and a new SHA. Only the progress log is free.

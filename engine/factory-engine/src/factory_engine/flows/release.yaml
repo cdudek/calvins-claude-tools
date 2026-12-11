@@ -65,7 +65,8 @@ steps:
       milestones: plan.milestones
       scope: final
       setup: plan.setup
-    next: { passed: standards, bug: fix-bug, gap: fix-gap, unverified: open-item }
+    # unproven: a requirement has no PASS here, so the receipts refuse it: park now (71)
+    next: { passed: standards, bug: fix-bug, gap: fix-gap, unverified: open-item, unproven: park }
   - id: fix-bug
     uses: builder-fix
     agent: builder

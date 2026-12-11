@@ -107,7 +107,21 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     log = r.tail(8)
     if outcome == "passed" and r.code != 0:  # 1.x refuses it (a digest it computes itself)
         return {"outcome": "unverified", "retry": False, "log": log}
+    if outcome == "unverified" and (why := unproven(chk.rows, exp, ins.get("scope"))):
+        return {"outcome": "unproven", "log": why + "\n" + log}
     return {"outcome": outcome, "log": log}
+
+
+def unproven(rows: dict[str, dict[str, Any]], exp: dict[str, Any], scope: Any) -> str:
+    """The reason a requirement has no PASS at the candidate, or "". integrate, delta and
+    release-pr refuse on exactly that, so the flow parks here instead of running the stations
+    after it for a candidate the gate will refuse (defect 71). A scenario alone stays an item."""
+    ids = [r["id"] for r in exp["requirements"] if rows[r["id"]].get("result") != "PASS"]
+    if not ids:
+        return ""
+    seen = str(rows[ids[0]].get("observed") or "").strip().splitlines() or ["-"]
+    label = "final verify" if scope == "final" else "verify"
+    return f"{label}: {', '.join(ids)} UNVERIFIED at {exp['candidate'][:12]}: {seen[0][:160]}"
 
 
 def proven(rows: Any, exp: dict[str, Any], gate: checks.Outcome, cand: str) -> list[dict[str, Any]]:

@@ -211,6 +211,19 @@ def test_unverified_opens_an_item_and_integrate_then_refuses_without_the_receipt
     assert "ux(skipped)" in path
 
 
+def test_an_unproven_milestone_parks_before_the_ux_verifier() -> None:  # defect 71
+    ui = {"id": "M1", "risky": False, "guards": False, "ui": True}
+    why = {"outcome": "unproven", "output": VALID["verifier"],
+           "log": "verify: req-4 UNVERIFIED at abc123456789: no run"}  # fmt: skip
+    rec, path = run(
+        "milestone",
+        {"build": ["done"], "suites": ["passed"], "gate": ["passed"], "verify": [why]},
+        milestone=ui,
+    )  # fmt: skip
+    assert rec.status == "park" and "req-4" in rec.reason
+    assert path[-1] == "verify" and "ux" not in path
+
+
 def test_a_live_pending_suite_job_is_polled_without_tripping_the_loop_guard() -> None:  # A1-10
     pend = {"outcome": "pending", "pending": {"id": "job", "deadline": 4e12}}
     rec, path = run(
@@ -400,6 +413,24 @@ def test_a_pr_that_went_stale_after_the_sync_syncs_again_and_a_restless_base_par
     many = {k: v * 3 for k, v in TWICE.items()}
     rec, path = run("release", {**many, "harden": ["clean"], "sync": ["merged"] * 3})
     assert rec.status == "park" and "sync(exhausted)" in path
+
+
+def test_an_unproven_requirement_parks_the_release_at_the_final_verify() -> None:  # defect 71
+    why = {"outcome": "unproven", "output": VALID["verifier"],
+           "log": "final verify: req-4 UNVERIFIED at abc123456789: no run"}  # fmt: skip
+    rec, path = run("release", {**SHIPPED_OK, "harden": ["clean"], "final-verify": [why]})
+    assert rec.status == "park" and "req-4" in rec.reason, rec.reason
+    assert path[-1] == "final-verify"
+    assert not {"standards", "delta", "release-pr"} & set(path)
+
+
+def test_an_environment_unverified_final_verify_stays_an_open_item() -> None:
+    env = {"outcome": "unverified", "output": VALID["verifier"],
+           "log": "check environment: pnpm: command not found"}  # fmt: skip
+    rec, path = run("release", {**SHIPPED_OK, "harden": ["clean"], "final-verify": [env]})
+    assert rec.status == "done", rec.reason
+    assert path[path.index("final-verify") + 1] == "standards"
+    assert any(i["step"] == "final-verify" for i in rec.items)
 
 
 def test_release_gap_after_the_budget_parks_and_refusal_parks() -> None:

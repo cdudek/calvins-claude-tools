@@ -6,7 +6,7 @@ inputs:
   legacy: { required: true }
   commands: { required: false }
   setup: { required: false }
-outcomes: [passed, bug, gap, unverified]
+outcomes: [passed, bug, gap, unverified, unproven]
 mandatory: true
 run: { prompt: prompt.md }
 prepare: prepare.py

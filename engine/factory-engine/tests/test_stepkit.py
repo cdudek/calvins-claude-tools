@@ -364,6 +364,22 @@ def test_verifier_eval_records_the_evidence_in_the_1x_ledger(tmp_path: Path) -> 
     assert "req-1 |" in text and "VERDICT: PASS" in text
 
 
+def test_an_unverified_requirement_is_unproven_and_names_the_row(tmp_path: Path) -> None:
+    exp = request()  # defect 71: delta and release-pr refuse a requirement with no PASS
+    rep = good_report(exp)
+    rep["requirements"][1].update(result="UNVERIFIED", observed="no live run\nsecond line")
+    leg = FakeLegacy(code="c0de")
+    out = verify.evaluate(doc(rep, expected=exp, scope="final"), kit(leg, tmp=tmp_path))
+    first = out["log"].splitlines()[0]
+    assert out["outcome"] == "unproven"
+    assert first == f"final verify: req-2 UNVERIFIED at {SHA[:12]}: no live run"
+    assert leg.calls[-1][0] == "verify"  # the ledger still records the report and its items
+    rep = good_report(exp)  # every requirement passes, only a holdout scenario is unverified
+    rep["scenarios"] = [{"id": "s1", "result": "UNVERIFIED"}]
+    out = verify.evaluate(doc(rep, expected=exp), kit(FakeLegacy(code="c0de"), tmp=tmp_path))
+    assert out["outcome"] == "unverified"
+
+
 def test_verifier_eval_retries_a_bad_report_and_records_nothing(tmp_path: Path) -> None:
     exp = request()
     rep = good_report(exp)

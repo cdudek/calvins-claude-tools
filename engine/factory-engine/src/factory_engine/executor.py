@@ -63,6 +63,7 @@ class _Visit:
     output: dict[str, Any] | None = None
     outcome: str | None = None
     log: str = ""
+    why: str = ""  # the eval's log: code's verdict, the stop reason before the model's words
     commits: list[str] | None = None
     session: str | None = None
     pending: PendingJob | None = None
@@ -283,9 +284,8 @@ class Executor:
                 r.pending = None
             r.inflight = None
             r.progress.pop(sid, None)
-            self._go(
-                r, step, sd, target or BLOCKED, why or f"`{sid}` -> {outcome}{headline(v.log)}"
-            )
+            said = headline(v.why) or headline(v.log)
+            self._go(r, step, sd, target or BLOCKED, why or f"`{sid}` -> {outcome}{said}")
 
         return self._finish(
             record, step, visit, now, outcome, model=v.model, tokens=v.tokens, cost=v.cost,
@@ -375,6 +375,7 @@ class Executor:
                 ev = self.ports.script.run(call("eval", sd.eval, iteration, output=v.output))
                 v.outcome = ev.outcome
                 v.log = "\n".join(x for x in (v.log, ev.log) if x)
+                v.why = ev.log
                 if ev.retry and not skip_run and iteration < max_iterations:
                     feedback = ev.log
                     continue
@@ -397,7 +398,7 @@ class Executor:
         def route(r: RunRecord) -> None:
             r.outcomes[sid] = o
             r.inflight = None
-            self._go(r, step, sd, step.next[o], f"`{sid}` -> {o} (resumed)")
+            self._go(r, step, sd, step.next[o], f"`{sid}` -> {o} (resumed){headline(ev.log)}")
 
         return self._finish(route, step, visit, start, o, note="resumed", log=ev.log)
 
