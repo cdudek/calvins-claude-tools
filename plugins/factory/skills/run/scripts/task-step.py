@@ -2153,6 +2153,27 @@ def nearby_tests(wt, changed):
     return sorted({"./" + (str(Path(t).parent) if str(Path(t).parent) != "." else "") if t.endswith("_test.go") else t for t in picked})
 
 
+# A test title: it/test/describe(<string>) as test-integrity reads it, or a pytest `def test_*` name (its `_` read as `-`, so `test_req_5_x` names req-5).
+TITLE = re.compile(r"""^\s*x?(?:it|test|describe)(?:\.\w+)*\s*\(\s*(["'`])((?:\\.|(?!\1).)*)\1|^\s*(?:async\s+)?def (test_\w*)""", re.M)
+PROVES = re.compile(r"^[^#\n]*\bproves:\s*\[([^\]]*)\]", re.M)
+
+
+def unnamed_reqs(c, wt, task):
+    """The requirement ids the plan task covers that no test title in the task's new test files names (the test name carries the rule id).
+    Not judged: an id a `.factory/factory.yaml` check `proves`, and a task that added no test file or none with a title this parser knows (another runner).
+    An existing test file the task may grow (allowTestEdits, a trigger's `edits`) keeps its old titles, so only added files count."""
+    covers = next((t.get("covers", []) for m in c.plan_ms() for t in m.get("tasks", []) if t.get("id") == task), [])
+    base = out(wt, "merge-base", "HEAD", f"refs/heads/{c.branch}") if covers else None
+    tests = [f for f in (out(wt, "diff", "--name-only", "--diff-filter=A", f"{base}...HEAD") or "").splitlines() if TEST_FILE.search(f) and (wt / f).is_file()] if base else []
+    titles = [m[2] if m[3] is None else m[3].replace("_", "-") for f in tests for m in TITLE.finditer((wt / f).read_text(errors="replace"))]
+    if not titles:
+        return []
+    y = c.repo / ".factory" / "factory.yaml"  # a protected path: the builder cannot add a `proves`
+    # shortcut: only the flow form `proves: [req-3]` is read, a block list under `proves:` is not; read the YAML when a plan uses one
+    proved = {r for m in PROVES.finditer(y.read_text()) for r in re.findall(r"req-\d+", m[1])} if y.is_file() else set()
+    return [r for r in covers if r not in proved and not any(re.search(rf"(?<![A-Za-z0-9]){re.escape(r)}(?!\d)", t) for t in titles)]
+
+
 def hand_back_cmds(c, wt):
     """What `finish` runs: with a `tests.unit` file runner, the task's own changed tests and the nearby tests of each changed source, and `tests.related` only on the sources
     that have none; else as before. Plus every trigger whose glob matches. Each command once. Returns (commands, mode)."""
@@ -2451,6 +2472,11 @@ def cmd_finish(c, task):
             return say("FINISH", False, f"{task} integrity", pick, shown)
         n, spent, nxt = budget(c, "builder", c.ms, task, what=f"{task} fails the integrity check")
         return say("FINISH", False, f"{task} integrity", nxt, shown)
+    if not REPAIR_ID.fullmatch(task) and (miss := unnamed_reqs(c, wt, task)):
+        ids = ", ".join(miss)
+        n, spent, nxt = budget(c, "builder", c.ms, task, what=f"{task} no test title names {ids}")
+        return say("FINISH", False, f"{task} test names: no test title names {ids}",
+                   nxt if spent else f"RETRY builder (retry {n} of {RETRIES['builder']}): name a test after each of {ids} in its title, e.g. it(\"{miss[0]}: ...\") or def test_{miss[0].replace('-', '_')}_..., commit, then run finish again")
     cmds, mode = ([], "repair") if REPAIR_ID.fullmatch(task) else hand_back_cmds(c, wt)  # before the merge: the worktree goes after it
     base_fn = lambda: (c.repo, None)  # noqa: E731 - the milestone worktree before the task is the base
     pending = 0

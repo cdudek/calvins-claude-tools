@@ -2716,3 +2716,53 @@ def test_a_pass_after_the_owner_chose_a_fix_round_past_the_ceiling_clears_the_ga
     build(repo / ".worktrees" / f"{SLUG}-M1-T2", "src/b.ts")
     ok(repo, sha, "finish", "T2")
     assert "GATE security FAIL" in ok(repo, sha, "gate")[1]
+
+
+def named_finish(tmp_path, name, text, extra=None):
+    """finish of T1 (covers req-1) whose commit adds one test file `name` holding `text`; T1 owns that file."""
+    plan = json.loads(json.dumps(PLAN))
+    plan["milestones"][0]["tasks"][0]["files"].append(name)
+    repo, sha = milestone_repo(tmp_path, plan, extra)
+    ok(repo, sha, "target")
+    ok(repo, sha, "start", "T1")
+    wt = repo / ".worktrees" / f"{SLUG}-M1-T1"
+    build(wt, "src/a.ts")
+    build(wt, name, text)
+    before = git(repo, "rev-parse", "HEAD")
+    code, out = ok(repo, sha, "finish", "T1")
+    return code, out, git(repo, "rev-parse", "HEAD") != before
+
+
+def test_finish_refuses_a_task_whose_test_titles_name_no_covered_requirement(tmp_path):
+    code, out, merged = named_finish(tmp_path, "src/a.test.ts", 'it("greets the name", () => {});\nit("req-10: caps", () => {});\n')
+    assert code == 1 and not merged, out
+    assert "FINISH FAIL T1 test names: no test title names req-1" in out and 'NEXT: RETRY builder (retry 1 of' in out and 'it("req-1: ...")' in out, out
+
+
+def test_finish_accepts_when_a_title_names_each_covered_requirement(tmp_path):
+    code, out, merged = named_finish(tmp_path, "src/a.test.ts", 'describe("greeting", () => {\n  it("req-1: greets the name", () => {});\n});\n')
+    assert code == 0 and merged, out
+
+
+def test_finish_reads_a_pytest_name_as_the_requirement_id(tmp_path):
+    code, out, merged = named_finish(tmp_path, "src/test_a.py", "def test_req_1_greets():\n    assert True\n")
+    assert code == 0 and merged, out
+
+
+def test_finish_does_not_ask_a_name_for_a_requirement_a_check_proves(tmp_path):
+    code, out, merged = named_finish(tmp_path, "src/a.test.ts", 'it("greets the name", () => {});\n',
+                                     {".factory/factory.yaml": "checks:\n  - command: scripts/ci-local --cheap\n    proves: [req-1]\n"})
+    assert code == 0 and merged, out
+
+
+def test_finish_judges_only_test_files_the_task_adds(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    plan["milestones"][0]["tasks"][0].update(files=["src/a.ts", "src/a.test.ts"], allowTestEdits=["src/a.test.ts"])
+    repo, sha = milestone_repo(tmp_path, plan, {"src/a.test.ts": 'it("adds", () => {});\n'})
+    ok(repo, sha, "target")
+    ok(repo, sha, "start", "T1")
+    wt = repo / ".worktrees" / f"{SLUG}-M1-T1"
+    build(wt, "src/a.ts")
+    build(wt, "src/a.test.ts", 'it("adds", () => {});\nit("adds twice", () => {});\n')
+    code, out = ok(repo, sha, "finish", "T1")
+    assert code == 0 and "test names" not in out, out
