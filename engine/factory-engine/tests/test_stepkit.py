@@ -507,6 +507,14 @@ def test_refresh_is_update_then_target_and_a_conflict_is_an_outcome() -> None:
     assert out["status"] == "conflict" and bad.cmds() == ["update"]
 
 
+def test_refresh_reports_a_merge_left_in_progress_as_a_conflict() -> None:
+    leg = FakeLegacy()
+    sh = FakeShell({"git rev-parse": (0, "abc1234\n")})  # MERGE_HEAD resolves
+    out = simple.refresh_run(doc(), kit(leg, sh))
+    assert out["output"]["status"] == "conflict" and out["output"]["mergeInProgress"] is True
+    assert leg.cmds() == []  # nothing is run on top of a half-finished merge
+
+
 def test_drop_failed_reverts_the_failing_requirements_tasks_and_records_the_item() -> None:
     recs = [accepted("M1", "T1"), accepted("M1", "T2"),
             {"t": "verify", "req": "req-1", "result": "FAIL", "M": "M1"}]  # fmt: skip

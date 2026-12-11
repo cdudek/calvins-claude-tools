@@ -31,5 +31,14 @@ Input: the plan path, the task id, the milestone branch, and the delta requireme
 - Check command, its exit code and last lines of output.
 - Anything you could not do, any file you needed but do not own, and any existing test that must change to deliver the requirement. Only report it: the coordinator decides on a gap round and writes the log line, never you.
 
+## A conflict (`kind: conflict`)
+The base branch was merged into the branch and stopped on conflicts, or a merge was left in progress. Nobody will answer questions: decide, do, and report.
+- See the state first: `git status`, `git diff --name-only --diff-filter=U` and `git log --merge` show the conflicts. Find why each side made its change: the commit messages on both sides and this change's spec.
+- Resolve every hunk. Preserve both intents. Where they conflict, the behaviour already on the base wins unless this change's spec explicitly changes it; say so in the summary. Do not invent new behaviour. Always resolve; never abort.
+- Never `git merge --abort`, never reset, never rebase, never push, never touch the base branch itself.
+- Conclude a merge in progress with a merge commit (`git commit` with the default merge message is fine, plus a line per non-trivial resolution). Every fix is its own commit after the merge commit.
+- The evaluation runs the project's checks after you: do not run them all. Check your work with the quickest compile and the single tests that cover what you touched.
+- The working tree must be clean and no merge may be in progress when you answer.
+
 ## Typed answer (factory 2.0)
 This is a fix visit, not a new task. The inputs name the `kind` of failure and carry its `log` (a failing suite, a security finding, a verifier row, a merge conflict). Fix the cause at the rule it breaks, in your own task files and `allowTestEdits`; never weaken a test or a threshold. Finish with `<result>{"status": "built", "commits": ["<sha>"], "notes": "<one line>"}</result>`.

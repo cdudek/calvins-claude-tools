@@ -64,6 +64,12 @@ def ship_policy_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
 def refresh_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ms = milestone_of(doc)["id"]
+    code, head = kit.shell.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], kit.cwd)
+    if code == 0 and head.strip():  # a merge left in progress counts as a conflict (sous sync)
+        return result(
+            output={"status": "conflict", "mergeInProgress": True},
+            log="a merge is already in progress (MERGE_HEAD): finish it, never abort it",
+        )
     up = kit.legacy.run("update", milestone=ms, cwd=kit.cwd)
     if up.code != 0:
         return result(output={"status": "conflict", "code": up.code}, log=up.tail(15))
