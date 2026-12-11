@@ -1,0 +1,386 @@
+"""`factory go <change-folder>` (the GO gate) and `factory init` (D1, D6, D11, A1-8).
+
+GO takes an approved, committed plan from the interactive phase to the headless one: the plan
+checks must pass, the merged flows must validate, their digests are frozen into the run record,
+and the tracker gets one issue for the change plus one child per milestone. It never starts the
+run; it prints the command the owner runs. A rerun reads the run record and creates nothing.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+from factory_engine.loader import load_merged, resolve_flow_path
+from factory_engine.record import RunRecord
+from factory_engine.schema import SchemaError, StepDef, flow_digest, stepdef_digest
+from factory_engine.stepkit.native import deps_of
+from factory_engine.store import GitRefStore
+from factory_engine.trackers import (
+    ConfigError,
+    Tracker,
+    TrackerError,
+    create_tracker,
+    load_tracker_config,
+)
+from factory_engine.validator import validate_file
+
+COMMANDS = ("go", "init")
+FLOWS = ("change", "milestone", "release")
+UI_LAYERS = ("components", "layouts", "screens")  # a milestone in these layers has `ui` unless set
+SHIPPING_KEYS = ("base", "integration", "hold", "spend", "merge", "releaseBranch")
+_BLOCK = re.compile(r"^```json factory\s*\n(.*?)\n```", re.S | re.M)
+_PLACEHOLDER_TEAM = "TEAM"
+_TEAM_FIX = "set tracker.team in .factory/factory.yaml to your Linear team key"
+
+
+class GoError(Exception):
+    """A GO precondition failed; the message is the whole explanation."""
+
+
+def read_block(plan_text: str) -> dict[str, Any]:
+    m = _BLOCK.search(plan_text)
+    if m is None:
+        raise GoError("plan.md has no ```json factory block")
+    try:
+        block = json.loads(m.group(1))
+    except json.JSONDecodeError as e:
+        raise GoError(f"the json factory block is not valid JSON: {e}") from e
+    if not isinstance(block, dict) or not isinstance(block.get("milestones"), list):
+        raise GoError("the json factory block needs a `milestones` list")
+    return block
+
+
+def engine_plan(block: Mapping[str, Any], legacy: dict[str, str]) -> dict[str, Any]:
+    """The plan dict the 2.0 steps read (what `plan.<key>` in the flows refers to)."""
+    milestones = [
+        {**m, "ui": m["ui"] if "ui" in m else m.get("layer") in UI_LAYERS}
+        for m in block["milestones"]
+    ]
+    shipping = {k: block[k] for k in SHIPPING_KEYS if k in block}
+    shipping.setdefault("base", "main")
+    return {
+        "legacy": legacy,
+        "milestones": milestones,
+        "requirements": list(block.get("requirements", [])),
+        "shipping": shipping,
+        "securityRounds": max([m.get("securityRounds", 1) for m in milestones] or [1]),
+        "gapRounds": max([m.get("gapRounds", 3) for m in milestones] or [3]),
+        "uxCommands": list(block.get("uxCommands", [])),
+        "hardenerCommands": list(block.get("hardenerCommands", [])),
+    }
+
+
+def freeze(flow_paths: list[Path], defs: dict[str, StepDef]) -> dict[str, Any]:
+    """Digests of the merged flows and of the step definitions they use (A1-8)."""
+    flows: dict[str, str] = {}
+    steps: dict[str, str] = {}
+    for path in flow_paths:
+        flow = load_merged(path)[0]
+        flows[path.stem] = flow_digest(flow)
+        for s in flow.steps:
+            if s.uses in defs:
+                steps[s.uses] = stepdef_digest(defs[s.uses])
+    return {
+        "flow": flows.get("change", ""),  # the shape Executor.start records for one flow
+        "flows": flows,
+        "steps": dict(sorted(steps.items())),
+    }
+
+
+def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+
+
+def _first_paragraph(text: str) -> str:
+    for para in re.split(r"\n\s*\n", text):
+        lines = [ln for ln in para.strip().splitlines() if ln.strip()]
+        if lines and not lines[0].lstrip().startswith(("#", "-", "---", "<!--")):
+            return " ".join(ln.strip() for ln in lines)
+    return ""
+
+
+def _intent(folder: Path) -> str:
+    intent = folder / "intent.md"
+    if intent.is_file():
+        text = intent.read_text()
+        outcomes = re.findall(r"^[-*]\s*outcome-\d+:\s*(.+)$", text, re.M)
+        if outcomes:
+            return "\n".join(f"- {o}" for o in outcomes)
+        if para := _first_paragraph(text):
+            return para
+    plan = (folder / "plan.md").read_text()
+    section = re.search(r"^## Outcome\s*\n(.*?)(?=^## |\Z)", plan, re.S | re.M)
+    return _first_paragraph(section.group(1)) if section else ""
+
+
+def _milestone_line(m: Mapping[str, Any]) -> str:
+    tasks = ", ".join(str(t.get("id")) for t in m.get("tasks", []))
+    covers = ", ".join(m.get("covers", [])) or "none"
+    return f"{m['id']} ({m.get('layer', '?')}): covers {covers}; tasks {tasks or 'none yet'}"
+
+
+def _parent_body(plan_rel: str, sha: str, intent: str, ms: list[dict[str, Any]]) -> str:
+    lines = "\n".join(f"- {_milestone_line(m)}" for m in ms)
+    return (
+        f"## Intent\n{intent or '(see intent.md)'}\n\n## Milestones\n{lines}\n\n"
+        f"## Approval\nPlan `{plan_rel}` approved at `{sha}`.\n"
+    )
+
+
+def _child_body(m: Mapping[str, Any], plan_rel: str, sha: str) -> str:
+    return f"{_milestone_line(m)}\n\nPlan `{plan_rel}`, approved at `{sha}`.\n"
+
+
+def _check_plan(repo: Path, scripts: Path, plan_rel: str, sha: str) -> None:
+    script = scripts / "check-plan.py"
+    if not script.is_file():
+        raise GoError(
+            f"no check-plan.py in {scripts}: pass --scripts <the plugin's skills/run/scripts>"
+        )
+    p = subprocess.run(
+        [sys.executable, str(script), plan_rel, "--all", "--approved", sha],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    if p.returncode != 0:
+        raise GoError("check-plan failed:\n" + (p.stdout + p.stderr).strip())
+    if next_line := next((ln for ln in p.stdout.splitlines() if ln.startswith("PLAN-NEXT")), None):
+        # 2.0 has no per-milestone re-approval yet: a milestone without tasks would only park
+        raise GoError(
+            f"{next_line}\nGO needs every milestone detailed with tasks: plan the rest, or cut the "
+            "plan to the milestones that are ready, and approve again"
+        )
+
+
+def _validate_flows(repo: Path, defs: dict[str, StepDef]) -> list[Path]:
+    paths = [resolve_flow_path(f) for f in FLOWS]
+    paths += sorted((repo / ".factory" / "flows").glob("*.yaml"))
+    problems = [p for path in paths for p in validate_file(path, defs)]
+    if problems:
+        raise GoError("flow validation failed:\n" + "\n".join(str(p) for p in problems))
+    return paths
+
+
+def _remember_child(mid: str, cid: str) -> Callable[[RunRecord], None]:
+    def mutate(r: RunRecord) -> None:
+        r.issue.setdefault("children", {})[mid] = cid
+
+    return mutate
+
+
+def go(
+    repo: Path,
+    folder: str,
+    *,
+    scripts: Path,
+    tracker: Tracker,
+    defs: dict[str, StepDef],
+    approved: str | None = None,
+    out: Callable[[str], None] = print,
+) -> int:
+    try:
+        return _go(repo, folder, scripts, tracker, defs, approved, out)
+    except (GoError, SchemaError, TrackerError) as e:
+        print(f"factory go: {e}", file=sys.stderr)
+        return 1
+
+
+def _go(
+    repo: Path,
+    folder: str,
+    scripts: Path,
+    tracker: Tracker,
+    defs: dict[str, StepDef],
+    approved: str | None,
+    out: Callable[[str], None],
+) -> int:
+    path = Path(folder)
+    rel = path.resolve().relative_to(repo) if path.is_absolute() else path
+    plan_rel = (rel / "plan.md").as_posix()
+    if not (repo / plan_rel).is_file():
+        raise GoError(f"no {plan_rel}")
+    slug = rel.name
+    store = GitRefStore(repo, slug)
+    existing = store.load()
+    sha = approved
+    if existing is not None:
+        was = str(existing.plan.get("legacy", {}).get("approved", ""))
+        if sha and sha != was:
+            raise GoError(f"{slug} went GO at {was}; a new approval needs a new change folder")
+        sha = was
+    if not sha:
+        head = _git(repo, "rev-parse", "HEAD")
+        if head.returncode != 0:
+            raise GoError("not a git repository with a commit: commit the approved plan first")
+        sha = head.stdout.strip()
+    if _git(repo, "cat-file", "-e", f"{sha}:{plan_rel}").returncode != 0:
+        raise GoError(f"{plan_rel} is not in commit {sha}: commit the approved plan first")
+    if _git(repo, "status", "--porcelain", "--", rel.as_posix()).stdout.strip():
+        raise GoError(
+            f"{rel.as_posix()} has uncommitted changes: the plan GO runs on is the commit"
+        )
+
+    _check_plan(repo, scripts, plan_rel, sha)
+    flow_paths = _validate_flows(repo, defs)
+    block = read_block((repo / plan_rel).read_text())
+    plan = engine_plan(
+        block, {"planPath": plan_rel, "approved": sha, "scripts": str(scripts), "slug": slug}
+    )
+    rec = store.init(
+        RunRecord(run_id=slug, flow="change", plan=plan, frozen=freeze(flow_paths, defs))
+    )
+
+    ms: list[dict[str, Any]] = plan["milestones"]
+    if (pid := rec.issue.get("id")) is None:
+        pid = tracker.create(slug, _parent_body(plan_rel, sha, _intent(repo / rel), ms))
+        rec = store.update(lambda r: r.issue.update(id=pid))
+    deps = deps_of(ms)
+    children: dict[str, str] = dict(rec.issue.get("children", {}))
+    for m in ms:
+        mid = str(m["id"])
+        if mid in children:
+            continue
+        if missing := [d for d in deps[mid] if d not in children]:
+            raise GoError(f"{mid} needs {', '.join(sorted(missing))}: not an earlier milestone")
+        blockers = [children[d] for d in sorted(deps[mid])]
+        cid = tracker.create_child(pid, f"{slug} {mid}", _child_body(m, plan_rel, sha), blockers)
+        children[mid] = cid
+        store.update(_remember_child(mid, cid))
+    if tracker.get(pid).state is None:  # last, so a half-written set never looks ready
+        tracker.set_state(pid, "ready")
+    out(f"GO {slug}: approved {sha[:12]}, issue {pid} with {len(ms)} milestone issue(s)")
+    out(f"factory run {pid}")
+    return 0
+
+
+# ---- init ----
+
+_TRACKER_BLOCKS = {
+    "linear": "  type: linear\n  team: TEAM  # replace with your Linear team key\n"
+    "  api_key_env: LINEAR_API_KEY\n",
+    "github": "  type: github\n",
+    "beads": "  type: beads\n  path: .\n",
+    "beans": "  type: beans\n  path: .\n",
+}
+_TOOLS = {  # tracker type -> (cli, fix)
+    "github": ("gh", "install the GitHub CLI (https://cli.github.com), then run: gh auth login"),
+    "beads": ("bd", "install the beads CLI (`bd`) and run: bd init"),
+    "beans": ("beans", "install the beans CLI (`beans`) and run: beans init"),
+}
+
+
+def init_text(tracker_type: str) -> str:
+    return (
+        "# Factory 2.0 settings, written by `factory init`.\n"
+        "engine: 2.0.x\n"
+        f"tracker:\n{_TRACKER_BLOCKS[tracker_type]}"
+        "roles:\n"
+        "  builder:\n    kind: claude\n"
+        "  security-codex:\n    kind: codex\n"
+    )
+
+
+def init(
+    repo: Path,
+    tracker_type: str = "linear",
+    env: Mapping[str, str] | None = None,
+    which: Callable[[str], str | None] = shutil.which,
+    out: Callable[[str], None] = print,
+) -> int:
+    """Writes `.factory/factory.yaml` unless it exists, then lists what is still missing."""
+    env = os.environ if env is None else env
+    file = repo / ".factory" / "factory.yaml"
+    if file.exists():
+        out(f"{file.relative_to(repo)} exists: kept")
+    else:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(init_text(tracker_type))
+        out(f"wrote {file.relative_to(repo)}")
+    cfg = load_tracker_config(repo)
+    fixes: list[str] = []
+    if cfg.type == "linear":
+        if not (cfg.team and cfg.team != _PLACEHOLDER_TEAM):
+            fixes.append(_TEAM_FIX)
+        if not env.get(cfg.api_key_env, "").strip():
+            fixes.append(
+                f"export {cfg.api_key_env}=<your Linear personal API key> "
+                "(Linear > Settings > Security & access > Personal API keys)"
+            )
+    elif (tool := _TOOLS.get(cfg.type)) and which(tool[0]) is None:
+        fixes.append(tool[1])
+    if which("claude") is None:
+        fixes.append(
+            "install Claude Code (https://claude.com/claude-code): the builder role runs on it"
+        )
+    if which("codex") is None:
+        out("note: `codex` is not installed; the security second opinion falls back to claude")
+    for fix in fixes:
+        out(f"missing: {fix}")
+    return 1 if fixes else 0
+
+
+# ---- argparse glue (registered from cli.py) ----
+
+
+def add_parsers(sub: Any) -> None:
+    g = sub.add_parser(
+        "go", help="the GO gate: check, freeze, write the tracker, print the run command"
+    )
+    g.add_argument("folder", help="the change folder holding the committed, approved plan.md")
+    g.add_argument("--repo", default=".")
+    g.add_argument(
+        "--scripts",
+        help="the plugin's skills/run/scripts (default: $FACTORY_SCRIPTS, then .factory/)",
+    )
+    g.add_argument("--approved", help="the approval commit (default: HEAD)")
+    i = sub.add_parser("init", help="write .factory/factory.yaml and check what it needs")
+    i.add_argument("--repo", default=".")
+    i.add_argument("--tracker", choices=sorted(_TRACKER_BLOCKS), default="linear")
+
+
+def dispatch(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
+    repo = Path(args.repo).resolve()
+    if args.cmd == "init":
+        return init(repo, args.tracker)
+    raw = args.scripts or os.environ.get("FACTORY_SCRIPTS")
+    if not raw and (repo / ".factory" / "check-plan.py").is_file():
+        raw = ".factory"  # the plugin's hook keeps the 1.x scripts there
+    if not raw:
+        print(
+            "factory go: pass --scripts <the plugin's skills/run/scripts> "
+            "or export FACTORY_SCRIPTS",
+            file=sys.stderr,
+        )
+        return 2
+    cfg = load_tracker_config(repo)
+    if cfg.type == "linear" and cfg.team in (None, _PLACEHOLDER_TEAM):
+        print(f"factory go: {_TEAM_FIX} (`factory init` writes the file)", file=sys.stderr)
+        return 2
+    try:
+        tracker = create_tracker(cfg, repo)
+    except ConfigError as e:
+        print(
+            f"factory go: {e} (run `factory init` to write .factory/factory.yaml)", file=sys.stderr
+        )
+        return 2
+    except TrackerError as e:  # MissingKeyError carries the one-line fix
+        print(f"factory go: {e}", file=sys.stderr)
+        return 2
+    return go(
+        repo,
+        args.folder,
+        scripts=(repo / raw).resolve(),
+        tracker=tracker,
+        defs=defs,
+        approved=args.approved,
+    )

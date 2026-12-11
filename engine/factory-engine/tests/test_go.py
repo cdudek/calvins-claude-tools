@@ -1,0 +1,261 @@
+"""`factory go` on a temp git repo with an approved sample plan and the in-memory tracker, and
+`factory init`."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from factory_engine import cli_go
+from factory_engine.cli import main
+from factory_engine.config import load_roles
+from factory_engine.loader import SHIPPED, load_stepdefs
+from factory_engine.store import GitRefStore
+from factory_engine.trackers import FakeTracker, create_tracker, load_tracker_config
+
+SCRIPTS = Path(__file__).resolve().parents[3] / "plugins" / "factory" / "skills" / "run" / "scripts"
+SLUG = "2026-12-11-search"
+SECTIONS = (
+    "Modules and boundaries",
+    "Interfaces and contracts",
+    "Data model and migrations",
+    "Data flow",
+    "Error handling",
+    "Existing code reused",
+    "Rejected alternatives",
+    "ADRs raised",
+)
+BLOCK = {
+    "change": SLUG,
+    "base": "main",
+    "goalTurns": 8,
+    "requirements": ["req-1", "req-2"],
+    "milestones": [
+        {
+            "id": "M1", "layer": "components", "covers": ["req-1"], "decision4": "undo",
+            "tasks": [{"id": "T1", "module": "mod-app", "covers": ["req-1"], "files": ["a.tsx"],
+                       "check": "npm test", "needs": []}],
+        },
+        {
+            "id": "M2", "layer": "backend", "covers": ["req-2"], "decision4": "undo",
+            "tasks": [{"id": "T2", "module": "mod-app", "covers": ["req-2"], "files": ["b.py"],
+                       "check": "pytest", "needs": ["T1"]}],
+        },
+    ],
+}  # fmt: skip
+
+
+def git(repo: Path, *args: str) -> str:
+    p = subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *args],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return p.stdout.strip()
+
+
+def write_change(repo: Path, block: dict[str, object]) -> Path:
+    folder = repo / "changes" / SLUG
+    folder.mkdir(parents=True)
+    (folder / "plan.md").write_text(f"# Plan\n\n```json factory\n{json.dumps(block)}\n```\n")
+    (folder / "intent.md").write_text("# intent\n- outcome-1: people save a search\n")
+    (folder / "delta.md").write_text(
+        "# delta\n### ADDED Requirements\n"
+        + "".join(
+            f"- {r}: When ..., the system shall ... [outcome-1]\n" for r in ("req-1", "req-2")
+        )
+    )
+    notes = "".join(
+        f"\n## {h}\n" + ("### mod-app: The app\n- paths: `**`\n" if i == 0 else "- none\n")
+        for i, h in enumerate(SECTIONS)
+    )
+    (folder / "design.md").write_text("# design\n" + notes)
+    return folder
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    git(tmp_path, "init", "-q")
+    write_change(tmp_path, BLOCK)
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "approved plan")
+    return tmp_path
+
+
+@pytest.fixture
+def defs():  # type: ignore[no-untyped-def]
+    return load_stepdefs(SHIPPED / "steps")
+
+
+def run_go(repo: Path, tracker: FakeTracker, defs, **kw):  # type: ignore[no-untyped-def]
+    lines: list[str] = []
+    code = cli_go.go(
+        repo, f"changes/{SLUG}", scripts=SCRIPTS, tracker=tracker, defs=defs, out=lines.append, **kw
+    )
+    return code, lines
+
+
+def test_go_writes_the_tracker_once_and_records_it(repo: Path, defs) -> None:  # type: ignore[no-untyped-def]
+    t = FakeTracker()
+    code, lines = run_go(repo, t, defs)
+    assert code == 0
+    parent = t.get("1")
+    assert parent.state == "ready" and parent.labels == ("factory:ready",)
+    assert "people save a search" in parent.body and "M2 (backend)" in parent.body
+    assert git(repo, "rev-parse", "HEAD") in parent.body
+    assert t.children("1") == ["2", "3"]
+    assert t.blockers("3") == ["2"] and t.blockers("2") == []
+    assert lines[-1] == "factory run 1"
+
+    rec = GitRefStore(repo, SLUG).load()
+    assert rec is not None
+    assert rec.issue == {"id": "1", "children": {"M1": "2", "M2": "3"}}
+    assert rec.plan["legacy"]["approved"] == git(repo, "rev-parse", "HEAD")
+    assert rec.plan["milestones"][0]["ui"] is True and rec.plan["milestones"][1]["ui"] is False
+    assert rec.plan["shipping"] == {"base": "main"}
+    assert (rec.plan["securityRounds"], rec.plan["gapRounds"]) == (1, 3)
+    assert set(rec.frozen["flows"]) == {"change", "milestone", "release"}
+    assert rec.frozen["flow"] == rec.frozen["flows"]["change"]
+    assert all(len(d) == 64 for d in rec.frozen["flows"].values())
+    assert {"build-tasks", "gate-suites", "run-flow"} <= set(rec.frozen["steps"])
+
+
+def test_a_rerun_creates_nothing_and_keeps_the_state(repo: Path, defs) -> None:  # type: ignore[no-untyped-def]
+    t = FakeTracker()
+    run_go(repo, t, defs)
+    t.claim("1", "run-1")  # the run started
+    git(repo, "commit", "-q", "--allow-empty", "-m", "unrelated")
+    code, lines = run_go(repo, t, defs)
+    assert code == 0 and lines[-1] == "factory run 1"
+    assert t.children("1") == ["2", "3"] and t.get("1").state == "running"
+    assert len(t._rows) == 3  # type: ignore[attr-defined]
+
+
+def test_a_half_written_go_is_completed_not_duplicated(repo: Path, defs) -> None:  # type: ignore[no-untyped-def]
+    t = FakeTracker()
+    run_go(repo, t, defs)
+    GitRefStore(repo, SLUG).update(lambda r: r.issue["children"].pop("M2"))
+    t._rows.pop("3")  # type: ignore[attr-defined]
+    code, _ = run_go(repo, t, defs)
+    assert code == 0 and t.children("1") == ["2", "3"] and t.blockers("3") == ["2"]
+
+
+def test_a_failing_check_plan_blocks_before_anything_is_written(
+    repo: Path,
+    defs,  # type: ignore[no-untyped-def]
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (repo / "changes" / SLUG / "delta.md").write_text("# delta\n")
+    git(repo, "commit", "-qam", "break the delta")
+    t = FakeTracker()
+    code, _ = run_go(repo, t, defs)
+    assert code == 1 and "check-plan failed" in capsys.readouterr().err
+    assert not t._rows and GitRefStore(repo, SLUG).load() is None  # type: ignore[attr-defined]
+
+
+def test_an_uncommitted_plan_blocks(repo: Path, defs, capsys: pytest.CaptureFixture[str]) -> None:  # type: ignore[no-untyped-def]
+    (repo / "changes" / SLUG / "plan.md").write_text("edited")
+    code, _ = run_go(repo, FakeTracker(), defs)
+    assert code == 1 and "uncommitted" in capsys.readouterr().err
+
+
+def test_a_changed_approval_after_go_is_refused(
+    repo: Path, defs, capsys: pytest.CaptureFixture[str]
+) -> None:  # type: ignore[no-untyped-def]
+    run_go(repo, FakeTracker(), defs)
+    git(repo, "commit", "-q", "--allow-empty", "-m", "later")
+    code, _ = run_go(repo, FakeTracker(), defs, approved=git(repo, "rev-parse", "HEAD"))
+    assert code == 1 and "went GO at" in capsys.readouterr().err
+
+
+def test_a_linear_config_without_its_key_stops_with_the_fix(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("LINEAR_API_KEY", raising=False)
+    (repo / ".factory").mkdir()
+    (repo / ".factory" / "factory.yaml").write_text(
+        cli_go.init_text("linear").replace("team: TEAM", "team: ENG")
+    )
+    rc = main(["go", f"changes/{SLUG}", "--repo", str(repo), "--scripts", str(SCRIPTS)])
+    err = capsys.readouterr().err
+    assert rc == 2 and "export LINEAR_API_KEY=" in err
+    assert GitRefStore(repo, SLUG).load() is None
+
+
+def test_the_placeholder_team_stops_with_the_fix(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("LINEAR_API_KEY", "k")
+    (repo / ".factory").mkdir()
+    (repo / ".factory" / "factory.yaml").write_text(cli_go.init_text("linear"))
+    rc = main(["go", f"changes/{SLUG}", "--repo", str(repo), "--scripts", str(SCRIPTS)])
+    assert rc == 2 and "set tracker.team" in capsys.readouterr().err
+    assert GitRefStore(repo, SLUG).load() is None
+
+
+def test_a_milestone_without_tasks_blocks_go(
+    repo: Path,
+    defs,  # type: ignore[no-untyped-def]
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    later = {
+        **BLOCK,
+        "milestones": [*BLOCK["milestones"], {"id": "M3", "layer": "screens", "covers": []}],
+    }  # type: ignore[list-item]
+    (repo / "changes" / SLUG / "plan.md").write_text(
+        f"# Plan\n\n```json factory\n{json.dumps(later)}\n```\n"
+    )
+    git(repo, "commit", "-qam", "add an untasked milestone")
+    t = FakeTracker()
+    code, _ = run_go(repo, t, defs)
+    assert code == 1 and "PLAN-NEXT M3" in capsys.readouterr().err
+    assert not t._rows and GitRefStore(repo, SLUG).load() is None  # type: ignore[attr-defined]
+
+
+def test_go_without_a_tracker_config_points_at_init(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rc = main(["go", f"changes/{SLUG}", "--repo", str(repo), "--scripts", str(SCRIPTS)])
+    assert rc == 2 and "factory init" in capsys.readouterr().err
+
+
+# ---- init ----
+
+
+@pytest.mark.parametrize("kind", ["linear", "github", "beads", "beans"])
+def test_init_writes_a_config_the_tracker_and_roles_parsers_read(tmp_path: Path, kind: str) -> None:
+    cli_go.init(tmp_path, kind, env={}, which=lambda _: "/bin/x", out=lambda _: None)
+    cfg = load_tracker_config(tmp_path)
+    assert cfg.type == kind
+    roles = load_roles(tmp_path)
+    assert roles["builder"].kind == "claude" and roles["security-codex"].kind == "codex"
+    if kind == "linear":
+        assert cfg.team == "TEAM" and cfg.api_key_env == "LINEAR_API_KEY"
+        with pytest.raises(Exception, match="LINEAR_API_KEY"):
+            create_tracker(cfg, tmp_path, env={})
+
+
+def test_init_prints_the_fix_for_each_missing_prerequisite(tmp_path: Path) -> None:
+    lines: list[str] = []
+    rc = cli_go.init(tmp_path, "linear", env={}, which=lambda _: None, out=lines.append)
+    text = "\n".join(lines)
+    assert rc == 1
+    assert "set tracker.team" in text and "export LINEAR_API_KEY=" in text
+    assert "install Claude Code" in text and "note: `codex` is not installed" in text
+    assert (
+        "(engine 2.0.x)" not in text
+        and "engine: 2.0.x" in (tmp_path / ".factory" / "factory.yaml").read_text()
+    )
+
+
+def test_init_keeps_an_existing_file_and_passes_when_nothing_is_missing(tmp_path: Path) -> None:
+    (tmp_path / ".factory").mkdir()
+    f = tmp_path / ".factory" / "factory.yaml"
+    f.write_text("tracker:\n  type: linear\n  team: ENG\n")
+    lines: list[str] = []
+    rc = cli_go.init(tmp_path, env={"LINEAR_API_KEY": "k"}, which=lambda _: "/x", out=lines.append)
+    assert rc == 0 and f.read_text().startswith("tracker:") and "kept" in lines[0]

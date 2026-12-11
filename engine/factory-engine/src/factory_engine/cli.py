@@ -9,7 +9,7 @@ from pathlib import Path
 
 import yaml
 
-from factory_engine import cli_owner
+from factory_engine import cli_go, cli_owner
 from factory_engine.config import load_roles
 from factory_engine.context import RunContext
 from factory_engine.events import EventLog
@@ -87,12 +87,15 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--worktree", help="the checkout the steps work in (default: the repo)")
     r.add_argument("--holdouts", help="this change's folder in the holdout store")
     cli_owner.register(sub)
+    cli_go.add_parsers(sub)
     args = ap.parse_args(argv)
 
     try:
         if args.cmd in cli_owner.COMMANDS:
             return cli_owner.run(args, lambda: _defs(args.steps))
         defs = _defs(args.steps)
+        if args.cmd in cli_go.COMMANDS:
+            return cli_go.dispatch(args, defs)
         if args.cmd == "validate":
             bad = False
             for ref in args.flows:
