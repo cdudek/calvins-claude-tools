@@ -1,0 +1,5 @@
+# A moved tip is refreshed, not retried (A1-4).
+inputs: { milestone: { required: true }, legacy: { required: true } }
+outcomes: [clean, conflict]
+run: { script: run.py }
+eval: eval.py

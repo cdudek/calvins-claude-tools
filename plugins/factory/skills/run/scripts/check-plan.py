@@ -5,7 +5,7 @@ and a plan with a `hold` must have `integration` (what goal-brief.py --all needs
 after PLAN OK: `PLAN-NEXT <first untasked id>: <untasked ids> without tasks; --all runs <first ready>..<last ready>`.
 With --approved plan.md through its json block, delta.md, intent.md and standing.md (the owner's standing approval, optional) must equal revision <sha> (only the text after the block may differ).
 With --owner <owner sha> too, <sha> is a self-approved revision of the coordinator (a decided question): it must descend from the owner's commit, delta.md, intent.md, standing.md and the text before the json block must be unchanged, and the json block may differ only in the whitelist keys: a task's `files`, `allowTestEdits`, `testChanges` and a milestone's `mayTouch`. Each addition is a DECIDED entry (`why` starts with `DECIDED`) whose `req` is in the task's (milestone's) `covers`: `testChanges` entries, and `decided` entries `{file | mayTouch, req, why}` for added `files` and `mayTouch` globs. An added `allowTestEdits` path needs a `testChanges` entry for its file. No decided path may be protected (PROTECTED_GLOBS plus the plan's `protected`). Every other key, `spend`, `continueOnOpen`, `production`, `protected`, `baselines` and `ownerActions` among them, is protected by construction.
-New plan keys: `checks` ({complexity: {tool, max, metric?, was?}, dependency_rules: [{from, may_not_import, why?}]}, protected, optional; max only at or below `was`, else 10 cyclomatic / 6 CRAP), `continueOnOpen` (bool), `spend` (none | release-pr), `production` ({patterns, env}), `protected` (globs), `baselines` ({path: lower-is-better | higher-is-better}), `ownerActions` (strings); `preflight` entries are strings or {cmd, neededBy} (neededBy: task ids, verify, release, build). A task `setup`, the plan `setup`, `tests` and `preflight` commands that match a production pattern (PROD_PATTERNS, plus `production.patterns`) are refused. Old `<spec>/R<n>` / `[I<n>]` ids are a `PLAN NOTE`, not a failure. Every `PLAN FAIL` is followed by a `NEXT: DECIDE|OPEN|RETRY|FIX ...` line.
+New plan keys: `checks` ({complexity: {tool, max, metric?, was?}, dependency_rules: [{from, may_not_import, why?}]}, protected, optional; max only at or below `was`, else 10 cyclomatic / 6 CRAP), `continueOnOpen` (bool), `spend` (none | release-pr), `production` ({patterns, env}), `protected` (globs), `baselines` ({path: lower-is-better | higher-is-better}), `ownerActions` (strings), 2.0 engine keys `uxCommands` and `hardenerCommands` (lists of command strings), `releaseBranch` (string), `adrs` (list of `docs/adr/NNNN-<slug>.md` paths) and a milestone's `ui` (bool); `preflight` entries are strings or {cmd, neededBy} (neededBy: task ids, verify, release, build). A task `setup`, the plan `setup`, `tests` and `preflight` commands that match a production pattern (PROD_PATTERNS, plus `production.patterns`) are refused. Old `<spec>/R<n>` / `[I<n>]` ids are a `PLAN NOTE`, not a failure. Every `PLAN FAIL` is followed by a `NEXT: DECIDE|OPEN|RETRY|FIX ...` line.
 Notes (`PLAN NOTE`, never a failure): an existing test file (under test/, tests/, __tests__/, e2e/, or named *.test.* / *.spec.*) that references a task's file (its path or basename, `git grep` over tracked files) and is in no task's `files` or `allowTestEdits`. E2e flow specs often have no such link, so the note cannot catch every test that asserts old behaviour.
 check-plan.py <plan.md> --revises [<ref>...] fails a plan that drops what a run recorded on those refs (default: the local integration ref and every milestone branch of the change): GAP-FIX and DECIDED progress-log lines,
 DECIDED json entries, fixes.md tasks. `--carry [<ref>...]` writes them back (idempotent); goal-brief.py runs the check whenever an owner approval revises a plan a run already worked on.
@@ -1188,6 +1188,7 @@ def production_errs(plan):
     cmds += [("tests.related", tests.get("related")), ("tests.unit", tests.get("unit"))]
     cmds += [(f"tests.{k}[{i}]", e.get(f)) for k, f in (("triggers", "run"), ("suites", "cmd")) for i, e in enumerate(tests.get(k) or []) if isinstance(e, dict)]
     cmds += [(f"preflight[{i}]", c) for i, c in enumerate(preflight_cmds(plan))]
+    cmds += [(f"{k}[{i}]", c) for k in ("uxCommands", "hardenerCommands") if is_strs(plan.get(k, [])) for i, c in enumerate(plan.get(k, []))]
     errs = []
     for w, c in cmds:
         hit = next((m for p in pats if isinstance(c, str) and (m := re.search(p, c, re.I))), None)
@@ -1249,9 +1250,18 @@ def keys_errs(plan, plan_path="plan.md"):
         errs += tests_errs(plan["tests"])
     if "allowTestEdits" in plan:
         errs.append("move allowTestEdits into the task that edits them")
-    for k in ("hold", "setup", "product"):
+    for k in ("hold", "setup", "product", "releaseBranch"):
         if k in plan and (not isinstance(plan[k], str) or not plan[k].strip()):
             errs.append(f"{k} must be a non-empty string")
+    for k in ("uxCommands", "hardenerCommands"):  # 2.0 engine: commands the UX verifier and the hardener run
+        if k in plan and not (is_strs(plan[k]) and all(x.strip() for x in plan[k])):
+            errs.append(f"{k} must be a list of non-empty strings")
+    if "adrs" in plan:  # 2.0 engine: the ADR files this change adds under docs/adr; the gate checks each one
+        a = plan["adrs"]
+        if not (is_strs(a) and all(re.fullmatch(r"docs/adr/\d{4}-[a-z0-9]+(-[a-z0-9]+)*\.md", x) for x in a)):
+            errs.append("adrs must be a list of paths like docs/adr/0007-use-a-queue.md (4-digit number, lowercase slug)")
+        elif len(set(a)) != len(a):
+            errs.append("adrs lists a path twice")
     errs += preflight_errs(plan)
     for k in ("deployOnMerge", "continueOnOpen"):
         if k in plan and not isinstance(plan[k], bool):
@@ -1326,6 +1336,8 @@ def check(plan, plan_path="plan.md"):
             errs.append(f"{mid} layer {layer} goes backwards")
         else:
             last = LAYERS.index(layer)
+        if "ui" in m and not isinstance(m["ui"], bool):
+            errs.append(f"{mid} ui must be true or false")
         v = m.get("verifier", {})
         if not isinstance(v, dict) or v.get("model", "opus") not in ("sonnet", "opus") or v.get("effort", "high") not in ("medium", "high"):
             errs.append(f"{mid} verifier must be {{model: sonnet or opus, effort: medium or high}}")

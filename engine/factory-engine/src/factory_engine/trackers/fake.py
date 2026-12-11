@@ -1,0 +1,109 @@
+"""In-memory tracker: the reference behaviour every adapter must match (see the contract suite)."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+
+from .port import (
+    ClaimError,
+    Comment,
+    Issue,
+    IssueNotFound,
+    State,
+    Tracker,
+    id_sort_key,
+    label_of,
+    now_iso,
+    state_of,
+)
+
+
+@dataclass
+class _Row:
+    id: str
+    title: str
+    body: str
+    state: State | None = None
+    closed: bool = False
+    parent: str | None = None
+    blocked_by: list[str] = field(default_factory=list)
+    comments: list[Comment] = field(default_factory=list)
+
+
+class FakeTracker(Tracker):
+    def __init__(self, author: str = "fake-user") -> None:
+        self._rows: dict[str, _Row] = {}
+        self._author = author
+
+    def _row(self, issue_id: str) -> _Row:
+        try:
+            return self._rows[issue_id]
+        except KeyError:
+            raise IssueNotFound(f"no issue {issue_id}") from None
+
+    @staticmethod
+    def _issue(row: _Row) -> Issue:
+        labels = (label_of(row.state),) if row.state else ()
+        return Issue(row.id, row.title, row.body, state_of(labels), row.closed, labels)
+
+    def get(self, issue_id: str) -> Issue:
+        return self._issue(self._row(issue_id))
+
+    def children(self, issue_id: str) -> list[str]:
+        self._row(issue_id)
+        return [r.id for r in self._rows.values() if r.parent == issue_id]
+
+    def parent(self, issue_id: str) -> str | None:
+        return self._row(issue_id).parent
+
+    def blockers(self, issue_id: str) -> list[str]:
+        return [b for b in self._row(issue_id).blocked_by if not self._row(b).closed]
+
+    def claim(self, issue_id: str, run: str) -> None:
+        row = self._row(issue_id)
+        if row.closed or row.state in ("blocked", "parked", "done"):
+            raise ClaimError(f"{issue_id} cannot be claimed (state {row.state})")
+        row.state = "running"
+
+    def set_state(self, issue_id: str, state: State) -> None:
+        self._row(issue_id).state = state
+
+    def comment(self, issue_id: str, body: str) -> None:
+        self._row(issue_id).comments.append(Comment(self._author, now_iso(), body))
+
+    def comments(self, issue_id: str) -> list[Comment]:
+        return list(self._row(issue_id).comments)
+
+    def block(self, issue_id: str, reason: str) -> None:
+        self.set_state(issue_id, "blocked")
+        self.comment(issue_id, reason)
+
+    def close(self, issue_id: str, comment: str | None = None) -> None:
+        if comment is not None:
+            self.comment(issue_id, comment)
+        row = self._row(issue_id)
+        row.state, row.closed = "done", True
+
+    def _new(self, title: str, body: str, parent: str | None, blocked_by: Sequence[str]) -> str:
+        for b in blocked_by:
+            self._row(b)
+        new_id = str(len(self._rows) + 1)
+        self._rows[new_id] = _Row(new_id, title, body, parent=parent, blocked_by=list(blocked_by))
+        return new_id
+
+    def create(self, title: str, body: str) -> str:
+        return self._new(title, body, None, ())
+
+    def create_child(
+        self, parent: str, title: str, body: str, blocked_by: Sequence[str] = ()
+    ) -> str:
+        self._row(parent)
+        return self._new(title, body, parent, blocked_by)
+
+    def set_body(self, issue_id: str, body: str) -> None:
+        self._row(issue_id).body = body
+
+    def _open_with_state(self, state: State) -> list[Issue]:
+        rows = [r for r in self._rows.values() if r.state == state and not r.closed]
+        return [self._issue(r) for r in sorted(rows, key=lambda r: id_sort_key(r.id))]

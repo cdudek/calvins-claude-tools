@@ -1,0 +1,102 @@
+"""Mandatory receipts, checked by the steps that publish work (A1-8).
+
+`integrate` and `release-pr` call these themselves. Whatever the flow says, they refuse without
+the receipts: gate, security (when the milestone is risky or guards), verify and integrity. The
+facts are the 1.x ledger records, keyed by the code SHA, so a receipt for other code counts for
+nothing. Known approximation: the verify check matches the code SHA and the holdout digest, not
+each requirement's input hash (the 1.x `integrate` still checks that one).
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+Records = list[dict[str, Any]]
+SETTLED = ("accepted", "nochange", "dropped")
+KEPT = ("accepted", "nochange")
+
+
+def latest(recs: Records, t: str, **match: Any) -> dict[str, Any] | None:
+    for r in reversed(recs):
+        if r.get("t") == t and all(r.get(k) == v for k, v in match.items()):
+            return r
+    return None
+
+
+def outcome(recs: Records, ms: str, task: str) -> str | None:
+    last = None
+    for r in recs:
+        if r.get("t") in SETTLED and r.get("M") == ms and r.get("T") == task:
+            last = str(r["t"])
+    return last
+
+
+def kept_requirements(recs: Records, m: dict[str, Any]) -> list[str]:
+    """The requirements of the milestone that still have work behind them: a requirement whose
+    covering tasks were all dropped is excused (an open item holds it), see A1-5."""
+    kept: list[str] = []
+    for req in m.get("covers", []):
+        tasks = [t for t in m.get("tasks", []) if req in t.get("covers", [])]
+        if not tasks or any(outcome(recs, m["id"], t["id"]) in KEPT for t in tasks):
+            kept.append(req)
+    return kept
+
+
+def verified(recs: Records, req: str, code: str, holdout: str | None) -> bool:
+    r = latest(recs, "verify", req=req, codeSha=code)
+    return bool(r) and r is not None and r.get("result") == "PASS" and r.get("digest") == holdout
+
+
+def milestone_missing(
+    recs: Records, m: dict[str, Any], code: str, holdout: str | None
+) -> list[str]:
+    """The receipts a milestone lacks at this code SHA; empty means integrate may go on."""
+    ms, tasks = m["id"], m.get("tasks", [])
+    outs = [outcome(recs, ms, t["id"]) for t in tasks]
+    missing: list[str] = []
+    if not tasks or any(o not in SETTLED for o in outs) or not any(o in KEPT for o in outs):
+        missing.append("integrity: every task needs a settled outcome and one must be kept")
+    if not latest(recs, "gate", M=ms, codeSha=code):
+        missing.append(f"gate: no gate receipt for {ms} at code {code}")
+    if (m.get("risky") or m.get("guards")) and not (
+        (r := latest(recs, "verify", req="security", codeSha=code)) and r.get("result") == "PASS"
+    ):
+        missing.append(f"security: no security PASS for {ms} at code {code}")
+    gaps = [r for r in kept_requirements(recs, m) if not verified(recs, r, code, holdout)]
+    if gaps:
+        missing.append(f"verify: no verifier PASS at code {code} for {', '.join(gaps)}")
+    return missing
+
+
+def release_missing(
+    recs: Records,
+    milestones: list[dict[str, Any]],
+    requirements: list[str],
+    code: str,
+    holdout: str | None,
+    integration: bool,
+) -> list[str]:
+    """The receipts of the whole run at the release candidate's code SHA."""
+    missing: list[str] = []
+    for m in milestones:
+        outs = [outcome(recs, m["id"], t["id"]) for t in m.get("tasks", [])]
+        built = bool(outs) and all(o in SETTLED for o in outs) and any(o in KEPT for o in outs)
+        merged = latest(recs, "merged", M=m["id"]) is not None
+        if not built or (integration and not merged):
+            missing.append(
+                f"integrity: {m['id']} is not built" + (" and merged" if integration else "")
+            )
+        if (m.get("risky") or m.get("guards")) and not latest(
+            recs, "verify", req="security", M=m["id"], result="PASS"
+        ):
+            missing.append(f"security: no security PASS for {m['id']}")
+    last = milestones[-1]["id"] if milestones else None
+    if last and not latest(recs, "gate", M=last, codeSha=code):
+        missing.append(f"gate: no gate receipt for {last} at the release candidate {code}")
+    excused = {
+        r for m in milestones for r in m.get("covers", []) if r not in kept_requirements(recs, m)
+    }
+    gaps = [r for r in requirements if r not in excused and not verified(recs, r, code, holdout)]
+    if gaps:
+        missing.append(f"verify: no verifier PASS at the release candidate for {', '.join(gaps)}")
+    return missing

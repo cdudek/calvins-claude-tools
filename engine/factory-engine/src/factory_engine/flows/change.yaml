@@ -1,0 +1,18 @@
+# The whole change: milestones in plan dependency order (in parallel where independent), then the
+# release candidate. Each is a child run with its own record; a parked milestone parks only
+# itself and the milestones that need it.
+version: 1
+entry: preflight
+steps:
+  - id: preflight
+    uses: preflight
+    with: { legacy: plan.legacy }
+    next: { passed: milestones, failed: blocked }
+  - id: milestones
+    uses: run-flow
+    with: { flow: milestone, legacy: plan.legacy }
+    next: { done: release, partial: release, none: park, parked: park, blocked: blocked }
+  - id: release
+    uses: run-flow
+    with: { flow: release, legacy: plan.legacy }
+    next: { done: done, partial: done, none: park, parked: park, blocked: blocked }

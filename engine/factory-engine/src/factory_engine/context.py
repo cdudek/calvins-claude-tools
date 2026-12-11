@@ -1,0 +1,67 @@
+"""Everything a real port needs to know about one run that `StepCall` does not carry."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import secrets
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from factory_engine.config import Role
+from factory_engine.ports import StepCall
+
+ROLE_VAR, TOKEN_VAR = "FACTORY_ROLE", "FACTORY_TOKEN"
+VERIFIER = "verifier"
+
+
+def token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+@dataclass
+class RunContext:
+    """`worktree` is one checkout for the whole run: per-task worktrees arrive with the build
+    step in M4. `step_dirs` are searched in order for prompt and script files."""
+
+    repo: Path
+    run_id: str
+    roles: dict[str, Role] = field(default_factory=dict)
+    worktree: Path | None = None
+    step_dirs: tuple[Path, ...] = ()
+    holdouts: Path | None = None  # this change's folder in the holdout store; None: no holdouts
+    record_ref: str | None = None  # where the guard finds the token hash (a git ref)
+    token: str = field(default_factory=lambda: secrets.token_hex(16), repr=False)
+    base_env: Mapping[str, str] = field(default_factory=lambda: dict(os.environ), repr=False)
+
+    @property
+    def cwd(self) -> Path:
+        return self.worktree or self.repo
+
+    @property
+    def runs(self) -> Path:
+        return self.repo / ".factory" / "runs" / self.run_id
+
+    def role(self, name: str | None) -> Role:
+        return self.roles.get(name or "", Role())
+
+    def find(self, name: str) -> Path | None:
+        for d in self.step_dirs:
+            if (d / name).is_file():
+                return d / name
+        return None
+
+    def log_path(self, call: StepCall) -> Path:
+        """One file per call. The verifier's logs may quote holdouts: they go where builder
+        profiles are denied and the guard refuses everyone but the verifier."""
+        folder = "private-logs" if call.role == VERIFIER else "logs"
+        return self.runs / folder / f"{call.step}-v{call.visit}-i{call.iteration}-{call.phase}.log"
+
+    def child_env(self, scrubbed: Mapping[str, str], call: StepCall) -> dict[str, str]:
+        """The identity variables are removed from every child and set again for the verifier
+        only: a parent environment that happens to carry them never reaches a builder."""
+        env = {k: v for k, v in scrubbed.items() if k not in (ROLE_VAR, TOKEN_VAR)}
+        if call.role == VERIFIER and call.phase == "run":
+            env[ROLE_VAR], env[TOKEN_VAR] = VERIFIER, self.token
+        return env

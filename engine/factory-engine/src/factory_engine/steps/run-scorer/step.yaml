@@ -1,0 +1,9 @@
+# Best effort: the score never blocks, parks or gap-rounds a run.
+inputs: { milestone: { required: true }, legacy: { required: true } }
+outcomes: [scored]
+run: { prompt: prompt.md }
+eval: eval.py
+output:
+  required: [scores]
+  properties:
+    scores: { type: array }

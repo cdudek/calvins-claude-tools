@@ -1,0 +1,7 @@
+# A flow of its own as a child run: one per plan milestone (in dependency order, in parallel where
+# independent), or the release.
+inputs:
+  flow: { required: true }
+  legacy: { required: false }
+outcomes: [done, partial, none, parked, blocked]
+run: { native: run_flow }

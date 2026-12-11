@@ -1,0 +1,43 @@
+"""The run record: the control state of one run (D5). Nothing here is a log; see events.py."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+RUNNING = "running"
+READY = "ready"  # set up by GO, not started: `factory run <issue>` starts it
+
+
+@dataclass
+class RunRecord:
+    run_id: str
+    flow: str
+    status: str = RUNNING  # ready | running | done | blocked | park
+    reason: str = ""  # why it is blocked or parked
+    current: str | None = None  # the step to run next, or the one that stopped the run
+    visits: dict[str, int] = field(default_factory=dict)
+    outcomes: dict[str, str] = field(default_factory=dict)  # last outcome per step
+    data: dict[str, dict[str, Any]] = field(default_factory=dict)  # step -> log, output, commits
+    sessions: dict[str, str] = field(default_factory=dict)  # last agent session per step
+    budgets: dict[str, int] = field(default_factory=dict)  # agent iterations spent per step
+    recent: list[list[str]] = field(default_factory=list)  # last [step, input digest] visits
+    pending: dict[str, Any] | None = None  # {step, job, deadline} of a live detached job
+    inflight: str | None = None  # the step whose visit started and has not been recorded
+    frozen: dict[str, Any] = field(default_factory=dict)  # flow and step digests, set at GO
+    items: list[dict[str, Any]] = field(default_factory=list)  # open items recorded on the way
+    dropped: list[dict[str, Any]] = field(default_factory=list)  # tasks dropped (A1-5)
+    token_hash: str = ""  # sha256 of this process's verifier token (never the token itself)
+    plan: dict[str, Any] = field(default_factory=dict)
+    issue: dict[str, Any] = field(default_factory=dict)  # the tracker issue: {"id": ...}
+    questions: list[dict[str, Any]] = field(default_factory=list)  # asked of the owner (D9)
+    lease: dict[str, Any] = field(default_factory=dict)  # {pid, host} of the process running it
+    started: float = 0.0  # epoch seconds at GO
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), sort_keys=True, indent=1) + "\n"
+
+    @classmethod
+    def from_json(cls, text: str) -> RunRecord:
+        return cls(**json.loads(text))

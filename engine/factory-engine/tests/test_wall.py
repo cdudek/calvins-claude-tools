@@ -1,0 +1,62 @@
+"""The filesystem wall (A1-7): builders and reviewers get a sandbox that denies reads of the
+holdout store, the per-visit mount and the private logs; the verifier does not."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from factory_engine.agents.port import plan
+from factory_engine.config import Role
+from factory_engine.context import RunContext
+from factory_engine.ports import StepCall
+from factory_engine.profiles import build_profile
+
+
+def _profile(role: str, tmp: Path) -> dict:  # type: ignore[type-arg]
+    return build_profile(
+        role,
+        worktree=tmp / "wt",
+        repo=tmp,
+        runs=tmp / "runs",
+        record_ref=None,
+        deny_read=[tmp / "store", tmp / "runs" / "holdout"],
+    )
+
+
+def test_builder_profile_denies_bash_reads_of_the_holdouts(tmp_path: Path) -> None:
+    p = _profile("builder", tmp_path)
+    sb = p["sandbox"]
+    assert sb["enabled"] is True and sb["failIfUnavailable"] is True
+    assert sb["allowUnsandboxedCommands"] is False
+    assert str((tmp_path / "store").resolve()) in sb["filesystem"]["denyRead"]
+    assert any(r.startswith("Read(//") and "store" in r for r in p["permissions"]["deny"])
+
+
+def test_reviewer_gets_the_wall_and_the_verifier_does_not(tmp_path: Path) -> None:
+    assert "sandbox" in _profile("security-claude", tmp_path)
+    assert "sandbox" not in _profile("verifier", tmp_path)
+
+
+def test_planned_builder_call_carries_the_wall(tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    ctx = RunContext(
+        repo=tmp_path, run_id="r", roles={"builder": Role()}, holdouts=store, worktree=tmp_path
+    )
+    call = StepCall("build", "run", "x.md", 1, 1, {}, role="builder")
+    planned = plan(ctx, call, None, "prompt")
+    assert planned.profile is not None
+    deny = planned.profile["sandbox"]["filesystem"]["denyRead"]
+    assert str(store.resolve()) in deny
+    assert str((tmp_path / ".factory" / "runs" / "r" / "private-logs").resolve()) in deny
+
+
+def test_wall_allows_only_registries_and_git_hosts(tmp_path: Path) -> None:
+    hosts = _profile("builder", tmp_path)["sandbox"]["network"]["allowedDomains"]
+    assert "pypi.org" in hosts and "registry.npmjs.org" in hosts and "github.com" in hosts
+    assert "example.com" not in hosts
+
+
+def test_builder_wall_lets_a_task_worktree_commit_into_the_main_git_dir(tmp_path: Path) -> None:
+    fs = _profile("builder", tmp_path)["sandbox"]["filesystem"]
+    assert fs["allowWrite"] == [str((tmp_path / ".git").resolve())]
+    assert "allowWrite" not in _profile("security-claude", tmp_path)["sandbox"]["filesystem"]

@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""PreToolUse hook that the executor puts in every step profile (D8). Standard library only.
+
+It replaces plugins/factory/hooks/guard-scenarios.py for 2.0 steps. Every Claude child the engine
+starts has this hook, so every call it sees is part of a factory run.
+
+1. Holdouts. Only a child whose environment carries FACTORY_ROLE=verifier and a FACTORY_TOKEN whose
+   sha256 equals the `token_hash` of the run record may name a holdout: the holdout store
+   (factory/<hidden folder>), a per-visit mount (.factory/runs/<id>/holdout) or the verifier's logs
+   (.factory/runs/<id>/private-logs). The match is on the path as text (with ~, $HOME, // and /./
+   expanded and relative paths resolved against the event's cwd), so a command that assembles
+   the path at run time gets through: the filesystem is the second wall (the mount exists only
+   during the verifier visit). Fails closed: no record, no hash, no match means no access.
+2. A Bash command that switches test parallelism off is denied.
+3. A Bash command that matches a production pattern is denied (PROD_PATTERNS plus the plan's
+   `production.patterns` from the run record): a production act is an owner action.
+4. An Agent/Task call with run_in_background is denied.
+
+Every deny message ends with a `NEXT:` line. Unreadable JSON passes (nothing can be decided); a
+crash or a non-object input is denied when the text names a holdout.
+
+Usage as a hook:  scenarios.py --repo <dir> --ref refs/factory/<slug>/run   (record in a git ref)
+                  scenarios.py --record-file <run.json>                      (record in a file)
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+from collections.abc import Iterator, Mapping
+from typing import Any
+
+HIDDEN = "scenarios"  # the hidden folder's word, kept out of plain sight of the tools it guards
+MARKER = "factory/" + HIDDEN
+RUN_MARKER = re.compile(r"\.factory/runs/[^/\s'\"]+/(?:holdout|private-logs)(?![\w-])")
+ROLE_VAR, TOKEN_VAR, VERIFIER = "FACTORY_ROLE", "FACTORY_TOKEN", "verifier"
+MATCHER = "Read|Grep|Glob|Bash|Edit|Write|NotebookEdit|Agent|Task"
+
+
+def out(reason: str, nxt: str) -> dict[str, Any]:
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": f"{reason}\nNEXT: {nxt}",
+        }
+    }
+
+
+DENY = out(
+    "factory holdouts are for the verifier only; build from the delta and the plan.",
+    "FIX build from the delta and the plan; a requirement they do not explain goes in your "
+    "result as an open item",
+)
+BG_DENY = out(
+    "factory runs start every agent in the foreground: run it again without run_in_background",
+    "FIX run the same Agent call again with run_in_background false (or leave the flag out)",
+)
+SERIAL_DENY = out(
+    "factory runs keep test parallelism on: run the plan's test commands as written, without a "
+    "serial flag (--runInBand, -j1, --maxWorkers=1, --fileParallelism=false)",
+    "FIX run the plan's test command exactly as written in the plan",
+)
+# the flags check-plan.py bans in the plan's `tests`
+SERIAL = re.compile(
+    r"(?<![\w-])(?:--no-file-parallelism|--fileParallelism(?:=|\s+)false|--runInBand"
+    r"|--(?:maxWorkers|workers)(?:=|\s+)1|-p\s*1|-j\s*1)(?![\w-])"
+)
+# check-plan.py's PROD_PATTERNS
+PROD_PATTERNS = [
+    r"--prod(?:uction)?\b", r"\bgcloud\s+run\s+deploy\b", r"\bterraform\s+apply\b",
+    r"\bkubectl\s+apply\b", r"\bprisma\s+migrate\s+deploy\b", r"\bsupabase\s+db\s+push\b",
+    r"\bfly\s+deploy\b", r"\bDROP\s+DATABASE\b", r"\bDATABASE_URL=\S*prod",
+]  # fmt: skip
+# installing dependencies without dev ones is a build step, not a deploy
+PROD_EXEMPT = re.compile(r"^\s*(?:npm|yarn|pnpm|bun)\s+(?:install|i|ci|add)\b")
+
+
+def prod_deny(hit: str) -> dict[str, Any]:
+    return out(
+        f"factory runs never run a production act ({hit}): deploying, applying infrastructure, "
+        "deleting production data or mailing real customers is an owner action",
+        "OPEN do not run it: name the exact command in your result as an owner action and go on",
+    )
+
+
+def strings(v: Any) -> Iterator[str]:
+    """Every string inside a tool input."""
+    if isinstance(v, str):
+        yield v
+    elif isinstance(v, dict):
+        for x in v.values():
+            yield from strings(x)
+    elif isinstance(v, list):
+        for x in v:
+            yield from strings(x)
+
+
+def _marker(t: str) -> bool:
+    return MARKER in t or bool(RUN_MARKER.search(t))
+
+
+def mentions(text: str, cwd: str | None = None, tool_input: Any = None) -> bool:
+    home = os.path.expanduser("~")
+    t = text.replace("${HOME}", home).replace("$HOME", home).replace("~/", home + "/")
+    t = re.sub(r"/(\./|/)+", "/", t)  # a//b and a/./b
+    if _marker(text) or _marker(t):
+        return True
+    word = re.search(rf"(?<![\w.-]){HIDDEN}(?![\w-])", t)
+    # the folder's two names in one command: cd into its parent, then name it, or the parent as an
+    # absolute path
+    cd_parent = (
+        r"(?:\bcd|\bpushd|\s-C|--directory(?:=|\s+))\s*['\"]?\S*\.factory/?['\"]?(?=\s|;|&|\||$)"
+    )
+    if word and (re.search(cd_parent, t) or (home + "/.factory") in t):
+        return True
+    if cwd:  # a relative path resolves against the event's cwd
+        base = os.path.normpath(cwd)
+        if _marker(base + "/"):
+            return True
+        for v in strings(tool_input) if tool_input is not None else ():
+            if not 0 < len(v) < 4096:
+                continue
+            for w in [v, *v.replace("\n", " ").split()]:  # the value (a path) or each word
+                w = w.strip("'\";&|()")
+                if not w:
+                    continue
+                resolved = os.path.normpath(os.path.join(base, os.path.expanduser(w)))
+                if (_marker(resolved) and not os.path.isabs(w)) or (
+                    word and resolved.endswith("/.factory")
+                ):  # a relative path into the folder, or its parent named next to its name
+                    return True
+    return False
+
+
+def sub_commands(cmd: str) -> list[str]:
+    """The commands of a shell line, split at ; & | and newlines outside quotes."""
+    parts: list[str] = []
+    for line in cmd.split("\n"):
+        try:
+            lex = shlex.shlex(line, posix=True, punctuation_chars=True)
+            lex.whitespace_split = True
+            cur: list[str] = []
+            for tok in lex:
+                if tok and set(tok) <= set(";&|()"):
+                    parts.append(" ".join(cur))
+                    cur = []
+                else:
+                    cur.append(tok)
+            parts.append(" ".join(cur))
+        except ValueError:  # broken quoting: a quote-less split
+            parts += re.split(r"&&|\|\||[;|()]", line)
+    return [p for p in parts if p.strip()]
+
+
+def production_hit(cmd: str, extra: list[str]) -> str | None:
+    """The first production pattern any sub-command matches. The install exemption covers only
+    its own sub-command, never the rest of a compound one and never a command substitution."""
+    for part in sub_commands(cmd) or [cmd]:
+        if PROD_EXEMPT.search(part) and not re.search(r"\$\(|`", part):
+            continue
+        for p in [*PROD_PATTERNS, *extra]:
+            try:
+                m = re.search(p, part, re.I)
+            except re.error:
+                continue  # an invalid pattern in the plan is skipped
+            if m:
+                return m.group(0)
+    return None
+
+
+def is_verifier(env: Mapping[str, str], record: Mapping[str, Any]) -> bool:
+    expected, token = record.get("token_hash"), env.get(TOKEN_VAR, "")
+    if env.get(ROLE_VAR) != VERIFIER or not token or not isinstance(expected, str) or not expected:
+        return False
+    return hmac.compare_digest(hashlib.sha256(token.encode()).hexdigest(), expected)
+
+
+def guard(
+    event: dict[str, Any], env: Mapping[str, str], record: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    tool, ti = event.get("tool_name"), event.get("tool_input")
+    if tool in ("Agent", "Task") and isinstance(ti, dict):
+        if ti.get("run_in_background") not in (None, False, 0, "", "false", "False"):
+            return BG_DENY
+    if tool == "Bash" and isinstance(ti, dict):
+        cmd = str(ti.get("command") or "")
+        if SERIAL.search(cmd):
+            return SERIAL_DENY
+        plan = record.get("plan")
+        patterns = (
+            (plan.get("production") or {}).get("patterns", []) if isinstance(plan, dict) else []
+        )
+        hit = production_hit(cmd, [p for p in patterns if isinstance(p, str)])
+        if hit:
+            return prod_deny(hit)
+    if is_verifier(env, record):
+        return None
+    cwd = str(event.get("cwd") or "")
+    return DENY if mentions(json.dumps(ti if ti is not None else {}), cwd, ti) else None
+
+
+def load_record(argv: list[str]) -> dict[str, Any]:
+    """The run record the hook was told about; {} when it cannot be read (then nobody is the
+    verifier)."""
+    opts = dict(zip(argv[::2], argv[1::2], strict=False))
+    try:
+        if "--record-file" in opts:
+            with open(opts["--record-file"], encoding="utf-8") as f:
+                text = f.read()
+        elif "--ref" in opts and "--repo" in opts:
+            p = subprocess.run(
+                ["git", "-C", opts["--repo"], "cat-file", "blob", f"{opts['--ref']}:run.json"],
+                capture_output=True, text=True, timeout=5,
+            )  # fmt: skip
+            text = p.stdout if p.returncode == 0 else ""
+        else:
+            return {}
+        rec = json.loads(text)
+        return rec if isinstance(rec, dict) else {}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+
+
+def main(argv: list[str]) -> int:
+    raw = sys.stdin.read()
+    try:
+        event = json.loads(raw)
+    except ValueError:
+        return 0  # unreadable input: nothing can be decided
+    try:
+        if not isinstance(event, dict):
+            raise TypeError("event is not an object")
+        result = guard(event, os.environ, load_record(argv))
+    except Exception:
+        result = DENY if mentions(raw) else None  # cannot tell who is asking: deny what names it
+    if result:
+        print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

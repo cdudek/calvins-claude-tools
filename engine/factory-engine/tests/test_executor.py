@@ -1,0 +1,410 @@
+from __future__ import annotations
+
+import copy
+from typing import Any
+
+import pytest
+
+from factory_engine.events import EventLog
+from factory_engine.executor import Executor, walk
+from factory_engine.fakes import ScriptedPorts
+from factory_engine.loader import load_flow
+from factory_engine.ports import Result, StepCall
+from factory_engine.record import RunRecord
+from factory_engine.schema import RunSpec, StepDef
+from factory_engine.store import MemoryStore
+from tests.conftest import M1, flow_of
+
+PLAN: dict[str, Any] = {
+    "securityRounds": 2,
+    "gapRounds": 1,
+    "milestone": {"risky": False, "guards": False, "ui": False},
+}
+
+
+def plan(**milestone: bool) -> dict[str, Any]:
+    p = copy.deepcopy(PLAN)
+    p["milestone"].update(milestone)
+    return p
+
+
+def milestone_walk(
+    defs: dict[str, StepDef], script: dict[str, list[Any]], p: dict[str, Any] | None = None
+) -> tuple[RunRecord, list[str], ScriptedPorts]:
+    flow = load_flow(M1 / "flows" / "milestone.yaml")
+    ports = ScriptedPorts(script)
+    rec, path = walk(flow, defs, ports.ports, p or plan())
+    return rec, path, ports
+
+
+def test_happy_path_to_done(defs: dict[str, StepDef]) -> None:
+    script = {
+        "build": ["done"],
+        "suites": ["passed"],
+        "gate": ["passed"],
+        "verify": ["passed"],
+        "ship": ["local"],
+    }
+    rec, path, _ = milestone_walk(defs, script)
+    # security and ux are skipUnless false: skipped, no visit counted, routed as `passed`
+    assert path == [
+        "build", "suites", "security(skipped)", "gate", "verify", "ux(skipped)", "ship",
+    ]  # fmt: skip
+    assert (rec.status, rec.current) == ("done", None)
+    assert rec.visits.get("security", 0) == 0 and rec.outcomes["security"] == "skipped"
+
+
+def test_skip_unless_on_and_off(defs: dict[str, StepDef]) -> None:
+    script = {"security": ["passed"], "ux": ["passed"]}
+    base = {"build": ["done"], "suites": ["passed"], "gate": ["passed"], "verify": ["passed"]}
+    base["ship"] = ["local"]
+    for milestone, secure in [
+        ({"risky": True}, True),
+        ({"guards": True}, True),
+        ({"risky": True, "guards": True}, True),
+        ({}, False),
+    ]:
+        _, path, _ = milestone_walk(defs, {**base, **script}, plan(**milestone))
+        assert ("security" in path) is secure, milestone
+    _, path, _ = milestone_walk(defs, {**base, **script}, plan(ui=True))
+    assert "ux" in path
+
+
+def test_repair_loop_exhausts_max_visits_from_a_plan_ref(defs: dict[str, StepDef]) -> None:
+    def run(rounds: int) -> tuple[RunRecord, list[str]]:
+        script = {
+            "build": ["done"],
+            "suites": ["passed"] * 4,
+            "security": ["findings"] * 3 + ["passed"],
+            "repair": ["done"] * 3,
+            "gate": ["passed"],
+            "verify": ["passed"],
+            "ship": ["local"],
+        }
+        p = plan(risky=True)
+        p["securityRounds"] = rounds
+        rec, path, _ = milestone_walk(defs, script, p)
+        return rec, path
+
+    rec, path = run(2)
+    # two security visits are allowed; the third entry is refused, recorded as an item, and the
+    # run continues as if security had passed
+    assert path.count("security") == 2 and "security(exhausted)" in path
+    assert path[path.index("security(exhausted)") + 1] == "gate"
+    assert rec.status == "done"
+    assert [i["step"] for i in rec.items] == ["security"]
+
+    rec, path = run(3)
+    assert path.count("security") == 3 and "security(exhausted)" in path
+    rec, path = run(4)
+    assert "security(exhausted)" not in path and rec.items == []
+
+
+def test_open_item_continues_to_the_proceed_route(defs: dict[str, StepDef]) -> None:
+    script = {
+        "build": ["done"], "suites": ["passed"], "gate": ["passed"],
+        "verify": ["unverified"], "ship": ["local"],
+    }  # fmt: skip
+    rec, path, _ = milestone_walk(defs, script)
+    assert path == ["build", "suites", "security(skipped)", "gate", "verify", "ux(skipped)", "ship"]
+    assert rec.status == "done"
+    assert rec.items == [{"id": "item-1", "step": "verify", "reason": "`verify` -> unverified"}]
+
+
+def test_gap_rounds_exhaust_into_an_open_item_and_a_second_exhaustion_blocks(
+    defs: dict[str, StepDef],
+) -> None:
+    script = {
+        "build": ["done"], "suites": ["passed"] * 9, "gate": ["passed"] * 9,
+        "verify": ["gap"] * 9, "gap-round": ["done"] * 9,
+    }  # fmt: skip
+    rec, path, _ = milestone_walk(defs, script)
+    # The D3 flow cycles verify -> gap-round -> suites -> gate -> verify. The first exhaustion
+    # becomes an open item and the run goes on; coming back to the exhausted step again blocks,
+    # because no step of this cycle is adjacent to itself, so the loop guard cannot see it.
+    assert path.count("gap-round(exhausted)") == 2
+    assert [i["step"] for i in rec.items] == ["gap-round"]
+    assert rec.status == "blocked" and "exhausted again" in rec.reason
+
+
+def custom(
+    defs_doc: dict[str, dict[str, Any]], steps: list[dict[str, Any]], entry: str | None = None
+) -> tuple[Any, dict[str, StepDef]]:
+    defs: dict[str, StepDef] = {}
+    for name, d in defs_doc.items():
+        run = d.get("run")
+        defs[name] = StepDef(
+            name=name,
+            outcomes=tuple(d["outcomes"]),
+            run=RunSpec(*run) if run else None,
+            output=d.get("output"),
+            eval=d.get("eval"),
+            prepare=d.get("prepare"),
+            max_iterations=d.get("maxIterations", 1),
+            proceed=d.get("proceed"),
+        )
+    return flow_of({"version": 1, "entry": entry or steps[0]["id"], "steps": steps}), defs
+
+
+def test_drop_task_records_the_drop_and_continues() -> None:
+    flow, defs = custom(
+        {"fix": {"outcomes": ["done"]}, "chk": {"outcomes": ["passed", "failed"]}},
+        [
+            {"id": "chk", "uses": "chk", "next": {"passed": "done", "failed": "fix"}},
+            {"id": "fix", "uses": "fix", "maxVisits": 1, "onExhausted": "drop-task",
+             "next": {"done": "chk"}},
+        ],
+    )  # fmt: skip
+    ports = ScriptedPorts({"chk": ["failed", "failed", "passed"], "fix": ["done"]})
+    rec, path = walk(flow, defs, ports.ports)
+    assert path == ["chk", "fix", "chk", "fix(exhausted)", "chk"]
+    assert rec.status == "done"
+    assert rec.dropped == [{"step": "fix", "visit": 1, "reason": "`fix` used its 1 visit(s)"}]
+    assert len(rec.items) == 1
+
+
+def test_loop_guard_trips_on_the_third_identical_visit(defs: dict[str, StepDef]) -> None:
+    script = {"build": ["done"], "suites": ["pending"] * 5}
+    rec, path, ports = milestone_walk(defs, script)
+    assert rec.status == "blocked" and "loop guard" in rec.reason
+    assert path == ["build", "suites", "suites", "suites(loop-guard)"]
+    assert len(ports.agent_calls()) == 3  # build + two suites; the third suites never ran
+
+
+def test_loop_guard_does_not_trip_on_a_live_pending_job(defs: dict[str, StepDef]) -> None:
+    job = {"id": "job-1", "deadline": 5000.0}
+    script: dict[str, list[Any]] = {
+        "build": ["done"],
+        "suites": [{"outcome": "pending", "pending": job}] * 6 + ["passed"],
+        "gate": ["passed"], "verify": ["passed"], "ship": ["local"],
+    }  # fmt: skip
+    flow = load_flow(M1 / "flows" / "milestone.yaml")
+    ports = ScriptedPorts(script)
+    ex = Executor(flow, defs, MemoryStore(), ports.ports, clock=lambda: 1000.0)
+    ex.start(plan())
+    rec = ex.run()
+    assert rec.status == "done" and rec.visits["suites"] == 7
+    assert rec.pending is None  # cleared when the job finished
+
+
+def test_an_expired_pending_job_no_longer_exempts_the_guard(defs: dict[str, StepDef]) -> None:
+    job = {"id": "job-1", "deadline": 500.0}
+    script = {"build": ["done"], "suites": [{"outcome": "pending", "pending": job}] * 6}
+    flow = load_flow(M1 / "flows" / "milestone.yaml")
+    ex = Executor(flow, defs, MemoryStore(), ScriptedPorts(script).ports, clock=lambda: 1000.0)
+    ex.start(plan())
+    rec = ex.run()
+    assert rec.status == "blocked" and "loop guard" in rec.reason
+
+
+def with_evals(defs: dict[str, StepDef]) -> dict[str, StepDef]:
+    out = copy.deepcopy(defs)
+    out["gate-suites"].eval = "eval-suites"
+    return out
+
+
+def blocked_at_suites(
+    defs: dict[str, StepDef], ports: ScriptedPorts
+) -> tuple[Executor, MemoryStore]:
+    flow = load_flow(M1 / "flows" / "milestone.yaml")
+    store = MemoryStore()
+    ex = Executor(flow, defs, store, ports.ports)
+    ex.start(plan())
+
+    def crash(r: RunRecord) -> None:  # a run that died inside the suites visit
+        r.current, r.visits["suites"], r.inflight = "suites", 1, "suites"
+        r.status, r.reason = "blocked", "interrupted"
+
+    store.update(crash)
+    return ex, store
+
+
+def test_resume_reevaluates_without_an_agent_call(defs: dict[str, StepDef]) -> None:
+    ports = ScriptedPorts({"gate": ["passed"], "verify": ["passed"], "ship": ["local"]})
+    ports.current["suites"] = {"outcome": "passed"}  # the eval sees the hand-fixed repo as green
+    ex, _ = blocked_at_suites(with_evals(defs), ports)
+    assert ex.run().status == "blocked"  # without resume nothing moves
+    rec = ex.run(resume=True)
+    assert rec.status == "done"
+    assert not [c for c in ports.calls if c.step == "suites" and c.phase == "run"]
+    assert ex.events.events[0]["note"] == "resumed"
+    assert rec.visits["suites"] == 1
+
+
+def test_resume_runs_the_step_again_when_the_eval_has_no_routable_outcome(
+    defs: dict[str, StepDef],
+) -> None:
+    ports = ScriptedPorts(
+        {"suites": ["passed"], "gate": ["passed"], "verify": ["passed"], "ship": ["local"]}
+    )
+    ports.current["suites"] = {"outcome": "nonsense"}
+    ex, _ = blocked_at_suites(with_evals(defs), ports)
+    rec = ex.run(resume=True)
+    assert rec.status == "done"
+    assert [c.step for c in ports.agent_calls()][0] == "suites"
+    assert rec.visits["suites"] == 2
+
+
+def test_with_values_are_resolved_from_the_run_record(defs: dict[str, StepDef]) -> None:
+    script = {
+        "build": ["done"],
+        "suites": [{"outcome": "failed", "log": "boom"}, "passed"],
+        "repair": ["done"], "gate": ["passed"], "verify": ["passed"], "ship": ["local"],
+    }  # fmt: skip
+    _, _, ports = milestone_walk(defs, script)
+    (repair,) = [c for c in ports.agent_calls() if c.step == "repair"]
+    assert repair.inputs == {"log": "boom"} and repair.role == "builder"
+
+
+def test_park_and_blocked_exits(defs: dict[str, StepDef]) -> None:
+    rec, path, _ = milestone_walk(defs, {"build": ["none"]})
+    assert (rec.status, rec.current, path) == ("park", "build", ["build"])
+    rec, _, _ = milestone_walk(defs, {"build": ["mystery"]})
+    assert rec.status == "blocked" and "no route" in rec.reason
+
+
+def test_an_undeclared_outcome_blocks(defs: dict[str, StepDef]) -> None:
+    defs = copy.deepcopy(defs)
+    defs["build-tasks"].outcomes = ("done",)
+    rec, _, _ = milestone_walk(defs, {"build": ["partial"]})
+    assert rec.status == "blocked" and "not declared" in rec.reason
+
+
+SCHEMA = {"type": "object", "required": ["verdict"], "properties": {"verdict": {"type": "string"}}}
+
+
+def schema_flow(max_iterations: int, route_invalid: bool) -> tuple[Any, dict[str, StepDef]]:
+    nxt = {"passed": "done", "failed": "done"} | ({"invalid": "park"} if route_invalid else {})
+    return custom(
+        {
+            "judge": {
+                "outcomes": ["passed", "failed"],
+                "run": ("prompt", "judge.md"),
+                "output": SCHEMA,
+                "eval": "judge-eval",
+                "maxIterations": max_iterations,
+            }
+        },
+        [{"id": "judge", "uses": "judge", "agent": "verifier", "next": nxt}],
+    )
+
+
+def test_schema_mismatch_gets_one_correction_then_fails_the_iteration() -> None:
+    flow, defs = schema_flow(max_iterations=2, route_invalid=False)
+    good = {"outcome": "passed", "output": {"verdict": "ok"}, "session": "s1"}
+    bad = {"output": {}, "session": "s1"}
+    ports = ScriptedPorts({"judge": [bad, bad, good]})
+    rec, _ = walk(flow, defs, ports.ports)
+    runs = ports.agent_calls()
+    assert len(runs) == 3  # iteration 1: run + exactly one correction; iteration 2: run
+    assert [c.correction is not None for c in runs] == [False, True, False]
+    assert runs[2].feedback and "verdict" in runs[2].feedback  # the failure is fed back
+    assert all(c.session in (None, "s1") for c in runs) and runs[1].session == "s1"
+    assert rec.status == "done" and rec.outcomes["judge"] == "passed"
+    assert rec.budgets["judge"] == 2
+
+
+def test_schema_mismatch_on_the_last_iteration_is_the_invalid_outcome() -> None:
+    bad = {"output": {"verdict": 3}}
+    flow, defs = schema_flow(max_iterations=1, route_invalid=True)
+    ports = ScriptedPorts({"judge": [bad, bad]})
+    rec, _ = walk(flow, defs, ports.ports)
+    assert len(ports.agent_calls()) == 2 and (rec.status, rec.outcomes["judge"]) == (
+        "park",
+        "invalid",
+    )
+
+    flow, defs = schema_flow(max_iterations=1, route_invalid=False)
+    rec, _ = walk(flow, defs, ScriptedPorts({"judge": [bad, bad]}).ports)
+    assert rec.status == "blocked" and "`invalid`" in rec.reason
+
+
+def test_a_failed_eval_retries_in_the_same_session_with_the_eval_log() -> None:
+    flow, defs = schema_flow(max_iterations=3, route_invalid=False)
+    ok = {"verdict": "v"}
+    script = {
+        "judge": [
+            {"output": ok, "outcome": "failed", "retry": True, "session": "s9", "log": "red"},
+            {"output": ok, "outcome": "failed", "retry": True, "session": "s9", "log": "red2"},
+            {"output": ok, "outcome": "passed", "session": "s9"},
+        ]
+    }
+    ports = ScriptedPorts(script)
+    rec, _ = walk(flow, defs, ports.ports)
+    a, b, c = ports.agent_calls()
+    assert (a.session, b.session, c.session) == (None, "s9", "s9")
+    assert (a.feedback, b.feedback, c.feedback) == (None, "red", "red2")
+    assert rec.outcomes["judge"] == "passed" and rec.sessions["judge"] == "s9"
+
+
+def test_retries_stop_at_max_iterations_and_the_outcome_stands() -> None:
+    flow, defs = schema_flow(max_iterations=2, route_invalid=False)
+    e = {"output": {"verdict": "v"}, "outcome": "failed", "retry": True}
+    ports = ScriptedPorts({"judge": [e, e, e]})
+    rec, _ = walk(flow, defs, ports.ports)
+    assert len(ports.agent_calls()) == 2 and rec.outcomes["judge"] == "failed"
+
+
+def test_prepare_may_skip_the_agent() -> None:
+    flow, defs = custom(
+        {"cheap": {"outcomes": ["done"], "run": ("prompt", "p.md"), "prepare": "pre"}},
+        [{"id": "cheap", "uses": "cheap", "next": {"done": "done"}}],
+    )
+
+    class Skipping(ScriptedPorts):
+        def run(self, call: StepCall) -> Result:
+            if call.phase == "prepare":
+                self.calls.append(call)
+                return Result(output={"skip": True, "output": {"cached": 1}}, outcome="done")
+            return super().run(call)
+
+    ports = Skipping({})
+    rec, _ = walk(flow, defs, ports.ports)
+    assert rec.status == "done" and rec.data["cheap"]["output"] == {"cached": 1}
+    assert ports.agent_calls() == []
+
+
+def test_the_flow_and_steps_are_frozen_at_go(defs: dict[str, StepDef]) -> None:
+    flow = load_flow(M1 / "flows" / "milestone.yaml")
+    store = MemoryStore()
+    Executor(flow, defs, store, ScriptedPorts({}).ports).start(plan())
+    weaker = copy.deepcopy(defs)
+    weaker["verifier"].mandatory = False
+    rec = Executor(flow, weaker, store, ScriptedPorts({}).ports).run()
+    assert rec.status == "blocked" and "`verifier` changed since GO" in rec.reason
+
+    store2 = MemoryStore()
+    Executor(flow, defs, store2, ScriptedPorts({}).ports).start(plan())
+    flow.steps = flow.steps[:-1]
+    rec = Executor(flow, defs, store2, ScriptedPorts({}).ports).run()
+    assert rec.status == "blocked" and "flow changed" in rec.reason
+
+
+def test_events_record_spans_with_usage_and_nothing_controls_the_run(
+    defs: dict[str, StepDef],
+) -> None:
+    script = {
+        "build": [{"outcome": "done", "model": "m1", "tokens": 10, "cost": 0.5}],
+        "suites": ["passed"], "gate": ["passed"], "verify": ["passed"], "ship": ["local"],
+    }  # fmt: skip
+    flow = load_flow(M1 / "flows" / "milestone.yaml")
+    events = EventLog()
+    ex = Executor(flow, defs, MemoryStore(), ScriptedPorts(script).ports, events)
+    ex.start(plan())
+    ex.run()
+    first = events.events[0]
+    assert (first["step"], first["visit"], first["outcome"]) == ("build", 1, "done")
+    assert (first["model"], first["tokens"], first["cost"]) == ("m1", 10, 0.5)
+    assert first["start"] <= first["end"]
+
+
+def test_pending_job_is_recorded_in_the_run_record(defs: dict[str, StepDef]) -> None:
+    job = {"id": "j", "deadline": 9e12}
+    script = {"build": ["done"], "suites": [{"outcome": "pending", "pending": job}]}
+    flow = load_flow(M1 / "flows" / "milestone.yaml")
+    ex = Executor(flow, defs, MemoryStore(), ScriptedPorts(script).ports)
+    ex.start(plan())
+    with pytest.raises(LookupError):  # the script ran out: the poll ran again, as it should
+        ex.run()
+    rec = ex.store.load()
+    assert rec is not None and rec.pending == {"step": "suites", "job": "j", "deadline": 9e12}

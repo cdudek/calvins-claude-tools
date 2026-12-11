@@ -1,0 +1,70 @@
+"""`.factory/factory.yaml`: only the `roles:` map is read here. Other keys (the tracker, M3) are
+somebody else's and are never rejected."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from factory_engine.schema import SchemaError
+
+KINDS = ("claude", "codex")
+# The only roles whose retry may resume their own session (D7). Everything else starts fresh.
+BUILDER_ROLES = frozenset({"builder"})
+_ROLE_KEYS = {"kind", "model", "effort", "idleTimeout", "deadline"}
+
+
+@dataclass(frozen=True)
+class Role:
+    kind: str = "claude"
+    model: str | None = None
+    effort: str | None = None
+    idle_timeout: float = 600.0  # seconds without a line of output
+    deadline: float = 3600.0  # seconds in total
+
+
+def parse_roles(doc: Any) -> dict[str, Role]:
+    raw = (doc or {}).get("roles") if isinstance(doc, dict) else None
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise SchemaError("`roles` must be a mapping of role name to settings")
+    roles: dict[str, Role] = {}
+    for name, node in raw.items():
+        where = f"role `{name}`"
+        if not isinstance(node, dict):
+            raise SchemaError(f"{where} must be a mapping")
+        if unknown := set(node) - _ROLE_KEYS:
+            raise SchemaError(f"{where} has unknown key(s) {sorted(unknown)}")
+        kind = node.get("kind", "claude")
+        if kind not in KINDS:
+            raise SchemaError(f"{where}: `kind` must be one of {list(KINDS)}")
+        # A codex child can read any file on disk, holdouts included ([A1-7]); a builder that
+        # could read them would write to the test. Codex runs reviewer roles only.
+        if kind == "codex" and str(name) in BUILDER_ROLES:
+            raise SchemaError(f"{where}: a builder must run on claude; codex can read the holdouts")
+        for key in ("model", "effort"):
+            if node.get(key) is not None and not isinstance(node[key], str):
+                raise SchemaError(f"{where}: `{key}` must be a string")
+        times = {}
+        for key, attr in (("idleTimeout", "idle_timeout"), ("deadline", "deadline")):
+            v = node.get(key)
+            if v is not None:
+                if isinstance(v, bool) or not isinstance(v, int | float) or v <= 0:
+                    raise SchemaError(f"{where}: `{key}` must be a positive number of seconds")
+                times[attr] = float(v)
+        roles[str(name)] = Role(kind, node.get("model"), node.get("effort"), **times)
+    return roles
+
+
+def load_roles(repo: Path) -> dict[str, Role]:
+    path = repo / ".factory" / "factory.yaml"
+    if not path.is_file():
+        return {}
+    try:
+        return parse_roles(yaml.safe_load(path.read_text()))
+    except yaml.YAMLError as e:
+        raise SchemaError(f"{path}: invalid YAML: {e}") from e

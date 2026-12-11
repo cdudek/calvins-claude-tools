@@ -1,0 +1,186 @@
+"""Static checks on a merged flow. Every problem prints as `<file> [<id>]: <rule>: <message>`."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from factory_engine.graph import edges
+from factory_engine.loader import load_merged
+from factory_engine.refs import (
+    PredicateError,
+    is_ref,
+    parse_predicate,
+    predicate_refs,
+    ref_error,
+)
+from factory_engine.schema import (
+    CONTINUING_EXITS,
+    DONE,
+    INVALID,
+    RESERVED,
+    SKIPPED,
+    Flow,
+    FlowStep,
+    SchemaError,
+    StepDef,
+)
+
+# The keys of a plan a flow may refer to, with their types. M4 replaces this with the real one.
+DEFAULT_PLAN_SCHEMA: dict[str, str] = {
+    "legacy": "dict",
+    "milestone": "dict",
+    "milestones": "list",
+    "requirements": "list",
+    "shipping": "dict",
+    "hardenerCommands": "list",
+    "uxCommands": "list",
+    "securityRounds": "int",
+    "gapRounds": "int",
+    "milestone.risky": "bool",
+    "milestone.guards": "bool",
+    "milestone.ui": "bool",
+}
+
+
+@dataclass(frozen=True)
+class Problem:
+    file: str
+    id: str
+    rule: str
+    message: str
+
+    def __str__(self) -> str:
+        return f"{self.file} [{self.id}]: {self.rule}: {self.message}"
+
+
+def validate_flow(
+    flow: Flow,
+    defs: dict[str, StepDef],
+    plan_schema: dict[str, str] | None = None,
+    base: Flow | None = None,
+) -> list[Problem]:
+    """Validate an extends-merged flow. `base` is what it extends, for the mandatory rule."""
+    schema = DEFAULT_PLAN_SCHEMA if plan_schema is None else plan_schema
+    found: list[Problem] = []
+
+    def add(sid: str, rule: str, message: str) -> None:
+        found.append(Problem(flow.source, sid or "flow", rule, message))
+
+    if flow.version != 1:
+        add("", "bad-version", f"version must be 1, got {flow.version}")
+    ids = [s.id for s in flow.steps]
+    for sid in sorted({i for i in ids if ids.count(i) > 1}):
+        add(sid, "duplicate-id", "step id is used more than once")
+    by_id = flow.by_id()
+    if flow.entry not in by_id:
+        add("", "missing-entry", f"entry `{flow.entry}` is not a step")
+    step_ids = set(by_id)
+
+    for s in flow.steps:
+        sd = defs.get(s.uses)
+        if sd is None:
+            add(s.id, "unknown-step-def", f"`uses: {s.uses}` names no step definition")
+        else:
+            _check_step_def(s, sd, add)
+        for key, value in s.with_.items():
+            if is_ref(value) and (err := ref_error(value, step_ids, schema)):
+                add(s.id, "bad-ref", f"`with.{key}`: {err}")
+        if s.skip_unless is not None:
+            try:
+                for r in predicate_refs(parse_predicate(s.skip_unless)):
+                    if err := ref_error(r, step_ids, schema):
+                        add(s.id, "bad-ref", f"`skipUnless`: {err}")
+            except PredicateError as e:
+                add(s.id, "bad-predicate", f"`skipUnless`: {e}")
+        _check_budget(s.id, s.max_visits, s.on_exhausted, step_ids, schema, add)
+        for target in [*s.next.values(), *([s.on_exhausted] if s.on_exhausted else [])]:
+            if target not in step_ids and target not in RESERVED:
+                add(s.id, "unknown-target", f"`{target}` is neither a step nor a reserved exit")
+
+    if flow.entry in by_id:
+        es = edges(flow, defs)
+        seen, todo = set(), [flow.entry]
+        while todo:
+            cur = todo.pop()
+            if cur not in seen:
+                seen.add(cur)
+                todo += [e.dst for e in es if e.src == cur and e.dst in by_id]
+        for sid in ids:
+            if sid not in seen:
+                add(sid, "unreachable", f"not reachable from entry `{flow.entry}`")
+        if not any(e.dst == DONE for e in es if e.src in seen):
+            add("", "no-done", "`done` is not reachable from the entry")
+
+    if base is not None:
+        for b in base.steps:
+            bd = defs.get(b.uses)
+            now = by_id.get(b.id)
+            if bd and bd.mandatory and (now is None or now.uses != b.uses):
+                add(b.id, "mandatory-removed", f"`{b.uses}` is mandatory and cannot be removed")
+    return found
+
+
+Add = Callable[[str, str, str], None]
+
+
+def _check_step_def(s: FlowStep, sd: StepDef, add: Add) -> None:
+    for key in s.with_:
+        if key not in sd.inputs:
+            add(s.id, "unknown-input", f"`with.{key}` is not an input of `{sd.name}`")
+    for key, spec in sd.inputs.items():
+        if spec.required and key not in s.with_:
+            add(s.id, "missing-input", f"required input `{key}` of `{sd.name}` is not given")
+    declared = set(sd.outcomes)
+    if sd.proceed and sd.proceed not in declared:
+        add(s.id, "bad-proceed", f"proceed outcome `{sd.proceed}` is not declared by `{sd.name}`")
+    for outcome in sd.outcomes:
+        if outcome not in s.next:
+            add(s.id, "unrouted-outcome", f"outcome `{outcome}` of `{sd.name}` has no route")
+    for outcome in s.next:
+        if outcome not in declared and outcome not in (SKIPPED, INVALID):
+            add(s.id, "unknown-outcome", f"`{sd.name}` never emits `{outcome}`")
+    proceed = s.next.get(sd.proceed_outcome or "")
+    exits = {*s.next.values(), s.on_exhausted} & set(CONTINUING_EXITS)
+    if (exits or s.skip_unless is not None) and SKIPPED not in s.next:
+        if proceed is None:
+            add(
+                s.id,
+                "no-proceed",
+                f"needs a `next.{sd.proceed_outcome}` route to continue after a "
+                "skip or an open item",
+            )
+        elif proceed in CONTINUING_EXITS:
+            add(s.id, "no-proceed", "the proceed route may not itself be open-item or drop-task")
+
+
+def _check_budget(
+    sid: str,
+    max_visits: int | str | None,
+    on_exhausted: str | None,
+    step_ids: set[str],
+    schema: dict[str, str],
+    add: Add,
+) -> None:
+    if max_visits is None:
+        return
+    if isinstance(max_visits, int):
+        if max_visits < 1:
+            add(sid, "bad-max-visits", "maxVisits must be at least 1")
+    elif err := ref_error(max_visits, step_ids, schema):
+        add(sid, "bad-ref", f"`maxVisits`: {err}")
+    elif not max_visits.startswith("plan.") or schema[max_visits[5:]] != "int":
+        add(sid, "bad-max-visits", f"`{max_visits}` must be an integer key of the plan")
+    if on_exhausted is None:
+        add(sid, "missing-on-exhausted", "maxVisits is set, so onExhausted is required")
+
+
+def validate_file(
+    path: Path, defs: dict[str, StepDef], plan_schema: dict[str, str] | None = None
+) -> list[Problem]:
+    try:
+        flow, base = load_merged(path)
+    except SchemaError as e:
+        return [Problem(str(path), e.step_id or "flow", "schema", str(e))]
+    return validate_flow(flow, defs, plan_schema, base)

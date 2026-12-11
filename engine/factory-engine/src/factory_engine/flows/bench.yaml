@@ -1,0 +1,10 @@
+# A smoke flow that touches nothing: two script steps that read and write no repo state.
+version: 1
+entry: ping
+steps:
+  - id: ping
+    uses: smoke
+    next: { ok: pong }
+  - id: pong
+    uses: smoke
+    next: { ok: done }

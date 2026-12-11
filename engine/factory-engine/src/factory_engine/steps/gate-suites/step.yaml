@@ -1,0 +1,6 @@
+# Candidate against base: a detached job with a checkpoint and a pending poll (A1-10).
+inputs: { milestone: { required: true }, legacy: { required: true } }
+outcomes: [passed, failed, pending]
+mandatory: true
+run: { script: run.py }
+eval: eval.py

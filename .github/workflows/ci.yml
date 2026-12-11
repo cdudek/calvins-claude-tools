@@ -60,6 +60,11 @@ jobs:
               --ignore=plugins/factory/skills/run/scripts/test_goal_brief.py
           - name: factory eval harness
             cmd: python3 -m pytest -q -p no:cacheprovider tools/factory-eval
+          - name: factory engine
+            cmd: >-
+              pip install jsonschema==4.26.0 &&
+              cd engine/factory-engine &&
+              PYTHONPATH=src python3 -m pytest -q -p no:cacheprovider tests
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

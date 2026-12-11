@@ -1,0 +1,3 @@
+# Stub: inputs and outcomes only. The real step is M4.
+inputs: { log: { required: false } }
+outcomes: [done]

@@ -260,6 +260,20 @@ def test_product_is_an_optional_non_empty_string(tmp_path):
     assert code != 0 and "product must be a non-empty string" in out
 
 
+def test_engine_keys_are_optional_and_checked(tmp_path):
+    ok = mutated(lambda p: p.update(uxCommands=["npm run ux"], hardenerCommands=["npm run lint"], releaseBranch="release/x"))
+    code, out = run(tmp_path, ok)
+    assert code == 0 and out.startswith("PLAN OK")
+    code, out = run(tmp_path, mutated(lambda p: p.update(uxCommands="npm run ux")))
+    assert code != 0 and "uxCommands must be a list of non-empty strings" in out
+    code, out = run(tmp_path, mutated(lambda p: p.update(hardenerCommands=["fly deploy"])))
+    assert code != 0 and "hardenerCommands[0] runs a production act" in out
+    code, out = run(tmp_path, mutated(lambda p: p.update(releaseBranch=" ")))
+    assert code != 0 and "releaseBranch must be a non-empty string" in out
+    code, out = run(tmp_path, mutated(lambda p: p["milestones"][0].update(ui="yes")))
+    assert code != 0 and "M1 ui must be true or false" in out
+
+
 def one_task_plan(**extra):
     return {"change": "2026-11-24-fix", "base": "main", "goalTurns": 5, "requirements": ["req-1"],
             "milestones": [{"id": "M1", "layer": "rest", "covers": ["req-1"], "decision4": "undo",
@@ -1458,3 +1472,11 @@ def test_checks_section_refuses_a_loose_or_malformed_check(tmp_path):
     for i, c in enumerate(bad):
         code, out = run(tmp_path / str(i), mutated(lambda p: p.update(checks=c)))
         assert code == 1 and "PLAN FAIL" in out and "checks" in out, (c, out)
+
+
+def test_adrs_is_an_optional_list_of_adr_paths(tmp_path):
+    code, out = run(tmp_path, mutated(lambda p: p.update(adrs=["docs/adr/0007-use-a-queue.md"])))
+    assert code == 0 and out.startswith("PLAN OK")
+    for bad in ("docs/adr/0007-use-a-queue.md", ["docs/adr/7-x.md"], ["docs/adr/../x/0001-a.md"], ["src/0001-a.md"], ["docs/adr/0001-a.md"] * 2):
+        code, out = run(tmp_path, mutated(lambda p: p.update(adrs=bad)))
+        assert code != 0 and "adrs " in out, bad

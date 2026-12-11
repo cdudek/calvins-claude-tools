@@ -1,0 +1,432 @@
+"""The executor (D2): a program, not a model, picks the next step.
+
+Per visit: resolve `with` -> prepare (may skip the agent) -> run -> check the output against the
+step's JSON Schema (one correction request) -> eval -> outcome -> record -> route.
+
+Rules the plan left open, decided here:
+
+* A visit that ends on a skipUnless step is a skip: no visit is counted, the outcome is
+  `skipped`, and the route is `next.skipped`, else the step's proceed outcome (StepDef.proceed,
+  default its first declared outcome).
+* `open-item` records an item and continues along the step's proceed route; `drop-task` records
+  a dropped task and an item and continues the same way. Both work as a `next` target or as
+  `onExhausted`. The validator requires the proceed route to exist.
+* maxVisits is checked on entry, after skipUnless: a step at its limit is not run; the run goes
+  to `onExhausted` instead.
+* The loop guard blocks when the third visit in a row of the same step with the same input digest
+  would start. A pending detached job recorded for that step with a future deadline exempts it.
+* A step with no `run` (a stub) is dispatched through the script port, named after its definition.
+* Synthetic outcome `invalid`: the output failed its schema again after the correction and the
+  iterations ran out. Route it with `next.invalid`, or the run blocks.
+* An outcome that is not declared by the step, or not routed, blocks the run.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import jsonschema
+
+from factory_engine.events import EventLog
+from factory_engine.ports import PendingJob, Ports, Result, StepCall
+from factory_engine.record import RunRecord
+from factory_engine.refs import evaluate, is_ref, parse_predicate, resolve
+from factory_engine.schema import (
+    BLOCKED,
+    CONTINUING_EXITS,
+    DONE,
+    DROP_TASK,
+    INVALID,
+    PARK,
+    SKIPPED,
+    Flow,
+    FlowStep,
+    StepDef,
+    digest,
+    flow_digest,
+    stepdef_digest,
+)
+from factory_engine.store import MemoryStore, Store, StoreError
+
+
+@dataclass
+class _Visit:
+    output: dict[str, Any] | None = None
+    outcome: str | None = None
+    log: str = ""
+    commits: list[str] | None = None
+    session: str | None = None
+    pending: PendingJob | None = None
+    items: list[dict[str, Any]] = field(default_factory=list)
+    model: str | None = None
+    tokens: int | None = None
+    cost: float | None = None
+    iterations: int = 0
+
+    def absorb(self, res: Result) -> None:
+        self.log = res.log
+        self.commits = res.commits or self.commits
+        self.session = res.session or self.session
+        self.pending = res.pending
+        self.items += res.items
+        self.model = res.model or self.model
+        if res.tokens is not None:
+            self.tokens = (self.tokens or 0) + res.tokens
+        if res.cost is not None:
+            self.cost = (self.cost or 0.0) + res.cost
+
+
+class Executor:
+    def __init__(
+        self,
+        flow: Flow,
+        defs: dict[str, StepDef],
+        store: Store,
+        ports: Ports,
+        events: EventLog | None = None,
+        *,
+        run_id: str = "run",
+        clock: Callable[[], float] = time.time,
+        after_run: Callable[[RunRecord], RunRecord] | None = None,
+    ) -> None:
+        self.flow = flow
+        self.steps = flow.by_id()
+        self.defs = defs
+        self.store = store
+        self.ports = ports
+        self.events = events or EventLog()
+        self.run_id = run_id
+        self.clock = clock
+        self.after_run = after_run  # D9: ask the owner on the issue when the run stops
+
+    # ---- lifecycle ----
+
+    def start(
+        self, plan: dict[str, Any] | None = None, issue: dict[str, Any] | None = None
+    ) -> RunRecord:
+        """Create the run record and freeze the flow and step digests (GO, A1-8)."""
+        frozen = {
+            "flow": flow_digest(self.flow),
+            "steps": {n: stepdef_digest(self.defs[n]) for n in self._used_defs()},
+        }
+        rec = RunRecord(
+            run_id=self.run_id,
+            flow=Path(self.flow.source).stem,
+            current=self.flow.entry,
+            started=self.clock(),
+            frozen=frozen,
+            plan=plan or {},
+            issue=issue or {},
+        )
+        return self.store.init(rec)
+
+    def run(self, *, resume: bool = False) -> RunRecord:
+        """Run to a terminal state (done, blocked or park) and return the record.
+
+        With `resume`, a blocked run is reopened and the current step's eval runs first: if it
+        yields a routable outcome the run moves on without a new agent call. `after_run` sees the
+        record the run ends with (it posts the owner's questions).
+        """
+        rec = self._loop(resume)
+        return self.after_run(rec) if self.after_run else rec
+
+    def _loop(self, resume: bool) -> RunRecord:
+        rec = self.store.load()
+        if rec is None:
+            raise StoreError("no run record: call start() first")
+        if rec.status in (DONE, PARK) or (rec.status == BLOCKED and not resume):
+            return rec
+        if rec.status == BLOCKED:
+            rec = self.store.update(_reopen)
+        if why := self._frozen_changed(rec):
+            return self._block(why)
+        check_resume = resume
+        while rec.status == "running":
+            step = self.steps.get(rec.current or "")
+            if step is None:
+                return self._block(f"current step `{rec.current}` is not in the flow")
+            sd = self.defs[step.uses]
+            if check_resume and rec.visits.get(step.id, 0) > 0 and sd.eval:
+                check_resume = False
+                if (routed := self._resume_eval(rec, step, sd)) is not None:
+                    rec = routed
+                    continue
+            check_resume = False
+            rec = self._enter(rec, step, sd)
+        return rec
+
+    # ---- one step ----
+
+    def _enter(self, rec: RunRecord, step: FlowStep, sd: StepDef) -> RunRecord:
+        sid, now = step.id, self.clock()
+        inputs = self._inputs(step, rec)
+
+        if step.skip_unless is not None and not evaluate(parse_predicate(step.skip_unless), rec):
+            target = step.next.get(SKIPPED) or step.next.get(sd.proceed_outcome or "")
+
+            def skip(r: RunRecord) -> None:
+                r.outcomes[sid] = SKIPPED
+                self._go(r, step, sd, target, f"`{sid}` skipped")
+
+            return self._finish(skip, step, rec.visits.get(sid, 0), now, SKIPPED)
+
+        limit = step.max_visits
+        if isinstance(limit, str):
+            limit = resolve(limit, rec)
+            if isinstance(limit, bool) or not isinstance(limit, int):
+                return self._block(f"`{step.max_visits}` is not set to an integer in the plan")
+        if limit is not None and rec.visits.get(sid, 0) >= limit:
+            why = f"`{sid}` used its {limit} visit(s)"
+            if step.on_exhausted in CONTINUING_EXITS and any(
+                i["step"] == sid and i["reason"] == why for i in rec.items
+            ):  # the run came back round to a step it already gave up on: nothing changed
+                why, target = (
+                    f"`{sid}` is exhausted again after its item: the run is cycling",
+                    BLOCKED,
+                )
+            else:
+                target = step.on_exhausted
+            return self._finish(
+                lambda r: self._go(r, step, sd, target, why),
+                step,
+                rec.visits.get(sid, 0),
+                now,
+                "exhausted",
+            )
+
+        dg = digest([sid, inputs])
+        live = bool(rec.pending and rec.pending["step"] == sid and rec.pending["deadline"] > now)
+        if not live and rec.recent[-2:] == [[sid, dg]] * 2:
+            return self._finish(
+                lambda r: self._go(
+                    r,
+                    step,
+                    sd,
+                    BLOCKED,
+                    f"loop guard: `{sid}` would run a third time in a row with the same input",
+                ),
+                step,
+                rec.visits.get(sid, 0),
+                now,
+                "loop-guard",
+            )
+
+        def begin(r: RunRecord) -> None:
+            r.visits[sid] = r.visits.get(sid, 0) + 1
+            r.inflight = sid
+            r.recent = [] if live else (r.recent + [[sid, dg]])[-2:]
+
+        rec = self.store.update(begin)
+        visit = rec.visits[sid]
+        v = self._visit(step, sd, inputs, visit)
+
+        outcome, target, why = v.outcome, None, ""
+        if outcome is None:
+            why = f"`{sid}` produced no outcome"
+        elif outcome not in step.next:
+            why = f"outcome `{outcome}` of `{sid}` has no route"
+        elif sd.outcomes and outcome not in sd.outcomes and outcome != INVALID:
+            why = f"outcome `{outcome}` is not declared by `{sd.name}`"
+        else:
+            target = step.next[outcome]
+
+        def record(r: RunRecord) -> None:
+            if outcome is not None:
+                r.outcomes[sid] = outcome
+            r.items += [
+                {"id": f"item-{len(r.items) + i + 1}", "step": sid, **it}
+                for i, it in enumerate(v.items)
+            ]
+            r.data[sid] = {"log": v.log, "output": v.output, "commits": v.commits or []}
+            if v.session:
+                r.sessions[sid] = v.session
+            r.budgets[sid] = r.budgets.get(sid, 0) + v.iterations
+            if v.pending:
+                r.pending = {"step": sid, "job": v.pending.id, "deadline": v.pending.deadline}
+            elif r.pending and r.pending["step"] == sid:
+                r.pending = None
+            r.inflight = None
+            self._go(r, step, sd, target or BLOCKED, why or f"`{sid}` -> {outcome}")
+
+        return self._finish(
+            record, step, visit, now, outcome, model=v.model, tokens=v.tokens, cost=v.cost,
+            log=v.log,
+        )  # fmt: skip
+
+    def _finish(
+        self,
+        mutate: Callable[[RunRecord], None],
+        step: FlowStep,
+        visit: int,
+        start: float,
+        outcome: str | None,
+        **extra: Any,
+    ) -> RunRecord:
+        rec = self.store.update(mutate)
+        self.events.span(
+            step=step.id, visit=visit, start=start, end=self.clock(), outcome=outcome, **extra
+        )
+        return rec
+
+    def _visit(self, step: FlowStep, sd: StepDef, inputs: dict[str, Any], visit: int) -> _Visit:
+        kind, name = (sd.run.kind, sd.run.target) if sd.run else ("script", sd.name)
+        port = {
+            "prompt": self.ports.agent,
+            "script": self.ports.script,
+            "shell": self.ports.shell,
+            "native": self.ports.native or self.ports.script,
+        }[kind]
+        max_iterations = step.max_iterations or sd.max_iterations
+        v = _Visit()
+
+        def call(phase: str, nm: str, it: int, **kw: Any) -> StepCall:
+            return StepCall(step.id, phase, nm, visit, it, inputs, role=step.agent, **kw)
+
+        skip_run = False
+        if sd.prepare:
+            prep = self.ports.script.run(call("prepare", sd.prepare, 0))
+            if prep.output and prep.output.get("skip"):
+                skip_run, v.output, v.outcome = True, prep.output.get("output") or {}, prep.outcome
+                v.log = prep.log
+            elif prep.output and isinstance(prep.output.get("inputs"), dict):
+                inputs = {
+                    **inputs,
+                    **prep.output["inputs"],
+                }  # what prepare derived, for run and eval
+
+        session: str | None = None
+        feedback: str | None = None
+        iteration = 0
+        while True:
+            iteration += 1
+            if not skip_run:
+                res = port.run(call("run", name, iteration, session=session, feedback=feedback))
+                v.absorb(res)
+                session = res.session or session
+                err = _schema_error(sd.output, res.output)
+                if err:  # one correction request, in the same session
+                    res = port.run(call("run", name, iteration, session=session, correction=err))
+                    v.absorb(res)
+                    session = res.session or session
+                    err = _schema_error(sd.output, res.output)
+                v.output, v.outcome = res.output, res.outcome
+                if err:  # still wrong: this iteration failed
+                    v.outcome, feedback = INVALID, err
+                    if iteration < max_iterations:
+                        continue
+                    break
+            if sd.eval:
+                ev = self.ports.script.run(call("eval", sd.eval, iteration, output=v.output))
+                v.outcome = ev.outcome
+                v.log = "\n".join(x for x in (v.log, ev.log) if x)
+                if ev.retry and not skip_run and iteration < max_iterations:
+                    feedback = ev.log
+                    continue
+            break
+        v.iterations = iteration
+        v.session = session
+        return v
+
+    def _resume_eval(self, rec: RunRecord, step: FlowStep, sd: StepDef) -> RunRecord | None:
+        sid, start = step.id, self.clock()
+        out = rec.data.get(sid, {}).get("output")
+        visit = rec.visits[sid]
+        call = StepCall(sid, "eval", sd.eval or "", visit, 0, self._inputs(step, rec),
+                        role=step.agent, output=out)  # fmt: skip
+        ev = self.ports.script.run(call)
+        o = ev.outcome
+        if ev.retry or o is None or o not in step.next or (sd.outcomes and o not in sd.outcomes):
+            return None
+
+        def route(r: RunRecord) -> None:
+            r.outcomes[sid] = o
+            r.inflight = None
+            self._go(r, step, sd, step.next[o], f"`{sid}` -> {o} (resumed)")
+
+        return self._finish(route, step, visit, start, o, note="resumed", log=ev.log)
+
+    # ---- routing and state ----
+
+    def _go(
+        self, r: RunRecord, step: FlowStep, sd: StepDef, target: str | None, reason: str
+    ) -> None:
+        """Move the record to `target`. Runs inside a store mutation, so it only touches `r`."""
+        if target is None:
+            r.status, r.reason, r.current = BLOCKED, f"{reason}: no route", step.id
+        elif target in self.steps:
+            r.current = target
+        elif target == DONE:
+            r.status, r.reason, r.current = DONE, reason, None
+        elif target in (BLOCKED, PARK):
+            r.status, r.reason, r.current = target, reason, step.id
+        elif target in CONTINUING_EXITS:
+            r.items.append({"id": f"item-{len(r.items) + 1}", "step": step.id, "reason": reason})
+            if target == DROP_TASK:
+                r.dropped.append({"step": step.id, "visit": r.visits.get(step.id, 0),
+                                  "reason": reason})  # fmt: skip
+            cont = step.next.get(sd.proceed_outcome or "")
+            if cont is None or cont in CONTINUING_EXITS:
+                r.status, r.reason, r.current = BLOCKED, f"{reason}: no way to continue", step.id
+            else:
+                self._go(r, step, sd, cont, reason)
+        else:
+            r.status, r.reason, r.current = BLOCKED, f"unknown target `{target}`", step.id
+
+    def _block(self, reason: str) -> RunRecord:
+        def m(r: RunRecord) -> None:
+            r.status, r.reason = BLOCKED, reason
+
+        return self.store.update(m)
+
+    def _inputs(self, step: FlowStep, rec: RunRecord) -> dict[str, Any]:
+        return {k: resolve(v, rec) if is_ref(v) else v for k, v in step.with_.items()}
+
+    def _used_defs(self) -> list[str]:
+        return sorted({s.uses for s in self.flow.steps if s.uses in self.defs})
+
+    def _frozen_changed(self, rec: RunRecord) -> str:
+        frozen = rec.frozen
+        if frozen.get("flow") != flow_digest(self.flow):
+            return "the flow changed since GO"
+        for name, dg in frozen.get("steps", {}).items():
+            if name not in self.defs or stepdef_digest(self.defs[name]) != dg:
+                return f"step definition `{name}` changed since GO"
+        return ""
+
+
+def _reopen(r: RunRecord) -> None:
+    r.status, r.reason = "running", ""
+
+
+def _schema_error(schema: dict[str, Any] | None, output: dict[str, Any] | None) -> str | None:
+    if schema is None:
+        return None
+    if output is None:
+        return "the step returned no JSON output"
+    best = jsonschema.exceptions.best_match(
+        jsonschema.Draft202012Validator(schema).iter_errors(output)
+    )
+    return None if best is None else f"output does not match the schema: {best.message}"
+
+
+def walk(
+    flow: Flow,
+    defs: dict[str, StepDef],
+    ports: Ports,
+    plan: dict[str, Any] | None = None,
+) -> tuple[RunRecord, list[str]]:
+    """Run a flow against fake ports in memory; return the record and the visited path."""
+    events = EventLog()
+    ex = Executor(flow, defs, MemoryStore(), ports, events)
+    ex.start(plan)
+    rec = ex.run()
+    path = [
+        e["step"] if e["outcome"] not in (SKIPPED, "exhausted", "loop-guard")
+        else f"{e['step']}({e['outcome']})"
+        for e in events.events
+    ]  # fmt: skip
+    return rec, path

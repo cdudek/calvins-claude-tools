@@ -1,0 +1,13 @@
+# Push, open the PR, follow CI and the merge hand-off. `hold` and `spend` are checked before any
+# push (A1-3); the mandatory receipts are checked here too (A1-8).
+inputs:
+  legacy: { required: true }
+  shipping: { required: true }
+  milestones: { required: true }
+  requirements: { required: true }
+  milestone: { required: false }
+  scope: { required: false }
+outcomes: [handoff, held, waiting, ci-red, refused]
+mandatory: true
+run: { script: run.py }
+eval: eval.py

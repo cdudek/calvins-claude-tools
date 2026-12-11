@@ -1,0 +1,150 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from factory_engine.cli import main
+from factory_engine.context import RunContext, token_hash
+from factory_engine.loader import SHIPPED, load_merged, load_stepdefs
+from factory_engine.portset import PortSet, dry_run, redact
+from factory_engine.store import GitRefStore
+
+FAKE = Path(__file__).with_name("fake_cli.py")
+
+STEPS = {
+    "build.yaml": "outcomes: [done]\nrun: {prompt: p.md}\n",
+    "verify.yaml": "outcomes: [done]\nrun: {prompt: p.md}\n",
+    "note.yaml": (
+        "outcomes: [ok]\n"
+        "run:\n"
+        "  shell: |\n"
+        '    echo \'{"outcome": "ok"}\' # --token=abc123abc123 Bearer sekrit-v\n'
+    ),
+}
+FLOW = """version: 1
+entry: build
+steps:
+  - id: build
+    uses: build
+    agent: builder
+    next: {done: note}
+  - id: note
+    uses: note
+    next: {ok: verify}
+  - id: verify
+    uses: verify
+    agent: verifier
+    next: {done: done}
+"""
+
+
+@pytest.fixture
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("claude", "codex"):
+        exe = bin_dir / name
+        exe.write_text(f"#!{sys.executable}\n" + FAKE.read_text())
+        exe.chmod(0o755)
+    steps = tmp_path / "steps"
+    steps.mkdir()
+    for name, text in STEPS.items():
+        (steps / name).write_text(text)
+    (steps / "p.md").write_text("Do the step.")
+    (tmp_path / "f.yaml").write_text(FLOW)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    rec = tmp_path / "rec"
+    rec.mkdir()
+    store = tmp_path / "store"
+    store.mkdir()
+    (store / "a.md").write_text("x")
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_RECORD", str(rec))
+    monkeypatch.setenv("MY_API_TOKEN", "super-secret-value-123")
+    return {"steps": steps, "flow": tmp_path / "f.yaml", "repo": repo, "rec": rec, "store": store}
+
+
+def test_a_real_run_through_the_executor_with_fake_clis(
+    world: dict[str, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = main([
+        "--steps", str(world["steps"]), "run", str(world["flow"]),
+        "--repo", str(world["repo"]), "--run-id", "t1", "--holdouts", str(world["store"]),
+    ])  # fmt: skip
+    assert code == 0, capsys.readouterr().out
+    rec = GitRefStore(world["repo"], "t1").load()
+    assert rec is not None and rec.status == "done" and rec.outcomes["verify"] == "done"
+    builder, verifier = (json.loads(p.read_text()) for p in sorted(world["rec"].glob("*.json")))
+    assert "FACTORY_TOKEN" not in builder["env"] and "FACTORY_ROLE" not in builder["env"]
+    token = verifier["env"]["FACTORY_TOKEN"]
+    assert rec.token_hash == token_hash(token) and token not in rec.to_json()
+    # the guard, started the way the profile starts it, accepts exactly this child
+    hook = json.loads(verifier["settings"])["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    event = {"tool_name": "Read", "tool_input": {"file_path": "/h/.factory/runs/t1/holdout/a.md"}}
+
+    def ask(env: dict[str, str]) -> str:
+        p = subprocess.run(
+            hook, shell=True, input=json.dumps(event), capture_output=True, text=True,
+            env={**os.environ, **env},
+        )  # fmt: skip
+        return p.stdout
+
+    assert ask({"FACTORY_ROLE": "verifier", "FACTORY_TOKEN": token}) == ""
+    assert "deny" in ask({"FACTORY_ROLE": "verifier", "FACTORY_TOKEN": "forged"})
+    assert "deny" in ask({})
+    assert not (world["repo"] / ".factory/runs/t1/holdout").exists()
+
+
+def dry(world: dict[str, Path]) -> tuple[str, str]:
+    defs = load_stepdefs(SHIPPED / "steps", world["steps"])
+    flow = load_merged(world["flow"])[0]
+    ctx = RunContext(
+        repo=world["repo"], run_id="t1", step_dirs=(world["steps"],),
+        holdouts=world["store"], record_ref="refs/factory/t1/run",
+        base_env={**os.environ},
+    )  # fmt: skip
+    return "\n".join(dry_run(flow, defs, ctx)), ctx.token
+
+
+def test_dry_run_lists_every_planned_child_with_secrets_redacted(world: dict[str, Path]) -> None:
+    text, token = dry(world)
+    lines = text.splitlines()
+    assert any(ln.startswith("build run [builder] (claude)") and "--settings" in ln for ln in lines)
+    assert any("verify run [verifier] (claude) env+=FACTORY_ROLE=verifier" in ln for ln in lines)
+    assert any(ln.startswith("note run (shell)") and "bash -c" in ln for ln in lines)
+    assert token not in text and "super-secret-value-123" not in text
+    assert "abc123abc123" not in text and "sekrit-v" not in text
+    assert "FACTORY_TOKEN=<redacted>" in text and "--token=<redacted>" in text
+
+
+def test_dry_run_command_works_and_starts_nothing(
+    world: dict[str, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = main([
+        "--steps", str(world["steps"]), "run", str(world["flow"]), "--dry-run",
+        "--repo", str(world["repo"]), "--run-id", "t1",
+    ])  # fmt: skip
+    out = capsys.readouterr().out
+    assert code == 0 and "build run [builder]" in out and "super-secret-value-123" not in out
+    assert not list(world["rec"].glob("*.json"))  # no child ran
+    assert GitRefStore(world["repo"], "t1").load() is None
+
+
+def test_redact_handles_values_assignments_and_bearer_tokens() -> None:
+    out = redact(
+        "curl -H 'Authorization: Bearer abc.def' API_KEY=xyz12345 plain s3cret!", ["s3cret!"]
+    )
+    assert "abc.def" not in out and "xyz12345" not in out and "s3cret!" not in out
+    assert "plain" in out
+
+
+def test_portset_scripted_is_the_m1_fake() -> None:
+    ports = PortSet.scripted({"a": ["done"]})
+    assert ports.agent is ports.script is ports.shell

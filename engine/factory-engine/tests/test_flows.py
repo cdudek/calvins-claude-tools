@@ -1,0 +1,376 @@
+"""Every shipped flow, walked with scripted outcomes, including each [A1] route.
+
+The agent, script and native steps are all the scripted fake; steps with an output schema get a
+valid output so only the outcome decides the route."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from factory_engine.executor import walk
+from factory_engine.fakes import ScriptedPorts
+from factory_engine.loader import SHIPPED, load_merged, load_stepdefs
+from factory_engine.record import RunRecord
+
+DEFS = load_stepdefs(SHIPPED / "steps")
+VALID: dict[str, dict[str, Any]] = {
+    "verifier": {
+        "verdict": "PASS",
+        "testedRevision": "abc1234",
+        "holdoutDigest": "none",
+        "requirements": [],
+    },  # fmt: skip
+    "ux-verifier": {"verdict": "PASS", "checks": []},
+    "hardener": {"ran": True},
+    "standards-review": {"findings": [], "report": "r"},
+    "architecture-check": {"stale": [], "missing": [], "report": "r"},
+    "run-scorer": {"scores": []},
+}
+VALID["final-verify"] = VALID["verifier"]
+PLAN: dict[str, Any] = {
+    "securityRounds": 2, "gapRounds": 2, "uxCommands": [], "hardenerCommands": [],
+    "milestone": {"id": "M1", "risky": False, "guards": False, "ui": False},
+    "milestones": [{"id": "M1"}],
+    "legacy": {}, "requirements": ["req-1"], "shipping": {"integration": "integ"},
+}  # fmt: skip
+
+
+def run(name: str, outcomes: dict[str, list[Any]], **plan: Any) -> tuple[RunRecord, list[str]]:
+    flow = load_merged(SHIPPED / "flows" / f"{name}.yaml")[0]
+    uses = {s.id: s.uses for s in flow.steps}
+    script: dict[str, list[Any]] = {}
+    for sid, entries in outcomes.items():
+        out = VALID.get(uses[sid])
+        script[sid] = [
+            ({"outcome": e, "output": out} if out is not None and isinstance(e, str) else e)
+            for e in entries
+        ]
+    ports = ScriptedPorts(script).ports
+    return walk(flow, DEFS, ports, {**PLAN, **plan})
+
+
+def test_milestone_happy_path_integrates_with_every_station_in_order() -> None:
+    rec, path = run(
+        "milestone",
+        {"build": ["done"], "suites": ["passed"], "gate": ["passed"], "verify": ["passed"],
+         "ship": ["integrate"], "integrate": ["merged"]},
+    )  # fmt: skip
+    assert rec.status == "done"
+    assert path == ["build", "suites", "security(skipped)", "gate", "verify", "ux(skipped)",
+                    "ship", "integrate"]  # fmt: skip
+
+
+def test_security_runs_before_the_gate_on_a_risky_milestone_and_findings_go_back() -> None:
+    risky = {"id": "M1", "risky": True, "guards": False, "ui": False}
+    rec, path = run(
+        "milestone",
+        {"build": ["done"], "suites": ["passed", "passed"], "security": ["findings", "passed"],
+         "fix-security": ["done"], "gate": ["passed"], "verify": ["passed"], "ship": ["local"]},
+        milestone=risky,
+    )  # fmt: skip
+    assert rec.status == "done"
+    assert path[:7] == ["build", "suites", "security", "fix-security", "suites", "security", "gate"]
+
+
+def test_guards_alone_also_require_security() -> None:
+    m = {"id": "M1", "risky": False, "guards": True, "ui": False}
+    _, path = run(
+        "milestone",
+        {"build": ["done"], "suites": ["passed"], "security": ["passed"], "gate": ["passed"],
+         "verify": ["passed"], "ship": ["local"]},
+        milestone=m,
+    )  # fmt: skip
+    assert "security" in path and "security(skipped)" not in path
+
+
+def test_security_rounds_are_capped_and_park_the_milestone() -> None:
+    risky = {"id": "M1", "risky": True, "guards": False, "ui": False}
+    rec, path = run(
+        "milestone",
+        {"build": ["done"], "suites": ["passed"] * 3, "security": ["findings"] * 2,
+         "fix-security": ["done"] * 2},
+        milestone=risky, securityRounds=2,
+    )  # fmt: skip
+    assert rec.status == "park" and "security" in rec.reason
+
+
+@pytest.mark.parametrize(
+    ("route", "last", "tail"),
+    [("hold", "ship", []), ("local", "ship", []), ("handoff", "handoff", ["handoff"])],
+)
+def test_ship_policy_decides_before_integrate_is_reachable(
+    route: str, last: str, tail: list[str]
+) -> None:
+    out = {"build": ["done"], "suites": ["passed"], "gate": ["passed"], "verify": ["passed"],
+           "ship": [route], "handoff": ["handoff"]}  # fmt: skip
+    rec, path = run("milestone", out)
+    assert rec.status == "done" and "integrate" not in path and path[-1] == last
+
+
+def test_a_moved_tip_is_refreshed_then_every_receipt_is_taken_again() -> None:  # A1-4
+    rec, path = run(
+        "milestone",
+        {"build": ["done"], "suites": ["passed", "passed"], "gate": ["passed", "passed"],
+         "verify": ["passed", "passed"], "ship": ["integrate", "integrate"],
+         "integrate": ["moved", "merged"], "refresh": ["clean"]},
+    )  # fmt: skip
+    assert rec.status == "done"
+    first = path.index("integrate")
+    assert path[first + 1 : first + 6] == [
+        "refresh",
+        "suites",
+        "security(skipped)",
+        "gate",
+        "verify",
+    ]
+    assert path.count("integrate") == 2 and path.count("gate") == 2 and path.count("verify") == 2
+
+
+def test_a_refresh_conflict_goes_to_a_builder_then_through_the_suites() -> None:
+    rec, path = run(
+        "milestone",
+        {"build": ["done"], "suites": ["passed", "passed"], "gate": ["passed", "passed"],
+         "verify": ["passed", "passed"], "ship": ["integrate"] * 2,
+         "integrate": ["moved", "merged"], "refresh": ["conflict"], "fix-conflict": ["done"]},
+    )  # fmt: skip
+    assert rec.status == "done" and "fix-conflict" in path
+
+
+def test_integrate_refusing_parks_the_milestone() -> None:
+    rec, _ = run(
+        "milestone",
+        {"build": ["done"], "suites": ["passed"], "gate": ["passed"], "verify": ["passed"],
+         "ship": ["integrate"], "integrate": ["refused"]},
+    )  # fmt: skip
+    assert rec.status == "park"
+
+
+def test_gap_rounds_run_out_then_the_requirement_is_dropped_and_the_rest_ships() -> None:  # A1-5
+    drop = {"outcome": "dropped",
+            "items": [{"kind": "requirement", "req": "req-2", "reason": "req-2 fails verification"}]}  # fmt: skip
+    rec, path = run(
+        "milestone",
+        {"build": ["partial"], "suites": ["passed"] * 4, "gate": ["passed"] * 4,
+         "verify": ["gap", "gap", "gap", "passed"], "fix-gap": ["done", "done"],
+         "drop-failed": [drop], "ship": ["local"]},
+        gapRounds=2,
+    )  # fmt: skip
+    assert rec.status == "done", rec.reason
+    drop_at = path.index("drop-failed")
+    assert path.count("fix-gap") == 2 and path[drop_at - 1] == "fix-gap(exhausted)"
+    assert path[drop_at:] == ["drop-failed", "suites", "security(skipped)", "gate", "verify",
+                              "ux(skipped)", "ship"]  # fmt: skip
+    assert path.count("verify") == 4  # the last one is for what is left, never the dropped one
+    assert [i["req"] for i in rec.items if i.get("req")] == ["req-2"]
+    assert not any(e == "fix-gap" for e in path[drop_at:])
+
+
+def test_a_dropped_requirement_with_nothing_else_left_parks_the_milestone() -> None:
+    rec, path = run(
+        "milestone",
+        {"build": ["done"], "suites": ["passed"] * 2, "gate": ["passed"] * 2, "verify": ["gap"] * 2,
+         "fix-gap": ["done"], "drop-failed": ["none"]},
+        gapRounds=1,
+    )  # fmt: skip
+    assert rec.status == "park" and path[-1] == "drop-failed"
+
+
+def test_an_exhausted_bug_fix_drops_instead_of_cycling() -> None:
+    rec, path = run(
+        "milestone",
+        {"build": ["done"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
+         "verify": ["bug", "passed"], "fix-bug": ["exhausted"], "drop-failed": ["dropped"],
+         "ship": ["local"]},
+    )  # fmt: skip
+    assert rec.status == "done" and path.count("verify") == 2
+
+
+def test_a_failing_suite_that_a_builder_cannot_fix_parks() -> None:
+    rec, _ = run(
+        "milestone", {"build": ["done"], "suites": ["failed"], "fix-suites": ["exhausted"]}
+    )
+    assert rec.status == "park"
+
+
+def test_unverified_opens_an_item_and_integrate_then_refuses_without_the_receipt() -> None:
+    rec, path = run(
+        "milestone",
+        {"build": ["done"], "suites": ["passed"], "gate": ["passed"], "verify": ["unverified"],
+         "ship": ["integrate"], "integrate": ["refused"]},
+    )  # fmt: skip
+    assert rec.status == "park" and any(i["step"] == "verify" for i in rec.items)
+    assert "ux(skipped)" in path
+
+
+def test_a_live_pending_suite_job_is_polled_without_tripping_the_loop_guard() -> None:  # A1-10
+    pend = {"outcome": "pending", "pending": {"id": "job", "deadline": 4e12}}
+    rec, path = run(
+        "milestone",
+        {"build": ["done"], "suites": [pend] * 5 + ["passed"], "gate": ["passed"],
+         "verify": ["passed"], "ship": ["local"]},
+    )  # fmt: skip
+    assert rec.status == "done" and path.count("suites") == 6
+
+
+def test_ui_milestones_run_the_ux_verifier_and_findings_go_back_through_the_suites() -> None:
+    ui = {"id": "M1", "risky": False, "guards": False, "ui": True}
+    rec, path = run(
+        "milestone",
+        {"build": ["done"], "suites": ["passed"] * 2, "gate": ["passed"] * 2, "verify": ["passed"] * 2,
+         "ux": ["findings", "passed"], "fix-ux": ["done"], "ship": ["local"]},
+        milestone=ui,
+    )  # fmt: skip
+    assert rec.status == "done" and path.count("ux") == 2 and "fix-ux" in path
+
+
+def test_nothing_built_parks() -> None:
+    rec, path = run("milestone", {"build": ["none"]})
+    assert rec.status == "park" and path == ["build"]
+
+
+# ---- release: the stations once, in the 1.x order (A1-2) ----
+
+SHIPPED_OK = {"suites": ["passed"], "gate": ["passed"], "final-verify": ["passed"],
+              "standards": ["clean"], "architecture-check": ["current"], "score": ["scored"], "delta": ["applied"],
+              "ship": ["integrate"], "release-pr": ["handoff"]}  # fmt: skip
+
+
+def test_release_runs_every_station_once_in_the_1x_order() -> None:
+    rec, path = run("release", {"harden": ["clean"], **SHIPPED_OK})
+    assert rec.status == "done"
+    assert path == ["harden", "suites", "security(skipped)", "gate", "final-verify", "standards",
+                    "architecture-check", "score", "delta", "ship", "release-pr"]  # fmt: skip
+
+
+def test_survivors_go_back_once_then_mutation_testing_runs_again() -> None:
+    rec, path = run(
+        "release",
+        {"harden": ["survivors", "survivors"], "fix-survivors": ["done"], **SHIPPED_OK},
+    )
+    assert rec.status == "done"
+    assert path[:5] == ["harden", "fix-survivors", "harden", "fix-survivors(exhausted)", "suites"]
+    assert path.count("fix-survivors") == 1  # round 2 is recorded and never blocks
+
+
+def test_standards_findings_need_fresh_evidence_before_the_second_report() -> None:
+    out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
+           "final-verify": ["passed"] * 2, "standards": ["findings", "clean"],
+           "fix-standards": ["done"]}  # fmt: skip
+    rec, path = run("release", out)
+    assert rec.status == "done"
+    at = path.index("fix-standards")
+    assert path[at : at + 6] == ["fix-standards", "suites", "security(skipped)", "gate",
+                                 "final-verify", "standards"]  # fmt: skip
+
+
+ARCH = {"outcome": "stale", "output": {"stale": ["Modules"], "missing": [], "report": "r"}}
+ADR = {"outcome": "adr-missing", "output": {"stale": [], "missing": ["a queue"], "report": "r"}}
+
+
+@pytest.mark.parametrize("finding", [ARCH, ADR])
+def test_a_stale_architecture_or_a_missing_adr_goes_to_the_architecture_fix_then_the_suites(
+    finding: dict[str, Any],
+) -> None:  # D12
+    out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
+           "final-verify": ["passed"] * 2, "standards": ["clean"] * 2,
+           "architecture-check": [finding, "current"], "fix-architecture": ["done"],
+           "score": ["scored"], "delta": ["applied"]}  # fmt: skip
+    rec, path = run("release", out)
+    assert rec.status == "done", rec.reason
+    at = path.index("fix-architecture")
+    assert path[at - 2 : at] == ["standards", "architecture-check"]
+    assert path[at : at + 8] == ["fix-architecture", "suites", "security(skipped)", "gate",
+                                 "final-verify", "standards", "architecture-check", "score"]  # fmt: skip
+
+
+def test_the_architecture_check_is_budgeted_at_two_visits_then_an_open_item() -> None:  # D12
+    out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 3, "gate": ["passed"] * 3,
+           "final-verify": ["passed"] * 3, "standards": ["clean"] * 3,
+           "architecture-check": [ARCH, ARCH], "fix-architecture": ["done"] * 2}  # fmt: skip
+    rec, path = run("release", out)
+    assert rec.status == "done" and path.count("architecture-check") == 2
+    assert path.count("fix-architecture") == 2
+    assert any(i["step"] == "architecture-check" for i in rec.items)  # the open item
+    assert path.index("score") > path.index("fix-architecture")
+
+
+def test_an_architecture_fix_that_changes_nothing_goes_on_to_the_score() -> None:  # D12
+    out = {**SHIPPED_OK, "harden": ["clean"], "architecture-check": [ARCH],
+           "fix-architecture": ["exhausted"]}  # fmt: skip
+    rec, path = run("release", out)
+    at = path.index("fix-architecture(exhausted)")
+    assert rec.status == "done" and path[at + 1] == "score"  # no suites: nothing was committed
+
+
+def test_a_standards_fix_still_reaches_the_architecture_check() -> None:  # D12
+    out = {
+        **SHIPPED_OK,
+        "harden": ["clean"],
+        "standards": ["findings"],
+        "fix-standards": ["exhausted"],
+    }
+    rec, path = run("release", out)
+    assert rec.status == "done"
+    at = path.index("fix-standards(exhausted)")
+    assert path[at + 1] == "architecture-check"
+
+
+def test_release_ship_hold_pushes_nothing_and_ci_red_goes_back_through_the_suites() -> None:
+    rec, path = run("release", {"harden": ["clean"], **{**SHIPPED_OK, "ship": ["hold"]}})
+    assert rec.status == "done" and "release-pr" not in path
+    out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
+           "final-verify": ["passed"] * 2, "standards": ["clean"] * 2, "architecture-check": ["current"] * 2,
+           "score": ["scored"] * 2,
+           "delta": ["applied"] * 2, "ship": ["integrate"] * 2,
+           "release-pr": ["waiting", "ci-red", "handoff"], "fix-ci": ["done"]}  # fmt: skip
+    rec, path = run("release", out)
+    assert rec.status == "done" and path.count("release-pr") == 3 and "fix-ci" in path
+
+
+def test_release_gap_after_the_budget_parks_and_refusal_parks() -> None:
+    rec, _ = run(
+        "release",
+        {
+            "harden": ["clean"],
+            **{**SHIPPED_OK, "suites": ["passed"] * 3, "gate": ["passed"] * 3},
+            "final-verify": ["gap"] * 3,
+            "fix-gap": ["done"] * 2,
+        },
+        gapRounds=2,
+    )
+    assert rec.status == "park"
+    rec, _ = run("release", {"harden": ["clean"], **SHIPPED_OK, "release-pr": ["refused"]})
+    assert rec.status == "park"
+
+
+def test_risky_release_runs_security_before_the_gate() -> None:
+    risky = {"id": "M1", "risky": True, "guards": False, "ui": False}
+    _, path = run(
+        "release", {"harden": ["clean"], **SHIPPED_OK, "security": ["passed"]}, milestone=risky
+    )
+    assert path[:4] == ["harden", "suites", "security", "gate"]
+
+
+# ---- change and bench ----
+
+
+def test_change_runs_preflight_milestones_then_the_release() -> None:
+    rec, path = run(
+        "change", {"preflight": ["passed"], "milestones": ["done"], "release": ["done"]}
+    )
+    assert rec.status == "done" and path == ["preflight", "milestones", "release"]
+    rec, path = run(
+        "change", {"preflight": ["passed"], "milestones": ["partial"], "release": ["done"]}
+    )
+    assert rec.status == "done"  # a parked milestone does not stop the others or the release
+    rec, _ = run("change", {"preflight": ["passed"], "milestones": ["none"]})
+    assert rec.status == "park"
+    rec, _ = run("change", {"preflight": ["failed"]})
+    assert rec.status == "blocked"
+
+
+def test_bench_touches_nothing() -> None:
+    rec, path = run("bench", {"ping": ["ok"], "pong": ["ok"]})
+    assert rec.status == "done" and path == ["ping", "pong"]
