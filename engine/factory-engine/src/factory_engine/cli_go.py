@@ -36,6 +36,7 @@ from factory_engine.validator import validate_file
 
 COMMANDS = ("go", "init")
 FLOWS = ("change", "milestone", "release")
+ARCHITECTURE_FILES = ("ARCHITECTURE.md", "docs/ARCHITECTURE.md")  # D12: the repo's map, required
 UI_LAYERS = ("components", "layouts", "screens")  # a milestone in these layers has `ui` unless set
 SHIPPING_KEYS = ("base", "integration", "hold", "spend", "merge", "releaseBranch")
 _BLOCK = re.compile(r"^```json factory\s*\n(.*?)\n```", re.S | re.M)
@@ -247,6 +248,13 @@ def _go(
             f"{rel.as_posix()} has uncommitted changes: the plan GO runs on is the commit"
         )
 
+    if existing is None and not any(
+        _git(repo, "cat-file", "-e", f"{sha}:{f}").returncode == 0 for f in ARCHITECTURE_FILES
+    ):
+        raise GoError(
+            f"no ARCHITECTURE.md at the root or in docs/ in commit {sha[:12]}: run /factory:plan "
+            "to draft it from design.md, commit it with the plan, approve, then run GO again"
+        )
     _check_plan(repo, scripts, plan_rel, sha)
     flow_paths = _validate_flows(repo, defs)
     block = read_block((repo / plan_rel).read_text())
