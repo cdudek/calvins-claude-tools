@@ -27,7 +27,7 @@ from factory_engine.agents import claude, codex
 from factory_engine.agents.parse import AgentRun, extract_envelope
 from factory_engine.agents.proc import run_child
 from factory_engine.config import BUILDER_ROLES
-from factory_engine.context import VERIFIER, RunContext
+from factory_engine.context import VERIFIER, RunContext, call_name
 from factory_engine.holdouts import mount_path, mounted
 from factory_engine.ports import Result, StepCall
 from factory_engine.profiles import build_profile, write_profile
@@ -77,7 +77,7 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
     builder = call.role in BUILDER_ROLES
     resume = call.session if builder and call.session else None
     stdin = compose_prompt(base_prompt, call, resumed=bool(resume), mount=mount)
-    name = f"{call.step}-v{call.visit}-i{call.iteration}"
+    name = call_name(call)
     identity = call.role == VERIFIER and call.phase == "run"
     if role.kind == "codex":
         argv = codex.build_argv(
@@ -96,7 +96,7 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
         commands=_strings(inputs.get("commands")),
         protected=_strings(inputs.get("protected")),
         edit_only=_strings(inputs.get("editOnly")),
-        owned=_strings((inputs.get("task") or {}).get("files")) if builder else [],
+        owned=_owned(inputs) if builder else [],
         mount=mount,
         deny_read=wall_paths(ctx),
     )
@@ -109,6 +109,12 @@ def wall_paths(ctx: RunContext) -> list[Path]:
     per-visit mount and its private logs."""
     paths = [ctx.runs / "holdout", ctx.runs / "private-logs"]
     return [*([ctx.holdouts] if ctx.holdouts else []), *paths]
+
+
+def _owned(inputs: Mapping[str, Any]) -> list[str]:
+    """The files the approved plan gives the task in hand (a fix step names its task by id)."""
+    task = inputs.get("task")
+    return _strings(task.get("files")) if isinstance(task, Mapping) else []
 
 
 def _strings(v: Any) -> list[str]:

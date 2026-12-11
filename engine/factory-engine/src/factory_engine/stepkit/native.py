@@ -101,6 +101,7 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
     ms, cwd, leg = m["id"], cwd_of(call, env), env.legacy(call)
     plan_tasks = {t["id"]: t for t in m.get("tasks", [])}
     tries: dict[str, int] = {}
+    notes: list[str] = []  # what start/finish said per task: the only trace of a refusal
     leg.run("target", milestone=ms, cwd=cwd)
     rounds = 0
     for rounds in range(1, MAX_ROUNDS + 1):  # noqa: B007
@@ -112,19 +113,21 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
         for t in batch:
             tries[t] = tries.get(t, 0) + 1
         with ThreadPoolExecutor(len(batch)) as ex:
-            list(
+            said = list(
                 ex.map(
                     lambda t: _task_visit(call, env, leg, m, plan_tasks.get(t, {"id": t}), cwd),
                     batch,
                 )
             )
+        notes += [f"round {rounds} {t}: {n}" for t, n in zip(batch, said, strict=True)]
     recs = leg.records()
     tasks = {t: outcome(recs, ms, t) or "open" for t in plan_tasks}
     kept = [t for t, o in tasks.items() if o in KEPT]
     done = bool(tasks) and all(o in SETTLED for o in tasks.values()) and bool(kept)
     status = "done" if done else "partial" if kept else "none"
     return Result(
-        output={"status": status, "tasks": tasks, "rounds": rounds}, log=f"{status}: {tasks}"
+        output={"status": status, "tasks": tasks, "rounds": rounds},
+        log="\n".join([f"{status}: {tasks}", *notes]),
     )
 
 
@@ -144,12 +147,13 @@ def _task_visit(
     started = leg.run("start", task["id"], milestone=m["id"], cwd=cwd)
     line = started.line("START OK")
     if started.code != 0 or not line:
-        return "start-failed"
+        return f"start-failed: {started.tail(3)}"
     wt = Path(line.split()[3])
     brief = {"milestone": m, "task": task, "worktree": str(wt)}
     env.agent.run(_agent_call(call, "build-tasks/prompt.md", brief, "builder", wt))
     fin = leg.run("finish", task["id"], milestone=m["id"], cwd=cwd)
-    return "accepted" if fin.code == 0 else "pending" if fin.code == 3 else "failed"
+    word = "accepted" if fin.code == 0 else "pending" if fin.code == 3 else "failed"
+    return f"{word}: {fin.tail(3)}"
 
 
 def build_eval_outcome(output: dict[str, Any] | None) -> str:

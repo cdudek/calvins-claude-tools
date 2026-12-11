@@ -46,6 +46,12 @@ ALLOWED_DOMAINS = (
     "pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "registry.yarnpkg.com",
     "github.com", "codeload.github.com", "objects.githubusercontent.com",
 )  # fmt: skip
+# Package-manager caches a sandboxed builder may write, so installs use the shared store and
+# never a per-worktree copy that a later unsandboxed install wants to purge.
+CACHES = tuple(
+    Path.home() / p
+    for p in ("Library/pnpm", "Library/Caches", ".npm", ".cache", ".local/share/pnpm")
+)
 # A child never starts another agent or asks for a bypass.
 NEVER = ("Bash(claude *)", "Bash(codex *)", "Bash(*--dangerously-*)", "Bash(*bypassPermissions*)")
 
@@ -124,7 +130,7 @@ def build_profile(
         },
     }
     if role != scenarios.VERIFIER and deny_read:
-        writable = [repo / ".git"] if builder and not edit_only else []
+        writable = [repo / ".git", *CACHES] if builder and not edit_only else []
         profile["sandbox"] = sandbox_wall(deny_read, writable)
         deny += [f"Read({abs_rule(d)}/**)" for d in deny_read]
     return profile

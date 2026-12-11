@@ -108,7 +108,9 @@ class Legacy:
                 cwd=cwd or self.repo,
                 capture_output=True,
                 text=True,
-                env=dict(self.env),
+                # headless: package managers must never wait for a terminal (pnpm aborts a
+                # modules purge without one unless CI is set)
+                env={**self.env, "CI": self.env.get("CI", "true")},
                 timeout=self.timeout,
             )
         except subprocess.TimeoutExpired:
