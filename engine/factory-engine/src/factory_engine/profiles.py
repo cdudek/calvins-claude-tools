@@ -27,6 +27,14 @@ PROTECTED = (
     "specs/**", "changes/*/delta.md", "changes/*/intent.md", "changes/*/design.md",
     "changes/*/plan.md", ".github/**", ".factory/**", ".claude/**",
 )  # fmt: skip
+# Hosts a sandboxed builder may reach: package registries and git hosts. Everything else is
+# refused by the sandbox proxy (checked with a real `claude -p`: example.com got a 403).
+# shortcut: one fixed list; read `sandbox.allowedDomains` from factory.yaml when a project
+# needs a private registry.
+ALLOWED_DOMAINS = (
+    "pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "registry.yarnpkg.com",
+    "github.com", "codeload.github.com", "objects.githubusercontent.com",
+)  # fmt: skip
 # A child never starts another agent or asks for a bypass.
 NEVER = ("Bash(claude *)", "Bash(codex *)", "Bash(*--dangerously-*)", "Bash(*bypassPermissions*)")
 
@@ -62,10 +70,10 @@ def build_profile(
     if builder:
         allow += [f"Edit({wt}/**)", f"Write({wt}/**)"]
         allow += [f"Bash({c} *)" for c in BUILDER_COMMANDS]
-        for p in (*PROTECTED, *protected):
-            deny += [f"Edit({p})", f"Write({p})"]
+        # Edit(path) covers every file-editing tool; claude ignores Write(path) deny rules.
+        deny += [f"Edit({p})" for p in (*PROTECTED, *protected)]
         logs = abs_rule(runs / "private-logs")
-        deny += [f"Read({logs}/**)", f"Edit({logs}/**)", f"Write({logs}/**)"]
+        deny += [f"Read({logs}/**)", f"Edit({logs}/**)"]
     else:
         deny += ["Edit", "Write", "NotebookEdit"]
     if mount is not None and role == scenarios.VERIFIER:
@@ -115,6 +123,7 @@ def sandbox_wall(
             # a task worktree commits into the main repo's .git, outside its own folder
             **({"allowWrite": [str(p.resolve()) for p in writable]} if writable else {}),
         },
+        "network": {"allowedDomains": list(ALLOWED_DOMAINS)},
     }
 
 

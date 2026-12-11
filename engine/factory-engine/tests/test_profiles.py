@@ -23,7 +23,7 @@ def test_builder_writes_only_inside_its_worktree() -> None:
     )
     assert "Read(//r/.worktrees/t1/**)" in p["allow"]
     assert not any(a in ("Edit", "Write", "Read", "Bash") for a in p["allow"])  # nothing unscoped
-    for protected in ("Edit(.factory/**)", "Write(.github/**)", "Edit(changes/*/plan.md)"):
+    for protected in ("Edit(.factory/**)", "Edit(.github/**)", "Edit(changes/*/plan.md)"):
         assert protected in p["deny"]
     assert "Read(//r/.factory/runs/r1/private-logs/**)" in p["deny"]
     assert "Bash(git *)" in p["allow"] and "Bash(python3 *)" in p["allow"]

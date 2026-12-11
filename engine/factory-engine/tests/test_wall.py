@@ -50,6 +50,12 @@ def test_planned_builder_call_carries_the_wall(tmp_path: Path) -> None:
     assert str((tmp_path / ".factory" / "runs" / "r" / "private-logs").resolve()) in deny
 
 
+def test_wall_allows_only_registries_and_git_hosts(tmp_path: Path) -> None:
+    hosts = _profile("builder", tmp_path)["sandbox"]["network"]["allowedDomains"]
+    assert "pypi.org" in hosts and "registry.npmjs.org" in hosts and "github.com" in hosts
+    assert "example.com" not in hosts
+
+
 def test_builder_wall_lets_a_task_worktree_commit_into_the_main_git_dir(tmp_path: Path) -> None:
     fs = _profile("builder", tmp_path)["sandbox"]["filesystem"]
     assert fs["allowWrite"] == [str((tmp_path / ".git").resolve())]
