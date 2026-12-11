@@ -57,7 +57,7 @@ Skills are named `<family>-<object>-<verb>` (see [`docs/adr/0001-skill-taxonomy.
 - **git-** (commits, PRs, releases): `git-commits-squash`, `git-pr-run`, `git-release-run`.
 - **data-** (analysis methods): `data-classification-metrics`, `data-cohorts-analyze`, `data-network-analyze`.
 - **tracking-** (product analytics instrumentation): `tracking-apply`, `tracking-audit`, `tracking-library-run`.
-- **docs-** (documentation and transcripts): `docs-audit`, `docs-c4-create`, `docs-changelog-write`, `docs-transcript-fix`.
+- **docs-** (documentation and transcripts): `docs-audit`, `docs-c4-create`, `docs-changelog-write`, `docs-slop-fix`, `docs-transcript-fix`.
 - **vendor and browser adapters** (vendor tools and the browser): `aws-manage`, `browser-automate`, `cloudflare-manage`, `codex-run`, `github-manage`, `linear-manage`, `posthog-manage`.
 - **role-*** (internal helpers agents preload): `role-code-analysis`, `role-review-vocabulary`.
 
