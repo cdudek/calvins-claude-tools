@@ -52,6 +52,13 @@ CACHES = tuple(
     Path.home() / p
     for p in ("Library/pnpm", "Library/Caches", ".npm", ".cache", ".local/share/pnpm")
 )
+# A verifying role runs the app, its suites, the holdout scenarios and the 1.x digest, but never
+# edits a file with a tool (Edit/Write stay denied below). 1.x's verifier had plain Bash.
+VERIFYING_ROLES = frozenset({scenarios.VERIFIER, "ux-verifier"})
+VERIFY_COMMANDS = (
+    *BUILDER_COMMANDS, "bash", "sh", "curl", "cat", "ls", "test", "sleep", "kill", "mktemp",
+    "pnpm exec", "agent-browser",
+)  # fmt: skip
 # A child never starts another agent or asks for a bypass.
 NEVER = ("Bash(claude *)", "Bash(codex *)", "Bash(*--dangerously-*)", "Bash(*bypassPermissions*)")
 
@@ -104,6 +111,8 @@ def build_profile(
         deny += [f"Read({logs}/**)", f"Edit({logs}/**)"]
     else:
         deny += ["Edit", "Write", "NotebookEdit"]
+    if role in VERIFYING_ROLES:
+        allow += [f"Bash({c} *)" for c in VERIFY_COMMANDS]
     if mount is not None and role == scenarios.VERIFIER:
         allow.append(f"Read({abs_rule(mount)}/**)")
     allow += [f"Bash({c})" for c in commands]

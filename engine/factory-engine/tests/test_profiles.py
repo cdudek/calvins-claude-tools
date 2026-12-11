@@ -35,7 +35,7 @@ def test_the_plans_protected_globs_are_denied_too() -> None:
 
 
 def test_reviewers_are_read_only_plus_their_declared_commands() -> None:
-    for role in ("verifier", "security", "standards", "scorer", None, "something-new"):
+    for role in ("security", "standards", "scorer", None, "something-new"):
         p = profile(role, commands=["pytest -q", "git diff *"])["permissions"]
         assert {"Edit", "Write", "NotebookEdit"} <= set(p["deny"]), role
         assert "Edit(//r/.worktrees/t1/**)" not in p["allow"], role
@@ -111,3 +111,11 @@ def test_a_claude_child_never_loads_the_owners_user_settings() -> None:
 
     argv = build_argv(Role(), Path("/p.json"))
     assert argv[argv.index("--setting-sources") + 1] == "project,local"
+
+
+def test_a_verifying_role_may_run_the_app_but_never_edit() -> None:
+    for role in ("verifier", "ux-verifier"):
+        p = profile(role)["permissions"]
+        assert "Bash(pnpm *)" in p["allow"] and "Bash(curl *)" in p["allow"], role
+        assert {"Edit", "Write"} <= set(p["deny"]), role
+    assert "Bash(pnpm *)" not in profile("standards-reviewer")["permissions"]["allow"]
