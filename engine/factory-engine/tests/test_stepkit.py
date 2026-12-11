@@ -439,3 +439,20 @@ def test_architecture_eval_names_stale_sections_and_missing_decisions(tmp_path: 
     gone = doc({"stale": [], "missing": ["a queue"], "report": "r"})
     assert review.architecture_eval(gone, k)["outcome"] == "adr-missing"
     assert list((tmp_path / "changes" / "x" / "evidence" / "M1").glob("architecture-*.md"))
+
+
+def test_evidence_is_written_where_1x_reads_it_and_never_dirties_the_tree(tmp_path: Path) -> None:
+    import subprocess
+
+    from factory_engine.stepkit.kit import write_evidence
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    write_evidence(tmp_path, "changes/s/evidence/M1/verify-abc.md", "report\n")
+    write_evidence(tmp_path, "changes/s/evidence/M1/scores.md", "SCORE none\n")
+    assert (tmp_path / "changes/s/evidence/M1/verify-abc.md").read_text() == "report\n"
+    status = subprocess.run(
+        ["git", "-C", str(tmp_path), "status", "--porcelain"], capture_output=True, text=True
+    ).stdout
+    assert status == ""
+    exclude = (tmp_path / ".git/info/exclude").read_text()
+    assert exclude.count("changes/*/evidence/") == 1

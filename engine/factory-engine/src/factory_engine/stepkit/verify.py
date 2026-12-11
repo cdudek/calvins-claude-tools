@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine.stepkit import receipts, report
-from factory_engine.stepkit.kit import Kit, inputs, milestone_of
+from factory_engine.stepkit.kit import Kit, inputs, milestone_of, write_evidence
 
 PREFIX = "verifier"
 
@@ -63,9 +63,7 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     code = kit.legacy.code_sha(exp["candidate"], kit.cwd)
     slug = (ins.get("legacy") or {}).get("slug", "change")
     path = final_path(slug, m["id"], str(code), "verify")
-    target = kit.cwd / path
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(report.to_legacy_markdown(rep, exp))
+    write_evidence(kit.cwd, path, report.to_legacy_markdown(rep, exp))
     r = kit.legacy.run("verify", "--report", path, milestone=m["id"], cwd=kit.cwd)
     outcome = report.outcome_of(chk.rows)
     log = r.tail(8)

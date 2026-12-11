@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from factory_engine.stepkit.kit import Kit, inputs, milestone_of
+from factory_engine.stepkit.kit import Kit, inputs, milestone_of, write_evidence
 from factory_engine.stepkit.verify import final_path, head_rev
 
 
@@ -18,9 +18,7 @@ def _slug(doc: dict[str, Any]) -> str:
 
 
 def _write(kit: Kit, path: str, text: str) -> None:
-    target = kit.cwd / path
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(text)
+    write_evidence(kit.cwd, path, text)
 
 
 # ---- ux-verifier ----
