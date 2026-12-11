@@ -40,6 +40,7 @@ steps:
     uses: security-review      # Claude and Codex in parallel, same candidate SHA
     skipUnless: plan.milestone.risky or plan.milestone.guards
     maxVisits: plan.securityRounds
+    countVisits: rejected      # a pass on an earlier candidate spends no round
     onExhausted: park
     with: *ms
     next: { passed: gate, findings: fix-security }
@@ -121,4 +122,4 @@ steps:
       requirements: plan.requirements
       milestone: plan.milestone
       scope: milestone
-    next: { handoff: done, held: done, waiting: handoff, ci-red: park, refused: park }
+    next: { handoff: done, held: done, waiting: handoff, ci-red: park, stale: park, refused: park }

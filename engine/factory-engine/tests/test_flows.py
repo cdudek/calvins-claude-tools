@@ -241,14 +241,14 @@ def test_nothing_built_parks() -> None:
 
 SHIPPED_OK = {"suites": ["passed"], "gate": ["passed"], "final-verify": ["passed"],
               "standards": ["clean"], "architecture-check": ["current"], "score": ["scored"], "delta": ["applied"],
-              "ship": ["integrate"], "release-pr": ["handoff"]}  # fmt: skip
+              "ship": ["integrate"], "sync": ["current"], "release-pr": ["handoff"]}  # fmt: skip
 
 
 def test_release_runs_every_station_once_in_the_1x_order() -> None:
     rec, path = run("release", {"harden": ["clean"], **SHIPPED_OK})
     assert rec.status == "done"
     assert path == ["harden", "suites", "security(skipped)", "gate", "final-verify", "standards",
-                    "architecture-check", "score", "delta", "ship", "release-pr"]  # fmt: skip
+                    "architecture-check", "score", "delta", "ship", "sync", "release-pr"]  # fmt: skip
 
 
 def test_survivors_go_back_once_then_mutation_testing_runs_again() -> None:
@@ -344,10 +344,47 @@ def test_release_ship_hold_pushes_nothing_and_ci_red_goes_back_through_the_suite
     out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
            "final-verify": ["passed"] * 2, "standards": ["clean"] * 2, "architecture-check": ["current"] * 2,
            "score": ["scored"] * 2,
-           "delta": ["applied"] * 2, "ship": ["integrate"] * 2,
+           "delta": ["applied"] * 2, "ship": ["integrate"] * 2, "sync": ["current"] * 2,
            "release-pr": ["waiting", "ci-red", "handoff"], "fix-ci": ["done"]}  # fmt: skip
     rec, path = run("release", out)
     assert rec.status == "done" and path.count("release-pr") == 3 and "fix-ci" in path
+
+
+AGAIN = ["suites", "security(skipped)", "gate", "final-verify", "standards", "architecture-check",
+         "score", "delta", "ship", "sync"]  # fmt: skip
+TWICE = {k: v * 2 for k, v in SHIPPED_OK.items() if k not in ("sync", "release-pr")}
+
+
+def test_a_moved_base_is_merged_then_the_candidate_is_verified_again() -> None:  # defect 63
+    out = {**TWICE, "harden": ["clean"], "sync": ["merged", "current"], "release-pr": ["handoff"]}
+    rec, path = run("release", out)
+    assert rec.status == "done", rec.reason
+    at = path.index("sync")
+    assert path[at + 1 :] == [*AGAIN, "release-pr"]
+    assert rec.rejections["sync"] == 1  # `current` spent nothing
+
+
+def test_a_base_conflict_goes_to_a_builder_then_through_the_suites() -> None:  # defect 63
+    out = {**TWICE, "harden": ["clean"], "sync": ["conflict", "current"], "fix-sync": ["done"],
+           "release-pr": ["handoff"]}  # fmt: skip
+    rec, path = run("release", out)
+    assert rec.status == "done", rec.reason
+    at = path.index("fix-sync")
+    assert path[at - 1] == "sync" and path[at + 1 :] == [*AGAIN, "release-pr"]
+    rec, _ = run("release", {**SHIPPED_OK, "harden": ["clean"], "sync": ["conflict"],
+                             "fix-sync": ["exhausted"]})  # fmt: skip
+    assert rec.status == "park"
+
+
+def test_a_pr_that_went_stale_after_the_sync_syncs_again_and_a_restless_base_parks() -> None:
+    out = {**TWICE, "harden": ["clean"], "sync": ["current", "merged", "current"],
+           "release-pr": ["stale", "handoff"]}  # fmt: skip
+    rec, path = run("release", out)
+    assert rec.status == "done", rec.reason
+    assert path[path.index("release-pr") + 1] == "sync"
+    many = {k: v * 3 for k, v in TWICE.items()}
+    rec, path = run("release", {**many, "harden": ["clean"], "sync": ["merged"] * 3})
+    assert rec.status == "park" and "sync(exhausted)" in path
 
 
 def test_release_gap_after_the_budget_parks_and_refusal_parks() -> None:
@@ -416,3 +453,32 @@ def test_the_divergence_reaches_the_builder_and_never_the_verifier() -> None:
     assert "divergence" in wired["build"]
     assert not [i for i in ("verify", "ux", "security") if "divergence" in wired[i]]
     assert "divergence" not in DEFS["verifier"].inputs
+
+
+def test_an_exhausted_review_after_a_base_merge_is_no_cycle_and_its_items_stay_single() -> None:
+    major = {"severity": "major", "file": "a.ts", "line": 8, "message": "CQ-11"}
+    found = {"outcome": "findings", "output": {"findings": [major], "report": "r"}}
+    many = {k: v * 4 for k, v in TWICE.items()}
+    out = {**many, "harden": ["clean"], "standards": [found, found], "fix-standards": ["done"] * 2,
+           "sync": ["merged", "current"], "release-pr": ["handoff"]}  # fmt: skip
+    rec, path = run("release", out)
+    assert rec.status == "done", rec.reason
+    assert path.count("standards(exhausted)") == 2
+    reasons = [i["reason"] for i in rec.items]
+    assert len(reasons) == len(set(reasons)) == 2 and "never reviewed" in reasons[1]
+
+
+def test_a_risky_release_passes_security_again_after_a_base_merge() -> None:
+    risky = {"id": "M1", "risky": True, "guards": False, "ui": False}
+    many = {k: v * 3 for k, v in TWICE.items()}
+    out = {**many, "harden": ["clean"], "security": ["findings", "passed", "passed"],
+           "fix-security": ["done"], "sync": ["merged", "current"], "release-pr": ["handoff"]}  # fmt: skip
+    rec, path = run("release", out, milestone=risky, securityRounds=2)
+    assert rec.status == "done", rec.reason
+    assert path.count("security") == 3
+
+
+def test_an_exhausted_sync_parks_without_claiming_unreviewed_work() -> None:
+    many = {k: v * 4 for k, v in TWICE.items()}
+    rec, _ = run("release", {**many, "harden": ["clean"], "sync": ["merged"] * 3})
+    assert rec.status == "park" and "never reviewed" not in rec.reason

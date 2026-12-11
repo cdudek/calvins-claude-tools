@@ -1,0 +1,6 @@
+# Merge the base tip into the release candidate before the PR (sous sync-resolve). plan.md's
+# progress log is union-resolved in code; any other conflict stays in progress for a builder.
+inputs: { shipping: { required: true }, legacy: { required: true } }
+outcomes: [current, merged, conflict, refused]
+run: { script: run.py }
+eval: eval.py

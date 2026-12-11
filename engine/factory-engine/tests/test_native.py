@@ -178,7 +178,8 @@ def test_builder_fix_runs_a_builder_in_a_gap_task_worktree(tmp_path: Path) -> No
     assert leg.cmds() == ["start", "finish"] * 2  # verify had charged the gap rounds
     assert agent.calls[0].role == "builder" and agent.calls[0].cwd == f"{tmp_path}/g"
     conflict = native.builder_fix(
-        call("x", milestone=MS, kind="conflict"), env(agent, leg, tmp_path)
+        call("x", milestone=MS, kind="conflict"),
+        env(agent, leg, tmp_path, shell=FakeShell({"git rev-parse": (1, "")})),  # no MERGE_HEAD
     )
     assert conflict.output is not None and conflict.output["task"] == "M1-repair2"
 
@@ -475,3 +476,78 @@ def test_the_release_runs_in_the_last_milestone_checkout_when_it_holds_the_candi
         repo / ".worktrees" / "s-M2"
     )
     assert leg.calls == []  # its own state stays: no new target
+
+
+# ---- builder-fix on a base merge in progress (defect 63) ----
+
+
+class Resolver(FakeAgent):
+    """A builder that writes `files` into the checkout and commits the merge."""
+
+    def __init__(self, files: dict[str, str]) -> None:
+        super().__init__()
+        self.files = files
+
+    def run(self, call: StepCall) -> Result:
+        cwd = Path(call.cwd or ".")
+        for name, text in self.files.items():
+            (cwd / name).write_text(text)
+        _git(cwd, "add", "-A")
+        _git(cwd, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-edit")
+        return super().run(call)
+
+
+def _conflicted_merge(tmp_path: Path) -> Path:
+    repo = tmp_path / "r"
+    ident = ["-c", "user.name=t", "-c", "user.email=t@t"]
+    _git(tmp_path, "init", "-q", "-b", "main", str(repo))
+    (repo / "app.py").write_text("x = 1\n")
+    (repo / "lib").mkdir()
+    (repo / "lib/other.py").write_text("y = 1\n")
+    _git(repo, "add", "-A")
+    _git(repo, *ident, "commit", "-qm", "base")
+    _git(repo, "checkout", "-qb", "candidate")
+    (repo / "app.py").write_text("x = 2\n")
+    _git(repo, *ident, "commit", "-qam", "candidate")
+    _git(repo, "checkout", "-q", "main")
+    (repo / "app.py").write_text("x = 3\n")
+    _git(repo, *ident, "commit", "-qam", "moved")
+    _git(repo, "checkout", "-q", "candidate")
+    import subprocess
+
+    subprocess.run(["git", "-C", str(repo), *ident, "merge", "-q", "main"], capture_output=True)
+    return repo
+
+
+@pytest.mark.parametrize(
+    ("files", "status"),
+    [
+        ({"app.py": "x = 3\n"}, "done"),
+        ({"app.py": "x = 3\n", "lib/other.py": "y = 2\n"}, "failed"),  # beyond the conflict
+    ],
+)
+def test_a_base_merge_is_resolved_in_place_and_code_checks_the_result(
+    tmp_path: Path, files: dict[str, str], status: str
+) -> None:
+    from factory_engine.stepkit.kit import RealShell
+
+    repo = _conflicted_merge(tmp_path)
+    leg = FakeLegacy()
+    e = env(Resolver(files), leg, repo, shell=RealShell())
+    c = StepCall("fix-sync", "run", "builder_fix", 1, 1,
+                 {"milestone": {"id": "M1", "tasks": []}, "kind": "conflict", "log": "conflicts",
+                  "conflicted": ["app.py"]}, cwd=str(repo))  # fmt: skip
+    res = native.builder_fix(c, e)
+    assert res.output is not None and res.output["status"] == status, res.log
+    assert leg.calls == []  # no 1.x attempt, start or finish: the flow's maxVisits is the budget
+
+
+def test_a_base_merge_left_open_is_not_done(tmp_path: Path) -> None:
+    from factory_engine.stepkit.kit import RealShell
+
+    repo = _conflicted_merge(tmp_path)
+    c = StepCall("fix-sync", "run", "builder_fix", 1, 1,
+                 {"milestone": {"id": "M1"}, "kind": "conflict"}, cwd=str(repo))  # fmt: skip
+    res = native.builder_fix(c, env(FakeAgent(), FakeLegacy(), repo, shell=RealShell()))
+    assert res.output is not None and res.output["status"] == "failed"
+    assert "still in progress" in res.log

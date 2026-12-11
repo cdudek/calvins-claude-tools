@@ -149,6 +149,9 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             },
             log=r.tail(3),
         )
+    # base moved after the sync (1.x says `RETRY conflict`, which is no CI wait): sync again
+    if "conflicts with" in low:
+        return result(output={"status": "stale", "pr": number}, log=r.tail(5))
     # pending checks, or GitHub still computing mergeability right after the PR opened
     if "pending" in low or "next: retry" in low or " unknown " in f" {low} ":
         job = {"id": f"ci-{number}", "deadline": kit.now() + CI_WAIT}
@@ -171,4 +174,4 @@ def open_pr(kit: Kit, branch: str, base: str) -> str:
 
 
 def release_pr_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
-    return status_eval(doc, ("handoff", "held", "waiting", "ci-red", "refused"), "refused")
+    return status_eval(doc, ("handoff", "held", "waiting", "ci-red", "stale", "refused"), "refused")

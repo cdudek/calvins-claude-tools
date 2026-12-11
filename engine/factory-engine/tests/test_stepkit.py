@@ -703,6 +703,96 @@ def test_delta_apply_needs_fresh_full_coverage_then_patches_specs(tmp_path: Path
     text = (tmp_path / "specs/a.md").read_text()
     assert "- req-1: When a, the system shall b" in text and "- req-9: new text" in text
     assert _git(tmp_path, "log", "-1", "--format=%s").startswith("factory: apply the delta")
+    # a base merge sends the candidate round again: the second pass changes nothing (defect 63)
+    head = _git(tmp_path, "rev-parse", "HEAD")
+    again = delta.run({"inputs": ins}, Kit(legacy=fresh, cwd=tmp_path, shell=RealShell()))
+    assert again["output"] == {"status": "applied", "files": []}
+    assert (tmp_path / "specs/a.md").read_text() == text
+    assert _git(tmp_path, "rev-parse", "HEAD") == head
+
+
+# ---- sync-base (defect 63), on a real repo with an origin ----
+
+PLAN_MD = "changes/x/plan.md"
+
+
+def _repos(tmp_path: Path) -> tuple[Path, Path]:
+    """origin (bare) with main holding plan.md, and a release checkout one commit ahead."""
+    origin, seed, work = tmp_path / "origin.git", tmp_path / "seed", tmp_path / "work"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    _git(tmp_path, "clone", "-q", str(origin), str(seed))
+    (seed / "changes/x").mkdir(parents=True)
+    (seed / PLAN_MD).write_text("# plan\n\n## Progress\n- created\n")
+    (seed / "app.py").write_text("x = 1\n")
+    _git(seed, "add", "-A")
+    _git(seed, "commit", "-qm", "plan")
+    _git(seed, "push", "-q", "origin", "HEAD:main")
+    _git(tmp_path, "clone", "-q", str(origin), str(work))
+    _git(work, "config", "merge.conflictStyle", "diff3")  # the user's style must not matter
+    with (work / PLAN_MD).open("a") as f:
+        f.write("GAP-FIX M1 round=1 files=app.py tests=\n")
+    (work / "app.py").write_text("x = 2\n")
+    _git(work, "commit", "-qam", "candidate")
+    return seed, work
+
+
+def _sync(work: Path) -> dict[str, Any]:
+    from factory_engine.stepkit.kit import RealShell
+
+    ins = {"shipping": SHIP, "legacy": LEGACY}
+    k = Kit(legacy=FakeLegacy(), cwd=work, shell=RealShell())
+    out = simple.sync_run({"inputs": ins}, k)
+    assert simple.sync_eval(out, k)["outcome"] == out["output"]["status"]
+    return dict(out["output"])
+
+
+def test_sync_is_a_no_op_when_nothing_came_in(tmp_path: Path) -> None:
+    _, work = _repos(tmp_path)
+    head = _git(work, "rev-parse", "HEAD")
+    assert _sync(work)["status"] == "current"
+    assert _git(work, "rev-parse", "HEAD") == head
+
+
+def test_sync_unions_the_progress_log_and_merges(tmp_path: Path) -> None:  # r6
+    seed, work = _repos(tmp_path)
+    with (seed / PLAN_MD).open("a") as f:
+        f.write("approved: abc1234\n")
+    _git(seed, "commit", "-qam", "approved")
+    _git(seed, "push", "-q", "origin", "HEAD:main")
+    assert _sync(work)["status"] == "merged"
+    text = (work / PLAN_MD).read_text()
+    assert text == "# plan\n\n## Progress\n- created\nGAP-FIX M1 round=1 files=app.py tests=\n" \
+                   "approved: abc1234\n"  # fmt: skip
+    assert _git(work, "status", "--porcelain") == ""
+    assert _git(work, "rev-list", "--parents", "-1", "HEAD").count(" ") == 2  # a merge commit
+    assert _sync(work)["status"] == "current"
+
+
+def test_sync_leaves_any_other_conflict_in_progress_for_a_builder(tmp_path: Path) -> None:
+    seed, work = _repos(tmp_path)
+    (seed / "app.py").write_text("x = 3\n")
+    _git(seed, "commit", "-qam", "base change")
+    _git(seed, "push", "-q", "origin", "HEAD:main")
+    out = _sync(work)
+    assert out["status"] == "conflict" and out["conflicted"] == ["app.py"]
+    assert _git(work, "rev-parse", "-q", "--verify", "MERGE_HEAD")  # still in progress
+    again = _sync(work)  # never merges on top of an open merge
+    assert again["status"] == "conflict" and again["mergeInProgress"] is True
+
+
+def test_union_drops_a_diff3_base_section() -> None:
+    text = "a\n<<<<<<< ours\nb\nc\n||||||| base\nb\n=======\nb\nd\n>>>>>>> theirs\ne\n"
+    assert simple.union_progress(text) == "a\nb\nc\nd\ne\n"
+
+
+def test_release_pr_reports_a_pr_that_conflicts_with_base_as_stale() -> None:
+    sh = FakeShell({"git rev-parse": (0, SHA), "gh pr": (0, "77")})
+    line = "RELEASE FAIL PR 77 conflicts with main\nNEXT: RETRY conflict (retry 1 of 1)"
+    leg = FakeLegacy({"release-merge": LegacyResult(1, line)}, recs=full_release_ledger(),
+                     holdout="d1")  # fmt: skip
+    out = publish.release_pr_run(release_doc(), kit(leg, sh))
+    assert out["output"]["status"] == "stale" and "pending" not in out
+    assert publish.release_pr_eval(out, kit(leg, sh))["outcome"] == "stale"
 
 
 def test_architecture_eval_names_stale_sections_and_missing_decisions(tmp_path: Path) -> None:

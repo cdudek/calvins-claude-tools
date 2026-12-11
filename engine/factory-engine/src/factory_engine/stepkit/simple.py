@@ -82,6 +82,91 @@ def refresh_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     return status_eval(doc, ("clean", "conflict"), "conflict")
 
 
+# ---- sync-base (sous sync-resolve, defect 63) ----
+
+IDENT = ["-c", "user.name=factory", "-c", "user.email=factory@localhost"]
+
+
+def union_progress(text: str) -> str:
+    """plan.md's progress log is append-only: a conflict in it keeps our lines, then their lines
+    that ours lack, in order. A diff3 base section is dropped (both sides kept what it held)."""
+    out: list[str] = []
+    ours: list[str] = []
+    theirs: list[str] = []
+    state = ""
+    for ln in text.splitlines(True):
+        mark = ln[:7]
+        if mark == "<" * 7:
+            state, ours, theirs = "ours", [], []
+        elif mark == "|" * 7 and state:
+            state = "base"
+        elif mark == "=" * 7 and state:
+            state = "theirs"
+        elif mark == ">" * 7 and state:
+            out += ours + [x for x in theirs if x not in ours]
+            state = ""
+        elif state == "ours":
+            ours.append(ln)
+        elif state == "theirs":
+            theirs.append(ln)
+        elif not state:
+            out.append(ln)
+    return "".join(out)
+
+
+def unmerged(kit: Kit) -> list[str]:
+    _, out = kit.shell.run(["git", "diff", "--name-only", "--diff-filter=U"], kit.cwd)
+    return [x for x in out.splitlines() if x.strip()]
+
+
+def sync_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    """Merge the base tip into the release candidate before the PR. Nothing came in: `current`.
+    A merge that moved HEAD (plan.md's progress log union-resolved here) is `merged`, which the
+    flow verifies again; any other conflict stays in progress for a builder (`conflict`)."""
+    ins = inputs(doc)
+    base = (ins.get("shipping") or {}).get("base") or "main"
+    plan = str((ins.get("legacy") or {}).get("planPath") or "")
+    code, _ = kit.shell.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], kit.cwd)
+    if code == 0:  # a crash or a builder left the merge open: never merge on top of it
+        return result(
+            output={"status": "conflict", "conflicted": unmerged(kit), "mergeInProgress": True},
+            log="a merge is already in progress (MERGE_HEAD): finish it, never abort it",
+        )
+    ref = f"refs/remotes/origin/{base}"
+    rc, out = kit.shell.run(["git", "fetch", "-q", "origin", f"+refs/heads/{base}:{ref}"], kit.cwd)
+    if rc != 0:
+        return result(output={"status": "refused", "why": f"fetch {base} failed"}, log=out[-600:])
+    up, _ = kit.shell.run(["git", "merge-base", "--is-ancestor", ref, "HEAD"], kit.cwd)
+    if up == 0:
+        return result(output={"status": "current"}, log=f"the candidate already contains {base}")
+    rc, out = kit.shell.run(
+        ["git", *IDENT, "-c", "merge.conflictStyle=merge", "merge", "--no-edit", ref], kit.cwd
+    )
+    if rc == 0:
+        return result(output={"status": "merged"}, log=f"merged {base} cleanly")
+    conflicted = unmerged(kit)
+    if not conflicted:  # the merge stopped before touching the tree (a dirty checkout, ...)
+        return result(output={"status": "refused", "why": f"merging {base} failed"}, log=out[-600:])
+    if plan in conflicted:
+        target = kit.cwd / plan
+        target.write_text(union_progress(target.read_text()))
+        kit.shell.run(["git", "add", "--", plan], kit.cwd)
+    rest = [f for f in conflicted if f != plan]
+    if not rest:
+        rc, out = kit.shell.run(["git", *IDENT, "commit", "--no-edit"], kit.cwd)
+        if rc == 0:
+            return result(output={"status": "merged"}, log=f"merged {base}; {plan} kept both logs")
+    return result(
+        output={"status": "conflict", "conflicted": conflicted},
+        log=f"merging {base} conflicts in {', '.join(rest) or plan}: resolve it, commit the merge\n"
+        + out[-600:],
+    )
+
+
+def sync_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    return status_eval(doc, ("current", "merged", "conflict", "refused"), "refused")
+
+
 # ---- drop-failed (A1-5) ----
 
 

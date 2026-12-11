@@ -1,7 +1,8 @@
 # The release candidate: the stations run once, in the 1.x order (A1-2). Hardener, survivors back
 # to a builder once, mutation testing again, gate, verify every holdout, standards (a fix needs
 # fresh evidence: it goes back through the suites), architecture check (the same), score, delta,
-# then ship. `plan.milestone` is the last milestone: its id keys the receipts.
+# then ship: merge the moved base in (a merge is a new candidate, verified again), then the PR.
+# `plan.milestone` is the last milestone: its id keys the receipts.
 version: 1
 entry: harden
 steps:
@@ -32,6 +33,7 @@ steps:
     uses: security-review
     skipUnless: plan.milestone.risky or plan.milestone.guards
     maxVisits: plan.securityRounds
+    countVisits: rejected      # a pass on an earlier candidate spends no round
     onExhausted: park
     with: { legacy: plan.legacy, milestone: plan.milestone }
     next: { passed: gate, findings: fix-security }
@@ -125,7 +127,28 @@ steps:
   - id: ship
     uses: ship-policy
     with: { shipping: plan.shipping, milestone: plan.milestone, milestones: plan.milestones }
-    next: { integrate: release-pr, handoff: release-pr, hold: done, local: done }
+    next: { integrate: sync, handoff: sync, hold: done, local: done }
+  - id: sync
+    uses: sync-base            # sous sync-resolve: the base moved during the run (defect 63)
+    maxVisits: 3               # three merges: a base that keeps moving parks the release
+    countVisits: rejected      # `current` (nothing came in) spends nothing
+    onExhausted: park
+    with: { shipping: plan.shipping, legacy: plan.legacy }
+    # a merge is a new candidate: the suites, the gate and every review run on it again
+    next: { current: release-pr, merged: suites, conflict: fix-sync, refused: park }
+  - id: fix-sync
+    uses: builder-fix          # resolves the merge in progress in the release checkout
+    agent: builder
+    maxVisits: 2
+    onExhausted: park
+    with:
+      legacy: plan.legacy
+      milestone: plan.milestone
+      milestones: plan.milestones
+      kind: conflict
+      log: steps.sync.log
+      conflicted: steps.sync.output.conflicted
+    next: { done: suites, exhausted: park }
   - id: release-pr
     uses: release-pr
     maxVisits: 40
@@ -135,7 +158,7 @@ steps:
       shipping: plan.shipping
       milestones: plan.milestones
       requirements: plan.requirements
-    next: { handoff: done, held: done, waiting: release-pr, ci-red: fix-ci, refused: park }
+    next: { handoff: done, held: done, waiting: release-pr, ci-red: fix-ci, stale: sync, refused: park }
   - id: fix-ci
     uses: builder-fix
     agent: builder

@@ -16,6 +16,7 @@ import re
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
+from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
@@ -192,6 +193,9 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     kind = str(ins.get("kind", "builder"))
     log = ins.get("log")
     what = (log if isinstance(log, str) else str(log))[:200]
+    if kind == "conflict" and env.shell.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"],
+                                            cwd)[0] == 0:  # fmt: skip
+        return resolve_merge(call, env, cwd, m, log)
     attempt = KIND_MAP.get(kind, "builder")
     n = 0
     if kind in CHARGED_BY_1X:  # the failing 1.x command (verify, review, release-merge) charged it
@@ -260,6 +264,57 @@ def _ledger(out: dict[str, Any] | None) -> dict[str, Any]:
     ]
     decisions = [str(d) for d in out.get("decisions") or [] if isinstance(d, str) and d.strip()]
     return {"refuted": refuted, "decisions": decisions}
+
+
+def resolve_merge(call: StepCall, env: NativeEnv, cwd: Path, m: dict[str, Any], log: Any) -> Result:
+    """sous sync-resolve: a builder concludes the base merge left in progress in this checkout
+    (no 1.x task worktree: the merge is here). The flow's maxVisits is the budget; code decides
+    whether the resolution holds (`merge_problems`), never the builder's report."""
+
+    def git(*args: str) -> str:
+        return env.shell.run(["git", *args], cwd)[1].strip()
+
+    head, theirs = git("rev-parse", "HEAD"), git("rev-parse", "MERGE_HEAD")
+    open_now = git("diff", "--name-only", "--diff-filter=U").splitlines()
+    conflicted = sorted({*(call.inputs.get("conflicted") or []), *open_now})
+    brief = {"milestone": m, "task": "base-merge", "kind": "conflict", "log": log,
+             "worktree": str(cwd), "conflicted": conflicted}  # fmt: skip
+    said = env.agent.run(_agent_call(call, "builder-fix/prompt.md", brief, "builder", cwd))
+    owned = [f for x in call.inputs.get("milestones") or [m] for t in x.get("tasks", [])
+             for f in t.get("files", [])]  # fmt: skip
+    why = merge_problems(env.shell, cwd, head, theirs, conflicted, owned)
+    return Result(
+        output={"status": "failed" if why else "done", "kind": "conflict", **_ledger(said.output)},
+        log=why or f"resolved the merge of {theirs[:7]} into {head[:7]}",
+    )
+
+
+def merge_problems(
+    shell: Shell, cwd: Path, head: str, theirs: str, conflicted: list[str], owned: list[str]
+) -> str:
+    """Empty when the merge is concluded and holds both sides, and every path that now differs from
+    both sides is a conflicting path, sits beside one, or is a file a task owns (1.x
+    `repair_problems`); otherwise why not."""
+
+    def git(*args: str) -> tuple[int, str]:
+        return shell.run(["git", *args], cwd)
+
+    if git("rev-parse", "-q", "--verify", "MERGE_HEAD")[0] == 0:
+        return "the merge is still in progress: resolve every conflict and commit the merge"
+    if dirty := git("status", "--porcelain", "--untracked-files=no")[1].strip():
+        return f"the checkout is not clean: {dirty.splitlines()[0]}"
+    for side in (head, theirs):
+        if git("merge-base", "--is-ancestor", side, "HEAD")[0] != 0:
+            return f"HEAD does not contain {side[:7]}: the merge was not concluded"
+    ours = set(git("diff", "--name-only", head, "HEAD")[1].splitlines())
+    both = ours & set(git("diff", "--name-only", theirs, "HEAD")[1].splitlines())
+    near = {str(Path(x).parent) for x in conflicted}
+    bad = sorted(
+        f for f in both
+        if f not in conflicted and str(Path(f).parent) not in near
+        and not any(fnmatch(f, g) for g in owned)
+    )  # fmt: skip
+    return f"the merge changes {', '.join(bad[:5])}, which no conflict names" if bad else ""
 
 
 def next_gap_round(env: NativeEnv, cwd: Path, leg: LegacyPort, ms: str) -> int:

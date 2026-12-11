@@ -14,7 +14,9 @@ Rules the plan left open, decided here:
 * maxVisits is checked on entry, after skipUnless: a step at its limit is not run; the run goes
   to `onExhausted` instead. With `countVisits: rejected` only the visits whose outcome was not the
   step's proceed outcome count (a review that passed an earlier candidate spent nothing).
-  Exhausting a step whose last visit rejected says that the work after it was never reviewed.
+  An exhaustion that continues (open-item, drop-task) after a rejection says that the work after
+  it was never reviewed; reaching such a step exhausted again is a cycle that blocks, unless it
+  counts rejections (another capped station, a base merge, changed the candidate since).
 * The loop guard blocks when the third visit in a row of the same step with the same input digest
   would start. A pending detached job recorded for that step with a future deadline exempts it.
 * A step with no `run` (a stub) is dispatched through the script port, named after its definition.
@@ -194,11 +196,18 @@ class Executor:
         used = (rec.rejections if step.count_visits else rec.visits).get(sid, 0)
         if not resuming and limit is not None and used >= limit:
             why = f"`{sid}` used its {limit} visit(s)"
-            if rec.outcomes.get(sid) not in (None, SKIPPED, sd.proceed_outcome):
-                why += f"; what changed after its last `{rec.outcomes[sid]}` was never reviewed"
-            if step.on_exhausted in CONTINUING_EXITS and any(
-                i["step"] == sid and i["reason"] == why for i in rec.items
-            ):  # the run came back round to a step it already gave up on: nothing changed
+            last = rec.outcomes.get(sid)
+            unreviewed = last not in (None, SKIPPED, sd.proceed_outcome)
+            if step.on_exhausted in CONTINUING_EXITS and unreviewed:
+                why += f"; what changed after its last `{last}` was never reviewed"
+            # the run came back round to a step it already gave up on: nothing changed. A
+            # rejection-counted review is back because another capped station changed the
+            # candidate (a base merge), so it is not a cycle.
+            if (
+                step.on_exhausted in CONTINUING_EXITS
+                and not step.count_visits
+                and any(i["step"] == sid and i["reason"] == why for i in rec.items)
+            ):
                 why, target = (
                     f"`{sid}` is exhausted again after its item: the run is cycling",
                     BLOCKED,
@@ -209,15 +218,8 @@ class Executor:
             def exhaust(r: RunRecord) -> None:
                 if target in CONTINUING_EXITS:  # the last review's blocking findings stay visible
                     found = findings_of((r.data.get(sid) or {}).get("output")) or []
-                    r.items += [
-                        {
-                            "id": f"item-{len(r.items) + i + 1}",
-                            "step": sid,
-                            "reason": format_finding(f),
-                            "finding": f,
-                        }  # fmt: skip
-                        for i, f in enumerate(x for x in found if is_blocking(x))
-                    ]
+                    for f in (x for x in found if is_blocking(x)):
+                        add_item(r, {"step": sid, "reason": format_finding(f), "finding": f})
                 self._go(r, step, sd, target, why)
 
             return self._finish(exhaust, step, rec.visits.get(sid, 0), now, "exhausted")
@@ -267,11 +269,8 @@ class Executor:
         def record(r: RunRecord) -> None:
             if outcome is not None:
                 r.outcomes[sid] = outcome
-            seen = {(i["step"], i["reason"]) for i in r.items}
-            for it in v.items:  # a resumed sub-flow reports its items again: keep each once
-                item = {"step": sid, **{k: x for k, x in it.items() if k != "id"}}
-                if (item["step"], item.get("reason")) not in seen:
-                    r.items.append({"id": f"item-{len(r.items) + 1}", **item})
+            for it in v.items:  # a resumed sub-flow reports its items again: kept once
+                add_item(r, {"step": sid, **{k: x for k, x in it.items() if k != "id"}})
             if step.count_visits and outcome not in (None, SKIPPED, sd.proceed_outcome):
                 r.rejections[sid] = r.rejections.get(sid, 0) + 1
             r.data[sid] = {"log": v.log, "output": v.output, "commits": v.commits or []}
@@ -417,7 +416,7 @@ class Executor:
         elif target in (BLOCKED, PARK):
             r.status, r.reason, r.current = target, reason, step.id
         elif target in CONTINUING_EXITS:
-            r.items.append({"id": f"item-{len(r.items) + 1}", "step": step.id, "reason": reason})
+            add_item(r, {"step": step.id, "reason": reason})
             if target == DROP_TASK:
                 r.dropped.append({"step": step.id, "visit": r.visits.get(step.id, 0),
                                   "reason": reason})  # fmt: skip
@@ -449,6 +448,14 @@ class Executor:
             if name not in self.defs or stepdef_digest(self.defs[name]) != dg:
                 return f"step definition `{name}` changed since GO"
         return ""
+
+
+def add_item(r: RunRecord, item: dict[str, Any]) -> None:
+    """Record an open item once: the same step and reason again (a review exhausted a second
+    time on the same findings, a resumed sub-flow) is the item already there."""
+    if not any(i["step"] == item["step"] and i.get("reason") == item.get("reason")
+               for i in r.items):  # fmt: skip
+        r.items.append({"id": f"item-{len(r.items) + 1}", **item})
 
 
 def _reopen(r: RunRecord) -> None:
