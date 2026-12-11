@@ -444,3 +444,24 @@ def test_a_crash_resumes_inside_the_visit_with_the_saved_session(tmp_path: Any) 
     (call,) = again.agent_calls()
     assert call.session == "s7" and call.iteration == 2
     assert rec.visits["judge"] == 1 and rec.status == "done"
+
+
+def test_open_item_on_exhaustion_keeps_the_last_reviews_blocking_findings() -> None:
+    flow, defs = custom(
+        {"review": {"outcomes": ["clean", "findings"], "run": ("prompt", "r.md")}},
+        [
+            {
+                "id": "review", "uses": "review", "agent": "verifier", "maxVisits": 1,
+                "onExhausted": "open-item", "next": {"clean": "done", "findings": "review"},
+            }
+        ],
+    )  # fmt: skip
+    f = [
+        {"severity": "major", "file": "a.py", "line": 3, "message": "bad"},
+        {"severity": "nit", "file": "b.py", "message": "meh"},
+    ]
+    ports = ScriptedPorts({"review": [{"outcome": "findings", "output": {"findings": f}}]})
+    rec, _ = walk(flow, defs, ports.ports)
+    kept = [i for i in rec.items if "finding" in i]
+    assert rec.status == "done" and [i["finding"]["file"] for i in kept] == ["a.py"]
+    assert kept[0]["reason"] == "major a.py:3 bad"

@@ -50,6 +50,7 @@ from factory_engine.schema import (
     flow_digest,
     stepdef_digest,
 )
+from factory_engine.stepkit.findings import findings_of, format_finding, is_blocking
 from factory_engine.store import MemoryStore, Store, StoreError
 
 
@@ -199,13 +200,22 @@ class Executor:
                 )
             else:
                 target = step.on_exhausted
-            return self._finish(
-                lambda r: self._go(r, step, sd, target, why),
-                step,
-                rec.visits.get(sid, 0),
-                now,
-                "exhausted",
-            )
+
+            def exhaust(r: RunRecord) -> None:
+                if target in CONTINUING_EXITS:  # the last review's blocking findings stay visible
+                    found = findings_of((r.data.get(sid) or {}).get("output")) or []
+                    r.items += [
+                        {
+                            "id": f"item-{len(r.items) + i + 1}",
+                            "step": sid,
+                            "reason": format_finding(f),
+                            "finding": f,
+                        }  # fmt: skip
+                        for i, f in enumerate(x for x in found if is_blocking(x))
+                    ]
+                self._go(r, step, sd, target, why)
+
+            return self._finish(exhaust, step, rec.visits.get(sid, 0), now, "exhausted")
 
         dg = digest([sid, inputs])
         live = bool(rec.pending and rec.pending["step"] == sid and rec.pending["deadline"] > now)
