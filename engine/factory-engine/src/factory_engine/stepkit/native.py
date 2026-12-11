@@ -404,6 +404,9 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
             else f"milestone/{slug}-{last.get('id')}"
         )
         wt = ensure_worktree(env, slug, "release", ref)
+        if last.get("id"):  # the gate keeps its state per checkout: record the target, set up
+            leg = env.legacy(_agent_call(call, "", {}, "", wt))
+            leg.run("target", milestone=str(last["id"]), cwd=wt)
         rec = env.subflow(flow, {**plan, "milestone": last}, "release", wt)
         status = {"done": "done", "park": "parked", "blocked": "blocked"}.get(rec.status, "blocked")
         return Result(output={"runs": {"release": rec.status}}, outcome=status, log=rec.reason)

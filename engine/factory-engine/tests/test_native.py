@@ -265,8 +265,10 @@ def test_release_runs_in_a_checkout_of_the_candidate_with_the_last_milestone(
 
     plan = {"milestones": [{"id": "M1"}, {"id": "M2"}], "shipping": {"integration": "integ"}}
     sh = FakeShell()
-    e = env(FakeAgent(), FakeLegacy(), tmp_path, plan=plan, subflow=sub, shell=sh)
+    leg = FakeLegacy()
+    e = env(FakeAgent(), leg, tmp_path, plan=plan, subflow=sub, shell=sh)
     res = native.run_flow(call("run_flow", flow="release"), e)
+    assert ("target", "M2") in [(c[0], c[2]) for c in leg.calls]  # the release checkout's target
     assert res.outcome == "parked" and seen == {
         "flow": "release",
         "milestone": "M2",
