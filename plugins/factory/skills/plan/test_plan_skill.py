@@ -30,7 +30,7 @@ def test_go_reference_is_pointed_at():
 def test_new_plan_keys_are_documented_in_the_skill_and_in_plan_standard():
     standard = (RUN / "references" / "plan-standard.md").read_text()
     checker = (RUN / "scripts" / "check-plan.py").read_text()
-    for key in ("uxCommands", "hardenerCommands", "releaseBranch"):
+    for key in ("uxCommands", "hardenerCommands", "releaseBranch", "adrs"):
         assert f"`{key}`" in SKILL and f"`{key}`" in standard and key in checker
     assert "A milestone's `ui`" in SKILL and "A milestone's `ui`" in standard
 
