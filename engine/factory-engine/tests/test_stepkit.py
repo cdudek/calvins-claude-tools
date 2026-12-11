@@ -228,6 +228,63 @@ def test_the_verifier_starts_in_a_clean_checkout(tmp_path: Path) -> None:
     assert ins["expected"]["candidate"] == head == git("rev-parse", "HEAD")
 
 
+def _check_repo(tmp: Path, script: str, config: str | None = None) -> tuple[Path, str]:
+    import subprocess
+
+    def git(*a: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", *a],
+            cwd=tmp, check=True, capture_output=True, text=True,
+        ).stdout.strip()  # fmt: skip
+
+    git("init", "-q")
+    (tmp / "scripts").mkdir()
+    (tmp / "scripts" / "ci-local").write_text(script)
+    (tmp / "scripts" / "ci-local").chmod(0o755)
+    if config:
+        (tmp / ".factory").mkdir()
+        (tmp / ".factory" / "factory.yaml").write_text(config)
+    git("add", ".")
+    git("commit", "-q", "-m", "c")
+    return tmp, git("rev-parse", "HEAD")
+
+
+def test_the_engine_runs_the_projects_check_and_it_proves_a_mechanical_requirement(
+    tmp_path: Path,
+) -> None:
+    from factory_engine.stepkit.kit import RealShell
+
+    root, head = _check_repo(
+        tmp_path, "#!/usr/bin/env bash\necho CHEAP PASS $(git rev-parse HEAD)\n",
+        "checks:\n  - command: scripts/ci-local --cheap\n    proves: [req-2]\n",
+    )  # fmt: skip
+    exp = {**request(), "candidate": head}
+    rep = {**good_report(exp), "testedRevision": head}
+    for r in rep["requirements"]:
+        r["candidate"] = head
+    rep["requirements"][1].update(result="UNVERIFIED")  # the model could not verify req-2
+    leg = FakeLegacy(code="c0de")
+    k = Kit(legacy=leg, cwd=root, shell=RealShell())
+    out = verify.evaluate(doc(rep, expected=exp), k)
+    assert out["outcome"] == "passed"  # the check's pass satisfies req-2, not the model's row
+    ev = next(root.glob("changes/*/evidence/*/checks-*.md")).read_text()
+    assert f"CHEAP PASS {head}" in ev and "(exit 0)" in ev  # ran in a worktree at the candidate
+
+
+def test_a_failing_project_check_fails_the_step_in_code(tmp_path: Path) -> None:
+    from factory_engine.stepkit.kit import RealShell
+
+    root, head = _check_repo(tmp_path, "#!/usr/bin/env bash\necho CHEAP FAIL; exit 1\n")
+    exp = {**request(), "candidate": head}
+    rep = {**good_report(exp), "testedRevision": head}  # the model says every row passes
+    for r in rep["requirements"]:
+        r["candidate"] = head
+    out = verify.evaluate(
+        doc(rep, expected=exp), Kit(legacy=FakeLegacy(), cwd=root, shell=RealShell())
+    )
+    assert out["outcome"] == "bug" and "CHEAP FAIL" in out["log"]
+
+
 def test_verifier_eval_records_the_evidence_in_the_1x_ledger(tmp_path: Path) -> None:
     exp = request()
     leg = FakeLegacy(code="c0de")

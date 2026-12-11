@@ -12,7 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from factory_engine.stepkit import receipts, report
+from factory_engine.stepkit import checks, receipts, report
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, write_evidence
 
 PREFIX = "verifier"
@@ -72,11 +72,24 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ins, m = inputs(doc), milestone_of(doc)
     exp = ins.get("expected") or expected_for(doc, kit)
     rep = doc.get("output")
+    gate = checks.run_checks(
+        kit, exp["candidate"]
+    )  # code, not the model, runs the project's checks
+    slug = (ins.get("legacy") or {}).get("slug", "change")
+    if gate.ran:
+        write_evidence(
+            kit.cwd,
+            final_path(slug, m["id"], exp["candidate"][:12], "checks"),
+            gate.transcript + "\n",
+        )
+    if not gate.ok:
+        return {"outcome": "bug", "log": gate.transcript[-1500:]}
+    if isinstance(rep, dict) and gate.proved:  # a requirement the gate proves needs no model row
+        rep = {**rep, "requirements": proven(rep.get("requirements"), exp, gate, exp["candidate"])}
     chk = report.check(rep, exp)
     if not chk.ok or rep is None:
         return {"outcome": "unverified", "retry": True, "log": "; ".join(chk.problems)}
     code = kit.legacy.code_sha(exp["candidate"], kit.cwd)
-    slug = (ins.get("legacy") or {}).get("slug", "change")
     path = final_path(slug, m["id"], str(code), "verify")
     write_evidence(kit.cwd, path, report.to_legacy_markdown(rep, exp))
     r = kit.legacy.run("verify", "--report", path, milestone=m["id"], cwd=kit.cwd)
@@ -85,6 +98,20 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if outcome == "passed" and r.code != 0:  # 1.x refuses it (a digest it computes itself)
         return {"outcome": "unverified", "retry": False, "log": log}
     return {"outcome": outcome, "log": log}
+
+
+def proven(rows: Any, exp: dict[str, Any], gate: checks.Outcome, cand: str) -> list[dict[str, Any]]:
+    """The report's rows with the gate-proved requirements replaced by the check's own PASS."""
+    keep = [r for r in rows or [] if isinstance(r, dict) and r.get("id") not in gate.proved]
+    mine = [
+        {
+            "id": r["id"], "result": "PASS", "inputHash": r["inputHash"], "candidate": cand,
+            "expected": "the project's check passes", "observed": f"check PASS at {cand[:12]}",
+            "command": "the engine's own check run (changes/.../checks-*.md)",
+        }
+        for r in exp["requirements"] if r["id"] in gate.proved
+    ]  # fmt: skip
+    return [*keep, *mine]
 
 
 def final_path(slug: str, ms: str, code: str, name: str) -> str:
