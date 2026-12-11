@@ -108,3 +108,38 @@ def test_a_wait_behind_a_producer_held_only_by_an_owner_item_parks_instead_of_wa
     code, out = pw(repo, sha, "done")
     assert code == 0 and "DONE PARKED" in out and "NEXT: WAIT" not in out, out
     assert "approve the seed posts" in out and "WAITING 1: wait-" in out, out
+
+
+def needs_ctx(tmp_path, monkeypatch, plan, recs):
+    """A Ctx over a repo whose ledger holds `recs`; returns (ctx, ledger records)."""
+    repo, sha = milestone_repo(tmp_path, plan)
+    for r in recs:
+        TS.ledger.add(repo, SLUG, r)
+    monkeypatch.chdir(repo)
+    c = TS.Ctx(P, None, sha, guard=False, tree=False)
+    return c, c.recs(fresh=True)
+
+
+def test_a_need_carried_out_of_a_merged_milestone_is_met_where_it_was_done(tmp_path, monkeypatch):
+    c, recs = needs_ctx(tmp_path, monkeypatch, two_ms_plan(), [
+        {"t": "nochange", "M": "M1", "T": "T1"}, {"t": "carry", "M": "M1", "T": "T1", "to": "M2"},
+        {"t": "nochange", "M": "M2", "T": "T1"}, {"t": "merged", "kind": "milestone", "M": "M1", "sha": "x"}])
+    assert TS.task_ms(c, "T1") == "M2"  # the overlay reports the carried task under its new, unmerged milestone
+    go, wait = TS.runnable(c, recs, "M2")
+    assert ("M2", "T3") in go and not [w for w in wait if w[1] == "T3"], (go, wait)
+
+
+def test_a_need_done_but_unmerged_in_the_same_milestone_is_met(tmp_path, monkeypatch):
+    plan = two_ms_plan()
+    plan["milestones"][1]["tasks"].append({"id": "T4", "covers": ["req-2"], "files": ["src/d.ts"], "check": "true", "needs": ["T3"]})
+    c, recs = needs_ctx(tmp_path, monkeypatch, plan, [
+        {"t": "nochange", "M": "M1", "T": "T1"}, {"t": "merged", "kind": "milestone", "M": "M1", "sha": "x"},
+        {"t": "nochange", "M": "M2", "T": "T3"}])
+    go, wait = TS.runnable(c, recs, "M2")
+    assert ("M2", "T4") in go, (go, wait)
+
+
+def test_a_need_done_in_another_unmerged_milestone_still_waits(tmp_path, monkeypatch):
+    c, recs = needs_ctx(tmp_path, monkeypatch, two_ms_plan(continueOnOpen=True), [{"t": "nochange", "M": "M1", "T": "T1"}])
+    go, wait = TS.runnable(c, recs)
+    assert ("M2", "T3") not in go and any(w[:2] == ("M2", "T3") and "needs T1" in w[2] for w in wait), (go, wait)

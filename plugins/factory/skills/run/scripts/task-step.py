@@ -669,10 +669,14 @@ def held_text(h):
     return f"held by session {h['session']} until {time.strftime('%H:%M:%SZ', time.gmtime(h['until']))}"
 
 
+def task_met(c, recs, t, own=None):
+    """The task is done in some plan milestone that is merged (or is `own`, the waiting task's milestone, built from its branch): the ledger keeps one outcome per (M, T), so a carried task still counts where it was done."""
+    return any(task_done(c, recs, m["id"], t) and (m["id"] == own or ms_merged(recs, m["id"])) for m in c.plan_ms())
+
+
 def unit_merged(c, recs, p):
     """The producer's merge receipt exists: a milestone id is merged, or a task id is accepted in a merged milestone."""
-    m = task_ms(c, p)
-    return (task_done(c, recs, m, p) and ms_merged(recs, m)) if m else ms_merged(recs, p)
+    return task_met(c, recs, p) if task_ms(c, p) else ms_merged(recs, p)
 
 
 def req_inputs(c, req):
@@ -798,8 +802,7 @@ def runnable(c, recs, scope=None):
             why = why_ms
             if not why:
                 for need in t.get("needs", []):
-                    nm = task_ms(c, need)
-                    if not (nm and task_done(c, recs, nm, need) and ms_merged(recs, nm)):
+                    if not task_met(c, recs, need, m["id"]):
                         why = f"needs {need}, which is not merged into the integration tip"
                         break
             if not why and (i := task_blocked(c, recs, m["id"], t["id"])):
@@ -905,10 +908,9 @@ def item_res(c, recs, i):
 
 def producers_of(c, recs, m, t):
     """The producers (task and milestone ids) task t of milestone m still waits for: a wait item's `until`, a `needs` task that is not merged into the integration tip, the milestone its ordering waits for."""
-    ms_of = {x["id"]: mm["id"] for mm in c.plan_ms() for x in mm.get("tasks", [])}
     task = next(x for x in milestone(c, m)["tasks"] if x["id"] == t)
     prods = [p for i in holding(c, recs, m, t) for p in wait_of(c, i) or []]
-    prods += [n for n in task.get("needs", []) if not (ms_of.get(n) and task_done(c, recs, ms_of[n], n) and ms_merged(recs, ms_of[n]))]
+    prods += [n for n in task.get("needs", []) if not task_met(c, recs, n, m)]
     prods += [b[0]] if (b := prereq_block(c, recs, m)) else []
     return list(dict.fromkeys(prods))
 
