@@ -412,6 +412,8 @@ while IFS=$'\t' read -r status path _; do
       "changes/$slug/delta.md") delta_addenda_ok "$path" && continue ;;
       specs/adr/*) ;;
       specs/*) [ "$last" -eq 1 ] && spec_patch_ok "$path" && continue ;;
+      # D12: at the last milestone the release keeps the architecture docs current after the builders; its architecture check reviews the edit. Docs only.
+      ARCHITECTURE.md|docs/ARCHITECTURE.md|docs/adr/*.md) [ "$last" -eq 1 ] && continue ;;
     esac
     # approved content: milestone 1 carries the approved delta, intent, ADRs and .factory/ when there is no plan PR
     if approved_content "$path"; then continue; fi

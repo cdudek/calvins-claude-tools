@@ -367,6 +367,21 @@ def test_milestone_diff_from_the_recorded_target_does_not_charge_earlier_milesto
     assert code == 0 and out.strip() == "INTEGRITY OK", out
 
 
+def test_the_release_may_keep_the_architecture_docs_current_at_the_last_milestone_only(tmp_path):
+    one = {**PLAN, "milestones": PLAN["milestones"][:1]}  # M1 is the last milestone
+    for plan_dict, last in ((one, True), (PLAN, False)):
+        (tmp_path / ("one" if last else "two")).mkdir()
+        repo = plan_repo(tmp_path / ("one" if last else "two"), plan_dict)
+        git(repo, "switch", "-qc", "t1", "ms")
+        commit(repo, {"src/a.ts": "export const a = 2\n"}, "t1")
+        built = head(repo)
+        git(repo, "switch", "-q", "ms")
+        git(repo, "merge", "-q", "--no-ff", "-m", "merge t1", "t1")
+        commit(repo, {"ARCHITECTURE.md": "# Architecture\n", "docs/adr/0001-x.md": "# ADR\n"})
+        code, out = run(repo, "main", str(repo / PLAN_PATH), "--milestone", "M1", "--checked", built, "--approved", appr(repo))
+        assert ("ARCHITECTURE.md" not in out) == last, out
+
+
 def test_checked_commits_gate_who_built_the_milestone_files(tmp_path):
     repo = plan_repo(tmp_path)
     plan = str(repo / PLAN_PATH)
