@@ -572,6 +572,29 @@ def test_gap_fix_task_scope_and_test_edit(tmp_path):
     assert code == 1 and "existing test changed or deleted: src/b.test.ts" in out  # not named in tests=
 
 
+def test_a_gap_round_may_add_a_test_file_anywhere_but_not_edit_one_or_add_code(tmp_path):  # defect 66
+    repo = gap_repo(tmp_path, "GAP-FIX M1 files=src/api/list.ts")
+    ms = head(repo)
+    commit(repo, {"src/api/list.ts": "x\n", "pkg/next-config.test.ts": "it('c', () => { expect(1).toBe(1) })\n"})
+    code, out = run(repo, ms, str(repo / PLAN_PATH), "--task", "M1-gap", "--approved", appr(repo))
+    assert code == 0 and out.strip() == "INTEGRITY OK", out
+    code, out = run(repo, "main", str(repo / PLAN_PATH), "--milestone", "M1", "--approved", appr(repo))
+    assert code == 0 and out.strip() == "INTEGRITY OK", out  # the gate accepts what the round added
+    commit(repo, {"src/b.test.ts": "it('b', () => { /* x */ })\n"})  # an existing test, not in tests=
+    code, out = run(repo, ms, str(repo / PLAN_PATH), "--task", "M1-gap", "--approved", appr(repo))
+    assert code == 1 and "existing test changed or deleted: src/b.test.ts" in out, out
+    repo = gap_repo(tmp_path / "c", "GAP-FIX M1 files=src/api/list.ts")
+    ms = head(repo)
+    commit(repo, {"pkg/helper.ts": "export const h = 1\n"})  # new code outside the round
+    code, out = run(repo, ms, str(repo / PLAN_PATH), "--task", "M1-gap", "--approved", appr(repo))
+    assert code == 1 and "outside task M1-gap: pkg/helper.ts" in out, out
+    (tmp_path / "t").mkdir()
+    repo = plan_repo(tmp_path / "t")  # an ordinary task keeps the beside-its-files rule
+    commit(repo, {"pkg/elsewhere.test.ts": "it('e', () => {})\n"})
+    code, out = run(repo, "main", str(repo / PLAN_PATH), "--task", "T1")
+    assert code == 1 and "outside task T1: pkg/elsewhere.test.ts" in out, out
+
+
 def test_unlogged_fix_task_fails(tmp_path):
     repo = gap_repo(tmp_path, edits={"src/api/a.ts": "x\n"})
     code, out = run(repo, "main", str(repo / PLAN_PATH), "--task", "M1-gap", "--approved", appr(repo))

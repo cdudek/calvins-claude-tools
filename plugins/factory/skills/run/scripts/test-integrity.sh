@@ -5,7 +5,7 @@
 # (changes/<slug>/plan.md) or an absolute path in any worktree of it, read at --approved when given
 # (else from <repo-or-worktree>; without --approved a plan copy outside every worktree is read as is, for replays). With a plan a test is new when absent on --target <sha>, else on the
 # plan's integration (else base) branch; --task/--milestone limit changed paths to the task(s) files,
-# new tests (inside a task file's directory) and allowTestEdits; --milestone requires --approved; --pin <sha> keeps that commit's tests as is; --checked (with
+# new tests (inside a task file's directory; in a gap round anywhere) and allowTestEdits; --milestone requires --approved; --pin <sha> keeps that commit's tests as is; --checked (with
 # --milestone) lists the commits the per-task checks passed: every changed implementation path must
 # have its HEAD blob in one of them. Plan-gap lane: `GAP-FIX <M> round=<n> files=<a,b> tests=<c,d>` lines in the plan's progress log (read at HEAD) extend
 # --milestone <M> (all rounds), and are the whole scope of --task <M>-gap<n> (round n; <M>-gap is round 1), but only for paths matching the approved
@@ -73,7 +73,7 @@ if [ -n "$owner" ]; then
   git -C "$repo" merge-base --is-ancestor "$owner" "$approved" 2>/dev/null || { say "revision $approved does not descend from the owner's approved $owner" "$OPEN"; exit 1; }
 fi
 
-trig="" tchg="" allow="" files="" ofiles="" integ="" pbase="" slug="" last=0 planfile="" builtin="" prot="" baselines=""
+trig="" gapnew="" tchg="" allow="" files="" ofiles="" integ="" pbase="" slug="" last=0 planfile="" builtin="" prot="" baselines=""
 if [ -n "$plan" ]; then
   out=$(python3 -c '
 import fnmatch, json, os, re, subprocess, sys
@@ -147,6 +147,7 @@ if gap:
         if r > cap and r not in decided: print("ERR\tmore than " + str(cap) + " gap rounds for " + gap + " (gapRounds " + str(cap) + "): round " + str(r) + " needs a `DECIDED " + gap + " gap-round-" + str(r) + ": <why>` line"); break
     want = rounds if ms else [x for x in rounds if x[0] == int(gm.group(2) or 1)]
     if want:
+        print("GAPNEW\t1")  # a gap round may add a test file anywhere: adding a test never weakens one
         extra = {"files": [f for _, a, _ in want for f in a.split(",") if f and ok(f)], "allowTestEdits": [t for _, _, b in want for t in b.split(",") if t and ok(t)]}
         if task: sel = [extra]
         else: sel.append(extra)
@@ -166,7 +167,7 @@ for t in sel:
       PLANFILE) planfile="$v" ;; BASE) pbase="$v" ;; INTEG) integ="$v" ;; SLUG) slug="$v" ;; LAST) last=1 ;;
       BUILTIN) builtin+="$v"$'\n' ;; PROT) prot+="$v"$'\n' ;; BASELINE) baselines+="$v"$'\n' ;;
       OFILE) ofiles+="$v"$'\n' ;; OWNERR) say "$v" "$OPEN"; exit 1 ;;
-      FILE) files+="$v"$'\n' ;; ALLOW) allow+="$v"$'\n' ;; TCHG) tchg+="$v"$'\n' ;; TRIG) trig+="$v"$'\n' ;;
+      GAPNEW) gapnew=1 ;; FILE) files+="$v"$'\n' ;; ALLOW) allow+="$v"$'\n' ;; TCHG) tchg+="$v"$'\n' ;; TRIG) trig+="$v"$'\n' ;;
       ERR) say "$v"; exit 1 ;;
     esac
   done <<< "$out"
@@ -272,6 +273,7 @@ outside() {  # $1 status, $2 path: task and milestone modes only
   [ -n "$mode" ] || return 0
   in_files "$2" && return 0
   is_test "$2" && is_new "$1" "$2" && in_file_dirs "$2" && return 0  # a new test elsewhere is not exempt by its name
+  case "$1" in A*) [ -n "$gapnew" ] && is_test "$2" && is_new "$1" "$2" && return 0 ;; esac  # a gap round adds a test where the bug is (defect 66)
   is_test "$2" && ! is_new "$1" "$2" && ! grep -qxF -- "$2" <<< "$allow" && return 0  # reported as an existing test change
   grep -qxF -- "$2" <<< "$allow" && return 0
   if [ "$mode" = task ]; then say "outside task $task: $2" "$DECIDE (a files entry with a req in covers) or hand the path to the task that owns it"; else say "outside milestone $ms: $2" "$DECIDE (a files entry with a req in covers) or hand the path to the task that owns it"; fi
