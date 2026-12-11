@@ -17,8 +17,8 @@ from factory_engine.store import GitRefStore
 FAKE = Path(__file__).with_name("fake_cli.py")
 
 STEPS = {
-    "build.yaml": "outcomes: [done]\nrun: {prompt: p.md}\n",
-    "verify.yaml": "outcomes: [done]\nrun: {prompt: p.md}\n",
+    "build.yaml": "outcomes: [done]\nrun: {prompt: p.md}\neval: done.py\n",
+    "verify.yaml": "outcomes: [done]\nrun: {prompt: p.md}\neval: done.py\n",
     "note.yaml": (
         "outcomes: [ok]\n"
         "run:\n"
@@ -56,6 +56,8 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     for name, text in STEPS.items():
         (steps / name).write_text(text)
     (steps / "p.md").write_text("Do the step.")
+    # the agent cannot set the outcome (A3): an eval does
+    (steps / "done.py").write_text('import json\nprint(json.dumps({"outcome": "done"}))\n')
     (tmp_path / "f.yaml").write_text(FLOW)
     repo = tmp_path / "repo"
     repo.mkdir()

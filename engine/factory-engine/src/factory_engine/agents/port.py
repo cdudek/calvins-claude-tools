@@ -10,7 +10,7 @@ Rules decided here, where the plan left them open:
   so a reviewer never continues its own earlier reasoning.
 * The prompt is the step's prompt file, the inputs as JSON, the mount path (verifier only), and
   the feedback or correction. The answer must end with `<result>{json}</result>`; the JSON is the
-  step's output, and its `outcome` key (when a string) is the step's outcome.
+  step's output. An `outcome` key in it is ignored: only evals and scripts set outcomes.
 * A failed child, a timeout or a missing envelope gives a result with no output, so the executor
   asks once for a correction and then blocks. Plain text is never accepted.
 """
@@ -186,6 +186,5 @@ def _result(run: AgentRun, code: int, stderr: str) -> Result:
     env, why = extract_envelope(run.text)
     if env is None:
         return made(log=f"{why}\n{run.text[-1000:]}")
-    outcome = env.get("outcome") if isinstance(env.get("outcome"), str) else None
     commits = [c for c in env.get("commits", []) if isinstance(c, str)] if "commits" in env else []
-    return made(output=env, log=run.text, outcome=outcome, commits=commits)
+    return made(output=env, log=run.text, commits=commits)  # the agent never sets the outcome

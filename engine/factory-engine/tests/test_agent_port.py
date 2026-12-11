@@ -82,7 +82,7 @@ def test_claude_call_end_to_end(env: Env) -> None:
     )
     res = AgentRouter(ctx).run(call("builder"))
     assert res.output == {"outcome": "done", "commits": ["abc"], "n": 1}
-    assert res.outcome == "done" and res.commits == ["abc"]
+    assert res.outcome is None and res.commits == ["abc"]  # the agent cannot set the outcome
     assert res.session == "sess-0" and res.model == "fake" and res.tokens == 7 and res.cost == 0.01
     (c,) = env.calls()
     argv = c["argv"]
