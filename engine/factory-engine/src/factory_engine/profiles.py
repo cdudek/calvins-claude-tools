@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import shlex
 import sys
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
@@ -73,6 +74,7 @@ def build_profile(
     mount: Path | None = None,
     deny_read: list[Path] | tuple[Path, ...] = (),
     edit_only: list[str] | tuple[str, ...] = (),
+    owned: list[str] | tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """`edit_only` narrows a builder: it may edit those paths of its worktree and run read-only
     git, nothing else (a deny cannot narrow an allow, so the broad allow is never written)."""
@@ -88,7 +90,10 @@ def build_profile(
         allow += [f"Bash({c} *)" for c in BUILDER_COMMANDS]
     if builder:
         # Edit(path) covers every file-editing tool; claude ignores Write(path) deny rules.
-        deny += [f"Edit({p})" for p in (*PROTECTED, *protected)]
+        # A protected glob that covers a file the approved plan gives this task stays editable
+        # (1.x: such a change opens an owner item at the gate, it is never blocked here).
+        kept = [g for g in (*PROTECTED, *protected) if not any(fnmatchcase(f, g) for f in owned)]
+        deny += [f"Edit({p})" for p in kept]
         logs = abs_rule(runs / "private-logs")
         deny += [f"Read({logs}/**)", f"Edit({logs}/**)"]
     else:

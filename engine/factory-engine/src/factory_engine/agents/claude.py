@@ -12,6 +12,8 @@ def build_argv(role: Role, settings: Path, *, resume: str | None = None) -> list
     argv = [
         "claude", "-p", "--output-format", "stream-json", "--verbose",
         "--permission-mode", "default", "--settings", str(settings),
+        # the owner's user settings (their hooks and command rewriters) stay out of a child
+        "--setting-sources", "project,local",
     ]  # fmt: skip
     if role.model:
         argv += ["--model", role.model]

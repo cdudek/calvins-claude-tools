@@ -94,3 +94,20 @@ def test_the_architecture_builder_edits_only_the_architecture_files() -> None:  
     # a reviewer never gets the narrow edit rights, whatever it is handed
     r = profile("standards", edit_only=["ARCHITECTURE.md"])["permissions"]
     assert {"Edit", "Write"} <= set(r["deny"]) and not any("ARCHITECTURE" in a for a in r["allow"])
+
+
+def test_a_protected_glob_stays_editable_for_the_task_that_owns_a_file_under_it() -> None:
+    plain = profile("builder")["permissions"]["deny"]
+    mine = profile("builder", owned=[".github/workflows/ci.yml"])["permissions"]["deny"]
+    assert "Edit(.github/**)" in plain and "Edit(.github/**)" not in mine
+    assert "Edit(changes/*/plan.md)" in mine
+    # a reviewer is never handed ownership
+    assert "Edit" in profile("standards", owned=[".github/x.yml"])["permissions"]["deny"]
+
+
+def test_a_claude_child_never_loads_the_owners_user_settings() -> None:
+    from factory_engine.agents.claude import build_argv
+    from factory_engine.config import Role
+
+    argv = build_argv(Role(), Path("/p.json"))
+    assert argv[argv.index("--setting-sources") + 1] == "project,local"
