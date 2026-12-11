@@ -106,22 +106,24 @@ def test_a_task_that_never_settles_is_not_dispatched_forever(tmp_path: Path) -> 
 
 
 def test_builder_fix_charges_the_budget_then_reports_exhausted(tmp_path: Path) -> None:
-    leg = FakeLegacy(code=SHA)
-    leg.replies["attempt"] = LegacyResult(
-        1, "ATTEMPT FAIL gap failure 6: the 5 retries are used up"
-    )
+    spent = [{"t": "attempt", "kind": "gap", "M": "M1"}] * 6  # verify charged six failures
+    leg = FakeLegacy(code=SHA, recs=list(spent))
     agent = FakeAgent()
     res = native.builder_fix(
         call("x", milestone=MS, kind="gap", log="req-1 fails"), env(agent, leg, tmp_path)
     )
     assert res.output is not None and res.output["status"] == "exhausted"
-    assert agent.calls == [] and leg.cmds() == ["attempt"]
-    assert leg.calls[0][1][0] == "gap"  # the 1.x attempt kind
+    assert agent.calls == [] and leg.cmds() == []  # a verify failure is charged by verify, once
+    leg = FakeLegacy(code=SHA)
+    leg.replies["attempt"] = LegacyResult(1, "ATTEMPT FAIL builder failure 4: retries used up")
+    res = native.builder_fix(call("x", milestone=MS, kind="suites"), env(agent, leg, tmp_path))
+    assert res.output is not None and res.output["status"] == "exhausted"
+    assert leg.calls[0][1][0] == "builder"  # a failing suite is charged here, as the 1.x kind
 
 
 def test_builder_fix_runs_a_builder_in_a_gap_task_worktree(tmp_path: Path) -> None:
-    leg = FakeLegacy(code=SHA)
-    leg.replies["attempt"] = LegacyResult(0, "ATTEMPT OK gap failure 2 (retries allowed: 5)")
+    leg = FakeLegacy(code=SHA, recs=[{"t": "attempt", "kind": "gap", "M": "M1"}] * 2)
+    leg.replies["attempt"] = LegacyResult(0, "ATTEMPT OK conflict failure 2 (retries allowed: 1)")
     leg.replies["start"] = lambda t, *a: LegacyResult(0, f"START OK {t} {tmp_path}/g sha")
     plan = tmp_path / "changes/x/plan.md"
     plan.parent.mkdir(parents=True)
@@ -135,7 +137,7 @@ def test_builder_fix_runs_a_builder_in_a_gap_task_worktree(tmp_path: Path) -> No
     assert res.output is not None
     assert res.output["task"] == "M1-gap2" and res.output["status"] == "done"
     assert "GAP-FIX M1 round=2 files=f1.py,f2.py,f3.py,f4.py" in plan.read_text()
-    assert leg.cmds() == ["attempt", "start", "finish"]
+    assert leg.cmds() == ["start", "finish"]  # verify had charged the gap round
     assert agent.calls[0].role == "builder" and agent.calls[0].cwd == f"{tmp_path}/g"
     conflict = native.builder_fix(
         call("x", milestone=MS, kind="conflict"), env(agent, leg, tmp_path)

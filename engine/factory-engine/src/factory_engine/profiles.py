@@ -94,12 +94,14 @@ def build_profile(
         },
     }
     if role != scenarios.VERIFIER and deny_read:
-        profile["sandbox"] = sandbox_wall(deny_read)
+        profile["sandbox"] = sandbox_wall(deny_read, [repo / ".git"] if builder else [])
         deny += [f"Read({abs_rule(d)}/**)" for d in deny_read]
     return profile
 
 
-def sandbox_wall(paths: list[Path] | tuple[Path, ...]) -> dict[str, Any]:
+def sandbox_wall(
+    paths: list[Path] | tuple[Path, ...], writable: list[Path] | None = None
+) -> dict[str, Any]:
     """The filesystem wall: Claude Code's OS sandbox (Seatbelt, bubblewrap) denies a Bash child
     every read under these paths. Checked against claude 2.1.332: `sandbox.filesystem.denyRead`
     gave `Operation not permitted` to `cat`. The Read tool is not covered by it, so the same
@@ -108,7 +110,11 @@ def sandbox_wall(paths: list[Path] | tuple[Path, ...]) -> dict[str, Any]:
         "enabled": True,
         "failIfUnavailable": True,
         "allowUnsandboxedCommands": False,
-        "filesystem": {"denyRead": [str(p.resolve()) for p in paths]},
+        "filesystem": {
+            "denyRead": [str(p.resolve()) for p in paths],
+            # a task worktree commits into the main repo's .git, outside its own folder
+            **({"allowWrite": [str(p.resolve()) for p in writable]} if writable else {}),
+        },
     }
 
 

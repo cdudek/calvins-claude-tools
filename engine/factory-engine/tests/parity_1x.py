@@ -103,6 +103,8 @@ def one_x_next(sc: Scenario) -> tuple[str, str]:
     """(kind, output): the station `done` names. `kind` is the task-step command of its NEXT line
     (`gate`, `release-merge`, `drop`...), `build` for a runnable task, `PARKED` or `SHIPPED`."""
     code, out = sc.pw("done")
+    if "DONE PARKED" in out or "DONE SHIPPED" in out:  # a parked run may still print a FIX line
+        return ("PARKED" if "DONE PARKED" in out else "SHIPPED"), out
     nxt = next((ln for ln in out.splitlines() if ln.startswith("NEXT:")), "")
     if m := re.search(r"task-step\.py (\S+)", nxt):
         return m.group(1), out

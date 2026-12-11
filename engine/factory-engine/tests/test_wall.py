@@ -48,3 +48,9 @@ def test_planned_builder_call_carries_the_wall(tmp_path: Path) -> None:
     deny = planned.profile["sandbox"]["filesystem"]["denyRead"]
     assert str(store.resolve()) in deny
     assert str((tmp_path / ".factory" / "runs" / "r" / "private-logs").resolve()) in deny
+
+
+def test_builder_wall_lets_a_task_worktree_commit_into_the_main_git_dir(tmp_path: Path) -> None:
+    fs = _profile("builder", tmp_path)["sandbox"]["filesystem"]
+    assert fs["allowWrite"] == [str((tmp_path / ".git").resolve())]
+    assert "allowWrite" not in _profile("security-claude", tmp_path)["sandbox"]["filesystem"]

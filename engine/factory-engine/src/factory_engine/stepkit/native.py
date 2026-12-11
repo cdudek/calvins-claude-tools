@@ -34,6 +34,10 @@ KIND_MAP = {  # flow kind -> 1.x attempt kind (its budgets: builder 3, ux 3, sec
     "tests": "builder", "security": "security", "ux": "ux", "gap": "gap",
     "conflict": "conflict", "release_fix": "release_fix", "standards": "builder",
 }  # fmt: skip
+# 1.x writes an `attempt` record itself when the command that found the failure fails: verify
+# (gap), review (security), release-merge (a red check). builder-fix reads those, never adds one.
+CHARGED_BY_1X = frozenset({"bug", "gap", "security", "release_fix"})
+RETRY_LIMIT = {"builder": 3, "ux": 3, "security": 3, "gap": 5, "conflict": 1, "release_fix": 2}
 Subflow = Callable[[str, dict[str, Any], str, Path | None], RunRecord]
 
 
@@ -160,10 +164,21 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     kind = str(ins.get("kind", "builder"))
     log = ins.get("log")
     what = (log if isinstance(log, str) else str(log))[:200]
-    spent = leg.run("attempt", KIND_MAP.get(kind, "builder"), "--what", what, milestone=ms, cwd=cwd)
-    n = int((re.search(r"failure (\d+)", spent.text) or [0, 1])[1])
-    if spent.code != 0:
-        return Result(output={"status": "exhausted", "kind": kind, "attempt": n}, log=spent.tail(3))
+    attempt = KIND_MAP.get(kind, "builder")
+    if kind in CHARGED_BY_1X:  # the failing 1.x command (verify, review, release-merge) charged it
+        n = sum(
+            1 for r in leg.records()
+            if r.get("t") == "attempt" and r.get("kind") == attempt and r.get("M") == ms
+        )  # fmt: skip
+        spent = n > RETRY_LIMIT[attempt]
+    else:
+        charged = leg.run("attempt", attempt, "--what", what, milestone=ms, cwd=cwd)
+        n = int((re.search(r"failure (\d+)", charged.text) or [0, 1])[1])
+        spent = charged.code != 0
+    if spent:
+        return Result(
+            output={"status": "exhausted", "kind": kind, "attempt": n}, log=f"{kind}: budget spent"
+        )
     task = f"{ms}-repair{n}" if kind == "conflict" else f"{ms}-gap{n}"
     if kind != "conflict":
         files = sorted({f for t in m.get("tasks", []) for f in t.get("files", [])})

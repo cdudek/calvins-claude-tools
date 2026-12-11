@@ -10,10 +10,15 @@ Station names: 1.x is the task-step command of its NEXT line; 2.0 is the flow st
 | case                       | 1.x `done` says          | 2.0 stops at   | same | intended difference |
 |----------------------------|--------------------------|----------------|------|---------------------|
 | passing milestone          | release-merge            | release:harden | no   | D1                  |
-| failing suite              | gate (then its own FAIL) | fix-suites     | yes  | D2                  |
-| gap rounds run out         | drop                     | drop-failed    | yes  | none                |
-| partial delivery           | verify (req-2 again)     | release:harden | no   | D3                  |
+| failing suite              | gate (then its own FAIL) | fix-suites     | no   | D2                  |
+| gap rounds run out         | drop                     | drop-failed    | yes  | none (see note)     |
+| partial delivery, owner item | PARKED                  | release:harden | no   | D3                  |
+| partial delivery, run item | verify (req-2 again)     | release:harden | no   | D3                  |
 | moved integration tip      | update (refresh)         | refresh        | yes  | D4                  |
+
+Note on the gap case: the 2.0 side replays the failures from a counter (six verify rows, the
+plan's gapRounds set to the 1.x cap of five) rather than from the ledger alone; the executor's own
+visit counts decide when fix-gap runs out, then the flow reaches drop-failed, a station here.
 
 Intended differences:
 
@@ -29,7 +34,8 @@ D2. A failing suite. 1.x names `gate` and the gate's FAIL line hands the failure
     in between.
 D3. Partial delivery (A1-5). A requirement dropped after its gap rounds has an open item. 2.0 never
     asks the verifier for it again (it is not in the request), reverifies the rest and ships it.
-    1.x `done` offers `verify` for the dropped requirement again, which is the cycle.
+    1.x `done` parks on an owner-class item, or offers `verify` for the dropped requirement again
+    when the item has real options (both states are tested).
 D4. A moved integration tip (A1-4). Both end at the refresh station. 1.x refreshes a stale branch
     before it verifies; 2.0 finds the move when the compare-and-swap at integrate loses, so it has
     verified and gated once more than 1.x on that path.
@@ -103,8 +109,15 @@ def test_a_gap_round_that_runs_out_ends_in_a_drop_on_both_sides(T: Any, tmp_path
     assert P.two_x_station(sc, verify_gaps=6) == "drop-failed"
 
 
-def test_a_partial_delivery_ships_the_rest_in_2x_where_1x_verifies_the_dropped_one_again(
-    T: Any, tmp_path: Path
+@pytest.mark.parametrize(
+    ("options", "expect"),
+    [
+        ("Owner decides", "PARKED"),  # an item only the owner can settle: 1.x parks
+        ("Accept the change without req-2 (recommended)|Build req-2 in a follow-up", "verify"),
+    ],
+)
+def test_partial_delivery_ships_the_rest_in_2x_where_1x_parks_or_verifies_again(
+    T: Any, tmp_path: Path, options: str, expect: str
 ) -> None:
     plan = T.two_ms_plan()
     plan["milestones"] = [plan["milestones"][0]]
@@ -132,7 +145,7 @@ def test_a_partial_delivery_ships_the_rest_in_2x_where_1x_verifies_the_dropped_o
         "--what",
         "req-2 fails",
         "--options",
-        "Accept the change without req-2 (recommended)|Build req-2 in a follow-up change",
+        options,
     )
     assert open_[0] == 0, open_
     assert sc.ok("drop", "T2")[0] == 0
@@ -140,9 +153,7 @@ def test_a_partial_delivery_ships_the_rest_in_2x_where_1x_verifies_the_dropped_o
     assert gate_code == 0, gate_out
     assert sc.ok("verify", "--report", sc.report([("req-1", "PASS")], "r2.md"))[0] == 0
     kind, out = P.one_x_next(sc)
-    assert kind == "verify" and "UNDELIVERED req-2" in out, (
-        out
-    )  # 1.x asks for the dropped one again
+    assert kind == expect and "UNDELIVERED req-2" in out, out
     assert P.two_x_station(sc) == "release:harden"  # D3
 
 
