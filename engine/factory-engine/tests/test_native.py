@@ -204,7 +204,13 @@ def test_run_flow_runs_independent_milestones_together_and_dependents_after(tmp_
         assert plan["milestone"]["id"] == key
         return RunRecord(run_id=key, flow=flow, status="done")
 
-    e = env(FakeAgent(), FakeLegacy(), tmp_path, plan={"milestones": ms}, subflow=sub)
+    e = env(
+        FakeAgent(),
+        FakeLegacy(),
+        tmp_path,
+        plan={"milestones": ms, "continueOnOpen": True},
+        subflow=sub,
+    )
     res = native.run_flow(call("run_flow", flow="milestone"), e)
     assert res.outcome == "done"
     assert ran.index("M2") > ran.index("M1") and sorted(ran) == ["M1", "M2", "M3"]
@@ -220,7 +226,13 @@ def test_a_parked_milestone_parks_only_itself_and_its_dependents(tmp_path: Path)
     def sub(flow: str, plan: dict[str, Any], key: str, wt: Path | None) -> RunRecord:
         return RunRecord(run_id=key, flow=flow, status="park" if key == "M1" else "done")
 
-    e = env(FakeAgent(), FakeLegacy(), tmp_path, plan={"milestones": ms}, subflow=sub)
+    e = env(
+        FakeAgent(),
+        FakeLegacy(),
+        tmp_path,
+        plan={"milestones": ms, "continueOnOpen": True},
+        subflow=sub,
+    )
     res = native.run_flow(call("run_flow", flow="milestone"), e)
     assert res.outcome == "partial"
     assert res.output is not None
@@ -336,3 +348,9 @@ def test_the_first_milestone_is_cut_from_the_approval_after_seeding_the_integrat
     assert (wt / ".git").exists()
     with pytest.raises(RuntimeError, match="failed"):
         native.ensure_worktree(e, "s", "M2", "refs/does/not/exist")
+
+
+def test_without_continue_on_open_every_earlier_milestone_comes_first() -> None:
+    ms = [{"id": "M1", "tasks": [{"id": "T1"}]}, {"id": "M2", "tasks": [{"id": "T2"}]}]
+    assert native.deps_of(ms) == {"M1": set(), "M2": set()}
+    assert native.deps_of(ms, ordered=True) == {"M1": set(), "M2": {"M1"}}

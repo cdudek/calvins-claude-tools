@@ -309,13 +309,16 @@ def security_review(call: StepCall, env: NativeEnv) -> Result:
 # ---- run-flow ----
 
 
-def deps_of(milestones: list[dict[str, Any]]) -> dict[str, set[str]]:
+def deps_of(milestones: list[dict[str, Any]], ordered: bool = False) -> dict[str, set[str]]:
     """Milestone dependencies: explicit `needs`, plus the milestones that own a task another
-    milestone's task needs."""
+    milestone's task needs. `ordered` is the 1.x rule without `continueOnOpen`: every earlier
+    milestone must be done first."""
     owner = {t["id"]: m["id"] for m in milestones for t in m.get("tasks", [])}
     deps: dict[str, set[str]] = {}
-    for m in milestones:
+    for i, m in enumerate(milestones):
         d = {x for x in m.get("needs", [])}
+        if ordered:
+            d |= {str(e["id"]) for e in milestones[:i]}
         d |= {owner[n] for t in m.get("tasks", []) for n in t.get("needs", []) if n in owner}
         deps[m["id"]] = d - {m["id"]}
     return deps
@@ -388,7 +391,7 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
         rec = env.subflow(flow, {**plan, "milestone": last}, "release", wt)
         status = {"done": "done", "park": "parked", "blocked": "blocked"}.get(rec.status, "blocked")
         return Result(output={"runs": {"release": rec.status}}, outcome=status, log=rec.reason)
-    deps = deps_of(milestones)
+    deps = deps_of(milestones, ordered=not plan.get("continueOnOpen"))
     finished: dict[str, str] = {}
     running: dict[Any, str] = {}
     pending = {m["id"]: m for m in milestones}

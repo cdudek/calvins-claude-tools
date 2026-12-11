@@ -78,6 +78,7 @@ def engine_plan(block: Mapping[str, Any], legacy: dict[str, str]) -> dict[str, A
         "gapRounds": max([m.get("gapRounds", 3) for m in milestones] or [3]),
         "uxCommands": list(block.get("uxCommands", [])),
         "hardenerCommands": list(block.get("hardenerCommands", [])),
+        "continueOnOpen": bool(block.get("continueOnOpen")),
     }
 
 
@@ -276,7 +277,7 @@ def _go(
     if (pid := rec.issue.get("id")) is None:
         pid = tracker.create(slug, _parent_body(plan_rel, sha, _intent(repo / rel), ms))
         rec = store.update(lambda r: r.issue.update(id=pid))
-    deps = deps_of(ms)
+    deps = deps_of(ms, ordered=not plan.get("continueOnOpen"))
     children: dict[str, str] = dict(rec.issue.get("children", {}))
     for m in ms:
         mid = str(m["id"])
