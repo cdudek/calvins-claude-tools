@@ -214,3 +214,34 @@ def test_status_json_puts_a_ready_run_in_its_own_bucket(
     data = json.loads(capsys.readouterr().out)
     assert [c["run"] for c in data["board"]["ready"]] == [SLUG]
     assert data["board"]["running"] == [] and data["band"] == [f"{repo.name} · ready"]
+
+
+def test_a_dry_run_of_an_issue_starts_nothing_and_changes_no_state(
+    repo: Path, sdefs: dict[str, StepDef], capsys: pytest.CaptureFixture[str]
+) -> None:
+    import argparse
+
+    t = FakeTracker(author="owner")
+    init(repo, "github", env={}, which=lambda tool: f"/bin/{tool}", out=lambda _: None)
+    assert run_go(repo, t, sdefs)[0] == 0
+    before = GitRefStore(repo, SLUG).load()
+    args = argparse.Namespace(
+        cmd="run", repo=str(repo), flow="1", dry_run=True, worktree=None, holdouts=None, steps=[]
+    )
+    assert cli_owner.run(args, lambda: sdefs) == 0
+    assert "preflight" in capsys.readouterr().out
+    assert GitRefStore(repo, SLUG).load() == before
+
+
+def test_holdouts_default_to_the_store_folder_of_the_slug(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factory_engine.record import RunRecord
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    rec = RunRecord(run_id=SLUG, flow="change", plan={"legacy": {"slug": SLUG}})
+    assert cli_owner.default_holdouts(repo, rec, None) is None
+    store = tmp_path / "home" / ".factory" / "scenarios" / repo.name / SLUG
+    store.mkdir(parents=True)
+    assert cli_owner.default_holdouts(repo, rec, None) == store
+    assert cli_owner.default_holdouts(repo, rec, tmp_path) == tmp_path

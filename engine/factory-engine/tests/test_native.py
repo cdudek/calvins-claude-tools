@@ -7,6 +7,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from factory_engine.context import RunContext
 from factory_engine.legacy import LegacyResult
 from factory_engine.ports import Result, StepCall
@@ -289,3 +291,48 @@ def test_architecture_fix_that_changes_nothing_is_exhausted_and_keeps_an_item(
     assert res.output is not None and res.output["status"] == "exhausted"
     assert res.items and res.items[0]["kind"] == "architecture"
     assert not any("commit" in c for c in shell.calls)
+
+
+def _git(cwd: Path, *args: str) -> str:
+    import subprocess
+
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def test_the_first_milestone_is_cut_from_the_approval_after_seeding_the_integration_ref(
+    tmp_path: Path,
+) -> None:
+    from factory_engine.stepkit.kit import RealShell
+
+    origin, repo = tmp_path / "origin", tmp_path / "repo"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    _git(tmp_path, "clone", "-q", str(origin), str(repo))
+    _git(
+        repo,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "seed",
+    )
+    _git(repo, "push", "-q", "origin", "main")
+    approved = _git(repo, "rev-parse", "HEAD")
+    e = NativeEnv(
+        ctx=RunContext(repo=repo, run_id="r", worktree=repo),
+        agent=FakeAgent(),
+        plan={},
+        shell=RealShell(),
+    )
+    ship = {"base": "main", "integration": "integration/x"}
+    assert native.cut_ref(e, "s", ship, approved) == approved
+    assert _git(repo, "rev-parse", "refs/factory/s/integration") == approved
+    wt = native.ensure_worktree(e, "s", "M1", approved)
+    assert (wt / ".git").exists()
+    with pytest.raises(RuntimeError, match="failed"):
+        native.ensure_worktree(e, "s", "M2", "refs/does/not/exist")
