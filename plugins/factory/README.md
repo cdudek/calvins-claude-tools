@@ -70,3 +70,19 @@ The plugin's version lives in one place, its manifest (`.claude-plugin/plugin.js
 - **Shared dependencies (opt-in):** `"cloneDeps": true` in the plan clones the main checkout's verified `node_modules` copy-on-write into new worktrees; setup still runs with `FACTORY_DEPS_CLONED` set.
 - **Timings:** each job and step writes enqueue, start and end to `.factory/state/timings.jsonl`, outside the ledger.
 - **Band line:** owner to-dos due before the release PR, standing hold rules and old questions of a shipped change no longer show as ❗ asks.
+
+## Factory 2.0 (engine), pre-release 2.0.0-rc.1
+
+Factory 2.0 splits the work in two. The visible half is the `/factory:plan` skill in this plugin: grill, intent, delta, hidden holdouts, design, plan, approval, then GO. The headless half is the `factory` engine, a Python package that runs the flows from `engine/factory-engine/` after GO. `/factory:run` is unchanged and finishes every run that started on 1.x.
+
+1. **Install the engine** once per machine, from a checkout or a git URL:
+
+```bash
+uv tool install "<path or git url>#subdirectory=engine/factory-engine"
+```
+
+2. **`factory init`** in the project writes `.factory/factory.yaml` (the tracker block, Linear by default with a `team:` placeholder, the roles block, `engine: 2.0.x`) and prints the fix for each missing prerequisite, such as `LINEAR_API_KEY`. It never falls back to another tracker.
+3. **`/factory:plan <slug> [intent]`** takes the change to an approved, committed plan and ends with `factory go changes/<slug> --approved <sha>`. GO re-checks the plan, freezes the flow and step digests into the run record, writes one issue plus one child per milestone to the tracker, labels the issue `factory:ready` and prints the run command. A rerun creates nothing twice.
+4. **`factory run <issue>`** starts the headless run. GO never starts it.
+
+New optional plan keys for the engine (`uxCommands`, `hardenerCommands`, `releaseBranch`, a milestone's `ui`) are in `skills/run/references/plan-standard.md`. Not in 2.0: `/goal`, the kickoff and the lead session.
