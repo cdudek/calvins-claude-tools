@@ -224,14 +224,15 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         return Result(output={"status": "failed", "kind": kind, "attempt": n}, log=started.tail(5))
     wt = Path(line.split()[3])
     brief = {"milestone": m, "task": task, "kind": kind, "log": log, "worktree": str(wt)}
-    env.agent.run(_agent_call(call, "builder-fix/prompt.md", brief, "builder", wt))
+    said = env.agent.run(_agent_call(call, "builder-fix/prompt.md", brief, "builder", wt))
+    ledger = _ledger(said.output)
     fin = leg.run("finish", task, milestone=ms, cwd=cwd)
     if fin.code == 0 and "no changes" in fin.text and kind != "conflict":
         # a fix that changed nothing cannot fix anything: verifying the same commit again would
         # only burn another round. Stop here with the failure's first line as the reason.
         head = next((ln for ln in str(log).splitlines() if ln.strip()), what)[:200]
         return Result(
-            output={"status": "exhausted", "kind": kind, "attempt": n, "task": task},
+            output={"status": "exhausted", "kind": kind, "attempt": n, "task": task, **ledger},
             log=f"{kind}: the fix changed nothing; stopped. {head}",
         )
     return Result(
@@ -240,9 +241,23 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
             "kind": kind,
             "attempt": n,
             "task": task,
+            **ledger,
         },
         log=fin.tail(5),
     )
+
+
+def _ledger(out: dict[str, Any] | None) -> dict[str, Any]:
+    """What the builder says it did not do: findings it refutes (`{finding, reason}`) and its
+    departures from the spec (`decisions`). The next review judges these, not the diff."""
+    out = out or {}
+    refuted = [
+        {"finding": str(r["finding"]), "reason": str(r["reason"])}
+        for r in out.get("refuted") or []
+        if isinstance(r, dict) and r.get("finding") and r.get("reason")
+    ]
+    decisions = [str(d) for d in out.get("decisions") or [] if isinstance(d, str) and d.strip()]
+    return {"refuted": refuted, "decisions": decisions}
 
 
 def next_gap_round(env: NativeEnv, cwd: Path, leg: LegacyPort, ms: str) -> int:

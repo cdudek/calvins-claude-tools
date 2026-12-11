@@ -15,6 +15,8 @@ Input: the last milestone's id, the candidate commit, the whole change diff `git
 
 ## How to review
 
+- **Refuted findings.** When the input has `refuted`, the last fix says each of those findings is wrong. Judge the reason, not the diff: when it holds, drop the finding; when it does not, report the finding again with why the reason fails.
+
 - Finish over the whole diff before you write the report. A failing review still lists every `major` you found, not the first ones: the fix step works from your list, and a `major` you left unread comes back as a new finding on its next review.
 - Report tests that are tautological, implementation-coupled, weakened or deleted.
 - Err toward reporting: an uncertain `major` is better than a silent one, but say why in the message.

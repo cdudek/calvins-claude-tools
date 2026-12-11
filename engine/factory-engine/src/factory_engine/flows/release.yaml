@@ -82,7 +82,7 @@ steps:
     agent: standards-reviewer
     maxVisits: 2
     onExhausted: open-item     # the second report's findings go to the final report
-    with: { legacy: plan.legacy, milestone: plan.milestone }
+    with: { legacy: plan.legacy, milestone: plan.milestone, refuted: steps.fix-standards.output.refuted }
     next: { clean: architecture-check, findings: fix-standards }
   - id: fix-standards
     uses: builder-fix

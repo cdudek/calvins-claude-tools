@@ -1,5 +1,8 @@
 # Separate from the verifier: its report is never merged with the verifier's.
-inputs: { milestone: { required: true }, legacy: { required: true } }
+inputs:
+  milestone: { required: true }
+  legacy: { required: true }
+  refuted: { required: false }  # findings the last fix refuted, with its reasons
 outcomes: [clean, findings]
 run: { prompt: prompt.md }
 eval: eval.py

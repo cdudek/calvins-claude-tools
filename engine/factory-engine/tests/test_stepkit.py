@@ -740,3 +740,21 @@ def test_a_refused_fix_is_never_done() -> None:
     k = kit(FakeLegacy())
     assert simple.fix_eval({"output": {"status": "failed"}}, k)["outcome"] == "exhausted"
     assert simple.fix_eval({"output": {"status": "done"}}, k)["outcome"] == "done"
+
+
+def test_the_fix_ledger_keeps_only_well_formed_refutations_and_decisions() -> None:
+    from factory_engine.stepkit.native import _ledger
+
+    out = {
+        "refuted": [
+            {"finding": "major a.py x", "reason": "it is covered"},
+            {"finding": "no reason"},
+            3,
+        ],
+        "decisions": ["kept the old name", "", 5],
+    }
+    assert _ledger(out) == {
+        "refuted": [{"finding": "major a.py x", "reason": "it is covered"}],
+        "decisions": ["kept the old name"],
+    }
+    assert _ledger(None) == {"refuted": [], "decisions": []}

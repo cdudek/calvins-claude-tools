@@ -44,7 +44,8 @@ supersedes: none
 - [x] **B1. Events.** Emit `span.open` before each agent call, and `run.end` with outcome done, blocked, crashed or interrupted.
 - [x] **B2. Crash recovery.** Persist the session id and the iteration after every agent call, so a crash resumes inside the visit.
   - Left out: `span.open` is per step visit (not per agent call); a visit resumes only when an agent call finished (saved session + iteration), otherwise a rerun starts a new visit as before.
-- [ ] **B3. Refutation path.** The fix output gets `refuted: [{finding, reason}]`; the next review judges the reason, not the diff. The builder gets a `decisions[]` ledger for departures from the spec.
+- [x] **B3. Refutation path.** The fix output gets `refuted: [{finding, reason}]`; the next review judges the reason, not the diff. The builder gets a `decisions[]` ledger for departures from the spec.
+  - Left out: only standards-review (release flow) reads `refuted`; security-review (native) and the milestone flow do not yet. `decisions` is kept in the fix step output, no reviewer reads it yet (B5 divergence lines).
 - [ ] **B4. Plan rules.** A choice is an open question only if the readings differ in observable behaviour or it is expensive to reverse; everything else is a recorded assumption. Sections are parsed in code, and "None." counts as empty. Each task gets a `## Where` touch list. The applicable blueprint rules are cited as acceptance text.
 - [ ] **B5. Premise check.** Runs once per milestone when the base moved since GO. A blocking verdict needs evidence. Divergence lines go to the builder and the reviewer, never to the verifier.
 
