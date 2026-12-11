@@ -108,11 +108,8 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     rc, out = kit.shell.run(["git", "push", "origin", f"{src}:refs/heads/{branch}"], kit.cwd)
     if rc != 0:
         return result(output={"status": "refused", "why": "push failed"}, log=out[-600:])
-    rc, view = kit.shell.run(
-        ["gh", "pr", "view", branch, "--json", "number", "-q", ".number"], kit.cwd
-    )
-    number = view.strip()
-    if rc != 0 or not number.isdigit():
+    number = open_pr(kit, branch, base)
+    if not number:
         rc, made = kit.shell.run(
             [
                 "gh",
@@ -130,7 +127,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             kit.cwd,
         )
         found = re.search(r"/pull/(\d+)", made)
-        if rc != 0 or not found:
+        if not found or (rc != 0 and "already exists" not in made):  # a race: reuse that PR
             return result(
                 output={"status": "refused", "why": "gh pr create failed"}, log=made[-600:]
             )
@@ -159,6 +156,18 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if "failing" in low or "failed" in low or "red" in low.split():
         return result(output={"status": "ci-red", "pr": number}, log=r.tail(8))
     return result(output={"status": "refused", "pr": number, "code": r.code}, log=r.tail(8))
+
+
+def open_pr(kit: Kit, branch: str, base: str) -> str:
+    """The number of the open PR from `branch` into `base`, or "" (sous merge: reuse, never a
+    second create). The shell joins stderr after stdout, so gh's hints follow the number."""
+    rc, out = kit.shell.run(
+        ["gh", "pr", "list", "--head", branch, "--base", base, "--state", "open",
+         "--json", "number", "-q", ".[0].number"],
+        kit.cwd,
+    )  # fmt: skip
+    found = re.match(r"\s*(\d+)\s", out + "\n")
+    return found.group(1) if rc == 0 and found else ""
 
 
 def release_pr_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:

@@ -497,6 +497,35 @@ def test_a_release_ok_handoff_line_is_the_end_state_and_a_refusal_is_not() -> No
     assert publish.release_pr_run(release_doc(), kit(nope, sh))["output"]["status"] == "refused"
 
 
+def test_release_pr_reuses_the_open_pr_whatever_gh_prints_after_it() -> None:  # defect 64
+    hint = "77\nhint: if you need to wait for this pull request ... use gh event listen\n"
+
+    class Sh(FakeShell):
+        def run(self, argv: list[str], cwd: Any = None) -> tuple[int, str]:
+            self.calls.append(argv)
+            if argv[:3] == ["gh", "pr", "list"]:
+                return self.replies.get("list", (0, hint))
+            if argv[:3] == ["gh", "pr", "create"]:
+                return self.replies.get("create", (1, "unexpected create"))
+            return 0, SHA
+
+    def go(sh: Sh) -> dict[str, Any]:
+        leg = FakeLegacy({"release-merge": LegacyResult(0, "HANDOFF http://x/pull/77")},
+                         recs=full_release_ledger(), holdout="d1")  # fmt: skip
+        return publish.release_pr_run(release_doc(), kit(leg, sh))["output"]
+
+    sh = Sh()
+    out = go(sh)
+    assert out["status"] == "handoff" and out["pr"] == "77"
+    assert not [c for c in sh.calls if c[:3] == ["gh", "pr", "create"]]
+    listed = next(c for c in sh.calls if c[:3] == ["gh", "pr", "list"])
+    assert listed[listed.index("--state") + 1] == "open" and "integ" in listed
+    exists = "a pull request for branch \"integ\" into branch \"main\" already exists:\n" \
+             "https://github.com/o/r/pull/78\n"  # fmt: skip
+    raced = Sh({"list": (0, ""), "create": (1, exists)})
+    assert go(raced)["pr"] == "78"
+
+
 def test_release_pr_waits_on_pending_ci_with_a_job() -> None:
     sh = FakeShell({"git rev-parse": (0, SHA), "gh pr": (0, "12")})
     leg = FakeLegacy({"release-merge": LegacyResult(1, "RELEASE FAIL 2 check(s) still pending")},
