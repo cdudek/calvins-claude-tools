@@ -823,6 +823,29 @@ def test_sync_of_a_base_that_changed_code_is_a_new_candidate(tmp_path: Path) -> 
     assert _sync(work)["status"] == "merged"
 
 
+@pytest.mark.parametrize("path", ["specs/api.md", ".factory/factory.yaml", "changes/y/plan.md"])
+def test_sync_of_a_spec_the_checks_or_another_change_is_a_new_candidate(
+    tmp_path: Path, path: str
+) -> None:  # code_sha leaves these out, yet each can change what the candidate must prove
+    seed, work = _repos(tmp_path)
+    (seed / path).parent.mkdir(parents=True, exist_ok=True)
+    (seed / path).write_text("changed\n")
+    _git(seed, "add", path)
+    _git(seed, "commit", "-qm", "base docs")
+    _git(seed, "push", "-q", "origin", "HEAD:main")
+    assert _sync(work)["status"] == "merged"
+
+
+def test_sync_of_only_this_runs_change_folder_keeps_the_receipts(tmp_path: Path) -> None:
+    seed, work = _repos(tmp_path)
+    (seed / "changes/x/evidence").mkdir(parents=True)
+    (seed / "changes/x/evidence/note.md").write_text("n\n")
+    _git(seed, "add", "changes")
+    _git(seed, "commit", "-qm", "own folder")
+    _git(seed, "push", "-q", "origin", "HEAD:main")
+    assert _sync(work)["status"] == "same-code"
+
+
 def test_sync_leaves_any_other_conflict_in_progress_for_a_builder(tmp_path: Path) -> None:
     seed, work = _repos(tmp_path)
     (seed / "app.py").write_text("x = 3\n")

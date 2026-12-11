@@ -4,6 +4,7 @@ status to the outcome, so a script never names an outcome the step does not decl
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
@@ -122,9 +123,10 @@ def unmerged(kit: Kit) -> list[str]:
 def sync_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """Merge the base tip into the release candidate before the PR. Nothing came in: `current`.
     A merge that moved HEAD (plan.md's progress log union-resolved here) is `merged`, which the
-    flow verifies again, or `same-code` when the code sha and the holdouts did not change (only
-    changes/, plan.md or specs/ came in): the evidence still holds, only the gate is re-recorded
-    against the new base. Any other conflict stays in progress for a builder (`conflict`)."""
+    flow verifies again, or `same-code` when the code sha and the holdouts did not change and
+    every path that came in is inside this run's own change folder: the evidence still holds, only
+    the gate is re-recorded against the new base. Any other conflict stays in progress for a
+    builder (`conflict`)."""
     ins = inputs(doc)
     base = (ins.get("shipping") or {}).get("base") or "main"
     plan = str((ins.get("legacy") or {}).get("planPath") or "")
@@ -142,11 +144,17 @@ def sync_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if up == 0:
         return result(output={"status": "current"}, log=f"the candidate already contains {base}")
     before = (kit.legacy.code_sha("HEAD", kit.cwd), kit.legacy.holdout_digest())
+    pre = kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)[1].strip()
+    own = f"{Path(plan).parent.as_posix()}/" if Path(plan).parent.parts[:1] == ("changes",) else ""
 
     def merged(log: str) -> dict[str, Any]:
         after = (kit.legacy.code_sha("HEAD", kit.cwd), kit.legacy.holdout_digest())
-        if before[0] and after == before:  # no holdouts is a None digest on both sides
-            return result(output={"status": "same-code"}, log=f"{log}; the code did not change")
+        # code_sha leaves out specs/, .factory/ and every change folder, yet a spec can be a
+        # runtime contract and factory.yaml holds the checks: only this run's own folder is safe
+        came = kit.shell.run(["git", "diff", "--name-only", pre, "HEAD"], kit.cwd)[1].split()
+        mine = bool(own and pre) and all(f.startswith(own) for f in came)
+        if before[0] and after == before and mine:  # no holdouts is a None digest on both sides
+            return result(output={"status": "same-code"}, log=f"{log}; only {own} came in")
         return result(output={"status": "merged"}, log=log)
 
     rc, out = kit.shell.run(
