@@ -18,6 +18,7 @@ class RunRecord:
     reason: str = ""  # why it is blocked or parked
     current: str | None = None  # the step to run next, or the one that stopped the run
     visits: dict[str, int] = field(default_factory=dict)
+    rejections: dict[str, int] = field(default_factory=dict)  # countVisits: rejected steps
     outcomes: dict[str, str] = field(default_factory=dict)  # last outcome per step
     data: dict[str, dict[str, Any]] = field(default_factory=dict)  # step -> log, output, commits
     sessions: dict[str, str] = field(default_factory=dict)  # last agent session per step

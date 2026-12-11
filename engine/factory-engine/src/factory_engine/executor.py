@@ -12,7 +12,9 @@ Rules the plan left open, decided here:
   a dropped task and an item and continues the same way. Both work as a `next` target or as
   `onExhausted`. The validator requires the proceed route to exist.
 * maxVisits is checked on entry, after skipUnless: a step at its limit is not run; the run goes
-  to `onExhausted` instead.
+  to `onExhausted` instead. With `countVisits: rejected` only the visits whose outcome was not the
+  step's proceed outcome count (a review that passed an earlier candidate spent nothing).
+  Exhausting a step whose last visit rejected says that the work after it was never reviewed.
 * The loop guard blocks when the third visit in a row of the same step with the same input digest
   would start. A pending detached job recorded for that step with a future deadline exempts it.
 * A step with no `run` (a stub) is dispatched through the script port, named after its definition.
@@ -189,8 +191,11 @@ class Executor:
             limit = resolve(limit, rec)
             if isinstance(limit, bool) or not isinstance(limit, int):
                 return self._block(f"`{step.max_visits}` is not set to an integer in the plan")
-        if not resuming and limit is not None and rec.visits.get(sid, 0) >= limit:
+        used = (rec.rejections if step.count_visits else rec.visits).get(sid, 0)
+        if not resuming and limit is not None and used >= limit:
             why = f"`{sid}` used its {limit} visit(s)"
+            if rec.outcomes.get(sid) not in (None, SKIPPED, sd.proceed_outcome):
+                why += f"; what changed after its last `{rec.outcomes[sid]}` was never reviewed"
             if step.on_exhausted in CONTINUING_EXITS and any(
                 i["step"] == sid and i["reason"] == why for i in rec.items
             ):  # the run came back round to a step it already gave up on: nothing changed
@@ -262,10 +267,13 @@ class Executor:
         def record(r: RunRecord) -> None:
             if outcome is not None:
                 r.outcomes[sid] = outcome
-            r.items += [
-                {"id": f"item-{len(r.items) + i + 1}", "step": sid, **it}
-                for i, it in enumerate(v.items)
-            ]
+            seen = {(i["step"], i["reason"]) for i in r.items}
+            for it in v.items:  # a resumed sub-flow reports its items again: keep each once
+                item = {"step": sid, **{k: x for k, x in it.items() if k != "id"}}
+                if (item["step"], item.get("reason")) not in seen:
+                    r.items.append({"id": f"item-{len(r.items) + 1}", **item})
+            if step.count_visits and outcome not in (None, SKIPPED, sd.proceed_outcome):
+                r.rejections[sid] = r.rejections.get(sid, 0) + 1
             r.data[sid] = {"log": v.log, "output": v.output, "commits": v.commits or []}
             if v.session:
                 r.sessions[sid] = v.session

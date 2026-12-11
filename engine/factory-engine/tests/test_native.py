@@ -322,6 +322,18 @@ def test_release_runs_in_a_checkout_of_the_candidate_with_the_last_milestone(
     assert any("refs/factory/x/integration" in a for c in sh.calls for a in c)
 
 
+def test_a_child_runs_open_items_reach_the_parent(tmp_path: Path) -> None:  # defect 65
+    def sub(flow: str, plan: dict[str, Any], key: str, wt: Path | None) -> RunRecord:
+        items = [{"id": "item-1", "step": "standards", "reason": "major a.ts:8 CQ-11"}]
+        return RunRecord(run_id=key, flow=flow, status="done", items=items)
+
+    plan = {"milestones": [{"id": "M1"}], "shipping": {"integration": "integ"}}
+    e = env(FakeAgent(), FakeLegacy(), tmp_path, plan=plan, subflow=sub, shell=FakeShell())
+    for flow, key in (("release", "release"), ("milestone", "M1")):
+        res = native.run_flow(call("run_flow", flow=flow), e)
+        assert res.items == [{"step": f"{key}/standards", "reason": "major a.ts:8 CQ-11"}]
+
+
 def test_the_router_dispatches_by_name_and_reports_an_unknown_step(tmp_path: Path) -> None:
     r = NativeRouter(env(FakeAgent(), FakeLegacy(), tmp_path))
     assert "no native step" in r.run(call("ghost")).log

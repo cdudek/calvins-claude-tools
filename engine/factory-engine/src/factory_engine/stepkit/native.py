@@ -484,11 +484,13 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
         wt = release_checkout(env, call, slug, str(last.get("id") or ""), ref)
         rec = env.subflow(flow, {**plan, "milestone": last}, "release", wt)
         status = {"done": "done", "park": "parked", "blocked": "blocked"}.get(rec.status, "blocked")
-        return Result(output={"runs": {"release": rec.status}}, outcome=status, log=rec.reason)
+        return Result(output={"runs": {"release": rec.status}}, outcome=status, log=rec.reason,
+                      items=child_items("release", rec))  # fmt: skip
     deps = deps_of(milestones, ordered=not plan.get("continueOnOpen"))
     finished: dict[str, str] = {}
     why: dict[str, str] = {}  # the stop reason of each milestone that did not finish
     running: dict[Any, str] = {}
+    items: list[dict[str, Any]] = []
     pending = {m["id"]: m for m in milestones}
     with ThreadPoolExecutor(max(1, len(milestones))) as ex:
         while pending or running:
@@ -514,12 +516,23 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
                 child = fut.result()
                 mid = running.pop(fut)
                 finished[mid] = child.status
+                items += child_items(mid, child)
                 if child.status != "done" and child.reason:
                     why[mid] = child.reason
     done = [k for k, v in finished.items() if v == "done"]
     status = "done" if len(done) == len(milestones) else "partial" if done else "none"
     lines = [f"{m} {finished[m]}: {r}" for m, r in why.items()]
-    return Result(output={"runs": finished}, outcome=status, log="\n".join([*lines, str(finished)]))
+    return Result(output={"runs": finished}, outcome=status, log="\n".join([*lines, str(finished)]),
+                  items=items)  # fmt: skip
+
+
+def child_items(key: str, child: RunRecord) -> list[dict[str, Any]]:
+    """A child run's open items, for the parent's record: the run's items are what the owner and
+    the final report read, so an item a milestone or the release opened must not stay inside it."""
+    return [
+        {**{k: v for k, v in i.items() if k != "id"}, "step": f"{key}/{i['step']}"}
+        for i in child.items
+    ]
 
 
 NATIVE: dict[str, Callable[[StepCall, NativeEnv], Result]] = {

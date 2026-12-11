@@ -311,6 +311,20 @@ def test_an_architecture_fix_that_changes_nothing_goes_on_to_the_score() -> None
     assert rec.status == "done" and path[at + 1] == "score"  # no suites: nothing was committed
 
 
+def test_a_standards_fix_after_an_architecture_fix_is_still_reviewed() -> None:  # defect 65
+    major = {"severity": "major", "file": "a.ts", "line": 8, "message": "CQ-11"}
+    found = {"outcome": "findings", "output": {"findings": [major], "report": "r"}}
+    out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 3, "gate": ["passed"] * 3,
+           "final-verify": ["passed"] * 3, "standards": ["clean", found, "clean"],
+           "architecture-check": [ARCH, "current"], "fix-architecture": ["done"],
+           "fix-standards": ["done"]}  # fmt: skip
+    rec, path = run("release", out)
+    assert rec.status == "done", rec.reason
+    assert path.count("standards") == 3 and "standards(exhausted)" not in path
+    assert path.index("score") > len(path) - 1 - path[::-1].index("standards")
+    assert rec.items == []
+
+
 def test_a_standards_fix_still_reaches_the_architecture_check() -> None:  # D12
     out = {
         **SHIPPED_OK,

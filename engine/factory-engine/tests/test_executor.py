@@ -12,7 +12,7 @@ from factory_engine.fakes import ScriptedPorts
 from factory_engine.loader import load_flow
 from factory_engine.ports import Result, StepCall
 from factory_engine.record import RunRecord
-from factory_engine.schema import RunSpec, StepDef
+from factory_engine.schema import RunSpec, SchemaError, StepDef
 from factory_engine.store import MemoryStore
 from tests.conftest import M1, flow_of
 
@@ -465,3 +465,66 @@ def test_open_item_on_exhaustion_keeps_the_last_reviews_blocking_findings() -> N
     kept = [i for i in rec.items if "finding" in i]
     assert rec.status == "done" and [i["finding"]["file"] for i in kept] == ["a.py"]
     assert kept[0]["reason"] == "major a.py:3 bad"
+
+
+def _review_flow(count: str | None) -> tuple[Any, dict[str, StepDef]]:
+    review = {"id": "review", "uses": "review", "agent": "verifier", "maxVisits": 2,
+              "onExhausted": "open-item", "next": {"clean": "other", "findings": "fix"}}  # fmt: skip
+    if count:
+        review["countVisits"] = count
+    return custom(
+        {
+            "review": {"outcomes": ["clean", "findings"], "run": ("prompt", "r.md")},
+            "other": {"outcomes": ["current", "stale"]},
+            "fix": {"outcomes": ["done"]},
+        },
+        [
+            review,
+            {"id": "other", "uses": "other", "next": {"current": "done", "stale": "fix"}},
+            {"id": "fix", "uses": "fix", "next": {"done": "review"}},
+        ],
+    )
+
+
+def test_a_clean_review_of_an_earlier_candidate_spends_no_rejection_budget() -> None:  # 65
+    major = {"severity": "major", "file": "a.py", "line": 8, "message": "blank line"}
+    clean = {"outcome": "clean", "output": {"findings": []}}
+    bad = {"outcome": "findings", "output": {"findings": [major]}}
+    # r6: clean, then another step's fix, then findings, then the fix that must be reviewed
+    script = {"review": [clean, bad, clean], "other": ["stale", "current"], "fix": ["done"] * 2}
+    flow, defs = _review_flow("rejected")
+    rec, path = walk(flow, defs, ScriptedPorts(script).ports)
+    assert rec.status == "done" and path.count("review") == 3 and rec.items == []
+    assert rec.rejections == {"review": 1}
+    flow, defs = _review_flow(None)  # the old count exhausts before the fix is reviewed
+    rec, path = walk(flow, defs, ScriptedPorts(script).ports)
+    assert "review(exhausted)" in path
+
+
+def test_exhausting_on_a_rejection_keeps_its_findings_and_says_the_fix_went_unreviewed() -> None:
+    major = {"severity": "major", "file": "a.py", "line": 8, "message": "blank line"}
+    bad = {"outcome": "findings", "output": {"findings": [major]}}
+    flow, defs = _review_flow("rejected")
+    ports = ScriptedPorts({"review": [bad, bad], "other": ["current"], "fix": ["done"] * 2})
+    rec, path = walk(flow, defs, ports.ports)
+    assert rec.status == "done" and path.count("review") == 2 and "review(exhausted)" in path
+    reasons = [i["reason"] for i in rec.items]
+    assert reasons[0] == "major a.py:8 blank line"
+    assert "never reviewed" in reasons[1] and "`findings`" in reasons[1]
+
+
+def test_count_visits_takes_only_all_or_rejected() -> None:
+    with pytest.raises(SchemaError):
+        _review_flow("clean")
+
+
+def test_an_item_a_resumed_sub_flow_reports_again_is_kept_once() -> None:
+    flow, defs = custom(
+        {"sub": {"outcomes": ["done", "again"]}},
+        [{"id": "sub", "uses": "sub", "next": {"done": "done", "again": "sub"}}],
+    )
+    it = {"id": "item-9", "step": "release/standards", "reason": "major a.ts:8 CQ-11"}
+    ports = ScriptedPorts({"sub": [{"outcome": "again", "items": [it]},
+                                   {"outcome": "done", "items": [it]}]})  # fmt: skip
+    rec, _ = walk(flow, defs, ports.ports)
+    assert rec.items == [{"id": "item-1", "step": "release/standards", "reason": it["reason"]}]
