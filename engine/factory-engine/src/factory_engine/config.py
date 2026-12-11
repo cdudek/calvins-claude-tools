@@ -1,5 +1,5 @@
-"""`.factory/factory.yaml`: only the `roles:` map is read here. Other keys (the tracker, M3) are
-somebody else's and are never rejected."""
+"""`.factory/factory.yaml`: the `roles:` map is read here and the `tests:` map is checked (1.x
+task-step.py reads it). Other keys (the tracker, M3) are somebody else's and are never rejected."""
 
 from __future__ import annotations
 
@@ -65,11 +65,28 @@ def parse_roles(doc: Any) -> dict[str, Role]:
     return roles
 
 
+_TESTS_KEYS = {"namesRequirement"}  # opt-in: every new test's title names its requirement id
+
+
+def check_tests(doc: Any) -> None:
+    raw = doc.get("tests") if isinstance(doc, dict) else None
+    if raw is None:
+        return
+    if not isinstance(raw, dict):
+        raise SchemaError("`tests` must be a mapping, e.g. `tests: {namesRequirement: true}`")
+    if unknown := set(raw) - _TESTS_KEYS:
+        raise SchemaError(f"`tests` has unknown key(s) {sorted(unknown)}")
+    if not isinstance(raw.get("namesRequirement", False), bool):
+        raise SchemaError("`tests.namesRequirement` must be true or false")
+
+
 def load_roles(repo: Path) -> dict[str, Role]:
     path = repo / ".factory" / "factory.yaml"
     if not path.is_file():
         return {}
     try:
-        return parse_roles(yaml.safe_load(path.read_text()))
+        doc = yaml.safe_load(path.read_text())
+        check_tests(doc)
+        return parse_roles(doc)
     except yaml.YAMLError as e:
         raise SchemaError(f"{path}: invalid YAML: {e}") from e

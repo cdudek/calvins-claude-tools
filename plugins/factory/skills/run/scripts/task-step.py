@@ -2178,19 +2178,27 @@ def proved_by(c):
     return found
 
 
+def names_requirement(c):
+    """The repo opted in to test titles naming their requirement id (`tests: {namesRequirement: true}` in `.factory/factory.yaml`). Off by default: a blueprint rule, not every repo's.
+    shortcut: the flow form and a block `tests:` with `namesRequirement: true` indented under it are read; read the YAML when a repo writes it another way"""
+    y = c.repo / ".factory" / "factory.yaml"
+    text = y.read_text() if y.is_file() else ""
+    return bool(re.search(r"^tests:[ \t]*(?:\{[^}]*\bnamesRequirement:\s*true\b|(?:#.*)?\n(?:[ \t]+.*\n|[ \t]*\n)*?[ \t]+namesRequirement:[ \t]*true\b)", text, re.M))
+
+
 def req_marks(c, task):
     """START's line per requirement the task covers: proved by a check (no test: a test reading the config as text proves nothing, TEST-2) or a test to name after it.
     A gap or repair round covers its milestone's requirements."""
     covers = task_covers(c, task) or (milestone(c).get("covers", []) if re.search(r"-(?:gap|repair)\d*$", task) else [])
-    proved = proved_by(c) if covers else {}
-    return [f"REQ {r} proved by the check `{proved[r]}`: write no test for it" if r in proved else f"REQ {r} needs a test named {r}" for r in covers]
+    proved, named = (proved_by(c), names_requirement(c)) if covers else ({}, False)
+    return [f"REQ {r} proved by the check `{proved[r]}`: write no test for it" if r in proved else f"REQ {r} needs a test" + (f" named {r}" if named else "") for r in covers]
 
 
 def unnamed_reqs(c, wt, task):
-    """The requirement ids the plan task covers that no test title in the task's new test files names (the test name carries the rule id).
+    """The requirement ids the plan task covers that no test title in the task's new test files names (the test name carries the rule id), in a repo that opted in (names_requirement).
     Not judged: an id a `.factory/factory.yaml` check `proves`, and a task that added no test file or none with a title this parser knows (another runner).
     An existing test file the task may grow (allowTestEdits, a trigger's `edits`) keeps its old titles, so only added files count."""
-    covers = task_covers(c, task)
+    covers = task_covers(c, task) if names_requirement(c) else []
     base = out(wt, "merge-base", "HEAD", f"refs/heads/{c.branch}") if covers else None
     tests = [f for f in (out(wt, "diff", "--name-only", "--diff-filter=A", f"{base}...HEAD") or "").splitlines() if TEST_FILE.search(f) and (wt / f).is_file()] if base else []
     titles = [m[2] if m[3] is None else m[3].replace("_", "-") for f in tests for m in TITLE.finditer((wt / f).read_text(errors="replace"))]

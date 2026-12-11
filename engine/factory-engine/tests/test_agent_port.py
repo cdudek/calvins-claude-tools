@@ -322,3 +322,19 @@ def test_a_fix_visit_owns_what_its_brief_lists() -> None:
 
     assert _owned({"task": "M2-gap1", "owned": ["next.config.ts"]}) == ["next.config.ts"]
     assert _owned({"task": {"id": "T1", "files": ["a.ts"]}, "owned": ["b.ts"]}) == ["a.ts"]
+
+
+def test_factory_yaml_tests_key_is_checked_where_the_file_is_loaded(tmp_path: Path) -> None:
+    from factory_engine.config import load_roles
+    from factory_engine.schema import SchemaError
+
+    f = tmp_path / ".factory" / "factory.yaml"
+    f.parent.mkdir()
+    for ok in ("", "tests: {namesRequirement: true}\n", "tests:\n  namesRequirement: false\n"):
+        f.write_text(ok + "roles: {builder: {model: sonnet}}\n")
+        assert load_roles(tmp_path)["builder"].model == "sonnet"
+    for bad, why in (("tests: true", "must be a mapping"), ("tests: {names: true}", "unknown key"),
+                     ("tests: {namesRequirement: yes please}", "true or false")):  # fmt: skip
+        f.write_text(bad + "\n")
+        with pytest.raises(SchemaError, match=why):
+            load_roles(tmp_path)
