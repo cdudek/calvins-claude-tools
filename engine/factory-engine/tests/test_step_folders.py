@@ -1,0 +1,91 @@
+"""The step folders: D4's layout, the frozen code digest (A1-8), and the shims run for real."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import pytest
+
+from factory_engine.agents.scripts import CommandPort
+from factory_engine.context import RunContext
+from factory_engine.loader import SHIPPED, load_stepdefs
+from factory_engine.ports import StepCall
+from factory_engine.stepkit.native import NATIVE
+
+STEPS = SHIPPED / "steps"
+DEFS = load_stepdefs(STEPS)
+# the 17 steps of the plan, plus what the flows need beside them
+REQUIRED = {
+    "build-tasks", "builder-fix", "gate-suites", "security-review", "gate-receipt", "verifier",
+    "ux-verifier", "ship-policy", "integrate", "refresh-from-tip", "delta-apply", "hardener",
+    "standards-review", "run-scorer", "final-verify", "release-pr", "preflight",
+}  # fmt: skip
+
+
+def test_every_step_of_the_plan_is_a_folder_with_a_step_yaml() -> None:
+    assert REQUIRED <= {p.parent.name for p in STEPS.glob("*/step.yaml")}
+    assert not list(STEPS.glob("*.yaml"))  # no flat stubs left in the shipped steps
+
+
+@pytest.mark.parametrize("name", sorted(REQUIRED | {"drop-failed", "smoke"}))
+def test_a_step_has_its_prompt_or_script_and_an_eval(name: str) -> None:
+    sd = DEFS[name]
+    assert sd.eval and (STEPS / sd.eval).is_file(), name
+    assert sd.run is not None and sd.outcomes
+    if sd.run.kind in ("prompt", "script"):
+        assert (STEPS / sd.run.target).resolve().is_file(), (name, sd.run.target)
+    if sd.run.kind == "native":
+        assert sd.run.target in NATIVE
+    if sd.prepare:
+        assert (STEPS / sd.prepare).is_file()
+    assert sd.code_digest
+
+
+def test_agent_steps_carry_a_typed_output_schema() -> None:
+    for name in ("verifier", "final-verify", "ux-verifier", "hardener", "standards-review",
+                 "run-scorer"):  # fmt: skip
+        assert DEFS[name].output and DEFS[name].output["required"], name  # type: ignore[index]
+
+
+def test_prompts_ask_for_the_result_envelope_and_carry_no_private_names() -> None:
+    for p in STEPS.glob("*/prompt.md"):
+        text = p.read_text()
+        assert "<result>" in text or "`<result>" in text, p
+        assert "/Users/" not in text
+
+
+def test_mandatory_steps_are_marked() -> None:
+    for name in ("gate-suites", "gate-receipt", "security-review", "verifier", "integrate",
+                 "release-pr", "final-verify"):  # fmt: skip
+        assert DEFS[name].mandatory, name
+
+
+def test_a_changed_step_file_changes_the_frozen_digest(tmp_path: Path) -> None:
+    copy = tmp_path / "steps"
+    shutil.copytree(STEPS, copy, ignore=shutil.ignore_patterns("__pycache__"))
+    before = load_stepdefs(copy)["gate-suites"].code_digest
+    (copy / "gate-suites" / "run.py").write_text("# tampered\n")
+    assert load_stepdefs(copy)["gate-suites"].code_digest != before
+
+
+def _port(tmp: Path) -> CommandPort:
+    ctx = RunContext(repo=tmp, run_id="r", step_dirs=(STEPS,))
+    return CommandPort(ctx, "script")
+
+
+def test_a_script_shim_runs_in_a_child_with_a_scrubbed_environment(tmp_path: Path) -> None:
+    port = _port(tmp_path)
+    res = port.run(StepCall("ping", "run", DEFS["smoke"].run.target, 1, 1, {}))  # type: ignore[union-attr]
+    assert res.output == {"status": "ok"}
+    ev = port.run(StepCall("ping", "eval", DEFS["smoke"].eval, 1, 1, {}, output=res.output))  # type: ignore[arg-type]
+    assert ev.outcome == "ok"
+
+
+def test_the_ship_policy_shim_decides_from_its_inputs(tmp_path: Path) -> None:
+    port = _port(tmp_path)
+    ins = {"shipping": {"hold": True}, "milestone": {"id": "M1"}, "milestones": []}
+    sd = DEFS["ship-policy"]
+    res = port.run(StepCall("ship", "run", sd.run.target, 1, 1, ins))  # type: ignore[union-attr]
+    ev = port.run(StepCall("ship", "eval", sd.eval or "", 1, 1, ins, output=res.output))
+    assert ev.outcome == "hold"

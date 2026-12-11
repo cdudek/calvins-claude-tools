@@ -63,4 +63,5 @@ class ScriptedPorts:
             tokens=e.get("tokens"),
             cost=e.get("cost"),
             pending=PendingJob(pending["id"], float(pending["deadline"])) if pending else None,
+            items=list(e.get("items", [])),
         )

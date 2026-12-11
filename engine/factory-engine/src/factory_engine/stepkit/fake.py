@@ -15,7 +15,7 @@ class FakeLegacy:
 
     def __init__(
         self,
-        replies: dict[str, LegacyResult | list[LegacyResult]] | None = None,
+        replies: dict[str, Any] | None = None,
         recs: list[dict[str, Any]] | None = None,
         code: str = "c0de",
         holdout: str | None = None,
@@ -31,6 +31,8 @@ class FakeLegacy:
     ) -> LegacyResult:
         self.calls.append((cmd, args, milestone, cwd))
         reply = self.replies.get(cmd)
+        if callable(reply):
+            return reply(*args)  # type: ignore[no-any-return]
         if isinstance(reply, list):
             reply = reply.pop(0) if len(reply) > 1 else reply[0]
         return reply or LegacyResult(0, f"{cmd.upper()} OK")

@@ -1,0 +1,411 @@
+"""Step evals and runs over fixtures: no model calls, no network, the 1.x port is a fake."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from factory_engine.legacy import LegacyResult
+from factory_engine.stepkit import delta, gate, publish, receipts, report, review, simple, verify
+from factory_engine.stepkit.fake import FakeLegacy, FakeShell
+from factory_engine.stepkit.kit import Kit
+
+SHA = "a" * 40
+M1: dict[str, Any] = {
+    "id": "M1",
+    "covers": ["req-1", "req-2"],
+    "tasks": [
+        {"id": "T1", "covers": ["req-1"], "files": ["a.py"]},
+        {"id": "T2", "covers": ["req-2"], "files": ["b.py"], "needs": ["T1"]},
+    ],
+}
+LEGACY = {"planPath": "changes/x/plan.md", "approved": "b" * 40, "scripts": "/none", "slug": "x"}
+
+
+def kit(legacy: FakeLegacy, shell: FakeShell | None = None, tmp: Path | None = None) -> Kit:
+    return Kit(legacy=legacy, cwd=tmp or Path("."), shell=shell or FakeShell(), now=lambda: 1000.0)
+
+
+def doc(output: dict[str, Any] | None = None, **inputs: Any) -> dict[str, Any]:
+    return {"inputs": {"legacy": LEGACY, "milestone": M1, **inputs}, "output": output}
+
+
+def accepted(ms: str, t: str) -> dict[str, Any]:
+    return {"t": "accepted", "M": ms, "T": t}
+
+
+# ---- gate-suites and gate-receipt (A1-1, A1-10) ----
+
+
+def test_suites_pending_records_a_job_with_a_deadline() -> None:
+    leg = FakeLegacy({"gate": LegacyResult(3, "GATE PENDING 1 suite run(s) still going")})
+    out = gate.suites_run(doc(), kit(leg))
+    assert out["pending"]["deadline"] == 1000.0 + gate.JOB_WINDOW
+    assert out["pending"]["id"].startswith("gate-M1-")
+    assert gate.suites_eval(doc(out["output"]), kit(leg)) == {"outcome": "pending"}
+
+
+def test_suites_fail_names_the_part_and_security_alone_is_not_a_suite_failure() -> None:
+    bad = LegacyResult(
+        1, "GATE integrity OK\nGATE tests FAIL unit\nGATE security FAIL needs review"
+    )
+    out = gate.suites_run(doc(), kit(FakeLegacy({"gate": bad})))["output"]
+    assert out["failed"] == ["tests", "security"]
+    assert gate.suites_eval({"output": out}, kit(FakeLegacy()))["outcome"] == "failed"
+    only_sec = LegacyResult(1, "GATE integrity OK\nGATE security FAIL needs review")
+    m = {**M1, "risky": True}
+    out = gate.suites_run(doc(milestone=m), kit(FakeLegacy({"gate": only_sec})))["output"]
+    assert gate.suites_eval({"output": out}, kit(FakeLegacy()))["outcome"] == "passed"
+    plain = gate.suites_run(doc(), kit(FakeLegacy({"gate": only_sec})))["output"]
+    assert gate.suites_eval({"output": plain}, kit(FakeLegacy()))["outcome"] == "failed"
+
+
+def test_receipt_needs_suites_and_security_on_the_candidate_sha() -> None:
+    risky = {**M1, "risky": True}
+    suites = {"sha": "c0de", "code": 0, "pending": False}
+    sec = {"t": "verify", "req": "security", "codeSha": "c0de", "result": "PASS"}
+    leg = FakeLegacy(recs=[sec])
+    k = kit(leg)
+    out = gate.receipt_run(doc(milestone=risky, suites=suites), k)["output"]
+    assert out["code"] == 0 and leg.cmds() == ["gate"]
+    assert gate.receipt_eval({"output": out}, k) == {"outcome": "passed"}
+    stale = FakeLegacy(recs=[{**sec, "codeSha": "old"}])
+    out = gate.receipt_run(doc(milestone=risky, suites=suites), kit(stale))["output"]
+    assert "no security PASS" in out["problems"][0] and stale.cmds() == []  # never asked the gate
+    assert gate.receipt_eval({"output": out}, k)["outcome"] == "failed"
+    other = gate.receipt_run(doc(suites={**suites, "sha": "zzz"}), kit(FakeLegacy()))["output"]
+    assert "suites evidence" in other["problems"][0]
+
+
+# ---- the typed report (A1-6) ----
+
+
+def request(reqs: tuple[str, ...] = ("req-1", "req-2")) -> dict[str, Any]:
+    leg = FakeLegacy()
+    return {
+        "candidate": SHA,
+        "holdoutDigest": "d1",
+        "requirements": [{"id": r, "inputHash": leg.req_hash(r, ["M1"])} for r in reqs],
+    }
+
+
+def good_report(exp: dict[str, Any], **row: Any) -> dict[str, Any]:
+    rows = [
+        {"id": r["id"], "result": "PASS", "inputHash": r["inputHash"], "candidate": SHA, **row}
+        for r in exp["requirements"]
+    ]
+    return {"verdict": "PASS", "testedRevision": SHA, "holdoutDigest": "d1", "requirements": rows}
+
+
+def test_a_complete_report_passes() -> None:
+    exp = request()
+    chk = report.check(good_report(exp), exp)
+    assert chk.ok and report.outcome_of(chk.rows) == "passed"
+
+
+@pytest.mark.parametrize(
+    ("mutate", "problem"),
+    [
+        (lambda r: r.update(testedRevision="f" * 40), "testedRevision"),
+        (lambda r: r.update(holdoutDigest="other"), "holdoutDigest"),
+        (lambda r: r["requirements"].pop(), "req-2 is missing"),
+        (lambda r: r["requirements"][0].update(inputHash="stale"), "input hash"),
+        (lambda r: r["requirements"][0].update(candidate="f" * 40), "candidate SHA"),
+        (lambda r: r["requirements"][0].update(result="MAYBE"), "result 'MAYBE'"),
+    ],
+)
+def test_report_problems_fail_the_report(mutate: Any, problem: str) -> None:
+    exp = request()
+    rep = good_report(exp)
+    mutate(rep)
+    chk = report.check(rep, exp)
+    assert not chk.ok and any(problem in p for p in chk.problems), chk.problems
+
+
+def test_report_outcomes() -> None:
+    exp = request()
+    rep = good_report(exp)
+    rep["requirements"][0].update(result="FAIL", label="gap")
+    assert report.outcome_of(report.check(rep, exp).rows) == "gap"
+    rep["requirements"][1].update(result="FAIL")  # no label: a bug, and a bug wins
+    assert report.outcome_of(report.check(rep, exp).rows) == "bug"
+    rep = good_report(exp)
+    rep["requirements"][1].update(result="UNVERIFIED")
+    assert report.outcome_of(report.check(rep, exp).rows) == "unverified"
+
+
+def test_verifier_prepare_asks_for_kept_requirements_only(tmp_path: Path) -> None:
+    recs = [accepted("M1", "T1"), {"t": "dropped", "M": "M1", "T": "T2"}]
+    leg = FakeLegacy(recs=recs, holdout="d1")
+    shell = FakeShell({"git rev-parse": (0, SHA + "\n")})
+    ins = verify.prepare(doc(milestones=[M1]), kit(leg, shell, tmp_path))["output"]["inputs"]
+    exp = ins["expected"]
+    assert exp["candidate"] == SHA and exp["holdoutDigest"] == "d1"
+    assert [r["id"] for r in exp["requirements"]] == ["req-1"]  # req-2 had all its work dropped
+
+
+def test_verifier_eval_records_the_evidence_in_the_1x_ledger(tmp_path: Path) -> None:
+    exp = request()
+    leg = FakeLegacy(code="c0de")
+    k = kit(leg, tmp=tmp_path)
+    ok = verify.evaluate(doc(good_report(exp), expected=exp), k)
+    assert ok["outcome"] == "passed"
+    cmd, args, ms, _ = leg.calls[-1]
+    assert cmd == "verify" and args[0] == "--report" and ms == "M1"
+    text = (tmp_path / args[1]).read_text()
+    assert f"Tested revision: {SHA}" in text and "Holdout digest: d1" in text
+    assert "req-1 |" in text and "VERDICT: PASS" in text
+
+
+def test_verifier_eval_retries_a_bad_report_and_records_nothing(tmp_path: Path) -> None:
+    exp = request()
+    rep = good_report(exp)
+    rep["requirements"].pop()
+    leg = FakeLegacy()
+    res = verify.evaluate(doc(rep, expected=exp), kit(leg, tmp=tmp_path))
+    assert res["outcome"] == "unverified" and res["retry"] is True and leg.calls == []
+
+
+def test_verifier_eval_rejects_a_pass_the_ledger_refuses(tmp_path: Path) -> None:
+    exp = request()
+    leg = FakeLegacy({"verify": LegacyResult(1, "VERIFY FAIL digest")})
+    res = verify.evaluate(doc(good_report(exp), expected=exp), kit(leg, tmp=tmp_path))
+    assert res["outcome"] == "unverified"
+
+
+# ---- mandatory receipts (A1-8): integrate and release-pr refuse on their own ----
+
+
+def full_ledger(code: str = "c0de", digest: str | None = "d1") -> list[dict[str, Any]]:
+    rows = [{"t": "verify", "req": r, "codeSha": code, "result": "PASS", "digest": digest, "M": "M1"}
+            for r in ("req-1", "req-2")]  # fmt: skip
+    return [accepted("M1", "T1"), accepted("M1", "T2"), {"t": "gate", "M": "M1", "codeSha": code},
+            *rows]  # fmt: skip
+
+
+def test_integrate_refuses_each_missing_receipt() -> None:
+    risky = {**M1, "risky": True}
+    cases = {
+        "gate": [r for r in full_ledger() if r["t"] != "gate"],
+        "verify": [r for r in full_ledger() if r.get("req") != "req-2"],
+        "integrity": [r for r in full_ledger() if r.get("T") != "T2"],
+        "security": full_ledger(),  # risky and no security PASS
+    }
+    for name, recs in cases.items():
+        leg = FakeLegacy(recs=recs, holdout="d1")
+        m = risky if name == "security" else M1
+        out = publish.integrate_run(doc(milestone=m), kit(leg))["output"]
+        assert out["status"] == "refused", name
+        assert any(x.startswith(name) for x in out["missing"]), (name, out)
+        assert "integrate" not in leg.cmds()  # whatever the flow says, nothing ran
+
+
+def test_integrate_goes_ahead_with_every_receipt_and_reports_a_moved_tip() -> None:
+    risky = {**M1, "risky": True}
+    sec = {"t": "verify", "req": "security", "codeSha": "c0de", "result": "PASS"}
+    leg = FakeLegacy(recs=[*full_ledger(), sec], holdout="d1")
+    assert publish.integrate_run(doc(milestone=risky), kit(leg))["output"]["status"] == "merged"
+    moved = LegacyResult(
+        1, "INTEGRATE FAIL the local integration tip moved to abc since M1 was cut"
+    )
+    leg = FakeLegacy({"integrate": moved}, recs=full_ledger(), holdout="d1")
+    out = publish.integrate_run(doc(), kit(leg))["output"]
+    assert out["status"] == "moved"
+    assert publish.integrate_eval({"output": out}, kit(leg)) == {"outcome": "moved", "log": ""}
+
+
+def test_a_requirement_whose_work_was_dropped_is_excused() -> None:
+    recs = [r for r in full_ledger() if r.get("req") != "req-2"]
+    recs = [x for x in recs if x.get("T") != "T2"] + [{"t": "dropped", "M": "M1", "T": "T2"}]
+    assert receipts.milestone_missing(recs, M1, "c0de", "d1") == []
+
+
+SHIP = {"integration": "integ", "spend": "release-pr", "base": "main"}
+
+
+def release_doc(**extra: Any) -> dict[str, Any]:
+    ins = {"shipping": SHIP, "milestones": [M1], "requirements": ["req-1", "req-2"], **extra}
+    return doc(**ins)
+
+
+def test_release_pr_checks_hold_and_spend_before_any_push() -> None:
+    for ship, why in (
+        ({**SHIP, "hold": True}, "holds"),
+        ({**SHIP, "spend": "none"}, "paid CI"),
+    ):
+        leg, sh = FakeLegacy(recs=full_ledger()), FakeShell()
+        out = publish.release_pr_run(release_doc(shipping=ship), kit(leg, sh))["output"]
+        assert out["status"] == "held" and why in out["why"]
+        assert sh.calls == []  # no push, no gh
+
+
+def test_release_pr_refuses_without_receipts_before_pushing() -> None:
+    sh = FakeShell()
+    leg = FakeLegacy(recs=[], holdout="d1")
+    out = publish.release_pr_run(release_doc(), kit(leg, sh))["output"]
+    assert out["status"] == "refused" and any(m.startswith("gate") for m in out["missing"])
+    assert sh.calls == []
+
+
+def full_release_ledger() -> list[dict[str, Any]]:
+    return [*full_ledger(), {"t": "merged", "kind": "milestone", "M": "M1"}]
+
+
+def test_release_pr_pushes_opens_the_pr_and_hands_off() -> None:
+    sh = FakeShell(
+        {
+            "git rev-parse": (0, SHA),
+            "gh pr": (1, "no pull requests found"),
+        }
+    )
+    leg = FakeLegacy({"release-merge": LegacyResult(0, "RELEASE OK\nHANDOFF http://x/pull/7")},
+                     recs=full_release_ledger(), holdout="d1")  # fmt: skip
+    sh.replies["gh pr"] = (0, "https://example.test/o/r/pull/7")
+    out = publish.release_pr_run(release_doc(), kit(leg, sh))
+    assert out["output"]["status"] == "handoff"
+    assert any(c[:2] == ["git", "push"] for c in sh.calls)
+    pushed = next(c for c in sh.calls if c[:2] == ["git", "push"])
+    assert pushed[3] == "refs/factory/x/integration:refs/heads/release/x"
+
+
+def test_release_pr_waits_on_pending_ci_with_a_job() -> None:
+    sh = FakeShell({"git rev-parse": (0, SHA), "gh pr": (0, "12")})
+    leg = FakeLegacy({"release-merge": LegacyResult(1, "RELEASE FAIL 2 check(s) still pending")},
+                     recs=full_release_ledger(), holdout="d1")  # fmt: skip
+    out = publish.release_pr_run(release_doc(), kit(leg, sh))
+    assert out["output"]["status"] == "waiting" and out["pending"]["id"] == "ci-12"
+    red = FakeLegacy({"release-merge": LegacyResult(1, "RELEASE FAIL required check lint failing")},
+                     recs=full_release_ledger(), holdout="d1")  # fmt: skip
+    assert publish.release_pr_run(release_doc(), kit(red, sh))["output"]["status"] == "ci-red"
+
+
+# ---- the small steps ----
+
+
+@pytest.mark.parametrize(
+    ("ship", "ms", "route"),
+    [
+        ({"hold": True, "integration": "i"}, "M1", "hold"),
+        ({"integration": "i"}, "M1", "integrate"),
+        ({"spend": "release-pr"}, "M2", "local"),  # the last milestone: the release flow ships it
+        ({"spend": "release-pr"}, "M1", "handoff"),
+        ({"spend": "none"}, "M1", "local"),
+    ],
+)
+def test_ship_policy_routes_before_any_push(ship: dict[str, Any], ms: str, route: str) -> None:
+    ins = {"shipping": ship, "milestones": [{"id": "M1"}, {"id": "M2"}]}
+    out = simple.ship_policy_run(doc(milestone={"id": ms}, **ins), kit(FakeLegacy()))
+    assert simple.ship_policy_eval(doc(out["output"]), kit(FakeLegacy()))["outcome"] == route
+
+
+def test_refresh_is_update_then_target_and_a_conflict_is_an_outcome() -> None:
+    leg = FakeLegacy()
+    out = simple.refresh_run(doc(), kit(leg))["output"]
+    assert out["status"] == "clean" and leg.cmds() == ["update", "target"]
+    bad = FakeLegacy({"update": LegacyResult(1, "UPDATE FAIL conflicts")})
+    out = simple.refresh_run(doc(), kit(bad))["output"]
+    assert out["status"] == "conflict" and bad.cmds() == ["update"]
+
+
+def test_drop_failed_reverts_the_failing_requirements_tasks_and_records_the_item() -> None:
+    recs = [accepted("M1", "T1"), accepted("M1", "T2"),
+            {"t": "verify", "req": "req-1", "result": "FAIL", "M": "M1"}]  # fmt: skip
+    leg = FakeLegacy(recs=recs)
+    res = simple.drop_run(doc(), kit(leg))
+    assert [c[1] for c in leg.calls] == [("T1",)]
+    assert res["items"][0]["req"] == "req-1" and "reason" in res["items"][0]
+    nothing = simple.drop_run(doc(), kit(FakeLegacy(recs=[accepted("M1", "T1")])))
+    assert nothing["output"]["status"] == "none"
+
+
+def test_ux_security_hardener_standards_and_scorer_evals(tmp_path: Path) -> None:
+    k = kit(FakeLegacy(), tmp=tmp_path)
+    assert review.ux_eval(doc({"verdict": "PASS", "checks": []}), k)["outcome"] == "passed"
+    bad = {"verdict": "FAIL", "checks": [{"check": "a11y", "verdict": "FAIL"}]}
+    assert review.ux_eval(doc(bad), k)["outcome"] == "findings"
+
+    both = {"sha": SHA, "reviews": [{"reviewer": r, "verdict": "PASS", "sha": SHA} for r in "ab"]}
+    leg = FakeLegacy()
+    assert review.security_eval(doc(both), kit(leg))["outcome"] == "passed"
+    assert leg.calls[0][:2] == ("review", ("PASS", "-"))
+    split = {**both, "reviews": [both["reviews"][0], {**both["reviews"][1], "sha": "other"}]}
+    res = review.security_eval(doc(split), kit(FakeLegacy()))
+    assert res["outcome"] == "findings" and res["retry"] is True  # not the same SHA: ask again
+    fail = {**both, "reviews": [both["reviews"][0], {"verdict": "FAIL", "sha": SHA, "rule": "xss"}]}
+    leg = FakeLegacy()
+    assert review.security_eval(doc(fail), kit(leg))["outcome"] == "findings"
+    assert leg.calls[0][1] == ("FAIL", "xss")
+
+    leg = FakeLegacy()
+    assert (
+        review.hardener_eval(doc({"ran": True, "survivors": 3}), kit(leg))["outcome"] == "survivors"
+    )
+    leg = FakeLegacy(recs=[{"t": "hardener", "M": "M1", "result": "ran"}])
+    assert review.hardener_eval(doc({"ran": True, "survivors": 3}), kit(leg))["outcome"] == "clean"
+    skipped = review.hardener_eval(doc({"ran": False, "why": "no tool"}), kit(FakeLegacy()))
+    assert skipped["outcome"] == "clean"
+
+    shell = FakeShell({"git rev-parse": (0, SHA)})
+    std = {"findings": [{"severity": "important"}], "report": "# r"}
+    out = review.standards_eval(doc(std), kit(FakeLegacy(), shell, tmp_path))
+    assert out["outcome"] == "findings"
+    assert (tmp_path / "changes/x/evidence/M1" / "standards-c0de.md").read_text() == "# r\n"
+    nit = {"findings": [{"severity": "nit"}], "report": "r"}
+    assert review.standards_eval(doc(nit), kit(FakeLegacy(), shell, tmp_path))["outcome"] == "clean"
+
+    leg = FakeLegacy()
+    hit = {"scores": [{"scorer": "scope-creep", "evidence": "e", "where": "w"}]}
+    assert review.scorer_eval(doc(hit), kit(leg, tmp=tmp_path))["outcome"] == "scored"
+    assert "SCORE scope-creep" in (tmp_path / "changes/x/evidence/M1/scores.md").read_text()
+    assert leg.cmds() == ["score"]
+
+
+# ---- delta-apply (A1-6), on a real throwaway repo and the kept spec-patch.py ----
+
+SCRIPTS = Path(__file__).resolve().parents[3] / "plugins/factory/skills/run/scripts"
+
+
+def _git(cwd: Path, *args: str) -> str:
+    import subprocess
+
+    p = subprocess.run(
+        ["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        capture_output=True, text=True, check=True,
+    )  # fmt: skip
+    return p.stdout.strip()
+
+
+@pytest.mark.skipif(not (SCRIPTS / "spec-patch.py").is_file(), reason="1.x scripts not present")
+def test_delta_apply_needs_fresh_full_coverage_then_patches_specs(tmp_path: Path) -> None:
+    from factory_engine.stepkit.kit import RealShell
+
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "specs").mkdir()
+    (tmp_path / "specs/a.md").write_text("- req-9: old text\n")
+    delta_md = (
+        "## specs/a.md\n### ADDED Requirements\n- req-1: When a, the system shall b\n"
+        "### MODIFIED Requirements\n- req-9: (was) old text (now) new text\n"
+    )
+    (tmp_path / "changes/x").mkdir(parents=True)
+    (tmp_path / "changes/x/delta.md").write_text(delta_md)
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "plan")
+    approved = _git(tmp_path, "rev-parse", "HEAD")
+    legacy = {**LEGACY, "approved": approved, "scripts": str(SCRIPTS)}
+    ms = {"id": "M1", "covers": ["req-1"], "tasks": [{"id": "T1", "covers": ["req-1"]}]}
+    ins = {"legacy": legacy, "milestones": [ms], "requirements": ["req-1"]}
+    stale = FakeLegacy(recs=[accepted("M1", "T1")], code="c0de", holdout="d1")
+    k = Kit(legacy=stale, cwd=tmp_path, shell=RealShell())
+    out = delta.run({"inputs": ins}, k)["output"]
+    assert out["status"] == "withheld" and out["undelivered"] == ["req-1"]
+    assert "req-1" not in (tmp_path / "specs/a.md").read_text()
+    fresh = FakeLegacy(recs=[*full_ledger()[:1], *full_ledger()[2:]], code="c0de", holdout="d1")
+    fresh.recs = [accepted("M1", "T1"),
+                  {"t": "verify", "req": "req-1", "codeSha": "c0de", "result": "PASS", "digest": "d1"}]  # fmt: skip
+    out = delta.run({"inputs": ins}, Kit(legacy=fresh, cwd=tmp_path, shell=RealShell()))["output"]
+    assert out["status"] == "applied", out
+    text = (tmp_path / "specs/a.md").read_text()
+    assert "- req-1: When a, the system shall b" in text and "- req-9: new text" in text
+    assert _git(tmp_path, "log", "-1", "--format=%s").startswith("factory: apply the delta")
