@@ -1706,13 +1706,33 @@ def cmd_target(c, resume):
         return say("TARGET", False, f"cannot resolve {ref}", f"FIX create the integration branch on origin ({c.tgt}) or run `integrate` first, then run target again")
     st = c.state()
     st["target"] = sha
-    if c.plan.get("setup") and "milestone" not in st.get("setup", {}):  # the milestone checkout is a worktree like any other: the plan's setup runs here once, or the gate runs against a missing environment
-        if run_setup(c, c.repo, clone_deps(c, c.repo)):
-            st.setdefault("setup", {})["milestone"] = untracked_and_tracked(c.repo)
-        else:  # a setup that is not repeatable (a link that exists) or a checkout that is already set up must not halt the run: say so, try again at the next `target`; the gate stops on a missing environment
-            print(f"TARGET NOTE setup `{c.plan['setup']}` failed in the milestone checkout {c.repo}; the gate reports a missing environment and caches nothing")
+    setup_current(c, st, "TARGET")
     c.save(st)
     return say("TARGET", True, sha)
+
+
+MANIFESTS = {"package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lockb", "uv.lock", "poetry.lock", "pyproject.toml",
+             "requirements.txt", "Gemfile.lock", "go.sum", "Cargo.lock", "composer.lock"}
+
+
+def manifest_fp(repo):
+    """The blob ids of the dependency manifests at HEAD: what the plan's setup installs from."""
+    tree = out(repo, "ls-tree", "-r", "HEAD") or ""
+    return ",".join(sorted(f"{ln.split()[3]}={ln.split()[2]}" for ln in tree.splitlines() if len(ln.split()) >= 4 and Path(ln.split("\t")[-1]).name in MANIFESTS))
+
+
+def setup_current(c, st, step):
+    """Run the plan's setup in the milestone checkout once, and again whenever its dependency manifests changed since (a task added package.json
+    after `target` ran): otherwise the gate runs against a missing environment. Caller saves st."""
+    if not c.plan.get("setup"):
+        return
+    fp, have = manifest_fp(c.repo), st.get("setup", {})
+    if "milestone" in have and have.get("milestone_fp", fp) == fp:
+        return
+    if run_setup(c, c.repo, clone_deps(c, c.repo)):
+        st.setdefault("setup", {}).update(milestone=untracked_and_tracked(c.repo), milestone_fp=fp)
+    else:  # a setup that is not repeatable (a link that exists) or a checkout that is already set up must not halt the run: say so, try again next time; the gate stops on a missing environment
+        print(f"{step} NOTE setup `{c.plan['setup']}` failed in the milestone checkout {c.repo}; the gate reports a missing environment and caches nothing")
 
 
 def cmd_integrate(c):
@@ -2541,6 +2561,8 @@ def cmd_gate(c, poll=False, rnd=False):
     st = c.state()
     if not c.target_ok(st.get("target")):
         return say("GATE", False, "no valid target SHA recorded (it must be on the integration tip and under HEAD): run `target` first", f"FIX {cmdline(c, 'target', c.ms)}")
+    setup_current(c, st, "GATE")
+    c.save(st)
     checked = c.checked(st["target"])
     planned = [t["id"] for t in milestone(c).get("tasks", [])]
     if not checked and not (planned and all(st["tasks"].get(t, {}).get("empty") or ledger.outcome(c.recs(), c.ms, t) == "nochange" for t in planned)):

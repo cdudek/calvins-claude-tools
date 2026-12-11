@@ -155,6 +155,17 @@ def test_setup_comes_from_the_approved_commit_not_the_working_file(tmp_path):
     assert (wt / ".setup-ran").exists() and not (wt / ".pwned").exists()
 
 
+def test_the_gate_reruns_setup_when_a_task_changed_the_dependency_manifests(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    assert ok(repo, sha, "target")[0] == 0 and (repo / ".setup-ran").exists()
+    (repo / ".setup-ran").unlink()
+    ok(repo, sha, "gate")
+    assert not (repo / ".setup-ran").exists()  # nothing changed: the setup is not run again
+    build(repo, "package.json", "{}\n")  # a task merged the app's first manifest
+    ok(repo, sha, "gate")
+    assert (repo / ".setup-ran").exists()
+
+
 def test_bad_arguments_are_refused(tmp_path):
     repo, sha = milestone_repo(tmp_path)
     assert step(repo, "finish", P, "M1", "T1") [0] == 2  # --approved is required
