@@ -133,6 +133,7 @@ if gap:
     # a rule carried into this milestone (`CARRIED <from> -> <M>:`) may be fixed in the files of the milestone it came from, besides mayTouch
     src = re.findall(r"^(?:\d\d:\d\d )?CARRIED (M\d+[a-z]?) -> " + gap + ":", cur, re.M)
     cf = [f for m in mss if m.get("id") in src for t in m.get("tasks", []) for f in t.get("files", [])]
+    cf += [f for t in m0.get("tasks", []) for f in t.get("files", [])]  # the own approved files of the milestone: a repair round fixes its own work
     def ok(f):
         fs = f.split("/")
         return f in cf or f in grants or any(g.endswith("/") and f.startswith(g) for g in cf) or any(static(g) and ((g.endswith("/") and f.startswith(g)) or (not g.endswith("/") and len(g.split("/")) == len(fs)

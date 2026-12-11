@@ -283,7 +283,8 @@ def test_release_pr_pushes_opens_the_pr_and_hands_off() -> None:
     assert out["output"]["status"] == "handoff"
     assert any(c[:2] == ["git", "push"] for c in sh.calls)
     pushed = next(c for c in sh.calls if c[:2] == ["git", "push"])
-    assert pushed[3] == "refs/factory/x/integration:refs/heads/release/x"
+    # the integration branch's name: 1.x release-merge refuses a PR from any other branch
+    assert pushed[3] == "refs/factory/x/integration:refs/heads/integ"
 
 
 def test_release_pr_waits_on_pending_ci_with_a_job() -> None:

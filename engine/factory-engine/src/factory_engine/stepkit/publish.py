@@ -70,7 +70,8 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         )
     if missing:
         return result(output={"status": "refused", "missing": missing}, log="; ".join(missing))
-    branch = ship.get("releaseBranch") or f"release/{leg['slug']}"
+    # 1.x release-merge accepts only the integration branch's PR when the plan has one
+    branch = ship.get("integration") or ship.get("releaseBranch") or f"release/{leg['slug']}"
     base = ship.get("base") or "main"
     rc, sha = kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)
     src = ship.get("integration") and f"refs/factory/{leg['slug']}/integration" or sha.strip()

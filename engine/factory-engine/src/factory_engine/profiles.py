@@ -88,12 +88,13 @@ def build_profile(
     deny_read: list[Path] | tuple[Path, ...] = (),
     edit_only: list[str] | tuple[str, ...] = (),
     owned: list[str] | tuple[str, ...] = (),
+    read_extra: list[Path] | tuple[Path, ...] = (),
 ) -> dict[str, Any]:
     """`edit_only` narrows a builder: it may edit those paths of its worktree and run read-only
     git, nothing else (a deny cannot narrow an allow, so the broad allow is never written)."""
     wt = abs_rule(worktree.resolve())
     builder = role in BUILDER_ROLES
-    allow = [f"Read({wt}/**)"]
+    allow = [f"Read({wt}/**)", *(f"Read({abs_rule(p.resolve())}/**)" for p in read_extra)]
     deny = [*NEVER]
     if builder and edit_only:
         allow += [f"{tool}({wt}/{p})" for p in edit_only for tool in ("Edit", "Write")]

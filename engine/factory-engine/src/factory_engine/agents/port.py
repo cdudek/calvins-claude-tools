@@ -97,6 +97,7 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
         protected=_strings(inputs.get("protected")),
         edit_only=_strings(inputs.get("editOnly")),
         owned=_owned(inputs) if builder else [],
+        read_extra=_references(inputs),
         mount=mount,
         deny_read=wall_paths(ctx),
     )
@@ -109,6 +110,15 @@ def wall_paths(ctx: RunContext) -> list[Path]:
     per-visit mount and its private logs."""
     paths = [ctx.runs / "holdout", ctx.runs / "private-logs"]
     return [*([ctx.holdouts] if ctx.holdouts else []), *paths]
+
+
+def _references(inputs: Mapping[str, Any]) -> list[Path]:
+    """The 1.x references next to the scripts GO recorded (scorers.md, review-policy.md, ...):
+    prompts name them, so every role may read them."""
+    leg = inputs.get("legacy")
+    scripts = leg.get("scripts") if isinstance(leg, Mapping) else None
+    refs = Path(str(scripts)).parent / "references" if scripts else None
+    return [refs] if refs is not None and refs.is_dir() else []
 
 
 def _owned(inputs: Mapping[str, Any]) -> list[str]:
