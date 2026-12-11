@@ -9,6 +9,7 @@ from pathlib import Path
 
 import yaml
 
+from factory_engine import cli_owner
 from factory_engine.config import load_roles
 from factory_engine.context import RunContext
 from factory_engine.events import EventLog
@@ -48,8 +49,9 @@ def _run(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
     plan = yaml.safe_load(Path(args.plan).read_text()) if args.plan else {}
     store = GitRefStore(repo, run_id)
     events = EventLog(ctx.runs / "events.jsonl")
-    ex = Executor(flow, defs, store, PortSet.real(ctx, plan, defs), events, run_id=run_id)
-    ex.start(plan)
+    ex = Executor(flow, defs, store, PortSet.real(ctx, plan, defs), events, run_id=run_id,
+                  after_run=cli_owner.owner_hook(repo, store))  # fmt: skip
+    ex.start(plan, {"id": args.issue} if args.issue else None)
     bind_token(store, ctx)
     sweep(ctx.runs)
     rec = ex.run(resume=True)
@@ -80,12 +82,16 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--dry-run", action="store_true", help="print the planned commands, run nothing")
     r.add_argument("--repo", default=".", help="the repository that holds .factory/")
     r.add_argument("--run-id", help="default: <flow>-<timestamp>")
+    r.add_argument("--issue", help="the tracker issue: a stopped run asks its question there")
     r.add_argument("--plan", help="YAML file with the plan the flow reads")
     r.add_argument("--worktree", help="the checkout the steps work in (default: the repo)")
     r.add_argument("--holdouts", help="this change's folder in the holdout store")
+    cli_owner.register(sub)
     args = ap.parse_args(argv)
 
     try:
+        if args.cmd in cli_owner.COMMANDS:
+            return cli_owner.run(args, lambda: _defs(args.steps))
         defs = _defs(args.steps)
         if args.cmd == "validate":
             bad = False
