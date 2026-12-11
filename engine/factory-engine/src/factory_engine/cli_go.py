@@ -79,6 +79,7 @@ def engine_plan(block: Mapping[str, Any], legacy: dict[str, str]) -> dict[str, A
         "uxCommands": list(block.get("uxCommands", [])),
         "hardenerCommands": list(block.get("hardenerCommands", [])),
         "continueOnOpen": bool(block.get("continueOnOpen")),
+        "setup": str(block.get("setup") or ""),  # the plan's dependency setup (the check worktree)
     }
 
 

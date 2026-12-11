@@ -61,6 +61,7 @@ steps:
       milestone: plan.milestone
       milestones: plan.milestones
       scope: final
+      setup: plan.setup
     next: { passed: standards, bug: fix-bug, gap: fix-gap, unverified: open-item }
   - id: fix-bug
     uses: builder-fix

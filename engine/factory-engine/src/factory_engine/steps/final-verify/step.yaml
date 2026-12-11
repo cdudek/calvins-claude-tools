@@ -5,6 +5,7 @@ inputs:
   legacy: { required: true }
   scope: { required: false }
   commands: { required: false }
+  setup: { required: false }
 outcomes: [passed, bug, gap, unverified]
 mandatory: true
 run: { prompt: ../verifier/prompt.md }

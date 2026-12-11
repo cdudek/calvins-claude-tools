@@ -30,6 +30,7 @@ class Outcome:
     proved: list[str] = field(default_factory=list)
     transcript: str = ""
     ran: bool = False
+    env: bool = False  # the environment failed (setup, command not found), not the code
 
 
 def configured(root: Path) -> list[dict[str, Any]]:
@@ -46,7 +47,7 @@ def _touches(paths: list[str], folder: str) -> bool:
     return any(p == folder or p.startswith(f"{folder}/") for p in paths)
 
 
-def run_checks(kit: Kit, candidate: str, base: str = "") -> Outcome:
+def run_checks(kit: Kit, candidate: str, base: str = "", setup: str = "") -> Outcome:
     checks = configured(kit.cwd)
     if not checks:  # an empty list passes with a warning in the evidence, as in sous
         return Outcome(transcript=NO_CHECKS_WARNING, ran=True)
@@ -68,13 +69,19 @@ def run_checks(kit: Kit, candidate: str, base: str = "") -> Outcome:
         )
     res = Outcome(ran=True)
     try:
+        if setup:  # the plan's own setup, as 1.x runs it: a fresh tree has no deps
+            rc, text = kit.shell.run(["bash", "-c", setup], wt)
+            if rc != 0:
+                res.ok, res.env = False, True
+                res.transcript = f"$ {setup} (exit {rc})\n{text}".rstrip()
+                return res
         log = []
         for c in checks:
             where = wt / str(c["dir"]) if c.get("dir") else wt
             rc, text = kit.shell.run(["bash", "-c", str(c["command"])], where)
             log.append(f"$ {c['command']} (exit {rc})\n{text}".rstrip())
             if rc != 0:
-                res.ok = False
+                res.ok, res.env = False, rc == 127 or "command not found" in text
                 break
             res.proved += [str(r) for r in c.get("proves") or []]
         res.transcript = "\n".join(log)

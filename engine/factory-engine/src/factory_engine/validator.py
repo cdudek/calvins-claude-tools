@@ -38,6 +38,7 @@ DEFAULT_PLAN_SCHEMA: dict[str, str] = {
     "uxCommands": "list",
     "securityRounds": "int",
     "gapRounds": "int",
+    "setup": "str",
     "milestone.risky": "bool",
     "milestone.guards": "bool",
     "milestone.ui": "bool",

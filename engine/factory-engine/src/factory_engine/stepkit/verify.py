@@ -72,9 +72,13 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ins, m = inputs(doc), milestone_of(doc)
     exp = ins.get("expected") or expected_for(doc, kit)
     rep = doc.get("output")
-    gate = checks.run_checks(
-        kit, exp["candidate"]
-    )  # code, not the model, runs the project's checks
+    legacy_info = ins.get("legacy") or {}
+    gate = checks.run_checks(  # code, not the model, runs the project's checks
+        kit,
+        exp["candidate"],
+        str(legacy_info.get("approved") or ""),
+        str(ins.get("setup") or ""),
+    )
     slug = (ins.get("legacy") or {}).get("slug", "change")
     if gate.ran:
         write_evidence(
@@ -82,6 +86,12 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             final_path(slug, m["id"], exp["candidate"][:12], "checks"),
             gate.transcript + "\n",
         )
+    if not gate.ok and gate.env:  # a broken environment is not a code bug: no builder can fix it
+        return {
+            "outcome": "unverified",
+            "retry": False,
+            "log": "check environment: " + gate.transcript[-1500:],
+        }
     if not gate.ok:
         return {"outcome": "bug", "log": gate.transcript[-1500:]}
     if isinstance(rep, dict) and gate.proved:  # a requirement the gate proves needs no model row

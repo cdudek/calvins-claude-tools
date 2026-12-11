@@ -284,3 +284,11 @@ def test_init_keeps_an_existing_file_and_passes_when_nothing_is_missing(tmp_path
     lines: list[str] = []
     rc = cli_go.init(tmp_path, env={"LINEAR_API_KEY": "k"}, which=lambda _: "/x", out=lines.append)
     assert rc == 0 and f.read_text().startswith("tracker:") and "kept" in lines[0]
+
+
+def test_the_engine_plan_carries_the_plans_setup() -> None:
+    from factory_engine.cli_go import engine_plan
+
+    block = {"milestones": [{"id": "M1"}], "setup": "pnpm install --frozen-lockfile"}
+    assert engine_plan(block, {})["setup"] == "pnpm install --frozen-lockfile"
+    assert engine_plan({"milestones": [{"id": "M1"}]}, {})["setup"] == ""

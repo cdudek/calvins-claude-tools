@@ -304,6 +304,39 @@ def test_no_configured_checks_leaves_a_warning_in_the_evidence(tmp_path: Path) -
     assert out.ok and out.ran and out.transcript.startswith("WARN: no checks configured")
 
 
+def test_the_plans_setup_runs_in_the_check_worktree_first(tmp_path: Path) -> None:
+    from factory_engine.stepkit.kit import RealShell
+
+    # the check needs what setup creates; a fresh worktree has nothing installed
+    root, head = _check_repo(
+        tmp_path, "#!/usr/bin/env bash\ntest -f .installed && echo CHEAP PASS\n"
+    )
+    exp = {**request(), "candidate": head}
+    rep = {**good_report(exp), "testedRevision": head}
+    for r in rep["requirements"]:
+        r["candidate"] = head
+    k = Kit(legacy=FakeLegacy(), cwd=root, shell=RealShell())
+    no = verify.evaluate(doc(rep, expected=exp), k)
+    assert no["outcome"] == "bug"
+    ok = verify.evaluate(doc(rep, expected=exp, setup="touch .installed"), k)
+    assert ok["outcome"] == "passed"
+    broken = verify.evaluate(doc(rep, expected=exp, setup="false"), k)
+    assert broken["outcome"] == "unverified" and broken["retry"] is False
+    assert "check environment" in broken["log"]
+
+
+def test_a_command_not_found_check_is_the_environment_not_a_bug(tmp_path: Path) -> None:
+    from factory_engine.stepkit.kit import RealShell
+
+    root, head = _check_repo(tmp_path, "#!/usr/bin/env bash\nbiome-not-here check\n")
+    exp = {**request(), "candidate": head}
+    rep = {**good_report(exp), "testedRevision": head}
+    for r in rep["requirements"]:
+        r["candidate"] = head
+    k = Kit(legacy=FakeLegacy(), cwd=root, shell=RealShell())
+    assert verify.evaluate(doc(rep, expected=exp), k)["outcome"] == "unverified"
+
+
 def test_a_failing_project_check_fails_the_step_in_code(tmp_path: Path) -> None:
     from factory_engine.stepkit.kit import RealShell
 

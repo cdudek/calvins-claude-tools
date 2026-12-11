@@ -49,7 +49,7 @@ steps:
   - id: verify
     uses: verifier
     agent: verifier            # fresh session, holdouts mounted only here
-    with: { <<: *ms, milestones: plan.milestones }
+    with: { <<: *ms, milestones: plan.milestones, setup: plan.setup }
     next: { passed: ux, bug: fix-bug, gap: fix-gap, unverified: open-item }
   - id: fix-bug
     uses: builder-fix
