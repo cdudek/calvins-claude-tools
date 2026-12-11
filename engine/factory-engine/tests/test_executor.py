@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import json
 from typing import Any
 
 import pytest
@@ -409,3 +410,37 @@ def test_pending_job_is_recorded_in_the_run_record(defs: dict[str, StepDef]) -> 
         ex.run()
     rec = ex.store.load()
     assert rec is not None and rec.pending == {"step": "suites", "job": "j", "deadline": 9e12}
+
+
+def test_events_open_before_the_call_and_end_with_the_run_outcome(tmp_path: Any) -> None:
+    flow, defs = schema_flow(max_iterations=1, route_invalid=False)
+    path = tmp_path / "events.jsonl"
+    ports = ScriptedPorts({"judge": [{"output": {"verdict": "v"}, "outcome": "passed"}]})
+    ex = Executor(flow, defs, MemoryStore(), ports.ports, EventLog(path))
+    ex.start({})
+    ex.run()
+    kinds = [json.loads(x).get("type", "span") for x in path.read_text().splitlines()]
+    assert kinds == ["span.open", "span", "run.end"]
+    assert json.loads(path.read_text().splitlines()[-1])["outcome"] == "done"
+
+
+def test_a_crash_resumes_inside_the_visit_with_the_saved_session(tmp_path: Any) -> None:
+    flow, defs = schema_flow(max_iterations=3, route_invalid=False)
+    ok = {"verdict": "v"}
+    first = {"output": ok, "outcome": "failed", "retry": True, "session": "s7", "log": "red"}
+    ports = ScriptedPorts({"judge": [first]})  # the second call finds nothing: a crash
+    store, path = MemoryStore(), tmp_path / "events.jsonl"
+    ex = Executor(flow, defs, store, ports.ports, EventLog(path))
+    ex.start({})
+    with pytest.raises(LookupError):
+        ex.run()
+    rec = store.load()
+    assert rec and rec.inflight == "judge" and rec.sessions["judge"] == "s7"
+    assert rec.progress["judge"] == 1
+    assert json.loads(path.read_text().splitlines()[-1])["outcome"] == "crashed"
+
+    again = ScriptedPorts({"judge": [{"output": ok, "outcome": "passed", "session": "s7"}]})
+    rec = Executor(flow, defs, store, again.ports, EventLog()).run()
+    (call,) = again.agent_calls()
+    assert call.session == "s7" and call.iteration == 2
+    assert rec.visits["judge"] == 1 and rec.status == "done"

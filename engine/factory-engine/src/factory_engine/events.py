@@ -36,3 +36,11 @@ class EventLog:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self.path.open("a") as f:
                 f.write(json.dumps(event, sort_keys=True) + "\n")
+
+    def mark(self, type: str, **fields: Any) -> None:
+        """A point event (`span.open`, `run.end`) with a `type`: file only, `events` stays spans."""
+        if self.path is None:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("a") as f:
+            f.write(json.dumps({"type": type, **fields}, sort_keys=True) + "\n")

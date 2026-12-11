@@ -131,7 +131,14 @@ class Executor:
         yields a routable outcome the run moves on without a new agent call. `after_run` sees the
         record the run ends with (it posts the owner's questions).
         """
-        rec = self._loop(resume)
+        try:
+            rec = self._loop(resume)
+        except BaseException as exc:  # the run did not reach a state: say how it ended, re-raise
+            how = "interrupted" if isinstance(exc, KeyboardInterrupt) else "crashed"
+            self.events.mark("run.end", run=self.run_id, at=self.clock(), outcome=how)
+            raise
+        end = {DONE: DONE, BLOCKED: BLOCKED, PARK: BLOCKED}.get(rec.status, rec.status)
+        self.events.mark("run.end", run=self.run_id, at=self.clock(), outcome=end)
         return self.after_run(rec) if self.after_run else rec
 
     def _loop(self, resume: bool) -> RunRecord:
@@ -164,6 +171,8 @@ class Executor:
     def _enter(self, rec: RunRecord, step: FlowStep, sd: StepDef) -> RunRecord:
         sid, now = step.id, self.clock()
         inputs = self._inputs(step, rec)
+        # a crash left this visit open after an agent call: continue it (B2)
+        resuming = rec.inflight == sid and sid in rec.progress
 
         if step.skip_unless is not None and not evaluate(parse_predicate(step.skip_unless), rec):
             target = step.next.get(SKIPPED) or step.next.get(sd.proceed_outcome or "")
@@ -179,7 +188,7 @@ class Executor:
             limit = resolve(limit, rec)
             if isinstance(limit, bool) or not isinstance(limit, int):
                 return self._block(f"`{step.max_visits}` is not set to an integer in the plan")
-        if limit is not None and rec.visits.get(sid, 0) >= limit:
+        if not resuming and limit is not None and rec.visits.get(sid, 0) >= limit:
             why = f"`{sid}` used its {limit} visit(s)"
             if step.on_exhausted in CONTINUING_EXITS and any(
                 i["step"] == sid and i["reason"] == why for i in rec.items
@@ -200,7 +209,7 @@ class Executor:
 
         dg = digest([sid, inputs])
         live = bool(rec.pending and rec.pending["step"] == sid and rec.pending["deadline"] > now)
-        if not live and rec.recent[-2:] == [[sid, dg]] * 2:
+        if not resuming and not live and rec.recent[-2:] == [[sid, dg]] * 2:
             return self._finish(
                 lambda r: self._go(
                     r,
@@ -216,13 +225,19 @@ class Executor:
             )
 
         def begin(r: RunRecord) -> None:
+            if resuming:
+                return
             r.visits[sid] = r.visits.get(sid, 0) + 1
             r.inflight = sid
+            r.progress.pop(sid, None)
+            r.sessions.pop(sid, None)
             r.recent = [] if live else (r.recent + [[sid, dg]])[-2:]
 
         rec = self.store.update(begin)
         visit = rec.visits[sid]
-        v = self._visit(step, sd, inputs, visit)
+        resume_at = (rec.sessions.get(sid), rec.progress.get(sid, 0)) if resuming else (None, 0)
+        self.events.mark("span.open", run=self.run_id, step=sid, visit=visit, at=now)
+        v = self._visit(step, sd, inputs, visit, resume_at)
 
         outcome, target, why = v.outcome, None, ""
         if outcome is None:
@@ -250,6 +265,7 @@ class Executor:
             elif r.pending and r.pending["step"] == sid:
                 r.pending = None
             r.inflight = None
+            r.progress.pop(sid, None)
             self._go(
                 r, step, sd, target or BLOCKED, why or f"`{sid}` -> {outcome}{headline(v.log)}"
             )
@@ -274,7 +290,14 @@ class Executor:
         )
         return rec
 
-    def _visit(self, step: FlowStep, sd: StepDef, inputs: dict[str, Any], visit: int) -> _Visit:
+    def _visit(
+        self,
+        step: FlowStep,
+        sd: StepDef,
+        inputs: dict[str, Any],
+        visit: int,
+        resume_at: tuple[str | None, int] = (None, 0),
+    ) -> _Visit:
         kind, name = (sd.run.kind, sd.run.target) if sd.run else ("script", sd.name)
         port = {
             "prompt": self.ports.agent,
@@ -301,9 +324,17 @@ class Executor:
                     **prep.output["inputs"],
                 }  # what prepare derived, for run and eval
 
-        session: str | None = None
+        session, iteration = resume_at
         feedback: str | None = None
-        iteration = 0
+
+        def saved(it: int) -> None:  # after every agent call: a crash resumes inside the visit
+            def m(r: RunRecord) -> None:
+                r.progress[step.id] = it
+                if session:
+                    r.sessions[step.id] = session
+
+            self.store.update(m)
+
         while True:
             iteration += 1
             if not skip_run:
@@ -317,6 +348,7 @@ class Executor:
                     session = res.session or session
                     err = _schema_error(sd.output, res.output)
                 v.output, v.outcome = res.output, res.outcome
+                saved(iteration)
                 if err:  # still wrong: this iteration failed
                     v.outcome, feedback = INVALID, err
                     if iteration < max_iterations:

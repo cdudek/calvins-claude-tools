@@ -24,6 +24,7 @@ class RunRecord:
     budgets: dict[str, int] = field(default_factory=dict)  # agent iterations spent per step
     recent: list[list[str]] = field(default_factory=list)  # last [step, input digest] visits
     pending: dict[str, Any] | None = None  # {step, job, deadline} of a live detached job
+    progress: dict[str, int] = field(default_factory=dict)  # agent iteration reached, in flight
     inflight: str | None = None  # the step whose visit started and has not been recorded
     frozen: dict[str, Any] = field(default_factory=dict)  # flow and step digests, set at GO
     items: list[dict[str, Any]] = field(default_factory=list)  # open items recorded on the way
