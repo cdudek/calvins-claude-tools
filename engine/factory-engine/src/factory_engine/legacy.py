@@ -110,7 +110,7 @@ class Legacy:
                 text=True,
                 # headless: package managers must never wait for a terminal (pnpm aborts a
                 # modules purge without one unless CI is set)
-                env={**self.env, "CI": self.env.get("CI", "true")},
+                env={**self.env, "CI": self.env.get("CI", "true"), "PYTHONDONTWRITEBYTECODE": "1"},
                 timeout=self.timeout,
             )
         except subprocess.TimeoutExpired:

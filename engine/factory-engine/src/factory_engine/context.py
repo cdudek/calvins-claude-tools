@@ -62,6 +62,7 @@ class RunContext:
         """The identity variables are removed from every child and set again for the verifier
         only: a parent environment that happens to carry them never reaches a builder."""
         env = {k: v for k, v in scrubbed.items() if k not in (ROLE_VAR, TOKEN_VAR)}
+        env["PYTHONDONTWRITEBYTECODE"] = "1"  # a __pycache__ left in a checkout makes it dirty
         if call.role == VERIFIER and call.phase == "run":
             env[ROLE_VAR], env[TOKEN_VAR] = VERIFIER, self.token
         return env

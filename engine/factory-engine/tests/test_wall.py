@@ -72,3 +72,9 @@ def test_parallel_task_visits_get_their_own_log_and_profile(tmp_path: Path) -> N
     assert call_name(a) != call_name(b) and call_name(fix) == "fix-gap-v1-i1-T3"
     ctx = RunContext(repo=tmp_path, run_id="r", roles={"builder": Role()}, worktree=tmp_path)
     assert plan(ctx, a, None, "p").profile_path != plan(ctx, b, None, "p").profile_path
+
+
+def test_children_never_leave_a_pycache_in_a_checkout(tmp_path: Path) -> None:
+    ctx = RunContext(repo=tmp_path, run_id="r", roles={"builder": Role()}, worktree=tmp_path)
+    call = StepCall("verify", "run", "x.md", 1, 1, {}, role="verifier")
+    assert ctx.child_env({"PATH": "/bin"}, call)["PYTHONDONTWRITEBYTECODE"] == "1"

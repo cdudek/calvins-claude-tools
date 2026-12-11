@@ -73,10 +73,11 @@ def write_evidence(cwd: Path, path: str, text: str) -> Path:
     if common:
         exclude = Path(common) / "info" / "exclude"
         have = exclude.read_text() if exclude.is_file() else ""
-        if EVIDENCE not in have.splitlines():
+        missing = [x for x in (EVIDENCE, ".factory/__pycache__/") if x not in have.splitlines()]
+        if missing:
             exclude.parent.mkdir(parents=True, exist_ok=True)
             sep = "" if not have or have.endswith("\n") else "\n"
-            exclude.write_text(f"{have}{sep}{EVIDENCE}\n")
+            exclude.write_text(have + sep + "".join(f"{x}\n" for x in missing))
     target = cwd / path
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(text)
