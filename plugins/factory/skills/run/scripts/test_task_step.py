@@ -67,7 +67,7 @@ def test_full_flow_target_start_finish_gate_status(tmp_path):
     assert code == 0 and out.strip() == f"TARGET OK {sha}"
     code, out = ok(repo, sha, "start", "T1")
     wt = repo / ".worktrees" / f"{SLUG}-M1-T1"
-    assert code == 0 and out.strip() == f"START OK T1 {wt} {git(repo, 'rev-parse', 'HEAD')}" and (wt / ".setup-ran").exists()
+    assert code == 0 and out.strip() == f"START OK T1 {wt} {git(repo, 'rev-parse', 'HEAD')}\nREQ req-1 needs a test named req-1" and (wt / ".setup-ran").exists()
     assert "reused" in ok(repo, sha, "start", "T1")[1]
     build(wt, "src/a.ts")
     built = git(wt, "rev-parse", "HEAD")
@@ -2753,6 +2753,23 @@ def test_finish_does_not_ask_a_name_for_a_requirement_a_check_proves(tmp_path):
     code, out, merged = named_finish(tmp_path, "src/a.test.ts", 'it("greets the name", () => {});\n',
                                      {".factory/factory.yaml": "checks:\n  - command: scripts/ci-local --cheap\n    proves: [req-1]\n"})
     assert code == 0 and merged, out
+
+
+def test_start_tells_the_builder_which_requirement_a_check_proves_and_which_needs_a_test(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    plan["requirements"] = plan["milestones"][0]["covers"] = ["req-1", "req-3", "req-4"]
+    plan["milestones"][0]["tasks"][0]["covers"] = ["req-1", "req-3", "req-4"]
+    yml = ("checks:\n  - command: scripts/ci-local --cheap\n    proves: [req-3]\n"
+           "  - command: \"grep -q 'ready' ci.yml && ! grep -q 'push:' ci.yml\"\n    proves: [req-4]\n")
+    repo, sha = milestone_repo(tmp_path, plan, {".factory/factory.yaml": yml})
+    ok(repo, sha, "target")
+    for _ in range(2):  # a fresh worktree and a reused one (a retry after a refused finish) say the same
+        code, out = ok(repo, sha, "start", "T1")
+        assert code == 0 and out.splitlines()[1:] == [
+            "REQ req-1 needs a test named req-1",
+            "REQ req-3 proved by the check `scripts/ci-local --cheap`: write no test for it",
+            "REQ req-4 proved by the check `grep -q 'ready' ci.yml && ! grep -q 'push:' ci.yml`: write no test for it",
+        ], out
 
 
 def test_finish_judges_only_test_files_the_task_adds(tmp_path):

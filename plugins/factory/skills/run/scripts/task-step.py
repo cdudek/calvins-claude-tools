@@ -2074,12 +2074,12 @@ def cmd_start(c, task):
         if REPAIR_ID.fullmatch(task):  # a new repair attempt: it charges the item's budget
             c.add({"t": "attempt", "kind": "repair", "item": item["id"], "M": c.ms, "T": task, "what": item.get("what", ""), "n": ledger.count(c.recs(), "repair", item=item["id"]) + 1})
         if reattach:
-            return say("START", True, f"{task} {path} reattached, its HEAD is {out(path, 'rev-parse', 'HEAD')}, the milestone head is {head}")
+            return say("START", True, f"{task} {path} reattached, its HEAD is {out(path, 'rev-parse', 'HEAD')}, the milestone head is {head}", tail=req_marks(c, task))
         card("building", c, f"{c.ms} {task}")
-        return say("START", True, f"{task} {path} {head}")
+        return say("START", True, f"{task} {path} {head}", tail=req_marks(c, task))
     if task not in st.get("setup", {}) and not setup_in(c, st, task, path):  # an earlier start left the worktree behind with a failed setup
         return setup_failed(c, task, path)
-    return say("START", True, f"{task} {path} reused, its HEAD is {out(path, 'rev-parse', 'HEAD')}, the milestone head is {head}")
+    return say("START", True, f"{task} {path} reused, its HEAD is {out(path, 'rev-parse', 'HEAD')}, the milestone head is {head}", tail=req_marks(c, task))
 
 
 def cmd_pin(c, sha):
@@ -2155,22 +2155,48 @@ def nearby_tests(wt, changed):
 
 # A test title: it/test/describe(<string>) as test-integrity reads it, or a pytest `def test_*` name (its `_` read as `-`, so `test_req_5_x` names req-5).
 TITLE = re.compile(r"""^\s*x?(?:it|test|describe)(?:\.\w+)*\s*\(\s*(["'`])((?:\\.|(?!\1).)*)\1|^\s*(?:async\s+)?def (test_\w*)""", re.M)
-PROVES = re.compile(r"^[^#\n]*\bproves:\s*\[([^\]]*)\]", re.M)
+PROVES = re.compile(r"^[^#\n]*\bproves:\s*\[([^\]]*)\]")
+
+
+def task_covers(c, task):
+    return next((t.get("covers", []) for m in c.plan_ms() for t in m.get("tasks", []) if t.get("id") == task), [])
+
+
+def proved_by(c):
+    """{requirement id: the command of the `.factory/factory.yaml` check that `proves` it}: one reader, so `start` tells the builder exactly what `finish` exempts.
+    shortcut: only the flow form `proves: [req-3]` next to its own `command:` is read, a block list under `proves:` is not; read the YAML when a plan uses one"""
+    y = c.repo / ".factory" / "factory.yaml"  # a protected path: the builder cannot add a `proves`
+    found, cmd, ids = {}, None, []
+    for ln in (y.read_text().splitlines() if y.is_file() else []) + ["-"]:
+        if re.match(r"\s*-(?:\s|$)", ln):  # a new list item: the ids of the one before get its command
+            found.update({r: cmd or "in .factory/factory.yaml" for r in ids if r not in found})
+            cmd, ids = None, []
+        if m := re.match(r"\s*(?:-\s+)?command:\s*(.+?)\s*$", ln):
+            cmd = m[1][1:-1] if len(m[1]) > 1 and m[1][0] == m[1][-1] and m[1][0] in "'\"" else m[1]
+        if m := PROVES.match(ln):
+            ids = re.findall(r"req-\d+", m[1])
+    return found
+
+
+def req_marks(c, task):
+    """START's line per requirement the task covers: proved by a check (no test: a test reading the config as text proves nothing, TEST-2) or a test to name after it.
+    A gap or repair round covers its milestone's requirements."""
+    covers = task_covers(c, task) or (milestone(c).get("covers", []) if re.search(r"-(?:gap|repair)\d*$", task) else [])
+    proved = proved_by(c) if covers else {}
+    return [f"REQ {r} proved by the check `{proved[r]}`: write no test for it" if r in proved else f"REQ {r} needs a test named {r}" for r in covers]
 
 
 def unnamed_reqs(c, wt, task):
     """The requirement ids the plan task covers that no test title in the task's new test files names (the test name carries the rule id).
     Not judged: an id a `.factory/factory.yaml` check `proves`, and a task that added no test file or none with a title this parser knows (another runner).
     An existing test file the task may grow (allowTestEdits, a trigger's `edits`) keeps its old titles, so only added files count."""
-    covers = next((t.get("covers", []) for m in c.plan_ms() for t in m.get("tasks", []) if t.get("id") == task), [])
+    covers = task_covers(c, task)
     base = out(wt, "merge-base", "HEAD", f"refs/heads/{c.branch}") if covers else None
     tests = [f for f in (out(wt, "diff", "--name-only", "--diff-filter=A", f"{base}...HEAD") or "").splitlines() if TEST_FILE.search(f) and (wt / f).is_file()] if base else []
     titles = [m[2] if m[3] is None else m[3].replace("_", "-") for f in tests for m in TITLE.finditer((wt / f).read_text(errors="replace"))]
     if not titles:
         return []
-    y = c.repo / ".factory" / "factory.yaml"  # a protected path: the builder cannot add a `proves`
-    # shortcut: only the flow form `proves: [req-3]` is read, a block list under `proves:` is not; read the YAML when a plan uses one
-    proved = {r for m in PROVES.finditer(y.read_text()) for r in re.findall(r"req-\d+", m[1])} if y.is_file() else set()
+    proved = proved_by(c)
     return [r for r in covers if r not in proved and not any(re.search(rf"(?<![A-Za-z0-9]){re.escape(r)}(?!\d)", t) for t in titles)]
 
 

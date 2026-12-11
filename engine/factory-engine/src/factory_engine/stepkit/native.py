@@ -169,6 +169,8 @@ def _task_visit(
         return f"start-failed: {started.tail(3)}"
     wt = Path(line.split()[3])
     brief: dict[str, Any] = {"milestone": m, "task": task, "worktree": str(wt)}
+    if reqs := requirement_marks(started.text):
+        brief["requirements"] = reqs
     if call.inputs.get("divergence"):  # what the premise check found false: build to the code
         brief["divergence"] = call.inputs["divergence"]
     if refused:
@@ -177,6 +179,13 @@ def _task_visit(
     fin = leg.run("finish", task["id"], milestone=m["id"], cwd=cwd)
     word = "accepted" if fin.code == 0 else "pending" if fin.code == 3 else "failed"
     return f"{word}: {fin.tail(3)}"
+
+
+def requirement_marks(start_text: str) -> list[str]:
+    """1.x start's `REQ <id> ...` lines: per covered requirement, a test to name after it or the
+    factory.yaml check that proves it (no test). The script computes them; the brief carries
+    them."""
+    return [ln[4:] for ln in start_text.splitlines() if ln.startswith("REQ ")]
 
 
 def build_eval_outcome(output: dict[str, Any] | None) -> str:
@@ -234,6 +243,8 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     wt = Path(line.split()[3])
     brief = {"milestone": m, "task": task, "kind": kind, "log": log, "worktree": str(wt),
              "owned": files}  # fmt: skip
+    if reqs := requirement_marks(started.text):
+        brief["requirements"] = reqs
     said = env.agent.run(_agent_call(call, "builder-fix/prompt.md", brief, "builder", wt))
     ledger = _ledger(said.output)
     fin = leg.run("finish", task, milestone=ms, cwd=cwd)

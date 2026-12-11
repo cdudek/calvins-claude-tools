@@ -153,6 +153,23 @@ def test_builder_fix_charges_the_budget_then_reports_exhausted(tmp_path: Path) -
     assert leg.calls[0][1][0] == "builder"  # a failing suite is charged here, as the 1.x kind
 
 
+def test_the_brief_marks_a_requirement_a_check_proves_as_needing_no_test(tmp_path: Path) -> None:
+    marks = "REQ req-1 needs a test named req-1\nREQ req-3 proved by the check `ci --cheap`: write no test for it"
+    leg = FakeLegacy(code=SHA)
+    rounds = ["RUNNABLE M1 T1", "RUNNABLE none"]
+    leg.replies["runnable"] = lambda *a: LegacyResult(0, rounds.pop(0))
+    leg.replies["start"] = lambda t, *a: LegacyResult(0, f"START OK {t} {tmp_path}/wt sha\n{marks}")
+    leg.replies["finish"] = LegacyResult(0, "FINISH OK T1")
+    agent = FakeAgent()
+    native.build_tasks(call("x", milestone={"id": "M1", "tasks": [{"id": "T1"}]}),
+                       env(agent, leg, tmp_path))  # fmt: skip
+    assert agent.calls[0].inputs["requirements"] == [
+        "req-1 needs a test named req-1",
+        "req-3 proved by the check `ci --cheap`: write no test for it",
+    ]
+    assert agent.calls[0].cwd == f"{tmp_path}/wt"
+
+
 def test_builder_fix_runs_a_builder_in_a_gap_task_worktree(tmp_path: Path) -> None:
     leg = FakeLegacy(code=SHA, recs=[{"t": "attempt", "kind": "gap", "M": "M1"}] * 2)
     leg.replies["attempt"] = LegacyResult(0, "ATTEMPT OK conflict failure 2 (retries allowed: 1)")
