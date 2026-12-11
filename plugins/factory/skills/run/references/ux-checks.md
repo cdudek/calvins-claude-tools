@@ -66,7 +66,7 @@ All 30. Each is `pass`, `fail` or `not applicable`, with evidence (screenshot or
 Read `slop-checks.md` (the agent carries a copy below). Run it on every screen and on all user-facing copy this milestone adds. When the brief turns on Impeccable, run its detector first, as `slop-checks.md` says.
 
 ## Report format
-Per screen: board (`board-<n>`), screenshots, open defects as `finding-<n>` after an explainer ("save button hidden at 320 px (finding-1)"), then one line per check: `check | verdict | evidence`. Then one block per enabled optional check, headed by its name (Laws of UX, Interaction guidelines, Information architecture, AI slop), each with its `check | verdict | evidence` lines. End with `UX VERDICT: pass` or `UX VERDICT: fail` and the open defects. A fail in any enabled check is a fail. Deviations that remain are listed, not hidden. Save the report and the gallery in the evidence folder.
+Per screen: board (`board-<n>`), screenshots, open defects as `finding-<n>` after an explainer ("save button hidden at 320 px (finding-1)"), then one line per check: `check | verdict | evidence`. Then one block per enabled optional check, headed by its name (Laws of UX, Interaction guidelines, Information architecture, AI slop), each with its `check | verdict | evidence` lines. End with the open defects. No verdict line: a `FAIL` in any enabled check fails the milestone, and code computes that. Deviations that remain are listed, not hidden. Save the report and the gallery in the evidence folder.
 
 ## Findings outside the milestone
 A finding in a file the milestone does not own goes to the coordinator as a `gap`, not to the builder. The coordinator decides it or opens an item by the usual rules.
