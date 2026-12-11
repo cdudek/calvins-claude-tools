@@ -1457,3 +1457,14 @@ def test_a_top_of_file_test_change_lets_a_dead_top_level_helper_go(tmp_path):
     gone = new.replace("it('t', () => {\n  expect(a()).toBe(1)\n})\n", "")
     code, out = addonly_tc(tmp_path / "c", "src/a.test.ts", old, gone, [top])
     assert code == 1 and "block t: test block removed or renamed" in out, out  # the entry lists the top level only, never a test
+
+
+def test_a_gap_round_of_the_last_milestone_may_edit_the_architecture_docs(tmp_path):
+    repo = gap_repo(tmp_path, "GAP-FIX M2 round=1 files=src/c.ts", "GAP-FIX M1 round=1 files=src/api/a.ts")
+    ms = head(repo)
+    commit(repo, {"ARCHITECTURE.md": "# Architecture\n", "docs/adr/0001-x.md": "# ADR\n"})
+    plan = str(repo / PLAN_PATH)
+    _, last = run(repo, ms, plan, "--task", "M2-gap1", "--approved", appr(repo))  # M2 is the last
+    _, early = run(repo, ms, plan, "--task", "M1-gap1", "--approved", appr(repo))
+    assert last.strip() == "INTEGRITY OK", last
+    assert "outside task M1-gap1: ARCHITECTURE.md" in early, early

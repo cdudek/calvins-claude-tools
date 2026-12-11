@@ -170,12 +170,12 @@ def build_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
 
 def fix_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
-    """A fix visit that ends `failed` still goes back through the suites: its attempt is already
-    in the budget, so the loop is bounded and the next visit reports `exhausted`."""
+    """A fix visit that ends `failed` (finish refused it) is never `done`: it is `exhausted`, so
+    the flow parks or opens an item instead of pretending the fix landed (defect 61)."""
     out = dict(doc.get("output") or {})
     if out.get("status") == "failed":
-        out["status"] = "done"
-    return status_eval({"output": out}, ("done", "exhausted"), "done")
+        out["status"] = "exhausted"
+    return status_eval({"output": out}, ("done", "exhausted"), "exhausted")
 
 
 def architecture_fix_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:

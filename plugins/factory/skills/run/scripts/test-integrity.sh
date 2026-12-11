@@ -106,7 +106,8 @@ for g in cpm.PROTECTED_GLOBS: print("BUILTIN\t" + g)
 for g in (p.get("protected") if isinstance(p.get("protected"), list) else []): print("PROT\t" + str(g))
 for k, v in (p.get("baselines") if isinstance(p.get("baselines"), dict) else {}).items(): print("BASELINE\t" + str(k) + "\t" + str(v))
 print("BASE\t" + str(p.get("base", ""))); print("INTEG\t" + str(p.get("integration", ""))); print("SLUG\t" + str(p.get("change", "")))
-if ms and mss and mss[-1].get("id") == ms: print("LAST\t1")
+gapm = re.match(r"(.+)-gap\d*$", task or "")  # a gap round of the last milestone is the release own: D12 docs
+if mss and mss[-1].get("id") == (ms or (gapm and gapm.group(1))): print("LAST\t1")
 fx = os.path.join(os.path.dirname(os.path.join(top, rel)), "fixes.md")  # the own fix tasks of the run (check-plan.py --fixes): their files and tests count like a plan task; a follow-up milestone never takes over LAST
 if os.path.isfile(fx):
     try: mss = cpm.merge_fixes(p, open(fx, encoding="utf-8").read()).get("milestones", [])
@@ -397,6 +398,9 @@ mb=$(git -C "$repo" merge-base "$base" HEAD 2>/dev/null || echo "$base")
 
 # Any status counts for the harness, plan, CI, baselines, specs and deltas; new test files are fine.
 while IFS=$'\t' read -r status path _; do
+  if [ "$mode" = task ] && [ "$last" -eq 1 ]; then
+    case "$path" in ARCHITECTURE.md|docs/ARCHITECTURE.md|docs/adr/*.md) continue ;; esac  # D12, a gap round at the last milestone
+  fi
   if [ "$mode" = milestone ]; then  # coordinator paths
     case "$path" in
       "changes/$slug/plan.md")

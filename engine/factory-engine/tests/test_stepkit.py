@@ -732,3 +732,11 @@ def test_release_pr_publishes_the_verified_candidate_not_a_stale_integration_ref
     out = go(diverged)
     assert out["status"] == "refused" and "not the verified candidate" in out["why"]
     assert not [c for c in diverged.calls if c[:2] == ["git", "push"]]
+
+
+def test_a_refused_fix_is_never_done() -> None:
+    from factory_engine.stepkit import simple
+
+    k = kit(FakeLegacy())
+    assert simple.fix_eval({"output": {"status": "failed"}}, k)["outcome"] == "exhausted"
+    assert simple.fix_eval({"output": {"status": "done"}}, k)["outcome"] == "done"
