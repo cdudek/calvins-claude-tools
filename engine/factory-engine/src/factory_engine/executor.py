@@ -250,7 +250,9 @@ class Executor:
             elif r.pending and r.pending["step"] == sid:
                 r.pending = None
             r.inflight = None
-            self._go(r, step, sd, target or BLOCKED, why or f"`{sid}` -> {outcome}")
+            self._go(
+                r, step, sd, target or BLOCKED, why or f"`{sid}` -> {outcome}{headline(v.log)}"
+            )
 
         return self._finish(
             record, step, visit, now, outcome, model=v.model, tokens=v.tokens, cost=v.cost,
@@ -430,3 +432,11 @@ def walk(
         for e in events.events
     ]  # fmt: skip
     return rec, path
+
+
+def headline(log: str | None) -> str:
+    """`: <first line of the step's log>`, so a stop says why and not only which outcome."""
+    first = next((ln.strip() for ln in (log or "").splitlines() if ln.strip()), "")
+    if not first or first.startswith("{"):
+        return ""
+    return ": " + (first if len(first) <= 300 else first[:299] + "…")

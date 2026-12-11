@@ -86,6 +86,21 @@ def test_build_tasks_runs_three_at_a_time_and_records_each_task_outcome(tmp_path
     assert all(c.role == "builder" for c in agent.calls)
 
 
+def test_a_task_the_gate_hands_to_the_owner_is_not_built_again(tmp_path: Path) -> None:
+    leg = FakeLegacy(code=SHA)
+    leg.replies["runnable"] = LegacyResult(0, "RUNNABLE M1 T1")  # the gate keeps it runnable
+    leg.replies["start"] = lambda t, *a: LegacyResult(0, f"START OK {t} {tmp_path}/wt sha")
+    leg.replies["finish"] = LegacyResult(
+        1, "FINISH FAIL T1 integrity\nINTEGRITY FAIL protected path changed: x\nNEXT: OPEN record"
+    )
+    agent = FakeAgent()
+    ms = {"id": "M1", "tasks": [{"id": "T1"}]}
+    res = native.build_tasks(call("x", milestone=ms), env(agent, leg, tmp_path))
+    assert len(agent.calls) == 1
+    assert res.output is not None and "T1" in res.output["owner"]
+    assert res.log.startswith("owner decision needed: T1: INTEGRITY FAIL protected path changed")
+
+
 def test_build_tasks_reports_partial_and_none_from_the_ledger(tmp_path: Path) -> None:
     leg = FakeLegacy(code=SHA, recs=[{"t": "accepted", "M": "M1", "T": "T1"}])
     leg.replies["runnable"] = LegacyResult(0, "RUNNABLE none")

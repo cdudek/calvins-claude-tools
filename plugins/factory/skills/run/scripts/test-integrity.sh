@@ -387,7 +387,8 @@ def scripts(ref):
     if p.returncode: return None
     try: return json.loads(p.stdout).get("scripts")
     except (ValueError, AttributeError): return "unparseable"
-sys.exit(0 if scripts(mb) != scripts("HEAD") else 1)
+old = scripts(mb)  # a package.json the merge base lacks has no test command to weaken
+sys.exit(0 if old is not None and old != scripts("HEAD") else 1)
 PY
 }
 
@@ -687,6 +688,10 @@ if [ "${#scan[@]}" -gt 0 ]; then
   added=$(printf '%s\n' "$patch" | grep -E '^\+[^+]' || true)
 fi
 for pat in '|| true' '.skip(' 'xit(' 'it.only(' 'test.only(' 'describe.only(' '@pytest.mark.skip'; do
+  if [ "$pat" = 'xit(' ]; then  # the jasmine/jest skip, never the tail of exit( or sys.exit(
+    grep -qE '(^|[^A-Za-z0-9_$.])xit\(' <<< "$added" && say "added line contains $pat"
+    continue
+  fi
   if grep -qF -- "$pat" <<< "$added"; then say "added line contains $pat"; fi
 done
 

@@ -495,6 +495,16 @@ def test_new_files_get_both_scans(tmp_path, path, line, reason):
     assert code == 1 and f"INTEGRITY FAIL {reason}" in out, out
 
 
+def test_exit_calls_are_not_the_xit_skip(tmp_path):
+    repo = plan_repo(tmp_path)
+    commit(repo, {"lib/run.py": "import sys\nsys.exit(0)\n", "lib/run.js": "process.exit(1)\n"})
+    code, out = run(repo, "main", str(repo / PLAN_PATH), "--task", "T1")
+    assert code == 0 and out.strip() == "INTEGRITY OK", out
+    commit(repo, {"lib/new.test.ts": "xit('later', () => {})\n"})
+    code, out = run(repo, "main", str(repo / PLAN_PATH), "--task", "T1")
+    assert code == 1 and "added line contains xit(" in out, out
+
+
 def test_approved_must_be_an_ancestor_of_head(tmp_path):
     repo = plan_repo(tmp_path)
     git(repo, "switch", "-qc", "other", "main")
@@ -1260,6 +1270,18 @@ def test_package_json_scripts_are_protected_the_rest_is_not(tmp_path, monkeypatc
     commit(repo, {"package.json": json.dumps({"scripts": {"test": "true"}, "dependencies": {"left-pad": "1.0.0"}}) + "\n"})
     code, out = task_run(repo)
     assert code == 1 and "protected path changed: the scripts of package.json" in out and "NEXT: OPEN" in out, out
+
+
+def test_a_new_package_json_has_no_scripts_to_weaken_but_is_still_scanned(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    plan["milestones"][0]["tasks"][0]["files"].append("package.json")
+    repo = plan_repo(tmp_path, plan)
+    commit(repo, {"package.json": json.dumps({"scripts": {"test": "vitest"}}) + "\n"})
+    code, out = task_run(repo)
+    assert code == 0, out
+    commit(repo, {"package.json": json.dumps({"scripts": {"test": "vitest || true"}}) + "\n"})
+    code, out = task_run(repo)
+    assert code == 1 and "added line contains || true" in out, out
 
 
 def baseline_plan(tmp_path, monkeypatch, old):

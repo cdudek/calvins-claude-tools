@@ -108,7 +108,8 @@ def test_open_item_continues_to_the_proceed_route(defs: dict[str, StepDef]) -> N
     rec, path, _ = milestone_walk(defs, script)
     assert path == ["build", "suites", "security(skipped)", "gate", "verify", "ux(skipped)", "ship"]
     assert rec.status == "done"
-    assert rec.items == [{"id": "item-1", "step": "verify", "reason": "`verify` -> unverified"}]
+    assert [(i["id"], i["step"]) for i in rec.items] == [("item-1", "verify")]
+    assert rec.items[0]["reason"].startswith("`verify` -> unverified")
 
 
 def test_gap_rounds_exhaust_into_an_open_item_and_a_second_exhaustion_blocks(

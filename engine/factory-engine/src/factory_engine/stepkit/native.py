@@ -102,6 +102,7 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
     plan_tasks = {t["id"]: t for t in m.get("tasks", [])}
     tries: dict[str, int] = {}
     notes: list[str] = []  # what start/finish said per task: the only trace of a refusal
+    owner: dict[str, str] = {}  # tasks the gate hands to the owner, with the gate's line
     leg.run("target", milestone=ms, cwd=cwd)
     rounds = 0
     for rounds in range(1, MAX_ROUNDS + 1):  # noqa: B007
@@ -120,15 +121,26 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
                 )
             )
         notes += [f"round {rounds} {t}: {n}" for t, n in zip(batch, said, strict=True)]
+        for t, n in zip(batch, said, strict=True):
+            if OWNER_GATE.search(
+                n
+            ):  # the gate wants the owner: another builder visit changes nothing
+                tries[t] = TASK_TRIES
+                fails = [ln for ln in n.splitlines() if " FAIL " in ln]  # the gate's own reason
+                owner[t] = fails[-1] if fails else n.splitlines()[0]
     recs = leg.records()
     tasks = {t: outcome(recs, ms, t) or "open" for t in plan_tasks}
     kept = [t for t, o in tasks.items() if o in KEPT]
     done = bool(tasks) and all(o in SETTLED for o in tasks.values()) and bool(kept)
     status = "done" if done else "partial" if kept else "none"
+    head = [f"owner decision needed: {t}: {why}" for t, why in owner.items()]
     return Result(
-        output={"status": status, "tasks": tasks, "rounds": rounds},
-        log="\n".join([f"{status}: {tasks}", *notes]),
+        output={"status": status, "tasks": tasks, "rounds": rounds, "owner": owner},
+        log="\n".join([*head, f"{status}: {tasks}", *notes]),
     )
+
+
+OWNER_GATE = re.compile(r"^NEXT: (OPEN|DECIDE)\b", re.M)
 
 
 def _runnable(text: str, ms: str) -> list[str]:
@@ -397,6 +409,7 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
         return Result(output={"runs": {"release": rec.status}}, outcome=status, log=rec.reason)
     deps = deps_of(milestones, ordered=not plan.get("continueOnOpen"))
     finished: dict[str, str] = {}
+    why: dict[str, str] = {}  # the stop reason of each milestone that did not finish
     running: dict[Any, str] = {}
     pending = {m["id"]: m for m in milestones}
     with ThreadPoolExecutor(max(1, len(milestones))) as ex:
@@ -421,10 +434,15 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
                 break
             fin, _ = wait(running, return_when=FIRST_COMPLETED)
             for fut in fin:
-                finished[running.pop(fut)] = fut.result().status
+                child = fut.result()
+                mid = running.pop(fut)
+                finished[mid] = child.status
+                if child.status != "done" and child.reason:
+                    why[mid] = child.reason
     done = [k for k, v in finished.items() if v == "done"]
     status = "done" if len(done) == len(milestones) else "partial" if done else "none"
-    return Result(output={"runs": finished}, outcome=status, log=str(finished))
+    lines = [f"{m} {finished[m]}: {r}" for m, r in why.items()]
+    return Result(output={"runs": finished}, outcome=status, log="\n".join([*lines, str(finished)]))
 
 
 NATIVE: dict[str, Callable[[StepCall, NativeEnv], Result]] = {
