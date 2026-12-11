@@ -9,6 +9,7 @@ from pathlib import Path
 
 import yaml
 
+from factory_engine import cli_go
 from factory_engine.config import load_roles
 from factory_engine.context import RunContext
 from factory_engine.events import EventLog
@@ -83,10 +84,13 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--plan", help="YAML file with the plan the flow reads")
     r.add_argument("--worktree", help="the checkout the steps work in (default: the repo)")
     r.add_argument("--holdouts", help="this change's folder in the holdout store")
+    cli_go.add_parsers(sub)
     args = ap.parse_args(argv)
 
     try:
         defs = _defs(args.steps)
+        if args.cmd in cli_go.COMMANDS:
+            return cli_go.dispatch(args, defs)
         if args.cmd == "validate":
             bad = False
             for ref in args.flows:
