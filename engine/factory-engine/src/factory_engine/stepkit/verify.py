@@ -49,7 +49,22 @@ def expected_for(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     }
 
 
+def clean_checkout(kit: Kit) -> None:
+    """A verifier gets a clean checkout: whatever an earlier run (a dev server, a generator)
+    left uncommitted is gone, so the read-only verifier and the local gate see the candidate
+    alone. Only the engine's own worktrees (`.worktrees/`) are touched, never the user's
+    checkout, and `changes/` (the evidence earlier steps wrote) is kept."""
+    if ".worktrees" not in kit.cwd.parts:
+        return
+    keep = ":(exclude)changes"
+    kit.shell.run(
+        ["git", "restore", "--staged", "--worktree", "--source=HEAD", "--", ".", keep], kit.cwd
+    )
+    kit.shell.run(["git", "clean", "-fdq", "-e", "changes", "-e", ".factory"], kit.cwd)
+
+
 def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    clean_checkout(kit)
     return {"output": {"inputs": {"expected": expected_for(doc, kit)}}, "log": "request built"}
 
 

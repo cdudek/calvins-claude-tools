@@ -194,6 +194,40 @@ def test_verifier_prepare_asks_for_kept_requirements_only(tmp_path: Path) -> Non
     assert [r["id"] for r in exp["requirements"]] == ["req-1"]  # req-2 had all its work dropped
 
 
+def test_the_verifier_starts_in_a_clean_checkout(tmp_path: Path) -> None:
+    import subprocess
+
+    wt = tmp_path / ".worktrees" / "x-M1"
+    wt.mkdir(parents=True)
+
+    def git(*a: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", *a],
+            cwd=wt, check=True, capture_output=True, text=True,
+        ).stdout.strip()  # fmt: skip
+
+    git("init", "-q")
+    (wt / "AGENTS.md").write_text("original\n")
+    (wt / ".gitignore").write_text("cache/\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "c")
+    head = git("rev-parse", "HEAD")
+    (wt / "AGENTS.md").write_text("original\nwritten by next dev\n")  # dirty tracked file
+    (wt / "stray.txt").write_text("x")
+    (wt / "cache").mkdir()
+    (wt / "cache" / "keep").write_text("ignored")
+    (wt / "changes" / "x" / "evidence").mkdir(parents=True)
+    (wt / "changes/x/evidence/gate.md").write_text("evidence")
+    from factory_engine.stepkit.kit import RealShell
+
+    k = Kit(legacy=FakeLegacy(recs=[accepted("M1", "T1")]), cwd=wt, shell=RealShell())
+    ins = verify.prepare(doc(milestones=[M1]), k)["output"]["inputs"]
+    assert (wt / "AGENTS.md").read_text() == "original\n" and not (wt / "stray.txt").exists()
+    assert (wt / "cache/keep").exists() and (wt / "changes/x/evidence/gate.md").exists()
+    assert git("status", "--porcelain", "--untracked-files=no") == ""
+    assert ins["expected"]["candidate"] == head == git("rev-parse", "HEAD")
+
+
 def test_verifier_eval_records_the_evidence_in_the_1x_ledger(tmp_path: Path) -> None:
     exp = request()
     leg = FakeLegacy(code="c0de")
