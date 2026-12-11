@@ -36,4 +36,15 @@ def findings_of(output: Any) -> list[dict[str, Any]] | None:
     return [f for f in output["findings"] if _is_finding(f)]
 
 
+def open_items(output: Any) -> list[dict[str, Any]]:
+    """What a review left unfixed, as open items: its blocking findings, and an architecture
+    check's stale sections and decisions without an ADR (`stale`, `missing`)."""
+    items = [{"reason": format_finding(f), "finding": f}
+             for f in findings_of(output) or [] if is_blocking(f)]  # fmt: skip
+    if isinstance(output, dict):
+        for key, what in (("stale", "stale section"), ("missing", "decision without an ADR")):
+            items += [{"reason": f"{what}: {x}"} for x in output.get(key) or []]
+    return items
+
+
 NOT_A_REVIEW = "the output is not a review (no findings array)"

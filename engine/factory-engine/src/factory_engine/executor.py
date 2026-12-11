@@ -17,6 +17,9 @@ Rules the plan left open, decided here:
   An exhaustion that continues (open-item, drop-task) after a rejection says that the work after
   it was never reviewed; reaching such a step exhausted again is a cycle that blocks, unless it
   counts rejections (another capped station, a base merge, changed the candidate since).
+* A visit that ends `exhausted` (a fix step's spent budget) and routes on, not to a terminal
+  exit, keeps what the review that sent the run there left unfixed: the step whose last outcome
+  routed to it gets its open findings recorded as items, as an `open-item` exhaustion does.
 * The loop guard blocks when the third visit in a row of the same step with the same input digest
   would start. A pending detached job recorded for that step with a future deadline exempts it.
 * A step with no `run` (a stub) is dispatched through the script port, named after its definition.
@@ -44,9 +47,11 @@ from factory_engine.schema import (
     CONTINUING_EXITS,
     DONE,
     DROP_TASK,
+    EXHAUSTED,
     INVALID,
     PARK,
     SKIPPED,
+    TERMINAL_EXITS,
     Flow,
     FlowStep,
     StepDef,
@@ -54,7 +59,7 @@ from factory_engine.schema import (
     flow_digest,
     stepdef_digest,
 )
-from factory_engine.stepkit.findings import findings_of, format_finding, is_blocking
+from factory_engine.stepkit.findings import open_items
 from factory_engine.store import MemoryStore, Store, StoreError
 
 
@@ -218,9 +223,7 @@ class Executor:
 
             def exhaust(r: RunRecord) -> None:
                 if target in CONTINUING_EXITS:  # the last review's blocking findings stay visible
-                    found = findings_of((r.data.get(sid) or {}).get("output")) or []
-                    for f in (x for x in found if is_blocking(x)):
-                        add_item(r, {"step": sid, "reason": format_finding(f), "finding": f})
+                    keep_findings(r, sid)
                 self._go(r, step, sd, target, why)
 
             return self._finish(exhaust, step, rec.visits.get(sid, 0), now, "exhausted")
@@ -275,6 +278,10 @@ class Executor:
             if step.count_visits and outcome not in (None, SKIPPED, sd.proceed_outcome):
                 r.rejections[sid] = r.rejections.get(sid, 0) + 1
             r.data[sid] = {"log": v.log, "output": v.output, "commits": v.commits or []}
+            if outcome == EXHAUSTED and target not in (None, *TERMINAL_EXITS):
+                # a fix gave up and the run moves on: the findings it was sent to fix stay open
+                for review in self._sent_here(r, sid):
+                    keep_findings(r, review)
             if v.session:
                 r.sessions[sid] = v.session
             r.budgets[sid] = r.budgets.get(sid, 0) + v.iterations
@@ -429,6 +436,11 @@ class Executor:
         else:
             r.status, r.reason, r.current = BLOCKED, f"unknown target `{target}`", step.id
 
+    def _sent_here(self, r: RunRecord, sid: str) -> list[str]:
+        """The steps whose last outcome routed to `sid`: the reviews a fix step was sent from."""
+        return [s.id for s in self.flow.steps
+                if s.id != sid and s.next.get(r.outcomes.get(s.id, "")) == sid]  # fmt: skip
+
     def _block(self, reason: str) -> RunRecord:
         def m(r: RunRecord) -> None:
             r.status, r.reason = BLOCKED, reason
@@ -457,6 +469,12 @@ def add_item(r: RunRecord, item: dict[str, Any]) -> None:
     if not any(i["step"] == item["step"] and i.get("reason") == item.get("reason")
                for i in r.items):  # fmt: skip
         r.items.append({"id": f"item-{len(r.items) + 1}", **item})
+
+
+def keep_findings(r: RunRecord, sid: str) -> None:
+    """The last output of review `sid`: what it left unfixed becomes open items, once each."""
+    for it in open_items((r.data.get(sid) or {}).get("output")):
+        add_item(r, {"step": sid, **it})
 
 
 def _reopen(r: RunRecord) -> None:

@@ -322,6 +322,23 @@ def test_an_architecture_fix_that_changes_nothing_goes_on_to_the_score() -> None
     rec, path = run("release", out)
     at = path.index("fix-architecture(exhausted)")
     assert rec.status == "done" and path[at + 1] == "score"  # no suites: nothing was committed
+    assert [i["reason"] for i in rec.items] == ["stale section: Modules"]  # defect 74
+
+
+def test_a_standards_fix_that_exhausts_keeps_the_blocking_findings_as_open_items() -> None:
+    # defect 74: test-integrity refused the fix round; the findings must not vanish
+    major = {"severity": "major", "file": "src/app/page.test.tsx", "line": 14, "message": "TEST-2"}
+    minor = {"severity": "minor", "file": "a.ts", "message": "naming"}
+    found = {"outcome": "findings", "output": {"findings": [major, minor], "report": "r"}}
+    out = {**SHIPPED_OK, "harden": ["clean"], "standards": [found],
+           "fix-standards": ["exhausted"]}  # fmt: skip
+    rec, path = run("release", out)
+    assert rec.status == "done", rec.reason
+    at = path.index("fix-standards(exhausted)")
+    assert path[at + 1] == "architecture-check"  # the flow continues as before
+    assert [(i["step"], i["reason"], i["finding"]) for i in rec.items] == [
+        ("standards", "major src/app/page.test.tsx:14 TEST-2", major)
+    ]
 
 
 def test_a_standards_fix_after_an_architecture_fix_is_still_reviewed() -> None:  # defect 65

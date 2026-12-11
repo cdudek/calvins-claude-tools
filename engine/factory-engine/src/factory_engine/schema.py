@@ -16,6 +16,8 @@ CONTINUING_EXITS = (OPEN_ITEM, DROP_TASK)
 RESERVED = (*TERMINAL_EXITS, *CONTINUING_EXITS)
 SKIPPED = "skipped"  # outcome of a step whose skipUnless was false
 INVALID = "invalid"  # synthetic outcome: output still failed its schema after the correction
+# a fix step's outcome when its budget is spent: routed on, the review's findings become items
+EXHAUSTED = "exhausted"
 
 
 class SchemaError(ValueError):
