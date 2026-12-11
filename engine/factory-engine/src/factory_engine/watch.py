@@ -60,7 +60,11 @@ def watch(
                 return started
             sleep(interval)
             continue
-        tried.add(ready[0].id)
+        issue = ready[0].id
+        tried.add(issue)
         with watch_lock(lock):
-            run_issue(ready[0].id)
-        started.append(ready[0].id)
+            # another watcher may have run it while this one waited for the lock
+            if tracker.get(issue).state != "ready":
+                continue
+            run_issue(issue)
+        started.append(issue)

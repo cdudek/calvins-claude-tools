@@ -7,13 +7,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import socket
 import subprocess
 import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
 
-from factory_engine import ui
+from factory_engine import cli_go, ui
 from factory_engine.config import load_roles
 from factory_engine.context import RunContext
 from factory_engine.events import EventLog
@@ -29,7 +31,7 @@ from factory_engine.questions import (
     record_answer,
     surfacer,
 )
-from factory_engine.record import RunRecord
+from factory_engine.record import READY, RUNNING, RunRecord
 from factory_engine.runs import find_run, line, list_runs, open_question, status_json
 from factory_engine.schema import PARK, Flow, StepDef
 from factory_engine.store import GitRefStore, Store
@@ -42,7 +44,7 @@ from factory_engine.trackers import (
 )
 from factory_engine.watch import watch
 
-COMMANDS = ("answer", "resume", "status", "ui", "watch")
+COMMANDS = ("answer", "resume", "status", "ui", "watch")  # `run <issue>` is routed by cli.py
 COMMENT_TRACKERS = ("github", "linear")  # beans and beads: only the local command counts
 
 
@@ -103,6 +105,91 @@ def owner_hook(
     return hook
 
 
+def _lease_held(rec: RunRecord) -> bool:
+    """A running record whose lease names a live process (any process on another machine)."""
+    lease = rec.lease
+    if rec.status != RUNNING or not lease:
+        return False
+    if lease.get("host") != socket.gethostname():
+        return True
+    try:
+        os.kill(int(lease["pid"]), 0)
+    except ProcessLookupError:
+        return False  # the process died: the run is resumable
+    except (PermissionError, ValueError, KeyError):
+        return True
+    return True
+
+
+def cmd_run_issue(
+    repo: Path,
+    ident: str,
+    *,
+    defs: dict[str, StepDef],
+    tracker: Tracker | None,
+    cfg: TrackerConfig,
+    ports: Ports | None = None,
+    worktree: Path | None = None,
+    holdouts: Path | None = None,
+    steps: tuple[Path, ...] = (),
+) -> int:
+    """`factory run <issue>`: run what `factory go` set up, from its record and nothing else."""
+    run_id, rec = find_run(repo, ident)
+    if rec.status == "done":
+        print(f"{run_id}: already done")
+        return 0
+    if rec.status in ("blocked", PARK):
+        print(f"{run_id}: {rec.status}: {rec.reason}; answer it, then: factory resume {ident}")
+        return 1
+    if _lease_held(rec):
+        print(f"{run_id}: already running (pid {rec.lease.get('pid')})", file=sys.stderr)
+        return 1
+    if changed := cli_go.frozen_changes(repo, rec, defs):
+        print(f"refused: {run_id} is frozen at GO; " + "; ".join(changed), file=sys.stderr)
+        return 1
+    store = GitRefStore(repo, run_id)
+    flow = load_merged(resolve_flow_path(rec.flow))[0]
+    me = {"pid": os.getpid(), "host": socket.gethostname()}
+
+    def start(r: RunRecord) -> None:
+        if _lease_held(r) and r.lease != me:  # lost the race to another `run`
+            raise LookupError(f"{run_id} is already running")
+        if r.status == READY:
+            r.status, r.current = RUNNING, flow.entry
+        r.lease = me
+
+    store.update(start)
+    ctx = RunContext(
+        repo=repo,
+        run_id=run_id,
+        roles=load_roles(repo),
+        worktree=worktree,
+        step_dirs=(repo / ".factory" / "steps", *steps, SHIPPED / "steps"),
+        holdouts=holdouts,
+        record_ref=f"refs/factory/{run_id}/run",
+    )
+    after = owner_hook(repo, store, tracker, cfg) if tracker is not None else None
+    ex = Executor(
+        flow, defs, store, ports or PortSet.real(ctx, rec.plan, defs),
+        EventLog(ctx.runs / "events.jsonl"), run_id=run_id, after_run=after,
+    )  # fmt: skip
+    if ports is None:
+        bind_token(store, ctx)
+        sweep(ctx.runs)
+    issue = str(rec.issue.get("id") or "")
+    if tracker is not None and issue:
+        try:
+            tracker.set_state(issue, "running")
+        except TrackerError as e:
+            print(f"note: could not label the issue running ({e})", file=sys.stderr)
+    try:
+        rec = ex.run(resume=True)
+    finally:
+        store.update(lambda r: r.lease.clear() if r.lease == me else None)
+    print(f"{run_id}: {rec.status}" + (f": {rec.reason}" if rec.status != "done" else ""))
+    return 0 if rec.status == "done" else 1
+
+
 def cmd_answer(repo: Path, ident: str, pair: str, rev: str) -> int:
     run_id, _ = find_run(repo, ident)
     qid, _, key = pair.partition("=")
@@ -142,6 +229,9 @@ def cmd_resume(
         for m in refused:
             print(f"refused: {m}", file=sys.stderr)
     rec = apply_answers(store)
+    if rec.status == READY:
+        print(f"{run_id}: not started: factory run {ident}")
+        return 1
     if rec.status == PARK:
         print(f"{run_id}: parked: {rec.reason}")
         if q := open_question(rec):
@@ -213,9 +303,9 @@ def cmd_ui(repo: Path, ident: str, port: int, serve: bool) -> int:
 
 
 def cmd_watch(repo: Path, tracker: Tracker, follow: bool, interval: float) -> int:
-    def go(issue: str) -> object:  # the run itself is `factory go` (M5)
+    def go(issue: str) -> object:  # GO is the owner's gate; the watcher runs what GO set up
         return subprocess.run(
-            [sys.executable, "-m", "factory_engine.cli", "go", issue, "--repo", str(repo)]
+            [sys.executable, "-m", "factory_engine.cli", "run", issue, "--repo", str(repo)]
         ).returncode
 
     try:
@@ -235,6 +325,14 @@ def run(args: argparse.Namespace, load_defs: Callable[[], dict[str, StepDef]]) -
             return cmd_status(repo, args.issue, args.json)
         case "ui":
             return cmd_ui(repo, args.issue, args.port, not args.no_serve)
+        case "run":
+            tracker, cfg = tracker_for(repo)
+            return cmd_run_issue(
+                repo, args.flow, defs=load_defs(), tracker=tracker, cfg=cfg,
+                worktree=Path(args.worktree).resolve() if args.worktree else None,
+                holdouts=Path(args.holdouts).resolve() if args.holdouts else None,
+                steps=tuple(Path(d) for d in args.steps),
+            )  # fmt: skip
         case "resume":
             tracker, cfg = tracker_for(repo)
             return cmd_resume(

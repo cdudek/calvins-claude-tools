@@ -78,7 +78,7 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("flow")
     w.add_argument("--script", required=True, help="YAML with `outcomes` per step and a `plan`")
     r = sub.add_parser("run", help="run a flow with real agents (or --dry-run it)")
-    r.add_argument("flow")
+    r.add_argument("flow", help="a flow name or file, or the issue (or run id) `factory go` set up")
     r.add_argument("--dry-run", action="store_true", help="print the planned commands, run nothing")
     r.add_argument("--repo", default=".", help="the repository that holds .factory/")
     r.add_argument("--run-id", help="default: <flow>-<timestamp>")
@@ -92,6 +92,11 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.cmd in cli_owner.COMMANDS:
+            return cli_owner.run(args, lambda: _defs(args.steps))
+        if args.cmd == "run" and not resolve_flow_path(args.flow).is_file():
+            if args.plan:  # an issue runs the plan GO froze into its record
+                print("refused: `run <issue>` takes its plan from the GO record", file=sys.stderr)
+                return 2
             return cli_owner.run(args, lambda: _defs(args.steps))
         defs = _defs(args.steps)
         if args.cmd in cli_go.COMMANDS:
