@@ -103,6 +103,7 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
     tries: dict[str, int] = {}
     notes: list[str] = []  # what start/finish said per task: the only trace of a refusal
     owner: dict[str, str] = {}  # tasks the gate hands to the owner, with the gate's line
+    refused: dict[str, str] = {}  # what finish said about a task's last pass, for its next one
     leg.run("target", milestone=ms, cwd=cwd)
     rounds = 0
     for rounds in range(1, MAX_ROUNDS + 1):  # noqa: B007
@@ -116,15 +117,16 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
         with ThreadPoolExecutor(len(batch)) as ex:
             said = list(
                 ex.map(
-                    lambda t: _task_visit(call, env, leg, m, plan_tasks.get(t, {"id": t}), cwd),
+                    lambda t: _task_visit(
+                        call, env, leg, m, plan_tasks.get(t, {"id": t}), cwd, refused.get(t)
+                    ),
                     batch,
                 )
             )
         notes += [f"round {rounds} {t}: {n}" for t, n in zip(batch, said, strict=True)]
         for t, n in zip(batch, said, strict=True):
-            if OWNER_GATE.search(
-                n
-            ):  # the gate wants the owner: another builder visit changes nothing
+            refused[t] = "" if n.startswith("accepted") else n
+            if OWNER_GATE.search(n):  # the owner's call: another builder visit changes nothing
                 tries[t] = TASK_TRIES
                 fails = [ln for ln in n.splitlines() if " FAIL " in ln]  # the gate's own reason
                 owner[t] = fails[-1] if fails else n.splitlines()[0]
@@ -140,7 +142,9 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
     )
 
 
-OWNER_GATE = re.compile(r"^NEXT: (OPEN|DECIDE)\b", re.M)
+# Only a protected path is the owner's: NEXT: OPEN. Everything else (outside the task, a failing
+# test) goes back to the builder with finish's words, which 1.x's coordinator relayed.
+OWNER_GATE = re.compile(r"^NEXT: OPEN\b", re.M)
 
 
 def _runnable(text: str, ms: str) -> list[str]:
@@ -155,13 +159,16 @@ def _task_visit(
     m: dict[str, Any],
     task: dict[str, Any],
     cwd: Path,
+    refused: str | None = None,
 ) -> str:
     started = leg.run("start", task["id"], milestone=m["id"], cwd=cwd)
     line = started.line("START OK")
     if started.code != 0 or not line:
         return f"start-failed: {started.tail(3)}"
     wt = Path(line.split()[3])
-    brief = {"milestone": m, "task": task, "worktree": str(wt)}
+    brief: dict[str, Any] = {"milestone": m, "task": task, "worktree": str(wt)}
+    if refused:
+        brief["refused"] = refused
     env.agent.run(_agent_call(call, "build-tasks/prompt.md", brief, "builder", wt))
     fin = leg.run("finish", task["id"], milestone=m["id"], cwd=cwd)
     word = "accepted" if fin.code == 0 else "pending" if fin.code == 3 else "failed"

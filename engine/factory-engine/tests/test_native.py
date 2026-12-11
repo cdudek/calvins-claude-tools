@@ -101,6 +101,21 @@ def test_a_task_the_gate_hands_to_the_owner_is_not_built_again(tmp_path: Path) -
     assert res.log.startswith("owner decision needed: T1: INTEGRITY FAIL protected path changed")
 
 
+def test_a_refused_pass_goes_back_to_the_builder_with_the_reason(tmp_path: Path) -> None:
+    leg = FakeLegacy(code=SHA)
+    rounds = ["RUNNABLE M1 T1", "RUNNABLE M1 T1", "RUNNABLE none"]
+    leg.replies["runnable"] = lambda *a: LegacyResult(0, rounds.pop(0))
+    leg.replies["start"] = lambda t, *a: LegacyResult(0, f"START OK {t} {tmp_path}/wt sha")
+    why = "FINISH FAIL T1 integrity\nINTEGRITY FAIL outside task T1: x.tsbuildinfo\nNEXT: DECIDE"
+    leg.replies["finish"] = [LegacyResult(1, why), LegacyResult(0, "FINISH OK T1")]
+    agent = FakeAgent()
+    ms = {"id": "M1", "tasks": [{"id": "T1"}]}
+    res = native.build_tasks(call("x", milestone=ms), env(agent, leg, tmp_path))
+    assert len(agent.calls) == 2 and "refused" not in agent.calls[0].inputs
+    assert "outside task T1" in agent.calls[1].inputs["refused"]
+    assert res.output is not None and res.output["owner"] == {}
+
+
 def test_build_tasks_reports_partial_and_none_from_the_ledger(tmp_path: Path) -> None:
     leg = FakeLegacy(code=SHA, recs=[{"t": "accepted", "M": "M1", "T": "T1"}])
     leg.replies["runnable"] = LegacyResult(0, "RUNNABLE none")
