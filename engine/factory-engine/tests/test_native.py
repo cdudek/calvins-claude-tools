@@ -167,9 +167,15 @@ def test_builder_fix_runs_a_builder_in_a_gap_task_worktree(tmp_path: Path) -> No
         env(agent, leg, tmp_path, shell=shell),
     )
     assert res.output is not None
-    assert res.output["task"] == "M1-gap2" and res.output["status"] == "done"
-    assert "GAP-FIX M1 round=2 files=f1.py,f2.py,f3.py,f4.py" in plan.read_text()
-    assert leg.cmds() == ["start", "finish"]  # verify had charged the gap round
+    # no round exists yet: the first is 1, whatever verify charged (integrity wants 1..n)
+    assert res.output["task"] == "M1-gap1" and res.output["status"] == "done"
+    assert "GAP-FIX M1 round=1 files=f1.py,f2.py,f3.py,f4.py" in plan.read_text()
+    again = native.builder_fix(
+        call("x", milestone=MS, kind="gap", log="req-1 still fails"),
+        env(agent, leg, tmp_path, shell=shell),
+    )
+    assert again.output is not None and again.output["task"] == "M1-gap2"  # from the plan line
+    assert leg.cmds() == ["start", "finish"] * 2  # verify had charged the gap rounds
     assert agent.calls[0].role == "builder" and agent.calls[0].cwd == f"{tmp_path}/g"
     conflict = native.builder_fix(
         call("x", milestone=MS, kind="conflict"), env(agent, leg, tmp_path)

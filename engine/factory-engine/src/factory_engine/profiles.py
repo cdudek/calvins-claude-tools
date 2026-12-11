@@ -54,7 +54,7 @@ CACHES = tuple(
 )
 # A verifying role runs the app, its suites, the holdout scenarios and the 1.x digest, but never
 # edits a file with a tool (Edit/Write stay denied below). 1.x's verifier had plain Bash.
-VERIFYING_ROLES = frozenset({scenarios.VERIFIER, "ux-verifier"})
+VERIFYING_ROLES = frozenset({scenarios.VERIFIER, "ux-verifier", "hardener"})
 VERIFY_COMMANDS = (
     *BUILDER_COMMANDS, "bash", "sh", "curl", "cat", "ls", "test", "sleep", "kill", "mktemp",
     "pnpm exec", "agent-browser",

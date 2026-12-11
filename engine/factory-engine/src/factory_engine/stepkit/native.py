@@ -190,13 +190,14 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     log = ins.get("log")
     what = (log if isinstance(log, str) else str(log))[:200]
     attempt = KIND_MAP.get(kind, "builder")
+    n = 0
     if kind in CHARGED_BY_1X:  # the failing 1.x command (verify, review, release-merge) charged it
         n = sum(
             1 for r in leg.records()
             if r.get("t") == "attempt" and r.get("kind") == attempt and r.get("M") == ms
         )  # fmt: skip
         spent = n > RETRY_LIMIT[attempt]
-    else:
+    if n == 0:  # not charged yet (a 2.0 step found it, e.g. final-verify): charge it here
         charged = leg.run("attempt", attempt, "--what", what, milestone=ms, cwd=cwd)
         n = int((re.search(r"failure (\d+)", charged.text) or [0, 1])[1])
         spent = charged.code != 0
@@ -204,10 +205,13 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         return Result(
             output={"status": "exhausted", "kind": kind, "attempt": n}, log=f"{kind}: budget spent"
         )
-    task = f"{ms}-repair{n}" if kind == "conflict" else f"{ms}-gap{n}"
+    # gap rounds are numbered 1..n per milestone across every kind (the integrity gate checks it),
+    # so the next round follows the highest one the ledger knows, not this kind's attempt count
+    k = next_gap_round(env, cwd, leg, ms)
+    task = f"{ms}-repair{n}" if kind == "conflict" else f"{ms}-gap{k}"
     if kind != "conflict":
         files = sorted({f for t in m.get("tasks", []) for f in t.get("files", [])})
-        _commit_gap_line(env, cwd, leg, ms, n, files)
+        _commit_gap_line(env, cwd, leg, ms, k, files)
     started = leg.run("start", task, milestone=ms, cwd=cwd)
     line = started.line("START OK")
     if started.code != 0 or not line:
@@ -225,6 +229,18 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         },
         log=fin.tail(5),
     )
+
+
+def next_gap_round(env: NativeEnv, cwd: Path, leg: LegacyPort, ms: str) -> int:
+    """Gap rounds are numbered 1..n per milestone across every kind (the integrity gate checks
+    it): one past the highest round the ledger or the plan's GAP-FIX lines know."""
+    task = re.compile(rf"{re.escape(ms)}-gap(\d+)$")
+    seen = [int(g[1]) for r in leg.records() if (g := task.match(str(r.get("T") or "")))]
+    plan = cwd / str(dict(env.plan.get("legacy") or {}).get("planPath", "plan.md"))
+    if plan.is_file():
+        line = re.compile(rf"^GAP-FIX {re.escape(ms)} round=(\d+)\b", re.M)
+        seen += [int(x) for x in line.findall(plan.read_text())]
+    return max(seen, default=0) + 1
 
 
 def _commit_gap_line(
