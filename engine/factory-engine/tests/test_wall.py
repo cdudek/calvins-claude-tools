@@ -78,3 +78,11 @@ def test_children_never_leave_a_pycache_in_a_checkout(tmp_path: Path) -> None:
     ctx = RunContext(repo=tmp_path, run_id="r", roles={"builder": Role()}, worktree=tmp_path)
     call = StepCall("verify", "run", "x.md", 1, 1, {}, role="verifier")
     assert ctx.child_env({"PATH": "/bin"}, call)["PYTHONDONTWRITEBYTECODE"] == "1"
+
+
+def test_children_commit_as_the_factory(tmp_path: Path) -> None:
+    ctx = RunContext(repo=tmp_path, run_id="r", roles={"builder": Role()}, worktree=tmp_path)
+    call = StepCall("build", "run", "x.md", 1, 1, {}, role="builder")
+    env = ctx.child_env({"GIT_AUTHOR_EMAIL": "me@x"}, call)
+    for who in ("AUTHOR", "COMMITTER"):
+        assert (env[f"GIT_{who}_NAME"], env[f"GIT_{who}_EMAIL"]) == ("factory", "factory@localhost")

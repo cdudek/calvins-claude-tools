@@ -81,6 +81,9 @@ def repo(tmp_path: Path) -> Path:
     git(tmp_path, "checkout", "-q", f"milestone/{ROOT}-M1")
     builder = commit(tmp_path, "built")  # a builder commit: the repo's identity, but in the ledger
     human = commit(tmp_path, "by-hand", author="Zed <zed@x>")  # nobody recorded it
+    commit(
+        tmp_path, "stamped", author="factory <factory@localhost>"
+    )  # not in the ledger: the identity says it's the factory's
     ledger.add(tmp_path, ROOT, {"t": "handoff", "baseOid": base, "url": URL})
     ledger.add(tmp_path, ROOT, {"t": "accepted", "M": "M1", "T": "T1", "builder": builder})
     assert human != builder
@@ -123,7 +126,9 @@ def test_a_run_is_measured_from_its_record_events_and_ledger(repo: Path) -> None
     assert kinds == ["answer", "commit", "item-resolved", "resume"]
     commit_ev = next(i for i in row["interventions"] if i["kind"] == "commit")
     assert (
-        "Zed" in commit_ev["evidence"] and "by-hand" in commit_ev["evidence"]
+        "Zed" in commit_ev["evidence"]
+        and "by-hand" in commit_ev["evidence"]
+        and "stamped" not in commit_ev["evidence"]
     )  # not the builder's
 
 

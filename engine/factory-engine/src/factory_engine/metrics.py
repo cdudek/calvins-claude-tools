@@ -14,12 +14,12 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import ledger
+from factory_engine.context import FACTORY_EMAIL
 from factory_engine.questions import ANSWERED, ITEM
 from factory_engine.record import RunRecord
 from factory_engine.runs import list_runs
 from factory_engine.stepkit.kit import RealShell, Shell
 
-FACTORY_EMAIL = "factory@localhost"  # the identity of the commits the engine itself makes
 CACHE = "metrics-gh.json"
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 _PR = re.compile(r"github\.com/([^/]+/[^/]+)/pull/(\d+)")
@@ -76,11 +76,12 @@ def _human_commits(
     shell: Shell, repo: Path, root: str, rec: RunRecord, family: list[tuple[str, RunRecord]]
 ) -> list[dict[str, str]] | None:
     """Commits on the run's branches that the factory did not make, or None when they cannot be
-    found. The factory's own commits are its identity (`factory@localhost`) and every commit the
-    ledger or a run record names (builder, merged, verified head), with their ancestors: builder
-    agents commit under the repo's git identity, so the identity alone cannot tell them apart.
-    shortcut: a human commit made below a recorded factory commit on the same branch is not seen;
-    upgrade by stamping builder commits with a factory identity or trailer."""
+    found. A commit is the factory's when its author or committer email is `factory@localhost`:
+    the engine and every agent step commit under that identity (`RunContext.child_env`).
+    shortcut: commits made before that change carry the repo's identity, so the commits the
+    ledger or a run record names (builder, merged, verified head), with their ancestors, also
+    count as the factory's. Remove that fallback (`named`, `own`) once no run older than the
+    identity stamp is left to measure."""
     records = ledger.read(repo, root)
     base = next((r["baseOid"] for r in reversed(records) if r.get("baseOid")), None)
     if not base:

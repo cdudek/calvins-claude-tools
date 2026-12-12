@@ -14,6 +14,7 @@ from factory_engine.ports import StepCall
 
 ROLE_VAR, TOKEN_VAR = "FACTORY_ROLE", "FACTORY_TOKEN"
 VERIFIER = "verifier"
+FACTORY_NAME, FACTORY_EMAIL = "factory", "factory@localhost"  # who commits
 
 
 def token_hash(token: str) -> str:
@@ -63,6 +64,8 @@ class RunContext:
         """The identity variables are removed from every child and set again for the verifier
         only: a parent environment that happens to carry them never reaches a builder."""
         env = {k: v for k, v in scrubbed.items() if k not in (ROLE_VAR, TOKEN_VAR)}
+        for who in ("AUTHOR", "COMMITTER"):  # metrics tells a human commit by this identity
+            env[f"GIT_{who}_NAME"], env[f"GIT_{who}_EMAIL"] = FACTORY_NAME, FACTORY_EMAIL
         env["PYTHONDONTWRITEBYTECODE"] = "1"  # a __pycache__ left in a checkout makes it dirty
         if call.role == VERIFIER and call.phase == "run":
             env[ROLE_VAR], env[TOKEN_VAR] = VERIFIER, self.token
