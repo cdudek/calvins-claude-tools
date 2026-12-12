@@ -83,7 +83,7 @@ def test_full_flow_target_start_finish_gate_status(tmp_path):
     build(repo / ".worktrees" / f"{SLUG}-M1-T2", "src/b.ts")
     assert ok(repo, sha, "finish", "T2")[0] == 0
     code, out = ok(repo, sha, "gate")
-    assert code == 0 and "GATE integrity OK" in out and "GATE check-plan OK" in out, out
+    assert code == 0 and "GATE integrity OK" in out, out
     code, out = ok(repo, sha, "status")
     assert code == 0 and f"target={sha}" in out and "T1:" in out and "T2:" in out and out.count(",") >= 2
 
@@ -540,7 +540,7 @@ def test_gate_skips_integrity_when_every_planned_task_is_empty(tmp_path):
         ok(repo, sha, "start", t)
         assert "no changes" in ok(repo, sha, "finish", t)[1]
     code, out = ok(repo, sha, "gate")
-    assert code == 0 and "GATE integrity OK every task is empty" in out and "GATE check-plan OK" in out, out
+    assert code == 0 and "GATE integrity OK every task is empty" in out, out
 
 
 def test_gate_still_fails_when_a_planned_task_was_never_finished(tmp_path):

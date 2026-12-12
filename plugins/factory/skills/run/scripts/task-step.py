@@ -2906,8 +2906,7 @@ def cmd_gate(c, poll=False, rnd=False):
         bad += say("GATE security", ok or carry or held, "carried" if carry else "open security item" if held and not ok else "owner fix round past the ceiling" if ok and fails > cap else "" if ok else f"needs rounds 1..n, at most {cap} FAIL rounds (the ceiling) and a last PASS reviewed at exactly this HEAD, "
                    f"or past the ceiling a last FAIL (code unchanged since, only plan.md differs) whose rule has a CARRIED line (log has {len(rs)} rounds, {fails} FAIL)",
                    f"FIX {cmdline(c, 'review', c.ms, 'PASS|FAIL', '<rule>')} after the security review at HEAD")
-    q = subprocess.run([sys.executable, str(HERE / "check-plan.py"), str(c.plan_file), "--approved", c.revision(), "--owner", c.approved], capture_output=True, text=True)
-    bad += say("GATE check-plan", q.returncode == 0, "see the lines below" if q.returncode else "", "FIX the plan lines below and run gate again", q.stdout.strip().splitlines() if q.returncode else ())
+    # The plan is checked once, natively, by the engine at GO (factory_engine.plancheck); re-running the 1.x check here refused plans the engine had approved.
     if bad:
         return 1
     if pending:
