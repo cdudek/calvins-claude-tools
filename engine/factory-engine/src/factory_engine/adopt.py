@@ -33,8 +33,9 @@ from factory_engine.cli_go import (
 )
 from factory_engine.config import stations_off
 from factory_engine.executor import add_item
-from factory_engine.record import READY, RunRecord
-from factory_engine.schema import SchemaError, StepDef
+from factory_engine.questions import surfacer
+from factory_engine.record import READY, RunRecord, undetailed_ids, undetailed_reason
+from factory_engine.schema import PARK, SchemaError, StepDef
 from factory_engine.stepkit import receipts
 from factory_engine.store import GitRefStore
 from factory_engine.trackers import Tracker, TrackerError
@@ -65,6 +66,16 @@ def _item(rec: dict[str, Any]) -> dict[str, Any]:
     what = str(rec.get("what") or rec.get("req") or rec.get("rule") or "").strip()
     reason = f"open item {rec['id']} of the 1.x run" + (f" ({where})" if where else "")
     return {"step": "adopt", "reason": f"{reason}: {what[:300]}" if what else reason}
+
+
+def revise(r: RunRecord, plan: dict[str, Any], frozen: dict[str, Any]) -> None:
+    """The record of a run parked on undetailed milestones, back to ready on the revised plan."""
+    r.plan, r.frozen = plan, frozen
+    r.status, r.reason, r.current, r.recent, r.stall = READY, "", None, [], {}
+
+
+def park_undetailed(r: RunRecord, todo: list[str]) -> None:
+    r.status, r.current, r.reason = PARK, "milestones", undetailed_reason(todo)
 
 
 def adopt(
@@ -102,7 +113,11 @@ def _adopt(
     if shown.returncode != 0:
         raise GoError(f"{plan_rel} is not in commit {sha}: adopt needs the approved commit")
     store = GitRefStore(repo, slug)
-    if store.load() is not None:
+    existing = store.load()
+    # a run parked on undetailed milestones is adopted again with the revision that details them
+    if existing is not None and not (
+        existing.status == PARK and undetailed_ids(existing.plan.get("milestones") or [])
+    ):
         raise GoError(f"{slug} already has a run record: nothing to adopt")
     recs = ledger.read(repo, slug)
     if not recs:
@@ -140,30 +155,39 @@ def _adopt(
     for it in items:
         out(f"  open item: {it['reason']}")
     done = [s["id"] for s in states if s["done"]]
+    bare = undetailed_ids(plan["milestones"])
+    parks = bool(bare) and all(s["done"] for s in states if s["id"] not in bare)
+    if parks:
+        out(f"  {', '.join(bare)} have no tasks yet and the rest is done: the run parks and asks")
     if dry_run:
         if refused:
             out(f"adopt would stop: {refused}")
             out("a plan revision the owner approves fixes it; adopt runs again with the new SHA")
             return 1
         out(
-            f"would write the run record {slug} (ready), create 1 issue and {len(states)} "
+            f"would write the run record {slug} ({'parked' if parks else 'ready'}), create 1 issue "
+            f"and {len(states)} "
             f"milestone issue(s), close {len(done)} done milestone issue(s) "
             f"({', '.join(done) or 'none'}) and record {len(items)} open item(s)"
         )
         return 0
     if tracker is None:
         raise GoError("adopt needs a tracker: `factory init` writes .factory/factory.yaml")
-    rec = store.init(
-        RunRecord(
-            run_id=slug,
-            flow="change",
-            status=READY,
-            plan=plan,
-            started=time.time(),
-            frozen=freeze(flow_paths, defs),
-            off=sorted(off),
-        )  # fmt: skip
-    )
+    frozen = freeze(flow_paths, defs)
+    if existing is None:
+        rec = store.init(
+            RunRecord(
+                run_id=slug,
+                flow="change",
+                status=READY,
+                plan=plan,
+                started=time.time(),
+                frozen=frozen,
+                off=sorted(off),
+            )  # fmt: skip
+        )
+    else:
+        rec = store.update(lambda r: revise(r, plan, frozen))
     pid, children = write_issues(store, rec, tracker, plan_rel, sha, slug, _intent(repo / rel))
     for mid in done:
         if not tracker.get(children[mid]).closed:
@@ -173,8 +197,12 @@ def _adopt(
         for it in items:
             add_item(r, it)
 
-    store.update(record_items)
-    if tracker.get(pid).state is None:  # last, so a half-written set never looks ready
+    if existing is None:
+        store.update(record_items)
+    if tracker.get(pid).state is None or existing is not None:  # last: never half-written
         tracker.set_state(pid, "ready")
+    if parks:
+        store.update(lambda r: park_undetailed(r, bare))
+        surfacer(store, tracker)(store.load())  # type: ignore[arg-type]
     out(f"factory run {pid}")
     return 0
