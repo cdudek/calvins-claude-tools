@@ -1,0 +1,389 @@
+"""Test integrity: what a builder's commits may and may not change (the four kept 1.x rules).
+
+Input is explicit, never read from plan.md: the diff `base...HEAD` of a checkout and a `Scope`
+(the task's files, its grants from the ledger, the plan's protected paths and baselines). Output
+is a `Result` of violations, each `fix` (back to the builder as refusal text) or `owner` (only the
+owner may approve it).
+
+1. No weakened tests: an existing test file may not be edited or deleted unless the task lists it
+   in `allowTestEdits`, and then its test blocks may not drop (renames and removals go through a
+   `testChanges` entry); no added skip/only/`|| true`; no added lint suppression.
+2. Scope: every changed path is a file of the task, a new test beside them, an allowed test edit,
+   or (a repair round) a path the ledger granted or the milestone's `mayTouch` covers.
+3. Protected paths (`profiles.PROTECTED`, the plan's `protected`, the `scripts` of package.json)
+   belong to the owner, unless the task's `files` lists exactly that path.
+4. Baselines the plan declares may change only when no entry gets worse.
+
+Dropped on purpose from 1.x (a floor the verifier and the review already cover): assertion counts,
+strict-to-loose matchers, raised timeouts, early exits, `--pin`, `--checked`, approved-content
+exemptions and DECIDED plan lines. Known limit: a line-based block reader, not a parser, so
+`it.each` and dynamic titles are not counted at all.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from collections import Counter
+from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
+from pathlib import Path
+from typing import Any
+
+from factory_engine.profiles import PROTECTED
+
+SKIPS = ("|| true", ".skip(", "it.only(", "test.only(", "describe.only(", "@pytest.mark.skip")
+XIT = re.compile(r"(^|[^A-Za-z0-9_$.])xit\(")  # the jasmine skip, never `exit(` or `sys.exit(` (17)
+SUPPRESSIONS = (
+    "biome-ignore", "eslint-disable", "oxlint-disable", "@ts-ignore", "@ts-expect-error", "# noqa",
+)  # fmt: skip
+TEST = re.compile(
+    r"(?:^|/)(?:tests?|__tests__|e2e)/|\.(?:test|spec)\.|_test\.|(?:^|/)test_[^/]*\.py$"
+)
+JS_BLOCK = re.compile(
+    r"^\s*x?(?:it|test|describe)(?:\.\w+)*\s*\(\s*([\"'`])((?:\\.|(?!\1).)*)\1", re.M
+)
+PY_BLOCK = re.compile(r"^\s*(?:async\s+)?def (test_\w*)", re.M)
+JS_EXT = ("js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts")
+
+
+@dataclass(frozen=True)
+class Violation:
+    kind: str  # "fix": the builder repairs it; "owner": only the owner approves it
+    why: str
+
+    def __str__(self) -> str:
+        return self.why
+
+
+@dataclass
+class Result:
+    violations: list[Violation] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return not self.violations
+
+    @property
+    def owner(self) -> list[Violation]:
+        return [v for v in self.violations if v.kind == "owner"]
+
+    @property
+    def text(self) -> str:
+        return "\n".join(f"INTEGRITY FAIL {v.why}" for v in self.violations)
+
+
+@dataclass
+class Scope:
+    """What one check may allow. `files` are the owned paths (exact, `dir/` prefix or glob)."""
+
+    files: list[str]
+    label: str = "task"  # "task T1" or "milestone M1" in the refusal text
+    repair: bool = False  # a gap/fix round: new tests anywhere, grants and mayTouch count
+    grants: list[str] = field(default_factory=list)  # exact paths the ledger granted this round
+    may_touch: list[str] = field(default_factory=list)  # the milestone's approved narrow globs
+    allow_test_edits: list[str] = field(default_factory=list)
+    test_changes: list[dict[str, Any]] = field(default_factory=list)
+    protected: list[str] = field(default_factory=list)  # the plan's extra protected globs
+    owner_ok: list[str] = field(default_factory=list)  # protected paths the owner approved
+    baselines: dict[str, str] = field(default_factory=dict)  # path -> lower|higher-is-better
+    target: str | None = None  # a test is new when absent here (else: status A)
+
+
+def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+
+
+def _show(repo: Path, ref: str, path: str) -> str | None:
+    p = _git(repo, "show", f"{ref}:{path}")
+    return p.stdout if p.returncode == 0 else None
+
+
+def in_files(path: str, files: list[str]) -> bool:
+    return any(
+        path.startswith(g) if g.endswith("/") else path == g or fnmatchcase(path, g) for g in files
+    )
+
+
+def _static(g: str) -> bool:  # a glob needs a static first segment and no `**`
+    return (
+        bool(g)
+        and not g.startswith("/")
+        and ".." not in g.split("/")
+        and "**" not in g
+        and (not re.search(r"[*?\[]", g.split("/")[0]))
+    )
+
+
+def may_touch(path: str, globs: list[str]) -> bool:
+    """`*` never crosses `/`: a glob matches a path with the same number of segments; a trailing
+    `/` is a directory prefix."""
+    parts = path.split("/")
+    for g in globs:
+        if not _static(g):
+            continue
+        if g.endswith("/"):
+            if path.startswith(g):
+                return True
+        elif len(g.split("/")) == len(parts) and all(
+            fnmatchcase(a, b) for a, b in zip(parts, g.split("/"), strict=True)
+        ):
+            return True
+    return False
+
+
+def _file_dirs(files: list[str]) -> list[str]:
+    """The directory of each task file's glob (its static prefix): a new test sits beside the
+    code it covers. "" is the repo root."""
+    out = []
+    for g in files:
+        d = g.rstrip("/") if g.endswith("/") else g.rpartition("/")[0]
+        if re.search(r"[*?\[]", d):
+            d = d[: re.search(r"[*?\[]", d).start()]  # type: ignore[union-attr]
+            d = d.rstrip("/") if d.endswith("/") else d.rpartition("/")[0]
+        out.append(d)
+    return out
+
+
+def _blocks(text: str, py: bool) -> Counter[str]:
+    names = PY_BLOCK.findall(text) if py else [m[1] for m in JS_BLOCK.findall(text)]
+    return Counter(" ".join(n.split()) for n in names)
+
+
+def _worse(old: Any, new: Any, lower: bool, at: str = "") -> str | None:
+    if isinstance(old, dict) and isinstance(new, dict):
+        for k in old:
+            if k not in new:
+                return f"{at}/{k} was removed"  # a dropped threshold is the worst a baseline gets
+        for k, v in new.items():
+            if k not in old:
+                return f"{at}/{k} is new"
+            if w := _worse(old[k], v, lower, f"{at}/{k}"):
+                return w
+        return None
+    if isinstance(old, list) and isinstance(new, list):
+        a = {json.dumps(x, sort_keys=True) for x in old}
+        b = {json.dumps(x, sort_keys=True) for x in new}
+        if lower and not b <= a:
+            return f"{at} grew"
+        return f"{at} shrank" if not lower and not a <= b else None
+    if isinstance(old, int | float) and isinstance(new, int | float) and not isinstance(old, bool):
+        return f"{at} got worse ({old} to {new})" if (new > old if lower else new < old) else None
+    return None if old == new else f"{at} changed"
+
+
+def _kept(old: Any, new: Any) -> bool:  # a JSON fixture may only gain keys and list items
+    if isinstance(old, dict):
+        return isinstance(new, dict) and all(k in new and _kept(v, new[k]) for k, v in old.items())
+    if isinstance(old, list):
+        return isinstance(new, list) and all(any(_kept(x, y) for y in new) for x in old)
+    return bool(old == new)
+
+
+def check(repo: Path, base: str, scope: Scope) -> Result:
+    """The diff `base...HEAD` of `repo` against `scope`."""
+    out = Result()
+
+    def bad(kind: str, why: str) -> None:
+        out.violations.append(Violation(kind, why))
+
+    for ref in (base, "HEAD"):
+        if _git(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode:
+            bad("fix", f"cannot resolve {ref} in {repo}")
+            return out
+    tgt = scope.target
+    if tgt and _git(repo, "rev-parse", "--verify", "--quiet", f"{tgt}^{{commit}}").returncode:
+        bad("fix", f"cannot resolve target {tgt} in {repo}")
+        return out
+    names = _git(repo, "diff", "--no-renames", "--name-status", f"{base}...HEAD")
+    if names.returncode:
+        bad("fix", "git diff failed")
+        return out
+    mb = _git(repo, "merge-base", base, "HEAD").stdout.strip() or base
+    rows = [ln.split("\t", 1) for ln in names.stdout.splitlines() if "\t" in ln]
+    changed = {p: s for s, p in rows}
+    allow = set(scope.allow_test_edits)
+    dirs = _file_dirs(scope.files)
+    scan: list[str] = []  # test files and package.json: where a skip or `|| true` weakens a test
+    code: list[str] = []  # non-test source: where a lint suppression hides a defect
+
+    def is_new(status: str, path: str) -> bool:
+        if tgt:
+            return _git(repo, "cat-file", "-e", f"{tgt}:{path}").returncode != 0
+        return status.startswith("A")
+
+    def owned(path: str) -> bool:
+        return in_files(path, scope.files) or (
+            scope.repair and (path in scope.grants or may_touch(path, scope.may_touch))
+        )
+
+    def outside(status: str, path: str) -> None:
+        if owned(path) or path in allow:
+            return
+        test = bool(TEST.search(path))
+        if test and is_new(status, path):
+            beside = any(
+                (d == "" and "/" not in path) or (d and path.startswith(f"{d}/")) for d in dirs
+            )
+            if beside or scope.repair:  # a gap round adds a test where the bug is (defect 66)
+                return
+        if test and not is_new(status, path):
+            return  # reported below as an existing test change
+        bad("fix", f"outside {scope.label}: {path}")
+
+    for path, status in changed.items():
+        if path in scope.baselines:
+            _baseline(repo, mb, path, status, scope.baselines, changed, bad)
+            continue
+        if fnmatchcase(path, ".fitness/*") or fnmatchcase(path, "*baseline*.json"):
+            bad("owner", f"baseline changed: {path}")
+            continue
+        if any(fnmatchcase(path, g) for g in scope.protected) or any(
+            fnmatchcase(path, g) for g in PROTECTED
+        ):
+            # a built-in path the task's approved `files` lists exactly is its own (defect 9);
+            # a path the plan itself marks protected never is
+            own = path in scope.files and not any(fnmatchcase(path, g) for g in scope.protected)
+            if not own and path not in scope.owner_ok:
+                bad("owner", f"protected path changed: {path}")
+            continue
+        if path.rsplit("/", 1)[-1] == "package.json":
+            old = _scripts(repo, mb, path)
+            changed_scripts = old is not None and old != _scripts(repo, "HEAD", path)
+            if changed_scripts and path not in scope.owner_ok:
+                bad("owner", f"protected path changed: the scripts of {path}")
+            outside(status, path)
+            if not status.startswith("D"):
+                scan.append(path)
+                code.append(path)
+            continue
+        outside(status, path)
+        deleted, doc = status.startswith("D"), path.endswith(".md")
+        new = is_new(status, path)
+        if new and not deleted and not doc:  # every new file gets both scans
+            scan.append(path)
+            code.append(path)
+        if not TEST.search(path):
+            if not deleted and not doc and path not in code:
+                code.append(path)
+            continue
+        if not deleted and path not in scan:
+            scan.append(path)
+        if not new and path not in allow:
+            bad("fix", f"existing test changed or deleted: {path}")
+    for path in sorted(allow & changed.keys()):
+        for why in _add_only(repo, mb, path, scope.test_changes):
+            bad("fix", f"add-only gate: {why}")
+    added = _added(repo, base, scan)
+    for pat in SKIPS:
+        if pat in added:
+            bad("fix", f"added line contains {pat}")
+    if XIT.search(added):
+        bad("fix", "added line contains xit(")
+    sup = _added(repo, base, code)
+    for pat in SUPPRESSIONS:
+        if pat in sup:
+            bad("fix", f"added lint suppression {pat}")
+    return out
+
+
+def _added(repo: Path, base: str, paths: list[str]) -> str:
+    if not paths:
+        return ""
+    patch = _git(repo, "diff", "-U0", f"{base}...HEAD", "--", *paths).stdout
+    lines = patch.splitlines()
+    return "\n".join(ln for ln in lines if ln.startswith("+") and not ln.startswith("+++"))
+
+
+def _scripts(repo: Path, ref: str, path: str) -> Any:
+    text = _show(repo, ref, path)
+    if text is None:
+        return None  # a package.json the base lacks has no test command to weaken (18)
+    try:
+        return json.loads(text).get("scripts")
+    except (ValueError, AttributeError):
+        return "unparseable"
+
+
+def _baseline(
+    repo: Path, mb: str, path: str, status: str, declared: dict[str, str],
+    changed: dict[str, str], bad: Any,
+) -> None:  # fmt: skip
+    """A path-only rename (a declared baseline deleted and a file with the same blob added, or the
+    reverse) is fine; else it may change only when no entry gets worse."""
+
+    def blob(ref: str, p: str) -> str:
+        return _git(repo, "rev-parse", "--verify", "--quiet", f"{ref}:{p}").stdout.strip()
+
+    for p, s in changed.items():
+        if status.startswith("D") and s.startswith("A") and blob("HEAD", p) == blob(mb, path):
+            return
+        if status.startswith("A") and s.startswith("D") and p in declared:
+            if blob(mb, p) == blob("HEAD", path):
+                return
+    direction = declared[path]
+    if status.startswith("D"):
+        bad("owner", f"declared baseline deleted: {path}")
+        return
+    old, new = _show(repo, mb, path), _show(repo, "HEAD", path)
+    try:
+        why = (
+            "was added or deleted"
+            if old is None or new is None
+            else _worse(json.loads(old), json.loads(new), direction == "lower-is-better")
+        )
+    except ValueError:
+        why = "is not valid JSON"
+    if why:
+        bad("owner", f"declared baseline got worse: {path} {why}")
+
+
+def _add_only(repo: Path, mb: str, path: str, changes: list[dict[str, Any]]) -> list[str]:
+    """An existing test file the task may edit may only grow: block counts never drop."""
+    old, new = _show(repo, mb, path), _show(repo, "HEAD", path)
+    if old is None or new == old:
+        return []  # a new file has nothing to keep, an untouched one nothing to verify
+    ext = path.rsplit(".", 1)[-1]
+    py = ext == "py"
+    mine = [e for e in changes if e.get("file") == path]
+    if new is None:
+        if not any(e.get("deleteFile") is True and e.get("removed") for e in mine):
+            return [f"{path}: the file is deleted"]
+        listed = {" ".join(str(x).split()) for e in mine for x in e.get("removed") or []}
+        gone = sorted(n for n in _blocks(old, py) if n not in listed)
+        what = f"the deleted file has test blocks no `removed` entry names: {', '.join(gone[:5])}"
+        return [f"{path}: {what}"] if gone else []
+    if ext == "json":
+        try:
+            return (
+                []
+                if _kept(json.loads(old), json.loads(new))
+                else [f"{path}: a JSON fixture may only gain keys and list items"]
+            )
+        except ValueError:
+            return [f"{path}: a JSON fixture may only gain keys and list items"]
+    if not py and ext not in JS_EXT:
+        return [f"{path}: unsupported file type, cannot verify"]
+    ob, nb = _blocks(old, py), _blocks(new, py)
+    ren = {
+        " ".join(e["block"].split()): " ".join(e["to"].split())
+        for e in mine
+        if isinstance(e.get("block"), str) and isinstance(e.get("to"), str) and "remove" not in e
+    }
+    rem = {
+        " ".join(e["block"].split())
+        for e in mine
+        if isinstance(e.get("block"), str) and e.get("remove") is True and "to" not in e
+    }
+    errs = []
+    for name, n in ob.items():
+        target = ren.get(name, name)
+        if target != name and target in ob:
+            errs.append(f"{path}: block {name}: rename target {target} already exists")
+        elif target not in nb:
+            if name not in rem or name in ren:
+                errs.append(f"{path}: block {name}: test block removed or renamed")
+        elif nb[target] < n:
+            errs.append(f"{path}: block {name}: block count dropped from {n} to {nb[target]}")
+    return errs
