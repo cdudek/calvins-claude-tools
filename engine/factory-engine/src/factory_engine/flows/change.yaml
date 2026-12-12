@@ -6,7 +6,7 @@ entry: preflight
 steps:
   - id: preflight
     uses: preflight
-    with: { legacy: plan.legacy }
+    with: { legacy: plan.legacy, setup: plan.setup, start: plan.start, health: plan.health, milestones: plan.milestones }
     next: { passed: rules, failed: blocked }
   - id: rules
     uses: rules                # the plan assigns the rules a plan lacks, before any milestone; skipped when it has them all
