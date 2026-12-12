@@ -77,9 +77,9 @@ def engine_plan(block: Mapping[str, Any], legacy: dict[str, str]) -> dict[str, A
         "milestones": milestones,
         "requirements": list(block.get("requirements", [])),
         "shipping": shipping,
-        "securityRounds": max([m.get("securityRounds", 1) for m in milestones] or [1]),
+        "securityRounds": max([m.get("securityRounds", 2) for m in milestones] or [2]),
         # review visits: the fix rounds plus one review that confirms the last fix
-        "securityVisits": max([m.get("securityRounds", 1) for m in milestones] or [1]) + 1,
+        "securityVisits": max([m.get("securityRounds", 2) for m in milestones] or [2]) + 1,
         "gapRounds": max([m.get("gapRounds", 3) for m in milestones] or [3]),
         "uxCommands": list(block.get("uxCommands", [])),
         "hardenerCommands": list(block.get("hardenerCommands", [])),

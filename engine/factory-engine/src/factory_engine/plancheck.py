@@ -212,7 +212,7 @@ def _rule_errs(m: dict[str, Any], mid: str) -> list[str]:
     """securityRounds 1-3; `guards` are valid regexes, with a `rule` and exactly one `ruleTest`."""
     errs = (
         []
-        if _whole(m.get("securityRounds", 1), 1, 3)
+        if _whole(m.get("securityRounds", 2), 1, 3)
         else [f"{mid} securityRounds must be a whole number from 1 to 3"]
     )
     if "guards" not in m:
