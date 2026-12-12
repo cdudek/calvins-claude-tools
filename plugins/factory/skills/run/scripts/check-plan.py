@@ -479,6 +479,7 @@ def validate(plan_path, approved=None, every=False, owner=None):
         errs += missing
     errs += boundary_errs(plan, plan_path, notes)
     errs += design_errs(plan, plan_path, approved, notes)
+    errs += standards_errs(plan, plan_path, notes)
     head = text[:block_match(text).end()]  # the log after the block stays free text
     errs += prose_errs(head, os.path.basename(plan_path)) + task_prose_errs(head, plan)
     if every:
@@ -510,6 +511,36 @@ def validate(plan_path, approved=None, every=False, owner=None):
             errs.append(str(e))
     fyi = [e for e in errs if MIGRATE in e]  # migration rules are FYI: the old id form is listed, never a stop
     return [e for e in errs if e not in fyi], nm, nt, notes + fyi
+
+
+DOC_SUFFIXES = (".md", ".mdx", ".txt", ".rst")
+
+
+def standards_errs(plan, plan_path, notes):
+    """A task's optional `standards`: repo paths (each with an optional `#anchor`) of the documented rules it must follow; the builder reads them before coding. Every path must exist in the repo.
+    A task that owns code files and names none is a note only, so plans written before the field still pass."""
+    d = os.path.dirname(os.path.abspath(plan_path))
+    top = subprocess.run(["git", "-C", d, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    root = top.stdout.strip() if top.returncode == 0 else os.path.dirname(os.path.dirname(d))
+    documented = any(os.path.isfile(os.path.join(root, a)) for a in ("AGENTS.md", "CLAUDE.md"))  # a repo with no standards documents has none to name
+    errs = []
+    for m in plan.get("milestones", []):
+        for t in (m.get("tasks") or []) if isinstance(m, dict) else []:
+            at, std = f"{m.get('id')}/{t.get('id')}", t.get("standards")
+            if std is None:
+                owns = [f for f in (t.get("files") or []) if isinstance(f, str) and not f.lower().endswith(DOC_SUFFIXES)]
+                if owns and documented:
+                    notes.append(f"{at} owns code files but names no `standards`: add the repo paths (AGENTS.md, CLAUDE.md, a docs file, optionally with #anchor) its builder must read")
+            elif not is_strs(std):
+                errs.append(f"{at} standards must be a list of repo paths")
+            else:
+                for s in std:
+                    path = s.split("#", 1)[0]
+                    if not path or os.path.isabs(path) or ".." in path.split("/"):
+                        errs.append(f"{at} standards {s} must be a repo-relative path")
+                    elif not os.path.exists(os.path.join(root, path)):
+                        errs.append(f"{at} standards names {path}, which does not exist in the repo")
+    return errs
 
 
 DESIGN_SECTIONS = ("Modules and boundaries", "Interfaces and contracts", "Data model and migrations", "Data flow", "Error handling",

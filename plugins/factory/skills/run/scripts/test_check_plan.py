@@ -1491,3 +1491,25 @@ def test_open_questions_section_is_parsed_and_none_counts_as_empty(tmp_path):
         intent.write_text(base + f"\n## Open questions\n{body}\n\n## Success signal\nx\n")
         out = subprocess.run([sys.executable, str(SCRIPT), str(f)], capture_output=True, text=True).stdout
         assert ("intent.md has an open question: - Should shared searches expire?" in out) == fails, out
+
+
+def test_a_task_names_standards_that_exist_and_a_code_task_without_them_is_a_note(tmp_path):
+    git(tmp_path, "init", "-q")
+    (tmp_path / "AGENTS.md").write_text("# rules\n")
+    code, out = run(tmp_path, VALID)
+    assert code == 0 and "PLAN NOTE M1/T1 owns code files but names no `standards`" in out
+    named = mutated(lambda p: p["milestones"][0]["tasks"][0].update(standards=["AGENTS.md#commands"]))
+    code, out = run(tmp_path, named)
+    assert code == 0 and "M1/T1 owns code files" not in out
+    docs_only = mutated(lambda p: p["milestones"][0]["tasks"][0].update(files=["README.md"]))
+    assert "M1/T1 owns code files" not in run(tmp_path, docs_only)[1]
+
+
+def test_a_standards_path_that_is_missing_or_malformed_is_refused(tmp_path):
+    git(tmp_path, "init", "-q")
+    missing = mutated(lambda p: p["milestones"][0]["tasks"][0].update(standards=["docs/none.md"]))
+    code, out = run(tmp_path, missing)
+    assert code == 1 and "M1/T1 standards names docs/none.md, which does not exist in the repo" in out
+    for bad in (["/etc/passwd"], ["../x.md"], "AGENTS.md"):
+        code, out = run(tmp_path, mutated(lambda p, b=bad: p["milestones"][0]["tasks"][0].update(standards=b)))
+        assert code == 1 and "M1/T1 standards" in out
