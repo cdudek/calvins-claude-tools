@@ -70,6 +70,9 @@ CACHES = tuple(
 # A verifying role runs the app, its suites, the holdout scenarios and the 1.x digest, but never
 # edits a file with a tool (Edit/Write stay denied below). 1.x's verifier had plain Bash.
 VERIFYING_ROLES = frozenset({scenarios.VERIFIER, "ux-verifier", "hardener"})
+# Roles that start the app on a local port and drive a browser. The OS sandbox refuses both (EPERM
+# on the port, no browser launch), so these keep the Read denies and the guard, not the sandbox.
+APP_ROLES = frozenset({scenarios.VERIFIER, "ux-verifier"})
 VERIFY_COMMANDS = (
     *BUILDER_COMMANDS, "curl", "cat", "ls", "test", "sleep", "kill", "mktemp",
     "pnpm exec", "agent-browser",
@@ -155,9 +158,10 @@ def build_profile(
         },
     }
     if role != scenarios.VERIFIER and deny_read:
-        writable = [repo / ".git", *CACHES] if builder and not edit_only else []
-        profile["sandbox"] = sandbox_wall(deny_read, writable)
         deny += [f"Read({abs_rule(d)}/**)" for d in deny_read]
+        if role not in APP_ROLES:
+            writable = [repo / ".git", *CACHES] if builder and not edit_only else []
+            profile["sandbox"] = sandbox_wall(deny_read, writable)
     return profile
 
 
