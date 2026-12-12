@@ -19,14 +19,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from factory_engine.agents import claude, codex
 from factory_engine.agents.parse import AgentRun, extract_envelope
 from factory_engine.agents.proc import run_child
-from factory_engine.config import BUILDER_ROLES
+from factory_engine.config import BUILDER_ROLES, LOW_MODEL_DEFAULT
 from factory_engine.context import VERIFIER, RunContext, call_name
 from factory_engine.holdouts import mount_path, mounted
 from factory_engine.ports import Result, StepCall
@@ -85,6 +85,12 @@ def _json(v: Any) -> str:
 def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) -> Planned:
     cwd = Path(call.cwd) if call.cwd else ctx.cwd
     role = ctx.role(call.role)
+    if (
+        call.role == VERIFIER
+        and call.inputs.get("tier") == "low"
+        and call.inputs.get("scope") != "final"
+    ):
+        role = replace(role, model=role.low_model or LOW_MODEL_DEFAULT)  # L3: a low-risk milestone
     builder = call.role in BUILDER_ROLES
     resume = call.session if builder and call.session else None
     stdin = compose_prompt(base_prompt, call, resumed=bool(resume), mount=mount)

@@ -6,6 +6,8 @@ inputs:
   milestones: { required: true }
   requirements: { required: true }
   conflicts: { required: false }  # rule conflicts the rules step reported: listed in the PR body
+  tiers: { required: false }  # each milestone's risk tier and why: named in the PR body
+  release: { required: false }  # the release candidate's own tier
   stationsOff: { required: false }  # stations switched off for this run: named in the PR body
   milestone: { required: false }
   scope: { required: false }

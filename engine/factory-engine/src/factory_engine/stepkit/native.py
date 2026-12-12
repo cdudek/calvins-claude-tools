@@ -594,7 +594,8 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
             else f"milestone/{slug}-{last.get('id')}"
         )
         wt = release_checkout(env, call, slug, str(last.get("id") or ""), ref)
-        rec = env.subflow(flow, {**plan, "milestone": last}, "release", wt)
+        carried = dict(call.inputs.get("tiers") or {})
+        rec = env.subflow(flow, {**plan, "milestone": last, "tiers": carried}, "release", wt)
         status = {"done": "done", "park": "parked", "blocked": "blocked"}.get(rec.status, "blocked")
         return Result(output={"runs": {"release": rec.status}}, outcome=status, log=rec.reason,
                       items=child_items("release", rec))  # fmt: skip
@@ -602,6 +603,9 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
     finished: dict[str, str] = {}
     why: dict[str, str] = {}  # the stop reason of each milestone that did not finish
     running: dict[Any, str] = {}
+    tiers: dict[
+        str, Any
+    ] = {}  # milestone id -> {tier, why}: the run record and the release read it
     items: list[dict[str, Any]] = []
     todo = undetailed_ids(milestones)  # the plan's tail: not run, the run parks on them below
     pending = {m["id"]: m for m in milestones if m["id"] not in todo}
@@ -629,6 +633,8 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
                 child = fut.result()
                 mid = running.pop(fut)
                 finished[mid] = child.status
+                if isinstance(risk_out := (child.data.get("risk") or {}).get("output"), dict):
+                    tiers[mid] = {k: risk_out[k] for k in ("tier", "why") if k in risk_out}
                 items += child_items(mid, child)
                 if child.status != "done" and child.reason:
                     why[mid] = child.reason
@@ -639,7 +645,8 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
         status = "parked"
         note = undetailed_reason(todo)
         lines = [note, *lines] if len(done) == len(milestones) - len(todo) else [*lines, note]
-    return Result(output={"runs": finished}, outcome=status, log="\n".join([*lines, str(finished)]),
+    return Result(output={"runs": finished, "tiers": tiers}, outcome=status,
+                  log="\n".join([*lines, str(finished)]),
                   items=items)  # fmt: skip
 
 

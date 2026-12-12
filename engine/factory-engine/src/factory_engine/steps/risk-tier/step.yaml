@@ -1,0 +1,11 @@
+# L3: the risk tier of the diff so far, computed in code. The stations that follow read its
+# output (`run`) in their skipUnless; a skipped station records why from `skips`.
+inputs:
+  change: { required: true }
+  shipping: { required: true }
+  milestone: { required: true }
+  tiers: { required: false }  # the release: the tier of every milestone, which it never goes below
+  protected: { required: false }
+outcomes: [tiered]
+run: { script: run.py }
+eval: eval.py

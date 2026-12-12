@@ -6,6 +6,7 @@ inputs:
   change: { required: true }
   commands: { required: false }
   setup: { required: false }
+  tier: { required: false }  # the risk tier: a low one runs the verifier at its cheaper model
 outcomes: [passed, bug, gap, unverified, unproven]
 mandatory: true
 run: { prompt: prompt.md }

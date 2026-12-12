@@ -40,10 +40,16 @@ PLAN: dict[str, Any] = {
 }  # fmt: skip
 
 
+def tiered(tier: str = "normal", **run: bool) -> dict[str, Any]:
+    """The scripted output of the `risk` step: what risk-tier would say at this tier."""
+    stations = {"security": False, "standards": True, "architecture-check": True, **run}
+    return {"outcome": "tiered", "output": {"tier": tier, "why": [], "run": stations, "skips": {}}}
+
+
 def run(name: str, outcomes: dict[str, list[Any]], **plan: Any) -> tuple[RunRecord, list[str]]:
     flow = load_merged(SHIPPED / "flows" / f"{name}.yaml")[0]
     uses = {s.id: s.uses for s in flow.steps}
-    script: dict[str, list[Any]] = {}
+    script: dict[str, list[Any]] = {"risk": [tiered()]}
     for sid, entries in outcomes.items():
         out = VALID.get(uses[sid])
         script[sid] = [
@@ -61,7 +67,7 @@ def test_milestone_happy_path_integrates_with_every_station_in_order() -> None:
          "ship": ["integrate"], "integrate": ["merged"]},
     )  # fmt: skip
     assert rec.status == "done"
-    assert path == ["premise(skipped)", "build", "suites", "security(skipped)", "gate", "verify", "ux(skipped)",
+    assert path == ["premise(skipped)", "build", "risk", "suites", "security(skipped)", "gate", "verify", "ux(skipped)",
                     "ship", "integrate"]  # fmt: skip
 
 
@@ -74,8 +80,9 @@ def test_security_runs_before_the_gate_on_a_risky_milestone_and_findings_go_back
         milestone=risky,
     )  # fmt: skip
     assert rec.status == "done"
-    assert path[1:8] == [
+    assert path[1:9] == [
         "build",
+        "risk",
         "suites",
         "security",
         "fix-security",
@@ -264,7 +271,7 @@ SHIPPED_OK = {"suites": ["passed"], "gate": ["passed"], "final-verify": ["passed
 def test_release_runs_every_station_once_in_the_1x_order() -> None:
     rec, path = run("release", {"harden": ["clean"], **SHIPPED_OK})
     assert rec.status == "done"
-    assert path == ["harden", "suites", "security(skipped)", "gate", "final-verify", "standards",
+    assert path == ["risk", "harden", "suites", "security(skipped)", "gate", "final-verify", "standards",
                     "architecture-check", "score", "delta", "ship", "sync", "release-pr"]  # fmt: skip
 
 
@@ -274,7 +281,7 @@ def test_survivors_go_back_once_then_mutation_testing_runs_again() -> None:
         {"harden": ["survivors", "survivors"], "fix-survivors": ["done"], **SHIPPED_OK},
     )
     assert rec.status == "done"
-    assert path[:5] == ["harden", "fix-survivors", "harden", "fix-survivors(exhausted)", "suites"]
+    assert path[1:6] == ["harden", "fix-survivors", "harden", "fix-survivors(exhausted)", "suites"]
     assert path.count("fix-survivors") == 1  # round 2 is recorded and never blocks
 
 
@@ -362,6 +369,7 @@ def test_the_findings_that_sent_a_fix_survive_a_resume(tmp_path: Path) -> None: 
     out = {**SHIPPED_OK, "harden": ["clean"], "architecture-check": [ARCH]}
     script = {k: [{"outcome": e, "output": VALID[uses[k]]} if isinstance(e, str) and uses[k] in VALID
                   else e for e in v] for k, v in out.items()}  # fmt: skip
+    script["risk"] = [tiered()]
     store = MemoryStore()
     ex = Executor(flow, DEFS, store, ScriptedPorts(script).ports, EventLog())
     ex.start(dict(PLAN))
@@ -371,7 +379,7 @@ def test_the_findings_that_sent_a_fix_survive_a_resume(tmp_path: Path) -> None: 
     assert first is not None and first.current == "fix-architecture"
     again = MemoryStore()
     again.init(RunRecord.from_json(first.to_json()))
-    rest = {"fix-architecture": [_native_arch_fix(tmp_path)], "score": ["scored"],
+    rest = {"risk": [tiered()], "fix-architecture": [_native_arch_fix(tmp_path)], "score": ["scored"],
             "delta": ["applied"], "ship": ["integrate"], "sync": ["current"],
             "release-pr": ["handoff"]}  # fmt: skip
     rest = {k: [{"outcome": e, "output": VALID[uses[k]]} if isinstance(e, str) and uses[k] in VALID
@@ -532,7 +540,7 @@ def test_risky_release_runs_security_before_the_gate() -> None:
     _, path = run(
         "release", {"harden": ["clean"], **SHIPPED_OK, "security": ["passed"]}, milestone=risky
     )
-    assert path[:4] == ["harden", "suites", "security", "gate"]
+    assert path[1:5] == ["harden", "suites", "security", "gate"]
 
 
 # ---- change and bench ----

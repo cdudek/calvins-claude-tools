@@ -201,7 +201,15 @@ class Executor:
 
             def skip(r: RunRecord) -> None:
                 r.outcomes[sid] = SKIPPED
-                self._go(r, step, sd, target, f"`{sid}` skipped")
+                # a step that decided which stations run (risk-tier) says why this one did not
+                why = next(
+                    (o["skips"][sid] for d in r.data.values()
+                     if isinstance(o := d.get("output"), dict) and sid in (o.get("skips") or {})),
+                    "",
+                )  # fmt: skip
+                if why and sid not in r.data:
+                    r.data[sid] = {"log": why, "output": None, "commits": []}
+                self._go(r, step, sd, target, f"`{sid}` skipped" + (f": {why}" if why else ""))
 
             return self._finish(skip, step, rec.visits.get(sid, 0), now, SKIPPED)
 

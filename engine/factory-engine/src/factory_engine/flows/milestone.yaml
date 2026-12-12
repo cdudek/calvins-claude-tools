@@ -26,7 +26,11 @@ steps:
   - id: build
     uses: build-tasks          # fans out tasks 2-3 at a time; per-task outcomes in the run record
     with: { <<: *ms, divergence: steps.premise.output.divergence }
-    next: { done: suites, partial: suites, none: park }
+    next: { done: risk, partial: risk, none: park }
+  - id: risk
+    uses: risk-tier            # L3: the tier of what was built, in code; it gates the stations below
+    with: { change: plan.change, shipping: plan.shipping, milestone: plan.milestone, protected: plan.protected }
+    next: { tiered: suites }
   - id: suites
     uses: gate-suites          # candidate vs base, detached job, checkpointed
     with: *ms
@@ -38,7 +42,7 @@ steps:
     next: { done: suites, exhausted: park }
   - id: security
     uses: security-review      # Claude and Codex in parallel, same candidate SHA
-    skipUnless: plan.milestone.risky or plan.milestone.guards
+    skipUnless: plan.milestone.risky or plan.milestone.guards or steps.risk.output.run.security
     maxVisits: plan.securityVisits   # rounds + 1: the last fix gets its confirming review
     countVisits: rejected      # a pass on an earlier candidate spends no round
     onExhausted: park
@@ -61,7 +65,7 @@ steps:
   - id: verify
     uses: verifier
     agent: verifier            # fresh session, holdouts mounted only here
-    with: { <<: *ms, milestones: plan.milestones, setup: plan.setup }
+    with: { <<: *ms, milestones: plan.milestones, setup: plan.setup, tier: steps.risk.output.tier }  # a low tier runs the verifier at its cheaper model
     # unproven: a requirement has no PASS here, so the receipts refuse it: park now (71)
     next: { passed: ux, bug: fix-bug, gap: fix-gap, unverified: open-item, unproven: park }
   - id: fix-bug

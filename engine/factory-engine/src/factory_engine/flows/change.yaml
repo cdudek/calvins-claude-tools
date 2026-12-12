@@ -19,5 +19,5 @@ steps:
     next: { done: release, partial: release, none: park, parked: park, blocked: blocked }
   - id: release
     uses: run-flow
-    with: { flow: release, change: plan.change, rules: steps.rules.output }
+    with: { flow: release, change: plan.change, rules: steps.rules.output, tiers: steps.milestones.output.tiers }
     next: { done: done, partial: done, none: park, parked: park, blocked: blocked }

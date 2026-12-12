@@ -17,7 +17,7 @@ from factory_engine.schema import SchemaError
 KINDS = ("claude", "codex")
 # The only roles whose retry may resume their own session (D7). Everything else starts fresh.
 BUILDER_ROLES = frozenset({"builder"})
-_ROLE_KEYS = {"kind", "model", "effort", "fast", "idleTimeout", "deadline"}
+_ROLE_KEYS = {"kind", "model", "effort", "fast", "idleTimeout", "deadline", "lowModel"}
 
 
 @dataclass(frozen=True)
@@ -28,6 +28,7 @@ class Role:
     fast: bool = False  # claude fast mode; only on an opus or fable model
     idle_timeout: float = 600.0  # seconds without a line of output
     deadline: float = 3600.0  # seconds in total
+    low_model: str | None = None  # the model on a low-risk milestone (L3); verifier default below
 
 
 # Roles the engine itself needs a model for; factory.yaml's `roles:` overrides them.
@@ -35,6 +36,9 @@ DEFAULT_ROLES = {
     "rules-planner": Role(model="opus"),
     "planner": Role(model="opus", effort="high"),  # `factory plan`: an issue to a change folder
 }
+
+
+LOW_MODEL_DEFAULT = "sonnet"  # the verifier's model on a low-tier milestone, unless lowModel says
 
 
 def parse_roles(doc: Any) -> dict[str, Role]:
@@ -57,7 +61,7 @@ def parse_roles(doc: Any) -> dict[str, Role]:
         # could read them would write to the test. Codex runs reviewer roles only.
         if kind == "codex" and str(name) in BUILDER_ROLES:
             raise SchemaError(f"{where}: a builder must run on claude; codex can read the holdouts")
-        for key in ("model", "effort"):
+        for key in ("model", "effort", "lowModel"):
             if node.get(key) is not None and not isinstance(node[key], str):
                 raise SchemaError(f"{where}: `{key}` must be a string")
         if not isinstance(node.get("fast", False), bool):
@@ -70,7 +74,12 @@ def parse_roles(doc: Any) -> dict[str, Role]:
                     raise SchemaError(f"{where}: `{key}` must be a positive number of seconds")
                 times[attr] = float(v)
         roles[str(name)] = Role(
-            kind, node.get("model"), node.get("effort"), bool(node.get("fast")), **times
+            kind,
+            node.get("model"),
+            node.get("effort"),
+            bool(node.get("fast")),
+            **times,
+            low_model=node.get("lowModel"),
         )
     return roles
 
@@ -128,3 +137,138 @@ def stations_off(repo: Path, env: Mapping[str, str] | None = None) -> frozenset[
                 raise SchemaError(f"station `{sid}`: the value must be `off` or `on`")
     off |= {s.strip() for s in env.get("FACTORY_OFF", "").split(",") if s.strip()}
     return frozenset(off)
+
+
+# ---- L3: risk tiers ----
+
+TIERS = ("low", "normal", "high")
+STATION_STATES = ("on", "off", "default")  # default: the flow's own predicate decides
+# The rules that turn a milestone's facts into a tier, and the tier into stations. All data: a repo
+# overrides any key under `risk:` in factory.yaml (dicts merge, lists replace). The tier of a
+# milestone is the highest tier any rule gives it. The `stations` table is a default, not a
+# benchmark result: the ablation runs set it.
+DEFAULT_RISK: dict[str, Any] = {
+    "lines": {"normal": 100, "high": 500},  # added + deleted lines against the milestone base
+    "files": {"normal": 6, "high": 20},
+    "history": {"normal": 1, "high": 3},  # findings the ledger holds on the touched paths
+    "flags": {"risky": "high", "guards": "high"},  # the plan's milestone flags
+    "paths": {
+        "protected": {"tier": "high", "globs": []},  # plus the engine's and the plan's protected
+        "manifests": {"tier": "high", "globs": [
+            "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock",
+            "pyproject.toml", "uv.lock", "poetry.lock", "requirements*.txt", "Pipfile*",
+            "Gemfile", "Gemfile.lock", "go.mod", "go.sum", "Cargo.toml", "Cargo.lock",
+            "pom.xml", "build.gradle*", "composer.json", "composer.lock",
+        ]},  # fmt: skip
+        "migrations": {"tier": "high", "globs": [
+            "migrations/*", "migrate/*", "db/migrate/*", "alembic/*", "prisma/migrations/*",
+        ]},  # fmt: skip
+        "sensitive": {"tier": "high", "globs": [
+            "*auth*", "*secret*", "*credential*", "*password*", "*token*", "*.pem", "*.key",
+            ".env*",
+        ]},  # fmt: skip
+        "ci": {"tier": "high", "globs": [
+            ".github/*", ".gitlab-ci.yml", ".circleci/*", "Jenkinsfile", "azure-pipelines.yml",
+        ]},  # fmt: skip
+    },
+    "stations": {
+        "low": {"security": "off", "standards": "off", "architecture-check": "off"},
+        "normal": {"security": "default"},  # security runs when the milestone is risky
+        "high": {"security": "on", "standards": "on", "architecture-check": "on"},
+    },
+}  # fmt: skip
+
+
+def _merge(base: dict[str, Any], over: Mapping[str, Any], where: str) -> dict[str, Any]:
+    out = dict(base)
+    for key, value in over.items():
+        if key not in base:
+            raise SchemaError(f"`{where}.{key}` is not a risk setting")
+        if isinstance(base[key], dict):
+            if not isinstance(value, dict):
+                raise SchemaError(f"`{where}.{key}` must be a mapping")
+            out[key] = _merge(base[key], value, f"{where}.{key}")
+        else:
+            out[key] = value
+    return out
+
+
+def parse_risk(doc: Any) -> dict[str, Any]:
+    """DEFAULT_RISK with the `risk:` map of factory.yaml laid over it, checked."""
+    raw = doc.get("risk") if isinstance(doc, dict) else None
+    if raw is None:
+        return DEFAULT_RISK
+    if not isinstance(raw, dict):
+        raise SchemaError("`risk` must be a mapping")
+    # the station and path tables hold open keys (a station id, a path category)
+    stations = raw.get("stations") or {}
+    paths = raw.get("paths") or {}
+    rules = _merge(DEFAULT_RISK, {k: v for k, v in raw.items() if k not in ("stations", "paths")},
+                   "risk")  # fmt: skip
+    rules["stations"] = {t: dict(s) for t, s in DEFAULT_RISK["stations"].items()}
+    for tier, table in stations.items():
+        if tier not in TIERS or not isinstance(table, dict):
+            raise SchemaError(f"`risk.stations.{tier}` must name a tier of {list(TIERS)}")
+        for sid, state in table.items():
+            if state is False:  # a bare `off` is YAML for false
+                state = "off"
+            elif state is True:
+                state = "on"
+            if state not in STATION_STATES:
+                raise SchemaError(f"`risk.stations.{tier}.{sid}` must be one of {STATION_STATES}")
+            rules["stations"][tier][str(sid)] = state
+    rules["paths"] = {k: dict(v) for k, v in DEFAULT_RISK["paths"].items()}
+    for cat, node in paths.items():
+        if not isinstance(node, dict) or set(node) - {"tier", "globs"}:
+            raise SchemaError(f"`risk.paths.{cat}` takes `tier` and `globs`")
+        rules["paths"].setdefault(str(cat), {"tier": "high", "globs": []}).update(node)
+    for name in ("lines", "files", "history"):
+        for tier in ("normal", "high"):
+            v = rules[name].get(tier)
+            if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+                raise SchemaError(f"`risk.{name}.{tier}` must be a whole number")
+    tiers = [*rules["flags"].values(), *(p.get("tier") for p in rules["paths"].values())]
+    if bad := [t for t in tiers if t not in TIERS]:
+        raise SchemaError(f"a risk tier must be one of {list(TIERS)}, not {bad[0]!r}")
+    for cat, node in rules["paths"].items():
+        if not isinstance(node.get("globs", []), list):
+            raise SchemaError(f"`risk.paths.{cat}.globs` must be a list")
+    return rules
+
+
+def _factory_yaml(repo: Path) -> Any:
+    path = repo / ".factory" / "factory.yaml"
+    try:
+        return yaml.safe_load(path.read_text()) if path.is_file() else None
+    except yaml.YAMLError as e:
+        raise SchemaError(f"{path}: invalid YAML: {e}") from e
+
+
+def load_risk(repo: Path) -> dict[str, Any]:
+    return parse_risk(_factory_yaml(repo))
+
+
+# ---- L6: how long stored notes live ----
+
+DEFAULT_MEMORY: dict[str, Any] = {
+    "noteDays": 30,  # a note of a ledger expires this long after it was written
+    "itemDays": None,  # an open item never expires by default
+    "noteTypes": ["decide", "decided", "handoff", "score"],  # the ledger records that are notes
+}
+
+
+def load_memory(repo: Path) -> dict[str, Any]:
+    doc = _factory_yaml(repo)
+    raw = doc.get("memory") if isinstance(doc, dict) else None
+    if raw is None:
+        return dict(DEFAULT_MEMORY)
+    if not isinstance(raw, dict) or set(raw) - set(DEFAULT_MEMORY):
+        raise SchemaError(f"`memory` takes only {sorted(DEFAULT_MEMORY)}")
+    out = {**DEFAULT_MEMORY, **raw}
+    for key in ("noteDays", "itemDays"):
+        v = out[key]
+        if v is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 1):
+            raise SchemaError(f"`memory.{key}` must be a whole number of days, or null")
+    if not isinstance(out["noteTypes"], list):
+        raise SchemaError("`memory.noteTypes` must be a list of ledger record types")
+    return out

@@ -52,7 +52,21 @@ PR_FIELDS = (
 MERGEABLE = ("CLEAN", "HAS_HOOKS", "UNSTABLE")  # GitHub's merge states a PR may be handed off in
 
 
-def pr_body(slug: str, conflicts: Any, off: Any = None) -> str:
+def tier_lines(tiers: Any, release: Any) -> list[str]:
+    """One line per milestone, then the release candidate: its risk tier and why."""
+    rows = {str(k): v for k, v in dict(tiers or {}).items()}
+    if isinstance(release, dict) and release.get("tier"):
+        rows["release"] = release
+    return [
+        f"- {k}: {v.get('tier')} ({'; '.join(v.get('why') or [])})"
+        for k, v in rows.items()
+        if isinstance(v, dict) and v.get("tier")
+    ]
+
+
+def pr_body(
+    slug: str, conflicts: Any, off: Any = None, tiers: Any = None, release: Any = None
+) -> str:
     """The PR body. The owner approved a plan that contradicts a repo rule: the PR says so."""
     lines = [f"Release candidate of {slug}."]
     if conflicts:
@@ -61,6 +75,8 @@ def pr_body(slug: str, conflicts: Any, off: Any = None) -> str:
     if off:
         lines += ["", "## Stations off for this run"]
         lines += [f"- {s}" for s in off]
+    if rows := tier_lines(tiers, release):
+        lines += ["", "## Risk tiers", *rows]
     return "\n".join(lines)
 
 
@@ -139,7 +155,13 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                 "--title",
                 f"{leg['slug']}: release",
                 "--body",
-                pr_body(leg["slug"], ins.get("conflicts"), ins.get("stationsOff")),
+                pr_body(
+                    leg["slug"],
+                    ins.get("conflicts"),
+                    ins.get("stationsOff"),
+                    ins.get("tiers"),
+                    ins.get("release"),
+                ),
             ],
             kit.cwd,
         )

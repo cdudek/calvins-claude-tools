@@ -5,8 +5,12 @@
 # `plan.milestone` is the last milestone: its id keys the receipts. Every builder-fix gets
 # `plan.milestones`: the candidate holds every milestone, so a fix round owns every task's files.
 version: 1
-entry: harden
+entry: risk
 steps:
+  - id: risk
+    uses: risk-tier            # L3: the whole diff, never below the milestones' tiers; gates the review stations
+    with: { change: plan.change, shipping: plan.shipping, milestone: plan.milestone, tiers: plan.tiers, protected: plan.protected }
+    next: { tiered: harden }
   - id: harden
     uses: hardener
     agent: hardener
@@ -32,7 +36,7 @@ steps:
     next: { done: suites, exhausted: park }
   - id: security
     uses: security-review
-    skipUnless: plan.milestone.risky or plan.milestone.guards
+    skipUnless: plan.milestone.risky or plan.milestone.guards or steps.risk.output.run.security
     maxVisits: plan.securityRounds
     countVisits: rejected      # a pass on an earlier candidate spends no round
     onExhausted: park
@@ -84,6 +88,7 @@ steps:
   - id: standards
     uses: standards-review     # separate report, never merged with the verifier's
     agent: standards-reviewer
+    skipUnless: steps.risk.output.run.standards
     maxVisits: 2               # two rejected candidates; a clean report spends nothing
     countVisits: rejected
     onExhausted: open-item     # the second report's findings go to the final report
@@ -102,6 +107,7 @@ steps:
   - id: architecture-check
     uses: architecture-check   # D12: ARCHITECTURE.md and the ADRs still match the diff
     agent: architecture-reviewer
+    skipUnless: steps.risk.output.run.architecture-check
     maxVisits: 2
     countVisits: rejected
     onExhausted: open-item     # what is still stale goes to the final report
@@ -172,6 +178,8 @@ steps:
       milestones: plan.milestones
       requirements: plan.requirements
       stationsOff: plan.off   # stations switched off at GO, named in the PR body
+      tiers: plan.tiers       # each milestone's risk tier and why, named in the PR body
+      release: steps.risk.output   # the release candidate's own tier
       conflicts: plan.ruleConflicts   # repo rules the approved plan contradicts, listed in the PR body
     next: { handoff: done, held: done, waiting: release-pr, ci-red: fix-ci, stale: sync, refused: park }
   - id: fix-ci
