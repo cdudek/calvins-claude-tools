@@ -10,7 +10,12 @@ from typing import Any
 
 from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.kit import Kit, Shell, inputs, milestone_of, result
-from factory_engine.stepkit.readiness import check_readiness
+from factory_engine.stepkit.readiness import (
+    check_readiness,
+    plan_block,
+    plan_problem,
+    run_preflight,
+)
 
 
 def status_eval(doc: dict[str, Any], allowed: tuple[str, ...], default: str) -> dict[str, Any]:
@@ -25,18 +30,27 @@ def status_eval(doc: dict[str, Any], allowed: tuple[str, ...], default: str) -> 
 
 
 def preflight_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
-    r = kit.legacy.run("preflight", cwd=kit.cwd)
-    if r.code != 0:
-        return result(output={"status": "failed", "code": r.code}, log=r.tail(20))
     ins = inputs(doc)
-    approved = str((ins.get("legacy") or {}).get("approved") or "")
+    legacy = dict(ins.get("legacy") or {})
+    block = plan_block(kit, legacy)
+    if why := plan_problem(kit, legacy, str(block.get("base") or "main")):
+        return result(
+            output={"status": "failed", "code": 1, "note": why}, log=f"PREFLIGHT FAIL {why}"
+        )
+    pre = run_preflight(list(block.get("preflight") or []), kit.cwd)
+    if pre.failures:
+        text = "\n".join(pre.failures)
+        return result(output={"status": "failed", "code": 1, "note": text}, log=text)
+    approved = str(legacy.get("approved") or "")
     ready = check_readiness(  # L7: the toolchain works in a fresh checkout of the approved commit
         kit, approved, str(ins.get("setup") or ""), str(ins.get("start") or ""),
         str(ins.get("health") or ""), list(ins.get("milestones") or []),
     )  # fmt: skip
     text = "\n".join(ready.failures or ready.notes)
     status = "passed" if ready.ok else "failed"
-    return result(output={"status": status, "code": 0, "note": text}, log=text or r.tail(20))
+    return result(
+        output={"status": status, "code": 0, "note": text}, log=text, items=pre.items or None
+    )
 
 
 def preflight_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:

@@ -11,10 +11,14 @@ Each failing piece is one line naming the missing tool or command and the tail o
 repo with no toolchain yet (the plan's setup is a no-op: a first milestone that creates it from
 nothing, see the plan's `if [ -f ... ]` guard) skips pieces 2 and 3 and says so. The checkout is
 created here and only a checkout created here is removed.
+
+The preflight step also lives here: the approved plan must be usable (`plan_problem`) and its
+`preflight` commands must pass (`run_preflight`) before the readiness pieces run.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -29,7 +33,9 @@ from typing import Any
 
 import yaml
 
+from factory_engine.scrub import scrub_env
 from factory_engine.stepkit import checks
+from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.kit import Kit
 
 HEALTH_TIMEOUT = 60.0
@@ -164,4 +170,78 @@ def check_readiness(
     finally:
         kit.shell.run(["git", "worktree", "remove", "--force", str(wt)], kit.cwd)
         shutil.rmtree(wt, ignore_errors=True)
+    return res
+
+
+# ---- the approved plan and its preflight commands ----
+
+
+def plan_block(kit: Kit, legacy: dict[str, Any]) -> dict[str, Any]:
+    """The json block of the plan at the approved commit; {} when it cannot be read."""
+    rc, text = kit.shell.run(
+        ["git", "show", f"{legacy.get('approved')}:{legacy.get('planPath')}"], kit.cwd
+    )
+    m = _BLOCK.search(text) if rc == 0 else None
+    try:
+        block = json.loads(m.group(1)) if m else {}
+    except ValueError:
+        return {}
+    return block if isinstance(block, dict) else {}
+
+
+def plan_problem(kit: Kit, legacy: dict[str, Any], base: str) -> str:
+    """Why the approved plan cannot be used, or ''. The plan must exist at the approved commit and
+    that commit must be reachable from this checkout, the base or the plan branch
+    (`plan/<slug>`, which `factory plan` creates and which is not merged yet). Branch names carry
+    no other meaning: a plan on any branch the run can see is the owner's approved plan."""
+    approved, path, slug = (str(legacy.get(k) or "") for k in ("approved", "planPath", "slug"))
+    if kit.shell.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"{approved}^{{commit}}"], kit.cwd
+    )[0]:
+        return f"approved {approved[:12]} is not a commit in this repo"
+    if kit.shell.run(["git", "cat-file", "-e", f"{approved}:{path}"], kit.cwd)[0]:
+        return f"{path} does not exist at approved {approved[:12]}"
+    for ref in ("HEAD", base, f"origin/{base}", f"plan/{slug}"):
+        if kit.shell.run(["git", "merge-base", "--is-ancestor", approved, ref], kit.cwd)[0] == 0:
+            return ""
+    return (
+        f"approved {approved[:12]} is on no branch this run can reach: not on HEAD, {base} or "
+        f"plan/{slug}"
+    )
+
+
+@dataclass
+class Preflight:
+    failures: list[str] = field(default_factory=list)  # entries the build needs: the run stops
+    items: list[dict[str, Any]] = field(default_factory=list)  # entries only later work needs
+    passed: int = 0
+
+
+def run_preflight(entries: list[Any], cwd: Path) -> Preflight:
+    """Run the plan's `preflight` entries from the repo root, production credentials scrubbed. An
+    entry is a command, or {cmd, neededBy}: a failure holds back what `neededBy` names (default
+    `build`, which stops the run); one that only later tasks, verify or release need becomes a
+    `credential` item and the rest of the run goes on."""
+    res = Preflight()
+    for e in entries:
+        cmd, needed = (
+            (e, ["build"]) if isinstance(e, str) else (e["cmd"], e.get("neededBy") or ["build"])
+        )
+        try:
+            p = subprocess.run(
+                ["/bin/sh", "-c", cmd], cwd=cwd, env=scrub_env(os.environ, cwd),
+                capture_output=True, text=True, timeout=300,
+            )  # fmt: skip
+            rc, text = p.returncode, p.stdout + p.stderr
+        except (OSError, subprocess.SubprocessError) as err:
+            rc, text = 127, str(err)
+        if rc == 0:
+            res.passed += 1
+            continue
+        line = f"preflight: `{cmd}` exit {rc}: {_tail(text)}"
+        if "build" in needed:
+            res.failures.append(line)
+        else:
+            reason = f"`{cmd}` fails; it holds back {', '.join(needed)}"
+            res.items.append({"kind": "credential", "reason": reason, "neededBy": needed})
     return res
