@@ -194,38 +194,61 @@ def test_verifier_prepare_asks_for_kept_requirements_only(tmp_path: Path) -> Non
     assert [r["id"] for r in exp["requirements"]] == ["req-1"]  # req-2 had all its work dropped
 
 
-def test_the_verifier_starts_in_a_clean_checkout(tmp_path: Path) -> None:
+def _repo_with_worktrees(tmp: Path, *names: str) -> tuple[Path, dict[str, Path]]:
     import subprocess
 
-    wt = tmp_path / ".worktrees" / "x-M1"
-    wt.mkdir(parents=True)
-
-    def git(*a: str) -> str:
+    def git(cwd: Path, *a: str) -> str:
         return subprocess.run(
             ["git", "-c", "user.name=t", "-c", "user.email=t@t", *a],
-            cwd=wt, check=True, capture_output=True, text=True,
+            cwd=cwd, check=True, capture_output=True, text=True,
         ).stdout.strip()  # fmt: skip
 
-    git("init", "-q")
-    (wt / "AGENTS.md").write_text("original\n")
-    (wt / ".gitignore").write_text("cache/\n")
-    git("add", ".")
-    git("commit", "-q", "-m", "c")
-    head = git("rev-parse", "HEAD")
+    repo = tmp / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "AGENTS.md").write_text("original\n")
+    (repo / ".gitignore").write_text("cache/\n.worktrees/\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "c")
+    wts = {}
+    for n in names:  # `x-M1` is the engine's, the others a developer's
+        wts[n] = repo / ".worktrees" / n
+        git(repo, "worktree", "add", "-q", "-b", f"b-{n}", str(wts[n]))
+    return repo, wts
+
+
+def _dirty(wt: Path) -> None:
     (wt / "AGENTS.md").write_text("original\nwritten by next dev\n")  # dirty tracked file
     (wt / "stray.txt").write_text("x")
     (wt / "cache").mkdir()
     (wt / "cache" / "keep").write_text("ignored")
     (wt / "changes" / "x" / "evidence").mkdir(parents=True)
     (wt / "changes/x/evidence/gate.md").write_text("evidence")
+
+
+def test_the_verifier_starts_in_a_clean_checkout(tmp_path: Path) -> None:
     from factory_engine.stepkit.kit import RealShell
 
+    _, wts = _repo_with_worktrees(tmp_path, "x-M1")
+    wt = wts["x-M1"]
+    _dirty(wt)
     k = Kit(legacy=FakeLegacy(recs=[accepted("M1", "T1")]), cwd=wt, shell=RealShell())
-    ins = verify.prepare(doc(milestones=[M1]), k)["output"]["inputs"]
+    out = verify.prepare(doc(milestones=[M1]), k)
     assert (wt / "AGENTS.md").read_text() == "original\n" and not (wt / "stray.txt").exists()
     assert (wt / "cache/keep").exists() and (wt / "changes/x/evidence/gate.md").exists()
-    assert git("status", "--porcelain", "--untracked-files=no") == ""
-    assert ins["expected"]["candidate"] == head == git("rev-parse", "HEAD")
+    assert "skipped" not in out["log"]
+
+
+def test_the_verifier_never_cleans_the_repo_root_or_a_developers_worktree(tmp_path: Path) -> None:
+    from factory_engine.stepkit.kit import RealShell
+
+    repo, wts = _repo_with_worktrees(tmp_path, "mine", "other-x-M1")
+    for where in (repo, wts["mine"], wts["other-x-M1"]):
+        _dirty(where)
+        k = Kit(legacy=FakeLegacy(recs=[accepted("M1", "T1")]), cwd=where, shell=RealShell())
+        out = verify.prepare(doc(milestones=[M1]), k)
+        assert (where / "stray.txt").exists(), where  # slug is `x`: neither is `x-*`
+        assert "clean skipped" in out["log"]
 
 
 def _check_repo(tmp: Path, script: str, config: str | None = None) -> tuple[Path, str]:

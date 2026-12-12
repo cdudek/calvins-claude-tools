@@ -53,23 +53,41 @@ def expected_for(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     }
 
 
-def clean_checkout(kit: Kit) -> None:
+def foreign_checkout(kit: Kit, slug: str) -> str:
+    """Why `kit.cwd` is not a checkout the engine made for this run (`<repo>/.worktrees/<slug>-*`,
+    see native.ensure_worktree); empty when it is. The repo root and a developer's own worktree,
+    inside `.worktrees/` or not, are never ours to clean."""
+    code, out = kit.shell.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], kit.cwd)
+    cwd = kit.cwd.resolve()
+    if code != 0 or not out.strip():
+        return f"{cwd} has no git repository"
+    mine = Path(out.strip()).resolve().parent / ".worktrees"
+    if slug and cwd.parent == mine and cwd.name.startswith(f"{slug}-"):
+        return ""
+    return f"{cwd} is not a `{slug}-*` checkout under {mine}"
+
+
+def clean_checkout(kit: Kit, slug: str) -> str:
     """A verifier gets a clean checkout: whatever an earlier run (a dev server, a generator)
     left uncommitted is gone, so the read-only verifier and the local gate see the candidate
-    alone. Only the engine's own worktrees (`.worktrees/`) are touched, never the user's
-    checkout, and `changes/` (the evidence earlier steps wrote) is kept."""
-    if ".worktrees" not in kit.cwd.parts:
-        return
+    alone. Only a worktree the engine created for this run is touched, never the repo root or a
+    developer's own worktree, and `changes/` (the evidence earlier steps wrote) is kept. Returns
+    why the clean was skipped, or an empty string."""
+    if why := foreign_checkout(kit, slug):
+        return why
     keep = ":(exclude)changes"
     kit.shell.run(
         ["git", "restore", "--staged", "--worktree", "--source=HEAD", "--", ".", keep], kit.cwd
     )
     kit.shell.run(["git", "clean", "-fdq", "-e", "changes", "-e", ".factory"], kit.cwd)
+    return ""
 
 
 def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
-    clean_checkout(kit)
-    return {"output": {"inputs": {"expected": expected_for(doc, kit)}}, "log": "request built"}
+    slug = str((inputs(doc).get("legacy") or {}).get("slug") or "")
+    why = clean_checkout(kit, slug)
+    log = f"request built; clean skipped: {why}" if why else "request built"
+    return {"output": {"inputs": {"expected": expected_for(doc, kit)}}, "log": log}
 
 
 def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
