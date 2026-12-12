@@ -33,6 +33,7 @@ VALID: dict[str, dict[str, Any]] = {
 }
 VALID["final-verify"] = VALID["verifier"]
 PLAN: dict[str, Any] = {
+    "cadence": "full", "full": True,  # today's sequence; the lean ones are tested below
     "securityRounds": 2, "securityVisits": 3, "gapRounds": 2, "uxCommands": [], "hardenerCommands": [],
     "milestone": {"id": "M1", "risky": False, "guards": False, "ui": False},
     "milestones": [{"id": "M1"}],

@@ -118,16 +118,20 @@ def test_paths_a_run_writes_are_not_a_signal() -> None:
 
 def test_the_default_stations_per_tier() -> None:
     low, normal, high = (risk.stations_run(t, RULES) for t in ("low", "normal", "high"))
-    assert low == {"security": False, "standards": False, "architecture-check": False}
+    assert low == {"security": False, "standards": False, "architecture-check": False,
+                   "verify": False}  # fmt: skip
     # normal: as today. Security stays with the flow's risky predicate, the reviews run
-    assert normal == {"security": False, "standards": True, "architecture-check": True}
-    assert high == {"security": True, "standards": True, "architecture-check": True}
+    assert normal == {"security": False, "standards": True, "architecture-check": True,
+                      "verify": False}  # fmt: skip
+    # lean cadence: only a high tier gets the milestone's own agent verifier
+    assert high == {"security": True, "standards": True, "architecture-check": True,
+                    "verify": True}  # fmt: skip
 
 
 def test_decide_names_the_tier_and_why_each_skipped_station_skipped() -> None:
     out = risk.decide(risk.Signals(lines=3, files=1), RULES)
     assert out["tier"] == "low" and out["status"] == "tiered"
-    assert set(out["skips"]) == {"security", "standards", "architecture-check"}
+    assert set(out["skips"]) == {"security", "standards", "architecture-check", "verify"}
     assert all(v.startswith("tier low: ") for v in out["skips"].values())
     assert risk.decide(risk.Signals(risky=True), RULES)["skips"] == {}
 

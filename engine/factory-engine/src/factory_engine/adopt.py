@@ -31,7 +31,7 @@ from factory_engine.cli_go import (
     read_block,
     write_issues,
 )
-from factory_engine.config import stations_off
+from factory_engine.config import load_cadence, stations_off
 from factory_engine.executor import add_item
 from factory_engine.questions import surfacer
 from factory_engine.record import READY, RunRecord, undetailed_ids, undetailed_reason
@@ -136,7 +136,9 @@ def _adopt(
     off = stations_off(repo)
     _check_off(flow_paths, defs, off)
     plan = engine_plan(
-        read_block(shown.stdout), {"planPath": plan_rel, "approved": sha, "slug": slug}
+        read_block(shown.stdout),
+        {"planPath": plan_rel, "approved": sha, "slug": slug},
+        load_cadence(repo),
     )
     states = milestone_states(plan["milestones"], recs)
     items = [_item(r) for r in ledger.unresolved(recs) if r.get("kind") not in ONE_X_ONLY]

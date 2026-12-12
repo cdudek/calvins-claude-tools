@@ -11,6 +11,8 @@ inputs:
   stationsOff: { required: false }  # stations switched off for this run: named in the PR body
   milestone: { required: false }
   scope: { required: false }
+  cadence: { required: false }  # lean or full: which receipts the milestone owes
+  run: { required: false }  # the risk step's stations table
 outcomes: [handoff, held, waiting, ci-red, stale, refused]
 mandatory: true
 run: { script: run.py }

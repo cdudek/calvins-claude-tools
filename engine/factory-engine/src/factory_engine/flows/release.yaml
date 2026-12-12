@@ -149,6 +149,7 @@ steps:
     next: { current: release-pr, merged: suites, same-code: regate, conflict: fix-sync, refused: park }
   - id: regate
     uses: gate-receipt         # 1.x release-merge wants a gate against the PR's base (baseOid)
+    skipUnless: plan.full      # lean: the gate receipt is keyed by code SHA, and no code came in
     with:
       change: plan.change
       milestone: plan.milestone
@@ -180,6 +181,7 @@ steps:
       stationsOff: plan.off   # stations switched off at GO, named in the PR body
       tiers: plan.tiers       # each milestone's risk tier and why, named in the PR body
       release: steps.risk.output   # the release candidate's own tier
+      cadence: plan.cadence   # named in the PR body
       conflicts: plan.ruleConflicts   # repo rules the approved plan contradicts, listed in the PR body
     next: { handoff: done, held: done, waiting: release-pr, ci-red: fix-ci, stale: sync, refused: park }
   - id: fix-ci

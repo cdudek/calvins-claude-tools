@@ -42,13 +42,19 @@ def kept_requirements(recs: Records, m: dict[str, Any]) -> list[str]:
     return kept
 
 
+def verify_runs(ins: dict[str, Any]) -> bool:
+    """Does the milestone's agent verifier run? Always under `full`; under `lean` only where the
+    risk tier switched the `verify` station on. Unknown inputs count as yes, the strict reading."""
+    return ins.get("cadence") != "lean" or bool((ins.get("run") or {}).get("verify", True))
+
+
 def verified(recs: Records, req: str, code: str, holdout: str | None) -> bool:
     r = latest(recs, "verify", req=req, codeSha=code)
     return bool(r) and r is not None and r.get("result") == "PASS" and r.get("digest") == holdout
 
 
 def milestone_missing(
-    recs: Records, m: dict[str, Any], code: str, holdout: str | None
+    recs: Records, m: dict[str, Any], code: str, holdout: str | None, verify: bool = True
 ) -> list[str]:
     """The receipts a milestone lacks at this code SHA; empty means integrate may go on."""
     ms, tasks = m["id"], m.get("tasks", [])
@@ -62,8 +68,9 @@ def milestone_missing(
         (r := latest(recs, "verify", req="security", codeSha=code)) and r.get("result") == "PASS"
     ):
         missing.append(f"security: no security PASS for {ms} at code {code}")
+    # lean cadence: a milestone without an agent verifier is proved at the release's final verify
     gaps = [r for r in kept_requirements(recs, m) if not verified(recs, r, code, holdout)]
-    if gaps:
+    if verify and gaps:
         missing.append(f"verify: no verifier PASS at code {code} for {', '.join(gaps)}")
     return missing
 

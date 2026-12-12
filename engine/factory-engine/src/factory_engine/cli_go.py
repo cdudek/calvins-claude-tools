@@ -21,7 +21,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from factory_engine.config import stations_off
+from factory_engine.config import load_cadence, stations_off
 from factory_engine.loader import apply_off, load_merged, resolve_flow_path
 from factory_engine.plancheck import check_plan, setup_command
 from factory_engine.record import READY, RunRecord
@@ -64,7 +64,9 @@ def read_block(plan_text: str) -> dict[str, Any]:
     return block
 
 
-def engine_plan(block: Mapping[str, Any], change: dict[str, str]) -> dict[str, Any]:
+def engine_plan(
+    block: Mapping[str, Any], change: dict[str, str], cadence: str = "lean"
+) -> dict[str, Any]:
     """The plan dict the 2.0 steps read (what `plan.<key>` in the flows refers to)."""
     milestones = [
         {**m, "ui": m["ui"] if "ui" in m else m.get("layer") in UI_LAYERS}
@@ -74,6 +76,8 @@ def engine_plan(block: Mapping[str, Any], change: dict[str, str]) -> dict[str, A
     shipping.setdefault("base", "main")
     return {
         "change": change,
+        "cadence": cadence,  # recorded: the release PR names it
+        "full": cadence == "full",
         "milestones": milestones,
         "requirements": list(block.get("requirements", [])),
         "shipping": shipping,
@@ -298,7 +302,9 @@ def _go(
     off = stations_off(repo) if existing is None else frozenset(existing.off)
     _check_off(flow_paths, defs, off)
     block = read_block((repo / plan_rel).read_text())
-    plan = engine_plan(block, {"planPath": plan_rel, "approved": sha, "slug": slug})
+    plan = engine_plan(
+        block, {"planPath": plan_rel, "approved": sha, "slug": slug}, load_cadence(repo)
+    )
     rec = store.init(
         RunRecord(
             run_id=slug,
@@ -315,7 +321,8 @@ def _go(
     pid, _ = write_issues(store, rec, tracker, plan_rel, sha, slug, _intent(repo / rel))
     if tracker.get(pid).state is None:  # last, so a half-written set never looks ready
         tracker.set_state(pid, "ready")
-    out(f"GO {slug}: approved {sha[:12]}, issue {pid} with {len(ms)} milestone issue(s)")
+    out(f"GO {slug}: approved {sha[:12]}, issue {pid} with {len(ms)} milestone issue(s), "
+        f"cadence {plan['cadence']}")  # fmt: skip
     if off:
         out(f"stations off: {', '.join(sorted(off))}")
     out(f"factory run {pid}")

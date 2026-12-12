@@ -65,7 +65,8 @@ steps:
   - id: verify
     uses: verifier
     agent: verifier            # fresh session, holdouts mounted only here
-    with: { <<: *ms, milestones: plan.milestones, setup: plan.setup, tier: steps.risk.output.tier }  # a low tier runs the verifier at its cheaper model
+    with: { <<: *ms, milestones: plan.milestones, setup: plan.setup, tier: steps.risk.output.tier,
+           cadence: plan.cadence, run: steps.risk.output.run }  # lean: the agent verifier runs on a high tier only (the checks run in code)
     # unproven: a requirement has no PASS here, so the receipts refuse it: park now (71)
     next: { passed: ux, bug: fix-bug, gap: fix-gap, unverified: open-item, unproven: park }
   - id: fix-bug
@@ -105,7 +106,7 @@ steps:
     next: { integrate: integrate, handoff: handoff, hold: done, local: done }
   - id: integrate
     uses: integrate            # refuses without the mandatory receipts, whatever this flow says
-    with: { <<: *ms, shipping: plan.shipping }
+    with: { <<: *ms, shipping: plan.shipping, cadence: plan.cadence, run: steps.risk.output.run }
     next: { merged: done, moved: refresh, refused: park }
   - id: refresh
     uses: refresh-from-tip     # merge the new tip, conflict repair, then fresh receipts (A1-4)
@@ -127,4 +128,6 @@ steps:
       requirements: plan.requirements
       milestone: plan.milestone
       scope: milestone
+      cadence: plan.cadence
+      run: steps.risk.output.run
     next: { handoff: done, held: done, waiting: handoff, ci-red: park, stale: park, refused: park }

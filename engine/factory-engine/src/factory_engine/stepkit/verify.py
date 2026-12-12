@@ -86,6 +86,8 @@ def clean_checkout(kit: Kit, slug: str) -> str:
 
 
 def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    if not receipts.verify_runs(inputs(doc)):  # lean, a low or normal tier: no agent visit
+        return {"skip": True, "output": {}, "log": "lean cadence: no agent verify at this tier"}
     slug = str((inputs(doc).get("change") or {}).get("slug") or "")
     why = clean_checkout(kit, slug)
     log = f"request built; clean skipped: {why}" if why else "request built"
@@ -121,6 +123,13 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     seen = gate.header().splitlines()[0] if gate.unchecked else ""  # said in every verdict's log
     if gate.blocks and ins.get("scope") == "final":  # the release is never built on no checks
         return {"outcome": "unproven", "log": UNCHECKED + "\n" + seen}
+    if not receipts.verify_runs(ins):  # the checks above are this milestone's verification
+        return {
+            "outcome": "passed",
+            "log": "\n".join(
+                x for x in ("lean cadence: checks in code, no agent verify", seen) if x
+            ),
+        }
     clash = ""
     if isinstance(rep, dict) and (bad := report.invalid(rep.get("requirements"))):
         return {"outcome": "unverified", "retry": True, "log": "; ".join(bad)}  # before any proof

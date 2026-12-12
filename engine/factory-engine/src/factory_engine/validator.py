@@ -46,6 +46,8 @@ DEFAULT_PLAN_SCHEMA: dict[str, str] = {
     "baseMoved": "bool",
     "ruleConflicts": "list",
     "off": "list",
+    "cadence": "str",  # lean | full: how often the milestone verifier runs
+    "full": "bool",
     "protected": "list",
     "tiers": "dict",  # the milestones' tiers, for the release
     "issueText": "str",  # the plan flow: the issue as filed

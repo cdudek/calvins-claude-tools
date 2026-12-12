@@ -26,10 +26,12 @@ from factory_engine.stepkit.simple import status_eval
 def integrate_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     m = milestone_of(doc)
     code = kit.change.code_sha("HEAD", kit.cwd) or ""
-    missing = receipts.milestone_missing(kit.change.records(), m, code, kit.change.holdout_digest())
+    ins = inputs(doc)
+    missing = receipts.milestone_missing(
+        kit.change.records(), m, code, kit.change.holdout_digest(), receipts.verify_runs(ins)
+    )
     if missing:
         return result(output={"status": "refused", "missing": missing}, log="; ".join(missing))
-    ins = inputs(doc)
     status, log = integrate.integrate(
         kit, m["id"], dict(ins.get("shipping") or {}), dict(ins["change"])["slug"]
     )
@@ -65,10 +67,13 @@ def tier_lines(tiers: Any, release: Any) -> list[str]:
 
 
 def pr_body(
-    slug: str, conflicts: Any, off: Any = None, tiers: Any = None, release: Any = None
-) -> str:
+    slug: str, conflicts: Any, off: Any = None, tiers: Any = None, release: Any = None,
+    cadence: Any = None,
+) -> str:  # fmt: skip
     """The PR body. The owner approved a plan that contradicts a repo rule: the PR says so."""
     lines = [f"Release candidate of {slug}."]
+    if cadence:
+        lines += ["", f"Test cadence: {cadence}"]
     if conflicts:
         lines += ["", "## Plan contradicts repo rules"]
         lines += [f"- {rules.conflict_line(c)}" for c in conflicts]
@@ -96,7 +101,9 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     only = milestone_of(doc) if ins.get("scope") == "milestone" else None
     holdout = kit.change.holdout_digest()
     if only:  # a milestone PR into base: that milestone's receipts
-        missing = receipts.milestone_missing(kit.change.records(), only, code, holdout)
+        missing = receipts.milestone_missing(
+            kit.change.records(), only, code, holdout, receipts.verify_runs(ins)
+        )
     else:
         missing = receipts.release_missing(
             kit.change.records(),
@@ -161,6 +168,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                     ins.get("stationsOff"),
                     ins.get("tiers"),
                     ins.get("release"),
+                    ins.get("cadence"),
                 ),
             ],
             kit.cwd,

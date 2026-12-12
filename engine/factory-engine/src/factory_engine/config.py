@@ -172,9 +172,11 @@ DEFAULT_RISK: dict[str, Any] = {
         ]},  # fmt: skip
     },
     "stations": {
-        "low": {"security": "off", "standards": "off", "architecture-check": "off"},
-        "normal": {"security": "default"},  # security runs when the milestone is risky
-        "high": {"security": "on", "standards": "on", "architecture-check": "on"},
+        # `verify`: the milestone's agent verifier, which the lean cadence runs on a high tier only
+        "low": {"security": "off", "standards": "off", "architecture-check": "off",
+                "verify": "off"},
+        "normal": {"security": "default", "verify": "off"},  # security runs when risky
+        "high": {"security": "on", "standards": "on", "architecture-check": "on", "verify": "on"},
     },
 }  # fmt: skip
 
@@ -242,6 +244,19 @@ def _factory_yaml(repo: Path) -> Any:
         return yaml.safe_load(path.read_text()) if path.is_file() else None
     except yaml.YAMLError as e:
         raise SchemaError(f"{path}: invalid YAML: {e}") from e
+
+
+CADENCES = ("lean", "full")
+
+
+def load_cadence(repo: Path) -> str:
+    """`cadence:` in factory.yaml. `lean` (the default) runs the milestone's agent verifier on a
+    high tier only; `full` runs it on every milestone, as before."""
+    doc = _factory_yaml(repo)
+    value = doc.get("cadence", "lean") if isinstance(doc, dict) else "lean"
+    if value not in CADENCES:
+        raise SchemaError(f"`cadence` must be one of {list(CADENCES)}, not {value!r}")
+    return str(value)
 
 
 def load_risk(repo: Path) -> dict[str, Any]:
