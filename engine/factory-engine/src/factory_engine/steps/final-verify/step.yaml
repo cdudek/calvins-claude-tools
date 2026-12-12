@@ -16,6 +16,8 @@ output:
   required: [testedRevision, holdoutDigest, requirements]
   properties:
     testedRevision: { type: string }
-    requirements: { type: array }
+    requirements:
+      type: array
+      items: { properties: { result: { enum: [PASS, FAIL, UNVERIFIED] } } }
     scenarios: { type: array }
     findings: { type: array }

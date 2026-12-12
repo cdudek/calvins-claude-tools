@@ -15,19 +15,29 @@ from factory_engine.stepkit.findings import findings_of, is_blocking
 
 RESULTS = ("PASS", "FAIL", "UNVERIFIED")
 NO_DIGEST = "none"
-_RANK = {"FAIL": 1, "UNVERIFIED": 2, "PASS": 3}  # an unknown result ranks 0: check() refuses it
+_RANK = {"FAIL": 1, "UNVERIFIED": 2, "PASS": 3}
+
+
+def invalid(rows: Any) -> list[str]:
+    """One problem per row whose result is not PASS, FAIL or UNVERIFIED: the report is malformed.
+    Read before normalization or a check's proof, so an unknown result never hides a FAIL."""
+    return [
+        f"requirement {r.get('id')} has result {r.get('result')!r}"
+        for r in rows or [] if isinstance(r, dict) and r.get("result") not in RESULTS
+    ]  # fmt: skip
 
 
 def normalized(rows: Any) -> list[dict[str, Any]]:
     """One row per requirement id, in first-seen order. Of duplicate rows the worst result wins
     whatever their order (an observed FAIL over UNVERIFIED over PASS), the first of equals: every
-    reader (check, the outcome, the evidence file) sees the same row."""
+    reader (check, the outcome, the evidence file) sees the same row. A row with an unknown result
+    is dropped (`invalid` reports it), so it can never outrank a FAIL."""
     best: dict[Any, dict[str, Any]] = {}
     for r in rows or []:
-        if not isinstance(r, dict):
+        if not isinstance(r, dict) or r.get("result") not in RESULTS:
             continue
-        rid, rank = r.get("id"), _RANK.get(str(r.get("result")), 0)
-        if rid not in best or rank < _RANK.get(str(best[rid].get("result")), 0):
+        rid, rank = r.get("id"), _RANK[r["result"]]
+        if rid not in best or rank < _RANK[best[rid]["result"]]:
             best[rid] = r
     return list(best.values())
 
@@ -57,17 +67,14 @@ def check(report: dict[str, Any] | None, expected: dict[str, Any]) -> Checked:
     want = expected.get("holdoutDigest") or NO_DIGEST
     if str(report.get("holdoutDigest") or NO_DIGEST) != want:
         out.problems.append(f"holdoutDigest {report.get('holdoutDigest')!r} is not {want}")
+    out.problems += invalid(report.get("requirements"))
     rows = {r.get("id"): r for r in normalized(report.get("requirements"))}
     for req in expected["requirements"]:
         rid, row = req["id"], rows.get(req["id"])
         if row is None:
             out.problems.append(f"requirement {rid} is missing from the report")
             continue
-        res = row.get("result")
-        if res not in RESULTS:
-            out.problems.append(f"requirement {rid} has result {res!r}")
-            continue
-        if res == "PASS" and (
+        if row["result"] == "PASS" and (
             row.get("inputHash") != req["inputHash"]
             or not _same_rev(str(row.get("candidate", "")), cand)
         ):

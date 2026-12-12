@@ -95,6 +95,8 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if not gate.ok:
         return {"outcome": "bug", "log": gate.transcript[-1500:]}
     clash = ""
+    if isinstance(rep, dict) and (bad := report.invalid(rep.get("requirements"))):
+        return {"outcome": "unverified", "retry": True, "log": "; ".join(bad)}  # before any proof
     if isinstance(rep, dict):  # once: routing and the evidence file read the same rows
         rep = {**rep, "requirements": report.normalized(rep.get("requirements"))}
     if isinstance(rep, dict) and gate.proved:  # a requirement the gate proves needs no model row

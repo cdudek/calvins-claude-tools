@@ -304,7 +304,7 @@ def test_a_duplicate_row_with_a_fail_is_one_fail_row_everywhere(fail_first: bool
 
 def _proved_req2(tmp: Path, rows: list[dict[str, Any]]) -> tuple[dict[str, Any], str]:
     """evaluate with a passing check that proves req-2 and the model's req-2 rows `rows`:
-    (the step's result, the evidence file it wrote)."""
+    (the step's result, the evidence file it wrote, "" if none)."""
     from factory_engine.stepkit.kit import RealShell
 
     root, head = _check_repo(
@@ -318,7 +318,8 @@ def _proved_req2(tmp: Path, rows: list[dict[str, Any]]) -> tuple[dict[str, Any],
                              "candidate": head, **r} for r in rows]  # fmt: skip
     k = Kit(legacy=FakeLegacy(code="c0de"), cwd=root, shell=RealShell())
     out = verify.evaluate(doc(rep, expected=exp), k)
-    return out, (root / "changes/x/evidence/M1/verify-c0de.md").read_text()
+    md = root / "changes/x/evidence/M1/verify-c0de.md"
+    return out, md.read_text() if md.is_file() else ""  # none for a refused report
 
 
 @pytest.mark.parametrize("fail_first", [True, False])
@@ -330,6 +331,34 @@ def test_a_check_pass_and_a_duplicate_fail_row_route_and_render_the_same(
     assert out["outcome"] == "bug", out
     assert [ln.split(" | ")[3] for ln in md.splitlines() if ln.startswith("req-2 |")] == ["FAIL"]
     assert "VERDICT: FAIL" in md
+
+
+@pytest.mark.parametrize("fail_first", [True, False])
+def test_an_unknown_result_beside_a_fail_never_lets_the_check_pass_it(
+    tmp_path: Path, fail_first: bool
+) -> None:  # a typo must not outrank the FAIL, then be replaced by the check's PASS
+    rows = [{"result": "FAIL", "observed": "the CI runs on push"}, {"result": "TYPO"}]
+    out, _ = _proved_req2(tmp_path, rows if fail_first else rows[::-1])
+    assert out["outcome"] == "unverified" and out["retry"] is True, out  # a malformed report
+    assert "'TYPO'" in out["log"], out
+    exp = request()
+    rep = good_report(exp)
+    rep["requirements"].append({**rep["requirements"][0], "result": "TYPO"})
+    assert not report.check(rep, exp).ok and report.verdict_of(rep, exp) == "FAIL"
+    assert [r["result"] for r in report.normalized(rep["requirements"])] == ["PASS", "PASS"]
+
+
+@pytest.mark.parametrize("step", ["verifier", "final-verify"])
+def test_the_verifier_schema_refuses_an_unknown_result(step: str) -> None:
+    from factory_engine.executor import _schema_error
+    from factory_engine.loader import load_stepdefs
+
+    schema = load_stepdefs(Path(verify.__file__).parents[1] / "steps")[step].output
+    row = {"id": "req-1", "result": "PASS"}
+    out = {"testedRevision": SHA, "holdoutDigest": "none", "requirements": [row]}
+    assert _schema_error(schema, out) is None
+    out["requirements"] = [{**row, "result": "TYPO"}]
+    assert "TYPO" in str(_schema_error(schema, out))
 
 
 def test_a_fail_a_passing_check_contradicts_is_a_bug_even_labelled_gap(tmp_path: Path) -> None:
