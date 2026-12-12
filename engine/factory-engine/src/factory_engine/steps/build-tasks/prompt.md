@@ -18,6 +18,13 @@ Input: the plan path, the task id, the milestone branch, and the delta requireme
 
 - When your inputs carry `refused`, the coordinator's `finish` refused your last pass in this worktree with those words. Fix exactly what they name and commit again: a file outside your task goes back to how it was (a build artefact such as `*.tsbuildinfo` belongs in no commit), a failing command gets fixed in your own files.
 
+## Prove it live
+After the code and its unit checks, drive each requirement you cover through the real entry point; code that merely passes its tests is not proof.
+- Start the app on its own free port with its own data (the plan's `setup`, the repo's documented dev or start command). Doctor first, once: it is up, is this build, and is usable (a readiness signal, not a sleep).
+- Drive the user path, then read the state afterwards, never call internals: HTTP, `curl` the route; web UI, the `agent-browser` CLI (`command -v agent-browser`, else `npx agent-browser`); CLI, run the command; library, a tiny script through the public API.
+- Cover the paths the change affects (success, error, empty, cancel, persistence). A bug: reproduce it first, then show the same repro passing. A requirement you cannot drive is INCONCLUSIVE with the reason, never PASS.
+- Stop only what you started. Report one `evidence` entry per requirement (see the typed answer); nothing runnable means `evidence: []`.
+
 ## Never (`finish` refuses each of these and sends you its words)
 - Edit an existing test file: put new tests in a new file (`finish` refuses the task: "existing test changed or deleted"). The one exception is a file the brief names under "Trigger tests to grow" or your task's `allowTestEdits`: edit exactly those.
 - Switch test parallelism off (`--runInBand`, `-j1`, `--maxWorkers=1`, `--fileParallelism=false`) or edit a test config.
@@ -33,4 +40,4 @@ Input: the plan path, the task id, the milestone branch, and the delta requireme
 - Anything you could not do, any file you needed but do not own, and any existing test that must change to deliver the requirement. Only report it: the coordinator decides on a gap round and writes the log line, never you.
 
 ## Typed answer (factory 2.0)
-Your inputs (JSON, below) hold the `task` and its `milestone`: work only in the worktree named there. Do not print `VERDICT:` or status lines. Finish with `<result>{"status": "built", "commits": ["<sha>"], "notes": "<one line>"}</result>`; `commits` lists the SHAs you made.
+Your inputs (JSON, below) hold the `task` and its `milestone`: work only in the worktree named there. Do not print `VERDICT:` or status lines. Finish with `<result>{"status": "built", "commits": ["<sha>"], "notes": "<one line>", "evidence": [{"req": "req-<n>", "command": "<exact command>", "observed": "<what it showed, short>", "result": "PASS|FAIL|INCONCLUSIVE"}]}</result>`; `commits` lists the SHAs you made.

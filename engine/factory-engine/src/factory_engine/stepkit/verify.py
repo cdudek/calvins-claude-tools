@@ -54,6 +54,21 @@ def expected_for(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     }
 
 
+def builder_evidence(doc: dict[str, Any], kit: Kit) -> list[dict[str, Any]]:
+    """The latest `evidence` record per requirement for the milestones this verify covers: what
+    the builders showed live, for the verifier to re-run instead of rediscovering."""
+    ins, m = inputs(doc), milestone_of(doc)
+    scope = {x["id"] for x in ins.get("milestones") or [m]} if ins.get("scope") == "final" else {
+        m.get("id")
+    }  # fmt: skip
+    latest: dict[str, dict[str, Any]] = {}
+    for r in kit.change.records():
+        if r.get("t") == "evidence" and r.get("M") in scope and r.get("req"):
+            latest[str(r["req"])] = r
+    keys = ("req", "command", "observed", "result", "sha", "M", "T")
+    return [{k: r.get(k) for k in keys} for r in latest.values()]
+
+
 def foreign_checkout(kit: Kit, slug: str) -> str:
     """Why `kit.cwd` is not a checkout the engine made for this run (`<repo>/.worktrees/<slug>-*`,
     see native.ensure_worktree); empty when it is. The repo root and a developer's own worktree,
@@ -92,7 +107,15 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     slug = str((inputs(doc).get("change") or {}).get("slug") or "")
     why = clean_checkout(kit, slug)
     log = f"request built; clean skipped: {why}" if why else "request built"
-    return {"output": {"inputs": {"expected": expected_for(doc, kit)}}, "log": log}
+    return {
+        "output": {
+            "inputs": {
+                "expected": expected_for(doc, kit),
+                "builderEvidence": builder_evidence(doc, kit),
+            }
+        },
+        "log": log,
+    }
 
 
 def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:

@@ -21,7 +21,7 @@ from factory_engine.guards import scenarios
 
 BUILDER_COMMANDS = (
     "git", "make", "pnpm", "npx", "npm", "uv", "python3", "pytest", "node", "ruff", "mypy",
-    "tsc", "eslint", "bash", "sh", "head", "tail",
+    "tsc", "eslint", "bash", "sh", "head", "tail", "curl", "agent-browser", "sleep", "kill",
 )  # fmt: skip
 # bash/sh: a task's `check` is often `bash scripts/...`; a builder that cannot run its own check
 # hands an unchecked commit to finish (shakedown s12: a format break reached the verifier).
@@ -74,8 +74,7 @@ VERIFYING_ROLES = frozenset({scenarios.VERIFIER, "ux-verifier", "hardener"})
 # on the port, no browser launch), so these keep the Read denies and the guard, not the sandbox.
 APP_ROLES = frozenset({scenarios.VERIFIER, "ux-verifier"})
 VERIFY_COMMANDS = (
-    *BUILDER_COMMANDS, "curl", "cat", "ls", "test", "sleep", "kill", "mktemp",
-    "pnpm exec", "agent-browser",
+    *BUILDER_COMMANDS, "cat", "ls", "test", "mktemp", "pnpm exec",
 )  # fmt: skip
 # A child never starts another agent or asks for a bypass.
 NEVER = ("Bash(claude *)", "Bash(codex *)", "Bash(*--dangerously-*)", "Bash(*bypassPermissions*)")
@@ -161,18 +160,18 @@ def build_profile(
         deny += [f"Read({abs_rule(d)}/**)" for d in deny_read]
         if role not in APP_ROLES:
             writable = [repo / ".git", *CACHES] if builder and not edit_only else []
-            profile["sandbox"] = sandbox_wall(deny_read, writable)
+            profile["sandbox"] = sandbox_wall(deny_read, writable, live=builder and not edit_only)
     return profile
 
 
 def sandbox_wall(
-    paths: list[Path] | tuple[Path, ...], writable: list[Path] | None = None
+    paths: list[Path] | tuple[Path, ...], writable: list[Path] | None = None, live: bool = False
 ) -> dict[str, Any]:
     """The filesystem wall: Claude Code's OS sandbox (Seatbelt, bubblewrap) denies a Bash child
     every read under these paths. Checked against claude 2.1.332: `sandbox.filesystem.denyRead`
     gave `Operation not permitted` to `cat`. The Read tool is not covered by it, so the same
     paths are also `Read(...)` denies. Strict: no unsandboxed retry, no start without a sandbox."""
-    return {
+    wall: dict[str, Any] = {
         "enabled": True,
         "failIfUnavailable": True,
         "allowUnsandboxedCommands": False,
@@ -183,6 +182,11 @@ def sandbox_wall(
         },
         "network": {"allowedDomains": list(ALLOWED_DOMAINS)},
     }
+    if live:  # a builder proves its change in the running app: listen on and reach localhost
+        wall["network"]["allowLocalBinding"] = True
+        # a browser cannot launch inside the OS sandbox; the PreToolUse guard still sees the call
+        wall["excludedCommands"] = ["agent-browser *"]
+    return wall
 
 
 def write_profile(path: Path, profile: dict[str, Any]) -> Path:

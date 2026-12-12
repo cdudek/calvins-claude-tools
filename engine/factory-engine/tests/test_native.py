@@ -856,3 +856,37 @@ def test_the_plan_ships_against_the_branch_it_runs_on_when_origin_has_it(tmp_pat
     git(down, "switch", "-q", "main")
     assert base_branch(down, "HEAD") == "main"
     assert base_branch(down, "origin/release") == "release"
+
+
+GOOD = {"req": "req-1", "command": "curl -s :8080/x", "observed": "200 ok", "result": "pass"}
+
+
+def test_a_built_task_records_its_valid_evidence_and_drops_malformed_entries(
+    tmp_path: Path,
+) -> None:
+    tasks = FakeTasks()
+    tasks.replies["runnable"] = lambda *a: Out(True, "T1" if not tasks.recs else "")
+
+    def finish(t: str) -> Out:
+        tasks.recs.append({"t": "accepted", "M": "M1", "T": t})
+        return Out(True, "done", "accepted")
+
+    tasks.replies["finish"] = finish
+    bad = [{"req": "req-2", "command": "x", "observed": "", "result": "PASS"}, "junk",
+           {**GOOD, "result": "MAYBE"}]  # fmt: skip
+    agent = FakeAgent({"builder": {"status": "built", "evidence": [GOOD, *bad]}})
+    res = native.build_tasks(
+        call("x", milestone={"id": "M1", "tasks": [{"id": "T1"}]}), env(agent, tasks, tmp_path)
+    )
+    ev = [r for r in tasks.recs if r["t"] == "evidence"]
+    assert len(ev) == 1 and ev[0]["result"] == "PASS" and ev[0]["T"] == "T1" and "sha" in ev[0]
+    assert "evidence: 1 recorded, 3 dropped" in res.log
+
+
+def test_a_missing_evidence_list_is_recorded_as_none_and_never_fails(tmp_path: Path) -> None:
+    tasks = FakeTasks({"runnable": Out(True, "")})
+    tasks.recs.clear()
+    assert "none from the builder" in native.record_evidence(
+        tasks, env(FakeAgent(), tasks, tmp_path), {"evidence": []}, "M1", "T1", tmp_path
+    )
+    assert tasks.recs == []

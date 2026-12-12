@@ -35,7 +35,7 @@ ENV = {
 TYPES = {
     "verify", "checkpoint", "attempt", "open", "resolve", "decide", "widen", "accepted",
     "dropped", "nochange", "merged", "handoff", "gate", "decided", "rekey", "hardener", "score",
-    "grant", "pruned",
+    "grant", "pruned", "evidence",
 }  # fmt: skip
 
 

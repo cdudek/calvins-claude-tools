@@ -176,10 +176,13 @@ def _task_visit(
     if refused:
         brief["refused"] = refused
     brief["rules"] = task.get("rules", [])  # `{source, rule}` entries, or "none: <reason>"
-    env.agent.run(_agent_call(call, "build-tasks/prompt.md", brief, "builder", wt))
+    said = env.agent.run(_agent_call(call, "build-tasks/prompt.md", brief, "builder", wt))
     fin = tasks.finish(task["id"])
     word = "accepted" if fin.ok else "owner" if fin.kind == "owner" else "failed"
-    return word, fin.text[-1500:]
+    text = fin.text[-1500:]
+    if fin.ok:
+        text += record_evidence(tasks, env, said.output, m["id"], task["id"], wt)
+    return word, text
 
 
 def build_eval_outcome(output: dict[str, Any] | None) -> str:
@@ -234,6 +237,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     said = env.agent.run(_agent_call(call, "builder-fix/prompt.md", brief, "builder", wt))
     ledger = _ledger(said.output)
     fin = tasks.finish(task)
+    seen = record_evidence(tasks, env, said.output, ms, task, wt) if fin.ok else ""
     if fin.kind == "nochange" and kind != "conflict":
         # a fix that changed nothing cannot fix anything: verifying the same commit again would
         # only burn another round. Stop here with the failure's first line as the reason.
@@ -252,8 +256,39 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
             "task": task,
             **ledger,
         },
-        log=note + fin.text[-1500:],
+        log=note + fin.text[-1500:] + seen,
     )
+
+
+EVIDENCE_RESULTS = ("PASS", "FAIL", "INCONCLUSIVE")
+EVIDENCE_MAX = 50
+
+
+def record_evidence(
+    tasks: TasksPort, env: NativeEnv, out: dict[str, Any] | None, ms: str, task: str, wt: Path
+) -> str:
+    """The builder's live proof, one `evidence` ledger record per valid entry of its answer
+    (`req`, `command`, `observed`, `result`), stamped with the task head. A malformed entry is
+    dropped and counted in the returned log line; nothing here can fail the step."""
+    raw = (out or {}).get("evidence")
+    if not isinstance(raw, list) or not raw:
+        return "\nevidence: none from the builder"
+    sha = env.shell.run(["git", "rev-parse", "HEAD"], wt)[1].strip()
+    kept = dropped = 0
+    for e in raw[:EVIDENCE_MAX]:
+        result = str(e.get("result", "")).upper() if isinstance(e, dict) else ""
+        fields = [str(e.get(k) or "").strip() for k in ("req", "command", "observed")] if (
+            isinstance(e, dict)
+        ) else []  # fmt: skip
+        if result not in EVIDENCE_RESULTS or not all(fields):
+            dropped += 1
+            continue
+        req, command, observed = fields
+        tasks.add({"t": "evidence", "M": ms, "T": task, "req": req, "command": command[:500],
+                   "observed": observed[:500], "result": result, "sha": sha})  # fmt: skip
+        kept += 1
+    dropped += max(len(raw) - EVIDENCE_MAX, 0)
+    return f"\nevidence: {kept} recorded, {dropped} dropped as malformed"
 
 
 def round_files(

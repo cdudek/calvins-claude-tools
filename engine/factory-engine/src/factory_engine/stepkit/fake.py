@@ -92,6 +92,10 @@ class FakeTasks:
     def records(self) -> list[dict[str, Any]]:
         return self.recs
 
+    def add(self, rec: dict[str, Any]) -> dict[str, Any]:
+        self.recs.append(rec)
+        return rec
+
     def target(self, resume: bool = False) -> Out:
         return self._reply("target", resume)
 

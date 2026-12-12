@@ -1252,3 +1252,18 @@ def test_triage_never_lists_advice_as_a_failing_finding() -> None:
     advice = {"severity": "major", "file": "a.ts", "message": "maybe"}
     got = triage(security="findings", securityOut={"findings": [advice]}, rounds=1)
     assert got["items"] == [{"reason": "security: findings"}]  # no finding: only the outcome
+
+
+def test_verifier_prepare_hands_over_the_latest_builder_evidence_per_requirement(
+    tmp_path: Path,
+) -> None:
+    def ev(ms: str, req: str, result: str) -> dict[str, Any]:
+        return {"t": "evidence", "M": ms, "T": "T1", "req": req, "command": "c", "observed": "o",
+                "result": result, "sha": "s"}  # fmt: skip
+
+    recs = [accepted("M1", "T1"), ev("M1", "req-1", "FAIL"), ev("M1", "req-1", "PASS"),
+            ev("M9", "req-9", "PASS")]  # fmt: skip
+    shell = FakeShell({"git rev-parse": (0, SHA + "\n")})
+    out = verify.prepare(doc(milestones=[M1]), kit(FakeChange(recs=recs), shell, tmp_path))
+    got = out["output"]["inputs"]["builderEvidence"]
+    assert [(e["req"], e["result"]) for e in got] == [("req-1", "PASS")]

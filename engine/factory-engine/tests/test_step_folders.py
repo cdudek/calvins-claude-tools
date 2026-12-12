@@ -125,7 +125,12 @@ def test_the_bench_flow_runs_for_real_through_the_cli_and_touches_nothing(tmp_pa
 def test_every_prompt_references_only_declared_inputs() -> None:
     import re
 
-    derived = {"candidate", "reviewer", "expected"}  # added by a step's prepare or native code
+    derived = {
+        "candidate",
+        "reviewer",
+        "expected",
+        "builderEvidence",
+    }  # added by a step's prepare or native code
     for folder in sorted(STEPS.glob("*/prompt.md")):
         owners = [
             d
