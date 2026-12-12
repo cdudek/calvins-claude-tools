@@ -12,6 +12,6 @@ eval: eval.py
 output:
   required: [stale, missing, report]
   properties:
-    stale: { type: array }
-    missing: { type: array }
+    stale: { type: array, openItem: stale section }  # openItem: left open, each entry is an item
+    missing: { type: array, openItem: decision without an ADR }
     report: { type: string }

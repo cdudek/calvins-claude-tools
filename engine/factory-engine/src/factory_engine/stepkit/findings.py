@@ -36,14 +36,21 @@ def findings_of(output: Any) -> list[dict[str, Any]] | None:
     return [f for f in output["findings"] if _is_finding(f)]
 
 
-def open_items(output: Any) -> list[dict[str, Any]]:
-    """What a review left unfixed, as open items: its blocking findings, and an architecture
-    check's stale sections and decisions without an ADR (`stale`, `missing`)."""
+def open_items(output: Any, schema: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """What a review left unfixed, as open items: its blocking findings, and each entry of an
+    output field its own schema declares with `openItem: <label>` (the architecture check's
+    stale sections and decisions without an ADR)."""
     items = [{"reason": format_finding(f), "finding": f}
              for f in findings_of(output) or [] if is_blocking(f)]  # fmt: skip
+    props = (schema or {}).get("properties") or {}
     if isinstance(output, dict):
-        for key, what in (("stale", "stale section"), ("missing", "decision without an ADR")):
-            items += [{"reason": f"{what}: {x}"} for x in output.get(key) or []]
+        for key, spec in props.items():
+            if (
+                isinstance(spec, dict)
+                and spec.get("openItem")
+                and isinstance(output.get(key), list)
+            ):
+                items += [{"reason": f"{spec['openItem']}: {x}"} for x in output[key]]
     return items
 
 

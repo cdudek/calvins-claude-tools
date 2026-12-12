@@ -29,6 +29,9 @@ class RunRecord:
     inflight: str | None = None  # the step whose visit started and has not been recorded
     frozen: dict[str, Any] = field(default_factory=dict)  # flow and step digests, set at GO
     items: list[dict[str, Any]] = field(default_factory=list)  # open items recorded on the way
+    # step -> {step, visit, items}: what the visit that routed to it left open (a review sending
+    # a fix); an exhausted fix keeps exactly these
+    sent: dict[str, dict[str, Any]] = field(default_factory=dict)
     dropped: list[dict[str, Any]] = field(default_factory=list)  # tasks dropped (A1-5)
     token_hash: str = ""  # sha256 of this process's verifier token (never the token itself)
     plan: dict[str, Any] = field(default_factory=dict)

@@ -5,14 +5,17 @@ valid output so only the outcome decides the route."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from factory_engine.executor import walk
+from factory_engine.events import EventLog
+from factory_engine.executor import Executor, walk
 from factory_engine.fakes import ScriptedPorts
 from factory_engine.loader import SHIPPED, load_merged, load_stepdefs
 from factory_engine.record import RunRecord
+from factory_engine.store import MemoryStore
 
 DEFS = load_stepdefs(SHIPPED / "steps")
 VALID: dict[str, dict[str, Any]] = {
@@ -316,13 +319,67 @@ def test_the_architecture_check_is_budgeted_at_two_visits_then_an_open_item() ->
     assert path.index("score") > path.index("fix-architecture")
 
 
-def test_an_architecture_fix_that_changes_nothing_goes_on_to_the_score() -> None:  # D12
+def _native_arch_fix(tmp: Path) -> dict[str, Any]:
+    """The scripted entry of the real native architecture fix when the builder changed nothing:
+    its own output, log and items (defect 74: the flow sees what the native step returns)."""
+    from factory_engine.context import RunContext
+    from factory_engine.ports import Result, StepCall
+    from factory_engine.stepkit import native
+    from factory_engine.stepkit.fake import FakeLegacy, FakeShell
+
+    class Idle:
+        def run(self, call: StepCall) -> Result:
+            return Result(output={})
+
+    env = native.NativeEnv(
+        ctx=RunContext(repo=tmp, run_id="r", worktree=tmp), agent=Idle(), plan={},
+        shell=FakeShell({"git status": (0, "")}), make_legacy=lambda info, cwd: FakeLegacy(),
+    )  # fmt: skip
+    ins = {"milestone": PLAN["milestone"], "findings": ARCH["output"]}
+    call = StepCall("fix-architecture", "run", "architecture_fix", 1, 1, ins)
+    res = native.architecture_fix(call, env)
+    assert res.output is not None
+    return {"outcome": res.output["status"], "output": res.output, "log": res.log,
+            "items": res.items}  # fmt: skip
+
+
+def test_an_architecture_fix_that_changes_nothing_goes_on_to_the_score(tmp_path: Path) -> None:
     out = {**SHIPPED_OK, "harden": ["clean"], "architecture-check": [ARCH],
-           "fix-architecture": ["exhausted"]}  # fmt: skip
+           "fix-architecture": [_native_arch_fix(tmp_path)]}  # fmt: skip
     rec, path = run("release", out)
     at = path.index("fix-architecture(exhausted)")
     assert rec.status == "done" and path[at + 1] == "score"  # no suites: nothing was committed
-    assert [i["reason"] for i in rec.items] == ["stale section: Modules"]  # defect 74
+    # one item per unresolved finding, never the native fix's summary beside it (defect 74)
+    assert [(i["step"], i["reason"]) for i in rec.items] == [
+        ("architecture-check", "stale section: Modules")
+    ]
+
+
+def test_the_findings_that_sent_a_fix_survive_a_resume(tmp_path: Path) -> None:  # defect 74
+    flow = load_merged(SHIPPED / "flows" / "release.yaml")[0]
+    uses = {s.id: s.uses for s in flow.steps}
+    out = {**SHIPPED_OK, "harden": ["clean"], "architecture-check": [ARCH]}
+    script = {k: [{"outcome": e, "output": VALID[uses[k]]} if isinstance(e, str) and uses[k] in VALID
+                  else e for e in v] for k, v in out.items()}  # fmt: skip
+    store = MemoryStore()
+    ex = Executor(flow, DEFS, store, ScriptedPorts(script).ports, EventLog())
+    ex.start(dict(PLAN))
+    with pytest.raises(LookupError):  # the process dies as the fix starts
+        ex.run()
+    first = store.load()
+    assert first is not None and first.current == "fix-architecture"
+    again = MemoryStore()
+    again.init(RunRecord.from_json(first.to_json()))
+    rest = {"fix-architecture": [_native_arch_fix(tmp_path)], "score": ["scored"],
+            "delta": ["applied"], "ship": ["integrate"], "sync": ["current"],
+            "release-pr": ["handoff"]}  # fmt: skip
+    rest = {k: [{"outcome": e, "output": VALID[uses[k]]} if isinstance(e, str) and uses[k] in VALID
+                else e for e in v] for k, v in rest.items()}  # fmt: skip
+    rec = Executor(flow, DEFS, again, ScriptedPorts(rest).ports, EventLog()).run(resume=True)
+    assert rec.status == "done", rec.reason
+    assert [(i["step"], i["reason"]) for i in rec.items] == [
+        ("architecture-check", "stale section: Modules")
+    ]
 
 
 def test_a_standards_fix_that_exhausts_keeps_the_blocking_findings_as_open_items() -> None:

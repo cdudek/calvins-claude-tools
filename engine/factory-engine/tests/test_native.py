@@ -431,15 +431,15 @@ def test_architecture_fix_commits_only_architecture_files_with_a_narrow_brief(
     assert any("commit" in c for c in shell.calls)
 
 
-def test_architecture_fix_that_changes_nothing_is_exhausted_and_keeps_an_item(
+def test_architecture_fix_that_changes_nothing_is_exhausted_and_adds_no_item(
     tmp_path: Path,
-) -> None:
+) -> None:  # the executor keeps the check's findings, one item each (defect 74)
     shell = FakeShell({"git status": (0, " M src/app.py\n")})
     res = native.architecture_fix(
         arch_call(), env(FakeAgent(), FakeLegacy(), tmp_path, shell=shell)
     )
     assert res.output is not None and res.output["status"] == "exhausted"
-    assert res.items and res.items[0]["kind"] == "architecture"
+    assert res.items == [] and "changed no architecture file" in res.log
     assert not any("commit" in c for c in shell.calls)
 
 

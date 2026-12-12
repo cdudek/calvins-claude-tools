@@ -379,9 +379,9 @@ def _commit_gap_line(
 
 def architecture_fix(call: StepCall, env: NativeEnv) -> Result:
     """One builder visit in the release checkout with a profile that edits only the architecture
-    files; the engine commits what it changed there. Nothing changed is `exhausted`, and the
-    finding is kept as an open item. The visit count is the check's `maxVisits`, so no 1.x task,
-    attempt or gap round is involved."""
+    files; the engine commits what it changed there. Nothing changed is `exhausted`: the executor
+    keeps each finding the check sent here as one open item, so this step adds none. The visit
+    count is the check's `maxVisits`, so no 1.x task, attempt or gap round is involved."""
     cwd = cwd_of(call, env)
     brief = {
         "milestone": call.inputs.get("milestone"),
@@ -396,11 +396,7 @@ def architecture_fix(call: StepCall, env: NativeEnv) -> Result:
     stray = [p for p in dirty if not is_architecture_path(p)]
     if not mine:
         why = "the architecture fix changed no architecture file"
-        item = {
-            "kind": "architecture",
-            "reason": f"ARCHITECTURE.md or an ADR is out of date: {why}",
-        }
-        return Result(output={"status": "exhausted", "stray": stray}, log=why, items=[item])
+        return Result(output={"status": "exhausted", "stray": stray}, log=why)
     env.shell.run(["git", "add", "--", *mine], cwd)
     code, out = env.shell.run(
         ["git", "-c", "user.name=factory", "-c", "user.email=factory@localhost",

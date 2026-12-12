@@ -528,3 +528,41 @@ def test_an_item_a_resumed_sub_flow_reports_again_is_kept_once() -> None:
                                    {"outcome": "done", "items": [it]}]})  # fmt: skip
     rec, _ = walk(flow, defs, ports.ports)
     assert rec.items == [{"id": "item-1", "step": "release/standards", "reason": it["reason"]}]
+
+
+def _shared_fix(output: dict[str, Any] | None = None) -> tuple[Any, dict[str, StepDef]]:
+    """Two reviews send the run to one fix; an exhausted fix goes on to `after` (defect 74)."""
+    return custom(
+        {"rev": {"outcomes": ["clean", "findings"], "output": output},
+         "fix": {"outcomes": ["done", "exhausted"]}, "after": {"outcomes": ["ok"]}},
+        [{"id": "r1", "uses": "rev", "next": {"clean": "r2", "findings": "fix"}},
+         {"id": "r2", "uses": "rev", "next": {"clean": "after", "findings": "fix"}},
+         {"id": "fix", "uses": "fix", "next": {"done": "r2", "exhausted": "after"}},
+         {"id": "after", "uses": "after", "next": {"ok": "done"}}],
+    )  # fmt: skip
+
+
+def _found(*messages: str) -> dict[str, Any]:
+    fs = [{"severity": "major", "file": "a.ts", "message": m} for m in messages]
+    return {"outcome": "findings", "output": {"findings": fs}}
+
+
+def test_an_exhausted_fix_keeps_only_the_findings_of_the_visit_that_sent_it() -> None:
+    flow, defs = _shared_fix()
+    ports = ScriptedPorts({"r1": [_found("F1")], "r2": [_found("F2")],
+                           "fix": ["done", "exhausted"], "after": ["ok"]})  # fmt: skip
+    rec, _ = walk(flow, defs, ports.ports)
+    assert rec.status == "done", rec.reason
+    assert [(i["step"], i["reason"]) for i in rec.items] == [
+        ("r2", "major a.ts F2")
+    ]  # F1 was fixed
+
+
+def test_only_the_fields_a_review_declares_become_items() -> None:
+    schema = {"properties": {"stale": {"type": "array", "openItem": "stale section"},
+                             "missing": {"type": "array"}}}  # fmt: skip
+    flow, defs = _shared_fix(schema)
+    found = {"outcome": "findings", "output": {"stale": ["Modules"], "missing": ["x"]}}
+    ports = ScriptedPorts({"r1": [found], "fix": ["exhausted"], "after": ["ok"]})
+    rec, _ = walk(flow, defs, ports.ports)
+    assert [(i["step"], i["reason"]) for i in rec.items] == [("r1", "stale section: Modules")]
