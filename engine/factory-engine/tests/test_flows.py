@@ -243,7 +243,7 @@ def test_a_live_pending_suite_job_is_polled_without_tripping_the_loop_guard() ->
         {"build": ["done"], "suites": [pend] * 5 + ["passed"], "gate": ["passed"],
          "verify": ["passed"], "ship": ["local"]},
     )  # fmt: skip
-    assert rec.status == "done" and path.count("suites") == 6
+    assert rec.status == "done" and path.count("suites") == 1  # five polls and one run
 
 
 def test_ui_milestones_run_the_ux_verifier_and_findings_go_back_through_the_suites() -> None:

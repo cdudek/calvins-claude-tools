@@ -21,6 +21,8 @@ Rules the plan left open, decided here:
   and the fields its schema marks `openItem`) under that step, in the run record, so it survives
   a resume. A visit that ends `exhausted` (a fix step's spent budget) and routes on, not to a
   terminal exit, records exactly those as items, under the review visit that sent it there.
+* A visit that ends `pending` with a live detached job is a poll: it is not counted as a visit
+  (so a poll never spends a maxVisits budget), its span carries `poll`, and `walk` leaves it out.
 * The loop guard blocks when the third visit in a row of the same step with the same input digest
   would start. A pending detached job recorded for that step with a future deadline exempts it.
 * A step with no `run` (a stub) is dispatched through the script port, named after its definition.
@@ -305,6 +307,8 @@ class Executor:
             r.budgets[sid] = r.budgets.get(sid, 0) + v.iterations
             if v.pending:
                 r.pending = {"step": sid, "job": v.pending.id, "deadline": v.pending.deadline}
+                if outcome == "pending":  # a poll of a live job is no new visit of the step
+                    r.visits[sid] = max(0, r.visits.get(sid, 1) - 1)
             elif r.pending and r.pending["step"] == sid:
                 r.pending = None
             r.inflight = None
@@ -315,7 +319,7 @@ class Executor:
 
         return self._finish(
             record, step, visit, now, outcome, model=v.model, tokens=v.tokens, cost=v.cost,
-            log=v.log,
+            log=v.log, poll=True if outcome == "pending" and v.pending else None,
         )  # fmt: skip
 
     def _finish(
@@ -576,6 +580,7 @@ def walk(
         e["step"] if e["outcome"] not in (SKIPPED, "exhausted", "loop-guard")
         else f"{e['step']}({e['outcome']})"
         for e in events.events
+        if not e.get("poll")  # a poll of a running job is the same visit, not a new one
     ]  # fmt: skip
     return rec, path
 

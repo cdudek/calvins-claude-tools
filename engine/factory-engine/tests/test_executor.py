@@ -186,7 +186,7 @@ def test_loop_guard_does_not_trip_on_a_live_pending_job(defs: dict[str, StepDef]
     ex = Executor(flow, defs, MemoryStore(), ports.ports, clock=lambda: 1000.0)
     ex.start(plan())
     rec = ex.run()
-    assert rec.status == "done" and rec.visits["suites"] == 7
+    assert rec.status == "done" and rec.visits["suites"] == 1  # six polls, one visit
     assert rec.pending is None  # cleared when the job finished
 
 
@@ -628,3 +628,21 @@ def test_a_run_with_no_open_items_is_never_stalled() -> None:
     script = {"a": [*_again(9, item=False), "ok"], "b": ["go"] * 20}
     rec, _ = walk(flow, defs, ScriptedPorts(script).ports, {"stallVisits": 3})
     assert rec.status == "done"
+
+
+def test_a_poll_of_a_live_job_is_marked_and_never_counts_as_a_visit(
+    defs: dict[str, StepDef],
+) -> None:
+    job = {"id": "job-1", "deadline": 5000.0}
+    script: dict[str, list[Any]] = {
+        "build": ["done"], "suites": [{"outcome": "pending", "pending": job}] * 3 + ["passed"],
+        "gate": ["passed"], "verify": ["passed"], "ship": ["local"],
+    }  # fmt: skip
+    flow = load_flow(M1 / "flows" / "milestone.yaml")
+    events = EventLog()
+    ex = Executor(flow, defs, MemoryStore(), ScriptedPorts(script).ports, events,
+                  clock=lambda: 1000.0)  # fmt: skip
+    ex.start(plan())
+    ex.run()
+    suites = [e for e in events.events if e["step"] == "suites"]
+    assert [bool(e.get("poll")) for e in suites] == [True, True, True, False]
