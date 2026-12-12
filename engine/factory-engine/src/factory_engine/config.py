@@ -87,3 +87,11 @@ def load_roles(repo: Path) -> dict[str, Role]:
         return parse_roles(doc)
     except yaml.YAMLError as e:
         raise SchemaError(f"{path}: invalid YAML: {e}") from e
+
+
+def score_enabled(repo: Path) -> bool:
+    """`score: true` in factory.yaml turns the run-scorer on. Off by default: the score is advice
+    for improving the factory itself, and costs an agent visit per run."""
+    path = repo / ".factory" / "factory.yaml"
+    doc = yaml.safe_load(path.read_text()) if path.is_file() else None
+    return isinstance(doc, dict) and doc.get("score") is True

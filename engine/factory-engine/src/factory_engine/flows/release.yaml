@@ -13,7 +13,7 @@ steps:
     maxVisits: 2
     onExhausted: suites        # round 2 is recorded and never blocks
     with: { legacy: plan.legacy, milestone: plan.milestone, commands: plan.hardenerCommands }
-    next: { clean: suites, survivors: fix-survivors }
+    next: { clean: suites, survivors: fix-survivors, skipped: suites }
   - id: fix-survivors
     uses: builder-fix
     agent: builder
@@ -122,7 +122,7 @@ steps:
     uses: run-scorer
     agent: run-scorer
     with: { legacy: plan.legacy, milestone: plan.milestone }
-    next: { scored: delta }
+    next: { scored: delta, skipped: delta }
   - id: delta
     uses: delta-apply
     with: { legacy: plan.legacy, milestones: plan.milestones, requirements: plan.requirements }

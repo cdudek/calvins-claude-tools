@@ -7,8 +7,10 @@ eval records nothing twice.
 
 from __future__ import annotations
 
+import shutil
 from typing import Any
 
+from factory_engine.config import score_enabled
 from factory_engine.stepkit import standards
 from factory_engine.stepkit.findings import NOT_A_REVIEW, findings_of, format_finding, is_blocking
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, write_evidence
@@ -85,6 +87,20 @@ def security_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 # ---- hardener ----
 
 
+def hardener_prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    """No mutation tool configured (`hardenerCommands`) or none of them installed: record the skip
+    and its reason here, without an agent visit."""
+    cmds = [str(c) for c in inputs(doc).get("commands") or []]
+    tools = [c.split()[0] for c in cmds if c.split()]
+    if not cmds:
+        why = "no mutation tool is configured (hardenerCommands is empty)"
+    elif not any(shutil.which(t) or (kit.cwd / t).exists() for t in tools):
+        why = f"no mutation tool is available: {', '.join(tools)} not found"
+    else:
+        return {"output": {"inputs": {}}, "log": "a mutation tool is available"}
+    return {"skip": True, "output": {"ran": False, "why": why}, "outcome": "skipped"}
+
+
 def hardener_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     out = doc.get("output") or {}
     m = milestone_of(doc)
@@ -101,7 +117,7 @@ def hardener_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         return {"outcome": "survivors" if survivors and rounds == 0 else "clean"}
     why = str(out.get("why") or "the stack has no mutation tool")
     kit.legacy.run("hardener", "skipped", "--why", why, milestone=m["id"], cwd=kit.cwd)
-    return {"outcome": "clean", "log": f"skipped: {why}"}
+    return {"outcome": "skipped", "log": f"skipped: {why}"}
 
 
 # ---- standards-review ----
@@ -159,8 +175,22 @@ def architecture_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 # ---- run-scorer (best effort: never blocks) ----
 
 
+def scorer_prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    if score_enabled(kit.cwd):
+        return {"output": {"inputs": {}}, "log": "scoring is on"}
+    why = "the run-scorer is off: set `score: true` in .factory/factory.yaml"
+    return {
+        "skip": True,
+        "output": {"scores": [], "skipped": True},
+        "outcome": "skipped",
+        "log": why,
+    }
+
+
 def scorer_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     out = doc.get("output") or {}
+    if out.get("skipped"):
+        return {"outcome": "skipped", "log": "the run-scorer is off"}
     m = milestone_of(doc)
     lines = [
         f"SCORE {s.get('scorer')} | {s.get('task') or '-'} | "

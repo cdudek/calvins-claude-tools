@@ -748,7 +748,7 @@ def test_ux_security_hardener_standards_and_scorer_evals(tmp_path: Path) -> None
     leg = FakeLegacy(recs=[{"t": "hardener", "M": "M1", "result": "ran"}])
     assert review.hardener_eval(doc({"ran": True, "survivors": 3}), kit(leg))["outcome"] == "clean"
     skipped = review.hardener_eval(doc({"ran": False, "why": "no tool"}), kit(FakeLegacy()))
-    assert skipped["outcome"] == "clean"
+    assert skipped["outcome"] == "skipped"
 
     shell = FakeShell({"git rev-parse": (0, SHA)})
     major = {"severity": "major", "file": "a.py", "message": "breaks a rule"}
