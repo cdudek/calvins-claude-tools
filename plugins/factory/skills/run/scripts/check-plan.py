@@ -148,6 +148,15 @@ def task_prose_errs(text, plan):
     return errs
 
 
+def open_questions(intent):
+    """The lines of intent.md's `## Open questions` section; `None.` (with or without a note) is empty."""
+    m = re.search(r"^## Open questions[ \t]*\n(.*?)(?=^## |\Z)", intent, re.S | re.M)
+    body = m.group(1).strip() if m else ""
+    if re.fullmatch(r"none\.?(\s*\(.*\))?", body, re.I | re.S):
+        return []
+    return [ln.strip() for ln in body.splitlines() if ln.strip()]
+
+
 def intent_errs(plan_path, delta_lines_by_id):
     """intent.md must exist; every delta requirement cites an intent id it defines; no open question anywhere."""
     intent, delta = read_next(plan_path, "intent.md"), read_next(plan_path, "delta.md")
@@ -171,6 +180,8 @@ def intent_errs(plan_path, delta_lines_by_id):
             errs += [f"requirement {rid} in delta.md cites {c}, which intent.md does not define" for c in cited if c not in known]
     if intent is not None:
         errs += prose_errs(intent, "intent.md")
+        errs += [f"intent.md has an open question: {q[:160]} (answer it with the owner, or record it under ## Assumptions when the readings do not differ in observable behaviour and it is cheap to reverse)"
+                 for q in open_questions(intent)]
     for name, text in (("intent.md", intent), ("delta.md", delta)):
         if text and "[NEEDS CLARIFICATION" in text:
             errs.append(f"{name} still has [NEEDS CLARIFICATION: ...]: resolve it before approval")

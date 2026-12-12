@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import shlex
 import sys
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
@@ -20,8 +21,10 @@ from factory_engine.guards import scenarios
 
 BUILDER_COMMANDS = (
     "git", "make", "pnpm", "npx", "npm", "uv", "python3", "pytest", "node", "ruff", "mypy",
-    "tsc", "eslint",
+    "tsc", "eslint", "bash", "sh", "head", "tail",
 )  # fmt: skip
+# bash/sh: a task's `check` is often `bash scripts/...`; a builder that cannot run its own check
+# hands an unchecked commit to finish (shakedown s12: a format break reached the verifier).
 # Edits nobody but the owner makes (the protected globs of check-plan.py, relative to the cwd).
 PROTECTED = (
     "specs/**", "changes/*/delta.md", "changes/*/intent.md", "changes/*/design.md",
@@ -44,6 +47,19 @@ def is_architecture_path(path: str) -> bool:
 ALLOWED_DOMAINS = (
     "pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "registry.yarnpkg.com",
     "github.com", "codeload.github.com", "objects.githubusercontent.com",
+)  # fmt: skip
+# Package-manager caches a sandboxed builder may write, so installs use the shared store and
+# never a per-worktree copy that a later unsandboxed install wants to purge.
+CACHES = tuple(
+    Path.home() / p
+    for p in ("Library/pnpm", "Library/Caches", ".npm", ".cache", ".local/share/pnpm")
+)
+# A verifying role runs the app, its suites, the holdout scenarios and the 1.x digest, but never
+# edits a file with a tool (Edit/Write stay denied below). 1.x's verifier had plain Bash.
+VERIFYING_ROLES = frozenset({scenarios.VERIFIER, "ux-verifier", "hardener"})
+VERIFY_COMMANDS = (
+    *BUILDER_COMMANDS, "curl", "cat", "ls", "test", "sleep", "kill", "mktemp",
+    "pnpm exec", "agent-browser",
 )  # fmt: skip
 # A child never starts another agent or asks for a bypass.
 NEVER = ("Bash(claude *)", "Bash(codex *)", "Bash(*--dangerously-*)", "Bash(*bypassPermissions*)")
@@ -73,12 +89,14 @@ def build_profile(
     mount: Path | None = None,
     deny_read: list[Path] | tuple[Path, ...] = (),
     edit_only: list[str] | tuple[str, ...] = (),
+    owned: list[str] | tuple[str, ...] = (),
+    read_extra: list[Path] | tuple[Path, ...] = (),
 ) -> dict[str, Any]:
     """`edit_only` narrows a builder: it may edit those paths of its worktree and run read-only
     git, nothing else (a deny cannot narrow an allow, so the broad allow is never written)."""
     wt = abs_rule(worktree.resolve())
     builder = role in BUILDER_ROLES
-    allow = [f"Read({wt}/**)"]
+    allow = [f"Read({wt}/**)", *(f"Read({abs_rule(p.resolve())}/**)" for p in read_extra)]
     deny = [*NEVER]
     if builder and edit_only:
         allow += [f"{tool}({wt}/{p})" for p in edit_only for tool in ("Edit", "Write")]
@@ -88,11 +106,16 @@ def build_profile(
         allow += [f"Bash({c} *)" for c in BUILDER_COMMANDS]
     if builder:
         # Edit(path) covers every file-editing tool; claude ignores Write(path) deny rules.
-        deny += [f"Edit({p})" for p in (*PROTECTED, *protected)]
+        # A protected glob that covers a file the approved plan gives this task stays editable
+        # (1.x: such a change opens an owner item at the gate, it is never blocked here).
+        kept = [g for g in (*PROTECTED, *protected) if not any(fnmatchcase(f, g) for f in owned)]
+        deny += [f"Edit({p})" for p in kept]
         logs = abs_rule(runs / "private-logs")
         deny += [f"Read({logs}/**)", f"Edit({logs}/**)"]
     else:
         deny += ["Edit", "Write", "NotebookEdit"]
+    if role in VERIFYING_ROLES:
+        allow += [f"Bash({c} *)" for c in VERIFY_COMMANDS]
     if mount is not None and role == scenarios.VERIFIER:
         allow.append(f"Read({abs_rule(mount)}/**)")
     allow += [f"Bash({c})" for c in commands]
@@ -119,7 +142,7 @@ def build_profile(
         },
     }
     if role != scenarios.VERIFIER and deny_read:
-        writable = [repo / ".git"] if builder and not edit_only else []
+        writable = [repo / ".git", *CACHES] if builder and not edit_only else []
         profile["sandbox"] = sandbox_wall(deny_read, writable)
         deny += [f"Read({abs_rule(d)}/**)" for d in deny_read]
     return profile

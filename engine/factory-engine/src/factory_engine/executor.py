@@ -12,7 +12,15 @@ Rules the plan left open, decided here:
   a dropped task and an item and continues the same way. Both work as a `next` target or as
   `onExhausted`. The validator requires the proceed route to exist.
 * maxVisits is checked on entry, after skipUnless: a step at its limit is not run; the run goes
-  to `onExhausted` instead.
+  to `onExhausted` instead. With `countVisits: rejected` only the visits whose outcome was not the
+  step's proceed outcome count (a review that passed an earlier candidate spent nothing).
+  An exhaustion that continues (open-item, drop-task) after a rejection says that the work after
+  it was never reviewed; reaching such a step exhausted again is a cycle that blocks, unless it
+  counts rejections (another capped station, a base merge, changed the candidate since).
+* A visit that routes to another step records what its output left open (its blocking findings
+  and the fields its schema marks `openItem`) under that step, in the run record, so it survives
+  a resume. A visit that ends `exhausted` (a fix step's spent budget) and routes on, not to a
+  terminal exit, records exactly those as items, under the review visit that sent it there.
 * The loop guard blocks when the third visit in a row of the same step with the same input digest
   would start. A pending detached job recorded for that step with a future deadline exempts it.
 * A step with no `run` (a stub) is dispatched through the script port, named after its definition.
@@ -40,9 +48,11 @@ from factory_engine.schema import (
     CONTINUING_EXITS,
     DONE,
     DROP_TASK,
+    EXHAUSTED,
     INVALID,
     PARK,
     SKIPPED,
+    TERMINAL_EXITS,
     Flow,
     FlowStep,
     StepDef,
@@ -50,6 +60,7 @@ from factory_engine.schema import (
     flow_digest,
     stepdef_digest,
 )
+from factory_engine.stepkit.findings import open_items
 from factory_engine.store import MemoryStore, Store, StoreError
 
 
@@ -58,6 +69,7 @@ class _Visit:
     output: dict[str, Any] | None = None
     outcome: str | None = None
     log: str = ""
+    why: str = ""  # the eval's log: code's verdict, the stop reason before the model's words
     commits: list[str] | None = None
     session: str | None = None
     pending: PendingJob | None = None
@@ -131,7 +143,14 @@ class Executor:
         yields a routable outcome the run moves on without a new agent call. `after_run` sees the
         record the run ends with (it posts the owner's questions).
         """
-        rec = self._loop(resume)
+        try:
+            rec = self._loop(resume)
+        except BaseException as exc:  # the run did not reach a state: say how it ended, re-raise
+            how = "interrupted" if isinstance(exc, KeyboardInterrupt) else "crashed"
+            self.events.mark("run.end", run=self.run_id, at=self.clock(), outcome=how)
+            raise
+        end = {DONE: DONE, BLOCKED: BLOCKED, PARK: BLOCKED}.get(rec.status, rec.status)
+        self.events.mark("run.end", run=self.run_id, at=self.clock(), outcome=end)
         return self.after_run(rec) if self.after_run else rec
 
     def _loop(self, resume: bool) -> RunRecord:
@@ -164,6 +183,8 @@ class Executor:
     def _enter(self, rec: RunRecord, step: FlowStep, sd: StepDef) -> RunRecord:
         sid, now = step.id, self.clock()
         inputs = self._inputs(step, rec)
+        # a crash left this visit open after an agent call: continue it (B2)
+        resuming = rec.inflight == sid and sid in rec.progress
 
         if step.skip_unless is not None and not evaluate(parse_predicate(step.skip_unless), rec):
             target = step.next.get(SKIPPED) or step.next.get(sd.proceed_outcome or "")
@@ -179,28 +200,40 @@ class Executor:
             limit = resolve(limit, rec)
             if isinstance(limit, bool) or not isinstance(limit, int):
                 return self._block(f"`{step.max_visits}` is not set to an integer in the plan")
-        if limit is not None and rec.visits.get(sid, 0) >= limit:
+        used = (rec.rejections if step.count_visits else rec.visits).get(sid, 0)
+        if not resuming and limit is not None and used >= limit:
             why = f"`{sid}` used its {limit} visit(s)"
-            if step.on_exhausted in CONTINUING_EXITS and any(
-                i["step"] == sid and i["reason"] == why for i in rec.items
-            ):  # the run came back round to a step it already gave up on: nothing changed
+            last = rec.outcomes.get(sid)
+            unreviewed = last not in (None, SKIPPED, sd.proceed_outcome)
+            if step.on_exhausted in CONTINUING_EXITS and unreviewed:
+                why += f"; what changed after its last `{last}` was never reviewed"
+            # the run came back round to a step it already gave up on: nothing changed. A
+            # rejection-counted review is back because another capped station changed the
+            # candidate (a base merge), so it is not a cycle.
+            if (
+                step.on_exhausted in CONTINUING_EXITS
+                and not step.count_visits
+                and any(i["step"] == sid and i["reason"] == why for i in rec.items)
+            ):
                 why, target = (
                     f"`{sid}` is exhausted again after its item: the run is cycling",
                     BLOCKED,
                 )
             else:
                 target = step.on_exhausted
-            return self._finish(
-                lambda r: self._go(r, step, sd, target, why),
-                step,
-                rec.visits.get(sid, 0),
-                now,
-                "exhausted",
-            )
+
+            def exhaust(r: RunRecord) -> None:
+                if target in CONTINUING_EXITS:  # the last review's blocking findings stay visible
+                    for it in open_items((r.data.get(sid) or {}).get("output"), sd.output):
+                        add_item(r, {"step": sid, **it})
+                self._carry(r, sid, sd, EXHAUSTED, target, onward=False)
+                self._go(r, step, sd, target, why)
+
+            return self._finish(exhaust, step, rec.visits.get(sid, 0), now, "exhausted")
 
         dg = digest([sid, inputs])
         live = bool(rec.pending and rec.pending["step"] == sid and rec.pending["deadline"] > now)
-        if not live and rec.recent[-2:] == [[sid, dg]] * 2:
+        if not resuming and not live and rec.recent[-2:] == [[sid, dg]] * 2:
             return self._finish(
                 lambda r: self._go(
                     r,
@@ -216,13 +249,19 @@ class Executor:
             )
 
         def begin(r: RunRecord) -> None:
+            if resuming:
+                return
             r.visits[sid] = r.visits.get(sid, 0) + 1
             r.inflight = sid
+            r.progress.pop(sid, None)
+            r.sessions.pop(sid, None)
             r.recent = [] if live else (r.recent + [[sid, dg]])[-2:]
 
         rec = self.store.update(begin)
         visit = rec.visits[sid]
-        v = self._visit(step, sd, inputs, visit)
+        resume_at = (rec.sessions.get(sid), rec.progress.get(sid, 0)) if resuming else (None, 0)
+        self.events.mark("span.open", run=self.run_id, step=sid, visit=visit, at=now)
+        v = self._visit(step, sd, inputs, visit, resume_at)
 
         outcome, target, why = v.outcome, None, ""
         if outcome is None:
@@ -237,11 +276,12 @@ class Executor:
         def record(r: RunRecord) -> None:
             if outcome is not None:
                 r.outcomes[sid] = outcome
-            r.items += [
-                {"id": f"item-{len(r.items) + i + 1}", "step": sid, **it}
-                for i, it in enumerate(v.items)
-            ]
+            for it in v.items:  # a resumed sub-flow reports its items again: kept once
+                add_item(r, {"step": sid, **{k: x for k, x in it.items() if k != "id"}})
+            if step.count_visits and outcome not in (None, SKIPPED, sd.proceed_outcome):
+                r.rejections[sid] = r.rejections.get(sid, 0) + 1
             r.data[sid] = {"log": v.log, "output": v.output, "commits": v.commits or []}
+            self._carry(r, sid, sd, outcome, target)
             if v.session:
                 r.sessions[sid] = v.session
             r.budgets[sid] = r.budgets.get(sid, 0) + v.iterations
@@ -250,7 +290,9 @@ class Executor:
             elif r.pending and r.pending["step"] == sid:
                 r.pending = None
             r.inflight = None
-            self._go(r, step, sd, target or BLOCKED, why or f"`{sid}` -> {outcome}")
+            r.progress.pop(sid, None)
+            said = headline(v.why) or headline(v.log)
+            self._go(r, step, sd, target or BLOCKED, why or f"`{sid}` -> {outcome}{said}")
 
         return self._finish(
             record, step, visit, now, outcome, model=v.model, tokens=v.tokens, cost=v.cost,
@@ -272,7 +314,14 @@ class Executor:
         )
         return rec
 
-    def _visit(self, step: FlowStep, sd: StepDef, inputs: dict[str, Any], visit: int) -> _Visit:
+    def _visit(
+        self,
+        step: FlowStep,
+        sd: StepDef,
+        inputs: dict[str, Any],
+        visit: int,
+        resume_at: tuple[str | None, int] = (None, 0),
+    ) -> _Visit:
         kind, name = (sd.run.kind, sd.run.target) if sd.run else ("script", sd.name)
         port = {
             "prompt": self.ports.agent,
@@ -284,6 +333,7 @@ class Executor:
         v = _Visit()
 
         def call(phase: str, nm: str, it: int, **kw: Any) -> StepCall:
+            kw.setdefault("schema", sd.output if phase == "run" else None)
             return StepCall(step.id, phase, nm, visit, it, inputs, role=step.agent, **kw)
 
         skip_run = False
@@ -298,9 +348,17 @@ class Executor:
                     **prep.output["inputs"],
                 }  # what prepare derived, for run and eval
 
-        session: str | None = None
+        session, iteration = resume_at
         feedback: str | None = None
-        iteration = 0
+
+        def saved(it: int) -> None:  # after every agent call: a crash resumes inside the visit
+            def m(r: RunRecord) -> None:
+                r.progress[step.id] = it
+                if session:
+                    r.sessions[step.id] = session
+
+            self.store.update(m)
+
         while True:
             iteration += 1
             if not skip_run:
@@ -314,6 +372,7 @@ class Executor:
                     session = res.session or session
                     err = _schema_error(sd.output, res.output)
                 v.output, v.outcome = res.output, res.outcome
+                saved(iteration)
                 if err:  # still wrong: this iteration failed
                     v.outcome, feedback = INVALID, err
                     if iteration < max_iterations:
@@ -323,6 +382,7 @@ class Executor:
                 ev = self.ports.script.run(call("eval", sd.eval, iteration, output=v.output))
                 v.outcome = ev.outcome
                 v.log = "\n".join(x for x in (v.log, ev.log) if x)
+                v.why = ev.log
                 if ev.retry and not skip_run and iteration < max_iterations:
                     feedback = ev.log
                     continue
@@ -345,7 +405,8 @@ class Executor:
         def route(r: RunRecord) -> None:
             r.outcomes[sid] = o
             r.inflight = None
-            self._go(r, step, sd, step.next[o], f"`{sid}` -> {o} (resumed)")
+            self._carry(r, sid, sd, o, step.next[o])
+            self._go(r, step, sd, step.next[o], f"`{sid}` -> {o} (resumed){headline(ev.log)}")
 
         return self._finish(route, step, visit, start, o, note="resumed", log=ev.log)
 
@@ -364,7 +425,7 @@ class Executor:
         elif target in (BLOCKED, PARK):
             r.status, r.reason, r.current = target, reason, step.id
         elif target in CONTINUING_EXITS:
-            r.items.append({"id": f"item-{len(r.items) + 1}", "step": step.id, "reason": reason})
+            add_item(r, {"step": step.id, "reason": reason})
             if target == DROP_TASK:
                 r.dropped.append({"step": step.id, "visit": r.visits.get(step.id, 0),
                                   "reason": reason})  # fmt: skip
@@ -375,6 +436,29 @@ class Executor:
                 self._go(r, step, sd, cont, reason)
         else:
             r.status, r.reason, r.current = BLOCKED, f"unknown target `{target}`", step.id
+
+    def _carry(
+        self,
+        r: RunRecord,
+        sid: str,
+        sd: StepDef,
+        outcome: str | None,
+        target: str | None,
+        onward: bool = True,
+    ) -> None:
+        """Visit `sid` ended: an exhausted fix that routes on keeps, as items, what the visit
+        that sent it here left open, once per finding; then what this visit leaves open goes
+        with it to the step it routes to."""
+        came = r.sent.pop(sid, None)
+        if came and outcome == EXHAUSTED and target not in (None, *TERMINAL_EXITS):
+            for it in came["items"]:  # a fix gave up and the run moves on: they stay open
+                add_item(r, {"step": came["step"], **it})
+        if onward and target in self.steps:
+            items = open_items((r.data.get(sid) or {}).get("output"), sd.output)
+            if items:
+                r.sent[target] = {"step": sid, "visit": r.visits.get(sid, 0), "items": items}
+            else:
+                r.sent.pop(target, None)
 
     def _block(self, reason: str) -> RunRecord:
         def m(r: RunRecord) -> None:
@@ -396,6 +480,14 @@ class Executor:
             if name not in self.defs or stepdef_digest(self.defs[name]) != dg:
                 return f"step definition `{name}` changed since GO"
         return ""
+
+
+def add_item(r: RunRecord, item: dict[str, Any]) -> None:
+    """Record an open item once: the same step and reason again (a review exhausted a second
+    time on the same findings, a resumed sub-flow) is the item already there."""
+    if not any(i["step"] == item["step"] and i.get("reason") == item.get("reason")
+               for i in r.items):  # fmt: skip
+        r.items.append({"id": f"item-{len(r.items) + 1}", **item})
 
 
 def _reopen(r: RunRecord) -> None:
@@ -430,3 +522,11 @@ def walk(
         for e in events.events
     ]  # fmt: skip
     return rec, path
+
+
+def headline(log: str | None) -> str:
+    """`: <first line of the step's log>`, so a stop says why and not only which outcome."""
+    first = next((ln.strip() for ln in (log or "").splitlines() if ln.strip()), "")
+    if not first or first.startswith("{"):
+        return ""
+    return ": " + (first if len(first) <= 300 else first[:299] + "…")

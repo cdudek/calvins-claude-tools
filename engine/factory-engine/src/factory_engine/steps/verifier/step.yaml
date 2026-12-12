@@ -5,15 +5,19 @@ inputs:
   milestones: { required: false }
   legacy: { required: true }
   commands: { required: false }
-outcomes: [passed, bug, gap, unverified]
+  setup: { required: false }
+outcomes: [passed, bug, gap, unverified, unproven]
 mandatory: true
 run: { prompt: prompt.md }
 prepare: prepare.py
 eval: eval.py
 maxIterations: 2
 output:
-  required: [verdict, testedRevision, holdoutDigest, requirements]
+  required: [testedRevision, holdoutDigest, requirements]
   properties:
-    verdict: { enum: [PASS, FAIL] }
     testedRevision: { type: string }
-    requirements: { type: array }
+    requirements:
+      type: array
+      items: { properties: { result: { enum: [PASS, FAIL, UNVERIFIED] } } }
+    scenarios: { type: array }
+    findings: { type: array }

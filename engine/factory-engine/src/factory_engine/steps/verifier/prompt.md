@@ -25,6 +25,12 @@ The review policy, which says what counts as Important and what you must not rep
    - **Boundaries.** When the plan has `changes/<slug>/design.md`, read its module list (`### mod-<id>` sections with `paths` and optional `may use`). In the diff, a file of one module that imports from, calls into or edits the internals of another module the note does not allow (not in its `may use`, or not through the contract under Interfaces and contracts) is an Important finding, label `bug` (it goes back to the builder; `gap` only when the fix needs files the task does not own): name both modules, the file and line, and the line of the note it breaks. Do not judge the design itself, only the code against it; a file outside every module is a Nit.
 9. Second model pass: when the milestone is marked risky, say so; the coordinator also runs the security review, by two independent reviews on the same SHA with the same inputs: one Opus 5.5 high agent, and a Codex pass (a second Opus 5.5 high agent with the Codex prompt when `codex` is absent or fails).
 
+## How to verify
+
+- Finish over the whole diff before you write the report. A failing review still lists every `major` you found, not the first ones: the fix step works from your list, and a `major` you left unread comes back as a new finding on its next review.
+- Report tests that are tautological, implementation-coupled, weakened or deleted.
+- Err toward reporting: an uncertain `major` is better than a silent one, but say why in the message.
+
 ## Report
 Per requirement, one line in exactly this shape, because `task-step.py verify` parses it: `req-<n> | expected | observed | PASS or FAIL or UNVERIFIED | command and revision`. A requirement you could not exercise is `UNVERIFIED`, never `PASS`: the coordinator records it as an open requirement, not a delivery. Label every FAIL, here and in every other finding that fails the run, `bug` or `gap`:
 - `bug`: the code does not do what an approved requirement says. It goes back to the builder.
@@ -39,7 +45,7 @@ Then:
 - `Tested revision: <full sha>`: the full SHA you checked out, on its own line. A later edit invalidates the report.
 - `Holdout digest: <value>`: run the digest command your brief names (`python3 .factory/task-step.py digest <plan> --approved <sha>`) and copy what it prints, on its own line. `verify` refuses any other value.
 - A two-line note: what changed and why, for the owner.
-- Final line: `VERDICT: PASS` unless a requirement in scope, a scenario or a neighbouring flow fails or an Important finding stands; then `VERDICT: FAIL`.
+- No verdict line: code computes it. It is PASS only when every requirement in scope and every scenario is PASS and no Important finding stands, so report each one's own result truthfully.
 
 Never claim a pass from reading code alone. If you could not run something, say so and mark it UNVERIFIED.
 
@@ -70,6 +76,14 @@ A check (a script, hook or gate) is reviewed against the threat model in its hea
 - A finding outside the stated model is a Nit, listed for the check's known-limits section. It never fails the change.
 - One review round per change to a check. What a later round finds goes to the known limits, unless it breaks the stated model.
 
+### Severity
+- `blocker`: wrong behaviour against the acceptance text, data loss, security, a test that was weakened or removed to pass, a build that cannot pass.
+- `major`: a requirement missing or only partly met, a documented rule violated, a missing test for an acceptance criterion.
+- `minor`: a real but small issue; worth fixing some day, not now.
+- `nit`: style or taste.
+
+An Important finding of the policy above is a `blocker` or a `major` in the `findings` array of the typed answer; a Nit is a `minor` or a `nit`.
+
 ### What fails
 - The verifier and the security review fail only on Important findings.
 - Nits never fail a run. They go in the report under their own heading.
@@ -78,9 +92,11 @@ A check (a script, hook or gate) is reviewed against the threat model in its hea
 ## Typed answer (factory 2.0)
 The report is JSON, not text rows. `inputs.expected` is the request: `candidate` (the full SHA you check out), `holdoutDigest` and `requirements` (each with its `id` and `inputHash`). Answer for every id in it, none left out. Finish with one `<result>` block:
 ```json
-{"verdict": "PASS|FAIL", "testedRevision": "<full candidate SHA>", "holdoutDigest": "<expected.holdoutDigest, or none>",
+{"testedRevision": "<full candidate SHA>", "holdoutDigest": "<expected.holdoutDigest, or none>",
  "narrow": false,
  "requirements": [{"id": "req-1", "result": "PASS|FAIL|UNVERIFIED", "inputHash": "<copied from expected>", "candidate": "<candidate SHA>",
-   "expected": "...", "observed": "...", "command": "...", "label": "bug|gap (FAIL only)", "instances": []}]}
+   "expected": "...", "observed": "...", "command": "...", "label": "bug|gap (FAIL only)", "instances": []}],
+ "scenarios": [{"id": "<scenario file or name>", "result": "PASS|FAIL|UNVERIFIED", "observed": "..."}],
+ "findings": [{"severity": "blocker|major|minor|nit", "file": "<path>", "line": 0, "message": "<a neighbouring-flow or Important finding>"}]}
 ```
-A PASS without the matching `inputHash` and `candidate` does not count; a missing id fails the whole report. The `VERDICT:` and `Tested revision:` text lines of this prompt are replaced by this JSON.
+A PASS without the matching `inputHash` and `candidate` does not count; a missing id fails the whole report. The `Tested revision:` and `Holdout digest:` text lines of this prompt are replaced by this JSON, which has no verdict: code computes it from your rows. Every holdout scenario you ran is one `scenarios` row; a neighbouring flow that breaks is a `blocker` or `major` finding. A `PASS` row over a failing item still fails the report.

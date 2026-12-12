@@ -1,5 +1,5 @@
-"""`.factory/factory.yaml`: only the `roles:` map is read here. Other keys (the tracker, M3) are
-somebody else's and are never rejected."""
+"""`.factory/factory.yaml`: the `roles:` map is read here and the `tests:` map is checked (1.x
+task-step.py reads it). Other keys (the tracker, M3) are somebody else's and are never rejected."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from factory_engine.schema import SchemaError
 KINDS = ("claude", "codex")
 # The only roles whose retry may resume their own session (D7). Everything else starts fresh.
 BUILDER_ROLES = frozenset({"builder"})
-_ROLE_KEYS = {"kind", "model", "effort", "idleTimeout", "deadline"}
+_ROLE_KEYS = {"kind", "model", "effort", "fast", "idleTimeout", "deadline"}
 
 
 @dataclass(frozen=True)
@@ -22,6 +22,7 @@ class Role:
     kind: str = "claude"
     model: str | None = None
     effort: str | None = None
+    fast: bool = False  # claude fast mode; only on an opus or fable model
     idle_timeout: float = 600.0  # seconds without a line of output
     deadline: float = 3600.0  # seconds in total
 
@@ -49,6 +50,8 @@ def parse_roles(doc: Any) -> dict[str, Role]:
         for key in ("model", "effort"):
             if node.get(key) is not None and not isinstance(node[key], str):
                 raise SchemaError(f"{where}: `{key}` must be a string")
+        if not isinstance(node.get("fast", False), bool):
+            raise SchemaError(f"{where}: `fast` must be true or false")
         times = {}
         for key, attr in (("idleTimeout", "idle_timeout"), ("deadline", "deadline")):
             v = node.get(key)
@@ -56,8 +59,22 @@ def parse_roles(doc: Any) -> dict[str, Role]:
                 if isinstance(v, bool) or not isinstance(v, int | float) or v <= 0:
                     raise SchemaError(f"{where}: `{key}` must be a positive number of seconds")
                 times[attr] = float(v)
-        roles[str(name)] = Role(kind, node.get("model"), node.get("effort"), **times)
+        roles[str(name)] = Role(
+            kind, node.get("model"), node.get("effort"), bool(node.get("fast")), **times
+        )
     return roles
+
+
+def check_tests(doc: Any) -> None:
+    """`tests.namesRequirement` (opt-in: every new test's title names its requirement id) is a
+    bool when set. Any other key under `tests` is somebody else's and is never rejected."""
+    raw = doc.get("tests") if isinstance(doc, dict) else None
+    if raw is None:
+        return
+    if not isinstance(raw, dict):
+        raise SchemaError("`tests` must be a mapping, e.g. `tests: {namesRequirement: true}`")
+    if not isinstance(raw.get("namesRequirement", False), bool):
+        raise SchemaError("`tests.namesRequirement` must be true or false")
 
 
 def load_roles(repo: Path) -> dict[str, Role]:
@@ -65,6 +82,8 @@ def load_roles(repo: Path) -> dict[str, Role]:
     if not path.is_file():
         return {}
     try:
-        return parse_roles(yaml.safe_load(path.read_text()))
+        doc = yaml.safe_load(path.read_text())
+        check_tests(doc)
+        return parse_roles(doc)
     except yaml.YAMLError as e:
         raise SchemaError(f"{path}: invalid YAML: {e}") from e

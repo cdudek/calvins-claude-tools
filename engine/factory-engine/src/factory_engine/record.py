@@ -18,15 +18,20 @@ class RunRecord:
     reason: str = ""  # why it is blocked or parked
     current: str | None = None  # the step to run next, or the one that stopped the run
     visits: dict[str, int] = field(default_factory=dict)
+    rejections: dict[str, int] = field(default_factory=dict)  # countVisits: rejected steps
     outcomes: dict[str, str] = field(default_factory=dict)  # last outcome per step
     data: dict[str, dict[str, Any]] = field(default_factory=dict)  # step -> log, output, commits
     sessions: dict[str, str] = field(default_factory=dict)  # last agent session per step
     budgets: dict[str, int] = field(default_factory=dict)  # agent iterations spent per step
     recent: list[list[str]] = field(default_factory=list)  # last [step, input digest] visits
     pending: dict[str, Any] | None = None  # {step, job, deadline} of a live detached job
+    progress: dict[str, int] = field(default_factory=dict)  # agent iteration reached, in flight
     inflight: str | None = None  # the step whose visit started and has not been recorded
     frozen: dict[str, Any] = field(default_factory=dict)  # flow and step digests, set at GO
     items: list[dict[str, Any]] = field(default_factory=list)  # open items recorded on the way
+    # step -> {step, visit, items}: what the visit that routed to it left open (a review sending
+    # a fix); an exhausted fix keeps exactly these
+    sent: dict[str, dict[str, Any]] = field(default_factory=dict)
     dropped: list[dict[str, Any]] = field(default_factory=list)  # tasks dropped (A1-5)
     token_hash: str = ""  # sha256 of this process's verifier token (never the token itself)
     plan: dict[str, Any] = field(default_factory=dict)

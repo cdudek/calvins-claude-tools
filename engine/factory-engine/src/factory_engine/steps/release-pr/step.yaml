@@ -7,7 +7,7 @@ inputs:
   requirements: { required: true }
   milestone: { required: false }
   scope: { required: false }
-outcomes: [handoff, held, waiting, ci-red, refused]
+outcomes: [handoff, held, waiting, ci-red, stale, refused]
 mandatory: true
 run: { script: run.py }
 eval: eval.py

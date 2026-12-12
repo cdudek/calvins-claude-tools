@@ -81,9 +81,11 @@ def events_of(repo: Path, run_id: str) -> list[dict[str, Any]]:
     out = []
     for text in path.read_text().splitlines():
         try:
-            out.append(json.loads(text))
+            event = json.loads(text)
         except ValueError:
             continue  # a half-written last line
+        if "type" not in event:  # span.open and run.end marks are not spans
+            out.append(event)
     return out
 
 

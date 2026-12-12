@@ -9,7 +9,17 @@ from typing import Any
 import pytest
 
 from factory_engine.legacy import LegacyResult
-from factory_engine.stepkit import delta, gate, publish, receipts, report, review, simple, verify
+from factory_engine.stepkit import (
+    delta,
+    findings,
+    gate,
+    publish,
+    receipts,
+    report,
+    review,
+    simple,
+    verify,
+)
 from factory_engine.stepkit.fake import FakeLegacy, FakeShell
 from factory_engine.stepkit.kit import Kit
 
@@ -105,7 +115,7 @@ def good_report(exp: dict[str, Any], **row: Any) -> dict[str, Any]:
         {"id": r["id"], "result": "PASS", "inputHash": r["inputHash"], "candidate": SHA, **row}
         for r in exp["requirements"]
     ]
-    return {"verdict": "PASS", "testedRevision": SHA, "holdoutDigest": "d1", "requirements": rows}
+    return {"testedRevision": SHA, "holdoutDigest": "d1", "requirements": rows}
 
 
 def test_a_complete_report_passes() -> None:
@@ -145,6 +155,35 @@ def test_report_outcomes() -> None:
     assert report.outcome_of(report.check(rep, exp).rows) == "unverified"
 
 
+def test_a_model_made_verdict_never_decides_the_verifier() -> None:
+    exp = request()
+    rep = {**good_report(exp), "verdict": "PASS"}
+    rep["requirements"][0].update(result="FAIL")
+    assert report.verdict_of(rep, exp) == "FAIL"
+    assert "VERDICT: FAIL" in report.to_legacy_markdown(rep, exp)
+    rep = {**good_report(exp), "verdict": "PASS", "scenarios": [{"id": "s1", "result": "FAIL"}]}
+    chk = report.check(rep, exp)
+    assert report.outcome_of(chk.rows, chk.scenarios, chk.findings) == "bug"
+    assert report.verdict_of(rep, exp) == "FAIL"
+    blocker = {"severity": "blocker", "file": "a.py", "message": "neighbour broke"}
+    rep = {**good_report(exp), "findings": [blocker]}
+    assert report.verdict_of(rep, exp) == "FAIL"
+    rep = {**good_report(exp), "scenarios": [{"id": "s1", "result": "PASS"}], "findings": []}
+    assert report.verdict_of(rep, exp) == "PASS"
+    assert report.verdict_of({**good_report(exp), "testedRevision": "f" * 40}, exp) == "FAIL"
+    rep = {**good_report(exp), "scenarios": [{"id": "s1"}]}  # a scenario without a result
+    assert not report.check(rep, exp).ok
+
+
+def test_findings_are_the_sous_port() -> None:
+    f = {"severity": "major", "file": "a.py", "line": 4, "message": "m"}
+    assert findings.is_blocking(f) and not findings.is_blocking({**f, "severity": "minor"})
+    assert findings.format_finding(f) == "major a.py:4 m"
+    assert findings.findings_of({"findings": [f, {"severity": 1}]}) == [f]  # non-findings dropped
+    assert findings.findings_of({"verdict": "PASS"}) is None
+    assert findings.findings_of(None) is None
+
+
 def test_verifier_prepare_asks_for_kept_requirements_only(tmp_path: Path) -> None:
     recs = [accepted("M1", "T1"), {"t": "dropped", "M": "M1", "T": "T2"}]
     leg = FakeLegacy(recs=recs, holdout="d1")
@@ -153,6 +192,266 @@ def test_verifier_prepare_asks_for_kept_requirements_only(tmp_path: Path) -> Non
     exp = ins["expected"]
     assert exp["candidate"] == SHA and exp["holdoutDigest"] == "d1"
     assert [r["id"] for r in exp["requirements"]] == ["req-1"]  # req-2 had all its work dropped
+
+
+def test_the_verifier_starts_in_a_clean_checkout(tmp_path: Path) -> None:
+    import subprocess
+
+    wt = tmp_path / ".worktrees" / "x-M1"
+    wt.mkdir(parents=True)
+
+    def git(*a: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", *a],
+            cwd=wt, check=True, capture_output=True, text=True,
+        ).stdout.strip()  # fmt: skip
+
+    git("init", "-q")
+    (wt / "AGENTS.md").write_text("original\n")
+    (wt / ".gitignore").write_text("cache/\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "c")
+    head = git("rev-parse", "HEAD")
+    (wt / "AGENTS.md").write_text("original\nwritten by next dev\n")  # dirty tracked file
+    (wt / "stray.txt").write_text("x")
+    (wt / "cache").mkdir()
+    (wt / "cache" / "keep").write_text("ignored")
+    (wt / "changes" / "x" / "evidence").mkdir(parents=True)
+    (wt / "changes/x/evidence/gate.md").write_text("evidence")
+    from factory_engine.stepkit.kit import RealShell
+
+    k = Kit(legacy=FakeLegacy(recs=[accepted("M1", "T1")]), cwd=wt, shell=RealShell())
+    ins = verify.prepare(doc(milestones=[M1]), k)["output"]["inputs"]
+    assert (wt / "AGENTS.md").read_text() == "original\n" and not (wt / "stray.txt").exists()
+    assert (wt / "cache/keep").exists() and (wt / "changes/x/evidence/gate.md").exists()
+    assert git("status", "--porcelain", "--untracked-files=no") == ""
+    assert ins["expected"]["candidate"] == head == git("rev-parse", "HEAD")
+
+
+def _check_repo(tmp: Path, script: str, config: str | None = None) -> tuple[Path, str]:
+    import subprocess
+
+    def git(*a: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", *a],
+            cwd=tmp, check=True, capture_output=True, text=True,
+        ).stdout.strip()  # fmt: skip
+
+    git("init", "-q")
+    (tmp / "scripts").mkdir()
+    (tmp / "scripts" / "ci-local").write_text(script)
+    (tmp / "scripts" / "ci-local").chmod(0o755)
+    if config:
+        (tmp / ".factory").mkdir()
+        (tmp / ".factory" / "factory.yaml").write_text(config)
+    git("add", ".")
+    git("commit", "-q", "-m", "c")
+    return tmp, git("rev-parse", "HEAD")
+
+
+def test_the_engine_runs_the_projects_check_and_it_proves_a_mechanical_requirement(
+    tmp_path: Path,
+) -> None:
+    from factory_engine.stepkit.kit import RealShell
+
+    root, head = _check_repo(
+        tmp_path, "#!/usr/bin/env bash\necho CHEAP PASS $(git rev-parse HEAD)\n",
+        "checks:\n  - command: scripts/ci-local --cheap\n    proves: [req-2]\n",
+    )  # fmt: skip
+    exp = {**request(), "candidate": head}
+    rep = {**good_report(exp), "testedRevision": head}
+    for r in rep["requirements"]:
+        r["candidate"] = head
+    rep["requirements"][1].update(result="UNVERIFIED")  # the model could not verify req-2
+    leg = FakeLegacy(code="c0de")
+    k = Kit(legacy=leg, cwd=root, shell=RealShell())
+    out = verify.evaluate(doc(rep, expected=exp), k)
+    assert out["outcome"] == "passed"  # the check's pass satisfies req-2, not the model's row
+    ev = next(root.glob("changes/*/evidence/*/checks-*.md")).read_text()
+    assert f"CHEAP PASS {head}" in ev and "(exit 0)" in ev  # ran in a worktree at the candidate
+
+
+def test_a_fail_the_verifier_observed_stands_against_a_passing_check(tmp_path: Path) -> None:
+    from factory_engine.stepkit.kit import RealShell
+
+    root, head = _check_repo(
+        tmp_path, "#!/usr/bin/env bash\necho CHEAP PASS\n",
+        "checks:\n  - command: scripts/ci-local --cheap\n    proves: [req-2]\n",
+    )  # fmt: skip
+    exp = {**request(), "candidate": head}
+    rep = {**good_report(exp), "testedRevision": head}
+    for r in rep["requirements"]:
+        r["candidate"] = head
+    rep["requirements"][1].update(result="FAIL", observed="the CI runs on push")
+    k = Kit(legacy=FakeLegacy(code="c0de"), cwd=root, shell=RealShell())
+    out = verify.evaluate(doc(rep, expected=exp), k)
+    assert out["outcome"] == "bug", out  # never `passed`: the check does not erase the FAIL
+    first = out["log"].splitlines()[0]
+    assert first.startswith("req-2: the check that proves it passed") and "runs on push" in first
+
+
+@pytest.mark.parametrize("fail_first", [True, False])
+def test_a_duplicate_row_with_a_fail_is_one_fail_row_everywhere(fail_first: bool) -> None:
+    exp = request()
+    rep = good_report(exp)
+    fail = {**rep["requirements"][0], "result": "FAIL", "observed": "no"}
+    rep["requirements"].insert(0 if fail_first else 1, fail)
+    assert report.check(rep, exp).rows["req-1"]["result"] == "FAIL"
+    assert report.verdict_of(rep, exp) == "FAIL"
+    md = report.to_legacy_markdown(rep, exp)
+    assert [ln.split(" | ")[3] for ln in md.splitlines() if ln.startswith("req-1 |")] == ["FAIL"]
+
+
+def _proved_req2(tmp: Path, rows: list[dict[str, Any]]) -> tuple[dict[str, Any], str]:
+    """evaluate with a passing check that proves req-2 and the model's req-2 rows `rows`:
+    (the step's result, the evidence file it wrote, "" if none)."""
+    from factory_engine.stepkit.kit import RealShell
+
+    root, head = _check_repo(
+        tmp, "#!/usr/bin/env bash\necho CHEAP PASS\n",
+        "checks:\n  - command: scripts/ci-local --cheap\n    proves: [req-2]\n",
+    )  # fmt: skip
+    exp = {**request(), "candidate": head}
+    rep = {**good_report(exp), "testedRevision": head}
+    rep["requirements"] = [{**rep["requirements"][0], "candidate": head}]
+    rep["requirements"] += [{"id": "req-2", "inputHash": exp["requirements"][1]["inputHash"],
+                             "candidate": head, **r} for r in rows]  # fmt: skip
+    k = Kit(legacy=FakeLegacy(code="c0de"), cwd=root, shell=RealShell())
+    out = verify.evaluate(doc(rep, expected=exp), k)
+    md = root / "changes/x/evidence/M1/verify-c0de.md"
+    return out, md.read_text() if md.is_file() else ""  # none for a refused report
+
+
+@pytest.mark.parametrize("fail_first", [True, False])
+def test_a_check_pass_and_a_duplicate_fail_row_route_and_render_the_same(
+    tmp_path: Path, fail_first: bool
+) -> None:  # the reviewer's case: FAIL then PASS rendered FAIL but computed PASS
+    rows = [{"result": "FAIL", "observed": "the CI runs on push"}, {"result": "PASS"}]
+    out, md = _proved_req2(tmp_path, rows if fail_first else rows[::-1])
+    assert out["outcome"] == "bug", out
+    assert [ln.split(" | ")[3] for ln in md.splitlines() if ln.startswith("req-2 |")] == ["FAIL"]
+    assert "VERDICT: FAIL" in md
+
+
+@pytest.mark.parametrize("fail_first", [True, False])
+def test_an_unknown_result_beside_a_fail_never_lets_the_check_pass_it(
+    tmp_path: Path, fail_first: bool
+) -> None:  # a typo must not outrank the FAIL, then be replaced by the check's PASS
+    rows = [{"result": "FAIL", "observed": "the CI runs on push"}, {"result": "TYPO"}]
+    out, _ = _proved_req2(tmp_path, rows if fail_first else rows[::-1])
+    assert out["outcome"] == "unverified" and out["retry"] is True, out  # a malformed report
+    assert "'TYPO'" in out["log"], out
+    exp = request()
+    rep = good_report(exp)
+    rep["requirements"].append({**rep["requirements"][0], "result": "TYPO"})
+    assert not report.check(rep, exp).ok and report.verdict_of(rep, exp) == "FAIL"
+    assert [r["result"] for r in report.normalized(rep["requirements"])] == ["PASS", "PASS"]
+
+
+@pytest.mark.parametrize("step", ["verifier", "final-verify"])
+def test_the_verifier_schema_refuses_an_unknown_result(step: str) -> None:
+    from factory_engine.executor import _schema_error
+    from factory_engine.loader import load_stepdefs
+
+    schema = load_stepdefs(Path(verify.__file__).parents[1] / "steps")[step].output
+    row = {"id": "req-1", "result": "PASS"}
+    out = {"testedRevision": SHA, "holdoutDigest": "none", "requirements": [row]}
+    assert _schema_error(schema, out) is None
+    out["requirements"] = [{**row, "result": "TYPO"}]
+    assert "TYPO" in str(_schema_error(schema, out))
+
+
+def test_a_fail_a_passing_check_contradicts_is_a_bug_even_labelled_gap(tmp_path: Path) -> None:
+    out, md = _proved_req2(tmp_path, [{"result": "FAIL", "label": "gap", "observed": "x"}])
+    assert out["outcome"] == "bug", out
+    row = next(ln for ln in md.splitlines() if ln.startswith("req-2 |"))
+    assert "| FAIL |" in row and not row.endswith("| gap"), row  # 1.x counts no gap round
+    from factory_engine.stepkit import checks
+
+    other = [{"id": "req-1", "result": "FAIL", "label": "gap"}]  # no check proves req-1
+    assert (
+        verify.proven(other, request(), checks.Outcome(proved=["req-2"]), SHA)[0]["label"] == "gap"
+    )
+
+
+def test_a_check_with_when_runs_only_when_the_diff_touches_that_folder(tmp_path: Path) -> None:
+    from factory_engine.stepkit import checks
+    from factory_engine.stepkit.kit import RealShell
+
+    cfg = "checks:\n  - command: echo web-ran\n    when: web\n  - command: echo always\n"
+    root, head = _check_repo(tmp_path, "#!/usr/bin/env bash\n", cfg)
+    k = Kit(legacy=FakeLegacy(), cwd=root, shell=RealShell())
+    first = checks.run_checks(k, head, head)  # an empty diff: the `web` check is skipped
+    assert first.ok and "always" in first.transcript and "web-ran" not in first.transcript
+    (root / "web").mkdir()
+    (root / "web" / "a.txt").write_text("x")
+    import subprocess
+
+    subprocess.run(["git", "add", "."], cwd=root, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "w"],
+        cwd=root,
+        check=True,
+    )
+    new = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True
+    ).stdout.strip()
+    second = checks.run_checks(k, new, head)
+    assert "web-ran" in second.transcript and "always" in second.transcript
+
+
+def test_no_configured_checks_leaves_a_warning_in_the_evidence(tmp_path: Path) -> None:
+    from factory_engine.stepkit import checks
+
+    out = checks.run_checks(kit(FakeLegacy(), tmp=tmp_path), SHA)
+    assert out.ok and out.ran and out.transcript.startswith("WARN: no checks configured")
+
+
+def test_the_plans_setup_runs_in_the_check_worktree_first(tmp_path: Path) -> None:
+    from factory_engine.stepkit.kit import RealShell
+
+    # the check needs what setup creates; a fresh worktree has nothing installed
+    root, head = _check_repo(
+        tmp_path, "#!/usr/bin/env bash\ntest -f .installed && echo CHEAP PASS\n"
+    )
+    exp = {**request(), "candidate": head}
+    rep = {**good_report(exp), "testedRevision": head}
+    for r in rep["requirements"]:
+        r["candidate"] = head
+    k = Kit(legacy=FakeLegacy(), cwd=root, shell=RealShell())
+    no = verify.evaluate(doc(rep, expected=exp), k)
+    assert no["outcome"] == "bug"
+    ok = verify.evaluate(doc(rep, expected=exp, setup="touch .installed"), k)
+    assert ok["outcome"] == "passed"
+    broken = verify.evaluate(doc(rep, expected=exp, setup="false"), k)
+    assert broken["outcome"] == "unverified" and broken["retry"] is False
+    assert "check environment" in broken["log"]
+
+
+def test_a_command_not_found_check_is_the_environment_not_a_bug(tmp_path: Path) -> None:
+    from factory_engine.stepkit.kit import RealShell
+
+    root, head = _check_repo(tmp_path, "#!/usr/bin/env bash\nbiome-not-here check\n")
+    exp = {**request(), "candidate": head}
+    rep = {**good_report(exp), "testedRevision": head}
+    for r in rep["requirements"]:
+        r["candidate"] = head
+    k = Kit(legacy=FakeLegacy(), cwd=root, shell=RealShell())
+    assert verify.evaluate(doc(rep, expected=exp), k)["outcome"] == "unverified"
+
+
+def test_a_failing_project_check_fails_the_step_in_code(tmp_path: Path) -> None:
+    from factory_engine.stepkit.kit import RealShell
+
+    root, head = _check_repo(tmp_path, "#!/usr/bin/env bash\necho CHEAP FAIL; exit 1\n")
+    exp = {**request(), "candidate": head}
+    rep = {**good_report(exp), "testedRevision": head}  # the model says every row passes
+    for r in rep["requirements"]:
+        r["candidate"] = head
+    out = verify.evaluate(
+        doc(rep, expected=exp), Kit(legacy=FakeLegacy(), cwd=root, shell=RealShell())
+    )
+    assert out["outcome"] == "bug" and "CHEAP FAIL" in out["log"]
 
 
 def test_verifier_eval_records_the_evidence_in_the_1x_ledger(tmp_path: Path) -> None:
@@ -166,6 +465,22 @@ def test_verifier_eval_records_the_evidence_in_the_1x_ledger(tmp_path: Path) -> 
     text = (tmp_path / args[1]).read_text()
     assert f"Tested revision: {SHA}" in text and "Holdout digest: d1" in text
     assert "req-1 |" in text and "VERDICT: PASS" in text
+
+
+def test_an_unverified_requirement_is_unproven_and_names_the_row(tmp_path: Path) -> None:
+    exp = request()  # defect 71: delta and release-pr refuse a requirement with no PASS
+    rep = good_report(exp)
+    rep["requirements"][1].update(result="UNVERIFIED", observed="no live run\nsecond line")
+    leg = FakeLegacy(code="c0de")
+    out = verify.evaluate(doc(rep, expected=exp, scope="final"), kit(leg, tmp=tmp_path))
+    first = out["log"].splitlines()[0]
+    assert out["outcome"] == "unproven"
+    assert first == f"final verify: req-2 UNVERIFIED at {SHA[:12]}: no live run"
+    assert leg.calls[-1][0] == "verify"  # the ledger still records the report and its items
+    rep = good_report(exp)  # every requirement passes, only a holdout scenario is unverified
+    rep["scenarios"] = [{"id": "s1", "result": "UNVERIFIED"}]
+    out = verify.evaluate(doc(rep, expected=exp), kit(FakeLegacy(code="c0de"), tmp=tmp_path))
+    assert out["outcome"] == "unverified"
 
 
 def test_verifier_eval_retries_a_bad_report_and_records_nothing(tmp_path: Path) -> None:
@@ -283,7 +598,51 @@ def test_release_pr_pushes_opens_the_pr_and_hands_off() -> None:
     assert out["output"]["status"] == "handoff"
     assert any(c[:2] == ["git", "push"] for c in sh.calls)
     pushed = next(c for c in sh.calls if c[:2] == ["git", "push"])
-    assert pushed[3] == "refs/factory/x/integration:refs/heads/release/x"
+    # the integration branch's name: 1.x release-merge refuses a PR from any other branch
+    assert pushed[3] == "refs/factory/x/integration:refs/heads/integ"
+
+
+def test_a_release_ok_handoff_line_is_the_end_state_and_a_refusal_is_not() -> None:
+    sh = FakeShell({"git rev-parse": (0, SHA), "gh pr": (0, "7")})
+    line = f"RELEASE OK HANDOFF https://x/pull/7 (the owner merges it; verified head {SHA})"
+    leg = FakeLegacy(
+        {"release-merge": LegacyResult(0, line)}, recs=full_release_ledger(), holdout="d1"
+    )
+    out = publish.release_pr_run(release_doc(), kit(leg, sh))["output"]
+    assert out["status"] == "handoff" and out["url"] == "https://x/pull/7"
+    assert out["verifiedHead"] == SHA
+    nope = FakeLegacy({"release-merge": LegacyResult(1, "RELEASE FAIL the PR is not mergeable")},
+                      recs=full_release_ledger(), holdout="d1")  # fmt: skip
+    assert publish.release_pr_run(release_doc(), kit(nope, sh))["output"]["status"] == "refused"
+
+
+def test_release_pr_reuses_the_open_pr_whatever_gh_prints_after_it() -> None:  # defect 64
+    hint = "77\nhint: if you need to wait for this pull request ... use gh event listen\n"
+
+    class Sh(FakeShell):
+        def run(self, argv: list[str], cwd: Any = None) -> tuple[int, str]:
+            self.calls.append(argv)
+            if argv[:3] == ["gh", "pr", "list"]:
+                return self.replies.get("list", (0, hint))
+            if argv[:3] == ["gh", "pr", "create"]:
+                return self.replies.get("create", (1, "unexpected create"))
+            return 0, SHA
+
+    def go(sh: Sh) -> dict[str, Any]:
+        leg = FakeLegacy({"release-merge": LegacyResult(0, "HANDOFF http://x/pull/77")},
+                         recs=full_release_ledger(), holdout="d1")  # fmt: skip
+        return publish.release_pr_run(release_doc(), kit(leg, sh))["output"]
+
+    sh = Sh()
+    out = go(sh)
+    assert out["status"] == "handoff" and out["pr"] == "77"
+    assert not [c for c in sh.calls if c[:3] == ["gh", "pr", "create"]]
+    listed = next(c for c in sh.calls if c[:3] == ["gh", "pr", "list"])
+    assert listed[listed.index("--state") + 1] == "open" and "integ" in listed
+    exists = "a pull request for branch \"integ\" into branch \"main\" already exists:\n" \
+             "https://github.com/o/r/pull/78\n"  # fmt: skip
+    raced = Sh({"list": (0, ""), "create": (1, exists)})
+    assert go(raced)["pr"] == "78"
 
 
 def test_release_pr_waits_on_pending_ci_with_a_job() -> None:
@@ -295,6 +654,9 @@ def test_release_pr_waits_on_pending_ci_with_a_job() -> None:
     red = FakeLegacy({"release-merge": LegacyResult(1, "RELEASE FAIL required check lint failing")},
                      recs=full_release_ledger(), holdout="d1")  # fmt: skip
     assert publish.release_pr_run(release_doc(), kit(red, sh))["output"]["status"] == "ci-red"
+    fresh = FakeLegacy({"release-merge": LegacyResult(1, "RELEASE FAIL GitHub reports PR 12 as UNKNOWN (0 of 30 min)\nNEXT: RETRY ci-wait wait a minute")},
+                       recs=full_release_ledger(), holdout="d1")  # fmt: skip
+    assert publish.release_pr_run(release_doc(), kit(fresh, sh))["output"]["status"] == "waiting"
 
 
 # ---- the small steps ----
@@ -326,6 +688,14 @@ def test_refresh_is_update_then_target_and_a_conflict_is_an_outcome() -> None:
     assert out["status"] == "conflict" and bad.cmds() == ["update"]
 
 
+def test_refresh_reports_a_merge_left_in_progress_as_a_conflict() -> None:
+    leg = FakeLegacy()
+    sh = FakeShell({"git rev-parse": (0, "abc1234\n")})  # MERGE_HEAD resolves
+    out = simple.refresh_run(doc(), kit(leg, sh))
+    assert out["output"]["status"] == "conflict" and out["output"]["mergeInProgress"] is True
+    assert leg.cmds() == []  # nothing is run on top of a half-finished merge
+
+
 def test_drop_failed_reverts_the_failing_requirements_tasks_and_records_the_item() -> None:
     recs = [accepted("M1", "T1"), accepted("M1", "T2"),
             {"t": "verify", "req": "req-1", "result": "FAIL", "M": "M1"}]  # fmt: skip
@@ -339,21 +709,37 @@ def test_drop_failed_reverts_the_failing_requirements_tasks_and_records_the_item
 
 def test_ux_security_hardener_standards_and_scorer_evals(tmp_path: Path) -> None:
     k = kit(FakeLegacy(), tmp=tmp_path)
-    assert review.ux_eval(doc({"verdict": "PASS", "checks": []}), k)["outcome"] == "passed"
-    bad = {"verdict": "FAIL", "checks": [{"check": "a11y", "verdict": "FAIL"}]}
+    ok_check = {"check": "a11y", "verdict": "PASS"}
+    assert review.ux_eval(doc({"checks": [ok_check]}), k)["outcome"] == "passed"
+    bad = {"checks": [{"check": "a11y", "verdict": "FAIL"}]}
     assert review.ux_eval(doc(bad), k)["outcome"] == "findings"
+    # a model-made verdict never decides: PASS over a failing check fails, no checks is no report
+    assert review.ux_eval(doc({"verdict": "PASS", **bad}), k)["outcome"] == "findings"
+    assert review.ux_eval(doc({"verdict": "PASS", "checks": []}), k)["outcome"] == "findings"
+    assert review.ux_eval(doc({"verdict": "PASS"}), k)["outcome"] == "findings"
 
-    both = {"sha": SHA, "reviews": [{"reviewer": r, "verdict": "PASS", "sha": SHA} for r in "ab"]}
+    clean = [{"reviewer": r, "sha": SHA, "findings": []} for r in "ab"]
+    both = {"sha": SHA, "reviews": clean}
     leg = FakeLegacy()
     assert review.security_eval(doc(both), kit(leg))["outcome"] == "passed"
     assert leg.calls[0][:2] == ("review", ("PASS", "-"))
-    split = {**both, "reviews": [both["reviews"][0], {**both["reviews"][1], "sha": "other"}]}
+    split = {**both, "reviews": [clean[0], {**clean[1], "sha": "other"}]}
     res = review.security_eval(doc(split), kit(FakeLegacy()))
     assert res["outcome"] == "findings" and res["retry"] is True  # not the same SHA: ask again
-    fail = {**both, "reviews": [both["reviews"][0], {"verdict": "FAIL", "sha": SHA, "rule": "xss"}]}
+    blocker = {"severity": "blocker", "file": "a.py", "line": 3, "message": "xss", "rule": "xss"}
+    fail = {**both, "reviews": [clean[0], {**clean[1], "findings": [blocker]}]}
     leg = FakeLegacy()
-    assert review.security_eval(doc(fail), kit(leg))["outcome"] == "findings"
+    res = review.security_eval(doc(fail), kit(leg))
+    assert res["outcome"] == "findings" and "blocker a.py:3 xss" in res["log"]
     assert leg.calls[0][1] == ("FAIL", "xss")
+    minor = {"severity": "minor", "file": "a.py", "message": "hardening"}
+    soft = {**both, "reviews": [clean[0], {**clean[1], "findings": [minor]}]}
+    assert review.security_eval(doc(soft), kit(FakeLegacy()))["outcome"] == "passed"
+    # a model-made verdict is ignored; no findings array is not a review, never a clean one
+    claim = {**both, "reviews": [clean[0], {"reviewer": "b", "sha": SHA, "verdict": "PASS"}]}
+    leg = FakeLegacy()
+    assert review.security_eval(doc(claim), kit(leg))["outcome"] == "findings"
+    assert leg.calls[0][1] == ("FAIL", "review-incomplete")
 
     leg = FakeLegacy()
     assert (
@@ -365,12 +751,22 @@ def test_ux_security_hardener_standards_and_scorer_evals(tmp_path: Path) -> None
     assert skipped["outcome"] == "clean"
 
     shell = FakeShell({"git rev-parse": (0, SHA)})
-    std = {"findings": [{"severity": "important"}], "report": "# r"}
+    major = {"severity": "major", "file": "a.py", "message": "breaks a rule"}
+    std = {"findings": [major], "report": "# r"}
     out = review.standards_eval(doc(std), kit(FakeLegacy(), shell, tmp_path))
-    assert out["outcome"] == "findings"
+    assert out["outcome"] == "findings" and "major a.py breaks a rule" in out["log"]
     assert (tmp_path / "changes/x/evidence/M1" / "standards-c0de.md").read_text() == "# r\n"
-    nit = {"findings": [{"severity": "nit"}], "report": "r"}
+    nit = {"findings": [{"severity": "nit", "file": "a.py", "message": "taste"}], "report": "r"}
     assert review.standards_eval(doc(nit), kit(FakeLegacy(), shell, tmp_path))["outcome"] == "clean"
+    empty = review.standards_eval(
+        doc({"findings": [], "report": "r"}), kit(FakeLegacy(), shell, tmp_path)
+    )
+    assert empty["outcome"] == "clean"
+    for notreview in ({"verdict": "PASS", "report": "r"}, {"report": "r"}):  # no findings array
+        res = review.standards_eval(doc(notreview), kit(FakeLegacy(), shell, tmp_path))
+        assert (
+            res["outcome"] == "findings" and res["retry"] is True and "not a review" in res["log"]
+        )
 
     leg = FakeLegacy()
     hit = {"scores": [{"scorer": "scope-creep", "evidence": "e", "where": "w"}]}
@@ -426,6 +822,189 @@ def test_delta_apply_needs_fresh_full_coverage_then_patches_specs(tmp_path: Path
     text = (tmp_path / "specs/a.md").read_text()
     assert "- req-1: When a, the system shall b" in text and "- req-9: new text" in text
     assert _git(tmp_path, "log", "-1", "--format=%s").startswith("factory: apply the delta")
+    # a base merge sends the candidate round again: the second pass changes nothing (defect 63)
+    head = _git(tmp_path, "rev-parse", "HEAD")
+    again = delta.run({"inputs": ins}, Kit(legacy=fresh, cwd=tmp_path, shell=RealShell()))
+    assert again["output"] == {"status": "applied", "files": []}
+    assert (tmp_path / "specs/a.md").read_text() == text
+    assert _git(tmp_path, "rev-parse", "HEAD") == head
+
+
+# ---- sync-base (defect 63), on a real repo with an origin ----
+
+PLAN_MD = "changes/x/plan.md"
+
+
+def _repos(tmp_path: Path, block: str | None = '{"requirements": ["req-1"]}') -> tuple[Path, Path]:
+    """origin (bare) with main holding plan.md (its json block `block`, none for None), and a
+    release checkout one commit ahead."""
+    origin, seed, work = tmp_path / "origin.git", tmp_path / "seed", tmp_path / "work"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    _git(tmp_path, "clone", "-q", str(origin), str(seed))
+    (seed / "changes/x").mkdir(parents=True)
+    fenced = "" if block is None else f"```json factory\n{block}\n```\n\n"
+    (seed / PLAN_MD).write_text(f"# plan\n\n{fenced}## Progress\n- created\n")
+    (seed / "app.py").write_text("x = 1\n")
+    _git(seed, "add", "-A")
+    _git(seed, "commit", "-qm", "plan")
+    _git(seed, "push", "-q", "origin", "HEAD:main")
+    _git(tmp_path, "clone", "-q", str(origin), str(work))
+    _git(work, "config", "merge.conflictStyle", "diff3")  # the user's style must not matter
+    with (work / PLAN_MD).open("a") as f:
+        f.write("GAP-FIX M1 round=1 files=app.py tests=\n")
+    (work / "app.py").write_text("x = 2\n")
+    _git(work, "commit", "-qam", "candidate")
+    return seed, work
+
+
+class TreeLegacy(FakeLegacy):
+    """code_sha is the real tree of the code (app.py, lib.py), never changes/."""
+
+    def code_sha(self, rev: str = "HEAD", cwd: Path | None = None) -> str | None:
+        assert cwd
+        return _git(cwd, "rev-parse", f"{rev}:app.py") + _git(cwd, "ls-tree", rev, "lib.py")
+
+
+def _sync(work: Path) -> dict[str, Any]:
+    from factory_engine.stepkit.kit import RealShell
+
+    ins = {"shipping": SHIP, "legacy": LEGACY}
+    k = Kit(legacy=TreeLegacy(), cwd=work, shell=RealShell())
+    out = simple.sync_run({"inputs": ins}, k)
+    assert simple.sync_eval(out, k)["outcome"] == out["output"]["status"]
+    return dict(out["output"])
+
+
+def test_sync_is_a_no_op_when_nothing_came_in(tmp_path: Path) -> None:
+    _, work = _repos(tmp_path)
+    head = _git(work, "rev-parse", "HEAD")
+    assert _sync(work)["status"] == "current"
+    assert _git(work, "rev-parse", "HEAD") == head
+
+
+def test_sync_unions_the_progress_log_and_merges(tmp_path: Path) -> None:  # r6
+    seed, work = _repos(tmp_path)
+    with (seed / PLAN_MD).open("a") as f:
+        f.write("approved: abc1234\n")
+    _git(seed, "commit", "-qam", "approved")
+    _git(seed, "push", "-q", "origin", "HEAD:main")
+    pre = _git(work, "rev-parse", "HEAD")
+    assert _sync(work)["status"] == "same-code"  # only plan.md came in: the receipts still hold
+    # the verified candidate is the merge's first parent: release-pr advances the integration ref
+    assert _git(work, "rev-parse", "HEAD^1") == pre
+    text = (work / PLAN_MD).read_text()
+    assert text == "# plan\n\n```json factory\n{\"requirements\": [\"req-1\"]}\n```\n\n" \
+                   "## Progress\n- created\nGAP-FIX M1 round=1 files=app.py tests=\n" \
+                   "approved: abc1234\n"  # fmt: skip
+    assert _git(work, "status", "--porcelain") == ""
+    assert _git(work, "rev-list", "--parents", "-1", "HEAD").count(" ") == 2  # a merge commit
+    assert _sync(work)["status"] == "current"
+
+
+def test_sync_of_a_base_that_changed_code_is_a_new_candidate(tmp_path: Path) -> None:
+    seed, work = _repos(tmp_path)
+    (seed / "lib.py").write_text("y = 1\n")
+    _git(seed, "add", "lib.py")
+    _git(seed, "commit", "-qm", "base code")
+    _git(seed, "push", "-q", "origin", "HEAD:main")
+    assert _sync(work)["status"] == "merged"
+
+
+@pytest.mark.parametrize("path", ["specs/api.md", ".factory/factory.yaml", "changes/y/plan.md"])
+def test_sync_of_a_spec_the_checks_or_another_change_is_a_new_candidate(
+    tmp_path: Path, path: str
+) -> None:  # code_sha leaves these out, yet each can change what the candidate must prove
+    seed, work = _repos(tmp_path)
+    (seed / path).parent.mkdir(parents=True, exist_ok=True)
+    (seed / path).write_text("changed\n")
+    _git(seed, "add", path)
+    _git(seed, "commit", "-qm", "base docs")
+    _git(seed, "push", "-q", "origin", "HEAD:main")
+    assert _sync(work)["status"] == "merged"
+
+
+def test_sync_of_only_this_runs_change_folder_keeps_the_receipts(tmp_path: Path) -> None:
+    seed, work = _repos(tmp_path)
+    (seed / "changes/x/evidence").mkdir(parents=True)
+    (seed / "changes/x/evidence/note.md").write_text("n\n")
+    _git(seed, "add", "changes")
+    _git(seed, "commit", "-qm", "own folder")
+    _git(seed, "push", "-q", "origin", "HEAD:main")
+    assert _sync(work)["status"] == "same-code"
+
+
+def _base_commit(seed: Path, files: dict[str, str | None], msg: str = "base") -> None:
+    for name, text in files.items():
+        if text is None:
+            _git(seed, "rm", "-q", name)
+            continue
+        (seed / name).parent.mkdir(parents=True, exist_ok=True)
+        (seed / name).write_text(text)
+        _git(seed, "add", name)
+    _git(seed, "commit", "-qm", msg)
+    _git(seed, "push", "-q", "origin", "HEAD:main")
+
+
+def test_sync_of_a_rename_out_of_specs_into_the_change_folder_is_a_new_candidate(
+    tmp_path: Path,
+) -> None:  # git's --name-only names only the rename's destination, inside changes/x/
+    seed, work = _repos(tmp_path)
+    spec = "the contract\n" * 20
+    _base_commit(seed, {"specs/api.md": spec})
+    assert _sync(work)["status"] == "merged"
+    _base_commit(seed, {"specs/api.md": None, "changes/x/api.md": spec}, "move")
+    assert _sync(work)["status"] == "merged"
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"changes/x/delta.md": "- req-1: When a, the system shall c\n"},
+        {PLAN_MD: '# plan\n\n```json factory\n{"milestones": []}\n```\n\n## Progress\n- created\n'},
+    ],
+)
+def test_sync_of_this_runs_own_requirement_inputs_is_a_new_candidate(
+    tmp_path: Path, files: dict[str, str | None]
+) -> None:
+    seed, work = _repos(tmp_path)
+    _base_commit(seed, files)
+    assert _sync(work)["status"] == "merged"
+
+
+@pytest.mark.parametrize("block", [None, "{not json"])
+def test_sync_of_a_plan_whose_json_block_cannot_be_read_is_a_new_candidate(
+    tmp_path: Path, block: str | None
+) -> None:  # an unreadable block on both sides is no proof the requirements stayed the same
+    seed, work = _repos(tmp_path, block)
+    _base_commit(seed, {PLAN_MD: (seed / PLAN_MD).read_text() + "approved: abc1234\n"})
+    assert _sync(work)["status"] == "merged"
+
+
+def test_sync_leaves_any_other_conflict_in_progress_for_a_builder(tmp_path: Path) -> None:
+    seed, work = _repos(tmp_path)
+    (seed / "app.py").write_text("x = 3\n")
+    _git(seed, "commit", "-qam", "base change")
+    _git(seed, "push", "-q", "origin", "HEAD:main")
+    out = _sync(work)
+    assert out["status"] == "conflict" and out["conflicted"] == ["app.py"]
+    assert _git(work, "rev-parse", "-q", "--verify", "MERGE_HEAD")  # still in progress
+    again = _sync(work)  # never merges on top of an open merge
+    assert again["status"] == "conflict" and again["mergeInProgress"] is True
+
+
+def test_union_drops_a_diff3_base_section() -> None:
+    text = "a\n<<<<<<< ours\nb\nc\n||||||| base\nb\n=======\nb\nd\n>>>>>>> theirs\ne\n"
+    assert simple.union_progress(text) == "a\nb\nc\nd\ne\n"
+
+
+def test_release_pr_reports_a_pr_that_conflicts_with_base_as_stale() -> None:
+    sh = FakeShell({"git rev-parse": (0, SHA), "gh pr": (0, "77")})
+    line = "RELEASE FAIL PR 77 conflicts with main\nNEXT: RETRY conflict (retry 1 of 1)"
+    leg = FakeLegacy({"release-merge": LegacyResult(1, line)}, recs=full_release_ledger(),
+                     holdout="d1")  # fmt: skip
+    out = publish.release_pr_run(release_doc(), kit(leg, sh))
+    assert out["output"]["status"] == "stale" and "pending" not in out
+    assert publish.release_pr_eval(out, kit(leg, sh))["outcome"] == "stale"
 
 
 def test_architecture_eval_names_stale_sections_and_missing_decisions(tmp_path: Path) -> None:
@@ -438,3 +1017,88 @@ def test_architecture_eval_names_stale_sections_and_missing_decisions(tmp_path: 
     gone = doc({"stale": [], "missing": ["a queue"], "report": "r"})
     assert review.architecture_eval(gone, k)["outcome"] == "adr-missing"
     assert list((tmp_path / "changes" / "x" / "evidence" / "M1").glob("architecture-*.md"))
+
+
+def test_evidence_is_written_where_1x_reads_it_and_never_dirties_the_tree(tmp_path: Path) -> None:
+    import subprocess
+
+    from factory_engine.stepkit.kit import write_evidence
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    write_evidence(tmp_path, "changes/s/evidence/M1/verify-abc.md", "report\n")
+    write_evidence(tmp_path, "changes/s/evidence/M1/scores.md", "SCORE none\n")
+    assert (tmp_path / "changes/s/evidence/M1/verify-abc.md").read_text() == "report\n"
+    status = subprocess.run(
+        ["git", "-C", str(tmp_path), "status", "--porcelain"], capture_output=True, text=True
+    ).stdout
+    assert status == ""
+    exclude = (tmp_path / ".git/info/exclude").read_text()
+    assert exclude.count("changes/*/evidence/") == 1
+
+
+def test_release_pr_publishes_the_verified_candidate_not_a_stale_integration_ref() -> None:
+    new, old = "b" * 40, "a" * 40
+
+    class Sh(FakeShell):
+        def run(self, argv: list[str], cwd: Any = None) -> tuple[int, str]:
+            self.calls.append(argv)
+            if argv[:2] == ["git", "rev-parse"]:
+                return 0, new if argv[2] == "HEAD" else old
+            if argv[:2] == ["git", "merge-base"]:
+                return self.replies.get("ancestor", (0, ""))
+            return self.replies.get(" ".join(argv[:2]), (0, "7"))
+
+    def go(sh: Sh) -> dict[str, Any]:
+        leg = FakeLegacy({"release-merge": LegacyResult(0, "HANDOFF http://x/pull/7")},
+                         recs=full_release_ledger(), holdout="d1")  # fmt: skip
+        return publish.release_pr_run(release_doc(), kit(leg, sh))["output"]
+
+    sh = Sh()
+    assert go(sh)["status"] == "handoff"
+    assert ["git", "update-ref", "refs/factory/x/integration", new, old] in sh.calls
+    assert sh.calls.index(["git", "update-ref", "refs/factory/x/integration", new, old]) < next(
+        i for i, c in enumerate(sh.calls) if c[:2] == ["git", "push"]
+    )
+    diverged = Sh({"ancestor": (1, "")})
+    out = go(diverged)
+    assert out["status"] == "refused" and "not the verified candidate" in out["why"]
+    assert not [c for c in diverged.calls if c[:2] == ["git", "push"]]
+
+
+def test_a_refused_fix_is_never_done() -> None:
+    from factory_engine.stepkit import simple
+
+    k = kit(FakeLegacy())
+    assert simple.fix_eval({"output": {"status": "failed"}}, k)["outcome"] == "exhausted"
+    assert simple.fix_eval({"output": {"status": "done"}}, k)["outcome"] == "done"
+
+
+def test_the_fix_ledger_keeps_only_well_formed_refutations_and_decisions() -> None:
+    from factory_engine.stepkit.native import _ledger
+
+    out = {
+        "refuted": [
+            {"finding": "major a.py x", "reason": "it is covered"},
+            {"finding": "no reason"},
+            3,
+        ],
+        "decisions": ["kept the old name", "", 5],
+    }
+    assert _ledger(out) == {
+        "refuted": [{"finding": "major a.py x", "reason": "it is covered"}],
+        "decisions": ["kept the old name"],
+    }
+    assert _ledger(None) == {"refuted": [], "decisions": []}
+
+
+def test_premise_verdict_is_computed_in_code_and_needs_evidence() -> None:
+    from factory_engine.stepkit.premise import premise_eval
+
+    k = kit(FakeLegacy())
+    proof = [{"command": "git grep -n foo", "result": "src/a.py:3: def foo"}]
+    assert (
+        premise_eval({"output": {"verdict": "fixed", "evidence": proof}}, k)["outcome"] == "blocked"
+    )
+    no_proof = premise_eval({"output": {"verdict": "false-premise", "evidence": []}}, k)
+    assert no_proof["outcome"] == "holds" and "without evidence" in no_proof["log"]
+    assert premise_eval({"output": {"verdict": "unclear"}}, k)["outcome"] == "holds"

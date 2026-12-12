@@ -16,6 +16,7 @@ import re
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
+from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
@@ -90,6 +91,7 @@ def _agent_call(
         inputs,
         role=role,
         cwd=str(cwd) if cwd else None,
+        schema=call.schema,
     )
 
 
@@ -101,6 +103,9 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
     ms, cwd, leg = m["id"], cwd_of(call, env), env.legacy(call)
     plan_tasks = {t["id"]: t for t in m.get("tasks", [])}
     tries: dict[str, int] = {}
+    notes: list[str] = []  # what start/finish said per task: the only trace of a refusal
+    owner: dict[str, str] = {}  # tasks the gate hands to the owner, with the gate's line
+    refused: dict[str, str] = {}  # what finish said about a task's last pass, for its next one
     leg.run("target", milestone=ms, cwd=cwd)
     rounds = 0
     for rounds in range(1, MAX_ROUNDS + 1):  # noqa: B007
@@ -112,20 +117,36 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
         for t in batch:
             tries[t] = tries.get(t, 0) + 1
         with ThreadPoolExecutor(len(batch)) as ex:
-            list(
+            said = list(
                 ex.map(
-                    lambda t: _task_visit(call, env, leg, m, plan_tasks.get(t, {"id": t}), cwd),
+                    lambda t: _task_visit(
+                        call, env, leg, m, plan_tasks.get(t, {"id": t}), cwd, refused.get(t)
+                    ),
                     batch,
                 )
             )
+        notes += [f"round {rounds} {t}: {n}" for t, n in zip(batch, said, strict=True)]
+        for t, n in zip(batch, said, strict=True):
+            refused[t] = "" if n.startswith("accepted") else n
+            if OWNER_GATE.search(n):  # the owner's call: another builder visit changes nothing
+                tries[t] = TASK_TRIES
+                fails = [ln for ln in n.splitlines() if " FAIL " in ln]  # the gate's own reason
+                owner[t] = fails[-1] if fails else n.splitlines()[0]
     recs = leg.records()
     tasks = {t: outcome(recs, ms, t) or "open" for t in plan_tasks}
     kept = [t for t, o in tasks.items() if o in KEPT]
     done = bool(tasks) and all(o in SETTLED for o in tasks.values()) and bool(kept)
     status = "done" if done else "partial" if kept else "none"
+    head = [f"owner decision needed: {t}: {why}" for t, why in owner.items()]
     return Result(
-        output={"status": status, "tasks": tasks, "rounds": rounds}, log=f"{status}: {tasks}"
+        output={"status": status, "tasks": tasks, "rounds": rounds, "owner": owner},
+        log="\n".join([*head, f"{status}: {tasks}", *notes]),
     )
+
+
+# Only a protected path is the owner's: NEXT: OPEN. Everything else (outside the task, a failing
+# test) goes back to the builder with finish's words, which 1.x's coordinator relayed.
+OWNER_GATE = re.compile(r"^NEXT: OPEN\b", re.M)
 
 
 def _runnable(text: str, ms: str) -> list[str]:
@@ -140,16 +161,31 @@ def _task_visit(
     m: dict[str, Any],
     task: dict[str, Any],
     cwd: Path,
+    refused: str | None = None,
 ) -> str:
     started = leg.run("start", task["id"], milestone=m["id"], cwd=cwd)
     line = started.line("START OK")
     if started.code != 0 or not line:
-        return "start-failed"
+        return f"start-failed: {started.tail(3)}"
     wt = Path(line.split()[3])
-    brief = {"milestone": m, "task": task, "worktree": str(wt)}
+    brief: dict[str, Any] = {"milestone": m, "task": task, "worktree": str(wt)}
+    if reqs := requirement_marks(started.text):
+        brief["requirements"] = reqs
+    if call.inputs.get("divergence"):  # what the premise check found false: build to the code
+        brief["divergence"] = call.inputs["divergence"]
+    if refused:
+        brief["refused"] = refused
     env.agent.run(_agent_call(call, "build-tasks/prompt.md", brief, "builder", wt))
     fin = leg.run("finish", task["id"], milestone=m["id"], cwd=cwd)
-    return "accepted" if fin.code == 0 else "pending" if fin.code == 3 else "failed"
+    word = "accepted" if fin.code == 0 else "pending" if fin.code == 3 else "failed"
+    return f"{word}: {fin.tail(3)}"
+
+
+def requirement_marks(start_text: str) -> list[str]:
+    """1.x start's `REQ <id> ...` lines: per covered requirement, a test to name after it or the
+    factory.yaml check that proves it (no test). The script computes them; the brief carries
+    them."""
+    return [ln[4:] for ln in start_text.splitlines() if ln.startswith("REQ ")]
 
 
 def build_eval_outcome(output: dict[str, Any] | None) -> str:
@@ -166,14 +202,18 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     kind = str(ins.get("kind", "builder"))
     log = ins.get("log")
     what = (log if isinstance(log, str) else str(log))[:200]
+    if kind == "conflict" and env.shell.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"],
+                                            cwd)[0] == 0:  # fmt: skip
+        return resolve_merge(call, env, cwd, m, log)
     attempt = KIND_MAP.get(kind, "builder")
+    n = 0
     if kind in CHARGED_BY_1X:  # the failing 1.x command (verify, review, release-merge) charged it
         n = sum(
             1 for r in leg.records()
             if r.get("t") == "attempt" and r.get("kind") == attempt and r.get("M") == ms
         )  # fmt: skip
         spent = n > RETRY_LIMIT[attempt]
-    else:
+    if n == 0:  # not charged yet (a 2.0 step found it, e.g. final-verify): charge it here
         charged = leg.run("attempt", attempt, "--what", what, milestone=ms, cwd=cwd)
         n = int((re.search(r"failure (\d+)", charged.text) or [0, 1])[1])
         spent = charged.code != 0
@@ -181,27 +221,129 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         return Result(
             output={"status": "exhausted", "kind": kind, "attempt": n}, log=f"{kind}: budget spent"
         )
-    task = f"{ms}-repair{n}" if kind == "conflict" else f"{ms}-gap{n}"
+    # gap rounds are numbered 1..n per milestone across every kind (the integrity gate checks it),
+    # so the next round follows the highest one the ledger knows, not this kind's attempt count
+    k = next_gap_round(env, cwd, leg, ms)
+    if kind != "conflict" and k > RETRY_LIMIT["gap"]:  # 1.x rejects `M1-gap6` as not a task id
+        return Result(
+            output={"status": "exhausted", "kind": kind, "attempt": n},
+            log=f"{kind}: the gap rounds are spent ({RETRY_LIMIT['gap']})",
+        )
+    task = f"{ms}-repair{n}" if kind == "conflict" else f"{ms}-gap{k}"
+    # the release run passes `milestones`: its candidate holds every milestone, so its round owns
+    # the files of every task of the change (test-integrity allows that at the last milestone)
+    scope = ins.get("milestones") or [m]
+    files = sorted({f for x in scope for t in x.get("tasks", []) for f in t.get("files", [])})
     if kind != "conflict":
-        files = sorted({f for t in m.get("tasks", []) for f in t.get("files", [])})
-        _commit_gap_line(env, cwd, leg, ms, n, files)
+        _commit_gap_line(env, cwd, leg, ms, k, files)
     started = leg.run("start", task, milestone=ms, cwd=cwd)
     line = started.line("START OK")
     if started.code != 0 or not line:
         return Result(output={"status": "failed", "kind": kind, "attempt": n}, log=started.tail(5))
     wt = Path(line.split()[3])
-    brief = {"milestone": m, "task": task, "kind": kind, "log": log, "worktree": str(wt)}
-    env.agent.run(_agent_call(call, "builder-fix/prompt.md", brief, "builder", wt))
+    brief = {"milestone": m, "task": task, "kind": kind, "log": log, "worktree": str(wt),
+             "owned": files}  # fmt: skip
+    if reqs := requirement_marks(started.text):
+        brief["requirements"] = reqs
+    said = env.agent.run(_agent_call(call, "builder-fix/prompt.md", brief, "builder", wt))
+    ledger = _ledger(said.output)
     fin = leg.run("finish", task, milestone=ms, cwd=cwd)
+    if fin.code == 0 and "no changes" in fin.text and kind != "conflict":
+        # a fix that changed nothing cannot fix anything: verifying the same commit again would
+        # only burn another round. Stop here with the failure's first line as the reason.
+        head = next((ln for ln in str(log).splitlines() if ln.strip()), what)[:200]
+        notes = str((said.output or {}).get("notes") or "").strip()[:300]
+        why = f" The builder said ({(said.output or {}).get('status')}): {notes}" if notes else ""
+        return Result(
+            output={"status": "exhausted", "kind": kind, "attempt": n, "task": task, **ledger},
+            log=f"{kind}: the fix changed nothing; stopped. {head}{why}",
+        )
     return Result(
         output={
             "status": "done" if fin.code == 0 else "failed",
             "kind": kind,
             "attempt": n,
             "task": task,
+            **ledger,
         },
         log=fin.tail(5),
     )
+
+
+def _ledger(out: dict[str, Any] | None) -> dict[str, Any]:
+    """What the builder says it did not do: findings it refutes (`{finding, reason}`) and its
+    departures from the spec (`decisions`). The next review judges these, not the diff."""
+    out = out or {}
+    refuted = [
+        {"finding": str(r["finding"]), "reason": str(r["reason"])}
+        for r in out.get("refuted") or []
+        if isinstance(r, dict) and r.get("finding") and r.get("reason")
+    ]
+    decisions = [str(d) for d in out.get("decisions") or [] if isinstance(d, str) and d.strip()]
+    return {"refuted": refuted, "decisions": decisions}
+
+
+def resolve_merge(call: StepCall, env: NativeEnv, cwd: Path, m: dict[str, Any], log: Any) -> Result:
+    """sous sync-resolve: a builder concludes the base merge left in progress in this checkout
+    (no 1.x task worktree: the merge is here). The flow's maxVisits is the budget; code decides
+    whether the resolution holds (`merge_problems`), never the builder's report."""
+
+    def git(*args: str) -> str:
+        return env.shell.run(["git", *args], cwd)[1].strip()
+
+    head, theirs = git("rev-parse", "HEAD"), git("rev-parse", "MERGE_HEAD")
+    open_now = git("diff", "--name-only", "--diff-filter=U").splitlines()
+    conflicted = sorted({*(call.inputs.get("conflicted") or []), *open_now})
+    brief = {"milestone": m, "task": "base-merge", "kind": "conflict", "log": log,
+             "worktree": str(cwd), "conflicted": conflicted}  # fmt: skip
+    said = env.agent.run(_agent_call(call, "builder-fix/prompt.md", brief, "builder", cwd))
+    owned = [f for x in call.inputs.get("milestones") or [m] for t in x.get("tasks", [])
+             for f in t.get("files", [])]  # fmt: skip
+    why = merge_problems(env.shell, cwd, head, theirs, conflicted, owned)
+    return Result(
+        output={"status": "failed" if why else "done", "kind": "conflict", **_ledger(said.output)},
+        log=why or f"resolved the merge of {theirs[:7]} into {head[:7]}",
+    )
+
+
+def merge_problems(
+    shell: Shell, cwd: Path, head: str, theirs: str, conflicted: list[str], owned: list[str]
+) -> str:
+    """Empty when the merge is concluded and holds both sides, and every path that now differs from
+    both sides is a conflicting path, sits beside one, or is a file a task owns (1.x
+    `repair_problems`); otherwise why not."""
+
+    def git(*args: str) -> tuple[int, str]:
+        return shell.run(["git", *args], cwd)
+
+    if git("rev-parse", "-q", "--verify", "MERGE_HEAD")[0] == 0:
+        return "the merge is still in progress: resolve every conflict and commit the merge"
+    if dirty := git("status", "--porcelain", "--untracked-files=no")[1].strip():
+        return f"the checkout is not clean: {dirty.splitlines()[0]}"
+    for side in (head, theirs):
+        if git("merge-base", "--is-ancestor", side, "HEAD")[0] != 0:
+            return f"HEAD does not contain {side[:7]}: the merge was not concluded"
+    ours = set(git("diff", "--name-only", head, "HEAD")[1].splitlines())
+    both = ours & set(git("diff", "--name-only", theirs, "HEAD")[1].splitlines())
+    near = {str(Path(x).parent) for x in conflicted}
+    bad = sorted(
+        f for f in both
+        if f not in conflicted and str(Path(f).parent) not in near
+        and not any(fnmatch(f, g) for g in owned)
+    )  # fmt: skip
+    return f"the merge changes {', '.join(bad[:5])}, which no conflict names" if bad else ""
+
+
+def next_gap_round(env: NativeEnv, cwd: Path, leg: LegacyPort, ms: str) -> int:
+    """Gap rounds are numbered 1..n per milestone across every kind (the integrity gate checks
+    it): one past the highest round the ledger or the plan's GAP-FIX lines know."""
+    task = re.compile(rf"{re.escape(ms)}-gap(\d+)$")
+    seen = [int(g[1]) for r in leg.records() if (g := task.match(str(r.get("T") or "")))]
+    plan = cwd / str(dict(env.plan.get("legacy") or {}).get("planPath", "plan.md"))
+    if plan.is_file():
+        line = re.compile(rf"^GAP-FIX {re.escape(ms)} round=(\d+)\b", re.M)
+        seen += [int(x) for x in line.findall(plan.read_text())]
+    return max(seen, default=0) + 1
 
 
 def _commit_gap_line(
@@ -237,9 +379,9 @@ def _commit_gap_line(
 
 def architecture_fix(call: StepCall, env: NativeEnv) -> Result:
     """One builder visit in the release checkout with a profile that edits only the architecture
-    files; the engine commits what it changed there. Nothing changed is `exhausted`, and the
-    finding is kept as an open item. The visit count is the check's `maxVisits`, so no 1.x task,
-    attempt or gap round is involved."""
+    files; the engine commits what it changed there. Nothing changed is `exhausted`: the executor
+    keeps each finding the check sent here as one open item, so this step adds none. The visit
+    count is the check's `maxVisits`, so no 1.x task, attempt or gap round is involved."""
     cwd = cwd_of(call, env)
     brief = {
         "milestone": call.inputs.get("milestone"),
@@ -254,11 +396,7 @@ def architecture_fix(call: StepCall, env: NativeEnv) -> Result:
     stray = [p for p in dirty if not is_architecture_path(p)]
     if not mine:
         why = "the architecture fix changed no architecture file"
-        item = {
-            "kind": "architecture",
-            "reason": f"ARCHITECTURE.md or an ADR is out of date: {why}",
-        }
-        return Result(output={"status": "exhausted", "stray": stray}, log=why, items=[item])
+        return Result(output={"status": "exhausted", "stray": stray}, log=why)
     env.shell.run(["git", "add", "--", *mine], cwd)
     code, out = env.shell.run(
         ["git", "-c", "user.name=factory", "-c", "user.email=factory@localhost",
@@ -293,10 +431,8 @@ def security_review(call: StepCall, env: NativeEnv) -> Result:
         out = res.output or {}
         return {
             "reviewer": role,
-            "verdict": out.get("verdict") if out.get("verdict") in ("PASS", "FAIL") else "FAIL",
             "sha": out.get("sha"),
-            "rule": out.get("rule") or ("review-incomplete" if res.output is None else "-"),
-            "findings": out.get("findings", []),
+            "findings": out.get("findings"),  # no array: the eval counts it as not a review
         }
 
     with ThreadPoolExecutor(2) as ex:
@@ -309,13 +445,16 @@ def security_review(call: StepCall, env: NativeEnv) -> Result:
 # ---- run-flow ----
 
 
-def deps_of(milestones: list[dict[str, Any]]) -> dict[str, set[str]]:
+def deps_of(milestones: list[dict[str, Any]], ordered: bool = False) -> dict[str, set[str]]:
     """Milestone dependencies: explicit `needs`, plus the milestones that own a task another
-    milestone's task needs."""
+    milestone's task needs. `ordered` is the 1.x rule without `continueOnOpen`: every earlier
+    milestone must be done first."""
     owner = {t["id"]: m["id"] for m in milestones for t in m.get("tasks", [])}
     deps: dict[str, set[str]] = {}
-    for m in milestones:
+    for i, m in enumerate(milestones):
         d = {x for x in m.get("needs", [])}
+        if ordered:
+            d |= {str(e["id"]) for e in milestones[:i]}
         d |= {owner[n] for t in m.get("tasks", []) for n in t.get("needs", []) if n in owner}
         deps[m["id"]] = d - {m["id"]}
     return deps
@@ -324,19 +463,74 @@ def deps_of(milestones: list[dict[str, Any]]) -> dict[str, set[str]]:
 def ensure_worktree(env: NativeEnv, slug: str, name: str, ref: str) -> Path:
     path = env.ctx.repo / ".worktrees" / f"{slug}-{name}"
     if not path.exists():
-        env.shell.run(
-            [
-                "git",
-                "worktree",
-                "add",
-                "-b",
-                f"milestone/{slug}-{name}" if name != "release" else f"release/{slug}",
-                str(path),
-                ref,
-            ],
-            env.ctx.repo,
+        branch = f"milestone/{slug}-{name}" if name != "release" else f"release/{slug}"
+        code, out = env.shell.run(
+            ["git", "worktree", "add", "-b", branch, str(path), ref], env.ctx.repo
         )
+        if code != 0:  # a missing ref or a taken branch: say so, never run steps in no checkout
+            raise RuntimeError(f"git worktree add {branch} from {ref} failed: {out.strip()[-300:]}")
     return path
+
+
+ZERO = "0" * 40
+
+
+def cut_ref(env: NativeEnv, slug: str, ship: dict[str, Any], approved: str) -> str:
+    """Where the next milestone is cut from. Without `integration`: base. With it: the local
+    integration ref, seeded (as 1.x goal-brief's preflight did) at the fork point of the
+    approved commit and origin's base when neither the ref nor origin's branch exists; nothing
+    is pushed. While the tip is still an ancestor of the approval, the cut is the approval
+    itself, so the first milestone carries the plan."""
+    base = str(ship.get("base") or "main")
+    integ = ship.get("integration")
+    if not integ:
+        return base
+    repo, local = env.ctx.repo, f"refs/factory/{slug}/integration"
+    git = env.shell.run
+    if git(["git", "rev-parse", "--verify", "--quiet", local], repo)[0] != 0:
+        remote = git(["git", "ls-remote", "--exit-code", "--heads", "origin", str(integ)], repo)
+        src = str(integ) if remote[0] == 0 else base
+        code, out = git(["git", "fetch", "-q", "origin", src], repo)
+        if code != 0:
+            raise RuntimeError(f"git fetch origin {src} failed: {out.strip()[-300:]}")
+        tip = "FETCH_HEAD"
+        if src == base:
+            code, tip = git(["git", "merge-base", approved or "HEAD", "FETCH_HEAD"], repo)
+            tip = tip.strip()
+            if code != 0 or not tip:
+                raise RuntimeError(f"the approved {approved} shares no history with {base}")
+        code, out = git(["git", "update-ref", local, tip, ZERO], repo)
+        if code != 0 and git(["git", "rev-parse", "--verify", "--quiet", local], repo)[0] != 0:
+            raise RuntimeError(f"could not seed {local}: {out.strip()[-300:]}")
+    if approved and git(["git", "merge-base", "--is-ancestor", local, approved], repo)[0] == 0:
+        return approved
+    return local
+
+
+def base_moved(env: NativeEnv, ship: dict[str, Any], approved: str) -> bool:
+    """True when the base branch has commits the approved plan was not cut from (B5)."""
+    base, git, repo = str(ship.get("base") or "main"), env.shell.run, env.ctx.repo
+    tip = git(["git", "rev-parse", "--verify", base], repo)
+    fork = git(["git", "merge-base", base, approved or "HEAD"], repo)
+    return tip[0] == 0 and fork[0] == 0 and tip[1].strip() != fork[1].strip()
+
+
+def release_checkout(env: NativeEnv, call: StepCall, slug: str, last: str, ref: str) -> Path:
+    """Where the release flow runs: the last milestone's own checkout when it holds the candidate.
+    The 1.x gate keeps its state there (the milestone's target and its merged tasks), so a fresh
+    checkout would see no task merged. Otherwise a new checkout of the candidate with its target
+    recorded and the plan's setup run."""
+    own = env.ctx.repo / ".worktrees" / f"{slug}-{last}"
+    git = env.shell.run
+    if last and own.exists():
+        head = git(["git", "-C", str(own), "rev-parse", "HEAD"], env.ctx.repo)
+        tip = git(["git", "rev-parse", ref], env.ctx.repo)
+        if head[0] == 0 and tip[0] == 0 and head[1].strip() == tip[1].strip():
+            return own
+    wt = ensure_worktree(env, slug, "release", ref)
+    if last:
+        env.legacy(_agent_call(call, "", {}, "", wt)).run("target", milestone=last, cwd=wt)
+    return wt
 
 
 def run_flow(call: StepCall, env: NativeEnv) -> Result:
@@ -346,7 +540,7 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
     plan = dict(env.plan)
     slug = str((plan.get("legacy") or {}).get("slug", "change"))
     ship = dict(plan.get("shipping") or {})
-    base = str(ship.get("integration") or ship.get("base") or "main")
+    approved = str((plan.get("legacy") or {}).get("approved") or "")
     milestones = list(plan.get("milestones") or [])
     if flow != "milestone":
         last = milestones[-1] if milestones else {}
@@ -355,13 +549,16 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
             if ship.get("integration")
             else f"milestone/{slug}-{last.get('id')}"
         )
-        wt = ensure_worktree(env, slug, "release", ref)
+        wt = release_checkout(env, call, slug, str(last.get("id") or ""), ref)
         rec = env.subflow(flow, {**plan, "milestone": last}, "release", wt)
         status = {"done": "done", "park": "parked", "blocked": "blocked"}.get(rec.status, "blocked")
-        return Result(output={"runs": {"release": rec.status}}, outcome=status, log=rec.reason)
-    deps = deps_of(milestones)
+        return Result(output={"runs": {"release": rec.status}}, outcome=status, log=rec.reason,
+                      items=child_items("release", rec))  # fmt: skip
+    deps = deps_of(milestones, ordered=not plan.get("continueOnOpen"))
     finished: dict[str, str] = {}
+    why: dict[str, str] = {}  # the stop reason of each milestone that did not finish
     running: dict[Any, str] = {}
+    items: list[dict[str, Any]] = []
     pending = {m["id"]: m for m in milestones}
     with ThreadPoolExecutor(max(1, len(milestones))) as ex:
         while pending or running:
@@ -369,10 +566,9 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
                 i for i in pending if deps[i] <= {k for k, v in finished.items() if v == "done"}
             ]:
                 m = pending.pop(mid)
-                wt = ensure_worktree(env, slug, mid, base)
-                running[ex.submit(env.subflow, "milestone", {**plan, "milestone": m}, mid, wt)] = (
-                    mid
-                )
+                wt = ensure_worktree(env, slug, mid, cut_ref(env, slug, ship, approved))
+                mplan = {**plan, "milestone": m, "baseMoved": base_moved(env, ship, approved)}
+                running[ex.submit(env.subflow, "milestone", mplan, mid, wt)] = mid
             blocked = [
                 i
                 for i in pending
@@ -385,10 +581,26 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
                 break
             fin, _ = wait(running, return_when=FIRST_COMPLETED)
             for fut in fin:
-                finished[running.pop(fut)] = fut.result().status
+                child = fut.result()
+                mid = running.pop(fut)
+                finished[mid] = child.status
+                items += child_items(mid, child)
+                if child.status != "done" and child.reason:
+                    why[mid] = child.reason
     done = [k for k, v in finished.items() if v == "done"]
     status = "done" if len(done) == len(milestones) else "partial" if done else "none"
-    return Result(output={"runs": finished}, outcome=status, log=str(finished))
+    lines = [f"{m} {finished[m]}: {r}" for m, r in why.items()]
+    return Result(output={"runs": finished}, outcome=status, log="\n".join([*lines, str(finished)]),
+                  items=items)  # fmt: skip
+
+
+def child_items(key: str, child: RunRecord) -> list[dict[str, Any]]:
+    """A child run's open items, for the parent's record: the run's items are what the owner and
+    the final report read, so an item a milestone or the release opened must not stay inside it."""
+    return [
+        {**{k: v for k, v in i.items() if k != "id"}, "step": f"{key}/{i['step']}"}
+        for i in child.items
+    ]
 
 
 NATIVE: dict[str, Callable[[StepCall, NativeEnv], Result]] = {

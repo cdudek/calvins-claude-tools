@@ -74,6 +74,12 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             output={"status": "withheld", "undelivered": gaps},
             log=f"no fresh verifier PASS at code {code} for {', '.join(gaps)}",
         )
+    message = f"factory: apply the delta of {leg['slug']} to specs/"
+    _, done = kit.shell.run(
+        ["git", "log", "-1", "--format=%h", "--fixed-strings", f"--grep={message}", "HEAD"], kit.cwd
+    )
+    if done.strip():  # a base merge sends the candidate round again: the delta lands once
+        return result(output={"status": "applied", "files": []}, log=f"already applied in {done}")
     delta_ref = f"{leg['approved']}:changes/{leg['slug']}/delta.md"
     rc, delta = kit.shell.run(["git", "show", delta_ref], kit.cwd)
     if rc != 0:

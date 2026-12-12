@@ -5,10 +5,10 @@
 # (changes/<slug>/plan.md) or an absolute path in any worktree of it, read at --approved when given
 # (else from <repo-or-worktree>; without --approved a plan copy outside every worktree is read as is, for replays). With a plan a test is new when absent on --target <sha>, else on the
 # plan's integration (else base) branch; --task/--milestone limit changed paths to the task(s) files,
-# new tests (inside a task file's directory) and allowTestEdits; --milestone requires --approved; --pin <sha> keeps that commit's tests as is; --checked (with
+# new tests (inside a task file's directory; in a gap round anywhere) and allowTestEdits; --milestone requires --approved; --pin <sha> keeps that commit's tests as is; --checked (with
 # --milestone) lists the commits the per-task checks passed: every changed implementation path must
 # have its HEAD blob in one of them. Plan-gap lane: `GAP-FIX <M> round=<n> files=<a,b> tests=<c,d>` lines in the plan's progress log (read at HEAD) extend
-# --milestone <M> (all rounds), and are the whole scope of --task <M>-gap<n> (round n; <M>-gap is round 1), but only for paths matching the approved
+# --milestone <M> (all rounds), and are the whole scope of --task <M>-gap<n> (round n; <M>-gap is round 1), but only for paths matching the approved milestone's files (at the last milestone: every task's files of the plan) or the approved
 # milestone's mayTouch and gapRounds, both read from the plan at --approved (a gap task requires it; an invalid gapRounds fails); rounds are numbered 1..n once each (a line without round= is round 1), at most the milestone's gapRounds (default 3), then self-granted rounds with a `DECIDED <M> gap-round-<n>:` line, 5 in all.
 #
 # --owner <sha> (with --approved): <approved> is the coordinator's decided revision and <sha> the owner's approved commit. The revision only supplies the plan JSON; every call validates it
@@ -73,7 +73,7 @@ if [ -n "$owner" ]; then
   git -C "$repo" merge-base --is-ancestor "$owner" "$approved" 2>/dev/null || { say "revision $approved does not descend from the owner's approved $owner" "$OPEN"; exit 1; }
 fi
 
-trig="" tchg="" allow="" files="" ofiles="" integ="" pbase="" slug="" last=0 planfile="" builtin="" prot="" baselines=""
+trig="" gapnew="" tchg="" allow="" files="" ofiles="" integ="" pbase="" slug="" last=0 planfile="" builtin="" prot="" baselines=""
 if [ -n "$plan" ]; then
   out=$(python3 -c '
 import fnmatch, json, os, re, subprocess, sys
@@ -106,7 +106,9 @@ for g in cpm.PROTECTED_GLOBS: print("BUILTIN\t" + g)
 for g in (p.get("protected") if isinstance(p.get("protected"), list) else []): print("PROT\t" + str(g))
 for k, v in (p.get("baselines") if isinstance(p.get("baselines"), dict) else {}).items(): print("BASELINE\t" + str(k) + "\t" + str(v))
 print("BASE\t" + str(p.get("base", ""))); print("INTEG\t" + str(p.get("integration", ""))); print("SLUG\t" + str(p.get("change", "")))
-if ms and mss and mss[-1].get("id") == ms: print("LAST\t1")
+gapm = re.match(r"(.+)-gap\d*$", task or "")  # a gap round of the last milestone is the release own: D12 docs
+last = bool(mss) and mss[-1].get("id") == (ms or (gapm and gapm.group(1)))
+if last: print("LAST\t1")
 fx = os.path.join(os.path.dirname(os.path.join(top, rel)), "fixes.md")  # the own fix tasks of the run (check-plan.py --fixes): their files and tests count like a plan task; a follow-up milestone never takes over LAST
 if os.path.isfile(fx):
     try: mss = cpm.merge_fixes(p, open(fx, encoding="utf-8").read()).get("milestones", [])
@@ -133,6 +135,8 @@ if gap:
     # a rule carried into this milestone (`CARRIED <from> -> <M>:`) may be fixed in the files of the milestone it came from, besides mayTouch
     src = re.findall(r"^(?:\d\d:\d\d )?CARRIED (M\d+[a-z]?) -> " + gap + ":", cur, re.M)
     cf = [f for m in mss if m.get("id") in src for t in m.get("tasks", []) for f in t.get("files", [])]
+    cf += [f for t in m0.get("tasks", []) for f in t.get("files", [])]  # the own approved files of the milestone: a repair round fixes its own work
+    if last: cf += [f for m in mss for t in m.get("tasks", []) for f in t.get("files", [])]  # the last milestone fixes the release candidate, which holds every milestone: its round may touch the files of every task
     def ok(f):
         fs = f.split("/")
         return f in cf or f in grants or any(g.endswith("/") and f.startswith(g) for g in cf) or any(static(g) and ((g.endswith("/") and f.startswith(g)) or (not g.endswith("/") and len(g.split("/")) == len(fs)
@@ -145,6 +149,7 @@ if gap:
         if r > cap and r not in decided: print("ERR\tmore than " + str(cap) + " gap rounds for " + gap + " (gapRounds " + str(cap) + "): round " + str(r) + " needs a `DECIDED " + gap + " gap-round-" + str(r) + ": <why>` line"); break
     want = rounds if ms else [x for x in rounds if x[0] == int(gm.group(2) or 1)]
     if want:
+        print("GAPNEW\t1")  # a gap round may add a test file anywhere: adding a test never weakens one
         extra = {"files": [f for _, a, _ in want for f in a.split(",") if f and ok(f)], "allowTestEdits": [t for _, _, b in want for t in b.split(",") if t and ok(t)]}
         if task: sel = [extra]
         else: sel.append(extra)
@@ -164,7 +169,7 @@ for t in sel:
       PLANFILE) planfile="$v" ;; BASE) pbase="$v" ;; INTEG) integ="$v" ;; SLUG) slug="$v" ;; LAST) last=1 ;;
       BUILTIN) builtin+="$v"$'\n' ;; PROT) prot+="$v"$'\n' ;; BASELINE) baselines+="$v"$'\n' ;;
       OFILE) ofiles+="$v"$'\n' ;; OWNERR) say "$v" "$OPEN"; exit 1 ;;
-      FILE) files+="$v"$'\n' ;; ALLOW) allow+="$v"$'\n' ;; TCHG) tchg+="$v"$'\n' ;; TRIG) trig+="$v"$'\n' ;;
+      GAPNEW) gapnew=1 ;; FILE) files+="$v"$'\n' ;; ALLOW) allow+="$v"$'\n' ;; TCHG) tchg+="$v"$'\n' ;; TRIG) trig+="$v"$'\n' ;;
       ERR) say "$v"; exit 1 ;;
     esac
   done <<< "$out"
@@ -270,6 +275,7 @@ outside() {  # $1 status, $2 path: task and milestone modes only
   [ -n "$mode" ] || return 0
   in_files "$2" && return 0
   is_test "$2" && is_new "$1" "$2" && in_file_dirs "$2" && return 0  # a new test elsewhere is not exempt by its name
+  case "$1" in A*) [ -n "$gapnew" ] && is_test "$2" && is_new "$1" "$2" && return 0 ;; esac  # a gap round adds a test where the bug is (defect 66)
   is_test "$2" && ! is_new "$1" "$2" && ! grep -qxF -- "$2" <<< "$allow" && return 0  # reported as an existing test change
   grep -qxF -- "$2" <<< "$allow" && return 0
   if [ "$mode" = task ]; then say "outside task $task: $2" "$DECIDE (a files entry with a req in covers) or hand the path to the task that owns it"; else say "outside milestone $ms: $2" "$DECIDE (a files entry with a req in covers) or hand the path to the task that owns it"; fi
@@ -387,7 +393,8 @@ def scripts(ref):
     if p.returncode: return None
     try: return json.loads(p.stdout).get("scripts")
     except (ValueError, AttributeError): return "unparseable"
-sys.exit(0 if scripts(mb) != scripts("HEAD") else 1)
+old = scripts(mb)  # a package.json the merge base lacks has no test command to weaken
+sys.exit(0 if old is not None and old != scripts("HEAD") else 1)
 PY
 }
 
@@ -395,6 +402,9 @@ mb=$(git -C "$repo" merge-base "$base" HEAD 2>/dev/null || echo "$base")
 
 # Any status counts for the harness, plan, CI, baselines, specs and deltas; new test files are fine.
 while IFS=$'\t' read -r status path _; do
+  if [ "$mode" = task ] && [ "$last" -eq 1 ]; then
+    case "$path" in ARCHITECTURE.md|docs/ARCHITECTURE.md|docs/adr/*.md) continue ;; esac  # D12, a gap round at the last milestone
+  fi
   if [ "$mode" = milestone ]; then  # coordinator paths
     case "$path" in
       "changes/$slug/plan.md")
@@ -410,6 +420,8 @@ while IFS=$'\t' read -r status path _; do
       "changes/$slug/delta.md") delta_addenda_ok "$path" && continue ;;
       specs/adr/*) ;;
       specs/*) [ "$last" -eq 1 ] && spec_patch_ok "$path" && continue ;;
+      # D12: at the last milestone the release keeps the architecture docs current after the builders; its architecture check reviews the edit. Docs only.
+      ARCHITECTURE.md|docs/ARCHITECTURE.md|docs/adr/*.md) [ "$last" -eq 1 ] && continue ;;
     esac
     # approved content: milestone 1 carries the approved delta, intent, ADRs and .factory/ when there is no plan PR
     if approved_content "$path"; then continue; fi
@@ -687,6 +699,10 @@ if [ "${#scan[@]}" -gt 0 ]; then
   added=$(printf '%s\n' "$patch" | grep -E '^\+[^+]' || true)
 fi
 for pat in '|| true' '.skip(' 'xit(' 'it.only(' 'test.only(' 'describe.only(' '@pytest.mark.skip'; do
+  if [ "$pat" = 'xit(' ]; then  # the jasmine/jest skip, never the tail of exit( or sys.exit(
+    grep -qE '(^|[^A-Za-z0-9_$.])xit\(' <<< "$added" && say "added line contains $pat"
+    continue
+  fi
   if grep -qF -- "$pat" <<< "$added"; then say "added line contains $pat"; fi
 done
 

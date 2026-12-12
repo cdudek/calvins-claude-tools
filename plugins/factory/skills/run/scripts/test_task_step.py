@@ -67,7 +67,7 @@ def test_full_flow_target_start_finish_gate_status(tmp_path):
     assert code == 0 and out.strip() == f"TARGET OK {sha}"
     code, out = ok(repo, sha, "start", "T1")
     wt = repo / ".worktrees" / f"{SLUG}-M1-T1"
-    assert code == 0 and out.strip() == f"START OK T1 {wt} {git(repo, 'rev-parse', 'HEAD')}" and (wt / ".setup-ran").exists()
+    assert code == 0 and out.strip() == f"START OK T1 {wt} {git(repo, 'rev-parse', 'HEAD')}\nREQ req-1 needs a test" and (wt / ".setup-ran").exists()
     assert "reused" in ok(repo, sha, "start", "T1")[1]
     build(wt, "src/a.ts")
     built = git(wt, "rev-parse", "HEAD")
@@ -153,6 +153,17 @@ def test_setup_comes_from_the_approved_commit_not_the_working_file(tmp_path):
     assert ok(repo, sha, "start", "T1")[0] == 0
     wt = repo / ".worktrees" / f"{SLUG}-M1-T1"
     assert (wt / ".setup-ran").exists() and not (wt / ".pwned").exists()
+
+
+def test_the_gate_reruns_setup_when_a_task_changed_the_dependency_manifests(tmp_path):
+    repo, sha = milestone_repo(tmp_path)
+    assert ok(repo, sha, "target")[0] == 0 and (repo / ".setup-ran").exists()
+    (repo / ".setup-ran").unlink()
+    ok(repo, sha, "gate")
+    assert not (repo / ".setup-ran").exists()  # nothing changed: the setup is not run again
+    build(repo, "package.json", "{}\n")  # a task merged the app's first manifest
+    ok(repo, sha, "gate")
+    assert (repo / ".setup-ran").exists()
 
 
 def test_bad_arguments_are_refused(tmp_path):
@@ -2705,3 +2716,200 @@ def test_a_pass_after_the_owner_chose_a_fix_round_past_the_ceiling_clears_the_ga
     build(repo / ".worktrees" / f"{SLUG}-M1-T2", "src/b.ts")
     ok(repo, sha, "finish", "T2")
     assert "GATE security FAIL" in ok(repo, sha, "gate")[1]
+
+
+OPT_IN = "tests:\n  namesRequirement: true\n"
+
+
+def named_finish(tmp_path, name, text, extra=None, opt_in=OPT_IN):
+    """finish of T1 (covers req-1) whose commit adds one test file `name` holding `text`; T1 owns that file. The repo opts in to the title rule unless `opt_in` is empty."""
+    plan = json.loads(json.dumps(PLAN))
+    plan["milestones"][0]["tasks"][0]["files"].append(name)
+    extra = dict(extra or {})
+    extra[".factory/factory.yaml"] = opt_in + extra.get(".factory/factory.yaml", "")
+    repo, sha = milestone_repo(tmp_path, plan, extra)
+    ok(repo, sha, "target")
+    ok(repo, sha, "start", "T1")
+    wt = repo / ".worktrees" / f"{SLUG}-M1-T1"
+    build(wt, "src/a.ts")
+    build(wt, name, text)
+    before = git(repo, "rev-parse", "HEAD")
+    code, out = ok(repo, sha, "finish", "T1")
+    return code, out, git(repo, "rev-parse", "HEAD") != before
+
+
+def test_finish_refuses_a_task_whose_test_titles_name_no_covered_requirement(tmp_path):
+    code, out, merged = named_finish(tmp_path, "src/a.test.ts", 'it("greets the name", () => {});\nit("req-10: caps", () => {});\n')
+    assert code == 1 and not merged, out
+    assert "FINISH FAIL T1 test names: no test title names req-1" in out and 'NEXT: RETRY builder (retry 1 of' in out and 'it("req-1: ...")' in out, out
+
+
+def test_finish_asks_no_title_in_a_repo_that_did_not_opt_in(tmp_path):
+    for i, yml in enumerate(["", "tests:\n  namesRequirement: false\n"]):
+        code, out, merged = named_finish(tmp_path / str(i), "src/a.test.ts", 'it("greets the name", () => {});\n', opt_in=yml)
+        assert code == 0 and merged and "test names" not in out, out
+
+
+def test_the_opt_in_reads_the_flow_form_too(tmp_path):
+    code, out, merged = named_finish(tmp_path, "src/a.test.ts", 'it("greets the name", () => {});\n', opt_in="tests: {namesRequirement: true}\n")
+    assert code == 1 and not merged and "no test title names req-1" in out, out
+
+
+def test_finish_accepts_when_a_title_names_each_covered_requirement(tmp_path):
+    code, out, merged = named_finish(tmp_path, "src/a.test.ts", 'describe("greeting", () => {\n  it("req-1: greets the name", () => {});\n});\n')
+    assert code == 0 and merged, out
+
+
+def test_finish_reads_a_pytest_name_as_the_requirement_id(tmp_path):
+    code, out, merged = named_finish(tmp_path, "src/test_a.py", "def test_req_1_greets():\n    assert True\n")
+    assert code == 0 and merged, out
+
+
+def test_finish_does_not_ask_a_name_for_a_requirement_a_check_proves(tmp_path):
+    code, out, merged = named_finish(tmp_path, "src/a.test.ts", 'it("greets the name", () => {});\n',
+                                     {".factory/factory.yaml": "checks:\n  - command: scripts/ci-local --cheap\n    proves: [req-1]\n"})
+    assert code == 0 and merged, out
+
+
+def test_start_tells_the_builder_which_requirement_a_check_proves_and_which_needs_a_test(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    plan["requirements"] = plan["milestones"][0]["covers"] = ["req-1", "req-3", "req-4"]
+    plan["milestones"][0]["tasks"][0]["covers"] = ["req-1", "req-3", "req-4"]
+    yml = ("checks:\n  - command: scripts/ci-local --cheap\n    proves: [req-3]\n"
+           "  - command: \"grep -q 'ready' ci.yml && ! grep -q 'push:' ci.yml\"\n    proves: [req-4]\n")
+    repo, sha = milestone_repo(tmp_path, plan, {".factory/factory.yaml": OPT_IN + yml})
+    ok(repo, sha, "target")
+    for _ in range(2):  # a fresh worktree and a reused one (a retry after a refused finish) say the same
+        code, out = ok(repo, sha, "start", "T1")
+        assert code == 0 and out.splitlines()[1:] == [
+            "REQ req-1 needs a test named req-1",
+            "REQ req-3 proved by the check `scripts/ci-local --cheap`: write no test for it",
+            "REQ req-4 proved by the check `grep -q 'ready' ci.yml && ! grep -q 'push:' ci.yml`: write no test for it",
+        ], out
+
+
+def test_start_names_no_title_rule_in_a_repo_that_did_not_opt_in(tmp_path):
+    yml = "checks:\n  - command: scripts/ci-local --cheap\n    proves: [req-3]\n"
+    plan = json.loads(json.dumps(PLAN))
+    plan["requirements"] = plan["milestones"][0]["covers"] = ["req-1", "req-3"]
+    plan["milestones"][0]["tasks"][0]["covers"] = ["req-1", "req-3"]
+    repo, sha = milestone_repo(tmp_path, plan, {".factory/factory.yaml": yml})
+    ok(repo, sha, "target")
+    code, out = ok(repo, sha, "start", "T1")
+    assert code == 0 and out.splitlines()[1:] == [
+        "REQ req-1 needs a test",
+        "REQ req-3 proved by the check `scripts/ci-local --cheap`: write no test for it",
+    ], out
+
+
+def test_finish_judges_only_test_files_the_task_adds(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    plan["milestones"][0]["tasks"][0].update(files=["src/a.ts", "src/a.test.ts"], allowTestEdits=["src/a.test.ts"])
+    repo, sha = milestone_repo(tmp_path, plan, {"src/a.test.ts": 'it("adds", () => {});\n', ".factory/factory.yaml": OPT_IN})
+    ok(repo, sha, "target")
+    ok(repo, sha, "start", "T1")
+    wt = repo / ".worktrees" / f"{SLUG}-M1-T1"
+    build(wt, "src/a.ts")
+    build(wt, "src/a.test.ts", 'it("adds", () => {});\nit("adds twice", () => {});\n')
+    code, out = ok(repo, sha, "finish", "T1")
+    assert code == 0 and "test names" not in out, out
+
+
+# ---- one config reader: `.factory/factory.yaml` read as YAML, as the engine reads it ----
+
+YAML_CASES = [
+    "checks:\n  - command: scripts/ci-local --cheap\n    proves:\n      - req-1\n      - req-2\n",
+    "checks:\n- command: \"grep -q 'a: b' ci.yml\"  # quoted\n  proves: [req-3, 'req-4']\n  when: src/mobile\n",
+    "# a comment\ntests: {namesRequirement: True}\nroles:\n  builder: {model: sonnet, effort: high}\n",
+    "tests:\n  namesRequirement: yes\n  other: 3\nother:\n  proves: [req-9]\n  tests: {namesRequirement: true}\n",
+    "checks:\n  - command: |\n      make a\n      make b\n    dir: web\n  - {command: x, proves: [req-1]}\nempty:\nnull_value: ~\nflag: off\n",
+    "a: 'it''s'\nb: \"tab\\tend\"\nc: plain text # comment\nd: [ ]\ne: {}\nf: -1\ng: >-\n  folded\n  line\n",
+    "",
+    "# only a comment\n",
+    "---\nchecks:\n  - command: x\n    proves: [req-1]\n",
+    "# lead\n---\ntests: {namesRequirement: true}\n...\n",
+    "---\n",
+]
+
+
+def test_the_config_reader_agrees_with_pyyaml():
+    yaml = __import__("pytest").importorskip("yaml")
+    for text in YAML_CASES:
+        assert TS.yaml_subset(text) == yaml.safe_load(text), text
+
+
+def test_the_config_reader_refuses_yaml_it_does_not_read():
+    for text in ("a: &x 1\nb: *x\n", "a: !tag 1\n", "a: [1,\n  2]\n", "a:\n  b: 1\n c: 2\n",
+                 "a: 1\n---\nb: 2\n", "---\na: 1\n...\n---\nb: 2\n"):
+        with __import__("pytest").raises(ValueError):
+            TS.yaml_subset(text)
+
+
+def test_a_block_list_proves_exempts_the_requirement(tmp_path):
+    code, out, merged = named_finish(tmp_path, "src/a.test.ts", 'it("greets the name", () => {});\n',
+                                     {".factory/factory.yaml": "checks:\n  - command: scripts/ci-local --cheap\n    proves:\n      - req-1\n"})
+    assert code == 0 and merged, out
+
+
+def test_proves_outside_checks_exempts_nothing(tmp_path):
+    code, out, merged = named_finish(tmp_path, "src/a.test.ts", 'it("greets the name", () => {});\n',
+                                     {".factory/factory.yaml": "notes:\n  proves: [req-1]\n"})
+    assert code == 1 and not merged and "no test title names req-1" in out, out
+
+
+def when_repo(tmp_path, when):
+    plan = json.loads(json.dumps(PLAN))
+    plan["milestones"][0]["tasks"][0]["files"].append("src/a.test.ts")
+    yml = OPT_IN + f"checks:\n  - command: scripts/ci-local --cheap\n    when: {when}\n    proves: [req-1]\n"
+    repo, sha = milestone_repo(tmp_path, plan, {".factory/factory.yaml": yml})
+    ok(repo, sha, "target")
+    return repo, sha
+
+
+def test_a_check_with_when_exempts_only_a_change_it_applies_to(tmp_path):
+    for when, applies in (("mobile", False), ("src", True)):
+        repo, sha = when_repo(tmp_path / when, when)
+        code, out = ok(repo, sha, "start", "T1")
+        assert out.splitlines()[1:] == ["REQ req-1 needs a test named req-1"], out  # nothing touches `src` yet: start promises no exemption
+        wt = repo / ".worktrees" / f"{SLUG}-M1-T1"
+        build(wt, "src/a.ts")
+        build(wt, "src/a.test.ts", 'it("greets the name", () => {});\n')
+        code, out = ok(repo, sha, "finish", "T1")
+        assert (code == 0) == applies and (("no test title names req-1" in out) != applies), (when, out)
+        if applies:  # the change now touches `src`: a later start says the check proves it
+            assert "REQ req-1 proved by the check" in ok(repo, sha, "start", "T2")[1]
+
+
+def test_the_opt_in_reads_any_yaml_true(tmp_path):
+    for i, val in enumerate(("True", "TRUE", "yes", "on")):
+        code, out, merged = named_finish(tmp_path / str(i), "src/a.test.ts", 'it("greets the name", () => {});\n', opt_in=f"tests:\n  namesRequirement: {val}\n")
+        assert code == 1 and not merged and "no test title names req-1" in out, (val, out)
+
+
+def test_the_opt_in_keeps_working_beside_other_tests_keys(tmp_path):
+    code, out, merged = named_finish(tmp_path, "src/a.test.ts", 'it("greets the name", () => {});\n', opt_in="tests:\n  timeout: 30\n  namesRequirement: true\n")
+    assert code == 1 and "no test title names req-1" in out, out
+
+
+def test_finish_refuses_an_added_test_file_whose_titles_it_cannot_read(tmp_path):
+    code, out, merged = named_finish(tmp_path, "src/a_test.go", "func TestGreets(t *testing.T) {}\n")
+    assert code == 1 and not merged, out
+    assert "src/a_test.go has no test title this script reads" in out and "Jest, Vitest and Mocha" in out and "pytest" in out, out
+
+
+def test_a_helper_beside_the_tests_is_no_test_file(tmp_path):
+    code, out, merged = named_finish(tmp_path, "tests/conftest.py", "import pytest\n")
+    assert code == 0 and merged and "test names" not in out, out
+
+
+def test_a_gap_round_brief_lists_only_the_requirements_under_repair(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    plan["requirements"] = plan["milestones"][0]["covers"] = ["req-1", "req-2"]
+    plan["milestones"][0]["tasks"][1]["covers"] = ["req-2"]
+    repo, sha = milestone_repo(tmp_path, plan, {".factory/factory.yaml": OPT_IN})
+    ok(repo, sha, "target")
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    assert ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS"), ("req-2", "FAIL")], "FAIL"))[0] == 1
+    code, out = ok(repo, sha, "start", "M1-gap")
+    assert code == 0 and out.splitlines()[1:] == ["REQ req-2 needs a test named req-2"], out

@@ -10,11 +10,22 @@
 #   requirement is no longer asked of the verifier, so verify is never re-entered for it;
 # * drop-failed itself has a visit cap, and parks when there is nothing left to drop.
 version: 1
-entry: build
+entry: premise
 steps:
+  - id: premise
+    uses: premise-check        # only when the base moved since GO (B5); a verdict needs evidence
+    agent: architecture-reviewer
+    skipUnless: plan.baseMoved
+    maxVisits: 1
+    onExhausted: build
+    with:
+      <<: &ms { legacy: plan.legacy, milestone: plan.milestone }
+      shipping: plan.shipping
+      commands: ["git diff *", "git log *", "git show *", "git rev-parse *", "git grep *", "git ls-files *"]
+    next: { holds: build, blocked: park }
   - id: build
     uses: build-tasks          # fans out tasks 2-3 at a time; per-task outcomes in the run record
-    with: &ms { legacy: plan.legacy, milestone: plan.milestone }
+    with: { <<: *ms, divergence: steps.premise.output.divergence }
     next: { done: suites, partial: suites, none: park }
   - id: suites
     uses: gate-suites          # candidate vs base, detached job, checkpointed
@@ -29,6 +40,7 @@ steps:
     uses: security-review      # Claude and Codex in parallel, same candidate SHA
     skipUnless: plan.milestone.risky or plan.milestone.guards
     maxVisits: plan.securityRounds
+    countVisits: rejected      # a pass on an earlier candidate spends no round
     onExhausted: park
     with: *ms
     next: { passed: gate, findings: fix-security }
@@ -49,8 +61,9 @@ steps:
   - id: verify
     uses: verifier
     agent: verifier            # fresh session, holdouts mounted only here
-    with: { <<: *ms, milestones: plan.milestones }
-    next: { passed: ux, bug: fix-bug, gap: fix-gap, unverified: open-item }
+    with: { <<: *ms, milestones: plan.milestones, setup: plan.setup }
+    # unproven: a requirement has no PASS here, so the receipts refuse it: park now (71)
+    next: { passed: ux, bug: fix-bug, gap: fix-gap, unverified: open-item, unproven: park }
   - id: fix-bug
     uses: builder-fix
     agent: builder
@@ -110,4 +123,4 @@ steps:
       requirements: plan.requirements
       milestone: plan.milestone
       scope: milestone
-    next: { handoff: done, held: done, waiting: handoff, ci-red: park, refused: park }
+    next: { handoff: done, held: done, waiting: handoff, ci-red: park, stale: park, refused: park }

@@ -58,5 +58,23 @@ def test_wall_allows_only_registries_and_git_hosts(tmp_path: Path) -> None:
 
 def test_builder_wall_lets_a_task_worktree_commit_into_the_main_git_dir(tmp_path: Path) -> None:
     fs = _profile("builder", tmp_path)["sandbox"]["filesystem"]
-    assert fs["allowWrite"] == [str((tmp_path / ".git").resolve())]
+    assert fs["allowWrite"][0] == str((tmp_path / ".git").resolve())
+    assert str((Path.home() / ".npm").resolve()) in fs["allowWrite"]  # the shared package caches
     assert "allowWrite" not in _profile("security-claude", tmp_path)["sandbox"]["filesystem"]
+
+
+def test_parallel_task_visits_get_their_own_log_and_profile(tmp_path: Path) -> None:
+    from factory_engine.context import call_name
+
+    a = StepCall("build", "run", "x.md", 1, 1, {"task": {"id": "T1"}}, role="builder")
+    b = StepCall("build", "run", "x.md", 1, 1, {"task": {"id": "T2"}}, role="builder")
+    fix = StepCall("fix-gap", "run", "x.md", 1, 1, {"task": "T3"}, role="builder")
+    assert call_name(a) != call_name(b) and call_name(fix) == "fix-gap-v1-i1-T3"
+    ctx = RunContext(repo=tmp_path, run_id="r", roles={"builder": Role()}, worktree=tmp_path)
+    assert plan(ctx, a, None, "p").profile_path != plan(ctx, b, None, "p").profile_path
+
+
+def test_children_never_leave_a_pycache_in_a_checkout(tmp_path: Path) -> None:
+    ctx = RunContext(repo=tmp_path, run_id="r", roles={"builder": Role()}, worktree=tmp_path)
+    call = StepCall("verify", "run", "x.md", 1, 1, {}, role="verifier")
+    assert ctx.child_env({"PATH": "/bin"}, call)["PYTHONDONTWRITEBYTECODE"] == "1"

@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from factory_engine.stepkit.kit import Kit, inputs, milestone_of
+from factory_engine.stepkit.findings import NOT_A_REVIEW, findings_of, format_finding, is_blocking
+from factory_engine.stepkit.kit import Kit, inputs, milestone_of, write_evidence
 from factory_engine.stepkit.verify import final_path, head_rev
 
 
@@ -18,21 +19,21 @@ def _slug(doc: dict[str, Any]) -> str:
 
 
 def _write(kit: Kit, path: str, text: str) -> None:
-    target = kit.cwd / path
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(text)
+    write_evidence(kit.cwd, path, text)
 
 
 # ---- ux-verifier ----
 
 
 def ux_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
-    out = doc.get("output") or {}
-    checks = out.get("checks") or []
+    """Computed from checks[]: any check that is not PASS fails; no checks is no verification."""
+    checks = (doc.get("output") or {}).get("checks")
+    if not isinstance(checks, list) or not checks:
+        return {"outcome": "findings", "log": "ux: the output has no checks"}
     bad = [c.get("check", "?") for c in checks if c.get("verdict") != "PASS"]
-    if out.get("verdict") == "PASS" and not bad:
-        return {"outcome": "passed"}
-    return {"outcome": "findings", "log": f"failed checks: {', '.join(bad) or 'verdict FAIL'}"}
+    if bad:
+        return {"outcome": "findings", "log": f"failed checks: {', '.join(bad)}"}
+    return {"outcome": "passed"}
 
 
 # ---- security-review (A1-1): two reviewers, one candidate SHA ----
@@ -47,11 +48,21 @@ def security_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             "retry": True,
             "log": "both reviewers must review the same candidate SHA " + str(sha),
         }
-    bad = [r for r in reviews if r.get("verdict") != "PASS"]
+    # Code computes the verdict: a review blocks on any blocker or major finding, and an output
+    # with no findings array is not a review at all.
+    blocking: list[dict[str, Any]] = []
+    for r in reviews:
+        fs = findings_of(r)
+        if fs is None:
+            blocking.append({"severity": "blocker", "file": "-", "message": NOT_A_REVIEW})
+        blocking += [f for f in fs or [] if is_blocking(f)]
     rule = next(
-        (str(r.get("rule")) for r in bad if r.get("rule") not in (None, "", "-")), "review-failed"
+        (str(f["rule"]) for f in blocking if f.get("rule") not in (None, "", "-")),
+        "review-incomplete"
+        if any(f["message"] == NOT_A_REVIEW for f in blocking)
+        else "review-failed",
     )
-    verdict = "FAIL" if bad else "PASS"
+    verdict = "FAIL" if blocking else "PASS"
     m = milestone_of(doc)
     code = kit.legacy.code_sha(str(sha), kit.cwd)
     seen = [
@@ -65,7 +76,8 @@ def security_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         )
     return {
         "outcome": "passed" if verdict == "PASS" else "findings",
-        "log": "" if verdict == "PASS" else f"security FAIL, rule {rule}",
+        "log": "\n".join(format_finding(f) for f in blocking)
+        + (f"\nrule {rule}" if blocking else ""),
     }
 
 
@@ -103,9 +115,12 @@ def standards_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         final_path(_slug(doc), m["id"], str(code), "standards"),
         str(out.get("report") or "(no report text)") + "\n",
     )
-    important = [f for f in out.get("findings") or [] if f.get("severity") == "important"]
-    if important:
-        return {"outcome": "findings", "log": f"{len(important)} important finding(s)"}
+    fs = findings_of(out)
+    if fs is None:  # a review that did not happen is never a clean one: ask again
+        return {"outcome": "findings", "retry": True, "log": f"standards: {NOT_A_REVIEW}"}
+    blocking = [f for f in fs if is_blocking(f)]
+    if blocking:
+        return {"outcome": "findings", "log": "\n".join(format_finding(f) for f in blocking)}
     return {"outcome": "clean"}
 
 

@@ -42,6 +42,11 @@ CI_WAIT = 1800.0  # 1.x waits 30 minutes for a pending check, then opens an item
 POLL = 240.0
 
 
+HANDOFF = re.compile(
+    r"^(?:RELEASE OK )?HANDOFF (?P<url>\S+)(?:.*verified head (?P<head>[0-9a-f]{7,40}))?"
+)
+
+
 def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ins = inputs(doc)
     ship = dict(ins.get("shipping") or {})
@@ -70,18 +75,41 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         )
     if missing:
         return result(output={"status": "refused", "missing": missing}, log="; ".join(missing))
-    branch = ship.get("releaseBranch") or f"release/{leg['slug']}"
+    # 1.x release-merge accepts only the integration branch's PR when the plan has one
+    branch = ship.get("integration") or ship.get("releaseBranch") or f"release/{leg['slug']}"
     base = ship.get("base") or "main"
     rc, sha = kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)
-    src = ship.get("integration") and f"refs/factory/{leg['slug']}/integration" or sha.strip()
+    src_head = sha.strip()
+    src = sha.strip()
+    if ship.get("integration"):
+        # the receipts bind to HEAD, so HEAD is the candidate: a fix after the last milestone
+        # (fix-architecture, a gap round) lives only there. Publish the ref only when it is
+        # that candidate, or an ancestor of it that we advance; never a stale or diverged tip.
+        src = f"refs/factory/{leg['slug']}/integration"
+        _, tip = kit.shell.run(["git", "rev-parse", src], kit.cwd)
+        if tip.strip() != src_head and tip.strip():
+            up, _ = kit.shell.run(
+                ["git", "merge-base", "--is-ancestor", tip.strip(), src_head], kit.cwd
+            )
+            moved, _ = (
+                kit.shell.run(["git", "update-ref", src, src_head, tip.strip()], kit.cwd)
+                if up == 0
+                else (1, "")
+            )
+            if up != 0 or moved != 0:
+                return result(
+                    output={
+                        "status": "refused",
+                        "why": f"the integration ref {tip.strip()[:7]} is not the verified "
+                        f"candidate {src_head[:7]}",
+                    },
+                    log="integration ref differs from the verified candidate",
+                )
     rc, out = kit.shell.run(["git", "push", "origin", f"{src}:refs/heads/{branch}"], kit.cwd)
     if rc != 0:
         return result(output={"status": "refused", "why": "push failed"}, log=out[-600:])
-    rc, view = kit.shell.run(
-        ["gh", "pr", "view", branch, "--json", "number", "-q", ".number"], kit.cwd
-    )
-    number = view.strip()
-    if rc != 0 or not number.isdigit():
+    number = open_pr(kit, branch, base)
+    if not number:
         rc, made = kit.shell.run(
             [
                 "gh",
@@ -99,7 +127,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             kit.cwd,
         )
         found = re.search(r"/pull/(\d+)", made)
-        if rc != 0 or not found:
+        if not found or (rc != 0 and "already exists" not in made):  # a race: reuse that PR
             return result(
                 output={"status": "refused", "why": "gh pr create failed"}, log=made[-600:]
             )
@@ -108,9 +136,24 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         "release-merge", "--pr", number, *(["--M", only["id"]] if only else []), cwd=kit.cwd
     )
     low = r.text.lower()
-    if r.line("HANDOFF "):
-        return result(output={"status": "handoff", "pr": number}, log=r.tail(3))
-    if "pending" in low:
+    # `RELEASE OK HANDOFF <pr url> (the owner merges it; verified head <sha>)`: with merge: owner
+    # that is the intended end state, so the step reports it as one and the flow ends `done`.
+    hand = next((m for ln in r.lines if (m := HANDOFF.search(ln))), None)
+    if hand:
+        return result(
+            output={
+                "status": "handoff",
+                "pr": number,
+                "url": hand["url"],
+                "verifiedHead": hand["head"] or "",
+            },
+            log=r.tail(3),
+        )
+    # base moved after the sync (1.x says `RETRY conflict`, which is no CI wait): sync again
+    if "conflicts with" in low:
+        return result(output={"status": "stale", "pr": number}, log=r.tail(5))
+    # pending checks, or GitHub still computing mergeability right after the PR opened
+    if "pending" in low or "next: retry" in low or " unknown " in f" {low} ":
         job = {"id": f"ci-{number}", "deadline": kit.now() + CI_WAIT}
         return result(output={"status": "waiting", "pr": number}, log=r.tail(5), pending=job)
     if "failing" in low or "failed" in low or "red" in low.split():
@@ -118,5 +161,17 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     return result(output={"status": "refused", "pr": number, "code": r.code}, log=r.tail(8))
 
 
+def open_pr(kit: Kit, branch: str, base: str) -> str:
+    """The number of the open PR from `branch` into `base`, or "" (sous merge: reuse, never a
+    second create). The shell joins stderr after stdout, so gh's hints follow the number."""
+    rc, out = kit.shell.run(
+        ["gh", "pr", "list", "--head", branch, "--base", base, "--state", "open",
+         "--json", "number", "-q", ".[0].number"],
+        kit.cwd,
+    )  # fmt: skip
+    found = re.match(r"\s*(\d+)\s", out + "\n")
+    return found.group(1) if rc == 0 and found else ""
+
+
 def release_pr_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
-    return status_eval(doc, ("handoff", "held", "waiting", "ci-red", "refused"), "refused")
+    return status_eval(doc, ("handoff", "held", "waiting", "ci-red", "stale", "refused"), "refused")

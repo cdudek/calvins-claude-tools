@@ -23,7 +23,7 @@ from factory_engine.executor import Executor
 from factory_engine.holdouts import sweep
 from factory_engine.loader import SHIPPED, load_merged, resolve_flow_path
 from factory_engine.ports import Ports
-from factory_engine.portset import PortSet, bind_token
+from factory_engine.portset import PortSet, bind_token, dry_run
 from factory_engine.questions import (
     AnswerError,
     apply_answers,
@@ -121,6 +121,16 @@ def _lease_held(rec: RunRecord) -> bool:
     return True
 
 
+def default_holdouts(repo: Path, rec: RunRecord, given: Path | None) -> Path | None:
+    """`--holdouts`, else the store folder the plan skill writes:
+    ~/.factory/scenarios/<repo>/<slug>, when it exists."""
+    if given is not None:
+        return given
+    slug = str((rec.plan.get("legacy") or {}).get("slug") or "")
+    store = Path.home() / ".factory" / "scenarios" / repo.name / slug
+    return store if slug and store.is_dir() else None
+
+
 def cmd_run_issue(
     repo: Path,
     ident: str,
@@ -147,6 +157,7 @@ def cmd_run_issue(
     if changed := cli_go.frozen_changes(repo, rec, defs):
         print(f"refused: {run_id} is frozen at GO; " + "; ".join(changed), file=sys.stderr)
         return 1
+    holdouts = default_holdouts(repo, rec, holdouts)
     store = GitRefStore(repo, run_id)
     flow = load_merged(resolve_flow_path(rec.flow))[0]
     me = {"pid": os.getpid(), "host": socket.gethostname()}
@@ -229,6 +240,7 @@ def cmd_resume(
         for m in refused:
             print(f"refused: {m}", file=sys.stderr)
     rec = apply_answers(store)
+    holdouts = default_holdouts(repo, rec, holdouts)
     if rec.status == READY:
         print(f"{run_id}: not started: factory run {ident}")
         return 1
@@ -325,6 +337,20 @@ def run(args: argparse.Namespace, load_defs: Callable[[], dict[str, StepDef]]) -
             return cmd_status(repo, args.issue, args.json)
         case "ui":
             return cmd_ui(repo, args.issue, args.port, not args.no_serve)
+        case "run" if getattr(args, "dry_run", False):  # read-only: no lease, no state, no steps
+            run_id, rec = find_run(repo, args.flow)
+            given = Path(args.holdouts).resolve() if args.holdouts else None
+            extra = tuple(Path(d) for d in args.steps)
+            ctx = RunContext(
+                repo=repo, run_id=run_id, roles=load_roles(repo),
+                worktree=Path(args.worktree).resolve() if args.worktree else None,
+                step_dirs=(repo / ".factory" / "steps", *extra, SHIPPED / "steps"),
+                holdouts=default_holdouts(repo, rec, given),
+                record_ref=f"refs/factory/{run_id}/run",
+            )  # fmt: skip
+            flow = load_merged(resolve_flow_path(rec.flow))[0]
+            print(*dry_run(flow, load_defs(), ctx), sep="\n")
+            return 0
         case "run":
             tracker, cfg = tracker_for(repo)
             return cmd_run_issue(

@@ -35,7 +35,7 @@ def test_the_plans_protected_globs_are_denied_too() -> None:
 
 
 def test_reviewers_are_read_only_plus_their_declared_commands() -> None:
-    for role in ("verifier", "security", "standards", "scorer", None, "something-new"):
+    for role in ("security", "standards", "scorer", None, "something-new"):
         p = profile(role, commands=["pytest -q", "git diff *"])["permissions"]
         assert {"Edit", "Write", "NotebookEdit"} <= set(p["deny"]), role
         assert "Edit(//r/.worktrees/t1/**)" not in p["allow"], role
@@ -94,3 +94,28 @@ def test_the_architecture_builder_edits_only_the_architecture_files() -> None:  
     # a reviewer never gets the narrow edit rights, whatever it is handed
     r = profile("standards", edit_only=["ARCHITECTURE.md"])["permissions"]
     assert {"Edit", "Write"} <= set(r["deny"]) and not any("ARCHITECTURE" in a for a in r["allow"])
+
+
+def test_a_protected_glob_stays_editable_for_the_task_that_owns_a_file_under_it() -> None:
+    plain = profile("builder")["permissions"]["deny"]
+    mine = profile("builder", owned=[".github/workflows/ci.yml"])["permissions"]["deny"]
+    assert "Edit(.github/**)" in plain and "Edit(.github/**)" not in mine
+    assert "Edit(changes/*/plan.md)" in mine
+    # a reviewer is never handed ownership
+    assert "Edit" in profile("standards", owned=[".github/x.yml"])["permissions"]["deny"]
+
+
+def test_a_claude_child_never_loads_the_owners_user_settings() -> None:
+    from factory_engine.agents.claude import build_argv
+    from factory_engine.config import Role
+
+    argv = build_argv(Role(), Path("/p.json"))
+    assert argv[argv.index("--setting-sources") + 1] == "project,local"
+
+
+def test_a_verifying_role_may_run_the_app_but_never_edit() -> None:
+    for role in ("verifier", "ux-verifier"):
+        p = profile(role)["permissions"]
+        assert "Bash(pnpm *)" in p["allow"] and "Bash(curl *)" in p["allow"], role
+        assert {"Edit", "Write"} <= set(p["deny"]), role
+    assert "Bash(pnpm *)" not in profile("standards-reviewer")["permissions"]["allow"]

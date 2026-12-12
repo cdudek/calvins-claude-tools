@@ -16,6 +16,8 @@ CONTINUING_EXITS = (OPEN_ITEM, DROP_TASK)
 RESERVED = (*TERMINAL_EXITS, *CONTINUING_EXITS)
 SKIPPED = "skipped"  # outcome of a step whose skipUnless was false
 INVALID = "invalid"  # synthetic outcome: output still failed its schema after the correction
+# a fix step's outcome when its budget is spent: routed on, the review's findings become items
+EXHAUSTED = "exhausted"
 
 
 class SchemaError(ValueError):
@@ -38,6 +40,9 @@ class FlowStep:
     skip_unless: str | None = None
     max_iterations: int | None = None  # overrides StepDef.max_iterations
     budget: str | None = None  # opaque to the executor: a step module's own budget kind (M4)
+    # "rejected": maxVisits counts only visits that rejected their candidate (a review), so a
+    # clean report on an earlier candidate never spends the budget a later fix needs (defect 65)
+    count_visits: str | None = None
 
 
 @dataclass
@@ -92,6 +97,9 @@ def digest(obj: Any) -> str:
 def flow_digest(flow: Flow) -> str:
     d = asdict(flow)
     d.pop("source")
+    for st in d["steps"]:  # an unset newer field leaves the digest of a flow frozen before it
+        if st["count_visits"] is None:
+            del st["count_visits"]
     return digest(d)
 
 

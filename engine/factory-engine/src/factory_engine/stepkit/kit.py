@@ -57,3 +57,28 @@ def result(outcome: str | None = None, **fields: Any) -> dict[str, Any]:
     if outcome is not None:
         out["outcome"] = outcome
     return out
+
+
+EVIDENCE = "changes/*/evidence/"
+
+
+def write_evidence(cwd: Path, path: str, text: str) -> Path:
+    """Write a report where 1.x reads it (changes/<slug>/evidence/...) and keep it out of git:
+    the repo's shared info/exclude lists the folder once, so a gate that refuses a dirty tree
+    (ci-local) never sees the run's own reports in the candidate checkout."""
+    common = subprocess.run(
+        ["git", "-C", str(cwd), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True, text=True,
+    ).stdout.strip()  # fmt: skip
+    if common:
+        exclude = Path(common) / "info" / "exclude"
+        have = exclude.read_text() if exclude.is_file() else ""
+        missing = [x for x in (EVIDENCE, ".factory/__pycache__/") if x not in have.splitlines()]
+        if missing:
+            exclude.parent.mkdir(parents=True, exist_ok=True)
+            sep = "" if not have or have.endswith("\n") else "\n"
+            exclude.write_text(have + sep + "".join(f"{x}\n" for x in missing))
+    target = cwd / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text)
+    return target

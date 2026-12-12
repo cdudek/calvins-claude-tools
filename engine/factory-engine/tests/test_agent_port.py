@@ -82,7 +82,7 @@ def test_claude_call_end_to_end(env: Env) -> None:
     )
     res = AgentRouter(ctx).run(call("builder"))
     assert res.output == {"outcome": "done", "commits": ["abc"], "n": 1}
-    assert res.outcome == "done" and res.commits == ["abc"]
+    assert res.outcome is None and res.commits == ["abc"]  # the agent cannot set the outcome
     assert res.session == "sess-0" and res.model == "fake" and res.tokens == 7 and res.cost == 0.01
     (c,) = env.calls()
     argv = c["argv"]
@@ -287,3 +287,59 @@ def test_the_timeout_kills_the_agent_and_its_children(env: Env) -> None:
     env.extra["FAKE_SLEEP"] = "30"
     res = AgentRouter(env.ctx({"builder": Role(idle_timeout=0.5, deadline=5)})).run(call("builder"))
     assert res.output is None and "idle timeout" in res.log
+
+
+def test_fast_mode_is_in_the_settings_for_an_opus_role_only(env: Env) -> None:
+    import json
+
+    from factory_engine.config import parse_roles
+
+    roles = parse_roles(
+        {
+            "roles": {
+                "builder": {"model": "opus", "fast": True},
+                "verifier": {"model": "sonnet", "fast": True},
+            }
+        }
+    )
+    env.extra["FAKE_REPLY"] = '<result>{"n": 1}</result>'
+    ctx = env.ctx(roles)
+    AgentRouter(ctx).run(call("builder"))
+    AgentRouter(ctx).run(call("verifier", step="v"))
+    prof = lambda name: json.loads(  # noqa: E731
+        (env.repo / f".factory/runs/r1/{name}").read_text()
+    )
+    assert prof("profiles/s-v1-i1-profile.json").get("fastMode") is True
+    assert "fastMode" not in prof("private-logs/v-v1-i1-profile.json")
+    said = (env.repo / ".factory/runs/r1/run.log").read_text()
+    assert said.count("fast mode needs an opus or fable model") == 1
+    c1, c2 = env.calls()
+    assert c1["argv"].count("--settings") == 1 and c2["argv"].count("--settings") == 1
+
+
+def test_a_fix_visit_owns_what_its_brief_lists() -> None:
+    from factory_engine.agents.port import _owned
+
+    assert _owned({"task": "M2-gap1", "owned": ["next.config.ts"]}) == ["next.config.ts"]
+    assert _owned({"task": {"id": "T1", "files": ["a.ts"]}, "owned": ["b.ts"]}) == ["a.ts"]
+
+
+def test_factory_yaml_tests_key_is_checked_where_the_file_is_loaded(tmp_path: Path) -> None:
+    from factory_engine.config import load_roles
+    from factory_engine.schema import SchemaError
+
+    f = tmp_path / ".factory" / "factory.yaml"
+    f.parent.mkdir()
+    for ok in (
+        "",
+        "tests: {namesRequirement: true}\n",
+        "tests:\n  namesRequirement: false\n",
+        "tests: {names: true, timeout: 30}\n",
+    ):  # another key under `tests` is someone else's
+        f.write_text(ok + "roles: {builder: {model: sonnet}}\n")
+        assert load_roles(tmp_path)["builder"].model == "sonnet"
+    for bad, why in (("tests: true", "must be a mapping"),
+                     ("tests: {namesRequirement: yes please}", "true or false")):  # fmt: skip
+        f.write_text(bad + "\n")
+        with pytest.raises(SchemaError, match=why):
+            load_roles(tmp_path)

@@ -7,13 +7,15 @@ Input: the plan path, the task id, the milestone branch, and the delta requireme
 - Every task runs in a builder like you, even a one-line fix; the coordinator only creates worktrees, runs checks, merges and logs.
 - Work in the worktree you were given, branched from the milestone branch, not the default branch. Unfinished work stays in that worktree and a later pass gets the same path: continue there, never patch files from a diff. To read a diff: `rtk proxy git diff`.
 - Read `plan.md`, `delta.md` and `glossary.md` (when the change folder has one) first: use the glossary's `code:` names and never its `avoid:` words. Reuse what already exists; the delta lists it.
-- Write tests first from the requirement's EARS sentence and journey examples, only at the seams the brief lists (the milestone's approved `seams`). A test at another seam, or one that reaches into an internal, is a finding: report the missing seam instead. Add new test files; make them fail, then make them pass.
+- Write tests first from the requirement's EARS sentence and journey examples, only at the seams the brief lists (the milestone's approved `seams`). A test at another seam, or one that reaches into an internal, is a finding: report the missing seam instead. Add new test files; make them fail, then make them pass. The brief's `requirements` (from `task-step.py start`'s `REQ` lines) says per requirement what it needs: "needs a test"; "needs a test named req-n" (the repo opted in with `tests: {namesRequirement: true}` in `.factory/factory.yaml`: that test's title names the id, e.g. `it("req-5: cuts the name to 40 characters")` or `def test_req_5_cuts_the_name()`, and `finish` refuses the task without it); or "proved by the check `<command>`: write no test for it". A requirement the brief marks as proved by a check gets no test: the check proves it, and a test that reads a config or source file as text proves nothing.
 - Change only the files your task owns. Needing another file means you report it and finish the rest of your task; do not edit it. The coordinator opens a gap round or an item for it, so no one waits on you.
 - Inner loop: run the test file you touched. Do not run the plan's `tests.related` yourself: the coordinator's `finish` runs the hand-back tests (your own and the nearby tests, `related` only for sources without one), so you need no wider loop. Before reporting, run the task's `check` command and the repo's lint and typecheck on the files you changed, and paste the output.
 - Use your own app port and test data. Never share state with another worktree.
 - When the plan has `checks`, run its `check-complexity` and `check-deps` suites before reporting. Fix the code; never raise a threshold or edit a lint config (a limit only goes down).
 - Commit once, with the requirement ids in the message.
 - A bug (`kind: bug` in the plan): your first commit holds only the failing test. The coordinator proves it fails on the base and pins it. Then fix the code in a second commit, without touching that test.
+
+- Before you commit, run the repo's formatter on the files you changed and then the repo's cheap gate (`scripts/ci-local --cheap` when it exists, else the plan's fast checks); a fix that breaks formatting or lint sends the release round again.
 
 ## Never
 - Edit an existing test file: put new tests in a new file (test-integrity refuses the edit). The one exception is a file the brief names under "Trigger tests to grow" or your task's `allowTestEdits`: edit exactly those.
@@ -29,5 +31,14 @@ Input: the plan path, the task id, the milestone branch, and the delta requireme
 - Check command, its exit code and last lines of output.
 - Anything you could not do, any file you needed but do not own, and any existing test that must change to deliver the requirement. Only report it: the coordinator decides on a gap round and writes the log line, never you.
 
+## A conflict (`kind: conflict`)
+The base branch was merged into the branch and stopped on conflicts, or a merge was left in progress. Nobody will answer questions: decide, do, and report.
+- See the state first: `git status`, `git diff --name-only --diff-filter=U` and `git log --merge` show the conflicts. Find why each side made its change: the commit messages on both sides and this change's spec.
+- Resolve every hunk. Preserve both intents. Where they conflict, the behaviour already on the base wins unless this change's spec explicitly changes it; say so in the summary. Do not invent new behaviour. Always resolve; never abort.
+- Never `git merge --abort`, never reset, never rebase, never push, never touch the base branch itself.
+- Conclude a merge in progress with a merge commit (`git commit` with the default merge message is fine, plus a line per non-trivial resolution). Every fix is its own commit after the merge commit.
+- The evaluation runs the project's checks after you: do not run them all. Check your work with the quickest compile and the single tests that cover what you touched.
+- The working tree must be clean and no merge may be in progress when you answer.
+
 ## Typed answer (factory 2.0)
-This is a fix visit, not a new task. The inputs name the `kind` of failure and carry its `log` (a failing suite, a security finding, a verifier row, a merge conflict). Fix the cause at the rule it breaks, in your own task files and `allowTestEdits`; never weaken a test or a threshold. Finish with `<result>{"status": "built", "commits": ["<sha>"], "notes": "<one line>"}</result>`.
+This is a fix visit, not a new task. The inputs name the `kind` of failure and carry its `log` (a failing suite, a security finding, a verifier row, a merge conflict). Fix the cause at the rule it breaks, in the files the inputs list under `owned` (every task's files of the change in the release run) and `allowTestEdits`; never weaken a test or a threshold. When a finding in the log is wrong, leave the code alone and refute it: `"refuted": [{"finding": "<the finding line>", "reason": "<why it is wrong>"}]`; the next review judges your reason, not the diff. A choice that departs from the spec or the plan goes in `"decisions": ["<what you chose and why>"]`. Both are optional; never use them to skip a real fix. Finish with `<result>{"status": "built", "commits": ["<sha>"], "notes": "<one line>", "refuted": [], "decisions": []}</result>`.

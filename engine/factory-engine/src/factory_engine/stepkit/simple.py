@@ -4,8 +4,11 @@ status to the outcome, so a script never names an outcome the step does not decl
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
+from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
 
 
@@ -64,6 +67,12 @@ def ship_policy_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
 def refresh_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ms = milestone_of(doc)["id"]
+    code, head = kit.shell.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], kit.cwd)
+    if code == 0 and head.strip():  # a merge left in progress counts as a conflict (sous sync)
+        return result(
+            output={"status": "conflict", "mergeInProgress": True},
+            log="a merge is already in progress (MERGE_HEAD): finish it, never abort it",
+        )
     up = kit.legacy.run("update", milestone=ms, cwd=kit.cwd)
     if up.code != 0:
         return result(output={"status": "conflict", "code": up.code}, log=up.tail(15))
@@ -74,6 +83,137 @@ def refresh_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
 def refresh_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     return status_eval(doc, ("clean", "conflict"), "conflict")
+
+
+# ---- sync-base (sous sync-resolve, defect 63) ----
+
+IDENT = ["-c", "user.name=factory", "-c", "user.email=factory@localhost"]
+
+
+def union_progress(text: str) -> str:
+    """plan.md's progress log is append-only: a conflict in it keeps our lines, then their lines
+    that ours lack, in order. A diff3 base section is dropped (both sides kept what it held)."""
+    out: list[str] = []
+    ours: list[str] = []
+    theirs: list[str] = []
+    state = ""
+    for ln in text.splitlines(True):
+        mark = ln[:7]
+        if mark == "<" * 7:
+            state, ours, theirs = "ours", [], []
+        elif mark == "|" * 7 and state:
+            state = "base"
+        elif mark == "=" * 7 and state:
+            state = "theirs"
+        elif mark == ">" * 7 and state:
+            out += ours + [x for x in theirs if x not in ours]
+            state = ""
+        elif state == "ours":
+            ours.append(ln)
+        elif state == "theirs":
+            theirs.append(ln)
+        elif not state:
+            out.append(ln)
+    return "".join(out)
+
+
+def unmerged(kit: Kit) -> list[str]:
+    _, out = kit.shell.run(["git", "diff", "--name-only", "--diff-filter=U"], kit.cwd)
+    return [x for x in out.splitlines() if x.strip()]
+
+
+def sync_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    """Merge the base tip into the release candidate before the PR. Nothing came in: `current`.
+    A merge that moved HEAD (plan.md's progress log union-resolved here) is `merged`, which the
+    flow verifies again, or `same-code` when the code sha and the holdouts did not change and
+    every path that came in (both sides of a rename) is inside this run's own change folder and
+    is not a requirement input (its delta.md, the plan's json block): the evidence still holds,
+    only the gate is re-recorded against the new base. Any other conflict stays in progress for a
+    builder (`conflict`)."""
+    ins = inputs(doc)
+    base = (ins.get("shipping") or {}).get("base") or "main"
+    plan = str((ins.get("legacy") or {}).get("planPath") or "")
+    code, _ = kit.shell.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], kit.cwd)
+    if code == 0:  # a crash or a builder left the merge open: never merge on top of it
+        return result(
+            output={"status": "conflict", "conflicted": unmerged(kit), "mergeInProgress": True},
+            log="a merge is already in progress (MERGE_HEAD): finish it, never abort it",
+        )
+    ref = f"refs/remotes/origin/{base}"
+    rc, out = kit.shell.run(["git", "fetch", "-q", "origin", f"+refs/heads/{base}:{ref}"], kit.cwd)
+    if rc != 0:
+        return result(output={"status": "refused", "why": f"fetch {base} failed"}, log=out[-600:])
+    up, _ = kit.shell.run(["git", "merge-base", "--is-ancestor", ref, "HEAD"], kit.cwd)
+    if up == 0:
+        return result(output={"status": "current"}, log=f"the candidate already contains {base}")
+    before = (kit.legacy.code_sha("HEAD", kit.cwd), kit.legacy.holdout_digest())
+    pre = kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)[1].strip()
+    own = f"{Path(plan).parent.as_posix()}/" if Path(plan).parent.parts[:1] == ("changes",) else ""
+
+    def merged(log: str) -> dict[str, Any]:
+        after = (kit.legacy.code_sha("HEAD", kit.cwd), kit.legacy.holdout_digest())
+        # code_sha leaves out specs/, .factory/ and every change folder, yet a spec can be a
+        # runtime contract and factory.yaml holds the checks: only this run's own folder is safe
+        mine = bool(own and pre) and only_evidence(kit, pre, own, plan)
+        if before[0] and after == before and mine:  # no holdouts is a None digest on both sides
+            return result(output={"status": "same-code"}, log=f"{log}; only {own} came in")
+        return result(output={"status": "merged"}, log=log)
+
+    rc, out = kit.shell.run(
+        ["git", *IDENT, "-c", "merge.conflictStyle=merge", "merge", "--no-edit", ref], kit.cwd
+    )
+    if rc == 0:
+        return merged(f"merged {base} cleanly")
+    conflicted = unmerged(kit)
+    if not conflicted:  # the merge stopped before touching the tree (a dirty checkout, ...)
+        return result(output={"status": "refused", "why": f"merging {base} failed"}, log=out[-600:])
+    if plan in conflicted:
+        target = kit.cwd / plan
+        target.write_text(union_progress(target.read_text()))
+        kit.shell.run(["git", "add", "--", plan], kit.cwd)
+    rest = [f for f in conflicted if f != plan]
+    if not rest:
+        rc, out = kit.shell.run(["git", *IDENT, "commit", "--no-edit"], kit.cwd)
+        if rc == 0:
+            return merged(f"merged {base}; {plan} kept both logs")
+    return result(
+        output={"status": "conflict", "conflicted": conflicted},
+        log=f"merging {base} conflicts in {', '.join(rest) or plan}: resolve it, commit the merge\n"
+        + out[-600:],
+    )
+
+
+def only_evidence(kit: Kit, pre: str, own: str, plan: str) -> bool:
+    """Every path a merge brought in (`pre`..HEAD, both sides of a rename, NUL-delimited so no
+    name is split) lies in the run's own folder `own` and is no requirement input: not its
+    delta.md, and plan.md only with the same json block. A failed diff, or a plan block that
+    cannot be read or parsed on either side, proves nothing: False."""
+    rc, out = kit.shell.run(["git", "diff", "--name-status", "-z", pre, "HEAD"], kit.cwd)
+    if rc != 0:
+        return False
+    fields, paths = out.split("\0"), list[str]()
+    while fields and fields[0]:  # `<status>\0<path>\0`, a rename or copy `R<n>\0<old>\0<new>\0`
+        n = 2 if fields[0][:1] in "RC" else 1
+        paths, fields = paths + fields[1 : 1 + n], fields[1 + n :]
+    if any(not p.startswith(own) or p == f"{own}delta.md" for p in paths):
+        return False
+
+    def block(rev: str) -> Any:
+        rc, text = kit.shell.run(["git", "show", f"{rev}:{plan}"], kit.cwd)
+        m = _BLOCK.search(text) if rc == 0 else None
+        try:
+            return json.loads(m.group(1)) if m else None
+        except ValueError:
+            return None
+
+    if plan not in paths:
+        return True
+    old = block(pre)
+    return old is not None and old == block("HEAD")
+
+
+def sync_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    return status_eval(doc, ("current", "merged", "same-code", "conflict", "refused"), "refused")
 
 
 # ---- drop-failed (A1-5) ----
@@ -164,12 +304,12 @@ def build_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
 
 def fix_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
-    """A fix visit that ends `failed` still goes back through the suites: its attempt is already
-    in the budget, so the loop is bounded and the next visit reports `exhausted`."""
+    """A fix visit that ends `failed` (finish refused it) is never `done`: it is `exhausted`, so
+    the flow parks or opens an item instead of pretending the fix landed (defect 61)."""
     out = dict(doc.get("output") or {})
     if out.get("status") == "failed":
-        out["status"] = "done"
-    return status_eval({"output": out}, ("done", "exhausted"), "done")
+        out["status"] = "exhausted"
+    return status_eval({"output": out}, ("done", "exhausted"), "exhausted")
 
 
 def architecture_fix_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:

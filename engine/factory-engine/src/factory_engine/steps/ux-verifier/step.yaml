@@ -6,7 +6,6 @@ outcomes: [passed, findings]
 run: { prompt: prompt.md }
 eval: eval.py
 output:
-  required: [verdict, checks]
+  required: [checks]
   properties:
-    verdict: { enum: [PASS, FAIL] }
     checks: { type: array }

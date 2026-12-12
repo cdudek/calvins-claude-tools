@@ -10,7 +10,7 @@ Rules decided here, where the plan left them open:
   so a reviewer never continues its own earlier reasoning.
 * The prompt is the step's prompt file, the inputs as JSON, the mount path (verifier only), and
   the feedback or correction. The answer must end with `<result>{json}</result>`; the JSON is the
-  step's output, and its `outcome` key (when a string) is the step's outcome.
+  step's output. An `outcome` key in it is ignored: only evals and scripts set outcomes.
 * A failed child, a timeout or a missing envelope gives a result with no output, so the executor
   asks once for a correction and then blocks. Plain text is never accepted.
 """
@@ -27,7 +27,7 @@ from factory_engine.agents import claude, codex
 from factory_engine.agents.parse import AgentRun, extract_envelope
 from factory_engine.agents.proc import run_child
 from factory_engine.config import BUILDER_ROLES
-from factory_engine.context import VERIFIER, RunContext
+from factory_engine.context import VERIFIER, RunContext, call_name
 from factory_engine.holdouts import mount_path, mounted
 from factory_engine.ports import Result, StepCall
 from factory_engine.profiles import build_profile, write_profile
@@ -37,6 +37,17 @@ ENVELOPE_RULE = (
     "Finish with exactly one `<result>{...}</result>` block holding a single JSON object, "
     "your answer to this step. Plain text without that block is discarded."
 )
+
+
+def output_contract(schema: Mapping[str, Any]) -> str:
+    """Appended to every agentic prompt, as sous's `outputContract()`: the envelope and the schema
+    the step's output is checked against."""
+    return (
+        "## Output contract\n\n"
+        "Finish your final message with exactly one block of this form, JSON only inside the "
+        "tags, no code fences: `<result>{...}</result>`. Plain text without that block is "
+        "discarded. The JSON must match this JSON Schema:\n\n```json\n" + _json(schema) + "\n```"
+    )
 
 
 @dataclass
@@ -63,7 +74,7 @@ def compose_prompt(base: str, call: StepCall, *, resumed: bool, mount: Path | No
         parts.append(f"## The last attempt failed\n{call.feedback}")
     if call.correction:
         parts.append(f"## Correction\n{call.correction}\nAnswer again.")
-    parts.append(ENVELOPE_RULE)
+    parts.append(output_contract(call.schema) if call.schema else ENVELOPE_RULE)
     return "\n\n".join(parts) + "\n"
 
 
@@ -77,7 +88,7 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
     builder = call.role in BUILDER_ROLES
     resume = call.session if builder and call.session else None
     stdin = compose_prompt(base_prompt, call, resumed=bool(resume), mount=mount)
-    name = f"{call.step}-v{call.visit}-i{call.iteration}"
+    name = call_name(call)
     identity = call.role == VERIFIER and call.phase == "run"
     if role.kind == "codex":
         argv = codex.build_argv(
@@ -96,11 +107,33 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
         commands=_strings(inputs.get("commands")),
         protected=_strings(inputs.get("protected")),
         edit_only=_strings(inputs.get("editOnly")),
+        owned=_owned(inputs) if builder else [],
+        read_extra=_references(inputs),
         mount=mount,
         deny_read=wall_paths(ctx),
     )
+    if role.fast:
+        if claude.fast_ok(role):
+            profile = {**profile, "fastMode": True}  # one --settings file, never the flag twice
+        else:
+            _say_once(
+                ctx, f"role `{call.role}`: fast mode needs an opus or fable model; running without"
+            )
     argv = claude.build_argv(role, path, resume=resume)
     return Planned(argv, stdin, "claude", call.role, profile, path, identity, bool(resume))
+
+
+_SAID: set[str] = set()
+
+
+def _say_once(ctx: RunContext, line: str) -> None:
+    key = f"{ctx.runs}:{line}"
+    if key in _SAID:
+        return
+    _SAID.add(key)
+    ctx.runs.mkdir(parents=True, exist_ok=True)
+    with (ctx.runs / "run.log").open("a") as f:
+        f.write(line + "\n")
 
 
 def wall_paths(ctx: RunContext) -> list[Path]:
@@ -108,6 +141,24 @@ def wall_paths(ctx: RunContext) -> list[Path]:
     per-visit mount and its private logs."""
     paths = [ctx.runs / "holdout", ctx.runs / "private-logs"]
     return [*([ctx.holdouts] if ctx.holdouts else []), *paths]
+
+
+def _references(inputs: Mapping[str, Any]) -> list[Path]:
+    """The 1.x references next to the scripts GO recorded (scorers.md, review-policy.md, ...):
+    prompts name them, so every role may read them."""
+    leg = inputs.get("legacy")
+    scripts = leg.get("scripts") if isinstance(leg, Mapping) else None
+    refs = Path(str(scripts)).parent / "references" if scripts else None
+    return [refs] if refs is not None and refs.is_dir() else []
+
+
+def _owned(inputs: Mapping[str, Any]) -> list[str]:
+    """The files the approved plan gives the task in hand; a fix visit names its task by id and
+    carries what it owns in `owned` (every task's files in the release run)."""
+    task = inputs.get("task")
+    return (
+        _strings(task.get("files")) if isinstance(task, Mapping) else _strings(inputs.get("owned"))
+    )
 
 
 def _strings(v: Any) -> list[str]:
@@ -158,6 +209,5 @@ def _result(run: AgentRun, code: int, stderr: str) -> Result:
     env, why = extract_envelope(run.text)
     if env is None:
         return made(log=f"{why}\n{run.text[-1000:]}")
-    outcome = env.get("outcome") if isinstance(env.get("outcome"), str) else None
     commits = [c for c in env.get("commits", []) if isinstance(c, str)] if "commits" in env else []
-    return made(output=env, log=run.text, outcome=outcome, commits=commits)
+    return made(output=env, log=run.text, commits=commits)  # the agent never sets the outcome

@@ -5,24 +5,26 @@ valid output so only the outcome decides the route."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from factory_engine.executor import walk
+from factory_engine.events import EventLog
+from factory_engine.executor import Executor, walk
 from factory_engine.fakes import ScriptedPorts
 from factory_engine.loader import SHIPPED, load_merged, load_stepdefs
 from factory_engine.record import RunRecord
+from factory_engine.store import MemoryStore
 
 DEFS = load_stepdefs(SHIPPED / "steps")
 VALID: dict[str, dict[str, Any]] = {
     "verifier": {
-        "verdict": "PASS",
         "testedRevision": "abc1234",
         "holdoutDigest": "none",
         "requirements": [],
     },  # fmt: skip
-    "ux-verifier": {"verdict": "PASS", "checks": []},
+    "ux-verifier": {"checks": []},
     "hardener": {"ran": True},
     "standards-review": {"findings": [], "report": "r"},
     "architecture-check": {"stale": [], "missing": [], "report": "r"},
@@ -58,7 +60,7 @@ def test_milestone_happy_path_integrates_with_every_station_in_order() -> None:
          "ship": ["integrate"], "integrate": ["merged"]},
     )  # fmt: skip
     assert rec.status == "done"
-    assert path == ["build", "suites", "security(skipped)", "gate", "verify", "ux(skipped)",
+    assert path == ["premise(skipped)", "build", "suites", "security(skipped)", "gate", "verify", "ux(skipped)",
                     "ship", "integrate"]  # fmt: skip
 
 
@@ -71,7 +73,15 @@ def test_security_runs_before_the_gate_on_a_risky_milestone_and_findings_go_back
         milestone=risky,
     )  # fmt: skip
     assert rec.status == "done"
-    assert path[:7] == ["build", "suites", "security", "fix-security", "suites", "security", "gate"]
+    assert path[1:8] == [
+        "build",
+        "suites",
+        "security",
+        "fix-security",
+        "suites",
+        "security",
+        "gate",
+    ]
 
 
 def test_guards_alone_also_require_security() -> None:
@@ -204,6 +214,19 @@ def test_unverified_opens_an_item_and_integrate_then_refuses_without_the_receipt
     assert "ux(skipped)" in path
 
 
+def test_an_unproven_milestone_parks_before_the_ux_verifier() -> None:  # defect 71
+    ui = {"id": "M1", "risky": False, "guards": False, "ui": True}
+    why = {"outcome": "unproven", "output": VALID["verifier"],
+           "log": "verify: req-4 UNVERIFIED at abc123456789: no run"}  # fmt: skip
+    rec, path = run(
+        "milestone",
+        {"build": ["done"], "suites": ["passed"], "gate": ["passed"], "verify": [why]},
+        milestone=ui,
+    )  # fmt: skip
+    assert rec.status == "park" and "req-4" in rec.reason
+    assert path[-1] == "verify" and "ux" not in path
+
+
 def test_a_live_pending_suite_job_is_polled_without_tripping_the_loop_guard() -> None:  # A1-10
     pend = {"outcome": "pending", "pending": {"id": "job", "deadline": 4e12}}
     rec, path = run(
@@ -227,21 +250,21 @@ def test_ui_milestones_run_the_ux_verifier_and_findings_go_back_through_the_suit
 
 def test_nothing_built_parks() -> None:
     rec, path = run("milestone", {"build": ["none"]})
-    assert rec.status == "park" and path == ["build"]
+    assert rec.status == "park" and path == ["premise(skipped)", "build"]
 
 
 # ---- release: the stations once, in the 1.x order (A1-2) ----
 
 SHIPPED_OK = {"suites": ["passed"], "gate": ["passed"], "final-verify": ["passed"],
               "standards": ["clean"], "architecture-check": ["current"], "score": ["scored"], "delta": ["applied"],
-              "ship": ["integrate"], "release-pr": ["handoff"]}  # fmt: skip
+              "ship": ["integrate"], "sync": ["current"], "release-pr": ["handoff"]}  # fmt: skip
 
 
 def test_release_runs_every_station_once_in_the_1x_order() -> None:
     rec, path = run("release", {"harden": ["clean"], **SHIPPED_OK})
     assert rec.status == "done"
     assert path == ["harden", "suites", "security(skipped)", "gate", "final-verify", "standards",
-                    "architecture-check", "score", "delta", "ship", "release-pr"]  # fmt: skip
+                    "architecture-check", "score", "delta", "ship", "sync", "release-pr"]  # fmt: skip
 
 
 def test_survivors_go_back_once_then_mutation_testing_runs_again() -> None:
@@ -296,12 +319,97 @@ def test_the_architecture_check_is_budgeted_at_two_visits_then_an_open_item() ->
     assert path.index("score") > path.index("fix-architecture")
 
 
-def test_an_architecture_fix_that_changes_nothing_goes_on_to_the_score() -> None:  # D12
+def _native_arch_fix(tmp: Path) -> dict[str, Any]:
+    """The scripted entry of the real native architecture fix when the builder changed nothing:
+    its own output, log and items (defect 74: the flow sees what the native step returns)."""
+    from factory_engine.context import RunContext
+    from factory_engine.ports import Result, StepCall
+    from factory_engine.stepkit import native
+    from factory_engine.stepkit.fake import FakeLegacy, FakeShell
+
+    class Idle:
+        def run(self, call: StepCall) -> Result:
+            return Result(output={})
+
+    env = native.NativeEnv(
+        ctx=RunContext(repo=tmp, run_id="r", worktree=tmp), agent=Idle(), plan={},
+        shell=FakeShell({"git status": (0, "")}), make_legacy=lambda info, cwd: FakeLegacy(),
+    )  # fmt: skip
+    ins = {"milestone": PLAN["milestone"], "findings": ARCH["output"]}
+    call = StepCall("fix-architecture", "run", "architecture_fix", 1, 1, ins)
+    res = native.architecture_fix(call, env)
+    assert res.output is not None
+    return {"outcome": res.output["status"], "output": res.output, "log": res.log,
+            "items": res.items}  # fmt: skip
+
+
+def test_an_architecture_fix_that_changes_nothing_goes_on_to_the_score(tmp_path: Path) -> None:
     out = {**SHIPPED_OK, "harden": ["clean"], "architecture-check": [ARCH],
-           "fix-architecture": ["exhausted"]}  # fmt: skip
+           "fix-architecture": [_native_arch_fix(tmp_path)]}  # fmt: skip
     rec, path = run("release", out)
     at = path.index("fix-architecture(exhausted)")
     assert rec.status == "done" and path[at + 1] == "score"  # no suites: nothing was committed
+    # one item per unresolved finding, never the native fix's summary beside it (defect 74)
+    assert [(i["step"], i["reason"]) for i in rec.items] == [
+        ("architecture-check", "stale section: Modules")
+    ]
+
+
+def test_the_findings_that_sent_a_fix_survive_a_resume(tmp_path: Path) -> None:  # defect 74
+    flow = load_merged(SHIPPED / "flows" / "release.yaml")[0]
+    uses = {s.id: s.uses for s in flow.steps}
+    out = {**SHIPPED_OK, "harden": ["clean"], "architecture-check": [ARCH]}
+    script = {k: [{"outcome": e, "output": VALID[uses[k]]} if isinstance(e, str) and uses[k] in VALID
+                  else e for e in v] for k, v in out.items()}  # fmt: skip
+    store = MemoryStore()
+    ex = Executor(flow, DEFS, store, ScriptedPorts(script).ports, EventLog())
+    ex.start(dict(PLAN))
+    with pytest.raises(LookupError):  # the process dies as the fix starts
+        ex.run()
+    first = store.load()
+    assert first is not None and first.current == "fix-architecture"
+    again = MemoryStore()
+    again.init(RunRecord.from_json(first.to_json()))
+    rest = {"fix-architecture": [_native_arch_fix(tmp_path)], "score": ["scored"],
+            "delta": ["applied"], "ship": ["integrate"], "sync": ["current"],
+            "release-pr": ["handoff"]}  # fmt: skip
+    rest = {k: [{"outcome": e, "output": VALID[uses[k]]} if isinstance(e, str) and uses[k] in VALID
+                else e for e in v] for k, v in rest.items()}  # fmt: skip
+    rec = Executor(flow, DEFS, again, ScriptedPorts(rest).ports, EventLog()).run(resume=True)
+    assert rec.status == "done", rec.reason
+    assert [(i["step"], i["reason"]) for i in rec.items] == [
+        ("architecture-check", "stale section: Modules")
+    ]
+
+
+def test_a_standards_fix_that_exhausts_keeps_the_blocking_findings_as_open_items() -> None:
+    # defect 74: test-integrity refused the fix round; the findings must not vanish
+    major = {"severity": "major", "file": "src/app/page.test.tsx", "line": 14, "message": "TEST-2"}
+    minor = {"severity": "minor", "file": "a.ts", "message": "naming"}
+    found = {"outcome": "findings", "output": {"findings": [major, minor], "report": "r"}}
+    out = {**SHIPPED_OK, "harden": ["clean"], "standards": [found],
+           "fix-standards": ["exhausted"]}  # fmt: skip
+    rec, path = run("release", out)
+    assert rec.status == "done", rec.reason
+    at = path.index("fix-standards(exhausted)")
+    assert path[at + 1] == "architecture-check"  # the flow continues as before
+    assert [(i["step"], i["reason"], i["finding"]) for i in rec.items] == [
+        ("standards", "major src/app/page.test.tsx:14 TEST-2", major)
+    ]
+
+
+def test_a_standards_fix_after_an_architecture_fix_is_still_reviewed() -> None:  # defect 65
+    major = {"severity": "major", "file": "a.ts", "line": 8, "message": "CQ-11"}
+    found = {"outcome": "findings", "output": {"findings": [major], "report": "r"}}
+    out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 3, "gate": ["passed"] * 3,
+           "final-verify": ["passed"] * 3, "standards": ["clean", found, "clean"],
+           "architecture-check": [ARCH, "current"], "fix-architecture": ["done"],
+           "fix-standards": ["done"]}  # fmt: skip
+    rec, path = run("release", out)
+    assert rec.status == "done", rec.reason
+    assert path.count("standards") == 3 and "standards(exhausted)" not in path
+    assert path.index("score") > len(path) - 1 - path[::-1].index("standards")
+    assert rec.items == []
 
 
 def test_a_standards_fix_still_reaches_the_architecture_check() -> None:  # D12
@@ -323,10 +431,80 @@ def test_release_ship_hold_pushes_nothing_and_ci_red_goes_back_through_the_suite
     out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
            "final-verify": ["passed"] * 2, "standards": ["clean"] * 2, "architecture-check": ["current"] * 2,
            "score": ["scored"] * 2,
-           "delta": ["applied"] * 2, "ship": ["integrate"] * 2,
+           "delta": ["applied"] * 2, "ship": ["integrate"] * 2, "sync": ["current"] * 2,
            "release-pr": ["waiting", "ci-red", "handoff"], "fix-ci": ["done"]}  # fmt: skip
     rec, path = run("release", out)
     assert rec.status == "done" and path.count("release-pr") == 3 and "fix-ci" in path
+
+
+AGAIN = ["suites", "security(skipped)", "gate", "final-verify", "standards", "architecture-check",
+         "score", "delta", "ship", "sync"]  # fmt: skip
+TWICE = {k: v * 2 for k, v in SHIPPED_OK.items() if k not in ("sync", "release-pr")}
+
+
+def test_a_moved_base_is_merged_then_the_candidate_is_verified_again() -> None:  # defect 63
+    out = {**TWICE, "harden": ["clean"], "sync": ["merged", "current"], "release-pr": ["handoff"]}
+    rec, path = run("release", out)
+    assert rec.status == "done", rec.reason
+    at = path.index("sync")
+    assert path[at + 1 :] == [*AGAIN, "release-pr"]
+    assert rec.rejections["sync"] == 1  # `current` spent nothing
+
+
+def test_a_merge_that_left_the_code_alone_regates_and_publishes_without_a_review_round() -> None:
+    out = {**SHIPPED_OK, "harden": ["clean"], "sync": ["same-code"], "regate": ["passed"]}
+    rec, path = run("release", out)
+    assert rec.status == "done", rec.reason
+    at = path.index("sync")
+    assert path[at + 1 :] == ["regate", "release-pr"]
+    assert path.count("final-verify") == 1 and path.count("suites") == 1
+    # a regate that fails goes back through the whole round, as a code merge does
+    out = {**TWICE, "harden": ["clean"], "sync": ["same-code", "current"], "regate": ["failed"],
+           "release-pr": ["handoff"]}  # fmt: skip
+    rec, path = run("release", out)
+    assert rec.status == "done", rec.reason
+    assert path[path.index("regate") + 1 :] == [*AGAIN, "release-pr"]
+
+
+def test_a_base_conflict_goes_to_a_builder_then_through_the_suites() -> None:  # defect 63
+    out = {**TWICE, "harden": ["clean"], "sync": ["conflict", "current"], "fix-sync": ["done"],
+           "release-pr": ["handoff"]}  # fmt: skip
+    rec, path = run("release", out)
+    assert rec.status == "done", rec.reason
+    at = path.index("fix-sync")
+    assert path[at - 1] == "sync" and path[at + 1 :] == [*AGAIN, "release-pr"]
+    rec, _ = run("release", {**SHIPPED_OK, "harden": ["clean"], "sync": ["conflict"],
+                             "fix-sync": ["exhausted"]})  # fmt: skip
+    assert rec.status == "park"
+
+
+def test_a_pr_that_went_stale_after_the_sync_syncs_again_and_a_restless_base_parks() -> None:
+    out = {**TWICE, "harden": ["clean"], "sync": ["current", "merged", "current"],
+           "release-pr": ["stale", "handoff"]}  # fmt: skip
+    rec, path = run("release", out)
+    assert rec.status == "done", rec.reason
+    assert path[path.index("release-pr") + 1] == "sync"
+    many = {k: v * 3 for k, v in TWICE.items()}
+    rec, path = run("release", {**many, "harden": ["clean"], "sync": ["merged"] * 3})
+    assert rec.status == "park" and "sync(exhausted)" in path
+
+
+def test_an_unproven_requirement_parks_the_release_at_the_final_verify() -> None:  # defect 71
+    why = {"outcome": "unproven", "output": VALID["verifier"],
+           "log": "final verify: req-4 UNVERIFIED at abc123456789: no run"}  # fmt: skip
+    rec, path = run("release", {**SHIPPED_OK, "harden": ["clean"], "final-verify": [why]})
+    assert rec.status == "park" and "req-4" in rec.reason, rec.reason
+    assert path[-1] == "final-verify"
+    assert not {"standards", "delta", "release-pr"} & set(path)
+
+
+def test_an_environment_unverified_final_verify_stays_an_open_item() -> None:
+    env = {"outcome": "unverified", "output": VALID["verifier"],
+           "log": "check environment: pnpm: command not found"}  # fmt: skip
+    rec, path = run("release", {**SHIPPED_OK, "harden": ["clean"], "final-verify": [env]})
+    assert rec.status == "done", rec.reason
+    assert path[path.index("final-verify") + 1] == "standards"
+    assert any(i["step"] == "final-verify" for i in rec.items)
 
 
 def test_release_gap_after_the_budget_parks_and_refusal_parks() -> None:
@@ -374,3 +552,53 @@ def test_change_runs_preflight_milestones_then_the_release() -> None:
 def test_bench_touches_nothing() -> None:
     rec, path = run("bench", {"ping": ["ok"], "pong": ["ok"]})
     assert rec.status == "done" and path == ["ping", "pong"]
+
+
+def test_a_moved_base_runs_the_premise_check_and_only_evidence_blocks() -> None:
+
+    ok = {"outcome": "holds", "output": {"verdict": "holds", "evidence": [], "divergence": ["x"]}}
+    rec, path = run("milestone", {"premise": [ok], "build": ["none"]}, baseMoved=True)
+    assert path[:2] == ["premise", "build"] and rec.data["premise"]["output"]["divergence"] == ["x"]
+    blocked = {
+        "outcome": "blocked",
+        "output": {"verdict": "fixed", "evidence": [], "divergence": []},
+    }
+    rec, path = run("milestone", {"premise": [blocked]}, baseMoved=True)
+    assert rec.status == "park" and path == ["premise"]
+
+
+def test_the_divergence_reaches_the_builder_and_never_the_verifier() -> None:
+    flow = load_merged(SHIPPED / "flows" / "milestone.yaml")[0]
+    wired = {s.id: s.with_ for s in flow.steps}
+    assert "divergence" in wired["build"]
+    assert not [i for i in ("verify", "ux", "security") if "divergence" in wired[i]]
+    assert "divergence" not in DEFS["verifier"].inputs
+
+
+def test_an_exhausted_review_after_a_base_merge_is_no_cycle_and_its_items_stay_single() -> None:
+    major = {"severity": "major", "file": "a.ts", "line": 8, "message": "CQ-11"}
+    found = {"outcome": "findings", "output": {"findings": [major], "report": "r"}}
+    many = {k: v * 4 for k, v in TWICE.items()}
+    out = {**many, "harden": ["clean"], "standards": [found, found], "fix-standards": ["done"] * 2,
+           "sync": ["merged", "current"], "release-pr": ["handoff"]}  # fmt: skip
+    rec, path = run("release", out)
+    assert rec.status == "done", rec.reason
+    assert path.count("standards(exhausted)") == 2
+    reasons = [i["reason"] for i in rec.items]
+    assert len(reasons) == len(set(reasons)) == 2 and "never reviewed" in reasons[1]
+
+
+def test_a_risky_release_passes_security_again_after_a_base_merge() -> None:
+    risky = {"id": "M1", "risky": True, "guards": False, "ui": False}
+    many = {k: v * 3 for k, v in TWICE.items()}
+    out = {**many, "harden": ["clean"], "security": ["findings", "passed", "passed"],
+           "fix-security": ["done"], "sync": ["merged", "current"], "release-pr": ["handoff"]}  # fmt: skip
+    rec, path = run("release", out, milestone=risky, securityRounds=2)
+    assert rec.status == "done", rec.reason
+    assert path.count("security") == 3
+
+
+def test_an_exhausted_sync_parks_without_claiming_unreviewed_work() -> None:
+    many = {k: v * 4 for k, v in TWICE.items()}
+    rec, _ = run("release", {**many, "harden": ["clean"], "sync": ["merged"] * 3})
+    assert rec.status == "park" and "never reviewed" not in rec.reason

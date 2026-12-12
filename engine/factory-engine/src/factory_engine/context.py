@@ -56,12 +56,22 @@ class RunContext:
         """One file per call. The verifier's logs may quote holdouts: they go where builder
         profiles are denied and the guard refuses everyone but the verifier."""
         folder = "private-logs" if call.role == VERIFIER else "logs"
-        return self.runs / folder / f"{call.step}-v{call.visit}-i{call.iteration}-{call.phase}.log"
+        return self.runs / folder / f"{call_name(call)}-{call.phase}.log"
 
     def child_env(self, scrubbed: Mapping[str, str], call: StepCall) -> dict[str, str]:
         """The identity variables are removed from every child and set again for the verifier
         only: a parent environment that happens to carry them never reaches a builder."""
         env = {k: v for k, v in scrubbed.items() if k not in (ROLE_VAR, TOKEN_VAR)}
+        env["PYTHONDONTWRITEBYTECODE"] = "1"  # a __pycache__ left in a checkout makes it dirty
         if call.role == VERIFIER and call.phase == "run":
             env[ROLE_VAR], env[TOKEN_VAR] = VERIFIER, self.token
         return env
+
+
+def call_name(call: StepCall) -> str:
+    """step-v<visit>-i<iteration>, plus the task id when a step runs several tasks at once, so
+    parallel builder visits never share a log or a profile file."""
+    task = call.inputs.get("task") if isinstance(call.inputs, Mapping) else None
+    tid = task.get("id") if isinstance(task, Mapping) else task
+    suffix = f"-{tid}" if isinstance(tid, str) and tid.replace("-", "").isalnum() else ""
+    return f"{call.step}-v{call.visit}-i{call.iteration}{suffix}"

@@ -4,6 +4,10 @@ inputs:
   legacy: { required: true }
   kind: { required: true }
   log: { required: false }
+  # a base merge in progress in the release checkout (kind conflict): the flow's maxVisits is its
+  # budget, and code checks the resolution against these paths and every milestone's files
+  milestones: { required: false }
+  conflicted: { required: false }
 outcomes: [done, exhausted]
 run: { native: builder_fix }
 eval: eval.py

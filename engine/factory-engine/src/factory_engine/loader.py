@@ -13,7 +13,7 @@ from factory_engine.schema import Flow, FlowStep, InputSpec, RunSpec, SchemaErro
 SHIPPED = Path(__file__).parent
 _STEP_KEYS = {
     "id", "uses", "agent", "with", "next", "maxVisits", "onExhausted", "skipUnless",
-    "maxIterations", "budget",
+    "maxIterations", "budget", "countVisits",
 }  # fmt: skip
 _FLOW_KEYS = {"version", "entry", "steps", "extends", "remove"}
 _DEF_KEYS = {
@@ -83,6 +83,9 @@ def _step(node: Any) -> FlowStep:
     if mv is not None and not isinstance(mv, str):
         mv = _int(mv, "`maxVisits`", sid)
     mi = raw.get("maxIterations")
+    count = _opt_str(raw, "countVisits", sid)
+    if count not in (None, "all", "rejected"):
+        raise SchemaError("`countVisits` must be `all` or `rejected`", sid)
     return FlowStep(
         id=sid,
         uses=uses,
@@ -94,6 +97,7 @@ def _step(node: Any) -> FlowStep:
         skip_unless=_opt_str(raw, "skipUnless", sid),
         max_iterations=None if mi is None else _int(mi, "`maxIterations`", sid),
         budget=_opt_str(raw, "budget", sid),
+        count_visits=None if count == "all" else count,
     )
 
 
