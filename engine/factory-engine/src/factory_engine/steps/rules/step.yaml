@@ -32,3 +32,14 @@ output:
                   properties:
                     source: { type: string }  # repo path, optionally #anchor
                     rule: { type: string }  # the rule's own words, quoted from the source
+    conflicts:  # repo rules the approved plan contradicts: open items and lines of the release PR
+      type: array
+      items:
+        type: object
+        required: [task, source, rule, plan, why]
+        properties:
+          task: { type: string }  # "M1/T1", or "change"
+          source: { type: string }
+          rule: { type: string }  # quoted from the source
+          plan: { type: string }  # quoted from plan.md, design.md or delta.md
+          why: { type: string }

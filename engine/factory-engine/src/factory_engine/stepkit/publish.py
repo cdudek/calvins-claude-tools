@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from factory_engine.stepkit import receipts
+from factory_engine.stepkit import receipts, rules
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
 from factory_engine.stepkit.simple import status_eval
 
@@ -45,6 +45,15 @@ POLL = 240.0
 HANDOFF = re.compile(
     r"^(?:RELEASE OK )?HANDOFF (?P<url>\S+)(?:.*verified head (?P<head>[0-9a-f]{7,40}))?"
 )
+
+
+def pr_body(slug: str, conflicts: Any) -> str:
+    """The PR body. The owner approved a plan that contradicts a repo rule: the PR says so."""
+    lines = [f"Release candidate of {slug}."]
+    if conflicts:
+        lines += ["", "## Plan contradicts repo rules"]
+        lines += [f"- {rules.conflict_line(c)}" for c in conflicts]
+    return "\n".join(lines)
 
 
 def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
@@ -122,7 +131,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                 "--title",
                 f"{leg['slug']}: release",
                 "--body",
-                f"Release candidate of {leg['slug']}.",
+                pr_body(leg["slug"], ins.get("conflicts")),
             ],
             kit.cwd,
         )

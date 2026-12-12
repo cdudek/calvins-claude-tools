@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from factory_engine.plancheck import Repo, has_agent_files, is_code_task, rule_errs
+from factory_engine.plancheck import Repo, _flat, has_agent_files, is_code_task, rule_errs
 from factory_engine.stepkit import standards
 from factory_engine.stepkit.kit import Kit, inputs
 
@@ -64,9 +64,48 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     for at, rules in given.items():
         if at in known:
             errs += rule_errs(at, rules, repo)
+    errs += conflict_errs(out.get("conflicts"), known, repo, inputs(doc))
     if errs:
         return {"outcome": "refused", "retry": True, "log": "\n".join(errs)}
-    return {"outcome": "ready", "log": f"rules for {len(given)} tasks"}
+    found = out.get("conflicts") or []
+    return {"outcome": "ready", "log": f"rules for {len(given)} tasks, {len(found)} conflicts",
+            "items": [{"reason": conflict_line(c), "conflict": c} for c in found]}  # fmt: skip
+
+
+CHANGE_DOCS = ("plan.md", "design.md", "delta.md")
+WHOLE_CHANGE = "change"  # a conflict that belongs to no one task
+FIELDS = ("task", "source", "rule", "plan", "why")
+
+
+def conflict_errs(conflicts: Any, known: set[str], repo: Repo, ins: dict[str, Any]) -> list[str]:
+    """A rule the approved plan contradicts is reported, never dropped: both quotes must be real.
+    The `rule` is in its source at the approved commit, the `plan` text in the change's plan.md,
+    design.md or delta.md, so an invented conflict is refused like an invented rule."""
+    if not conflicts:
+        return []
+    slug = str((ins.get("legacy") or {}).get("slug") or "")
+    docs = _flat(" ".join(repo.show(f"changes/{slug}/{n}") or "" for n in CHANGE_DOCS))
+    errs: list[str] = []
+    for c in conflicts if isinstance(conflicts, list) else [None]:
+        if not (isinstance(c, dict) and all(str(c.get(k) or "").strip() for k in FIELDS)):
+            errs.append(f"conflict {str(c)[:60]} needs a non-empty {', '.join(FIELDS)}")
+            continue
+        if c["task"] not in known | {WHOLE_CHANGE}:
+            errs.append(f'conflict task {c["task"]} is not a task of the plan or "{WHOLE_CHANGE}"')
+        path = str(c["source"]).split("#", 1)[0]
+        text = repo.show(path) if path and not path.startswith("/") and ".." not in path else None
+        if text is None or _flat(str(c["rule"])) not in _flat(text):
+            errs.append(f'conflict rule "{str(c["rule"])[:60]}" is not quoted from {path}')
+        if _flat(str(c["plan"])) not in docs:
+            errs.append(f'conflict plan text "{str(c["plan"])[:60]}" is not in the change\'s '
+                        f"{', '.join(CHANGE_DOCS)}")  # fmt: skip
+    return errs
+
+
+def conflict_line(c: dict[str, Any]) -> str:
+    """The open item, and the release PR line."""
+    return (f'plan contradicts repo rule: "{c["rule"]}" ({c["source"]}) vs plan "{c["plan"]}" '
+            f"[{c['task']}]: {c['why']}")  # fmt: skip
 
 
 def merge(milestones: list[dict[str, Any]], assigned: Any) -> list[dict[str, Any]]:

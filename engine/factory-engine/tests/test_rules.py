@@ -123,3 +123,69 @@ def test_the_step_is_wired_with_two_iterations_a_prepare_skip_and_an_opus_defaul
     assert DEFAULT_ROLES["rules-planner"].model == "opus"
     ctx = RunContext(repo=Path("/r"), run_id="r1")
     assert ctx.role("rules-planner").model == "opus" and ctx.role("builder").model is None
+
+
+# ---- conflicts: a rule the approved plan contradicts is reported, never dropped ----
+
+PLAN_TEXT = (
+    "# Design\n\nM1 T1 declares every dependency; M2 adds none, because T3 owns no manifest.\n"
+)
+PLAN_QUOTE = "M2 adds none, because T3 owns no manifest."
+CONFLICT = {"task": "M1/T1", "source": "docs/stack.md", "rule": "Use pnpm only.",
+            "plan": PLAN_QUOTE, "why": "no task owns the agent files"}  # fmt: skip
+
+
+def conflict_repo(tmp: Path) -> str:
+    (tmp / "changes/hello").mkdir(parents=True)
+    (tmp / "changes/hello/design.md").write_text(PLAN_TEXT)
+    return repo(tmp)
+
+
+def conflict_doc(sha: str, *conflicts: dict[str, Any]) -> Any:
+    d = doc(
+        sha, ms(T1), {"tasks": [{"task": "M1/T1", "rules": [RULE]}], "conflicts": list(conflicts)}
+    )
+    d["inputs"]["legacy"]["slug"] = "hello"
+    return d
+
+
+def test_a_conflict_with_both_quotes_real_is_ready_and_becomes_an_open_item(tmp_path: Path) -> None:
+    sha = conflict_repo(tmp_path)
+    res = rules.evaluate(conflict_doc(sha, CONFLICT), kit(tmp_path))
+    assert res["outcome"] == "ready" and "retry" not in res
+    assert [i["reason"] for i in res["items"]] == [
+        'plan contradicts repo rule: "Use pnpm only." (docs/stack.md) vs plan '
+        f'"{PLAN_QUOTE}" [M1/T1]: no task owns the agent files'
+    ]
+
+
+def test_an_invented_plan_quote_or_rule_quote_is_refused_with_a_retry(tmp_path: Path) -> None:
+    sha = conflict_repo(tmp_path)
+    for bad, why in (({**CONFLICT, "plan": "M2 adds a manifest."}, "plan text"),
+                     ({**CONFLICT, "rule": "Use bun only."}, "conflict rule"),
+                     ({**CONFLICT, "task": "M9/T9"}, "not a task"),
+                     ({**CONFLICT, "why": ""}, "needs a non-empty")):  # fmt: skip
+        res = rules.evaluate(conflict_doc(sha, bad), kit(tmp_path))
+        assert res["outcome"] == "refused" and res["retry"] is True and why in res["log"]
+
+
+def test_no_conflicts_gives_no_items(tmp_path: Path) -> None:
+    sha = conflict_repo(tmp_path)
+    assert rules.evaluate(conflict_doc(sha), kit(tmp_path))["items"] == []
+
+
+def test_run_flow_hands_the_conflicts_on_to_the_release_plan() -> None:
+    from factory_engine.stepkit import native
+
+    seen: dict[str, Any] = {}
+
+    def sub(flow: str, plan: dict[str, Any], *a: Any) -> Any:
+        seen[flow] = plan
+        return type("R", (), {"status": "done", "reason": "", "items": []})()
+
+    env = native.NativeEnv.__new__(native.NativeEnv)
+    env.subflow, env.plan = sub, {"milestones": []}  # type: ignore[assignment]
+    native.release_checkout = lambda *a, **k: Path("/w")  # type: ignore[assignment]
+    call = type("C", (), {"inputs": {"flow": "release", "rules": {"conflicts": [CONFLICT]}}})()
+    native.run_flow(call, env)  # type: ignore[arg-type]
+    assert seen["release"]["ruleConflicts"] == [CONFLICT]

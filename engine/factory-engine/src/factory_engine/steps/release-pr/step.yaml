@@ -5,6 +5,7 @@ inputs:
   shipping: { required: true }
   milestones: { required: true }
   requirements: { required: true }
+  conflicts: { required: false }  # rule conflicts the rules step reported: listed in the PR body
   milestone: { required: false }
   scope: { required: false }
 outcomes: [handoff, held, waiting, ci-red, stale, refused]

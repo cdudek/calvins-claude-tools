@@ -1122,3 +1122,18 @@ def test_premise_verdict_is_computed_in_code_and_needs_evidence() -> None:
     no_proof = premise_eval({"output": {"verdict": "false-premise", "evidence": []}}, k)
     assert no_proof["outcome"] == "holds" and "without evidence" in no_proof["log"]
     assert premise_eval({"output": {"verdict": "unclear"}}, k)["outcome"] == "holds"
+
+
+def test_release_pr_body_lists_the_rule_conflicts() -> None:
+    conflict = {"task": "M1/T1", "source": "docs/stack.md", "rule": "Use pnpm only.",
+                "plan": "T3 owns no manifest", "why": "no task owns the agent files"}  # fmt: skip
+    sh = FakeShell({"git rev-parse": (0, SHA), "gh pr": (0, "https://example.test/o/r/pull/7")})
+    sh.replies["gh pr list"] = (1, "")
+    leg = FakeLegacy({"release-merge": LegacyResult(0, "HANDOFF http://x/pull/7")},
+                     recs=full_release_ledger(), holdout="d1")  # fmt: skip
+    publish.release_pr_run(release_doc(conflicts=[conflict]), kit(leg, sh))
+    create = next(c for c in sh.calls if c[:3] == ["gh", "pr", "create"])
+    body = create[create.index("--body") + 1]
+    assert "## Plan contradicts repo rules" in body
+    assert '- plan contradicts repo rule: "Use pnpm only." (docs/stack.md) vs plan ' in body
+    assert publish.pr_body("x", []) == "Release candidate of x."

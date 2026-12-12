@@ -10,7 +10,9 @@ Input: `tasks`, the code tasks that have no rules yet (each with its `task` id l
 3. Quote each rule in **its own words, copied exactly** from the document (one sentence or one list item, no paraphrase, no summary). Give the `source` as the repo path, with `#anchor` of the nearest heading when there is one.
 4. A task to which no documented rule applies gets the string `none: <the reason, in one sentence>`.
 
-The engine checks every `source` exists at the approved commit and that every `rule` appears in it word for word. A quote that is not in the source, or a task you leave out, is refused and you are asked again.
+5. The approved plan and design are the owner's and you never override them. A rule that applies to a task's files or to the change but **contradicts the approved plan or design**, or that needs a file no task owns, is never dropped: list it under `conflicts` with the `task` (or `"change"`), the `source` and `rule` (quoted from the source), the `plan` text it contradicts (quoted exactly from `changes/<slug>/plan.md`, `design.md` or `delta.md`) and `why`. Assign the rules that do not conflict as usual.
+
+The engine checks every `source` exists at the approved commit and that every `rule` appears in it word for word. Every `conflicts` quote is checked the same way, the `plan` text against the change folder. A quote that is not in the source, or a task you leave out, is refused and you are asked again.
 
 ## Typed answer
-Finish with `<result>{"tasks": [{"task": "M1/T1", "rules": [{"source": "<repo path>#<anchor>", "rule": "<the rule, quoted>"}]}, {"task": "M1/T2", "rules": "none: <reason>"}]}</result>`. Answer for every task in the input.
+Finish with `<result>{"tasks": [{"task": "M1/T1", "rules": [{"source": "<repo path>#<anchor>", "rule": "<the rule, quoted>"}]}, {"task": "M1/T2", "rules": "none: <reason>"}]}</result>`. Add `"conflicts": [{"task": "M1/T1", "source": "<repo path>", "rule": "<quoted>", "plan": "<quoted plan text>", "why": "<one sentence>"}]` only when there are any. Answer for every task in the input.

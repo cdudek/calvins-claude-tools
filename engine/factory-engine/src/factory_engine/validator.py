@@ -40,6 +40,7 @@ DEFAULT_PLAN_SCHEMA: dict[str, str] = {
     "gapRounds": "int",
     "setup": "str",
     "baseMoved": "bool",
+    "ruleConflicts": "list",
     "milestone.risky": "bool",
     "milestone.guards": "bool",
     "milestone.ui": "bool",
