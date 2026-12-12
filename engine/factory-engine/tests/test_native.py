@@ -705,12 +705,19 @@ def _moved(tmp: Path, *files: str) -> bool:
     return native.base_moved(e, {"base": "main"}, fork)
 
 
-def test_a_base_that_moved_only_the_plan_and_specs_does_not_run_the_premise_check(
+def test_a_base_that_moved_only_the_runs_own_evidence_does_not_run_the_premise_check(
     tmp_path: Path,
 ) -> None:
-    assert (
-        _moved(tmp_path, "changes/x/plan.md", "changes/x/evidence/M1/v.md", "specs/s.md") is False
-    )
+    assert _moved(tmp_path, "changes/x/evidence/M1/v.md", "changes/x/notes.md") is False
+
+
+def test_a_base_that_moved_specs_a_delta_or_the_plan_still_runs_the_premise_check(
+    tmp_path: Path,
+) -> None:
+    assert _moved(tmp_path / "a", "specs/s.md") is True  # a spec can be a runtime contract
+    assert _moved(tmp_path / "b", "changes/x/delta.md") is True
+    assert _moved(tmp_path / "c", "changes/x/plan.md") is True  # no readable same plan block
+    assert _moved(tmp_path / "d", "changes/x/evidence/v.md", "specs/s.md") is True
 
 
 def test_a_base_that_moved_code_or_another_changes_folder_still_does(tmp_path: Path) -> None:

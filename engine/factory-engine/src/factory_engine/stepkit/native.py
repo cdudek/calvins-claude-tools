@@ -29,7 +29,7 @@ from factory_engine.scrub import scrubbed
 from factory_engine.stepkit import standards
 from factory_engine.stepkit.kit import Shell
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
-from factory_engine.stepkit.simple import changed_paths, only_inside
+from factory_engine.stepkit.simple import only_evidence
 
 PARALLEL = 3  # builder visits at a time
 MAX_ROUNDS = 20
@@ -552,11 +552,14 @@ def base_moved(env: NativeEnv, ship: dict[str, Any], approved: str) -> bool:
     fork = git(["git", "merge-base", base, approved or "HEAD"], repo)
     if not (tip[0] == 0 and fork[0] == 0 and tip[1].strip() != fork[1].strip()):
         return False
-    # a base that only moved this run's own change folder and specs/ (the plan, evidence) gives the
-    # premise check nothing to re-read: the same path rule as the release `same-code` sync
-    slug = str(dict(env.plan.get("legacy") or {}).get("slug") or "")
-    paths = changed_paths(env.shell, repo, fork[1].strip(), tip[1].strip())
-    return not (slug and paths is not None and only_inside(paths, f"changes/{slug}/", "specs/"))
+    # the same rule as the release `same-code` sync: the base moved only this run's own evidence (its
+    # change folder, never its delta.md, its plan.md only with the same plan block) gives the
+    # premise check nothing to re-read. Specs, code, a delta or a plan change still run it.
+    info = dict(env.plan.get("legacy") or {})
+    slug = str(info.get("slug") or "")
+    plan = str(info.get("planPath") or f"changes/{slug}/plan.md")
+    own = f"changes/{slug}/"
+    return not (slug and only_evidence(env.shell, repo, fork[1].strip(), own, plan, tip[1].strip()))
 
 
 def release_checkout(env: NativeEnv, call: StepCall, slug: str, last: str, ref: str) -> Path:

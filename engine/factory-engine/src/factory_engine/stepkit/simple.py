@@ -154,7 +154,7 @@ def sync_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         after = (kit.legacy.code_sha("HEAD", kit.cwd), kit.legacy.holdout_digest())
         # code_sha leaves out specs/, .factory/ and every change folder, yet a spec can be a
         # runtime contract and factory.yaml holds the checks: only this run's own folder is safe
-        mine = bool(own and pre) and only_evidence(kit, pre, own, plan)
+        mine = bool(own and pre) and only_evidence(kit.shell, kit.cwd, pre, own, plan)
         if before[0] and after == before and mine:  # no holdouts is a None digest on both sides
             return result(output={"status": "same-code"}, log=f"{log}; only {own} came in")
         return result(output={"status": "merged"}, log=log)
@@ -202,16 +202,18 @@ def only_inside(paths: list[str], *folders: str) -> bool:
     return all(p.startswith(folders) for p in paths)
 
 
-def only_evidence(kit: Kit, pre: str, own: str, plan: str) -> bool:
-    """Every path a merge brought in (`pre`..HEAD) lies in the run's own folder `own` and is no
+def only_evidence(
+    shell: Shell, cwd: Path, pre: str, own: str, plan: str, post: str = "HEAD"
+) -> bool:
+    """Every path a merge brought in (`pre`..`post`) lies in the run's own folder `own` and is no
     requirement input: not its delta.md, and plan.md only with the same json block. A failed
     diff, or a plan block that cannot be read or parsed on either side, proves nothing: False."""
-    paths = changed_paths(kit.shell, kit.cwd, pre, "HEAD")
+    paths = changed_paths(shell, cwd, pre, post)
     if paths is None or not only_inside(paths, own) or f"{own}delta.md" in paths:
         return False
 
     def block(rev: str) -> Any:
-        rc, text = kit.shell.run(["git", "show", f"{rev}:{plan}"], kit.cwd)
+        rc, text = shell.run(["git", "show", f"{rev}:{plan}"], cwd)
         m = _BLOCK.search(text) if rc == 0 else None
         try:
             return json.loads(m.group(1)) if m else None
@@ -221,7 +223,7 @@ def only_evidence(kit: Kit, pre: str, own: str, plan: str) -> bool:
     if plan not in paths:
         return True
     old = block(pre)
-    return old is not None and old == block("HEAD")
+    return old is not None and old == block(post)
 
 
 def sync_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
