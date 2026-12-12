@@ -408,23 +408,29 @@ def add_parsers(sub: Any) -> None:
     i.add_argument("--tracker", choices=sorted(_TRACKER_BLOCKS), default="linear")
 
 
-def dispatch(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
-    repo = Path(args.repo).resolve()
-    if args.cmd == "init":
-        return init(repo, args.tracker)
+def open_tracker(repo: Path) -> Tracker | None:
+    """The tracker `.factory/factory.yaml` names, or None after printing the one-line fix."""
     cfg = load_tracker_config(repo)
     if cfg.type == "linear" and cfg.team in (None, _PLACEHOLDER_TEAM):
         print(f"factory go: {_TEAM_FIX} (`factory init` writes the file)", file=sys.stderr)
-        return 2
+        return None
     try:
-        tracker = create_tracker(cfg, repo)
+        return create_tracker(cfg, repo)
     except ConfigError as e:
         print(
             f"factory go: {e} (run `factory init` to write .factory/factory.yaml)", file=sys.stderr
         )
-        return 2
     except TrackerError as e:  # MissingKeyError carries the one-line fix
         print(f"factory go: {e}", file=sys.stderr)
+    return None
+
+
+def dispatch(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
+    repo = Path(args.repo).resolve()
+    if args.cmd == "init":
+        return init(repo, args.tracker)
+    tracker = open_tracker(repo)
+    if tracker is None:
         return 2
     return go(
         repo,

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import yaml
 
-from factory_engine import cli_go, cli_owner
+from factory_engine import cli_go, cli_owner, cli_plan
 from factory_engine.config import load_roles, stations_off
 from factory_engine.context import RunContext
 from factory_engine.events import EventLog
@@ -105,6 +105,7 @@ def main(argv: list[str] | None = None) -> int:
     i.add_argument("--propose", type=int, default=0, metavar="N", help="draft a fix for the top N")
     cli_owner.register(sub)
     cli_go.add_parsers(sub)
+    cli_plan.add_parsers(sub)
     args = ap.parse_args(argv)
 
     try:
@@ -126,6 +127,8 @@ def main(argv: list[str] | None = None) -> int:
         defs = _defs(args.steps)
         if args.cmd in cli_go.COMMANDS:
             return cli_go.dispatch(args, defs)
+        if args.cmd in cli_plan.COMMANDS:
+            return cli_plan.dispatch(args, defs)
         if args.cmd == "validate":
             bad = False
             for ref in args.flows:
