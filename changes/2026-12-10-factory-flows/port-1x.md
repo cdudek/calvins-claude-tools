@@ -184,9 +184,9 @@ Each batch is one PR, a vertical cut: the engine runs end to end after it, `loop
 - [ ] Eval: fresh run; final-verify and the release gate pass; `.factory/__pycache__` no longer appears (defect 49).
 
 ### P5 (M): update, integrate, release-merge native
-- [ ] `E/tasks.py::update`, `::integrate` (compare-and-swap on the integration ref); `stepkit/publish.py` writes `merged`/`handoff` itself and drops the `HANDOFF` regex (`:135-150`), so defect 55 cannot recur; the release PR comes from the integration branch (defect 39) and `release-pr` stays idempotent (defect 64, listed as "Later" in `sous-port.md`; do it here if small).
-- [ ] After this batch nothing calls `Legacy.run`.
-- [ ] Tests: `test_publish.py` from `S/test_task_step.py` integrate cases; `test_parity.py` keeps passing against the still-present 1.x.
+- [x] (native in `E/integrate.py`, not tasks.py, to keep P3 apart; release-merge too, in `stepkit/publish.py`) `::update`, `::integrate` (compare-and-swap on the integration ref); `stepkit/publish.py` writes `merged`/`handoff` itself and drops the `HANDOFF` regex (`:135-150`), so defect 55 cannot recur; the release PR comes from the integration branch (defect 39) and `release-pr` stays idempotent (defect 64, listed as "Later" in `sous-port.md`; do it here if small).
+- [x] After P5 the engine does not call task-step.py for update, integrate or release-merge. Still on `Legacy.run`: `target` in `refresh_run` (P3), plus the P3/P4 commands.
+- [x] Tests: `test_publish.py` from `S/test_task_step.py` integrate cases; `test_parity.py` keeps passing against the still-present 1.x.
 - [ ] Eval: fresh run reaches `done` with a handoff PR, probe 14/14, blueprint passed == applicable.
 
 ### P6 (M): run entry, `legacy` -> `change`, `factory adopt`

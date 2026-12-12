@@ -115,7 +115,11 @@ def test_go_writes_the_tracker_once_and_records_it(repo: Path, defs) -> None:  #
     assert rec.plan["legacy"]["approved"] == git(repo, "rev-parse", "HEAD")
     assert rec.plan["milestones"][0]["ui"] is True and rec.plan["milestones"][1]["ui"] is False
     assert rec.plan["shipping"] == {"base": "main"}
-    assert (rec.plan["securityRounds"], rec.plan["securityVisits"], rec.plan["gapRounds"]) == (2, 3, 3)
+    assert (rec.plan["securityRounds"], rec.plan["securityVisits"], rec.plan["gapRounds"]) == (
+        2,
+        3,
+        3,
+    )
     assert set(rec.frozen["flows"]) == {"change", "milestone", "release"}
     assert rec.frozen["flow"] == rec.frozen["flows"]["change"]
     assert all(len(d) == 64 for d in rec.frozen["flows"].values())

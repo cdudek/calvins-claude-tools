@@ -549,20 +549,6 @@ def test_integrate_refuses_each_missing_receipt() -> None:
         assert "integrate" not in leg.cmds()  # whatever the flow says, nothing ran
 
 
-def test_integrate_goes_ahead_with_every_receipt_and_reports_a_moved_tip() -> None:
-    risky = {**M1, "risky": True}
-    sec = {"t": "verify", "req": "security", "codeSha": "c0de", "result": "PASS"}
-    leg = FakeLegacy(recs=[*full_ledger(), sec], holdout="d1")
-    assert publish.integrate_run(doc(milestone=risky), kit(leg))["output"]["status"] == "merged"
-    moved = LegacyResult(
-        1, "INTEGRATE FAIL the local integration tip moved to abc since M1 was cut"
-    )
-    leg = FakeLegacy({"integrate": moved}, recs=full_ledger(), holdout="d1")
-    out = publish.integrate_run(doc(), kit(leg))["output"]
-    assert out["status"] == "moved"
-    assert publish.integrate_eval({"output": out}, kit(leg)) == {"outcome": "moved", "log": ""}
-
-
 def test_a_requirement_whose_work_was_dropped_is_excused() -> None:
     recs = [r for r in full_ledger() if r.get("req") != "req-2"]
     recs = [x for x in recs if x.get("T") != "T2"] + [{"t": "dropped", "M": "M1", "T": "T2"}]
@@ -607,81 +593,6 @@ def full_release_ledger() -> list[dict[str, Any]]:
     return [*full_ledger(), {"t": "merged", "kind": "milestone", "M": "M1"}]
 
 
-def test_release_pr_pushes_opens_the_pr_and_hands_off() -> None:
-    sh = FakeShell(
-        {
-            "git rev-parse": (0, SHA),
-            "gh pr": (1, "no pull requests found"),
-        }
-    )
-    leg = FakeLegacy({"release-merge": LegacyResult(0, "RELEASE OK\nHANDOFF http://x/pull/7")},
-                     recs=full_release_ledger(), holdout="d1")  # fmt: skip
-    sh.replies["gh pr"] = (0, "https://example.test/o/r/pull/7")
-    out = publish.release_pr_run(release_doc(), kit(leg, sh))
-    assert out["output"]["status"] == "handoff"
-    assert any(c[:2] == ["git", "push"] for c in sh.calls)
-    pushed = next(c for c in sh.calls if c[:2] == ["git", "push"])
-    # the integration branch's name: 1.x release-merge refuses a PR from any other branch
-    assert pushed[3] == "refs/factory/x/integration:refs/heads/integ"
-
-
-def test_a_release_ok_handoff_line_is_the_end_state_and_a_refusal_is_not() -> None:
-    sh = FakeShell({"git rev-parse": (0, SHA), "gh pr": (0, "7")})
-    line = f"RELEASE OK HANDOFF https://x/pull/7 (the owner merges it; verified head {SHA})"
-    leg = FakeLegacy(
-        {"release-merge": LegacyResult(0, line)}, recs=full_release_ledger(), holdout="d1"
-    )
-    out = publish.release_pr_run(release_doc(), kit(leg, sh))["output"]
-    assert out["status"] == "handoff" and out["url"] == "https://x/pull/7"
-    assert out["verifiedHead"] == SHA
-    nope = FakeLegacy({"release-merge": LegacyResult(1, "RELEASE FAIL the PR is not mergeable")},
-                      recs=full_release_ledger(), holdout="d1")  # fmt: skip
-    assert publish.release_pr_run(release_doc(), kit(nope, sh))["output"]["status"] == "refused"
-
-
-def test_release_pr_reuses_the_open_pr_whatever_gh_prints_after_it() -> None:  # defect 64
-    hint = "77\nhint: if you need to wait for this pull request ... use gh event listen\n"
-
-    class Sh(FakeShell):
-        def run(self, argv: list[str], cwd: Any = None) -> tuple[int, str]:
-            self.calls.append(argv)
-            if argv[:3] == ["gh", "pr", "list"]:
-                return self.replies.get("list", (0, hint))
-            if argv[:3] == ["gh", "pr", "create"]:
-                return self.replies.get("create", (1, "unexpected create"))
-            return 0, SHA
-
-    def go(sh: Sh) -> dict[str, Any]:
-        leg = FakeLegacy({"release-merge": LegacyResult(0, "HANDOFF http://x/pull/77")},
-                         recs=full_release_ledger(), holdout="d1")  # fmt: skip
-        return publish.release_pr_run(release_doc(), kit(leg, sh))["output"]
-
-    sh = Sh()
-    out = go(sh)
-    assert out["status"] == "handoff" and out["pr"] == "77"
-    assert not [c for c in sh.calls if c[:3] == ["gh", "pr", "create"]]
-    listed = next(c for c in sh.calls if c[:3] == ["gh", "pr", "list"])
-    assert listed[listed.index("--state") + 1] == "open" and "integ" in listed
-    exists = "a pull request for branch \"integ\" into branch \"main\" already exists:\n" \
-             "https://github.com/o/r/pull/78\n"  # fmt: skip
-    raced = Sh({"list": (0, ""), "create": (1, exists)})
-    assert go(raced)["pr"] == "78"
-
-
-def test_release_pr_waits_on_pending_ci_with_a_job() -> None:
-    sh = FakeShell({"git rev-parse": (0, SHA), "gh pr": (0, "12")})
-    leg = FakeLegacy({"release-merge": LegacyResult(1, "RELEASE FAIL 2 check(s) still pending")},
-                     recs=full_release_ledger(), holdout="d1")  # fmt: skip
-    out = publish.release_pr_run(release_doc(), kit(leg, sh))
-    assert out["output"]["status"] == "waiting" and out["pending"]["id"] == "ci-12"
-    red = FakeLegacy({"release-merge": LegacyResult(1, "RELEASE FAIL required check lint failing")},
-                     recs=full_release_ledger(), holdout="d1")  # fmt: skip
-    assert publish.release_pr_run(release_doc(), kit(red, sh))["output"]["status"] == "ci-red"
-    fresh = FakeLegacy({"release-merge": LegacyResult(1, "RELEASE FAIL GitHub reports PR 12 as UNKNOWN (0 of 30 min)\nNEXT: RETRY ci-wait wait a minute")},
-                       recs=full_release_ledger(), holdout="d1")  # fmt: skip
-    assert publish.release_pr_run(release_doc(), kit(fresh, sh))["output"]["status"] == "waiting"
-
-
 # ---- the small steps ----
 
 
@@ -700,15 +611,6 @@ def test_ship_policy_routes_before_any_push(ship: dict[str, Any], ms: str, route
     ins = {"shipping": ship, "milestones": [{"id": "M1"}, {"id": "M2"}]}
     out = simple.ship_policy_run(doc(milestone={"id": ms}, **ins), kit(FakeLegacy()))
     assert simple.ship_policy_eval(doc(out["output"]), kit(FakeLegacy()))["outcome"] == route
-
-
-def test_refresh_is_update_then_target_and_a_conflict_is_an_outcome() -> None:
-    leg = FakeLegacy()
-    out = simple.refresh_run(doc(), kit(leg))["output"]
-    assert out["status"] == "clean" and leg.cmds() == ["update", "target"]
-    bad = FakeLegacy({"update": LegacyResult(1, "UPDATE FAIL conflicts")})
-    out = simple.refresh_run(doc(), kit(bad))["output"]
-    assert out["status"] == "conflict" and bad.cmds() == ["update"]
 
 
 def test_refresh_reports_a_merge_left_in_progress_as_a_conflict() -> None:
@@ -1017,16 +919,6 @@ def test_union_drops_a_diff3_base_section() -> None:
     assert simple.union_progress(text) == "a\nb\nc\nd\ne\n"
 
 
-def test_release_pr_reports_a_pr_that_conflicts_with_base_as_stale() -> None:
-    sh = FakeShell({"git rev-parse": (0, SHA), "gh pr": (0, "77")})
-    line = "RELEASE FAIL PR 77 conflicts with main\nNEXT: RETRY conflict (retry 1 of 1)"
-    leg = FakeLegacy({"release-merge": LegacyResult(1, line)}, recs=full_release_ledger(),
-                     holdout="d1")  # fmt: skip
-    out = publish.release_pr_run(release_doc(), kit(leg, sh))
-    assert out["output"]["status"] == "stale" and "pending" not in out
-    assert publish.release_pr_eval(out, kit(leg, sh))["outcome"] == "stale"
-
-
 def test_architecture_eval_names_stale_sections_and_missing_decisions(tmp_path: Path) -> None:
     k = kit(FakeLegacy(), tmp=tmp_path)
     ok = doc({"stale": [], "missing": [], "report": "current"})
@@ -1054,35 +946,6 @@ def test_evidence_is_written_where_1x_reads_it_and_never_dirties_the_tree(tmp_pa
     assert status == ""
     exclude = (tmp_path / ".git/info/exclude").read_text()
     assert exclude.count("changes/*/evidence/") == 1
-
-
-def test_release_pr_publishes_the_verified_candidate_not_a_stale_integration_ref() -> None:
-    new, old = "b" * 40, "a" * 40
-
-    class Sh(FakeShell):
-        def run(self, argv: list[str], cwd: Any = None) -> tuple[int, str]:
-            self.calls.append(argv)
-            if argv[:2] == ["git", "rev-parse"]:
-                return 0, new if argv[2] == "HEAD" else old
-            if argv[:2] == ["git", "merge-base"]:
-                return self.replies.get("ancestor", (0, ""))
-            return self.replies.get(" ".join(argv[:2]), (0, "7"))
-
-    def go(sh: Sh) -> dict[str, Any]:
-        leg = FakeLegacy({"release-merge": LegacyResult(0, "HANDOFF http://x/pull/7")},
-                         recs=full_release_ledger(), holdout="d1")  # fmt: skip
-        return publish.release_pr_run(release_doc(), kit(leg, sh))["output"]
-
-    sh = Sh()
-    assert go(sh)["status"] == "handoff"
-    assert ["git", "update-ref", "refs/factory/x/integration", new, old] in sh.calls
-    assert sh.calls.index(["git", "update-ref", "refs/factory/x/integration", new, old]) < next(
-        i for i, c in enumerate(sh.calls) if c[:2] == ["git", "push"]
-    )
-    diverged = Sh({"ancestor": (1, "")})
-    out = go(diverged)
-    assert out["status"] == "refused" and "not the verified candidate" in out["why"]
-    assert not [c for c in diverged.calls if c[:2] == ["git", "push"]]
 
 
 def test_a_refused_fix_is_never_done() -> None:

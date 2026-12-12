@@ -1,17 +1,21 @@
 """integrate and release-pr: the two steps that publish work.
 
 Both check the mandatory receipts themselves, before anything moves, whatever the flow says
-(A1-8). integrate is the 1.x compare-and-swap on the local integration ref: a tip that moved is
+(A1-8). integrate is the compare-and-swap on the local integration ref
+(`factory_engine.integrate`): a tip that moved is
 the outcome `moved` (A1-4), which the flow answers with refresh-from-tip, not a retry.
 release-pr checks `hold` and `spend` before the first push (A1-3), then pushes, opens the PR and
-hands it to the 1.x `release-merge`, which follows the checks and records the owner handoff.
+follows the PR's checks itself and records the owner handoff (`handoff`) or the merge (`merged`)
+in the ledger. Nothing here calls the 1.x scripts.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
+from factory_engine import integrate
 from factory_engine.stepkit import receipts, rules
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
 from factory_engine.stepkit.simple import status_eval
@@ -25,11 +29,11 @@ def integrate_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     missing = receipts.milestone_missing(kit.legacy.records(), m, code, kit.legacy.holdout_digest())
     if missing:
         return result(output={"status": "refused", "missing": missing}, log="; ".join(missing))
-    r = kit.legacy.run("integrate", milestone=m["id"], cwd=kit.cwd)
-    if r.code == 0:
-        return result(output={"status": "merged"}, log=r.tail(3))
-    moved = "integration tip moved" in r.text
-    return result(output={"status": "moved" if moved else "refused", "code": r.code}, log=r.tail(8))
+    ins = inputs(doc)
+    status, log = integrate.integrate(
+        kit, m["id"], dict(ins.get("shipping") or {}), dict(ins["legacy"])["slug"]
+    )
+    return result(output={"status": status}, log=log)
 
 
 def integrate_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
@@ -41,10 +45,11 @@ def integrate_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 CI_WAIT = 1800.0  # 1.x waits 30 minutes for a pending check, then opens an item
 POLL = 240.0
 
-
-HANDOFF = re.compile(
-    r"^(?:RELEASE OK )?HANDOFF (?P<url>\S+)(?:.*verified head (?P<head>[0-9a-f]{7,40}))?"
+PR_FIELDS = (
+    "number,url,state,headRefOid,headRefName,baseRefName,baseRefOid,mergeStateStatus,"
+    "mergeCommit,isDraft"
 )
+MERGEABLE = ("CLEAN", "HAS_HOOKS", "UNSTABLE")  # GitHub's merge states a PR may be handed off in
 
 
 def pr_body(slug: str, conflicts: Any, off: Any = None) -> str:
@@ -144,33 +149,149 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                 output={"status": "refused", "why": "gh pr create failed"}, log=made[-600:]
             )
         number = found.group(1)
-    r = kit.legacy.run(
-        "release-merge", "--pr", number, *(["--M", only["id"]] if only else []), cwd=kit.cwd
-    )
-    low = r.text.lower()
-    # `RELEASE OK HANDOFF <pr url> (the owner merges it; verified head <sha>)`: with merge: owner
-    # that is the intended end state, so the step reports it as one and the flow ends `done`.
-    hand = next((m for ln in r.lines if (m := HANDOFF.search(ln))), None)
-    if hand:
+    return release_merge(kit, number, branch, base, src_head, leg["slug"], only, ins)
+
+
+def _json(text: str) -> Any:
+    """The JSON value at the start of gh's output (the shell appends stderr after stdout)."""
+    try:
+        return json.JSONDecoder().raw_decode(text.lstrip())[0]
+    except ValueError:
+        return None
+
+
+def release_merge(
+    kit: Kit,
+    number: str,
+    branch: str,
+    base: str,
+    candidate: str,
+    slug: str,
+    only: dict[str, Any] | None,
+    ins: dict[str, Any],
+) -> dict[str, Any]:
+    """Follow the PR to its end state and record it; never merge it. The PR must be the open one
+    from `branch` into `base` at exactly the local candidate (the head the receipts bind to):
+    mergeable, not a draft, every required check green. Then the owner hands off (`handoff`
+    record); a PR the owner already merged is a `merged` record. Both end the run as `handoff`."""
+    rc, out = kit.shell.run(["gh", "pr", "view", number, "--json", PR_FIELDS], kit.cwd)
+    info = _json(out) if rc == 0 else None
+    if not isinstance(info, dict):
+        return result(
+            output={"status": "refused", "pr": number, "why": "gh pr view failed"}, log=out[-600:]
+        )
+
+    def refused(why: str) -> dict[str, Any]:
+        return result(output={"status": "refused", "pr": number, "why": why}, log=why)
+
+    head, url = str(info.get("headRefOid", "")), str(info.get("url", ""))
+    final = only is None
+    code = kit.legacy.code_sha(head, kit.cwd) or ""
+    if info.get("state") == "MERGED":  # the owner was faster: record the merge, that is the end
+        sha = (info.get("mergeCommit") or {}).get("oid")
+        if info.get("baseRefName") != base or not sha:
+            return refused(f"PR {number} merged into {info.get('baseRefName')}, not {base}")
+        if head != candidate:
+            return refused(f"PR {number} merged head {head[:7]}, not the candidate {candidate[:7]}")
+        kit.legacy.add(
+            {
+                "t": "merged",
+                "kind": "release" if final else "pr",
+                "M": (only or {}).get("id"),
+                "pr": number,
+                "headSha": head,
+                "codeSha": code,
+                "mergeSha": sha,
+                "base": base,
+            }
+        )
         return result(
             output={
                 "status": "handoff",
                 "pr": number,
-                "url": hand["url"],
-                "verifiedHead": hand["head"] or "",
+                "url": url,
+                "verifiedHead": head,
+                "merged": True,
             },
-            log=r.tail(3),
+            log=f"PR {number} is already merged as {sha}",
         )
-    # base moved after the sync (1.x says `RETRY conflict`, which is no CI wait): sync again
-    if "conflicts with" in low:
-        return result(output={"status": "stale", "pr": number}, log=r.tail(5))
-    # pending checks, or GitHub still computing mergeability right after the PR opened
-    if "pending" in low or "next: retry" in low or " unknown " in f" {low} ":
-        job = {"id": f"ci-{number}", "deadline": kit.now() + CI_WAIT}
-        return result(output={"status": "waiting", "pr": number}, log=r.tail(5), pending=job)
-    if "failing" in low or "failed" in low or "red" in low.split():
-        return result(output={"status": "ci-red", "pr": number}, log=r.tail(8))
-    return result(output={"status": "refused", "pr": number, "code": r.code}, log=r.tail(8))
+    if info.get("state") != "OPEN":
+        return refused(f"PR {number} is {info.get('state')}, not open")
+    if info.get("baseRefName") != base or info.get("headRefName") != branch:
+        return refused(
+            f"PR {number} is {info.get('headRefName')} -> {info.get('baseRefName')}, "
+            f"not {branch} -> {base}"
+        )
+    if head != candidate:  # the handoff is for the candidate this run built and verified
+        return refused(f"PR {number}'s head {head[:7]} is not the local candidate {candidate[:7]}")
+    if info.get("isDraft"):
+        return refused(f"PR {number} is a draft")
+    state = info.get("mergeStateStatus")
+    if state in ("BEHIND", "DIRTY"):  # base moved after the sync: the flow syncs and verifies again
+        if state == "BEHIND":
+            kit.shell.run(["gh", "pr", "update-branch", number, "--rebase"], kit.cwd)
+        return result(
+            output={"status": "stale", "pr": number}, log=f"PR {number} is {state} against {base}"
+        )
+    waiting = {"id": f"ci-{number}", "deadline": kit.now() + CI_WAIT}
+    rc, text = kit.shell.run(
+        ["gh", "pr", "checks", number, "--required", "--json", "name,bucket,link"], kit.cwd
+    )
+    rows = _json(text)
+    if not isinstance(rows, list):
+        if not re.search(r"no (?:required )?checks reported", text, re.I):  # unknown is never green
+            return result(
+                output={"status": "waiting", "pr": number},
+                pending=waiting,
+                log=f"the required checks of PR {number} cannot be read: {text[-300:]}",
+            )
+        rows = []
+    red = [x for x in rows if x.get("bucket") in ("fail", "cancel")]
+    wait = [x for x in rows if x.get("bucket") not in ("pass", "skipping", "fail", "cancel")]
+    if red:
+        return result(
+            output={"status": "ci-red", "pr": number},
+            log=f"required check {red[0].get('name')} is red on PR {number}",
+        )
+    if wait:
+        return result(
+            output={"status": "waiting", "pr": number},
+            pending=waiting,
+            log=f"required check {wait[0].get('name')} is pending on PR {number}",
+        )
+    if state == "BLOCKED":  # green checks but a required review or rule is outstanding: the owner's
+        return refused(f"PR {number} is blocked by a required review or rule")
+    if state not in MERGEABLE:  # UNKNOWN right after the PR opened: GitHub is still computing
+        return result(
+            output={"status": "waiting", "pr": number},
+            pending=waiting,
+            log=f"GitHub reports PR {number} as {state}",
+        )
+    base_oid = info.get("baseRefOid")
+    if not any(
+        r.get("t") == "handoff"
+        and r.get("pr") == number
+        and r.get("headSha") == head
+        and r.get("baseOid") == base_oid
+        for r in kit.legacy.records()
+    ):
+        kit.legacy.add(
+            {
+                "t": "handoff",
+                "pr": number,
+                "url": url,
+                "headSha": head,
+                "codeSha": code,
+                "base": base,
+                "baseOid": base_oid,
+                "M": (only or {}).get("id"),
+                "final": final,
+            }
+        )
+    return result(
+        output={"status": "handoff", "pr": number, "url": url, "verifiedHead": head},
+        log=f"HANDOFF {url} (the owner merges it; verified head {head})",
+    )
 
 
 def open_pr(kit: Kit, branch: str, base: str) -> str:

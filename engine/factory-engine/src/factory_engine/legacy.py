@@ -52,6 +52,8 @@ class LegacyPort(Protocol):
 
     def records(self) -> list[dict[str, Any]]: ...
 
+    def add(self, rec: dict[str, Any]) -> dict[str, Any]: ...
+
     def code_sha(self, rev: str = "HEAD", cwd: Path | None = None) -> str | None: ...
 
     def holdout_digest(self) -> str | None: ...
@@ -105,6 +107,9 @@ class Legacy:
 
     def records(self) -> list[dict[str, Any]]:
         return ledger.read(self.repo, self.slug)
+
+    def add(self, rec: dict[str, Any]) -> dict[str, Any]:
+        return ledger.add(self.repo, self.slug, rec)
 
     def code_sha(self, rev: str = "HEAD", cwd: Path | None = None) -> str | None:
         return ledger.code_sha(cwd or self.repo, rev)

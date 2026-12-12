@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from factory_engine import integrate
 from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.kit import Kit, Shell, inputs, milestone_of, result
 from factory_engine.stepkit.readiness import check_readiness
@@ -83,12 +84,14 @@ def refresh_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             output={"status": "conflict", "mergeInProgress": True},
             log="a merge is already in progress (MERGE_HEAD): finish it, never abort it",
         )
-    up = kit.legacy.run("update", milestone=ms, cwd=kit.cwd)
-    if up.code != 0:
-        return result(output={"status": "conflict", "code": up.code}, log=up.tail(15))
+    ins = inputs(doc)
+    leg = dict(ins["legacy"])
+    ok, text = integrate.update(kit, dict(ins.get("shipping") or {}), leg["slug"], leg["planPath"])
+    if not ok:
+        return result(output={"status": "conflict", "conflicted": unmerged(kit)}, log=text[-1500:])
     tg = kit.legacy.run("target", "--resume", milestone=ms, cwd=kit.cwd)
     status = "clean" if tg.code == 0 else "conflict"
-    return result(output={"status": status, "code": tg.code}, log=(up.text + tg.text)[-1500:])
+    return result(output={"status": status, "code": tg.code}, log=(text + tg.text)[-1500:])
 
 
 def refresh_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
