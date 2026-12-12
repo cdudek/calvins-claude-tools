@@ -60,6 +60,7 @@ Every Important finding carries evidence: the command, the revision and what it 
 Everything else that is true but small. Report at most five Nits, the five that matter most. Drop the rest.
 
 ### Do not report
+- Which files the diff touches. Code checks ownership at every merge, and a builder must put new tests in a new file, never in an existing test file: a new test file beside the task's files is that rule, not a breach.
 - Style that the linter or formatter owns.
 - Naming taste.
 - Speculative performance with no measurement.
