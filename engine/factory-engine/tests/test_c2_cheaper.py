@@ -17,10 +17,10 @@ def test_no_mutation_command_skips_the_hardener_with_a_reason_and_no_agent(tmp_p
     assert prep["output"]["ran"] is False and "no mutation tool" in prep["output"]["why"]
     leg = FakeLegacy()
     res = review.hardener_eval(doc(prep["output"]), kit(leg, tmp=tmp_path))
-    assert res["outcome"] == "skipped" and leg.calls[0][:2] == (
-        "hardener",
-        ("skipped", "--why", prep["output"]["why"]),
-    )  # noqa: E501
+    assert res["outcome"] == "skipped"
+    assert [(r["t"], r["result"], r["why"]) for r in leg.recs] == [
+        ("hardener", "skipped", prep["output"]["why"])
+    ]
 
 
 def test_a_configured_but_missing_tool_skips_too_and_an_installed_one_runs(tmp_path: Path) -> None:

@@ -89,6 +89,9 @@ class Scope:
     owner_ok: list[str] = field(default_factory=list)  # protected paths the owner approved
     baselines: dict[str, str] = field(default_factory=dict)  # path -> lower|higher-is-better
     target: str | None = None  # a test is new when absent here (else: status A)
+    approved: str | None = (
+        None  # a path the approval itself added, unchanged since, is not a change
+    )
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -232,7 +235,17 @@ def check(repo: Path, base: str, scope: Scope) -> Result:
             return  # reported below as an existing test change
         bad("fix", f"outside {scope.label}: {path}")
 
+    approved = set()
+    if scope.approved:
+        diff = _git(repo, "diff", "--name-only", f"{base}...{scope.approved}")
+        approved = {
+            p
+            for p in diff.stdout.splitlines()
+            if _blob(repo, "HEAD", p) == _blob(repo, scope.approved, p)
+        }
     for path, status in changed.items():
+        if path in approved:
+            continue
         if path in scope.baselines:
             _baseline(repo, mb, path, status, scope.baselines, changed, bad)
             continue
@@ -286,6 +299,10 @@ def check(repo: Path, base: str, scope: Scope) -> Result:
         if pat in sup:
             bad("fix", f"added lint suppression {pat}")
     return out
+
+
+def _blob(repo: Path, ref: str, path: str) -> str:
+    return _git(repo, "rev-parse", "--verify", "--quiet", f"{ref}:{path}").stdout.strip() or "gone"
 
 
 def _added(repo: Path, base: str, paths: list[str]) -> str:

@@ -41,6 +41,10 @@ class FakeLegacy:
     def records(self) -> list[dict[str, Any]]:
         return self.recs
 
+    def add(self, rec: dict[str, Any]) -> dict[str, Any]:
+        self.recs.append(rec)
+        return rec
+
     def code_sha(self, rev: str = "HEAD", cwd: Path | None = None) -> str | None:
         return self.code
 

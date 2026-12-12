@@ -173,20 +173,26 @@ Each batch is one PR, a vertical cut: the engine runs end to end after it, `loop
 - Note for P3-P5: `go` still records `legacy.scripts`, found by `cli_go.legacy_scripts(repo)`: `$FACTORY_LEGACY_SCRIPTS`, then `<repo>/.factory/`, then the engine checkout's own `plugins/factory/skills/run/scripts`. It is the only hook left; delete it in P6 with `Legacy`.
 
 ### P3 (L): task lifecycle and integrity native
-- [ ] `E/integrity.py` (3a), `E/tasks.py` with `target`, `runnable`, `start`, `finish`, `attempt`, `drop` (state per milestone in the git common dir as today, `task-step.py:281`); gap grants and arch grants as ledger records, `next_gap_round`/`_commit_gap_line`/`_arch_fix_line` rewritten (`native.py:372-472`) with no plan.md write; `finish` returns the refusal text (defect 33).
-- [ ] Prompts: `build-tasks/prompt.md:22`, `builder-fix/prompt.md:21` say what is refused in native terms.
-- [ ] Tests: `test_integrity.py` (4 kept rules + defect regressions), `test_tasks.py` (from `S/test_task_step.py` start/finish/attempt/drop cases only), `test_gap_rounds.py` ported whole, `test_native.py` updated.
+- [x] `E/integrity.py` (3a), `E/tasks.py` with `target`, `runnable`, `start`, `finish`, `attempt`, `drop` (state per milestone in the git common dir as today, `task-step.py:281`); gap grants and arch grants as ledger records, `next_gap_round`/`_commit_gap_line`/`_arch_fix_line` rewritten (`native.py:372-472`) with no plan.md write; `finish` returns the refusal text (defect 33).
+- [x] Prompts: `build-tasks/prompt.md:22`, `builder-fix/prompt.md:21` say what is refused in native terms.
+- [x] (`test_gap_rounds.py` of 1.x tests verify narrowing and `done`, which the engine does not have; round numbering and grants are covered in `test_tasks.py` and `test_native.py`) Tests: `test_integrity.py` (4 kept rules + defect regressions), `test_tasks.py` (from `S/test_task_step.py` start/finish/attempt/drop cases only), `test_gap_rounds.py` ported whole, `test_native.py` updated.
 - [ ] Eval: fresh run; M1/M2 build through native finish; the loop's "no lost findings" and probe checks pass. If the size forces a split, split at `integrity` (P3a, M) then `tasks` (P3b, M); P3a alone is not a vertical cut (finish calls it), so split only if the diff passes about 1,500 lines.
 
+
 ### P4 (M): gate, preflight, verify records
-- [ ] `E/gate_run.py`: launch suites candidate/base detached, checkpoints (`checkpoint` records), `--poll`, security + rule test, the gate receipt; preflight; `hardener`/`score` records appended directly in `stepkit/review.py`; `verify` records written from the findings schema in `stepkit/verify.py`, `report.to_legacy_markdown` deleted; verifier prompt loses the digest command (`verifier/prompt.md:46`) and the brief carries it.
-- [ ] Tests: `test_gate_run.py` from `S/test_speed_disk.py`, `S/test_e2e_tiers.py` (kept tiers only); environment-failure routing (defects 23, 31, 57, 58) as cases.
+- [x] `E/gate_run.py`: launch suites candidate/base detached, checkpoints (`checkpoint` records), `--poll`, security + rule test, the gate receipt; preflight; `hardener`/`score` records appended directly in `stepkit/review.py`; `verify` records written from the findings schema in `stepkit/verify.py`, `report.to_legacy_markdown` deleted; verifier prompt loses the digest command (`verifier/prompt.md:46`) and the brief carries it.
+- [x] Tests: `test_gate_run.py` from `S/test_speed_disk.py`, `S/test_e2e_tiers.py` (kept tiers only); environment-failure routing (defects 23, 31, 57, 58) as cases.
 - [ ] Eval: fresh run; final-verify and the release gate pass; `.factory/__pycache__` no longer appears (defect 49).
+- [x] Preflight is native (`stepkit/readiness.py::plan_problem`, `run_preflight`): the plan must exist at the approved commit and the commit must be reachable from HEAD, the base or `plan/<slug>`; a failing entry stops the build unless `neededBy` names only later work, which becomes a `credential` item. Test: `test_readiness.py` (plan on `plan/x`, unreachable plan, entries).
+- Done in P4 beyond the list: the security `review` record (`verify req=security` + `attempt security`) is written by `stepkit/review.py`; `verify` appends its `attempt gap` charge itself; gate-suites has a new `environment` outcome that both flows route to `park` (defects 23, 31), after one retry of the plan's `setup`.
+- Dropped from the gate on purpose: the `--round` narrow gate, `setup_current` (re-run setup when manifests changed), `clone_deps` for the baseline, the per-suite builder-attempt charge (builder-fix charges itself), the `narrow` verify report (the engine never briefs a narrowed round).
+- Seam left for P3: `gate_run.integrity` calls `Legacy.integrity` (1.x `test-integrity.sh`); `gate_run.state`/`target_ok` read the 1.x milestone state file. P3 replaces those three and nothing else in `gate_run`.
+- Eval: not run in this batch (a live run uses the installed engine, which this worktree does not install).
 
 ### P5 (M): update, integrate, release-merge native
-- [ ] `E/tasks.py::update`, `::integrate` (compare-and-swap on the integration ref); `stepkit/publish.py` writes `merged`/`handoff` itself and drops the `HANDOFF` regex (`:135-150`), so defect 55 cannot recur; the release PR comes from the integration branch (defect 39) and `release-pr` stays idempotent (defect 64, listed as "Later" in `sous-port.md`; do it here if small).
-- [ ] After this batch nothing calls `Legacy.run`.
-- [ ] Tests: `test_publish.py` from `S/test_task_step.py` integrate cases; `test_parity.py` keeps passing against the still-present 1.x.
+- [x] (native in `E/integrate.py`, not tasks.py, to keep P3 apart; release-merge too, in `stepkit/publish.py`) `::update`, `::integrate` (compare-and-swap on the integration ref); `stepkit/publish.py` writes `merged`/`handoff` itself and drops the `HANDOFF` regex (`:135-150`), so defect 55 cannot recur; the release PR comes from the integration branch (defect 39) and `release-pr` stays idempotent (defect 64, listed as "Later" in `sous-port.md`; do it here if small).
+- [x] After P5 the engine does not call task-step.py for update, integrate or release-merge. Still on `Legacy.run`: `target` in `refresh_run` (P3), plus the P3/P4 commands.
+- [x] Tests: `test_publish.py` from `S/test_task_step.py` integrate cases; `test_parity.py` keeps passing against the still-present 1.x.
 - [ ] Eval: fresh run reaches `done` with a handoff PR, probe 14/14, blueprint passed == applicable.
 
 ### P6 (M): run entry, `legacy` -> `change`, `factory adopt`

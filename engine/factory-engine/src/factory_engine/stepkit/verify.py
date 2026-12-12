@@ -2,13 +2,13 @@
 
 `prepare` builds the request from the repo: the candidate SHA, the holdout digest and every
 expected requirement id with its input hash. The agent never sees a way to change it. `evaluate`
-checks the typed report against the request (`report.check`), writes it as the file the 1.x
-`verify` command reads and records the evidence there, so `integrate` and the receipts keep
-working on the same ledger.
+checks the typed report against the request (`report.check`), keeps the report as evidence and
+appends the `verify` records itself, so `integrate` and the receipts read the same ledger.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -134,16 +134,54 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if not chk.ok or rep is None:
         return {"outcome": "unverified", "retry": True, "log": "; ".join(chk.problems)}
     code = kit.legacy.code_sha(exp["candidate"], kit.cwd)
-    path = final_path(slug, m["id"], str(code), "verify")
-    write_evidence(kit.cwd, path, report.to_legacy_markdown(rep, exp))
-    r = kit.legacy.run("verify", "--report", path, milestone=m["id"], cwd=kit.cwd)
+    write_evidence(
+        kit.cwd,
+        final_path(slug, m["id"], str(code), "verify"),
+        "```json\n" + json.dumps(rep, indent=1) + "\n```\n",
+    )
     outcome = report.outcome_of(chk.rows, chk.scenarios, chk.findings)
-    log = r.tail(8)
-    if outcome == "passed" and r.code != 0:  # 1.x refuses it (a digest it computes itself)
-        return {"outcome": "unverified", "retry": False, "log": log}
+    log = record_verify(kit, m["id"], exp, chk, str(code), report.verdict_of(rep, exp))
     if outcome == "unverified" and (why := unproven(chk.rows, exp, ins.get("scope"))):
         return {"outcome": "unproven", "log": why + "\n" + log}
     return {"outcome": outcome, "log": "\n".join(x for x in (seen, clash, log) if x)}
+
+
+def record_verify(
+    kit: Kit, ms: str, exp: dict[str, Any], chk: report.Checked, code: str, verdict: str
+) -> str:
+    """The checked report as ledger records: one `verify` row per PASS or FAIL requirement (an
+    UNVERIFIED one is not delivered and has no row), then the report-wide row, which is FAIL only
+    for a failure no row names (a holdout or a neighbouring flow). A failing report charges one
+    `gap` attempt, which builder-fix reads as the round's cost."""
+    cand, digest = str(exp["candidate"]), exp.get("holdoutDigest")
+    rows = [(r, chk.rows[r["id"]]) for r in exp["requirements"] if r["id"] in chk.rows]
+    rows = [(r, row) for r, row in rows if row["result"] in ("PASS", "FAIL")]
+    recs: list[dict[str, Any]] = [
+        {"t": "verify", "M": ms, "req": r["id"], "codeSha": code, "inputHash": r["inputHash"],
+         "digest": digest, "result": row["result"], "label": row.get("label"), "revision": cand,
+         **({"instances": row["instances"]} if row.get("instances") else {})}
+        for r, row in rows
+    ]  # fmt: skip
+    failed = [r["id"] for r, row in rows if row["result"] == "FAIL"]
+    wide = verdict == "FAIL" and not failed
+    recs.append(
+        {"t": "verify", "M": ms, "req": "*report*", "codeSha": code, "inputHash": "",
+         "digest": digest, "result": "FAIL" if wide else "PASS", "revision": cand}
+    )  # fmt: skip
+    for rec in recs:
+        kit.legacy.add(rec)
+    if not rows:  # nothing exercised: unverified, never a failure to fix
+        return f"{ms}: every requirement is UNVERIFIED at code {code}"
+    if not failed and not wide:
+        return f"{ms} {len(rows)} requirement(s) PASS at code {code}"
+    n = 1 + sum(
+        1 for r in kit.legacy.records()
+        if r.get("t") == "attempt" and r.get("kind") == "gap" and r.get("M") == ms
+    )  # fmt: skip
+    names = ", ".join(failed) or "report-wide FAIL"
+    what = f"{ms} fails verification: {names}"
+    kit.legacy.add({"t": "attempt", "kind": "gap", "M": ms, "what": what, "n": n})
+    return f"{what} at code {code} (gap round {n})"
 
 
 def unproven(rows: dict[str, dict[str, Any]], exp: dict[str, Any], scope: Any) -> str:

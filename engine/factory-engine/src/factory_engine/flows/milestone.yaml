@@ -30,7 +30,7 @@ steps:
   - id: suites
     uses: gate-suites          # candidate vs base, detached job, checkpointed
     with: *ms
-    next: { passed: security, failed: fix-suites, pending: suites }
+    next: { passed: security, failed: fix-suites, pending: suites, environment: park }
   - id: fix-suites
     uses: builder-fix
     agent: builder
@@ -101,11 +101,11 @@ steps:
     next: { integrate: integrate, handoff: handoff, hold: done, local: done }
   - id: integrate
     uses: integrate            # refuses without the mandatory receipts, whatever this flow says
-    with: *ms
+    with: { <<: *ms, shipping: plan.shipping }
     next: { merged: done, moved: refresh, refused: park }
   - id: refresh
     uses: refresh-from-tip     # merge the new tip, conflict repair, then fresh receipts (A1-4)
-    with: *ms
+    with: { <<: *ms, shipping: plan.shipping }
     next: { clean: suites, conflict: fix-conflict }
   - id: fix-conflict
     uses: builder-fix

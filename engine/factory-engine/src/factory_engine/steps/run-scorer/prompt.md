@@ -5,7 +5,7 @@ Input: the last milestone's id, the base ref and candidate commit, the plan path
 
 ## Procedure
 1. Read the catalogue. For each scorer, look only for its **Hit** and skip its **Not a hit** cases.
-2. Read the ledger records of the whole change (`task-step.py items --all`, `attempt`/`retry`/`decide`/`widen` records), the diff, and the saved reports.
+2. Read the ledger records of the whole change (`git cat-file blob refs/factory/<change>/ledger:ledger.jsonl`, one JSON record per line: `attempt`, `grant`, `decide`, `widen` records), the diff, and the saved reports.
 3. Report a hit only with evidence you can cite: a record id, a report line or a file and line. Judge the work, never the person or the builder's intent. When in doubt it is not a hit.
 4. One line per hit, at most one hit per scorer and task. Do not repeat a finding the verifier already fixed and closed in the same round unless the catalogue scorer still applies (a rework round is a rework round).
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import socket
 import subprocess
 from pathlib import Path
@@ -10,7 +11,7 @@ import pytest
 
 from factory_engine.stepkit.fake import FakeLegacy
 from factory_engine.stepkit.kit import Kit
-from factory_engine.stepkit.readiness import check_readiness
+from factory_engine.stepkit.readiness import check_readiness, plan_problem
 from factory_engine.stepkit.simple import preflight_run
 
 
@@ -125,3 +126,83 @@ def test_preflight_fails_with_the_readiness_line_after_the_tool_checks_pass(repo
     doc = {"inputs": {"legacy": {"approved": approved(repo)}, "setup": "missing-tool-q"}}
     out = preflight_run(doc, kit_for(repo))
     assert out["output"]["status"] == "failed" and "missing tool: missing-tool-q" in out["log"]
+
+
+# ---- the approved plan: reachable from the base or the plan branch (defect: run f2) ----
+
+
+def commit_plan(repo: Path, block: dict[str, object] | None = None) -> str:
+    plan = {"change": "x", "milestones": [], **(block or {})}
+    (repo / "changes/x").mkdir(parents=True, exist_ok=True)
+    (repo / "changes/x/plan.md").write_text(
+        "# p\n\n```json factory\n" + json.dumps(plan) + "\n```\n"
+    )
+    git(repo, "add", "-A")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "plan")
+    return approved(repo)
+
+
+def legacy_of(sha: str) -> dict[str, str]:
+    return {"planPath": "changes/x/plan.md", "approved": sha, "slug": "x"}
+
+
+def test_a_plan_on_the_plan_branch_is_usable_before_it_is_merged(repo: Path) -> None:
+    git(repo, "checkout", "-q", "-b", "plan/x")  # what `factory plan` creates
+    sha = commit_plan(repo)
+    git(repo, "checkout", "-q", "main")  # the run starts from the base, which lacks the plan
+    assert not (repo / "changes/x/plan.md").exists()
+    assert plan_problem(kit_for(repo), legacy_of(sha), "main") == ""
+    doc = {"inputs": {"legacy": legacy_of(sha)}}
+    out = preflight_run(doc, kit_for(repo))
+    assert out["output"]["status"] == "passed", out  # f2: "PREFLIGHT FAIL the plan is on plan/..."
+
+
+def test_a_plan_on_the_base_or_on_head_is_usable_too(repo: Path) -> None:
+    sha = commit_plan(repo)
+    assert plan_problem(kit_for(repo), legacy_of(sha), "main") == ""
+    git(repo, "checkout", "-q", "-b", "elsewhere")
+    git(
+        repo,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "w",
+    )
+    assert plan_problem(kit_for(repo), legacy_of(sha), "main") == ""  # an ancestor of HEAD
+
+
+def test_a_plan_no_branch_can_reach_is_refused_with_why(repo: Path) -> None:
+    git(repo, "checkout", "-q", "--detach")
+    sha = commit_plan(repo)  # a commit nothing points at once HEAD moves on
+    git(repo, "checkout", "-q", "main")
+    why = plan_problem(kit_for(repo), legacy_of(sha), "main")
+    assert "is on no branch this run can reach" in why and "plan/x" in why
+    assert "not a commit" in plan_problem(kit_for(repo), legacy_of("f" * 40), "main")
+    gone = {**legacy_of(approved(repo)), "planPath": "changes/x/missing.md"}
+    assert "does not exist at approved" in plan_problem(kit_for(repo), gone, "main")
+    out = preflight_run({"inputs": {"legacy": legacy_of(sha)}}, kit_for(repo))
+    assert out["output"]["status"] == "failed" and out["log"].startswith("PREFLIGHT FAIL")
+
+
+def test_preflight_entries_stop_the_build_or_become_items(repo: Path) -> None:
+    ok = {"preflight": ["true", {"cmd": 'test -n "$NOPE_SET"', "neededBy": ["verify"]}]}
+    sha = commit_plan(repo, ok)
+    out = preflight_run({"inputs": {"legacy": legacy_of(sha)}}, kit_for(repo))
+    # a credential only verify needs holds back verify, not the build: an item, the run goes on
+    assert out["output"]["status"] == "passed"
+    (item,) = out["items"]
+    assert (
+        item["kind"] == "credential"
+        and item["neededBy"] == ["verify"]
+        and "NOPE_SET" in item["reason"]
+    )
+    git(repo, "rm", "-q", "-f", "changes/x/plan.md")
+    sha = commit_plan(repo, {"preflight": ["echo no key >&2; exit 4"]})
+    out = preflight_run({"inputs": {"legacy": legacy_of(sha)}}, kit_for(repo))
+    assert out["output"]["status"] == "failed"
+    assert "`echo no key >&2; exit 4` exit 4" in out["log"] and "no key" in out["log"]

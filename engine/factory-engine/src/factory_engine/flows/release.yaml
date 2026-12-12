@@ -24,7 +24,7 @@ steps:
   - id: suites
     uses: gate-suites
     with: { legacy: plan.legacy, milestone: plan.milestone }
-    next: { passed: security, failed: fix-suites, pending: suites }
+    next: { passed: security, failed: fix-suites, pending: suites, environment: park }
   - id: fix-suites
     uses: builder-fix
     agent: builder

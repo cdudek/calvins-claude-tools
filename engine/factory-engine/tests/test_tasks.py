@@ -309,3 +309,35 @@ def test_a_repair_round_may_touch_the_approved_may_touch_without_a_grant(w: Worl
     w.t.grant("gap", ["src/a.ts"], "x", "M1-gap1")
     w.build("M1-gap1", {"src/api/x.ts": "x\n"})
     assert w.t.finish("M1-gap1").ok  # `src/api/*` is the milestone's approved mayTouch
+
+
+def test_the_milestones_scope_takes_in_every_rounds_grant(w: World) -> None:
+    from factory_engine.integrity import check
+    from factory_engine.tasks import milestone_scope
+
+    w.t.grant("gap", ["src/routes.ts"], "security", "M1-gap1")
+    w.t.grant("arch", ["ARCHITECTURE.md"], "docs")
+    w.build("M1-gap1", {"src/routes.ts": "h\n", "elsewhere/new.test.ts": "it('x', () => {})\n"})
+    assert w.t.finish("M1-gap1").ok
+    git(
+        w.ms,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "x",
+    )
+    (w.ms / "ARCHITECTURE.md").write_text("# map\n")
+    git(w.ms, "add", "-A")
+    git(w.ms, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "docs")
+    target = w.t.state()["target"]
+    scope = milestone_scope(w.plan, M1, ledger.read(w.main, SLUG), target)
+    assert check(w.ms, target, scope).ok  # the gate sees the same files the round was granted
+    bare = milestone_scope(w.plan, M1, [], target)
+    assert "outside milestone M1: src/routes.ts" in "\n".join(
+        v.why for v in check(w.ms, target, bare).violations
+    )

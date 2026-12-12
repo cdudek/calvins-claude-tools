@@ -124,6 +124,41 @@ def ms_merged(recs: list[dict[str, Any]], ms: str) -> bool:
     )
 
 
+def milestone_scope(
+    plan: Mapping[str, Any], m: Mapping[str, Any], recs: list[dict[str, Any]], target: str | None,
+    approved: str | None = None,
+) -> integrity.Scope:  # fmt: skip
+    """What the whole milestone's merged work may change: every task's files, every repair round's
+    grant, the architecture visit's and the owner's. Rounds may add a test anywhere and touch
+    `mayTouch` (the gate's integrity, not `finish`'s). Dropped from 1.x: the check that each
+    implementation file's blob sits in a commit `finish` merged."""
+    ms = str(m.get("id"))
+    tasks = list(m.get("tasks") or [])
+    rounds = grant_files(recs, ms, "gap")
+    allow = [f for t in tasks for f in t.get("allowTestEdits") or []]
+    return integrity.Scope(
+        files=[*(f for t in tasks for f in t.get("files") or []), *rounds],
+        label=f"milestone {ms}",
+        repair=any(
+            r.get("t") == "grant" and r.get("kind") == "gap" and r.get("M") == ms for r in recs
+        ),
+        grants=[*grant_files(recs, ms, "arch"), *grant_files(recs, ms, "widen")],
+        may_touch=list(m.get("mayTouch") or []),
+        allow_test_edits=allow,
+        test_changes=[
+            e
+            for t in tasks
+            for e in t.get("testChanges") or []
+            if isinstance(e, dict) and e.get("file") in allow
+        ],  # fmt: skip
+        protected=[g for g in plan.get("protected") or [] if isinstance(g, str)],
+        owner_ok=grant_files(recs, ms, "owner"),
+        baselines={k: str(v) for k, v in (plan.get("baselines") or {}).items()},
+        target=target,
+        approved=approved,
+    )
+
+
 def nearby_tests(wt: Path, changed: list[str]) -> list[str]:
     """Test files for the changed files, for stacks with no related-tests tool: the changed tests
     themselves plus every tracked test whose name contains a changed source file's stem.
