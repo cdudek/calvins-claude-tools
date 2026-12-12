@@ -8,7 +8,7 @@
 # new tests (inside a task file's directory; in a gap round anywhere) and allowTestEdits; --milestone requires --approved; --pin <sha> keeps that commit's tests as is; --checked (with
 # --milestone) lists the commits the per-task checks passed: every changed implementation path must
 # have its HEAD blob in one of them. Plan-gap lane: `GAP-FIX <M> round=<n> files=<a,b> tests=<c,d>` lines in the plan's progress log (read at HEAD) extend
-# --milestone <M> (all rounds), and are the whole scope of --task <M>-gap<n> (round n; <M>-gap is round 1), but only for paths matching the approved milestone's files (at the last milestone: its own tasks' files plus any other task file its own GAP-FIX line names) or the approved
+# --milestone <M> (all rounds), and are the whole scope of --task <M>-gap<n> (round n; <M>-gap is round 1), but only for paths matching the approved milestone's files (at the last milestone: its own tasks' files plus any other task file its own GAP-FIX line names; the engine lists every file of each task that owns a path a finding names) or the approved
 # milestone's mayTouch and gapRounds, both read from the plan at --approved (a gap task requires it; an invalid gapRounds fails); rounds are numbered 1..n once each (a line without round= is round 1), at most the milestone's gapRounds (default 3), then self-granted rounds with a `DECIDED <M> gap-round-<n>:` line, 5 in all.
 #
 # --owner <sha> (with --approved): <approved> is the coordinator's decided revision and <sha> the owner's approved commit. The revision only supplies the plan JSON; every call validates it

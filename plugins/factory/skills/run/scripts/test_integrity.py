@@ -1499,6 +1499,15 @@ def test_a_gap_round_never_gets_the_docs_exemption_only_the_docs_only_visit_does
     assert "outside task M2-gap1: ARCHITECTURE.md" in last and "outside task M2-gap1: AGENTS.md" in last, last
 
 
+def test_a_gap_round_of_the_last_milestone_may_own_every_file_of_the_task_a_finding_names(tmp_path):
+    """The engine's round_files hands the round the whole owning task: the finding names src/a.ts, the line lists T1's files."""
+    repo = gap_repo(tmp_path, "GAP-FIX M2 round=1 files=src/a.ts,lib/,src/c.ts")
+    base = head(repo)
+    commit(repo, {"src/a.ts": "export const a = 9\n", "lib/x.ts": "export const x = 1\n"})
+    code, out = run(repo, base, str(repo / PLAN_PATH), "--task", "M2-gap1", "--approved", appr(repo))
+    assert code == 0 and out.strip() == "INTEGRITY OK", out
+
+
 def test_a_gap_round_of_the_last_milestone_owns_another_milestones_file_only_when_its_line_names_it(tmp_path):
     """The release candidate holds every milestone, so the last milestone's round owns every task's files (live run r12:
     the fix was in M1/T1's next.config.ts and the M2 round could not touch it). An earlier milestone keeps its own scope."""
