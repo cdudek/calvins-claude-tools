@@ -99,13 +99,18 @@ def preflight(repo: Path, slug: str, base: str) -> str:
 
 def base_branch(repo: Path, base: str) -> str:
     """The branch name the plan ships against: `--base` when given, else the branch the command
-    runs on (its upstream's name without `origin/`). "" on a detached HEAD."""
+    runs on, when origin has it; a branch origin does not have ships against its upstream's
+    name (a local branch cut from origin/main ships against main). "" on a detached HEAD."""
     if base != "HEAD":
         return base.removeprefix("origin/").removeprefix("refs/heads/")
-    up = _git(repo, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
-    name = up.stdout.strip() if up.returncode == 0 else ""
-    name = name or _git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-    return "" if name == "HEAD" else name.removeprefix("origin/")
+    name = _git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    if name == "HEAD":
+        return ""
+    if _git(repo, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{name}").returncode:
+        up = _git(repo, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
+        if up.returncode == 0 and up.stdout.strip().startswith("origin/"):
+            return up.stdout.strip().removeprefix("origin/")
+    return name
 
 
 def checkout_path(repo: Path, slug: str) -> Path:
