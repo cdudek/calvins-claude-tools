@@ -637,6 +637,16 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
     approved = str((plan.get("change") or {}).get("approved") or "")
     milestones = list(plan.get("milestones") or [])
     if flow != "milestone":
+        runs = call.inputs.get("runs")
+        if isinstance(runs, dict) and runs:  # ship only what finished (f5: M2 parked, M1 done)
+            done = [m for m in milestones if runs.get(m.get("id")) == "done"]
+            if not done:
+                return Result(output={"runs": {}}, outcome="parked",
+                              log="no milestone finished: nothing to release")  # fmt: skip
+            if len(done) < len(milestones):
+                kept = {r for m in done for r in m.get("covers") or []}
+                plan["requirements"] = [r for r in plan.get("requirements") or [] if r in kept]
+                plan["milestones"] = milestones = done
         last = milestones[-1] if milestones else {}
         ref = (
             f"refs/factory/{slug}/integration"

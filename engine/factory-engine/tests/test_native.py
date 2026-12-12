@@ -411,6 +411,29 @@ def test_release_runs_in_a_checkout_of_the_candidate_with_the_last_milestone(
     assert any("refs/factory/x/integration" in a for c in sh.calls for a in c)
 
 
+def test_a_release_after_a_parked_milestone_ships_only_the_finished_ones(tmp_path: Path) -> None:
+    """f5: M2 parked, the release still keyed its receipts on M2 and failed on a branch that held
+    M1 only. Now it releases M1 with M1's requirements; with nothing finished it parks."""
+    seen: dict[str, Any] = {}
+
+    def sub(flow: str, plan: dict[str, Any], key: str, wt: Path | None) -> RunRecord:
+        seen.update(milestone=plan["milestone"]["id"], reqs=plan["requirements"],
+                    ids=[m["id"] for m in plan["milestones"]])  # fmt: skip
+        return RunRecord(run_id=key, flow=flow, status="done")
+
+    plan = {"milestones": [{"id": "M1", "covers": ["req-1"]}, {"id": "M2", "covers": ["req-2"]}],
+            "requirements": ["req-1", "req-2"], "shipping": {"integration": "integ"}}  # fmt: skip
+    e = env(FakeAgent(), FakeTasks(), tmp_path, plan=plan, subflow=sub, shell=FakeShell())
+    runs = {"M1": "done", "M2": "park"}
+    res = native.run_flow(call("run_flow", flow="release", runs=runs), e)
+    assert res.outcome == "done"
+    assert seen == {"milestone": "M1", "reqs": ["req-1"], "ids": ["M1"]}
+    none = native.run_flow(
+        call("run_flow", flow="release", runs={"M1": "park", "M2": "skipped"}), e
+    )
+    assert none.outcome == "parked"
+
+
 def test_a_child_runs_open_items_reach_the_parent(tmp_path: Path) -> None:  # defect 65
     def sub(flow: str, plan: dict[str, Any], key: str, wt: Path | None) -> RunRecord:
         items = [{"id": "item-1", "step": "standards", "reason": "major a.ts:8 CQ-11"}]

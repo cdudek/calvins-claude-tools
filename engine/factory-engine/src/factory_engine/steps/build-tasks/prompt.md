@@ -23,6 +23,7 @@ After the code and its unit checks, drive each requirement you cover through the
 - Start the app on its own free port with its own data (the plan's `setup`, the repo's documented dev or start command). Doctor first, once: it is up, is this build, and is usable (a readiness signal, not a sleep).
 - Drive the user path, then read the state afterwards, never call internals: HTTP, `curl` the route; web UI, the `agent-browser` CLI (`command -v agent-browser`, else `npx agent-browser`); CLI, run the command; library, a tiny script through the public API.
 - Cover the paths the change affects (success, error, empty, cancel, persistence). A bug: reproduce it first, then show the same repro passing. A requirement you cannot drive is INCONCLUSIVE with the reason, never PASS.
+- Show side effects, not pixels: the response body, the stored value after a reload, the DOM state, the file written. A speed or memory requirement needs before and after numbers from a trace, profile or heap snapshot (`agent-browser` or the runtime's profiler), else it is INCONCLUSIVE.
 - Stop only what you started. Report one `evidence` entry per requirement (see the typed answer); nothing runnable means `evidence: []`.
 
 ## Never (`finish` refuses each of these and sends you its words)
