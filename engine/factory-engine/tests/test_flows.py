@@ -124,6 +124,37 @@ def test_security_rounds_run_out_then_the_findings_stay_open_and_the_milestone_g
     assert any("nosniff missing" in i["reason"] for i in rec.items)  # the finding, not only a note
 
 
+@pytest.mark.parametrize("flow", ["milestone", "release"])
+def test_a_spent_security_fix_budget_leaves_open_items_and_reaches_the_gate(flow: str) -> None:
+    """The confirming review fails again and charges the last attempt: the fix step is exhausted,
+    the findings stay open items, the run goes on (f9 parked here)."""
+    risky = {"id": "M1", "risky": True, "guards": False, "ui": False}
+    ids = {s.id for s in load_merged(SHIPPED / "flows" / f"{flow}.yaml")[0].steps}
+    script = {"build": ["done"], "suites": ["passed"] * 3, "security": [FOUND] * 3,
+              "fix-security": ["done", "done", "exhausted"], "gate": ["passed"],
+              "verify": ["passed"], "ship": ["local"], "harden": ["skipped"],
+              "final-verify": ["passed"], "standards": ["clean"],
+              "architecture-check": ["current"], "score": ["scored"], "delta": ["applied"]}  # fmt: skip
+    rec, path = run(flow, {k: v for k, v in script.items() if k in ids}, milestone=risky)
+    assert rec.status == "done", rec.reason
+    assert "fix-security(exhausted)" in path, " ".join(path)
+    assert path[path.index("fix-security(exhausted)") + 1] == "gate"
+    assert any("nosniff missing" in i["reason"] for i in rec.items)
+
+
+def test_a_ux_fix_that_cannot_fix_leaves_open_items_and_the_milestone_ships() -> None:
+    ui = {"id": "M1", "risky": False, "guards": False, "ui": True}
+    rec, path = run(
+        "milestone",
+        {"build": ["done"], "suites": ["passed"], "gate": ["passed"], "verify": ["passed"],
+         "ux": [{"outcome": "findings", "output": {"checks": [], "findings": [MAJOR]}}],
+         "fix-ux": ["exhausted"], "ship": ["local"]},
+        milestone=ui,
+    )  # fmt: skip
+    assert rec.status == "done", rec.reason
+    assert path[-2:] == ["fix-ux(exhausted)", "ship"]
+
+
 @pytest.mark.parametrize(
     ("route", "last", "tail"),
     [("hold", "ship", []), ("local", "ship", []), ("handoff", "handoff", ["handoff"])],
