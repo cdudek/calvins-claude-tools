@@ -3,7 +3,7 @@ candidate with its five sections filled in.
 
 It runs inside `gate-receipt`, which is mandatory and frozen at GO (A1-8), so no flow override
 can drop it. The list is read from the approved plan commit, never from a flow input, so an
-override cannot pass an empty one. The section names are the ones `skills/plan/references/
+override cannot pass an empty one. The section names are the ones `skills/run/references/
 architecture.md` gives the planner; keep the two in step.
 """
 
@@ -27,10 +27,10 @@ def _show(shell: Shell, cwd: Path, approved: object, path: str) -> tuple[int, st
     return shell.run(["git", "-C", str(cwd), "show", f"{approved}:{path}"])
 
 
-def listed_adrs(legacy: dict[str, Any], cwd: Path, shell: Shell) -> tuple[list[str], str | None]:
+def listed_adrs(change: dict[str, Any], cwd: Path, shell: Shell) -> tuple[list[str], str | None]:
     """(the plan's `adrs`, why they could not be read). A run record with no plan path (a unit
     test of another step) lists none."""
-    plan_path, approved = legacy.get("planPath"), legacy.get("approved")
+    plan_path, approved = change.get("planPath"), change.get("approved")
     if not plan_path or not approved:
         return [], None
     code, text = _show(shell, cwd, approved, str(plan_path))
@@ -68,11 +68,11 @@ def adr_file_problems(path: str, text: str) -> list[str]:
     return []
 
 
-def adr_problems(legacy: dict[str, Any], cwd: Path, shell: Shell) -> list[str]:
-    paths, why = listed_adrs(legacy, cwd, shell)
+def adr_problems(change: dict[str, Any], cwd: Path, shell: Shell) -> list[str]:
+    paths, why = listed_adrs(change, cwd, shell)
     if why:
         return [why]
-    approved = legacy.get("approved")
+    approved = change.get("approved")
     problems: list[str] = []
     for rel in paths:
         file = cwd / rel

@@ -350,8 +350,8 @@ class Gate:
 
     @classmethod
     def from_doc(cls, doc: dict[str, Any], kit: Kit) -> Gate:
-        legacy = dict((doc.get("inputs") or {}).get("legacy") or {})
-        approved, plan_path = str(legacy.get("approved") or ""), str(legacy.get("planPath") or "")
+        change = dict((doc.get("inputs") or {}).get("change") or {})
+        approved, plan_path = str(change.get("approved") or ""), str(change.get("planPath") or "")
         text = _out(kit.cwd, "show", f"{approved}:{plan_path}")
         m = _BLOCK.search(text)
         try:
@@ -361,7 +361,7 @@ class Gate:
         top = Path(_out(kit.cwd, "rev-parse", "--show-toplevel") or kit.cwd)
         common = _out(kit.cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
         return cls(
-            kit, str(legacy.get("slug") or ""), plan_path, approved, plan, milestone_of(doc),
+            kit, str(change.get("slug") or ""), plan_path, approved, plan, milestone_of(doc),
             kit.cwd, top, Path(common).parent if common else top,
         )  # fmt: skip
 
@@ -378,11 +378,11 @@ class Gate:
         return self.state_dir / "jobs"
 
     def records(self) -> list[dict[str, Any]]:
-        return self.kit.legacy.records()
+        return self.kit.change.records()
 
     def code(self, wt: Path) -> str | None:
         head = _out(wt, "rev-parse", "HEAD")
-        return self.kit.legacy.code_sha(head, wt) if head else None
+        return self.kit.change.code_sha(head, wt) if head else None
 
 
 # ---- the milestone's state: the file `tasks.target` writes ----
@@ -566,7 +566,7 @@ def checkpoint(
         "partial": result == "FAIL" and compare.partial(text),
         "tail": "\n".join(text.splitlines()[-40:])[-6000:], **({"env": True} if env else {}),
     }  # fmt: skip
-    return g.kit.legacy.add(rec)
+    return g.kit.change.add(rec)
 
 
 def judge(cand: dict[str, Any], base: dict[str, Any]) -> tuple[str, str]:
@@ -723,7 +723,7 @@ def evaluate(g: Gate) -> GateResult:
                 res.fail("tests", f"{name}: {note}")
                 res.items.append({"kind": "suite", "reason": f"{name}: {note}"})
             else:  # one fresh run of both sides: the new nonce makes every checkpoint miss
-                g.kit.legacy.add(
+                g.kit.change.add(
                     {
                         "t": "attempt",
                         "kind": "flaky",
@@ -752,7 +752,7 @@ def record_gate(g: Gate) -> dict[str, Any]:
     compared against."""
     st = state(g)
     base = f"refs/remotes/origin/{g.plan.get('base') or 'main'}"
-    return g.kit.legacy.add(
+    return g.kit.change.add(
         {"t": "gate", "M": g.mid, "codeSha": g.code(g.top), "target": st.get("target"),
          "baseOid": _out(g.top, "rev-parse", "--verify", "--quiet", base) or None}
     )  # fmt: skip

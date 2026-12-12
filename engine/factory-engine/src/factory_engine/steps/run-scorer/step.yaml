@@ -1,5 +1,5 @@
 # Best effort: the score never blocks, parks or gap-rounds a run. Opt-in: off unless `score: true`.
-inputs: { milestone: { required: true }, legacy: { required: true } }
+inputs: { milestone: { required: true }, change: { required: true } }
 outcomes: [scored, skipped]
 run: { prompt: prompt.md }
 prepare: prepare.py  # opt-in: `score: true` in .factory/factory.yaml

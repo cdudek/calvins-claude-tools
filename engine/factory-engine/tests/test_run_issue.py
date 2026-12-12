@@ -247,7 +247,7 @@ def test_holdouts_default_to_the_store_folder_of_the_slug(
     from factory_engine.record import RunRecord
 
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    rec = RunRecord(run_id=SLUG, flow="change", plan={"legacy": {"slug": SLUG}})
+    rec = RunRecord(run_id=SLUG, flow="change", plan={"change": {"slug": SLUG}})
     assert cli_owner.default_holdouts(repo, rec, None) is None
     store = tmp_path / "home" / ".factory" / "scenarios" / repo.name / SLUG
     store.mkdir(parents=True)

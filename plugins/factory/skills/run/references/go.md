@@ -1,12 +1,12 @@
 # The GO gate
 
-`factory go <change-folder> [--approved <sha>] [--repo <dir>] [--scripts <dir>]`. The folder holds the committed, approved `plan.md`, `intent.md`, `delta.md` and `design.md`. Exit 0: GO done. Exit 1: a check failed and nothing was written to the tracker. Exit 2: the tracker or the scripts are not configured.
+`factory go <change-folder> [--approved <sha>] [--repo <dir>]`. The folder holds the committed, approved `plan.md`, `intent.md`, `delta.md` and `design.md`. Exit 0: GO done. Exit 1: a check failed and nothing was written to the tracker. Exit 2: the tracker is not configured.
 
 ## Order
 1. **Tracker config first.** `.factory/factory.yaml` `tracker:` (Linear by default; the `team: TEAM` placeholder stops GO with the fix). A Linear config without its key stops here: `export LINEAR_API_KEY=<key>`. There is no fallback to another tracker.
 2. **The commit.** The approval SHA is `--approved`, else `HEAD`. `plan.md` must be in that commit and the change folder must have no uncommitted change.
-2a. **`ARCHITECTURE.md`** must be in the approved commit, at the root or in `docs/` (checked on a first GO only). Missing: `factory go: no ARCHITECTURE.md at the root or in docs/ in commit <sha>: run /factory:plan to draft it from design.md, commit it with the plan, approve, then run GO again`. Nothing is written. `architecture.md` says what goes in it.
-3. **`check-plan.py <plan.md> --all --approved <sha>`** from the scripts folder (`--scripts`, `$FACTORY_SCRIPTS`, else `.factory/`). Its output is printed on failure. A `PLAN-NEXT` line (a milestone without tasks) also stops GO: 2.0 has no per-milestone re-approval yet.
+2a. **`ARCHITECTURE.md`** must be in the approved commit, at the root or in `docs/` (checked on a first GO only). Missing: `factory go: no ARCHITECTURE.md at the root or in docs/ in commit <sha>: run /factory:run to draft it from design.md, commit it with the plan, approve, then run GO again`. Nothing is written. `architecture.md` says what goes in it.
+3. **The plan check** (built into the engine) on the plan, intent, delta and design note of the approved commit. Its `PLAN FAIL` lines are printed on failure. A `PLAN-NEXT` line (a milestone without tasks) also stops GO: 2.0 has no per-milestone re-approval yet.
 4. **`factory validate`** on `change`, `milestone`, `release` and every `.factory/flows/*.yaml`.
 5. **The run record** at `refs/factory/<slug>/run` is created with the engine plan and the digests of the merged flows and of the step definitions they use (`frozen`). An existing record is kept.
 6. **The tracker.** One issue titled with the slug (body: intent, milestone list, approval SHA), then one child per milestone in plan order with its blockers. Every id goes into the run record the moment it exists. Last, the parent gets `factory:ready` (only when it has no factory state, so a rerun never resets a running issue).
@@ -17,3 +17,6 @@ A rerun reads the run record: issues already there are not created again, missin
 
 ## `factory init [--tracker linear|github|beads|beans]`
 Writes `.factory/factory.yaml` when absent (the tracker block with a `team:` placeholder for Linear, a `roles:` block with the builder on claude and `security-codex` on codex, and `engine: 2.0.x`), keeps an existing file, then prints one `missing:` line with the fix per missing prerequisite. Exit 1 when something is missing; `codex` missing is a note only.
+
+## `factory adopt <slug> --approved <sha> [--dry-run] [--repo <dir>]`
+Takes a run an earlier version left in flight (the approved plan in `changes/<slug>/`, the ledger at `refs/factory/<slug>/ledger`) onto the engine. It runs the plan check at the approved commit, writes the run record and the issues like GO, closes the issue of every milestone whose tasks are settled and merged, and records each open ledger item as an open item for `factory answer`. Unbuilt tasks get the `rules` step. `--dry-run` reads and prints what it would do, and writes nothing (no ref, no tracker call). A plan that fails the check stops it with the list: the owner approves a revision and adopt runs again with the new SHA.

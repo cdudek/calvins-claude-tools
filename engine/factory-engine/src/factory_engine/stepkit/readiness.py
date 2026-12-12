@@ -176,10 +176,10 @@ def check_readiness(
 # ---- the approved plan and its preflight commands ----
 
 
-def plan_block(kit: Kit, legacy: dict[str, Any]) -> dict[str, Any]:
+def plan_block(kit: Kit, change: dict[str, Any]) -> dict[str, Any]:
     """The json block of the plan at the approved commit; {} when it cannot be read."""
     rc, text = kit.shell.run(
-        ["git", "show", f"{legacy.get('approved')}:{legacy.get('planPath')}"], kit.cwd
+        ["git", "show", f"{change.get('approved')}:{change.get('planPath')}"], kit.cwd
     )
     m = _BLOCK.search(text) if rc == 0 else None
     try:
@@ -189,12 +189,12 @@ def plan_block(kit: Kit, legacy: dict[str, Any]) -> dict[str, Any]:
     return block if isinstance(block, dict) else {}
 
 
-def plan_problem(kit: Kit, legacy: dict[str, Any], base: str) -> str:
+def plan_problem(kit: Kit, change: dict[str, Any], base: str) -> str:
     """Why the approved plan cannot be used, or ''. The plan must exist at the approved commit and
     that commit must be reachable from this checkout, the base or the plan branch
     (`plan/<slug>`, which `factory plan` creates and which is not merged yet). Branch names carry
     no other meaning: a plan on any branch the run can see is the owner's approved plan."""
-    approved, path, slug = (str(legacy.get(k) or "") for k in ("approved", "planPath", "slug"))
+    approved, path, slug = (str(change.get(k) or "") for k in ("approved", "planPath", "slug"))
     if kit.shell.run(
         ["git", "rev-parse", "--verify", "--quiet", f"{approved}^{{commit}}"], kit.cwd
     )[0]:

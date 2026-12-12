@@ -55,7 +55,7 @@ def test_score_never_fails_on_a_missing_or_empty_report(tmp_path):
 
 
 def test_catalogue_scorer_script_and_agent_agree():
-    ids = set(re.findall(r"^## ([a-z-]+)$", (PLUGIN / "skills/run/references/scorers.md").read_text(), re.M))
+    ids = set(re.findall(r"^## ([a-z-]+)$", (PLUGIN.parents[1] / "engine/factory-engine/src/factory_engine/references/scorers.md").read_text(), re.M))
     assert len(ids) == 8 and ids == TS.SCORERS == set(FP.CAUSE)
     agent = (PLUGIN / "agents/run-scorer.md").read_text()
     head = agent.split("---")[1]

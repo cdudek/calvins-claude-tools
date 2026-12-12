@@ -19,7 +19,7 @@ Assigned = dict[str, Any]  # "M1/T1" -> the task's rules
 
 
 def _repo(doc: dict[str, Any], kit: Kit) -> Repo:
-    approved = str((inputs(doc).get("legacy") or {}).get("approved") or "") or "HEAD"
+    approved = str((inputs(doc).get("change") or {}).get("approved") or "") or "HEAD"
     return Repo(kit.cwd, approved)
 
 
@@ -83,7 +83,7 @@ def conflict_errs(conflicts: Any, known: set[str], repo: Repo, ins: dict[str, An
     design.md or delta.md, so an invented conflict is refused like an invented rule."""
     if not conflicts:
         return []
-    slug = str((ins.get("legacy") or {}).get("slug") or "")
+    slug = str((ins.get("change") or {}).get("slug") or "")
     docs = _flat(" ".join(repo.show(f"changes/{slug}/{n}") or "" for n in CHANGE_DOCS))
     errs: list[str] = []
     for c in conflicts if isinstance(conflicts, list) else [None]:

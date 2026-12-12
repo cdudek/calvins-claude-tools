@@ -10,9 +10,9 @@ import pytest
 
 from factory_engine import gate_run
 from factory_engine.stepkit import adr, gate
-from factory_engine.stepkit.fake import FakeLegacy, FakeShell
+from factory_engine.stepkit.fake import FakeChange, FakeShell
 from factory_engine.stepkit.kit import Kit
-from tests.test_stepkit import LEGACY, M1, plan_shell
+from tests.test_stepkit import CHANGE, M1, plan_shell
 
 GOOD = """# 0007 Use a queue
 
@@ -40,7 +40,7 @@ def write(root: Path, text: str, rel: str = PATH) -> None:
 
 
 def problems(root: Path, shell: Any = None) -> list[str]:
-    return adr.adr_problems(LEGACY, root, shell or plan_shell([PATH]))
+    return adr.adr_problems(CHANGE, root, shell or plan_shell([PATH]))
 
 
 def test_a_complete_adr_passes(tmp_path: Path) -> None:
@@ -63,12 +63,12 @@ PLAN = "```json factory\n" + json.dumps({"milestones": [], "adrs": [PATH]}) + "\
 
 
 def test_a_missing_file_fails(tmp_path: Path) -> None:
-    out = problems(tmp_path, ShowShell({LEGACY["planPath"]: PLAN}))
+    out = problems(tmp_path, ShowShell({CHANGE["planPath"]: PLAN}))
     assert out and "does not exist" in out[0]
 
 
 def test_a_worktree_without_the_file_reads_the_approved_commit(tmp_path: Path) -> None:
-    shell = ShowShell({LEGACY["planPath"]: PLAN, PATH: GOOD})
+    shell = ShowShell({CHANGE["planPath"]: PLAN, PATH: GOOD})
     assert problems(tmp_path, shell) == []
 
 
@@ -106,12 +106,12 @@ def test_gate_receipt_fails_without_the_adr_and_never_asks_the_gate(
     monkeypatch.setattr(gate_run, "evaluate", lambda g: gate_run.GateResult())
     monkeypatch.setattr(gate_run, "record_gate", lambda g: asked.append("gate") or {})
     suites = {"sha": "c0de", "code": 0, "pending": False}
-    leg = FakeLegacy()
-    shell = ShowShell({LEGACY["planPath"]: PLAN})
-    k = Kit(legacy=leg, cwd=tmp_path, shell=shell, now=lambda: 0.0)
-    out = gate.receipt_run({"inputs": {"legacy": LEGACY, "milestone": M1, "suites": suites}}, k)
+    leg = FakeChange()
+    shell = ShowShell({CHANGE["planPath"]: PLAN})
+    k = Kit(change=leg, cwd=tmp_path, shell=shell, now=lambda: 0.0)
+    out = gate.receipt_run({"inputs": {"change": CHANGE, "milestone": M1, "suites": suites}}, k)
     assert "does not exist" in out["output"]["problems"][0] and asked == []
     assert gate.receipt_eval({"output": out["output"]}, k)["outcome"] == "failed"
     write(tmp_path, GOOD)
-    out = gate.receipt_run({"inputs": {"legacy": LEGACY, "milestone": M1, "suites": suites}}, k)
+    out = gate.receipt_run({"inputs": {"change": CHANGE, "milestone": M1, "suites": suites}}, k)
     assert out["output"]["code"] == 0 and asked == ["gate"]

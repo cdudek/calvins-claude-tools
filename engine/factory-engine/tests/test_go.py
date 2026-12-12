@@ -112,7 +112,7 @@ def test_go_writes_the_tracker_once_and_records_it(repo: Path, defs) -> None:  #
     rec = GitRefStore(repo, SLUG).load()
     assert rec is not None
     assert rec.issue == {"id": "1", "children": {"M1": "2", "M2": "3"}}
-    assert rec.plan["legacy"]["approved"] == git(repo, "rev-parse", "HEAD")
+    assert rec.plan["change"]["approved"] == git(repo, "rev-parse", "HEAD")
     assert rec.plan["milestones"][0]["ui"] is True and rec.plan["milestones"][1]["ui"] is False
     assert rec.plan["shipping"] == {"base": "main"}
     assert (rec.plan["securityRounds"], rec.plan["securityVisits"], rec.plan["gapRounds"]) == (
@@ -192,19 +192,13 @@ def test_a_rule_that_is_not_quoted_from_its_source_blocks_go(
     assert not t._rows and GitRefStore(repo, SLUG).load() is None  # type: ignore[attr-defined]
 
 
-def test_go_records_where_the_1x_scripts_are_for_the_steps_that_still_call_them(
+def test_go_records_the_change_the_steps_read(
     repo: Path,
     defs,  # type: ignore[no-untyped-def]
 ) -> None:
     run_go(repo, FakeTracker(), defs)
     rec = GitRefStore(repo, SLUG).load()
-    assert rec is not None and (Path(rec.plan["legacy"]["scripts"]) / "task-step.py").is_file()
-
-
-def test_the_scripts_option_is_gone(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    with pytest.raises(SystemExit) as e:
-        main(["go", f"changes/{SLUG}", "--repo", str(repo), "--scripts", "x"])
-    assert e.value.code == 2 and "--scripts" in capsys.readouterr().err
+    assert rec is not None and set(rec.plan["change"]) == {"planPath", "approved", "slug"}
 
 
 def test_an_uncommitted_plan_blocks(repo: Path, defs, capsys: pytest.CaptureFixture[str]) -> None:  # type: ignore[no-untyped-def]
@@ -277,7 +271,7 @@ def test_go_refuses_a_repo_without_architecture_md_and_writes_nothing(
     code, _ = run_go(repo, t, defs)
     err = capsys.readouterr().err
     assert code == 1 and "no ARCHITECTURE.md at the root or in docs/" in err
-    assert "/factory:plan" in err and err.count("\n") == 1  # one line, the fix inside it
+    assert "/factory:run" in err and err.count("\n") == 1  # one line, the fix inside it
     assert not t._rows and GitRefStore(repo, SLUG).load() is None  # type: ignore[attr-defined]
 
 

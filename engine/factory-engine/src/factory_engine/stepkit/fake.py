@@ -1,4 +1,4 @@
-"""Fakes for the step unit tests: a scripted 1.x port and a scripted shell."""
+"""Fakes for the step unit tests: a scripted change port, a shell and task commands."""
 
 from __future__ import annotations
 
@@ -6,37 +6,21 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
-from factory_engine.legacy import LegacyResult
 from factory_engine.tasks import Out
 
 
-class FakeLegacy:
-    """`replies` maps a command to one result, or a list consumed in order (the last one repeats).
-    A command with no reply answers `<CMD> OK`. `calls` records (cmd, args, milestone, cwd)."""
+class FakeChange:
+    """A scripted `ChangePort`: the ledger records, the code SHA and the holdout digest."""
 
     def __init__(
         self,
-        replies: dict[str, Any] | None = None,
         recs: list[dict[str, Any]] | None = None,
         code: str = "c0de",
         holdout: str | None = None,
     ) -> None:
-        self.replies = replies or {}
         self.recs = recs if recs is not None else []
         self.code = code
         self.holdout = holdout
-        self.calls: list[tuple[str, tuple[str, ...], str | None, Path | None]] = []
-
-    def run(
-        self, cmd: str, *args: str, milestone: str | None = None, cwd: Path | None = None
-    ) -> LegacyResult:
-        self.calls.append((cmd, args, milestone, cwd))
-        reply = self.replies.get(cmd)
-        if callable(reply):
-            return reply(*args)  # type: ignore[no-any-return]
-        if isinstance(reply, list):
-            reply = reply.pop(0) if len(reply) > 1 else reply[0]
-        return reply or LegacyResult(0, f"{cmd.upper()} OK")
 
     def records(self) -> list[dict[str, Any]]:
         return self.recs
@@ -53,9 +37,6 @@ class FakeLegacy:
 
     def req_hash(self, req: str, covering: list[str]) -> str:
         return hashlib.sha1(f"{req}:{sorted(covering)}".encode()).hexdigest()
-
-    def cmds(self) -> list[str]:
-        return [c[0] for c in self.calls]
 
 
 class FakeShell:

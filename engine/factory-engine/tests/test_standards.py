@@ -8,9 +8,9 @@ from typing import Any
 from factory_engine.loader import SHIPPED, load_merged, load_stepdefs
 from factory_engine.profiles import ARCHITECTURE_EDITS, build_profile, is_architecture_path
 from factory_engine.stepkit import review, standards
-from factory_engine.stepkit.fake import FakeLegacy, FakeShell
+from factory_engine.stepkit.fake import FakeChange, FakeShell
 from factory_engine.stepkit.kit import Kit
-from tests.test_stepkit import LEGACY, M1, SHA, doc
+from tests.test_stepkit import CHANGE, M1, SHA, doc
 
 
 def repo(tmp: Path) -> Path:
@@ -49,10 +49,10 @@ def test_the_manifest_is_agent_files_linked_files_and_the_adrs(tmp_path: Path) -
 def test_the_manifest_is_computed_from_the_diff_against_the_approved_commit(tmp_path: Path) -> None:
     root = repo(tmp_path)
     shell = FakeShell({"git diff": (0, "pkg/src/a.py\n")})
-    paths = standards.for_run({"legacy": LEGACY}, Kit(FakeLegacy(), root, shell))
+    paths = standards.for_run({"change": CHANGE}, Kit(FakeChange(), root, shell))
     assert "pkg/AGENTS.md" in paths and "other/AGENTS.md" not in paths
-    assert shell.calls[0][-1] == f"{LEGACY['approved']}...HEAD"
-    prep = standards.prepare(doc(), Kit(FakeLegacy(), root, shell))
+    assert shell.calls[0][-1] == f"{CHANGE['approved']}...HEAD"
+    prep = standards.prepare(doc(), Kit(FakeChange(), root, shell))
     assert prep["output"]["inputs"]["standards"] == paths
 
 
@@ -113,7 +113,7 @@ def typed(
 ) -> dict[str, Any]:
     shell = FakeShell({"git rev-parse": (0, SHA)})
     extra = {} if rules is None else {"rules": rules}
-    return review.standards_eval(doc(out, **extra), Kit(FakeLegacy(), tmp, shell))
+    return review.standards_eval(doc(out, **extra), Kit(FakeChange(), tmp, shell))
 
 
 R1 = {"source": "docs/stack.md#edge", "rule": "Parse input with zod at the edge."}
@@ -183,7 +183,7 @@ def test_the_review_is_handed_the_rules_of_the_tasks_in_the_diff_only(tmp_path: 
         {"id": "T4", "rules": [{"source": "docs/x.md", "rule": "dropped task's rule"}]},
         {"id": "T5"},
     ]}]  # fmt: skip
-    leg = FakeLegacy(recs=[{"t": "dropped", "M": "M1", "T": "T4"}])
+    leg = FakeChange(recs=[{"t": "dropped", "M": "M1", "T": "T4"}])
     prep = review.standards_prepare(doc(None, milestones=ms), Kit(leg, tmp_path, FakeShell({})))
     assert prep["output"]["inputs"]["rules"] == [R1, R2]
 

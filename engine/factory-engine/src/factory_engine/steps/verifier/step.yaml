@@ -3,7 +3,7 @@
 inputs:
   milestone: { required: true }
   milestones: { required: false }
-  legacy: { required: true }
+  change: { required: true }
   commands: { required: false }
   setup: { required: false }
 outcomes: [passed, bug, gap, unverified, unproven]

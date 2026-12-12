@@ -1,7 +1,7 @@
 # Separate from the verifier: its report is never merged with the verifier's.
 inputs:
   milestone: { required: true }
-  legacy: { required: true }
+  change: { required: true }
   refuted: { required: false }  # findings the last fix refuted, with its reasons
   milestones: { required: false }  # every task of the plan, with the rules it was assigned
   rules: { required: false }  # what `prepare` computes: the assigned rules of the tasks in the diff

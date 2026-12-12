@@ -17,8 +17,8 @@ from typing import Any
 import pytest
 
 from factory_engine import gate_run
+from factory_engine.change import Change
 from factory_engine.gate_run import Gate, GateResult
-from factory_engine.legacy import Legacy
 from factory_engine.loader import load_merged
 from factory_engine.stepkit import gate
 from factory_engine.stepkit.kit import Kit
@@ -209,9 +209,9 @@ class Fixture:
         (state / "M1.json").write_text(
             json.dumps({"target": self.target, "tasks": {"T1": {"empty": True}}})
         )
-        self.leg = Legacy(self.repo, "changes/x/plan.md", self.target, Path("/none"), "x")
-        self.kit = Kit(legacy=self.leg, cwd=self.repo)
-        self.doc = {"inputs": {"legacy": {"planPath": "changes/x/plan.md", "approved": self.target,
+        self.leg = Change(self.repo, "changes/x/plan.md", self.target, "x")
+        self.kit = Kit(change=self.leg, cwd=self.repo)
+        self.doc = {"inputs": {"change": {"planPath": "changes/x/plan.md", "approved": self.target,
                                           "slug": "x"}, "milestone": M1}}  # fmt: skip
 
     def gate(self) -> Gate:
@@ -426,7 +426,7 @@ PY = {
     "src/calc/mul.py": "def mul(a, b):\n    return a * b\n",
     "tests/test_add.py": "from src.calc.add import add\n\ndef test_add():\n    assert add(2, 3) == 5\n",
     "tests/test_mul.py": "from src.calc.mul import mul\n\ndef test_mul():\n    assert mul(2, 3) == 6\n",
-    "tests/test_legacy.py": "def test_legacy():\n    assert 1 == 2\n",  # red on the base too
+    "tests/test_old.py": "def test_old():\n    assert 1 == 2\n",  # red on the base too
 }
 PYTEST = f"{sys.executable} -m pytest -q -p no:cacheprovider"
 

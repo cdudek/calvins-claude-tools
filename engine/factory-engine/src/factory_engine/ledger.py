@@ -63,7 +63,7 @@ def read(repo: Path, slug: str) -> list[Record]:
         except ValueError:
             pass  # a torn line can never have been written by the CAS: this skips foreign text
     alias = {r["old"]: r["new"] for r in out if r.get("t") == "rekey"}
-    for r in out:  # evidence stored under a legacy key counts under the new one
+    for r in out:  # evidence stored under an old key counts under the new one
         if r.get("codeSha") in alias:
             r["codeSha"] = alias[r["codeSha"]]
     return out
@@ -132,3 +132,16 @@ def latest(records: list[Record], t: str, **match: Any) -> Record | None:
         if r["t"] == t and all(r.get(k) == v for k, v in match.items()):
             return r
     return None
+
+
+def unresolved(records: list[Record]) -> list[Record]:
+    """The `open` records no `resolve` names, by id or by its `<M>:<rule>` key."""
+    resolved = [r for r in records if r.get("t") == "resolve"]
+    return [
+        r for r in records
+        if r.get("t") == "open"
+        and not any(
+            x.get("id") == r["id"] or (x.get("key") and x["key"] == f"{r.get('M')}:{r.get('rule')}")
+            for x in resolved
+        )
+    ]  # fmt: skip

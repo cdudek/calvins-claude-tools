@@ -23,7 +23,7 @@ M1: dict[str, Any] = {
     ],
 }
 PLAN: dict[str, Any] = {
-    "legacy": {"slug": SLUG, "approved": "", "planPath": f"changes/{SLUG}/plan.md"},
+    "change": {"slug": SLUG, "approved": "", "planPath": f"changes/{SLUG}/plan.md"},
     "shipping": {"base": "main"},
     "milestones": [M1],
 }
@@ -56,7 +56,7 @@ class World:
         self.plan = {
             **PLAN,
             **plan,
-            "legacy": {**PLAN["legacy"], "approved": git(self.main, "rev-parse", "HEAD")},
+            "change": {**PLAN["change"], "approved": git(self.main, "rev-parse", "HEAD")},
         }
         self.ms = self.main / ".worktrees" / f"{SLUG}-M1"
         git(self.main, "worktree", "add", "-q", "-b", f"milestone/{SLUG}-M1", str(self.ms), "main")

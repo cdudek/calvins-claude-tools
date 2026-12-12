@@ -23,9 +23,9 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from factory_engine.change import Change
 from factory_engine.events import EventLog
 from factory_engine.executor import Executor
-from factory_engine.legacy import Legacy
 from factory_engine.loader import SHIPPED, load_merged, load_stepdefs
 from factory_engine.ports import PendingJob, Ports, Result, StepCall
 from factory_engine.stepkit import gate, receipts, simple
@@ -142,11 +142,8 @@ class Shadow:
     def __init__(self, sc: Scenario, milestone: dict[str, Any], verify_gaps: int = 0) -> None:
         self.sc, self.m = sc, milestone
         self.gaps = verify_gaps
-        self.legacy = Legacy(
-            repo=sc.repo, plan_path=sc.T.P, approved=sc.sha, scripts=SCRIPTS, slug=sc.T.SLUG,
-            env=dict(os.environ),
-        )  # fmt: skip
-        self.kit = Kit(legacy=self.legacy, cwd=sc.repo)
+        self.change = Change(repo=sc.repo, plan_path=sc.T.P, approved=sc.sha, slug=sc.T.SLUG)
+        self.kit = Kit(change=self.change, cwd=sc.repo)
         self.verifies = 0
         self.outcome: dict[str, str] = {}
         self.ports = Ports(agent=self, script=self, shell=self, native=self)
@@ -186,7 +183,7 @@ class Shadow:
     def evidence(self, call: StepCall) -> str:
         sid, recs, m = call.step, self.sc.recs(), self.m
         outs = [receipts.outcome(recs, m["id"], t["id"]) for t in m["tasks"]]
-        code = self.legacy.code_sha("HEAD", self.sc.repo) or ""
+        code = self.change.code_sha("HEAD", self.sc.repo) or ""
         if (
             sid == "build"
             and all(o in receipts.SETTLED for o in outs)
@@ -224,7 +221,7 @@ def two_x_station(sc: Scenario, **kw: Any) -> str:
     flow itself finishes (the change flow goes on to the release flow)."""
     m = next(x for x in sc.plan["milestones"] if x["id"] == "M1")
     plan = {
-        "legacy": {"planPath": sc.T.P, "approved": sc.sha, "scripts": str(SCRIPTS), "slug": sc.T.SLUG},
+        "change": {"planPath": sc.T.P, "approved": sc.sha, "slug": sc.T.SLUG},
         "securityRounds": 2, "gapRounds": sc.plan.get("gapRounds", 3), "uxCommands": [],
         "milestone": {"ui": False, **m}, "milestones": sc.plan["milestones"],
         "requirements": sc.plan["requirements"],

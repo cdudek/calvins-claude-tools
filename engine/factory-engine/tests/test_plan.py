@@ -285,8 +285,8 @@ def test_then_go_with_the_eval_variable_goes_and_records_who_approved(
     assert code == 0 and tracker.get("1").state == "ready"
     rec = GitRefStore(repo, SLUG).load()
     assert rec is not None
-    assert rec.plan["legacy"]["approvedBy"] == "approved by the eval harness"
-    assert rec.plan["legacy"]["approved"] == git(repo, "rev-parse", f"plan/{SLUG}")
+    assert rec.plan["change"]["approvedBy"] == "approved by the eval harness"
+    assert rec.plan["change"]["approved"] == git(repo, "rev-parse", f"plan/{SLUG}")
 
 
 def test_the_command_refuses_then_go_from_the_command_line(

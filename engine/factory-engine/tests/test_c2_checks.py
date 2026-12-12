@@ -7,7 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from factory_engine.stepkit import checks, verify
-from factory_engine.stepkit.fake import FakeLegacy, FakeShell
+from factory_engine.stepkit.fake import FakeChange, FakeShell
 from factory_engine.stepkit.kit import Kit
 
 from .test_stepkit import SHA, doc, good_report, kit, request
@@ -23,26 +23,26 @@ def _diff(*paths: str) -> FakeShell:
 
 
 def test_no_check_for_a_code_change_is_unchecked_never_a_pass(tmp_path: Path) -> None:
-    out = checks.run_checks(kit(FakeLegacy(), _diff("src/a.py"), tmp_path), SHA, "base")
+    out = checks.run_checks(kit(FakeChange(), _diff("src/a.py"), tmp_path), SHA, "base")
     assert out.unchecked and out.blocks and out.status == "unchecked"
     assert out.header().splitlines()[0] == "RESULT: unchecked"
 
 
 def test_a_change_with_no_code_in_it_needs_no_check(tmp_path: Path) -> None:
     only = _diff("changes/x/plan.md", "specs/a.md", ".factory/factory.yaml", "plan.md")
-    out = checks.run_checks(kit(FakeLegacy(), only, tmp_path), SHA, "base")
+    out = checks.run_checks(kit(FakeChange(), only, tmp_path), SHA, "base")
     assert not out.unchecked and out.status == "pass"
 
 
 def test_an_unknown_diff_counts_as_touching_code(tmp_path: Path) -> None:
-    assert checks.run_checks(kit(FakeLegacy(), tmp=tmp_path), SHA).unchecked  # no base to diff
+    assert checks.run_checks(kit(FakeChange(), tmp=tmp_path), SHA).unchecked  # no base to diff
     bad = FakeShell({"git diff": (128, "bad revision")})
-    assert checks.run_checks(kit(FakeLegacy(), bad, tmp_path), SHA, "base").unchecked
+    assert checks.run_checks(kit(FakeChange(), bad, tmp_path), SHA, "base").unchecked
 
 
 def test_checks_empty_with_a_reason_is_an_opt_out_and_does_not_block(tmp_path: Path) -> None:
     _config(tmp_path, "checks: []\nchecks_reason: a docs repo, nothing to run\n")
-    out = checks.run_checks(kit(FakeLegacy(), _diff("src/a.py"), tmp_path), SHA, "base")
+    out = checks.run_checks(kit(FakeChange(), _diff("src/a.py"), tmp_path), SHA, "base")
     assert out.unchecked and not out.blocks
     assert out.header().splitlines()[0] == (
         "RESULT: unchecked (opted out: a docs repo, nothing to run)"
@@ -51,7 +51,7 @@ def test_checks_empty_with_a_reason_is_an_opt_out_and_does_not_block(tmp_path: P
 
 def test_an_empty_list_without_a_reason_is_no_opt_out(tmp_path: Path) -> None:
     _config(tmp_path, "checks: []\n")
-    assert checks.run_checks(kit(FakeLegacy(), _diff("src/a.py"), tmp_path), SHA, "base").blocks
+    assert checks.run_checks(kit(FakeChange(), _diff("src/a.py"), tmp_path), SHA, "base").blocks
     assert not checks.opt_out(tmp_path)
 
 
@@ -59,7 +59,7 @@ def test_a_when_that_matches_nothing_is_skipped_and_the_code_it_misses_is_uncove
     tmp_path: Path,
 ) -> None:
     _config(tmp_path, "checks:\n  - command: echo web\n    when: web\n")
-    out = checks.run_checks(kit(FakeLegacy(), _diff("api/a.py"), tmp_path), SHA, "base")
+    out = checks.run_checks(kit(FakeChange(), _diff("api/a.py"), tmp_path), SHA, "base")
     assert out.unchecked and out.skipped == ["echo web (when web)"]
     assert out.uncovered == ["api/a.py"] and out.commands == []
     assert out.header().splitlines()[1:] == ["ran: -", "skipped: echo web (when web)",
@@ -75,7 +75,7 @@ def test_ran_skipped_and_uncovered_are_recorded_when_a_check_runs(tmp_path: Path
         "checks:\n  - command: echo web-ran\n    when: web\n  - command: echo api\n    when: api\n"
     )
     root, head = _check_repo(tmp_path, "#!/usr/bin/env bash\n", cfg)
-    k = Kit(legacy=FakeLegacy(), cwd=root, shell=_Diffing(RealShell(), "web/a.ts\nlib/b.py\n"))
+    k = Kit(change=FakeChange(), cwd=root, shell=_Diffing(RealShell(), "web/a.ts\nlib/b.py\n"))
     out = checks.run_checks(k, head, head)
     assert out.ok and not out.unchecked and out.commands == ["echo web-ran"]
     assert out.skipped == ["echo api (when api)"] and out.uncovered == ["lib/b.py"]
@@ -96,17 +96,16 @@ class _Diffing:
 
 def _verify(tmp: Path, scope: str | None, shell: FakeShell) -> dict[str, object]:
     exp = request()
-    legacy = {
+    change = {
         "planPath": "changes/x/plan.md",
         "approved": "b" * 40,
-        "scripts": "/none",
         "slug": "x",
     }
     d = doc(good_report(exp), expected=exp)
-    d["inputs"]["legacy"] = legacy
+    d["inputs"]["change"] = change
     if scope:
         d["inputs"]["scope"] = scope
-    return verify.evaluate(d, kit(FakeLegacy(code="c0de"), shell, tmp))
+    return verify.evaluate(d, kit(FakeChange(code="c0de"), shell, tmp))
 
 
 def test_final_verify_is_unproven_when_the_release_ran_no_check(tmp_path: Path) -> None:

@@ -59,7 +59,7 @@ def suites_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
 def receipt_problems(doc: dict[str, Any], kit: Kit) -> list[str]:
     ins, m = inputs(doc), milestone_of(doc)
-    sha = kit.legacy.code_sha("HEAD", kit.cwd)
+    sha = kit.change.code_sha("HEAD", kit.cwd)
     suites = ins.get("suites") or {}
     problems = []
     if suites.get("sha") != sha or suites.get("pending") or suites.get("code") not in (0, 1):
@@ -67,12 +67,12 @@ def receipt_problems(doc: dict[str, Any], kit: Kit) -> list[str]:
     if m.get("risky") or m.get("guards"):
         rows = [
             r
-            for r in kit.legacy.records()
+            for r in kit.change.records()
             if r.get("t") == "verify" and r.get("req") == "security" and r.get("codeSha") == sha
         ]
         if not rows or rows[-1].get("result") != "PASS":
             problems.append(f"no security PASS for the candidate code {sha}")
-    problems += adr_problems(dict(ins.get("legacy") or {}), kit.cwd, kit.shell)  # D12, mandatory
+    problems += adr_problems(dict(ins.get("change") or {}), kit.cwd, kit.shell)  # D12, mandatory
     return problems
 
 

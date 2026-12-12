@@ -3,7 +3,7 @@
 # only ARCHITECTURE.md and docs/adr (D12).
 inputs:
   milestone: { required: true }
-  legacy: { required: true }
+  change: { required: true }
   shipping: { required: true }
   commands: { required: false }
   standards: { required: false }  # the manifest `prepare` computes: the agent files are in it

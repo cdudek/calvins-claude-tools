@@ -29,7 +29,7 @@ from factory_engine.schema import (
 
 # The keys of a plan a flow may refer to, with their types. M4 replaces this with the real one.
 DEFAULT_PLAN_SCHEMA: dict[str, str] = {
-    "legacy": "dict",
+    "change": "dict",
     "milestone": "dict",
     "milestones": "list",
     "requirements": "list",

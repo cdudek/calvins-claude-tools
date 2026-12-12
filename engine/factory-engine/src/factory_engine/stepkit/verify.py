@@ -25,7 +25,7 @@ UNCHECKED = (
 def head_rev(kit: Kit) -> str:
     code, out = kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)
     return (
-        out.strip() if code == 0 and out.strip() else (kit.legacy.code_sha("HEAD", kit.cwd) or "")
+        out.strip() if code == 0 and out.strip() else (kit.change.code_sha("HEAD", kit.cwd) or "")
     )
 
 
@@ -38,7 +38,7 @@ def expected_for(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     release candidate, all holdouts). Requirements whose work was all dropped are not asked."""
     ins, m = inputs(doc), milestone_of(doc)
     milestones = list(ins.get("milestones") or [m])
-    recs = kit.legacy.records()
+    recs = kit.change.records()
     if ins.get("scope") == "final":
         wanted = [r for ms in milestones for r in receipts.kept_requirements(recs, ms)]
     else:
@@ -46,9 +46,9 @@ def expected_for(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     wanted = list(dict.fromkeys(wanted))
     return {
         "candidate": head_rev(kit),
-        "holdoutDigest": kit.legacy.holdout_digest(),
+        "holdoutDigest": kit.change.holdout_digest(),
         "requirements": [
-            {"id": r, "inputHash": kit.legacy.req_hash(r, covering(milestones, r))} for r in wanted
+            {"id": r, "inputHash": kit.change.req_hash(r, covering(milestones, r))} for r in wanted
         ],
     }
 
@@ -86,7 +86,7 @@ def clean_checkout(kit: Kit, slug: str) -> str:
 
 
 def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
-    slug = str((inputs(doc).get("legacy") or {}).get("slug") or "")
+    slug = str((inputs(doc).get("change") or {}).get("slug") or "")
     why = clean_checkout(kit, slug)
     log = f"request built; clean skipped: {why}" if why else "request built"
     return {"output": {"inputs": {"expected": expected_for(doc, kit)}}, "log": log}
@@ -96,14 +96,14 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ins, m = inputs(doc), milestone_of(doc)
     exp = ins.get("expected") or expected_for(doc, kit)
     rep = doc.get("output")
-    legacy_info = ins.get("legacy") or {}
+    change_info = ins.get("change") or {}
     gate = checks.run_checks(  # code, not the model, runs the project's checks
         kit,
         exp["candidate"],
-        str(legacy_info.get("approved") or ""),
+        str(change_info.get("approved") or ""),
         str(ins.get("setup") or ""),
     )
-    slug = (ins.get("legacy") or {}).get("slug", "change")
+    slug = (ins.get("change") or {}).get("slug", "change")
     if gate.ran:
         write_evidence(
             kit.cwd,
@@ -133,7 +133,7 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     chk = report.check(rep, exp)
     if not chk.ok or rep is None:
         return {"outcome": "unverified", "retry": True, "log": "; ".join(chk.problems)}
-    code = kit.legacy.code_sha(exp["candidate"], kit.cwd)
+    code = kit.change.code_sha(exp["candidate"], kit.cwd)
     write_evidence(
         kit.cwd,
         final_path(slug, m["id"], str(code), "verify"),
@@ -169,18 +169,18 @@ def record_verify(
          "digest": digest, "result": "FAIL" if wide else "PASS", "revision": cand}
     )  # fmt: skip
     for rec in recs:
-        kit.legacy.add(rec)
+        kit.change.add(rec)
     if not rows:  # nothing exercised: unverified, never a failure to fix
         return f"{ms}: every requirement is UNVERIFIED at code {code}"
     if not failed and not wide:
         return f"{ms} {len(rows)} requirement(s) PASS at code {code}"
     n = 1 + sum(
-        1 for r in kit.legacy.records()
+        1 for r in kit.change.records()
         if r.get("t") == "attempt" and r.get("kind") == "gap" and r.get("M") == ms
     )  # fmt: skip
     names = ", ".join(failed) or "report-wide FAIL"
     what = f"{ms} fails verification: {names}"
-    kit.legacy.add({"t": "attempt", "kind": "gap", "M": ms, "what": what, "n": n})
+    kit.change.add({"t": "attempt", "kind": "gap", "M": ms, "what": what, "n": n})
     return f"{what} at code {code} (gap round {n})"
 
 

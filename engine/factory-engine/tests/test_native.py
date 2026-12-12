@@ -19,7 +19,7 @@ from factory_engine.stepkit.native import NativeEnv, NativeRouter
 from factory_engine.tasks import Out
 
 SHA = "a" * 40
-PLAN: dict[str, Any] = {"legacy": {"slug": "x", "planPath": "changes/x/plan.md"}}
+PLAN: dict[str, Any] = {"change": {"slug": "x", "planPath": "changes/x/plan.md"}}
 
 
 class FakeAgent:
@@ -768,7 +768,7 @@ def _moved(tmp: Path, *files: str) -> bool:
     git("commit", "-qm", "moved", "--allow-empty")
     from factory_engine.stepkit.kit import RealShell
 
-    e = env(FakeAgent(), FakeTasks(), tmp, shell=RealShell(), plan={"legacy": {"slug": "x"}})
+    e = env(FakeAgent(), FakeTasks(), tmp, shell=RealShell(), plan={"change": {"slug": "x"}})
     return native.base_moved(e, {"base": "main"}, fork)
 
 

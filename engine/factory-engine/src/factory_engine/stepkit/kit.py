@@ -1,4 +1,4 @@
-"""What a step module is given: the 1.x port, the checkout, a shell, a clock."""
+"""What a step module is given: the change port, the checkout, a shell, a clock."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
-from factory_engine.legacy import Legacy, LegacyPort
+from factory_engine.change import Change, ChangePort
 
 if TYPE_CHECKING:
     from factory_engine.tasks import TasksPort
@@ -30,7 +30,7 @@ class RealShell:
 
 @dataclass
 class Kit:
-    legacy: LegacyPort
+    change: ChangePort
     cwd: Path
     shell: Shell = field(default_factory=RealShell)
     now: Callable[[], float] = time.time
@@ -44,7 +44,7 @@ class Kit:
             return self.fake_tasks
         ins = dict(doc.get("inputs") or {})
         m = dict(ins.get("milestone") or {})
-        plan = {"legacy": ins.get("legacy") or {}, "milestones": ins.get("milestones") or [m]}
+        plan = {"change": ins.get("change") or {}, "milestones": ins.get("milestones") or [m]}
         return Tasks.for_run(self.cwd, plan, str(m.get("id") or ""), m)
 
     @classmethod
@@ -53,9 +53,9 @@ class Kit:
         top = subprocess.run(
             ["git", "-C", str(cwd), "rev-parse", "--show-toplevel"], capture_output=True, text=True
         ).stdout.strip()
-        legacy = doc.get("inputs", {}).get("legacy")
-        port = Legacy.from_inputs(legacy, Path(top or cwd)) if legacy else None
-        return cls(legacy=port, cwd=cwd)  # type: ignore[arg-type]
+        change = doc.get("inputs", {}).get("change")
+        port = Change.from_inputs(change, Path(top or cwd)) if change else None
+        return cls(change=port, cwd=cwd)  # type: ignore[arg-type]
 
 
 def inputs(doc: dict[str, Any]) -> dict[str, Any]:

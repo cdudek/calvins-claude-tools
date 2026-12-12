@@ -1,7 +1,7 @@
 # Mutation testing on the changed files of the release candidate (references/hardener.md).
 inputs:
   milestone: { required: true }
-  legacy: { required: true }
+  change: { required: true }
   commands: { required: false }
 outcomes: [clean, survivors, skipped]
 run: { prompt: prompt.md }

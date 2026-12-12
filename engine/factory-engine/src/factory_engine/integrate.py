@@ -103,7 +103,7 @@ def integrate(kit: Kit, ms: str, ship: dict[str, Any], slug: str) -> tuple[str, 
         kit.shell.run(["git", "update-ref", ref, old, ZERO], kit.cwd)
         cur = _rev(kit, ref)
     prev = next(
-        (r for r in reversed(kit.legacy.records())
+        (r for r in reversed(kit.change.records())
          if r.get("t") == "merged" and r.get("kind") == "milestone" and r.get("M") == ms),
         None,
     )  # fmt: skip
@@ -113,5 +113,5 @@ def integrate(kit: Kit, ms: str, ship: dict[str, Any], slug: str) -> tuple[str, 
         return "moved", f"the local integration tip moved to {cur} since {ms} was cut from {old}"
     if kit.shell.run(["git", "update-ref", ref, new, old], kit.cwd)[0] != 0:
         return "moved", "the compare-and-swap lost a race: the tip moved"
-    kit.legacy.add({"t": "merged", "kind": "milestone", "M": ms, "sha": new})
+    kit.change.add({"t": "merged", "kind": "milestone", "M": ms, "sha": new})
     return "merged", f"{ms} {old} -> {new}"

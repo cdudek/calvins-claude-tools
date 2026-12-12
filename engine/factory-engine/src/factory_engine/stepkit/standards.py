@@ -86,7 +86,7 @@ def manifest(root: Path, changed: list[str], notes: list[str] | None = None) -> 
 def for_run(ins: dict[str, Any], kit: Kit, notes: list[str] | None = None) -> list[str]:
     """The manifest of the release candidate: changed folders come from the diff against the
     approved commit (no base known: the root files only)."""
-    approved = str((ins.get("legacy") or {}).get("approved") or "")
+    approved = str((ins.get("change") or {}).get("approved") or "")
     changed: list[str] = []
     if approved:
         code, out = kit.shell.run(["git", "diff", "--name-only", f"{approved}...HEAD"], kit.cwd)

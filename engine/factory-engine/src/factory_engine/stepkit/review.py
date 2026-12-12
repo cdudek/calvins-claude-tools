@@ -35,7 +35,7 @@ SCORERS = {
 
 
 def _slug(doc: dict[str, Any]) -> str:
-    return str((inputs(doc).get("legacy") or {}).get("slug", "change"))
+    return str((inputs(doc).get("change") or {}).get("slug", "change"))
 
 
 def _write(kit: Kit, path: str, text: str) -> None:
@@ -84,26 +84,26 @@ def security_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     )
     verdict = "FAIL" if blocking else "PASS"
     m = milestone_of(doc)
-    code = kit.legacy.code_sha(str(sha), kit.cwd)
+    code = kit.change.code_sha(str(sha), kit.cwd)
     seen = [
         r
-        for r in kit.legacy.records()
+        for r in kit.change.records()
         if r.get("t") == "verify" and r.get("req") == "security" and r.get("codeSha") == code
     ]
     if not seen or seen[-1].get("result") != verdict:  # a resumed eval records nothing twice
         fails = 1 + sum(
-            1 for r in kit.legacy.records()
+            1 for r in kit.change.records()
             if r.get("t") == "verify" and r.get("req") == "security" and r.get("M") == m["id"]
             and r.get("result") == "FAIL"
         )  # fmt: skip
         guards = json.dumps(m.get("guards", []), sort_keys=True)
-        kit.legacy.add(
+        kit.change.add(
             {"t": "verify", "M": m["id"], "req": "security", "codeSha": code,
              "inputHash": ledger.digest("security", m.get("rule", ""), guards), "digest": None,
              "result": verdict, "rule": "-" if verdict == "PASS" else rule}
         )  # fmt: skip
         if verdict == "FAIL":  # builder-fix reads this as the security round's charge
-            kit.legacy.add({"t": "attempt", "kind": "security", "M": m["id"], "n": fails})
+            kit.change.add({"t": "attempt", "kind": "security", "M": m["id"], "n": fails})
     return {
         "outcome": "passed" if verdict == "PASS" else "findings",
         "log": "\n".join(format_finding(f) for f in blocking)
@@ -133,19 +133,19 @@ def hardener_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     m = milestone_of(doc)
     rounds = sum(
         1
-        for r in kit.legacy.records()
+        for r in kit.change.records()
         if r.get("t") == "hardener" and r.get("M") == m["id"] and r.get("result") == "ran"
     )
     if out.get("ran"):
         survivors = int(out.get("survivors", 0))
         why = str(out.get("why") or "").strip()[:300]
-        kit.legacy.add(
+        kit.change.add(
             {"t": "hardener", "M": m["id"], "result": "ran", "round": rounds + 1,
              "survivors": survivors, **({"why": why} if why else {})}
         )  # fmt: skip
         return {"outcome": "survivors" if survivors and rounds == 0 else "clean"}
     why = str(out.get("why") or "the stack has no mutation tool")
-    kit.legacy.add({"t": "hardener", "M": m["id"], "result": "skipped", "why": why[:300]})
+    kit.change.add({"t": "hardener", "M": m["id"], "result": "skipped", "why": why[:300]})
     return {"outcome": "skipped", "log": f"skipped: {why}"}
 
 
@@ -157,7 +157,7 @@ PATH_AT = re.compile(r"^([^\s:]+)(?::(\d+))?")
 def standards_prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """The rules the plan assigned to every task in the diff (a dropped task is not in it)."""
     ins = inputs(doc)
-    recs = kit.legacy.records()
+    recs = kit.change.records()
     dropped = {
         f"{m['id']}/{t['id']}"
         for m in ins.get("milestones") or []
@@ -188,7 +188,7 @@ def _broken(v: dict[str, Any]) -> dict[str, Any]:
 def standards_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     out = doc.get("output") or {}
     m = milestone_of(doc)
-    code = kit.legacy.code_sha(head_rev(kit), kit.cwd)
+    code = kit.change.code_sha(head_rev(kit), kit.cwd)
     _write(
         kit,
         final_path(_slug(doc), m["id"], str(code), "standards"),
@@ -228,7 +228,7 @@ def standards_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 def architecture_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     out = doc.get("output") or {}
     m = milestone_of(doc)
-    code = kit.legacy.code_sha(head_rev(kit), kit.cwd)
+    code = kit.change.code_sha(head_rev(kit), kit.cwd)
     _write(
         kit,
         final_path(_slug(doc), m["id"], str(code), "architecture"),
@@ -283,7 +283,7 @@ def scorer_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if not scores:  # "scored, nothing to report" is itself a result
         hits = [{"t": "score", "M": m["id"], "scorer": "none", "task": None, "evidence": "",
                  "where": ""}]  # fmt: skip
-    if not any(r.get("t") == "score" and r.get("M") == m["id"] for r in kit.legacy.records()):
+    if not any(r.get("t") == "score" and r.get("M") == m["id"] for r in kit.change.records()):
         for h in hits:
-            kit.legacy.add(h)
+            kit.change.add(h)
     return {"outcome": "scored"}

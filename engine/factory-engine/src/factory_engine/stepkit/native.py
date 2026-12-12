@@ -62,7 +62,7 @@ class NativeEnv:
     def tasks(self, call: StepCall, ms: str, milestone: dict[str, Any] | None = None) -> TasksPort:
         """The task commands of milestone `ms`, run in the call's checkout."""
         cwd = Path(call.cwd) if call.cwd else self.ctx.cwd
-        plan = {**self.plan, "legacy": call.inputs.get("legacy") or self.plan.get("legacy") or {}}
+        plan = {**self.plan, "change": call.inputs.get("change") or self.plan.get("change") or {}}
         if self.make_tasks:
             return self.make_tasks(cwd, plan, ms, milestone)
         with scrubbed(self.ctx.base_env, cwd) as env:
@@ -548,7 +548,7 @@ def base_moved(env: NativeEnv, ship: dict[str, Any], approved: str) -> bool:
     # evidence (its change folder, never its delta.md, its plan.md only with the same plan
     # block) gives the premise check nothing to re-read.
     # Specs, code, a delta or a plan change still run it.
-    info = dict(env.plan.get("legacy") or {})
+    info = dict(env.plan.get("change") or {})
     slug = str(info.get("slug") or "")
     plan = str(info.get("planPath") or f"changes/{slug}/plan.md")
     own = f"changes/{slug}/"
@@ -582,9 +582,9 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
     plan["milestones"] = rules.merge(list(plan.get("milestones") or []), call.inputs.get("rules"))
     plan["off"] = sorted(env.ctx.off)  # the release PR names the stations switched off
     plan["ruleConflicts"] = list((call.inputs.get("rules") or {}).get("conflicts") or [])
-    slug = str((plan.get("legacy") or {}).get("slug", "change"))
+    slug = str((plan.get("change") or {}).get("slug", "change"))
     ship = dict(plan.get("shipping") or {})
-    approved = str((plan.get("legacy") or {}).get("approved") or "")
+    approved = str((plan.get("change") or {}).get("approved") or "")
     milestones = list(plan.get("milestones") or [])
     if flow != "milestone":
         last = milestones[-1] if milestones else {}

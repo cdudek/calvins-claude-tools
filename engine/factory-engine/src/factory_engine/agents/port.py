@@ -108,7 +108,7 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
         protected=_strings(inputs.get("protected")),
         edit_only=_strings(inputs.get("editOnly")),
         owned=_owned(inputs) if builder else [],
-        read_extra=_references(inputs),
+        read_extra=_references(),
         mount=mount,
         deny_read=wall_paths(ctx),
     )
@@ -143,13 +143,13 @@ def wall_paths(ctx: RunContext) -> list[Path]:
     return [*([ctx.holdouts] if ctx.holdouts else []), *paths]
 
 
-def _references(inputs: Mapping[str, Any]) -> list[Path]:
-    """The 1.x references next to the scripts GO recorded (scorers.md, review-policy.md, ...):
-    prompts name them, so every role may read them."""
-    leg = inputs.get("legacy")
-    scripts = leg.get("scripts") if isinstance(leg, Mapping) else None
-    refs = Path(str(scripts)).parent / "references" if scripts else None
-    return [refs] if refs is not None and refs.is_dir() else []
+REFERENCES = Path(__file__).resolve().parents[1] / "references"
+
+
+def _references() -> list[Path]:
+    """The reference notes the step prompts name (scorers.md, review-policy.md, ...): the engine
+    ships them, and every role may read them."""
+    return [REFERENCES]
 
 
 def _owned(inputs: Mapping[str, Any]) -> list[str]:

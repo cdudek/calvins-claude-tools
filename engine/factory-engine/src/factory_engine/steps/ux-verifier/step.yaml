@@ -1,6 +1,6 @@
 inputs:
   milestone: { required: true }
-  legacy: { required: false }
+  change: { required: false }
   commands: { required: false }
 outcomes: [passed, findings]
 run: { prompt: prompt.md }

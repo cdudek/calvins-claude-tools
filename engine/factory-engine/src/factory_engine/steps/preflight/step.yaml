@@ -1,7 +1,7 @@
 # The plan's preflight commands (1.x `preflight`: credentials and tools the build needs), then
 # repo readiness (L7): setup, the app's start and one test in a fresh checkout of the approved commit.
 inputs:
-  legacy: { required: true }
+  change: { required: true }
   setup: { required: false }
   start: { required: false }
   health: { required: false }

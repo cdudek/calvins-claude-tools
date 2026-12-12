@@ -11,7 +11,7 @@ from factory_engine.config import DEFAULT_ROLES
 from factory_engine.context import RunContext
 from factory_engine.loader import SHIPPED, load_stepdefs
 from factory_engine.stepkit import rules
-from factory_engine.stepkit.fake import FakeLegacy, FakeShell
+from factory_engine.stepkit.fake import FakeChange, FakeShell
 from factory_engine.stepkit.kit import Kit
 
 STACK = "# Stack\n\n## edge\n\nParse   every input with zod at the edge.\n\n- Use pnpm only.\n"
@@ -36,11 +36,11 @@ def repo(tmp: Path, agent_files: bool = True) -> str:
 
 
 def doc(sha: str, milestones: list[dict[str, Any]], out: dict[str, Any] | None = None) -> Any:
-    return {"inputs": {"legacy": {"approved": sha}, "milestones": milestones}, "output": out}
+    return {"inputs": {"change": {"approved": sha}, "milestones": milestones}, "output": out}
 
 
 def kit(tmp: Path) -> Kit:
-    return Kit(FakeLegacy(), tmp, FakeShell({}))
+    return Kit(FakeChange(), tmp, FakeShell({}))
 
 
 def ms(*tasks: dict[str, Any]) -> list[dict[str, Any]]:
@@ -145,7 +145,7 @@ def conflict_doc(sha: str, *conflicts: dict[str, Any]) -> Any:
     d = doc(
         sha, ms(T1), {"tasks": [{"task": "M1/T1", "rules": [RULE]}], "conflicts": list(conflicts)}
     )
-    d["inputs"]["legacy"]["slug"] = "hello"
+    d["inputs"]["change"]["slug"] = "hello"
     return d
 
 

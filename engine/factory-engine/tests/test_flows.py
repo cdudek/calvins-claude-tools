@@ -36,7 +36,7 @@ PLAN: dict[str, Any] = {
     "securityRounds": 2, "securityVisits": 3, "gapRounds": 2, "uxCommands": [], "hardenerCommands": [],
     "milestone": {"id": "M1", "risky": False, "guards": False, "ui": False},
     "milestones": [{"id": "M1"}],
-    "legacy": {}, "requirements": ["req-1"], "shipping": {"integration": "integ"},
+    "change": {}, "requirements": ["req-1"], "shipping": {"integration": "integ"},
 }  # fmt: skip
 
 

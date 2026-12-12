@@ -2,7 +2,7 @@
 inputs:
   milestone: { required: true }
   milestones: { required: true }
-  legacy: { required: true }
+  change: { required: true }
   scope: { required: false }
   commands: { required: false }
   setup: { required: false }

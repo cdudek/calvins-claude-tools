@@ -40,11 +40,11 @@ def apply_entries(text: str, entries: list[Any], slug: str) -> tuple[str, list[s
 
 def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ins = inputs(doc)
-    leg = ins["legacy"]
+    leg = ins["change"]
     milestones = list(ins.get("milestones") or [])
-    recs = kit.legacy.records()
-    code = kit.legacy.code_sha("HEAD", kit.cwd) or ""
-    holdout = kit.legacy.holdout_digest()
+    recs = kit.change.records()
+    code = kit.change.code_sha("HEAD", kit.cwd) or ""
+    holdout = kit.change.holdout_digest()
     excused = {
         r
         for m in milestones

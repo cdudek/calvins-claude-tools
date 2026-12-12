@@ -16,7 +16,7 @@ from types import ModuleType
 import pytest
 
 from factory_engine import holdouts, ledger, spec_patch
-from factory_engine.legacy import Legacy
+from factory_engine.change import Change
 
 SCRIPTS = Path(__file__).resolve().parents[3] / "plugins/factory/skills/run/scripts"
 needs_1x = pytest.mark.skipif(not (SCRIPTS / "ledger.py").is_file(), reason="1.x scripts absent")
@@ -117,9 +117,7 @@ def test_holdout_digest_is_none_without_holdouts_and_follows_content(
 ) -> None:
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("HOME", str(home))
-    leg = Legacy(
-        repo=repo, plan_path="changes/c/plan.md", approved="0" * 40, scripts=Path("/none"), slug="c"
-    )
+    leg = Change(repo=repo, plan_path="changes/c/plan.md", approved="0" * 40, slug="c")
     assert leg.holdout_digest() is None
     d = hidden_store(home, repo, "c")
     first = leg.holdout_digest()
@@ -144,9 +142,7 @@ def test_golden_holdout_digest_and_req_hash_equal_1x(
     )
     assert holdouts.digest(d) == want
     approved = git(repo, "rev-parse", "HEAD")
-    leg = Legacy(
-        repo=repo, plan_path="changes/c/plan.md", approved=approved, scripts=SCRIPTS, slug="c"
-    )
+    leg = Change(repo=repo, plan_path="changes/c/plan.md", approved=approved, slug="c")
     line = "- req-1: one"  # the 1.x req_inputs: the delta line plus the covering milestones
     assert leg.req_hash("req-1", ["M2", "M1"]) == old.digest(line, json.dumps(["M1", "M2"]))
 

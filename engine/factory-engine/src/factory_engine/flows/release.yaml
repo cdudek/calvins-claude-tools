@@ -12,23 +12,23 @@ steps:
     agent: hardener
     maxVisits: 2
     onExhausted: suites        # round 2 is recorded and never blocks
-    with: { legacy: plan.legacy, milestone: plan.milestone, commands: plan.hardenerCommands }
+    with: { change: plan.change, milestone: plan.milestone, commands: plan.hardenerCommands }
     next: { clean: suites, survivors: fix-survivors, skipped: suites }
   - id: fix-survivors
     uses: builder-fix
     agent: builder
     maxVisits: 1
     onExhausted: suites
-    with: { legacy: plan.legacy, milestone: plan.milestone, milestones: plan.milestones, kind: tests, log: steps.harden.output }
+    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: tests, log: steps.harden.output }
     next: { done: harden, exhausted: suites }
   - id: suites
     uses: gate-suites
-    with: { legacy: plan.legacy, milestone: plan.milestone }
+    with: { change: plan.change, milestone: plan.milestone }
     next: { passed: security, failed: fix-suites, pending: suites, environment: park }
   - id: fix-suites
     uses: builder-fix
     agent: builder
-    with: { legacy: plan.legacy, milestone: plan.milestone, milestones: plan.milestones, kind: suites, log: steps.suites.log }
+    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: suites, log: steps.suites.log }
     next: { done: suites, exhausted: park }
   - id: security
     uses: security-review
@@ -36,17 +36,17 @@ steps:
     maxVisits: plan.securityRounds
     countVisits: rejected      # a pass on an earlier candidate spends no round
     onExhausted: park
-    with: { legacy: plan.legacy, milestone: plan.milestone }
+    with: { change: plan.change, milestone: plan.milestone }
     next: { passed: gate, findings: fix-security }
   - id: fix-security
     uses: builder-fix
     agent: builder
-    with: { legacy: plan.legacy, milestone: plan.milestone, milestones: plan.milestones, kind: security, log: steps.security.log }
+    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: security, log: steps.security.log }
     next: { done: suites, exhausted: park }
   - id: gate
     uses: gate-receipt
     with:
-      legacy: plan.legacy
+      change: plan.change
       milestone: plan.milestone
       suites: steps.suites.output
       security: steps.security.output
@@ -54,13 +54,13 @@ steps:
   - id: fix-gate
     uses: builder-fix
     agent: builder
-    with: { legacy: plan.legacy, milestone: plan.milestone, milestones: plan.milestones, kind: gate, log: steps.gate.log }
+    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: gate, log: steps.gate.log }
     next: { done: suites, exhausted: park }
   - id: final-verify
     uses: final-verify         # every requirement, every holdout, the release candidate
     agent: verifier
     with:
-      legacy: plan.legacy
+      change: plan.change
       milestone: plan.milestone
       milestones: plan.milestones
       scope: final
@@ -72,14 +72,14 @@ steps:
     agent: builder
     maxVisits: 2
     onExhausted: park
-    with: { legacy: plan.legacy, milestone: plan.milestone, milestones: plan.milestones, kind: bug, log: steps.final-verify.log }
+    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: bug, log: steps.final-verify.log }
     next: { done: suites, exhausted: park }
   - id: fix-gap
     uses: builder-fix
     agent: builder
     maxVisits: plan.gapRounds
     onExhausted: park
-    with: { legacy: plan.legacy, milestone: plan.milestone, milestones: plan.milestones, kind: gap, log: steps.final-verify.log }
+    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: gap, log: steps.final-verify.log }
     next: { done: suites, exhausted: park }
   - id: standards
     uses: standards-review     # separate report, never merged with the verifier's
@@ -87,13 +87,13 @@ steps:
     maxVisits: 2               # two rejected candidates; a clean report spends nothing
     countVisits: rejected
     onExhausted: open-item     # the second report's findings go to the final report
-    with: { legacy: plan.legacy, milestone: plan.milestone, milestones: plan.milestones, refuted: steps.fix-standards.output.refuted }
+    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, refuted: steps.fix-standards.output.refuted }
     next: { clean: architecture-check, findings: fix-standards, architecture: fix-architecture }  # architecture: every finding is in an agent or architecture file
   - id: fix-standards
     uses: builder-fix
     agent: builder
     with:
-      legacy: plan.legacy
+      change: plan.change
       milestone: plan.milestone
       milestones: plan.milestones
       kind: standards
@@ -106,7 +106,7 @@ steps:
     countVisits: rejected
     onExhausted: open-item     # what is still stale goes to the final report
     with:
-      legacy: plan.legacy
+      change: plan.change
       milestone: plan.milestone
       shipping: plan.shipping
       commands: ["git diff *", "git log *", "git show *", "git rev-parse *"]
@@ -122,11 +122,11 @@ steps:
   - id: score
     uses: run-scorer
     agent: run-scorer
-    with: { legacy: plan.legacy, milestone: plan.milestone }
+    with: { change: plan.change, milestone: plan.milestone }
     next: { scored: delta, skipped: delta }
   - id: delta
     uses: delta-apply
-    with: { legacy: plan.legacy, milestones: plan.milestones, requirements: plan.requirements }
+    with: { change: plan.change, milestones: plan.milestones, requirements: plan.requirements }
     next: { applied: ship, withheld: ship, conflict: park }
   - id: ship
     uses: ship-policy
@@ -137,14 +137,14 @@ steps:
     maxVisits: 3               # three merges: a base that keeps moving parks the release
     countVisits: rejected      # `current` (nothing came in) spends nothing
     onExhausted: park
-    with: { shipping: plan.shipping, legacy: plan.legacy }
+    with: { shipping: plan.shipping, change: plan.change }
     # a merge is a new candidate: the suites, the gate and every review run on it again. A merge
     # that left the code sha alone keeps every receipt; only the gate names the new base.
     next: { current: release-pr, merged: suites, same-code: regate, conflict: fix-sync, refused: park }
   - id: regate
     uses: gate-receipt         # 1.x release-merge wants a gate against the PR's base (baseOid)
     with:
-      legacy: plan.legacy
+      change: plan.change
       milestone: plan.milestone
       suites: steps.suites.output
       security: steps.security.output
@@ -155,7 +155,7 @@ steps:
     maxVisits: 2
     onExhausted: park
     with:
-      legacy: plan.legacy
+      change: plan.change
       milestone: plan.milestone
       milestones: plan.milestones
       kind: conflict
@@ -167,7 +167,7 @@ steps:
     maxVisits: 40
     onExhausted: park
     with:
-      legacy: plan.legacy
+      change: plan.change
       shipping: plan.shipping
       milestones: plan.milestones
       requirements: plan.requirements
@@ -179,5 +179,5 @@ steps:
     agent: builder
     maxVisits: 2
     onExhausted: park
-    with: { legacy: plan.legacy, milestone: plan.milestone, milestones: plan.milestones, kind: release_fix, log: steps.release-pr.log }
+    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: release_fix, log: steps.release-pr.log }
     next: { done: suites, exhausted: park }

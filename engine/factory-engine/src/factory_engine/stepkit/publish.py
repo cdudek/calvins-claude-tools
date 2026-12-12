@@ -25,13 +25,13 @@ from factory_engine.stepkit.simple import status_eval
 
 def integrate_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     m = milestone_of(doc)
-    code = kit.legacy.code_sha("HEAD", kit.cwd) or ""
-    missing = receipts.milestone_missing(kit.legacy.records(), m, code, kit.legacy.holdout_digest())
+    code = kit.change.code_sha("HEAD", kit.cwd) or ""
+    missing = receipts.milestone_missing(kit.change.records(), m, code, kit.change.holdout_digest())
     if missing:
         return result(output={"status": "refused", "missing": missing}, log="; ".join(missing))
     ins = inputs(doc)
     status, log = integrate.integrate(
-        kit, m["id"], dict(ins.get("shipping") or {}), dict(ins["legacy"])["slug"]
+        kit, m["id"], dict(ins.get("shipping") or {}), dict(ins["change"])["slug"]
     )
     return result(output={"status": status}, log=log)
 
@@ -67,7 +67,7 @@ def pr_body(slug: str, conflicts: Any, off: Any = None) -> str:
 def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ins = inputs(doc)
     ship = dict(ins.get("shipping") or {})
-    leg = dict(ins["legacy"])
+    leg = dict(ins["change"])
     milestones = list(ins.get("milestones") or [])
     if ship.get("hold"):  # nothing is pushed: the owner restores the hold
         return result(output={"status": "held", "why": "the plan holds the release"}, log="hold")
@@ -76,14 +76,14 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             output={"status": "held", "why": "spend is none: a push would start paid CI"},
             log="spend none",
         )
-    code = kit.legacy.code_sha("HEAD", kit.cwd) or ""
+    code = kit.change.code_sha("HEAD", kit.cwd) or ""
     only = milestone_of(doc) if ins.get("scope") == "milestone" else None
-    holdout = kit.legacy.holdout_digest()
+    holdout = kit.change.holdout_digest()
     if only:  # a milestone PR into base: that milestone's receipts
-        missing = receipts.milestone_missing(kit.legacy.records(), only, code, holdout)
+        missing = receipts.milestone_missing(kit.change.records(), only, code, holdout)
     else:
         missing = receipts.release_missing(
-            kit.legacy.records(),
+            kit.change.records(),
             milestones,
             list(ins.get("requirements") or []),
             code,
@@ -186,14 +186,14 @@ def release_merge(
 
     head, url = str(info.get("headRefOid", "")), str(info.get("url", ""))
     final = only is None
-    code = kit.legacy.code_sha(head, kit.cwd) or ""
+    code = kit.change.code_sha(head, kit.cwd) or ""
     if info.get("state") == "MERGED":  # the owner was faster: record the merge, that is the end
         sha = (info.get("mergeCommit") or {}).get("oid")
         if info.get("baseRefName") != base or not sha:
             return refused(f"PR {number} merged into {info.get('baseRefName')}, not {base}")
         if head != candidate:
             return refused(f"PR {number} merged head {head[:7]}, not the candidate {candidate[:7]}")
-        kit.legacy.add(
+        kit.change.add(
             {
                 "t": "merged",
                 "kind": "release" if final else "pr",
@@ -273,9 +273,9 @@ def release_merge(
         and r.get("pr") == number
         and r.get("headSha") == head
         and r.get("baseOid") == base_oid
-        for r in kit.legacy.records()
+        for r in kit.change.records()
     ):
-        kit.legacy.add(
+        kit.change.add(
             {
                 "t": "handoff",
                 "pr": number,

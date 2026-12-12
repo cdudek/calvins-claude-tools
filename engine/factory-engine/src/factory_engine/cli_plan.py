@@ -192,7 +192,7 @@ def _then_go(repo: Path, checkout: Path, slug: str, sha: str, defs: dict[str, St
     code = cli_go.go(checkout, f"changes/{slug}", tracker=tracker, defs=defs, approved=sha)
     if code == 0:
         GitRefStore(checkout, slug).update(
-            lambda r: r.plan.setdefault("legacy", {}).update(approvedBy=APPROVED_BY_HARNESS)
+            lambda r: r.plan.setdefault("change", {}).update(approvedBy=APPROVED_BY_HARNESS)
         )
     return code
 

@@ -19,7 +19,7 @@ steps:
     maxVisits: 1
     onExhausted: build
     with:
-      <<: &ms { legacy: plan.legacy, milestone: plan.milestone }
+      <<: &ms { change: plan.change, milestone: plan.milestone }
       shipping: plan.shipping
       commands: ["git diff *", "git log *", "git show *", "git rev-parse *", "git grep *", "git ls-files *"]
     next: { holds: build, blocked: park }
@@ -117,7 +117,7 @@ steps:
     maxVisits: 40
     onExhausted: park
     with:
-      legacy: plan.legacy
+      change: plan.change
       shipping: plan.shipping
       milestones: plan.milestones
       requirements: plan.requirements

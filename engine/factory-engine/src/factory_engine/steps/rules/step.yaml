@@ -4,7 +4,7 @@
 # The result is run evidence; the engine merges it into the tasks the builder and the review see.
 inputs:
   milestones: { required: true }
-  legacy: { required: true }
+  change: { required: true }
   tasks: { required: false }  # the code tasks without rules: what `prepare` computes
   standards: { required: false }  # the manifest `prepare` computes
 outcomes: [ready, skipped, refused]  # refused: a bad quote or a task without rules after the retry

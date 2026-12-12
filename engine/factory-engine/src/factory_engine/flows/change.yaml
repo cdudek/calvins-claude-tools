@@ -6,18 +6,18 @@ entry: preflight
 steps:
   - id: preflight
     uses: preflight
-    with: { legacy: plan.legacy, setup: plan.setup, start: plan.start, health: plan.health, milestones: plan.milestones }
+    with: { change: plan.change, setup: plan.setup, start: plan.start, health: plan.health, milestones: plan.milestones }
     next: { passed: rules, failed: blocked }
   - id: rules
     uses: rules                # the plan assigns the rules a plan lacks, before any milestone; skipped when it has them all
     agent: rules-planner
-    with: { legacy: plan.legacy, milestones: plan.milestones }
+    with: { change: plan.change, milestones: plan.milestones }
     next: { ready: milestones, skipped: milestones, refused: park }
   - id: milestones
     uses: run-flow
-    with: { flow: milestone, legacy: plan.legacy, rules: steps.rules.output }
+    with: { flow: milestone, change: plan.change, rules: steps.rules.output }
     next: { done: release, partial: release, none: park, parked: park, blocked: blocked }
   - id: release
     uses: run-flow
-    with: { flow: release, legacy: plan.legacy, rules: steps.rules.output }
+    with: { flow: release, change: plan.change, rules: steps.rules.output }
     next: { done: done, partial: done, none: park, parked: park, blocked: blocked }

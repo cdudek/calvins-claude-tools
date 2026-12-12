@@ -32,9 +32,9 @@ def status_eval(doc: dict[str, Any], allowed: tuple[str, ...], default: str) -> 
 
 def preflight_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ins = inputs(doc)
-    legacy = dict(ins.get("legacy") or {})
-    block = plan_block(kit, legacy)
-    if why := plan_problem(kit, legacy, str(block.get("base") or "main")):
+    change = dict(ins.get("change") or {})
+    block = plan_block(kit, change)
+    if why := plan_problem(kit, change, str(block.get("base") or "main")):
         return result(
             output={"status": "failed", "code": 1, "note": why}, log=f"PREFLIGHT FAIL {why}"
         )
@@ -42,7 +42,7 @@ def preflight_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if pre.failures:
         text = "\n".join(pre.failures)
         return result(output={"status": "failed", "code": 1, "note": text}, log=text)
-    approved = str(legacy.get("approved") or "")
+    approved = str(change.get("approved") or "")
     ready = check_readiness(  # L7: the toolchain works in a fresh checkout of the approved commit
         kit, approved, str(ins.get("setup") or ""), str(ins.get("start") or ""),
         str(ins.get("health") or ""), list(ins.get("milestones") or []),
@@ -98,7 +98,7 @@ def refresh_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             log="a merge is already in progress (MERGE_HEAD): finish it, never abort it",
         )
     ins = inputs(doc)
-    leg = dict(ins["legacy"])
+    leg = dict(ins["change"])
     ok, text = integrate.update(kit, dict(ins.get("shipping") or {}), leg["slug"], leg["planPath"])
     if not ok:
         return result(output={"status": "conflict", "conflicted": unmerged(kit)}, log=text[-1500:])
@@ -158,7 +158,7 @@ def sync_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     builder (`conflict`)."""
     ins = inputs(doc)
     base = (ins.get("shipping") or {}).get("base") or "main"
-    plan = str((ins.get("legacy") or {}).get("planPath") or "")
+    plan = str((ins.get("change") or {}).get("planPath") or "")
     code, _ = kit.shell.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], kit.cwd)
     if code == 0:  # a crash or a builder left the merge open: never merge on top of it
         return result(
@@ -172,12 +172,12 @@ def sync_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     up, _ = kit.shell.run(["git", "merge-base", "--is-ancestor", ref, "HEAD"], kit.cwd)
     if up == 0:
         return result(output={"status": "current"}, log=f"the candidate already contains {base}")
-    before = (kit.legacy.code_sha("HEAD", kit.cwd), kit.legacy.holdout_digest())
+    before = (kit.change.code_sha("HEAD", kit.cwd), kit.change.holdout_digest())
     pre = kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)[1].strip()
     own = f"{Path(plan).parent.as_posix()}/" if Path(plan).parent.parts[:1] == ("changes",) else ""
 
     def merged(log: str) -> dict[str, Any]:
-        after = (kit.legacy.code_sha("HEAD", kit.cwd), kit.legacy.holdout_digest())
+        after = (kit.change.code_sha("HEAD", kit.cwd), kit.change.holdout_digest())
         # code_sha leaves out specs/, .factory/ and every change folder, yet a spec can be a
         # runtime contract and factory.yaml holds the checks: only this run's own folder is safe
         mine = bool(own and pre) and only_evidence(kit.shell, kit.cwd, pre, own, plan)
@@ -299,20 +299,20 @@ def drop_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """Drop every task behind a failing requirement (1.x `drop` also takes the dependents), which
     records the requirement as dropped work an item names. The rest is verified again."""
     m = milestone_of(doc)
-    recs = kit.legacy.records()
+    recs = kit.change.records()
     victims = failing_tasks(recs, m)
     if not victims:
         return result(output={"status": "none", "dropped": []}, log="nothing left to drop")
     log: list[str] = []
     dropped: list[str] = []
     for t in victims:
-        if _accepted(kit.legacy.records(), m["id"], t):  # an earlier drop took it as a dependent
+        if _accepted(kit.change.records(), m["id"], t):  # an earlier drop took it as a dependent
             r = kit.tasks(doc).drop(t)
             log.append(r.tail(3))
             if not r.ok:
                 return result(output={"status": "none", "dropped": dropped}, log="\n".join(log))
             dropped.append(t)
-    left = [t for t in m.get("tasks", []) if _accepted(kit.legacy.records(), m["id"], t["id"])]
+    left = [t for t in m.get("tasks", []) if _accepted(kit.change.records(), m["id"], t["id"])]
     status = "dropped" if left else "none"
     items = [
         {"kind": "requirement", "req": r, "reason": f"{r} fails verification after the gap rounds"}

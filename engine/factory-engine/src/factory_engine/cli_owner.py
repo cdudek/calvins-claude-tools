@@ -126,7 +126,7 @@ def default_holdouts(repo: Path, rec: RunRecord, given: Path | None) -> Path | N
     ~/.factory/scenarios/<repo>/<slug>, when it exists."""
     if given is not None:
         return given
-    slug = str((rec.plan.get("legacy") or {}).get("slug") or "")
+    slug = str((rec.plan.get("change") or {}).get("slug") or "")
     store = Path.home() / ".factory" / "scenarios" / repo.name / slug
     return store if slug and store.is_dir() else None
 

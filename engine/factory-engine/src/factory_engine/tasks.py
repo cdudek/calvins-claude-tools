@@ -259,7 +259,7 @@ class Tasks:
     ) -> Tasks:
         """With the keys the engine plan does not carry (`tests`, `protected`, `baselines`, the
         base and integration branch) read from the approved plan commit."""
-        info = dict(plan.get("legacy") or {})
+        info = dict(plan.get("change") or {})
         text = _out(cwd, "show", f"{info.get('approved')}:{info.get('planPath')}")
         try:
             block = read_plan_block(text or "")
@@ -275,7 +275,7 @@ class Tasks:
         milestone: Mapping[str, Any] | None = None,
         env: Mapping[str, str] | None = None,
     ) -> None:
-        info = dict(plan.get("legacy") or {})
+        info = dict(plan.get("change") or {})
         ship = dict(
             plan.get("shipping") or {k: plan[k] for k in ("base", "integration") if k in plan}
         )

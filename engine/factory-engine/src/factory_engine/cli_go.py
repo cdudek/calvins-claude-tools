@@ -37,7 +37,7 @@ from factory_engine.trackers import (
 )
 from factory_engine.validator import validate_file
 
-COMMANDS = ("go", "init")
+COMMANDS = ("go", "init", "adopt")
 FLOWS = ("change", "milestone", "release")
 ARCHITECTURE_FILES = ("ARCHITECTURE.md", "docs/ARCHITECTURE.md")  # D12: the repo's map, required
 UI_LAYERS = ("components", "layouts", "screens")  # a milestone in these layers has `ui` unless set
@@ -64,7 +64,7 @@ def read_block(plan_text: str) -> dict[str, Any]:
     return block
 
 
-def engine_plan(block: Mapping[str, Any], legacy: dict[str, str]) -> dict[str, Any]:
+def engine_plan(block: Mapping[str, Any], change: dict[str, str]) -> dict[str, Any]:
     """The plan dict the 2.0 steps read (what `plan.<key>` in the flows refers to)."""
     milestones = [
         {**m, "ui": m["ui"] if "ui" in m else m.get("layer") in UI_LAYERS}
@@ -73,7 +73,7 @@ def engine_plan(block: Mapping[str, Any], legacy: dict[str, str]) -> dict[str, A
     shipping = {k: block[k] for k in SHIPPING_KEYS if k in block}
     shipping.setdefault("base", "main")
     return {
-        "legacy": legacy,
+        "change": change,
         "milestones": milestones,
         "requirements": list(block.get("requirements", [])),
         "shipping": shipping,
@@ -166,21 +166,6 @@ def _check_plan(repo: Path, plan_rel: str, sha: str, out: Callable[[str], None])
         )
 
 
-# P3-P5 still call the 1.x scripts (`Legacy.run`); P6 deletes this lookup with them. Not an option:
-# an engine checkout finds them in its own tree, a repo with the plugin's hook copy in `.factory/`.
-# shortcut: FACTORY_LEGACY_SCRIPTS is the one internal override (tests, pinned eval scripts).
-def legacy_scripts(repo: Path) -> Path:
-    candidates = [
-        os.environ.get("FACTORY_LEGACY_SCRIPTS"),
-        str(repo / ".factory"),
-        str(Path(__file__).resolve().parents[4] / "plugins/factory/skills/run/scripts"),
-    ]
-    for c in candidates:
-        if c and (Path(c) / "task-step.py").is_file():
-            return Path(c).resolve()
-    raise GoError("the 1.x scripts are not found: .factory/task-step.py is missing in this repo")
-
-
 def flow_paths(repo: Path) -> list[Path]:
     """The shipped flows and the repo's overrides: what GO freezes and `run` re-checks."""
     paths = [resolve_flow_path(f) for f in FLOWS]
@@ -224,6 +209,37 @@ def _remember_child(mid: str, cid: str) -> Callable[[RunRecord], None]:
     return mutate
 
 
+def write_issues(
+    store: GitRefStore,
+    rec: RunRecord,
+    tracker: Tracker,
+    plan_rel: str,
+    sha: str,
+    slug: str,
+    intent: str,
+) -> tuple[str, dict[str, str]]:
+    """The parent issue and one child per milestone, each id in the run record the moment it
+    exists. A rerun creates only what is missing. Returns the parent id and the children."""
+    plan = rec.plan
+    ms: list[dict[str, Any]] = plan["milestones"]
+    if (pid := rec.issue.get("id")) is None:
+        pid = tracker.create(slug, _parent_body(plan_rel, sha, intent, ms))
+        rec = store.update(lambda r: r.issue.update(id=pid))
+    deps = deps_of(ms, ordered=not plan.get("continueOnOpen"))
+    children: dict[str, str] = dict(rec.issue.get("children", {}))
+    for m in ms:
+        mid = str(m["id"])
+        if mid in children:
+            continue
+        if missing := [d for d in deps[mid] if d not in children]:
+            raise GoError(f"{mid} needs {', '.join(sorted(missing))}: not an earlier milestone")
+        blockers = [children[d] for d in sorted(deps[mid])]
+        cid = tracker.create_child(pid, f"{slug} {mid}", _child_body(m, plan_rel, sha), blockers)
+        children[mid] = cid
+        store.update(_remember_child(mid, cid))
+    return str(pid), children
+
+
 def go(
     repo: Path,
     folder: str,
@@ -258,7 +274,7 @@ def _go(
     existing = store.load()
     sha = approved
     if existing is not None:
-        was = str(existing.plan.get("legacy", {}).get("approved", ""))
+        was = str(existing.plan.get("change", {}).get("approved", ""))
         if sha and sha != was:
             raise GoError(f"{slug} went GO at {was}; a new approval needs a new change folder")
         sha = was
@@ -278,18 +294,15 @@ def _go(
         _git(repo, "cat-file", "-e", f"{sha}:{f}").returncode == 0 for f in ARCHITECTURE_FILES
     ):
         raise GoError(
-            f"no ARCHITECTURE.md at the root or in docs/ in commit {sha[:12]}: run /factory:plan "
+            f"no ARCHITECTURE.md at the root or in docs/ in commit {sha[:12]}: run /factory:run "
             "to draft it from design.md, commit it with the plan, approve, then run GO again"
         )
     _check_plan(repo, plan_rel, sha, out)
-    scripts = legacy_scripts(repo)
     flow_paths = _validate_flows(repo, defs)
     off = stations_off(repo) if existing is None else frozenset(existing.off)
     _check_off(flow_paths, defs, off)
     block = read_block((repo / plan_rel).read_text())
-    plan = engine_plan(
-        block, {"planPath": plan_rel, "approved": sha, "scripts": str(scripts), "slug": slug}
-    )
+    plan = engine_plan(block, {"planPath": plan_rel, "approved": sha, "slug": slug})
     rec = store.init(
         RunRecord(
             run_id=slug,
@@ -303,21 +316,7 @@ def _go(
     )
 
     ms: list[dict[str, Any]] = plan["milestones"]
-    if (pid := rec.issue.get("id")) is None:
-        pid = tracker.create(slug, _parent_body(plan_rel, sha, _intent(repo / rel), ms))
-        rec = store.update(lambda r: r.issue.update(id=pid))
-    deps = deps_of(ms, ordered=not plan.get("continueOnOpen"))
-    children: dict[str, str] = dict(rec.issue.get("children", {}))
-    for m in ms:
-        mid = str(m["id"])
-        if mid in children:
-            continue
-        if missing := [d for d in deps[mid] if d not in children]:
-            raise GoError(f"{mid} needs {', '.join(sorted(missing))}: not an earlier milestone")
-        blockers = [children[d] for d in sorted(deps[mid])]
-        cid = tracker.create_child(pid, f"{slug} {mid}", _child_body(m, plan_rel, sha), blockers)
-        children[mid] = cid
-        store.update(_remember_child(mid, cid))
+    pid, _ = write_issues(store, rec, tracker, plan_rel, sha, slug, _intent(repo / rel))
     if tracker.get(pid).state is None:  # last, so a half-written set never looks ready
         tracker.set_state(pid, "ready")
     out(f"GO {slug}: approved {sha[:12]}, issue {pid} with {len(ms)} milestone issue(s)")
@@ -403,6 +402,11 @@ def add_parsers(sub: Any) -> None:
     g.add_argument("folder", help="the change folder holding the committed, approved plan.md")
     g.add_argument("--repo", default=".")
     g.add_argument("--approved", help="the approval commit (default: HEAD)")
+    a = sub.add_parser("adopt", help="take an in-flight 1.x run onto the engine")
+    a.add_argument("slug", help="the change's folder name under changes/")
+    a.add_argument("--approved", required=True, help="the approval commit of the 1.x run")
+    a.add_argument("--repo", default=".")
+    a.add_argument("--dry-run", action="store_true", help="read the repo, write nothing")
     i = sub.add_parser("init", help="write .factory/factory.yaml and check what it needs")
     i.add_argument("--repo", default=".")
     i.add_argument("--tracker", choices=sorted(_TRACKER_BLOCKS), default="linear")
@@ -429,9 +433,17 @@ def dispatch(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
     repo = Path(args.repo).resolve()
     if args.cmd == "init":
         return init(repo, args.tracker)
+    if args.cmd == "adopt" and args.dry_run:
+        from factory_engine.adopt import adopt
+
+        return adopt(repo, args.slug, args.approved, tracker=None, defs=defs, dry_run=True)
     tracker = open_tracker(repo)
     if tracker is None:
         return 2
+    if args.cmd == "adopt":
+        from factory_engine.adopt import adopt
+
+        return adopt(repo, args.slug, args.approved, tracker=tracker, defs=defs)
     return go(
         repo,
         args.folder,
