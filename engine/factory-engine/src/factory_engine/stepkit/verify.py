@@ -16,6 +16,10 @@ from factory_engine.stepkit import checks, receipts, report
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, write_evidence
 
 PREFIX = "verifier"
+UNCHECKED = (
+    "final verify: unchecked: no check ran for a change that touches code. Put the project's "
+    "checks in .factory/factory.yaml, or write `checks: []` and a `checks_reason` to opt out."
+)
 
 
 def head_rev(kit: Kit) -> str:
@@ -84,7 +88,7 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         write_evidence(
             kit.cwd,
             final_path(slug, m["id"], exp["candidate"][:12], "checks"),
-            gate.transcript + "\n",
+            gate.header() + "\n\n" + gate.transcript + "\n",
         )
     if not gate.ok and gate.env:  # a broken environment is not a code bug: no builder can fix it
         return {
@@ -94,6 +98,9 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         }
     if not gate.ok:
         return {"outcome": "bug", "log": gate.transcript[-1500:]}
+    seen = gate.header().splitlines()[0] if gate.unchecked else ""  # said in every verdict's log
+    if gate.blocks and ins.get("scope") == "final":  # the release is never built on no checks
+        return {"outcome": "unproven", "log": UNCHECKED + "\n" + seen}
     clash = ""
     if isinstance(rep, dict) and (bad := report.invalid(rep.get("requirements"))):
         return {"outcome": "unverified", "retry": True, "log": "; ".join(bad)}  # before any proof
@@ -116,7 +123,7 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         return {"outcome": "unverified", "retry": False, "log": log}
     if outcome == "unverified" and (why := unproven(chk.rows, exp, ins.get("scope"))):
         return {"outcome": "unproven", "log": why + "\n" + log}
-    return {"outcome": outcome, "log": "\n".join(x for x in (clash, log) if x)}
+    return {"outcome": outcome, "log": "\n".join(x for x in (seen, clash, log) if x)}
 
 
 def unproven(rows: dict[str, dict[str, Any]], exp: dict[str, Any], scope: Any) -> str:
