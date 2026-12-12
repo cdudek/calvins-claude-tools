@@ -166,10 +166,11 @@ Each batch is one PR, a vertical cut: the engine runs end to end after it, `loop
 - [ ] Eval: fresh `loop.sh` run; verdict unchanged. (pending: not run in the P1 batch, a live eval run uses the installed engine; also, `holdouts.store_dir` names the main checkout, `Legacy.run` no longer gets a `digest` command.)
 
 ### P2 (M): plan checks native, `standards:` refuses, `--scripts` gone from `go`
-- [ ] `E/plancheck.py` per 3b and section 4; `cli_go._check_plan` calls it in-process; `--scripts`, `FACTORY_SCRIPTS`, the `.factory/check-plan.py` lookup (`cli_go.py:376-396,416`) and the `scripts` param of `go()` (`:205,212,221`) removed; `legacy.scripts` stays in the record for now only as the path P3-P5 still need (set by `Legacy.from_inputs`, until P6).
-- [ ] Update `new-run.sh` (no `check-plan.py`, no `--scripts`), the base plan (section 4), `plan-standard.md`.
-- [ ] Tests: `tests/test_plancheck.py` ported from the kept `S/test_check_plan.py` cases + the standards cases; `test_go.py` passes without `--scripts`.
+- [x] `E/plancheck.py` per 3b and section 4; `cli_go._check_plan` calls it in-process; `--scripts`, `FACTORY_SCRIPTS`, the `.factory/check-plan.py` lookup (`cli_go.py:376-396,416`) and the `scripts` param of `go()` (`:205,212,221`) removed; `legacy.scripts` stays in the record for now only as the path P3-P5 still need (set by `Legacy.from_inputs`, until P6).
+- [x] (plan-standard.md only; `new-run.sh` and the base plan live outside this repo, owner to update) Update `new-run.sh` (no `check-plan.py`, no `--scripts`), the base plan (section 4), `plan-standard.md`.
+- [x] Tests: `tests/test_plancheck.py` ported from the kept `S/test_check_plan.py` cases + the standards cases; `test_go.py` passes without `--scripts`.
 - [ ] Eval: fresh run; GO output unchanged except check source.
+- Note for P3-P5: `go` still records `legacy.scripts`, found by `cli_go.legacy_scripts(repo)`: `$FACTORY_LEGACY_SCRIPTS`, then `<repo>/.factory/`, then the engine checkout's own `plugins/factory/skills/run/scripts`. It is the only hook left; delete it in P6 with `Legacy`.
 
 ### P3 (L): task lifecycle and integrity native
 - [ ] `E/integrity.py` (3a), `E/tasks.py` with `target`, `runnable`, `start`, `finish`, `attempt`, `drop` (state per milestone in the git common dir as today, `task-step.py:281`); gap grants and arch grants as ledger records, `next_gap_round`/`_commit_gap_line`/`_arch_fix_line` rewritten (`native.py:372-472`) with no plan.md write; `finish` returns the refusal text (defect 33).
