@@ -7,6 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
 
 
@@ -124,8 +125,9 @@ def sync_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """Merge the base tip into the release candidate before the PR. Nothing came in: `current`.
     A merge that moved HEAD (plan.md's progress log union-resolved here) is `merged`, which the
     flow verifies again, or `same-code` when the code sha and the holdouts did not change and
-    every path that came in is inside this run's own change folder: the evidence still holds, only
-    the gate is re-recorded against the new base. Any other conflict stays in progress for a
+    every path that came in (both sides of a rename) is inside this run's own change folder and
+    is not a requirement input (its delta.md, the plan's json block): the evidence still holds,
+    only the gate is re-recorded against the new base. Any other conflict stays in progress for a
     builder (`conflict`)."""
     ins = inputs(doc)
     base = (ins.get("shipping") or {}).get("base") or "main"
@@ -151,8 +153,7 @@ def sync_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         after = (kit.legacy.code_sha("HEAD", kit.cwd), kit.legacy.holdout_digest())
         # code_sha leaves out specs/, .factory/ and every change folder, yet a spec can be a
         # runtime contract and factory.yaml holds the checks: only this run's own folder is safe
-        came = kit.shell.run(["git", "diff", "--name-only", pre, "HEAD"], kit.cwd)[1].split()
-        mine = bool(own and pre) and all(f.startswith(own) for f in came)
+        mine = bool(own and pre) and only_evidence(kit, pre, own, plan)
         if before[0] and after == before and mine:  # no holdouts is a None digest on both sides
             return result(output={"status": "same-code"}, log=f"{log}; only {own} came in")
         return result(output={"status": "merged"}, log=log)
@@ -179,6 +180,28 @@ def sync_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         log=f"merging {base} conflicts in {', '.join(rest) or plan}: resolve it, commit the merge\n"
         + out[-600:],
     )
+
+
+def only_evidence(kit: Kit, pre: str, own: str, plan: str) -> bool:
+    """Every path a merge brought in (`pre`..HEAD, both sides of a rename, NUL-delimited so no
+    name is split) lies in the run's own folder `own` and is no requirement input: not its
+    delta.md, and plan.md only with the same json block. A failed diff proves nothing: False."""
+    rc, out = kit.shell.run(["git", "diff", "--name-status", "-z", pre, "HEAD"], kit.cwd)
+    if rc != 0:
+        return False
+    fields, paths = out.split("\0"), list[str]()
+    while fields and fields[0]:  # `<status>\0<path>\0`, a rename or copy `R<n>\0<old>\0<new>\0`
+        n = 2 if fields[0][:1] in "RC" else 1
+        paths, fields = paths + fields[1 : 1 + n], fields[1 + n :]
+    if any(not p.startswith(own) or p == f"{own}delta.md" for p in paths):
+        return False
+
+    def block(rev: str) -> str | None:
+        rc, text = kit.shell.run(["git", "show", f"{rev}:{plan}"], kit.cwd)
+        m = _BLOCK.search(text) if rc == 0 else None
+        return m.group(1) if m else None
+
+    return plan not in paths or block(pre) == block("HEAD")
 
 
 def sync_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:

@@ -901,6 +901,44 @@ def test_sync_of_only_this_runs_change_folder_keeps_the_receipts(tmp_path: Path)
     assert _sync(work)["status"] == "same-code"
 
 
+def _base_commit(seed: Path, files: dict[str, str | None], msg: str = "base") -> None:
+    for name, text in files.items():
+        if text is None:
+            _git(seed, "rm", "-q", name)
+            continue
+        (seed / name).parent.mkdir(parents=True, exist_ok=True)
+        (seed / name).write_text(text)
+        _git(seed, "add", name)
+    _git(seed, "commit", "-qm", msg)
+    _git(seed, "push", "-q", "origin", "HEAD:main")
+
+
+def test_sync_of_a_rename_out_of_specs_into_the_change_folder_is_a_new_candidate(
+    tmp_path: Path,
+) -> None:  # git's --name-only names only the rename's destination, inside changes/x/
+    seed, work = _repos(tmp_path)
+    spec = "the contract\n" * 20
+    _base_commit(seed, {"specs/api.md": spec})
+    assert _sync(work)["status"] == "merged"
+    _base_commit(seed, {"specs/api.md": None, "changes/x/api.md": spec}, "move")
+    assert _sync(work)["status"] == "merged"
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"changes/x/delta.md": "- req-1: When a, the system shall c\n"},
+        {PLAN_MD: '# plan\n\n```json factory\n{"milestones": []}\n```\n\n## Progress\n- created\n'},
+    ],
+)
+def test_sync_of_this_runs_own_requirement_inputs_is_a_new_candidate(
+    tmp_path: Path, files: dict[str, str | None]
+) -> None:
+    seed, work = _repos(tmp_path)
+    _base_commit(seed, files)
+    assert _sync(work)["status"] == "merged"
+
+
 def test_sync_leaves_any_other_conflict_in_progress_for_a_builder(tmp_path: Path) -> None:
     seed, work = _repos(tmp_path)
     (seed / "app.py").write_text("x = 3\n")
