@@ -30,7 +30,7 @@ steps:
   - id: suites
     uses: gate-suites          # candidate vs base, detached job, checkpointed
     with: *ms
-    next: { passed: security, failed: fix-suites, pending: suites }
+    next: { passed: security, failed: fix-suites, pending: suites, environment: park }
   - id: fix-suites
     uses: builder-fix
     agent: builder
