@@ -4,6 +4,7 @@ status to the outcome, so a script never names an outcome the step does not decl
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -185,7 +186,8 @@ def sync_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 def only_evidence(kit: Kit, pre: str, own: str, plan: str) -> bool:
     """Every path a merge brought in (`pre`..HEAD, both sides of a rename, NUL-delimited so no
     name is split) lies in the run's own folder `own` and is no requirement input: not its
-    delta.md, and plan.md only with the same json block. A failed diff proves nothing: False."""
+    delta.md, and plan.md only with the same json block. A failed diff, or a plan block that
+    cannot be read or parsed on either side, proves nothing: False."""
     rc, out = kit.shell.run(["git", "diff", "--name-status", "-z", pre, "HEAD"], kit.cwd)
     if rc != 0:
         return False
@@ -196,12 +198,18 @@ def only_evidence(kit: Kit, pre: str, own: str, plan: str) -> bool:
     if any(not p.startswith(own) or p == f"{own}delta.md" for p in paths):
         return False
 
-    def block(rev: str) -> str | None:
+    def block(rev: str) -> Any:
         rc, text = kit.shell.run(["git", "show", f"{rev}:{plan}"], kit.cwd)
         m = _BLOCK.search(text) if rc == 0 else None
-        return m.group(1) if m else None
+        try:
+            return json.loads(m.group(1)) if m else None
+        except ValueError:
+            return None
 
-    return plan not in paths or block(pre) == block("HEAD")
+    if plan not in paths:
+        return True
+    old = block(pre)
+    return old is not None and old == block("HEAD")
 
 
 def sync_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:

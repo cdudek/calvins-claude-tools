@@ -835,13 +835,15 @@ def test_delta_apply_needs_fresh_full_coverage_then_patches_specs(tmp_path: Path
 PLAN_MD = "changes/x/plan.md"
 
 
-def _repos(tmp_path: Path) -> tuple[Path, Path]:
-    """origin (bare) with main holding plan.md, and a release checkout one commit ahead."""
+def _repos(tmp_path: Path, block: str | None = '{"requirements": ["req-1"]}') -> tuple[Path, Path]:
+    """origin (bare) with main holding plan.md (its json block `block`, none for None), and a
+    release checkout one commit ahead."""
     origin, seed, work = tmp_path / "origin.git", tmp_path / "seed", tmp_path / "work"
     _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     _git(tmp_path, "clone", "-q", str(origin), str(seed))
     (seed / "changes/x").mkdir(parents=True)
-    (seed / PLAN_MD).write_text("# plan\n\n## Progress\n- created\n")
+    fenced = "" if block is None else f"```json factory\n{block}\n```\n\n"
+    (seed / PLAN_MD).write_text(f"# plan\n\n{fenced}## Progress\n- created\n")
     (seed / "app.py").write_text("x = 1\n")
     _git(seed, "add", "-A")
     _git(seed, "commit", "-qm", "plan")
@@ -891,7 +893,8 @@ def test_sync_unions_the_progress_log_and_merges(tmp_path: Path) -> None:  # r6
     # the verified candidate is the merge's first parent: release-pr advances the integration ref
     assert _git(work, "rev-parse", "HEAD^1") == pre
     text = (work / PLAN_MD).read_text()
-    assert text == "# plan\n\n## Progress\n- created\nGAP-FIX M1 round=1 files=app.py tests=\n" \
+    assert text == "# plan\n\n```json factory\n{\"requirements\": [\"req-1\"]}\n```\n\n" \
+                   "## Progress\n- created\nGAP-FIX M1 round=1 files=app.py tests=\n" \
                    "approved: abc1234\n"  # fmt: skip
     assert _git(work, "status", "--porcelain") == ""
     assert _git(work, "rev-list", "--parents", "-1", "HEAD").count(" ") == 2  # a merge commit
@@ -965,6 +968,15 @@ def test_sync_of_this_runs_own_requirement_inputs_is_a_new_candidate(
 ) -> None:
     seed, work = _repos(tmp_path)
     _base_commit(seed, files)
+    assert _sync(work)["status"] == "merged"
+
+
+@pytest.mark.parametrize("block", [None, "{not json"])
+def test_sync_of_a_plan_whose_json_block_cannot_be_read_is_a_new_candidate(
+    tmp_path: Path, block: str | None
+) -> None:  # an unreadable block on both sides is no proof the requirements stayed the same
+    seed, work = _repos(tmp_path, block)
+    _base_commit(seed, {PLAN_MD: (seed / PLAN_MD).read_text() + "approved: abc1234\n"})
     assert _sync(work)["status"] == "merged"
 
 
