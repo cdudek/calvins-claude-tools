@@ -32,6 +32,7 @@ class RunContext:
     step_dirs: tuple[Path, ...] = ()
     holdouts: Path | None = None  # this change's folder in the holdout store; None: no holdouts
     record_ref: str | None = None  # where the guard finds the token hash (a git ref)
+    off: frozenset[str] = frozenset()  # stations switched off: child flows apply them too
     token: str = field(default_factory=lambda: secrets.token_hex(16), repr=False)
     base_env: Mapping[str, str] = field(default_factory=lambda: dict(os.environ), repr=False)
 

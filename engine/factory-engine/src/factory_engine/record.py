@@ -33,12 +33,14 @@ class RunRecord:
     # a fix); an exhausted fix keeps exactly these
     sent: dict[str, dict[str, Any]] = field(default_factory=dict)
     dropped: list[dict[str, Any]] = field(default_factory=list)  # tasks dropped (A1-5)
+    stall: dict[str, Any] = field(default_factory=dict)  # {sig, visits}: visits since progress
     token_hash: str = ""  # sha256 of this process's verifier token (never the token itself)
     plan: dict[str, Any] = field(default_factory=dict)
     issue: dict[str, Any] = field(default_factory=dict)  # the tracker issue: {"id": ...}
     questions: list[dict[str, Any]] = field(default_factory=list)  # asked of the owner (D9)
     lease: dict[str, Any] = field(default_factory=dict)  # {pid, host} of the process running it
     started: float = 0.0  # epoch seconds at GO
+    off: list[str] = field(default_factory=list)  # stations switched off for this run (L2)
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), sort_keys=True, indent=1) + "\n"

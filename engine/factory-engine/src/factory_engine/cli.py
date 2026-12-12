@@ -10,14 +10,20 @@ from pathlib import Path
 import yaml
 
 from factory_engine import cli_go, cli_owner
-from factory_engine.config import load_roles
+from factory_engine.config import load_roles, stations_off
 from factory_engine.context import RunContext
 from factory_engine.events import EventLog
 from factory_engine.executor import Executor, walk
 from factory_engine.fakes import ScriptedPorts
 from factory_engine.graph import mermaid
 from factory_engine.holdouts import sweep
-from factory_engine.loader import SHIPPED, load_merged, load_stepdefs, resolve_flow_path
+from factory_engine.loader import (
+    SHIPPED,
+    apply_off,
+    load_merged,
+    load_stepdefs,
+    resolve_flow_path,
+)
 from factory_engine.portset import PortSet, bind_token, dry_run
 from factory_engine.record import RunRecord
 from factory_engine.schema import SchemaError, StepDef
@@ -41,8 +47,9 @@ def _run(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
         step_dirs=(repo / ".factory" / "steps", *(Path(d) for d in args.steps), SHIPPED / "steps"),
         holdouts=Path(args.holdouts).resolve() if args.holdouts else None,
         record_ref=f"refs/factory/{run_id}/run",
+        off=stations_off(repo),
     )
-    flow = load_merged(path)[0]
+    flow = apply_off(load_merged(path)[0], defs, ctx.off)
     if args.dry_run:
         print(*dry_run(flow, defs, ctx), sep="\n")
         return 0
@@ -52,6 +59,7 @@ def _run(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
     ex = Executor(flow, defs, store, PortSet.real(ctx, plan, defs), events, run_id=run_id,
                   after_run=cli_owner.owner_hook(repo, store))  # fmt: skip
     ex.start(plan, {"id": args.issue} if args.issue else None)
+    store.update(lambda r: setattr(r, "off", sorted(ctx.off)))
     bind_token(store, ctx)
     sweep(ctx.runs)
     rec = ex.run(resume=True)
@@ -86,11 +94,19 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--plan", help="YAML file with the plan the flow reads")
     r.add_argument("--worktree", help="the checkout the steps work in (default: the repo)")
     r.add_argument("--holdouts", help="this change's folder in the holdout store")
+    m = sub.add_parser("metrics", help="cost, human interventions and the fate of the release PR")
+    m.add_argument("--repo", default=".")
+    m.add_argument("--since", metavar="DATE", help="only runs that went GO on or after YYYY-MM-DD")
+    m.add_argument("--json", action="store_true")
     cli_owner.register(sub)
     cli_go.add_parsers(sub)
     args = ap.parse_args(argv)
 
     try:
+        if args.cmd == "metrics":
+            from factory_engine.metrics import cmd_metrics
+
+            return cmd_metrics(Path(args.repo).resolve(), args.since, args.json)
         if args.cmd in cli_owner.COMMANDS:
             return cli_owner.run(args, lambda: _defs(args.steps))
         if args.cmd == "run" and not resolve_flow_path(args.flow).is_file():

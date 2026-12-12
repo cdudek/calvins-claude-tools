@@ -21,7 +21,8 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from factory_engine.loader import load_merged, resolve_flow_path
+from factory_engine.config import stations_off
+from factory_engine.loader import apply_off, load_merged, resolve_flow_path
 from factory_engine.plancheck import check_plan
 from factory_engine.record import READY, RunRecord
 from factory_engine.schema import SchemaError, StepDef, flow_digest, stepdef_digest
@@ -81,6 +82,9 @@ def engine_plan(block: Mapping[str, Any], legacy: dict[str, str]) -> dict[str, A
         "uxCommands": list(block.get("uxCommands", [])),
         "hardenerCommands": list(block.get("hardenerCommands", [])),
         "continueOnOpen": bool(block.get("continueOnOpen")),
+        "stallVisits": block.get("stallVisits"),
+        "start": str(block.get("start") or ""),  # dev/start command and health URL (L7)
+        "health": str(block.get("health") or ""),
         "setup": str(block.get("setup") or ""),  # the plan's dependency setup (the check worktree)
     }
 
@@ -200,6 +204,17 @@ def _validate_flows(repo: Path, defs: dict[str, StepDef]) -> list[Path]:
     return paths
 
 
+def _check_off(paths: list[Path], defs: dict[str, StepDef], off: frozenset[str]) -> None:
+    """A switched-off station must exist and have a skip route in every flow that has it."""
+    known: set[str] = set()
+    for path in paths:
+        flow = load_merged(path)[0]
+        known |= {s.id for s in flow.steps}
+        apply_off(flow, defs, off)
+    if unknown := sorted(off - known):
+        raise GoError(f"no station named {', '.join(unknown)}: nothing to switch off")
+
+
 def _remember_child(mid: str, cid: str) -> Callable[[RunRecord], None]:
     def mutate(r: RunRecord) -> None:
         r.issue.setdefault("children", {})[mid] = cid
@@ -267,6 +282,8 @@ def _go(
     _check_plan(repo, plan_rel, sha, out)
     scripts = legacy_scripts(repo)
     flow_paths = _validate_flows(repo, defs)
+    off = stations_off(repo) if existing is None else frozenset(existing.off)
+    _check_off(flow_paths, defs, off)
     block = read_block((repo / plan_rel).read_text())
     plan = engine_plan(
         block, {"planPath": plan_rel, "approved": sha, "scripts": str(scripts), "slug": slug}
@@ -279,6 +296,7 @@ def _go(
             plan=plan,
             started=time.time(),
             frozen=freeze(flow_paths, defs),
+            off=sorted(off),
         )  # fmt: skip
     )
 
@@ -301,6 +319,8 @@ def _go(
     if tracker.get(pid).state is None:  # last, so a half-written set never looks ready
         tracker.set_state(pid, "ready")
     out(f"GO {slug}: approved {sha[:12]}, issue {pid} with {len(ms)} milestone issue(s)")
+    if off:
+        out(f"stations off: {', '.join(sorted(off))}")
     out(f"factory run {pid}")
     return 0
 

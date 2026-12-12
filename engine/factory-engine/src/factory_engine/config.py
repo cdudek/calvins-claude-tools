@@ -3,6 +3,8 @@ task-step.py reads it). Other keys (the tracker, M3) are somebody else's and are
 
 from __future__ import annotations
 
+import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -99,3 +101,26 @@ def score_enabled(repo: Path) -> bool:
     path = repo / ".factory" / "factory.yaml"
     doc = yaml.safe_load(path.read_text()) if path.is_file() else None
     return isinstance(doc, dict) and doc.get("score") is True
+
+
+def stations_off(repo: Path, env: Mapping[str, str] | None = None) -> frozenset[str]:
+    """Stations switched off: `stations: {<step-id>: off}` in factory.yaml plus `FACTORY_OFF=a,b`.
+    YAML reads a bare `off` as false, so false and "off" both mean off; true and "on" mean on."""
+    env = os.environ if env is None else env
+    path = repo / ".factory" / "factory.yaml"
+    try:
+        doc = yaml.safe_load(path.read_text()) if path.is_file() else None
+    except yaml.YAMLError as e:
+        raise SchemaError(f"{path}: invalid YAML: {e}") from e
+    raw = doc.get("stations") if isinstance(doc, dict) else None
+    off: set[str] = set()
+    if raw is not None:
+        if not isinstance(raw, dict):
+            raise SchemaError("`stations` must be a mapping, e.g. `stations: {standards: off}`")
+        for sid, value in raw.items():
+            if value is False or value == "off":
+                off.add(str(sid))
+            elif value is not True and value != "on":
+                raise SchemaError(f"station `{sid}`: the value must be `off` or `on`")
+    off |= {s.strip() for s in env.get("FACTORY_OFF", "").split(",") if s.strip()}
+    return frozenset(off)

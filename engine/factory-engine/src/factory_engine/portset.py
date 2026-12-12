@@ -21,7 +21,7 @@ from factory_engine.events import EventLog
 from factory_engine.executor import Executor
 from factory_engine.fakes import ScriptedPorts
 from factory_engine.holdouts import mount_path
-from factory_engine.loader import load_merged, resolve_flow_path
+from factory_engine.loader import apply_off, load_merged, resolve_flow_path
 from factory_engine.ports import Ports, StepCall
 from factory_engine.record import RunRecord
 from factory_engine.schema import Flow, StepDef
@@ -66,7 +66,7 @@ def make_subflow(ctx: RunContext, defs: dict[str, StepDef]) -> Subflow:
 
     def subflow(flow_name: str, plan: dict[str, Any], key: str, worktree: Path | None) -> RunRecord:
         child = replace(ctx, run_id=f"{ctx.run_id}/{key}", worktree=worktree or ctx.worktree)
-        flow = load_merged(resolve_flow_path(flow_name))[0]
+        flow = apply_off(load_merged(resolve_flow_path(flow_name))[0], defs, ctx.off)
         store = GitRefStore(ctx.repo, child.run_id)
         ex = Executor(
             flow, defs, store, PortSet.real(child, plan, defs),
