@@ -161,9 +161,9 @@ What carries over unchanged, and why it is safe: `plan.md` json block and `inten
 Each batch is one PR, a vertical cut: the engine runs end to end after it, `loop.sh` passes, and the 1.x scripts still exist untouched until P7. `Legacy.run` shrinks command by command (the only transitional seam, deleted in P6). Proof for every batch: `bash ~/.factory/eval/factory-hello/loop.sh <next suffix>` prints `PASS` (11-12 min, ~$5), plus `uv run pytest`, `uv run mypy src` and `uv run ruff check .` in `engine/factory-engine`, and the 1.x suite, which still passes because nothing of it changes.
 
 ### P1 (S): ledger, digest, spec-patch native
-- [ ] `E/ledger.py` (copy of `S/ledger.py`, `TYPES` trimmed), `E/holdouts.py::digest` (the `digest` command's logic), `E/spec_patch.py`; `Legacy.records/code_sha/holdout_digest/req_hash` and `stepkit/delta.load_spec_patch` call them; `legacy.py:84-97` and `delta.py:24-29` loaders go.
-- [ ] Tests: golden equality of `code_sha`/`digest`/`req_hash` against `S/ledger.py` on a fixture repo (the one test that needs both sides; deleted in P7 and replaced by committed expected values); `test_stepkit.py:803-832` runs on the native module.
-- [ ] Eval: fresh `loop.sh` run; verdict unchanged.
+- [x] `E/ledger.py` (copy of `S/ledger.py`, `TYPES` trimmed), `E/holdouts.py::digest` (the `digest` command's logic), `E/spec_patch.py`; `Legacy.records/code_sha/holdout_digest/req_hash` and `stepkit/delta.load_spec_patch` call them; `legacy.py:84-97` and `delta.py:24-29` loaders go.
+- [x] Tests: golden equality of `code_sha`/`digest`/`req_hash` against `S/ledger.py` on a fixture repo (the one test that needs both sides; deleted in P7 and replaced by committed expected values); `test_stepkit.py:803-832` runs on the native module.
+- [ ] Eval: fresh `loop.sh` run; verdict unchanged. (pending: not run in the P1 batch, a live eval run uses the installed engine; also, `holdouts.store_dir` names the main checkout, `Legacy.run` no longer gets a `digest` command.)
 
 ### P2 (M): plan checks native, `standards:` refuses, `--scripts` gone from `go`
 - [ ] `E/plancheck.py` per 3b and section 4; `cli_go._check_plan` calls it in-process; `--scripts`, `FACTORY_SCRIPTS`, the `.factory/check-plan.py` lookup (`cli_go.py:376-396,416`) and the `scripts` param of `go()` (`:205,212,221`) removed; `legacy.scripts` stays in the record for now only as the path P3-P5 still need (set by `Legacy.from_inputs`, until P6).
