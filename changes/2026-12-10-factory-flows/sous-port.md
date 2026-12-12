@@ -51,6 +51,26 @@ supersedes: none
 - [x] **B5. Premise check.** Runs once per milestone when the base moved since GO. A blocking verdict needs evidence. Divergence lines go to the builder and the reviewer, never to the verifier.
   - Left out: the milestone flow's `premise` step runs when `plan.baseMoved` (the engine sets it from the approved commit's merge-base with the base). The builder gets the divergence lines; the reviewer does not yet (the release flow is a separate run, so standards-review cannot read the milestone's step output). No test of `base_moved` against a real git repo.
 
+## Batch C: standards reach the builder, honest checks, tighter scope, cheaper runs
+
+**Why:** r18 to r21 all miss the same two repo rules (STK-4 input validation, STK-14 package manager in the agent files). The plan never assigns them, the builder never reads them, and the standards reviewer sampled the standards and skipped `stack.md`. Codex and a Claude explorer read sous at 9e58cb5: sous also only finds standards by prompt (plan/prompt.md:45-48, review/prompt.md:17-18) and keeps no agent files current, so this batch is stricter than sous, with no rule ids or stack names in code.
+
+**C1 (builder A). Standards reach plan, builder and review.**
+- [ ] A standards manifest computed in code: root and changed-folder AGENTS.md/CLAUDE.md, the `.md` files they link (one hop), `docs/adr/*`. Input to plan, build-tasks and standards-review.
+- [ ] Plan rule checked: each task names `standards:` paths from the manifest (or "none" with a reason); the builder brief inlines them.
+- [ ] Standards-review eval: the report's "Standards read" must cover the manifest, else it is no review (sous review/eval.ts:12-13).
+- [ ] AGENTS.md and CLAUDE.md join the architecture-check/fix scope; the check compares the commands they name with `plan.setup` and the configured checks.
+
+**C2 (builder B). Honest checks, tighter repair scope, cheaper runs.**
+- [ ] Check result records ran / skipped / uncovered; zero checks for a changed code path is `unchecked`, never pass, and the receipt says so.
+- [ ] Last-milestone gap round: grants are the paths named in the triggering findings plus its own milestone's files, not every task's files.
+- [ ] ARCHITECTURE.md, `docs/adr/*.md`, AGENTS.md, CLAUDE.md are exempt only for a docs-only architecture-fix visit, not every last-milestone gap round.
+- [ ] `plan.baseMoved` ignores the run's own change folder and `specs/` (same rule as same-code), so the premise agent runs only on real code movement.
+- [ ] Hardener: an honest `skipped` with no agent call when no mutation tool is configured.
+- [ ] run-scorer opt-in by config.
+
+**Deferred to the generalization issue:** verifier tiering by risk, narrower final verify, one finding schema, one check list, milestone deferral state, UX artifact check, multi-repo release.
+
 ## Later
 
 - An idempotent integrate (sous merge: tree-sha "already merged", stale route), with minor findings listed in the release PR body.
