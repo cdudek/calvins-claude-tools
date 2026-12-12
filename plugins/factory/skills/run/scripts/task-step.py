@@ -2359,6 +2359,11 @@ class YamlSubset:
 def yaml_subset(text):
     """The document `text` holds, as PyYAML's safe_load returns it (None when empty). ValueError on YAML outside the subset."""
     y = YamlSubset(text)
+    content = [i for i, ln in enumerate(y.lines) if ln.strip() and not ln.strip().startswith("#")]
+    # one document may open with `---` and close with `...`, as PyYAML reads it; any other marker is a second document
+    for i, mark in ((content[:1], "---"), (content[-1:], "...")):
+        if i and y.lines[i[0]].rstrip() == mark:
+            y.lines[i[0]] = ""
     if (p := y.peek()) is None:
         return None
     doc = y.node(p[0])

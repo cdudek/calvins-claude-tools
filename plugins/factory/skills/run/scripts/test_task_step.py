@@ -2826,6 +2826,9 @@ YAML_CASES = [
     "a: 'it''s'\nb: \"tab\\tend\"\nc: plain text # comment\nd: [ ]\ne: {}\nf: -1\ng: >-\n  folded\n  line\n",
     "",
     "# only a comment\n",
+    "---\nchecks:\n  - command: x\n    proves: [req-1]\n",
+    "# lead\n---\ntests: {namesRequirement: true}\n...\n",
+    "---\n",
 ]
 
 
@@ -2836,7 +2839,8 @@ def test_the_config_reader_agrees_with_pyyaml():
 
 
 def test_the_config_reader_refuses_yaml_it_does_not_read():
-    for text in ("a: &x 1\nb: *x\n", "a: !tag 1\n", "a: [1,\n  2]\n", "a:\n  b: 1\n c: 2\n"):
+    for text in ("a: &x 1\nb: *x\n", "a: !tag 1\n", "a: [1,\n  2]\n", "a:\n  b: 1\n c: 2\n",
+                 "a: 1\n---\nb: 2\n", "---\na: 1\n...\n---\nb: 2\n"):
         with __import__("pytest").raises(ValueError):
             TS.yaml_subset(text)
 
