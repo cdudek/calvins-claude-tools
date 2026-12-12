@@ -333,3 +333,16 @@ def test_the_engine_plan_carries_the_plans_setup() -> None:
     block = {"milestones": [{"id": "M1"}], "setup": "pnpm install --frozen-lockfile"}
     assert engine_plan(block, {})["setup"] == "pnpm install --frozen-lockfile"
     assert engine_plan({"milestones": [{"id": "M1"}]}, {})["setup"] == ""
+
+
+def test_go_freezes_the_flow_the_run_loads_with_its_stations_off() -> None:
+    """o2: GO froze the flow before switching stations off and the run compared the flow after,
+    so every run with a station off blocked at once: "the flow changed since GO"."""
+    from factory_engine.loader import apply_off, load_merged, resolve_flow_path
+    from factory_engine.schema import flow_digest
+
+    defs = load_stepdefs(SHIPPED / "steps")
+    path, off = resolve_flow_path("change"), frozenset({"rules"})
+    frozen = cli_go.freeze([path], defs, off)
+    assert frozen["flow"] == flow_digest(apply_off(load_merged(path)[0], defs, off))
+    assert frozen["flow"] != cli_go.freeze([path], defs)["flow"]

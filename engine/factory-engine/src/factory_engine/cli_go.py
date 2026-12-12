@@ -95,12 +95,15 @@ def engine_plan(
     }
 
 
-def freeze(flow_paths: list[Path], defs: dict[str, StepDef]) -> dict[str, Any]:
-    """Digests of the merged flows and of the step definitions they use (A1-8)."""
+def freeze(
+    flow_paths: list[Path], defs: dict[str, StepDef], off: frozenset[str] = frozenset()
+) -> dict[str, Any]:
+    """Digests of the merged flows, with the stations switched off as the run will load them
+    (`apply_off`), and of the step definitions they use (A1-8)."""
     flows: dict[str, str] = {}
     steps: dict[str, str] = {}
     for path in flow_paths:
-        flow = load_merged(path)[0]
+        flow = apply_off(load_merged(path)[0], defs, off)
         flows[path.stem] = flow_digest(flow)
         for s in flow.steps:
             if s.uses in defs:
@@ -174,7 +177,7 @@ def flow_paths(repo: Path) -> list[Path]:
 
 def frozen_changes(repo: Path, rec: RunRecord, defs: dict[str, StepDef]) -> list[str]:
     """What differs from the digests GO froze into `rec`, by name (A1-8); empty when nothing."""
-    now = freeze(flow_paths(repo), defs)
+    now = freeze(flow_paths(repo), defs, frozenset(rec.off))
     return [
         f"{kind} `{name}` changed since GO"
         for kind, key in (("flow", "flows"), ("step", "steps"))
@@ -312,7 +315,7 @@ def _go(
             status=READY,
             plan=plan,
             started=time.time(),
-            frozen=freeze(flow_paths, defs),
+            frozen=freeze(flow_paths, defs, off),
             off=sorted(off),
         )  # fmt: skip
     )
