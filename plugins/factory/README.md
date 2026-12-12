@@ -71,7 +71,7 @@ The plugin's version lives in one place, its manifest (`.claude-plugin/plugin.js
 - **Timings:** each job and step writes enqueue, start and end to `.factory/state/timings.jsonl`, outside the ledger.
 - **Band line:** owner to-dos due before the release PR, standing hold rules and old questions of a shipped change no longer show as ❗ asks.
 
-## Factory 2.0 (engine), pre-release 2.0.0-rc.2
+## Factory 2.0 (engine), pre-release 2.0.0-rc.3
 
 Factory 2.0 splits the work in two. The visible half is the `/factory:plan` skill in this plugin: grill, intent, delta, hidden holdouts, design, plan, approval, then GO. The headless half is the `factory` engine, a Python package that runs the flows from `engine/factory-engine/` after GO. `/factory:run` is unchanged and finishes every run that started on 1.x.
 

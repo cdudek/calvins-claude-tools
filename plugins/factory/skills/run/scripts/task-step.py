@@ -1619,7 +1619,7 @@ def cmd_answers(c, o):
         else:
             answers += [(a[0], renumber(a[1], True) if a[0] == "D" else a[1], *a[2:], "plannotator") for a in parse_annotations(doc)]
     for part in filter(None, re.split(r"[,\s]+", o.get("choose") or "")):
-        m = re.fullmatch(r"D?(\d+)=?([a-z])", part) or re.fullmatch(r"([a-z]+-\d+)=([a-z])", part)  # D1=b, or the stable item id: requirement-1=b
+        m = re.fullmatch(r"D?(\d+)=?([a-z])", part) or re.fullmatch(r"([a-z]+(?:-[a-z]+)*-\d+)=([a-z])", part)  # D1=b, or the stable item id: requirement-1=b
         if not m:
             return say("ANSWERS", False, f"{part!r} is not an answer like D1=b", "FIX name the decision number (or its item id) and the option letter, for example --choose D1=b,D2=a")
         k = renumber(int(m.group(1)), bool(o.get("rev"))) if m.group(1).isdigit() else next((n for n, (h, more) in enumerate(groups, 1) if m.group(1) in [h["id"], *[x["id"] for x in more]]), 0)
