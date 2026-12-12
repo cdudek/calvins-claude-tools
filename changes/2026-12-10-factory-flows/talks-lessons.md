@@ -69,6 +69,14 @@ supersedes: none
 
 - [ ] **Procedure:** after each model upgrade, run the L2 ablations, then delete the stations that no longer pay. The 1.x port-and-delete is the first instance of this.
 
+## L9. Ticket to PR
+
+- [x] **`factory plan --issue <file or gh issue url> --slug <slug>`:** the talks' factories go from a ticket to a PR and a human approves at the end. A `plan` step (Opus, read-only) reads the issue, the repo's `AGENTS.md` and linked standards, the specs and the code, and returns `intent.md`, `delta.md`, `design.md` and `plan.md` as text. Code writes them to `changes/<slug>/`, commits them on `plan/<slug>`, and runs `plancheck`. Every task carries `rules` quoted from the repo docs; every requirement has a hidden test.
+- [x] **Open questions follow the sous rule:** a choice is an open question only if the readings differ in observable behaviour or are expensive to reverse; everything else is a recorded assumption. Any question left ends the step `questions`, with the readings and the agent's pick. The agent never guesses a product decision.
+- [x] **Hidden tests never touch the repo:** the agent returns them in its answer; code writes them to the holdout store the engine already uses, outside the repo. The run record is in memory and the run's logs are deleted, so no ref or file the builder can read holds them.
+- [x] **Approval stays human:** the command prints the plan summary and the exact `factory go ... --approved <sha>` line, and never runs GO. `--then-go` exists for the eval harness only: it is refused unless `FACTORY_EVAL_AUTO_APPROVE=1`, and the run record says `approved by the eval harness`.
+- [ ] **Eval run:** plan three real issues of one app repo, compare the plans with the hand-made ones (requirements, milestones, `plancheck` first-pass rate), and take the questions-versus-assumptions split as the first measurement.
+
 ## Order
 
 1. L2 and L4 (owner priority). The harness parts run in parallel with the engine.
