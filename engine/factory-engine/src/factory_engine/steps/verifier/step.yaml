@@ -5,6 +5,8 @@ inputs:
   milestones: { required: false }
   change: { required: true }
   commands: { required: false }
+  start: { required: false }  # the plan's start command and health URL: code launches the app
+  health: { required: false }
   setup: { required: false }
   cadence: { required: false }  # lean: the agent verifier runs only where `run.verify` is on
   run: { required: false }  # the risk step's stations table

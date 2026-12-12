@@ -130,6 +130,8 @@ def test_every_prompt_references_only_declared_inputs() -> None:
         "reviewer",
         "expected",
         "builderEvidence",
+        "app",
+        "appError",
     }  # added by a step's prepare or native code
     for folder in sorted(STEPS.glob("*/prompt.md")):
         owners = [

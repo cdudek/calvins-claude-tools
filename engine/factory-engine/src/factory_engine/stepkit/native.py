@@ -26,6 +26,7 @@ from factory_engine.profiles import ARCHITECTURE_EDITS, is_architecture_path
 from factory_engine.record import RunRecord, undetailed_ids, undetailed_reason
 from factory_engine.scrub import scrubbed
 from factory_engine.stepkit import rules
+from factory_engine.stepkit.app import free_port
 from factory_engine.stepkit.findings import blocks, finding_files, findings_of
 from factory_engine.stepkit.kit import Shell
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
@@ -168,7 +169,7 @@ def _task_visit(
     if not started.ok or started.path is None:
         return "start-failed", started.text[-400:]
     wt = started.path
-    brief: dict[str, Any] = {"milestone": m, "task": task, "worktree": str(wt)}
+    brief: dict[str, Any] = {"milestone": m, "task": task, "worktree": str(wt), "port": free_port()}
     if started.reqs:
         brief["requirements"] = started.reqs
     if call.inputs.get("divergence"):  # what the premise check found false: build to the code
@@ -231,7 +232,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         )
     wt = started.path
     brief = {"milestone": m, "task": task, "kind": kind, "log": log, "worktree": str(wt),
-             "owned": files}  # fmt: skip
+             "owned": files, "port": free_port()}  # fmt: skip
     if started.reqs:
         brief["requirements"] = started.reqs
     said = env.agent.run(_agent_call(call, "builder-fix/prompt.md", brief, "builder", wt))

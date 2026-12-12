@@ -1,0 +1,201 @@
+"""The app a checker drives: launch, doctor and cleanup in code, one port per checkout."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from factory_engine.executor import walk
+from factory_engine.fakes import ScriptedPorts
+from factory_engine.loader import SHIPPED, load_flow
+from factory_engine.schema import StepDef
+from factory_engine.stepkit import app, native, verify
+from factory_engine.stepkit.fake import FakeChange, FakeShell, FakeTasks
+from factory_engine.stepkit.kit import Kit
+from factory_engine.tasks import Out
+from tests.conftest import M1 as M1_DIR
+from tests.test_executor import plan
+from tests.test_native import MS, FakeAgent, call, env
+from tests.test_stepkit import M1, SHA, doc
+
+SERVE = f"{sys.executable} -m http.server $PORT --bind 127.0.0.1"
+HEALTH = "http://127.0.0.1:$PORT/"
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def answers(url: str) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=1):  # noqa: S310
+            return True
+    except OSError:
+        return False
+
+
+def test_launch_picks_a_free_port_fills_it_in_and_waits_until_usable(tmp_path: Path) -> None:
+    got = app.launch(tmp_path, SERVE, HEALTH, 20, tmp_path / "logs" / "app.log")
+    assert isinstance(got, app.App)
+    try:
+        assert got.url == f"http://127.0.0.1:{got.port}/" and answers(got.url)
+        assert got.log.is_file() and alive(got.pid)
+    finally:
+        app.stop(got.pid)
+    assert not alive(got.pid) and not answers(got.url)
+
+
+def test_the_port_is_in_the_env_and_two_checkouts_get_two_ports(tmp_path: Path) -> None:
+    start = f'{sys.executable} -m http.server "$PORT" --bind 127.0.0.1'  # PORT, not $PORT text
+    a = app.launch(tmp_path, start, HEALTH, 20, tmp_path / "a.log")
+    b = app.launch(tmp_path, start, HEALTH, 20, tmp_path / "b.log")
+    try:
+        assert isinstance(a, app.App) and isinstance(b, app.App) and a.port != b.port
+    finally:
+        for x in (a, b):
+            if isinstance(x, app.App):
+                app.stop(x.pid)
+
+
+def test_a_start_command_that_dies_gives_one_line_with_the_log_tail(tmp_path: Path) -> None:
+    got = app.launch(tmp_path, "echo boom; exit 3", HEALTH, 5, tmp_path / "app.log")
+    assert isinstance(got, str)
+    assert got.startswith("start: `echo boom; exit 3` exit 3") and "boom" in got
+
+
+def test_an_app_that_never_answers_times_out_and_is_stopped(tmp_path: Path) -> None:
+    got = app.launch(tmp_path, "echo up; sleep 60", HEALTH, 1, tmp_path / "app.log")
+    assert isinstance(got, str) and "did not answer http://127.0.0.1:" in got and "up" in got
+
+
+def test_stop_kills_its_group_and_nothing_else(tmp_path: Path) -> None:
+    other = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    bystander = subprocess.Popen(["sleep", "30"])  # same group as this test: never ours
+    started = app.launch(tmp_path, f"sleep 60 & {SERVE}", HEALTH, 20, tmp_path / "app.log")
+    assert isinstance(started, app.App)
+    try:
+        app.stop(bystander.pid)  # not a group leader we made: refused
+        app.stop(started.pid)
+        assert not alive(started.pid) and not answers(started.url)  # the child went with it
+        assert other.poll() is None and bystander.poll() is None
+        app.stop(started.pid)  # twice is fine
+    finally:
+        other.kill()
+        bystander.kill()
+        other.wait()
+        bystander.wait()
+
+
+def test_the_plan_wins_none_means_no_app_and_the_repo_config_fills_the_gap(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / ".factory").mkdir()
+    (tmp_path / ".factory" / "factory.yaml").write_text("start: make dev\nhealth: http://x/\n")
+    assert app.named("", "", tmp_path) == ("make dev", "http://x/")
+    assert app.named("npm start", "http://y/", tmp_path) == ("npm start", "http://y/")
+    assert app.named("none: a library", "", tmp_path) == ("", "")
+
+
+# ---- a verifier visit ----
+
+
+def kit_in(tmp_path: Path) -> Kit:
+    shell = FakeShell({"git rev-parse": (0, SHA + "\n")})
+    return Kit(change=FakeChange(holdout="d"), cwd=tmp_path, shell=shell, now=lambda: 1000.0)
+
+
+def test_verify_prepare_hands_the_agent_a_running_app_and_the_visit_stops_it(
+    tmp_path: Path,
+) -> None:
+    ins = verify.prepare(doc(milestones=[M1], start=SERVE, health=HEALTH), kit_in(tmp_path))
+    given = ins["output"]["inputs"]
+    running = given["app"]
+    assert set(running) == {"url", "port", "log"} and answers(running["url"])
+    assert "appError" not in given and "expected" in given
+    app.end(doc(start=SERVE)["inputs"], tmp_path)  # what the executor does when the visit ends
+    assert not answers(running["url"])
+    app.end(doc(start=SERVE)["inputs"], tmp_path)  # twice is fine
+
+
+def test_a_launch_failure_gives_the_agent_appError_and_never_blocks_the_step(
+    tmp_path: Path,
+) -> None:
+    out = verify.prepare(doc(milestones=[M1], start="exit 4", health=HEALTH), kit_in(tmp_path))
+    given = out["output"]["inputs"]
+    assert "app" not in given and given["appError"].startswith("start: `exit 4` exit 4")
+    assert "expected" in given and "app:" in out["log"]  # the request is built regardless
+
+
+def test_no_start_command_or_none_gives_the_agent_no_app_keys(tmp_path: Path) -> None:
+    for start in ("", "none: a library"):
+        given = verify.prepare(doc(milestones=[M1], start=start), kit_in(tmp_path))
+        assert "app" not in given["output"]["inputs"]
+        assert "appError" not in given["output"]["inputs"]
+
+
+def test_the_ux_verifier_prepare_does_the_same(tmp_path: Path) -> None:
+    out = app.prepare(doc(start=SERVE, health=HEALTH), kit_in(tmp_path))
+    try:
+        assert answers(out["output"]["inputs"]["app"]["url"])
+    finally:
+        app.end(doc()["inputs"], tmp_path)
+    assert app.prepare(doc(), kit_in(tmp_path))["output"] == {"inputs": {}}
+
+
+def test_the_executor_stops_the_app_after_every_visit(defs: dict[str, StepDef]) -> None:
+    script = {"build": ["done"], "suites": ["passed"], "gate": ["passed"], "verify": ["passed"],
+              "ship": ["local"]}  # fmt: skip
+    ports = ScriptedPorts(script)
+    seen: list[dict[str, Any]] = []
+    ports.ports.cleanup = seen.append
+    flow = load_flow(M1_DIR / "flows" / "milestone.yaml")
+    walk(flow, defs, ports.ports, plan())
+    assert len(seen) == 5  # one cleanup per visited step
+
+
+def test_the_flows_and_steps_name_the_new_inputs() -> None:
+    for name in ("verifier", "final-verify", "ux-verifier"):
+        text = (SHIPPED / "steps" / name / "step.yaml").read_text()
+        assert "start:" in text and "health:" in text
+    assert (SHIPPED / "steps" / "ux-verifier" / "prepare.py").is_file()
+    assert "start: plan.start" in (SHIPPED / "flows" / "milestone.yaml").read_text()
+    assert "start: plan.start" in (SHIPPED / "flows" / "release.yaml").read_text()
+
+
+# ---- prompts and builder briefs ----
+
+
+def test_the_planner_asks_for_start_and_health_and_none_for_an_app_less_repo() -> None:
+    text = (SHIPPED / "steps" / "plan" / "prompt.md").read_text()
+    assert '"start":' in text and '"health":' in text and "$PORT" in text
+    assert '"start": "none: <the reason>"' in text
+
+
+def test_the_verifier_prompts_use_the_running_app_and_do_not_start_another() -> None:
+    for name in ("verifier", "ux-verifier"):
+        text = (SHIPPED / "steps" / name / "prompt.md").read_text()
+        assert "inputs.app" in text and "inputs.appError" in text and "never start another" in text
+
+
+def test_every_builder_brief_carries_its_own_free_port(tmp_path: Path) -> None:
+    tasks = FakeTasks()
+    tasks.replies["runnable"] = [Out(True, "T1 T2"), Out(True, "")]
+    tasks.replies["start"] = lambda t: Out(True, t, "started", tmp_path / f"wt-{t}")
+    agent = FakeAgent()
+    native.build_tasks(call("build_tasks", milestone=MS), env(agent, tasks, tmp_path))
+    ports = [c.inputs["port"] for c in agent.calls]
+    assert len(ports) >= 2 and all(isinstance(p, int) and p > 0 for p in ports)
+    assert len(set(ports)) == len(ports)
+    for name in ("build-tasks", "builder-fix"):
+        text = (SHIPPED / "steps" / name / "prompt.md").read_text()
+        assert "`port`" in text and "never a fixed port" in text
+    json.dumps(ports)

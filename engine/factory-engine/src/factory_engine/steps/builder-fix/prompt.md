@@ -42,7 +42,7 @@ The base branch was merged into the branch and stopped on conflicts, or a merge 
 
 ## Prove it live
 After the code and its unit checks, drive each requirement you cover through the real entry point; code that merely passes its tests is not proof.
-- Start the app on its own free port with its own data (the plan's `setup`, the repo's documented dev or start command). Doctor first, once: it is up, is this build, and is usable (a readiness signal, not a sleep).
+- Start the app on the free port the brief gives as `port` (`$PORT` in the start command; never a fixed port) with its own data (the plan's `setup`, the repo's documented dev or start command). Doctor first, once: it is up, is this build, and is usable (a readiness signal, not a sleep).
 - Drive the user path, then read the state afterwards, never call internals: HTTP, `curl` the route; web UI, the `agent-browser` CLI (`command -v agent-browser`, else `npx agent-browser`); CLI, run the command; library, a tiny script through the public API.
 - Cover the paths the change affects (success, error, empty, cancel, persistence). For a failure, show the same repro that failed now passing. A requirement you cannot drive is INCONCLUSIVE with the reason, never PASS.
 - Stop only what you started. Report one `evidence` entry per requirement (see the typed answer); nothing runnable means `evidence: []`.

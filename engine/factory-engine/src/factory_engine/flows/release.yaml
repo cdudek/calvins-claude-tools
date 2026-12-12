@@ -73,6 +73,8 @@ steps:
       milestones: plan.milestones
       scope: final
       setup: plan.setup
+      start: plan.start
+      health: plan.health
     # unproven: a requirement has no PASS here, so the receipts refuse it: park now (71)
     next: { passed: standards, bug: standards, gap: standards, unverified: open-item, unproven: park }
   - id: standards

@@ -60,6 +60,8 @@ One behaviour per requirement, one EARS sentence each (`The system shall`, `When
 **`plan`** (`plan.md`): `# Plan: <slug>`, then `## Outcome` (one observable sentence, ids after explainers), `## Inputs` (delta revision, base branch, the repo's fast checks), `## Not in scope`, `## Milestones` (each with Result, Validation: a command and its expected output, Recovery, and its tasks), `## Risks` (the riskiest step, the options you rejected) and, last, one fenced block whose info string is `json factory`:
 ```
 {"change": "<slug>", "base": "<base branch>", "setup": "<the repo's install command>",
+ "start": "<the repo's dev or start command, $PORT where the port goes>",
+ "health": "http://127.0.0.1:$PORT/",
  "continueOnOpen": true, "kind": "bug",
  "requirements": ["req-<n>"],
  "milestones": [
@@ -72,6 +74,7 @@ One behaviour per requirement, one EARS sentence each (`The system shall`, `When
 - Every milestone has tasks. Task `files` are the real paths it owns (new files too), disjoint within a milestone. A milestone's `covers` is the union of its tasks' `covers`; `requirements` equals the delta's ids; every requirement is covered.
 - A milestone that touches access, money, consent or personal data is `"risky": true` and needs the `surface`, `guards` and `rule` keys the repo's standards describe. Do not mark a milestone risky to look careful.
 - **`setup` is required**: the install or bootstrap command the repo documents (agent files, README, the CI workflow, earlier approved plans under `changes/`), so every check runs with dependencies installed. A repo that needs none gets `"setup": "none: <the reason>"`. Never invent one.
+- **`start` and `health`** let code run the app for the verifiers on its own free port. `start` is the repo's documented dev or start command with `$PORT` where the port goes (`pnpm dev --port $PORT`, `PORT=$PORT bin/rails s`); `health` is a URL with `$PORT` that answers once the app is usable (`http://127.0.0.1:$PORT/`). Take both from the repo's docs, scripts or CI, never invent them. A repo with no runnable app (a CLI, a library) writes `"start": "none: <the reason>"` and no `health`.
 - `check` is a real command from the repo's own docs, never an invented one, never one that ends in `|| true`.
 - **Every task carries `rules`**: the documented rules of the `standards` documents that apply to its files. Quote each rule in its own words, copied exactly (one sentence or one list item), with `source` the repo path and `#anchor` of the nearest heading. Leave out a rule a linter or the checks already enforce. A task no rule applies to gets the string `"none: <the reason, in one sentence>"`. Code checks that every source exists and that every quote is in it.
 - A rule that contradicts the issue is not dropped: say so in `assumptions` and keep to the issue.

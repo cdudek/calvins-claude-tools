@@ -66,7 +66,8 @@ steps:
     uses: verifier
     agent: verifier            # fresh session, holdouts mounted only here
     with: { <<: *ms, milestones: plan.milestones, setup: plan.setup, tier: steps.risk.output.tier,
-           cadence: plan.cadence, run: steps.risk.output.run }  # lean: the agent verifier runs on a high tier only (the checks run in code)
+           cadence: plan.cadence, run: steps.risk.output.run,
+           start: plan.start, health: plan.health }  # lean: the agent verifier runs on a high tier only (the checks run in code)
     # unproven: a requirement has no PASS here, so the receipts refuse it: park now (71)
     next: { passed: ux, bug: fix-bug, gap: fix-gap, unverified: open-item, unproven: park }
   - id: fix-bug
@@ -93,7 +94,7 @@ steps:
     skipUnless: plan.milestone.ui
     maxVisits: 6
     onExhausted: open-item
-    with: { <<: *ms, commands: plan.uxCommands }
+    with: { <<: *ms, commands: plan.uxCommands, start: plan.start, health: plan.health }
     next: { passed: ship, findings: fix-ux, environment: open-item }   # a check that could not run is an item, never a fix
   - id: fix-ux
     uses: builder-fix

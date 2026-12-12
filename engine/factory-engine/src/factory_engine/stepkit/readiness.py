@@ -20,26 +20,19 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
-import signal
 import subprocess
 import tempfile
-import time
-import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from factory_engine.scrub import scrub_env
-from factory_engine.stepkit import checks
+from factory_engine.stepkit import app, checks
 from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.kit import Kit
 
 HEALTH_TIMEOUT = 60.0
-_MISSING = re.compile(r"(\S+): (?:command )?not found")
 
 
 @dataclass
@@ -52,56 +45,17 @@ class Readiness:
         return not self.failures
 
 
-def _tail(text: str, n: int = 6) -> str:
-    return " | ".join(ln.strip() for ln in text.strip().splitlines()[-n:]) or "no output"
-
-
-def _line(piece: str, cmd: str, rc: int, text: str) -> str:
-    miss = _MISSING.findall(text)
-    what = f" (missing tool: {miss[-1]})" if rc == 127 and miss else ""
-    return f"{piece}: `{cmd}` exit {rc}{what}: {_tail(text)}"
-
-
-def _repo_config(root: Path) -> dict[str, Any]:
-    file = root / ".factory" / "factory.yaml"
-    raw = yaml.safe_load(file.read_text()) if file.is_file() else None
-    return raw if isinstance(raw, dict) else {}
-
-
 def _state(kit: Kit, wt: Path) -> str:
     return kit.shell.run(["git", "status", "--porcelain", "--ignored"], wt)[1]
 
 
 def _start_app(start: str, health: str, wt: Path, timeout: float) -> str:
     """Start the app, wait for the health URL, stop it. Returns a failure line or ''."""
-    with tempfile.TemporaryFile("w+") as out:
-        proc = subprocess.Popen(
-            ["bash", "-c", start], cwd=wt, stdout=out, stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )  # fmt: skip
-        try:
-            end = time.monotonic() + timeout
-            while time.monotonic() < end:
-                if (rc := proc.poll()) is not None:
-                    out.seek(0)
-                    return _line("start", start, rc, out.read())
-                try:
-                    with urllib.request.urlopen(health, timeout=2) as r:  # noqa: S310
-                        if r.status < 500:
-                            return ""
-                except OSError:
-                    time.sleep(0.2)
-            out.seek(0)
-            return (
-                f"start: `{start}` did not answer {health} in {timeout:.0f} s: {_tail(out.read())}"
-            )
-        finally:
-            if proc.poll() is None:
-                os.killpg(proc.pid, signal.SIGTERM)
-                try:
-                    proc.wait(10)
-                except subprocess.TimeoutExpired:
-                    os.killpg(proc.pid, signal.SIGKILL)
+    with tempfile.TemporaryDirectory() as tmp:
+        got = app.launch(wt, start, health, timeout, Path(tmp) / "app.log")
+        if isinstance(got, app.App):
+            app.stop(got.pid)
+        return got if isinstance(got, str) else ""
 
 
 def first_check(root: Path, milestones: list[dict[str, Any]]) -> str:
@@ -125,9 +79,7 @@ def check_readiness(
     health_timeout: float = HEALTH_TIMEOUT,
 ) -> Readiness:
     res = Readiness()
-    cfg = _repo_config(kit.cwd)
-    start = start or str(cfg.get("start") or "")
-    health = health or str(cfg.get("health") or "")
+    start, health = app.named(start, health, kit.cwd)
     test = first_check(kit.cwd, milestones or [])
     if not (setup or (start and health) or test):
         res.notes.append("readiness: nothing to prove (no setup, start or check named)")
@@ -136,14 +88,14 @@ def check_readiness(
     added, why = kit.shell.run(["git", "worktree", "add", "--detach", str(wt), approved], kit.cwd)
     if added != 0:
         shutil.rmtree(wt, ignore_errors=True)  # ours: mkdtemp made it
-        res.failures.append(f"checkout: no fresh worktree of {approved[:12]}: {_tail(why)}")
+        res.failures.append(f"checkout: no fresh worktree of {approved[:12]}: {app.tail(why)}")
         return res
     try:
         before = _state(kit, wt)
         if setup:
             rc, text = kit.shell.run(["bash", "-c", setup], wt)
             if rc != 0:
-                res.failures.append(_line("setup", setup, rc, text))
+                res.failures.append(app.failure("setup", setup, rc, text))
                 return res
             res.notes.append(f"setup ok: `{setup}`")
             if _state(kit, wt) == before:  # the plan's own guard skipped it: nothing to install
@@ -162,7 +114,7 @@ def check_readiness(
         if test:
             rc, text = kit.shell.run(["bash", "-c", test], wt)
             if rc != 0:
-                res.failures.append(_line("test", test, rc, text))
+                res.failures.append(app.failure("test", test, rc, text))
             else:
                 res.notes.append(f"test ok: `{test}`")
         else:
@@ -238,7 +190,7 @@ def run_preflight(entries: list[Any], cwd: Path) -> Preflight:
         if rc == 0:
             res.passed += 1
             continue
-        line = f"preflight: `{cmd}` exit {rc}: {_tail(text)}"
+        line = f"preflight: `{cmd}` exit {rc}: {app.tail(text)}"
         if "build" in needed:
             res.failures.append(line)
         else:

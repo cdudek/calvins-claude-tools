@@ -345,6 +345,20 @@ class Executor:
         visit: int,
         resume_at: tuple[str | None, int] = (None, 0),
     ) -> _Visit:
+        try:
+            return self._visit_calls(step, sd, inputs, visit, resume_at)
+        finally:  # the app a checker was given dies with the visit, whatever the agent did
+            if self.ports.cleanup:
+                self.ports.cleanup(inputs)
+
+    def _visit_calls(
+        self,
+        step: FlowStep,
+        sd: StepDef,
+        inputs: dict[str, Any],
+        visit: int,
+        resume_at: tuple[str | None, int] = (None, 0),
+    ) -> _Visit:
         kind, name = (sd.run.kind, sd.run.target) if sd.run else ("script", sd.name)
         port = {
             "prompt": self.ports.agent,

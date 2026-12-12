@@ -6,7 +6,7 @@ Input: the design boards the person approved at the single approval, the design-
 The checklists are at the end of this prompt.
 
 ## Procedure
-1. Start the app on its own port with its own test data.
+1. When `inputs.app` is set the app is already running at `inputs.app.url`, started in the candidate checkout and doctor-checked by code: use that URL and never start another (`inputs.appError` says why code could not start it, then start it yourself). Otherwise start the app on its own port with its own test data.
 2. For each screen: open it with the surface's capture tool at desktop width and at 320 px (extension or Electron: the window sizes the surface supports). Screenshot both. Put each next to its board.
 3. Compare by vision, not pixel diff: every element, structure, hierarchy, spacing rhythm, tokens, copy.
 4. Walk the states: empty, loading, error, partial, full, no permission.

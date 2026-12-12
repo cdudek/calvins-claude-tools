@@ -25,6 +25,7 @@ from factory_engine.loader import apply_off, load_merged, resolve_flow_path
 from factory_engine.ports import Ports, StepCall
 from factory_engine.record import RunRecord
 from factory_engine.schema import Flow, StepDef
+from factory_engine.stepkit import app
 from factory_engine.stepkit.kit import RealShell
 from factory_engine.stepkit.native import NativeEnv, NativeRouter, Subflow
 from factory_engine.store import GitRefStore, Store
@@ -53,6 +54,7 @@ class PortSet:
             script=CommandPort(ctx, "script"),
             shell=CommandPort(ctx, "shell"),
             native=NativeRouter(env),
+            cleanup=lambda ins: app.end(ins, ctx.cwd),
         )
 
     @staticmethod

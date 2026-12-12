@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from factory_engine.stepkit import checks, receipts, report
+from factory_engine.stepkit import app, checks, receipts, report
 from factory_engine.stepkit.findings import format_finding, is_blocking
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, write_evidence
 
@@ -107,11 +107,14 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     slug = str((inputs(doc).get("change") or {}).get("slug") or "")
     why = clean_checkout(kit, slug)
     log = f"request built; clean skipped: {why}" if why else "request built"
+    running = app.begin(inputs(doc), kit)  # launched and doctor-checked in the candidate checkout
+    log += f"; app: {running['appError']}" if "appError" in running else ""
     return {
         "output": {
             "inputs": {
                 "expected": expected_for(doc, kit),
                 "builderEvidence": builder_evidence(doc, kit),
+                **running,
             }
         },
         "log": log,

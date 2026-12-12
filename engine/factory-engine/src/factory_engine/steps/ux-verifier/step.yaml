@@ -2,8 +2,11 @@ inputs:
   milestone: { required: true }
   change: { required: false }
   commands: { required: false }
+  start: { required: false }  # the plan's start command and health URL: code launches the app
+  health: { required: false }
 outcomes: [passed, findings, environment]
 run: { prompt: prompt.md }
+prepare: prepare.py
 eval: eval.py
 output:
   required: [checks]
