@@ -47,8 +47,6 @@ BAD_OUTCOMES = {
     "failed": 2,
     "refused": 3,
     "unverified": 3,
-    "parked": 3,
-    "blocked": 3,
 }
 BAD_VERDICTS = {"FAIL": 3, "UNPROVEN": 2, "UNVERIFIED": 2}
 HALF_LIFE_DAYS = 7.0
