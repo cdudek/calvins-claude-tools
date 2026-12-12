@@ -683,6 +683,15 @@ def test_ship_policy_routes_before_any_push(ship: dict[str, Any], ms: str, route
     assert simple.ship_policy_eval(doc(out["output"]), kit(FakeChange()))["outcome"] == route
 
 
+def test_a_release_without_an_integration_branch_ships_as_a_pr() -> None:
+    """f8: a plan made from an issue has no shipping block, and the release ended `local`, with
+    no PR. In the release the last milestone is the PR; `hold` and `spend: none` still keep it."""
+    for ship, want in (({}, "handoff"), ({"spend": "none"}, "local"), ({"hold": True}, "hold")):
+        ins = {"shipping": ship, "milestones": [{"id": "M1"}], "release": True}
+        out = simple.ship_policy_run(doc(milestone={"id": "M1"}, **ins), kit(FakeChange()))
+        assert out["output"]["status"] == want, ship
+
+
 def test_refresh_reports_a_merge_left_in_progress_as_a_conflict() -> None:
     leg = FakeChange()
     sh = FakeShell({"git rev-parse": (0, "abc1234\n")})  # MERGE_HEAD resolves

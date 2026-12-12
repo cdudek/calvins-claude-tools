@@ -143,7 +143,7 @@ steps:
     next: { applied: ship, withheld: ship, conflict: park }
   - id: ship
     uses: ship-policy
-    with: { shipping: plan.shipping, milestone: plan.milestone, milestones: plan.milestones }
+    with: { shipping: plan.shipping, milestone: plan.milestone, milestones: plan.milestones, release: true }
     next: { integrate: sync, handoff: sync, hold: done, local: done }
   - id: sync
     uses: sync-base            # sous sync-resolve: the base moved during the run (defect 63)

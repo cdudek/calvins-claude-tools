@@ -3,6 +3,7 @@ inputs:
   shipping: { required: true }
   milestone: { required: true }
   milestones: { required: false }
+  release: { required: false }   # the release flow: the last milestone ships as the PR
 outcomes: [integrate, handoff, hold, local]
 run: { script: run.py }
 eval: eval.py
