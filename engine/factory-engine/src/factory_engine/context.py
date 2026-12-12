@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from factory_engine.config import Role
+from factory_engine.config import DEFAULT_ROLES, Role
 from factory_engine.ports import StepCall
 
 ROLE_VAR, TOKEN_VAR = "FACTORY_ROLE", "FACTORY_TOKEN"
@@ -44,7 +44,7 @@ class RunContext:
         return self.repo / ".factory" / "runs" / self.run_id
 
     def role(self, name: str | None) -> Role:
-        return self.roles.get(name or "", Role())
+        return self.roles.get(name or "") or DEFAULT_ROLES.get(name or "", Role())
 
     def find(self, name: str) -> Path | None:
         for d in self.step_dirs:

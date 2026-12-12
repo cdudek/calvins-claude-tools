@@ -11,6 +11,7 @@ import pytest
 
 from factory_engine.context import RunContext
 from factory_engine.legacy import LegacyResult
+from factory_engine.loader import SHIPPED
 from factory_engine.ports import Result, StepCall
 from factory_engine.record import RunRecord
 from factory_engine.stepkit import native
@@ -340,6 +341,38 @@ def test_run_flow_runs_independent_milestones_together_and_dependents_after(tmp_
     assert ran.index("M2") > ran.index("M1") and sorted(ran) == ["M1", "M2", "M3"]
 
 
+def test_the_assigned_rules_reach_the_milestone_and_release_runs_not_the_plans_own(
+    tmp_path: Path,
+) -> None:
+    own = [{"source": "A.md", "rule": "own"}]
+    given = [{"source": "B.md", "rule": "assigned"}]
+    ms = [
+        {"id": "M1", "tasks": [{"id": "T1", "files": ["a.py"]}, {"id": "T2", "rules": own}]},
+        {"id": "M2", "tasks": [{"id": "T3", "files": ["b.py"]}]},
+    ]
+    assigned = {"tasks": [{"task": "M1/T1", "rules": given}, {"task": "M1/T2", "rules": given},
+                          {"task": "M2/T3", "rules": "none: generated"}]}  # fmt: skip
+    seen: dict[str, dict[str, Any]] = {}
+
+    def sub(flow: str, plan: dict[str, Any], key: str, wt: Path | None) -> RunRecord:
+        seen[key] = plan
+        return RunRecord(run_id=key, flow=flow, status="done")
+
+    e = env(FakeAgent(), FakeLegacy(), tmp_path, plan={"milestones": ms, "continueOnOpen": True},
+            subflow=sub, shell=FakeShell())  # fmt: skip
+    native.run_flow(call("run_flow", flow="milestone", rules=assigned), e)
+    t1, t2 = seen["M1"]["milestone"]["tasks"]
+    assert t1["rules"] == given and t2["rules"] == own  # the plan's own rules win
+    assert seen["M2"]["milestone"]["tasks"][0]["rules"] == "none: generated"
+    native.run_flow(call("run_flow", flow="release", rules=assigned), e)
+    every = [t["rules"] for m in seen["release"]["milestones"] for t in m["tasks"]]
+    assert every == [given, own, "none: generated"]
+    skipped = {"tasks": [], "skipped": True}  # the rules step skipped: tasks stay as they are
+    seen.clear()
+    native.run_flow(call("run_flow", flow="milestone", rules=skipped), e)
+    assert "rules" not in seen["M1"]["milestone"]["tasks"][0]
+
+
 def test_a_parked_milestone_parks_only_itself_and_its_dependents(tmp_path: Path) -> None:
     ms = [
         {"id": "M1", "tasks": [{"id": "T1"}]},
@@ -619,19 +652,30 @@ def test_a_base_merge_left_open_is_not_done(tmp_path: Path) -> None:
     assert "still in progress" in res.log
 
 
-def test_the_builder_brief_lists_the_tasks_standards_and_the_manifest(tmp_path: Path) -> None:
-    (tmp_path / "AGENTS.md").write_text("# rules\n")
+def test_the_builder_brief_lists_the_tasks_rules(tmp_path: Path) -> None:
     leg = FakeLegacy(code=SHA)
     leg.replies["runnable"] = lambda *a: LegacyResult(0, "RUNNABLE M1 T1")
     leg.replies["start"] = LegacyResult(0, f"START OK T1 {tmp_path} sha")
     leg.replies["finish"] = LegacyResult(1, "FINISH FAIL T1 x\nNEXT: OPEN")
     agent = FakeAgent()
-    task = {"id": "T1", "files": ["a.py"], "standards": ["docs/stack.md#commands"]}
+    rules = [{"source": "docs/stack.md#commands", "rule": "Run pnpm, never npm."}]
+    task = {"id": "T1", "files": ["a.py"], "rules": rules}
     native.build_tasks(
         call("x", milestone={"id": "M1", "tasks": [task]}), env(agent, leg, tmp_path)
     )
-    brief = agent.calls[0].inputs["standards"]
-    assert brief == {"read": ["docs/stack.md#commands"], "manifest": ["AGENTS.md"]}
+    inputs = agent.calls[0].inputs
+    assert inputs["rules"] == rules and "standards" not in inputs
+    none = {"id": "T1", "files": ["a.py"], "rules": "none: generated"}
+    agent = FakeAgent()
+    native.build_tasks(
+        call("x", milestone={"id": "M1", "tasks": [none]}), env(agent, leg, tmp_path)
+    )
+    assert agent.calls[0].inputs["rules"] == "none: generated"
+
+
+def test_the_prompt_tells_the_builder_each_rule_must_be_met() -> None:
+    text = (SHIPPED / "steps/build-tasks/prompt.md").read_text()
+    assert "brief's `rules`" in text and "Each must be met" in text
 
 
 # ---- C2: finding-scoped repair files, the ARCH-FIX signal ----

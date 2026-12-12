@@ -27,6 +27,10 @@ class Role:
     deadline: float = 3600.0  # seconds in total
 
 
+# Roles the engine itself needs a model for; factory.yaml's `roles:` overrides them.
+DEFAULT_ROLES = {"rules-planner": Role(model="opus")}
+
+
 def parse_roles(doc: Any) -> dict[str, Role]:
     raw = (doc or {}).get("roles") if isinstance(doc, dict) else None
     if raw is None:

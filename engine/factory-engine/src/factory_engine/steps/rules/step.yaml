@@ -1,0 +1,34 @@
+# The plan assigns rules, never the reviewer: for every code task without `rules`, an agent quotes
+# the applicable rules of the repo's own standards (the manifest is its input), code checks each
+# quote against the approved commit. Skipped, with no agent visit, when every code task has them.
+# The result is run evidence; the engine merges it into the tasks the builder and the review see.
+inputs:
+  milestones: { required: true }
+  legacy: { required: true }
+  tasks: { required: false }  # the code tasks without rules: what `prepare` computes
+  standards: { required: false }  # the manifest `prepare` computes
+outcomes: [ready, skipped, refused]  # refused: a bad quote or a task without rules after the retry
+maxIterations: 2  # a bad quote or a missing task is asked once more
+run: { prompt: prompt.md }
+prepare: prepare.py  # every code task has rules: skipped here, no agent visit
+eval: eval.py
+output:
+  required: [tasks]
+  properties:
+    tasks:
+      type: array
+      items:
+        type: object
+        required: [task, rules]
+        properties:
+          task: { type: string }  # "M1/T1"
+          rules:
+            oneOf:
+              - type: string  # "none: <reason>"
+              - type: array
+                items:
+                  type: object
+                  required: [source, rule]
+                  properties:
+                    source: { type: string }  # repo path, optionally #anchor
+                    rule: { type: string }  # the rule's own words, quoted from the source

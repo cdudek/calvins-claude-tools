@@ -26,7 +26,7 @@ from factory_engine.ports import AgentPort, Result, StepCall
 from factory_engine.profiles import ARCHITECTURE_EDITS, is_architecture_path
 from factory_engine.record import RunRecord
 from factory_engine.scrub import scrubbed
-from factory_engine.stepkit import standards
+from factory_engine.stepkit import rules
 from factory_engine.stepkit.findings import finding_files, findings_of, is_blocking
 from factory_engine.stepkit.kit import Shell
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
@@ -179,12 +179,7 @@ def _task_visit(
         brief["divergence"] = call.inputs["divergence"]
     if refused:
         brief["refused"] = refused
-    brief["standards"] = {
-        "read": task["standards"]
-        if isinstance(task.get("standards"), list)
-        else [],  # or "none: why"
-        "manifest": standards.manifest(wt, list(task.get("files") or [])),
-    }
+    brief["rules"] = task.get("rules", [])  # `{source, rule}` entries, or "none: <reason>"
     env.agent.run(_agent_call(call, "build-tasks/prompt.md", brief, "builder", wt))
     fin = leg.run("finish", task["id"], milestone=m["id"], cwd=cwd)
     word = "accepted" if fin.code == 0 else "pending" if fin.code == 3 else "failed"
@@ -609,6 +604,8 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
         return Result(log="no sub-flow runner")
     flow = str(call.inputs["flow"])
     plan = dict(env.plan)
+    # the rules the `rules` step assigned reach the tasks every child run and review is handed
+    plan["milestones"] = rules.merge(list(plan.get("milestones") or []), call.inputs.get("rules"))
     slug = str((plan.get("legacy") or {}).get("slug", "change"))
     ship = dict(plan.get("shipping") or {})
     approved = str((plan.get("legacy") or {}).get("approved") or "")
