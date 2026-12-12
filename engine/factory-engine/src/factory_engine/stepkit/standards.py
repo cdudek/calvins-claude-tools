@@ -109,6 +109,12 @@ def read_line(report: str) -> str:
     return ""
 
 
-def uncovered(report: str, paths: list[str]) -> list[str]:
+def uncovered(report: str, paths: list[str], read: Any = None) -> list[str]:
+    """The manifest paths the review did not read. A typed `read` list is compared as a set
+    (normalised, case-sensitive, exact); only without one is the report's `Standards read:` line
+    searched for each path."""
+    if isinstance(read, list):
+        got = {str(p).strip().strip("`").removeprefix("./") for p in read}
+        return [p for p in paths if p not in got]
     line = read_line(report)
     return [p for p in paths if p not in line]

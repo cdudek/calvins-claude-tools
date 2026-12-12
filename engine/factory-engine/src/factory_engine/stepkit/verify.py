@@ -57,7 +57,9 @@ def foreign_checkout(kit: Kit, slug: str) -> str:
     """Why `kit.cwd` is not a checkout the engine made for this run (`<repo>/.worktrees/<slug>-*`,
     see native.ensure_worktree); empty when it is. The repo root and a developer's own worktree,
     inside `.worktrees/` or not, are never ours to clean."""
-    code, out = kit.shell.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], kit.cwd)
+    code, out = kit.shell.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], kit.cwd
+    )
     cwd = kit.cwd.resolve()
     if code != 0 or not out.strip():
         return f"{cwd} has no git repository"

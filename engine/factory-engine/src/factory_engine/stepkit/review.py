@@ -11,8 +11,15 @@ import shutil
 from typing import Any
 
 from factory_engine.config import score_enabled
+from factory_engine.profiles import is_architecture_path
 from factory_engine.stepkit import standards
-from factory_engine.stepkit.findings import NOT_A_REVIEW, findings_of, format_finding, is_blocking
+from factory_engine.stepkit.findings import (
+    NOT_A_REVIEW,
+    finding_files,
+    findings_of,
+    format_finding,
+    is_blocking,
+)
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, write_evidence
 from factory_engine.stepkit.verify import final_path, head_rev
 
@@ -139,14 +146,24 @@ def standards_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     unread = standards.uncovered(
         str(out.get("report") or ""),
         paths if isinstance(paths, list) else standards.for_run(inputs(doc), kit),
+        out.get("read"),
     )
-    if unread:  # sampling the standards is not reviewing against them: ask again
-        log = f"standards: {NOT_A_REVIEW}: `Standards read` omits {', '.join(unread)}"
-        return {"outcome": "findings", "retry": True, "log": log}
     blocking = [f for f in fs if is_blocking(f)]
-    if blocking:
-        return {"outcome": "findings", "log": "\n".join(format_finding(f) for f in blocking)}
-    return {"outcome": "clean"}
+    # every blocking finding sits in an agent or architecture file: the architecture fix may edit
+    # those; a mixed or code finding goes to the builder
+    where = "architecture" if blocking and all(
+        is_architecture_path(p) for f in blocking for p in finding_files(f)
+    ) else "findings"  # fmt: skip
+    log = "\n".join(format_finding(f) for f in blocking)
+    if unread:
+        # Sampling the standards is not reviewing against them: ask again. On the last iteration
+        # the executor keeps the retry's log and items instead, so the report's blocking findings
+        # stay and the unread paths are one open item; the review is never discarded.
+        miss = f"standards: `read` omits {', '.join(unread)}"
+        item = {"reason": f"the standards review never read {', '.join(unread)}"}
+        return {"outcome": where, "retry": True, "log": "\n".join(x for x in (log, miss) if x),
+                "items": [item]}  # fmt: skip
+    return {"outcome": where, "log": log} if blocking else {"outcome": "clean"}
 
 
 # ---- architecture-check (D12) ----

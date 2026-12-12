@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from factory_engine.loader import SHIPPED, load_merged, load_stepdefs
 from factory_engine.profiles import ARCHITECTURE_EDITS, build_profile, is_architecture_path
 from factory_engine.stepkit import review, standards
 from factory_engine.stepkit.fake import FakeLegacy, FakeShell
@@ -69,7 +70,7 @@ def test_a_standards_review_must_have_read_every_manifest_path(tmp_path: Path) -
     sampled = "Standards read: AGENTS.md\nthe other file, docs/stack.md, is only mentioned later\n"
     res = review_of(tmp_path, sampled, paths)
     assert res["outcome"] == "findings" and res["retry"] is True
-    assert "docs/stack.md" in res["log"] and "not a review" in res["log"]
+    assert "docs/stack.md" in res["log"] and "omits" in res["log"]
     assert review_of(tmp_path, "no such line", paths)["retry"] is True
     assert review_of(tmp_path, "no such line", [])["outcome"] == "clean"  # nothing documented
 
@@ -124,3 +125,61 @@ def test_the_manifest_caps_depth_and_size_and_says_what_it_dropped(tmp_path: Pat
     notes: list[str] = []
     assert len(standards.manifest(wide, [], notes)) == standards.MAX_FILES
     assert notes == ["standards manifest capped at 80 files: 21 dropped"]
+
+
+def typed(tmp: Path, out: dict[str, Any], manifest: list[str]) -> dict[str, Any]:
+    shell = FakeShell({"git rev-parse": (0, SHA)})
+    return review.standards_eval(doc(out, standards=manifest), Kit(FakeLegacy(), tmp, shell))
+
+
+def test_a_typed_read_list_is_compared_as_a_set_and_beats_the_report_line(tmp_path: Path) -> None:
+    paths = ["AGENTS.md", "docs/stack.md"]
+    line = "Standards read: AGENTS.md docs/stack.md"  # the old line claims both
+    out = {"findings": [], "report": line, "read": ["./AGENTS.md", " docs/stack.md "]}
+    assert typed(tmp_path, out, paths)["outcome"] == "clean"  # normalised
+    assert typed(tmp_path, {**out, "read": ["AGENTS.md"]}, paths)["retry"] is True
+    assert typed(tmp_path, {**out, "read": ["agents.md", "docs/stack.md"]}, paths)["retry"] is True
+    assert typed(tmp_path, {**out, "read": []}, paths)["retry"] is True  # empty is a typed answer
+    no_read = {"findings": [], "report": line}
+    assert typed(tmp_path, no_read, paths)["outcome"] == "clean"  # absent: the old line decides
+
+
+def test_an_unread_manifest_keeps_the_blocking_findings_and_adds_an_open_item(
+    tmp_path: Path,
+) -> None:
+    major = {
+        "severity": "major",
+        "file": "src/x.ts",
+        "message": "needs zod",
+        "files": ["package.json"],
+    }
+    out = {"findings": [major], "report": "r", "read": ["AGENTS.md"]}
+    res = typed(tmp_path, out, ["AGENTS.md", "docs/stack.md"])
+    assert res["retry"] is True and res["outcome"] == "findings"
+    assert "major src/x.ts needs zod (the fix touches package.json)" in res["log"]
+    assert res["items"] == [{"reason": "the standards review never read docs/stack.md"}]
+
+
+def test_findings_in_agent_or_architecture_files_route_to_the_architecture_fix(
+    tmp_path: Path,
+) -> None:
+    doc_f = {"severity": "major", "file": "AGENTS.md", "message": "names a command that is gone"}
+    code_f = {"severity": "major", "file": "src/a.ts", "message": "m"}
+    both = {"findings": [doc_f], "report": "r", "read": []}
+    assert typed(tmp_path, both, [])["outcome"] == "architecture"
+    assert typed(tmp_path, {**both, "findings": [doc_f, code_f]}, [])["outcome"] == "findings"
+    moved = {**doc_f, "file": "src/a.ts", "files": ["CLAUDE.md"]}  # the fix also touches code
+    assert typed(tmp_path, {**both, "findings": [moved]}, [])["outcome"] == "findings"
+    minor = {**doc_f, "severity": "minor"}
+    assert typed(tmp_path, {**both, "findings": [minor]}, [])["outcome"] == "clean"
+
+
+def test_standards_review_asks_twice_and_the_architecture_fix_gets_its_findings() -> None:
+    sd = load_stepdefs(SHIPPED / "steps")["standards-review"]
+    assert sd.max_iterations == 2 and "architecture" in sd.outcomes
+    props = (sd.output or {})["properties"]
+    assert "read" in props and "files" in props["findings"]["items"]["properties"]
+    flow = load_merged(SHIPPED / "flows" / "release.yaml")[0]
+    step = next(s for s in flow.steps if s.id == "standards")
+    assert step.next["architecture"] == "fix-architecture"
+    assert next(s for s in flow.steps if s.id == "fix-architecture").with_["reviewed"]

@@ -44,7 +44,10 @@ class ScriptedPorts:
         if call.phase == "eval":
             e = self.current.get(call.step, {})
             return Result(
-                outcome=e.get("outcome"), retry=bool(e.get("retry")), log=str(e.get("log", ""))
+                outcome=e.get("outcome"),
+                retry=bool(e.get("retry")),
+                log=str(e.get("log", "")),
+                items=list(e.get("items", [])),
             )
         queue = self.queues.get(call.step)
         if not queue:

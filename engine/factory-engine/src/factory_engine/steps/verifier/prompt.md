@@ -97,6 +97,6 @@ The report is JSON, not text rows. `inputs.expected` is the request: `candidate`
  "requirements": [{"id": "req-1", "result": "PASS|FAIL|UNVERIFIED", "inputHash": "<copied from expected>", "candidate": "<candidate SHA>",
    "expected": "...", "observed": "...", "command": "...", "label": "bug|gap (FAIL only)", "instances": []}],
  "scenarios": [{"id": "<scenario file or name>", "result": "PASS|FAIL|UNVERIFIED", "observed": "..."}],
- "findings": [{"severity": "blocker|major|minor|nit", "file": "<path>", "line": 0, "message": "<a neighbouring-flow or Important finding>"}]}
+ "findings": [{"severity": "blocker|major|minor|nit", "file": "<path>", "line": 0, "message": "<a neighbouring-flow or Important finding>", "files": ["<optional: every path the fix touches>"]}]}
 ```
 A PASS without the matching `inputHash` and `candidate` does not count; a missing id fails the whole report. The `Tested revision:` and `Holdout digest:` text lines of this prompt are replaced by this JSON, which has no verdict: code computes it from your rows. Every holdout scenario you ran is one `scenarios` row; a neighbouring flow that breaks is a `blocker` or `major` finding. A `PASS` row over a failing item still fails the report.

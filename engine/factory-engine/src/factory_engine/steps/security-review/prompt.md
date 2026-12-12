@@ -21,4 +21,4 @@ Review the diff of `inputs.candidate` against its base and the approved delta fo
 There is no verdict line: the engine computes the outcome from your findings. A review fails iff it has a `blocker` or a `major`. Minors and nits do not fail it; report them anyway, they are logged. Err toward reporting: an uncertain `major` is better than a silent one, but say why in the message. `line` is optional. Report every finding in the `findings` array, none in prose only: an output without a `findings` array is not a review, never a clean one.
 
 Review exactly the commit in `inputs.candidate` and echo it back as `sha`. Finish with:
-`<result>{"sha": "<inputs.candidate>", "findings": [{"severity": "blocker|major|minor|nit", "file": "<path>", "line": <optional integer>, "message": "<what and where>", "rule": "<hyphenated rule>"}]}</result>`. A clean review is `"findings": []`.
+`<result>{"sha": "<inputs.candidate>", "findings": [{"severity": "blocker|major|minor|nit", "file": "<path>", "line": <optional integer>, "message": "<what and where>", "rule": "<hyphenated rule>", "files": ["<optional: every path the fix touches>"]}]}</result>`. A clean review is `"findings": []`.

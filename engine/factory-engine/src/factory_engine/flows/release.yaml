@@ -88,7 +88,7 @@ steps:
     countVisits: rejected
     onExhausted: open-item     # the second report's findings go to the final report
     with: { legacy: plan.legacy, milestone: plan.milestone, refuted: steps.fix-standards.output.refuted }
-    next: { clean: architecture-check, findings: fix-standards }
+    next: { clean: architecture-check, findings: fix-standards, architecture: fix-architecture }  # architecture: every finding is in an agent or architecture file
   - id: fix-standards
     uses: builder-fix
     agent: builder
@@ -117,6 +117,7 @@ steps:
     with:
       milestone: plan.milestone
       findings: steps.architecture-check.output
+      reviewed: steps.standards.output
     next: { done: suites, exhausted: score }
   - id: score
     uses: run-scorer

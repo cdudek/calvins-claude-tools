@@ -347,6 +347,16 @@ def test_retries_stop_at_max_iterations_and_the_outcome_stands() -> None:
     assert len(ports.agent_calls()) == 2 and rec.outcomes["judge"] == "failed"
 
 
+def test_an_eval_retry_keeps_its_items_only_when_it_cannot_ask_again() -> None:
+    flow, defs = schema_flow(max_iterations=2, route_invalid=False)
+    item = {"reason": "never read x"}
+    e = {"output": {"verdict": "v"}, "outcome": "failed", "retry": True, "items": [item]}
+    ports = ScriptedPorts({"judge": [e, e]})
+    rec, _ = walk(flow, defs, ports.ports)
+    assert len(ports.agent_calls()) == 2 and rec.outcomes["judge"] == "failed"
+    assert [i["reason"] for i in rec.items] == ["never read x"]  # once, from the last iteration
+
+
 def test_prepare_may_skip_the_agent() -> None:
     flow, defs = custom(
         {"cheap": {"outcomes": ["done"], "run": ("prompt", "p.md"), "prepare": "pre"}},

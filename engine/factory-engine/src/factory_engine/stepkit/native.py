@@ -27,6 +27,7 @@ from factory_engine.profiles import ARCHITECTURE_EDITS, is_architecture_path
 from factory_engine.record import RunRecord
 from factory_engine.scrub import scrubbed
 from factory_engine.stepkit import standards
+from factory_engine.stepkit.findings import finding_files, findings_of, is_blocking
 from factory_engine.stepkit.kit import Shell
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
 from factory_engine.stepkit.simple import only_evidence
@@ -277,16 +278,25 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
 def round_files(m: dict[str, Any], milestones: Any, log: Any, cwd: Path) -> tuple[list[str], str]:
     """The files a repair round owns (its GAP-FIX line, which test-integrity holds it to): its own
     milestone's, and in the release, which passes every milestone because its candidate holds them
-    all, the task files of any milestone the triggering findings name. Without a named path the
-    round falls back to its own milestone's files, and the note says so."""
+    all, every file of any task, of any milestone, that owns a path the triggering findings name.
+    A fix to `src/x.ts` may so touch the manifest and lockfile its task owns with it. Without a
+    named path the round falls back to its own milestone's files, and the note says so."""
     own = {f for t in m.get("tasks", []) for f in t.get("files", [])}
     if not milestones:
         return sorted(own), ""
-    every = {f for x in milestones for t in x.get("tasks", []) for f in t.get("files", [])}
     seen = {tok.rstrip(".") for tok in PATH_TOKEN.findall(str(log).replace(f"{cwd}/", ""))}
-    named = {
-        t for t in seen if t in every or any(g.endswith("/") and t.startswith(g) for g in every)
-    }
+
+    def names(f: str) -> bool:
+        return f in seen or (f.endswith("/") and any(t.startswith(f) for t in seen))
+
+    owning = [
+        t
+        for x in milestones
+        for t in x.get("tasks", [])
+        if any(names(f) for f in t.get("files", []))
+    ]
+    named = {f for t in owning for f in t.get("files", [])}
+    named |= {t for t in seen if any(f.endswith("/") and t.startswith(f) for f in named)}
     if named - own:
         return sorted(own | named), ""
     return (
@@ -411,6 +421,7 @@ def architecture_fix(call: StepCall, env: NativeEnv) -> Result:
     brief = {
         "milestone": call.inputs.get("milestone"),
         "findings": call.inputs.get("findings"),
+        "standards": _architecture_findings(call.inputs.get("reviewed")),
         "editOnly": list(ARCHITECTURE_EDITS),
     }
     role = call.role or "builder"
@@ -431,6 +442,16 @@ def architecture_fix(call: StepCall, env: NativeEnv) -> Result:
     if code != 0:
         return Result(output={"status": "exhausted", "stray": stray}, log=out[-500:])
     return Result(output={"status": "done", "files": mine, "stray": stray}, log=f"updated {mine}")
+
+
+def _architecture_findings(review: Any) -> list[dict[str, Any]]:
+    """The blocking findings of a standards review that sit only in agent or architecture files:
+    what the check routed here. Any other review output (a clean one) gives none."""
+    return [
+        f
+        for f in findings_of(review) or []
+        if is_blocking(f) and all(is_architecture_path(p) for p in finding_files(f))
+    ]
 
 
 def _arch_fix_line(call: StepCall, env: NativeEnv, cwd: Path, files: list[str]) -> list[str]:
@@ -552,9 +573,10 @@ def base_moved(env: NativeEnv, ship: dict[str, Any], approved: str) -> bool:
     fork = git(["git", "merge-base", base, approved or "HEAD"], repo)
     if not (tip[0] == 0 and fork[0] == 0 and tip[1].strip() != fork[1].strip()):
         return False
-    # the same rule as the release `same-code` sync: the base moved only this run's own evidence (its
-    # change folder, never its delta.md, its plan.md only with the same plan block) gives the
-    # premise check nothing to re-read. Specs, code, a delta or a plan change still run it.
+    # the same rule as the release `same-code` sync: a base that moved only this run's own
+    # evidence (its change folder, never its delta.md, its plan.md only with the same plan
+    # block) gives the premise check nothing to re-read.
+    # Specs, code, a delta or a plan change still run it.
     info = dict(env.plan.get("legacy") or {})
     slug = str(info.get("slug") or "")
     plan = str(info.get("planPath") or f"changes/{slug}/plan.md")

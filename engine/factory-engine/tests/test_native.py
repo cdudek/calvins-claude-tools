@@ -648,7 +648,17 @@ def test_a_release_round_owns_its_own_files_plus_the_paths_the_findings_name(
     files, note = native.round_files(
         TWO[1], TWO, "bug: src/a.ts:12 returns 0; see lib/x.ts", tmp_path
     )
-    assert files == ["lib/x.ts", "src/a.ts", "src/c.ts"] and note == ""  # lib/ is a task folder
+    assert files == ["lib/", "lib/x.ts", "src/a.ts", "src/c.ts"] and note == ""  # T1, whole
+
+
+def test_a_finding_owns_the_whole_task_that_owns_the_path_it_names(tmp_path: Path) -> None:
+    ms = [
+        {"id": "M1", "tasks": [{"id": "T1", "files": ["src/x.ts", "package.json", "pnpm-lock.yaml"]},
+                               {"id": "T2", "files": ["src/y.ts"]}]},
+        {"id": "M2", "tasks": [{"id": "T3", "files": ["src/c.ts"]}]},
+    ]  # fmt: skip
+    files, _ = native.round_files(ms[1], ms, "major src/x.ts:3 parses nothing", tmp_path)
+    assert files == ["package.json", "pnpm-lock.yaml", "src/c.ts", "src/x.ts"]  # not T2's file
 
 
 def test_a_round_whose_findings_name_no_path_falls_back_to_its_own_files_and_says_so(

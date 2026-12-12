@@ -386,6 +386,7 @@ class Executor:
                 if ev.retry and not skip_run and iteration < max_iterations:
                     feedback = ev.log
                     continue
+                v.items += ev.items  # a retry that cannot repeat (the last iteration) keeps them
             break
         v.iterations = iteration
         v.session = session

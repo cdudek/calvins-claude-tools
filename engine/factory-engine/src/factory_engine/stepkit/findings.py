@@ -19,7 +19,15 @@ def is_blocking(finding: dict[str, Any]) -> bool:
 def format_finding(f: dict[str, Any]) -> str:
     """`severity file:line message`, one line, for eval logs and comments."""
     line = f":{f['line']}" if f.get("line") is not None else ""
-    return f"{f['severity']} {f['file']}{line} {f['message']}"
+    more = [p for p in finding_files(f) if p != f["file"]]
+    fix = f" (the fix touches {', '.join(more)})" if more else ""
+    return f"{f['severity']} {f['file']}{line} {f['message']}{fix}"
+
+
+def finding_files(f: dict[str, Any]) -> list[str]:
+    """Every path a finding points at: its `file`, then the other paths its fix touches."""
+    extra = [p for p in f.get("files") or [] if isinstance(p, str) and p]
+    return list(dict.fromkeys([f["file"], *extra]))
 
 
 def _is_finding(v: Any) -> bool:
