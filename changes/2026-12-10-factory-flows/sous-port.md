@@ -62,12 +62,19 @@ supersedes: none
 - [x] AGENTS.md and CLAUDE.md join the architecture-check/fix scope; the check compares the commands they name with `plan.setup` and the configured checks.
 
 **C2 (builder B). Honest checks, tighter repair scope, cheaper runs.**
-- [ ] Check result records ran / skipped / uncovered; zero checks for a changed code path is `unchecked`, never pass, and the receipt says so.
-- [ ] Last-milestone gap round: grants are the paths named in the triggering findings plus its own milestone's files, not every task's files.
-- [ ] ARCHITECTURE.md, `docs/adr/*.md`, AGENTS.md, CLAUDE.md are exempt only for a docs-only architecture-fix visit, not every last-milestone gap round.
-- [ ] `plan.baseMoved` ignores the run's own change folder and `specs/` (same rule as same-code), so the premise agent runs only on real code movement.
-- [ ] Hardener: an honest `skipped` with no agent call when no mutation tool is configured.
-- [ ] run-scorer opt-in by config.
+- [x] Check result records ran / skipped / uncovered; zero checks for a changed code path is `unchecked`, never pass, and the receipt says so.
+- [x] Last-milestone gap round: grants are the paths named in the triggering findings plus its own milestone's files, not every task's files.
+- [x] ARCHITECTURE.md, `docs/adr/*.md`, AGENTS.md, CLAUDE.md are exempt only for a docs-only architecture-fix visit, not every last-milestone gap round.
+- [x] `plan.baseMoved` ignores the run's own change folder and `specs/` (same rule as same-code), so the premise agent runs only on real code movement.
+- [x] Hardener: an honest `skipped` with no agent call when no mutation tool is configured.
+- [x] run-scorer opt-in by config.
+
+C2 decisions (recorded, not asked):
+- **`unchecked` blocks the release.** `final-verify` returns `unproven` (the run parks) when no check ran for a change that touches code. A repo opts out with `checks: []` plus a non-empty `checks_reason`; the receipt then reads `RESULT: unchecked (opted out: <reason>)` and the run goes on. A milestone verify never blocks on it; its log says `RESULT: unchecked`. Code means any path outside `changes/`, `specs/`, `.factory/` and `plan.md` (what `code_sha` leaves out). The receipt `checks-<sha>.md` starts with `RESULT`, `ran`, `skipped`, `uncovered`.
+- **Gap round files:** its own milestone's files plus any task file the findings name; none named: own files only, logged. test-integrity honours another milestone's file only when the round's `GAP-FIX` line names it.
+- **Docs exemption signal:** the docs-only architecture-fix step appends `ARCH-FIX <M> files=<a,b>` to the plan log with its commit; only those paths are exempt.
+- **Opt-in keys:** `score: true` in `.factory/factory.yaml` turns the run-scorer on (factory-hello needs it); the hardener skips on its own when `hardenerCommands` is empty or the tools are not installed. Both outcomes are `skipped`.
+- **Not done:** `check-plan.py` does not carry `ARCH-FIX` lines across a plan revision (only `GAP-FIX` and `DECIDED`); it is harmless, the line is only read at HEAD.
 
 **Deferred to the generalization issue:** verifier tiering by risk, narrower final verify, one finding schema, one check list, milestone deferral state, UX artifact check, multi-repo release.
 
