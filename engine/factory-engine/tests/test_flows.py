@@ -33,7 +33,7 @@ VALID: dict[str, dict[str, Any]] = {
 }
 VALID["final-verify"] = VALID["verifier"]
 PLAN: dict[str, Any] = {
-    "securityRounds": 2, "gapRounds": 2, "uxCommands": [], "hardenerCommands": [],
+    "securityRounds": 2, "securityVisits": 3, "gapRounds": 2, "uxCommands": [], "hardenerCommands": [],
     "milestone": {"id": "M1", "risky": False, "guards": False, "ui": False},
     "milestones": [{"id": "M1"}],
     "legacy": {}, "requirements": ["req-1"], "shipping": {"integration": "integ"},
@@ -100,10 +100,10 @@ def test_security_rounds_are_capped_and_park_the_milestone() -> None:
     risky = {"id": "M1", "risky": True, "guards": False, "ui": False}
     rec, path = run(
         "milestone",
-        {"build": ["done"], "suites": ["passed"] * 3, "security": ["findings"] * 2,
-         "fix-security": ["done"] * 2},
-        milestone=risky, securityRounds=2,
-    )  # fmt: skip
+        {"build": ["done"], "suites": ["passed"] * 4, "security": ["findings"] * 3,
+         "fix-security": ["done"] * 3},
+        milestone=risky, securityRounds=2, securityVisits=3,
+    )  # fmt: skip  # two fix rounds, a confirming review that still fails, then park
     assert rec.status == "park" and "security" in rec.reason
 
 
@@ -618,3 +618,15 @@ def test_the_milestone_run_and_the_release_are_handed_the_rules_step_output() ->
     release = load_merged(SHIPPED / "flows" / "release.yaml")[0]
     standards = next(s for s in release.steps if s.id == "standards")
     assert standards.with_["milestones"] == "plan.milestones"
+
+
+def test_one_security_round_gets_a_confirming_review() -> None:
+    risky = {"id": "M1", "risky": True, "guards": False, "ui": False}
+    rec, path = run(
+        "milestone",
+        {"build": ["done"], "suites": ["passed"] * 3, "security": ["findings", "passed"],
+         "fix-security": ["done"], "gate": ["passed"], "verify": ["passed"], "ship": ["integrate"],
+         "integrate": ["merged"]},
+        milestone=risky, securityRounds=1, securityVisits=2,
+    )  # fmt: skip
+    assert rec.status == "done" and path.count("security") == 2

@@ -5,7 +5,7 @@ import pytest
 from factory_engine.cli import main
 
 WALK = """
-plan: { securityRounds: 2, gapRounds: 1, milestone: { risky: true, ui: false } }
+plan: { securityRounds: 2, securityVisits: 3, gapRounds: 1, milestone: { risky: true, ui: false } }
 outcomes:
   build: [done]
   suites: [failed, passed, passed]

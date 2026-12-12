@@ -37,6 +37,7 @@ DEFAULT_PLAN_SCHEMA: dict[str, str] = {
     "hardenerCommands": "list",
     "uxCommands": "list",
     "securityRounds": "int",
+    "securityVisits": "int",
     "gapRounds": "int",
     "setup": "str",
     "start": "str",
