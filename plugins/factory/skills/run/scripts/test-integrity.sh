@@ -8,7 +8,7 @@
 # new tests (inside a task file's directory; in a gap round anywhere) and allowTestEdits; --milestone requires --approved; --pin <sha> keeps that commit's tests as is; --checked (with
 # --milestone) lists the commits the per-task checks passed: every changed implementation path must
 # have its HEAD blob in one of them. Plan-gap lane: `GAP-FIX <M> round=<n> files=<a,b> tests=<c,d>` lines in the plan's progress log (read at HEAD) extend
-# --milestone <M> (all rounds), and are the whole scope of --task <M>-gap<n> (round n; <M>-gap is round 1), but only for paths matching the approved milestone's files (at the last milestone: every task's files of the plan) or the approved
+# --milestone <M> (all rounds), and are the whole scope of --task <M>-gap<n> (round n; <M>-gap is round 1), but only for paths matching the approved milestone's files (at the last milestone: its own tasks' files plus any other task file its own GAP-FIX line names) or the approved
 # milestone's mayTouch and gapRounds, both read from the plan at --approved (a gap task requires it; an invalid gapRounds fails); rounds are numbered 1..n once each (a line without round= is round 1), at most the milestone's gapRounds (default 3), then self-granted rounds with a `DECIDED <M> gap-round-<n>:` line, 5 in all.
 #
 # --owner <sha> (with --approved): <approved> is the coordinator's decided revision and <sha> the owner's approved commit. The revision only supplies the plan JSON; every call validates it
@@ -73,7 +73,7 @@ if [ -n "$owner" ]; then
   git -C "$repo" merge-base --is-ancestor "$owner" "$approved" 2>/dev/null || { say "revision $approved does not descend from the owner's approved $owner" "$OPEN"; exit 1; }
 fi
 
-trig="" gapnew="" tchg="" allow="" files="" ofiles="" integ="" pbase="" slug="" last=0 planfile="" builtin="" prot="" baselines=""
+trig="" gapnew="" archdocs="" tchg="" allow="" files="" ofiles="" integ="" pbase="" slug="" last=0 planfile="" builtin="" prot="" baselines=""
 if [ -n "$plan" ]; then
   out=$(python3 -c '
 import fnmatch, json, os, re, subprocess, sys
@@ -108,7 +108,13 @@ for k, v in (p.get("baselines") if isinstance(p.get("baselines"), dict) else {})
 print("BASE\t" + str(p.get("base", ""))); print("INTEG\t" + str(p.get("integration", ""))); print("SLUG\t" + str(p.get("change", "")))
 gapm = re.match(r"(.+)-gap\d*$", task or "")  # a gap round of the last milestone is the release own: D12 docs
 last = bool(mss) and mss[-1].get("id") == (ms or (gapm and gapm.group(1)))
-if last: print("LAST\t1")
+if last:
+    print("LAST\t1")
+    # D12: the docs-only architecture-fix visit logs `ARCH-FIX <M> files=<a,b>` (committed with the docs it changed); only those paths are exempt, never a gap round
+    try: alog = open(plan).read() if loose else git("show", "HEAD:" + rel)
+    except subprocess.CalledProcessError: alog = ""
+    for fl in re.findall(r"^ARCH-FIX " + re.escape(mss[-1].get("id", "")) + r" files=(\S*)[ \t]*$", alog, re.M):
+        for f in filter(None, fl.split(",")): print("ARCHDOC\t" + f)
 fx = os.path.join(os.path.dirname(os.path.join(top, rel)), "fixes.md")  # the own fix tasks of the run (check-plan.py --fixes): their files and tests count like a plan task; a follow-up milestone never takes over LAST
 if os.path.isfile(fx):
     try: mss = cpm.merge_fixes(p, open(fx, encoding="utf-8").read()).get("milestones", [])
@@ -136,7 +142,8 @@ if gap:
     src = re.findall(r"^(?:\d\d:\d\d )?CARRIED (M\d+[a-z]?) -> " + gap + ":", cur, re.M)
     cf = [f for m in mss if m.get("id") in src for t in m.get("tasks", []) for f in t.get("files", [])]
     cf += [f for t in m0.get("tasks", []) for f in t.get("files", [])]  # the own approved files of the milestone: a repair round fixes its own work
-    if last: cf += [f for m in mss for t in m.get("tasks", []) for f in t.get("files", [])]  # the last milestone fixes the release candidate, which holds every milestone: its round may touch the files of every task
+    # the last milestone fixes the release candidate, which holds every milestone: its round may also touch a task file of another milestone, but only one its own GAP-FIX line names (the paths of the findings that triggered it), never every task file
+    anyms = {f for m in mss for t in m.get("tasks", []) for f in t.get("files", [])} if last else set()
     def ok(f):
         fs = f.split("/")
         return f in cf or f in grants or any(g.endswith("/") and f.startswith(g) for g in cf) or any(static(g) and ((g.endswith("/") and f.startswith(g)) or (not g.endswith("/") and len(g.split("/")) == len(fs)
@@ -150,7 +157,7 @@ if gap:
     want = rounds if ms else [x for x in rounds if x[0] == int(gm.group(2) or 1)]
     if want:
         print("GAPNEW\t1")  # a gap round may add a test file anywhere: adding a test never weakens one
-        extra = {"files": [f for _, a, _ in want for f in a.split(",") if f and ok(f)], "allowTestEdits": [t for _, _, b in want for t in b.split(",") if t and ok(t)]}
+        extra = {"files": [f for _, a, _ in want for f in a.split(",") if f and (ok(f) or f in anyms)], "allowTestEdits": [t for _, _, b in want for t in b.split(",") if t and (ok(t) or t in anyms)]}
         if task: sel = [extra]
         else: sel.append(extra)
 if sel is not None:  # tests.triggers[].edits: existing tests a task touching the trigger paths may grow, approved with the plan like allowTestEdits
@@ -169,7 +176,7 @@ for t in sel:
       PLANFILE) planfile="$v" ;; BASE) pbase="$v" ;; INTEG) integ="$v" ;; SLUG) slug="$v" ;; LAST) last=1 ;;
       BUILTIN) builtin+="$v"$'\n' ;; PROT) prot+="$v"$'\n' ;; BASELINE) baselines+="$v"$'\n' ;;
       OFILE) ofiles+="$v"$'\n' ;; OWNERR) say "$v" "$OPEN"; exit 1 ;;
-      GAPNEW) gapnew=1 ;; FILE) files+="$v"$'\n' ;; ALLOW) allow+="$v"$'\n' ;; TCHG) tchg+="$v"$'\n' ;; TRIG) trig+="$v"$'\n' ;;
+      ARCHDOC) archdocs+="$v"$'\n' ;; GAPNEW) gapnew=1 ;; FILE) files+="$v"$'\n' ;; ALLOW) allow+="$v"$'\n' ;; TCHG) tchg+="$v"$'\n' ;; TRIG) trig+="$v"$'\n' ;;
       ERR) say "$v"; exit 1 ;;
     esac
   done <<< "$out"
@@ -402,9 +409,6 @@ mb=$(git -C "$repo" merge-base "$base" HEAD 2>/dev/null || echo "$base")
 
 # Any status counts for the harness, plan, CI, baselines, specs and deltas; new test files are fine.
 while IFS=$'\t' read -r status path _; do
-  if [ "$mode" = task ] && [ "$last" -eq 1 ]; then
-    case "$path" in ARCHITECTURE.md|docs/ARCHITECTURE.md|docs/adr/*.md) continue ;; esac  # D12, a gap round at the last milestone
-  fi
   if [ "$mode" = milestone ]; then  # coordinator paths
     case "$path" in
       "changes/$slug/plan.md")
@@ -420,8 +424,8 @@ while IFS=$'\t' read -r status path _; do
       "changes/$slug/delta.md") delta_addenda_ok "$path" && continue ;;
       specs/adr/*) ;;
       specs/*) [ "$last" -eq 1 ] && spec_patch_ok "$path" && continue ;;
-      # D12: at the last milestone the release keeps the architecture docs current after the builders; its architecture check reviews the edit. Docs only.
-      ARCHITECTURE.md|docs/ARCHITECTURE.md|docs/adr/*.md) [ "$last" -eq 1 ] && continue ;;
+      # D12: at the last milestone the docs-only architecture-fix visit keeps the architecture docs and the agent files current after the builders; its architecture check reviews the edit. Only the paths its own ARCH-FIX line names, never a gap round's edit.
+      ARCHITECTURE.md|docs/ARCHITECTURE.md|docs/adr/*.md|AGENTS.md|CLAUDE.md|*/AGENTS.md|*/CLAUDE.md) [ "$last" -eq 1 ] && grep -qxF -- "$path" <<< "$archdocs" && continue ;;
     esac
     # approved content: milestone 1 carries the approved delta, intent, ADRs and .factory/ when there is no plan PR
     if approved_content "$path"; then continue; fi

@@ -42,6 +42,7 @@ KIND_MAP = {  # flow kind -> 1.x attempt kind (its budgets: builder 3, ux 3, sec
 # (gap), review (security), release-merge (a red check). builder-fix reads those, never adds one.
 CHARGED_BY_1X = frozenset({"bug", "gap", "security", "release_fix"})
 RETRY_LIMIT = {"builder": 3, "ux": 3, "security": 3, "gap": 5, "conflict": 1, "release_fix": 2}
+PATH_TOKEN = re.compile(r"[\w@.+\-]+(?:/[\w@.+\-]+)*")  # a repo path inside a finding's text
 Subflow = Callable[[str, dict[str, Any], str, Path | None], RunRecord]
 
 
@@ -235,10 +236,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
             log=f"{kind}: the gap rounds are spent ({RETRY_LIMIT['gap']})",
         )
     task = f"{ms}-repair{n}" if kind == "conflict" else f"{ms}-gap{k}"
-    # the release run passes `milestones`: its candidate holds every milestone, so its round owns
-    # the files of every task of the change (test-integrity allows that at the last milestone)
-    scope = ins.get("milestones") or [m]
-    files = sorted({f for x in scope for t in x.get("tasks", []) for f in t.get("files", [])})
+    files, note = round_files(m, ins.get("milestones"), log, cwd)
     if kind != "conflict":
         _commit_gap_line(env, cwd, leg, ms, k, files)
     started = leg.run("start", task, milestone=ms, cwd=cwd)
@@ -261,7 +259,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         why = f" The builder said ({(said.output or {}).get('status')}): {notes}" if notes else ""
         return Result(
             output={"status": "exhausted", "kind": kind, "attempt": n, "task": task, **ledger},
-            log=f"{kind}: the fix changed nothing; stopped. {head}{why}",
+            log=f"{note}{kind}: the fix changed nothing; stopped. {head}{why}",
         )
     return Result(
         output={
@@ -271,7 +269,28 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
             "task": task,
             **ledger,
         },
-        log=fin.tail(5),
+        log=note + fin.tail(5),
+    )
+
+
+def round_files(m: dict[str, Any], milestones: Any, log: Any, cwd: Path) -> tuple[list[str], str]:
+    """The files a repair round owns (its GAP-FIX line, which test-integrity holds it to): its own
+    milestone's, and in the release, which passes every milestone because its candidate holds them
+    all, the task files of any milestone the triggering findings name. Without a named path the
+    round falls back to its own milestone's files, and the note says so."""
+    own = {f for t in m.get("tasks", []) for f in t.get("files", [])}
+    if not milestones:
+        return sorted(own), ""
+    every = {f for x in milestones for t in x.get("tasks", []) for f in t.get("files", [])}
+    seen = {tok.rstrip(".") for tok in PATH_TOKEN.findall(str(log).replace(f"{cwd}/", ""))}
+    named = {
+        t for t in seen if t in every or any(g.endswith("/") and t.startswith(g) for g in every)
+    }
+    if named - own:
+        return sorted(own | named), ""
+    return (
+        sorted(own),
+        "no other milestone's file is named in the findings: the round owns its own files only\n",
     )
 
 
@@ -402,7 +421,7 @@ def architecture_fix(call: StepCall, env: NativeEnv) -> Result:
     if not mine:
         why = "the architecture fix changed no architecture file"
         return Result(output={"status": "exhausted", "stray": stray}, log=why)
-    env.shell.run(["git", "add", "--", *mine], cwd)
+    env.shell.run(["git", "add", "--", *mine, *_arch_fix_line(call, env, cwd, mine)], cwd)
     code, out = env.shell.run(
         ["git", "-c", "user.name=factory", "-c", "user.email=factory@localhost",
          "commit", "-q", "-m", "factory: update ARCHITECTURE.md and ADRs"],
@@ -411,6 +430,19 @@ def architecture_fix(call: StepCall, env: NativeEnv) -> Result:
     if code != 0:
         return Result(output={"status": "exhausted", "stray": stray}, log=out[-500:])
     return Result(output={"status": "done", "files": mine, "stray": stray}, log=f"updated {mine}")
+
+
+def _arch_fix_line(call: StepCall, env: NativeEnv, cwd: Path, files: list[str]) -> list[str]:
+    """The signal test-integrity reads: `ARCH-FIX <M> files=<a,b>` in the plan's progress log. Only
+    the paths it names are exempt as docs, so a gap round editing a doc is not."""
+    info = dict(env.plan.get("legacy") or {})
+    plan_path = cwd / str(info.get("planPath", "plan.md"))
+    ms = str(dict(call.inputs.get("milestone") or {}).get("id") or "")
+    if not (plan_path.is_file() and ms):
+        return []
+    with plan_path.open("a") as f:
+        f.write(f"\nARCH-FIX {ms} files={','.join(files)}\n")
+    return [str(plan_path)]
 
 
 # ---- security-review (A1-1) ----

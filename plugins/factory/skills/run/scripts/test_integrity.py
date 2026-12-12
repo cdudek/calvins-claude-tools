@@ -368,7 +368,9 @@ def test_milestone_diff_from_the_recorded_target_does_not_charge_earlier_milesto
 
 
 def test_the_release_may_keep_the_architecture_docs_current_at_the_last_milestone_only(tmp_path):
-    one = {**PLAN, "milestones": PLAN["milestones"][:1]}  # M1 is the last milestone
+    m1 = PLAN["milestones"][0]
+    m1 = {**m1, "covers": ["req-1", "req-2"], "tasks": [m1["tasks"][0], {**m1["tasks"][1], "covers": ["req-2"]}]}
+    one = {**PLAN, "milestones": [m1]}  # M1 is the last milestone
     for plan_dict, last in ((one, True), (PLAN, False)):
         (tmp_path / ("one" if last else "two")).mkdir()
         repo = plan_repo(tmp_path / ("one" if last else "two"), plan_dict)
@@ -377,9 +379,14 @@ def test_the_release_may_keep_the_architecture_docs_current_at_the_last_mileston
         built = head(repo)
         git(repo, "switch", "-q", "ms")
         git(repo, "merge", "-q", "--no-ff", "-m", "merge t1", "t1")
-        commit(repo, {"ARCHITECTURE.md": "# Architecture\n", "docs/adr/0001-x.md": "# ADR\n"})
+        arch = "ARCH-FIX M1 files=ARCHITECTURE.md,docs/adr/0001-x.md,AGENTS.md\n"
+        commit(repo, {"ARCHITECTURE.md": "# Architecture\n", "docs/adr/0001-x.md": "# ADR\n", "AGENTS.md": "# a\n",
+                      PLAN_PATH: plan_text(plan_dict, arch)})
         code, out = run(repo, "main", str(repo / PLAN_PATH), "--milestone", "M1", "--checked", built, "--approved", appr(repo))
-        assert ("ARCHITECTURE.md" not in out) == last, out
+        assert ("ARCHITECTURE.md" not in out and "AGENTS.md" not in out) == last, out
+        commit(repo, {"CLAUDE.md": "# c\n"})  # not named by the ARCH-FIX line: never exempt
+        code, out = run(repo, "main", str(repo / PLAN_PATH), "--milestone", "M1", "--checked", built, "--approved", appr(repo))
+        assert "CLAUDE.md" in out, out
 
 
 def test_checked_commits_gate_who_built_the_milestone_files(tmp_path):
@@ -1484,20 +1491,21 @@ def test_a_top_of_file_test_change_lets_a_dead_top_level_helper_go(tmp_path):
     assert code == 1 and "block t: test block removed or renamed" in out, out  # the entry lists the top level only, never a test
 
 
-def test_a_gap_round_of_the_last_milestone_may_edit_the_architecture_docs(tmp_path):
-    repo = gap_repo(tmp_path, "GAP-FIX M2 round=1 files=src/c.ts", "GAP-FIX M1 round=1 files=src/api/a.ts")
+def test_a_gap_round_never_gets_the_docs_exemption_only_the_docs_only_visit_does(tmp_path):
+    repo = gap_repo(tmp_path, "GAP-FIX M2 round=1 files=src/c.ts")
     ms = head(repo)
-    commit(repo, {"ARCHITECTURE.md": "# Architecture\n", "docs/adr/0001-x.md": "# ADR\n"})
-    plan = str(repo / PLAN_PATH)
-    _, last = run(repo, ms, plan, "--task", "M2-gap1", "--approved", appr(repo))  # M2 is the last
-    _, early = run(repo, ms, plan, "--task", "M1-gap1", "--approved", appr(repo))
-    assert last.strip() == "INTEGRITY OK", last
-    assert "outside task M1-gap1: ARCHITECTURE.md" in early, early
+    commit(repo, {"ARCHITECTURE.md": "# Architecture\n", "docs/adr/0001-x.md": "# ADR\n", "AGENTS.md": "# a\n"})
+    _, last = run(repo, ms, str(repo / PLAN_PATH), "--task", "M2-gap1", "--approved", appr(repo))
+    assert "outside task M2-gap1: ARCHITECTURE.md" in last and "outside task M2-gap1: AGENTS.md" in last, last
 
 
-def test_a_gap_round_of_the_last_milestone_may_fix_any_milestones_task_files(tmp_path):
+def test_a_gap_round_of_the_last_milestone_owns_another_milestones_file_only_when_its_line_names_it(tmp_path):
     """The release candidate holds every milestone, so the last milestone's round owns every task's files (live run r12:
     the fix was in M1/T1's next.config.ts and the M2 round could not touch it). An earlier milestone keeps its own scope."""
+    other = gap_repo(tmp_path / "unnamed", "GAP-FIX M2 round=1 files=src/c.ts")  # M1/T1's file is not named
+    commit(other, {"src/a.ts": "export const a = 9\n"})
+    code, out = run(other, "main", str(other / PLAN_PATH), "--milestone", "M2", "--approved", appr(other))
+    assert code == 1 and "outside milestone M2: src/a.ts" in out, out
     repo = gap_repo(tmp_path, "GAP-FIX M2 round=1 files=src/a.ts,src/c.ts", "GAP-FIX M1 round=1 files=src/a.ts,src/c.ts")
     base = head(repo)
     plan = str(repo / PLAN_PATH)

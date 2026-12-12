@@ -632,3 +632,45 @@ def test_the_builder_brief_lists_the_tasks_standards_and_the_manifest(tmp_path: 
     )
     brief = agent.calls[0].inputs["standards"]
     assert brief == {"read": ["docs/stack.md#commands"], "manifest": ["AGENTS.md"]}
+
+
+# ---- C2: finding-scoped repair files, the ARCH-FIX signal ----
+
+TWO = [
+    {"id": "M1", "tasks": [{"id": "T1", "files": ["src/a.ts", "lib/"]}]},
+    {"id": "M2", "tasks": [{"id": "T2", "files": ["src/c.ts"]}]},
+]
+
+
+def test_a_release_round_owns_its_own_files_plus_the_paths_the_findings_name(
+    tmp_path: Path,
+) -> None:
+    files, note = native.round_files(
+        TWO[1], TWO, "bug: src/a.ts:12 returns 0; see lib/x.ts", tmp_path
+    )
+    assert files == ["lib/x.ts", "src/a.ts", "src/c.ts"] and note == ""  # lib/ is a task folder
+
+
+def test_a_round_whose_findings_name_no_path_falls_back_to_its_own_files_and_says_so(
+    tmp_path: Path,
+) -> None:
+    files, note = native.round_files(TWO[1], TWO, "the page is blank", tmp_path)
+    assert files == ["src/c.ts"] and "own files only" in note
+
+
+def test_a_milestone_run_keeps_its_own_files_without_a_note(tmp_path: Path) -> None:
+    assert native.round_files(TWO[0], None, "src/c.ts is wrong", tmp_path) == (
+        ["lib/", "src/a.ts"],
+        "",
+    )
+
+
+def test_architecture_fix_logs_the_files_it_changed_for_the_integrity_check(tmp_path: Path) -> None:
+    plan = tmp_path / "changes" / "x" / "plan.md"
+    plan.parent.mkdir(parents=True)
+    plan.write_text("# plan\n")
+    shell = FakeShell({"git status": (0, " M ARCHITECTURE.md\n M AGENTS.md\n")})
+    e = env(FakeAgent(), FakeLegacy(), tmp_path, shell=shell)
+    e.plan["legacy"] = {"planPath": "changes/x/plan.md"}
+    native.architecture_fix(arch_call(), e)
+    assert plan.read_text().endswith("\nARCH-FIX M1 files=ARCHITECTURE.md,AGENTS.md\n")
