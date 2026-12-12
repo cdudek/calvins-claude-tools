@@ -1,0 +1,81 @@
+---
+type: plan
+status: in-progress
+created: 2026-12-12
+author: Calvin Dudek
+project: factory-engine
+supersedes: none
+---
+
+# Lessons from 11 software-factory talks, built into the factory
+
+**Source:** 11 talks from AI Engineer (Sonar, Warp ×2, Tessl, Earendil, Factory ×2, WorkOS, Cursor, Gas Town, Workday), read in full on 2026-12-12. The ranked lessons and per-talk notes live outside the repo with the transcripts.
+
+**Owner direction (2026-12-12):** build all of them. Most important are the baseline with station ablations (L2) and outcome metrics with human interventions (L4).
+
+**Rule for every item:** code decides every number and verdict. An item ships only with a test, and with an eval run that shows it working.
+
+## L2. Prove each station earns its cost (owner priority)
+
+- [ ] **Baseline arm** in the eval: the same approved change folder, built by one plain agent with no stations. It is scored by the same probe, blueprint checks, cost and time (`baseline.sh`, `loop.sh --baseline`).
+- [ ] **Station switch:** `stations: {<step>: off}` in factory.yaml, or `FACTORY_OFF=<step,...>`, routes that station to its `skipped` outcome in code. The run record names every switched-off station, and a release PR from such a run says so.
+- [ ] **Ablation report:** `ablate.sh` runs the full factory, the baseline, and one run per switched-off station, then writes one table: probe, checks, findings caught, cost and time per arm.
+- [ ] **Rule:** keep a station only if it catches what the baseline or the ablated run misses. Record each verdict in this file.
+
+## L4. Outcome metrics, with human interventions (owner priority)
+
+- [ ] **Per-run metrics in the run record**, computed in code:
+  - wall time, cost, tokens per model and per step
+  - fix rounds, open items, parks
+  - **human interventions:** owner answers to park questions, owner-resolved items, commits on run branches by anyone but the factory, manual restarts or resumes
+- [ ] **After the handoff**, `factory metrics` collects from the release PR:
+  - human review comments
+  - commits pushed by people before the merge
+  - time to merge
+  - later reverts of the merge commit
+- [ ] **`factory metrics [--since]`** prints a per-run table and totals: interventions per run, cost per merged PR, time from GO to the release PR and to the merge, revert rate.
+
+## L1. Self-improvement loop
+
+- [ ] **`factory improve`** ranks failure patterns in code across run records:
+  - findings by rule and file
+  - failed verdicts
+  - exhausted steps
+  - open items, including plan-and-rule conflicts
+  - owner overrides
+  - human PR comments, from L4
+- [ ] **A proposal:** an agent turns the top pattern into a PR against the factory (flows, prompts, rules) or the repo's agent docs. A human merges it, and nothing auto-merges.
+- [ ] **Proof:** seed one defect type into the eval. The report ranks it, and after the merged PR its rate drops.
+
+## L3. Risk tiers and model routing decided in code
+
+- [ ] **Risk tier per milestone:** computed in code from the plan's `risky` flag, the diff size, the touched paths (protected paths, migrations, auth, the dependency manifest) and the finding history. The tier picks the verifier model and effort and the review depth. The final verify of the release candidate always runs the full depth.
+- [ ] **Replay benchmark:** replay recorded tasks and seeded defects across model options. Fill the routing table by catch rate per dollar, scored in code.
+
+## L5. Stall detection
+
+- [ ] **`stalled` verdict:** a run is `stalled` when N consecutive visits change neither the candidate SHA nor any verdict, while items stay open. It is surfaced at once, never reported as `done`.
+
+## L6. Memory hygiene and drift sweeps
+
+- [ ] **Expiry on stored state:** open items, ledger notes and learned rules carry a source run and an expiry. `factory prune` proposes deletions, and a human approves them.
+- [ ] **Drift sweep:** a scheduled run (duplication, test quality, architecture drift) opens findings as a change. It never merges itself.
+
+## L7. Repo readiness in preflight
+
+- [ ] **Preflight proves the toolchain:** before any build, an agent installs, starts the app and runs one test in a fresh checkout, using the plan's setup and check commands. It fails fast, with the exact missing piece.
+
+## L8. Rebuild per model generation
+
+- [ ] **Procedure:** after each model upgrade, run the L2 ablations, then delete the stations that no longer pay. The 1.x port-and-delete is the first instance of this.
+
+## Order
+
+1. L2 and L4 (owner priority). The harness parts run in parallel with the engine.
+2. L5 and L7 (small).
+3. L1, built on the L4 data.
+4. L3.
+5. L6.
+6. L8 is a procedure, run after L2 lands.
+
+The 1.x port (P3 to P7, in port-1x.md) continues between these batches.
