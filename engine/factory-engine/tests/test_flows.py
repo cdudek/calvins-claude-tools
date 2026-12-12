@@ -326,7 +326,7 @@ def _native_arch_fix(tmp: Path) -> dict[str, Any]:
     from factory_engine.context import RunContext
     from factory_engine.ports import Result, StepCall
     from factory_engine.stepkit import native
-    from factory_engine.stepkit.fake import FakeLegacy, FakeShell
+    from factory_engine.stepkit.fake import FakeShell, FakeTasks
 
     class Idle:
         def run(self, call: StepCall) -> Result:
@@ -334,7 +334,7 @@ def _native_arch_fix(tmp: Path) -> dict[str, Any]:
 
     env = native.NativeEnv(
         ctx=RunContext(repo=tmp, run_id="r", worktree=tmp), agent=Idle(), plan={},
-        shell=FakeShell({"git status": (0, "")}), make_legacy=lambda info, cwd: FakeLegacy(),
+        shell=FakeShell({"git status": (0, "")}), make_tasks=lambda cwd, plan, ms, m: FakeTasks(),
     )  # fmt: skip
     ins = {"milestone": PLAN["milestone"], "findings": ARCH["output"]}
     call = StepCall("fix-architecture", "run", "architecture_fix", 1, 1, ins)

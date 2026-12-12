@@ -24,12 +24,13 @@ import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import yaml
 
 from factory_engine import integrity, ledger
 from factory_engine.plancheck import _glob_re as glob_re
+from factory_engine.plancheck import read_plan_block
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
 
 MERGE_PREFIX = "factory-merge: "
@@ -187,8 +188,49 @@ def hand_back_cmds(tests: Mapping[str, Any], wt: Path, changed: list[str]) -> li
     return cmds
 
 
+class TasksPort(Protocol):
+    """What the native steps call: the real `Tasks`, or a fake in the step tests."""
+
+    def records(self) -> list[dict[str, Any]]: ...
+
+    def target(self, resume: bool = False) -> Out: ...
+
+    def runnable(self) -> list[str]: ...
+
+    def start(self, task: str) -> Out: ...
+
+    def finish(self, task: str) -> Out: ...
+
+    def attempt(self, kind: str, what: str = "", task: str | None = None) -> Out: ...
+
+    def grant(self, kind: str, files: list[str], why: str, task: str | None = None) -> None: ...
+
+    def next_round(self) -> int: ...
+
+    def drop(self, task: str) -> Out: ...
+
+
 class Tasks:
     """The task commands of one milestone, run in `cwd` (the milestone or release checkout)."""
+
+    @classmethod
+    def for_run(
+        cls,
+        cwd: Path,
+        plan: Mapping[str, Any],
+        ms: str,
+        milestone: Mapping[str, Any] | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> Tasks:
+        """With the keys the engine plan does not carry (`tests`, `protected`, `baselines`, the
+        base and integration branch) read from the approved plan commit."""
+        info = dict(plan.get("legacy") or {})
+        text = _out(cwd, "show", f"{info.get('approved')}:{info.get('planPath')}")
+        try:
+            block = read_plan_block(text or "")
+        except ValueError:
+            block = {}
+        return cls(cwd, {**block, **plan}, ms, milestone, env)
 
     def __init__(
         self,
@@ -199,7 +241,9 @@ class Tasks:
         env: Mapping[str, str] | None = None,
     ) -> None:
         info = dict(plan.get("legacy") or {})
-        ship = dict(plan.get("shipping") or {})
+        ship = dict(
+            plan.get("shipping") or {k: plan[k] for k in ("base", "integration") if k in plan}
+        )
         self.repo = Path(_out(cwd, "rev-parse", "--show-toplevel") or cwd)
         common = _out(self.repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
         self.root = Path(common).parent if common else self.repo  # the main checkout

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine.legacy import LegacyResult
+from factory_engine.tasks import Out
 
 
 class FakeLegacy:
@@ -65,3 +66,71 @@ class FakeShell:
         key = " ".join(argv[:2])
         r = self.replies.get(key, (0, ""))
         return r
+
+
+class FakeTasks:
+    """A scripted `TasksPort`: `replies` maps a command to one `Out`, a list consumed in order
+    (the last repeats) or a function of the call's arguments. A command with no reply succeeds
+    (`start` answers a worktree under `root`). `calls` records (command, args)."""
+
+    def __init__(
+        self,
+        replies: dict[str, Any] | None = None,
+        recs: list[dict[str, Any]] | None = None,
+        root: Path | None = None,
+    ) -> None:
+        self.replies = replies or {}
+        self.recs = recs if recs is not None else []
+        self.root = root or Path("/wt")
+        self.calls: list[tuple[str, tuple[Any, ...]]] = []
+        self.grants: list[tuple[str, list[str], str, str | None]] = []
+        self.round = 1
+        self.asked: list[tuple[str, str]] = []  # (checkout, milestone) each time one was made
+
+    def _reply(self, cmd: str, *args: Any) -> Out:
+        self.calls.append((cmd, args))
+        reply = self.replies.get(cmd)
+        if callable(reply):
+            return reply(*args)  # type: ignore[no-any-return]
+        if isinstance(reply, list):
+            reply = reply.pop(0) if len(reply) > 1 else reply[0]
+        if reply is not None:
+            return reply  # type: ignore[no-any-return]
+        if cmd == "start":
+            return Out(True, f"{args[0]}", "started", self.root / f"wt-{args[0]}")
+        if cmd == "finish":
+            return Out(True, f"{args[0]} INTEGRITY OK", "accepted")
+        if cmd == "attempt":
+            return Out(True, f"{args[0]} failure 1", n=1)
+        return Out(True, cmd)
+
+    def records(self) -> list[dict[str, Any]]:
+        return self.recs
+
+    def target(self, resume: bool = False) -> Out:
+        return self._reply("target", resume)
+
+    def runnable(self) -> list[str]:
+        out = self._reply("runnable")
+        return [t for t in out.text.split() if t]
+
+    def start(self, task: str) -> Out:
+        return self._reply("start", task)
+
+    def finish(self, task: str) -> Out:
+        return self._reply("finish", task)
+
+    def attempt(self, kind: str, what: str = "", task: str | None = None) -> Out:
+        return self._reply("attempt", kind, what, task)
+
+    def drop(self, task: str) -> Out:
+        return self._reply("drop", task)
+
+    def grant(self, kind: str, files: list[str], why: str, task: str | None = None) -> None:
+        self.grants.append((kind, files, why, task))
+
+    def next_round(self) -> int:
+        return self.round
+
+    def cmds(self) -> list[str]:
+        return [c[0] for c in self.calls]

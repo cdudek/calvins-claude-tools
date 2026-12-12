@@ -20,8 +20,9 @@ from factory_engine.stepkit import (
     simple,
     verify,
 )
-from factory_engine.stepkit.fake import FakeLegacy, FakeShell
+from factory_engine.stepkit.fake import FakeLegacy, FakeShell, FakeTasks
 from factory_engine.stepkit.kit import Kit
+from factory_engine.tasks import Out
 
 SHA = "a" * 40
 M1: dict[str, Any] = {
@@ -703,12 +704,21 @@ def test_ship_policy_routes_before_any_push(ship: dict[str, Any], ms: str, route
 
 
 def test_refresh_is_update_then_target_and_a_conflict_is_an_outcome() -> None:
-    leg = FakeLegacy()
-    out = simple.refresh_run(doc(), kit(leg))["output"]
-    assert out["status"] == "clean" and leg.cmds() == ["update", "target"]
-    bad = FakeLegacy({"update": LegacyResult(1, "UPDATE FAIL conflicts")})
-    out = simple.refresh_run(doc(), kit(bad))["output"]
-    assert out["status"] == "conflict" and bad.cmds() == ["update"]
+    leg, tasks = FakeLegacy(), FakeTasks()
+    k = kit(leg)
+    k.fake_tasks = tasks
+    out = simple.refresh_run(doc(), k)["output"]
+    assert out["status"] == "clean" and leg.cmds() == ["update"]
+    assert tasks.calls == [("target", (True,))]  # `target --resume`, native
+    bad, tasks = FakeLegacy({"update": LegacyResult(1, "UPDATE FAIL conflicts")}), FakeTasks()
+    k = kit(bad)
+    k.fake_tasks = tasks
+    out = simple.refresh_run(doc(), k)["output"]
+    assert out["status"] == "conflict" and bad.cmds() == ["update"] and tasks.calls == []
+    stuck = FakeTasks({"target": Out(False, "cannot resolve the tip")})
+    k = kit(FakeLegacy())
+    k.fake_tasks = stuck
+    assert simple.refresh_run(doc(), k)["output"]["status"] == "conflict"
 
 
 def test_refresh_reports_a_merge_left_in_progress_as_a_conflict() -> None:
@@ -722,9 +732,11 @@ def test_refresh_reports_a_merge_left_in_progress_as_a_conflict() -> None:
 def test_drop_failed_reverts_the_failing_requirements_tasks_and_records_the_item() -> None:
     recs = [accepted("M1", "T1"), accepted("M1", "T2"),
             {"t": "verify", "req": "req-1", "result": "FAIL", "M": "M1"}]  # fmt: skip
-    leg = FakeLegacy(recs=recs)
-    res = simple.drop_run(doc(), kit(leg))
-    assert [c[1] for c in leg.calls] == [("T1",)]
+    tasks = FakeTasks()
+    k = kit(FakeLegacy(recs=recs))
+    k.fake_tasks = tasks
+    res = simple.drop_run(doc(), k)
+    assert tasks.calls == [("drop", ("T1",))]
     assert res["items"][0]["req"] == "req-1" and "reason" in res["items"][0]
     nothing = simple.drop_run(doc(), kit(FakeLegacy(recs=[accepted("M1", "T1")])))
     assert nothing["output"]["status"] == "none"

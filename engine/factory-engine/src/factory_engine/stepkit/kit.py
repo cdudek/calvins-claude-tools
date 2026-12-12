@@ -7,9 +7,12 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from factory_engine.legacy import Legacy, LegacyPort
+
+if TYPE_CHECKING:
+    from factory_engine.tasks import TasksPort
 
 
 class Shell(Protocol):
@@ -31,6 +34,18 @@ class Kit:
     cwd: Path
     shell: Shell = field(default_factory=RealShell)
     now: Callable[[], float] = time.time
+    fake_tasks: TasksPort | None = None  # the step tests' scripted task commands
+
+    def tasks(self, doc: dict[str, Any]) -> TasksPort:
+        """The task commands of the step's milestone, run in this checkout."""
+        from factory_engine.tasks import Tasks  # plancheck imports this module
+
+        if self.fake_tasks is not None:
+            return self.fake_tasks
+        ins = dict(doc.get("inputs") or {})
+        m = dict(ins.get("milestone") or {})
+        plan = {"legacy": ins.get("legacy") or {}, "milestones": ins.get("milestones") or [m]}
+        return Tasks.for_run(self.cwd, plan, str(m.get("id") or ""), m)
 
     @classmethod
     def from_doc(cls, doc: dict[str, Any]) -> Kit:

@@ -86,9 +86,11 @@ def refresh_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     up = kit.legacy.run("update", milestone=ms, cwd=kit.cwd)
     if up.code != 0:
         return result(output={"status": "conflict", "code": up.code}, log=up.tail(15))
-    tg = kit.legacy.run("target", "--resume", milestone=ms, cwd=kit.cwd)
-    status = "clean" if tg.code == 0 else "conflict"
-    return result(output={"status": status, "code": tg.code}, log=(up.text + tg.text)[-1500:])
+    tg = kit.tasks(doc).target(resume=True)
+    status = "clean" if tg.ok else "conflict"
+    return result(
+        output={"status": status, "code": int(not tg.ok)}, log=(up.text + tg.text)[-1500:]
+    )
 
 
 def refresh_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
@@ -291,9 +293,9 @@ def drop_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     dropped: list[str] = []
     for t in victims:
         if _accepted(kit.legacy.records(), m["id"], t):  # an earlier drop took it as a dependent
-            r = kit.legacy.run("drop", t, milestone=m["id"], cwd=kit.cwd)
+            r = kit.tasks(doc).drop(t)
             log.append(r.tail(3))
-            if r.code != 0:
+            if not r.ok:
                 return result(output={"status": "none", "dropped": dropped}, log="\n".join(log))
             dropped.append(t)
     left = [t for t in m.get("tasks", []) if _accepted(kit.legacy.records(), m["id"], t["id"])]
