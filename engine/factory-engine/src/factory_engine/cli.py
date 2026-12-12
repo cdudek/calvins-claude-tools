@@ -98,6 +98,11 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--repo", default=".")
     m.add_argument("--since", metavar="DATE", help="only runs that went GO on or after YYYY-MM-DD")
     m.add_argument("--json", action="store_true")
+    i = sub.add_parser("improve", help="rank failure patterns across runs; --propose drafts fixes")
+    i.add_argument("--repo", default=".")
+    i.add_argument("--since", metavar="DATE", help="only runs that went GO on or after YYYY-MM-DD")
+    i.add_argument("--json", action="store_true")
+    i.add_argument("--propose", type=int, default=0, metavar="N", help="draft a fix for the top N")
     cli_owner.register(sub)
     cli_go.add_parsers(sub)
     args = ap.parse_args(argv)
@@ -107,6 +112,10 @@ def main(argv: list[str] | None = None) -> int:
             from factory_engine.metrics import cmd_metrics
 
             return cmd_metrics(Path(args.repo).resolve(), args.since, args.json)
+        if args.cmd == "improve":
+            from factory_engine.improve import cmd_improve
+
+            return cmd_improve(Path(args.repo).resolve(), args.since, args.json, args.propose)
         if args.cmd in cli_owner.COMMANDS:
             return cli_owner.run(args, lambda: _defs(args.steps))
         if args.cmd == "run" and not resolve_flow_path(args.flow).is_file():
