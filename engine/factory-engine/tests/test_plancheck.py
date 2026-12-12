@@ -246,6 +246,15 @@ def test_open_questions_and_needs_clarification_block(tmp_path: Path) -> None:
     assert says(run(tmp_path, VALID, intent=open_q), "intent.md has an open question")
     none = INTENT + "\n## Open questions\nNone.\n"
     assert run(tmp_path, VALID, intent=none).errors == []
+    for empty in (
+        "None. Every question was answered in the grill.",
+        "None (grilled 9 Dec)",
+        "none",
+    ):
+        text = INTENT + f"\n## Open questions\n{empty}\n"
+        assert run(tmp_path, VALID, intent=text).errors == [], empty
+    nonempty = INTENT + "\n## Open questions\nNone of the locales are decided.\n"
+    assert says(run(tmp_path, VALID, intent=nonempty), "intent.md has an open question")
     unclear = INTENT + "\n- assumed [NEEDS CLARIFICATION: which locale?]\n"
     assert says(run(tmp_path, VALID, intent=unclear), "[NEEDS CLARIFICATION")
 
@@ -335,6 +344,34 @@ def test_test_changes_are_range_checked(tmp_path: Path) -> None:
         res = run(tmp_path, task(allowTestEdits=["a.test.ts"], testChanges=[bad]))
         assert says(res, message), message
     assert says(run(tmp_path, task(testChanges="x")), "testChanges must be a list")
+
+
+def test_a_test_file_deletion_is_declared_with_deletefile(tmp_path: Path) -> None:
+    def task(**kw: Any) -> dict[str, Any]:
+        return mutated(lambda p: p["milestones"][0]["tasks"][0].update(**kw))
+
+    gone = {"file": "a.test.ts", "deleteFile": True, "removed": ["lists"], "why": "view is gone"}
+    allow = ["a.test.ts"]
+    assert run(tmp_path, task(allowTestEdits=allow, testChanges=[gone])).errors == []
+    for bad, message in (
+        ({**gone, "removed": []}, "removed must list the test cases"),
+        ({**gone, "deleteFile": False}, "deleteFile must be true"),
+        ({**gone, "block": "x"}, "deleteFile must be true"),
+        ({**gone, "why": ""}, "why must be a non-empty string"),
+        ({"file": "a.test.ts", "block": "x", "remove": True, "why": "w", "removed": ["x"]},
+         "removed belongs to a deleteFile entry"),
+    ):  # fmt: skip
+        res = run(tmp_path, task(allowTestEdits=allow, testChanges=[bad]))
+        assert says(res, message), message
+    assert says(run(tmp_path, task(testChanges=[gone])), "is not in the task's allowTestEdits")
+
+
+def test_a_test_edit_only_task_may_own_no_file(tmp_path: Path) -> None:
+    def task(**kw: Any) -> dict[str, Any]:
+        return mutated(lambda p: p["milestones"][0]["tasks"][0].update(**kw))
+
+    assert run(tmp_path, task(files=[], allowTestEdits=["a.test.ts"])).errors == []
+    assert says(run(tmp_path, task(files=[])), "files must list the paths it owns")
 
 
 def test_tests_key_refuses_serial_runs(tmp_path: Path) -> None:

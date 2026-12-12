@@ -103,7 +103,7 @@ def _delta_entries(delta: str) -> dict[str, str]:
 def _open_questions(intent: str) -> list[str]:
     m = re.search(r"^## Open questions[ \t]*\n(.*?)(?=^## |\Z)", intent, re.S | re.M)
     body = m.group(1).strip() if m else ""
-    if re.fullmatch(r"none\.?(\s*\(.*\))?", body, re.I | re.S):
+    if re.match(r"none(\.|\s*\(|$)", body, re.I):  # "None.", "None (why)", "None. <why>"
         return []
     return [ln.strip() for ln in body.splitlines() if ln.strip()]
 
@@ -240,7 +240,8 @@ def _rule_errs(m: dict[str, Any], mid: str) -> list[str]:
 
 def _test_changes_errs(t: dict[str, Any], where: str) -> list[str]:
     """`testChanges`: renames `{file, block, to, why}` and removals `{file, block, remove, why}` of
-    existing test blocks; `file` is one of the task's `allowTestEdits` (feeds the integrity check)."""
+    existing test blocks, and a whole-file deletion `{file, deleteFile: true, removed, why}` naming
+    the cases that go; `file` is one of the task's `allowTestEdits` (feeds the integrity check)."""
     tc = t.get("testChanges", [])
     if not isinstance(tc, list):
         return [f"{where} testChanges must be a list"]
@@ -253,10 +254,24 @@ def _test_changes_errs(t: dict[str, Any], where: str) -> list[str]:
             continue
         errs += [
             f"{w} has unknown key {k}"
-            for k in sorted(set(e) - {"file", "block", "to", "remove", "why", "req"})
-        ]
+            for k in sorted(set(e) - {"file", "block", "to", "remove", "why", "req", "deleteFile", "removed"})
+        ]  # fmt: skip
         if e.get("file") not in allow:
             errs.append(f"{w} file {e.get('file')!r} is not in the task's allowTestEdits")
+        if "deleteFile" in e:
+            if e["deleteFile"] is not True or {"block", "to", "remove"} & set(e):
+                errs.append(
+                    f"{w} deleteFile must be true and stands alone: {{file, deleteFile, removed, why}}"
+                )
+            if not (
+                _strs(e.get("removed")) and e["removed"] and all(x.strip() for x in e["removed"])
+            ):
+                errs.append(f"{w} removed must list the test cases that go")
+            if not _filled(e.get("why")):
+                errs.append(f"{w} why must be a non-empty string")
+            continue
+        if "removed" in e:
+            errs.append(f"{w} removed belongs to a deleteFile entry")
         errs += [
             f"{w} {k} must be a non-empty string" for k in ("block", "why") if not _filled(e.get(k))
         ]
@@ -286,7 +301,10 @@ def _task_errs(m: dict[str, Any], earlier: set[str], seen: set[str]) -> list[str
         if tid in seen | ids:
             errs.append(f"task id {tid} is not unique")
         ids.add(tid)
-        if not (_strs(t.get("files")) and t["files"]):
+        edits_tests = _strs(t.get("allowTestEdits")) and bool(t["allowTestEdits"])
+        if not (
+            _strs(t.get("files")) and (t["files"] or edits_tests)
+        ):  # a test-edit-only task owns no new file
             errs.append(f"{at} files must list the paths it owns")
         if not _filled(t.get("check")):
             errs.append(f"{at} has an empty check")
