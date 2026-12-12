@@ -174,7 +174,7 @@ DEFAULT_RISK: dict[str, Any] = {
     "stations": {
         # `verify`: the milestone's agent verifier, which the lean cadence runs on a high tier only
         "low": {"security": "off", "standards": "off", "architecture-check": "off",
-                "verify": "off"},
+                "harden": "off", "score": "off", "verify": "off"},
         "normal": {"security": "default", "verify": "off"},  # security runs when risky
         "high": {"security": "on", "standards": "on", "architecture-check": "on", "verify": "on"},
     },

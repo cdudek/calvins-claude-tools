@@ -10,7 +10,7 @@ from typing import Any
 
 from factory_engine import integrate
 from factory_engine.stepkit.adr import _BLOCK
-from factory_engine.stepkit.findings import findings_of, format_finding, is_blocking
+from factory_engine.stepkit.findings import blocks, findings_of, format_finding
 from factory_engine.stepkit.kit import Kit, Shell, inputs, milestone_of, result
 from factory_engine.stepkit.readiness import (
     check_readiness,
@@ -100,18 +100,25 @@ def _first_line(text: Any) -> str:
     return next((ln.strip() for ln in str(text or "").splitlines() if ln.strip()), "")
 
 
+RECHECKED = ("security", "standards", "architecture")  # final-verify always runs again
+
+
 def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    """`recheck` names the reviews the next pass runs again: the ones that failed in this pass,
+    and only when a fix round follows. Every other review keeps its verdict (the batch rule)."""
     ins = inputs(doc)
     failing = [n for n, bad in FAILING.items() if ins.get(n) in bad]
     requirement = ins.get("verify") in FAILING["verify"]
     rounds = int(ins.get("rounds") or 0)
-    out: dict[str, Any] = {"failing": failing}
+    out: dict[str, Any] = {"failing": failing, "recheck": {}}
     if not failing:
         return result(output={**out, "status": "clean", "note": "every review passed"})
     if rounds < (2 if requirement else 1) and ins.get("fixed") != "exhausted":
         log = "\n\n".join(f"## {n}\n{ins.get(n + 'Log') or ''}".rstrip() for n in failing)
         arch = "architecture" in failing or ins.get("standards") == "architecture"
+        recheck = {n: True for n in failing if n in RECHECKED}
         return result(output={**out, "status": "fix", "log": log, "architecture": arch,
+                              "recheck": recheck,
                               "note": f"one fix round for: {', '.join(failing)}"})  # fmt: skip
     if requirement:
         why = _first_line(ins.get("verifyLog")) or str(ins.get("verify"))
@@ -119,7 +126,7 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         return result(output={**out, "status": "park", "note": note})
     items: list[dict[str, Any]] = []
     for n in failing:
-        found = [f for f in findings_of(ins.get(n + "Out")) or [] if is_blocking(f)]
+        found = [f for f in findings_of(ins.get(n + "Out")) or [] if blocks(f)]
         if n != "architecture" and found:
             items += [{"reason": f"{n}: {format_finding(f)}", "finding": f} for f in found]
         else:

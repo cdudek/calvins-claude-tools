@@ -72,7 +72,14 @@ def receipt_problems(doc: dict[str, Any], kit: Kit) -> list[str]:
             if r.get("t") == "verify" and r.get("req") == "security" and r.get("codeSha") == sha
         ]
         passed = bool(rows) and rows[-1].get("result") == "PASS"
-        if not passed and not receipts.security_open(kit.change.records(), str(m.get("id"))):
+        # the batch rule skipped the re-review after a fix round: the milestone's last verdict
+        # stands, a review that never ran does not
+        recs, ms = kit.change.records(), str(m.get("id"))
+        stands = (
+            ins.get("securityOutcome") == "skipped"
+            and receipts.security_verdict(recs, ms) == "PASS"
+        )
+        if not (passed or stands or receipts.security_open(recs, ms)):
             problems.append(f"no security PASS for the candidate code {sha}")
     problems += adr_problems(dict(ins.get("change") or {}), kit.cwd, kit.shell)  # D12, mandatory
     return problems

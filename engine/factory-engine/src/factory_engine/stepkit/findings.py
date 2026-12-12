@@ -16,6 +16,22 @@ def is_blocking(finding: dict[str, Any]) -> bool:
     return finding["severity"] in BLOCKING_SEVERITIES
 
 
+def blocks(finding: dict[str, Any]) -> bool:
+    """A blocker or major blocks a security or standards review only with a concrete `repro`
+    (the command or request and what it showed). Without one it is advice: an open item."""
+    repro = finding.get("repro")
+    return is_blocking(finding) and isinstance(repro, str) and bool(repro.strip())
+
+
+def advice(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The blockers and majors of a review that carry no repro, as open items."""
+    return [
+        {"reason": f"{format_finding(f)} (no repro: advice)", "finding": f}
+        for f in findings
+        if is_blocking(f) and not blocks(f)
+    ]
+
+
 def format_finding(f: dict[str, Any]) -> str:
     """`severity file:line message`, one line, for eval logs and comments."""
     line = f":{f['line']}" if f.get("line") is not None else ""

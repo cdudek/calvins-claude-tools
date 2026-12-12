@@ -50,6 +50,15 @@ def security_open(recs: Records, ms: str) -> bool:
     return bool(rows) and rows[-1].get("result") == "FAIL"
 
 
+def security_verdict(recs: Records, ms: str) -> str | None:
+    """The milestone's latest security result (PASS or FAIL) on any code SHA, None when no
+    security review ever ran for it. The batch rule skips a re-review after a fix round; the gate
+    then reads this: a pass stands, a FAIL is an open item (`security_open`)."""
+    rows = [r for r in recs if r.get("t") == "verify" and r.get("req") == "security"
+            and r.get("M") == ms]  # fmt: skip
+    return str(rows[-1].get("result")) if rows else None
+
+
 def verify_runs(ins: dict[str, Any]) -> bool:
     """Does the milestone's agent verifier run? Always under `full`; under `lean` only where the
     risk tier switched the `verify` station on. Unknown inputs count as yes, the strict reading."""

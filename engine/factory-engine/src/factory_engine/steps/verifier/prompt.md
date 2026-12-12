@@ -43,7 +43,7 @@ Then:
 - `Tested revision: <full sha>`: the full SHA you checked out, on its own line. A later edit invalidates the report.
 - `Holdout digest: <value>`: copy `inputs.expected.holdoutDigest` from your brief, on its own line. The check refuses any other value.
 - A two-line note: what changed and why, for the owner.
-- No verdict line: code computes it. It is PASS only when every requirement in scope and every scenario is PASS and no Important finding stands, so report each one's own result truthfully.
+- No verdict line: code computes it. It is PASS when every requirement in scope and every scenario is PASS, so report each one's own result truthfully. An Important finding beside passing rows does not fail the run: it becomes an open item for the owner.
 
 Never claim a pass from reading code alone. If you could not run something, say so and mark it UNVERIFIED.
 
@@ -84,7 +84,7 @@ A check (a script, hook or gate) is reviewed against the threat model in its hea
 An Important finding of the policy above is a `blocker` or a `major` in the `findings` array of the typed answer; a Nit is a `minor` or a `nit`.
 
 ### What fails
-- The verifier and the security review fail only on Important findings.
+- The verifier fails only on a failing run: a requirement row or a holdout scenario that is FAIL. An Important finding with every row and scenario passing is a follow-up item, never a failure. The security review fails only on Important findings that carry a repro.
 - Nits never fail a run. They go in the report under their own heading.
 - A fix for an Important finding stays inside the task's own files and its `allowTestEdits`. Anything else is a `gap`: the coordinator's gap lane handles it inside the milestone's `mayTouch` (up to `gapRounds` rounds), or it becomes an open `requirement` item naming the files, and the run goes on.
 
@@ -97,4 +97,4 @@ The report is JSON, not text rows. `inputs.expected` is the request: `candidate`
  "scenarios": [{"id": "<scenario file or name>", "result": "PASS|FAIL|UNVERIFIED", "observed": "..."}],
  "findings": [{"severity": "blocker|major|minor|nit", "file": "<path>", "line": 0, "message": "<a neighbouring-flow or Important finding>", "files": ["<optional: every path the fix touches>"]}]}
 ```
-A PASS without the matching `inputHash` and `candidate` does not count; a missing id fails the whole report. The `Tested revision:` and `Holdout digest:` text lines of this prompt are replaced by this JSON, which has no verdict: code computes it from your rows. Every holdout scenario you ran is one `scenarios` row; a neighbouring flow that breaks is a `blocker` or `major` finding. A `PASS` row over a failing item still fails the report.
+A PASS without the matching `inputHash` and `candidate` does not count; a missing id fails the whole report. The `Tested revision:` and `Holdout digest:` text lines of this prompt are replaced by this JSON, which has no verdict: code computes it from your rows. Every holdout scenario you ran is one `scenarios` row; a neighbouring flow that breaks is a `blocker` or `major` finding. A `PASS` row over a failing item still fails the report; a finding beside all-PASS rows does not.

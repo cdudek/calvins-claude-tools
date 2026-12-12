@@ -191,8 +191,13 @@ def test_the_review_is_handed_the_rules_of_the_tasks_in_the_diff_only(tmp_path: 
 def test_findings_in_agent_or_architecture_files_route_to_the_architecture_fix(
     tmp_path: Path,
 ) -> None:
-    doc_f = {"severity": "major", "file": "AGENTS.md", "message": "names a command that is gone"}
-    code_f = {"severity": "major", "file": "src/a.ts", "message": "m"}
+    doc_f = {
+        "severity": "major",
+        "file": "AGENTS.md",
+        "message": "names a command that is gone",
+        "repro": "rg 'pnpm old' AGENTS.md: line 4",
+    }
+    code_f = {"severity": "major", "file": "src/a.ts", "message": "m", "repro": "pnpm test: red"}
     both = {"findings": [doc_f], "report": "r", "rules": []}
     assert typed(tmp_path, both, [])["outcome"] == "architecture"
     assert typed(tmp_path, {**both, "findings": [doc_f, code_f]}, [])["outcome"] == "findings"
@@ -200,6 +205,8 @@ def test_findings_in_agent_or_architecture_files_route_to_the_architecture_fix(
     assert typed(tmp_path, {**both, "findings": [moved]}, [])["outcome"] == "findings"
     minor = {**doc_f, "severity": "minor"}
     assert typed(tmp_path, {**both, "findings": [minor]}, [])["outcome"] == "clean"
+    advice = {k: v for k, v in doc_f.items() if k != "repro"}  # no repro: an open item, no fix
+    assert typed(tmp_path, {**both, "findings": [advice]}, [])["outcome"] == "clean"
 
 
 def test_standards_review_asks_twice_and_the_architecture_fix_gets_its_findings() -> None:

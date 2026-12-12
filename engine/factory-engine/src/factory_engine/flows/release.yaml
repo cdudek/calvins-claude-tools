@@ -1,8 +1,13 @@
 # The release candidate: the stations run once, in the 1.x order (A1-2). Hardener, survivors back
 # to a builder once, mutation testing again, gate, verify every holdout, standards, architecture
 # check. Batch rule: every review runs once on the same candidate, then ONE fix round for all
-# findings together (`triage`, `fix-all`), then the chain once more. Only a requirement that
-# still fails (bug, gap) gets a second round; what is left is an open item, or a park. Then score, delta,
+# findings together (`triage`, `fix-all`), then the chain once more, but only what failed:
+# final-verify (the one fresh verifier after a fix) always runs again, security, standards and
+# architecture-check only when triage's `recheck` names them. Reviews advise: security and
+# standards block only with a repro (or a broken repo rule), the rest are open items; the
+# verifier blocks only on a failing run. Only a requirement that still fails (bug, gap) gets a
+# second round; what is left is an open item, or a park. The low tier runs none of standards,
+# architecture-check, harden or score (config.DEFAULT_RISK). Then score, delta,
 # then ship: merge the moved base in (a merge is a new candidate, verified again), then the PR.
 # `plan.milestone` is the last milestone: its id keys the receipts. Every builder-fix gets
 # `plan.milestones`: the candidate holds every milestone, so a fix round owns every task's files.
@@ -16,6 +21,7 @@ steps:
   - id: harden
     uses: hardener
     agent: hardener
+    skipUnless: steps.risk.output.run.harden
     maxVisits: 2
     onExhausted: suites        # round 2 is recorded and never blocks
     with: { change: plan.change, milestone: plan.milestone, commands: plan.hardenerCommands }
@@ -38,7 +44,7 @@ steps:
     next: { done: suites, exhausted: park }
   - id: security
     uses: security-review
-    skipUnless: plan.milestone.risky or plan.milestone.guards or steps.risk.output.run.security
+    skipUnless: (plan.milestone.risky or plan.milestone.guards or steps.risk.output.run.security) and (not steps.triage.visits or steps.triage.output.recheck.security)
     maxVisits: plan.securityVisits   # rounds + 1: the last fix gets its confirming review
     countVisits: rejected      # a pass on an earlier candidate spends no round
     onExhausted: open-item     # past the ceiling the findings stay open and the run goes on (1.x)
@@ -51,6 +57,7 @@ steps:
       milestone: plan.milestone
       suites: steps.suites.output
       security: steps.security.output
+      securityOutcome: steps.security.outcome
     next: { passed: final-verify, failed: fix-gate, pending: gate }
   - id: fix-gate
     uses: builder-fix
@@ -71,7 +78,7 @@ steps:
   - id: standards
     uses: standards-review     # separate report, never merged with the verifier's
     agent: standards-reviewer
-    skipUnless: steps.risk.output.run.standards
+    skipUnless: steps.risk.output.run.standards and (not steps.triage.visits or steps.triage.output.recheck.standards)
     maxVisits: 2               # two rejected candidates; a clean report spends nothing
     countVisits: rejected
     onExhausted: open-item     # the second report's findings go to the final report
@@ -80,7 +87,7 @@ steps:
   - id: architecture-check
     uses: architecture-check   # D12: ARCHITECTURE.md and the ADRs still match the diff
     agent: architecture-reviewer
-    skipUnless: steps.risk.output.run.architecture-check
+    skipUnless: steps.risk.output.run.architecture-check and (not steps.triage.visits or steps.triage.output.recheck.architecture)
     maxVisits: 2
     countVisits: rejected
     onExhausted: open-item     # what is still stale goes to the final report
@@ -127,6 +134,7 @@ steps:
   - id: score
     uses: run-scorer
     agent: run-scorer
+    skipUnless: steps.risk.output.run.score
     with: { change: plan.change, milestone: plan.milestone }
     next: { scored: delta, skipped: delta }
   - id: delta
@@ -154,6 +162,7 @@ steps:
       milestone: plan.milestone
       suites: steps.suites.output
       security: steps.security.output
+      securityOutcome: steps.security.outcome
     next: { passed: release-pr, failed: suites, pending: regate }
   - id: fix-sync
     uses: builder-fix          # resolves the merge in progress in the release checkout

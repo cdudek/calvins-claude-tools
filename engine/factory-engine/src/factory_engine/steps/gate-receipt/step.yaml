@@ -4,6 +4,7 @@ inputs:
   change: { required: true }
   suites: { required: false }
   security: { required: false }
+  securityOutcome: { required: false }  # `skipped`: the batch rule skipped the re-review
 outcomes: [passed, failed, pending]
 mandatory: true
 run: { script: run.py }

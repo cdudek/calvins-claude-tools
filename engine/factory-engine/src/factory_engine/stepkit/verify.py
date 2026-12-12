@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine.stepkit import checks, receipts, report
+from factory_engine.stepkit.findings import format_finding, is_blocking
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, write_evidence
 
 PREFIX = "verifier"
@@ -148,11 +149,15 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         final_path(slug, m["id"], str(code), "verify"),
         "```json\n" + json.dumps(rep, indent=1) + "\n```\n",
     )
-    outcome = report.outcome_of(chk.rows, chk.scenarios, chk.findings)
+    outcome = report.outcome_of(chk.rows, chk.scenarios)
+    # an Important finding is a follow-up, never a failure: only a failing run blocks
+    items = [{"reason": f"verify: {format_finding(f)}", "finding": f}
+             for f in chk.findings if is_blocking(f)]  # fmt: skip
     log = record_verify(kit, m["id"], exp, chk, str(code), report.verdict_of(rep, exp))
     if outcome == "unverified" and (why := unproven(chk.rows, exp, ins.get("scope"))):
-        return {"outcome": "unproven", "log": why + "\n" + log}
-    return {"outcome": outcome, "log": "\n".join(x for x in (seen, clash, log) if x)}
+        return {"outcome": "unproven", "log": why + "\n" + log, "items": items}
+    return {"outcome": outcome, "log": "\n".join(x for x in (seen, clash, log) if x),
+            "items": items}  # fmt: skip
 
 
 def record_verify(

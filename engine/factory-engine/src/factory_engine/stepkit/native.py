@@ -26,7 +26,7 @@ from factory_engine.profiles import ARCHITECTURE_EDITS, is_architecture_path
 from factory_engine.record import RunRecord, undetailed_ids, undetailed_reason
 from factory_engine.scrub import scrubbed
 from factory_engine.stepkit import rules
-from factory_engine.stepkit.findings import finding_files, findings_of, is_blocking
+from factory_engine.stepkit.findings import blocks, finding_files, findings_of
 from factory_engine.stepkit.kit import Shell
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
 from factory_engine.stepkit.simple import only_evidence
@@ -435,7 +435,7 @@ def _architecture_findings(review: Any) -> list[dict[str, Any]]:
     return [
         f
         for f in findings_of(review) or []
-        if is_blocking(f) and all(is_architecture_path(p) for p in finding_files(f))
+        if blocks(f) and all(is_architecture_path(p) for p in finding_files(f))
     ]
 
 

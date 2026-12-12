@@ -58,3 +58,32 @@ def test_the_release_pr_body_lists_the_open_items_for_the_owner() -> None:
     create = next(c for c in sh.calls if c[:3] == ["gh", "pr", "create"])
     assert f"## Open items for the owner\n- {item}" in create[create.index("--body") + 1]
     assert "Open items" not in publish.pr_body("x", [], items=[])
+
+
+def test_a_skipped_security_re_review_stands_on_the_last_verdict_and_never_on_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gate_run.Gate, "from_doc", lambda d, k: _FakeGate())
+    monkeypatch.setattr(gate_run, "evaluate", lambda g: gate_run.GateResult())
+    monkeypatch.setattr(gate_run, "record_gate", lambda g: {})
+    suites = {"sha": "c0de", "code": 0, "pending": False}
+    old_pass = {**PASS, "codeSha": "0ld"}  # a pass on code before the fix round
+    skipped = {"securityOutcome": "skipped"}
+    ran = kit(FakeChange(recs=[old_pass]), plan_shell())
+    out = gate.receipt_run(doc(milestone=RISKY, suites=suites, **skipped), ran)["output"]
+    assert out["code"] == 0 and not out["problems"]
+    # the same old pass without the batch rule's skip is for other code: refused
+    out = gate.receipt_run(doc(milestone=RISKY, suites=suites), ran)["output"]
+    assert "no security PASS" in out["problems"][0]
+    # a skip with no security review ever recorded for the milestone is refused
+    never = kit(FakeChange(), plan_shell())
+    out = gate.receipt_run(doc(milestone=RISKY, suites=suites, **skipped), never)["output"]
+    assert "no security PASS" in out["problems"][0]
+    elsewhere = kit(FakeChange(recs=[{**old_pass, "M": "M2"}]), plan_shell())
+    out = gate.receipt_run(doc(milestone=RISKY, suites=suites, **skipped), elsewhere)["output"]
+    assert "no security PASS" in out["problems"][0]
+    # the release's own receipts read the milestone's latest verdict and refuse none
+    assert not [m for m in receipts.release_missing([old_pass], [RISKY], [], "c0de", None, False)
+                if m.startswith("security")]  # fmt: skip
+    assert any(m.startswith("security") for m in
+               receipts.release_missing([], [RISKY], [], "c0de", None, False))  # fmt: skip

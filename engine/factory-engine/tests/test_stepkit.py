@@ -177,11 +177,12 @@ def test_a_model_made_verdict_never_decides_the_verifier() -> None:
     assert report.verdict_of(rep, exp) == "FAIL"
     rep = {**good_report(exp), "verdict": "PASS", "scenarios": [{"id": "s1", "result": "FAIL"}]}
     chk = report.check(rep, exp)
-    assert report.outcome_of(chk.rows, chk.scenarios, chk.findings) == "bug"
+    assert report.outcome_of(chk.rows, chk.scenarios) == "bug"
     assert report.verdict_of(rep, exp) == "FAIL"
+    # an Important finding over rows and scenarios that all pass is a follow-up, not a failure
     blocker = {"severity": "blocker", "file": "a.py", "message": "neighbour broke"}
     rep = {**good_report(exp), "findings": [blocker]}
-    assert report.verdict_of(rep, exp) == "FAIL"
+    assert report.verdict_of(rep, exp) == "PASS"
     rep = {**good_report(exp), "scenarios": [{"id": "s1", "result": "PASS"}], "findings": []}
     assert report.verdict_of(rep, exp) == "PASS"
     assert report.verdict_of({**good_report(exp), "testedRevision": "f" * 40}, exp) == "FAIL"
@@ -533,6 +534,29 @@ def test_a_failing_report_charges_one_gap_attempt_and_a_wide_fail_has_its_own_ro
     assert [r["n"] for r in leg.recs if r["t"] == "attempt"] == [1, 2]  # the second round
 
 
+def test_an_important_finding_over_passing_rows_is_an_open_item_not_a_failure(
+    tmp_path: Path,
+) -> None:
+    exp = request()
+    major = {"severity": "major", "file": "a.py", "line": 2, "message": "neighbour is slow"}
+    rep = {
+        **good_report(exp),
+        "findings": [major, {"severity": "nit", "file": "a.py", "message": "x"}],
+    }
+    leg = FakeChange(code="c0de")
+    out = verify.evaluate(doc(rep, expected=exp), kit(leg, tmp=tmp_path))
+    assert out["outcome"] == "passed"
+    assert out["items"] == [{"reason": "verify: major a.py:2 neighbour is slow", "finding": major}]
+    assert next(r for r in leg.recs if r.get("req") == "*report*")["result"] == "PASS"
+    assert not [r for r in leg.recs if r["t"] == "attempt"]  # nothing to fix
+    rep["requirements"][0].update(result="FAIL")  # a failing row still blocks
+    out = verify.evaluate(doc(rep, expected=exp), kit(FakeChange(code="c0de"), tmp=tmp_path))
+    assert out["outcome"] == "bug"
+    rep = {**good_report(exp), "findings": [major], "scenarios": [{"id": "s", "result": "FAIL"}]}
+    out = verify.evaluate(doc(rep, expected=exp), kit(FakeChange(code="c0de"), tmp=tmp_path))
+    assert out["outcome"] == "bug"  # a failing scenario blocks too
+
+
 def test_an_all_unverified_report_records_no_row_and_charges_nothing(tmp_path: Path) -> None:
     exp = request()
     rep = good_report(exp)
@@ -723,7 +747,14 @@ def test_ux_security_hardener_standards_and_scorer_evals(tmp_path: Path) -> None
     split = {**both, "reviews": [clean[0], {**clean[1], "sha": "other"}]}
     res = review.security_eval(doc(split), kit(FakeChange()))
     assert res["outcome"] == "findings" and res["retry"] is True  # not the same SHA: ask again
-    blocker = {"severity": "blocker", "file": "a.py", "line": 3, "message": "xss", "rule": "xss"}
+    blocker = {
+        "severity": "blocker",
+        "file": "a.py",
+        "line": 3,
+        "message": "xss",
+        "rule": "xss",
+        "repro": "curl '/?q=<script>' -> script in the page",
+    }
     fail = {**both, "reviews": [clean[0], {**clean[1], "findings": [blocker]}]}
     leg = FakeChange()
     res = review.security_eval(doc(fail), kit(leg))
@@ -734,6 +765,24 @@ def test_ux_security_hardener_standards_and_scorer_evals(tmp_path: Path) -> None
     minor = {"severity": "minor", "file": "a.py", "message": "hardening"}
     soft = {**both, "reviews": [clean[0], {**clean[1], "findings": [minor]}]}
     assert review.security_eval(doc(soft), kit(FakeChange()))["outcome"] == "passed"
+    # a blocker or major without a repro is advice: the review passes and the finding is an item
+    advice = {k: v for k, v in blocker.items() if k != "repro"}
+    leg = FakeChange()
+    res = review.security_eval(
+        doc({**both, "reviews": [clean[0], {**clean[1], "findings": [advice]}]}), kit(leg)
+    )
+    assert res["outcome"] == "passed" and leg.recs[0]["result"] == "PASS"
+    assert [i["reason"] for i in res["items"]] == [
+        "security: blocker a.py:3 xss (no repro: advice)"
+    ]
+    blank = {**blocker, "repro": "  "}  # an empty repro is no repro
+    res = review.security_eval(
+        doc({**both, "reviews": [clean[0], {**clean[1], "findings": [blank]}]}), kit(FakeChange())
+    )
+    assert res["outcome"] == "passed" and len(res["items"]) == 1
+    both_kinds = {**both, "reviews": [clean[0], {**clean[1], "findings": [advice, blocker]}]}
+    res = review.security_eval(doc(both_kinds), kit(FakeChange()))
+    assert res["outcome"] == "findings" and len(res["items"]) == 1
     # a model-made verdict is ignored; no findings array is not a review, never a clean one
     claim = {**both, "reviews": [clean[0], {"reviewer": "b", "sha": SHA, "verdict": "PASS"}]}
     leg = FakeChange()
@@ -754,10 +803,28 @@ def test_ux_security_hardener_standards_and_scorer_evals(tmp_path: Path) -> None
     assert skipped["outcome"] == "skipped"
 
     shell = FakeShell({"git rev-parse": (0, SHA)})
-    major = {"severity": "major", "file": "a.py", "message": "breaks a rule"}
+    major = {"severity": "major", "file": "a.py", "message": "breaks a rule", "repro": "ruff: E1"}
     std = {"findings": [major], "report": "# r"}
     out = review.standards_eval(doc(std), kit(FakeChange(), shell, tmp_path))
     assert out["outcome"] == "findings" and "major a.py breaks a rule" in out["log"]
+    # no repro: advice, an open item; a broken repo rule blocks without one
+    plain = {"findings": [{k: v for k, v in major.items() if k != "repro"}], "report": "# r"}
+    out = review.standards_eval(doc(plain), kit(FakeChange(), shell, tmp_path))
+    assert out["outcome"] == "clean"
+    assert [i["reason"] for i in out["items"]] == [
+        "standards: major a.py breaks a rule (no repro: advice)"
+    ]
+    broken = {**plain, "rules": [{"source": "AGENTS.md#1", "rule": "r", "verdict": "broken",
+                                  "evidence": "a.py:1"}]}  # fmt: skip
+    out = review.standards_eval(
+        doc(broken),
+        kit(
+            FakeChange(),
+            shell,
+            tmp_path,
+        ),
+    )
+    assert out["outcome"] == "findings" and "broken rule" in out["log"] and len(out["items"]) == 1
     assert (tmp_path / "changes/x/evidence/M1" / "standards-c0de.md").read_text() == "# r\n"
     nit = {"findings": [{"severity": "nit", "file": "a.py", "message": "taste"}], "report": "r"}
     assert review.standards_eval(doc(nit), kit(FakeChange(), shell, tmp_path))["outcome"] == "clean"
@@ -1139,7 +1206,13 @@ def test_triage_gives_a_failing_requirement_a_second_round_then_parks() -> None:
 
 
 def test_triage_leaves_what_a_round_did_not_fix_as_open_items() -> None:
-    major = {"severity": "major", "file": "a.ts", "line": 3, "message": "bad"}
+    major = {
+        "severity": "major",
+        "file": "a.ts",
+        "line": 3,
+        "message": "bad",
+        "repro": "run x: red",
+    }
     minor = {"severity": "minor", "file": "a.ts", "message": "nit"}
     got = triage(security="findings", securityOut={"findings": [major, minor]},
                  standards="findings", standardsLog="\n  first line\nsecond", standardsOut={},
@@ -1153,3 +1226,20 @@ def test_triage_leaves_what_a_round_did_not_fix_as_open_items() -> None:
     ]
     spent = triage(standards="findings", standardsLog="x", rounds=0, fixed="exhausted")
     assert spent["outcome"] == "done" and spent["items"] == [{"reason": "standards: x"}]
+
+
+def test_triage_names_the_reviews_the_next_pass_runs_again() -> None:
+    got = triage(security="findings", standards="architecture", architecture="current",
+                 verify="bug", rounds=0)  # fmt: skip
+    assert got["recheck"] == {"security": True, "standards": True}  # final-verify always runs
+    assert triage(architecture="stale", rounds=0)["recheck"] == {"architecture": True}
+    assert triage(security="passed", verify="passed")["recheck"] == {}
+    assert triage(security="findings", rounds=1)["recheck"] == {}  # the round is spent: no pass
+    assert triage(verify="bug", rounds=2)["recheck"] == {}
+    assert triage(security="findings", rounds=0, fixed="exhausted")["recheck"] == {}
+
+
+def test_triage_never_lists_advice_as_a_failing_finding() -> None:
+    advice = {"severity": "major", "file": "a.ts", "message": "maybe"}
+    got = triage(security="findings", securityOut={"findings": [advice]}, rounds=1)
+    assert got["items"] == [{"reason": "security: findings"}]  # no finding: only the outcome

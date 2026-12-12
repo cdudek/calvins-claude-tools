@@ -18,10 +18,11 @@ from factory_engine.profiles import is_architecture_path
 from factory_engine.stepkit import rules
 from factory_engine.stepkit.findings import (
     NOT_A_REVIEW,
+    advice,
+    blocks,
     finding_files,
     findings_of,
     format_finding,
-    is_blocking,
 )
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, write_evidence
 from factory_engine.stepkit.receipts import outcome as task_outcome
@@ -92,14 +93,17 @@ def security_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             "retry": True,
             "log": "both reviewers must review the same candidate SHA " + str(sha),
         }
-    # Code computes the verdict: a review blocks on any blocker or major finding, and an output
-    # with no findings array is not a review at all.
+    # Code computes the verdict: a review blocks on a blocker or major finding that carries a
+    # repro (the rest is advice, an open item), and an output with no findings array is not a
+    # review at all.
     blocking: list[dict[str, Any]] = []
+    advisory: list[dict[str, Any]] = []
     for r in reviews:
         fs = findings_of(r)
         if fs is None:
             blocking.append({"severity": "blocker", "file": "-", "message": NOT_A_REVIEW})
-        blocking += [f for f in fs or [] if is_blocking(f)]
+        blocking += [f for f in fs or [] if blocks(f)]
+        advisory += advice(fs or [])
     rule = next(
         (str(f["rule"]) for f in blocking if f.get("rule") not in (None, "", "-")),
         "review-incomplete"
@@ -132,6 +136,7 @@ def security_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         "outcome": "passed" if verdict == "PASS" else "findings",
         "log": "\n".join(format_finding(f) for f in blocking)
         + (f"\nrule {rule}" if blocking else ""),
+        "items": [{**i, "reason": f"security: {i['reason']}"} for i in advisory],
     }
 
 
@@ -225,9 +230,11 @@ def standards_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     said = {rules.key(v) for v in verdicts}
     absent = [r for r in inputs(doc).get("rules") or [] if rules.key(r) not in said]
     # code turns a `broken` verdict into a blocking finding; the model's own say-so is not read
-    blocking = [f for f in fs if is_blocking(f)] + [
+    # a finding blocks only with a repro; the rest of the blockers and majors is advice
+    blocking = [f for f in fs if blocks(f)] + [
         _broken(v) for v in verdicts if v.get("verdict") == "broken"
     ]
+    advisory = [{**i, "reason": f"standards: {i['reason']}"} for i in advice(fs)]
     # every blocking finding sits in an agent or architecture file: the architecture fix may edit
     # those; a mixed or code finding goes to the builder
     where = "architecture" if blocking and all(
@@ -242,8 +249,9 @@ def standards_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         miss = f"standards: no verdict for {len(absent)} assigned rules: {names}"
         item = {"reason": f"the standards review gave no verdict for {names}"}
         return {"outcome": where, "retry": True, "log": "\n".join(x for x in (log, miss) if x),
-                "items": [item]}  # fmt: skip
-    return {"outcome": where, "log": log} if blocking else {"outcome": "clean"}
+                "items": [item, *advisory]}  # fmt: skip
+    reply: dict[str, Any] = {"outcome": where, "log": log} if blocking else {"outcome": "clean"}
+    return {**reply, "items": advisory} if advisory else reply
 
 
 # ---- architecture-check (D12) ----

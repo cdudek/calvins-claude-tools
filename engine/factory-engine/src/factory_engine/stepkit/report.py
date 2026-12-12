@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from factory_engine.stepkit.findings import findings_of, is_blocking
+from factory_engine.stepkit.findings import findings_of
 
 RESULTS = ("PASS", "FAIL", "UNVERIFIED")
 NO_DIGEST = "none"
@@ -100,22 +100,23 @@ def _same_rev(a: str, b: str) -> bool:
 
 def verdict_of(report: dict[str, Any], expected: dict[str, Any]) -> str:
     """Computed, never read from the report: PASS iff the report names the candidate and the
-    holdout digest, every expected requirement and every scenario is PASS, no finding blocks."""
+    holdout digest and every expected requirement and every scenario is PASS. A finding never
+    fails it (it is a follow-up item): only a failing run does."""
     chk = check(report, expected)
     if not chk.ok:
         return "FAIL"
-    return "PASS" if outcome_of(chk.rows, chk.scenarios, chk.findings) == "passed" else "FAIL"
+    return "PASS" if outcome_of(chk.rows, chk.scenarios) == "passed" else "FAIL"
 
 
 def outcome_of(
     rows: dict[str, dict[str, Any]],
     scenarios: list[dict[str, Any]] = (),  # type: ignore[assignment]
-    findings: list[dict[str, Any]] = (),  # type: ignore[assignment]
 ) -> str:
-    """passed | bug | gap | unverified from the accepted rows, scenarios and findings. A FAIL
-    without a label is a bug; a failed scenario or a blocking finding is a bug."""
+    """passed | bug | gap | unverified from the accepted rows and scenarios: bug or gap only for a
+    failing run (a requirement row or a scenario that is FAIL). A FAIL without a label is a bug; a
+    failed scenario is a bug. Findings never decide it."""
     fails = [r for r in rows.values() if r.get("result") == "FAIL"]
-    if any(s.get("result") == "FAIL" for s in scenarios) or any(is_blocking(f) for f in findings):
+    if any(s.get("result") == "FAIL" for s in scenarios):
         return "bug"
     if fails:
         return "bug" if any(r.get("label", "bug") != "gap" for r in fails) else "gap"

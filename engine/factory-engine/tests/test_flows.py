@@ -43,7 +43,14 @@ PLAN: dict[str, Any] = {
 
 def tiered(tier: str = "normal", **run: bool) -> dict[str, Any]:
     """The scripted output of the `risk` step: what risk-tier would say at this tier."""
-    stations = {"security": False, "standards": True, "architecture-check": True, **run}
+    stations = {
+        "security": False,
+        "standards": True,
+        "architecture-check": True,
+        "harden": True,
+        "score": True,
+        **run,
+    }
     return {"outcome": "tiered", "output": {"tier": tier, "why": [], "run": stations, "skips": {}}}
 
 
@@ -361,7 +368,13 @@ def test_survivors_go_back_once_then_mutation_testing_runs_again() -> None:
     assert path.count("fix-survivors") == 1  # round 2 is recorded and never blocks
 
 
-MAJOR_STD = {"severity": "major", "file": "a.ts", "line": 8, "message": "CQ-11"}
+MAJOR_STD = {
+    "severity": "major",
+    "file": "a.ts",
+    "line": 8,
+    "message": "CQ-11",
+    "repro": "pnpm lint a.ts: CQ-11 on line 8",
+}
 STD_FOUND = {"outcome": "findings", "output": {"findings": [MAJOR_STD], "rules": [], "report": "r"}}
 FIX_ALL = [
     "fix-all",
@@ -370,10 +383,10 @@ FIX_ALL = [
     "security(skipped)",
     "gate",
     "final-verify",
-    "standards",
-    "architecture-check",
+    "standards(skipped)",
+    "architecture-check(skipped)",
     "triage",
-]  # one round, then the chain
+]  # one round, then the chain: only final-verify runs again unless triage named a review
 RISKY = {"id": "M1", "risky": True, "guards": False, "ui": False}
 
 
@@ -394,7 +407,10 @@ def test_every_review_runs_once_then_one_fix_round_fixes_them_all_together() -> 
         "architecture-check",
         "triage",
     ]
-    again = ["security" if e == "security(skipped)" else e for e in FIX_ALL]
+    # pass 2 re-runs what failed (security, standards) and final-verify; the architecture check
+    # passed, so it keeps its verdict
+    again = [e.removesuffix("(skipped)") if e in ("security(skipped)", "standards(skipped)") else e
+             for e in FIX_ALL]  # fmt: skip
     assert path[at : at + 10] == [*again, "score"]
     assert rec.items == []
 
@@ -467,8 +483,8 @@ def test_a_stale_architecture_or_a_missing_adr_runs_the_fix_all_then_the_archite
     at = path.index("fix-all")
     assert path[at - 3 : at] == ["standards", "architecture-check", "triage"]
     assert path[at : at + 11] == ["fix-all", "fix-architecture", "suites", "security(skipped)",
-                                  "gate", "final-verify", "standards", "architecture-check",
-                                  "triage", "score", "delta"]  # fmt: skip
+                                  "gate", "final-verify", "standards(skipped)",
+                                  "architecture-check", "triage", "score", "delta"]  # fmt: skip
     assert rec.items == []
 
 
@@ -531,7 +547,13 @@ def test_an_architecture_fix_that_changes_nothing_leaves_one_open_item_and_goes_
 
 
 def test_a_spent_fix_all_goes_to_the_triage_which_fixes_no_more() -> None:  # (e)
-    major = {"severity": "major", "file": "src/app/page.test.tsx", "line": 14, "message": "TEST-2"}
+    major = {
+        "severity": "major",
+        "file": "src/app/page.test.tsx",
+        "line": 14,
+        "message": "TEST-2",
+        "repro": "pnpm test page.test.tsx: red",
+    }
     found = {"outcome": "findings",
              "output": {"findings": [major], "rules": [], "report": "r"}}  # fmt: skip
     out = {**SHIPPED_OK, "harden": ["clean"], "standards": [found], "fix-all": ["exhausted"]}
@@ -564,8 +586,8 @@ def test_release_ship_hold_pushes_nothing_and_ci_red_goes_back_through_the_suite
     assert rec.status == "done" and path.count("release-pr") == 3 and "fix-ci" in path
 
 
-AGAIN = ["suites", "security(skipped)", "gate", "final-verify", "standards", "architecture-check",
-         "triage", "score", "delta", "ship", "sync"]  # fmt: skip
+AGAIN = ["suites", "security(skipped)", "gate", "final-verify", "standards(skipped)",
+         "architecture-check(skipped)", "triage", "score", "delta", "ship", "sync"]  # fmt: skip
 TWICE = {k: v * 2 for k, v in SHIPPED_OK.items() if k not in ("sync", "release-pr")}
 
 
@@ -704,27 +726,53 @@ def test_the_divergence_reaches_the_builder_and_never_the_verifier() -> None:
     assert "divergence" not in DEFS["verifier"].inputs
 
 
-def test_an_exhausted_review_after_a_base_merge_is_no_cycle_and_its_items_stay_single() -> None:
-    major = {"severity": "major", "file": "a.ts", "line": 8, "message": "CQ-11"}
-    found = {"outcome": "findings", "output": {"findings": [major], "rules": [], "report": "r"}}
+def test_a_review_that_already_ran_its_rounds_is_not_run_again_after_a_base_merge() -> None:
+    found = {"outcome": "findings",
+             "output": {"findings": [MAJOR_STD], "rules": [], "report": "r"}}  # fmt: skip
     many = {k: v * 4 for k, v in TWICE.items()}
     out = {**many, "harden": ["clean"], "standards": [found, found], "fix-all": ["done"] * 2,
            "sync": ["merged", "current"], "release-pr": ["handoff"]}  # fmt: skip
     rec, path = run("release", out)
     assert rec.status == "done", rec.reason
-    assert path.count("standards(exhausted)") == 1 and path.count("fix-all") == 1
+    # standards ran on the first pass and once more after the fix; the merge does not run it a third
+    # time (the last triage listed nothing to recheck), so there is no exhaustion and no cycle
+    assert path.count("standards") == 2 and "standards(exhausted)" not in path
+    assert path.count("fix-all") == 1
     reasons = [i["reason"] for i in rec.items]
-    assert len(reasons) == len(set(reasons)) and any("never reviewed" in r for r in reasons)
+    assert len(reasons) == len(set(reasons)) == 1
 
 
-def test_a_risky_release_passes_security_again_after_a_base_merge() -> None:
+def test_a_risky_release_re_reviews_security_only_when_it_failed_and_not_after_a_merge() -> None:
     risky = {"id": "M1", "risky": True, "guards": False, "ui": False}
     many = {k: v * 3 for k, v in TWICE.items()}
     out = {**many, "harden": ["clean"], "security": [FOUND, "passed", "passed"],
            "fix-all": ["done"], "sync": ["merged", "current"], "release-pr": ["handoff"]}  # fmt: skip
     rec, path = run("release", out, milestone=risky, securityRounds=2)
     assert rec.status == "done", rec.reason
-    assert path.count("security") == 3
+    assert path.count("security") == 2 and path.count("security(skipped)") == 1
+
+
+def test_the_second_pass_runs_again_only_the_review_that_failed_and_the_final_verify() -> None:
+    risky = {"id": "M1", "risky": True, "guards": False, "ui": False}
+    out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
+           "final-verify": ["passed"] * 2, "security": ["passed"],
+           "standards": [STD_FOUND, "clean"], "architecture-check": ["current"],
+           "fix-all": ["done"]}  # fmt: skip
+    rec, path = run("release", out, milestone=risky)
+    assert rec.status == "done", rec.reason
+    second = path[path.index("fix-all") :]
+    assert second[:9] == ["fix-all", "fix-architecture(skipped)", "suites", "security(skipped)",
+                          "gate", "final-verify", "standards", "architecture-check(skipped)",
+                          "triage"]  # fmt: skip
+
+
+def test_the_low_tier_runs_neither_harden_nor_score() -> None:
+    off = {"standards": False, "architecture-check": False, "harden": False, "score": False}
+    rec, path = run("release", {**SHIPPED_OK, "risk": [tiered("low", **off)]})
+    assert rec.status == "done", rec.reason
+    assert path[:3] == ["risk", "harden(skipped)", "suites"]
+    assert {"standards(skipped)", "architecture-check(skipped)", "score(skipped)"} <= set(path)
+    assert "final-verify" in path  # mandatory at every tier
 
 
 def test_an_exhausted_sync_parks_without_claiming_unreviewed_work() -> None:
