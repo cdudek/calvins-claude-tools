@@ -19,6 +19,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from factory_engine.config import DEFAULT_MEMORY, load_memory
+from factory_engine.schema import SchemaError
+
 Record = dict[str, Any]
 
 ZERO = "0" * 40
@@ -32,7 +35,7 @@ ENV = {
 TYPES = {
     "verify", "checkpoint", "attempt", "open", "resolve", "decide", "widen", "accepted",
     "dropped", "nochange", "merged", "handoff", "gate", "decided", "rekey", "hardener", "score",
-    "grant",
+    "grant", "pruned",
 }  # fmt: skip
 
 
@@ -79,6 +82,18 @@ def _write(repo: Path, slug: str, old: str | None, text: str) -> bool:
     return _git(repo, "update-ref", ref(slug), new, old or ZERO).returncode == 0
 
 
+def _stamp(t: str, mem: dict[str, Any], now: float) -> str | None:
+    """The `expires` date of a record written now: notes after `noteDays`, open items after
+    `itemDays` (never, by default). L6: `factory prune` reads it."""
+    days = mem["noteDays"] if t in mem["noteTypes"] else mem["itemDays"] if t == "open" else None
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + days * 86400)) if days else None
+
+
+def pruned(records: list[Record]) -> set[int]:
+    """Numbers of the records `factory prune --apply` retired. History stays; readers skip them."""
+    return {r["of"] for r in records if r.get("t") == "pruned" and isinstance(r.get("of"), int)}
+
+
 def append(
     repo: Path,
     slug: str,
@@ -88,6 +103,10 @@ def append(
     """Append what `build(records)` returns (None or [] for nothing) as one atomic step. `build`
     runs again on a lost race, so it may decide from the records it is given. Returns the
     appended records, stamped with `n` and `ts`."""
+    try:
+        mem = load_memory(repo)
+    except SchemaError:  # a typo in factory.yaml never stops a ledger write; prune says so
+        mem = dict(DEFAULT_MEMORY)
     for attempt in range(tries):
         old = head(repo, slug)
         records = read(repo, slug)
@@ -98,8 +117,12 @@ def append(
         for i, r in enumerate(new):
             if r.get("t") not in TYPES:
                 raise ValueError(f"unknown ledger record type {r.get('t')!r}")
-            ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-            stamped.append({"n": len(records) + i + 1, **r, "ts": ts})
+            now = time.time()
+            ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+            exp = _stamp(r["t"], mem, now)
+            stamped.append(
+                {"n": len(records) + i + 1, **r, "ts": ts, **({"expires": exp} if exp else {})}
+            )
         text = "".join(json.dumps(r, sort_keys=True) + "\n" for r in [*records, *stamped])
         if _write(repo, slug, old, text):
             return stamped
@@ -137,9 +160,10 @@ def latest(records: list[Record], t: str, **match: Any) -> Record | None:
 def unresolved(records: list[Record]) -> list[Record]:
     """The `open` records no `resolve` names, by id or by its `<M>:<rule>` key."""
     resolved = [r for r in records if r.get("t") == "resolve"]
+    gone = pruned(records)
     return [
         r for r in records
-        if r.get("t") == "open"
+        if r.get("t") == "open" and r.get("n") not in gone
         and not any(
             x.get("id") == r["id"] or (x.get("key") and x["key"] == f"{r.get('M')}:{r.get('rule')}")
             for x in resolved

@@ -2,6 +2,9 @@ You check that the repo's architecture document is still true after this change,
 
 Input: the last milestone's id, the shipping settings (`base` is the branch the change started from) and the repo root, which is checked out at the release candidate.
 
+## Whole-repo mode (the drift sweep)
+When the input `scope` is `repo`, there is no change and no `<base>`: compare `ARCHITECTURE.md` and the ADRs with the code at HEAD as it stands (`git ls-files`, then the modules the document names). Steps 2 and 4 read the code, not a diff: a decision "in the diff" is a decision the code embodies that no ADR records. Everything else, and the typed answer, is unchanged.
+
 ## Procedure
 1. **Read the map.** Read `ARCHITECTURE.md` (repo root, else `docs/ARCHITECTURE.md`) and list `docs/adr/` with the ADRs it holds.
 2. **Read the change.** `git diff <base>...HEAD --stat`, then the diff of the files that matter (`git diff <base>...HEAD -- <path>`); `git log <base>..HEAD` for intent. Read the code around the changes where the diff alone does not show the structure.

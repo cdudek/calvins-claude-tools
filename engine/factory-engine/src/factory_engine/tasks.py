@@ -89,7 +89,12 @@ def _out(cwd: Path, *args: str) -> str | None:
 def items(recs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The `open` records no `resolve` has closed yet."""
     closed = {r.get("id") for r in recs if r.get("t") == "resolve"}
-    return [r for r in recs if r.get("t") == "open" and r.get("id") not in closed]
+    gone = ledger.pruned(recs)
+    return [
+        r
+        for r in recs
+        if r.get("t") == "open" and r.get("id") not in closed and r.get("n") not in gone
+    ]
 
 
 def next_round(recs: list[dict[str, Any]], ms: str) -> int:

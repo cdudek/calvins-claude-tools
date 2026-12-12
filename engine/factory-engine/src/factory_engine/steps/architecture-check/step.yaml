@@ -5,6 +5,7 @@ inputs:
   milestone: { required: true }
   change: { required: true }
   shipping: { required: true }
+  scope: { required: false }  # `repo`: the drift sweep checks the whole repository at HEAD, no diff
   commands: { required: false }
   standards: { required: false }  # the manifest `prepare` computes: the agent files are in it
 outcomes: [current, stale, adr-missing]

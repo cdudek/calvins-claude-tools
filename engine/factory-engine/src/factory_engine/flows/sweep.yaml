@@ -1,0 +1,21 @@
+# The drift sweep (`factory sweep`): the standards review and the architecture check on the whole
+# repository at HEAD, not a diff. Both are the release flow's steps with `scope: repo`. Nothing
+# here fixes anything: the findings go to a report, a human decides what becomes a change.
+version: 1
+entry: standards
+steps:
+  - id: standards
+    uses: standards-review
+    agent: standards-reviewer
+    with: { change: plan.change, milestone: plan.milestone, scope: repo }
+    next: { clean: architecture-check, findings: architecture-check, architecture: architecture-check }
+  - id: architecture-check
+    uses: architecture-check
+    agent: architecture-reviewer
+    with:
+      change: plan.change
+      milestone: plan.milestone
+      shipping: plan.shipping
+      scope: repo
+      commands: ["git log *", "git show *", "git rev-parse *", "git ls-files *", "git grep *"]
+    next: { current: done, stale: done, adr-missing: done }

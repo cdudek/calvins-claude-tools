@@ -103,6 +103,12 @@ def main(argv: list[str] | None = None) -> int:
     i.add_argument("--since", metavar="DATE", help="only runs that went GO on or after YYYY-MM-DD")
     i.add_argument("--json", action="store_true")
     i.add_argument("--propose", type=int, default=0, metavar="N", help="draft a fix for the top N")
+    pr = sub.add_parser("prune", help="list expired notes, gone-code and duplicate open items")
+    pr.add_argument("--repo", default=".")
+    pr.add_argument("--apply", action="store_true", help="write `pruned` ledger records")
+    sw = sub.add_parser("sweep", help="drift sweep: review the whole repo at HEAD, write a report")
+    sw.add_argument("--repo", default=".")
+    sw.add_argument("--issue", action="store_true", help="also write input text for `factory plan`")
     cli_owner.register(sub)
     cli_go.add_parsers(sub)
     cli_plan.add_parsers(sub)
@@ -113,6 +119,14 @@ def main(argv: list[str] | None = None) -> int:
             from factory_engine.metrics import cmd_metrics
 
             return cmd_metrics(Path(args.repo).resolve(), args.since, args.json)
+        if args.cmd == "prune":
+            from factory_engine.prune import prune
+
+            return prune(Path(args.repo).resolve(), args.apply)
+        if args.cmd == "sweep":
+            from factory_engine.sweep import cmd_sweep
+
+            return cmd_sweep(Path(args.repo).resolve(), args.issue)
         if args.cmd == "improve":
             from factory_engine.improve import cmd_improve
 
