@@ -7,12 +7,13 @@ eval records nothing twice.
 
 from __future__ import annotations
 
+import re
 import shutil
 from typing import Any
 
 from factory_engine.config import score_enabled
 from factory_engine.profiles import is_architecture_path
-from factory_engine.stepkit import standards
+from factory_engine.stepkit import rules
 from factory_engine.stepkit.findings import (
     NOT_A_REVIEW,
     finding_files,
@@ -21,6 +22,7 @@ from factory_engine.stepkit.findings import (
     is_blocking,
 )
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, write_evidence
+from factory_engine.stepkit.receipts import outcome as task_outcome
 from factory_engine.stepkit.verify import final_path, head_rev
 
 
@@ -129,6 +131,39 @@ def hardener_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
 # ---- standards-review ----
 
+PATH_AT = re.compile(r"^([^\s:]+)(?::(\d+))?")
+
+
+def standards_prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    """The rules the plan assigned to every task in the diff (a dropped task is not in it)."""
+    ins = inputs(doc)
+    recs = kit.legacy.records()
+    dropped = {
+        f"{m['id']}/{t['id']}"
+        for m in ins.get("milestones") or []
+        for t in m.get("tasks") or []
+        if task_outcome(recs, m["id"], t["id"]) == "dropped"
+    }
+    assigned = rules.flat_rules(ins.get("milestones"), dropped)
+    return {"output": {"inputs": {"rules": assigned}}, "log": f"{len(assigned)} assigned rules"}
+
+
+def _broken(v: dict[str, Any]) -> dict[str, Any]:
+    """A `broken` verdict as a blocking finding, on the file its evidence names (else the rule's
+    own document)."""
+    ev = str(v.get("evidence") or "")
+    hit = PATH_AT.match(ev)
+    path = hit.group(1) if hit and ("/" in hit.group(1) or "." in hit.group(1)) else ""
+    source = str(v.get("source", ""))
+    file = path or source.split("#", 1)[0]
+    f: dict[str, Any] = {"severity": "blocker", "file": file, "rule": source,
+                         "message": f"broken rule: {v.get('rule')} ({ev})"}  # fmt: skip
+    if path and hit and hit.group(2):
+        f["line"] = int(hit.group(2))
+    if more := [p for p in v.get("files") or [] if isinstance(p, str) and p]:
+        f["files"] = more
+    return f
+
 
 def standards_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     out = doc.get("output") or {}
@@ -142,25 +177,26 @@ def standards_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     fs = findings_of(out)
     if fs is None:  # a review that did not happen is never a clean one: ask again
         return {"outcome": "findings", "retry": True, "log": f"standards: {NOT_A_REVIEW}"}
-    paths = inputs(doc).get("standards")
-    unread = standards.uncovered(
-        str(out.get("report") or ""),
-        paths if isinstance(paths, list) else standards.for_run(inputs(doc), kit),
-        out.get("read"),
-    )
-    blocking = [f for f in fs if is_blocking(f)]
+    verdicts = [v for v in out.get("rules") or [] if isinstance(v, dict)]
+    said = {rules.key(v) for v in verdicts}
+    absent = [r for r in inputs(doc).get("rules") or [] if rules.key(r) not in said]
+    # code turns a `broken` verdict into a blocking finding; the model's own say-so is not read
+    blocking = [f for f in fs if is_blocking(f)] + [
+        _broken(v) for v in verdicts if v.get("verdict") == "broken"
+    ]
     # every blocking finding sits in an agent or architecture file: the architecture fix may edit
     # those; a mixed or code finding goes to the builder
     where = "architecture" if blocking and all(
         is_architecture_path(p) for f in blocking for p in finding_files(f)
     ) else "findings"  # fmt: skip
     log = "\n".join(format_finding(f) for f in blocking)
-    if unread:
-        # Sampling the standards is not reviewing against them: ask again. On the last iteration
-        # the executor keeps the retry's log and items instead, so the report's blocking findings
-        # stay and the unread paths are one open item; the review is never discarded.
-        miss = f"standards: `read` omits {', '.join(unread)}"
-        item = {"reason": f"the standards review never read {', '.join(unread)}"}
+    if absent:
+        # A rule without a verdict was not checked: ask again. On the last iteration the executor
+        # keeps the retry's log and items instead, so the blocking findings stay and the rules
+        # nobody judged are one open item; the review is never discarded.
+        names = "; ".join(f"{r['source']}: {r['rule'][:60]}" for r in absent)
+        miss = f"standards: no verdict for {len(absent)} assigned rules: {names}"
+        item = {"reason": f"the standards review gave no verdict for {names}"}
         return {"outcome": where, "retry": True, "log": "\n".join(x for x in (log, miss) if x),
                 "items": [item]}  # fmt: skip
     return {"outcome": where, "log": log} if blocking else {"outcome": "clean"}

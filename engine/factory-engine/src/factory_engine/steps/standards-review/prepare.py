@@ -1,4 +1,4 @@
-"""Step `standards-review`, prepare phase: see factory_engine.stepkit.standards.prepare."""
+"""Step `standards-review`, prepare phase: see factory_engine.stepkit.review.standards_prepare."""
 
 import sys
 from pathlib import Path
@@ -6,4 +6,4 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from factory_engine.stepkit.entry import main  # noqa: E402
 
-raise SystemExit(main("standards", "prepare"))
+raise SystemExit(main("review", "standards_prepare"))

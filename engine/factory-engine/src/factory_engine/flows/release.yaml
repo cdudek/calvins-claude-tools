@@ -87,7 +87,7 @@ steps:
     maxVisits: 2               # two rejected candidates; a clean report spends nothing
     countVisits: rejected
     onExhausted: open-item     # the second report's findings go to the final report
-    with: { legacy: plan.legacy, milestone: plan.milestone, refuted: steps.fix-standards.output.refuted }
+    with: { legacy: plan.legacy, milestone: plan.milestone, milestones: plan.milestones, refuted: steps.fix-standards.output.refuted }
     next: { clean: architecture-check, findings: fix-standards, architecture: fix-architecture }  # architecture: every finding is in an agent or architecture file
   - id: fix-standards
     uses: builder-fix

@@ -2,7 +2,8 @@
 
 It is a sorted list of repo-relative paths: the agent files (AGENTS.md, CLAUDE.md) at the root and
 in every changed folder, the `.md` files they link (one hop, existing files only), and the ADRs.
-A builder is handed it, and the standards review must have read every path of it.
+It is the input of the `rules` step, which assigns the applicable rules to the plan's tasks, and of
+the architecture check.
 """
 
 from __future__ import annotations
@@ -98,23 +99,3 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     paths = for_run(inputs(doc), kit, notes)
     log = "\n".join([f"{len(paths)} standards files", *notes])
     return {"output": {"inputs": {"standards": paths}}, "log": log}
-
-
-def read_line(report: str) -> str:
-    """The reviewer's `Standards read:` line, markdown marks removed."""
-    for ln in report.splitlines():
-        flat = re.sub(r"[*`_]", "", ln).strip()
-        if flat.lower().startswith("standards read"):
-            return flat
-    return ""
-
-
-def uncovered(report: str, paths: list[str], read: Any = None) -> list[str]:
-    """The manifest paths the review did not read. A typed `read` list is compared as a set
-    (normalised, case-sensitive, exact); only without one is the report's `Standards read:` line
-    searched for each path."""
-    if isinstance(read, list):
-        got = {str(p).strip().strip("`").removeprefix("./") for p in read}
-        return [p for p in paths if p not in got]
-    line = read_line(report)
-    return [p for p in paths if p not in line]

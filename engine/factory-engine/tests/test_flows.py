@@ -26,7 +26,8 @@ VALID: dict[str, dict[str, Any]] = {
     },  # fmt: skip
     "ux-verifier": {"checks": []},
     "hardener": {"ran": True},
-    "standards-review": {"findings": [], "report": "r"},
+    "standards-review": {"findings": [], "rules": [], "report": "r"},
+    "rules": {"tasks": []},
     "architecture-check": {"stale": [], "missing": [], "report": "r"},
     "run-scorer": {"scores": []},
 }
@@ -386,7 +387,10 @@ def test_a_standards_fix_that_exhausts_keeps_the_blocking_findings_as_open_items
     # defect 74: test-integrity refused the fix round; the findings must not vanish
     major = {"severity": "major", "file": "src/app/page.test.tsx", "line": 14, "message": "TEST-2"}
     minor = {"severity": "minor", "file": "a.ts", "message": "naming"}
-    found = {"outcome": "findings", "output": {"findings": [major, minor], "report": "r"}}
+    found = {
+        "outcome": "findings",
+        "output": {"findings": [major, minor], "rules": [], "report": "r"},
+    }
     out = {**SHIPPED_OK, "harden": ["clean"], "standards": [found],
            "fix-standards": ["exhausted"]}  # fmt: skip
     rec, path = run("release", out)
@@ -400,7 +404,7 @@ def test_a_standards_fix_that_exhausts_keeps_the_blocking_findings_as_open_items
 
 def test_a_standards_fix_after_an_architecture_fix_is_still_reviewed() -> None:  # defect 65
     major = {"severity": "major", "file": "a.ts", "line": 8, "message": "CQ-11"}
-    found = {"outcome": "findings", "output": {"findings": [major], "report": "r"}}
+    found = {"outcome": "findings", "output": {"findings": [major], "rules": [], "report": "r"}}
     out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 3, "gate": ["passed"] * 3,
            "final-verify": ["passed"] * 3, "standards": ["clean", found, "clean"],
            "architecture-check": [ARCH, "current"], "fix-architecture": ["done"],
@@ -534,16 +538,13 @@ def test_risky_release_runs_security_before_the_gate() -> None:
 # ---- change and bench ----
 
 
-def test_change_runs_preflight_milestones_then_the_release() -> None:
-    rec, path = run(
-        "change", {"preflight": ["passed"], "milestones": ["done"], "release": ["done"]}
-    )
-    assert rec.status == "done" and path == ["preflight", "milestones", "release"]
-    rec, path = run(
-        "change", {"preflight": ["passed"], "milestones": ["partial"], "release": ["done"]}
-    )
+def test_change_runs_preflight_rules_milestones_then_the_release() -> None:
+    ok = {"preflight": ["passed"], "rules": ["ready"]}
+    rec, path = run("change", {**ok, "milestones": ["done"], "release": ["done"]})
+    assert rec.status == "done" and path == ["preflight", "rules", "milestones", "release"]
+    rec, path = run("change", {**ok, "milestones": ["partial"], "release": ["done"]})
     assert rec.status == "done"  # a parked milestone does not stop the others or the release
-    rec, _ = run("change", {"preflight": ["passed"], "milestones": ["none"]})
+    rec, _ = run("change", {**ok, "milestones": ["none"]})
     assert rec.status == "park"
     rec, _ = run("change", {"preflight": ["failed"]})
     assert rec.status == "blocked"
@@ -577,7 +578,7 @@ def test_the_divergence_reaches_the_builder_and_never_the_verifier() -> None:
 
 def test_an_exhausted_review_after_a_base_merge_is_no_cycle_and_its_items_stay_single() -> None:
     major = {"severity": "major", "file": "a.ts", "line": 8, "message": "CQ-11"}
-    found = {"outcome": "findings", "output": {"findings": [major], "report": "r"}}
+    found = {"outcome": "findings", "output": {"findings": [major], "rules": [], "report": "r"}}
     many = {k: v * 4 for k, v in TWICE.items()}
     out = {**many, "harden": ["clean"], "standards": [found, found], "fix-standards": ["done"] * 2,
            "sync": ["merged", "current"], "release-pr": ["handoff"]}  # fmt: skip
@@ -602,3 +603,18 @@ def test_an_exhausted_sync_parks_without_claiming_unreviewed_work() -> None:
     many = {k: v * 4 for k, v in TWICE.items()}
     rec, _ = run("release", {**many, "harden": ["clean"], "sync": ["merged"] * 3})
     assert rec.status == "park" and "never reviewed" not in rec.reason
+
+
+def test_rules_that_stay_refused_after_the_retry_park_the_run_before_any_milestone() -> None:
+    rec, path = run("change", {"preflight": ["passed"], "rules": ["refused"]})
+    assert rec.status == "park" and path == ["preflight", "rules"]
+
+
+def test_the_milestone_run_and_the_release_are_handed_the_rules_step_output() -> None:
+    flow = load_merged(SHIPPED / "flows" / "change.yaml")[0]
+    for sid in ("milestones", "release"):
+        step = next(s for s in flow.steps if s.id == sid)
+        assert step.with_["rules"] == "steps.rules.output"
+    release = load_merged(SHIPPED / "flows" / "release.yaml")[0]
+    standards = next(s for s in release.steps if s.id == "standards")
+    assert standards.with_["milestones"] == "plan.milestones"
