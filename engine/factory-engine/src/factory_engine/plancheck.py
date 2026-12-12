@@ -36,6 +36,10 @@ MODULE_HEAD = re.compile(r"^#{2,6}\s+(mod-[a-z0-9]+(?:-[a-z0-9]+)*)\b", re.M)
 TICKED = re.compile(r"`([^`\s]+)`")
 PATH_IN_TICKS = re.compile(r"`([\w@.\-\[\]()]+(?:/[\w@.\-\[\]()*]+)+\.\w{1,6})`")
 BLOCK = re.compile(r"^```json factory[ \t]*\n(.*?)^```", re.S | re.M)
+NO_SETUP = (
+    'the plan has no "setup": give the install or bootstrap command the repo documents, '
+    'or "none: <reason>"; without it the checks run before dependencies are installed'
+)
 CHECK_DEFAULT = {"cyclomatic": 10, "crap": 6}  # a plan may be stricter, never looser
 
 
@@ -46,6 +50,12 @@ class PlanResult:
     milestones: int = 0
     tasks: int = 0
     next_line: str = ""  # `PLAN-NEXT <id>: ...` when later milestones have no tasks (GO refuses)
+
+
+def setup_command(plan: Any) -> str:
+    """The plan's setup command, "" when it has none or says `none: <reason>`."""
+    v = plan.get("setup") if hasattr(plan, "get") else None
+    return "" if not isinstance(v, str) or v.strip().lower().startswith("none:") else v
 
 
 def _strs(v: Any) -> bool:
@@ -559,7 +569,7 @@ def _production_errs(plan: dict[str, Any]) -> list[str]:
                 except re.error as e:
                     errs.append(f"production pattern {x} is not a valid regex: {e}")
     tests: dict[str, Any] = plan["tests"] if isinstance(plan.get("tests"), dict) else {}
-    cmds: list[tuple[str, Any]] = [("setup", plan.get("setup"))]
+    cmds: list[tuple[str, Any]] = [("setup", setup_command(plan))]
     cmds += [
         (f"{m['id']}/{t.get('id')} {k}", t.get(k))
         for m in plan["milestones"]
@@ -882,5 +892,7 @@ def check_plan(repo: Path, plan_rel: str, sha: str) -> PlanResult:
         errs += _req_files_errs(plan, _delta_entries(delta))
     errs += _design_errs(plan, sibling("design.md"), git, res.notes)
     errs += _rules_errs(plan, git)
+    if "setup" not in plan:  # `factory plan` refuses this; an approved hand-written plan only warns
+        res.notes.append(NO_SETUP)
     res.errors = errs
     return res

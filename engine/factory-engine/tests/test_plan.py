@@ -29,6 +29,7 @@ SECRET = "SCENARIO-SENTINEL-4417"
 RULE = "Keep every module small and tested."
 BLOCK: dict[str, Any] = {
     "change": SLUG, "base": "main", "kind": "bug", "requirements": ["req-1"],
+    "setup": "none: the fixture installs nothing",
     "milestones": [{
         "id": "M1", "layer": "backend", "covers": ["req-1"], "decision4": "undo",
         "tasks": [{"id": "T1", "covers": ["req-1"], "files": ["src/app.py"],
@@ -247,6 +248,21 @@ def test_every_requirement_needs_a_scenario_and_every_task_rules(
     agent = FakeAgent(norules, good())
     assert plan(repo, issue, defs, agent)[0] == 0
     assert "M1/T1 has no rules" in (agent.calls[1].feedback or "")
+
+
+def test_a_plan_without_setup_is_refused_and_one_with_it_is_accepted(
+    repo: Path, home: Path, issue: str, defs
+) -> None:  # type: ignore[no-untyped-def]
+    nosetup = with_plan(good(), lambda b: b.pop("setup"))
+    agent = FakeAgent(nosetup, good())
+    assert plan(repo, issue, defs, agent)[0] == 0
+    assert 'the plan has no "setup"' in (agent.calls[1].feedback or "")
+    with_cmd = with_plan(good(), lambda b: b.update(setup="pnpm install --frozen-lockfile"))
+    git(repo, "worktree", "remove", "--force", str(repo / ".factory" / "plans" / SLUG))
+    git(repo, "branch", "-D", f"plan/{SLUG}")
+    shutil.rmtree(store(repo, home))
+    agent = FakeAgent(with_cmd)
+    assert plan(repo, issue, defs, agent)[0] == 0 and len(agent.calls) == 1
 
 
 # ---- questions ----

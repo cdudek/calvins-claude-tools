@@ -607,3 +607,14 @@ def test_rules_are_checked_wherever_a_plan_carries_them(tmp_path: Path) -> None:
     other = tmp_path / "b"
     other.mkdir()
     assert says(run(other, bad, extra=RULE_FILES), "M1/T1 rules")
+
+
+def test_a_plan_without_setup_only_warns_and_none_with_a_reason_is_a_setup(tmp_path: Path) -> None:
+    from factory_engine.plancheck import NO_SETUP, setup_command
+
+    res = run(tmp_path, VALID)
+    assert res.errors == [] and NO_SETUP in res.notes
+    kept = run(tmp_path, {**VALID, "setup": "pnpm install"})
+    assert kept.errors == [] and NO_SETUP not in kept.notes
+    assert setup_command({"setup": "None: deploys nothing"}) == ""
+    assert setup_command({"setup": "pnpm install"}) == "pnpm install" and setup_command({}) == ""

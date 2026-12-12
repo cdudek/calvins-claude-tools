@@ -33,6 +33,7 @@ from typing import Any
 
 from factory_engine import compare, ledger
 from factory_engine.integrity import check
+from factory_engine.plancheck import setup_command
 from factory_engine.scrub import scrub_env
 from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.kit import Kit, milestone_of
@@ -474,7 +475,7 @@ def baseline_path(g: Gate) -> Path:
 def run_setup(g: Gate, wt: Path) -> bool:
     """True when the plan has no `setup` or it succeeds in `wt` (the owner-approved plan's own
     command, so running it adds no trust)."""
-    setup = str(g.plan.get("setup") or "")
+    setup = setup_command(g.plan)
     if not setup:
         return True
     return run_shell(setup, wt, TEST_TIMEOUT, job_env(wt))[0] == 0

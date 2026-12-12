@@ -23,7 +23,7 @@ from typing import Any
 
 from factory_engine.config import stations_off
 from factory_engine.loader import apply_off, load_merged, resolve_flow_path
-from factory_engine.plancheck import check_plan
+from factory_engine.plancheck import check_plan, setup_command
 from factory_engine.record import READY, RunRecord
 from factory_engine.schema import SchemaError, StepDef, flow_digest, stepdef_digest
 from factory_engine.stepkit.native import deps_of
@@ -87,7 +87,7 @@ def engine_plan(block: Mapping[str, Any], change: dict[str, str]) -> dict[str, A
         "stallVisits": block.get("stallVisits"),
         "start": str(block.get("start") or ""),  # dev/start command and health URL (L7)
         "health": str(block.get("health") or ""),
-        "setup": str(block.get("setup") or ""),  # the plan's dependency setup (the check worktree)
+        "setup": setup_command(block),  # the plan's dependency setup (the check worktree)
     }
 
 

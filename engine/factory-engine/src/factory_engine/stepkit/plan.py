@@ -22,7 +22,7 @@ from typing import Any
 
 from factory_engine import holdouts
 from factory_engine.context import FACTORY_EMAIL, FACTORY_NAME
-from factory_engine.plancheck import Repo, check_plan, has_agent_files, read_plan_block
+from factory_engine.plancheck import NO_SETUP, Repo, check_plan, has_agent_files, read_plan_block
 from factory_engine.stepkit import standards
 from factory_engine.stepkit.kit import Kit, inputs
 from factory_engine.stepkit.rules import tasks_of
@@ -118,7 +118,9 @@ def check(cwd: Path, slug: str, sha: str, out: dict[str, Any]) -> tuple[list[str
     repo = Repo(cwd, sha)
     block = read_plan_block(repo.show(rel) or "")
     errs = rules_errs(block, repo) + scenario_errs(out.get("scenarios"), block)
-    return errs, res.notes
+    if "setup" not in block:
+        errs.append(f"PLAN FAIL {NO_SETUP}")
+    return errs, [n for n in res.notes if n != NO_SETUP]
 
 
 def write_scenarios(cwd: Path, slug: str, scenarios: list[dict[str, Any]]) -> Path:
