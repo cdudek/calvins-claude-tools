@@ -10,6 +10,7 @@ from typing import Any
 
 from factory_engine import integrate
 from factory_engine.stepkit.adr import _BLOCK
+from factory_engine.stepkit.findings import findings_of, format_finding, is_blocking
 from factory_engine.stepkit.kit import Kit, Shell, inputs, milestone_of, result
 from factory_engine.stepkit.readiness import (
     check_readiness,
@@ -85,6 +86,53 @@ def ship_policy_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
 def ship_policy_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     return status_eval(doc, ("integrate", "handoff", "hold", "local"), "hold")
+
+
+# ---- review-triage: every review ran on one candidate; one fix round for all of them ----
+
+FAILING = {  # review -> the outcomes that mean it found something
+    "security": ("findings",), "verify": ("bug", "gap"), "standards": ("findings", "architecture"),
+    "architecture": ("stale", "adr-missing"),
+}  # fmt: skip
+
+
+def _first_line(text: Any) -> str:
+    return next((ln.strip() for ln in str(text or "").splitlines() if ln.strip()), "")
+
+
+def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    ins = inputs(doc)
+    failing = [n for n, bad in FAILING.items() if ins.get(n) in bad]
+    requirement = ins.get("verify") in FAILING["verify"]
+    rounds = int(ins.get("rounds") or 0)
+    out: dict[str, Any] = {"failing": failing}
+    if not failing:
+        return result(output={**out, "status": "clean", "note": "every review passed"})
+    if rounds < (2 if requirement else 1) and ins.get("fixed") != "exhausted":
+        log = "\n\n".join(f"## {n}\n{ins.get(n + 'Log') or ''}".rstrip() for n in failing)
+        arch = "architecture" in failing or ins.get("standards") == "architecture"
+        return result(output={**out, "status": "fix", "log": log, "architecture": arch,
+                              "note": f"one fix round for: {', '.join(failing)}"})  # fmt: skip
+    if requirement:
+        why = _first_line(ins.get("verifyLog")) or str(ins.get("verify"))
+        note = f"final-verify still fails a requirement after {rounds} fix round(s): {why}"
+        return result(output={**out, "status": "park", "note": note})
+    items: list[dict[str, Any]] = []
+    for n in failing:
+        found = [f for f in findings_of(ins.get(n + "Out")) or [] if is_blocking(f)]
+        if n != "architecture" and found:
+            items += [{"reason": f"{n}: {format_finding(f)}", "finding": f} for f in found]
+        else:
+            said = _first_line(ins.get(n + "Log")) or str(ins.get(n))
+            items.append({"reason": said if n == "architecture" else f"{n}: {said}"})
+    note = f"{len(items)} item(s) left open after the fix round"
+    return result(output={**out, "status": "done", "items": items, "note": note})
+
+
+def triage_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    out = doc.get("output") or {}
+    return {**status_eval(doc, ("clean", "fix", "done", "park"), "park"),
+            "items": list(out.get("items") or [])}  # fmt: skip
 
 
 # ---- refresh-from-tip (A1-4) ----

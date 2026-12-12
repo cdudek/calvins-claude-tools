@@ -39,6 +39,7 @@ KIND_MAP = {  # flow kind -> attempt kind (its budgets: builder 3, ux 3, securit
     "builder": "builder", "suites": "builder", "gate": "builder", "bug": "builder",
     "tests": "builder", "security": "security", "ux": "ux", "gap": "gap",
     "conflict": "conflict", "release_fix": "release_fix", "standards": "builder",
+    "review": "builder",
 }  # fmt: skip
 # The command that found the failure writes an `attempt` record itself: verify (gap), review
 # (security), release-merge (a red check). builder-fix reads those, never adds one.

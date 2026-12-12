@@ -1,6 +1,8 @@
 # The release candidate: the stations run once, in the 1.x order (A1-2). Hardener, survivors back
-# to a builder once, mutation testing again, gate, verify every holdout, standards (a fix needs
-# fresh evidence: it goes back through the suites), architecture check (the same), score, delta,
+# to a builder once, mutation testing again, gate, verify every holdout, standards, architecture
+# check. Batch rule: every review runs once on the same candidate, then ONE fix round for all
+# findings together (`triage`, `fix-all`), then the chain once more. Only a requirement that
+# still fails (bug, gap) gets a second round; what is left is an open item, or a park. Then score, delta,
 # then ship: merge the moved base in (a merge is a new candidate, verified again), then the PR.
 # `plan.milestone` is the last milestone: its id keys the receipts. Every builder-fix gets
 # `plan.milestones`: the candidate holds every milestone, so a fix round owns every task's files.
@@ -41,12 +43,7 @@ steps:
     countVisits: rejected      # a pass on an earlier candidate spends no round
     onExhausted: open-item     # past the ceiling the findings stay open and the run goes on (1.x)
     with: { change: plan.change, milestone: plan.milestone }
-    next: { passed: gate, findings: fix-security }
-  - id: fix-security
-    uses: builder-fix
-    agent: builder
-    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: security, log: steps.security.log }
-    next: { done: suites, exhausted: gate }   # spent budget: the findings stay open items (1.x)
+    next: { passed: gate, findings: gate }   # the batch fix comes after every review
   - id: gate
     uses: gate-receipt
     with:
@@ -70,21 +67,7 @@ steps:
       scope: final
       setup: plan.setup
     # unproven: a requirement has no PASS here, so the receipts refuse it: park now (71)
-    next: { passed: standards, bug: fix-bug, gap: fix-gap, unverified: open-item, unproven: park }
-  - id: fix-bug
-    uses: builder-fix
-    agent: builder
-    maxVisits: 2
-    onExhausted: park
-    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: bug, log: steps.final-verify.log }
-    next: { done: suites, exhausted: park }
-  - id: fix-gap
-    uses: builder-fix
-    agent: builder
-    maxVisits: plan.gapRounds
-    onExhausted: park
-    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: gap, log: steps.final-verify.log }
-    next: { done: suites, exhausted: park }
+    next: { passed: standards, bug: standards, gap: standards, unverified: open-item, unproven: park }
   - id: standards
     uses: standards-review     # separate report, never merged with the verifier's
     agent: standards-reviewer
@@ -92,18 +75,8 @@ steps:
     maxVisits: 2               # two rejected candidates; a clean report spends nothing
     countVisits: rejected
     onExhausted: open-item     # the second report's findings go to the final report
-    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, refuted: steps.fix-standards.output.refuted }
-    next: { clean: architecture-check, findings: fix-standards, architecture: fix-architecture }  # architecture: every finding is in an agent or architecture file
-  - id: fix-standards
-    uses: builder-fix
-    agent: builder
-    with:
-      change: plan.change
-      milestone: plan.milestone
-      milestones: plan.milestones
-      kind: standards
-      log: steps.standards.log
-    next: { done: suites, exhausted: architecture-check }
+    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, refuted: steps.fix-all.output.refuted }
+    next: { clean: architecture-check, findings: architecture-check, architecture: architecture-check }
   - id: architecture-check
     uses: architecture-check   # D12: ARCHITECTURE.md and the ADRs still match the diff
     agent: architecture-reviewer
@@ -116,15 +89,41 @@ steps:
       milestone: plan.milestone
       shipping: plan.shipping
       commands: ["git diff *", "git log *", "git show *", "git rev-parse *"]
-    next: { current: score, stale: fix-architecture, adr-missing: fix-architecture }
+    next: { current: triage, stale: triage, adr-missing: triage }
+  - id: triage
+    uses: review-triage        # every review ran on this candidate: one fix round for all, then once more
+    with:
+      milestone: plan.milestone
+      security: steps.security.outcome
+      securityLog: steps.security.log
+      securityOut: steps.security.output
+      verify: steps.final-verify.outcome
+      verifyLog: steps.final-verify.log
+      standards: steps.standards.outcome
+      standardsLog: steps.standards.log
+      standardsOut: steps.standards.output
+      architecture: steps.architecture-check.outcome
+      architectureLog: steps.architecture-check.log
+      architectureOut: steps.architecture-check.output
+      rounds: steps.fix-all.visits
+      fixed: steps.fix-all.outcome
+    # fix: the first round (a failing requirement gets a second); done: what is left stays open;
+    # park: a requirement still fails after its rounds
+    next: { clean: score, fix: fix-all, done: score, park: park }
+  - id: fix-all
+    uses: builder-fix
+    agent: builder
+    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: review, log: steps.triage.output.log }
+    next: { done: fix-architecture, exhausted: triage }   # exhausted: triage sees it and fixes no more
   - id: fix-architecture
     uses: architecture-fix     # a builder that may edit only ARCHITECTURE.md and docs/adr
     agent: builder
+    skipUnless: steps.triage.output.architecture
     with:
       milestone: plan.milestone
       findings: steps.architecture-check.output
       reviewed: steps.standards.output
-    next: { done: suites, exhausted: score }
+    next: { done: suites, exhausted: suites }
   - id: score
     uses: run-scorer
     agent: run-scorer

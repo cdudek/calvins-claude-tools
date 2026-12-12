@@ -1094,3 +1094,62 @@ def test_release_pr_body_names_the_stations_switched_off() -> None:
     create = next(c for c in sh.calls if c[:3] == ["gh", "pr", "create"])
     assert "## Stations off for this run\n- ux\n- security" in create[create.index("--body") + 1]
     assert "Stations off" not in publish.pr_body("x", [], [])
+
+
+# ---- review-triage: one fix round for every review of the candidate ----
+
+
+def triage(**ins: Any) -> dict[str, Any]:
+    from factory_engine.stepkit import simple
+
+    d = {"inputs": {"milestone": {"id": "M1"}, **ins}}
+    k = kit(FakeChange())
+    out = simple.triage_run(d, k)["output"]
+    return {**simple.triage_eval({"output": out}, k), **out}
+
+
+def test_triage_is_clean_when_no_review_failed() -> None:
+    got = triage(security="passed", verify="passed", standards="clean", architecture="current")
+    assert got["outcome"] == "clean" and triage(security="skipped")["outcome"] == "clean"
+
+
+def test_triage_sends_every_failing_review_into_one_fix_round() -> None:
+    got = triage(
+        security="findings",
+        securityLog="major a.py:1 x",
+        standards="architecture",
+        standardsLog="minor b.md y",
+        architecture="current",
+        verify="passed",
+        rounds=0,
+    )
+    assert got["outcome"] == "fix" and got["failing"] == ["security", "standards"]
+    assert got["architecture"] is True  # standards found agent/architecture files
+    assert got["log"] == "## security\nmajor a.py:1 x\n\n## standards\nminor b.md y"
+    arch = triage(architecture="stale", architectureLog="stale: Modules")
+    assert arch["outcome"] == "fix" and arch["architecture"] is True
+    assert triage(security="findings", rounds=0)["architecture"] is False
+
+
+def test_triage_gives_a_failing_requirement_a_second_round_then_parks() -> None:
+    assert triage(verify="bug", verifyLog="req-1 fails", rounds=1)["outcome"] == "fix"
+    got = triage(verify="gap", verifyLog="req-1 fails", rounds=2)
+    assert got["outcome"] == "park" and "req-1 fails" in got["note"]
+    assert triage(verify="bug", rounds=1, fixed="exhausted")["outcome"] == "park"
+
+
+def test_triage_leaves_what_a_round_did_not_fix_as_open_items() -> None:
+    major = {"severity": "major", "file": "a.ts", "line": 3, "message": "bad"}
+    minor = {"severity": "minor", "file": "a.ts", "message": "nit"}
+    got = triage(security="findings", securityOut={"findings": [major, minor]},
+                 standards="findings", standardsLog="\n  first line\nsecond", standardsOut={},
+                 architecture="adr-missing", architectureLog="\ndecision without an ADR\nmore",
+                 rounds=1)  # fmt: skip
+    assert got["outcome"] == "done"
+    assert got["items"] == [
+        {"reason": "security: major a.ts:3 bad", "finding": major},
+        {"reason": "standards: first line"},
+        {"reason": "decision without an ADR"},
+    ]
+    spent = triage(standards="findings", standardsLog="x", rounds=0, fixed="exhausted")
+    assert spent["outcome"] == "done" and spent["items"] == [{"reason": "standards: x"}]

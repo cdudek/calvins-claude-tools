@@ -8,6 +8,7 @@ from factory_engine.refs import PredicateError, evaluate, parse_predicate, ref_e
 
 REC = SimpleNamespace(
     visits={"a": 2},
+    outcomes={"a": "bug"},
     data={"a": {"log": "boom", "output": {"verdict": "bug"}, "commits": []}},
     plan={"x": True, "y": False, "n": 3},
     issue={"title": "t"},
@@ -45,6 +46,8 @@ def test_resolve() -> None:
     assert resolve("steps.a.visits", REC) == 2
     assert resolve("steps.b.visits", REC) == 0
     assert resolve("steps.a.log", REC) == "boom"
+    assert resolve("steps.a.outcome", REC) == "bug"
+    assert resolve("steps.b.outcome", REC) is None
     assert resolve("plan.n", REC) == 3
     assert resolve("issue.title", REC) == "t"
 
@@ -53,6 +56,7 @@ def test_ref_error() -> None:
     schema = {"n": "int"}
     assert ref_error("plan.n", {"a"}, schema) is None
     assert ref_error("steps.a.log", {"a"}, schema) is None
+    assert ref_error("steps.a.outcome", {"a"}, schema) is None
     assert ref_error("steps.a.output.verdict", {"a"}, schema) is None
     for bad in ["plan.z", "steps.q.log", "steps.a.nope", "steps.a.log.x", "issue", "plan"]:
         assert ref_error(bad, {"a"}, schema), bad

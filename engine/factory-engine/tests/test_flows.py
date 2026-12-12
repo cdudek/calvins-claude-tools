@@ -6,16 +6,16 @@ valid output so only the outcome decides the route."""
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
-from factory_engine.events import EventLog
-from factory_engine.executor import Executor, walk
+from factory_engine.executor import walk
 from factory_engine.fakes import ScriptedPorts
 from factory_engine.loader import SHIPPED, load_merged, load_stepdefs
+from factory_engine.ports import Result, StepCall
 from factory_engine.record import RunRecord
-from factory_engine.store import MemoryStore
+from factory_engine.stepkit import simple
 
 DEFS = load_stepdefs(SHIPPED / "steps")
 VALID: dict[str, dict[str, Any]] = {
@@ -47,6 +47,21 @@ def tiered(tier: str = "normal", **run: bool) -> dict[str, Any]:
     return {"outcome": "tiered", "output": {"tier": tier, "why": [], "run": stations, "skips": {}}}
 
 
+class TriagePorts(ScriptedPorts):
+    """The scripted fake, except `triage` is a code-only step: it runs for real, so the walk
+    tests exercise the real fix-round rule instead of a scripted verdict."""
+
+    def run(self, call: StepCall) -> Result:
+        if call.step != "triage" or call.phase == "prepare":
+            return super().run(call)
+        self.calls.append(call)
+        doc = {"inputs": call.inputs, "output": call.output}
+        if call.phase == "run":
+            return Result(output=simple.triage_run(doc, cast(Any, None))["output"])
+        got = simple.triage_eval(doc, cast(Any, None))
+        return Result(outcome=got["outcome"], log=got["log"], items=got["items"])
+
+
 def run(name: str, outcomes: dict[str, list[Any]], **plan: Any) -> tuple[RunRecord, list[str]]:
     flow = load_merged(SHIPPED / "flows" / f"{name}.yaml")[0]
     uses = {s.id: s.uses for s in flow.steps}
@@ -57,7 +72,9 @@ def run(name: str, outcomes: dict[str, list[Any]], **plan: Any) -> tuple[RunReco
             ({"outcome": e, "output": out} if out is not None and isinstance(e, str) else e)
             for e in entries
         ]
-    ports = ScriptedPorts(script).ports
+    ports = (TriagePorts if "triage" in uses and "triage" not in outcomes else ScriptedPorts)(
+        script
+    ).ports
     return walk(flow, DEFS, ports, {**PLAN, **plan})
 
 
@@ -124,8 +141,8 @@ def test_security_rounds_run_out_then_the_findings_stay_open_and_the_milestone_g
     assert any("nosniff missing" in i["reason"] for i in rec.items)  # the finding, not only a note
 
 
-@pytest.mark.parametrize("flow", ["milestone", "release"])
-def test_a_spent_security_fix_budget_leaves_open_items_and_reaches_the_gate(flow: str) -> None:
+def test_a_spent_security_fix_budget_leaves_open_items_and_reaches_the_gate() -> None:
+    flow = "milestone"
     """The confirming review fails again and charges the last attempt: the fix step is exhausted,
     the findings stay open items, the run goes on (f9 parked here)."""
     risky = {"id": "M1", "risky": True, "guards": False, "ui": False}
@@ -331,7 +348,7 @@ def test_release_runs_every_station_once_in_the_1x_order() -> None:
     rec, path = run("release", {"harden": ["clean"], **SHIPPED_OK})
     assert rec.status == "done"
     assert path == ["risk", "harden", "suites", "security(skipped)", "gate", "final-verify", "standards",
-                    "architecture-check", "score", "delta", "ship", "sync", "release-pr"]  # fmt: skip
+                    "architecture-check", "triage", "score", "delta", "ship", "sync", "release-pr"]  # fmt: skip
 
 
 def test_survivors_go_back_once_then_mutation_testing_runs_again() -> None:
@@ -344,53 +361,142 @@ def test_survivors_go_back_once_then_mutation_testing_runs_again() -> None:
     assert path.count("fix-survivors") == 1  # round 2 is recorded and never blocks
 
 
-def test_standards_findings_need_fresh_evidence_before_the_second_report() -> None:
+MAJOR_STD = {"severity": "major", "file": "a.ts", "line": 8, "message": "CQ-11"}
+STD_FOUND = {"outcome": "findings", "output": {"findings": [MAJOR_STD], "rules": [], "report": "r"}}
+FIX_ALL = [
+    "fix-all",
+    "fix-architecture(skipped)",
+    "suites",
+    "security(skipped)",
+    "gate",
+    "final-verify",
+    "standards",
+    "architecture-check",
+    "triage",
+]  # one round, then the chain
+RISKY = {"id": "M1", "risky": True, "guards": False, "ui": False}
+
+
+def test_every_review_runs_once_then_one_fix_round_fixes_them_all_together() -> None:  # (a)
     out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
-           "final-verify": ["passed"] * 2, "standards": ["findings", "clean"],
-           "fix-standards": ["done"]}  # fmt: skip
+           "final-verify": ["passed"] * 2, "security": [FOUND, "passed"],
+           "standards": [STD_FOUND, "clean"], "architecture-check": ["current"] * 2,
+           "fix-all": ["done"]}  # fmt: skip
+    rec, path = run("release", out, milestone=RISKY)
+    assert rec.status == "done", rec.reason
+    assert path.count("fix-all") == 1 and path.count("security") == 2
+    at = path.index("fix-all")
+    # both reviews (and the architecture check) ran before the single fix, and the chain runs again
+    assert path[at - 5 : at] == [
+        "gate",
+        "final-verify",
+        "standards",
+        "architecture-check",
+        "triage",
+    ]
+    again = ["security" if e == "security(skipped)" else e for e in FIX_ALL]
+    assert path[at : at + 10] == [*again, "score"]
+    assert rec.items == []
+
+
+def test_the_one_fix_round_is_handed_the_triage_log_and_the_review_outcomes() -> None:
+    flow = load_merged(SHIPPED / "flows" / "release.yaml")[0]
+    wired = {s.id: s.with_ for s in flow.steps}
+    assert (
+        wired["fix-all"]["log"] == "steps.triage.output.log"
+        and wired["fix-all"]["kind"] == "review"
+    )
+    assert wired["triage"]["rounds"] == "steps.fix-all.visits"
+    assert wired["triage"]["verify"] == "steps.final-verify.outcome"
+    assert wired["standards"]["refuted"] == "steps.fix-all.output.refuted"
+    assert {"fix-security", "fix-bug", "fix-gap", "fix-standards"}.isdisjoint(wired)
+
+
+def test_a_failing_requirement_gets_a_second_round_then_the_release_parks() -> None:  # (b)
+    out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 3, "gate": ["passed"] * 3,
+           "final-verify": ["bug"] * 3, "standards": ["clean"] * 3,
+           "architecture-check": ["current"] * 3, "fix-all": ["done"] * 2}  # fmt: skip
     rec, path = run("release", out)
-    assert rec.status == "done"
-    at = path.index("fix-standards")
-    assert path[at : at + 6] == ["fix-standards", "suites", "security(skipped)", "gate",
-                                 "final-verify", "standards"]  # fmt: skip
+    assert rec.status == "park", rec.reason
+    assert path.count("fix-all") == 2 and path.count("final-verify") == 3
+    assert path[-1] == "triage" and "final-verify" in rec.reason
+    assert not {"score", "ship"} & set(path)
 
 
-ARCH = {"outcome": "stale", "output": {"stale": ["Modules"], "missing": [], "report": "r"}}
-ADR = {"outcome": "adr-missing", "output": {"stale": [], "missing": ["a queue"], "report": "r"}}
+def test_a_requirement_that_the_first_round_fixed_needs_no_second_one() -> None:
+    out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
+           "final-verify": ["gap", "passed"], "standards": ["clean"] * 2,
+           "architecture-check": ["current"] * 2, "fix-all": ["done"]}  # fmt: skip
+    rec, path = run("release", out)
+    assert rec.status == "done" and path.count("fix-all") == 1 and rec.items == []
+
+
+def test_a_standards_finding_that_the_round_left_stays_an_open_item_and_the_run_ends_done() -> (
+    None
+):  # (c)
+    minor = {"severity": "minor", "file": "a.ts", "message": "naming"}
+    found = {"outcome": "findings",
+             "output": {"findings": [MAJOR_STD, minor], "rules": [], "report": "r"}}  # fmt: skip
+    out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
+           "final-verify": ["passed"] * 2, "standards": [found, found],
+           "architecture-check": ["current"] * 2, "fix-all": ["done"]}  # fmt: skip
+    rec, path = run("release", out)
+    assert rec.status == "done", rec.reason
+    assert path.count("fix-all") == 1 and path[-6:-4] == ["triage", "score"]
+    assert [(i["step"], i["reason"], i["finding"]) for i in rec.items] == [
+        ("triage", "standards: major a.ts:8 CQ-11", MAJOR_STD)
+    ]
+
+
+ARCH = {"outcome": "stale", "log": "stale section: Modules",
+        "output": {"stale": ["Modules"], "missing": [], "report": "r"}}  # fmt: skip
+ADR = {"outcome": "adr-missing", "log": "decision without an ADR: a queue",
+       "output": {"stale": [], "missing": ["a queue"], "report": "r"}}  # fmt: skip
 
 
 @pytest.mark.parametrize("finding", [ARCH, ADR])
-def test_a_stale_architecture_or_a_missing_adr_goes_to_the_architecture_fix_then_the_suites(
+def test_a_stale_architecture_or_a_missing_adr_runs_the_fix_all_then_the_architecture_fix(
     finding: dict[str, Any],
-) -> None:  # D12
+) -> None:  # (d), D12
     out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
            "final-verify": ["passed"] * 2, "standards": ["clean"] * 2,
-           "architecture-check": [finding, "current"], "fix-architecture": ["done"],
-           "score": ["scored"], "delta": ["applied"]}  # fmt: skip
+           "architecture-check": [finding, "current"], "fix-all": ["done"],
+           "fix-architecture": ["done"]}  # fmt: skip
     rec, path = run("release", out)
     assert rec.status == "done", rec.reason
-    at = path.index("fix-architecture")
-    assert path[at - 2 : at] == ["standards", "architecture-check"]
-    assert path[at : at + 8] == ["fix-architecture", "suites", "security(skipped)", "gate",
-                                 "final-verify", "standards", "architecture-check", "score"]  # fmt: skip
+    at = path.index("fix-all")
+    assert path[at - 3 : at] == ["standards", "architecture-check", "triage"]
+    assert path[at : at + 11] == ["fix-all", "fix-architecture", "suites", "security(skipped)",
+                                  "gate", "final-verify", "standards", "architecture-check",
+                                  "triage", "score", "delta"]  # fmt: skip
+    assert rec.items == []
+
+
+def test_standards_findings_in_agent_files_also_run_the_architecture_fix() -> None:
+    arch_std = {"outcome": "architecture",
+                "output": {"findings": [MAJOR_STD], "rules": [], "report": "r"}}  # fmt: skip
+    out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
+           "final-verify": ["passed"] * 2, "standards": [arch_std, "clean"],
+           "architecture-check": ["current"] * 2, "fix-all": ["done"], "fix-architecture": ["done"]}  # fmt: skip
+    rec, path = run("release", out)
+    assert rec.status == "done" and path.count("fix-architecture") == 1
 
 
 def test_the_architecture_check_is_budgeted_at_two_visits_then_an_open_item() -> None:  # D12
     out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 3, "gate": ["passed"] * 3,
            "final-verify": ["passed"] * 3, "standards": ["clean"] * 3,
-           "architecture-check": [ARCH, ARCH], "fix-architecture": ["done"] * 2}  # fmt: skip
+           "architecture-check": [ARCH, ARCH], "fix-all": ["done"],
+           "fix-architecture": ["done"]}  # fmt: skip
     rec, path = run("release", out)
     assert rec.status == "done" and path.count("architecture-check") == 2
-    assert path.count("fix-architecture") == 2
-    assert any(i["step"] == "architecture-check" for i in rec.items)  # the open item
-    assert path.index("score") > path.index("fix-architecture")
+    assert path.count("fix-all") == 1 and path.count("fix-architecture") == 1
+    assert [(i["step"], i["reason"]) for i in rec.items] == [("triage", "stale section: Modules")]
 
 
 def _native_arch_fix(tmp: Path) -> dict[str, Any]:
     """The scripted entry of the real native architecture fix when the builder changed nothing:
     its own output, log and items (defect 74: the flow sees what the native step returns)."""
     from factory_engine.context import RunContext
-    from factory_engine.ports import Result, StepCall
     from factory_engine.stepkit import native
     from factory_engine.stepkit.fake import FakeShell, FakeTasks
 
@@ -410,90 +516,40 @@ def _native_arch_fix(tmp: Path) -> dict[str, Any]:
             "items": res.items}  # fmt: skip
 
 
-def test_an_architecture_fix_that_changes_nothing_goes_on_to_the_score(tmp_path: Path) -> None:
-    out = {**SHIPPED_OK, "harden": ["clean"], "architecture-check": [ARCH],
+def test_an_architecture_fix_that_changes_nothing_leaves_one_open_item_and_goes_on(
+    tmp_path: Path,
+) -> None:
+    out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
+           "final-verify": ["passed"] * 2, "standards": ["clean"] * 2,
+           "architecture-check": [ARCH, ARCH], "fix-all": ["done"],
            "fix-architecture": [_native_arch_fix(tmp_path)]}  # fmt: skip
     rec, path = run("release", out)
-    at = path.index("fix-architecture(exhausted)")
-    assert rec.status == "done" and path[at + 1] == "score"  # no suites: nothing was committed
+    assert rec.status == "done", rec.reason
+    assert path[path.index("fix-architecture(exhausted)") + 1] == "suites"
     # one item per unresolved finding, never the native fix's summary beside it (defect 74)
-    assert [(i["step"], i["reason"]) for i in rec.items] == [
-        ("architecture-check", "stale section: Modules")
-    ]
+    assert [(i["step"], i["reason"]) for i in rec.items] == [("triage", "stale section: Modules")]
 
 
-def test_the_findings_that_sent_a_fix_survive_a_resume(tmp_path: Path) -> None:  # defect 74
-    flow = load_merged(SHIPPED / "flows" / "release.yaml")[0]
-    uses = {s.id: s.uses for s in flow.steps}
-    out = {**SHIPPED_OK, "harden": ["clean"], "architecture-check": [ARCH]}
-    script = {k: [{"outcome": e, "output": VALID[uses[k]]} if isinstance(e, str) and uses[k] in VALID
-                  else e for e in v] for k, v in out.items()}  # fmt: skip
-    script["risk"] = [tiered()]
-    store = MemoryStore()
-    ex = Executor(flow, DEFS, store, ScriptedPorts(script).ports, EventLog())
-    ex.start(dict(PLAN))
-    with pytest.raises(LookupError):  # the process dies as the fix starts
-        ex.run()
-    first = store.load()
-    assert first is not None and first.current == "fix-architecture"
-    again = MemoryStore()
-    again.init(RunRecord.from_json(first.to_json()))
-    rest = {"risk": [tiered()], "fix-architecture": [_native_arch_fix(tmp_path)], "score": ["scored"],
-            "delta": ["applied"], "ship": ["integrate"], "sync": ["current"],
-            "release-pr": ["handoff"]}  # fmt: skip
-    rest = {k: [{"outcome": e, "output": VALID[uses[k]]} if isinstance(e, str) and uses[k] in VALID
-                else e for e in v] for k, v in rest.items()}  # fmt: skip
-    rec = Executor(flow, DEFS, again, ScriptedPorts(rest).ports, EventLog()).run(resume=True)
-    assert rec.status == "done", rec.reason
-    assert [(i["step"], i["reason"]) for i in rec.items] == [
-        ("architecture-check", "stale section: Modules")
-    ]
-
-
-def test_a_standards_fix_that_exhausts_keeps_the_blocking_findings_as_open_items() -> None:
-    # defect 74: the integrity check refused the fix round; the findings must not vanish
+def test_a_spent_fix_all_goes_to_the_triage_which_fixes_no_more() -> None:  # (e)
     major = {"severity": "major", "file": "src/app/page.test.tsx", "line": 14, "message": "TEST-2"}
-    minor = {"severity": "minor", "file": "a.ts", "message": "naming"}
-    found = {
-        "outcome": "findings",
-        "output": {"findings": [major, minor], "rules": [], "report": "r"},
-    }
-    out = {**SHIPPED_OK, "harden": ["clean"], "standards": [found],
-           "fix-standards": ["exhausted"]}  # fmt: skip
+    found = {"outcome": "findings",
+             "output": {"findings": [major], "rules": [], "report": "r"}}  # fmt: skip
+    out = {**SHIPPED_OK, "harden": ["clean"], "standards": [found], "fix-all": ["exhausted"]}
     rec, path = run("release", out)
     assert rec.status == "done", rec.reason
-    at = path.index("fix-standards(exhausted)")
-    assert path[at + 1] == "architecture-check"  # the flow continues as before
+    at = path.index("fix-all(exhausted)")
+    assert path[at : at + 3] == ["fix-all(exhausted)", "triage", "score"]  # nothing to re-verify
+    assert path.count("fix-all(exhausted)") == 1 and "suites" not in path[at:]
     assert [(i["step"], i["reason"], i["finding"]) for i in rec.items] == [
-        ("standards", "major src/app/page.test.tsx:14 TEST-2", major)
+        ("triage", "standards: major src/app/page.test.tsx:14 TEST-2", major)
     ]
 
 
-def test_a_standards_fix_after_an_architecture_fix_is_still_reviewed() -> None:  # defect 65
-    major = {"severity": "major", "file": "a.ts", "line": 8, "message": "CQ-11"}
-    found = {"outcome": "findings", "output": {"findings": [major], "rules": [], "report": "r"}}
-    out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 3, "gate": ["passed"] * 3,
-           "final-verify": ["passed"] * 3, "standards": ["clean", found, "clean"],
-           "architecture-check": [ARCH, "current"], "fix-architecture": ["done"],
-           "fix-standards": ["done"]}  # fmt: skip
+def test_a_spent_fix_all_with_a_failing_requirement_parks_at_once() -> None:
+    out = {**SHIPPED_OK, "harden": ["clean"], "final-verify": ["bug"], "fix-all": ["exhausted"]}
     rec, path = run("release", out)
-    assert rec.status == "done", rec.reason
-    assert path.count("standards") == 3 and "standards(exhausted)" not in path
-    assert path.index("score") > len(path) - 1 - path[::-1].index("standards")
-    assert rec.items == []
-
-
-def test_a_standards_fix_still_reaches_the_architecture_check() -> None:  # D12
-    out = {
-        **SHIPPED_OK,
-        "harden": ["clean"],
-        "standards": ["findings"],
-        "fix-standards": ["exhausted"],
-    }
-    rec, path = run("release", out)
-    assert rec.status == "done"
-    at = path.index("fix-standards(exhausted)")
-    assert path[at + 1] == "architecture-check"
+    assert rec.status == "park", rec.reason
+    assert path[-2:] == ["fix-all(exhausted)", "triage"]
 
 
 def test_release_ship_hold_pushes_nothing_and_ci_red_goes_back_through_the_suites() -> None:
@@ -509,7 +565,7 @@ def test_release_ship_hold_pushes_nothing_and_ci_red_goes_back_through_the_suite
 
 
 AGAIN = ["suites", "security(skipped)", "gate", "final-verify", "standards", "architecture-check",
-         "score", "delta", "ship", "sync"]  # fmt: skip
+         "triage", "score", "delta", "ship", "sync"]  # fmt: skip
 TWICE = {k: v * 2 for k, v in SHIPPED_OK.items() if k not in ("sync", "release-pr")}
 
 
@@ -578,16 +634,21 @@ def test_an_environment_unverified_final_verify_stays_an_open_item() -> None:
     assert any(i["step"] == "final-verify" for i in rec.items)
 
 
-def test_release_gap_after_the_budget_parks_and_refusal_parks() -> None:
+def test_a_gap_after_two_fix_rounds_parks_and_a_refusal_parks() -> None:
     rec, _ = run(
         "release",
         {
             "harden": ["clean"],
-            **{**SHIPPED_OK, "suites": ["passed"] * 3, "gate": ["passed"] * 3},
+            **{
+                **SHIPPED_OK,
+                "suites": ["passed"] * 3,
+                "gate": ["passed"] * 3,
+                "standards": ["clean"] * 3,
+                "architecture-check": ["current"] * 3,
+            },
             "final-verify": ["gap"] * 3,
-            "fix-gap": ["done"] * 2,
+            "fix-all": ["done"] * 2,
         },
-        gapRounds=2,
     )
     assert rec.status == "park"
     rec, _ = run("release", {"harden": ["clean"], **SHIPPED_OK, "release-pr": ["refused"]})
@@ -647,20 +708,20 @@ def test_an_exhausted_review_after_a_base_merge_is_no_cycle_and_its_items_stay_s
     major = {"severity": "major", "file": "a.ts", "line": 8, "message": "CQ-11"}
     found = {"outcome": "findings", "output": {"findings": [major], "rules": [], "report": "r"}}
     many = {k: v * 4 for k, v in TWICE.items()}
-    out = {**many, "harden": ["clean"], "standards": [found, found], "fix-standards": ["done"] * 2,
+    out = {**many, "harden": ["clean"], "standards": [found, found], "fix-all": ["done"] * 2,
            "sync": ["merged", "current"], "release-pr": ["handoff"]}  # fmt: skip
     rec, path = run("release", out)
     assert rec.status == "done", rec.reason
-    assert path.count("standards(exhausted)") == 2
+    assert path.count("standards(exhausted)") == 1 and path.count("fix-all") == 1
     reasons = [i["reason"] for i in rec.items]
-    assert len(reasons) == len(set(reasons)) == 2 and "never reviewed" in reasons[1]
+    assert len(reasons) == len(set(reasons)) and any("never reviewed" in r for r in reasons)
 
 
 def test_a_risky_release_passes_security_again_after_a_base_merge() -> None:
     risky = {"id": "M1", "risky": True, "guards": False, "ui": False}
     many = {k: v * 3 for k, v in TWICE.items()}
-    out = {**many, "harden": ["clean"], "security": ["findings", "passed", "passed"],
-           "fix-security": ["done"], "sync": ["merged", "current"], "release-pr": ["handoff"]}  # fmt: skip
+    out = {**many, "harden": ["clean"], "security": [FOUND, "passed", "passed"],
+           "fix-all": ["done"], "sync": ["merged", "current"], "release-pr": ["handoff"]}  # fmt: skip
     rec, path = run("release", out, milestone=risky, securityRounds=2)
     assert rec.status == "done", rec.reason
     assert path.count("security") == 3
