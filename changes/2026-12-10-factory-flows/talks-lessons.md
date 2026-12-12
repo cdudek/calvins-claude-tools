@@ -54,7 +54,7 @@ supersedes: none
 
 ## L5. Stall detection
 
-- [ ] **`stalled` verdict:** a run is `stalled` when N consecutive visits change neither the candidate SHA nor any verdict, while items stay open. It is surfaced at once, never reported as `done`.
+- [x] **`stalled` verdict:** a run is `stalled` when N consecutive visits change neither the candidate SHA nor any verdict, while items stay open. It is surfaced at once, never reported as `done`.
 
 ## L6. Memory hygiene and drift sweeps
 
@@ -63,7 +63,7 @@ supersedes: none
 
 ## L7. Repo readiness in preflight
 
-- [ ] **Preflight proves the toolchain:** before any build, an agent installs, starts the app and runs one test in a fresh checkout, using the plan's setup and check commands. It fails fast, with the exact missing piece.
+- [x] **Preflight proves the toolchain:** before any build, an agent installs, starts the app and runs one test in a fresh checkout, using the plan's setup and check commands. It fails fast, with the exact missing piece.
 
 ## L8. Rebuild per model generation
 
