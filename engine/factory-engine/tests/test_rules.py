@@ -185,7 +185,9 @@ def test_run_flow_hands_the_conflicts_on_to_the_release_plan() -> None:
 
     env = native.NativeEnv.__new__(native.NativeEnv)
     env.subflow, env.plan = sub, {"milestones": []}  # type: ignore[assignment]
+    env.ctx = type("X", (), {"off": frozenset({"ux"})})()  # type: ignore[assignment]
     native.release_checkout = lambda *a, **k: Path("/w")  # type: ignore[assignment]
     call = type("C", (), {"inputs": {"flow": "release", "rules": {"conflicts": [CONFLICT]}}})()
     native.run_flow(call, env)  # type: ignore[arg-type]
     assert seen["release"]["ruleConflicts"] == [CONFLICT]
+    assert seen["release"]["off"] == ["ux"]

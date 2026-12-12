@@ -47,12 +47,15 @@ HANDOFF = re.compile(
 )
 
 
-def pr_body(slug: str, conflicts: Any) -> str:
+def pr_body(slug: str, conflicts: Any, off: Any = None) -> str:
     """The PR body. The owner approved a plan that contradicts a repo rule: the PR says so."""
     lines = [f"Release candidate of {slug}."]
     if conflicts:
         lines += ["", "## Plan contradicts repo rules"]
         lines += [f"- {rules.conflict_line(c)}" for c in conflicts]
+    if off:
+        lines += ["", "## Stations off for this run"]
+        lines += [f"- {s}" for s in off]
     return "\n".join(lines)
 
 
@@ -131,7 +134,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                 "--title",
                 f"{leg['slug']}: release",
                 "--body",
-                pr_body(leg["slug"], ins.get("conflicts")),
+                pr_body(leg["slug"], ins.get("conflicts"), ins.get("stationsOff")),
             ],
             kit.cwd,
         )

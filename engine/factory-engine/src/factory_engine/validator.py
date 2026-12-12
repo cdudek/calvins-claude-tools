@@ -44,6 +44,7 @@ DEFAULT_PLAN_SCHEMA: dict[str, str] = {
     "stallVisits": "int",
     "baseMoved": "bool",
     "ruleConflicts": "list",
+    "off": "list",
     "milestone.risky": "bool",
     "milestone.guards": "bool",
     "milestone.ui": "bool",

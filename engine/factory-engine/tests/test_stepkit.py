@@ -1137,3 +1137,14 @@ def test_release_pr_body_lists_the_rule_conflicts() -> None:
     assert "## Plan contradicts repo rules" in body
     assert '- plan contradicts repo rule: "Use pnpm only." (docs/stack.md) vs plan ' in body
     assert publish.pr_body("x", []) == "Release candidate of x."
+
+
+def test_release_pr_body_names_the_stations_switched_off() -> None:
+    sh = FakeShell({"git rev-parse": (0, SHA), "gh pr": (0, "https://example.test/o/r/pull/7")})
+    sh.replies["gh pr list"] = (1, "")
+    leg = FakeLegacy({"release-merge": LegacyResult(0, "HANDOFF http://x/pull/7")},
+                     recs=full_release_ledger(), holdout="d1")  # fmt: skip
+    publish.release_pr_run(release_doc(stationsOff=["ux", "security"]), kit(leg, sh))
+    create = next(c for c in sh.calls if c[:3] == ["gh", "pr", "create"])
+    assert "## Stations off for this run\n- ux\n- security" in create[create.index("--body") + 1]
+    assert "Stations off" not in publish.pr_body("x", [], [])

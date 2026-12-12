@@ -18,7 +18,7 @@ supersedes: none
 ## L2. Prove each station earns its cost (owner priority)
 
 - [ ] **Baseline arm** in the eval: the same approved change folder, built by one plain agent with no stations. It is scored by the same probe, blueprint checks, cost and time (`baseline.sh`, `loop.sh --baseline`).
-- [x] **Station switch:** `stations: {<step>: off}` in factory.yaml, or `FACTORY_OFF=<step,...>`, routes that station to its `skipped` outcome in code. The run record names every switched-off station, and a release PR from such a run says so. Engine part done (the `skipped` outcome, `off` in the record and in `factory status`); the PR text needs a one-line hook in the publish step.
+- [x] **Station switch:** `stations: {<step>: off}` in factory.yaml, or `FACTORY_OFF=<step,...>`, routes that station to its `skipped` outcome in code. The run record names every switched-off station, and a release PR from such a run says so. Done: the `skipped` outcome, `off` in the record and in `factory status`, and the release PR's `## Stations off for this run` section.
 - [ ] **Ablation report:** `ablate.sh` runs the full factory, the baseline, and one run per switched-off station, then writes one table: probe, checks, findings caught, cost and time per arm.
 - [ ] **Rule:** keep a station only if it catches what the baseline or the ablated run misses. Record each verdict in this file.
 

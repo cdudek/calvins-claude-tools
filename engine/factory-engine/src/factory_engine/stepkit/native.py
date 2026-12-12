@@ -606,6 +606,7 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
     plan = dict(env.plan)
     # the rules the `rules` step assigned reach the tasks every child run and review is handed
     plan["milestones"] = rules.merge(list(plan.get("milestones") or []), call.inputs.get("rules"))
+    plan["off"] = sorted(env.ctx.off)  # the release PR names the stations switched off
     plan["ruleConflicts"] = list((call.inputs.get("rules") or {}).get("conflicts") or [])
     slug = str((plan.get("legacy") or {}).get("slug", "change"))
     ship = dict(plan.get("shipping") or {})

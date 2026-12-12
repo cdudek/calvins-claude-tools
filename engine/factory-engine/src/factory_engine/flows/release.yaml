@@ -171,6 +171,7 @@ steps:
       shipping: plan.shipping
       milestones: plan.milestones
       requirements: plan.requirements
+      stationsOff: plan.off   # stations switched off at GO, named in the PR body
       conflicts: plan.ruleConflicts   # repo rules the approved plan contradicts, listed in the PR body
     next: { handoff: done, held: done, waiting: release-pr, ci-red: fix-ci, stale: sync, refused: park }
   - id: fix-ci
