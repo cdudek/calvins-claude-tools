@@ -94,7 +94,7 @@ steps:
     maxVisits: 6
     onExhausted: open-item
     with: { <<: *ms, commands: plan.uxCommands }
-    next: { passed: ship, findings: fix-ux }
+    next: { passed: ship, findings: fix-ux, environment: open-item }   # a check that could not run is an item, never a fix
   - id: fix-ux
     uses: builder-fix
     agent: builder

@@ -47,7 +47,8 @@ def findings_of(output: Any) -> list[dict[str, Any]] | None:
 def open_items(output: Any, schema: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """What a review left unfixed, as open items: its blocking findings, and each entry of an
     output field its own schema declares with `openItem: <label>` (the architecture check's
-    stale sections and decisions without an ADR)."""
+    stale sections and decisions without an ADR). An entry with a `verdict` (a UX check) counts
+    only when it is FAIL."""
     items = [{"reason": format_finding(f), "finding": f}
              for f in findings_of(output) or [] if is_blocking(f)]  # fmt: skip
     props = (schema or {}).get("properties") or {}
@@ -58,8 +59,19 @@ def open_items(output: Any, schema: dict[str, Any] | None = None) -> list[dict[s
                 and spec.get("openItem")
                 and isinstance(output.get(key), list)
             ):
-                items += [{"reason": f"{spec['openItem']}: {x}"} for x in output[key]]
+                items += [
+                    {"reason": f"{spec['openItem']}: {_entry(x)}"}
+                    for x in output[key]
+                    if not (isinstance(x, dict) and x.get("verdict", "FAIL") != "FAIL")
+                ]
     return items
+
+
+def _entry(x: Any) -> str:
+    if isinstance(x, dict) and "check" in x:
+        where = f" ({x['file']})" if x.get("file") else ""
+        return f"{x['check']}{where}: {x.get('evidence', '')}"
+    return str(x)
 
 
 NOT_A_REVIEW = "the output is not a review (no findings array)"

@@ -2,10 +2,20 @@ inputs:
   milestone: { required: true }
   change: { required: false }
   commands: { required: false }
-outcomes: [passed, findings]
+outcomes: [passed, findings, environment]
 run: { prompt: prompt.md }
 eval: eval.py
 output:
   required: [checks]
   properties:
-    checks: { type: array }
+    checks:
+      type: array
+      openItem: ux          # what a fix round could not fix stays open for the owner
+      items:
+        type: object
+        required: [check, verdict, evidence]
+        properties:
+          check: { type: string }
+          verdict: { enum: [PASS, FAIL, OUT-OF-SCOPE, BLOCKED] }
+          evidence: { type: string }
+          file: { type: string }   # FAIL: the repo path the fix goes in

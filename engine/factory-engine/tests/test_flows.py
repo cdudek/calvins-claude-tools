@@ -142,17 +142,35 @@ def test_a_spent_security_fix_budget_leaves_open_items_and_reaches_the_gate(flow
     assert any("nosniff missing" in i["reason"] for i in rec.items)
 
 
+UI = {"id": "M1", "risky": False, "guards": False, "ui": True}
+UX_FAIL = {"check": "a11y", "verdict": "FAIL", "evidence": "no focus ring", "file": "src/b.tsx"}
+
+
 def test_a_ux_fix_that_cannot_fix_leaves_open_items_and_the_milestone_ships() -> None:
-    ui = {"id": "M1", "risky": False, "guards": False, "ui": True}
     rec, path = run(
         "milestone",
         {"build": ["done"], "suites": ["passed"], "gate": ["passed"], "verify": ["passed"],
-         "ux": [{"outcome": "findings", "output": {"checks": [], "findings": [MAJOR]}}],
+         "ux": [{"outcome": "findings", "output": {"checks": [UX_FAIL]}}],
          "fix-ux": ["exhausted"], "ship": ["local"]},
-        milestone=ui,
+        milestone=UI,
     )  # fmt: skip
     assert rec.status == "done", rec.reason
     assert path[-2:] == ["fix-ux(exhausted)", "ship"]
+    assert [i["reason"] for i in rec.items] == ["ux: a11y (src/b.tsx): no focus ring"]
+
+
+def test_a_ux_check_that_could_not_run_is_an_item_and_never_a_fix() -> None:
+    blocked = {"check": "fidelity", "verdict": "BLOCKED", "evidence": "listen EPERM 4317"}
+    rec, path = run(
+        "milestone",
+        {"build": ["done"], "suites": ["passed"], "gate": ["passed"], "verify": ["passed"],
+         "ux": [{"outcome": "environment", "output": {"checks": [blocked]}}],
+         "ship": ["local"]},
+        milestone=UI,
+    )  # fmt: skip
+    assert rec.status == "done", rec.reason
+    assert "fix-ux" not in " ".join(path) and path[-2:] == ["ux", "ship"]
+    assert [i["step"] for i in rec.items] == ["ux"]
 
 
 @pytest.mark.parametrize(

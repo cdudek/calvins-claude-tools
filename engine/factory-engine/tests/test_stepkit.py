@@ -690,6 +690,29 @@ def test_ux_security_hardener_standards_and_scorer_evals(tmp_path: Path) -> None
     assert review.ux_eval(doc({"verdict": "PASS", "checks": []}), k)["outcome"] == "findings"
     assert review.ux_eval(doc({"verdict": "PASS"}), k)["outcome"] == "findings"
 
+    # f5: only a defect of this change goes to the fix round, as a finding line with its file;
+    # what was already so, or could not be checked, is an item for the owner
+    fail = {"check": "a11y", "verdict": "FAIL", "evidence": "no focus ring", "file": "src/b.tsx"}
+    old = {"check": "ia", "verdict": "OUT-OF-SCOPE", "evidence": "no title on the base"}
+    env = {"check": "fidelity", "verdict": "BLOCKED", "evidence": "listen EPERM 4317"}
+    res = review.ux_eval(doc({"checks": [fail, old, env]}), k)
+    assert res["outcome"] == "findings" and "ia" not in res["log"] and "EPERM" not in res["log"]
+    from factory_engine.stepkit.native import explicit_files
+
+    assert explicit_files(res["log"]) == ["src/b.tsx"]
+    assert {i["reason"].split(":")[0] for i in res["items"]} == set(review.UX_ITEM.values())
+    res = review.ux_eval(doc({"checks": [old, env]}), k)
+    assert res["outcome"] == "environment" and len(res["items"]) == 2
+    res = review.ux_eval(doc({"checks": [old, ok_check]}), k)
+    assert res["outcome"] == "passed" and len(res["items"]) == 1
+    report = (tmp_path / "changes/x/evidence/M1/ux-report.md").read_text()
+    assert "ia | OUT-OF-SCOPE | - | no title on the base" in report
+    from factory_engine.loader import SHIPPED, load_stepdefs
+
+    schema = load_stepdefs(SHIPPED / "steps")["ux-verifier"].output
+    left = findings.open_items({"checks": [fail, old, ok_check]}, schema)
+    assert [i["reason"] for i in left] == ["ux: a11y (src/b.tsx): no focus ring"]
+
     clean = [{"reviewer": r, "sha": SHA, "findings": []} for r in "ab"]
     both = {"sha": SHA, "reviews": clean}
     leg = FakeChange()

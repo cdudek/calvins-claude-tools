@@ -45,15 +45,39 @@ def _write(kit: Kit, path: str, text: str) -> None:
 # ---- ux-verifier ----
 
 
+UX_ITEM = {"OUT-OF-SCOPE": "ux, already so before this change", "BLOCKED": "ux, not checked"}
+
+
+def ux_line(c: dict[str, Any]) -> str:
+    """A failing check as a finding line (`findings.format_finding`), so the fix round reads the
+    file it must change and may edit it, also when no task owns it."""
+    return f"major {c.get('file') or '-'} {c.get('check', '?')}: {c.get('evidence', '')}"
+
+
 def ux_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
-    """Computed from checks[]: any check that is not PASS fails; no checks is no verification."""
+    """Computed from checks[]. FAIL (or an unknown verdict) goes to the fix round with its file;
+    OUT-OF-SCOPE (already so on the base, not asked by the plan) and BLOCKED (the check could not
+    run) are open items for the owner, never fixes. No checks is no verification. The checks are
+    filed as the milestone's UX report in the evidence folder."""
     checks = (doc.get("output") or {}).get("checks")
     if not isinstance(checks, list) or not checks:
         return {"outcome": "findings", "log": "ux: the output has no checks"}
-    bad = [c.get("check", "?") for c in checks if c.get("verdict") != "PASS"]
+    m = milestone_of(doc)
+    report = [f"{c.get('check', '?')} | {c.get('verdict', '?')} | {c.get('file') or '-'} | "
+              f"{c.get('evidence', '')}" for c in checks]  # fmt: skip
+    _write(kit, f"changes/{_slug(doc)}/evidence/{m['id']}/ux-report.md", "\n".join(report) + "\n")
+    items = [
+        {"reason": f"{UX_ITEM[v]}: {c.get('check', '?')}: {c.get('evidence', '')}"}
+        for c in checks
+        if (v := c.get("verdict")) in UX_ITEM
+    ]
+    bad = [c for c in checks if c.get("verdict") not in ("PASS", *UX_ITEM)]
     if bad:
-        return {"outcome": "findings", "log": f"failed checks: {', '.join(bad)}"}
-    return {"outcome": "passed"}
+        log = "fix only these; the other checks passed or are items for the owner:\n"
+        return {"outcome": "findings", "log": log + "\n".join(map(ux_line, bad)), "items": items}
+    if any(c.get("verdict") == "BLOCKED" for c in checks):
+        return {"outcome": "environment", "log": "ux: a check could not run", "items": items}
+    return {"outcome": "passed", "items": items}
 
 
 # ---- security-review (A1-1): two reviewers, one candidate SHA ----
