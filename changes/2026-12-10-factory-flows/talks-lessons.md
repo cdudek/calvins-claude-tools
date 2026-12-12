@@ -18,22 +18,22 @@ supersedes: none
 ## L2. Prove each station earns its cost (owner priority)
 
 - [ ] **Baseline arm** in the eval: the same approved change folder, built by one plain agent with no stations. It is scored by the same probe, blueprint checks, cost and time (`baseline.sh`, `loop.sh --baseline`).
-- [ ] **Station switch:** `stations: {<step>: off}` in factory.yaml, or `FACTORY_OFF=<step,...>`, routes that station to its `skipped` outcome in code. The run record names every switched-off station, and a release PR from such a run says so.
+- [x] **Station switch:** `stations: {<step>: off}` in factory.yaml, or `FACTORY_OFF=<step,...>`, routes that station to its `skipped` outcome in code. The run record names every switched-off station, and a release PR from such a run says so. Engine part done (the `skipped` outcome, `off` in the record and in `factory status`); the PR text needs a one-line hook in the publish step.
 - [ ] **Ablation report:** `ablate.sh` runs the full factory, the baseline, and one run per switched-off station, then writes one table: probe, checks, findings caught, cost and time per arm.
 - [ ] **Rule:** keep a station only if it catches what the baseline or the ablated run misses. Record each verdict in this file.
 
 ## L4. Outcome metrics, with human interventions (owner priority)
 
-- [ ] **Per-run metrics in the run record**, computed in code:
+- [x] **Per-run metrics in the run record**, computed in code:
   - wall time, cost, tokens per model and per step
   - fix rounds, open items, parks
   - **human interventions:** owner answers to park questions, owner-resolved items, commits on run branches by anyone but the factory, manual restarts or resumes
-- [ ] **After the handoff**, `factory metrics` collects from the release PR:
+- [x] **After the handoff**, `factory metrics` collects from the release PR:
   - human review comments
   - commits pushed by people before the merge
   - time to merge
   - later reverts of the merge commit
-- [ ] **`factory metrics [--since]`** prints a per-run table and totals: interventions per run, cost per merged PR, time from GO to the release PR and to the merge, revert rate.
+- [x] **`factory metrics [--since]`** prints a per-run table and totals: interventions per run, cost per merged PR, time from GO to the release PR and to the merge, revert rate.
 
 ## L1. Self-improvement loop
 
