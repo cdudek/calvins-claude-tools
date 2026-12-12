@@ -341,3 +341,11 @@ def test_the_milestones_scope_takes_in_every_rounds_grant(w: World) -> None:
     assert "outside milestone M1: src/routes.ts" in "\n".join(
         v.why for v in check(w.ms, target, bare).violations
     )
+
+
+def test_the_milestones_scope_carries_the_slug_and_the_architecture_grant(w: World) -> None:
+    from factory_engine.tasks import milestone_scope
+
+    w.t.grant("arch", ["ARCHITECTURE.md"], "docs")
+    scope = milestone_scope(w.plan, M1, ledger.read(w.main, SLUG), None, None, SLUG)
+    assert scope.change == SLUG and scope.arch == ["ARCHITECTURE.md"]

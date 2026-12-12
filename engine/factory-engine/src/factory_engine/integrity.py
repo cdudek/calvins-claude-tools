@@ -14,9 +14,16 @@ owner may approve it).
    belong to the owner, unless the task's `files` lists exactly that path.
 4. Baselines the plan declares may change only when no entry gets worse.
 
+The coordinator exemptions (milestone scope with `change` set, as in 1.x): the engine's own writes
+are not a builder's. `changes/<slug>/plan.md` may differ below its json block; the run's files in
+the change folder (evidence, checks, kickoff, handover, decisions, fixes) are free; `delta.md` may
+gain appended addenda; a `specs/` file may equal exactly the approved delta applied
+(`spec_patch.check`); architecture docs and agent files only on the paths an architecture-fix
+grant names; whatever the approval commit itself carried (`approved`).
+
 Dropped on purpose from 1.x (a floor the verifier and the review already cover): assertion counts,
-strict-to-loose matchers, raised timeouts, early exits, `--pin`, `--checked`, approved-content
-exemptions and DECIDED plan lines. Known limit: a line-based block reader, not a parser, so
+strict-to-loose matchers, raised timeouts, early exits, `--pin`, `--checked`, the plan re-check,
+the gap-round cap and DECIDED plan lines. Known limit: a line-based block reader, not a parser, so
 `it.each` and dynamic titles are not counted at all.
 """
 
@@ -31,7 +38,9 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
-from factory_engine.profiles import PROTECTED
+from factory_engine import spec_patch
+from factory_engine.plancheck import BLOCK
+from factory_engine.profiles import PROTECTED, is_architecture_path
 
 SKIPS = ("|| true", ".skip(", "it.only(", "test.only(", "describe.only(", "@pytest.mark.skip")
 XIT = re.compile(r"(^|[^A-Za-z0-9_$.])xit\(")  # the jasmine skip, never `exit(` or `sys.exit(` (17)
@@ -45,6 +54,9 @@ JS_BLOCK = re.compile(
     r"^\s*x?(?:it|test|describe)(?:\.\w+)*\s*\(\s*([\"'`])((?:\\.|(?!\1).)*)\1", re.M
 )
 PY_BLOCK = re.compile(r"^\s*(?:async\s+)?def (test_\w*)", re.M)
+ADDENDA = re.compile(r"^## Addenda \(decided during the run\)[ \t]*$", re.M)
+RUN_FILES = ("checks-*.md", "kickoff-*.md", "handover-*.md", "decisions.md", "decision-sheet.md",
+             "fixes.md")  # fmt: skip
 JS_EXT = ("js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts")
 
 
@@ -92,6 +104,8 @@ class Scope:
     approved: str | None = (
         None  # a path the approval itself added, unchanged since, is not a change
     )
+    change: str | None = None  # the slug: a milestone scope, enables the engine-write rules
+    arch: list[str] = field(default_factory=list)  # paths an architecture-fix grant names
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -244,7 +258,7 @@ def check(repo: Path, base: str, scope: Scope) -> Result:
             if _blob(repo, "HEAD", p) == _blob(repo, scope.approved, p)
         }
     for path, status in changed.items():
-        if path in approved:
+        if path in approved or _engine_write(repo, mb, path, scope):
             continue
         if path in scope.baselines:
             _baseline(repo, mb, path, status, scope.baselines, changed, bad)
@@ -299,6 +313,54 @@ def check(repo: Path, base: str, scope: Scope) -> Result:
         if pat in sup:
             bad("fix", f"added lint suppression {pat}")
     return out
+
+
+def _plan_block(text: str | None) -> Any:
+    m = BLOCK.search(text or "")
+    try:
+        return json.loads(m.group(1)) if m else None
+    except ValueError:
+        return None
+
+
+def delta_same(then: str | None, now: str | None) -> bool:
+    """delta.md may differ from the approved text only by addendum lines appended to the final
+    `## Addenda (decided during the run)` section; every other line is unchanged."""
+    if then == now:
+        return True
+    if then is None or now is None:
+        return False
+
+    def cut(t: str) -> tuple[str, list[str] | None]:
+        m = ADDENDA.search(t)
+        return (t[: m.start()], t[m.end() :].splitlines()) if m else (t, None)
+
+    (hm, am), (hn, an) = cut(then), cut(now)
+    if am is None:  # the first addendum: the text before the new section is the approved text
+        return an is not None and hm.rstrip("\n") == hn.rstrip("\n")
+    return an is not None and hm == hn and an[: len(am)] == am
+
+
+def _engine_write(repo: Path, mb: str, path: str, scope: Scope) -> bool:
+    """True for a path the engine itself writes in a milestone scope (see the module doc)."""
+    slug, ref = scope.change, scope.approved
+    if not slug:
+        return False
+    folder = f"changes/{slug}/"
+    rest = path.removeprefix(folder) if path.startswith(folder) else None
+    if rest is not None:
+        if rest.startswith("evidence/") or ("/" not in rest and any(
+            fnmatchcase(rest, g) for g in RUN_FILES
+        )):  # fmt: skip
+            return True
+        if ref and rest == "plan.md":  # only below the block: the block is the approved one
+            then = _plan_block(_show(repo, ref, path))
+            return then is not None and then == _plan_block(_show(repo, "HEAD", path))
+        if ref and rest == "delta.md":
+            return delta_same(_show(repo, ref, path), _show(repo, "HEAD", path))
+    if ref and path.startswith("specs/") and not path.startswith("specs/adr/"):
+        return spec_patch.check(str(repo), mb, f"{ref}:{folder}delta.md", path)
+    return path in scope.arch and is_architecture_path(path)
 
 
 def _blob(repo: Path, ref: str, path: str) -> str:

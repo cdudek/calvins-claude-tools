@@ -126,7 +126,7 @@ def ms_merged(recs: list[dict[str, Any]], ms: str) -> bool:
 
 def milestone_scope(
     plan: Mapping[str, Any], m: Mapping[str, Any], recs: list[dict[str, Any]], target: str | None,
-    approved: str | None = None,
+    approved: str | None = None, slug: str | None = None,
 ) -> integrity.Scope:  # fmt: skip
     """What the whole milestone's merged work may change: every task's files, every repair round's
     grant, the architecture visit's and the owner's. Rounds may add a test anywhere and touch
@@ -156,6 +156,8 @@ def milestone_scope(
         baselines={k: str(v) for k, v in (plan.get("baselines") or {}).items()},
         target=target,
         approved=approved,
+        change=slug,
+        arch=grant_files(recs, ms, "arch"),
     )
 
 

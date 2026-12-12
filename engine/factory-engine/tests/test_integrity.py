@@ -292,3 +292,100 @@ def test_what_is_new_is_decided_by_the_recorded_target_not_the_base_ref(repo: Pa
     tip = git(repo, "rev-parse", "HEAD")
     git(repo, "checkout", "-q", "task")
     assert "existing test changed" in whys(run(repo, target=tip))
+
+
+# ---- the coordinator exemptions: the engine's own writes at the release regate ----
+
+PLAN = '# Plan\n\n```json factory\n{"milestones": []}\n```\n\nlog\n'
+DELTA = "# Delta\n\n## ADDED\n\n### specs/s.md\n\n- req-1: it does x\n"
+
+
+@pytest.fixture
+def change(tmp_path: Path) -> Path:
+    git(tmp_path, "init", "-q", "-b", "main")
+    write(tmp_path, {
+        "src/a.ts": "a\n", "specs/s.md": "# S\n\n- req-0: old\n",
+        "changes/s/plan.md": PLAN, "changes/s/delta.md": DELTA, "ARCHITECTURE.md": "# map\n",
+    })  # fmt: skip
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-qm", "approved")
+    git(tmp_path, "checkout", "-qb", "run")
+    return tmp_path
+
+
+def coordinator(repo: Path, **kw: object) -> Result:
+    kw.setdefault("files", ["src/a.ts"])
+    return check(repo, "main", Scope(approved="main", change="s", **kw))  # type: ignore[arg-type]
+
+
+def test_a_plan_log_line_below_the_block_is_the_engines(change: Path) -> None:
+    commit(change, {"changes/s/plan.md": PLAN + "more\n"})
+    assert coordinator(change).ok
+
+
+def test_a_changed_plan_block_is_refused(change: Path) -> None:
+    commit(change, {"changes/s/plan.md": PLAN.replace("[]", '[{"id": "M9"}]')})
+    assert "protected path changed: changes/s/plan.md" in whys(coordinator(change))
+
+
+def test_the_plan_is_not_exempt_without_a_coordinator_scope(change: Path) -> None:
+    commit(change, {"changes/s/plan.md": PLAN + "more\n"})
+    assert not check(change, "main", Scope(files=["src/a.ts"])).ok
+
+
+def test_the_runs_own_files_in_the_change_folder_are_free(change: Path) -> None:
+    commit(change, {"changes/s/evidence/M1/v.md": "x\n", "changes/s/fixes.md": "x\n",
+                    "changes/s/checks-M1.md": "x\n"})  # fmt: skip
+    assert coordinator(change).ok
+
+
+def test_another_file_in_the_change_folder_is_refused(change: Path) -> None:
+    commit(change, {"changes/s/intent.md": "x\n", "changes/other/evidence/x.md": "x\n"})
+    out = whys(coordinator(change))
+    assert "changes/s/intent.md" in out and "changes/other/evidence/x.md" in out
+
+
+def test_the_approved_delta_applied_to_a_spec_is_the_engines(change: Path) -> None:
+    commit(change, {"specs/s.md": "# S\n\n- req-0: old\n- req-1: it does x\n"})
+    assert coordinator(change).ok
+
+
+def test_a_spec_edit_beyond_the_delta_is_refused(change: Path) -> None:
+    commit(change, {"specs/s.md": "# S\n\n- req-0: old\n- req-1: it does y\n"})
+    assert "protected path changed: specs/s.md" in whys(coordinator(change))
+
+
+def test_a_spec_adr_is_never_the_engines(change: Path) -> None:
+    commit(change, {"specs/adr/1.md": "- req-1: it does x\n"})
+    assert not coordinator(change).ok
+
+
+def test_delta_addenda_are_allowed_and_an_edit_of_the_delta_is_not(change: Path) -> None:
+    commit(change, {"changes/s/delta.md": DELTA + "\n## Addenda (decided during the run)\n\n- a\n"})
+    assert coordinator(change).ok
+    commit(change, {"changes/s/delta.md": DELTA.replace("does x", "does z")})
+    assert "changes/s/delta.md" in whys(coordinator(change))
+
+
+def test_an_architecture_doc_needs_the_grant_that_names_it(change: Path) -> None:
+    commit(change, {"ARCHITECTURE.md": "# new map\n"})
+    assert "outside" in whys(coordinator(change))
+    assert coordinator(change, arch=["ARCHITECTURE.md"]).ok
+    assert not coordinator(change, arch=["AGENTS.md"]).ok
+
+
+def test_an_ordinary_file_is_not_opened_by_an_architecture_grant(change: Path) -> None:
+    commit(change, {"src/other.ts": "x\n"})
+    assert not coordinator(change, arch=["src/other.ts"]).ok
+
+
+def test_content_the_approval_commit_carried_is_not_a_change(change: Path) -> None:
+    git(change, "checkout", "-q", "main")
+    git(change, "checkout", "-qb", "appr")
+    commit(change, {"changes/s/intent.md": "approved\n"})
+    git(change, "checkout", "-q", "run")
+    commit(change, {"changes/s/intent.md": "approved\n"})
+    res = check(change, "main", Scope(files=["src/a.ts"], approved="appr"))
+    assert res.ok
+    commit(change, {"changes/s/intent.md": "edited\n"})
+    assert not check(change, "main", Scope(files=["src/a.ts"], approved="appr")).ok

@@ -637,7 +637,7 @@ class GateResult:
 def integrity(g: Gate, st: dict[str, Any], checked: list[str]) -> tuple[bool, list[str]]:
     """Test integrity of the milestone's merged tasks (the native `integrity.check` over the
     milestone's scope: its tasks' files and the ledger's grants)."""
-    scope = milestone_scope(g.plan, g.ms, g.records(), str(st["target"]), revision(g))
+    scope = milestone_scope(g.plan, g.ms, g.records(), str(st["target"]), revision(g), g.slug)
     res = check(g.top, str(st["target"]), scope)
     return res.ok, [f"INTEGRITY FAIL {v.why}" for v in res.violations]
 
