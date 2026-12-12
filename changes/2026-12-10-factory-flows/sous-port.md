@@ -86,3 +86,13 @@ C2 decisions (recorded, not asked):
 ## Proof
 
 A live run on factory-hello (r4) must reach `done` after each batch, with the probe at 14/14 and the mechanical blueprint checks at 28/30 or better.
+
+## Batch C follow-up (judge)
+
+An independent judge reviewed Batch C (fe8c7cd6..fdeb6ef7) and found repo standards still missed.
+
+- [x] **Refusal is real.** `standards-review` has `maxIterations: 2`, so executor.py and loader.py re-ask. The last iteration keeps the report's blocking findings and records the unread paths as an open item; the review is never discarded.
+- [x] **Typed read proof.** The output has a `read` array; the eval compares sets (manifest minus read, normalised, case-sensitive). The `Standards read:` line is the fallback only when `read` is absent.
+- [x] **A finding is fixable where the rule points.** Findings may carry `files`. A repair round owns every file of each task that owns a named path. A blocking finding only in agent or architecture files (`is_architecture_path`) routes to `fix-architecture` through the new `architecture` outcome, with no new step. Unowned named files (a manifest no task owns) stay out of scope: the GAP-FIX lane holds to the approved plan, and the planner must assign them.
+- [x] **Premise skip.** `base_moved` uses `only_evidence`: the run's own evidence only, no blanket `specs/`; a delta, a plan-block change, code or specs still run the premise agent.
+- [x] **Verifier isolation.** The clean runs only in `<repo>/.worktrees/<slug>-*` of this run; the repo root and a developer's worktree are skipped and the reason is logged.
