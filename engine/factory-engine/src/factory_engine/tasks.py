@@ -1,7 +1,7 @@
 """The task lifecycle of one milestone checkout: target, runnable, start, finish, attempt, drop.
 
-The native form of the 1.x `task-step.py` commands of the same names. A run's facts live where
-1.x kept them, so the 1.x gate that still reads them keeps working: the ledger ref, one task branch
+The native form of the 1.x task commands of the same names. A run's facts live where
+1.x kept them, so a run adopted from 1.x continues: the ledger ref, one task branch
 and worktree per task (`.worktrees/<slug>-<M>-<T>`, merged as `factory-merge: <name>`), and
 `<checkout>/.factory/state/<M>.json` (`target`, `checked`, `tasks`, `setup`).
 

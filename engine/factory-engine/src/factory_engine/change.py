@@ -2,7 +2,7 @@
 
 They arrive in the plan dict under `change`: `{planPath, approved, slug}` (the plan file relative
 to the repo, the owner's approved SHA, the change's slug). The ledger, code SHA, holdout digest
-and requirement hash reads are native: `ledger.py`, `holdouts.py`.
+and requirement hash reads are native: the `ledger` and `holdouts` modules.
 """
 
 from __future__ import annotations

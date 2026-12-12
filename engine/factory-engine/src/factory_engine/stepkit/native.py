@@ -507,7 +507,7 @@ ZERO = "0" * 40
 
 def cut_ref(env: NativeEnv, slug: str, ship: dict[str, Any], approved: str) -> str:
     """Where the next milestone is cut from. Without `integration`: base. With it: the local
-    integration ref, seeded (as 1.x goal-brief's preflight did) at the fork point of the
+    integration ref, seeded (as the 1.x preflight did) at the fork point of the
     approved commit and origin's base when neither the ref nor origin's branch exists; nothing
     is pushed. While the tip is still an ancestor of the approval, the cut is the approval
     itself, so the first milestone carries the plan."""

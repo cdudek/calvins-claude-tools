@@ -1,6 +1,6 @@
 """The plan checks GO runs on the approved commit (port-1x section 3b and 4).
 
-Native replacement of the kept part of 1.x `check-plan.py`: a check stays only when the engine or
+Native replacement of the kept part of the 1.x plan check: a check stays only when the engine or
 a prompt reads the key it validates, or it prevents a logged defect. Everything is read from the
 approved commit (`git show <sha>:<path>`), so the working tree cannot differ from what was
 approved. `check_plan` returns the failures and the notes; GO refuses on any failure.

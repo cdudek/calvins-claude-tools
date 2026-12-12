@@ -7,7 +7,7 @@ entry listed under this file (compared with the quoted `(was) ... (now) ...` pri
 delta gives one); a REMOVED id may leave `req-n: removed ...`; blank lines are free, headings only
 in a file the patch creates. The file an entry belongs to is the enclosing `## specs/...md`
 heading (it stays in force over the ADDED, MODIFIED and REMOVED headings below it). The same
-parser and rules as 1.x `spec-patch.py`.
+parser and rules the 1.x spec patch used.
 """
 
 from __future__ import annotations

@@ -1,5 +1,5 @@
 """The gate (A1-1), native: the plan's suites on the candidate and on the base, integrity, the
-rule test and the gate receipt. Ported from 1.x `task-step.py gate`.
+rule test and the gate receipt. Ported from the 1.x gate command.
 
 * A suite runs as a detached job (its own session, a flock the worker holds for its whole life, an
   optional machine-wide heavy lock, its own 900 s limit counted after the slot is taken). A job's

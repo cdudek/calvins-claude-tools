@@ -6,7 +6,7 @@ again by this process, so a run that ends without changing the label cannot spin
 
 "One at a time" is a flock on `watch.lock`, a sibling of the 1.x heavy lock, held for the whole
 run. It is deliberately not the heavy lock itself: the run is a child process whose suites steps
-(change `task-step.py`) take the heavy lock, and a flock is not re-entrant across processes, so
+(the `suites` steps) take the heavy lock, and a flock is not re-entrant across processes, so
 holding it here would deadlock the child. Two watchers never run two issues together; the suites
 inside a run still queue on the heavy lock with every other run on the machine.
 """

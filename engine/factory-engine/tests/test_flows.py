@@ -384,7 +384,7 @@ def test_the_findings_that_sent_a_fix_survive_a_resume(tmp_path: Path) -> None: 
 
 
 def test_a_standards_fix_that_exhausts_keeps_the_blocking_findings_as_open_items() -> None:
-    # defect 74: test-integrity refused the fix round; the findings must not vanish
+    # defect 74: the integrity check refused the fix round; the findings must not vanish
     major = {"severity": "major", "file": "src/app/page.test.tsx", "line": 14, "message": "TEST-2"}
     minor = {"severity": "minor", "file": "a.ts", "message": "naming"}
     found = {

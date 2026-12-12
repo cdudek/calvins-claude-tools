@@ -25,7 +25,7 @@ BUILDER_COMMANDS = (
 )  # fmt: skip
 # bash/sh: a task's `check` is often `bash scripts/...`; a builder that cannot run its own check
 # hands an unchecked commit to finish (shakedown s12: a format break reached the verifier).
-# Edits nobody but the owner makes (the protected globs of check-plan.py, relative to the cwd).
+# Edits nobody but the owner makes (the protected globs, relative to the cwd).
 PROTECTED = (
     "specs/**", "changes/*/delta.md", "changes/*/intent.md", "changes/*/design.md",
     "changes/*/plan.md", ".github/**", ".factory/**", ".claude/**",

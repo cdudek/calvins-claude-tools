@@ -1,33 +1,20 @@
-"""The native ledger, holdout digest and spec patch (port batch P1).
+"""The native ledger, holdout digest and spec patch.
 
-The golden tests load the 1.x scripts beside the plugin and hold the native code to them: the same
-`code_sha`, `digest`, ledger bytes and spec-patch verdicts, so a migrated run's evidence stays
-valid. They are deleted with the scripts in P7 and replaced by committed expected values.
+The expected values are the ones the 1.x scripts produced (checked against them in port batch P1):
+the same `code_sha`, `digest` and ledger bytes, so an adopted run's evidence stays valid.
 """
 
 from __future__ import annotations
 
-import importlib.util
+import hashlib
 import json
 import subprocess
 from pathlib import Path
-from types import ModuleType
 
 import pytest
 
 from factory_engine import holdouts, ledger, spec_patch
 from factory_engine.change import Change
-
-SCRIPTS = Path(__file__).resolve().parents[3] / "plugins/factory/skills/run/scripts"
-needs_1x = pytest.mark.skipif(not (SCRIPTS / "ledger.py").is_file(), reason="1.x scripts absent")
-
-
-def load_1x(name: str, file: str) -> ModuleType:
-    spec = importlib.util.spec_from_file_location(name, SCRIPTS / file)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -83,25 +70,20 @@ def test_rekey_aliases_evidence_to_its_new_code_sha(repo: Path) -> None:
     assert ledger.read(repo, "c")[0]["codeSha"] == "new"
 
 
-@needs_1x
-def test_golden_code_sha_and_digest_equal_1x(repo: Path) -> None:
-    old = load_1x("one_x_ledger", "ledger.py")
-    assert ledger.code_sha(repo, "HEAD") == old.code_sha(repo, "HEAD")
-    assert ledger.digest("a", json.dumps(["M1", "M2"]), 3) == old.digest(
-        "a", json.dumps(["M1", "M2"]), 3
+def test_code_sha_and_digest_keep_their_committed_values(repo: Path) -> None:
+    assert ledger.code_sha(repo, "HEAD") == "194ac97c157d85215498f105fcbc5ba88d2f864f"
+    assert (
+        ledger.digest("a", json.dumps(["M1", "M2"]), 3)
+        == "95f7c0f85c645c2885c0215a05cc703fcc86f0b9"
     )
 
 
-@needs_1x
-def test_golden_the_two_ledgers_read_each_others_writes(repo: Path) -> None:
-    old = load_1x("one_x_ledger", "ledger.py")
-    old.add(repo, "c", {"t": "accepted", "M": "M1", "T": "T1"})
-    ledger.add(repo, "c", {"t": "verify", "req": "req-1", "result": "PASS"})
-    old.add(repo, "c", {"t": "merged", "M": "M1"})
-    native = ledger.read(repo, "c")
-    assert [r["t"] for r in native] == ["accepted", "verify", "merged"]
-    assert native == old.read(repo, "c")
-    assert ledger.ref("c") == old.ref("c") == "refs/factory/c/ledger"
+def test_the_ledger_ref_and_bytes_are_those_of_an_earlier_run(repo: Path) -> None:
+    ledger.add(repo, "c", {"t": "accepted", "M": "M1", "T": "T1"})
+    assert ledger.ref("c") == "refs/factory/c/ledger"
+    blob = git(repo, "cat-file", "blob", "refs/factory/c/ledger:ledger.jsonl")
+    row = json.loads(blob)
+    assert list(row) == sorted(row) and row["t"] == "accepted" and row["n"] == 1
 
 
 def hidden_store(home: Path, repo: Path, slug: str) -> Path:
@@ -126,25 +108,21 @@ def test_holdout_digest_is_none_without_holdouts_and_follows_content(
     assert leg.holdout_digest() != first
 
 
-@needs_1x
-def test_golden_holdout_digest_and_req_hash_equal_1x(
+def test_holdout_digest_and_req_hash_keep_their_committed_values(
     repo: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("HOME", str(home))
-    old = load_1x("one_x_ledger", "ledger.py")
     d = hidden_store(home, repo, "c")
-    import hashlib
-
-    files = sorted(p for p in d.rglob("*") if p.is_file())  # the 1.x formula, task-step.py
-    want = old.digest(
+    files = sorted(p for p in d.rglob("*") if p.is_file())
+    want = ledger.digest(
         *[f"{p.relative_to(d)}:{hashlib.sha1(p.read_bytes()).hexdigest()}" for p in files]
     )
-    assert holdouts.digest(d) == want
+    assert holdouts.digest(d) == want == "c9d46545fcdebb289de287d990bd5e0352b5a3d2"
     approved = git(repo, "rev-parse", "HEAD")
     leg = Change(repo=repo, plan_path="changes/c/plan.md", approved=approved, slug="c")
-    line = "- req-1: one"  # the 1.x req_inputs: the delta line plus the covering milestones
-    assert leg.req_hash("req-1", ["M2", "M1"]) == old.digest(line, json.dumps(["M1", "M2"]))
+    # the delta line plus the covering milestones
+    assert leg.req_hash("req-1", ["M2", "M1"]) == "9693ab70cd68e1d7af22d92d14a10d8b57a26571"
 
 
 DELTA = (
@@ -188,6 +166,3 @@ def test_spec_patch_check_accepts_only_what_the_delta_says(tmp_path: Path, case:
     r = patch_repo(tmp_path, PATCHES[case])
     got = spec_patch.check(str(r), "main", "main:changes/delta.md", "specs/a.md", "work")
     assert got is (case == "exact")
-    if (SCRIPTS / "spec-patch.py").is_file():  # golden: 1.x gives the same verdict
-        old = load_1x("one_x_spec_patch", "spec-patch.py")
-        assert old.check(str(r), "main", "main:changes/delta.md", "specs/a.md", "work") is got

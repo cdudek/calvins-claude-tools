@@ -4,7 +4,7 @@ Copy this file to `changes/<slug>/design.md` and replace the example. A medium o
 
 Ground every line in the real code: read the repo first (an Explore agent), name paths that exist. A fresh `factory:architect` agent reviews the note before the plan is written (`SKILL.md`, station 2); the planner fixes what it finds in this file.
 
-## Format `check-plan.py` reads
+## Format the plan check reads
 - The eight `## ` sections below, each filled. A section that does not apply says `none` and why.
 - Under Modules and boundaries, one heading per module: `### mod-<id>: <title>` (`mod-` then lowercase words and digits). The module section holds a line `- paths:` with its path globs in backticks: `*` stays in one folder, `**` spans folders, a trailing `/` is the whole folder. A new file is in a module when a glob matches it.
 - A task in the plan names its modules in the json block: `"module": "mod-api"` or `"module": ["mod-api", "mod-db"]`. Every id must be defined here, and every file the task owns must match the paths of some module. A file no module covers: widen a module's paths or add a module.

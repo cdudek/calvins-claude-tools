@@ -1,5 +1,6 @@
-"""`.factory/factory.yaml`: the `roles:` map is read here and the `tests:` map is checked (1.x
-task-step.py reads it). Other keys (the tracker, M3) are somebody else's and are never rejected."""
+"""`.factory/factory.yaml`: the `roles:` map is read here and the `tests:` map is checked (the
+task lifecycle reads it). Other keys (the tracker, M3) are somebody else's and are never
+rejected."""
 
 from __future__ import annotations
 

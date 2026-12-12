@@ -3,8 +3,8 @@
 Ref `refs/factory/<slug>/ledger`, a commit whose tree holds one blob, `ledger.jsonl`. No branch and
 no worktree HEAD moves when it is written. Every write is a compare-and-swap
 (`update-ref <ref> <new> <old>`), retried on a lost race. Byte-compatible with the 1.x
-`ledger.py`: the same ref, the same JSON lines, the same `code_sha` and `digest`, so evidence a 1.x
-run stored stays valid here (the golden test in `test_ledger.py` holds both to it).
+ledger: the same ref, the same JSON lines, the same `code_sha` and `digest`, so evidence a 1.x
+run stored stays valid here (the ledger tests pin the values).
 """
 
 from __future__ import annotations
