@@ -499,54 +499,74 @@ def test_existing_code_reused_must_exist_at_the_commit(tmp_path: Path) -> None:
     assert run(tmp_path, VALID, design=note, extra=extra).errors == []
 
 
-# ---- standards (section 4) ----
+# ---- rules (the plan assigns rules, port-1x.md section 9) ----
+
+STYLE = "# style\n\n## naming\n\nUse   the one\nword for a thing. Never abbreviate.\n"
+RULE = {"source": "docs/style.md#naming", "rule": "Use the one word for a thing."}
+RULE_FILES = {"AGENTS.md": "# rules\n", "docs/style.md": STYLE}
 
 
 def code_plan(**task: Any) -> dict[str, Any]:
     return mutated(lambda p: p["milestones"][0]["tasks"][0].update(**task))
 
 
-def test_standards_refuse_a_code_task_in_a_repo_with_agent_files(tmp_path: Path) -> None:
-    extra = {"AGENTS.md": "# rules\nsee [style](docs/style.md)\n", "docs/style.md": "# style\n"}
-    res = run(tmp_path, VALID, extra=extra)
-    assert says(res, "M1/T1 owns code files but names no `standards`")
-    assert says(res, "AGENTS.md, docs/style.md") and says(res, '"none: <reason>"')
-    assert says(res, "M2/T2 owns code files")  # every code task is refused, not just the first
-    both = code_plan(standards=["AGENTS.md", "docs/style.md#naming"])
-    both["milestones"][1]["tasks"][0]["standards"] = "none: generated bindings, no rules apply"
-    assert run(tmp_path, both, extra=extra).errors == []
+def test_go_never_demands_rules_old_plans_run_and_the_rules_step_assigns_them(
+    tmp_path: Path,
+) -> None:
+    assert run(tmp_path, VALID, extra=RULE_FILES).errors == []  # code tasks, no `rules`
+    assert run(tmp_path, VALID).errors == []
 
 
-def test_standards_accept_a_reasoned_none_and_refuse_an_empty_one(tmp_path: Path) -> None:
-    extra = {"CLAUDE.md": "# rules\n"}
-    two = code_plan(standards=["CLAUDE.md"])
-    two["milestones"][1]["tasks"][0]["standards"] = "none: no rule applies"
-    assert run(tmp_path, two, extra=extra).errors == []
-    for bad in ("none:", "none:   ", "none", "skip", "", []):
-        res = run(tmp_path, code_plan(standards=bad), extra=extra)
-        assert says(res, "M1/T1 standards") or says(res, "M1/T1 owns code files"), bad
+def test_rules_are_quoted_whitespace_normalised_and_none_needs_a_reason(tmp_path: Path) -> None:
+    ok = code_plan(rules=[RULE, {"source": "AGENTS.md", "rule": "# rules"}])
+    ok["milestones"][1]["tasks"][0]["rules"] = "none: generated bindings, no rule applies"
+    assert run(tmp_path, ok, extra=RULE_FILES).errors == []  # a line break is a space
 
 
-def test_standards_paths_must_exist_at_the_approved_commit(tmp_path: Path) -> None:
-    extra = {"AGENTS.md": "# rules\n"}
-    bad = code_plan(standards=["AGENTS.md", "docs/missing.md#x", "/etc/passwd", "../x.md"])
-    res = run(tmp_path, bad, extra=extra)
+def test_a_rule_that_is_not_in_its_source_is_refused(tmp_path: Path) -> None:
+    invented = {"source": "docs/style.md#naming", "rule": "Always use zod at the edge."}
+    res = run(tmp_path, code_plan(rules=[RULE, invented]), extra=RULE_FILES)
+    assert says(res, 'M1/T1 rule "Always use zod at the edge." is not quoted from docs/style.md')
+    assert len(res.errors) == 1  # the quoted one passes
+
+
+def test_rules_sources_must_be_repo_paths_that_exist_at_the_approved_commit(
+    tmp_path: Path,
+) -> None:
+    bad = code_plan(rules=[
+        {"source": "docs/missing.md#x", "rule": "r"},
+        {"source": "/etc/passwd", "rule": "r"},
+        {"source": "../x.md", "rule": "r"},
+    ])  # fmt: skip
+    res = run(tmp_path, bad, extra=RULE_FILES)
     assert says(
-        res, "names docs/missing.md, which does not exist in the repo at the approved commit"
+        res, "rules source docs/missing.md does not exist in the repo at the approved commit"
     )
-    assert says(res, "/etc/passwd must be a repo-relative path")
-    assert says(res, "../x.md must be a repo-relative path")
+    assert says(res, "rules source /etc/passwd must be a repo-relative path")
+    assert says(res, "rules source ../x.md must be a repo-relative path")
 
 
-def test_standards_do_not_apply_without_agent_files_or_to_docs_only_tasks(tmp_path: Path) -> None:
-    assert run(tmp_path, VALID).errors == []  # no AGENTS.md or CLAUDE.md in the repo
-    docs_repo = tmp_path / "d"
-    docs_repo.mkdir()
+def test_malformed_rules_are_refused(tmp_path: Path) -> None:
+    for bad in (
+        "none:",
+        "none:   ",
+        "none",
+        "skip",
+        "",
+        [],
+        [{"source": "AGENTS.md"}],
+        ["AGENTS.md"],
+    ):
+        res = run(tmp_path, code_plan(rules=bad), extra=RULE_FILES)
+        assert says(res, "M1/T1 rules"), bad
+
+
+def test_rules_are_checked_wherever_a_plan_carries_them(tmp_path: Path) -> None:
     docs = mutated(
-        lambda p: [
-            t.update(files=["README.md", "docs/x.rst"])
-            for m in p["milestones"]
-            for t in m.get("tasks", [])
-        ]
+        lambda p: p["milestones"][0]["tasks"][0].update(files=["README.md"], rules=[RULE])
     )
-    assert run(docs_repo, docs, extra={"AGENTS.md": "# rules\n"}).errors == []
+    assert run(tmp_path, docs, extra=RULE_FILES).errors == []
+    bad = mutated(lambda p: p["milestones"][0]["tasks"][0].update(files=["README.md"], rules=["x"]))
+    other = tmp_path / "b"
+    other.mkdir()
+    assert says(run(other, bad, extra=RULE_FILES), "M1/T1 rules")

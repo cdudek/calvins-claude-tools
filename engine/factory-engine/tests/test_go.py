@@ -155,18 +155,36 @@ def test_a_failing_plan_check_blocks_before_anything_is_written(
     assert not t._rows and GitRefStore(repo, SLUG).load() is None  # type: ignore[attr-defined]
 
 
-def test_a_code_task_without_standards_blocks_go_in_a_repo_with_agent_files(
+def test_a_plan_without_rules_still_goes_in_a_repo_with_agent_files(
     repo: Path,
     defs,  # type: ignore[no-untyped-def]
-    capsys: pytest.CaptureFixture[str],
 ) -> None:
     (repo / "AGENTS.md").write_text("# rules\n")
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "agent rules")
+    code, _ = run_go(repo, FakeTracker(), defs)
+    assert code == 0  # the `rules` step assigns the rules the plan lacks
+
+
+def test_a_rule_that_is_not_quoted_from_its_source_blocks_go(
+    repo: Path,
+    defs,  # type: ignore[no-untyped-def]
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (repo / "AGENTS.md").write_text("# rules\nUse the one word for a thing.\n")
+    block = json.loads(json.dumps(BLOCK))
+    block["milestones"][0]["tasks"][0]["rules"] = [
+        {"source": "AGENTS.md", "rule": "Use the one word for a thing."},
+        {"source": "AGENTS.md", "rule": "Put a zod schema at every edge."},
+    ]
+    write = repo / "changes" / SLUG / "plan.md"
+    write.write_text(f"# Plan\n\n```json factory\n{json.dumps(block)}\n```\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "rules")
     t = FakeTracker()
     code, _ = run_go(repo, t, defs)
     err = capsys.readouterr().err
-    assert code == 1 and "M1/T1 owns code files but names no `standards`" in err
+    assert code == 1 and 'M1/T1 rule "Put a zod schema at every edge."' in err
     assert not t._rows and GitRefStore(repo, SLUG).load() is None  # type: ignore[attr-defined]
 
 

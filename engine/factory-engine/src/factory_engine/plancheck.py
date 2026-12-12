@@ -20,8 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine.guards.scenarios import PROD_PATTERNS, SERIAL
-from factory_engine.profiles import PROTECTED
-from factory_engine.stepkit import standards
+from factory_engine.profiles import AGENT_FILES, PROTECTED
 from factory_engine.stepkit.checks import is_code
 
 LAYERS = ("components", "layouts", "backend", "screens", "rest")
@@ -61,7 +60,7 @@ def _whole(v: Any, lo: int, hi: int | None = None) -> bool:
     return type(v) is int and lo <= v and (hi is None or v <= hi)
 
 
-class _Repo:
+class Repo:
     """Read access to one commit."""
 
     def __init__(self, repo: Path, sha: str) -> None:
@@ -696,9 +695,7 @@ def _glob_re(g: str) -> re.Pattern[str]:  # `*` in a segment, `**/` any director
     return re.compile(out)
 
 
-def _design_errs(
-    plan: dict[str, Any], text: str | None, repo: _Repo, notes: list[str]
-) -> list[str]:
+def _design_errs(plan: dict[str, Any], text: str | None, repo: Repo, notes: list[str]) -> list[str]:
     """design.md: the eight sections filled, every module with `paths`, every `Existing code
     reused` path real, every task `module` defined. A change approved without one has none (note)."""
     if text is None:
@@ -762,43 +759,66 @@ def _design_errs(
     return errs
 
 
-# ---- standards (section 4) ----
+# ---- rules (the plan assigns rules, section 9 of port-1x.md) ----
 
 
-def _standards_errs(plan: dict[str, Any], repo: _Repo) -> list[str]:
-    """A code task in a repo with AGENTS.md or CLAUDE.md names the rule documents it follows:
-    `"standards": ["<repo path>[#anchor]", ...]` (each must exist at the approved commit), or
-    `"standards": "none: <reason>"`. The manifest the message cites is the engine's own."""
-    if not any(repo.exists(a) for a in ("AGENTS.md", "CLAUDE.md")):
-        return []
+def is_code_task(task: dict[str, Any]) -> bool:
+    """A task that owns at least one code file (a docs-only task owns rules of nothing)."""
+    files = [f for f in task.get("files") or [] if isinstance(f, str)]
+    return any(is_code(f) and not f.lower().endswith(DOC_SUFFIXES) for f in files)
+
+
+def has_agent_files(repo: Repo) -> bool:
+    return any(repo.exists(a) for a in AGENT_FILES)
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def rule_errs(at: str, rules: Any, repo: Repo) -> list[str]:
+    """Why a task's `rules` is not valid, or []. Either `"none: <reason>"` or a non-empty list of
+    `{"source": "<repo path>[#anchor]", "rule": "<the rule's own words>"}`: the source exists at
+    the commit and the rule text appears in it (whitespace-normalised), so a rule is quoted, never
+    invented."""
+    if isinstance(rules, str):
+        if re.fullmatch(r"none:\s*\S.*", rules.strip(), re.S):
+            return []
+        return [
+            f'{at} rules "{rules[:40]}" must be a list of rules, or "none: <reason>" with a reason'
+        ]
+    if not isinstance(rules, list) or not rules:
+        return [f'{at} rules must be a non-empty list of {{"source", "rule"}}, or "none: <reason>"']
     errs: list[str] = []
-    for m in plan["milestones"]:
-        for t in m.get("tasks") or []:
-            files = [f for f in t.get("files") or [] if isinstance(f, str)]
-            if not any(is_code(f) and not f.lower().endswith(DOC_SUFFIXES) for f in files):
-                continue
-            at, std = f"{m['id']}/{t.get('id')}", t.get("standards")
-            if isinstance(std, str):
-                if not re.fullmatch(r"none:\s*\S.*", std.strip(), re.S):
-                    errs.append(
-                        f'{at} standards "{std[:40]}" must be a list of repo paths, or "none: <reason>" with a reason'
-                    )
-            elif _strs(std) and std:
-                for s in std:
-                    path = s.split("#", 1)[0]
-                    if not path or path.startswith("/") or ".." in path.split("/"):
-                        errs.append(f"{at} standards {s} must be a repo-relative path")
-                    elif not repo.exists(path):
-                        errs.append(
-                            f"{at} standards names {path}, which does not exist in the repo at the approved commit"
-                        )
-            else:
-                cite = standards.manifest(repo.repo, files)
-                errs.append(
-                    f'{at} owns code files but names no `standards`: add "standards": [<repo paths>] '
-                    f'(from {", ".join(cite) or "AGENTS.md"}) or "standards": "none: <reason>"'
-                )
+    for r in rules:
+        if not (isinstance(r, dict) and _filled(r.get("source")) and _filled(r.get("rule"))):
+            errs.append(f'{at} rules entry {str(r)[:60]} needs a non-empty "source" and "rule"')
+            continue
+        source, quote = str(r["source"]), str(r["rule"])
+        path = source.split("#", 1)[0]
+        if not path or path.startswith("/") or ".." in path.split("/"):
+            errs.append(f"{at} rules source {source} must be a repo-relative path")
+            continue
+        text = repo.show(path)
+        if text is None:
+            errs.append(
+                f"{at} rules source {path} does not exist in the repo at the approved commit"
+            )
+        elif _flat(quote) not in _flat(text):
+            errs.append(f'{at} rule "{quote[:60]}" is not quoted from {path}: copy its own words')
     return errs
+
+
+def _rules_errs(plan: dict[str, Any], repo: Repo) -> list[str]:
+    """GO validates the rules a plan carries; it never demands them: the `rules` step assigns the
+    ones a plan lacks, and an old approved plan still runs."""
+    return [
+        e
+        for m in plan["milestones"]
+        for t in m.get("tasks") or []
+        if "rules" in t
+        for e in rule_errs(f"{m['id']}/{t.get('id')}", t["rules"], repo)
+    ]
 
 
 # ---- entry point ----
@@ -817,7 +837,7 @@ def read_plan_block(text: str) -> dict[str, Any]:
 def check_plan(repo: Path, plan_rel: str, sha: str) -> PlanResult:
     """Run the kept checks on the plan, delta.md, intent.md and design.md of commit `sha`."""
     res = PlanResult()
-    git = _Repo(repo, sha)
+    git = Repo(repo, sha)
     text = git.show(plan_rel)
     if text is None:
         res.errors.append(f"{plan_rel} is not in commit {sha}")
@@ -843,6 +863,6 @@ def check_plan(repo: Path, plan_rel: str, sha: str) -> PlanResult:
     if delta is not None:
         errs += _req_files_errs(plan, _delta_entries(delta))
     errs += _design_errs(plan, sibling("design.md"), git, res.notes)
-    errs += _standards_errs(plan, git)
+    errs += _rules_errs(plan, git)
     res.errors = errs
     return res
