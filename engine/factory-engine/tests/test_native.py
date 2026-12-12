@@ -674,3 +674,45 @@ def test_architecture_fix_logs_the_files_it_changed_for_the_integrity_check(tmp_
     e.plan["legacy"] = {"planPath": "changes/x/plan.md"}
     native.architecture_fix(arch_call(), e)
     assert plan.read_text().endswith("\nARCH-FIX M1 files=ARCHITECTURE.md,AGENTS.md\n")
+
+
+# ---- C2: baseMoved ignores a base that only moved the run's own folder and specs/ ----
+
+
+def _moved(tmp: Path, *files: str) -> bool:
+    import subprocess
+
+    def git(*a: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", *a],
+            cwd=tmp, check=True, capture_output=True, text=True,
+        ).stdout.strip()  # fmt: skip
+
+    tmp.mkdir(parents=True, exist_ok=True)
+    git("init", "-q", "-b", "main")
+    (tmp / "a.txt").write_text("a")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    fork = git("rev-parse", "HEAD")
+    for f in files:
+        (tmp / f).parent.mkdir(parents=True, exist_ok=True)
+        (tmp / f).write_text("x")
+    git("add", ".")
+    git("commit", "-qm", "moved", "--allow-empty")
+    from factory_engine.stepkit.kit import RealShell
+
+    e = env(FakeAgent(), FakeLegacy(), tmp, shell=RealShell(), plan={"legacy": {"slug": "x"}})
+    return native.base_moved(e, {"base": "main"}, fork)
+
+
+def test_a_base_that_moved_only_the_plan_and_specs_does_not_run_the_premise_check(
+    tmp_path: Path,
+) -> None:
+    assert (
+        _moved(tmp_path, "changes/x/plan.md", "changes/x/evidence/M1/v.md", "specs/s.md") is False
+    )
+
+
+def test_a_base_that_moved_code_or_another_changes_folder_still_does(tmp_path: Path) -> None:
+    assert _moved(tmp_path / "a", "changes/x/plan.md", "src/app.py") is True
+    assert _moved(tmp_path / "b", "changes/other/plan.md") is True

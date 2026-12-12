@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine.stepkit.adr import _BLOCK
-from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
+from factory_engine.stepkit.kit import Kit, Shell, inputs, milestone_of, result
 
 
 def status_eval(doc: dict[str, Any], allowed: tuple[str, ...], default: str) -> dict[str, Any]:
@@ -183,19 +183,31 @@ def sync_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     )
 
 
-def only_evidence(kit: Kit, pre: str, own: str, plan: str) -> bool:
-    """Every path a merge brought in (`pre`..HEAD, both sides of a rename, NUL-delimited so no
-    name is split) lies in the run's own folder `own` and is no requirement input: not its
-    delta.md, and plan.md only with the same json block. A failed diff, or a plan block that
-    cannot be read or parsed on either side, proves nothing: False."""
-    rc, out = kit.shell.run(["git", "diff", "--name-status", "-z", pre, "HEAD"], kit.cwd)
+def changed_paths(shell: Shell, cwd: Path, old: str, new: str) -> list[str] | None:
+    """Every path `old`..`new` changed (both sides of a rename, NUL-delimited so no name is
+    split), or None when the diff failed: a failed diff proves nothing."""
+    rc, out = shell.run(["git", "diff", "--name-status", "-z", old, new], cwd)
     if rc != 0:
-        return False
+        return None
     fields, paths = out.split("\0"), list[str]()
     while fields and fields[0]:  # `<status>\0<path>\0`, a rename or copy `R<n>\0<old>\0<new>\0`
         n = 2 if fields[0][:1] in "RC" else 1
         paths, fields = paths + fields[1 : 1 + n], fields[1 + n :]
-    if any(not p.startswith(own) or p == f"{own}delta.md" for p in paths):
+    return paths
+
+
+def only_inside(paths: list[str], *folders: str) -> bool:
+    """The one path rule behind `same-code` and the premise check's `baseMoved`: every path sits
+    inside one of the folders (prefixes ending in `/`)."""
+    return all(p.startswith(folders) for p in paths)
+
+
+def only_evidence(kit: Kit, pre: str, own: str, plan: str) -> bool:
+    """Every path a merge brought in (`pre`..HEAD) lies in the run's own folder `own` and is no
+    requirement input: not its delta.md, and plan.md only with the same json block. A failed
+    diff, or a plan block that cannot be read or parsed on either side, proves nothing: False."""
+    paths = changed_paths(kit.shell, kit.cwd, pre, "HEAD")
+    if paths is None or not only_inside(paths, own) or f"{own}delta.md" in paths:
         return False
 
     def block(rev: str) -> Any:

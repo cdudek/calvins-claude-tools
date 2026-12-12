@@ -29,6 +29,7 @@ from factory_engine.scrub import scrubbed
 from factory_engine.stepkit import standards
 from factory_engine.stepkit.kit import Shell
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
+from factory_engine.stepkit.simple import changed_paths, only_inside
 
 PARALLEL = 3  # builder visits at a time
 MAX_ROUNDS = 20
@@ -549,7 +550,13 @@ def base_moved(env: NativeEnv, ship: dict[str, Any], approved: str) -> bool:
     base, git, repo = str(ship.get("base") or "main"), env.shell.run, env.ctx.repo
     tip = git(["git", "rev-parse", "--verify", base], repo)
     fork = git(["git", "merge-base", base, approved or "HEAD"], repo)
-    return tip[0] == 0 and fork[0] == 0 and tip[1].strip() != fork[1].strip()
+    if not (tip[0] == 0 and fork[0] == 0 and tip[1].strip() != fork[1].strip()):
+        return False
+    # a base that only moved this run's own change folder and specs/ (the plan, evidence) gives the
+    # premise check nothing to re-read: the same path rule as the release `same-code` sync
+    slug = str(dict(env.plan.get("legacy") or {}).get("slug") or "")
+    paths = changed_paths(env.shell, repo, fork[1].strip(), tip[1].strip())
+    return not (slug and paths is not None and only_inside(paths, f"changes/{slug}/", "specs/"))
 
 
 def release_checkout(env: NativeEnv, call: StepCall, slug: str, last: str, ref: str) -> Path:
