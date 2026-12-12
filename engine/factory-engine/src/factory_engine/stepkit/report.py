@@ -98,29 +98,6 @@ def _same_rev(a: str, b: str) -> bool:
     return len(a) >= 7 and (b.startswith(a) or a.startswith(b))
 
 
-def to_legacy_markdown(report: dict[str, Any], expected: dict[str, Any]) -> str:
-    """The `verify --report` file the 1.x ledger reads, written from the checked rows."""
-    rev = str(expected["candidate"])
-    lines = []
-    rows = {r.get("id"): r for r in normalized(report["requirements"])}
-    for req in expected["requirements"]:
-        row = rows.get(req["id"])
-        if row is None:
-            continue
-        label = f" | {row['label']}" if row.get("result") == "FAIL" and row.get("label") else ""
-        lines.append(
-            f"{req['id']} | {row.get('expected', '-')} | {row.get('observed', '-')} | "
-            f"{row['result']} | {row.get('command', 'see the log')} {rev}{label}"
-        )
-        lines += [f"  - instance: {i}" for i in row.get("instances", [])]
-    digest = expected.get("holdoutDigest") or NO_DIGEST
-    scope = "Scope: narrowed\n" if report.get("narrow") else ""
-    return (
-        scope + "\n".join(lines) + f"\nTested revision: {rev}\nHoldout digest: {digest}\n"
-        f"VERDICT: {verdict_of(report, expected)}\n"
-    )
-
-
 def verdict_of(report: dict[str, Any], expected: dict[str, Any]) -> str:
     """Computed, never read from the report: PASS iff the report names the candidate and the
     holdout digest, every expected requirement and every scenario is PASS, no finding blocks."""

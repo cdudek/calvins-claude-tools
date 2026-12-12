@@ -1,16 +1,18 @@
 """The other reviewers' evals: ux-verifier, security-review, hardener, standards-review, run-scorer.
 
-Each agent returns one typed JSON result; the eval turns it into an outcome and records the
-station in the 1.x ledger (`review`, `hardener`, `score`), once per candidate SHA, so a resumed
-eval records nothing twice.
+Each agent returns one typed JSON result; the eval turns it into an outcome and appends the
+station's record to the ledger (`verify` for security, `hardener`, `score`), once per candidate
+SHA, so a resumed eval records nothing twice.
 """
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 from typing import Any
 
+from factory_engine import ledger
 from factory_engine.config import score_enabled
 from factory_engine.profiles import is_architecture_path
 from factory_engine.stepkit import rules
@@ -24,6 +26,12 @@ from factory_engine.stepkit.findings import (
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, write_evidence
 from factory_engine.stepkit.receipts import outcome as task_outcome
 from factory_engine.stepkit.verify import final_path, head_rev
+
+# the ids of references/scorers.md
+SCORERS = {
+    "redundant-test", "test-weakened", "owner-decides-park", "question-not-self-contained",
+    "factory-defect-as-owner-ask", "scope-creep", "gate-workaround", "rework-round",
+}  # fmt: skip
 
 
 def _slug(doc: dict[str, Any]) -> str:
@@ -83,9 +91,19 @@ def security_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         if r.get("t") == "verify" and r.get("req") == "security" and r.get("codeSha") == code
     ]
     if not seen or seen[-1].get("result") != verdict:  # a resumed eval records nothing twice
-        kit.legacy.run(
-            "review", verdict, "-" if verdict == "PASS" else rule, milestone=m["id"], cwd=kit.cwd
-        )
+        fails = 1 + sum(
+            1 for r in kit.legacy.records()
+            if r.get("t") == "verify" and r.get("req") == "security" and r.get("M") == m["id"]
+            and r.get("result") == "FAIL"
+        )  # fmt: skip
+        guards = json.dumps(m.get("guards", []), sort_keys=True)
+        kit.legacy.append(
+            {"t": "verify", "M": m["id"], "req": "security", "codeSha": code,
+             "inputHash": ledger.digest("security", m.get("rule", ""), guards), "digest": None,
+             "result": verdict, "rule": "-" if verdict == "PASS" else rule}
+        )  # fmt: skip
+        if verdict == "FAIL":  # builder-fix reads this as the security round's charge
+            kit.legacy.append({"t": "attempt", "kind": "security", "M": m["id"], "n": fails})
     return {
         "outcome": "passed" if verdict == "PASS" else "findings",
         "log": "\n".join(format_finding(f) for f in blocking)
@@ -120,12 +138,14 @@ def hardener_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     )
     if out.get("ran"):
         survivors = int(out.get("survivors", 0))
-        kit.legacy.run(
-            "hardener", "ran", "--survivors", str(survivors), milestone=m["id"], cwd=kit.cwd
-        )
+        why = str(out.get("why") or "").strip()[:300]
+        kit.legacy.append(
+            {"t": "hardener", "M": m["id"], "result": "ran", "round": rounds + 1,
+             "survivors": survivors, **({"why": why} if why else {})}
+        )  # fmt: skip
         return {"outcome": "survivors" if survivors and rounds == 0 else "clean"}
     why = str(out.get("why") or "the stack has no mutation tool")
-    kit.legacy.run("hardener", "skipped", "--why", why, milestone=m["id"], cwd=kit.cwd)
+    kit.legacy.append({"t": "hardener", "M": m["id"], "result": "skipped", "why": why[:300]})
     return {"outcome": "skipped", "log": f"skipped: {why}"}
 
 
@@ -245,13 +265,25 @@ def scorer_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if out.get("skipped"):
         return {"outcome": "skipped", "log": "the run-scorer is off"}
     m = milestone_of(doc)
+    scores = [s for s in out.get("scores") or [] if s.get("scorer")]
     lines = [
-        f"SCORE {s.get('scorer')} | {s.get('task') or '-'} | "
+        f"SCORE {s['scorer']} | {s.get('task') or '-'} | "
         f"{s.get('evidence', '')} | {s.get('where', '')}"
-        for s in out.get("scores") or []
-        if s.get("scorer")
+        for s in scores
     ] or ["SCORE none"]
     path = f"changes/{_slug(doc)}/evidence/{m['id']}/scores.md"
     _write(kit, path, "\n".join(lines) + "\n")
-    kit.legacy.run("score", "--report", path, milestone=m["id"], cwd=kit.cwd)
+    # best effort (references/scorers.md): an unknown scorer id is dropped, a milestone already
+    # scored is left alone, nothing here blocks or fails
+    hits = [
+        {"t": "score", "M": m["id"], "scorer": s["scorer"], "task": s.get("task") or None,
+         "evidence": str(s.get("evidence", ""))[:300], "where": str(s.get("where", ""))[:200]}
+        for s in scores if s["scorer"] in SCORERS
+    ]  # fmt: skip
+    if not scores:  # "scored, nothing to report" is itself a result
+        hits = [{"t": "score", "M": m["id"], "scorer": "none", "task": None, "evidence": "",
+                 "where": ""}]  # fmt: skip
+    if not any(r.get("t") == "score" and r.get("M") == m["id"] for r in kit.legacy.records()):
+        for h in hits:
+            kit.legacy.append(h)
     return {"outcome": "scored"}

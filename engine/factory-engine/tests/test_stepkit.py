@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from factory_engine import gate_run
 from factory_engine.legacy import LegacyResult
 from factory_engine.stepkit import (
     delta,
@@ -50,27 +51,36 @@ def accepted(ms: str, t: str) -> dict[str, Any]:
 # ---- gate-suites and gate-receipt (A1-1, A1-10) ----
 
 
-def test_suites_pending_records_a_job_with_a_deadline() -> None:
-    leg = FakeLegacy({"gate": LegacyResult(3, "GATE PENDING 1 suite run(s) still going")})
-    out = gate.suites_run(doc(), kit(leg))
+def test_suites_pending_records_a_job_with_a_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    pending = gate_run.GateResult(code=3, pending=True)
+    monkeypatch.setattr(gate_run.Gate, "from_doc", lambda d, k: _FakeGate())
+    monkeypatch.setattr(gate_run, "evaluate", lambda g: pending)
+    out = gate.suites_run(doc(), kit(FakeLegacy()))
     assert out["pending"]["deadline"] == 1000.0 + gate.JOB_WINDOW
     assert out["pending"]["id"].startswith("gate-M1-")
-    assert gate.suites_eval(doc(out["output"]), kit(leg)) == {"outcome": "pending"}
+    assert gate.suites_eval(doc(out["output"]), kit(FakeLegacy())) == {"outcome": "pending"}
 
 
-def test_suites_fail_names_the_part_and_security_alone_is_not_a_suite_failure() -> None:
-    bad = LegacyResult(
-        1, "GATE integrity OK\nGATE tests FAIL unit\nGATE security FAIL needs review"
-    )
-    out = gate.suites_run(doc(), kit(FakeLegacy({"gate": bad})))["output"]
-    assert out["failed"] == ["tests", "security"]
-    assert gate.suites_eval({"output": out}, kit(FakeLegacy()))["outcome"] == "failed"
-    only_sec = LegacyResult(1, "GATE integrity OK\nGATE security FAIL needs review")
-    m = {**M1, "risky": True}
-    out = gate.suites_run(doc(milestone=m), kit(FakeLegacy({"gate": only_sec})))["output"]
-    assert gate.suites_eval({"output": out}, kit(FakeLegacy()))["outcome"] == "passed"
-    plain = gate.suites_run(doc(), kit(FakeLegacy({"gate": only_sec})))["output"]
-    assert gate.suites_eval({"output": plain}, kit(FakeLegacy()))["outcome"] == "failed"
+class _FakeGate:
+    top = Path(".")
+
+    def code(self, wt: Path) -> str:
+        return "c0de"
+
+
+def test_suites_eval_routes_every_state_of_the_gate() -> None:
+    k = kit(FakeLegacy())
+
+    def route(**out: Any) -> str:
+        return str(gate.suites_eval({"output": {"code": 0, "failed": [], **out}}, k)["outcome"])
+
+    assert route() == "passed"
+    assert route(code=1, failed=["tests"]) == "failed"
+    assert route(code=1, failed=["integrity", "ruletest"]) == "failed"
+    assert route(code=1) == "failed"  # a failure that names no part is still a failure
+    assert route(code=3, pending=True) == "pending"
+    # an environment that stays broken is not a builder's to fix: it gets its own outcome
+    assert route(code=1, failed=["tests"], environment=True) == "environment"
 
 
 def plan_shell(adrs: list[str] | None = None) -> FakeShell:
@@ -79,18 +89,24 @@ def plan_shell(adrs: list[str] | None = None) -> FakeShell:
     return FakeShell({"git -C": (0, block)})
 
 
-def test_receipt_needs_suites_and_security_on_the_candidate_sha() -> None:
+def test_receipt_needs_suites_and_security_on_the_candidate_sha(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[str] = []
+    monkeypatch.setattr(gate_run.Gate, "from_doc", lambda d, k: _FakeGate())
+    monkeypatch.setattr(gate_run, "evaluate", lambda g: gate_run.GateResult())
+    monkeypatch.setattr(gate_run, "record_gate", lambda g: asked.append("gate") or {})
     risky = {**M1, "risky": True}
     suites = {"sha": "c0de", "code": 0, "pending": False}
     sec = {"t": "verify", "req": "security", "codeSha": "c0de", "result": "PASS"}
     leg = FakeLegacy(recs=[sec])
     k = kit(leg, plan_shell())
     out = gate.receipt_run(doc(milestone=risky, suites=suites), k)["output"]
-    assert out["code"] == 0 and leg.cmds() == ["gate"]
+    assert out["code"] == 0 and asked == ["gate"]  # the receipt is appended once, by the gate
     assert gate.receipt_eval({"output": out}, k) == {"outcome": "passed"}
     stale = FakeLegacy(recs=[{**sec, "codeSha": "old"}])
     out = gate.receipt_run(doc(milestone=risky, suites=suites), kit(stale, plan_shell()))["output"]
-    assert "no security PASS" in out["problems"][0] and stale.cmds() == []  # never asked the gate
+    assert "no security PASS" in out["problems"][0] and asked == ["gate"]  # never asked again
     assert gate.receipt_eval({"output": out}, k)["outcome"] == "failed"
     other = gate.receipt_run(doc(suites={**suites, "sha": "zzz"}), kit(FakeLegacy(), plan_shell()))[
         "output"
@@ -160,7 +176,6 @@ def test_a_model_made_verdict_never_decides_the_verifier() -> None:
     rep = {**good_report(exp), "verdict": "PASS"}
     rep["requirements"][0].update(result="FAIL")
     assert report.verdict_of(rep, exp) == "FAIL"
-    assert "VERDICT: FAIL" in report.to_legacy_markdown(rep, exp)
     rep = {**good_report(exp), "verdict": "PASS", "scenarios": [{"id": "s1", "result": "FAIL"}]}
     chk = report.check(rep, exp)
     assert report.outcome_of(chk.rows, chk.scenarios, chk.findings) == "bug"
@@ -321,13 +336,14 @@ def test_a_duplicate_row_with_a_fail_is_one_fail_row_everywhere(fail_first: bool
     rep["requirements"].insert(0 if fail_first else 1, fail)
     assert report.check(rep, exp).rows["req-1"]["result"] == "FAIL"
     assert report.verdict_of(rep, exp) == "FAIL"
-    md = report.to_legacy_markdown(rep, exp)
-    assert [ln.split(" | ")[3] for ln in md.splitlines() if ln.startswith("req-1 |")] == ["FAIL"]
+    assert [r["result"] for r in report.normalized(rep["requirements"])] == ["FAIL", "PASS"]
 
 
-def _proved_req2(tmp: Path, rows: list[dict[str, Any]]) -> tuple[dict[str, Any], str]:
+def _proved_req2(
+    tmp: Path, rows: list[dict[str, Any]]
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """evaluate with a passing check that proves req-2 and the model's req-2 rows `rows`:
-    (the step's result, the evidence file it wrote, "" if none)."""
+    (the step's result, the ledger records it appended)."""
     from factory_engine.stepkit.kit import RealShell
 
     root, head = _check_repo(
@@ -339,10 +355,9 @@ def _proved_req2(tmp: Path, rows: list[dict[str, Any]]) -> tuple[dict[str, Any],
     rep["requirements"] = [{**rep["requirements"][0], "candidate": head}]
     rep["requirements"] += [{"id": "req-2", "inputHash": exp["requirements"][1]["inputHash"],
                              "candidate": head, **r} for r in rows]  # fmt: skip
-    k = Kit(legacy=FakeLegacy(code="c0de"), cwd=root, shell=RealShell())
-    out = verify.evaluate(doc(rep, expected=exp), k)
-    md = root / "changes/x/evidence/M1/verify-c0de.md"
-    return out, md.read_text() if md.is_file() else ""  # none for a refused report
+    leg = FakeLegacy(code="c0de")
+    out = verify.evaluate(doc(rep, expected=exp), Kit(legacy=leg, cwd=root, shell=RealShell()))
+    return out, leg.recs  # nothing for a refused report
 
 
 @pytest.mark.parametrize("fail_first", [True, False])
@@ -350,10 +365,10 @@ def test_a_check_pass_and_a_duplicate_fail_row_route_and_render_the_same(
     tmp_path: Path, fail_first: bool
 ) -> None:  # the reviewer's case: FAIL then PASS rendered FAIL but computed PASS
     rows = [{"result": "FAIL", "observed": "the CI runs on push"}, {"result": "PASS"}]
-    out, md = _proved_req2(tmp_path, rows if fail_first else rows[::-1])
+    out, recs = _proved_req2(tmp_path, rows if fail_first else rows[::-1])
     assert out["outcome"] == "bug", out
-    assert [ln.split(" | ")[3] for ln in md.splitlines() if ln.startswith("req-2 |")] == ["FAIL"]
-    assert "VERDICT: FAIL" in md
+    assert [r["result"] for r in recs if r.get("req") == "req-2"] == ["FAIL"]
+    assert [r["kind"] for r in recs if r["t"] == "attempt"] == ["gap"]  # builder-fix's charge
 
 
 @pytest.mark.parametrize("fail_first", [True, False])
@@ -385,10 +400,10 @@ def test_the_verifier_schema_refuses_an_unknown_result(step: str) -> None:
 
 
 def test_a_fail_a_passing_check_contradicts_is_a_bug_even_labelled_gap(tmp_path: Path) -> None:
-    out, md = _proved_req2(tmp_path, [{"result": "FAIL", "label": "gap", "observed": "x"}])
+    out, recs = _proved_req2(tmp_path, [{"result": "FAIL", "label": "gap", "observed": "x"}])
     assert out["outcome"] == "bug", out
-    row = next(ln for ln in md.splitlines() if ln.startswith("req-2 |"))
-    assert "| FAIL |" in row and not row.endswith("| gap"), row  # 1.x counts no gap round
+    row = next(r for r in recs if r.get("req") == "req-2")
+    assert row["result"] == "FAIL" and row["label"] is None, row  # a bug, not a gap round
     from factory_engine.stepkit import checks
 
     other = [{"id": "req-1", "result": "FAIL", "label": "gap"}]  # no check proves req-1
@@ -459,8 +474,11 @@ def test_a_command_not_found_check_is_the_environment_not_a_bug(tmp_path: Path) 
     rep = {**good_report(exp), "testedRevision": head}
     for r in rep["requirements"]:
         r["candidate"] = head
-    k = Kit(legacy=FakeLegacy(), cwd=root, shell=RealShell())
-    assert verify.evaluate(doc(rep, expected=exp), k)["outcome"] == "unverified"
+    leg = FakeLegacy()
+    k = Kit(legacy=leg, cwd=root, shell=RealShell())
+    out = verify.evaluate(doc(rep, expected=exp), k)
+    assert out["outcome"] == "unverified" and out["retry"] is False  # defect 58: not fix-bug
+    assert leg.recs == []  # and no gap round is charged for a failure no builder can fix
 
 
 def test_a_failing_project_check_fails_the_step_in_code(tmp_path: Path) -> None:
@@ -477,17 +495,54 @@ def test_a_failing_project_check_fails_the_step_in_code(tmp_path: Path) -> None:
     assert out["outcome"] == "bug" and "CHEAP FAIL" in out["log"]
 
 
-def test_verifier_eval_records_the_evidence_in_the_1x_ledger(tmp_path: Path) -> None:
+def test_verifier_eval_records_the_evidence_in_the_ledger(tmp_path: Path) -> None:
     exp = request()
     leg = FakeLegacy(code="c0de")
     k = kit(leg, tmp=tmp_path)
     ok = verify.evaluate(doc(good_report(exp), expected=exp), k)
-    assert ok["outcome"] == "passed"
-    cmd, args, ms, _ = leg.calls[-1]
-    assert cmd == "verify" and args[0] == "--report" and ms == "M1"
-    text = (tmp_path / args[1]).read_text()
-    assert f"Tested revision: {SHA}" in text and "Holdout digest: d1" in text
-    assert "req-1 |" in text and "VERDICT: PASS" in text
+    assert ok["outcome"] == "passed" and leg.calls == []  # no 1.x command: the engine writes it
+    rows = {r["req"]: r for r in leg.recs}
+    assert set(rows) == {"req-1", "req-2", "*report*"}
+    assert rows["req-1"] | {"n": 0} == {
+        "t": "verify", "M": "M1", "req": "req-1", "codeSha": "c0de", "digest": "d1",
+        "inputHash": exp["requirements"][0]["inputHash"], "result": "PASS", "label": None,
+        "revision": SHA, "n": 0,
+    }  # fmt: skip
+    assert rows["*report*"]["result"] == "PASS" and not [r for r in leg.recs if r["t"] == "attempt"]
+    assert "```json" in (tmp_path / "changes/x/evidence/M1/verify-c0de.md").read_text()
+
+
+def test_a_failing_report_charges_one_gap_attempt_and_a_wide_fail_has_its_own_row(
+    tmp_path: Path,
+) -> None:
+    exp = request()
+    rep = good_report(exp)
+    rep["requirements"][0].update(result="FAIL", label="gap", instances=["a", "b"])
+    leg = FakeLegacy(code="c0de")
+    out = verify.evaluate(doc(rep, expected=exp), kit(leg, tmp=tmp_path))
+    assert out["outcome"] == "gap" and "gap round 1" in out["log"]
+    first = next(r for r in leg.recs if r.get("req") == "req-1")
+    assert (
+        first["result"] == "FAIL" and first["label"] == "gap" and first["instances"] == ["a", "b"]
+    )
+    assert [r for r in leg.recs if r["t"] == "attempt"][0]["kind"] == "gap"
+    assert next(r for r in leg.recs if r.get("req") == "*report*")["result"] == "PASS"
+    wide = {**good_report(exp), "scenarios": [{"id": "s1", "result": "FAIL"}]}
+    leg = FakeLegacy(code="c0de", recs=[{"t": "attempt", "kind": "gap", "M": "M1", "n": 1}])
+    verify.evaluate(doc(wide, expected=exp), kit(leg, tmp=tmp_path))
+    assert next(r for r in leg.recs if r.get("req") == "*report*")["result"] == "FAIL"
+    assert [r["n"] for r in leg.recs if r["t"] == "attempt"] == [1, 2]  # the second round
+
+
+def test_an_all_unverified_report_records_no_row_and_charges_nothing(tmp_path: Path) -> None:
+    exp = request()
+    rep = good_report(exp)
+    for r in rep["requirements"]:
+        r.update(result="UNVERIFIED")
+    leg = FakeLegacy(code="c0de")
+    out = verify.evaluate(doc(rep, expected=exp), kit(leg, tmp=tmp_path))
+    assert out["outcome"] == "unproven"  # nothing was exercised: no row, and not a gap to fix
+    assert [r.get("req") for r in leg.recs] == ["*report*"] and leg.recs[0]["result"] == "FAIL"
 
 
 def test_an_unverified_requirement_is_unproven_and_names_the_row(tmp_path: Path) -> None:
@@ -499,7 +554,7 @@ def test_an_unverified_requirement_is_unproven_and_names_the_row(tmp_path: Path)
     first = out["log"].splitlines()[0]
     assert out["outcome"] == "unproven"
     assert first == f"final verify: req-2 UNVERIFIED at {SHA[:12]}: no live run"
-    assert leg.calls[-1][0] == "verify"  # the ledger still records the report and its items
+    assert any(r.get("req") == "*report*" for r in leg.recs)  # the ledger still has the report
     rep = good_report(exp)  # every requirement passes, only a holdout scenario is unverified
     rep["scenarios"] = [{"id": "s1", "result": "UNVERIFIED"}]
     out = verify.evaluate(doc(rep, expected=exp), kit(FakeLegacy(code="c0de"), tmp=tmp_path))
@@ -513,13 +568,6 @@ def test_verifier_eval_retries_a_bad_report_and_records_nothing(tmp_path: Path) 
     leg = FakeLegacy()
     res = verify.evaluate(doc(rep, expected=exp), kit(leg, tmp=tmp_path))
     assert res["outcome"] == "unverified" and res["retry"] is True and leg.calls == []
-
-
-def test_verifier_eval_rejects_a_pass_the_ledger_refuses(tmp_path: Path) -> None:
-    exp = request()
-    leg = FakeLegacy({"verify": LegacyResult(1, "VERIFY FAIL digest")})
-    res = verify.evaluate(doc(good_report(exp), expected=exp), kit(leg, tmp=tmp_path))
-    assert res["outcome"] == "unverified"
 
 
 # ---- mandatory receipts (A1-8): integrate and release-pr refuse on their own ----
@@ -745,7 +793,9 @@ def test_ux_security_hardener_standards_and_scorer_evals(tmp_path: Path) -> None
     both = {"sha": SHA, "reviews": clean}
     leg = FakeLegacy()
     assert review.security_eval(doc(both), kit(leg))["outcome"] == "passed"
-    assert leg.calls[0][:2] == ("review", ("PASS", "-"))
+    sec = leg.recs[0]
+    assert (sec["t"], sec["req"], sec["result"], sec["rule"]) == ("verify", "security", "PASS", "-")
+    assert sec["codeSha"] == "c0de" and sec["M"] == "M1" and sec["digest"] is None
     split = {**both, "reviews": [clean[0], {**clean[1], "sha": "other"}]}
     res = review.security_eval(doc(split), kit(FakeLegacy()))
     assert res["outcome"] == "findings" and res["retry"] is True  # not the same SHA: ask again
@@ -754,7 +804,9 @@ def test_ux_security_hardener_standards_and_scorer_evals(tmp_path: Path) -> None
     leg = FakeLegacy()
     res = review.security_eval(doc(fail), kit(leg))
     assert res["outcome"] == "findings" and "blocker a.py:3 xss" in res["log"]
-    assert leg.calls[0][1] == ("FAIL", "xss")
+    assert (leg.recs[0]["result"], leg.recs[0]["rule"]) == ("FAIL", "xss")
+    assert leg.recs[1] | {"n": 0} == {"t": "attempt", "kind": "security", "M": "M1", "n": 0}
+    assert leg.recs[1]["n"] == 1  # the first FAIL round; builder-fix reads it as the charge
     minor = {"severity": "minor", "file": "a.py", "message": "hardening"}
     soft = {**both, "reviews": [clean[0], {**clean[1], "findings": [minor]}]}
     assert review.security_eval(doc(soft), kit(FakeLegacy()))["outcome"] == "passed"
@@ -762,14 +814,18 @@ def test_ux_security_hardener_standards_and_scorer_evals(tmp_path: Path) -> None
     claim = {**both, "reviews": [clean[0], {"reviewer": "b", "sha": SHA, "verdict": "PASS"}]}
     leg = FakeLegacy()
     assert review.security_eval(doc(claim), kit(leg))["outcome"] == "findings"
-    assert leg.calls[0][1] == ("FAIL", "review-incomplete")
+    assert leg.recs[0]["rule"] == "review-incomplete"
 
     leg = FakeLegacy()
     assert (
         review.hardener_eval(doc({"ran": True, "survivors": 3}), kit(leg))["outcome"] == "survivors"
     )
+    assert leg.recs[0] | {"n": 0} == {
+        "t": "hardener", "M": "M1", "result": "ran", "round": 1, "survivors": 3, "n": 0,
+    }  # fmt: skip
     leg = FakeLegacy(recs=[{"t": "hardener", "M": "M1", "result": "ran"}])
     assert review.hardener_eval(doc({"ran": True, "survivors": 3}), kit(leg))["outcome"] == "clean"
+    assert leg.recs[-1]["round"] == 2  # a later round's survivors are recorded, never blocking
     skipped = review.hardener_eval(doc({"ran": False, "why": "no tool"}), kit(FakeLegacy()))
     assert skipped["outcome"] == "skipped"
 
@@ -795,7 +851,14 @@ def test_ux_security_hardener_standards_and_scorer_evals(tmp_path: Path) -> None
     hit = {"scores": [{"scorer": "scope-creep", "evidence": "e", "where": "w"}]}
     assert review.scorer_eval(doc(hit), kit(leg, tmp=tmp_path))["outcome"] == "scored"
     assert "SCORE scope-creep" in (tmp_path / "changes/x/evidence/M1/scores.md").read_text()
-    assert leg.cmds() == ["score"]
+    assert [(r["t"], r["scorer"], r["M"]) for r in leg.recs] == [("score", "scope-creep", "M1")]
+    review.scorer_eval(doc(hit), kit(leg, tmp=tmp_path))  # a milestone is scored once
+    assert len(leg.recs) == 1
+    none = FakeLegacy()
+    review.scorer_eval(doc({"scores": [{"scorer": "invented"}]}), kit(none, tmp=tmp_path))
+    assert none.recs == []  # an unknown scorer id is dropped, nothing blocks
+    review.scorer_eval(doc({"scores": []}), kit(none, tmp=tmp_path))
+    assert none.recs[0]["scorer"] == "none"
 
 
 # ---- delta-apply (A1-6), on a real throwaway repo and the native spec patch ----
