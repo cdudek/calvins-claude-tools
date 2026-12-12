@@ -39,14 +39,19 @@ def test_the_default_is_lean_and_full_is_a_switch(tmp_path: Path) -> None:
 # ---- the milestone: an agent verifier on a high tier only ----
 
 
-def test_only_a_high_tier_gets_the_milestone_verifier_and_a_risky_one_is_high() -> None:
-    def runs(**sig: Any) -> bool:
-        return bool(risk.decide(risk.Signals(**sig), DEFAULT_RISK)["run"]["verify"])
+def test_no_tier_gets_the_milestone_verifier_by_default_and_a_repo_can_keep_it() -> None:
+    """Owner, 2026-12-12: the builder proves each change and the release verifies the PR head
+    once; the milestone's own agent verifier ran 3 times in r28 for nothing the final one missed."""
 
-    assert not runs(lines=3, files=1)  # low
-    assert not runs(lines=150, files=2)  # normal
-    assert runs(lines=900, files=2)  # high
-    assert runs(risky=True) and runs(guards=True)
+    def runs(rules: dict[str, Any], **sig: Any) -> bool:
+        return bool(risk.decide(risk.Signals(**sig), rules)["run"]["verify"])
+
+    for sig in ({"lines": 3, "files": 1}, {"lines": 150, "files": 2}, {"lines": 900, "files": 2},
+                {"risky": True}, {"guards": True}):  # fmt: skip
+        assert not runs(DEFAULT_RISK, **sig), sig
+    kept = {**DEFAULT_RISK, "stations": {**DEFAULT_RISK["stations"],
+            "high": {**DEFAULT_RISK["stations"]["high"], "verify": "on"}}}  # fmt: skip
+    assert runs(kept, risky=True) and not runs(kept, lines=3, files=1)
 
 
 def test_lean_prepare_skips_the_agent_on_low_and_keeps_it_on_high_and_under_full(

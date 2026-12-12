@@ -124,9 +124,9 @@ def test_the_default_stations_per_tier() -> None:
     # normal: as today. Security stays with the flow's risky predicate, the reviews run
     assert normal == {"security": False, "standards": True, "architecture-check": True,
                       "harden": True, "score": True, "verify": False}  # fmt: skip
-    # lean cadence: only a high tier gets the milestone's own agent verifier
+    # lean cadence: no tier gets the milestone's own agent verifier (the release verifies once)
     assert high == {"security": True, "standards": True, "architecture-check": True,
-                    "harden": True, "score": True, "verify": True}  # fmt: skip
+                    "harden": True, "score": True, "verify": False}  # fmt: skip
 
 
 def test_decide_names_the_tier_and_why_each_skipped_station_skipped() -> None:
@@ -135,7 +135,7 @@ def test_decide_names_the_tier_and_why_each_skipped_station_skipped() -> None:
     assert set(out["skips"]) == {"security", "standards", "architecture-check", "harden", "score",
                                  "verify"}  # fmt: skip
     assert all(v.startswith("tier low: ") for v in out["skips"].values())
-    assert risk.decide(risk.Signals(risky=True), RULES)["skips"] == {}
+    assert set(risk.decide(risk.Signals(risky=True), RULES)["skips"]) == {"verify"}
 
 
 # ---- overrides in factory.yaml ----

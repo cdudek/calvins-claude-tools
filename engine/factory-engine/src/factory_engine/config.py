@@ -172,11 +172,13 @@ DEFAULT_RISK: dict[str, Any] = {
         ]},  # fmt: skip
     },
     "stations": {
-        # `verify`: the milestone's agent verifier, which the lean cadence runs on a high tier only
+        # `verify`: the milestone's agent verifier, off under lean on every tier (owner 2026-12-12):
+        # the builder proves each change live and the release's final verify checks the PR head
+        # once; a repo sets `risk.stations.high.verify: on` to keep it for its high tier
         "low": {"security": "off", "standards": "off", "architecture-check": "off",
                 "harden": "off", "score": "off", "verify": "off"},
         "normal": {"security": "default", "verify": "off"},  # security runs when risky
-        "high": {"security": "on", "standards": "on", "architecture-check": "on", "verify": "on"},
+        "high": {"security": "on", "standards": "on", "architecture-check": "on", "verify": "off"},
     },
 }  # fmt: skip
 
