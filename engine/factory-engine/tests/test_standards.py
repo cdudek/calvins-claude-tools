@@ -32,14 +32,15 @@ def repo(tmp: Path) -> Path:
     return tmp
 
 
-def test_the_manifest_is_agent_files_one_hop_of_links_and_the_adrs(tmp_path: Path) -> None:
+def test_the_manifest_is_agent_files_linked_files_and_the_adrs(tmp_path: Path) -> None:
     root = repo(tmp_path)
     assert standards.manifest(root, []) == [
-        "AGENTS.md", "CLAUDE.md", "docs/adr/0001-x.md", "docs/rules.md", "docs/stack.md",
+        "AGENTS.md", "CLAUDE.md", "docs/adr/0001-x.md", "docs/deep.md", "docs/rules.md",
+        "docs/stack.md",
     ]  # fmt: skip
     assert standards.manifest(root, ["pkg/src/a.py"]) == [
-        "AGENTS.md", "CLAUDE.md", "docs/adr/0001-x.md", "docs/rules.md", "docs/stack.md",
-        "pkg/AGENTS.md", "pkg/local.md",
+        "AGENTS.md", "CLAUDE.md", "docs/adr/0001-x.md", "docs/deep.md", "docs/rules.md",
+        "docs/stack.md", "pkg/AGENTS.md", "pkg/local.md",
     ]  # fmt: skip  # a changed folder adds its own agent file and what that links, not `other/`
     assert standards.manifest(tmp_path / "empty", []) == []
 
@@ -89,3 +90,37 @@ def test_the_agent_files_join_the_architecture_scope() -> None:
     assert "Edit(//r/.worktrees/t1/AGENTS.md)" in allow
     assert "Write(//r/.worktrees/t1/**/CLAUDE.md)" in allow
     assert M1  # the shared milestone fixture stays importable
+
+
+def test_the_manifest_follows_backticks_imports_bare_pointers_and_two_hops(tmp_path: Path) -> None:
+    files = {
+        "AGENTS.md": "Read `docs/blueprint/core/BLUEPRINT.md` first.\n",
+        "CLAUDE.md": "AGENTS.md\n",  # a bare pointer file
+        "docs/blueprint/core/BLUEPRINT.md": "Rules: see [stack](references/stack.md).\n",
+        "docs/blueprint/core/references/stack.md": "# stack\n",
+        "pkg/AGENTS.md": "@docs/imported.md\n",
+        "docs/imported.md": "# imported\n",
+    }
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    got = standards.manifest(tmp_path, ["pkg/x.py"])
+    assert "docs/blueprint/core/references/stack.md" in got  # AGENTS -> BLUEPRINT -> stack
+    assert {"AGENTS.md", "CLAUDE.md", "pkg/AGENTS.md", "docs/imported.md"} <= set(got)
+
+
+def test_the_manifest_caps_depth_and_size_and_says_what_it_dropped(tmp_path: Path) -> None:
+    (tmp_path / "AGENTS.md").write_text("`d1.md`\n")
+    for n in range(1, 6):  # a chain deeper than the cap
+        (tmp_path / f"d{n}.md").write_text(f"`d{n + 1}.md`\n")
+    assert [p for p in standards.manifest(tmp_path, []) if p.startswith("d")] == [
+        "d1.md", "d2.md", "d3.md"
+    ]  # fmt: skip
+    wide = tmp_path / "wide"
+    wide.mkdir()
+    (wide / "AGENTS.md").write_text("".join(f"`m{n}.md`\n" for n in range(100)))
+    for n in range(100):
+        (wide / f"m{n}.md").write_text("x\n")
+    notes: list[str] = []
+    assert len(standards.manifest(wide, [], notes)) == standards.MAX_FILES
+    assert notes == ["standards manifest capped at 80 files: 21 dropped"]
