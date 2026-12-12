@@ -1,9 +1,10 @@
 """`factory go <change-folder>` (the GO gate) and `factory init` (D1, D6, D11, A1-8).
 
 GO takes an approved, committed plan from the interactive phase to the headless one: the plan
-checks must pass, the merged flows must validate, their digests are frozen into the run record,
-and the tracker gets one issue for the change plus one child per milestone. It never starts the
-run; it prints the command the owner runs. A rerun reads the run record and creates nothing.
+checks must pass, the merged flows must validate, their digests are frozen into the run
+record, and the tracker gets one issue for the change plus one child per milestone. It never
+starts the run; it prints the command the owner runs. A rerun reads the run record and
+creates nothing.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine.loader import load_merged, resolve_flow_path
+from factory_engine.plancheck import check_plan
 from factory_engine.record import READY, RunRecord
 from factory_engine.schema import SchemaError, StepDef, flow_digest, stepdef_digest
 from factory_engine.stepkit.native import deps_of
@@ -144,26 +146,33 @@ def _child_body(m: Mapping[str, Any], plan_rel: str, sha: str) -> str:
     return f"{_milestone_line(m)}\n\nPlan `{plan_rel}`, approved at `{sha}`.\n"
 
 
-def _check_plan(repo: Path, scripts: Path, plan_rel: str, sha: str) -> None:
-    script = scripts / "check-plan.py"
-    if not script.is_file():
-        raise GoError(
-            f"no check-plan.py in {scripts}: pass --scripts <the plugin's skills/run/scripts>"
-        )
-    p = subprocess.run(
-        [sys.executable, str(script), plan_rel, "--all", "--approved", sha],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-    )
-    if p.returncode != 0:
-        raise GoError("check-plan failed:\n" + (p.stdout + p.stderr).strip())
-    if next_line := next((ln for ln in p.stdout.splitlines() if ln.startswith("PLAN-NEXT")), None):
+def _check_plan(repo: Path, plan_rel: str, sha: str, out: Callable[[str], None]) -> None:
+    res = check_plan(repo, plan_rel, sha)
+    if res.errors:
+        raise GoError("plan check failed:\n" + "\n".join(f"PLAN FAIL {e}" for e in res.errors))
+    for note in res.notes:
+        out(f"PLAN NOTE {note}")
+    if res.next_line:
         # 2.0 has no per-milestone re-approval yet: a milestone without tasks would only park
         raise GoError(
-            f"{next_line}\nGO needs every milestone detailed with tasks: plan the rest, or cut the "
-            "plan to the milestones that are ready, and approve again"
+            f"{res.next_line}\nGO needs every milestone detailed with tasks: plan the rest, or "
+            "cut the plan to the milestones that are ready, and approve again"
         )
+
+
+# P3-P5 still call the 1.x scripts (`Legacy.run`); P6 deletes this lookup with them. Not an option:
+# an engine checkout finds them in its own tree, a repo with the plugin's hook copy in `.factory/`.
+# shortcut: FACTORY_LEGACY_SCRIPTS is the one internal override (tests, pinned eval scripts).
+def legacy_scripts(repo: Path) -> Path:
+    candidates = [
+        os.environ.get("FACTORY_LEGACY_SCRIPTS"),
+        str(repo / ".factory"),
+        str(Path(__file__).resolve().parents[4] / "plugins/factory/skills/run/scripts"),
+    ]
+    for c in candidates:
+        if c and (Path(c) / "task-step.py").is_file():
+            return Path(c).resolve()
+    raise GoError("the 1.x scripts are not found: .factory/task-step.py is missing in this repo")
 
 
 def flow_paths(repo: Path) -> list[Path]:
@@ -202,14 +211,13 @@ def go(
     repo: Path,
     folder: str,
     *,
-    scripts: Path,
     tracker: Tracker,
     defs: dict[str, StepDef],
     approved: str | None = None,
     out: Callable[[str], None] = print,
 ) -> int:
     try:
-        return _go(repo, folder, scripts, tracker, defs, approved, out)
+        return _go(repo, folder, tracker, defs, approved, out)
     except (GoError, SchemaError, TrackerError) as e:
         print(f"factory go: {e}", file=sys.stderr)
         return 1
@@ -218,7 +226,6 @@ def go(
 def _go(
     repo: Path,
     folder: str,
-    scripts: Path,
     tracker: Tracker,
     defs: dict[str, StepDef],
     approved: str | None,
@@ -257,7 +264,8 @@ def _go(
             f"no ARCHITECTURE.md at the root or in docs/ in commit {sha[:12]}: run /factory:plan "
             "to draft it from design.md, commit it with the plan, approve, then run GO again"
         )
-    _check_plan(repo, scripts, plan_rel, sha)
+    _check_plan(repo, plan_rel, sha, out)
+    scripts = legacy_scripts(repo)
     flow_paths = _validate_flows(repo, defs)
     block = read_block((repo / plan_rel).read_text())
     plan = engine_plan(
@@ -372,10 +380,6 @@ def add_parsers(sub: Any) -> None:
     )
     g.add_argument("folder", help="the change folder holding the committed, approved plan.md")
     g.add_argument("--repo", default=".")
-    g.add_argument(
-        "--scripts",
-        help="the plugin's skills/run/scripts (default: $FACTORY_SCRIPTS, then .factory/)",
-    )
     g.add_argument("--approved", help="the approval commit (default: HEAD)")
     i = sub.add_parser("init", help="write .factory/factory.yaml and check what it needs")
     i.add_argument("--repo", default=".")
@@ -386,16 +390,6 @@ def dispatch(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
     repo = Path(args.repo).resolve()
     if args.cmd == "init":
         return init(repo, args.tracker)
-    raw = args.scripts or os.environ.get("FACTORY_SCRIPTS")
-    if not raw and (repo / ".factory" / "check-plan.py").is_file():
-        raw = ".factory"  # the plugin's hook keeps the 1.x scripts there
-    if not raw:
-        print(
-            "factory go: pass --scripts <the plugin's skills/run/scripts> "
-            "or export FACTORY_SCRIPTS",
-            file=sys.stderr,
-        )
-        return 2
     cfg = load_tracker_config(repo)
     if cfg.type == "linear" and cfg.team in (None, _PLACEHOLDER_TEAM):
         print(f"factory go: {_TEAM_FIX} (`factory init` writes the file)", file=sys.stderr)
@@ -413,7 +407,6 @@ def dispatch(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
     return go(
         repo,
         args.folder,
-        scripts=(repo / raw).resolve(),
         tracker=tracker,
         defs=defs,
         approved=args.approved,

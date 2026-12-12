@@ -180,7 +180,9 @@ def _task_visit(
     if refused:
         brief["refused"] = refused
     brief["standards"] = {
-        "read": list(task.get("standards") or []),
+        "read": task["standards"]
+        if isinstance(task.get("standards"), list)
+        else [],  # or "none: why"
         "manifest": standards.manifest(wt, list(task.get("files") or [])),
     }
     env.agent.run(_agent_call(call, "build-tasks/prompt.md", brief, "builder", wt))

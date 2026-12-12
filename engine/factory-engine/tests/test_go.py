@@ -16,7 +16,6 @@ from factory_engine.loader import SHIPPED, load_stepdefs
 from factory_engine.store import GitRefStore
 from factory_engine.trackers import FakeTracker, create_tracker, load_tracker_config
 
-SCRIPTS = Path(__file__).resolve().parents[3] / "plugins" / "factory" / "skills" / "run" / "scripts"
 SLUG = "2026-12-11-search"
 SECTIONS = (
     "Modules and boundaries",
@@ -94,9 +93,7 @@ def defs():  # type: ignore[no-untyped-def]
 
 def run_go(repo: Path, tracker: FakeTracker, defs, **kw):  # type: ignore[no-untyped-def]
     lines: list[str] = []
-    code = cli_go.go(
-        repo, f"changes/{SLUG}", scripts=SCRIPTS, tracker=tracker, defs=defs, out=lines.append, **kw
-    )
+    code = cli_go.go(repo, f"changes/{SLUG}", tracker=tracker, defs=defs, out=lines.append, **kw)
     return code, lines
 
 
@@ -145,7 +142,7 @@ def test_a_half_written_go_is_completed_not_duplicated(repo: Path, defs) -> None
     assert code == 0 and t.children("1") == ["2", "3"] and t.blockers("3") == ["2"]
 
 
-def test_a_failing_check_plan_blocks_before_anything_is_written(
+def test_a_failing_plan_check_blocks_before_anything_is_written(
     repo: Path,
     defs,  # type: ignore[no-untyped-def]
     capsys: pytest.CaptureFixture[str],
@@ -154,8 +151,38 @@ def test_a_failing_check_plan_blocks_before_anything_is_written(
     git(repo, "commit", "-qam", "break the delta")
     t = FakeTracker()
     code, _ = run_go(repo, t, defs)
-    assert code == 1 and "check-plan failed" in capsys.readouterr().err
+    assert code == 1 and "plan check failed" in capsys.readouterr().err
     assert not t._rows and GitRefStore(repo, SLUG).load() is None  # type: ignore[attr-defined]
+
+
+def test_a_code_task_without_standards_blocks_go_in_a_repo_with_agent_files(
+    repo: Path,
+    defs,  # type: ignore[no-untyped-def]
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (repo / "AGENTS.md").write_text("# rules\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "agent rules")
+    t = FakeTracker()
+    code, _ = run_go(repo, t, defs)
+    err = capsys.readouterr().err
+    assert code == 1 and "M1/T1 owns code files but names no `standards`" in err
+    assert not t._rows and GitRefStore(repo, SLUG).load() is None  # type: ignore[attr-defined]
+
+
+def test_go_records_where_the_1x_scripts_are_for_the_steps_that_still_call_them(
+    repo: Path,
+    defs,  # type: ignore[no-untyped-def]
+) -> None:
+    run_go(repo, FakeTracker(), defs)
+    rec = GitRefStore(repo, SLUG).load()
+    assert rec is not None and (Path(rec.plan["legacy"]["scripts"]) / "task-step.py").is_file()
+
+
+def test_the_scripts_option_is_gone(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as e:
+        main(["go", f"changes/{SLUG}", "--repo", str(repo), "--scripts", "x"])
+    assert e.value.code == 2 and "--scripts" in capsys.readouterr().err
 
 
 def test_an_uncommitted_plan_blocks(repo: Path, defs, capsys: pytest.CaptureFixture[str]) -> None:  # type: ignore[no-untyped-def]
@@ -181,7 +208,7 @@ def test_a_linear_config_without_its_key_stops_with_the_fix(
     (repo / ".factory" / "factory.yaml").write_text(
         cli_go.init_text("linear").replace("team: TEAM", "team: ENG")
     )
-    rc = main(["go", f"changes/{SLUG}", "--repo", str(repo), "--scripts", str(SCRIPTS)])
+    rc = main(["go", f"changes/{SLUG}", "--repo", str(repo)])
     err = capsys.readouterr().err
     assert rc == 2 and "export LINEAR_API_KEY=" in err
     assert GitRefStore(repo, SLUG).load() is None
@@ -193,7 +220,7 @@ def test_the_placeholder_team_stops_with_the_fix(
     monkeypatch.setenv("LINEAR_API_KEY", "k")
     (repo / ".factory").mkdir()
     (repo / ".factory" / "factory.yaml").write_text(cli_go.init_text("linear"))
-    rc = main(["go", f"changes/{SLUG}", "--repo", str(repo), "--scripts", str(SCRIPTS)])
+    rc = main(["go", f"changes/{SLUG}", "--repo", str(repo)])
     assert rc == 2 and "set tracker.team" in capsys.readouterr().err
     assert GitRefStore(repo, SLUG).load() is None
 
@@ -244,7 +271,7 @@ def test_go_accepts_architecture_md_in_docs(repo: Path, defs) -> None:  # type: 
 def test_go_without_a_tracker_config_points_at_init(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    rc = main(["go", f"changes/{SLUG}", "--repo", str(repo), "--scripts", str(SCRIPTS)])
+    rc = main(["go", f"changes/{SLUG}", "--repo", str(repo)])
     assert rc == 2 and "factory init" in capsys.readouterr().err
 
 
