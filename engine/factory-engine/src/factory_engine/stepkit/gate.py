@@ -1,65 +1,59 @@
-"""gate-suites and gate-receipt (A1-1).
+"""gate-suites and gate-receipt (A1-1), over `gate_run`.
 
-gate-suites is the 1.x `gate --poll`: integrity, the plan's suites on the candidate and the base
-(detached jobs, checkpointed by input, so a poll costs nothing), and the plan check. It returns
-`pending` with a job id and a deadline while a detached run is live (A1-10). On a risky or
-guarded milestone it also prints `GATE security FAIL` until the reviews are recorded; that line is
-not a suite failure, the security step comes next and gate-receipt needs both on the same SHA.
+gate-suites is the gate's poll: integrity, the rule test and the plan's suites on the candidate
+and the base (detached jobs, checkpointed by input, so a poll costs nothing). It returns
+`pending` with a job id and a deadline while a detached run is live (A1-10), and `environment`
+when a suite failed for the environment twice (a missing tool is not a builder's to fix, 23/31).
+The security review is not part of the suites: gate-receipt needs its PASS on the same SHA.
 
-gate-receipt re-runs the full 1.x gate, which writes the receipt, but only after it has checked
-that the suites result in the run record and the security PASS are for the current candidate,
-and that every ADR the approved plan lists exists with its sections filled in (D12).
+gate-receipt checks that the suites result in the run record and the security PASS are for the
+current candidate, and that every ADR the approved plan lists exists with its sections filled in
+(D12), then runs the gate once more over the cached checkpoints and appends the `gate` record.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from factory_engine import gate_run
 from factory_engine.stepkit.adr import adr_problems
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
 
 JOB_WINDOW = 960.0  # one detached suite has a 900 s limit
-PENDING = 3  # the exit code of `gate` while a detached run is live
-
-
-def failed_parts(text: str) -> list[str]:
-    parts = []
-    for ln in text.splitlines():
-        words = ln.split()
-        if ln.startswith("GATE") and "FAIL" in words:
-            parts.append(words[1] if words[1] != "FAIL" else "gate")
-    return parts
+PENDING = 3  # the gate's code while a detached run is live
 
 
 def suites_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     m = milestone_of(doc)
-    r = kit.legacy.run("gate", "--poll", milestone=m["id"], cwd=kit.cwd)
-    sha = kit.legacy.code_sha("HEAD", kit.cwd)
+    g = gate_run.Gate.from_doc(doc, kit)
+    r = gate_run.evaluate(g)
+    sha = g.code(g.top)
     out = {
         "code": r.code,
-        "failed": failed_parts(r.text),
-        "pending": r.code == PENDING,
+        "failed": r.failed,
+        "pending": r.pending,
+        "environment": r.environment,
         "sha": sha,
-        "securityPending": bool(m.get("risky") or m.get("guards")),
     }
     job = {"id": f"gate-{m['id']}-{(sha or 'head')[:12]}", "deadline": kit.now() + JOB_WINDOW}
-    return result(output=out, log=r.tail(40), pending=job if out["pending"] else None)
+    log = "\n".join(r.lines[-40:])
+    return result(output=out, log=log, pending=job if r.pending else None, items=r.items or None)
 
 
 def suites_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     out = doc.get("output") or {}
     if out.get("pending"):
         return {"outcome": "pending"}
-    failed = [
-        p for p in out.get("failed", []) if not (p == "security" and out.get("securityPending"))
-    ]
-    if failed or out.get("code") not in (0, 1):
+    if out.get("environment"):  # a second environment failure: no builder can fix it, park
         return {
-            "outcome": "failed",
-            "log": f"failed: {', '.join(failed) or 'gate exit ' + str(out.get('code'))}",
+            "outcome": "environment",
+            "log": "the environment lacks what the plan's setup installs",
         }
-    if out.get("code") == 1 and not out.get("failed"):
-        return {"outcome": "failed", "log": "the gate failed with no line naming a part"}
+    if out.get("failed") or out.get("code") not in (0, 1):
+        failed = ", ".join(out.get("failed") or []) or f"gate exit {out.get('code')}"
+        return {"outcome": "failed", "log": f"failed: {failed}"}
+    if out.get("code") == 1:
+        return {"outcome": "failed", "log": "the gate failed with no part named"}
     return {"outcome": "passed"}
 
 
@@ -86,8 +80,11 @@ def receipt_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     problems = receipt_problems(doc, kit)
     if problems:
         return result(output={"code": None, "problems": problems}, log="; ".join(problems))
-    r = kit.legacy.run("gate", milestone=milestone_of(doc)["id"], cwd=kit.cwd)
-    return result(output={"code": r.code, "problems": []}, log=r.tail(30))
+    g = gate_run.Gate.from_doc(doc, kit)
+    r = gate_run.evaluate(g)  # the suites are checkpointed: this reads, it does not run
+    if r.code == 0:
+        gate_run.record_gate(g)
+    return result(output={"code": r.code, "problems": []}, log="\n".join(r.lines[-30:]))
 
 
 def receipt_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:

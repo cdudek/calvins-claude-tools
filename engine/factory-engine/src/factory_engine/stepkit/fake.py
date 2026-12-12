@@ -53,6 +53,18 @@ class FakeLegacy:
     def req_hash(self, req: str, covering: list[str]) -> str:
         return hashlib.sha1(f"{req}:{sorted(covering)}".encode()).hexdigest()
 
+    def append(self, rec: dict[str, Any]) -> dict[str, Any]:
+        stamped = {"n": len(self.recs) + 1, **rec}
+        self.recs.append(stamped)
+        return stamped
+
+    def integrity(
+        self, ms: str, target: str, checked: list[str], revision: str, grants: list[str],
+        plan_path: str, repo: Path,
+    ) -> LegacyResult:  # fmt: skip
+        self.calls.append(("integrity", (target, *checked), ms, repo))
+        return self.replies.get("integrity") or LegacyResult(0, "INTEGRITY OK")
+
     def cmds(self) -> list[str]:
         return [c[0] for c in self.calls]
 

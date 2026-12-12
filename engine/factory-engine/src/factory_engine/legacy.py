@@ -60,6 +60,13 @@ class LegacyPort(Protocol):
 
     def req_hash(self, req: str, covering: list[str]) -> str: ...
 
+    def append(self, rec: dict[str, Any]) -> dict[str, Any]: ...
+
+    def integrity(
+        self, ms: str, target: str, checked: list[str], revision: str, grants: list[str],
+        plan_path: str, repo: Path,
+    ) -> LegacyResult: ...  # fmt: skip
+
 
 @dataclass
 class Legacy:
@@ -127,3 +134,25 @@ class Legacy:
         pattern = re.compile(rf"^[-*\s]*{re.escape(req)}\b.*$", re.M)
         line = "\n".join(pattern.findall(p.stdout)) if p.returncode == 0 else ""
         return ledger.digest(line, json.dumps(sorted(covering)))
+
+    def append(self, rec: dict[str, Any]) -> dict[str, Any]:
+        """One record into this run's ledger (the engine's own writes: gate, hardener, score)."""
+        return ledger.add(self.repo, self.slug, rec)
+
+    def integrity(
+        self, ms: str, target: str, checked: list[str], revision: str, grants: list[str],
+        plan_path: str, repo: Path,
+    ) -> LegacyResult:  # fmt: skip
+        """1.x test-integrity of a milestone's merged tasks (the gate's one remaining 1.x call;
+        P3 replaces it)."""
+        argv = [
+            "bash", str(self.scripts / "test-integrity.sh"), str(repo), target, plan_path,
+            "--milestone", ms, "--approved", revision, "--owner", self.approved,
+            "--target", target, *(["--grants", ",".join(grants)] if grants else []),
+            "--checked", ",".join(checked),
+        ]  # fmt: skip
+        try:
+            p = subprocess.run(argv, capture_output=True, text=True, timeout=self.timeout)
+        except subprocess.TimeoutExpired:
+            return LegacyResult(1, "INTEGRITY FAIL timeout")
+        return LegacyResult(p.returncode, p.stdout)

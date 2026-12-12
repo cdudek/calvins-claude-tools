@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from factory_engine import gate_run
 from factory_engine.stepkit import adr, gate
 from factory_engine.stepkit.fake import FakeLegacy, FakeShell
 from factory_engine.stepkit.kit import Kit
@@ -98,14 +99,19 @@ def test_an_unreadable_approved_plan_is_a_problem_not_a_pass(tmp_path: Path) -> 
     assert adr.adr_problems({}, tmp_path, FakeShell()) == []  # no plan path: nothing to read
 
 
-def test_gate_receipt_fails_without_the_adr_and_never_asks_the_gate(tmp_path: Path) -> None:
+def test_gate_receipt_fails_without_the_adr_and_never_asks_the_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[str] = []
+    monkeypatch.setattr(gate_run, "evaluate", lambda g: gate_run.GateResult())
+    monkeypatch.setattr(gate_run, "record_gate", lambda g: asked.append("gate") or {})
     suites = {"sha": "c0de", "code": 0, "pending": False}
     leg = FakeLegacy()
     shell = ShowShell({LEGACY["planPath"]: PLAN})
     k = Kit(legacy=leg, cwd=tmp_path, shell=shell, now=lambda: 0.0)
     out = gate.receipt_run({"inputs": {"legacy": LEGACY, "milestone": M1, "suites": suites}}, k)
-    assert "does not exist" in out["output"]["problems"][0] and leg.cmds() == []
+    assert "does not exist" in out["output"]["problems"][0] and asked == []
     assert gate.receipt_eval({"output": out["output"]}, k)["outcome"] == "failed"
     write(tmp_path, GOOD)
     out = gate.receipt_run({"inputs": {"legacy": LEGACY, "milestone": M1, "suites": suites}}, k)
-    assert out["output"]["code"] == 0 and leg.cmds() == ["gate"]
+    assert out["output"]["code"] == 0 and asked == ["gate"]
