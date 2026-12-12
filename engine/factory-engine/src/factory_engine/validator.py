@@ -46,6 +46,8 @@ DEFAULT_PLAN_SCHEMA: dict[str, str] = {
     "baseMoved": "bool",
     "ruleConflicts": "list",
     "off": "list",
+    "issueText": "str",  # the plan flow: the issue as filed
+    "slug": "str",
     "milestone.risky": "bool",
     "milestone.guards": "bool",
     "milestone.ui": "bool",

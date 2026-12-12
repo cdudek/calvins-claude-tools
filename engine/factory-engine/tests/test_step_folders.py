@@ -20,7 +20,7 @@ REQUIRED = {
     "build-tasks", "builder-fix", "gate-suites", "security-review", "gate-receipt", "verifier",
     "ux-verifier", "ship-policy", "integrate", "refresh-from-tip", "delta-apply", "hardener",
     "standards-review", "run-scorer", "final-verify", "release-pr", "preflight",
-    "architecture-check", "architecture-fix", "rules",
+    "architecture-check", "architecture-fix", "rules", "plan",
 }  # fmt: skip
 
 
@@ -45,7 +45,7 @@ def test_a_step_has_its_prompt_or_script_and_an_eval(name: str) -> None:
 
 def test_agent_steps_carry_a_typed_output_schema() -> None:
     for name in ("verifier", "final-verify", "ux-verifier", "hardener", "standards-review",
-                 "run-scorer", "architecture-check", "rules"):  # fmt: skip
+                 "run-scorer", "architecture-check", "rules", "plan"):  # fmt: skip
         assert DEFS[name].output and DEFS[name].output["required"], name  # type: ignore[index]
 
 
@@ -97,7 +97,7 @@ def test_dry_run_lists_every_shipped_flow_including_native_and_agent_steps(tmp_p
     from factory_engine.portset import dry_run
 
     ctx = RunContext(repo=tmp_path, run_id="r", step_dirs=(STEPS,), worktree=tmp_path)
-    for name in ("milestone", "release", "change", "bench"):
+    for name in ("milestone", "release", "change", "bench", "plan"):
         flow = load_merged(SHIPPED / "flows" / f"{name}.yaml")[0]
         lines = dry_run(flow, DEFS, ctx)
         assert len(lines) >= len(flow.steps)

@@ -1,0 +1,14 @@
+# An issue to a committed change folder, no human in the loop until the approval at the end.
+# `factory plan` runs it: `ready` means the folder passed the plan checks, `questions` parks the
+# run with what the agent may not decide.
+version: 1
+entry: plan
+steps:
+  - id: plan
+    uses: plan
+    agent: planner
+    with:
+      issue: plan.issueText
+      slug: plan.slug
+      commands: ["git diff *", "git log *", "git show *", "git rev-parse *", "git grep *", "git ls-files *"]
+    next: { ready: done, questions: park, refused: blocked, invalid: blocked }

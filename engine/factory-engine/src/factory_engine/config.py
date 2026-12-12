@@ -30,7 +30,10 @@ class Role:
 
 
 # Roles the engine itself needs a model for; factory.yaml's `roles:` overrides them.
-DEFAULT_ROLES = {"rules-planner": Role(model="opus")}
+DEFAULT_ROLES = {
+    "rules-planner": Role(model="opus"),
+    "planner": Role(model="opus", effort="high"),  # `factory plan`: an issue to a change folder
+}
 
 
 def parse_roles(doc: Any) -> dict[str, Role]:
