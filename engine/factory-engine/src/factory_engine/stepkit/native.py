@@ -499,8 +499,17 @@ def ensure_worktree(env: NativeEnv, slug: str, name: str, ref: str) -> Path:
     path = env.ctx.repo / ".worktrees" / f"{slug}-{name}"
     if not path.exists():
         branch = f"milestone/{slug}-{name}" if name != "release" else f"release/{slug}"
+        # a commit, never a branch name: for a branch only origin has, git ignores `-b` and checks
+        # out a new local copy of that branch, so the milestone would merge into the base itself
+        start = ref
+        for r in (ref, f"origin/{ref}"):
+            argv = ["git", "rev-parse", "--verify", "--quiet", f"{r}^{{commit}}"]
+            code, sha = env.shell.run(argv, env.ctx.repo)
+            if code == 0 and sha.strip():
+                start = sha.strip()
+                break
         code, out = env.shell.run(
-            ["git", "worktree", "add", "-b", branch, str(path), ref], env.ctx.repo
+            ["git", "worktree", "add", "-b", branch, str(path), start], env.ctx.repo
         )
         if code != 0:  # a missing ref or a taken branch: say so, never run steps in no checkout
             raise RuntimeError(f"git worktree add {branch} from {ref} failed: {out.strip()[-300:]}")

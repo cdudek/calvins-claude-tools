@@ -807,3 +807,52 @@ def test_a_base_that_moved_specs_a_delta_or_the_plan_still_runs_the_premise_chec
 def test_a_base_that_moved_code_or_another_changes_folder_still_does(tmp_path: Path) -> None:
     assert _moved(tmp_path / "a", "changes/x/plan.md", "src/app.py") is True
     assert _moved(tmp_path / "b", "changes/other/plan.md") is True
+
+
+def test_a_milestone_is_cut_on_its_own_branch_from_a_base_only_origin_has(tmp_path: Path) -> None:
+    """f5: for a branch only origin has, `git worktree add -b` checked out a local copy of the base
+    itself, and the milestone's merges landed on the base branch."""
+    import subprocess
+    from types import SimpleNamespace
+
+    from factory_engine.stepkit.kit import RealShell
+
+    def git(cwd: Path, *a: str) -> str:
+        return subprocess.run(["git", *a], cwd=cwd, capture_output=True, text=True,
+                              check=True).stdout.strip()  # fmt: skip
+
+    up, down = tmp_path / "up", tmp_path / "down"
+    up.mkdir()
+    git(up, "init", "-q")
+    git(up, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "a")
+    git(up, "branch", "eval/base")
+    git(tmp_path, "clone", "-q", str(up), str(down))
+    git(down, "switch", "-q", "-c", "eval/run-base", "origin/eval/base")
+    env = SimpleNamespace(ctx=SimpleNamespace(repo=down), shell=RealShell())
+    wt = native.ensure_worktree(env, "s", "M1", "eval/base")  # type: ignore[arg-type]
+    assert git(wt, "branch", "--show-current") == "milestone/s-M1"
+    assert not git(down, "branch", "--list", "eval/base")  # no local copy of the base was made
+
+
+def test_the_plan_ships_against_the_branch_it_runs_on_when_origin_has_it(tmp_path: Path) -> None:
+    """f5: a run base pushed under its own name was planned against its upstream instead."""
+    import subprocess
+
+    from factory_engine.cli_plan import base_branch
+
+    def git(cwd: Path, *a: str) -> None:
+        subprocess.run(["git", *a], cwd=cwd, capture_output=True, text=True, check=True)
+
+    up, down = tmp_path / "up", tmp_path / "down"
+    up.mkdir()
+    git(up, "init", "-q", "-b", "main")
+    git(up, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "a")
+    git(up, "branch", "eval/base")
+    git(tmp_path, "clone", "-q", str(up), str(down))
+    git(down, "switch", "-q", "-c", "eval/run-base", "origin/eval/base")
+    assert base_branch(down, "HEAD") == "eval/base"  # origin has no eval/run-base yet
+    git(down, "push", "-q", "origin", "HEAD:refs/heads/eval/run-base")
+    assert base_branch(down, "HEAD") == "eval/run-base"
+    git(down, "switch", "-q", "main")
+    assert base_branch(down, "HEAD") == "main"
+    assert base_branch(down, "origin/release") == "release"
