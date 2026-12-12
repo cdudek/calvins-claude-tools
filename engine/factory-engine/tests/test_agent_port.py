@@ -330,10 +330,15 @@ def test_factory_yaml_tests_key_is_checked_where_the_file_is_loaded(tmp_path: Pa
 
     f = tmp_path / ".factory" / "factory.yaml"
     f.parent.mkdir()
-    for ok in ("", "tests: {namesRequirement: true}\n", "tests:\n  namesRequirement: false\n"):
+    for ok in (
+        "",
+        "tests: {namesRequirement: true}\n",
+        "tests:\n  namesRequirement: false\n",
+        "tests: {names: true, timeout: 30}\n",
+    ):  # another key under `tests` is someone else's
         f.write_text(ok + "roles: {builder: {model: sonnet}}\n")
         assert load_roles(tmp_path)["builder"].model == "sonnet"
-    for bad, why in (("tests: true", "must be a mapping"), ("tests: {names: true}", "unknown key"),
+    for bad, why in (("tests: true", "must be a mapping"),
                      ("tests: {namesRequirement: yes please}", "true or false")):  # fmt: skip
         f.write_text(bad + "\n")
         with pytest.raises(SchemaError, match=why):

@@ -2074,12 +2074,12 @@ def cmd_start(c, task):
         if REPAIR_ID.fullmatch(task):  # a new repair attempt: it charges the item's budget
             c.add({"t": "attempt", "kind": "repair", "item": item["id"], "M": c.ms, "T": task, "what": item.get("what", ""), "n": ledger.count(c.recs(), "repair", item=item["id"]) + 1})
         if reattach:
-            return say("START", True, f"{task} {path} reattached, its HEAD is {out(path, 'rev-parse', 'HEAD')}, the milestone head is {head}", tail=req_marks(c, task))
+            return say("START", True, f"{task} {path} reattached, its HEAD is {out(path, 'rev-parse', 'HEAD')}, the milestone head is {head}", tail=req_marks(c, task, path))
         card("building", c, f"{c.ms} {task}")
-        return say("START", True, f"{task} {path} {head}", tail=req_marks(c, task))
+        return say("START", True, f"{task} {path} {head}", tail=req_marks(c, task, path))
     if task not in st.get("setup", {}) and not setup_in(c, st, task, path):  # an earlier start left the worktree behind with a failed setup
         return setup_failed(c, task, path)
-    return say("START", True, f"{task} {path} reused, its HEAD is {out(path, 'rev-parse', 'HEAD')}, the milestone head is {head}", tail=req_marks(c, task))
+    return say("START", True, f"{task} {path} reused, its HEAD is {out(path, 'rev-parse', 'HEAD')}, the milestone head is {head}", tail=req_marks(c, task, path))
 
 
 def cmd_pin(c, sha):
@@ -2155,57 +2155,287 @@ def nearby_tests(wt, changed):
 
 # A test title: it/test/describe(<string>) as test-integrity reads it, or a pytest `def test_*` name (its `_` read as `-`, so `test_req_5_x` names req-5).
 TITLE = re.compile(r"""^\s*x?(?:it|test|describe)(?:\.\w+)*\s*\(\s*(["'`])((?:\\.|(?!\1).)*)\1|^\s*(?:async\s+)?def (test_\w*)""", re.M)
-PROVES = re.compile(r"^[^#\n]*\bproves:\s*\[([^\]]*)\]")
+# An added file a test runner collects (not a conftest, a fixture or a helper under tests/): with the title rule on, one with no title TITLE reads is refused.
+RUNNER_FILE = re.compile(r"\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|/)test_[^/]*\.py$|_test\.(?:py|go)$")
+RUNNERS = "Jest, Vitest and Mocha `it`/`test`/`describe` titles and pytest `def test_` names"
+
+
+# ---- `.factory/factory.yaml`, read as YAML the way the engine's PyYAML reads it. A parser of the subset config files use, not PyYAML: these scripts are stdlib only ----
+
+YAML_BOOL = {**dict.fromkeys(("true", "True", "TRUE", "yes", "Yes", "YES", "on", "On", "ON"), True),
+             **dict.fromkeys(("false", "False", "FALSE", "no", "No", "NO", "off", "Off", "OFF"), False)}  # YAML 1.1, as PyYAML resolves them
+YAML_ESC = {"n": "\n", "t": "\t", "r": "\r", "0": "\0", "\\": "\\", '"': '"', "/": "/", " ": " "}
+
+
+def yaml_scalar(s):
+    """A plain scalar as PyYAML resolves it: null, a bool, an int, a float, else the string. Anchors, aliases, tags and other indicators are refused."""
+    if s in ("", "~", "null", "Null", "NULL"):
+        return None
+    if s in YAML_BOOL:
+        return YAML_BOOL[s]
+    if re.fullmatch(r"[-+]?(?:0|[1-9][0-9_]*)", s):
+        return int(s.replace("_", ""))
+    if re.fullmatch(r"[-+]?(?:[0-9][0-9_]*)?\.[0-9_]*(?:[eE][-+][0-9]+)?", s) and s.strip("+-") != ".":
+        return float(s.replace("_", ""))
+    if s[0] in "&*!%@`|>?" or re.search(r":(?:\s|$)", s):
+        raise ValueError(f"{s!r} is YAML this script does not read")
+    return s
+
+
+def yaml_quoted(s, i):
+    """(the string, the index after it) of the quoted scalar at s[i]."""
+    q, j, buf = s[i], i + 1, []
+    while j < len(s):
+        ch = s[j]
+        if ch == q and q == "'" and s[j + 1:j + 2] == "'":
+            buf.append("'")
+            j += 2
+            continue
+        if ch == q:
+            return "".join(buf), j + 1
+        if ch == "\\" and q == '"':
+            if s[j + 1:j + 2] not in YAML_ESC:
+                raise ValueError(f"the escape {s[j:j + 2]!r} is not read")
+            buf.append(YAML_ESC[s[j + 1]])
+            j += 2
+            continue
+        buf.append(ch)
+        j += 1
+    raise ValueError(f"{s!r} has an unclosed quote (a quoted value over several lines is not read)")
+
+
+def yaml_flow(s, i):
+    """(the list or mapping, the index after it) of the flow collection at s[i], on one line."""
+    close = "]" if s[i] == "[" else "}"
+    found = [] if close == "]" else {}
+
+    def item(i):
+        while i < len(s) and s[i] == " ":
+            i += 1
+        if i >= len(s):
+            raise ValueError(f"{s!r}: a flow collection over several lines is not read")
+        if s[i] in "[{":
+            return yaml_flow(s, i)
+        if s[i] in "'\"":
+            return yaml_quoted(s, i)
+        j = i
+        while j < len(s) and s[j] not in ",]}" and not (s[j] == ":" and s[j + 1:j + 2] in ("", " ", ",", "]", "}")):
+            j += 1
+        return yaml_scalar(s[i:j].strip()), j
+
+    i += 1
+    while True:
+        while i < len(s) and s[i] == " ":
+            i += 1
+        if s[i:i + 1] == close:
+            return found, i + 1
+        k, i = item(i)
+        if close == "}":
+            if s[i:i + 1] != ":":
+                raise ValueError(f"{s!r}: a flow mapping entry needs `key: value`")
+            found[k], i = item(i + 1)
+        elif s[i:i + 1] == ":":
+            raise ValueError(f"{s!r}: a mapping inside a flow list is not read")
+        else:
+            found.append(k)
+        while i < len(s) and s[i] == " ":
+            i += 1
+        if s[i:i + 1] == ",":
+            i += 1
+        elif s[i:i + 1] != close:
+            raise ValueError(f"{s!r}: a flow collection over several lines is not read")
+
+
+def yaml_key(t):
+    """(key, the rest of the line) of a `key: value` line, else None."""
+    if t[:1] in "'\"":
+        k, j = yaml_quoted(t, 0)
+        m = re.match(r"\s*:(?:\s+|$)", t[j:])
+        return (k, t[j + m.end():].strip()) if m else None
+    m = re.match(r"([^\s#'\"\[\]{},:-][^:]*?|-[^\s:][^:]*?)\s*:(?:\s+|$)", t)
+    return (yaml_scalar(m[1]), t[m.end():].strip()) if m else None
+
+
+def yaml_item(t):
+    return t == "-" or t.startswith("- ")
+
+
+class YamlSubset:
+    """Block mappings and sequences, one-line flow collections, quoted and plain scalars, `|` and `>` blocks, comments. Anything else raises ValueError, never a guess."""
+
+    def __init__(self, text):
+        self.lines, self.i = text.splitlines(), 0
+
+    def peek(self):
+        """(indent, content) of the next line with content, else None."""
+        while self.i < len(self.lines):
+            ln = self.lines[self.i]
+            if ln.strip() and not ln.strip().startswith("#"):
+                ind = len(ln) - len(ln.lstrip(" "))
+                if ln[ind] == "\t":
+                    raise ValueError(f"line {self.i + 1}: a tab indents it")
+                if ln.rstrip() in ("---", "..."):
+                    raise ValueError(f"line {self.i + 1}: several YAML documents are not read")
+                return ind, ln[ind:].rstrip()
+            self.i += 1
+        return None
+
+    def node(self, ind):
+        return self.seq(ind) if yaml_item(self.peek()[1]) else self.map(ind)
+
+    def child(self, ind, seq_ok):
+        """The block under a `key:` or `-` with nothing after it, else None."""
+        p = self.peek()
+        return self.node(p[0]) if p and (p[0] > ind or (seq_ok and p[0] == ind and yaml_item(p[1]))) else None
+
+    def seq(self, ind):
+        found = []
+        while (p := self.peek()) and p[0] == ind and yaml_item(p[1]):
+            rest = p[1][1:].lstrip(" ")
+            if not rest or rest.startswith("#"):
+                self.i += 1
+                found.append(self.child(ind, False))
+            elif yaml_item(rest) or yaml_key(rest):
+                col = ind + len(p[1]) - len(rest)
+                self.lines[self.i] = " " * col + rest  # the item's own block starts at its column
+                found.append(self.node(col))
+            else:
+                found.append(self.value(rest, ind))
+        return found
+
+    def map(self, ind):
+        found = {}
+        while (p := self.peek()) and p[0] == ind and not yaml_item(p[1]):
+            kv = yaml_key(p[1])
+            if not kv:
+                raise ValueError(f"line {self.i + 1}: {p[1]!r} is not `key: value`")
+            if kv[1] and not kv[1].startswith("#"):
+                found[kv[0]] = self.value(kv[1], ind)
+            else:
+                self.i += 1
+                found[kv[0]] = self.child(ind, True)
+        return found
+
+    def value(self, rest, ind):
+        self.i += 1
+        if rest[0] in "|>":
+            return self.block(rest, ind)
+        if rest[0] in "[{'\"":
+            v, j = (yaml_flow if rest[0] in "[{" else yaml_quoted)(rest, 0)
+            if rest[j:].strip() and not re.match(r"\s+#", rest[j:]):
+                raise ValueError(f"line {self.i}: {rest[j:].strip()!r} after a value")
+        else:
+            v = yaml_scalar(re.split(r"\s+#", rest, maxsplit=1)[0].strip())
+        if (p := self.peek()) and p[0] > ind:
+            raise ValueError(f"line {self.i + 1}: unexpected indentation (a plain value over several lines is not read)")
+        return v
+
+    def block(self, header, ind):
+        m = re.fullmatch(r"([|>])([-+]?)\s*(?:#.*)?", header)
+        if not m:
+            raise ValueError(f"line {self.i}: the block header {header!r} is not read")
+        lines = []
+        while self.i < len(self.lines) and (not self.lines[self.i].strip() or len(self.lines[self.i]) - len(self.lines[self.i].lstrip(" ")) > ind):
+            lines.append(self.lines[self.i])
+            self.i += 1
+        body = [ln for ln in lines if ln.strip()]
+        if not body:
+            return ""
+        n = len(body[0]) - len(body[0].lstrip(" "))
+        lines = [ln[n:] if ln.strip() else "" for ln in lines]
+        trailing = 0
+        while lines and not lines[-1]:
+            lines.pop()
+            trailing += 1
+        if m[1] == "|":
+            text = "\n".join(lines)
+        else:
+            text = ""
+            for ln in lines:
+                text += "\n" if not ln else (" " if text and not text.endswith("\n") else "") + ln
+        return text if m[2] == "-" else text + "\n" * (1 + (trailing if m[2] == "+" else 0))
+
+
+def yaml_subset(text):
+    """The document `text` holds, as PyYAML's safe_load returns it (None when empty). ValueError on YAML outside the subset."""
+    y = YamlSubset(text)
+    if (p := y.peek()) is None:
+        return None
+    doc = y.node(p[0])
+    if y.peek() is not None:
+        raise ValueError(f"line {y.i + 1}: unexpected indentation")
+    return doc
+
+
+def factory_yaml(c):
+    """`.factory/factory.yaml` as a mapping ({} without one): the one reader `start` and `finish` share. A protected path: the builder cannot add a `proves`."""
+    if getattr(c, "_factory_yaml", None) is None:
+        y = c.repo / ".factory" / "factory.yaml"
+        try:
+            doc = yaml_subset(y.read_text()) if y.is_file() else {}
+        except ValueError as e:
+            raise Abort(f"cannot read .factory/factory.yaml: {e}",
+                        "FIX write .factory/factory.yaml as plain YAML (mappings, lists, quoted or plain values, | and > blocks; no anchors or tags), commit it, then run the same command again") from e
+        c._factory_yaml = doc if isinstance(doc, dict) else {}
+    return c._factory_yaml
 
 
 def task_covers(c, task):
     return next((t.get("covers", []) for m in c.plan_ms() for t in m.get("tasks", []) if t.get("id") == task), [])
 
 
-def proved_by(c):
-    """{requirement id: the command of the `.factory/factory.yaml` check that `proves` it}: one reader, so `start` tells the builder exactly what `finish` exempts.
-    shortcut: only the flow form `proves: [req-3]` next to its own `command:` is read, a block list under `proves:` is not; read the YAML when a plan uses one"""
-    y = c.repo / ".factory" / "factory.yaml"  # a protected path: the builder cannot add a `proves`
-    found, cmd, ids = {}, None, []
-    for ln in (y.read_text().splitlines() if y.is_file() else []) + ["-"]:
-        if re.match(r"\s*-(?:\s|$)", ln):  # a new list item: the ids of the one before get its command
-            found.update({r: cmd or "in .factory/factory.yaml" for r in ids if r not in found})
-            cmd, ids = None, []
-        if m := re.match(r"\s*(?:-\s+)?command:\s*(.+?)\s*$", ln):
-            cmd = m[1][1:-1] if len(m[1]) > 1 and m[1][0] == m[1][-1] and m[1][0] in "'\"" else m[1]
-        if m := PROVES.match(ln):
-            ids = re.findall(r"req-\d+", m[1])
+def proved_by(c, cwd, head):
+    """{requirement id: command} of each `checks:` entry that `proves` it and applies to this change: one with `when:` only when the diff from the approved plan to `head`
+    touches that folder (the engine's rule, stepkit/checks.py). One reader, so `start` promises no exemption `finish` would refuse: the change only grows between them."""
+    checks = factory_yaml(c).get("checks")
+    checks = [x for x in checks if isinstance(x, dict) and isinstance(x.get("command"), str)] if isinstance(checks, list) else []
+    changed = (out(cwd, "diff", "--name-only", f"{c.approved}...{head}") or "").splitlines() if any(x.get("when") for x in checks) else []
+    found = {}
+    for x in checks:
+        folder = str(x.get("when") or "").strip("/")
+        if not folder or any(p == folder or p.startswith(f"{folder}/") for p in changed):
+            for r in x["proves"] if isinstance(x.get("proves"), list) else []:
+                found.setdefault(str(r), x["command"])
     return found
 
 
 def names_requirement(c):
-    """The repo opted in to test titles naming their requirement id (`tests: {namesRequirement: true}` in `.factory/factory.yaml`). Off by default: a blueprint rule, not every repo's.
-    shortcut: the flow form and a block `tests:` with `namesRequirement: true` indented under it are read; read the YAML when a repo writes it another way"""
-    y = c.repo / ".factory" / "factory.yaml"
-    text = y.read_text() if y.is_file() else ""
-    return bool(re.search(r"^tests:[ \t]*(?:\{[^}]*\bnamesRequirement:\s*true\b|(?:#.*)?\n(?:[ \t]+.*\n|[ \t]*\n)*?[ \t]+namesRequirement:[ \t]*true\b)", text, re.M))
+    """The repo opted in to test titles naming their requirement id (`tests: {namesRequirement: true}` in `.factory/factory.yaml`). Off by default: a blueprint rule, not every repo's."""
+    tests = factory_yaml(c).get("tests")
+    return isinstance(tests, dict) and tests.get("namesRequirement") is True
 
 
-def req_marks(c, task):
-    """START's line per requirement the task covers: proved by a check (no test: a test reading the config as text proves nothing, TEST-2) or a test to name after it.
-    A gap or repair round covers its milestone's requirements."""
-    covers = task_covers(c, task) or (milestone(c).get("covers", []) if re.search(r"-(?:gap|repair)\d*$", task) else [])
-    proved, named = (proved_by(c), names_requirement(c)) if covers else ({}, False)
+def under_repair(c, task):
+    """The requirements a gap round repairs: each one the milestone covers whose latest verify row FAILed, or an open item of this milestone names. A repair round (a merge conflict) repairs none."""
+    if not re.search(r"-gap\d*$", task):
+        return []
+    m, recs = milestone(c), c.recs()
+    last = {r["req"]: r["result"] for r in recs if r["t"] == "verify" and r.get("M") == m.get("id")}
+    named = {i["req"] for i in ledger.unresolved(recs) if i.get("req") and c.ms in (i.get("M"), i.get("retry"))}
+    return [r for r in m.get("covers", []) if last.get(r) == "FAIL" or r in named]
+
+
+def req_marks(c, task, wt):
+    """START's line per requirement the task covers, or a gap round repairs: proved by a check (no test: a test reading the config as text proves nothing, TEST-2) or a test to name after it."""
+    covers = task_covers(c, task) or under_repair(c, task)
+    if not covers:
+        return []
+    proved, named = proved_by(c, wt, "HEAD"), names_requirement(c)
     return [f"REQ {r} proved by the check `{proved[r]}`: write no test for it" if r in proved else f"REQ {r} needs a test" + (f" named {r}" if named else "") for r in covers]
 
 
 def unnamed_reqs(c, wt, task):
-    """The requirement ids the plan task covers that no test title in the task's new test files names (the test name carries the rule id), in a repo that opted in (names_requirement).
-    Not judged: an id a `.factory/factory.yaml` check `proves`, and a task that added no test file or none with a title this parser knows (another runner).
-    An existing test file the task may grow (allowTestEdits, a trigger's `edits`) keeps its old titles, so only added files count."""
+    """(the requirement ids the plan task covers that no title in its added test files names, the added runner files with no title this parser reads), in a repo that opted in
+    (names_requirement). Not judged: an id a check that applies to this change `proves`, and a task that added no test file. An added file a runner collects with no title read
+    here (another runner, e.g. Go) cannot be checked, so it is refused. An existing test file the task may grow keeps its old titles, so only added files count."""
     covers = task_covers(c, task) if names_requirement(c) else []
+    covers = [r for r in covers if r not in proved_by(c, wt, "HEAD")] if covers else []
     base = out(wt, "merge-base", "HEAD", f"refs/heads/{c.branch}") if covers else None
     tests = [f for f in (out(wt, "diff", "--name-only", "--diff-filter=A", f"{base}...HEAD") or "").splitlines() if TEST_FILE.search(f) and (wt / f).is_file()] if base else []
-    titles = [m[2] if m[3] is None else m[3].replace("_", "-") for f in tests for m in TITLE.finditer((wt / f).read_text(errors="replace"))]
-    if not titles:
-        return []
-    proved = proved_by(c)
-    return [r for r in covers if r not in proved and not any(re.search(rf"(?<![A-Za-z0-9]){re.escape(r)}(?!\d)", t) for t in titles)]
+    titles = {f: [m[2] if m[3] is None else m[3].replace("_", "-") for m in TITLE.finditer((wt / f).read_text(errors="replace"))] for f in tests}
+    blind = [f for f, ts in titles.items() if not ts and RUNNER_FILE.search(f)]
+    seen = [t for ts in titles.values() for t in ts]
+    return [r for r in covers if seen and not any(re.search(rf"(?<![A-Za-z0-9]){re.escape(r)}(?!\d)", t) for t in seen)], blind
 
 
 def hand_back_cmds(c, wt):
@@ -2506,7 +2736,13 @@ def cmd_finish(c, task):
             return say("FINISH", False, f"{task} integrity", pick, shown)
         n, spent, nxt = budget(c, "builder", c.ms, task, what=f"{task} fails the integrity check")
         return say("FINISH", False, f"{task} integrity", nxt, shown)
-    if not REPAIR_ID.fullmatch(task) and (miss := unnamed_reqs(c, wt, task)):
+    miss, blind = ([], []) if REPAIR_ID.fullmatch(task) else unnamed_reqs(c, wt, task)
+    if blind:
+        what = f"{blind[0]} has no test title this script reads (it reads {RUNNERS})"
+        n, spent, nxt = budget(c, "builder", c.ms, task, what=f"{task} {what}")
+        return say("FINISH", False, f"{task} test names: {what}",
+                   nxt if spent else f"RETRY builder (retry {n} of {RETRIES['builder']}): write the tests of {', '.join(blind)} with titles it reads, each naming its requirement id, commit, then run finish again")
+    if miss:
         ids = ", ".join(miss)
         n, spent, nxt = budget(c, "builder", c.ms, task, what=f"{task} no test title names {ids}")
         return say("FINISH", False, f"{task} test names: no test title names {ids}",

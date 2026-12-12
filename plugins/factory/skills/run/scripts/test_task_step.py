@@ -2813,3 +2813,99 @@ def test_finish_judges_only_test_files_the_task_adds(tmp_path):
     build(wt, "src/a.test.ts", 'it("adds", () => {});\nit("adds twice", () => {});\n')
     code, out = ok(repo, sha, "finish", "T1")
     assert code == 0 and "test names" not in out, out
+
+
+# ---- one config reader: `.factory/factory.yaml` read as YAML, as the engine reads it ----
+
+YAML_CASES = [
+    "checks:\n  - command: scripts/ci-local --cheap\n    proves:\n      - req-1\n      - req-2\n",
+    "checks:\n- command: \"grep -q 'a: b' ci.yml\"  # quoted\n  proves: [req-3, 'req-4']\n  when: src/mobile\n",
+    "# a comment\ntests: {namesRequirement: True}\nroles:\n  builder: {model: sonnet, effort: high}\n",
+    "tests:\n  namesRequirement: yes\n  other: 3\nother:\n  proves: [req-9]\n  tests: {namesRequirement: true}\n",
+    "checks:\n  - command: |\n      make a\n      make b\n    dir: web\n  - {command: x, proves: [req-1]}\nempty:\nnull_value: ~\nflag: off\n",
+    "a: 'it''s'\nb: \"tab\\tend\"\nc: plain text # comment\nd: [ ]\ne: {}\nf: -1\ng: >-\n  folded\n  line\n",
+    "",
+    "# only a comment\n",
+]
+
+
+def test_the_config_reader_agrees_with_pyyaml():
+    yaml = __import__("pytest").importorskip("yaml")
+    for text in YAML_CASES:
+        assert TS.yaml_subset(text) == yaml.safe_load(text), text
+
+
+def test_the_config_reader_refuses_yaml_it_does_not_read():
+    for text in ("a: &x 1\nb: *x\n", "a: !tag 1\n", "a: [1,\n  2]\n", "a:\n  b: 1\n c: 2\n"):
+        with __import__("pytest").raises(ValueError):
+            TS.yaml_subset(text)
+
+
+def test_a_block_list_proves_exempts_the_requirement(tmp_path):
+    code, out, merged = named_finish(tmp_path, "src/a.test.ts", 'it("greets the name", () => {});\n',
+                                     {".factory/factory.yaml": "checks:\n  - command: scripts/ci-local --cheap\n    proves:\n      - req-1\n"})
+    assert code == 0 and merged, out
+
+
+def test_proves_outside_checks_exempts_nothing(tmp_path):
+    code, out, merged = named_finish(tmp_path, "src/a.test.ts", 'it("greets the name", () => {});\n',
+                                     {".factory/factory.yaml": "notes:\n  proves: [req-1]\n"})
+    assert code == 1 and not merged and "no test title names req-1" in out, out
+
+
+def when_repo(tmp_path, when):
+    plan = json.loads(json.dumps(PLAN))
+    plan["milestones"][0]["tasks"][0]["files"].append("src/a.test.ts")
+    yml = OPT_IN + f"checks:\n  - command: scripts/ci-local --cheap\n    when: {when}\n    proves: [req-1]\n"
+    repo, sha = milestone_repo(tmp_path, plan, {".factory/factory.yaml": yml})
+    ok(repo, sha, "target")
+    return repo, sha
+
+
+def test_a_check_with_when_exempts_only_a_change_it_applies_to(tmp_path):
+    for when, applies in (("mobile", False), ("src", True)):
+        repo, sha = when_repo(tmp_path / when, when)
+        code, out = ok(repo, sha, "start", "T1")
+        assert out.splitlines()[1:] == ["REQ req-1 needs a test named req-1"], out  # nothing touches `src` yet: start promises no exemption
+        wt = repo / ".worktrees" / f"{SLUG}-M1-T1"
+        build(wt, "src/a.ts")
+        build(wt, "src/a.test.ts", 'it("greets the name", () => {});\n')
+        code, out = ok(repo, sha, "finish", "T1")
+        assert (code == 0) == applies and (("no test title names req-1" in out) != applies), (when, out)
+        if applies:  # the change now touches `src`: a later start says the check proves it
+            assert "REQ req-1 proved by the check" in ok(repo, sha, "start", "T2")[1]
+
+
+def test_the_opt_in_reads_any_yaml_true(tmp_path):
+    for i, val in enumerate(("True", "TRUE", "yes", "on")):
+        code, out, merged = named_finish(tmp_path / str(i), "src/a.test.ts", 'it("greets the name", () => {});\n', opt_in=f"tests:\n  namesRequirement: {val}\n")
+        assert code == 1 and not merged and "no test title names req-1" in out, (val, out)
+
+
+def test_the_opt_in_keeps_working_beside_other_tests_keys(tmp_path):
+    code, out, merged = named_finish(tmp_path, "src/a.test.ts", 'it("greets the name", () => {});\n', opt_in="tests:\n  timeout: 30\n  namesRequirement: true\n")
+    assert code == 1 and "no test title names req-1" in out, out
+
+
+def test_finish_refuses_an_added_test_file_whose_titles_it_cannot_read(tmp_path):
+    code, out, merged = named_finish(tmp_path, "src/a_test.go", "func TestGreets(t *testing.T) {}\n")
+    assert code == 1 and not merged, out
+    assert "src/a_test.go has no test title this script reads" in out and "Jest, Vitest and Mocha" in out and "pytest" in out, out
+
+
+def test_a_helper_beside_the_tests_is_no_test_file(tmp_path):
+    code, out, merged = named_finish(tmp_path, "tests/conftest.py", "import pytest\n")
+    assert code == 0 and merged and "test names" not in out, out
+
+
+def test_a_gap_round_brief_lists_only_the_requirements_under_repair(tmp_path):
+    plan = json.loads(json.dumps(PLAN))
+    plan["requirements"] = plan["milestones"][0]["covers"] = ["req-1", "req-2"]
+    plan["milestones"][0]["tasks"][1]["covers"] = ["req-2"]
+    repo, sha = milestone_repo(tmp_path, plan, {".factory/factory.yaml": OPT_IN})
+    ok(repo, sha, "target")
+    for t in ("T1", "T2"):
+        ok(repo, sha, "nochange", t)
+    assert ok(repo, sha, "verify", "--report", report(repo, [("req-1", "PASS"), ("req-2", "FAIL")], "FAIL"))[0] == 1
+    code, out = ok(repo, sha, "start", "M1-gap")
+    assert code == 0 and out.splitlines()[1:] == ["REQ req-2 needs a test named req-2"], out
