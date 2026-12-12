@@ -424,7 +424,10 @@ def test_architecture_fix_commits_only_architecture_files_with_a_narrow_brief(
     assert res.output["files"] == ["ARCHITECTURE.md", "docs/adr/0003-a-queue.md"]
     assert res.output["stray"] == ["src/app.py"]  # never committed
     brief = agent.calls[0].inputs
-    assert brief["editOnly"] == ["ARCHITECTURE.md", "docs/ARCHITECTURE.md", "docs/adr/**"]
+    assert brief["editOnly"] == [
+        "ARCHITECTURE.md", "docs/ARCHITECTURE.md", "AGENTS.md", "CLAUDE.md",
+        "**/AGENTS.md", "**/CLAUDE.md", "docs/adr/**",
+    ]  # fmt: skip
     assert agent.calls[0].role == "builder" and agent.calls[0].cwd == str(tmp_path)
     add = next(c for c in shell.calls if c[3:5] == ["add", "--"] or c[:2] == ["git", "add"])
     assert add[-2:] == ["ARCHITECTURE.md", "docs/adr/0003-a-queue.md"]
@@ -614,3 +617,18 @@ def test_a_base_merge_left_open_is_not_done(tmp_path: Path) -> None:
     res = native.builder_fix(c, env(FakeAgent(), FakeLegacy(), repo, shell=RealShell()))
     assert res.output is not None and res.output["status"] == "failed"
     assert "still in progress" in res.log
+
+
+def test_the_builder_brief_lists_the_tasks_standards_and_the_manifest(tmp_path: Path) -> None:
+    (tmp_path / "AGENTS.md").write_text("# rules\n")
+    leg = FakeLegacy(code=SHA)
+    leg.replies["runnable"] = lambda *a: LegacyResult(0, "RUNNABLE M1 T1")
+    leg.replies["start"] = LegacyResult(0, f"START OK T1 {tmp_path} sha")
+    leg.replies["finish"] = LegacyResult(1, "FINISH FAIL T1 x\nNEXT: OPEN")
+    agent = FakeAgent()
+    task = {"id": "T1", "files": ["a.py"], "standards": ["docs/stack.md#commands"]}
+    native.build_tasks(
+        call("x", milestone={"id": "M1", "tasks": [task]}), env(agent, leg, tmp_path)
+    )
+    brief = agent.calls[0].inputs["standards"]
+    assert brief == {"read": ["docs/stack.md#commands"], "manifest": ["AGENTS.md"]}

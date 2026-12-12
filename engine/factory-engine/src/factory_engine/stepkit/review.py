@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from factory_engine.stepkit import standards
 from factory_engine.stepkit.findings import NOT_A_REVIEW, findings_of, format_finding, is_blocking
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, write_evidence
 from factory_engine.stepkit.verify import final_path, head_rev
@@ -118,6 +119,14 @@ def standards_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     fs = findings_of(out)
     if fs is None:  # a review that did not happen is never a clean one: ask again
         return {"outcome": "findings", "retry": True, "log": f"standards: {NOT_A_REVIEW}"}
+    paths = inputs(doc).get("standards")
+    unread = standards.uncovered(
+        str(out.get("report") or ""),
+        paths if isinstance(paths, list) else standards.for_run(inputs(doc), kit),
+    )
+    if unread:  # sampling the standards is not reviewing against them: ask again
+        log = f"standards: {NOT_A_REVIEW}: `Standards read` omits {', '.join(unread)}"
+        return {"outcome": "findings", "retry": True, "log": log}
     blocking = [f for f in fs if is_blocking(f)]
     if blocking:
         return {"outcome": "findings", "log": "\n".join(format_finding(f) for f in blocking)}

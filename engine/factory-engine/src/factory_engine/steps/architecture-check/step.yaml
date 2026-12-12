@@ -6,8 +6,10 @@ inputs:
   legacy: { required: true }
   shipping: { required: true }
   commands: { required: false }
+  standards: { required: false }  # the manifest `prepare` computes: the agent files are in it
 outcomes: [current, stale, adr-missing]
 run: { prompt: prompt.md }
+prepare: prepare.py
 eval: eval.py
 output:
   required: [stale, missing, report]

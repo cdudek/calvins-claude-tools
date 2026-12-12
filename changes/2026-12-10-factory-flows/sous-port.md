@@ -56,10 +56,10 @@ supersedes: none
 **Why:** r18 to r21 all miss the same two repo rules (STK-4 input validation, STK-14 package manager in the agent files). The plan never assigns them, the builder never reads them, and the standards reviewer sampled the standards and skipped `stack.md`. Codex and a Claude explorer read sous at 9e58cb5: sous also only finds standards by prompt (plan/prompt.md:45-48, review/prompt.md:17-18) and keeps no agent files current, so this batch is stricter than sous, with no rule ids or stack names in code.
 
 **C1 (builder A). Standards reach plan, builder and review.**
-- [ ] A standards manifest computed in code: root and changed-folder AGENTS.md/CLAUDE.md, the `.md` files they link (one hop), `docs/adr/*`. Input to plan, build-tasks and standards-review.
-- [ ] Plan rule checked: each task names `standards:` paths from the manifest (or "none" with a reason); the builder brief inlines them.
-- [ ] Standards-review eval: the report's "Standards read" must cover the manifest, else it is no review (sous review/eval.ts:12-13).
-- [ ] AGENTS.md and CLAUDE.md join the architecture-check/fix scope; the check compares the commands they name with `plan.setup` and the configured checks.
+- [x] A standards manifest computed in code: root and changed-folder AGENTS.md/CLAUDE.md, the `.md` files they link (one hop), `docs/adr/*`. Input to plan, build-tasks and standards-review.
+- [x] Plan rule checked: each task names `standards:` paths from the manifest (or "none" with a reason); the builder brief inlines them.
+- [x] Standards-review eval: the report's "Standards read" must cover the manifest, else it is no review (sous review/eval.ts:12-13).
+- [x] AGENTS.md and CLAUDE.md join the architecture-check/fix scope; the check compares the commands they name with `plan.setup` and the configured checks.
 
 **C2 (builder B). Honest checks, tighter repair scope, cheaper runs.**
 - [ ] Check result records ran / skipped / uncovered; zero checks for a changed code path is `unchecked`, never pass, and the receipt says so.

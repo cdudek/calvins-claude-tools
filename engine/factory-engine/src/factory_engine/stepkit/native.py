@@ -26,6 +26,7 @@ from factory_engine.ports import AgentPort, Result, StepCall
 from factory_engine.profiles import ARCHITECTURE_EDITS, is_architecture_path
 from factory_engine.record import RunRecord
 from factory_engine.scrub import scrubbed
+from factory_engine.stepkit import standards
 from factory_engine.stepkit.kit import Shell
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
 
@@ -175,6 +176,10 @@ def _task_visit(
         brief["divergence"] = call.inputs["divergence"]
     if refused:
         brief["refused"] = refused
+    brief["standards"] = {
+        "read": list(task.get("standards") or []),
+        "manifest": standards.manifest(wt, list(task.get("files") or [])),
+    }
     env.agent.run(_agent_call(call, "build-tasks/prompt.md", brief, "builder", wt))
     fin = leg.run("finish", task["id"], milestone=m["id"], cwd=cwd)
     word = "accepted" if fin.code == 0 else "pending" if fin.code == 3 else "failed"
