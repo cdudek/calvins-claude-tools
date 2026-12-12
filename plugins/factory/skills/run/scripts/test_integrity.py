@@ -280,7 +280,7 @@ def test_milestone_plan_change_checked_with_approved(tmp_path):
     approved = head(repo)
     commit(repo, {PLAN_PATH: plan_text(dict(PLAN, goalTurns=9))})  # the block changed after approval
     code, out = run(repo, "main", str(repo / PLAN_PATH), "--milestone", "M1", "--approved", approved)
-    assert code == 1 and "fails check-plan" in out
+    assert code == 1 and "changes the approved plan block" in out
 
 
 def test_approved_plan_values_win_over_working_copy(tmp_path):

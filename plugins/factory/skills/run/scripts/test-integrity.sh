@@ -413,7 +413,18 @@ while IFS=$'\t' read -r status path _; do
     case "$path" in
       "changes/$slug/plan.md")
         if [ -n "$approved" ]; then
-          cp_out=$(python3 "$(dirname "$0")/check-plan.py" "$planfile" --approved "$approved" ${owner:+--owner "$owner"}) || { echo "$cp_out"; say "plan changed: $path fails check-plan"; }
+          # The engine checks the approved plan once at GO; during a run only the plan block must stay the approved one (log lines below it may grow).
+          python3 - "$(dirname "$0")/check-plan.py" "$repo" "$approved" "$planfile" "$path" <<'PY' || say "plan changed: $path changes the approved plan block"
+import importlib.util, json, subprocess, sys
+spec = importlib.util.spec_from_file_location("check_plan", sys.argv[1]); cp = importlib.util.module_from_spec(spec); spec.loader.exec_module(cp)
+repo, approved, planfile, rel = sys.argv[2:6]
+old = subprocess.run(["git", "-C", repo, "show", f"{approved}:{rel}"], capture_output=True, text=True).stdout
+try:
+    same = json.loads(cp.block_text(old)) == json.loads(cp.block_text(open(planfile, encoding="utf-8").read()))
+except Exception:
+    same = False
+sys.exit(0 if same else 1)
+PY
         fi
         continue ;;
       "changes/$slug/evidence/"*) continue ;;
