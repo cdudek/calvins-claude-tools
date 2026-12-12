@@ -643,23 +643,9 @@ def test_rounds_must_be_consecutive_and_unique(tmp_path):
     assert code == 1 and "each round once" in out
 
 
-def test_rounds_past_the_cap_need_their_decided_line_up_to_the_ceiling_of_five(tmp_path):
-    rounds = tuple(f"GAP-FIX M1 round={n} files=src/api/a.ts" for n in (1, 2, 3, 4, 5, 6))  # the default cap is 3
-    edits = {"src/api/a.ts": "x\n"}
-    code, out = ms_run(gap_repo(tmp_path / "d", *rounds[:4], edits=edits))
-    assert code == 1 and "more than 3 gap rounds for M1" in out and "`DECIDED M1 gap-round-4: <why>`" in out
-    decided = ("DECIDED M1 gap-round-4: the same file, inside req-1", "09:30 DECIDED M1 gap-round-5: again")
-    code, out = ms_run(gap_repo(tmp_path / "e", *rounds[:5], *decided, edits=edits))
-    assert code == 0 and out.strip() == "INTEGRITY OK", out
-    code, out = ms_run(gap_repo(tmp_path / "f", *rounds[:5], decided[0], edits=edits))  # round 5 has no line
-    assert code == 1 and "round 5 needs" in out
-    code, out = ms_run(gap_repo(tmp_path / "g", *rounds, *decided, "DECIDED M1 gap-round-6: x", edits=edits))  # the ceiling is 5
-    assert code == 1 and "more than 5 gap rounds for M1" in out
-    one = {**MAY_PLAN, "milestones": [{**MAY_PLAN["milestones"][0], "gapRounds": 1}, PLAN["milestones"][1]]}
-    code, out = ms_run(gap_repo(tmp_path / "o", *rounds[:2], edits=edits, plan=one))
-    assert code == 1 and "more than 1 gap rounds for M1" in out
-    five = {**MAY_PLAN, "milestones": [{**MAY_PLAN["milestones"][0], "gapRounds": 5}, PLAN["milestones"][1]]}
-    code, out = ms_run(gap_repo(tmp_path / "h", *rounds[:5], edits=edits, plan=five))
+def test_round_counts_are_the_engines_budget_not_integritys(tmp_path):
+    rounds = tuple(f"GAP-FIX M1 round={n} files=src/api/a.ts" for n in (1, 2, 3, 4, 5, 6))
+    code, out = ms_run(gap_repo(tmp_path / "d", *rounds, edits={"src/api/a.ts": "x\n"}))
     assert code == 0 and out.strip() == "INTEGRITY OK", out
 
 
@@ -1453,16 +1439,12 @@ def test_a_factory_file_set_to_a_manifest_hash_passes_and_any_other_edit_fails(t
             os.environ["HOME"] = old
 
 
-def test_grants_extend_may_touch_in_the_gap_lane_but_never_the_round_cap(tmp_path):
+def test_grants_extend_may_touch_in_the_gap_lane(tmp_path):
     edits = {"src/api/list.ts": "x\n", "src/secret.ts": "x\n"}
     repo = gap_repo(tmp_path, "GAP-FIX M1 files=src/api/list.ts,src/secret.ts", edits=edits)
     assert ms_run(repo, "--grants", "src/secret.ts")[0] == 0  # a granted exact path counts like a mayTouch match
     code, out = ms_run(repo, "--grants", "src/other.ts")
     assert code == 1 and "outside milestone M1: src/secret.ts" in out
-    over = ("GAP-FIX M1 round=1 files=src/secret.ts", "GAP-FIX M1 round=2 files=src/api/b.ts", "GAP-FIX M1 round=3 files=src/api/c.ts", "GAP-FIX M1 round=4 files=src/api/d.ts")
-    repo = gap_repo(tmp_path / "cap", *over, edits={**edits, "src/api/b.ts": "x\n", "src/api/c.ts": "x\n", "src/api/d.ts": "x\n"})
-    code, out = ms_run(repo, "--grants", "src/secret.ts")
-    assert code == 1 and "more than 3 gap rounds for M1" in out
 
 
 # ---- 1.7.0: the closing line of evaluate(fn, arg) is not a timeout, and the top level of a file can be listed for removal ----

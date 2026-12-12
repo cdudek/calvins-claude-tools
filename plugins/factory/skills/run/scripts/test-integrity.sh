@@ -149,11 +149,7 @@ if gap:
         return f in cf or f in grants or any(g.endswith("/") and f.startswith(g) for g in cf) or any(static(g) and ((g.endswith("/") and f.startswith(g)) or (not g.endswith("/") and len(g.split("/")) == len(fs)
                    and all(fnmatch.fnmatchcase(a, b) for a, b in zip(fs, g.split("/"))))) for g in may)
     if sorted(r for r, _, _ in rounds) != list(range(1, len(rounds) + 1)): print("ERR\tgap rounds for " + gap + " must be numbered 1..n, each round once")
-    # a round past gapRounds is self-granted by the coordinator, up to the ceiling of 5, and needs its `DECIDED <M> gap-round-<n>:` line in the same log
-    decided = {int(n) for n in re.findall(r"^(?:\d\d:\d\d )?DECIDED " + gap + r" gap-round-(\d+):", cur, re.M)}
-    if len(rounds) > 5: print("ERR\tmore than 5 gap rounds for " + gap + " (the ceiling)")
-    for r in sorted(x for x, _, _ in rounds):
-        if r > cap and r not in decided: print("ERR\tmore than " + str(cap) + " gap rounds for " + gap + " (gapRounds " + str(cap) + "): round " + str(r) + " needs a `DECIDED " + gap + " gap-round-" + str(r) + ": <why>` line"); break
+    # how many rounds a milestone gets is the engine budget (the maxVisits of each fix step); integrity only checks what a round may touch
     want = rounds if ms else [x for x in rounds if x[0] == int(gm.group(2) or 1)]
     if want:
         print("GAPNEW\t1")  # a gap round may add a test file anywhere: adding a test never weakens one
