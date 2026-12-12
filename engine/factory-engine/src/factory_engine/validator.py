@@ -52,6 +52,7 @@ DEFAULT_PLAN_SCHEMA: dict[str, str] = {
     "tiers": "dict",  # the milestones' tiers, for the release
     "issueText": "str",  # the plan flow: the issue as filed
     "slug": "str",
+    "base": "str",  # the plan flow: the branch the plan ships against
     "milestone.risky": "bool",
     "milestone.guards": "bool",
     "milestone.ui": "bool",

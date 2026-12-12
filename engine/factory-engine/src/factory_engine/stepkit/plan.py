@@ -14,6 +14,7 @@ scenarios must not reach the repo. Code does the rest here, in the eval:
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -29,6 +30,7 @@ from factory_engine.stepkit.rules import tasks_of
 
 FILES = {"intent": "intent.md", "delta": "delta.md", "design": "design.md", "plan": "plan.md"}
 REQUIRED = ("intent", "delta", "plan")  # design.md is optional: a bug or small plan has none
+BLOCK = re.compile(r"^```json factory\s*\n(.*?)\n```", re.S | re.M)
 _REQ = re.compile(r"\breq-(\d+)\b")
 
 
@@ -61,6 +63,20 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 def _refused(errs: list[str]) -> dict[str, Any]:
     return {"outcome": "refused", "retry": True, "log": "\n".join(errs)}
+
+
+def with_base(plan_text: str, base: str) -> str:
+    """The plan with its json block's `base` set to the branch the command ran on: the agent
+    cannot know which branch holds the app, code does."""
+    found = BLOCK.search(plan_text)
+    if not base or found is None:
+        return plan_text
+    try:
+        block = json.loads(found.group(1))
+    except ValueError:
+        return plan_text  # plancheck refuses it with the real reason
+    block["base"] = base
+    return plan_text[: found.start(1)] + json.dumps(block, indent=2) + plan_text[found.end(1) :]
 
 
 def question_line(q: Any) -> str:
@@ -142,7 +158,9 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         lines = [question_line(q) for q in questions]
         log = f"{len(lines)} open question(s):\n" + "\n".join(f"- {ln}" for ln in lines)
         return {"outcome": "questions", "items": [{"reason": ln} for ln in lines], "log": log}
-    docs = out.get("documents") or {}
+    docs = dict(out.get("documents") or {})
+    if docs.get("plan"):
+        docs["plan"] = with_base(str(docs["plan"]), str(inputs(doc).get("base") or ""))
     if empty := [k for k in REQUIRED if not str(docs.get(k) or "").strip()]:
         return _refused([f"documents.{k} is empty: write the whole file" for k in empty])
 

@@ -97,6 +97,17 @@ def preflight(repo: Path, slug: str, base: str) -> str:
     return sha
 
 
+def base_branch(repo: Path, base: str) -> str:
+    """The branch name the plan ships against: `--base` when given, else the branch the command
+    runs on (its upstream's name without `origin/`). "" on a detached HEAD."""
+    if base != "HEAD":
+        return base.removeprefix("origin/").removeprefix("refs/heads/")
+    up = _git(repo, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
+    name = up.stdout.strip() if up.returncode == 0 else ""
+    name = name or _git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    return "" if name == "HEAD" else name.removeprefix("origin/")
+
+
 def checkout_path(repo: Path, slug: str) -> Path:
     return repo / ".factory" / "plans" / slug
 
@@ -109,7 +120,7 @@ def _drop_checkout(repo: Path, slug: str) -> None:
 
 def run_plan(
     repo: Path, slug: str, issue: str, base_sha: str, defs: dict[str, StepDef],
-    agent: AgentPort | None = None,
+    agent: AgentPort | None = None, base: str = "",
 ) -> tuple[RunRecord, Path]:  # fmt: skip
     """Run the plan flow in a new checkout of `plan/<slug>`; the record stays in memory."""
     path = checkout_path(repo, slug)
@@ -125,7 +136,7 @@ def run_plan(
         flow_path = resolve_flow_path("plan")
         if problems := validate_file(flow_path, defs):
             raise PlanError("the plan flow is invalid:\n" + "\n".join(str(p) for p in problems))
-        plan = {"issueText": issue, "slug": slug}
+        plan = {"issueText": issue, "slug": slug, "base": base}
         ports = PortSet.real(ctx, plan, defs)
         if agent is not None:
             ports = replace(ports, agent=agent)
@@ -216,7 +227,7 @@ def plan_issue(
     try:
         issue = read_issue(issue_ref)
         base_sha = preflight(repo, slug, base)
-        rec, path = run_plan(repo, slug, issue, base_sha, defs, agent)
+        rec, path = run_plan(repo, slug, issue, base_sha, defs, agent, base_branch(repo, base))
     except (PlanError, SchemaError) as e:
         print(f"factory plan: {e}", file=sys.stderr)
         return 1

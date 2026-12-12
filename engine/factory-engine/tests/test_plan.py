@@ -323,3 +323,30 @@ def test_preconditions(repo: Path, home: Path, issue: str, defs) -> None:  # typ
     git(repo, "commit", "-qam", "drop the map")
     assert plan(repo, issue, defs, agent)[0] == 1
     assert agent.calls == []
+
+
+# ---- the plan's base is the branch the command ran on, never the agent's guess ----
+
+
+def committed_base(repo: Path) -> str:
+    text = git(repo, "show", f"plan/{SLUG}:changes/{SLUG}/plan.md")
+    return str(json.loads(text.split("```json factory\n")[1].split("\n```")[0])["base"])
+
+
+def test_a_plan_made_on_a_branch_other_than_main_gets_that_branch_as_its_base(
+    repo: Path, home: Path, issue: str, defs
+) -> None:  # type: ignore[no-untyped-def]
+    git(repo, "checkout", "-q", "-b", "eval/v3-f4-base")
+    agent = FakeAgent(good())  # the agent wrote "base": "main"
+    code, _ = plan(repo, issue, defs, agent)
+    assert code == 0 and agent.calls[0].inputs["base"] == "eval/v3-f4-base"
+    assert committed_base(repo) == "eval/v3-f4-base"
+
+
+def test_an_explicit_base_wins_over_the_current_branch(
+    repo: Path, home: Path, issue: str, defs
+) -> None:  # type: ignore[no-untyped-def]
+    git(repo, "branch", "release-9")
+    git(repo, "checkout", "-q", "-b", "other")
+    code, _ = plan(repo, issue, defs, FakeAgent(good()), base="release-9")
+    assert code == 0 and committed_base(repo) == "release-9"

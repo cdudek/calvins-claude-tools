@@ -5,6 +5,7 @@
 inputs:
   issue: { required: true }  # the issue as filed: ref, title and body
   slug: { required: true }  # the change folder's name
+  base: { required: false }  # the branch the plan ships against: code sets it in plan.md
   commands: { required: false }  # read-only commands the planner may run
   standards: { required: false }  # the manifest `prepare` computes
   nextRequirement: { required: false }  # the next free req-<n>, `prepare` computes it
