@@ -319,6 +319,20 @@ def test_run_flow_runs_independent_milestones_together_and_dependents_after(tmp_
     assert ran.index("M2") > ran.index("M1") and sorted(ran) == ["M1", "M2", "M3"]
 
 
+def test_run_flow_runs_the_detailed_prefix_then_parks_on_the_untasked_tail(tmp_path: Path) -> None:
+    ms = [{"id": "M1", "tasks": [{"id": "T1"}]}, {"id": "M2"}, {"id": "M3", "tasks": []}]
+    ran: list[str] = []
+
+    def sub(flow: str, plan: dict[str, Any], key: str, wt: Path | None) -> RunRecord:
+        ran.append(key)
+        return RunRecord(run_id=key, flow=flow, status="done")
+
+    e = env(FakeAgent(), FakeTasks(), tmp_path, plan={"milestones": ms}, subflow=sub)
+    res = native.run_flow(call("run_flow", flow="milestone"), e)
+    assert ran == ["M1"] and res.outcome == "parked"  # never done: that would go on to the release
+    assert res.log.splitlines()[0].startswith("M2, M3 without tasks")
+
+
 def test_the_assigned_rules_reach_the_milestone_and_release_runs_not_the_plans_own(
     tmp_path: Path,
 ) -> None:
@@ -402,7 +416,10 @@ def test_a_child_runs_open_items_reach_the_parent(tmp_path: Path) -> None:  # de
         items = [{"id": "item-1", "step": "standards", "reason": "major a.ts:8 CQ-11"}]
         return RunRecord(run_id=key, flow=flow, status="done", items=items)
 
-    plan = {"milestones": [{"id": "M1"}], "shipping": {"integration": "integ"}}
+    plan = {
+        "milestones": [{"id": "M1", "tasks": [{"id": "T1"}]}],
+        "shipping": {"integration": "integ"},
+    }
     e = env(FakeAgent(), FakeTasks(), tmp_path, plan=plan, subflow=sub, shell=FakeShell())
     for flow, key in (("release", "release"), ("milestone", "M1")):
         res = native.run_flow(call("run_flow", flow=flow), e)

@@ -23,7 +23,7 @@ from typing import Any
 from factory_engine.context import RunContext
 from factory_engine.ports import AgentPort, Result, StepCall
 from factory_engine.profiles import ARCHITECTURE_EDITS, is_architecture_path
-from factory_engine.record import RunRecord
+from factory_engine.record import RunRecord, undetailed_ids, undetailed_reason
 from factory_engine.scrub import scrubbed
 from factory_engine.stepkit import rules
 from factory_engine.stepkit.findings import finding_files, findings_of, is_blocking
@@ -603,7 +603,8 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
     why: dict[str, str] = {}  # the stop reason of each milestone that did not finish
     running: dict[Any, str] = {}
     items: list[dict[str, Any]] = []
-    pending = {m["id"]: m for m in milestones}
+    todo = undetailed_ids(milestones)  # the plan's tail: not run, the run parks on them below
+    pending = {m["id"]: m for m in milestones if m["id"] not in todo}
     with ThreadPoolExecutor(max(1, len(milestones))) as ex:
         while pending or running:
             for mid in [
@@ -634,6 +635,10 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
     done = [k for k, v in finished.items() if v == "done"]
     status = "done" if len(done) == len(milestones) else "partial" if done else "none"
     lines = [f"{m} {finished[m]}: {r}" for m, r in why.items()]
+    if todo:  # never `done` or `partial`: those go on to the release
+        status = "parked"
+        note = undetailed_reason(todo)
+        lines = [note, *lines] if len(done) == len(milestones) - len(todo) else [*lines, note]
     return Result(output={"runs": finished}, outcome=status, log="\n".join([*lines, str(finished)]),
                   items=items)  # fmt: skip
 

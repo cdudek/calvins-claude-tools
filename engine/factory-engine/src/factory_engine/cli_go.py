@@ -159,11 +159,7 @@ def _check_plan(repo: Path, plan_rel: str, sha: str, out: Callable[[str], None])
     for note in res.notes:
         out(f"PLAN NOTE {note}")
     if res.next_line:
-        # 2.0 has no per-milestone re-approval yet: a milestone without tasks would only park
-        raise GoError(
-            f"{res.next_line}\nGO needs every milestone detailed with tasks: plan the rest, or "
-            "cut the plan to the milestones that are ready, and approve again"
-        )
+        out(f"PLAN NOTE {res.next_line}")
 
 
 def flow_paths(repo: Path) -> list[Path]:

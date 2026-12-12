@@ -22,7 +22,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from factory_engine.record import RunRecord
+from factory_engine.record import UNDETAILED, RunRecord, undetailed_ids
 from factory_engine.schema import BLOCKED, DONE, PARK
 from factory_engine.store import Store
 from factory_engine.trackers import Tracker, TrackerError
@@ -75,6 +75,8 @@ def _question(
 
 def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
     step = r.current or "the run"
+    if r.status == PARK and UNDETAILED in r.reason and (ids := undetailed_ids(_milestones(r))):
+        return _undetailed_question(r, number, step, ids)
     if r.status == BLOCKED:
         text = f"Run {step} again?"
         options = [
@@ -94,6 +96,30 @@ def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
                     "Nothing changes; the issue stays parked until you answer again."),
         ]  # fmt: skip
     return _question(f"stop-{number}", STOP, step, text, r.reason, options)
+
+
+def _milestones(r: RunRecord) -> list[dict[str, Any]]:
+    return list(r.plan.get("milestones") or [])
+
+
+def _undetailed_question(r: RunRecord, number: int, step: str, ids: list[str]) -> dict[str, Any]:
+    span = ids[0] if len(ids) == 1 else f"{ids[0]}..{ids[-1]}"
+    slug = str((r.plan.get("change") or {}).get("slug") or "<slug>")
+    then = (
+        f"Commit and approve the revision, then `factory adopt {slug} --approved <new sha>` "
+        "puts the run back to ready and `factory run` goes on."
+    )
+    options = [
+        _option("a", f"Detail {span} in a plan revision", "park",
+                f"Write their tasks with `factory plan` or by hand in changes/{slug}/plan.md. "
+                f"{then}",
+                "the plan's remaining scope gets built and shipped in the same release"),
+        _option("b", f"Cut {span} from the plan", "park",
+                f"Remove them from changes/{slug}/plan.md; they ship later as their own change. "
+                f"{then}"),
+    ]  # fmt: skip
+    return _question(f"stop-{number}", STOP, step, f"Detail {span} before the run goes on?",
+                     r.reason, options)  # fmt: skip
 
 
 def item_question(item: dict[str, Any]) -> dict[str, Any]:

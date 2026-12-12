@@ -10,6 +10,23 @@ RUNNING = "running"
 READY = "ready"  # set up by GO, not started: `factory run <issue>` starts it
 
 
+UNDETAILED = (
+    "without tasks"  # in the reason of a run parked on milestones the plan has not detailed
+)
+
+
+def undetailed_ids(milestones: list[dict[str, Any]]) -> list[str]:
+    """The milestones with no tasks yet. The plan check allows them only as the plan's tail."""
+    return [str(m["id"]) for m in milestones if not m.get("tasks")]
+
+
+def undetailed_reason(ids: list[str]) -> str:
+    return (
+        f"{', '.join(ids)} {UNDETAILED}: the detailed milestones are done, "
+        "so the rest needs a plan revision"
+    )
+
+
 @dataclass
 class RunRecord:
     run_id: str

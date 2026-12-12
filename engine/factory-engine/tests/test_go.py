@@ -241,10 +241,9 @@ def test_the_placeholder_team_stops_with_the_fix(
     assert GitRefStore(repo, SLUG).load() is None
 
 
-def test_a_milestone_without_tasks_blocks_go(
+def test_a_trailing_milestone_without_tasks_is_accepted_with_a_note(
     repo: Path,
     defs,  # type: ignore[no-untyped-def]
-    capsys: pytest.CaptureFixture[str],
 ) -> None:
     later = {
         **BLOCK,
@@ -254,10 +253,9 @@ def test_a_milestone_without_tasks_blocks_go(
         f"# Plan\n\n```json factory\n{json.dumps(later)}\n```\n"
     )
     git(repo, "commit", "-qam", "add an untasked milestone")
-    t = FakeTracker()
-    code, _ = run_go(repo, t, defs)
-    assert code == 1 and "PLAN-NEXT M3" in capsys.readouterr().err
-    assert not t._rows and GitRefStore(repo, SLUG).load() is None  # type: ignore[attr-defined]
+    code, lines = run_go(repo, FakeTracker(), defs)
+    assert code == 0 and any(ln.startswith("PLAN NOTE PLAN-NEXT M3") for ln in lines)
+    assert GitRefStore(repo, SLUG).load() is not None
 
 
 def test_go_refuses_a_repo_without_architecture_md_and_writes_nothing(

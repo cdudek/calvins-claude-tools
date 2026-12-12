@@ -104,6 +104,14 @@ def test_a_valid_plan_passes_and_reports_the_untasked_tail(tmp_path: Path) -> No
     assert res.next_line.startswith("PLAN-NEXT M3: M3 without tasks")
 
 
+def test_an_untasked_milestone_in_the_middle_is_refused(tmp_path: Path) -> None:
+    def gap(p: dict[str, Any]) -> None:
+        p["milestones"][1], p["milestones"][2] = p["milestones"][2], p["milestones"][1]
+
+    res = run(tmp_path, mutated(gap))
+    assert says(res, "M3 has no tasks but M2 after it has")
+
+
 def test_the_plan_is_read_from_the_commit_not_the_working_tree(tmp_path: Path) -> None:
     res = run(tmp_path, VALID)
     (tmp_path / REL).write_text("edited, uncommitted")
@@ -197,7 +205,7 @@ def test_the_first_milestone_needs_tasks_unless_continue_on_open(tmp_path: Path)
 
     assert says(run(tmp_path, mutated(untasked)), "M1 has no tasks")
     res = run(tmp_path, mutated(lambda p: (untasked(p), p.update(continueOnOpen=True))))
-    assert not says(res, "M1 has no tasks")
+    assert not says(res, "nothing is ready")
 
 
 # ---- traceability ----

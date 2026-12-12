@@ -49,7 +49,7 @@ class PlanResult:
     notes: list[str] = field(default_factory=list)
     milestones: int = 0
     tasks: int = 0
-    next_line: str = ""  # `PLAN-NEXT <id>: ...` when later milestones have no tasks (GO refuses)
+    next_line: str = ""  # `PLAN-NEXT <id>: ...` when the last milestones have no tasks (the run parks after the rest)
 
 
 def setup_command(plan: Any) -> str:
@@ -661,7 +661,8 @@ def _keys_errs(plan: dict[str, Any]) -> list[str]:
 
 def _ready_errs(plan: dict[str, Any]) -> tuple[list[str], str]:
     """The first milestone is detailed; a hold or `merge: owner` needs `integration`. Also the
-    PLAN-NEXT line: later milestones without tasks (GO runs every milestone, so it refuses)."""
+    PLAN-NEXT line: later milestones without tasks. They may only trail the plan (the run does the
+    detailed ones, then parks and asks for them to be detailed); a gap in the middle is refused."""
     ms = plan["milestones"]
     errs: list[str] = []
     if ms and not ms[0].get("tasks") and not plan.get("continueOnOpen"):
@@ -677,9 +678,14 @@ def _ready_errs(plan: dict[str, Any]) -> tuple[list[str], str]:
             "`merge: owner` with no `integration`: the owner merges each milestone before the next can start. Set `integration`"
         )
     n = next((i for i, m in enumerate(ms) if not m.get("tasks")), len(ms))
+    if after := next((m["id"] for m in ms[n:] if m.get("tasks")), None):
+        errs.append(
+            f"{ms[n]['id']} has no tasks but {after} after it has: milestones without tasks may "
+            f"only be the last ones. Detail {ms[n]['id']} or move it behind {after}"
+        )
     ready, todo = ms[:n], [str(m["id"]) for m in ms[n:] if not m.get("tasks")]
     nxt = (
-        f"PLAN-NEXT {todo[0]}: {', '.join(todo)} without tasks; GO runs {ready[0]['id']}..{ready[-1]['id']}"
+        f"PLAN-NEXT {todo[0]}: {', '.join(todo)} without tasks; the run does {ready[0]['id']}..{ready[-1]['id']}, then parks"
         if ready and todo
         else ""
     )
