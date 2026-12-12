@@ -290,6 +290,61 @@ def test_a_fail_the_verifier_observed_stands_against_a_passing_check(tmp_path: P
     assert first.startswith("req-2: the check that proves it passed") and "runs on push" in first
 
 
+@pytest.mark.parametrize("fail_first", [True, False])
+def test_a_duplicate_row_with_a_fail_is_one_fail_row_everywhere(fail_first: bool) -> None:
+    exp = request()
+    rep = good_report(exp)
+    fail = {**rep["requirements"][0], "result": "FAIL", "observed": "no"}
+    rep["requirements"].insert(0 if fail_first else 1, fail)
+    assert report.check(rep, exp).rows["req-1"]["result"] == "FAIL"
+    assert report.verdict_of(rep, exp) == "FAIL"
+    md = report.to_legacy_markdown(rep, exp)
+    assert [ln.split(" | ")[3] for ln in md.splitlines() if ln.startswith("req-1 |")] == ["FAIL"]
+
+
+def _proved_req2(tmp: Path, rows: list[dict[str, Any]]) -> tuple[dict[str, Any], str]:
+    """evaluate with a passing check that proves req-2 and the model's req-2 rows `rows`:
+    (the step's result, the evidence file it wrote)."""
+    from factory_engine.stepkit.kit import RealShell
+
+    root, head = _check_repo(
+        tmp, "#!/usr/bin/env bash\necho CHEAP PASS\n",
+        "checks:\n  - command: scripts/ci-local --cheap\n    proves: [req-2]\n",
+    )  # fmt: skip
+    exp = {**request(), "candidate": head}
+    rep = {**good_report(exp), "testedRevision": head}
+    rep["requirements"] = [{**rep["requirements"][0], "candidate": head}]
+    rep["requirements"] += [{"id": "req-2", "inputHash": exp["requirements"][1]["inputHash"],
+                             "candidate": head, **r} for r in rows]  # fmt: skip
+    k = Kit(legacy=FakeLegacy(code="c0de"), cwd=root, shell=RealShell())
+    out = verify.evaluate(doc(rep, expected=exp), k)
+    return out, (root / "changes/x/evidence/M1/verify-c0de.md").read_text()
+
+
+@pytest.mark.parametrize("fail_first", [True, False])
+def test_a_check_pass_and_a_duplicate_fail_row_route_and_render_the_same(
+    tmp_path: Path, fail_first: bool
+) -> None:  # the reviewer's case: FAIL then PASS rendered FAIL but computed PASS
+    rows = [{"result": "FAIL", "observed": "the CI runs on push"}, {"result": "PASS"}]
+    out, md = _proved_req2(tmp_path, rows if fail_first else rows[::-1])
+    assert out["outcome"] == "bug", out
+    assert [ln.split(" | ")[3] for ln in md.splitlines() if ln.startswith("req-2 |")] == ["FAIL"]
+    assert "VERDICT: FAIL" in md
+
+
+def test_a_fail_a_passing_check_contradicts_is_a_bug_even_labelled_gap(tmp_path: Path) -> None:
+    out, md = _proved_req2(tmp_path, [{"result": "FAIL", "label": "gap", "observed": "x"}])
+    assert out["outcome"] == "bug", out
+    row = next(ln for ln in md.splitlines() if ln.startswith("req-2 |"))
+    assert "| FAIL |" in row and not row.endswith("| gap"), row  # 1.x counts no gap round
+    from factory_engine.stepkit import checks
+
+    other = [{"id": "req-1", "result": "FAIL", "label": "gap"}]  # no check proves req-1
+    assert (
+        verify.proven(other, request(), checks.Outcome(proved=["req-2"]), SHA)[0]["label"] == "gap"
+    )
+
+
 def test_a_check_with_when_runs_only_when_the_diff_touches_that_folder(tmp_path: Path) -> None:
     from factory_engine.stepkit import checks
     from factory_engine.stepkit.kit import RealShell

@@ -15,6 +15,21 @@ from factory_engine.stepkit.findings import findings_of, is_blocking
 
 RESULTS = ("PASS", "FAIL", "UNVERIFIED")
 NO_DIGEST = "none"
+_RANK = {"FAIL": 1, "UNVERIFIED": 2, "PASS": 3}  # an unknown result ranks 0: check() refuses it
+
+
+def normalized(rows: Any) -> list[dict[str, Any]]:
+    """One row per requirement id, in first-seen order. Of duplicate rows the worst result wins
+    whatever their order (an observed FAIL over UNVERIFIED over PASS), the first of equals: every
+    reader (check, the outcome, the evidence file) sees the same row."""
+    best: dict[Any, dict[str, Any]] = {}
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        rid, rank = r.get("id"), _RANK.get(str(r.get("result")), 0)
+        if rid not in best or rank < _RANK.get(str(best[rid].get("result")), 0):
+            best[rid] = r
+    return list(best.values())
 
 
 @dataclass
@@ -42,7 +57,7 @@ def check(report: dict[str, Any] | None, expected: dict[str, Any]) -> Checked:
     want = expected.get("holdoutDigest") or NO_DIGEST
     if str(report.get("holdoutDigest") or NO_DIGEST) != want:
         out.problems.append(f"holdoutDigest {report.get('holdoutDigest')!r} is not {want}")
-    rows = {r.get("id"): r for r in report.get("requirements") or [] if isinstance(r, dict)}
+    rows = {r.get("id"): r for r in normalized(report.get("requirements"))}
     for req in expected["requirements"]:
         rid, row = req["id"], rows.get(req["id"])
         if row is None:
@@ -80,8 +95,9 @@ def to_legacy_markdown(report: dict[str, Any], expected: dict[str, Any]) -> str:
     """The `verify --report` file the 1.x ledger reads, written from the checked rows."""
     rev = str(expected["candidate"])
     lines = []
+    rows = {r.get("id"): r for r in normalized(report["requirements"])}
     for req in expected["requirements"]:
-        row = next((r for r in report["requirements"] if r.get("id") == req["id"]), None)
+        row = rows.get(req["id"])
         if row is None:
             continue
         label = f" | {row['label']}" if row.get("result") == "FAIL" and row.get("label") else ""

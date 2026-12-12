@@ -95,6 +95,8 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if not gate.ok:
         return {"outcome": "bug", "log": gate.transcript[-1500:]}
     clash = ""
+    if isinstance(rep, dict):  # once: routing and the evidence file read the same rows
+        rep = {**rep, "requirements": report.normalized(rep.get("requirements"))}
     if isinstance(rep, dict) and gate.proved:  # a requirement the gate proves needs no model row
         rows = proven(rep.get("requirements"), exp, gate, exp["candidate"])
         rep = {**rep, "requirements": rows}
@@ -130,10 +132,15 @@ def unproven(rows: dict[str, dict[str, Any]], exp: dict[str, Any], scope: Any) -
 def proven(rows: Any, exp: dict[str, Any], gate: checks.Outcome, cand: str) -> list[dict[str, Any]]:
     """The report's rows with the gate-proved requirements the model could not verify (UNVERIFIED
     or no row) replaced by the check's own PASS. A FAIL the model observed stays: the check
-    passing does not erase it, the contradiction goes to a builder as a bug."""
+    passing does not erase it, the contradiction goes to a builder as a bug, so its `gap` label
+    is dropped (a FAIL without a label is a bug, in the outcome and in the 1.x evidence file)."""
     rows = [r for r in rows or [] if isinstance(r, dict)]
     failed = {r.get("id") for r in rows if r.get("result") == "FAIL"}
-    keep = [r for r in rows if r.get("id") not in gate.proved or r.get("id") in failed]
+    keep = [
+        {k: x for k, x in r.items() if k != "label"} if r.get("id") in gate.proved else r
+        for r in rows
+        if r.get("id") not in gate.proved or r.get("id") in failed
+    ]
     mine = [
         {
             "id": r["id"], "result": "PASS", "inputHash": r["inputHash"], "candidate": cand,
