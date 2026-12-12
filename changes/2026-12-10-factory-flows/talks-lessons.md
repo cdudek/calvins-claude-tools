@@ -37,14 +37,14 @@ supersedes: none
 
 ## L1. Self-improvement loop
 
-- [ ] **`factory improve`** ranks failure patterns in code across run records:
+- [x] **`factory improve`** ranks failure patterns in code across run records:
   - findings by rule and file
   - failed verdicts
   - exhausted steps
   - open items, including plan-and-rule conflicts
   - owner overrides
   - human PR comments, from L4
-- [ ] **A proposal:** an agent turns the top pattern into a PR against the factory (flows, prompts, rules) or the repo's agent docs. A human merges it, and nothing auto-merges.
+- [x] **A proposal:** an agent turns the top pattern into a PR against the factory (flows, prompts, rules) or the repo's agent docs. A human merges it, and nothing auto-merges.
 - [ ] **Proof:** seed one defect type into the eval. The report ranks it, and after the merged PR its rate drops.
 
 ## L3. Risk tiers and model routing decided in code
