@@ -798,9 +798,7 @@ def test_ux_security_hardener_standards_and_scorer_evals(tmp_path: Path) -> None
     assert leg.cmds() == ["score"]
 
 
-# ---- delta-apply (A1-6), on a real throwaway repo and the kept spec-patch.py ----
-
-SCRIPTS = Path(__file__).resolve().parents[3] / "plugins/factory/skills/run/scripts"
+# ---- delta-apply (A1-6), on a real throwaway repo and the native spec patch ----
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -813,7 +811,6 @@ def _git(cwd: Path, *args: str) -> str:
     return p.stdout.strip()
 
 
-@pytest.mark.skipif(not (SCRIPTS / "spec-patch.py").is_file(), reason="1.x scripts not present")
 def test_delta_apply_needs_fresh_full_coverage_then_patches_specs(tmp_path: Path) -> None:
     from factory_engine.stepkit.kit import RealShell
 
@@ -829,7 +826,7 @@ def test_delta_apply_needs_fresh_full_coverage_then_patches_specs(tmp_path: Path
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-qm", "plan")
     approved = _git(tmp_path, "rev-parse", "HEAD")
-    legacy = {**LEGACY, "approved": approved, "scripts": str(SCRIPTS)}
+    legacy = {**LEGACY, "approved": approved}
     ms = {"id": "M1", "covers": ["req-1"], "tasks": [{"id": "T1", "covers": ["req-1"]}]}
     ins = {"legacy": legacy, "milestones": [ms], "requirements": ["req-1"]}
     stale = FakeLegacy(recs=[accepted("M1", "T1")], code="c0de", holdout="d1")

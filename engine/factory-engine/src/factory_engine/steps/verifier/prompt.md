@@ -43,7 +43,7 @@ Then:
 - Important findings, each with evidence. Do not hide one to give a pass.
 - Nits: at most five, under their own heading. They never fail the run.
 - `Tested revision: <full sha>`: the full SHA you checked out, on its own line. A later edit invalidates the report.
-- `Holdout digest: <value>`: run the digest command your brief names (`python3 .factory/task-step.py digest <plan> --approved <sha>`) and copy what it prints, on its own line. `verify` refuses any other value.
+- `Holdout digest: <value>`: copy `inputs.expected.holdoutDigest` from your brief, on its own line. The check refuses any other value.
 - A two-line note: what changed and why, for the owner.
 - No verdict line: code computes it. It is PASS only when every requirement in scope and every scenario is PASS and no Important finding stands, so report each one's own result truthfully.
 

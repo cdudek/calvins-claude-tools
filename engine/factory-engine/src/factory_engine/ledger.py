@@ -1,0 +1,133 @@
+"""The ledger: an append-only JSON-lines file in a git ref, written with git plumbing only.
+
+Ref `refs/factory/<slug>/ledger`, a commit whose tree holds one blob, `ledger.jsonl`. No branch and
+no worktree HEAD moves when it is written. Every write is a compare-and-swap
+(`update-ref <ref> <new> <old>`), retried on a lost race. Byte-compatible with the 1.x
+`ledger.py`: the same ref, the same JSON lines, the same `code_sha` and `digest`, so evidence a 1.x
+run stored stays valid here (the golden test in `test_ledger.py` holds both to it).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import random
+import subprocess
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+Record = dict[str, Any]
+
+ZERO = "0" * 40
+FILE = "ledger.jsonl"
+ENV = {
+    "GIT_AUTHOR_NAME": "factory",
+    "GIT_AUTHOR_EMAIL": "factory@localhost",
+    "GIT_COMMITTER_NAME": "factory",
+    "GIT_COMMITTER_EMAIL": "factory@localhost",
+}
+TYPES = {
+    "verify", "checkpoint", "attempt", "open", "resolve", "decide", "widen", "accepted",
+    "dropped", "nochange", "merged", "handoff", "gate", "decided", "rekey", "hardener", "score",
+}  # fmt: skip
+
+
+def ref(slug: str) -> str:
+    return f"refs/factory/{slug}/ledger"
+
+
+def _git(repo: Path, *args: str, input: str | None = None) -> subprocess.CompletedProcess[str]:
+    # a blank environment still gets an identity
+    env = {**os.environ, **{k: v for k, v in ENV.items() if not os.environ.get(k)}}
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], input=input, capture_output=True, text=True, env=env
+    )
+
+
+def head(repo: Path, slug: str) -> str | None:
+    p = _git(repo, "rev-parse", "--verify", "--quiet", f"{ref(slug)}^{{commit}}")
+    return p.stdout.strip() if p.returncode == 0 else None
+
+
+def read(repo: Path, slug: str) -> list[Record]:
+    """Every record of the ledger, oldest first; [] when it does not exist yet."""
+    p = _git(repo, "cat-file", "blob", f"{ref(slug)}:{FILE}")
+    out: list[Record] = []
+    for line in (p.stdout if p.returncode == 0 else "").splitlines():
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            pass  # a torn line can never have been written by the CAS: this skips foreign text
+    alias = {r["old"]: r["new"] for r in out if r.get("t") == "rekey"}
+    for r in out:  # evidence stored under a legacy key counts under the new one
+        if r.get("codeSha") in alias:
+            r["codeSha"] = alias[r["codeSha"]]
+    return out
+
+
+def _write(repo: Path, slug: str, old: str | None, text: str) -> bool:
+    blob = _git(repo, "hash-object", "-w", "--stdin", input=text).stdout.strip()
+    tree = _git(repo, "mktree", input=f"100644 blob {blob}\t{FILE}\n").stdout.strip()
+    args = ["commit-tree", tree, "-m", "ledger"] + (["-p", old] if old else [])
+    new = _git(repo, *args).stdout.strip()
+    if not blob or not tree or not new:
+        raise OSError("cannot write the ledger objects")
+    return _git(repo, "update-ref", ref(slug), new, old or ZERO).returncode == 0
+
+
+def append(
+    repo: Path,
+    slug: str,
+    build: Callable[[list[Record]], list[Record] | None],
+    tries: int = 30,
+) -> list[Record]:
+    """Append what `build(records)` returns (None or [] for nothing) as one atomic step. `build`
+    runs again on a lost race, so it may decide from the records it is given. Returns the
+    appended records, stamped with `n` and `ts`."""
+    for attempt in range(tries):
+        old = head(repo, slug)
+        records = read(repo, slug)
+        new = build(records)
+        if not new:
+            return []
+        stamped: list[Record] = []
+        for i, r in enumerate(new):
+            if r.get("t") not in TYPES:
+                raise ValueError(f"unknown ledger record type {r.get('t')!r}")
+            ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            stamped.append({"n": len(records) + i + 1, **r, "ts": ts})
+        text = "".join(json.dumps(r, sort_keys=True) + "\n" for r in [*records, *stamped])
+        if _write(repo, slug, old, text):
+            return stamped
+        time.sleep(random.uniform(0, 0.02 * (attempt + 1)))  # a lost race: re-read, retry
+    raise OSError("the ledger is being written too fast: could not win the compare-and-swap")
+
+
+def add(repo: Path, slug: str, rec: Record) -> Record:
+    return append(repo, slug, lambda _: [rec])[0]
+
+
+def code_sha(repo: Path, rev: str) -> str | None:
+    """The tree of `rev` without plan.md, changes/, specs/ and .factory/: the key evidence is
+    stored under, so log-only and script-refresh commits keep it valid. None if rev is unknown."""
+    p = _git(repo, "ls-tree", rev)
+    if p.returncode:
+        return None
+    drop = ("changes", "plan.md", "specs", ".factory")
+    keep = [ln for ln in p.stdout.splitlines() if ln.split("\t", 1)[-1] not in drop]
+    return _git(repo, "mktree", input="\n".join(keep) + "\n").stdout.strip() or None
+
+
+def digest(*parts: object) -> str:
+    return hashlib.sha1("\x00".join(str(p) for p in parts).encode()).hexdigest()
+
+
+def latest(records: list[Record], t: str, **match: Any) -> Record | None:
+    """The newest record of type t whose fields equal match."""
+    for r in reversed(records):
+        if r["t"] == t and all(r.get(k) == v for k, v in match.items()):
+            return r
+    return None

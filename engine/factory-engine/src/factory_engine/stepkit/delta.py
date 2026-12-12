@@ -2,34 +2,21 @@
 
 Fresh full coverage means a verifier PASS for every requirement of the plan (a requirement whose
 work was all dropped is excused) at the current candidate's code SHA and holdout digest. The
-entries come from the kept 1.x parser (`spec-patch.py`), and the result is checked by its `check`,
+entries come from the native parser (`spec_patch.py`), and the result is checked by its `check`,
 the same function `integrate` uses, so a patch that goes beyond the delta is undone.
 """
 
 from __future__ import annotations
 
-import importlib.util
 import re
-from pathlib import Path
-from types import ModuleType
 from typing import Any
 
+from factory_engine import spec_patch
 from factory_engine.stepkit import receipts
 from factory_engine.stepkit.kit import Kit, inputs, result
 from factory_engine.stepkit.simple import status_eval
 
 LINE = r"^\s*-\s*{id}\s*:.*$"
-
-
-def load_spec_patch(scripts: str) -> ModuleType:
-    spec = importlib.util.spec_from_file_location(
-        "factory_spec_patch", Path(scripts) / "spec-patch.py"
-    )
-    if spec is None or spec.loader is None:
-        raise FileNotFoundError(f"no spec-patch.py in {scripts}")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
 
 
 def apply_entries(text: str, entries: list[Any], slug: str) -> tuple[str, list[str]]:
@@ -84,8 +71,7 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     rc, delta = kit.shell.run(["git", "show", delta_ref], kit.cwd)
     if rc != 0:
         return result(output={"status": "conflict", "why": "no delta"}, log=delta[-300:])
-    sp = load_spec_patch(leg["scripts"])
-    entries = sp.entries(delta)
+    entries = spec_patch.entries(delta)
     by_file: dict[str, list[Any]] = {}
     for e in entries:
         by_file.setdefault(e[4] or "", []).append(e)
@@ -122,7 +108,9 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             ],
             kit.cwd,
         )
-        bad = [p for p in files if not sp.check(str(kit.cwd), leg["approved"], delta_ref, p)]
+        bad = [
+            p for p in files if not spec_patch.check(str(kit.cwd), leg["approved"], delta_ref, p)
+        ]
         if bad:
             kit.shell.run(["git", "reset", "-q", "--hard", "HEAD~1"], kit.cwd)
             return result(

@@ -12,11 +12,39 @@ builder is given the path and that the folder exists only while the verifier run
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
+import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+
+from factory_engine import ledger
+
+STORE = "scenarios"  # the store folder's name, kept out of plain source as 1.x does
+
+
+def store_dir(repo: Path, slug: str) -> Path:
+    """This change's folder in the holdout store: ~/.factory/<store>/<main checkout>/<slug>.
+    The main checkout's name, also when `repo` is one of its worktrees (as 1.x names it)."""
+    p = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True, text=True,
+    )  # fmt: skip
+    root = Path(p.stdout.strip()).parent if p.returncode == 0 and p.stdout.strip() else repo
+    return Path.home() / ".factory" / STORE / root.name / slug
+
+
+def digest(folder: Path) -> str | None:
+    """The one digest of a change's hidden tests (names and contents); None when there are none.
+    The verifier repeats it, the receipts compare it. The whole folder, not only the files a
+    verifier selected by `covers`: a change to any hidden test asks for a fresh verification."""
+    files = sorted(p for p in folder.rglob("*") if p.is_file()) if folder.is_dir() else []
+    if not files:
+        return None
+    parts = [f"{p.relative_to(folder)}:{hashlib.sha1(p.read_bytes()).hexdigest()}" for p in files]
+    return ledger.digest(*parts)
 
 
 def mount_path(runs: Path, step: str, visit: int) -> Path:
