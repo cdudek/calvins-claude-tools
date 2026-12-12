@@ -2458,6 +2458,8 @@ def test_an_approved_sheet_accepts_the_recommended_options_and_the_dialog_answer
     assert pw(repo, sha, "answers", "--choose", "D1=b")[0] == 0 and ledger_recs(repo)[-2]["option"] == "b two"
     code, text = pw(repo, sha, "answers", "--choose", "D9=a")
     assert code == 1 and "D9 is not on the sheet" in text
+    code, text = pw(repo, sha, "answers", "--choose", "owner-action-45=a")  # an item id with two hyphens parses, then is not open
+    assert code == 1 and "not an answer like" not in text and "owner-action-45 is not an open question" in text, text
 
 
 # ---- fixes.md: the run's own fix tasks, plan.md untouched ----

@@ -1,6 +1,6 @@
 {
   "name": "factory",
-  "version": "2.0.0-rc.2",
+  "version": "2.0.0-rc.3",
   "description": "A lit software factory for one owner: spec-anchored SDD in, Claude Code /goal as the line, platform gates deciding the merge. Run it with factory.",
   "author": {
     "name": "Calvin Dudek"
