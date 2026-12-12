@@ -469,7 +469,12 @@ def security_review(call: StepCall, env: NativeEnv) -> Result:
         reviews = list(ex.map(one, REVIEWERS))
     if head() != sha:  # the tree moved under the reviewers: neither review counts
         reviews = [{**r, "sha": None} for r in reviews]
-    return Result(output={"sha": sha, "reviews": reviews}, log=f"reviewed {sha}")
+    merged = [
+        f for r in reviews for f in findings_of(r) or []
+    ]  # what an exhausted review leaves open
+    return Result(
+        output={"sha": sha, "reviews": reviews, "findings": merged}, log=f"reviewed {sha}"
+    )
 
 
 # ---- run-flow ----
@@ -595,7 +600,10 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
         )
         wt = release_checkout(env, call, slug, str(last.get("id") or ""), ref)
         carried = dict(call.inputs.get("tiers") or {})
-        rec = env.subflow(flow, {**plan, "milestone": last, "tiers": carried}, "release", wt)
+        left = list(call.inputs.get("items") or [])  # the milestones' open items, for the PR body
+        rec = env.subflow(
+            flow, {**plan, "milestone": last, "tiers": carried, "openItems": left}, "release", wt
+        )
         status = {"done": "done", "park": "parked", "blocked": "blocked"}.get(rec.status, "blocked")
         return Result(output={"runs": {"release": rec.status}}, outcome=status, log=rec.reason,
                       items=child_items("release", rec))  # fmt: skip
@@ -645,7 +653,9 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
         status = "parked"
         note = undetailed_reason(todo)
         lines = [note, *lines] if len(done) == len(milestones) - len(todo) else [*lines, note]
-    return Result(output={"runs": finished, "tiers": tiers}, outcome=status,
+    open_items = [f"{i['step']}: {i['reason']}" for i in items if i.get("reason")]
+    out = {"runs": finished, "tiers": tiers, "openItems": open_items}
+    return Result(output=out, outcome=status,
                   log="\n".join([*lines, str(finished)]),
                   items=items)  # fmt: skip
 

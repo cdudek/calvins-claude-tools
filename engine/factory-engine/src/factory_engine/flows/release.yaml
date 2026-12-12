@@ -39,7 +39,7 @@ steps:
     skipUnless: plan.milestone.risky or plan.milestone.guards or steps.risk.output.run.security
     maxVisits: plan.securityRounds
     countVisits: rejected      # a pass on an earlier candidate spends no round
-    onExhausted: park
+    onExhausted: open-item     # past the ceiling the findings stay open and the run goes on (1.x)
     with: { change: plan.change, milestone: plan.milestone }
     next: { passed: gate, findings: fix-security }
   - id: fix-security
@@ -182,6 +182,7 @@ steps:
       tiers: plan.tiers       # each milestone's risk tier and why, named in the PR body
       release: steps.risk.output   # the release candidate's own tier
       cadence: plan.cadence   # named in the PR body
+      openItems: plan.openItems   # what the milestones left open, listed for the owner
       conflicts: plan.ruleConflicts   # repo rules the approved plan contradicts, listed in the PR body
     next: { handoff: done, held: done, waiting: release-pr, ci-red: fix-ci, stale: sync, refused: park }
   - id: fix-ci

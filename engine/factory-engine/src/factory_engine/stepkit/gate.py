@@ -16,6 +16,7 @@ from __future__ import annotations
 from typing import Any
 
 from factory_engine import gate_run
+from factory_engine.stepkit import receipts
 from factory_engine.stepkit.adr import adr_problems
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
 
@@ -70,7 +71,8 @@ def receipt_problems(doc: dict[str, Any], kit: Kit) -> list[str]:
             for r in kit.change.records()
             if r.get("t") == "verify" and r.get("req") == "security" and r.get("codeSha") == sha
         ]
-        if not rows or rows[-1].get("result") != "PASS":
+        passed = bool(rows) and rows[-1].get("result") == "PASS"
+        if not passed and not receipts.security_open(kit.change.records(), str(m.get("id"))):
             problems.append(f"no security PASS for the candidate code {sha}")
     problems += adr_problems(dict(ins.get("change") or {}), kit.cwd, kit.shell)  # D12, mandatory
     return problems

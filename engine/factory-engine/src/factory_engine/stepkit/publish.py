@@ -68,7 +68,7 @@ def tier_lines(tiers: Any, release: Any) -> list[str]:
 
 def pr_body(
     slug: str, conflicts: Any, off: Any = None, tiers: Any = None, release: Any = None,
-    cadence: Any = None,
+    cadence: Any = None, items: Any = None,
 ) -> str:  # fmt: skip
     """The PR body. The owner approved a plan that contradicts a repo rule: the PR says so."""
     lines = [f"Release candidate of {slug}."]
@@ -80,6 +80,8 @@ def pr_body(
     if off:
         lines += ["", "## Stations off for this run"]
         lines += [f"- {s}" for s in off]
+    if items:
+        lines += ["", "## Open items for the owner", *[f"- {i}" for i in items]]
     if rows := tier_lines(tiers, release):
         lines += ["", "## Risk tiers", *rows]
     return "\n".join(lines)
@@ -169,6 +171,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                     ins.get("tiers"),
                     ins.get("release"),
                     ins.get("cadence"),
+                    ins.get("openItems"),
                 ),
             ],
             kit.cwd,

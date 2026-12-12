@@ -104,15 +104,24 @@ def test_guards_alone_also_require_security() -> None:
     assert "security" in path and "security(skipped)" not in path
 
 
-def test_security_rounds_are_capped_and_park_the_milestone() -> None:
+MAJOR = {"severity": "major", "file": "src/http.py", "line": 9, "message": "nosniff missing"}
+FOUND = {"outcome": "findings", "output": {"sha": "a", "reviews": [], "findings": [MAJOR]}}
+
+
+def test_security_rounds_run_out_then_the_findings_stay_open_and_the_milestone_goes_on() -> None:
     risky = {"id": "M1", "risky": True, "guards": False, "ui": False}
     rec, path = run(
         "milestone",
-        {"build": ["done"], "suites": ["passed"] * 4, "security": ["findings"] * 3,
-         "fix-security": ["done"] * 3},
+        {"build": ["done"], "suites": ["passed"] * 4, "security": [FOUND] * 3,
+         "fix-security": ["done"] * 3, "gate": ["passed"], "verify": ["passed"],
+         "ship": ["local"]},
         milestone=risky, securityRounds=2, securityVisits=3,
-    )  # fmt: skip  # two fix rounds, a confirming review that still fails, then park
-    assert rec.status == "park" and "security" in rec.reason
+    )  # fmt: skip  # three reviews that fail, three fixes, then the gate
+    assert rec.status == "done", rec.reason
+    assert path.count("security") == 3 and "security(exhausted)" in path
+    assert path[path.index("security(exhausted)") + 1] == "gate"  # 1.x: a cap never stops the run
+    assert {i["step"] for i in rec.items} == {"security"}
+    assert any("nosniff missing" in i["reason"] for i in rec.items)  # the finding, not only a note
 
 
 @pytest.mark.parametrize(

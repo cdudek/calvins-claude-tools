@@ -48,6 +48,7 @@ DEFAULT_PLAN_SCHEMA: dict[str, str] = {
     "off": "list",
     "cadence": "str",  # lean | full: how often the milestone verifier runs
     "full": "bool",
+    "openItems": "list",  # the release: what the milestones left open
     "protected": "list",
     "tiers": "dict",  # the milestones' tiers, for the release
     "issueText": "str",  # the plan flow: the issue as filed

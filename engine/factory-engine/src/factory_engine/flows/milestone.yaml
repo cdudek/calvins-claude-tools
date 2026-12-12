@@ -45,7 +45,7 @@ steps:
     skipUnless: plan.milestone.risky or plan.milestone.guards or steps.risk.output.run.security
     maxVisits: plan.securityVisits   # rounds + 1: the last fix gets its confirming review
     countVisits: rejected      # a pass on an earlier candidate spends no round
-    onExhausted: park
+    onExhausted: open-item     # past the ceiling the findings stay open and the run goes on (1.x)
     with: *ms
     next: { passed: gate, findings: fix-security }
   - id: fix-security

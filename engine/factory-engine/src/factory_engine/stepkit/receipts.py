@@ -42,6 +42,14 @@ def kept_requirements(recs: Records, m: dict[str, Any]) -> list[str]:
     return kept
 
 
+def security_open(recs: Records, ms: str) -> bool:
+    """The milestone's last security review failed and the run went on: its blocking findings are
+    open items for the owner, which stand in for a PASS (1.x: a cap hit never stops the run)."""
+    rows = [r for r in recs if r.get("t") == "verify" and r.get("req") == "security"
+            and r.get("M") == ms]  # fmt: skip
+    return bool(rows) and rows[-1].get("result") == "FAIL"
+
+
 def verify_runs(ins: dict[str, Any]) -> bool:
     """Does the milestone's agent verifier run? Always under `full`; under `lean` only where the
     risk tier switched the `verify` station on. Unknown inputs count as yes, the strict reading."""
@@ -65,7 +73,8 @@ def milestone_missing(
     if not latest(recs, "gate", M=ms, codeSha=code):
         missing.append(f"gate: no gate receipt for {ms} at code {code}")
     if (m.get("risky") or m.get("guards")) and not (
-        (r := latest(recs, "verify", req="security", codeSha=code)) and r.get("result") == "PASS"
+        ((r := latest(recs, "verify", req="security", codeSha=code)) and r.get("result") == "PASS")
+        or security_open(recs, ms)
     ):
         missing.append(f"security: no security PASS for {ms} at code {code}")
     # lean cadence: a milestone without an agent verifier is proved at the release's final verify
@@ -93,8 +102,10 @@ def release_missing(
             missing.append(
                 f"integrity: {m['id']} is not built" + (" and merged" if integration else "")
             )
-        if (m.get("risky") or m.get("guards")) and not latest(
-            recs, "verify", req="security", M=m["id"], result="PASS"
+        if (
+            (m.get("risky") or m.get("guards"))
+            and not latest(recs, "verify", req="security", M=m["id"], result="PASS")
+            and not security_open(recs, m["id"])
         ):
             missing.append(f"security: no security PASS for {m['id']}")
     last = milestones[-1]["id"] if milestones else None
