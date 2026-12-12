@@ -49,7 +49,7 @@ supersedes: none
 
 ## L3. Risk tiers and model routing decided in code
 
-- [ ] **Risk tier per milestone:** computed in code from the plan's `risky` flag, the diff size, the touched paths (protected paths, migrations, auth, the dependency manifest) and the finding history. The tier picks the verifier model and effort and the review depth. The final verify of the release candidate always runs the full depth.
+- [x] **Risk tier per milestone:** computed in code from the plan's `risky` flag, the diff size, the touched paths (protected paths, migrations, auth, the dependency manifest) and the finding history. The tier picks the verifier model and effort and the review depth. The final verify of the release candidate always runs the full depth. Done: `risk.py` and the `risk-tier` step (after build, and at the start of the release), rules in `config.DEFAULT_RISK` with `risk:` overrides in factory.yaml, tier gates security, standards and architecture-check by `skipUnless`, a low tier runs the verifier at `roles.verifier.lowModel` (default sonnet), tiers and why in the run record and the release PR body. Defaults: low skips all three reviews; normal as before; high runs them all.
 - [ ] **Replay benchmark:** replay recorded tasks and seeded defects across model options. Fill the routing table by catch rate per dollar, scored in code.
 
 ## L5. Stall detection
@@ -58,8 +58,8 @@ supersedes: none
 
 ## L6. Memory hygiene and drift sweeps
 
-- [ ] **Expiry on stored state:** open items, ledger notes and learned rules carry a source run and an expiry. `factory prune` proposes deletions, and a human approves them.
-- [ ] **Drift sweep:** a scheduled run (duplication, test quality, architecture drift) opens findings as a change. It never merges itself.
+- [x] **Expiry on stored state:** open items, ledger notes and learned rules carry a source run and an expiry. `factory prune` proposes deletions, and a human approves them. Done for ledger notes and open items: an `expires` date is stamped on write (notes 30 days, open items never, `memory:` in factory.yaml), `factory prune [--repo] [--apply]` lists expired notes, open items whose cited file or line is gone at HEAD, and duplicates, and `--apply` appends `pruned` records (nothing is deleted). Learned rules have no store yet.
+- [x] **Drift sweep:** a scheduled run (duplication, test quality, architecture drift) opens findings as a change. It never merges itself. Done as `factory sweep [--repo] [--issue]`: the standards review and the architecture check with `scope: repo` on the whole repo at HEAD, a report in `.factory/sweeps/<date>.md` and with `--issue` the input text for `factory plan --issue`. It is run by a person; scheduling it is not built.
 
 ## L7. Repo readiness in preflight
 
