@@ -163,6 +163,7 @@ def milestone_scope(
         approved=approved,
         change=slug,
         arch=grant_files(recs, ms, "arch"),
+        before=approved,
     )
 
 
@@ -664,6 +665,7 @@ class Tasks:
             owner_ok=grant_files(recs, self.ms, "owner"),
             baselines={k: str(v) for k, v in (self.plan.get("baselines") or {}).items()},
             target=st.get("target"),
+            before=self.approved or None,
         )
 
     def refuse(self, task: str, why: str, kind: str = "builder") -> Out:

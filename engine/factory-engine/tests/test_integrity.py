@@ -255,6 +255,25 @@ def test_a_repair_round_may_add_a_test_anywhere_but_not_edit_one_or_add_code(rep
     assert "existing test changed" in whys(run(repo, repair=True))
 
 
+def test_a_repair_round_may_edit_a_test_this_change_wrote_but_none_from_before(
+    repo: Path,
+) -> None:
+    """Owner, 2026-12-12 (f10): a review found a test an earlier task of this change weakened, and
+    the fix round was refused for editing it. Tests that exist before the change stay locked."""
+    before = git(repo, "rev-parse", "main").strip()
+    git(repo, "checkout", "-q", "main")
+    commit(repo, {"src/c.test.ts": 'it("c", () => {\n  expect(1).toBe(1)\n})\n'})  # earlier task
+    git(repo, "checkout", "-qB", "task")
+    commit(repo, {"src/c.test.ts": 'it("c", () => {\n  expect(2).toBe(2)\n})\n'})
+    assert "existing test changed" in whys(run(repo, repair=True))  # without the change's base
+    assert run(repo, repair=True, before=before).ok
+    assert "existing test changed" in whys(run(repo, before=before))  # a task, not a repair round
+    commit(repo, {"src/a.test.ts": "// gone\n"})
+    assert "existing test changed or deleted: src/a.test.ts" in whys(
+        run(repo, repair=True, before=before)
+    )
+
+
 def test_a_round_owns_the_paths_the_ledger_granted_and_only_in_a_repair(repo: Path) -> None:
     commit(repo, {"ARCHITECTURE.md": "# map\n", "src/b.ts": "export const b = 2\n"})
     assert "outside task: ARCHITECTURE.md" in whys(run(repo))  # defect 61: no grant, no scope

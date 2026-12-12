@@ -106,6 +106,9 @@ class Scope:
     )
     change: str | None = None  # the slug: a milestone scope, enables the engine-write rules
     arch: list[str] = field(default_factory=list)  # paths an architecture-fix grant names
+    # the commit before this change (the approved plan): a repair round may edit a test absent
+    # there, one this change wrote (owner, 2026-12-12); tests from before the change stay locked
+    before: str | None = None
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -226,6 +229,9 @@ def check(repo: Path, base: str, scope: Scope) -> Result:
     code: list[str] = []  # non-test source: where a lint suppression hides a defect
 
     def is_new(status: str, path: str) -> bool:
+        if scope.repair and scope.before:
+            if _git(repo, "cat-file", "-e", f"{scope.before}:{path}").returncode != 0:
+                return True
         if tgt:
             return _git(repo, "cat-file", "-e", f"{tgt}:{path}").returncode != 0
         return status.startswith("A")
