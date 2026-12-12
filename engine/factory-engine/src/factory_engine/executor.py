@@ -26,6 +26,14 @@ Rules the plan left open, decided here:
 * A step with no `run` (a stub) is dispatched through the script port, named after its definition.
 * Synthetic outcome `invalid`: the output failed its schema again after the correction and the
   iterations ran out. Route it with `next.invalid`, or the run blocks.
+* Stall (L5): a run is stalled when `stallVisits` (plan key, default 4) repeat visits (a step
+  already visited since the last progress; the first visit of each station is forward movement
+  and is not counted) change neither a candidate SHA (commits, or a `candidate`, `sha`, `head` or
+  `commit` field of an output)
+  nor any step's outcome while items stay open. It parks with the visits and the items as the
+  reason, like any park, and is never `done`. A fix that changes nothing exhausts first (native
+  fix step), which is a changed outcome; the stall rule catches what that rule cannot see: any
+  loop of visits that repeats the same verdicts on the same commit.
 * An outcome that is not declared by the step, or not routed, blocks the run.
 """
 
@@ -62,6 +70,8 @@ from factory_engine.schema import (
 )
 from factory_engine.stepkit.findings import open_items
 from factory_engine.store import MemoryStore, Store, StoreError
+
+STALL_VISITS = 4  # plan key `stallVisits` overrides
 
 
 @dataclass
@@ -293,6 +303,7 @@ class Executor:
             r.progress.pop(sid, None)
             said = headline(v.why) or headline(v.log)
             self._go(r, step, sd, target or BLOCKED, why or f"`{sid}` -> {outcome}{said}")
+            self._stall(r, sid)
 
         return self._finish(
             record, step, visit, now, outcome, model=v.model, tokens=v.tokens, cost=v.cost,
@@ -461,6 +472,31 @@ class Executor:
             else:
                 r.sent.pop(target, None)
 
+    def _stall(self, r: RunRecord, sid: str) -> None:
+        """After a recorded visit: count it when nothing moved, park the run at the limit."""
+        sig = digest([r.outcomes, _candidates(r)])
+        st = r.stall if r.stall.get("sig") == sig else {"sig": sig, "steps": [], "visits": []}
+        if sid in st["steps"]:  # a step again with nothing moved: a repeat, not forward movement
+            st["visits"] = [*st["visits"], f"{sid} -> {r.outcomes.get(sid)}"]
+        else:
+            st["steps"] = [*st["steps"], sid]
+        r.stall, seen = st, st["visits"]
+        limit = r.plan.get("stallVisits") or STALL_VISITS
+        open_items = bool(r.items) or any(s["items"] for s in r.sent.values())
+        if r.status != "running" or len(seen) < limit or not open_items:
+            return
+        titles = [str(i.get("reason") or i.get("title") or i.get("id")) for i in r.items]
+        for s in r.sent.values():
+            titles += [str(i.get("title") or i.get("reason") or i) for i in s["items"]]
+        r.status, r.current = PARK, sid
+        r.reason = (
+            f"stalled: {len(seen)} repeat visits changed no commit and no outcome ("
+            + "; ".join(seen)
+            + "). Open items: "
+            + "; ".join(titles[:8])
+        )
+        r.stall = {}
+
     def _block(self, reason: str) -> RunRecord:
         def m(r: RunRecord) -> None:
             r.status, r.reason = BLOCKED, reason
@@ -489,6 +525,17 @@ def add_item(r: RunRecord, item: dict[str, Any]) -> None:
     if not any(i["step"] == item["step"] and i.get("reason") == item.get("reason")
                for i in r.items):  # fmt: skip
         r.items.append({"id": f"item-{len(r.items) + 1}", **item})
+
+
+def _candidates(r: RunRecord) -> dict[str, Any]:
+    """The commits the run holds: each step's last commits and any candidate-SHA field."""
+    out: dict[str, Any] = {}
+    for sid, d in r.data.items():
+        o = d.get("output")
+        o = o if isinstance(o, dict) else {}
+        fields = {k: o[k] for k in ("candidate", "sha", "head", "commit", "commits") if k in o}
+        out[sid] = [d.get("commits"), fields]
+    return out
 
 
 def _reopen(r: RunRecord) -> None:

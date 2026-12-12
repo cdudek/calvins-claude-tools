@@ -120,7 +120,8 @@ def test_gap_rounds_exhaust_into_an_open_item_and_a_second_exhaustion_blocks(
         "build": ["done"], "suites": ["passed"] * 9, "gate": ["passed"] * 9,
         "verify": ["gap"] * 9, "gap-round": ["done"] * 9,
     }  # fmt: skip
-    rec, path, _ = milestone_walk(defs, script)
+    # no commits change in this script, so the stall rule (L5) is switched off to pin the older one
+    rec, path, _ = milestone_walk(defs, script, {**plan(), "stallVisits": 99})
     # The D3 flow cycles verify -> gap-round -> suites -> gate -> verify. The first exhaustion
     # becomes an open item and the run goes on; coming back to the exhausted step again blocks,
     # because no step of this cycle is adjacent to itself, so the loop guard cannot see it.
@@ -576,3 +577,54 @@ def test_only_the_fields_a_review_declares_become_items() -> None:
     ports = ScriptedPorts({"r1": [found], "fix": ["exhausted"], "after": ["ok"]})
     rec, _ = walk(flow, defs, ports.ports)
     assert [(i["step"], i["reason"]) for i in rec.items] == [("r1", "stale section: Modules")]
+
+
+def _ping_pong() -> tuple[Any, dict[str, StepDef]]:
+    return custom(
+        {"a": {"outcomes": ["again", "ok"]}, "b": {"outcomes": ["go"]}},
+        [
+            {"id": "a", "uses": "a", "next": {"again": "b", "ok": "done"}},
+            {"id": "b", "uses": "b", "next": {"go": "a"}},
+        ],
+    )
+
+
+def _again(n: int, item: bool, commits: bool = False) -> list[Any]:
+    return [
+        {
+            "outcome": "again",
+            **({"items": [{"reason": "tests still red"}]} if item else {}),
+            **({"commits": [f"c{i}"]} if commits else {}),
+        }
+        for i in range(n)
+    ]
+
+
+def test_a_run_that_repeats_itself_with_open_items_is_stalled_not_done() -> None:  # L5
+    flow, defs = _ping_pong()
+    script = {"a": _again(20, item=True), "b": ["go"] * 20}
+    rec, path = walk(flow, defs, ScriptedPorts(script).ports, {"stallVisits": 3})
+    assert rec.status == "park" and rec.status != "done"
+    assert rec.reason.startswith("stalled: 3 repeat visits") and "tests still red" in rec.reason
+    assert len(path) == 6 and "a -> again" in rec.reason  # three to settle, then three repeats
+
+
+def test_the_default_stall_limit_is_four_visits() -> None:
+    flow, defs = _ping_pong()
+    script = {"a": _again(20, item=True), "b": ["go"] * 20}
+    rec, path = walk(flow, defs, ScriptedPorts(script).ports)
+    assert rec.status == "park" and "stalled: 4 repeat visits" in rec.reason and len(path) == 7
+
+
+def test_a_new_commit_resets_the_stall_count() -> None:
+    flow, defs = _ping_pong()
+    script = {"a": [*_again(9, item=True, commits=True), "ok"], "b": ["go"] * 20}
+    rec, _ = walk(flow, defs, ScriptedPorts(script).ports, {"stallVisits": 3})
+    assert rec.status == "done"
+
+
+def test_a_run_with_no_open_items_is_never_stalled() -> None:
+    flow, defs = _ping_pong()
+    script = {"a": [*_again(9, item=False), "ok"], "b": ["go"] * 20}
+    rec, _ = walk(flow, defs, ScriptedPorts(script).ports, {"stallVisits": 3})
+    assert rec.status == "done"
