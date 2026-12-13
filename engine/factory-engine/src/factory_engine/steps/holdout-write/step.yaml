@@ -4,13 +4,10 @@ inputs:
   change: { required: true }
 outcomes: [written, refused]
 run: { native: holdout_write }
+# The writer's own answer ({scenarios: [{text}]}) is checked in code (WRITER_SCHEMA in native.py):
+# the scenarios go to the private store, so the step's recorded output is only the count.
 output:
-  required: [scenarios]
+  required: [written]
   properties:
-    scenarios:
-      type: array
-      items:
-        type: object
-        required: [text]
-        properties:
-          text: { type: string }  # one user story: steps and an observable end state
+    written: { type: integer }
+    failure: { type: string }  # the writer failed twice: the run goes on without hidden checks

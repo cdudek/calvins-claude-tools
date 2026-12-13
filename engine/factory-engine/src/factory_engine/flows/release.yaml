@@ -232,6 +232,7 @@ steps:
       plannedTier: plan.plannedTier   # the final candidate's own tier may not exceed it
       protected: plan.protected
       cadence: plan.cadence   # named in the PR body
+      holdoutNote: plan.holdoutNote   # the hidden-check writer failed: no auto-merge, named in the PR
       openItems: plan.openItems   # what the milestones left open, listed for the owner
       securityOut: steps.security.output   # advice for the PR body
       standardsOut: steps.standards.output

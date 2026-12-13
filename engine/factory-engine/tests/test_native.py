@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from factory_engine.context import RunContext
-from factory_engine.loader import SHIPPED
+from factory_engine.loader import SHIPPED, load_merged
 from factory_engine.ports import Result, StepCall
 from factory_engine.record import RunRecord
 from factory_engine.stepkit import native
@@ -982,3 +982,61 @@ def test_a_second_refused_fix_pass_fails_with_no_third_call(tmp_path: Path) -> N
     )
     assert len(agent.calls) == 2 and tasks.cmds().count("finish") == 2
     assert res.output is not None and res.output["status"] == "failed"
+
+
+# ---- the hidden-test writer: a bad answer never blocks the run ----
+
+STORY = {"text": "Scenario 1: list.\n1. GET /things.\n2. The response is 200.\n3. It holds a list."}
+
+
+class Writer(FakeAgent):
+    def __init__(self, *answers: dict[str, Any] | None) -> None:
+        super().__init__()
+        self.answers = list(answers)
+
+    def run(self, call: StepCall) -> Result:
+        self.calls.append(call)
+        return Result(output=self.answers.pop(0))
+
+
+def write_hidden(agent: Writer, tmp: Path, monkeypatch: pytest.MonkeyPatch) -> Result:
+    monkeypatch.setenv("HOME", str(tmp / "home"))
+    plan = {"change": {"slug": "x"}}
+    return native.holdout_write(
+        call("p", issue="an issue", change=plan["change"]), env(agent, FakeTasks(), tmp)
+    )
+
+
+def test_a_writer_that_returns_numbered_prose_scenarios_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = Writer({"scenarios": [STORY, STORY]})
+    res = write_hidden(agent, tmp_path, monkeypatch)
+    assert (res.outcome, res.output) == ("written", {"written": 2})
+    assert agent.calls[0].schema == native.WRITER_SCHEMA  # the writer is told its own shape
+
+
+def test_an_invalid_writer_answer_is_asked_again_with_the_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = Writer({"scenarios": "none"}, {"scenarios": [STORY]})
+    res = write_hidden(agent, tmp_path, monkeypatch)
+    assert res.outcome == "written"
+    assert "is not of type 'array'" in (agent.calls[1].correction or "")
+
+
+def test_a_writer_invalid_twice_lets_the_run_go_on_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = Writer({"scenarios": []}, {"checks": ["x"]})
+    res = write_hidden(agent, tmp_path, monkeypatch)
+    assert res.outcome == "refused" and len(agent.calls) == 2
+    assert res.output is not None and res.output["failure"].startswith(
+        "hidden checks: writer failed ("
+    )
+
+
+def test_a_refused_writer_routes_to_the_release_not_to_blocked() -> None:
+    flow = load_merged(SHIPPED / "flows" / "change.yaml")[0]
+    holdouts = next(s for s in flow.steps if s.id == "holdouts")
+    assert holdouts.next["refused"] == "release"

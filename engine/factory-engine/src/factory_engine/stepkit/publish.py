@@ -259,7 +259,8 @@ def release_body(
             list(ins.get("requirements") or []),
             code,
             kit.change.hidden_results(),
-        ),
+        )
+        + [f"- **Hidden checks:** {n}" for n in [ins.get("holdoutNote")] if n],
         record=[*chosen, *decided_lines(kit.cwd, slug), *adr_lines(kit.cwd, adrs if base else [])]
         or None,
     )
@@ -443,7 +444,11 @@ def release_merge(
         return refused(f"PR {number} is a draft")
     note = ""
     ci = ci_paths.current(kit.shell, kit.cwd, ins.get("ci"))  # this base and this candidate's own
-    if (ci or {}).get("tier") in ("ship", "show") and not info.get("autoMergeRequest"):
+    if (
+        (ci or {}).get("tier") in ("ship", "show")
+        and not info.get("autoMergeRequest")
+        and not ins.get("holdoutNote")  # no hidden checks ran: the owner merges it
+    ):
         # the base's ci-paths.json says CI needs no human for this diff: GitHub merges it when the
         # required checks are green, and only for the head verified here. An `ask` tier, or no
         # rules file, is never armed; a refused request leaves the PR to the owner.

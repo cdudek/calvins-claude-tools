@@ -16,12 +16,12 @@ steps:
     agent: holdout-writer
     skipUnless: plan.light
     with: { issue: plan.issueText, change: plan.change }
-    next: { written: release, refused: blocked }
+    next: { written: release, refused: release }  # a failed writer never blocks: the release says so
   - id: milestones
     uses: run-flow
     with: { flow: milestone, change: plan.change }
     next: { done: release, partial: release, none: park, parked: park, blocked: blocked }
   - id: release
     uses: run-flow
-    with: { flow: release, change: plan.change, tiers: steps.milestones.output.tiers, items: steps.milestones.output.openItems, runs: steps.milestones.output.runs }
+    with: { flow: release, change: plan.change, tiers: steps.milestones.output.tiers, items: steps.milestones.output.openItems, holdoutNote: steps.holdouts.output.failure, runs: steps.milestones.output.runs }
     next: { done: done, partial: done, none: park, parked: park, blocked: blocked }

@@ -23,6 +23,8 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
+import jsonschema
+
 from factory_engine import holdouts, light, risk
 from factory_engine.config import TIERS, load_risk, names_requirement
 from factory_engine.context import RunContext
@@ -910,27 +912,64 @@ def planned_tier(
     return light.higher(recorded, computed)
 
 
+WRITER_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "required": ["scenarios"],
+    "properties": {
+        "scenarios": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["text"],
+                "properties": {"text": {"type": "string"}},
+            },
+        }
+    },
+}  # what the writer's `<result>` must hold; the step's own output (step.yaml) is only the count
+
+
+def _writer_error(output: dict[str, Any] | None) -> str | None:
+    """Why the writer's answer is unusable (schema, or no scenario text at all), else None."""
+    if output is None:
+        return "the writer returned no JSON output"
+    best = jsonschema.exceptions.best_match(
+        jsonschema.Draft202012Validator(WRITER_SCHEMA).iter_errors(output)
+    )
+    if best is not None:
+        return f"output does not match the schema: {best.message}"
+    if not any(str(x.get("text") or "").strip() for x in output["scenarios"]):
+        return "no scenario has any text"
+    return None
+
+
 def holdout_write(call: StepCall, env: NativeEnv) -> Result:
     """The light path's hidden-test writer: a fresh read-only session that gets the issue alone
     (an empty checkout, never the builder's), returns scenarios as text; code writes them to the
-    private store, outside the repo. Its log goes to the private logs."""
+    private store, outside the repo. Its log goes to the private logs. An invalid answer is asked
+    for once more with the error as feedback; if that fails too the run goes on without hidden
+    checks and says so (`failure`): the writer never blocks the run."""
     slug = str((call.inputs.get("change") or {}).get("slug") or "")
+    inputs = {"issue": call.inputs.get("issue"), "slug": slug}
+    err: str | None = None
+    out: dict[str, Any] | None = None
     with tempfile.TemporaryDirectory(prefix="factory-holdout-") as bare:
-        ask = _agent_call(
-            call,
-            "holdout-write/prompt.md",
-            {"issue": call.inputs.get("issue"), "slug": slug},
-            "holdout-writer",
-            Path(bare),
-        )
-        res = env.agent.run(ask)
-    if res.unavailable:
-        return stopped(res)
-    scenarios = (res.output or {}).get("scenarios")
-    texts = [str(x.get("text") or "").strip() for x in scenarios if isinstance(x, dict)] \
-        if isinstance(scenarios, list) else []  # fmt: skip
-    if not any(texts):
-        return Result(outcome="refused", log="the hidden-test writer returned no scenario")
+        for _ in range(2):
+            ask = replace(
+                _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer", Path(bare)),
+                schema=WRITER_SCHEMA,
+                correction=err,
+            )
+            res = env.agent.run(ask)
+            if res.unavailable:
+                return stopped(res)
+            out = res.output
+            err = _writer_error(out) if res.output is not None else (res.log or "no output")[:200]
+            if err is None:
+                break
+    if err is not None or out is None:
+        why = f"hidden checks: writer failed ({(err or 'no output').splitlines()[0][:200]})"
+        return Result(output={"written": 0, "failure": why}, outcome="refused", log=why)
+    texts = [str(x.get("text") or "").strip() for x in out["scenarios"]]
     light.write_scenarios(holdouts.store_dir(env.ctx.repo, slug), [t for t in texts if t])
     n = sum(1 for t in texts if t)
     return Result(output={"written": n}, outcome="written", log=f"{n} hidden check(s) written")
@@ -975,10 +1014,19 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
         plan["plannedTier"] = planned_tier(plan, planned, held, env)
         carried = dict(call.inputs.get("tiers") or {})
         left = list(call.inputs.get("items") or [])  # the milestones' open items, for the PR body
+        note = str(call.inputs.get("holdoutNote") or "")  # the hidden-check writer failed twice
+        left += [note] * bool(note)
         risky = any(m.get("risky") or m.get("guards") for m in milestones)  # security: one review
         rec = env.subflow(
             flow,
-            {**plan, "milestone": last, "risky": risky, "tiers": carried, "openItems": left},
+            {
+                **plan,
+                "milestone": last,
+                "risky": risky,
+                "tiers": carried,
+                "openItems": left,
+                "holdoutNote": note,
+            },
             "release",
             wt,
         )
