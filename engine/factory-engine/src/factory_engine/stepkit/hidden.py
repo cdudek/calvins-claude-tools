@@ -7,8 +7,10 @@ prints `FACTORY-OBSERVED: <what it saw>` and exits 1; anything else that goes wr
 error, an uncaught exception, no observation) is a writer error: it never blocks, it gets a
 Before merge line and the PR is not auto-merged. A real failure is told to the builder by the
 requirement the test declares and that sanitized observation, never the test, and only the failed
-tests run again after the fix; a test still failing then parks the run (`unfixed`). The failing
-output stays in the private results file.
+tests run again after each fix. The loop is Lauren Tan's: the builder keeps fixing until the tests
+pass and stops the line after STALL_LIMIT consecutive rounds with no newly passing test (`unfixed`,
+the run parks naming the requirements). Each round's progress is in `history`. The failing output
+stays in the private results file.
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ TIMEOUT = 120  # seconds per test
 OBSERVED = re.compile(r"^FACTORY-OBSERVED:[ \t]*(.+)$", re.M)
 REQUIREMENT = re.compile(r"^# requirement:[ \t]*(.+)$", re.M)
 QUOTED = re.compile(r"""(["'`]).*?\1""")
+STALL_LIMIT = 2  # consecutive fix rounds without a newly passing test: stop the line
 OUTPUT_KEPT = 2000  # characters of a failing test's output, kept private
 
 
@@ -142,20 +145,32 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     seconds = round(float(prev.get("seconds") or 0) + time.monotonic() - start, 1)
     note = (f"hidden tests: {len(errors)} of {len(files)} could not run (writer error: "
             + ", ".join(e["id"] for e in errors) + ")") if errors else ""  # fmt: skip
+    history = list(prev.get("history") or [])
+    stalled = int(prev.get("stalled") or 0)
+    if prev.get("failed"):  # a fix round ran: progress is the previously failing tests now passing
+        gained = len({f["id"] for f in prev["failed"]} - {f["id"] for f in failed})
+        stalled = 0 if gained else stalled + 1
+        history.append({"round": len(history) + 1, "failing": len(failed), "progress": gained})
     status = (
-        ("unfixed" if prev.get("failed") else "failed")
+        ("unfixed" if stalled >= STALL_LIMIT else "failed")
         if failed
         else "writer-error"
         if errors
         else "passed"
         if tests
         else "none"
-    )  # unfixed: still failing after the one fix turn, the run parks
+    )  # unfixed: the line stops, the run parks
     out = {
         "status": status, "tests": tests, "failed": failed, "errors": errors,
         "ran": len(tests), "seconds": seconds, "note": note, "feedback": feedback(failed),
+        "history": history, "stalled": stalled,
     }  # fmt: skip
-    log = feedback(failed) or note or f"{len(tests)} hidden test(s) PASS in {seconds} s"
+    stop = (  # one line: a park reason shows its first line, and it names the requirements
+        f"stop the line: no progress in {stalled} consecutive fix rounds; still failing: "
+        + "; ".join(f["requirement"] or f["id"] for f in failed)
+        if status == "unfixed" else ""
+    )  # fmt: skip
+    log = stop or feedback(failed) or note or f"{len(tests)} hidden test(s) PASS in {seconds} s"
     return result(output=out, log=log)
 
 

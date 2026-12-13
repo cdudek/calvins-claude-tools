@@ -22,8 +22,8 @@
 # With `.github/ci-paths.json` at the base, a candidate that selects no CI job skips the repo suites (docs
 # only; the final check still runs), and the PR is armed for auto-merge at tier ship or show, never ask. There
 # the final check is `hidden-tests` (owner 2026-12-13): CODE starts the app on the candidate and
-# runs the hidden tests the writer stored (suites, hidden-tests, triage, release-pr), one fix turn
-# on a real failure, and no agent. `final-verify` then only turns the builder's proof (label
+# runs the hidden tests the writer stored (suites, hidden-tests, triage, release-pr), fix rounds
+# on a real failure until they pass or two rounds in a row gain nothing, and no agent. `final-verify` then only turns the builder's proof (label
 # `builder`) and those test rows into the receipts in code; its agent runs only on a high tier or
 # when a UI change has design boards to compare. A high tier (a path category or a plan flag,
 # never a size) keeps every review and the agent verifier over everything. Then score, delta,
@@ -64,17 +64,18 @@ steps:
     next: { done: suites, exhausted: park }
   - id: hidden-tests
     uses: hidden-tests         # code, no agent: the light path's final check runs the writer's hidden tests on the candidate
-    maxVisits: 8               # the first run, the fix turn's re-run, and each later fix round or base merge
+    maxVisits: 30              # the first run, each fix round's re-run, and each base merge; the stall rule ends the loop
     onExhausted: park
     with: { change: plan.change, milestone: plan.milestone, start: plan.start, health: plan.health,
             previous: steps.hidden-tests.output }   # none on the first visit; after a fix only the failed tests run again
-    # failed: one fix turn, then suites and these tests again; unfixed: still failing after it, park;
+    # failed: a fix turn, then suites and the failed tests again, until they pass; unfixed: two fix
+    # rounds in a row with no newly passing test, stop the line and park;
     # writer-error: a test could not run, never a product failure: the PR says so and is not auto-merged
     next: { passed: reviews, none: reviews, writer-error: reviews, failed: fix-hidden, unfixed: park, invalid: park }
   - id: fix-hidden
     uses: builder-fix          # the builder session gets the failed requirement and a public observation, never the test
     agent: builder
-    maxVisits: 1
+    maxVisits: 12              # a safety ceiling; the stall rule in hidden-tests ends the loop first
     onExhausted: park
     with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: hidden, log: steps.hidden-tests.output.feedback }
     next: { done: suites, exhausted: park }

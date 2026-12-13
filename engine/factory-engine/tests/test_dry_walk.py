@@ -84,6 +84,12 @@ NEEDS_EXTRA = (  # fails until the fix turn edits src/extra.js: a file the build
     "    print('FACTORY-OBSERVED: GET /src/extra.js answered 200 and the body lacks the limit')\n"
     "    raise SystemExit(1)\n"
 )
+
+
+def needs(name: str) -> str:  # fails until a fix round writes the limit into src/<name>.js
+    return NEEDS_EXTRA.replace("extra", name)
+
+
 BROKEN = "def broken(:\n"
 LIMIT = "module.exports = (n) => (n > 5 ? 429 : 201);\n"
 
@@ -108,9 +114,19 @@ class Scripted:
     writer returns (None: no JSON, twice); `calls` is every role asked, in order."""
 
     def __init__(
-        self, writer: dict[str, Any] | None, buggy: bool = False, extra: bool = False
+        self,
+        writer: dict[str, Any] | None,
+        buggy: bool = False,
+        extra: bool = False,
+        refuse: bool = False,
+        rounds: tuple[str, ...] = (),
+        broken: tuple[str, ...] = (),
     ) -> None:
+        self.broken = broken or rounds  # files src/<name>.js the build leaves failing
+        self.rounds = rounds  # files src/<name>.js the build leaves broken; fix round i mends [i]
         self.writer = writer
+        self.refuse = refuse  # the fix turn changes nothing, as the real builder did in w40
+        self.issues: list[Any] = []  # the issue each fix turn's brief carried
         self.extra = extra  # the builder also made src/extra.js, which change.md does not list
         self.kind = "api" if extra else "other"  # a typed requirement files a `proof` record
         self.buggy = buggy  # the first build forgets the limit; a hidden-test fix turn adds it
@@ -132,6 +148,16 @@ class Scripted:
         wt = Path(call.inputs["worktree"])
         if call.inputs.get("kind") == "hidden":  # the fix turn: the missing route
             self.told.append(str(call.inputs.get("log")))
+            self.issues.append(call.inputs.get("issue"))
+            if self.refuse:
+                return Result(output={"status": "built", "notes": "out of M1's scope"})
+            if self.broken:
+                i = len(self.told) - 1
+                name = self.rounds[i] if i < len(self.rounds) else f"noise{i}"
+                (wt / "src" / f"{name}.js").write_text(LIMIT if i < len(self.rounds) else "// x\n")
+                git(wt, "add", "-A")
+                git(wt, "commit", "-qm", f"fix: round {i + 1}\n\nreq-1")
+                return Result(output={"evidence": []})
             (wt / "src" / ("extra.js" if self.extra else "limit.js")).write_text(LIMIT)
             if self.extra:  # and a piece the build left out entirely: a new file in a new subfolder
                 (wt / "src" / "sub").mkdir()
@@ -144,6 +170,7 @@ class Scripted:
             "src/limit.js": LIMIT.replace("429", "200") if self.buggy else LIMIT,
             "tests/limit.test.js": "// req-1\n",
             **({"src/extra.js": LIMIT.replace("429", "200")} if self.extra else {}),
+            **{f"src/{n}.js": LIMIT.replace("429", "200") for n in self.broken},
         }.items():
             (wt / name).parent.mkdir(parents=True, exist_ok=True)
             (wt / name).write_text(text)
@@ -259,6 +286,13 @@ def walks(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Walk]:
             "extra": Scripted(answer(PASSING, NEEDS_EXTRA), buggy=True, extra=True),
             "writer-error": Scripted(answer(PASSING, BROKEN)),
             "refused": Scripted(None),
+            "progress": Scripted(
+                answer(PASSING, *(needs(n) for n in "abc")), rounds=("a", "b", "c")
+            ),
+            "stalled": Scripted(
+                answer(PASSING, needs("a"), needs("b")), rounds=(), broken=("a", "b")
+            ),
+            "refuses": Scripted(answer(PASSING, NEEDS_LIMIT), buggy=True, refuse=True),
         }
         repos = {name: make_repo(root, f"app-{name}") for name in jobs}
         with ThreadPoolExecutor(len(jobs)) as pool:
@@ -344,3 +378,35 @@ def test_an_issue_naming_a_high_tier_kind_parks_for_approval(tmp_path: Path) -> 
     assert code == 0 and len(planner.calls) == 1, lines
     assert any(ln.startswith("approve it by running") for ln in lines)
     assert GitRefStore(repo, HEAVY).load() is None  # nothing went GO: a person approves
+
+
+def test_a_fix_turn_that_changes_nothing_parks_with_its_own_reason_and_got_the_issue(
+    walks: dict[str, Walk],
+) -> None:
+    w = walks["refuses"]  # w40: the parked reason was a note about other milestones, not this
+    assert w.rec.status == "park", (w.rec.status, w.agent.calls)
+    assert "the fix changed nothing" in w.rec.reason and "no other milestone" not in w.rec.reason
+    assert w.agent.issues and "rate limit" in str(w.agent.issues[0]).lower()
+
+
+def test_the_loop_keeps_fixing_on_partial_progress_until_the_tests_pass(
+    walks: dict[str, Walk],
+) -> None:
+    w = walks["progress"]  # three failing tests, one mended per round: passes on round 3
+    assert (w.rec.status, w.code) == ("done", 0), (w.rec.reason, w.agent.calls)
+    assert w.agent.calls.count("builder") == 4  # the build and three fix rounds
+    body = w.gh("gh.body")
+    assert "fix round 1: 2 failing, 1 newly passing" in body
+    assert (
+        "fix round 3: 0 failing, 1 newly passing" in body
+        and "FAIL" not in body.split("## Proof")[1]
+    )
+
+
+def test_two_rounds_without_a_newly_passing_test_stop_the_line_and_park(
+    walks: dict[str, Walk],
+) -> None:
+    w = walks["stalled"]
+    assert w.rec.status == "park", (w.rec.status, w.agent.calls)
+    assert w.agent.calls.count("builder") == 3  # the build and exactly two fix rounds
+    assert "stop the line" in w.rec.reason and "sixth post" in w.rec.reason

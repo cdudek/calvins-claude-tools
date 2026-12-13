@@ -49,7 +49,7 @@ KIND_MAP = {  # flow kind -> attempt kind (its budgets: builder 3, ux 3, gap 5)
     "builder": "builder", "suites": "builder", "gate": "builder", "bug": "builder",
     "tests": "builder", "ux": "ux", "gap": "gap",
     "conflict": "conflict", "release_fix": "release_fix", "standards": "builder",
-    "review": "builder", "hidden": "builder",
+    "review": "builder", "hidden": "hidden",
 }  # fmt: skip
 # The command that found the failure writes an `attempt` record itself: verify (gap),
 # release-merge (a red check). builder-fix reads those, never adds one.
@@ -457,10 +457,10 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     task = f"{ms}-repair{n}" if kind == "conflict" else f"{ms}-gap{tasks.next_round()}"
     built = session_built(env, cwd) if env.plan.get("light") else []
     files, note = round_files(m, ins.get("milestones"), log, cwd, env.plan.get("milestones"), built)
-    if kind == "hidden" and env.plan.get("light"):
-        files = sorted(
-            {*files, "*"}
-        )  # the session is the whole change: a missing piece is a new file
+    if env.plan.get("light"):
+        note = ""  # one milestone is the whole change: "no other milestone" hid the real reason
+        if kind == "hidden":
+            files = sorted({*files, "*"})  # a missing piece is a new file
     if kind != "conflict":
         tasks.grant("gap", files, f"{kind}: {what}", task)
     started = tasks.start(task)
@@ -475,6 +475,8 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
              "checks": _checks(env), "evidenceDir": evidence_dir(env)}  # fmt: skip
     if started.reqs:
         brief["requirements"] = started.reqs
+    if env.plan.get("light"):
+        brief["issue"] = env.plan.get("issueText")  # the whole change, in the issue's own words
     said = _builder_visit(call, env, m, wt, "builder-fix/prompt.md", brief)
     if said.unavailable:
         return stopped(said)

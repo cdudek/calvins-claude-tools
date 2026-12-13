@@ -62,7 +62,7 @@ def test_a_failure_is_told_by_requirement_and_a_sanitized_observation_never_the_
     assert "print(" not in out["feedback"] and "test-2" not in out["feedback"]
 
 
-def test_after_the_fix_only_the_failed_test_runs_again_and_a_second_failure_parks(
+def test_after_a_fix_only_the_failed_test_runs_again_and_two_stalled_rounds_stop_the_line(
     tmp_path: Path,
 ) -> None:
     files = store(tmp_path, PASSING, FAILING)
@@ -70,8 +70,12 @@ def test_after_the_fix_only_the_failed_test_runs_again_and_a_second_failure_park
     files[1].write_text("# requirement: requirement 2\nimport sys\nsys.exit(0)\n")  # the fix landed
     again = step(tmp_path, files, previous=first)
     assert again["status"] == "passed" and again["ran"] == 2  # test-1 carried, test-2 re-run
+    assert again["history"] == [{"round": 1, "failing": 0, "progress": 1}]
     files[1].write_text(FAILING)
-    assert step(tmp_path, files, previous=first)["status"] == "unfixed"  # one fix turn only
+    one = step(tmp_path, files, previous=first)  # round 1 gained nothing: the builder fixes again
+    assert one["status"] == "failed" and one["stalled"] == 1
+    two = step(tmp_path, files, previous=one)  # round 2 gained nothing: stop the line
+    assert two["status"] == "unfixed" and "404" in two["feedback"]
 
 
 @pytest.mark.parametrize(

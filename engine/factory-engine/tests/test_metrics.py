@@ -181,3 +181,60 @@ def test_totals_and_the_cli(repo: Path, capsys: pytest.CaptureFixture[str]) -> N
     )
     assert main(["metrics", "--repo", str(repo), "--json", "--since", "1970-01-01"]) == 0
     assert json.loads(capsys.readouterr().out)["totals"]["runs"] == 1
+
+
+class MissGh:
+    """`gh pr list` / `gh issue list` from fixed rows."""
+
+    def __init__(self, prs: list[dict[str, Any]] | None, issues: list[dict[str, Any]]) -> None:
+        self.prs, self.issues = prs, issues
+
+    def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
+        rows = self.prs if argv[1] == "pr" else self.issues
+        return (127, "gh: not found") if rows is None else (0, json.dumps(rows))
+
+
+NOW = 1_800_000_000.0
+RECENT, OLD = "2027-01-15T10:00:00Z", "2026-11-01T10:00:00Z"
+LIGHT = "## Proof\n- **Final check:** code-run, 2 tests, 5 s"
+
+
+def pr(n: int, title: str, body: str = "", at: str = RECENT, merged: bool = True) -> dict[str, Any]:
+    return {"number": n, "title": title, "body": body, "createdAt": at,
+            "mergedAt": at if merged else None}  # fmt: skip
+
+
+def test_miss_rate_counts_reverts_fix_forwards_and_misses_over_merged_light_prs(
+    tmp_path: Path,
+) -> None:
+    prs = [
+        pr(1, "add a", LIGHT),
+        pr(2, "add b", LIGHT),
+        pr(3, "add c", LIGHT),
+        pr(4, "add d", LIGHT),
+        pr(5, "heavy", "no marker"),
+        pr(6, "old", LIGHT, OLD),
+        pr(7, 'Revert "add a"'),  # reverted
+        pr(8, "fix b", "Closes #20"),  # fix-forward: from a `factory miss` issue
+        pr(9, "fix c", "Fixes #21"),  # fix-forward: the issue links merged light PR #3
+        pr(10, "unrelated", "Closes #22"),
+    ]
+    issues = [{"number": 20, "title": "Add a check: x", "body": ""},
+              {"number": 21, "title": "c is broken", "body": "after /pull/3"},
+              {"number": 22, "title": "other", "body": "nothing"}]  # fmt: skip
+    log = tmp_path / ".factory" / "sample"
+    log.mkdir(parents=True)
+    (log / "log.jsonl").write_text(json.dumps({"t": "miss", "at": "2027-01-16T00:00:00Z"}) + "\n")
+    got = metrics.miss_rate(tmp_path, MissGh(prs, issues), NOW)  # type: ignore[arg-type]
+    assert got == {"merged": 4, "reverted": 1, "fixForward": 2, "misses": 1, "rate": 1.0,
+                   "flag": True}  # fmt: skip
+    assert "ABOVE 2%" in "\\n".join(metrics._miss_lines(got))
+
+
+def test_miss_rate_is_under_the_line_when_nothing_missed_and_unknown_without_gh(
+    tmp_path: Path,
+) -> None:
+    clean = metrics.miss_rate(tmp_path, MissGh([pr(1, "a", LIGHT)], []), NOW)  # type: ignore[arg-type]
+    assert (clean["rate"], clean["flag"]) == (0.0, False)
+    off = metrics.miss_rate(tmp_path, MissGh(None, []), NOW)  # type: ignore[arg-type]
+    assert off["rate"] is None and "unknown" in metrics._miss_lines(off)[0]

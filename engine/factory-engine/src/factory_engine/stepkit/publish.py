@@ -353,7 +353,11 @@ def final_check_line(kit: Kit, ins: dict[str, Any], code: str) -> str:
     if turns is None:
         ran = ins.get("hiddenRun") or {}
         n, secs = ran.get("ran", hidden), ran.get("seconds", 0)
-        return f"- **Final check:** code-run, {n} tests, {secs} s"
+        rounds = "".join(
+            f"; fix round {h['round']}: {h['failing']} failing, {h['progress']} newly passing"
+            for h in ran.get("history") or []
+        )
+        return f"- **Final check:** code-run, {n} tests, {secs} s{rounds}"
     return (
         f"- **Final check:** {hidden} hidden tests, {len(ins.get('requirements') or [])} "
         f"requirements, {len(boards)} boards, {turns} turns"
