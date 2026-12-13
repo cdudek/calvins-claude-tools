@@ -1425,3 +1425,36 @@ def test_every_prepare_skip_routes_through_its_flow(
     res = getattr(mod, fns[1])(doc(prep.output.get("output") or {}, **ins), k)
     step = load_flow(SHIPPED / "flows" / f"{flow}.yaml").by_id()[sid]
     assert res.get("outcome") in step.next, f"{sid}: {res}"
+
+
+def test_ux_second_visit_rechecks_only_failures_and_carries_the_rest(tmp_path: Path) -> None:
+    from factory_engine.stepkit import app
+
+    k = kit(FakeChange(), tmp=tmp_path)
+    p1 = {"check": "fidelity", "verdict": "PASS", "evidence": "matches"}
+    p2 = {"check": "ia", "verdict": "OUT-OF-SCOPE", "evidence": "old"}
+    f1 = {"check": "a11y", "verdict": "FAIL", "evidence": "no focus", "file": "a.tsx"}
+    prev = {"checks": [p1, p2, f1]}
+
+    # no previous, or a previous with nothing to re-check: exactly as before
+    assert "recheck" not in app.prepare(doc(), k)["output"]["inputs"]
+    only_pass = {"checks": [p1, p2]}
+    assert "recheck" not in app.prepare(doc(previous=only_pass), k)["output"]["inputs"]
+    res = review.ux_eval(doc({"checks": [p1]}, previous=only_pass), k)
+    assert res["outcome"] == "passed" and len(res["items"]) == 0
+    assert "carried" not in (tmp_path / "changes/x/evidence/M1/ux-report.md").read_text()
+
+    # a FAIL row is the whole recheck list; the PASS rows carry with the prefix
+    got = app.prepare(doc(previous=prev), k)["output"]["inputs"]
+    assert got["recheck"] == [f1]
+    fixed = {"check": "a11y", "verdict": "PASS", "evidence": "focus ring"}
+    res = review.ux_eval(doc({"checks": [fixed]}, previous=prev), k)
+    assert res["outcome"] == "passed"
+    report = (tmp_path / "changes/x/evidence/M1/ux-report.md").read_text()
+    assert "fidelity | PASS | - | carried from the previous visit: matches" in report
+    assert "ia | OUT-OF-SCOPE | - | carried from the previous visit: old" in report
+
+    # a rechecked row that still fails goes back to the fix round
+    still = {**f1, "evidence": "still no focus"}
+    res = review.ux_eval(doc({"checks": [still]}, previous=prev), k)
+    assert res["outcome"] == "findings" and "a.tsx" in res["log"]

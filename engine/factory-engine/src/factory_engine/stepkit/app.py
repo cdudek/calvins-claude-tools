@@ -168,7 +168,24 @@ def begin(ins: dict[str, Any], kit: Kit) -> dict[str, Any]:
     return {"app": {"url": got.url, "port": got.port, "log": str(got.log)}}
 
 
+def ux_split(previous: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The last ux report's rows as (recheck, carried): FAIL and BLOCKED are re-checked, PASS and
+    OUT-OF-SCOPE carry. Nothing to re-check means the previous report does not apply."""
+    rows = [c for c in (previous or {}).get("checks") or [] if isinstance(c, dict)]
+    recheck = [c for c in rows if c.get("verdict") in ("FAIL", "BLOCKED")]
+    return (
+        (recheck, [c for c in rows if c.get("verdict") in ("PASS", "OUT-OF-SCOPE")])
+        if recheck
+        else ([], [])
+    )
+
+
 def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """The prepare phase of a checker that has no request to build (ux-verifier)."""
-    got = begin(inputs(doc), kit)
+    ins = inputs(doc)
+    got = begin(ins, kit)
+    if recheck := ux_split(ins.get("previous"))[0]:  # a later visit: only the failures again
+        got["recheck"] = [
+            {k: c[k] for k in ("check", "verdict", "evidence", "file") if k in c} for c in recheck
+        ]
     return {"output": {"inputs": got}, "log": got.get("appError", "")}

@@ -4,6 +4,7 @@ inputs:
   commands: { required: false }
   start: { required: false }  # the plan's start command and health URL: code launches the app
   health: { required: false }
+  previous: { required: false }  # the last ux report of this milestone: its FAIL and BLOCKED checks are re-checked, the rest carried
 outcomes: [passed, findings, environment]
 run: { prompt: prompt.md }
 prepare: prepare.py

@@ -16,6 +16,7 @@ from factory_engine import ledger
 from factory_engine.config import score_enabled
 from factory_engine.profiles import is_architecture_path
 from factory_engine.stepkit import rules
+from factory_engine.stepkit.app import ux_split
 from factory_engine.stepkit.findings import (
     NOT_A_REVIEW,
     advice,
@@ -63,6 +64,12 @@ def ux_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     checks = (doc.get("output") or {}).get("checks")
     if not isinstance(checks, list) or not checks:
         return {"outcome": "findings", "log": "ux: the output has no checks"}
+    seen = {c.get("check") for c in checks if isinstance(c, dict)}
+    checks = checks + [  # re-check only failures: what passed before is carried, as it was
+        {**c, "evidence": f"carried from the previous visit: {c.get('evidence', '')}"}
+        for c in ux_split(inputs(doc).get("previous"))[1]
+        if c.get("check") not in seen
+    ]
     m = milestone_of(doc)
     report = [f"{c.get('check', '?')} | {c.get('verdict', '?')} | {c.get('file') or '-'} | "
               f"{c.get('evidence', '')}" for c in checks]  # fmt: skip

@@ -15,6 +15,8 @@ The checklists are at the end of this prompt.
 7. Run each optional check the brief lists, in its own pass. Read the files the brief names for it with Read; a named file that is missing is one finding. Laws of UX: all 30, `pass`, `fail` or `not applicable`, with evidence for each. Interaction guidelines and information architecture: only against the files named. AI slop: when the brief turns on Impeccable, run the detector first with the pinned command in the slop list and paste its output; then the slop list below, on every screen and all new user-facing copy.
 8. Save screenshots in the evidence folder with the capture tool.
 
+When `inputs.recheck` is present this is a later visit: run only the checks it lists (`check`, `verdict`, `evidence`, `file` from the previous visit), re-capturing whatever they need, and do not repeat the others, which the engine carries. Report a row for every rechecked check.
+
 ## Report
 Per screen: `check | verdict | evidence` lines for the always-on checks. Then one block per enabled optional check, headed by its name, each with its own `check | verdict | evidence` lines.
 
