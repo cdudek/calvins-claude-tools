@@ -64,6 +64,29 @@ esac
 """
 
 
+# Hidden tests as the writer returns them: Python files that reach the app over HTTP. The app is
+# `python3 -m http.server` in the release checkout, so a file the builder adds is a route.
+PASSING = (
+    "import os, urllib.request\n"
+    "urllib.request.urlopen(os.environ['FACTORY_APP_URL'] + '/').read()\n"
+)
+NEEDS_LIMIT = (  # fails until the builder's fix turn writes the limit into src/limit.js
+    "import os, urllib.request\n"
+    "body = urllib.request.urlopen(os.environ['FACTORY_APP_URL'] + '/src/limit.js').read()\n"
+    "if b'429' not in body:\n"
+    "    print('FACTORY-OBSERVED: GET /src/limit.js answered 200 and the body lacks the limit')\n"
+    "    raise SystemExit(1)\n"
+)
+BROKEN = "def broken(:\n"
+LIMIT = "module.exports = (n) => (n > 5 ? 429 : 201);\n"
+
+
+def answer(*codes: str) -> dict[str, Any]:
+    tests = [{"requirement": f"the form answers 429 on the sixth post ({n})", "surface": "http",
+              "code": c} for n, c in enumerate(codes, 1)]  # fmt: skip
+    return {"scenarios": [{"text": "POST six times: the sixth is a 429"}], "tests": tests}
+
+
 def git(repo: Path, *args: str) -> str:
     p = subprocess.run(
         ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *args],
@@ -77,9 +100,11 @@ class Scripted:
     """The agent port: answers by role, never starts a model. `writer` is what the hidden-check
     writer returns (None: no JSON, twice); `calls` is every role asked, in order."""
 
-    def __init__(self, writer: dict[str, Any] | None) -> None:
+    def __init__(self, writer: dict[str, Any] | None, buggy: bool = False) -> None:
         self.writer = writer
+        self.buggy = buggy  # the first build forgets the limit; a hidden-test fix turn adds it
         self.calls: list[str] = []
+        self.told: list[str] = []  # what each hidden-test fix turn was told
 
     def run(self, call: StepCall) -> Result:
         role = call.role or call.name
@@ -94,9 +119,15 @@ class Scripted:
 
     def build(self, call: StepCall) -> Result:
         wt = Path(call.inputs["worktree"])
+        if call.inputs.get("kind") == "hidden":  # the fix turn: the missing route
+            self.told.append(str(call.inputs.get("log")))
+            (wt / "src" / "limit.js").write_text(LIMIT)
+            git(wt, "add", "-A")
+            git(wt, "commit", "-qm", "fix: answer limit\n\nreq-1")
+            return Result(output={"evidence": []})
         for name, text in {
             f"changes/{SLUG}/change.md": CHANGE_MD,
-            "src/limit.js": "module.exports = (n) => (n > 5 ? 429 : 201);\n",
+            "src/limit.js": LIMIT.replace("429", "200") if self.buggy else LIMIT,
             "tests/limit.test.js": "// req-1\n",
         }.items():
             (wt / name).parent.mkdir(parents=True, exist_ok=True)
@@ -113,11 +144,8 @@ class Scripted:
         rows = [{"id": r["id"], "result": "PASS", "inputHash": r["inputHash"],
                  "candidate": exp["candidate"], "command": "test -f src/limit.js",
                  "observed": "ok"} for r in exp["requirements"]]  # fmt: skip
-        hidden = [{"id": f"scenario-{n}", "result": "PASS"}
-                  for n, _ in enumerate((self.writer or {}).get("scenarios", []), 1)]  # fmt: skip
         return Result(output={"testedRevision": exp["candidate"],
-                              "holdoutDigest": exp["holdoutDigest"], "requirements": rows,
-                              "scenarios": hidden})  # fmt: skip
+                              "holdoutDigest": exp["holdoutDigest"], "requirements": rows})  # fmt: skip
 
 
 RECORDS: dict[tuple[Path, str], MemoryStore] = {}
@@ -192,7 +220,7 @@ TRACKERS: dict[Path, FakeTracker] = {}
 
 @pytest.fixture(scope="module")
 def walks(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Walk]:
-    """Both light walks, side by side: each is ten seconds of real git, so they share the clock."""
+    """The light walks, side by side: each is ten seconds of real git, so they share the clock."""
     root = tmp_path_factory.mktemp("dry")
     bin_dir = root / "bin"
     bin_dir.mkdir()
@@ -211,7 +239,9 @@ def walks(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Walk]:
         mp.setattr(portset, "GitRefStore", in_memory)
         mp.setattr(cli_go, "open_tracker", lambda repo: TRACKERS[repo])
         jobs = {
-            "written": Scripted({"scenarios": [{"text": "POST six times: the sixth is a 429"}]}),
+            "written": Scripted(answer(PASSING, PASSING)),
+            "fixed": Scripted(answer(PASSING, NEEDS_LIMIT), buggy=True),
+            "writer-error": Scripted(answer(PASSING, BROKEN)),
             "refused": Scripted(None),
         }
         repos = {name: make_repo(root, f"app-{name}") for name in jobs}
@@ -224,9 +254,37 @@ def test_a_light_change_walks_from_the_issue_to_the_release_pr(walks: dict[str, 
     w = walks["written"]
     assert (w.rec.status, w.code) == ("done", 0), (w.rec.reason, w.agent.calls)
     body = w.gh("gh.body")  # the release step opened the PR
-    assert "## Proof" in body and "**req-1:**" in body and "hidden check scenario-1" in body
+    assert "## Proof" in body and "**req-1:**" in body
+    assert "hidden test test-1:** PASS" in body and "hidden test test-2:** PASS" in body
+    assert "**Final check:** code-run, 2 tests" in body
     assert "pr merge" in w.gh("gh.log")  # ci-paths says ship: armed for auto-merge
     assert "planner" not in w.agent.calls  # the light path has no planner
+    assert "verifier" not in w.agent.calls  # and no agent final check: code ran the hidden tests
+
+
+def test_a_failing_hidden_test_gets_one_fix_turn_and_only_it_runs_again(
+    walks: dict[str, Walk],
+) -> None:
+    w = walks["fixed"]
+    assert (w.rec.status, w.code) == ("done", 0), (w.rec.reason, w.agent.calls)
+    assert w.agent.calls.count("builder") == 2 and "verifier" not in w.agent.calls
+    [told] = w.agent.told  # what the builder was told: the requirement and the status code only
+    assert "sixth post" in told and "answered 200 and the body lacks" in told
+    assert "urlopen" not in told and "test-2" not in told and "b'429'" not in told
+    body = w.gh("gh.body")
+    assert "hidden test test-1:** PASS" in body and "hidden test test-2:** PASS" in body
+    assert "pr merge" in w.gh("gh.log")  # a fixed failure is no reason to hold the merge
+
+
+def test_a_hidden_test_that_cannot_run_is_a_writer_error_released_without_auto_merge(
+    walks: dict[str, Walk],
+) -> None:
+    w = walks["writer-error"]
+    assert (w.rec.status, w.code) == ("done", 0), (w.rec.reason, w.agent.calls)
+    body = w.gh("gh.body")
+    assert "## Before merge" in body and "could not run (writer error" in body
+    assert "hidden test test-1:** PASS" in body and "FAIL" not in body.split("## Proof")[1]
+    assert "pr merge" not in w.gh("gh.log")
 
 
 def test_a_writer_that_fails_twice_still_releases_with_the_note_and_no_auto_merge(

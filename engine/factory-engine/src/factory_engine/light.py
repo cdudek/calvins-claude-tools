@@ -6,7 +6,8 @@
   every step that reads the approved commit finds one. The builder's own first act is
   `changes/<slug>/change.md`: its requirement ids, the files it will touch and the check command.
   `apply` feeds those into the plan dict the later steps read; the stub is never the truth.
-* A fresh hidden-test writer reads the issue alone (`holdout-write` step).
+* A fresh hidden-test writer reads the issue alone (`holdout-write` step) and writes scenarios and
+  runnable tests; code runs the tests on the release candidate (`hidden-tests` step).
 """
 
 from __future__ import annotations
@@ -210,12 +211,19 @@ def higher(a: str | None, b: str | None) -> str:
     return max(known, key=TIERS.index) if known else ""
 
 
-def write_scenarios(dest: Path, texts: list[str]) -> Path:
-    """The hidden checks the writer returned, one file each, into the private store `dest` (never
-    the repo). The folder is replaced whole: its digest covers every file in it. The builder's
-    requirement ids do not exist yet, so a check names none."""
+def write_hidden(dest: Path, texts: list[str], tests: list[dict[str, str]]) -> Path:
+    """The hidden checks the writer returned, into the private store `dest` (never the repo): the
+    scenario text, one file each, and the runnable tests in `dest/tests/test-N.py`, each opening
+    with the requirement it checks in the writer's own words. The folder is replaced whole: its
+    digest covers every file in it. The builder's requirement ids do not exist yet, so a check
+    names none."""
     shutil.rmtree(dest, ignore_errors=True)
-    dest.mkdir(parents=True)
+    (dest / "tests").mkdir(parents=True)
     for n, text in enumerate(texts, 1):
         (dest / f"scenario-{n}.md").write_text(f"milestone: {MILESTONE}\ncovers: \n\n{text}\n")
+    for n, t in enumerate(tests, 1):
+        said = " ".join(t["requirement"].split())
+        (dest / "tests" / f"test-{n}.py").write_text(
+            f"# requirement: {said}\n# surface: {t['surface']}\n{t['code'].rstrip()}\n"
+        )
     return dest

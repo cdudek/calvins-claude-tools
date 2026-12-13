@@ -128,22 +128,39 @@ def test_the_light_final_check_carries_what_the_builders_proved_and_runs_no_agen
     assert all(receipts.verified(leg.recs, r, "c0de", None) for r in ("req-1", "req-2"))
 
 
-def test_the_light_final_check_still_runs_for_the_holdouts() -> None:
-    out, _ = final(Path("."), [evidence("req-1"), evidence("req-2")], "d1", tier="normal")
-    exp = out["output"]["inputs"]["expected"]
-    assert "skip" not in out and exp["light"] is True and exp["scenariosOwed"] is True
-    assert [c["id"] for c in exp["carried"]] == ["req-1", "req-2"] and exp["recheck"] == []
+HIDDEN = {"status": "passed", "tests": [{"id": "test-1", "requirement": "r", "result": "PASS"}]}
+
+
+def test_the_light_final_check_takes_its_scenarios_from_the_code_run_hidden_tests() -> None:
+    out, _ = final(Path("."), [evidence("req-1"), evidence("req-2")], "d1", tier="normal",
+                   hidden=HIDDEN)  # fmt: skip
+    assert out["skip"] is True and "by code" in out["log"]  # no agent owes a scenario
+    assert out["output"]["scenarios"] == [{"id": "test-1", "result": "PASS"}]
+
+
+def rows_of(out: dict[str, Any]) -> dict[str, tuple[str, Any]]:
+    return {r["id"]: (r["result"], r.get("label")) for r in out["output"]["requirements"]}
 
 
 @pytest.mark.parametrize("result", ["FAIL", "INCONCLUSIVE", None])
-def test_a_requirement_without_builder_pass_evidence_goes_to_the_final_check(
+def test_a_requirement_without_builder_pass_evidence_is_unverified_with_no_agent_to_ask(
     result: str | None,
 ) -> None:
     recs = [evidence("req-1"), *([evidence("req-2", result)] if result else [])]
     out, _ = final(Path("."), recs, None, tier="normal")
-    exp = out["output"]["inputs"]["expected"]
-    assert "skip" not in out
-    assert [c["id"] for c in exp["carried"]] == ["req-1"] and exp["recheck"] == ["req-2"]
+    assert out["skip"] is True
+    assert rows_of(out) == {"req-1": ("PASS", "builder"), "req-2": ("UNVERIFIED", None)}
+
+
+@pytest.mark.parametrize(("result", "carried"), [("FAIL", False), ("INCONCLUSIVE", True),
+                                                 (None, True)])  # fmt: skip
+def test_hidden_tests_that_pass_carry_the_requirement_unless_the_builder_saw_it_fail(
+    result: str | None, carried: bool
+) -> None:
+    recs = [evidence("req-1"), *([evidence("req-2", result)] if result else [])]
+    out, _ = final(Path("."), recs, "d1", tier="normal", hidden=HIDDEN)
+    want = ("PASS", "hidden-tests") if carried else ("UNVERIFIED", None)
+    assert rows_of(out) == {"req-1": ("PASS", "builder"), "req-2": want}
 
 
 def test_a_builders_pass_never_clears_a_failure_the_last_final_report_found() -> None:
@@ -155,10 +172,10 @@ def test_a_builders_pass_never_clears_a_failure_the_last_final_report_found() ->
         r["candidate"] = OLD
     prev["requirements"][1]["result"] = "FAIL"  # the verifier saw req-2 FAIL; a fix round passed it
     out, _ = final(
-        Path("."), [evidence("req-1"), evidence("req-2")], "d1", tier="normal", previous=prev
-    )
-    exp = out["output"]["inputs"]["expected"]
-    assert [c["id"] for c in exp["carried"]] == ["req-1"] and exp["recheck"] == ["req-2"]
+        Path("."), [evidence("req-1"), evidence("req-2")], "d1", tier="normal", previous=prev,
+        hidden=HIDDEN,
+    )  # fmt: skip
+    assert rows_of(out)["req-2"] == ("UNVERIFIED", None)  # not even the hidden tests clear it
 
 
 @pytest.mark.parametrize("tier", ["high", None])
@@ -468,10 +485,10 @@ def walk_change(tmp: Path, holdout: str | None) -> tuple[RunRecord, list[str]]:
                                 "output": {"stale": [], "missing": [], "report": "r"}}],
         "triage": ["clean"], "delta": ["applied"], "sync": ["current"], "release-pr": ["handoff"],
     }  # fmt: skip
-    if holdout:
-        rep = {"testedRevision": SHA, "holdoutDigest": holdout, "requirements": [],
-               "scenarios": [{"id": "s1", "result": "PASS"}]}  # fmt: skip
-        script["final-verify"] = [{"outcome": "passed", "output": rep}]
+    status = {"status": "passed", "tests": [{"id": "test-1", "requirement": "r", "result": "PASS"}]}
+    script["hidden-tests"] = [
+        {"outcome": "passed", "output": status if holdout else {"status": "none"}}
+    ]
     walker = Walk(script, k, visits)
     plan = {
         "change": CHANGE, "cadence": "lean", "milestones": UI, "requirements": ["req-1", "req-2"],
@@ -493,14 +510,14 @@ def walk_change(tmp: Path, holdout: str | None) -> tuple[RunRecord, list[str]]:
     return top.run(), visits
 
 
-def test_a_two_milestone_normal_change_visits_a_builder_then_the_final_check(
+def test_a_two_milestone_normal_change_visits_a_builder_and_no_final_agent(
     tmp_path: Path,
 ) -> None:
     rec, visits = walk_change(tmp_path, "d1")
     assert rec.status == "done", rec.reason
-    # one builder session for both milestones; then final verify with its holdouts. The
-    # architecture check is code, not a visit; no rules, ux, harden or standards agent either
-    assert visits == ["builder", "final-verify"], visits
+    # one builder session for both milestones; the final check is the code-run hidden tests. The
+    # architecture check is code, not a visit; no rules, ux, harden, standards or verifier agent
+    assert visits == ["builder"], visits
 
 
 def test_with_no_holdouts_and_every_requirement_proved_there_is_no_final_agent(
@@ -549,11 +566,10 @@ def test_a_start_script_that_backgrounds_its_server_and_exits_leaks_nothing(tmp_
     raise AssertionError("the backgrounded server survived a failed start")
 
 
-def test_owed_holdout_scenarios_must_be_in_the_report() -> None:
+def test_a_scenario_that_failed_before_must_be_in_the_report() -> None:
     from tests.test_stepkit import good_report, request
 
-    exp = {**request(), "scenariosOwed": True}
-    assert any("scenarios are owed" in p for p in report_check(good_report(exp), exp))
+    exp = request()
     ok = {**good_report(exp), "scenarios": [{"id": "s1", "result": "PASS"}]}
     assert not report_check(ok, exp)
     again = {**request(), "recheckScenarios": ["s2"], "carriedScenarios": []}
@@ -602,8 +618,7 @@ def test_builder_evidence_from_other_code_is_a_recheck_not_a_pass() -> None:
     leg = StaleChange(recs=[*RECS, evidence("req-1"), evidence("req-2")])
     k = kit(leg, FakeShell({"git rev-parse": (0, SHA + "\n")}), Path("."))
     out = verify.prepare(doc(milestones=[M1], scope="final", tier="normal"), k)
-    exp = out["output"]["inputs"]["expected"]
-    assert exp["carried"] == [] and exp["recheck"] == ["req-1", "req-2"]
+    assert rows_of(out) == {"req-1": ("UNVERIFIED", None), "req-2": ("UNVERIFIED", None)}
 
 
 def test_a_failure_a_check_proves_is_never_carried(tmp_path: Path) -> None:

@@ -32,7 +32,7 @@ from factory_engine.ports import AgentPort, Result, StepCall
 from factory_engine.profiles import ARCHITECTURE_EDITS, is_architecture_path
 from factory_engine.record import RunRecord, undetailed_ids, undetailed_reason
 from factory_engine.scrub import scrubbed
-from factory_engine.stepkit import app, standards
+from factory_engine.stepkit import app, proof, standards
 from factory_engine.stepkit.adr import write_index
 from factory_engine.stepkit.app import free_port
 from factory_engine.stepkit.checks import configured
@@ -49,7 +49,7 @@ KIND_MAP = {  # flow kind -> attempt kind (its budgets: builder 3, ux 3, gap 5)
     "builder": "builder", "suites": "builder", "gate": "builder", "bug": "builder",
     "tests": "builder", "ux": "ux", "gap": "gap",
     "conflict": "conflict", "release_fix": "release_fix", "standards": "builder",
-    "review": "builder",
+    "review": "builder", "hidden": "builder",
 }  # fmt: skip
 # The command that found the failure writes an `attempt` record itself: verify (gap),
 # release-merge (a red check). builder-fix reads those, never adds one.
@@ -934,7 +934,7 @@ def planned_tier(
 
 WRITER_SCHEMA: dict[str, Any] = {
     "type": "object",
-    "required": ["scenarios"],
+    "required": ["scenarios", "tests"],
     "properties": {
         "scenarios": {
             "type": "array",
@@ -943,7 +943,19 @@ WRITER_SCHEMA: dict[str, Any] = {
                 "required": ["text"],
                 "properties": {"text": {"type": "string"}},
             },
-        }
+        },
+        "tests": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["requirement", "surface", "code"],
+                "properties": {
+                    "requirement": {"type": "string"},
+                    "surface": {"enum": ["http", "browser"]},
+                    "code": {"type": "string"},
+                },
+            },
+        },
     },
 }  # what the writer's `<result>` must hold; the step's own output (step.yaml) is only the count
 
@@ -959,17 +971,25 @@ def _writer_error(output: dict[str, Any] | None) -> str | None:
         return f"output does not match the schema: {best.message}"
     if not any(str(x.get("text") or "").strip() for x in output["scenarios"]):
         return "no scenario has any text"
+    if not any(t["code"].strip() and t["requirement"].strip() for t in output["tests"]):
+        return "no test has code and a requirement"
     return None
 
 
 def holdout_write(call: StepCall, env: NativeEnv) -> Result:
     """The light path's hidden-test writer: a fresh read-only session that gets the issue alone
-    (an empty checkout, never the builder's), returns scenarios as text; code writes them to the
-    private store, outside the repo. Its log goes to the private logs. An invalid answer is asked
+    (an empty checkout, never the builder's) and the profile's start command, port variable,
+    health URL and browser driver (never the code). It returns scenarios as text and runnable
+    tests; code writes them to the private store, outside the repo. Its log goes to the private
+    logs. An invalid answer is asked
     for once more with the error as feedback; if that fails too the run goes on without hidden
     checks and says so (`failure`): the writer never blocks the run."""
     slug = str((call.inputs.get("change") or {}).get("slug") or "")
-    inputs = {"issue": call.inputs.get("issue"), "slug": slug}
+    start, health = app.named(
+        str(call.inputs.get("start") or ""), str(call.inputs.get("health") or ""), env.ctx.repo
+    )
+    inputs = {"issue": call.inputs.get("issue"), "slug": slug, "start": start or "none",
+              "health": health or "none", "driver": proof.drivers(env.ctx.repo)[0]}  # fmt: skip
     err: str | None = None
     out: dict[str, Any] | None = None
     with tempfile.TemporaryDirectory(prefix="factory-holdout-") as bare:
@@ -990,9 +1010,11 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
         why = f"hidden checks: writer failed ({(err or 'no output').splitlines()[0][:200]})"
         return Result(output={"written": 0, "failure": why}, outcome="refused", log=why)
     texts = [str(x.get("text") or "").strip() for x in out["scenarios"]]
-    light.write_scenarios(holdouts.store_dir(env.ctx.repo, slug), [t for t in texts if t])
+    tests = [t for t in out["tests"] if t["code"].strip() and t["requirement"].strip()]
+    light.write_hidden(holdouts.store_dir(env.ctx.repo, slug), [t for t in texts if t], tests)
     n = sum(1 for t in texts if t)
-    return Result(output={"written": n}, outcome="written", log=f"{n} hidden check(s) written")
+    return Result(output={"written": len(tests)}, outcome="written",
+                  log=f"{n} scenario(s), {len(tests)} runnable test(s) written")  # fmt: skip
 
 
 def run_flow(call: StepCall, env: NativeEnv) -> Result:

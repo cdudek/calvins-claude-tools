@@ -987,6 +987,11 @@ def test_a_second_refused_fix_pass_fails_with_no_third_call(tmp_path: Path) -> N
 # ---- the hidden-test writer: a bad answer never blocks the run ----
 
 STORY = {"text": "Scenario 1: list.\n1. GET /things.\n2. The response is 200.\n3. It holds a list."}
+TEST = {
+    "requirement": "listing things answers 200",
+    "surface": "http",
+    "code": "raise SystemExit(0)",
+}
 
 
 class Writer(FakeAgent):
@@ -1010,16 +1015,25 @@ def write_hidden(agent: Writer, tmp: Path, monkeypatch: pytest.MonkeyPatch) -> R
 def test_a_writer_that_returns_numbered_prose_scenarios_is_written(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    agent = Writer({"scenarios": [STORY, STORY]})
+    agent = Writer({"scenarios": [STORY, STORY], "tests": [TEST, TEST]})
     res = write_hidden(agent, tmp_path, monkeypatch)
-    assert (res.outcome, res.output) == ("written", {"written": 2})
+    assert (res.outcome, res.output) == ("written", {"written": 2})  # the count of runnable tests
     assert agent.calls[0].schema == native.WRITER_SCHEMA  # the writer is told its own shape
+
+
+def test_a_writer_whose_tests_have_no_code_is_asked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    empty = {"scenarios": [STORY], "tests": [{**TEST, "code": " "}]}
+    agent = Writer(empty, {"scenarios": [STORY], "tests": [TEST]})
+    res = write_hidden(agent, tmp_path, monkeypatch)
+    assert res.outcome == "written" and "no test has code" in (agent.calls[1].correction or "")
 
 
 def test_an_invalid_writer_answer_is_asked_again_with_the_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    agent = Writer({"scenarios": "none"}, {"scenarios": [STORY]})
+    agent = Writer({"scenarios": "none", "tests": []}, {"scenarios": [STORY], "tests": [TEST]})
     res = write_hidden(agent, tmp_path, monkeypatch)
     assert res.outcome == "written"
     assert "is not of type 'array'" in (agent.calls[1].correction or "")
@@ -1028,7 +1042,7 @@ def test_an_invalid_writer_answer_is_asked_again_with_the_error(
 def test_a_writer_invalid_twice_lets_the_run_go_on_and_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    agent = Writer({"scenarios": []}, {"checks": ["x"]})
+    agent = Writer({"scenarios": [], "tests": []}, {"checks": ["x"]})
     res = write_hidden(agent, tmp_path, monkeypatch)
     assert res.outcome == "refused" and len(agent.calls) == 2
     assert res.output is not None and res.output["failure"].startswith(

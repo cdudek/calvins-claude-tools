@@ -169,7 +169,7 @@ def evs(*reqs: str) -> list[dict[str, Any]]:
     return [{**evidence(r), "command": "pytest t.py"} for r in reqs]
 
 
-def test_proof_that_fits_is_carried_and_proof_that_does_not_goes_to_the_final_check(
+def test_proof_that_fits_is_carried_and_proof_that_does_not_is_unverified_without_an_agent(
     tmp_path: Path,
 ) -> None:
     runs = [("pytest t.py", "1 passed")]  # req-2 is a bugfix: the repro never failed
@@ -179,9 +179,10 @@ def test_proof_that_fits_is_carried_and_proof_that_does_not_goes_to_the_final_ch
         CHANGE_MD.split("## Boards")[0].replace("[ui-flow; states: empty, error]", ""),
     )
     out, leg = final(tmp_path, evs("req-1", "req-2", "req-3"))
-    exp = out["output"]["inputs"]["expected"]
-    assert [c["id"] for c in exp["carried"]] == ["req-1", "req-3"] and exp["recheck"] == ["req-2"]
-    assert "never showed" in out["output"]["inputs"]["proof"]["gaps"]["req-2"]
+    assert out["skip"] is True  # the light path has no agent final check
+    rows = {r["id"]: (r["result"], r.get("label")) for r in out["output"]["requirements"]}
+    assert rows == {"req-1": ("PASS", "builder"), "req-2": ("UNVERIFIED", None),
+                    "req-3": ("PASS", "builder")}  # fmt: skip
     assert any(r.get("t") == "proof" for r in leg.recs)
 
 

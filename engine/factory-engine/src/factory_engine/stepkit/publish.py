@@ -146,7 +146,7 @@ def proof_lines(
         row = "none" if not f else f"{f.get('result')}" + (f" ({label})" if label else "")
         saw = f" saw `{str(f['observed'])[:120]}`" if f and f.get("observed") else ""
         out.append(f"- **{req}:** builder {have}; final check {row}{saw}")
-    out += [f"- **hidden check {i}:** {r.get('result')}" for i, r in sorted(kind["hidden"].items())]
+    out += [f"- **hidden test {i}:** {r.get('result')}" for i, r in sorted(kind["hidden"].items())]
     out += [f"- **Repo checks:** {r.get('result')} ({r.get('command')})"
             for r in list(kind["checks"].values())[-1:]]  # fmt: skip
     return out
@@ -343,15 +343,20 @@ def pr_body(
 
 
 def final_check_line(kit: Kit, ins: dict[str, Any], code: str) -> str:
-    """The final check's scope: the hidden checks it ran, the requirements and design boards it
-    was asked about, and the agent turns it used."""
+    """The final check's scope. By code (the light path): the hidden tests it ran and the seconds.
+    With an agent (a high tier, or design boards to compare): the hidden tests, requirements and
+    boards it was asked about, and the agent turns it used."""
     recs = kit.change.records()
     boards = next((r.get("boards") or [] for r in reversed(recs) if r.get("t") == "proof"), [])
-    hidden = len([r for r in kit.change.hidden_results() if r.get("codeSha") == code])
+    hidden = len({r.get("check") for r in kit.change.hidden_results() if r.get("codeSha") == code})
     turns = ins.get("finalTurns")
+    if turns is None:
+        ran = ins.get("hiddenRun") or {}
+        n, secs = ran.get("ran", hidden), ran.get("seconds", 0)
+        return f"- **Final check:** code-run, {n} tests, {secs} s"
     return (
-        f"- **Final check:** {hidden} hidden checks, {len(ins.get('requirements') or [])} "
-        f"requirements, {len(boards)} boards, {turns if turns is not None else 'no agent'} turns"
+        f"- **Final check:** {hidden} hidden tests, {len(ins.get('requirements') or [])} "
+        f"requirements, {len(boards)} boards, {turns} turns"
     )
 
 
@@ -374,7 +379,11 @@ def release_body(
         ins.get("tiers"),
         ins.get("release"),
         ins.get("cadence"),
-        [*(ins.get("openItems") or []), *(ins.get("unverified") or [])],
+        [
+            *(ins.get("openItems") or []),
+            *(ins.get("unverified") or []),
+            *([ins["hiddenNote"]] if ins.get("hiddenNote") else []),
+        ],
         advice_lines(ins.get("securityOut"), ins.get("standardsOut")),
         what=what,
         why=why,
@@ -578,6 +587,7 @@ def release_merge(
         (ci or {}).get("tier") in ("ship", "show")
         and not info.get("autoMergeRequest")
         and not ins.get("holdoutNote")  # no hidden checks ran: the owner merges it
+        and not ins.get("hiddenNote")  # a hidden test could not run: the owner merges it
         and not ins.get("unverified")  # the final check stayed inconclusive: the owner merges it
     ):
         # the base's ci-paths.json says CI needs no human for this diff: GitHub merges it when the

@@ -104,8 +104,10 @@ def test_a_light_run_keeps_the_tier_intake_recorded_and_an_approved_plan_the_hig
 class Writer(FakeAgent):
     def run(self, call: StepCall) -> Result:
         self.calls.append(call)
-        return Result(output={"scenarios": [{"text": "POST twice, see 429. SENTINEL"}, {"text": ""}]},
-                      model="sonnet", tokens=10, cost=0.5, turns=3)  # fmt: skip
+        answer = {"scenarios": [{"text": "POST twice, see 429. SENTINEL"}, {"text": ""}],
+                  "tests": [{"requirement": "a second post is refused", "surface": "http",
+                             "code": "raise SystemExit(0)"}]}  # fmt: skip
+        return Result(output=answer, model="sonnet", tokens=10, cost=0.5, turns=3)
 
 
 def test_the_writer_gets_the_issue_alone_and_its_checks_go_to_the_private_store(
@@ -121,18 +123,24 @@ def test_the_writer_gets_the_issue_alone_and_its_checks_go_to_the_private_store(
     assert asked.role == "holdout-writer" and asked.inputs == {
         "issue": "Rate limit it",
         "slug": "x",
+        "start": "none",  # the profile names no app: the writer is told so, never the code
+        "health": "none",
+        "driver": "agent-browser",
     }
     assert asked.cwd and Path(asked.cwd) != tmp_path  # never the builder's disk
     assert res.outcome == "written" and holdouts.ids(holdouts.store_dir(tmp_path, "x")) == [
         "scenario-1"
     ]
+    store = holdouts.store_dir(tmp_path, "x")
+    assert [f.name for f in holdouts.tests(store)] == ["test-1.py"]  # the runnable test, private
+    assert holdouts.tests(store)[0].read_text().startswith("# requirement: a second post is")
     assert not (tmp_path / "changes").exists()  # nothing in the repo
 
 
 def test_a_writer_with_no_scenario_is_refused(tmp_path: Path) -> None:
     class Empty(FakeAgent):
         def run(self, call: StepCall) -> Result:
-            return Result(output={"scenarios": []})
+            return Result(output={"scenarios": [], "tests": []})
 
     res = native.holdout_write(
         call("h", issue="i", change={"slug": "x"}), env(Empty(), FakeTasks(), tmp_path)

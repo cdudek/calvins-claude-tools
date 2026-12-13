@@ -353,7 +353,7 @@ def test_the_proof_has_one_line_per_requirement_and_never_a_hidden_checks_conten
     assert lines == [
         "- **req-1:** builder `npm test` PASS; final check PASS (builder) saw `3 passed`",
         "- **req-2:** builder none; final check none",
-        "- **hidden check scenario-1:** FAIL",
+        "- **hidden test scenario-1:** FAIL",
         "- **Repo checks:** PASS (make check)",
     ]
     assert "never shown" not in "\n".join(lines)

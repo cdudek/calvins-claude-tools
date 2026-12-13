@@ -31,6 +31,7 @@ VALID: dict[str, dict[str, Any]] = {
     "run-scorer": {"scores": []},
 }
 VALID["final-verify"] = VALID["verifier"]
+VALID["hidden-tests"] = {"status": "passed"}
 PLAN: dict[str, Any] = {
     "cadence": "full", "full": True,  # today's sequence; the lean ones are tested below
     "securityRounds": 2, "securityVisits": 3, "gapRounds": 2, "uxCommands": [], "hardenerCommands": [],
@@ -79,6 +80,12 @@ def run(name: str, outcomes: dict[str, list[Any]], **plan: Any) -> tuple[RunReco
             ({"outcome": e, "output": out} if out is not None and isinstance(e, str) else e)
             for e in entries
         ]
+    if "hidden-tests" in uses and "hidden-tests" not in outcomes:
+        # a passing suites run is followed by the code-run hidden tests, which pass
+        script["hidden-tests"] = [{"outcome": "passed", "output": VALID["hidden-tests"]}] * sum(
+            (e if isinstance(e, str) else e.get("outcome")) == "passed"
+            for e in outcomes.get("suites", [])
+        )
     ports = (TriagePorts if "triage" in uses and "triage" not in outcomes else ScriptedPorts)(
         script
     ).ports
@@ -300,8 +307,51 @@ SHIPPED_OK = {"suites": ["passed"], "gate": ["passed"], "final-verify": ["passed
 def test_release_runs_every_station_once_in_the_1x_order() -> None:
     rec, path = run("release", {"harden": ["clean"], **SHIPPED_OK})
     assert rec.status == "done"
-    assert path == ["risk", "harden", "suites", "security(skipped)", "final-verify", "standards",
+    assert path == ["risk", "harden", "suites", "hidden-tests", "security(skipped)", "final-verify", "standards",
                     "architecture-check", "gate", "triage", "score", "delta", "ship", "sync", "release-pr"]  # fmt: skip
+
+
+def hidden(*outcomes: str) -> list[dict[str, Any]]:
+    return [{"outcome": o, "output": {"status": o}, "log": f"hidden {o}"} for o in outcomes]
+
+
+def test_a_failing_hidden_test_gets_one_fix_turn_then_the_suites_and_the_tests_again() -> None:
+    out = {**SHIPPED_OK, "suites": ["passed"] * 2, "hidden-tests": hidden("failed", "passed"),
+           "fix-hidden": ["done"]}  # fmt: skip
+    rec, path = run("release", {"harden": ["clean"], **out})
+    assert rec.status == "done", rec.reason
+    assert path[:8] == ["risk", "harden", "suites", "hidden-tests", "fix-hidden", "suites",
+                        "hidden-tests", "security(skipped)"]  # fmt: skip
+    assert "final-verify" in path and "release-pr" in path
+
+
+def test_a_hidden_test_still_failing_after_the_fix_turn_parks_and_names_the_step() -> None:
+    out = {**SHIPPED_OK, "suites": ["passed"] * 2, "hidden-tests": hidden("failed", "unfixed"),
+           "fix-hidden": ["done"]}  # fmt: skip
+    rec, path = run("release", {"harden": ["clean"], **out})
+    assert rec.status == "park" and "hidden-tests" in rec.reason
+    assert "reviews" not in path and "release-pr" not in path
+    out["fix-hidden"] = ["exhausted"]  # a fix that changed nothing parks too
+    rec, _ = run("release", {"harden": ["clean"], **{**out, "hidden-tests": hidden("failed")}})
+    assert rec.status == "park"
+
+
+def test_a_writer_error_or_no_hidden_test_goes_on_to_the_reviews() -> None:
+    for outcome in ("writer-error", "none"):
+        out = {**SHIPPED_OK, "hidden-tests": hidden(outcome)}
+        rec, path = run("release", {"harden": ["clean"], **out})
+        assert rec.status == "done", rec.reason
+        assert "fix-hidden" not in path and path[path.index("hidden-tests") + 1] != "park"
+
+
+def test_the_light_release_needs_no_agent_final_check_wiring() -> None:
+    flow = load_merged(SHIPPED / "flows" / "release.yaml")[0]
+    steps = flow.by_id()
+    assert steps["hidden-tests"].uses == "hidden-tests" and steps["hidden-tests"].agent is None
+    assert steps["fix-hidden"].with_["kind"] == "hidden"
+    assert steps["fix-hidden"].with_["log"] == "steps.hidden-tests.output.feedback"
+    assert steps["final-verify"].with_["hidden"] == "steps.hidden-tests.output"
+    assert steps["release-pr"].with_["hiddenNote"] == "steps.hidden-tests.output.note"
 
 
 def test_survivors_go_back_once_then_mutation_testing_runs_again() -> None:
@@ -358,9 +408,10 @@ def test_every_review_runs_once_then_one_fix_round_fixes_them_all_together() -> 
     # pass 2 re-runs what failed (security, standards) and final-verify; the architecture check
     # passed, so it keeps its verdict
     # (the group records what it skips first, then what ran)
-    assert path[at : at + 10] == [
-        "fix-all", "fix-architecture(skipped)", "suites", "architecture-check(skipped)",
-        "security", "final-verify", "standards", "gate", "triage", "score",
+    assert path[at : at + 11] == [
+        "fix-all", "fix-architecture(skipped)", "suites", "hidden-tests",
+        "architecture-check(skipped)", "security", "final-verify", "standards", "gate", "triage",
+        "score",
     ]  # fmt: skip
     assert rec.items == []
 
@@ -430,8 +481,8 @@ def test_an_architecture_document_that_lacks_a_new_item_runs_the_architecture_fi
     assert rec.status == "done", rec.reason
     at = path.index("fix-all(skipped)")  # no code finding: fix-all never runs
     assert path[at - 3 : at] == ["architecture-check", "gate", "triage"]
-    assert path[at : at + 11] == ["fix-all(skipped)", "fix-architecture-only", "suites",
-                                  "security(skipped)", "standards(skipped)", "final-verify",
+    assert path[at : at + 12] == ["fix-all(skipped)", "fix-architecture-only", "suites",
+                                  "hidden-tests", "security(skipped)", "standards(skipped)", "final-verify",
                                   "architecture-check", "gate", "triage", "score", "delta"]  # fmt: skip
     assert rec.items == []
 
@@ -573,7 +624,7 @@ def test_release_ship_hold_pushes_nothing_and_ci_red_goes_back_through_the_suite
     assert rec.status == "done" and path.count("release-pr") == 3 and "fix-ci" in path
 
 
-AGAIN = ["suites", "security(skipped)", "standards(skipped)", "architecture-check(skipped)",
+AGAIN = ["suites", "hidden-tests", "security(skipped)", "standards(skipped)", "architecture-check(skipped)",
          "final-verify", "gate", "triage", "score", "delta", "ship", "sync"]  # fmt: skip
 TWICE = {k: v * 2 for k, v in SHIPPED_OK.items() if k not in ("sync", "release-pr")}
 
@@ -594,6 +645,7 @@ def test_a_merge_that_left_the_code_alone_regates_and_publishes_without_a_review
     at = path.index("sync")
     assert path[at + 1 :] == ["regate", "release-pr"]
     assert path.count("final-verify") == 1 and path.count("suites") == 1
+    assert path.count("hidden-tests") == 1  # no code came in: the tests are not run again
     # a regate that fails goes back through the whole round, as a code merge does
     out = {**TWICE, "harden": ["clean"], "sync": ["same-code", "current"], "regate": ["failed"],
            "release-pr": ["handoff"]}  # fmt: skip
@@ -681,9 +733,9 @@ def test_the_release_runs_security_when_a_released_milestone_is_risky_not_only_t
     _, path = run(
         "release", {"harden": ["clean"], **SHIPPED_OK, "security": ["passed"]}, risky=True
     )
-    assert path[1:5] == ["harden", "suites", "security", "final-verify"]
+    assert path[1:6] == ["harden", "suites", "hidden-tests", "security", "final-verify"]
     _, path = run("release", {"harden": ["clean"], **SHIPPED_OK}, risky=False)
-    assert path[1:5] == ["harden", "suites", "security(skipped)", "final-verify"]
+    assert path[1:6] == ["harden", "suites", "hidden-tests", "security(skipped)", "final-verify"]
 
 
 # ---- change and bench ----
@@ -766,16 +818,16 @@ def test_the_second_pass_runs_again_only_the_review_that_failed_and_the_final_ve
     rec, path = run("release", out, milestone=risky)
     assert rec.status == "done", rec.reason
     second = path[path.index("fix-all") :]
-    assert second[:9] == ["fix-all", "fix-architecture(skipped)", "suites", "security(skipped)",
-                          "architecture-check(skipped)", "final-verify", "standards", "gate",
-                          "triage"]  # fmt: skip
+    assert second[:10] == ["fix-all", "fix-architecture(skipped)", "suites", "hidden-tests",
+                           "security(skipped)", "architecture-check(skipped)", "final-verify",
+                           "standards", "gate", "triage"]  # fmt: skip
 
 
 def test_the_low_tier_runs_neither_harden_nor_score() -> None:
     off = {"standards": False, "architecture-check": False, "harden": False, "score": False}
     rec, path = run("release", {**SHIPPED_OK, "risk": [tiered("low", **off)]})
     assert rec.status == "done", rec.reason
-    assert path[:3] == ["risk", "harden(skipped)", "suites"]
+    assert path[:4] == ["risk", "harden(skipped)", "suites", "hidden-tests"]
     assert {"standards(skipped)", "architecture-check(skipped)", "score(skipped)"} <= set(path)
     assert "final-verify" in path  # mandatory at every tier
 
@@ -801,6 +853,8 @@ def test_the_release_runs_its_four_reviews_as_one_group_after_the_suites() -> No
         "security", "final-verify", "standards", "architecture-check",
     ]  # fmt: skip
     assert steps["reviews"].next == {"done": "gate"}
-    assert steps["suites"].next["passed"] == "reviews" and steps["gate"].next["passed"] == "triage"
+    assert steps["suites"].next["passed"] == "hidden-tests"  # code runs the hidden tests first
+    assert steps["hidden-tests"].next["passed"] == "reviews"
+    assert steps["gate"].next["passed"] == "triage"
     routed = {t for s in flow.steps if s.id != "reviews" for t in s.next.values()}
     assert not {"security", "final-verify", "standards", "architecture-check"} & routed

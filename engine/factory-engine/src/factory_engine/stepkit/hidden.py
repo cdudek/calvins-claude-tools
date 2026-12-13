@@ -1,0 +1,163 @@
+"""hidden-tests: the light path's final check, run by code (owner 2026-12-13).
+
+The hidden-test writer stored runnable acceptance tests in the private store. Here code starts the
+app on the release candidate (`app.begin`, the same launch and doctor as every checker), runs every
+test with a timeout and records one row per test. A test passes when it exits 0. A failing test
+prints `FACTORY-OBSERVED: <what it saw>` and exits 1; anything else that goes wrong (a syntax
+error, an uncaught exception, no observation) is a writer error: it never blocks, it gets a
+Before merge line and the PR is not auto-merged. A real failure is told to the builder by the
+requirement the test declares and that sanitized observation, never the test, and only the failed
+tests run again after the fix; a test still failing then parks the run (`unfixed`). The failing
+output stays in the private results file.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from factory_engine.stepkit import app, proof
+from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
+from factory_engine.stepkit.simple import status_eval
+
+TIMEOUT = 120  # seconds per test
+OBSERVED = re.compile(r"^FACTORY-OBSERVED:[ \t]*(.+)$", re.M)
+REQUIREMENT = re.compile(r"^# requirement:[ \t]*(.+)$", re.M)
+QUOTED = re.compile(r"""(["'`]).*?\1""")
+OUTPUT_KEPT = 2000  # characters of a failing test's output, kept private
+
+
+def sanitize(text: str) -> str:
+    """The observation a builder may read: one line, no quoted span (a quote may be the expected
+    value, which is the hidden part), at most 160 characters. shortcut: a value written without
+    quotes passes, the writer is told to name facts only; upgrade to a fixed vocabulary if a run
+    leaks."""
+    return " ".join(QUOTED.sub("<value>", text).split())[:160]
+
+
+def run_one(file: Path, env: dict[str, str]) -> dict[str, Any]:
+    """One test: `PASS`, `FAIL` (with its public observation) or `ERROR` (a writer error)."""
+    text = file.read_text()
+    said = REQUIREMENT.search(text)
+    row: dict[str, Any] = {"id": file.stem, "requirement": said.group(1).strip() if said else ""}
+    try:
+        compile(text, file.name, "exec")
+    except SyntaxError as e:
+        return {**row, "result": "ERROR", "why": f"does not compile: {e.msg}"}
+    start = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="factory-hidden-") as cwd:
+        try:
+            p = subprocess.run(
+                [sys.executable, str(file)], cwd=cwd, env={**os.environ, **env},
+                capture_output=True, text=True, timeout=TIMEOUT, stdin=subprocess.DEVNULL,
+            )  # fmt: skip
+        except subprocess.TimeoutExpired as e:
+            tail = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else ""
+            return {**row, "result": "FAIL", "observed": f"no answer within {TIMEOUT} s",
+                    "output": tail[-OUTPUT_KEPT:], "seconds": TIMEOUT}  # fmt: skip
+    out = p.stdout + p.stderr
+    row["seconds"] = round(time.monotonic() - start, 1)
+    if p.returncode == 0:
+        return {**row, "result": "PASS"}
+    if seen := OBSERVED.findall(out):
+        return {
+            **row,
+            "result": "FAIL",
+            "observed": sanitize(seen[-1]),
+            "output": out[-OUTPUT_KEPT:],
+        }
+    return {**row, "result": "ERROR", "why": f"exit {p.returncode} with no observation",
+            "output": out[-OUTPUT_KEPT:]}  # fmt: skip
+
+
+def environment(running: dict[str, Any], ins: dict[str, Any], cwd: Path) -> dict[str, str]:
+    """What a test is told: the app's base URL and port, and the browser driver of the repo."""
+    env = {"FACTORY_DRIVER": proof.drivers(cwd)[0]}
+    if "app" in running:
+        got = running["app"]
+        parts = urlsplit(got["url"])
+        env |= {"FACTORY_APP_URL": f"{parts.scheme}://{parts.netloc}",
+                "FACTORY_APP_PORT": str(got["port"]), "FACTORY_APP_HEALTH": got["url"]}  # fmt: skip
+    return env
+
+
+def feedback(failed: list[dict[str, Any]]) -> str:
+    """What the builder is told: per failed test the requirement in the test's own words and the
+    public observation. Never the test, its id or its output."""
+    return "\n".join(
+        f"- hidden acceptance check failed: {f['requirement'] or 'a requirement of the issue'}. "
+        f"Observed: {f['observed']}"
+        for f in failed
+    )
+
+
+def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    ins = inputs(doc)
+    files = kit.change.hidden_tests()
+    if not files:
+        return result(output={"status": "none", "ran": 0, "tests": [], "failed": [], "errors": []},
+                      log="no runnable hidden test in the store")  # fmt: skip
+    prev: dict[str, Any] = ins["previous"] if isinstance(ins.get("previous"), dict) else {}
+    again = {str(f.get("id")) for f in prev.get("failed") or []}  # after a fix: only these
+    if again - {f.stem for f in files}:  # the app itself failed to start: everything runs again
+        again = set()
+    todo = [f for f in files if f.stem in again] if again else files
+    carried = [t for t in prev.get("tests") or [] if again and t.get("id") not in again]
+    code = kit.change.code_sha("HEAD", kit.cwd)
+    ms = str(milestone_of(doc).get("id") or "")
+    start = time.monotonic()
+    running = app.begin(ins, kit.cwd)
+    try:
+        if "appError" in running:  # the candidate does not start: a product failure, public text
+            rows = [
+                {
+                    "id": "app",
+                    "result": "FAIL",
+                    "observed": sanitize(running["appError"]),
+                    "requirement": "the app starts on the candidate and answers its health URL",
+                }
+            ]
+        else:
+            env = environment(running, ins, kit.cwd)
+            rows = [run_one(f, env) for f in todo]
+    finally:
+        app.end(ins, kit.cwd)
+    for r in rows:  # private: the failing output stays here, beside the store
+        if r["id"] != "app":
+            rec = {"M": ms, "check": r["id"], "codeSha": code, "result": r["result"]}
+            kit.change.add_hidden({**rec, "output": r.get("output", "")})
+    ran = [r for r in rows if r["result"] in ("PASS", "FAIL")]
+    keys = ("id", "requirement", "result")
+    tests = [*carried, *({k: r[k] for k in keys} for r in ran)]
+    failed = [{k: r[k] for k in ("id", "requirement", "observed")} for r in rows
+              if r["result"] == "FAIL"]  # fmt: skip
+    errors = [{"id": r["id"], "why": r["why"]} for r in rows if r["result"] == "ERROR"]
+    seconds = round(float(prev.get("seconds") or 0) + time.monotonic() - start, 1)
+    note = (f"hidden tests: {len(errors)} of {len(files)} could not run (writer error: "
+            + ", ".join(e["id"] for e in errors) + ")") if errors else ""  # fmt: skip
+    status = (
+        ("unfixed" if prev.get("failed") else "failed")
+        if failed
+        else "writer-error"
+        if errors
+        else "passed"
+        if tests
+        else "none"
+    )  # unfixed: still failing after the one fix turn, the run parks
+    out = {
+        "status": status, "tests": tests, "failed": failed, "errors": errors,
+        "ran": len(tests), "seconds": seconds, "note": note, "feedback": feedback(failed),
+    }  # fmt: skip
+    log = feedback(failed) or note or f"{len(tests)} hidden test(s) PASS in {seconds} s"
+    return result(output=out, log=log)
+
+
+def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    return status_eval(doc, ("passed", "failed", "unfixed", "writer-error", "none"), "writer-error")

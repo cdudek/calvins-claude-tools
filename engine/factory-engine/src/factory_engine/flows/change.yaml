@@ -15,7 +15,7 @@ steps:
     uses: holdout-write
     agent: holdout-writer
     skipUnless: plan.light
-    with: { issue: plan.issueText, change: plan.change }
+    with: { issue: plan.issueText, change: plan.change, start: plan.start, health: plan.health }
     next: { written: release, refused: release, invalid: park }  # a failed writer never blocks: the release says so; a writer that breaks its own contract is an engine bug: park
   - id: milestones
     uses: run-flow
