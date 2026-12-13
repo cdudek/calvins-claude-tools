@@ -28,6 +28,7 @@ from factory_engine.record import RunRecord, undetailed_ids, undetailed_reason
 from factory_engine.scrub import scrubbed
 from factory_engine.stepkit import rules
 from factory_engine.stepkit.app import free_port
+from factory_engine.stepkit.checks import configured
 from factory_engine.stepkit.findings import blocks, finding_files, findings_of
 from factory_engine.stepkit.kit import Shell
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
@@ -141,7 +142,7 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
         for t, (word, text) in zip(batch, said, strict=True):
             refused[t] = "" if word == "accepted" else text
             gone = outside_files(text) if word == "failed" else set()
-            if gone and gone <= outside.get(
+            if gone and gone == outside.get(
                 t, set()
             ):  # the same files again: no builder will fix it
                 tries[t] = TASK_TRIES
@@ -163,12 +164,17 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
     )
 
 
-OUTSIDE = re.compile(r"INTEGRITY FAIL outside [^:\n]+: (\S+)")
+OUTSIDE = re.compile(r"INTEGRITY FAIL outside [^:\n]+: (.+)")
 
 
 def outside_files(text: str) -> set[str]:
     """The files an integrity refusal names as outside the task."""
     return set(OUTSIDE.findall(text))
+
+
+def _checks(env: NativeEnv) -> list[str]:
+    """The repo's configured check commands: what a builder runs before it finishes."""
+    return [str(c["command"]) for c in configured(env.ctx.repo)]
 
 
 def _task_visit(
@@ -187,7 +193,8 @@ def _task_visit(
         return "start-failed", started.text[-400:]
     wt = started.path
     brief: dict[str, Any] = {"milestone": m, "task": task, "worktree": str(wt), "port": free_port(),
-                             "namesRequirement": names_requirement(env.ctx.repo)}  # fmt: skip
+                             "namesRequirement": names_requirement(env.ctx.repo),
+                             "checks": _checks(env)}  # fmt: skip
     if started.reqs:
         brief["requirements"] = started.reqs
     if call.inputs.get("divergence"):  # what the premise check found false: build to the code
@@ -252,7 +259,8 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     wt = started.path
     brief = {"milestone": m, "task": task, "kind": kind, "log": log, "worktree": str(wt),
              "owned": files, "port": free_port(),
-             "namesRequirement": names_requirement(env.ctx.repo)}  # fmt: skip
+             "namesRequirement": names_requirement(env.ctx.repo),
+             "checks": _checks(env)}  # fmt: skip
     if started.reqs:
         brief["requirements"] = started.reqs
     said = env.agent.run(_agent_call(call, "builder-fix/prompt.md", brief, "builder", wt))
@@ -266,7 +274,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         sha = task_head(env, wt)
         fin = tasks.finish(task)
         same = outside_files(fin.text) if fin.kind == "refused" else set()
-        if same and same <= first:  # the same files refused twice: more retries change nothing
+        if same and same == first:  # the same files refused twice: more retries change nothing
             return Result(
                 output={"status": "exhausted", "kind": kind, "attempt": n, "task": task},
                 log=f"{note}{kind}: refused twice for the same files: {', '.join(sorted(same))}",

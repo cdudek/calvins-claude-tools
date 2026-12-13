@@ -15,7 +15,7 @@ Input: the plan path, the task id, the milestone branch, and the delta requireme
 - Commit once, with the requirement ids in the message.
 - A bug (`kind: bug` in the plan): your first commit holds only the failing test. The coordinator proves it fails on the base and pins it. Then fix the code in a second commit, without touching that test.
 
-- Before you commit, run the repo's formatter on the files you changed and then the repo's cheap gate (`scripts/ci-local --cheap` when it exists, else the plan's fast checks); a fix that breaks formatting or lint sends the release round again.
+- Before you commit, run the repo's formatter on the files you changed and then every command in `inputs.checks` (the repo's configured checks; when empty, the plan's fast checks); a fix that breaks formatting or lint sends the release round again.
 
 ## Never (`finish` refuses each of these and sends you its words)
 - Edit an existing test file: put new tests in a new file (`finish` refuses the task: "existing test changed or deleted"). The one exception is a file the brief names under "Trigger tests to grow" or your task's `allowTestEdits`: edit exactly those.

@@ -81,17 +81,21 @@ NEVER = ("Bash(claude *)", "Bash(codex *)", "Bash(*--dangerously-*)", "Bash(*byp
 
 
 def check_rules(checks: list[str] | tuple[str, ...]) -> list[str]:
-    """The program of each configured check, so a builder can run the repo's own gate
-    (`scripts/ci-local --cheap` gives `scripts/ci-local *` and `./scripts/ci-local *`). A command
-    with shell operators or a program a builder already runs adds nothing."""
+    """The configured invocation itself, so a builder can run the repo's own gate: `bundle exec
+    rubocop` gives `Bash(bundle exec rubocop)` and `Bash(bundle exec rubocop *)`, never `bundle *`
+    (a relative script also gets its `./` form). A compound check (`a && b`) grants each part; a
+    program a builder already runs adds nothing; shell substitution, pipes, redirects and `;`
+    grant nothing."""
     out: list[str] = []
     for c in checks:
-        prog = c.split(None, 1)[0] if c.strip() else ""
-        if not prog or prog in BUILDER_COMMANDS or any(ch in c for ch in "&|;<>$`()\n"):
+        if any(ch in c.replace("&&", "") for ch in "&|;<>$`()\n"):
             continue
-        out.append(f"{prog} *")
-        if "/" in prog and prog[0] not in "./":
-            out.append(f"./{prog} *")
+        for part in (p.strip() for p in c.split("&&")):
+            prog = part.split(None, 1)[0] if part else ""
+            if not prog or prog in BUILDER_COMMANDS:
+                continue
+            forms = [part, f"./{part}"] if "/" in prog and prog[0] not in "./" else [part]
+            out += [f"{f}{sfx}" for f in forms for sfx in ("", " *")]
     return out
 
 

@@ -34,14 +34,15 @@ def test_a_conflict_files_are_validated(tmp_path: Path) -> None:
 
 
 def test_a_conflict_files_become_the_tasks_files_and_the_pr_line_says_so() -> None:
-    conflict = {**CONFLICT, "task": "M1/T1", "files": ["architecture.yaml", ".github/x.yml"]}
+    named = {**CONFLICT, "rule": "Keep architecture.yaml current."}
+    conflict = {**named, "task": "M1/T1", "files": ["architecture.yaml", ".github/x.yml"]}
     assigned = {"tasks": [], "conflicts": [conflict]}
     merged = rules.merge(ms(T1), assigned)
     assert merged[0]["tasks"][0]["files"] == ["src/a.ts", "architecture.yaml"]  # protected is cut
     out = rules.annotate(ms(T1), [conflict])
     assert "granted architecture.yaml to M1/T1" in rules.conflict_line(out[0])
     # a whole-change conflict goes to the first code task of the first milestone
-    whole = {**conflict, "task": "change", "files": ["a.cfg"]}
+    whole = {**conflict, "rule": "a.cfg lists modules", "task": "change", "files": ["a.cfg"]}
     docs = {"id": "T0", "files": ["README.md"]}
     merged = rules.merge(ms(docs, T1), {"conflicts": [whole]})
     assert merged[0]["tasks"][1]["files"] == ["src/a.ts", "a.cfg"]
@@ -93,7 +94,7 @@ FIX_MS = {"id": "M1", "tasks": [{"id": "T1", "files": ["f.py"]}]}
 
 
 def test_c_the_same_refused_files_twice_exhaust_the_fix(tmp_path: Path) -> None:
-    tasks = FakeTasks({"finish": [Out(False, MORE, "refused"), Out(False, WHY, "refused")]})
+    tasks = FakeTasks({"finish": [Out(False, WHY, "refused"), Out(False, WHY, "refused")]})
     agent = FakeAgent()
     res = native.builder_fix(
         call("x", milestone=FIX_MS, kind="bug", log="x"), env(agent, tasks, tmp_path)
@@ -132,7 +133,105 @@ def test_d_a_builder_may_run_the_configured_check_and_nothing_wider() -> None:
         return list(p["permissions"]["allow"])
 
     allow = prof(checks=["scripts/ci-local --cheap", "pnpm lint && x"])
-    assert "Bash(scripts/ci-local *)" in allow and "Bash(./scripts/ci-local *)" in allow
+    assert (
+        "Bash(scripts/ci-local --cheap *)" in allow and "Bash(./scripts/ci-local --cheap)" in allow
+    )
     assert not any("&&" in a for a in allow)
     assert "Bash(sed *)" not in allow
-    assert "Bash(scripts/ci-local *)" not in prof()
+    assert "Bash(scripts/ci-local --cheap *)" not in prof()
+
+
+# ---- review round: what a conflict may grant, scope, checks, refusals ----
+
+from factory_engine.cli_go import engine_plan  # noqa: E402
+from factory_engine.profiles import check_rules  # noqa: E402
+from factory_engine.tasks import Tasks  # noqa: E402
+
+NAMED = {**CONFLICT, "rule": "Keep architecture.yaml and gate.sh current."}
+
+
+def _grant_ms() -> list[dict[str, Any]]:
+    return [
+        {"id": "M1", "tasks": [{"id": "T1", "files": ["src/a.ts"]}]},
+        {"id": "M2", "tasks": [{"id": "T2", "files": ["lib/", "conf/*.yaml", "gate.sh"]}]},
+    ]
+
+
+def test_conflict_never_grants_a_file_another_task_owns_or_the_rule_does_not_name() -> None:
+    files = ["lib/architecture.yaml", "conf/architecture.yaml", "gate.sh", "other.txt",
+             "architecture.yaml"]  # fmt: skip
+    c = {**NAMED, "task": "M1/T1", "files": [*files, "architecture.yaml"]}
+    merged = rules.merge(_grant_ms(), {"conflicts": [c]})
+    assert merged[0]["tasks"][0]["files"] == ["src/a.ts", "architecture.yaml"]  # once
+    line = rules.conflict_line(rules.annotate(_grant_ms(), [c])[0])
+    assert "granted architecture.yaml to M1/T1" in line
+    for f in ("lib/architecture.yaml", "conf/architecture.yaml", "gate.sh"):
+        assert f"{f} is owned by a task of the plan" in line
+    assert "other.txt is not named by the rule" in line
+    assert "architecture.yaml was granted by an earlier conflict" in line
+
+
+def test_conflict_does_not_grant_a_file_an_earlier_conflict_took() -> None:
+    a = {**NAMED, "task": "M1/T1", "files": ["architecture.yaml"]}
+    b = {**NAMED, "task": "M2/T2", "files": ["architecture.yaml"]}
+    merged = rules.merge(_grant_ms(), {"conflicts": [a, b]})
+    assert merged[1]["tasks"][0]["files"] == ["lib/", "conf/*.yaml", "gate.sh"]
+
+
+def test_plan_protected_reaches_the_engine_plan_and_blocks_the_grant() -> None:
+    block = {"milestones": [], "protected": ["architecture.yaml", 3]}
+    plan = engine_plan(block, {"slug": "x"})
+    assert plan["protected"] == ["architecture.yaml"]
+    c = {**NAMED, "task": "M1/T1", "files": ["architecture.yaml"]}
+    out = rules.annotate(_grant_ms(), [c], plan["protected"])
+    assert "protected" in out[0]["notGranted"][0] and not out[0]["files"]
+
+
+def test_a_new_file_may_not_be_one_a_later_milestone_task_owns(tmp_path: Path) -> None:
+    plan = {"milestones": _grant_ms() + [{"id": "M3", "tasks": [{"id": "T3", "files": ["z/"]}]}]}
+    plan["milestones"][0]["tasks"][0]["files"] = ["src/mod/a.ts"]
+    plan["milestones"][1]["tasks"][0]["files"] = ["src/mod/later.ts"]
+    scope = Tasks(tmp_path, plan, "M1").scope("T1", {}, [])
+    assert "src/mod/later.ts" in scope.others and "z/" in scope.others
+    assert "src/mod/a.ts" not in scope.others
+
+
+def test_check_rules_grant_the_configured_invocation_only() -> None:
+    assert check_rules(["bundle exec rubocop"]) == ["bundle exec rubocop", "bundle exec rubocop *"]
+    assert "bundle *" not in check_rules(["bundle exec rubocop"])
+    assert check_rules(["scripts/ci-local --cheap"]) == [
+        "scripts/ci-local --cheap", "scripts/ci-local --cheap *",
+        "./scripts/ci-local --cheap", "./scripts/ci-local --cheap *",
+    ]  # fmt: skip
+    both = check_rules(["bundle exec rubocop && bin/lint"])
+    assert "bundle exec rubocop *" in both and "bin/lint" in both and "./bin/lint *" in both
+    for bad in ("make lint; rm -rf x", "bundle exec $(x)", "a | b", "a > f", "a `b`", "a || b"):
+        assert check_rules([bad]) == [], bad
+
+
+def test_the_builder_brief_carries_the_configured_checks(tmp_path: Path) -> None:
+    (tmp_path / ".factory").mkdir()
+    (tmp_path / ".factory/factory.yaml").write_text("checks:\n  - command: bundle exec rubocop\n")
+    tasks = FakeTasks({"runnable": Out(True, "T1"), "finish": Out(True, "ok", "accepted")})
+    agent = FakeAgent()
+    native.build_tasks(
+        call("x", milestone={"id": "M1", "tasks": [{"id": "T1"}]}), env(agent, tasks, tmp_path)
+    )
+    assert agent.calls[0].inputs["checks"] == ["bundle exec rubocop"]
+    agent = FakeAgent()
+    tasks = FakeTasks({"finish": Out(True, "ok", "accepted")})
+    native.builder_fix(
+        call("x", milestone=FIX_MS, kind="bug", log="x"), env(agent, tasks, tmp_path)
+    )
+    assert agent.calls[0].inputs["checks"] == ["bundle exec rubocop"]
+
+
+def test_a_shrinking_refusal_is_progress_and_paths_keep_their_spaces(tmp_path: Path) -> None:
+    two = "INTEGRITY FAIL outside task T1: a b.ts\nINTEGRITY FAIL outside task T1: c.ts"
+    assert native.outside_files(two) == {"a b.ts", "c.ts"}
+    one = "INTEGRITY FAIL outside task M1-gap1: a b.ts"
+    tasks = FakeTasks({"finish": [Out(False, two, "refused"), Out(False, one, "refused")]})
+    res = native.builder_fix(
+        call("x", milestone=FIX_MS, kind="bug", log="x"), env(FakeAgent(), tasks, tmp_path)
+    )
+    assert res.output is not None and res.output["status"] == "failed"

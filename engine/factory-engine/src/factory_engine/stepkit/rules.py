@@ -10,9 +10,11 @@ engine merges it into the task view the builder and the review are handed (`merg
 from __future__ import annotations
 
 from fnmatch import fnmatchcase
+from pathlib import Path
 from typing import Any
 
 from factory_engine.guards import scenarios
+from factory_engine.integrity import in_files
 from factory_engine.plancheck import Repo, _flat, has_agent_files, is_code_task, rule_errs
 from factory_engine.profiles import PROTECTED
 from factory_engine.stepkit import standards
@@ -128,30 +130,55 @@ def conflict_line(c: dict[str, Any]) -> str:
             f"[{c['task']}]: {c['why']}")  # fmt: skip
     if c.get("grantedTo") and c.get("files"):
         line += f"; granted {', '.join(c['files'])} to {c['grantedTo']}"
+    if c.get("notGranted"):
+        line += f"; not granted: {'; '.join(c['notGranted'])}"
     return line
 
 
-def _grant(milestones: list[dict[str, Any]], c: Any, protected: Any) -> tuple[str, list[str]]:
-    """The task a conflict's files go to ("M1/T1", or for a `change` conflict the first code task
-    of the first milestone) and the files that may be granted: a bad one is dropped."""
-    if not isinstance(c, dict) or not isinstance(c.get("files"), list):
-        return "", []
-    files = [f for f in c["files"] if not bad_file(f, protected)]
+def _grants(
+    milestones: list[dict[str, Any]], conflicts: Any, protected: Any
+) -> list[tuple[dict[str, Any], str, list[str], list[str]]]:
+    """Per conflict: (conflict, the task its files go to ("M1/T1", or for a `change` conflict the
+    first code task of the first milestone), the files granted, "<file> <why>" for each refused).
+    A file is refused when it is invalid or protected, when any task of any milestone owns it (an
+    exact path, a folder or a glob), when an earlier conflict took it, or when the conflict's rule
+    text does not name it (its path or basename)."""
     tasks = tasks_of(milestones)
-    at = str(c.get("task"))
-    if at == WHOLE_CHANGE:
-        first = tasks_of(milestones[:1])
-        at = next((a for a, t in first if is_code_task(t)), "")
-    return (at, files) if at in {a for a, _ in tasks} else ("", [])
+    taken: set[str] = set()
+    out = []
+    for c in conflicts or []:
+        if not isinstance(c, dict) or not isinstance(c.get("files"), list):
+            continue
+        at = str(c.get("task"))
+        if at == WHOLE_CHANGE:
+            at = next((a for a, t in tasks_of(milestones[:1]) if is_code_task(t)), "")
+        ok, no = [], []
+        for f in c["files"]:
+            why = bad_file(f, protected)
+            if not why and any(in_files(f, list(t.get("files") or [])) for _, t in tasks):
+                why = "is owned by a task of the plan"
+            elif not why and f in taken:
+                why = "was granted by an earlier conflict"
+            elif not why and Path(f).name not in str(c.get("rule") or ""):
+                why = "is not named by the rule"
+            if why or at not in {a for a, _ in tasks}:
+                no.append(f"{f} {why or 'has no task to go to'}")
+            else:
+                ok.append(f)
+                taken.add(f)
+        out.append((c, at, ok, no))
+    return out
 
 
 def annotate(milestones: list[dict[str, Any]], conflicts: Any, protected: Any = ()) -> list[Any]:
-    """The conflicts with `files` cut to the grantable ones and `grantedTo` set: what the release
-    PR body shows."""
+    """The conflicts with `files` cut to the granted ones, `grantedTo` and `notGranted` set: what
+    the release PR body shows."""
+    by = {id(c): (at, ok, no) for c, at, ok, no in _grants(milestones, conflicts, protected)}
     out = []
     for c in conflicts or []:
-        at, files = _grant(milestones, c, protected)
-        out.append({**c, "files": files, "grantedTo": at} if files else c)
+        at, ok, no = by.get(id(c), ("", [], []))
+        extra = {"notGranted": no} if no else {}
+        out.append({**c, "files": ok, **({"grantedTo": at} if ok else {}), **extra} if by else c)
     return out
 
 
@@ -161,9 +188,8 @@ def merge(
     """The milestones with the assigned rules on the tasks that carry none (a plan's own win), and
     each conflict's `files` added to the files of the task it names: the grant integrity honours."""
     grants: dict[str, list[str]] = {}
-    for c in (assigned or {}).get("conflicts") or []:
-        at, files = _grant(milestones, c, protected)
-        grants.setdefault(at, []).extend(files)
+    for _, at, ok, _ in _grants(milestones, (assigned or {}).get("conflicts"), protected):
+        grants.setdefault(at, []).extend(ok)
     by = {
         str(a["task"]): a["rules"]
         for a in (assigned or {}).get("tasks") or []

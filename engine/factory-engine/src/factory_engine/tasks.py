@@ -653,8 +653,9 @@ class Tasks:
             files=files,
             others=[
                 f
-                for t in self.m.get("tasks") or []
-                if t.get("id") != task
+                for m in [self.m, *(x for x in self.milestones if x.get("id") != self.ms)]
+                for t in m.get("tasks") or []
+                if not (m is self.m and t.get("id") == task)
                 for f in t.get("files") or []
             ],  # fmt: skip
             label=f"task {task}",

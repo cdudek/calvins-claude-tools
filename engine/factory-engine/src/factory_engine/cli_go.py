@@ -80,6 +80,7 @@ def engine_plan(
         "full": cadence == "full",
         "milestones": milestones,
         "requirements": list(block.get("requirements", [])),
+        "protected": [g for g in block.get("protected", []) if isinstance(g, str)],
         "shipping": shipping,
         "securityRounds": max([m.get("securityRounds", 2) for m in milestones] or [2]),
         # review visits: the fix rounds plus one review that confirms the last fix
