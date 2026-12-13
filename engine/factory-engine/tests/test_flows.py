@@ -635,13 +635,24 @@ def test_an_unproven_requirement_parks_the_release_at_the_final_verify() -> None
     assert not {"gate", "triage", "delta", "release-pr"} & set(path)
 
 
-def test_an_environment_unverified_final_verify_stays_an_open_item() -> None:
+def test_an_unverified_final_verify_is_checked_once_more_then_named_never_clean() -> None:
     env = {"outcome": "unverified", "output": VALID["verifier"],
            "log": "check environment: pnpm: command not found"}  # fmt: skip
-    rec, path = run("release", {**SHIPPED_OK, "harden": ["clean"], "final-verify": [env]})
+    rec, path = run(
+        "release",
+        {
+            **SHIPPED_OK,
+            "harden": ["clean"],
+            "final-verify": [env, env],
+            "gate": ["passed"] * 2,
+            "suites": ["passed"] * 2,
+            "standards": ["clean"] * 2,
+            "architecture-check": ["current"] * 2,
+        },
+    )
     assert rec.status == "done", rec.reason
-    assert path[path.index("final-verify") + 1] == "standards"
-    assert any(i["step"] == "final-verify" for i in rec.items)
+    assert path.count("final-verify") == 2 and "triage" in path  # one re-check
+    assert any(i["step"] == "triage" and "unverified" in i["reason"] for i in rec.items)
 
 
 def test_a_gap_after_two_fix_rounds_parks_and_a_refusal_parks() -> None:

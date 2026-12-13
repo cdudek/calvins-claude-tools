@@ -17,7 +17,7 @@ from factory_engine.schema import SchemaError
 KINDS = ("claude", "codex")
 # The only roles whose retry may resume their own session (D7). Everything else starts fresh.
 BUILDER_ROLES = frozenset({"builder"})
-_ROLE_KEYS = {"kind", "model", "effort", "fast", "idleTimeout", "deadline", "lowModel"}
+_ROLE_KEYS = {"kind", "model", "effort", "fast", "idleTimeout", "deadline", "lowModel", "maxTurns"}
 
 
 @dataclass(frozen=True)
@@ -29,6 +29,7 @@ class Role:
     idle_timeout: float = 600.0  # seconds without a line of output
     deadline: float = 3600.0  # seconds in total
     low_model: str | None = None  # the model on a low-risk milestone (L3); verifier default below
+    max_turns: int | None = None  # the turn budget the final check is told (the CLI has no flag)
 
 
 # Roles the engine itself needs a model for; factory.yaml's `roles:` overrides them.
@@ -36,6 +37,7 @@ DEFAULT_ROLES = {
     # owner 2026-12-13: no fast mode (it needs extra usage on the account); Sonnet builds
     "builder": Role(model="sonnet"),
     "planner": Role(model="opus", effort="high"),  # `factory plan`: an issue to a change folder
+    "verifier": Role(max_turns=30),  # the final check is told to stop here
     "holdout-writer": Role(model="sonnet"),  # the light path's hidden checks, from the issue alone
     # runtime verification: the setup writes the skill once (Opus), the rest reads, drives, fuzzes
     "verify-setup": Role(model="opus", effort="high"),
@@ -81,6 +83,11 @@ def parse_roles(doc: Any) -> dict[str, Role]:
                 fields[attr] = node[key]
         if "fast" in node:
             fields["fast"] = bool(node["fast"])
+        if "maxTurns" in node:
+            v = node["maxTurns"]
+            if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
+                raise SchemaError(f"{where}: `maxTurns` must be a positive integer")
+            fields["max_turns"] = v
         for key, attr in (("idleTimeout", "idle_timeout"), ("deadline", "deadline")):
             v = node.get(key)
             if v is not None:

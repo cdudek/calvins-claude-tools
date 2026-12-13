@@ -358,7 +358,12 @@ class Executor:
                 add_item(r, {"step": sid, **{k: x for k, x in it.items() if k != "id"}})
             if step.count_visits and outcome not in (None, SKIPPED, sd.proceed_outcome):
                 r.rejections[sid] = r.rejections.get(sid, 0) + 1
-            r.data[sid] = {"log": v.log, "output": v.output, "commits": v.commits or []}
+            r.data[sid] = {
+                "log": v.log,
+                "output": v.output,
+                "commits": v.commits or [],
+                "turns": v.turns,
+            }
             if v.unavailable:  # a resume re-runs the agent instead of judging this empty output
                 r.data[sid]["unavailable"] = v.unavailable
             self._carry(r, sid, sd, outcome, target, onward=group is None)

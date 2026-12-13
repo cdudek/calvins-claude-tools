@@ -119,10 +119,11 @@ def verify_feedback(kit: Kit, milestone: dict[str, Any]) -> str:
     """What a builder may be told about a failed final verify: the public requirement ids, read from
     the ledger rows on this candidate. Never the verifier's log, which can quote a holdout (its
     scenario ids and what it observed)."""
-    code = kit.change.code_sha("HEAD", kit.cwd) if kit else None
+    port = kit.change if kit else None  # a triage with no change input has no ledger to read
+    code = port.code_sha("HEAD", kit.cwd) if port else None
     last = {
         r["req"]: r.get("result")
-        for r in (kit.change.records() if kit else [])
+        for r in (port.records() if port else [])
         if r.get("t") == "verify"
         and r.get("M") == milestone.get("id")
         and r.get("codeSha") == code
@@ -150,8 +151,18 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     requirement = ins.get("verify") in FAILING["verify"]
     rounds = max(int(ins.get("rounds") or 0), int(ins.get("architectureRounds") or 0))
     out: dict[str, Any] = {"failing": failing, "recheck": {}}
-    if not failing:
+    unverified = ins.get("verify") == "unverified"  # inconclusive is never a pass
+    if unverified and not failing and int(ins.get("verifyVisits") or 0) < 2:
+        why = _first_line(ins.get("verifyLog")) or "no reason given"
+        return result(output={**out, "status": "recheck", "note": f"final check unverified: {why}"})
+    if unverified:  # still unverified: the release goes on, named, and is never auto-merged
+        why = _first_line(ins.get("verifyLog")) or "no reason given"
+        out["unverified"] = [f"final check unverified after a re-check: {why}"]
+    if not failing and not unverified:
         return result(output={**out, "status": "clean", "note": "every review passed"})
+    if not failing:
+        line = out["unverified"][0]
+        return result(output={**out, "status": "done", "items": [{"reason": line}], "note": line})
     if rounds < (2 if requirement else 1) and ins.get("fixed") != "exhausted":
         arch = "architecture" in failing or ins.get("standards") == "architecture"
         # a standards `architecture` outcome means every blocking finding is in an architecture or
@@ -183,13 +194,14 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         else:
             said = _first_line(ins.get(n + "Log")) or str(ins.get(n))
             items.append({"reason": said if n == "architecture" else f"{n}: {said}"})
+    items += [{"reason": u} for u in out.get("unverified", [])]
     note = f"{len(items)} item(s) left open after the fix round"
     return result(output={**out, "status": "done", "items": items, "note": note})
 
 
 def triage_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     out = doc.get("output") or {}
-    return {**status_eval(doc, ("clean", "fix", "done", "park"), "park"),
+    return {**status_eval(doc, ("clean", "fix", "done", "park", "recheck"), "park"),
             "items": list(out.get("items") or [])}  # fmt: skip
 
 

@@ -102,7 +102,7 @@ steps:
       health: plan.health
       previous: steps.final-verify.output   # none on the first visit
     # unproven: a requirement has no PASS here, so the receipts refuse it: park now (71)
-    next: { passed: gate, bug: gate, gap: gate, unverified: open-item, unproven: park, invalid: park }
+    next: { passed: gate, bug: gate, gap: gate, unverified: gate, unproven: park, invalid: park }
   - id: standards
     uses: standards-review     # separate report, never merged with the verifier's
     agent: standards-reviewer
@@ -125,6 +125,8 @@ steps:
     uses: review-triage        # every review ran on this candidate: one fix round for all, then once more
     with:
       milestone: plan.milestone
+      change: plan.change
+      verifyVisits: steps.final-verify.visits
       security: steps.security.outcome
       securityLog: steps.security.log
       securityOut: steps.security.output
@@ -141,7 +143,7 @@ steps:
       fixed: steps.fix-all.outcome
     # fix: the first round (a failing requirement gets a second); done: what is left stays open;
     # park: a requirement still fails after its rounds
-    next: { clean: score, fix: fix-all, done: score, park: park }
+    next: { clean: score, fix: fix-all, done: score, park: park, recheck: reviews }
   - id: fix-all
     uses: builder-fix
     agent: builder
@@ -234,6 +236,8 @@ steps:
       cadence: plan.cadence   # named in the PR body
       holdoutNote: plan.holdoutNote   # the hidden-check writer failed: no auto-merge, named in the PR
       openItems: plan.openItems   # what the milestones left open, listed for the owner
+      unverified: steps.triage.output.unverified   # a final check still inconclusive: named in the PR, no auto-merge
+      finalTurns: steps.final-verify.turns   # the final check's turns, a Proof line
       securityOut: steps.security.output   # advice for the PR body
       standardsOut: steps.standards.output
     next: { handoff: done, held: done, waiting: release-pr, ci-red: fix-ci, stale: sync, refused: park }

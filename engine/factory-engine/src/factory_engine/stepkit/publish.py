@@ -342,6 +342,19 @@ def pr_body(
     return "\n".join(out)
 
 
+def final_check_line(kit: Kit, ins: dict[str, Any], code: str) -> str:
+    """The final check's scope: the hidden checks it ran, the requirements and design boards it
+    was asked about, and the agent turns it used."""
+    recs = kit.change.records()
+    boards = next((r.get("boards") or [] for r in reversed(recs) if r.get("t") == "proof"), [])
+    hidden = len([r for r in kit.change.hidden_results() if r.get("codeSha") == code])
+    turns = ins.get("finalTurns")
+    return (
+        f"- **Final check:** {hidden} hidden checks, {len(ins.get('requirements') or [])} "
+        f"requirements, {len(boards)} boards, {turns if turns is not None else 'no agent'} turns"
+    )
+
+
 def release_body(
     kit: Kit, ins: dict[str, Any], slug: str, code: str, sample: bool, head: str = "",
     ci: Any = None,
@@ -361,7 +374,7 @@ def release_body(
         ins.get("tiers"),
         ins.get("release"),
         ins.get("cadence"),
-        ins.get("openItems"),
+        [*(ins.get("openItems") or []), *(ins.get("unverified") or [])],
         advice_lines(ins.get("securityOut"), ins.get("standardsOut")),
         what=what,
         why=why,
@@ -376,7 +389,8 @@ def release_body(
             code,
             kit.change.hidden_results(),
         )
-        + [f"- **Hidden checks:** {n}" for n in [ins.get("holdoutNote")] if n],
+        + [f"- **Hidden checks:** {n}" for n in [ins.get("holdoutNote")] if n]
+        + [final_check_line(kit, ins, code)],
         record=[*chosen, *decided_lines(kit.cwd, slug), *adr_lines(kit.cwd, adrs if base else [])]
         or None,
     )
@@ -564,6 +578,7 @@ def release_merge(
         (ci or {}).get("tier") in ("ship", "show")
         and not info.get("autoMergeRequest")
         and not ins.get("holdoutNote")  # no hidden checks ran: the owner merges it
+        and not ins.get("unverified")  # the final check stayed inconclusive: the owner merges it
     ):
         # the base's ci-paths.json says CI needs no human for this diff: GitHub merges it when the
         # required checks are green, and only for the head verified here. An `ask` tier, or no
