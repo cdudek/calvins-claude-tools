@@ -14,6 +14,8 @@ inputs:
   protected: { required: false }
   scope: { required: false }
   holdoutNote: { required: false }  # the hidden-check writer failed twice: a Proof line, and the PR is never auto-merged
+  unverified: { required: false }  # the final check stayed unverified after its re-check: a Before merge line, never auto-merged
+  finalTurns: { required: false }  # turns the final check used
   openItems: { required: false }  # what the milestones left open: listed in the PR body
   securityOut: { required: false }  # the security review: its unreproduced findings are advice in the PR body
   standardsOut: { required: false }  # the standards review: the same

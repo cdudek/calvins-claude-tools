@@ -3,6 +3,8 @@
 # still fails (final-verify bug or gap). Code only, no agent.
 inputs:
   milestone: { required: true }
+  change: { required: false }  # the ledger verify_feedback reads
+  verifyVisits: { required: false }  # final-verify visits: one re-check of an unverified answer
   security: { required: false }
   securityLog: { required: false }
   securityOut: { required: false }
@@ -17,6 +19,6 @@ inputs:
   rounds: { required: false }
   architectureRounds: { required: false }
   fixed: { required: false }
-outcomes: [clean, fix, done, park]
+outcomes: [clean, fix, done, park, recheck]
 run: { script: run.py }
 eval: eval.py

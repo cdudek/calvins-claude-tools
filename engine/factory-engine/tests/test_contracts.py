@@ -160,3 +160,31 @@ def test_a_reference_to_an_output_field_the_step_never_declares_is_refused() -> 
     release = next(s for s in doc["steps"] if s["id"] == "release")
     release["with"]["holdoutNote"] = "steps.holdouts.output.scenarios_typo"
     assert ("release", "bad-ref") in _rules(doc)
+
+
+@pytest.mark.parametrize("outcome", DEFS["final-verify"].outcomes)
+@pytest.mark.parametrize("ledger", [True, False], ids=["ledger", "no-ledger"])
+def test_triage_answers_every_final_verify_outcome(
+    outcome: str, ledger: bool, tmp_path: Path
+) -> None:
+    """w17/w18: an `unverified` read as clean, and a `bug` crashed triage (no change input). Every
+    outcome final-verify declares goes in, with and without a ledger, and triage answers with one
+    it declares; an inconclusive final check is never `clean`."""
+    from factory_engine.stepkit import simple
+
+    kit = Kit(change=FakeChange() if ledger else None, cwd=tmp_path, shell=FakeShell())  # type: ignore[arg-type]
+    for visits in (1, 2):
+        doc = {
+            "inputs": {
+                "milestone": {"id": "M1"},
+                "verify": outcome,
+                "verifyVisits": visits,
+                "verifyLog": "why it failed\nmore",
+            }
+        }
+        out = simple.triage_run(doc, kit)["output"]
+        got = simple.triage_eval({"output": out}, kit)["outcome"]
+        assert got in DEFS["review-triage"].outcomes, f"{outcome!r} -> {got!r}"
+        if outcome == "unverified":
+            assert got == ("recheck" if visits == 1 else "done")
+            assert visits == 1 or "why it failed" in out["unverified"][0]

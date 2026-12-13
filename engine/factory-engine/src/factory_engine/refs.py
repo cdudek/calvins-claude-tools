@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 ROOTS = ("steps", "plan", "issue")
-STEP_FIELDS = ("log", "output", "commits", "visits", "outcome")
+STEP_FIELDS = ("log", "output", "commits", "visits", "outcome", "turns")
 _REF = re.compile(r"^[A-Za-z_][\w-]*(\.[A-Za-z_][\w-]*)*$")
 _TOKEN = re.compile(r"\s*(\(|\)|[A-Za-z_][\w.-]*)")
 
