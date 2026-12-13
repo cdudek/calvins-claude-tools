@@ -700,6 +700,8 @@ class Tasks:
             owner_ok=grant_files(recs, self.ms, "owner"),
             baselines={k: str(v) for k, v in (self.plan.get("baselines") or {}).items()},
             target=st.get("target"),
+            approved=self.approved or None,
+            change=self.slug or None,  # the engine's own files in the change folder (change.md)
             before=self.approved or None,
         )
 

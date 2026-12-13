@@ -22,7 +22,7 @@ from factory_engine.executor import Executor
 from factory_engine.fakes import ScriptedPorts
 from factory_engine.holdouts import mount_path
 from factory_engine.loader import apply_off, load_merged, resolve_flow_path
-from factory_engine.ports import Ports, StepCall
+from factory_engine.ports import AgentPort, Ports, StepCall
 from factory_engine.record import RunRecord
 from factory_engine.schema import Flow, StepDef
 from factory_engine.stepkit import app
@@ -42,13 +42,15 @@ class PortSet:
         ctx: RunContext,
         plan: dict[str, Any] | None = None,
         defs: dict[str, StepDef] | None = None,
+        agent: AgentPort | None = None,
     ) -> Ports:
         """`plan` is the run's plan dict (native steps read the milestones from it); with `defs`
-        a native step can start child runs (a milestone per plan milestone, the release)."""
-        agent = AgentRouter(ctx)
+        a native step can start child runs (a milestone per plan milestone, the release). `agent`
+        replaces every agent, native steps' and children's too (the dry walk's scripted one)."""
+        agent = agent or AgentRouter(ctx)
         env = NativeEnv(ctx=ctx, agent=agent, plan=plan or {}, shell=RealShell())
         if defs is not None:
-            env.subflow = make_subflow(ctx, defs)
+            env.subflow = make_subflow(ctx, defs, agent)
         return Ports(
             agent=agent,
             script=CommandPort(ctx, "script"),
@@ -62,7 +64,9 @@ class PortSet:
         return ScriptedPorts(script).ports
 
 
-def make_subflow(ctx: RunContext, defs: dict[str, StepDef]) -> Subflow:
+def make_subflow(
+    ctx: RunContext, defs: dict[str, StepDef], agent: AgentPort | None = None
+) -> Subflow:
     """Runs a shipped flow as a child run: its own run record (a ref under the parent's run id),
     its own checkout and plan. Imported late: the executor does not know ports of this kind."""
 
@@ -71,7 +75,7 @@ def make_subflow(ctx: RunContext, defs: dict[str, StepDef]) -> Subflow:
         flow = apply_off(load_merged(resolve_flow_path(flow_name))[0], defs, ctx.off)
         store = GitRefStore(ctx.repo, child.run_id)
         ex = Executor(
-            flow, defs, store, PortSet.real(child, plan, defs),
+            flow, defs, store, PortSet.real(child, plan, defs, agent),
             EventLog(child.runs / "events.jsonl"), run_id=child.run_id,
         )  # fmt: skip
         ex.start(plan)

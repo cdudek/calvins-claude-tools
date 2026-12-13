@@ -42,7 +42,7 @@ steps:
     maxVisits: 2
     onExhausted: suites        # round 2 is recorded and never blocks
     with: { change: plan.change, milestone: plan.milestone, commands: plan.hardenerCommands }
-    next: { clean: suites, survivors: fix-survivors, skipped: suites }
+    next: { clean: suites, survivors: fix-survivors, skipped: suites, invalid: suites }  # advice: a broken report never blocks
   - id: fix-survivors
     uses: builder-fix
     agent: builder
@@ -102,7 +102,7 @@ steps:
       health: plan.health
       previous: steps.final-verify.output   # none on the first visit
     # unproven: a requirement has no PASS here, so the receipts refuse it: park now (71)
-    next: { passed: gate, bug: gate, gap: gate, unverified: open-item, unproven: park }
+    next: { passed: gate, bug: gate, gap: gate, unverified: open-item, unproven: park, invalid: park }
   - id: standards
     uses: standards-review     # separate report, never merged with the verifier's
     agent: standards-reviewer
@@ -112,7 +112,7 @@ steps:
     onExhausted: open-item     # the second report's findings go to the final report
     with: { change: plan.change, milestone: plan.milestone, refuted: steps.fix-all.output.refuted,
             previous: steps.standards.output }   # none on the first visit
-    next: { clean: gate, findings: gate, architecture: gate }
+    next: { clean: gate, findings: gate, architecture: gate, invalid: open-item }
   - id: architecture-check
     uses: architecture-script  # code, no agent: every new dependency and top-level source directory is named in ARCHITECTURE.md
     skipUnless: steps.risk.output.run.architecture-check and (not steps.triage.visits or steps.triage.output.recheck.architecture)
@@ -173,7 +173,7 @@ steps:
     agent: run-scorer
     skipUnless: steps.risk.output.run.score
     with: { change: plan.change, milestone: plan.milestone }
-    next: { scored: delta, skipped: delta }
+    next: { scored: delta, skipped: delta, invalid: delta }
   - id: delta
     uses: delta-apply
     with: { change: plan.change, milestones: plan.milestones, requirements: plan.requirements }
