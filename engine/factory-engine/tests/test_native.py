@@ -223,7 +223,7 @@ def test_every_release_builder_fix_gets_every_milestone() -> None:
 
     flow = Path(native.__file__).parents[1] / "flows/release.yaml"
     steps = yaml.safe_load(flow.read_text())["steps"]
-    fixes = [s for s in steps if s["uses"] == "builder-fix"]
+    fixes = [s for s in steps if s.get("uses") == "builder-fix"]  # a parallel group has no `uses`
     assert fixes and all(s["with"].get("milestones") == "plan.milestones" for s in fixes)
 
 
@@ -890,8 +890,11 @@ def test_a_built_task_records_its_valid_evidence_and_drops_malformed_entries(
     tasks = FakeTasks()
     tasks.replies["runnable"] = lambda *a: Out(True, "T1" if not tasks.recs else "")
 
-    def finish(t: str) -> Out:
+    shell = FakeShell({"git rev-parse": (0, SHA)})
+
+    def finish(t: str) -> Out:  # an accepted task's worktree is gone afterwards
         tasks.recs.append({"t": "accepted", "M": "M1", "T": t})
+        shell.replies["git rev-parse"] = (1, "[Errno 2] No such file or directory")
         return Out(True, "done", "accepted")
 
     tasks.replies["finish"] = finish
@@ -899,10 +902,12 @@ def test_a_built_task_records_its_valid_evidence_and_drops_malformed_entries(
            {**GOOD, "result": "MAYBE"}]  # fmt: skip
     agent = FakeAgent({"builder": {"status": "built", "evidence": [GOOD, *bad]}})
     res = native.build_tasks(
-        call("x", milestone={"id": "M1", "tasks": [{"id": "T1"}]}), env(agent, tasks, tmp_path)
+        call("x", milestone={"id": "M1", "tasks": [{"id": "T1"}]}),
+        env(agent, tasks, tmp_path, shell=shell),
     )
     ev = [r for r in tasks.recs if r["t"] == "evidence"]
-    assert len(ev) == 1 and ev[0]["result"] == "PASS" and ev[0]["T"] == "T1" and "sha" in ev[0]
+    assert len(ev) == 1 and ev[0]["result"] == "PASS" and ev[0]["T"] == "T1"
+    assert ev[0]["sha"] == SHA  # the task head, read before finish removed the worktree
     assert "evidence: 1 recorded, 3 dropped" in res.log
 
 
@@ -910,7 +915,7 @@ def test_a_missing_evidence_list_is_recorded_as_none_and_never_fails(tmp_path: P
     tasks = FakeTasks({"runnable": Out(True, "")})
     tasks.recs.clear()
     assert "none from the builder" in native.record_evidence(
-        tasks, env(FakeAgent(), tasks, tmp_path), {"evidence": []}, "M1", "T1", tmp_path
+        tasks, {"evidence": []}, "M1", "T1", SHA
     )
     assert tasks.recs == []
 

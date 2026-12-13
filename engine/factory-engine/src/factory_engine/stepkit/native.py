@@ -180,11 +180,12 @@ def _task_visit(
         brief["refused"] = refused
     brief["rules"] = task.get("rules", [])  # `{source, rule}` entries, or "none: <reason>"
     said = env.agent.run(_agent_call(call, "build-tasks/prompt.md", brief, "builder", wt))
+    sha = task_head(env, wt)
     fin = tasks.finish(task["id"])
     word = "accepted" if fin.ok else "owner" if fin.kind == "owner" else "failed"
     text = fin.text[-1500:]
     if fin.ok:
-        text += record_evidence(tasks, env, said.output, m["id"], task["id"], wt)
+        text += record_evidence(tasks, said.output, m["id"], task["id"], sha)
     return word, text
 
 
@@ -240,8 +241,9 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         brief["requirements"] = started.reqs
     said = env.agent.run(_agent_call(call, "builder-fix/prompt.md", brief, "builder", wt))
     ledger = _ledger(said.output)
+    sha = task_head(env, wt)
     fin = tasks.finish(task)
-    seen = record_evidence(tasks, env, said.output, ms, task, wt) if fin.ok else ""
+    seen = record_evidence(tasks, said.output, ms, task, sha) if fin.ok else ""
     if fin.kind == "nochange" and kind != "conflict":
         # a fix that changed nothing cannot fix anything: verifying the same commit again would
         # only burn another round. Stop here with the failure's first line as the reason.
@@ -268,16 +270,21 @@ EVIDENCE_RESULTS = ("PASS", "FAIL", "INCONCLUSIVE")
 EVIDENCE_MAX = 50
 
 
+def task_head(env: NativeEnv, wt: Path) -> str:
+    """The task worktree's HEAD, read before `finish` (an accepted task's worktree is removed)."""
+    code, out = env.shell.run(["git", "rev-parse", "HEAD"], wt)
+    return out.strip() if code == 0 else ""
+
+
 def record_evidence(
-    tasks: TasksPort, env: NativeEnv, out: dict[str, Any] | None, ms: str, task: str, wt: Path
+    tasks: TasksPort, out: dict[str, Any] | None, ms: str, task: str, sha: str
 ) -> str:
     """The builder's live proof, one `evidence` ledger record per valid entry of its answer
-    (`req`, `command`, `observed`, `result`), stamped with the task head. A malformed entry is
-    dropped and counted in the returned log line; nothing here can fail the step."""
+    (`req`, `command`, `observed`, `result`), stamped with the task head `sha`. A malformed entry
+    is dropped and counted in the returned log line; nothing here can fail the step."""
     raw = (out or {}).get("evidence")
     if not isinstance(raw, list) or not raw:
         return "\nevidence: none from the builder"
-    sha = env.shell.run(["git", "rev-parse", "HEAD"], wt)[1].strip()
     kept = dropped = 0
     for e in raw[:EVIDENCE_MAX]:
         result = str(e.get("result", "")).upper() if isinstance(e, dict) else ""
