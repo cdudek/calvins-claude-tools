@@ -14,6 +14,8 @@ from factory_engine.stepkit.findings import blocks, findings_of, format_finding
 from factory_engine.stepkit.kit import Kit, Shell, inputs, milestone_of, result
 from factory_engine.stepkit.readiness import (
     check_readiness,
+    effective_setup,
+    missing_config,
     plan_block,
     plan_problem,
     run_preflight,
@@ -39,15 +41,21 @@ def preflight_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         return result(
             output={"status": "failed", "code": 1, "note": why}, log=f"PREFLIGHT FAIL {why}"
         )
+    setup, start, health = (
+        str(ins.get(k) or block.get(k) or "") for k in ("setup", "start", "health")
+    )
+    milestones = list(ins.get("milestones") or [])
+    if missing := missing_config(kit.cwd, setup, start, health, milestones):
+        text = "\n".join(f"preflight: {m}" for m in missing)
+        return result(output={"status": "failed", "code": 1, "note": text}, log=text)
     pre = run_preflight(list(block.get("preflight") or []), kit.cwd)
     if pre.failures:
         text = "\n".join(pre.failures)
         return result(output={"status": "failed", "code": 1, "note": text}, log=text)
     approved = str(change.get("approved") or "")
     ready = check_readiness(  # L7: the toolchain works in a fresh checkout of the approved commit
-        kit, approved, str(ins.get("setup") or ""), str(ins.get("start") or ""),
-        str(ins.get("health") or ""), list(ins.get("milestones") or []),
-    )  # fmt: skip
+        kit, approved, effective_setup(setup, kit.cwd), start, health, milestones
+    )
     text = "\n".join(ready.failures or ready.notes)
     status = "passed" if ready.ok else "failed"
     return result(
