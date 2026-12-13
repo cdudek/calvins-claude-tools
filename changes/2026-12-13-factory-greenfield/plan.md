@@ -28,10 +28,10 @@ The engine took 7 to 12 times the plain agent's time and never showed better qua
 
 - [x] Light path built (ff8953cb): tier by kind, ux only on high, one final check, code starts the app for the builder, one builder session.
 - [x] Codex findings on the light path fixed; the session merges as one unit (no per-task merge chain) (64cea7e0).
-- [ ] Rules agent step removed (plan time and GO); rules reach tasks by lint and a path map; plancheck stops requiring per-task rule quotes.
-- [ ] Architect review of design notes removed; `architecture-check` agent replaced by a script check (new module, dependency, route or datastore not written up fails); the agent read moves to the sweep flow.
-- [ ] Light path skips plan approval: `factory plan --issue` goes straight to GO when the tier is not high; high parks for approval. A diff that leaves the approved scope stops as `ask`.
-- [ ] The factory gate reads `.github/ci-paths.json` and runs the repo's one check command (the same as CI); non-code changes skip the suites.
+- [x] Rules agent step removed (plan time and GO); rules reach tasks by lint and a path map; plancheck stops requiring per-task rule quotes.
+- [x] Architect review of design notes removed; `architecture-check` agent replaced by a script check (new module, dependency, route or datastore not written up fails); the agent read moves to the sweep flow.
+- [x] Light path skips plan approval: `factory plan --issue` goes straight to GO when the tier is not high; high parks for approval. A diff that leaves the approved scope stops as `ask`.
+- [x] The factory gate reads `.github/ci-paths.json` and runs the repo's one check command (the same as CI); non-code changes skip the suites.
 - [ ] The release PR body is the proof surface: What, Why, one Proof line per requirement from the ledger (builder evidence, final-check rows, holdout results), Decision4 and a Decision record.
 - [ ] One ADR policy: `docs/adr` only, frontmatter plus the blueprint headings, written at planning, `proposed` when drafted at release.
 - [ ] Planner span persisted; the engine revision pinned in every run record.
