@@ -4,11 +4,14 @@
 # same candidate, so the `reviews` group runs them at the same time; each is still its own step
 # with its own visits, outcome and receipt, and a member's own route is ignored: the group goes
 # on to gate (a member's park or open item still counts). Batch rule: every review runs once on
-# the same candidate, then ONE fix round for all findings together (`triage`, `fix-all`), then the
-# reviews once more, but only what failed: final-verify (the one fresh verifier after a fix)
-# always runs again, security, standards and architecture-check only when triage's `recheck`
-# names them (their skipUnless keeps the others out of the group). Reviews advise: security and
-# standards block only with a repro (or a broken repo rule), the rest are open items; the
+# the same candidate, then ONE fix round for all findings together (`triage`), then the reviews
+# once more, but only what failed: the round is `fix-all` for the code reviews' findings, then
+# `fix-architecture` for the architecture ones (ARCHITECTURE.md and docs/adr, which `fix-all` does
+# not own). With no code finding, or a code fix that did not land, `fix-architecture-only` runs
+# the architecture fix alone, and nothing changed goes back to triage. final-verify (the one fresh
+# verifier after a fix) always runs again, security, standards and architecture-check only when
+# triage's `recheck` names them (their skipUnless keeps the others out of the group). Reviews
+# advise: security and standards block only with a repro (or a broken repo rule), the rest are open items; the
 # verifier blocks only on a failing run. Only a requirement that still fails (bug, gap) gets a
 # second round; what is left is an open item, or a park. The low tier runs none of standards,
 # architecture-check, harden or score (config.DEFAULT_RISK). Then score, delta,
@@ -125,6 +128,7 @@ steps:
       architectureLog: steps.architecture-check.log
       architectureOut: steps.architecture-check.output
       rounds: steps.fix-all.visits
+      architectureRounds: steps.fix-architecture-only.visits   # an architecture-only round spends the one round too
       fixed: steps.fix-all.outcome
     # fix: the first round (a failing requirement gets a second); done: what is left stays open;
     # park: a requirement still fails after its rounds
@@ -132,8 +136,11 @@ steps:
   - id: fix-all
     uses: builder-fix
     agent: builder
+    skipUnless: steps.triage.output.code   # only architecture findings: the architecture fixer alone
     with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: review, log: steps.triage.output.log }
-    next: { done: fix-architecture, exhausted: triage }   # exhausted: triage sees it and fixes no more
+    # exhausted or skipped: nothing landed, so the architecture fix runs alone; either way triage
+    # sees it and fixes no more
+    next: { done: fix-architecture, exhausted: fix-architecture-only, skipped: fix-architecture-only }
   - id: fix-architecture
     uses: architecture-fix     # a builder that may edit only ARCHITECTURE.md and docs/adr
     agent: builder
@@ -143,6 +150,15 @@ steps:
       findings: steps.architecture-check.output
       reviewed: steps.standards.output
     next: { done: suites, exhausted: suites }
+  - id: fix-architecture-only
+    uses: architecture-fix     # the same fix when no code fix landed; nothing changed goes back to triage
+    agent: builder
+    skipUnless: steps.triage.output.architecture
+    with:
+      milestone: plan.milestone
+      findings: steps.architecture-check.output
+      reviewed: steps.standards.output
+    next: { done: suites, exhausted: triage, skipped: triage }
   - id: score
     uses: run-scorer
     agent: run-scorer

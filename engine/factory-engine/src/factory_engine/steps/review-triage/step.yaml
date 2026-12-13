@@ -15,6 +15,7 @@ inputs:
   architectureLog: { required: false }
   architectureOut: { required: false }
   rounds: { required: false }
+  architectureRounds: { required: false }
   fixed: { required: false }
 outcomes: [clean, fix, done, park]
 run: { script: run.py }

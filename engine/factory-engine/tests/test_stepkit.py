@@ -1320,10 +1320,26 @@ def test_triage_sends_every_failing_review_into_one_fix_round() -> None:
     )
     assert got["outcome"] == "fix" and got["failing"] == ["security", "standards"]
     assert got["architecture"] is True  # standards found agent/architecture files
-    assert got["log"] == "## security\nmajor a.py:1 x\n\n## standards\nminor b.md y"
+    assert got["code"] is True
+    assert got["log"] == "## security\nmajor a.py:1 x"  # the architecture files go to their fixer
     arch = triage(architecture="stale", architectureLog="stale: Modules")
     assert arch["outcome"] == "fix" and arch["architecture"] is True
     assert triage(security="findings", rounds=0)["architecture"] is False
+
+
+def test_triage_code_is_false_for_an_architecture_only_round() -> None:
+    arch = triage(architecture="stale", architectureLog="stale: Modules", rounds=0)
+    assert arch["code"] is False and arch["log"] == ""
+    std = triage(standards="architecture", standardsLog="minor b.md y", rounds=0)
+    assert std["code"] is False and std["architecture"] is True and std["log"] == ""
+    both = triage(standards="findings", standardsLog="major a.py:1", architecture="stale", rounds=0)
+    assert both["code"] is True and both["log"] == "## standards\nmajor a.py:1"
+    assert triage(verify="bug", verifyLog="req-1", rounds=0)["code"] is True
+
+
+def test_triage_counts_an_architecture_only_round_as_the_one_round() -> None:
+    again = triage(architecture="stale", rounds=0, architectureRounds=1)
+    assert again["outcome"] == "done"
 
 
 def test_triage_gives_a_failing_requirement_a_second_round_then_parks() -> None:

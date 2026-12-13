@@ -113,15 +113,20 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ins = inputs(doc)
     failing = [n for n, bad in FAILING.items() if ins.get(n) in bad]
     requirement = ins.get("verify") in FAILING["verify"]
-    rounds = int(ins.get("rounds") or 0)
+    rounds = max(int(ins.get("rounds") or 0), int(ins.get("architectureRounds") or 0))
     out: dict[str, Any] = {"failing": failing, "recheck": {}}
     if not failing:
         return result(output={**out, "status": "clean", "note": "every review passed"})
     if rounds < (2 if requirement else 1) and ins.get("fixed") != "exhausted":
-        log = "\n\n".join(f"## {n}\n{ins.get(n + 'Log') or ''}".rstrip() for n in failing)
         arch = "architecture" in failing or ins.get("standards") == "architecture"
+        # a standards `architecture` outcome means every blocking finding is in an architecture or
+        # agent file: the architecture fixer's, so fix-all gets only the code reviews' sections
+        code = [n for n in failing if n != "architecture" and not (
+            n == "standards" and ins.get("standards") == "architecture")]  # fmt: skip
+        log = "\n\n".join(f"## {n}\n{ins.get(n + 'Log') or ''}".rstrip() for n in code)
         recheck = {n: True for n in failing if n in RECHECKED}
         return result(output={**out, "status": "fix", "log": log, "architecture": arch,
+                              "code": bool(code),
                               "recheck": recheck,
                               "note": f"one fix round for: {', '.join(failing)}"})  # fmt: skip
     if requirement:

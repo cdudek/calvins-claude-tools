@@ -372,6 +372,8 @@ def test_the_one_fix_round_is_handed_the_triage_log_and_the_review_outcomes() ->
         and wired["fix-all"]["kind"] == "review"
     )
     assert wired["triage"]["rounds"] == "steps.fix-all.visits"
+    assert wired["triage"]["architectureRounds"] == "steps.fix-architecture-only.visits"
+    assert wired["fix-architecture-only"] == wired["fix-architecture"]
     assert wired["triage"]["verify"] == "steps.final-verify.outcome"
     assert wired["standards"]["refuted"] == "steps.fix-all.output.refuted"
     assert {"fix-security", "fix-bug", "fix-gap", "fix-standards"}.isdisjoint(wired)
@@ -420,20 +422,20 @@ ADR = {"outcome": "adr-missing", "log": "decision without an ADR: a queue",
 
 
 @pytest.mark.parametrize("finding", [ARCH, ADR])
-def test_a_stale_architecture_or_a_missing_adr_runs_the_fix_all_then_the_architecture_fix(
+def test_a_stale_architecture_or_a_missing_adr_runs_the_architecture_fix_alone(
     finding: dict[str, Any],
 ) -> None:  # (d), D12
     out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
            "final-verify": ["passed"] * 2, "standards": ["clean"] * 2,
-           "architecture-check": [finding, "current"], "fix-all": ["done"],
-           "fix-architecture": ["done"]}  # fmt: skip
+           "architecture-check": [finding, "current"],
+           "fix-architecture-only": ["done"]}  # fmt: skip
     rec, path = run("release", out)
     assert rec.status == "done", rec.reason
-    at = path.index("fix-all")
+    at = path.index("fix-all(skipped)")  # no code finding: fix-all never runs
     assert path[at - 3 : at] == ["architecture-check", "gate", "triage"]
-    assert path[at : at + 11] == ["fix-all", "fix-architecture", "suites", "security(skipped)",
-                                  "standards(skipped)", "final-verify", "architecture-check",
-                                  "gate", "triage", "score", "delta"]  # fmt: skip
+    assert path[at : at + 11] == ["fix-all(skipped)", "fix-architecture-only", "suites",
+                                  "security(skipped)", "standards(skipped)", "final-verify",
+                                  "architecture-check", "gate", "triage", "score", "delta"]  # fmt: skip
     assert rec.items == []
 
 
@@ -442,19 +444,19 @@ def test_standards_findings_in_agent_files_also_run_the_architecture_fix() -> No
                 "output": {"findings": [MAJOR_STD], "rules": [], "report": "r"}}  # fmt: skip
     out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
            "final-verify": ["passed"] * 2, "standards": [arch_std, "clean"],
-           "architecture-check": ["current"] * 2, "fix-all": ["done"], "fix-architecture": ["done"]}  # fmt: skip
+           "architecture-check": ["current"] * 2, "fix-architecture-only": ["done"]}  # fmt: skip
     rec, path = run("release", out)
-    assert rec.status == "done" and path.count("fix-architecture") == 1
+    assert rec.status == "done" and path.count("fix-architecture-only") == 1
+    assert "fix-all" not in path
 
 
 def test_the_architecture_check_is_budgeted_at_two_visits_then_an_open_item() -> None:  # D12
     out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 3, "gate": ["passed"] * 3,
            "final-verify": ["passed"] * 3, "standards": ["clean"] * 3,
-           "architecture-check": [ARCH, ARCH], "fix-all": ["done"],
-           "fix-architecture": ["done"]}  # fmt: skip
+           "architecture-check": [ARCH, ARCH], "fix-architecture-only": ["done"]}  # fmt: skip
     rec, path = run("release", out)
     assert rec.status == "done" and path.count("architecture-check") == 2
-    assert path.count("fix-all") == 1 and path.count("fix-architecture") == 1
+    assert "fix-all" not in path and path.count("fix-architecture-only") == 1
     assert [(i["step"], i["reason"]) for i in rec.items] == [("triage", "stale section: Modules")]
 
 
@@ -486,11 +488,12 @@ def test_an_architecture_fix_that_changes_nothing_leaves_one_open_item_and_goes_
 ) -> None:
     out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
            "final-verify": ["passed"] * 2, "standards": ["clean"] * 2,
-           "architecture-check": [ARCH, ARCH], "fix-all": ["done"],
-           "fix-architecture": [_native_arch_fix(tmp_path)]}  # fmt: skip
+           "architecture-check": [ARCH, ARCH],
+           "fix-architecture-only": [_native_arch_fix(tmp_path)]}  # fmt: skip
     rec, path = run("release", out)
     assert rec.status == "done", rec.reason
-    assert path[path.index("fix-architecture(exhausted)") + 1] == "suites"
+    # nothing changed: straight back to triage, which fixes no more
+    assert path[path.index("fix-architecture-only(exhausted)") + 1] == "triage"
     # one item per unresolved finding, never the native fix's summary beside it (defect 74)
     assert [(i["step"], i["reason"]) for i in rec.items] == [("triage", "stale section: Modules")]
 
@@ -509,18 +512,59 @@ def test_a_spent_fix_all_goes_to_the_triage_which_fixes_no_more() -> None:  # (e
     rec, path = run("release", out)
     assert rec.status == "done", rec.reason
     at = path.index("fix-all(exhausted)")
-    assert path[at : at + 3] == ["fix-all(exhausted)", "triage", "score"]  # nothing to re-verify
+    assert path[at : at + 4] == [
+        "fix-all(exhausted)",
+        "fix-architecture-only(skipped)",
+        "triage",
+        "score",
+    ]  # nothing to re-verify, nothing architectural to fix
     assert path.count("fix-all(exhausted)") == 1 and "suites" not in path[at:]
     assert [(i["step"], i["reason"], i["finding"]) for i in rec.items] == [
         ("triage", "standards: major src/app/page.test.tsx:14 TEST-2", major)
     ]
 
 
+def test_a_code_only_round_runs_fix_all_and_never_the_architecture_only_fix() -> None:
+    out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
+           "final-verify": ["passed"] * 2, "standards": [STD_FOUND, "clean"],
+           "architecture-check": ["current"] * 2, "fix-all": ["done"]}  # fmt: skip
+    rec, path = run("release", out)
+    assert rec.status == "done", rec.reason
+    at = path.index("fix-all")
+    assert path[at : at + 3] == ["fix-all", "fix-architecture(skipped)", "suites"]
+    assert "fix-architecture-only" not in path and rec.items == []
+
+
+def test_a_round_with_code_and_architecture_findings_fixes_code_first_then_architecture() -> None:
+    out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
+           "final-verify": ["passed"] * 2, "standards": [STD_FOUND, "clean"],
+           "architecture-check": [ARCH, "current"], "fix-all": ["done"],
+           "fix-architecture": ["done"]}  # fmt: skip
+    rec, path = run("release", out)
+    assert rec.status == "done", rec.reason
+    at = path.index("fix-all")
+    assert path[at : at + 3] == ["fix-all", "fix-architecture", "suites"]
+    assert "fix-architecture-only" not in path and rec.items == []
+
+
+def test_a_spent_code_fix_still_runs_the_architecture_fix_and_one_round_is_all() -> None:
+    out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
+           "final-verify": ["passed"] * 2, "standards": [STD_FOUND, STD_FOUND],
+           "architecture-check": [ARCH, "current"], "fix-all": ["exhausted"],
+           "fix-architecture-only": ["done"]}  # fmt: skip
+    rec, path = run("release", out)
+    assert rec.status == "done", rec.reason
+    at = path.index("fix-all(exhausted)")
+    assert path[at : at + 3] == ["fix-all(exhausted)", "fix-architecture-only", "suites"]
+    assert path.count("fix-all(exhausted)") == 1 and path.count("fix-architecture-only") == 1
+    assert [i["reason"] for i in rec.items] == ["standards: major a.ts:8 CQ-11"]
+
+
 def test_a_spent_fix_all_with_a_failing_requirement_parks_at_once() -> None:
     out = {**SHIPPED_OK, "harden": ["clean"], "final-verify": ["bug"], "fix-all": ["exhausted"]}
     rec, path = run("release", out)
     assert rec.status == "park", rec.reason
-    assert path[-2:] == ["fix-all(exhausted)", "triage"]
+    assert path[-3:] == ["fix-all(exhausted)", "fix-architecture-only(skipped)", "triage"]
 
 
 def test_release_ship_hold_pushes_nothing_and_ci_red_goes_back_through_the_suites() -> None:
