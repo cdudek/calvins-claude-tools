@@ -104,20 +104,25 @@ def stop(pid: int) -> None:
             return
         os.killpg(pid, signal.SIGTERM)
     except (ProcessLookupError, PermissionError):
-        return
+        return _reap(pid)  # macOS: EPERM when the leader already exited and is a zombie
     for sig in (None, signal.SIGKILL):
         try:
             if sig:
                 os.killpg(pid, sig)
             for _ in range(50):
-                try:
-                    os.waitpid(pid, os.WNOHANG)  # reap it when it is our child
-                except ChildProcessError:
-                    pass
+                _reap(pid)
                 os.killpg(pid, 0)  # raises once the group is gone (macOS: EPERM for a zombie)
                 time.sleep(0.1)
         except (ProcessLookupError, PermissionError):
-            return
+            return _reap(pid)  # it may have exited between the reap and the check
+
+
+def _reap(pid: int) -> None:
+    """Collect `pid` when it is our exited child, so it no longer looks alive."""
+    try:
+        os.waitpid(pid, os.WNOHANG)
+    except ChildProcessError:
+        pass
 
 
 # ---- one verifier visit ----

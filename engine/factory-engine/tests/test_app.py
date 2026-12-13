@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -52,6 +53,19 @@ def test_launch_picks_a_free_port_fills_it_in_and_waits_until_usable(tmp_path: P
     finally:
         app.stop(got.pid)
     assert not alive(got.pid) and not answers(got.url)
+
+
+def test_stop_reaps_a_leader_that_already_exited() -> None:
+    # the suite flaked: the app exited between two checks of stop, macOS refuses a signal to a
+    # zombie group (EPERM), stop returned without reaping it, and the zombie still looked alive
+    proc = subprocess.Popen(["bash", "-c", "exit 0"], start_new_session=True)
+    for _ in range(100):  # until it is a zombie: exited, not reaped
+        ps = ["ps", "-o", "stat=", "-p", str(proc.pid)]
+        if subprocess.run(ps, capture_output=True, text=True).stdout.startswith("Z"):
+            break
+        time.sleep(0.05)
+    app.stop(proc.pid)
+    assert not alive(proc.pid)
 
 
 def test_the_port_is_in_the_env_and_two_checkouts_get_two_ports(tmp_path: Path) -> None:
