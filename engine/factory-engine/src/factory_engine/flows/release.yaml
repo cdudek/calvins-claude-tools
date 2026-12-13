@@ -1,9 +1,13 @@
 # The release candidate: the stations run once, in the 1.x order (A1-2). Hardener, survivors back
-# to a builder once, mutation testing again, gate, verify every holdout, standards, architecture
-# check. Batch rule: every review runs once on the same candidate, then ONE fix round for all
-# findings together (`triage`, `fix-all`), then the chain once more, but only what failed:
-# final-verify (the one fresh verifier after a fix) always runs again, security, standards and
-# architecture-check only when triage's `recheck` names them. Reviews advise: security and
+# to a builder once, mutation testing again, the four reviews (security, final-verify over every
+# holdout, standards, architecture check), gate. The four reviews are read-only and look at the
+# same candidate, so the `reviews` group runs them at the same time; each is still its own step
+# with its own visits, outcome and receipt, and a member's own route is ignored: the group goes
+# on to gate (a member's park or open item still counts). Batch rule: every review runs once on
+# the same candidate, then ONE fix round for all findings together (`triage`, `fix-all`), then the
+# reviews once more, but only what failed: final-verify (the one fresh verifier after a fix)
+# always runs again, security, standards and architecture-check only when triage's `recheck`
+# names them (their skipUnless keeps the others out of the group). Reviews advise: security and
 # standards block only with a repro (or a broken repo rule), the rest are open items; the
 # verifier blocks only on a failing run. Only a requirement that still fails (bug, gap) gets a
 # second round; what is left is an open item, or a park. The low tier runs none of standards,
@@ -37,12 +41,15 @@ steps:
   - id: suites
     uses: gate-suites
     with: { change: plan.change, milestone: plan.milestone }
-    next: { passed: security, failed: fix-suites, pending: suites, environment: park }
+    next: { passed: reviews, failed: fix-suites, pending: suites, environment: park }
   - id: fix-suites
     uses: builder-fix
     agent: builder
     with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: suites, log: steps.suites.log }
     next: { done: suites, exhausted: park }
+  - id: reviews
+    parallel: [security, final-verify, standards, architecture-check]   # read-only, same candidate: they run at the same time
+    next: { done: gate }
   - id: security
     uses: security-review
     skipUnless: (plan.risky or steps.risk.output.run.security) and (not steps.triage.visits or steps.triage.output.recheck.security)
@@ -50,7 +57,7 @@ steps:
     countVisits: rejected      # a pass on an earlier candidate spends no round
     onExhausted: open-item     # past the ceiling the findings stay open and the run goes on (1.x)
     with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones }
-    next: { passed: gate, findings: gate }   # the batch fix comes after every review
+    next: { passed: gate, findings: gate }   # in `reviews` a member's own route is ignored: the group goes to gate
   - id: gate
     uses: gate-receipt
     with:
@@ -60,7 +67,7 @@ steps:
       suites: steps.suites.output
       security: steps.security.output
       securityOutcome: steps.security.outcome
-    next: { passed: final-verify, failed: fix-gate, pending: gate }
+    next: { passed: triage, failed: fix-gate, pending: gate }
   - id: fix-gate
     uses: builder-fix
     agent: builder
@@ -78,7 +85,7 @@ steps:
       start: plan.start
       health: plan.health
     # unproven: a requirement has no PASS here, so the receipts refuse it: park now (71)
-    next: { passed: standards, bug: standards, gap: standards, unverified: open-item, unproven: park }
+    next: { passed: gate, bug: gate, gap: gate, unverified: open-item, unproven: park }
   - id: standards
     uses: standards-review     # separate report, never merged with the verifier's
     agent: standards-reviewer
@@ -87,7 +94,7 @@ steps:
     countVisits: rejected
     onExhausted: open-item     # the second report's findings go to the final report
     with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, refuted: steps.fix-all.output.refuted }
-    next: { clean: architecture-check, findings: architecture-check, architecture: architecture-check }
+    next: { clean: gate, findings: gate, architecture: gate }
   - id: architecture-check
     uses: architecture-check   # D12: ARCHITECTURE.md and the ADRs still match the diff
     agent: architecture-reviewer
@@ -100,7 +107,7 @@ steps:
       milestone: plan.milestone
       shipping: plan.shipping
       commands: ["git diff *", "git log *", "git show *", "git rev-parse *"]
-    next: { current: triage, stale: triage, adr-missing: triage }
+    next: { current: gate, stale: gate, adr-missing: gate }
   - id: triage
     uses: review-triage        # every review ran on this candidate: one fix round for all, then once more
     with:

@@ -220,5 +220,5 @@ def test_standards_review_asks_twice_and_the_architecture_fix_gets_its_findings(
     assert "rules" in (sd.output or {})["required"] and sd.prepare
     flow = load_merged(SHIPPED / "flows" / "release.yaml")[0]
     step = next(s for s in flow.steps if s.id == "standards")
-    assert step.next["architecture"] == "architecture-check"
+    assert step.next["architecture"] == "gate"  # a member of `reviews`: the group routes
     assert next(s for s in flow.steps if s.id == "fix-architecture").with_["reviewed"]

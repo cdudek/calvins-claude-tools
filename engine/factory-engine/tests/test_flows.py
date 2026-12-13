@@ -300,8 +300,8 @@ SHIPPED_OK = {"suites": ["passed"], "gate": ["passed"], "final-verify": ["passed
 def test_release_runs_every_station_once_in_the_1x_order() -> None:
     rec, path = run("release", {"harden": ["clean"], **SHIPPED_OK})
     assert rec.status == "done"
-    assert path == ["risk", "harden", "suites", "security(skipped)", "gate", "final-verify", "standards",
-                    "architecture-check", "triage", "score", "delta", "ship", "sync", "release-pr"]  # fmt: skip
+    assert path == ["risk", "harden", "suites", "security(skipped)", "final-verify", "standards",
+                    "architecture-check", "gate", "triage", "score", "delta", "ship", "sync", "release-pr"]  # fmt: skip
 
 
 def test_survivors_go_back_once_then_mutation_testing_runs_again() -> None:
@@ -327,12 +327,12 @@ FIX_ALL = [
     "fix-architecture(skipped)",
     "suites",
     "security(skipped)",
-    "gate",
-    "final-verify",
     "standards(skipped)",
     "architecture-check(skipped)",
+    "final-verify",
+    "gate",
     "triage",
-]  # one round, then the chain: only final-verify runs again unless triage named a review
+]  # one round, then the reviews group: only final-verify runs again unless triage named one
 RISKY = {"id": "M1", "risky": True, "guards": False, "ui": False}
 
 
@@ -346,18 +346,21 @@ def test_every_review_runs_once_then_one_fix_round_fixes_them_all_together() -> 
     assert path.count("fix-all") == 1 and path.count("security") == 2
     at = path.index("fix-all")
     # both reviews (and the architecture check) ran before the single fix, and the chain runs again
-    assert path[at - 5 : at] == [
-        "gate",
+    assert path[at - 6 : at] == [
+        "security",
         "final-verify",
         "standards",
         "architecture-check",
+        "gate",
         "triage",
     ]
     # pass 2 re-runs what failed (security, standards) and final-verify; the architecture check
     # passed, so it keeps its verdict
-    again = [e.removesuffix("(skipped)") if e in ("security(skipped)", "standards(skipped)") else e
-             for e in FIX_ALL]  # fmt: skip
-    assert path[at : at + 10] == [*again, "score"]
+    # (the group records what it skips first, then what ran)
+    assert path[at : at + 10] == [
+        "fix-all", "fix-architecture(skipped)", "suites", "architecture-check(skipped)",
+        "security", "final-verify", "standards", "gate", "triage", "score",
+    ]  # fmt: skip
     assert rec.items == []
 
 
@@ -427,10 +430,10 @@ def test_a_stale_architecture_or_a_missing_adr_runs_the_fix_all_then_the_archite
     rec, path = run("release", out)
     assert rec.status == "done", rec.reason
     at = path.index("fix-all")
-    assert path[at - 3 : at] == ["standards", "architecture-check", "triage"]
+    assert path[at - 3 : at] == ["architecture-check", "gate", "triage"]
     assert path[at : at + 11] == ["fix-all", "fix-architecture", "suites", "security(skipped)",
-                                  "gate", "final-verify", "standards(skipped)",
-                                  "architecture-check", "triage", "score", "delta"]  # fmt: skip
+                                  "standards(skipped)", "final-verify", "architecture-check",
+                                  "gate", "triage", "score", "delta"]  # fmt: skip
     assert rec.items == []
 
 
@@ -532,8 +535,8 @@ def test_release_ship_hold_pushes_nothing_and_ci_red_goes_back_through_the_suite
     assert rec.status == "done" and path.count("release-pr") == 3 and "fix-ci" in path
 
 
-AGAIN = ["suites", "security(skipped)", "gate", "final-verify", "standards(skipped)",
-         "architecture-check(skipped)", "triage", "score", "delta", "ship", "sync"]  # fmt: skip
+AGAIN = ["suites", "security(skipped)", "standards(skipped)", "architecture-check(skipped)",
+         "final-verify", "gate", "triage", "score", "delta", "ship", "sync"]  # fmt: skip
 TWICE = {k: v * 2 for k, v in SHIPPED_OK.items() if k not in ("sync", "release-pr")}
 
 
@@ -589,8 +592,9 @@ def test_an_unproven_requirement_parks_the_release_at_the_final_verify() -> None
            "log": "final verify: req-4 UNVERIFIED at abc123456789: no run"}  # fmt: skip
     rec, path = run("release", {**SHIPPED_OK, "harden": ["clean"], "final-verify": [why]})
     assert rec.status == "park" and "req-4" in rec.reason, rec.reason
-    assert path[-1] == "final-verify"
-    assert not {"standards", "delta", "release-pr"} & set(path)
+    # the park is the group's: the other reviews of the candidate still ran, nothing after it did
+    assert rec.current == "reviews" and path[-1] == "architecture-check"
+    assert not {"gate", "triage", "delta", "release-pr"} & set(path)
 
 
 def test_an_environment_unverified_final_verify_stays_an_open_item() -> None:
@@ -628,9 +632,9 @@ def test_the_release_runs_security_when_a_released_milestone_is_risky_not_only_t
     _, path = run(
         "release", {"harden": ["clean"], **SHIPPED_OK, "security": ["passed"]}, risky=True
     )
-    assert path[1:5] == ["harden", "suites", "security", "gate"]
+    assert path[1:5] == ["harden", "suites", "security", "final-verify"]
     _, path = run("release", {"harden": ["clean"], **SHIPPED_OK}, risky=False)
-    assert path[1:5] == ["harden", "suites", "security(skipped)", "gate"]
+    assert path[1:5] == ["harden", "suites", "security(skipped)", "final-verify"]
 
 
 # ---- change and bench ----
@@ -709,7 +713,7 @@ def test_the_second_pass_runs_again_only_the_review_that_failed_and_the_final_ve
     assert rec.status == "done", rec.reason
     second = path[path.index("fix-all") :]
     assert second[:9] == ["fix-all", "fix-architecture(skipped)", "suites", "security(skipped)",
-                          "gate", "final-verify", "standards", "architecture-check(skipped)",
+                          "architecture-check(skipped)", "final-verify", "standards", "gate",
                           "triage"]  # fmt: skip
 
 
@@ -741,3 +745,15 @@ def test_the_milestone_run_and_the_release_are_handed_the_rules_step_output() ->
     release = load_merged(SHIPPED / "flows" / "release.yaml")[0]
     standards = next(s for s in release.steps if s.id == "standards")
     assert standards.with_["milestones"] == "plan.milestones"
+
+
+def test_the_release_runs_its_four_reviews_as_one_group_after_the_suites() -> None:
+    flow = load_merged(SHIPPED / "flows" / "release.yaml")[0]
+    steps = flow.by_id()
+    assert steps["reviews"].parallel == [
+        "security", "final-verify", "standards", "architecture-check",
+    ]  # fmt: skip
+    assert steps["reviews"].next == {"done": "gate"}
+    assert steps["suites"].next["passed"] == "reviews" and steps["gate"].next["passed"] == "triage"
+    routed = {t for s in flow.steps if s.id != "reviews" for t in s.next.values()}
+    assert not {"security", "final-verify", "standards", "architecture-check"} & routed
