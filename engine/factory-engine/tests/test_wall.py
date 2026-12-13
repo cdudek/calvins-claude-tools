@@ -86,3 +86,18 @@ def test_children_commit_as_the_factory(tmp_path: Path) -> None:
     env = ctx.child_env({"GIT_AUTHOR_EMAIL": "me@x"}, call)
     for who in ("AUTHOR", "COMMITTER"):
         assert (env[f"GIT_{who}_NAME"], env[f"GIT_{who}_EMAIL"]) == ("factory", "factory@localhost")
+
+
+def test_each_step_call_drives_its_own_browser_session(tmp_path: Path) -> None:
+    # parallel runs shared agent-browser's default session and broke each other's hidden tests
+    a = RunContext(
+        repo=tmp_path, run_id="2026-12-12-a", roles={"builder": Role()}, worktree=tmp_path
+    )
+    b = RunContext(
+        repo=tmp_path, run_id="2026-12-12-b", roles={"builder": Role()}, worktree=tmp_path
+    )
+    call = StepCall("hidden-tests", "run", "x.md", 1, 1, {}, role="builder")
+    sa = a.child_env({"AGENT_BROWSER_SESSION": "shared"}, call)["AGENT_BROWSER_SESSION"]
+    sb = b.child_env({}, call)["AGENT_BROWSER_SESSION"]
+    assert sa != sb and sa != "shared"
+    assert all(c.isalnum() or c in "-_" for c in sa + sb)
