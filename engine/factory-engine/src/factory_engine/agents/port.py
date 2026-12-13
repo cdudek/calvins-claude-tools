@@ -221,7 +221,8 @@ def _result(run: AgentRun, code: int, stderr: str) -> Result:
     if run.error or not run.text or code != 0:
         tail = f"\n{stderr[-1000:]}" if stderr.strip() else ""
         failed = f"{run.error or 'no final text'} (exit {code}){tail}"
-        gone = UNAVAILABLE.search(failed)
+        # only the CLI's own error line: the agent's text or a tool's stderr may quote anything
+        gone = UNAVAILABLE.search(run.error or "")
         return made(log=failed, unavailable=gone.group(0) if gone else "")
     env, why = extract_envelope(run.text)
     if env is None:

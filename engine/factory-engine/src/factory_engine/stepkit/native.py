@@ -106,6 +106,21 @@ def _agent_call(
     )
 
 
+def stopped(res: Result, log: str = "") -> Result:
+    """The agent cannot run (usage limit, logged out): the native step stops at once with that
+    reason, so the executor blocks the run (no finish, fallback or partial release follows)."""
+    return Result(unavailable=res.unavailable, log=log or res.unavailable)
+
+
+UNAVAILABLE_IN = re.compile(r"the agent is unavailable \(([^)]*)\)")
+
+
+def child_unavailable(rec: RunRecord) -> str:
+    """The reason a child run is blocked because its agent cannot run, else ''."""
+    found = UNAVAILABLE_IN.search(rec.reason or "") if rec.status == "blocked" else None
+    return found.group(1) if found else ""
+
+
 # ---- build-tasks ----
 
 
@@ -139,6 +154,8 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
                 )
             )
         notes += [f"round {rounds} {t}: {w}: {n}" for t, (w, n) in zip(batch, said, strict=True)]
+        if quota := next((n for w, n in said if w == "unavailable"), ""):
+            return Result(unavailable=quota, log="\n".join(notes))
         for t, (word, text) in zip(batch, said, strict=True):
             refused[t] = "" if word == "accepted" else text
             gone = outside_files(text) if word == "failed" else set()
@@ -203,6 +220,8 @@ def _task_visit(
         brief["refused"] = refused
     brief["rules"] = task.get("rules", [])  # `{source, rule}` entries, or "none: <reason>"
     said = env.agent.run(_agent_call(call, "build-tasks/prompt.md", brief, "builder", wt))
+    if said.unavailable:  # no finish: the task stays open for the resumed run
+        return "unavailable", said.unavailable
     sha = task_head(env, wt)
     fin = tasks.finish(task["id"])
     word = "accepted" if fin.ok else "owner" if fin.kind == "owner" else "failed"
@@ -264,6 +283,8 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     if started.reqs:
         brief["requirements"] = started.reqs
     said = env.agent.run(_agent_call(call, "builder-fix/prompt.md", brief, "builder", wt))
+    if said.unavailable:
+        return stopped(said)
     sha = task_head(env, wt)
     fin = tasks.finish(task)
     if fin.kind == "refused" and not fin.spent:  # a fix is never re-dispatched: one more pass
@@ -271,6 +292,8 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         again = {**brief, "refused": fin.text}
         ask = _agent_call(call, "builder-fix/prompt.md", again, "builder", wt)
         said = env.agent.run(replace(ask, session=said.session))
+        if said.unavailable:
+            return stopped(said)
         sha = task_head(env, wt)
         fin = tasks.finish(task)
         same = outside_files(fin.text) if fin.kind == "refused" else set()
@@ -437,6 +460,8 @@ def resolve_merge(call: StepCall, env: NativeEnv, cwd: Path, m: dict[str, Any], 
     brief = {"milestone": m, "task": "base-merge", "kind": "conflict", "log": log,
              "worktree": str(cwd), "conflicted": conflicted}  # fmt: skip
     said = env.agent.run(_agent_call(call, "builder-fix/prompt.md", brief, "builder", cwd))
+    if said.unavailable:
+        return stopped(said)
     owned = [f for x in call.inputs.get("milestones") or [m] for t in x.get("tasks", [])
              for f in t.get("files", [])]  # fmt: skip
     why = merge_problems(env.shell, cwd, head, theirs, conflicted, owned)
@@ -490,7 +515,9 @@ def architecture_fix(call: StepCall, env: NativeEnv) -> Result:
         "editOnly": list(ARCHITECTURE_EDITS),
     }
     role = call.role or "builder"
-    env.agent.run(_agent_call(call, "architecture-fix/prompt.md", brief, role, cwd))
+    said = env.agent.run(_agent_call(call, "architecture-fix/prompt.md", brief, role, cwd))
+    if said.unavailable:
+        return stopped(said)
     _, status = env.shell.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd)
     dirty = [ln[3:].strip().strip('"') for ln in status.splitlines() if len(ln) > 3]
     mine = [p for p in dirty if is_architecture_path(p)]
@@ -541,13 +568,19 @@ def security_review(call: StepCall, env: NativeEnv) -> Result:
         if m.get("rule") or m.get("guards") or m.get("risky")
     ]
 
+    gone: list[str] = []  # an unavailable agent: no fallback reviewer, the run stops
+
     def one(role: str) -> dict[str, Any]:
         brief = {**call.inputs, "milestones": ruled, "candidate": sha, "reviewer": role}
         res = env.agent.run(_agent_call(call, "security-review/prompt.md", brief, role, cwd))
-        if res.output is None and role != REVIEWERS[0]:  # codex absent or failed: a fresh claude
+        if res.unavailable:
+            gone.append(res.unavailable)
+        elif res.output is None and role != REVIEWERS[0]:  # codex absent or failed: a fresh claude
             res = env.agent.run(
                 _agent_call(call, "security-review/prompt.md", brief, REVIEWERS[0], cwd)
             )
+            if res.unavailable:
+                gone.append(res.unavailable)
         out = res.output or {}
         return {
             "reviewer": role,
@@ -557,6 +590,8 @@ def security_review(call: StepCall, env: NativeEnv) -> Result:
 
     with ThreadPoolExecutor(2) as ex:
         reviews = list(ex.map(one, REVIEWERS))
+    if gone:
+        return Result(unavailable=gone[0], log="security review: " + gone[0])
     if head() != sha:  # the tree moved under the reviewers: neither review counts
         reviews = [{**r, "sha": None} for r in reviews]
     merged = [
@@ -721,6 +756,8 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
             "release",
             wt,
         )
+        if gone := child_unavailable(rec):
+            return Result(unavailable=gone, log=rec.reason)
         status = {"done": "done", "park": "parked", "blocked": "blocked"}.get(rec.status, "blocked")
         return Result(output={"runs": {"release": rec.status}}, outcome=status, log=rec.reason,
                       items=child_items("release", rec))  # fmt: skip
@@ -732,12 +769,15 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
         str, Any
     ] = {}  # milestone id -> {tier, why}: the run record and the release read it
     items: list[dict[str, Any]] = []
+    gone = ""  # a child stopped for an unavailable agent: start no more, stop the run after
     todo = undetailed_ids(milestones)  # the plan's tail: not run, the run parks on them below
     pending = {m["id"]: m for m in milestones if m["id"] not in todo}
     with ThreadPoolExecutor(max(1, len(milestones))) as ex:
         while pending or running:
             for mid in [
-                i for i in pending if deps[i] <= {k for k, v in finished.items() if v == "done"}
+                i
+                for i in pending
+                if not gone and deps[i] <= {k for k, v in finished.items() if v == "done"}
             ]:
                 m = pending.pop(mid)
                 wt = ensure_worktree(env, slug, mid, cut_ref(env, slug, ship, approved))
@@ -763,6 +803,10 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
                 items += child_items(mid, child)
                 if child.status != "done" and child.reason:
                     why[mid] = child.reason
+                gone = gone or child_unavailable(child)
+    if gone:
+        return Result(unavailable=gone, log="\n".join([*(f"{m}: {r}" for m, r in why.items())]),
+                      items=items)  # fmt: skip
     done = [k for k, v in finished.items() if v == "done"]
     status = "done" if len(done) == len(milestones) else "partial" if done else "none"
     lines = [f"{m} {finished[m]}: {r}" for m, r in why.items()]

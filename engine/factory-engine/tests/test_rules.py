@@ -7,7 +7,6 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from factory_engine.config import DEFAULT_ROLES
 from factory_engine.context import RunContext
 from factory_engine.loader import SHIPPED, load_stepdefs
 from factory_engine.stepkit import rules

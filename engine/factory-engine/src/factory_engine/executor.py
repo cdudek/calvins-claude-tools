@@ -356,6 +356,8 @@ class Executor:
             if step.count_visits and outcome not in (None, SKIPPED, sd.proceed_outcome):
                 r.rejections[sid] = r.rejections.get(sid, 0) + 1
             r.data[sid] = {"log": v.log, "output": v.output, "commits": v.commits or []}
+            if v.unavailable:  # a resume re-runs the agent instead of judging this empty output
+                r.data[sid]["unavailable"] = v.unavailable
             self._carry(r, sid, sd, outcome, target, onward=group is None)
             if v.session:
                 r.sessions[sid] = v.session
@@ -564,6 +566,10 @@ class Executor:
         sid, start = step.id, self.clock()
         out = rec.data.get(sid, {}).get("output")
         visit = rec.visits[sid]
+        if rec.data.get(sid, {}).get(
+            "unavailable"
+        ):  # the visit never completed: run the agent again
+            return None
         call = StepCall(sid, "eval", sd.eval or "", visit, 0, self._inputs(step, rec),
                         role=step.agent, output=out)  # fmt: skip
         ev = self.ports.script.run(call)

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -68,21 +68,21 @@ def parse_roles(doc: Any) -> dict[str, Role]:
                 raise SchemaError(f"{where}: `{key}` must be a string")
         if not isinstance(node.get("fast", False), bool):
             raise SchemaError(f"{where}: `fast` must be true or false")
-        times = {}
+        # field by field over the engine's default for this role: `builder: {kind: claude}` (what
+        # `factory init` writes) keeps the default model, a lone timeout keeps it too
+        fields: dict[str, Any] = {"kind": kind}
+        for key, attr in (("model", "model"), ("effort", "effort"), ("lowModel", "low_model")):
+            if key in node:
+                fields[attr] = node[key]
+        if "fast" in node:
+            fields["fast"] = bool(node["fast"])
         for key, attr in (("idleTimeout", "idle_timeout"), ("deadline", "deadline")):
             v = node.get(key)
             if v is not None:
                 if isinstance(v, bool) or not isinstance(v, int | float) or v <= 0:
                     raise SchemaError(f"{where}: `{key}` must be a positive number of seconds")
-                times[attr] = float(v)
-        roles[str(name)] = Role(
-            kind,
-            node.get("model"),
-            node.get("effort"),
-            bool(node.get("fast")),
-            **times,
-            low_model=node.get("lowModel"),
-        )
+                fields[attr] = float(v)
+        roles[str(name)] = replace(DEFAULT_ROLES.get(str(name), Role()), **fields)
     return roles
 
 
@@ -185,7 +185,8 @@ DEFAULT_RISK: dict[str, Any] = {
         # `verify`: the milestone's agent verifier, off under lean on every tier (owner 2026-12-12):
         # the builder proves each change live and the release's final verify checks the PR head
         # once; a repo sets `risk.stations.high.verify: on` to keep it for its high tier
-        "low": {"security": "off", "standards": "off", "architecture-check": "off",
+        # ARCHITECTURE.md is kept current before release on every change (owner 2026-12-13)
+        "low": {"security": "off", "standards": "off", "architecture-check": "on",
                 "harden": "off", "score": "off", "verify": "off"},
         "normal": {"security": "default", "standards": "off", "verify": "off"},  # light path
         "high": {"security": "on", "standards": "on", "architecture-check": "on", "verify": "off"},

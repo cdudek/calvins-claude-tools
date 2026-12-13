@@ -54,6 +54,19 @@ def expected_for(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     }
 
 
+def uncovered_paths(kit: Kit, base: str, candidate: str) -> list[str]:
+    """The changed code paths no configured check covers (`checks.run_checks`' rule, without
+    running anything): a check with no `when` covers every path, one with a `when` its folder."""
+    code, names = kit.shell.run(["git", "diff", "--name-only", f"{base}...{candidate}"], kit.cwd)
+    if not base or code != 0:
+        return []
+    changed = [p for p in (ln.strip() for ln in names.splitlines()) if p and checks.is_code(p)]
+    listed = checks.configured(kit.cwd)
+    if any(not c.get("when") for c in listed):
+        return []
+    return [p for p in changed if not any(checks._touches([p], str(c["when"])) for c in listed)]
+
+
 def carry_over(
     previous: Any, exp: dict[str, Any], proved: frozenset[str] = frozenset()
 ) -> dict[str, Any]:
@@ -188,12 +201,16 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         why = f"carried {n} requirement(s) from the previous final verify, no agent"
         return {"skip": True, "output": carried_report(exp), "log": f"{log}; {why}"}
     running = app.begin(inputs(doc), kit)  # launched and doctor-checked in the candidate checkout
+    base = str((inputs(doc).get("change") or {}).get("approved") or "")
     log += f"; app: {running['appError']}" if "appError" in running else ""
     return {
         "output": {
             "inputs": {
                 "expected": exp,
                 "builderEvidence": builder_evidence(doc, kit),
+                # what code runs after the visit, and the changed code it does not reach
+                "checks": [str(c["command"]) for c in checks.configured(kit.cwd)],
+                "uncovered": uncovered_paths(kit, base, exp["candidate"]),
                 **running,
             }
         },
