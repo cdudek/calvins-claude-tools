@@ -22,7 +22,7 @@ from factory_engine.events import EventLog
 from factory_engine.executor import Executor
 from factory_engine.holdouts import sweep
 from factory_engine.loader import SHIPPED, apply_off, load_merged, resolve_flow_path
-from factory_engine.ports import Ports
+from factory_engine.ports import AgentPort, Ports
 from factory_engine.portset import PortSet, bind_token, dry_run
 from factory_engine.questions import (
     AnswerError,
@@ -142,6 +142,7 @@ def cmd_run_issue(
     worktree: Path | None = None,
     holdouts: Path | None = None,
     steps: tuple[Path, ...] = (),
+    agent: AgentPort | None = None,
 ) -> int:
     """`factory run <issue>`: run what `factory go` set up, from its record and nothing else."""
     run_id, rec = find_run(repo, ident)
@@ -184,7 +185,7 @@ def cmd_run_issue(
     )
     after = owner_hook(repo, store, tracker, cfg) if tracker is not None else None
     ex = Executor(
-        flow, defs, store, ports or PortSet.real(ctx, rec.plan, defs),
+        flow, defs, store, ports or PortSet.real(ctx, rec.plan, defs, agent),
         EventLog(ctx.runs / "events.jsonl"), run_id=run_id, after_run=after,
     )  # fmt: skip
     if ports is None:
