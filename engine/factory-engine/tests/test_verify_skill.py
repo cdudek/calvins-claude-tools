@@ -112,6 +112,15 @@ def test_the_gate_passes_a_proven_skill(tmp_path: Path) -> None:
     assert got["outcome"] == "ready", got
 
 
+def test_the_gate_installs_the_agents_draft_folder_as_the_skill(tmp_path: Path) -> None:
+    """Claude Code refuses a child's writes under `.claude/`: the agent writes a plain draft."""
+    write_skill(tmp_path / "scratch")
+    (tmp_path / "scratch" / SKILL).rename(tmp_path / "verify-skill-draft")
+    vs.install(tmp_path)
+    assert (tmp_path / SKILL / "SKILL.md").is_file()
+    assert (tmp_path / SKILL / "references" / "features" / "README.md").is_file()
+
+
 def test_the_gate_refuses_a_proof_the_agent_never_ran(tmp_path: Path) -> None:
     write_skill(tmp_path)
     put_log(tmp_path, "verify-setup", RUNS[:3])  # no cleanup in its own run
@@ -248,7 +257,7 @@ def test_changed_is_one_commit_touching_only_the_skill_folder(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def drive(wt: Path) -> dict[str, Any]:
-        f = wt / SKILL / "references" / "features" / "search.md"
+        f = wt / "verify-skill-draft" / "references" / "features" / "search.md"
         f.write_text(FEATURE.replace("none", "the box is labelled Find now"))
         (wt / "src" / "a.ts").write_text("stray\n")  # product code: never in the PR
         return {"features": rows("create-note", "search"), "fixes": ["search: label is Find"]}
@@ -283,7 +292,8 @@ def test_blocked_names_the_reason(repo: Path, answer: dict[str, Any], why: str) 
 
 def test_a_correction_that_cannot_ship_is_blocked_and_kept_on_its_branch(repo: Path) -> None:
     def drive(wt: Path) -> dict[str, Any]:
-        (wt / SKILL / "references" / "features" / "search.md").write_text(FEATURE + "\nmore\n")
+        draft = wt / "verify-skill-draft" / "references" / "features" / "search.md"
+        draft.write_text(FEATURE + "\nmore\n")
         return {"features": rows("create-note", "search")}
 
     out = sweep.run_sweep(repo, Agent(drive)).data["maintain-verify"]["output"]  # no remote
@@ -329,7 +339,7 @@ def test_the_verify_roles_edit_only_the_skill_folder(tmp_path: Path) -> None:
     for role in ("verify-setup", "verify-driver"):
         p = prof(role)
         wt = "//" + str(tmp_path.resolve()).lstrip("/")
-        assert f"Edit({wt}/.claude/skills/verify/**)" in p["allow"]
+        assert f"Edit({wt}/verify-skill-draft/**)" in p["allow"]
         assert "Edit" not in p["deny"] and f"Edit({wt}/**)" not in p["allow"]
     assert "Edit" in prof("verify-reader")["deny"] and "Edit" in prof("fuzzer")["deny"]
 

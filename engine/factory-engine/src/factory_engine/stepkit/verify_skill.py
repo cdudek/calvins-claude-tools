@@ -18,6 +18,7 @@ Three jobs, all deciding in code what an agent only claims:
 from __future__ import annotations
 
 import re
+import shutil
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,7 +26,7 @@ from typing import Any
 
 from factory_engine.agents.parse import tool_runs
 from factory_engine.ports import Result, StepCall
-from factory_engine.profiles import VERIFY_SKILL
+from factory_engine.profiles import VERIFY_DRAFT, VERIFY_SKILL
 from factory_engine.stepkit import review
 from factory_engine.stepkit.findings import _compact, prove
 from factory_engine.stepkit.kit import Kit, Shell
@@ -41,6 +42,20 @@ PARALLEL = 3  # read-only readers at a time
 STEPS = ("launch", "doctor", "drive", "cleanup")  # the proof, in the order they must appear
 IDENTITY = ["-c", "user.name=factory", "-c", "user.email=factory@localhost"]
 GIT_READS = ["git log *", "git show *", "git grep *", "git ls-files *", "git rev-parse *"]
+
+
+def install(root: Path) -> None:
+    """The agent's draft folder becomes the skill: code writes `.claude/`, the agent cannot."""
+    draft = root / VERIFY_DRAFT
+    if draft.is_dir():
+        shutil.rmtree(root / VERIFY_SKILL, ignore_errors=True)
+        shutil.copytree(draft, root / VERIFY_SKILL)
+
+
+def stage(root: Path) -> None:
+    """The skill as it stands becomes the draft folder the maintenance driver edits."""
+    shutil.rmtree(root / VERIFY_DRAFT, ignore_errors=True)
+    shutil.copytree(root / VERIFY_SKILL, root / VERIFY_DRAFT)
 
 
 def slug(text: str) -> str:
@@ -157,6 +172,7 @@ def setup_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """The handover gate: refuse (once more, with these lines) unless the skill, the feature map,
     the proof and the evidence all check out."""
     out = doc.get("output") or {}
+    install(kit.cwd)
     bad = check_skill(kit.cwd)
     stems = {f.stem for f in feature_files(kit.cwd)}
     if out.get("feature") not in stems:
@@ -367,14 +383,17 @@ def _maintain(
     if gone:
         return _out("blocked", f"no source report for: {', '.join(gone)}")
     ins = {
-        "skill": VERIFY_SKILL,
+        "skill": VERIFY_DRAFT,
         "evidenceDir": EVIDENCE,
         "features": [{"name": n, "report": r.output} for n, r in zip(names, reads, strict=True)],
     }
+    stage(wt)
     drive = _visit(call, "maintain-verify/prompt.md", ins, "verify-driver", wt, DRIVER_SCHEMA)
     said = env.agent.run(drive)
     if said.unavailable:
         return Result(unavailable=said.unavailable, log=said.unavailable)
+    install(wt)
+    shutil.rmtree(wt / VERIFY_DRAFT, ignore_errors=True)
     out = said.output if isinstance(said.output, dict) else {}
     if out.get("blocked"):
         return _out("blocked", str(out["blocked"]), out)

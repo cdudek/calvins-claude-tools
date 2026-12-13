@@ -85,6 +85,9 @@ CACHES = tuple(
 # A verifying role runs the app, its suites, the holdout scenarios and the 1.x digest, but never
 # edits a file with a tool (Edit/Write stay denied below). 1.x's verifier had plain Bash.
 VERIFY_SKILL = ".claude/skills/verify"
+# Claude Code asks before it writes under `.claude/` however the allow list reads, and a headless
+# child cannot answer: the verify roles edit this plain folder and code installs it (verify_skill).
+VERIFY_DRAFT = "verify-skill-draft"
 # The roles that make and keep the repo's verify skill: they drive the app, and may edit only the
 # skill's own folder (the maintenance pass never touches product code).
 VERIFY_EDIT_ROLES = frozenset({"verify-setup", "verify-driver"})
@@ -170,7 +173,7 @@ def build_profile(
         logs = abs_rule(runs / "private-logs")
         deny += [f"Read({logs}/**)", f"Edit({logs}/**)"]
     elif role in VERIFY_EDIT_ROLES:  # allow-only: a deny cannot narrow an allow
-        allow += [f"{tool}({wt}/{VERIFY_SKILL}/**)" for tool in ("Edit", "Write")]
+        allow += [f"{tool}({wt}/{VERIFY_DRAFT}/**)" for tool in ("Edit", "Write")]
     else:
         deny += ["Edit", "Write", "NotebookEdit"]
     if role in VERIFYING_ROLES:
