@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from factory_engine.light import detect_setup
 from factory_engine.scrub import scrub_env
 from factory_engine.stepkit import app, checks
 from factory_engine.stepkit.adr import _BLOCK
@@ -67,9 +68,44 @@ def first_check(root: Path, milestones: list[dict[str, Any]]) -> str:
         return str(configured[0]["command"])
     for m in milestones:
         for t in m.get("tasks") or []:
-            if isinstance(t, dict) and t.get("check"):
+            # `none: ...` is the light stub's placeholder: the builder names the check later
+            if isinstance(t, dict) and t.get("check") and not str(t["check"]).startswith("none"):
                 return str(t["check"])
     return ""
+
+
+def effective_setup(setup: str, root: Path) -> str:
+    """The plan's setup, else the repo profile's, else the install command its lockfile implies."""
+    return setup or str(app.repo_config(root).get("setup") or "") or detect_setup(root) or ""
+
+
+def missing_config(
+    root: Path, setup: str, start: str, health: str, milestones: list[dict[str, Any]]
+) -> list[str]:
+    """One line per thing the run needs and cannot find or detect, saying what to set in
+    `.factory/factory.yaml`. Checked before any agent runs: a build with no dependencies, no
+    check or no app to start would only fail later, and louder."""
+    out = []
+    if not effective_setup(setup, root):
+        out.append(
+            "setup: no install command in the plan or .factory/factory.yaml and no lockfile "
+            'found; set `setup:` (`setup: "true"` when there is nothing to install)'
+        )
+    if not first_check(root, milestones) and not checks.opt_out(root):
+        out.append(
+            "check: no check command in .factory/factory.yaml, no scripts/ci-local and no task "
+            "check; set `checks: [{command: ...}]` (`checks: []` with a `checks_reason` opts out)"
+        )
+    if any(m.get("ui") for m in milestones) and not start.strip().lower().startswith("none:"):
+        got_start, got_health = app.named(start, health, root)
+        for name, value in (("start", got_start), ("health", got_health)):
+            if not value:
+                out.append(
+                    f"{name}: a UI milestone needs the app running and no {name} is named in the "
+                    f"plan or .factory/factory.yaml; set `{name}:` (the plan's `start: none: "
+                    "<reason>` says the repo has no app)"
+                )
+    return out
 
 
 def check_readiness(

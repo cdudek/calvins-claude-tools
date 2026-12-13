@@ -109,6 +109,19 @@ def main(argv: list[str] | None = None) -> int:
     sw = sub.add_parser("sweep", help="drift sweep: review the whole repo at HEAD, write a report")
     sw.add_argument("--repo", default=".")
     sw.add_argument("--issue", action="store_true", help="also write input text for `factory plan`")
+    sa = sub.add_parser("sample", help="sampled PRs the owner has not read yet; --done closes one")
+    sa.add_argument("--repo", default=".")
+    sa.add_argument("--days", type=int, default=30)
+    sa.add_argument("--done", metavar="PR", help="label the PR factory:sampled")
+    sa.add_argument("--clean", action="store_true", help="with --done: no misses found")
+    mi = sub.add_parser(
+        "miss", help="file an `Add a check` issue for something a sampled PR missed"
+    )
+    mi.add_argument("pr")
+    mi.add_argument("what", help="what was missed")
+    mi.add_argument("--repo", default=".")
+    mi.add_argument("--level", choices=("lint", "types", "test", "runtime", "prose"))
+    mi.add_argument("--reason", help="level prose: why no check can catch it")
     cli_owner.register(sub)
     cli_go.add_parsers(sub)
     cli_plan.add_parsers(sub)
@@ -122,6 +135,20 @@ def main(argv: list[str] | None = None) -> int:
             from factory_engine.metrics import cmd_metrics
 
             return cmd_metrics(Path(args.repo).resolve(), args.since, args.json)
+        if args.cmd in ("sample", "miss"):
+            from factory_engine import sample
+
+            repo = Path(args.repo).resolve()
+            try:
+                if args.cmd == "sample":
+                    return sample.cmd_sample(repo, args.days, args.done, args.clean)
+                tracker = cli_go.open_tracker(repo)
+                if tracker is None:
+                    return 2
+                return sample.cmd_miss(repo, args.pr, args.what, args.level, args.reason, tracker)
+            except sample.SampleError as e:
+                print(f"factory {args.cmd}: {e}", file=sys.stderr)
+                return 2
         if args.cmd == "prune":
             from factory_engine.prune import prune
 

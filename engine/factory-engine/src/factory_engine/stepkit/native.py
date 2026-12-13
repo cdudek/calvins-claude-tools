@@ -37,7 +37,7 @@ from factory_engine.stepkit.adr import write_index
 from factory_engine.stepkit.app import free_port
 from factory_engine.stepkit.checks import configured
 from factory_engine.stepkit.findings import blocks, finding_files, findings_of
-from factory_engine.stepkit.kit import Shell
+from factory_engine.stepkit.kit import Shell, write_evidence
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
 from factory_engine.stepkit.simple import only_evidence
 from factory_engine.tasks import RETRIES, SESSION, Tasks, TasksPort
@@ -160,7 +160,7 @@ def child_unavailable(rec: RunRecord) -> str:
 
 def build_tasks(call: StepCall, env: NativeEnv) -> Result:
     m = dict(call.inputs["milestone"])
-    ms, tasks = m["id"], env.tasks(call, m["id"], m)
+    tasks = env.tasks(call, m["id"], m)
     plan_tasks = {t["id"]: t for t in m.get("tasks", [])}
     if m.get("session"):
         return build_session(call, env, tasks, m)
@@ -205,18 +205,21 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
                 tries[t] = TASK_TRIES
                 fails = [ln for ln in text.splitlines() if " FAIL " in ln]  # the gate's own reason
                 owner[t] = fails[-1] if fails else text.splitlines()[0]
-    return settled(tasks, ms, plan_tasks, rounds, owner, notes)
+    return settled(tasks, m, plan_tasks, rounds, owner, notes)
 
 
 def settled(
     tasks: TasksPort,
-    ms: str,
+    m: dict[str, Any],
     plan_tasks: dict[str, Any],
     rounds: int,
     owner: dict[str, str],
     notes: list[str],
 ) -> Result:
-    """The build step's answer from what the ledger says each task came to."""
+    """The build step's answer from what the ledger says each task came to. `milestone` is what
+    every later step of the flow reads: on the light path the builder's change.md gave it its
+    requirements and files."""
+    ms = m["id"]
     recs = tasks.records()
     outcomes = {t: outcome(recs, ms, t) or "open" for t in plan_tasks}
     kept = [t for t, o in outcomes.items() if o in KEPT]
@@ -224,7 +227,13 @@ def settled(
     status = "done" if done else "partial" if kept else "none"
     head = [f"owner decision needed: {t}: {why}" for t, why in owner.items()]
     return Result(
-        output={"status": status, "tasks": outcomes, "rounds": rounds, "owner": owner},
+        output={
+            "status": status,
+            "tasks": outcomes,
+            "rounds": rounds,
+            "owner": owner,
+            "milestone": m,
+        },
         log="\n".join([*head, f"{status}: {outcomes}", *notes]),
     )
 
@@ -233,7 +242,7 @@ def build_session(call: StepCall, env: NativeEnv, tasks: TasksPort, m: dict[str,
     """The light path: one builder visit builds every task of the change in plan order in one
     worktree. Code then checks the whole pass against the tasks' files and merges it as one unit
     (`finish_session`). A refusal goes back to the same builder in the same worktree."""
-    ms, plan_tasks = m["id"], {t["id"]: t for t in m.get("tasks", [])}
+    plan_tasks = {t["id"]: t for t in m.get("tasks", [])}
     notes: list[str] = []
     owner: dict[str, str] = {}
     if not (target := tasks.target()).ok:
@@ -254,7 +263,7 @@ def build_session(call: StepCall, env: NativeEnv, tasks: TasksPort, m: dict[str,
             fails = [ln for ln in text.splitlines() if " FAIL " in ln]
             owner.update({t: fails[-1] if fails else text.splitlines()[0] for t in todo[:1]})
             break
-    return settled(tasks, ms, plan_tasks, rounds, owner, notes)
+    return settled(tasks, m, plan_tasks, rounds, owner, notes)
 
 
 def _session_visit(
@@ -274,7 +283,7 @@ def _session_visit(
     brief: dict[str, Any] = {"milestone": m, "tasks": todo, "worktree": str(wt),
                              "port": free_port(),
                              "namesRequirement": names_requirement(env.ctx.repo),
-                             "checks": _checks(env)}  # fmt: skip
+                             "checks": _checks(env), "evidenceDir": evidence_dir(env)}  # fmt: skip
     if started.reqs:
         brief["requirements"] = started.reqs
     if call.inputs.get("divergence"):
@@ -298,6 +307,15 @@ def _session_visit(
     return word, text
 
 
+def evidence_dir(env: NativeEnv) -> str:
+    """Where a builder saves screenshots: the change's evidence folder in the repo root, outside
+    every worktree (an accepted task's worktree is removed), git-excluded like every report."""
+    slug = str((env.plan.get("change") or {}).get("slug") or "change")
+    folder = f"changes/{slug}/evidence"
+    write_evidence(env.ctx.repo, f"{folder}/.keep", "")
+    return str(env.ctx.repo / folder)
+
+
 def change_notes(plan: dict[str, Any], root: Path) -> light.ChangeNotes:
     """The builder's `changes/<slug>/change.md` in `root`, parsed (empty when it is missing)."""
     slug = str((plan.get("change") or {}).get("slug") or "")
@@ -313,7 +331,9 @@ def adopt_change(env: NativeEnv, tasks: TasksPort, m: dict[str, Any], wt: Path) 
     if problems := notes.problems():
         slug = (env.plan.get("change") or {}).get("slug")
         return f"INTEGRITY FAIL changes/{slug}/change.md is incomplete: " + "; ".join(problems)
-    tasks.set_milestone(light.apply({"milestones": [m]}, notes)["milestones"][0])
+    adopted = light.apply({"milestones": [m]}, notes)["milestones"][0]
+    tasks.set_milestone(adopted)
+    m.update(adopted)  # the build step's output carries it: every later step reads that one
     return ""
 
 
@@ -379,7 +399,7 @@ def _task_visit(
     wt = started.path
     brief: dict[str, Any] = {"milestone": m, "task": task, "worktree": str(wt), "port": free_port(),
                              "namesRequirement": names_requirement(env.ctx.repo),
-                             "checks": _checks(env)}  # fmt: skip
+                             "checks": _checks(env), "evidenceDir": evidence_dir(env)}  # fmt: skip
     if started.reqs:
         brief["requirements"] = started.reqs
     if call.inputs.get("divergence"):  # what the premise check found false: build to the code
@@ -447,7 +467,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     brief = {"milestone": m, "task": task, "kind": kind, "log": log, "worktree": str(wt),
              "owned": files, "port": free_port(),
              "namesRequirement": names_requirement(env.ctx.repo),
-             "checks": _checks(env)}  # fmt: skip
+             "checks": _checks(env), "evidenceDir": evidence_dir(env)}  # fmt: skip
     if started.reqs:
         brief["requirements"] = started.reqs
     said = _builder_visit(call, env, m, wt, "builder-fix/prompt.md", brief)

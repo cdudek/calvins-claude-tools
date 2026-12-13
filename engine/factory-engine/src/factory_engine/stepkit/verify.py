@@ -13,7 +13,8 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import ci_paths
-from factory_engine.stepkit import app, checks, receipts, report
+from factory_engine import light as light_path
+from factory_engine.stepkit import app, checks, proof, receipts, report
 from factory_engine.stepkit.findings import format_finding, is_blocking
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of
 
@@ -170,6 +171,31 @@ def builder_evidence(doc: dict[str, Any], kit: Kit) -> list[dict[str, Any]]:
     return [{k: r.get(k) for k in keys} for r in latest.values()]
 
 
+def proof_check(
+    ins: dict[str, Any], evidence: list[dict[str, Any]], kit: Kit
+) -> proof.Check | None:
+    """The code proof check of the light path: change.md's kinds against the builder's transcript.
+    None when the change has no change.md (an old plan): every requirement is `other`. A verdict
+    is filed in the ledger as a `proof` record, for the PR gallery."""
+    slug = str((ins.get("change") or {}).get("slug") or "")
+    file = kit.cwd / "changes" / slug / "change.md"
+    if not slug or not file.is_file():
+        return None
+    notes = light_path.parse(file.read_text())
+    seen = proof.check(notes, evidence, proof.builder_runs(kit.cwd, slug), kit.cwd,
+                       proof.drivers(kit.cwd))  # fmt: skip
+    if seen.boards or seen.shots or any(k != "other" for k in notes.kinds.values()):
+        kit.change.add({"t": "proof", "kinds": notes.kinds, "boards": seen.boards,
+                        "shots": seen.shots, "gaps": seen.gaps()})  # fmt: skip
+    return seen
+
+
+def proof_inputs(seen: proof.Check) -> dict[str, Any]:
+    """What the final check is told: the requirements whose proof did not fit, and each board
+    with the app screenshot of its state, to compare by vision."""
+    return {"gaps": seen.gaps(), "boards": seen.boards}
+
+
 def light(ins: dict[str, Any]) -> bool:
     """The final verify of a change that is not high tier: the one final check of the light path."""
     return ins.get("scope") == "final" and ins.get("tier") not in (None, "high")
@@ -190,13 +216,15 @@ def light_carry(
     evidence: list[dict[str, Any]],
     previous: Any = None,
     fresh: Callable[[str], bool] = lambda sha: True,
+    fit: Callable[[str], bool] = lambda req: True,
 ) -> dict[str, Any]:
     """The light path's scope: the holdout scenarios, and the requirements whose builder evidence
     is not PASS. A requirement the builder proved live (latest evidence PASS) is carried into the
     report as PASS with the builder's command and observed output, label `builder`, unless the
     last final report had it FAIL or UNVERIFIED: a fix round's builder does not clear a verifier's
     FAIL, the final check looks again, and evidence only counts when its `sha` holds the same code
-    as the candidate (`fresh`): a base merge since then makes it a recheck. `carry` is
+    as the candidate (`fresh`): a base merge since then makes it a recheck. It must also fit the
+    requirement's kind (`fit`, `proof.check`): proof that does not fit is a recheck too. `carry` is
     what `carry_over` found (a previous final report); `scenariosOwed` says that no previous
     report carries the holdout scenarios, so the agent still owes them."""
     have = {c["id"] for c in carry.get("carried", [])}
@@ -205,7 +233,10 @@ def light_carry(
     live = {
         e["req"]: e
         for e in evidence
-        if e.get("result") == "PASS" and e["req"] not in failed and fresh(str(e.get("sha")))
+        if e.get("result") == "PASS"
+        and e["req"] not in failed
+        and fresh(str(e.get("sha")))
+        and fit(e["req"])
     }
     carried = [
         *carry.get("carried", []),
@@ -264,6 +295,7 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     why = clean_checkout(kit, slug)
     log = f"request built; clean skipped: {why}" if why else "request built"
     exp = expected_for(doc, kit)
+    seen = None
     if inputs(doc).get("scope") == "final":
         proves = checks_prove(
             kit, str((inputs(doc).get("change") or {}).get("approved") or ""), exp["candidate"]
@@ -271,12 +303,15 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         carry = carry_over(inputs(doc).get("previous"), exp, proves)
         if light(inputs(doc)):
             code = kit.change.code_sha(exp["candidate"], kit.cwd)
+            evidence = builder_evidence(doc, kit)
+            seen = proof_check(inputs(doc), evidence, kit)
             carry = light_carry(
                 carry,
                 exp,
-                builder_evidence(doc, kit),
+                evidence,
                 inputs(doc).get("previous"),
                 lambda sha: code is not None and kit.change.code_sha(sha, kit.cwd) == code,
+                lambda req: seen is None or seen.fits.get(req, proof.Fit(True)).ok,
             )
         exp.update(carry)
     if (
@@ -299,6 +334,7 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                 # what code runs after the visit, and the changed code it does not reach
                 "checks": [str(c["command"]) for c in checks.configured(kit.cwd)],
                 "uncovered": uncovered_paths(kit, base, exp["candidate"]),
+                **({"proof": proof_inputs(seen)} if seen and (seen.gaps() or seen.boards) else {}),
                 **running,
             }
         },

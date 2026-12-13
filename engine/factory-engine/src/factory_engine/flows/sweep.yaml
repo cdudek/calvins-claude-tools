@@ -10,7 +10,7 @@ steps:
     uses: standards-review
     agent: standards-reviewer
     with: { change: plan.change, milestone: plan.milestone, scope: repo }
-    next: { clean: architecture-check, findings: architecture-check, architecture: architecture-check }
+    next: { clean: architecture-check, findings: architecture-check, architecture: architecture-check, invalid: architecture-check }
   - id: architecture-check
     uses: architecture-check
     agent: architecture-reviewer
@@ -20,7 +20,7 @@ steps:
       shipping: plan.shipping
       scope: repo
       commands: ["git log *", "git show *", "git rev-parse *", "git ls-files *", "git grep *"]
-    next: { current: maintain-verify, stale: maintain-verify, adr-missing: maintain-verify }
+    next: { current: maintain-verify, stale: maintain-verify, adr-missing: maintain-verify, invalid: park }
   - id: maintain-verify
     uses: maintain-verify
     agent: verify-driver

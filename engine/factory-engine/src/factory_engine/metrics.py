@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from factory_engine import ledger
+from factory_engine import ledger, sample
 from factory_engine.context import FACTORY_EMAIL
 from factory_engine.questions import ANSWERED, ITEM
 from factory_engine.record import RunRecord
@@ -388,6 +388,7 @@ def render(data: dict[str, Any]) -> str:
         f"median GO to release PR: {_dur(t['medianSecondsToPr'])}",
         f"median GO to merge: {_dur(t['medianSecondsToMerge'])}",
         f"revert rate: {_opt(t['revertRate'])}",
+        *(sample.render(data["sample"]) if "sample" in data else []),
     ]
     return "\n".join(lines)
 
@@ -398,5 +399,6 @@ def since_epoch(text: str) -> float:
 
 def cmd_metrics(repo: Path, since: str | None, as_json: bool, shell: Shell | None = None) -> int:
     data = collect(repo, since_epoch(since) if since else None, shell)
+    data["sample"] = sample.stats(repo)
     print(json.dumps(data, indent=1, sort_keys=True) if as_json else render(data))
     return 0
