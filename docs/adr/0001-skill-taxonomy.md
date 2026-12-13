@@ -15,7 +15,7 @@ The fix is an object-verb convention, a closed verb list and a checker. cct is a
 Adopt the twelve rules below and checks that fail on any violation. The rules, as approved:
 
 1. Keep one plugin, `cct`; the discipline prefix inside each skill name supplies the owner/object context.
-2. Preserve the approved families: `sdlc`, `project`, `product`, `ux`, `design`, `arch`, `db`, `review`, `test`, `git`, `data`, `tracking`, `docs`. UX owns behavior and words; design owns visual expression and systems.
+2. Preserve the approved families: `sdlc`, `project`, `product`, `ux`, `design`, `arch`, `db`, `review`, `test`, `git`, `data`, `tracking`, `docs`, `copy`. UX owns behavior and words; copy owns prose and marketing copy outside the interface; design owns visual expression and systems.
 3. Action names are `<family>-<object>-<verb>`; omit the object when the family already supplies it, as in `ux-audit`.
 4. Use the closed `VERBS` list. The last segment is the verb; reject synonyms rather than expanding the vocabulary.
 5. Preserve distinctions: `write` authors language; `create` produces a finished non-language artifact; `scaffold` produces incomplete boilerplate; `design` specifies something subsequently built.

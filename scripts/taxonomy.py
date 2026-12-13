@@ -9,7 +9,7 @@ from pathlib import Path
 import yaml
 
 # ── The rules ────────────────────────────────────────────────────────────────
-FAMILIES = ("sdlc", "project", "product", "ux", "design", "arch", "db", "review", "test", "git", "data", "tracking", "docs")
+FAMILIES = ("sdlc", "project", "product", "ux", "design", "arch", "db", "review", "test", "git", "data", "tracking", "docs", "copy")
 VENDORS = ("aws", "cloudflare", "github", "linear", "posthog", "codex")
 PREFIXES = (*FAMILIES, *VENDORS, "browser", "role")
 NAME_RE = re.compile(r"^(?=.{1,64}$)(?:" + "|".join(PREFIXES) + r")-[a-z0-9]+(?:-[a-z0-9]+)*$")
