@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import tomllib
 from dataclasses import asdict, dataclass, field
 from functools import cache
 from importlib import metadata
@@ -38,7 +39,12 @@ def engine_revision() -> str:
     try:
         version = metadata.version("factory-engine")
     except metadata.PackageNotFoundError:
-        version = "unknown"
+        # run from source (PYTHONPATH=src, as CI does): the version is in the checkout's pyproject
+        pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
+        try:
+            version = str(tomllib.loads(pyproject.read_text())["project"]["version"])
+        except (OSError, KeyError, tomllib.TOMLDecodeError):
+            version = "unknown"
     git = subprocess.run(
         ["git", "-C", str(Path(__file__).parent), "rev-parse", "--short=12", "HEAD"],
         capture_output=True, text=True,
