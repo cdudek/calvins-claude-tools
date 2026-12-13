@@ -20,14 +20,12 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine.guards.scenarios import PROD_PATTERNS, SERIAL
-from factory_engine.profiles import AGENT_FILES, PROTECTED
-from factory_engine.stepkit.checks import is_code
+from factory_engine.profiles import PROTECTED
 
 LAYERS = ("components", "layouts", "backend", "screens", "rest")
 REQ_ID = r"req-\d+"
 MS_ID, TASK_ID = r"M\d+[a-z]?", r"T\d+"
 NEEDED_BY = ("verify", "release", "build")
-DOC_SUFFIXES = (".md", ".mdx", ".txt", ".rst")
 DESIGN_SECTIONS = (
     "Modules and boundaries", "Interfaces and contracts", "Data model and migrations",
     "Data flow", "Error handling", "Existing code reused", "Rejected alternatives", "ADRs raised",
@@ -793,68 +791,6 @@ def _design_errs(plan: dict[str, Any], text: str | None, repo: Repo, notes: list
     return errs
 
 
-# ---- rules (the plan assigns rules, section 9 of port-1x.md) ----
-
-
-def is_code_task(task: dict[str, Any]) -> bool:
-    """A task that owns at least one code file (a docs-only task owns rules of nothing)."""
-    files = [f for f in task.get("files") or [] if isinstance(f, str)]
-    return any(is_code(f) and not f.lower().endswith(DOC_SUFFIXES) for f in files)
-
-
-def has_agent_files(repo: Repo) -> bool:
-    return any(repo.exists(a) for a in AGENT_FILES)
-
-
-def _flat(text: str) -> str:
-    return " ".join(text.split())
-
-
-def rule_errs(at: str, rules: Any, repo: Repo) -> list[str]:
-    """Why a task's `rules` is not valid, or []. Either `"none: <reason>"` or a non-empty list of
-    `{"source": "<repo path>[#anchor]", "rule": "<the rule's own words>"}`: the source exists at
-    the commit and the rule text appears in it (whitespace-normalised), so a rule is quoted, never
-    invented."""
-    if isinstance(rules, str):
-        if re.fullmatch(r"none:\s*\S.*", rules.strip(), re.S):
-            return []
-        return [
-            f'{at} rules "{rules[:40]}" must be a list of rules, or "none: <reason>" with a reason'
-        ]
-    if not isinstance(rules, list) or not rules:
-        return [f'{at} rules must be a non-empty list of {{"source", "rule"}}, or "none: <reason>"']
-    errs: list[str] = []
-    for r in rules:
-        if not (isinstance(r, dict) and _filled(r.get("source")) and _filled(r.get("rule"))):
-            errs.append(f'{at} rules entry {str(r)[:60]} needs a non-empty "source" and "rule"')
-            continue
-        source, quote = str(r["source"]), str(r["rule"])
-        path = source.split("#", 1)[0]
-        if not path or path.startswith("/") or ".." in path.split("/"):
-            errs.append(f"{at} rules source {source} must be a repo-relative path")
-            continue
-        text = repo.show(path)
-        if text is None:
-            errs.append(
-                f"{at} rules source {path} does not exist in the repo at the approved commit"
-            )
-        elif _flat(quote) not in _flat(text):
-            errs.append(f'{at} rule "{quote[:60]}" is not quoted from {path}: copy its own words')
-    return errs
-
-
-def _rules_errs(plan: dict[str, Any], repo: Repo) -> list[str]:
-    """GO validates the rules a plan carries; it never demands them: the `rules` step assigns the
-    ones a plan lacks, and an old approved plan still runs."""
-    return [
-        e
-        for m in plan["milestones"]
-        for t in m.get("tasks") or []
-        if "rules" in t
-        for e in rule_errs(f"{m['id']}/{t.get('id')}", t["rules"], repo)
-    ]
-
-
 # ---- entry point ----
 
 
@@ -897,7 +833,6 @@ def check_plan(repo: Path, plan_rel: str, sha: str) -> PlanResult:
     if delta is not None:
         errs += _req_files_errs(plan, _delta_entries(delta))
     errs += _design_errs(plan, sibling("design.md"), git, res.notes)
-    errs += _rules_errs(plan, git)
     if "setup" not in plan:  # `factory plan` refuses this; an approved hand-written plan only warns
         res.notes.append(NO_SETUP)
     res.errors = errs

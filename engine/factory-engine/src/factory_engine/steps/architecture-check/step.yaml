@@ -1,6 +1,6 @@
-# Is ARCHITECTURE.md still true after this change, and does every architecture decision have an ADR?
-# A fresh read-only architect; `stale` and `adr-missing` both go to a builder visit that may edit
-# only ARCHITECTURE.md and docs/adr (D12).
+# The agent read-through of ARCHITECTURE.md and the ADRs against the code, in the `sweep` flow only
+# (off the critical path; the release checks the document with the `architecture-script` step).
+# A fresh read-only architect; its report goes to the sweep's findings, nothing is fixed here.
 inputs:
   milestone: { required: true }
   change: { required: true }

@@ -30,7 +30,7 @@ def _security(finding: dict[str, Any], shell: FakeShell) -> dict[str, Any]:
 # ---- 1: a reproduction is a command the reviewer ran itself (tests/test_proof.py) ----
 
 
-def test_standards_findings_without_a_proven_repro_are_advice_but_a_broken_rule_still_blocks(
+def test_standards_findings_without_a_proven_repro_are_advice(
     tmp_path: Path,
 ) -> None:
     major = {
@@ -38,13 +38,9 @@ def test_standards_findings_without_a_proven_repro_are_advice_but_a_broken_rule_
         "file": "a.py",
         "message": "m",
     }
-    rule = {"source": "AGENTS.md#1", "rule": "r", "verdict": "broken", "evidence": "a.py:1"}
     out = {"findings": [major], "report": "r"}
     got = review.standards_eval(doc(out), kit(FakeChange(), PASSES, tmp_path))
-    assert got["outcome"] == "clean"
-    out = {"findings": [], "rules": [rule], "report": "r"}
-    got = review.standards_eval(doc(out), kit(FakeChange(), PASSES, tmp_path))
-    assert got["outcome"] == "findings" and "broken rule" in got["log"]
+    assert got["outcome"] == "clean" and got["items"]
 
 
 # ---- 3: the light path by tier ----
@@ -82,8 +78,8 @@ def test_the_pr_body_lists_advice_and_the_stations_the_tier_skipped() -> None:
     assert lines == ["- a.py:3 xss", "- b.py style"]  # the reproduced one is a blocker, not advice
     release = risk.decide(risk.Signals(lines=150, files=2), config.DEFAULT_RISK)
     assert release["tier"] == "normal"
-    body = publish.pr_body("x", None, release=release, advised=lines)
+    body = publish.pr_body("x", release=release, advised=lines)
     assert "## Advice (not blocking)\n- a.py:3 xss\n- b.py style" in body
     assert "Not run on the normal tier: harden, standards, ux" in body
-    quiet = publish.pr_body("x", None, release={"tier": "high", "run": {"standards": True}})
+    quiet = publish.pr_body("x", release={"tier": "high", "run": {"standards": True}})
     assert "Advice" not in quiet and "Not run" not in quiet

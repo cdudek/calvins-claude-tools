@@ -4,8 +4,10 @@ The plan flow runs one agent visit (the `plan` step) in a checkout of a new bran
 Code writes `changes/<slug>/` there, runs the native plan checks and commits it; the holdout
 scenarios go to the holdout store outside the repo and nowhere else. The command ends by printing
 the plan summary and the exact `factory go` line. It never runs GO itself: the approval is the
-human's. The one exception is the eval harness, which sets FACTORY_EVAL_AUTO_APPROVE=1 and passes
-`--then-go`; that run is recorded as approved by the eval harness.
+human's, except on the light path (owner decision 2026-12-13): a plan whose tier is not high goes
+straight to GO, with the approval recorded in plan.md ("the PR is the approval"). The eval harness
+sets FACTORY_EVAL_AUTO_APPROVE=1 and passes `--then-go`; that run is recorded as approved by the
+eval harness.
 
 The run record lives in memory and the run's folder is deleted at the end: the planner's answer
 holds the scenarios, and neither a ref nor a log under `.factory/` may keep them.
@@ -25,24 +27,24 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from factory_engine import cli_go, holdouts
-from factory_engine.config import load_roles
-from factory_engine.context import RunContext
+from factory_engine import cli_go, holdouts, risk
+from factory_engine.config import load_risk, load_roles
+from factory_engine.context import FACTORY_EMAIL, FACTORY_NAME, RunContext
 from factory_engine.events import EventLog
 from factory_engine.executor import Executor
 from factory_engine.loader import SHIPPED, load_merged, resolve_flow_path
-from factory_engine.plancheck import check_plan
+from factory_engine.plancheck import BLOCK, check_plan, read_plan_block
 from factory_engine.ports import AgentPort
 from factory_engine.portset import PortSet
 from factory_engine.record import RunRecord
 from factory_engine.schema import SchemaError, StepDef
-from factory_engine.stepkit.rules import conflict_line
 from factory_engine.store import GitRefStore, MemoryStore
 from factory_engine.validator import validate_file
 
 COMMANDS = ("plan",)
 EVAL_ENV = "FACTORY_EVAL_AUTO_APPROVE"
 APPROVED_BY_HARNESS = "approved by the eval harness"
+APPROVED_BY_TIER = "approved by tier (light): the PR is the approval, owner decision 2026-12-13"
 QUESTIONS_EXIT = 3  # the agent left questions only a person may answer
 _SLUG = re.compile(r"[a-z0-9][a-z0-9-]*")
 _ISSUE_URL = re.compile(r"https://[^/\s]+/[^/\s]+/[^/\s]+/issues/\d+")
@@ -161,8 +163,39 @@ def _output(rec: RunRecord) -> dict[str, Any]:
     return dict((rec.data.get("plan") or {}).get("output") or {})
 
 
-def summary(repo: Path, slug: str, sha: str, rec: RunRecord, path: Path) -> list[str]:
-    """What the human approves, and the one line that approves it."""
+def is_light(repo: Path, slug: str, path: Path) -> bool:
+    """The plan's tier is not high: the files its tasks own and its flags, in code."""
+    block = read_plan_block((path / "changes" / slug / "plan.md").read_text())
+    tier = risk.plan_tier(block["milestones"], block.get("protected") or [], load_risk(repo))
+    return tier != "high"
+
+
+def record_light_approval(path: Path, slug: str) -> str:
+    """Write the approval into plan.md (above its json block, which stays last), commit it on the
+    plan branch and return the commit GO approves."""
+    plan = path / "changes" / slug / "plan.md"
+    text = plan.read_text()
+    at = BLOCK.search(text)
+    assert at is not None  # the plan checks passed
+    cut = text.rfind("```json factory", 0, at.start(1))
+    plan.write_text(f"{text[:cut]}{APPROVED_BY_TIER}\n\n{text[cut:]}")
+    ident = ["-c", f"user.name={FACTORY_NAME}", "-c", f"user.email={FACTORY_EMAIL}"]
+    rel = f"changes/{slug}/plan.md"
+    _git(path, "add", "--", rel)
+    made = subprocess.run(
+        ["git", *ident, "-C", str(path), "commit", "-q", "-m", f"plan({slug}): {APPROVED_BY_TIER}"],
+        capture_output=True,
+        text=True,
+    )
+    if made.returncode != 0:
+        raise PlanError(f"cannot commit the approval: {made.stderr.strip()}")
+    return _git(path, "rev-parse", "HEAD").stdout.strip()
+
+
+def summary(
+    repo: Path, slug: str, sha: str, rec: RunRecord, path: Path, approve: bool = True
+) -> list[str]:
+    """What the human approves, and the one line that approves it (none on the light path)."""
     res = check_plan(repo, f"changes/{slug}/plan.md", sha)
     out = _output(rec)
     lines = [
@@ -172,14 +205,9 @@ def summary(repo: Path, slug: str, sha: str, rec: RunRecord, path: Path) -> list
     ]
     if assumed := out.get("assumptions") or []:
         lines += ["assumptions the plan took:", *(f"- {a}" for a in assumed)]
-    if found := ((rec.data.get("rules") or {}).get("output") or {}).get("conflicts") or []:
-        lines += ["repo rules the plan contradicts (the release PR lists them):",
-                  *(f"- {conflict_line(c)}" for c in found)]  # fmt: skip
-    lines += [
-        *(f"note: {n}" for n in res.notes),
-        "approve it by running:",
-        go_line(slug, path, sha),
-    ]
+    lines += [*(f"note: {n}" for n in res.notes)]
+    if approve:
+        lines += ["approve it by running:", go_line(slug, path, sha)]
     return lines
 
 
@@ -205,14 +233,21 @@ def _stopped(repo: Path, slug: str, rec: RunRecord, out: Callable[[str], None]) 
     return code
 
 
-def _then_go(repo: Path, checkout: Path, slug: str, sha: str, defs: dict[str, StepDef]) -> int:
+def _then_go(
+    repo: Path,
+    checkout: Path,
+    slug: str,
+    sha: str,
+    defs: dict[str, StepDef],
+    by: str = APPROVED_BY_HARNESS,
+) -> int:
     tracker = cli_go.open_tracker(repo)
     if tracker is None:
         return 2
     code = cli_go.go(checkout, f"changes/{slug}", tracker=tracker, defs=defs, approved=sha)
     if code == 0:
         GitRefStore(checkout, slug).update(
-            lambda r: r.plan.setdefault("change", {}).update(approvedBy=APPROVED_BY_HARNESS)
+            lambda r: r.plan.setdefault("change", {}).update(approvedBy=by)
         )
     return code
 
@@ -243,8 +278,12 @@ def plan_issue(
     if rec.status != "done":
         return _stopped(repo, slug, rec, out)
     sha = _git(path, "rev-parse", "HEAD").stdout.strip()
-    for line in summary(repo, slug, sha, rec, path):
+    light = not then_go and is_light(repo, slug, path)
+    for line in summary(repo, slug, sha, rec, path, approve=not light):
         out(line)
+    if light:
+        out(APPROVED_BY_TIER)
+        return _then_go(repo, path, slug, record_light_approval(path, slug), defs, APPROVED_BY_TIER)
     return _then_go(repo, path, slug, sha, defs) if then_go else 0
 
 

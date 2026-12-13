@@ -138,8 +138,8 @@ def test_the_release_candidate_needs_a_pass_for_every_requirement_whatever_the_c
 
 
 def test_the_pr_body_names_the_cadence() -> None:
-    assert "Test cadence: lean" in publish.pr_body("x", [], cadence="lean")
-    assert "Test cadence" not in publish.pr_body("x", [])
+    assert "Test cadence: lean" in publish.pr_body("x", cadence="lean")
+    assert "Test cadence" not in publish.pr_body("x")
 
 
 def test_the_walk_plan_is_full_for_the_existing_flow_tests() -> None:

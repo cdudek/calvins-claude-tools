@@ -109,86 +109,31 @@ def test_the_manifest_caps_depth_and_size_and_says_what_it_dropped(tmp_path: Pat
     assert notes == ["standards manifest capped at 80 files: 21 dropped"]
 
 
-def typed(
-    tmp: Path, out: dict[str, Any], rules: list[dict[str, str]] | None = None
-) -> dict[str, Any]:
+def typed(tmp: Path, out: dict[str, Any]) -> dict[str, Any]:
     shell = FakeShell({"git rev-parse": (0, SHA)})
-    extra = {} if rules is None else {"rules": rules}
     ran = [("node check-docs.js", "red"), ("pnpm test", "red")]  # what the reviewer ran itself
     with mock.patch.object(review, "transcript", lambda d, k: ran):
-        return review.standards_eval(doc(out, **extra), Kit(FakeChange(), tmp, shell))
+        return review.standards_eval(doc(out), Kit(FakeChange(), tmp, shell))
 
 
-R1 = {"source": "docs/stack.md#edge", "rule": "Parse input with zod at the edge."}
-R2 = {"source": "AGENTS.md", "rule": "Name the package manager."}
-
-
-def verdict(r: dict[str, str], v: str, evidence: str = "why") -> dict[str, str]:
-    return {**r, "verdict": v, "evidence": evidence}
-
-
-def test_every_assigned_rule_needs_a_verdict_or_the_review_is_asked_again(tmp_path: Path) -> None:
-    out = {"findings": [], "report": "r", "rules": [verdict(R1, "met", "src/a.ts:3")]}
-    assert typed(tmp_path, out, [R1])["outcome"] == "clean"
-    res = typed(tmp_path, out, [R1, R2])  # R2 has no verdict
-    assert res["retry"] is True and "Name the package manager" in res["log"]
-    assert res["items"] == [
-        {"reason": "the standards review gave no verdict for AGENTS.md: Name the package manager."}
-    ]
-    spaced = {**R1, "rule": "Parse input  with zod\nat the edge."}  # whitespace-normalised
-    assert typed(tmp_path, {**out, "rules": [verdict(spaced, "met")]}, [R1])["outcome"] == "clean"
-    wrong_source = verdict({**R1, "source": "docs/other.md"}, "met")
-    assert typed(tmp_path, {**out, "rules": [wrong_source]}, [R1])["retry"] is True
-    assert typed(tmp_path, {**out, "rules": []}, [])["outcome"] == "clean"  # nothing assigned
-
-
-def test_a_broken_verdict_becomes_a_blocking_finding_on_the_evidence_file(tmp_path: Path) -> None:
-    out = {
-        "findings": [],
-        "report": "r",
-        "rules": [verdict(R1, "broken", "src/api/x.ts:14 reads raw")],
-    }
-    res = typed(tmp_path, out, [R1])
-    assert res["outcome"] == "findings" and "blocker src/api/x.ts:14" in res["log"]
-    assert "Parse input with zod at the edge." in res["log"]
-    # the model's own findings stay blocking too, and a met verdict adds nothing
-    met = {**out, "rules": [verdict(R1, "met"), verdict(R2, "not-applicable", "no agent file")]}
-    assert typed(tmp_path, met, [R1, R2])["outcome"] == "clean"
-
-
-def test_a_broken_verdict_without_a_path_falls_back_to_the_rules_own_document(
+def test_a_review_without_findings_is_clean_and_one_that_is_no_review_asks_again(
     tmp_path: Path,
 ) -> None:
-    out = {
-        "findings": [],
-        "report": "r",
-        "rules": [verdict(R2, "broken", "the agent files say npm")],
-    }
-    assert typed(tmp_path, out, [R2])["outcome"] == "architecture"  # AGENTS.md: architecture fix
-    out = {"findings": [], "report": "r", "rules": [verdict(R2, "broken", "AGENTS.md:7 names npm")]}
-    assert typed(tmp_path, out, [R2])["outcome"] == "architecture"
-    code = {"findings": [], "report": "r", "rules": [verdict(R1, "broken", "src/a.ts:1")]}
-    assert typed(tmp_path, code, [R1])["outcome"] == "findings"  # code: back to the builder
-    both = {
-        **code,
-        "rules": [{**verdict(R1, "broken", "src/a.ts:1")}, verdict(R2, "broken", "AGENTS.md:7")],
-    }
-    assert typed(tmp_path, both, [R1, R2])["outcome"] == "findings"
-    files = {**verdict(R2, "broken", "src/a.ts:1"), "files": ["AGENTS.md", "CLAUDE.md"]}
-    assert typed(tmp_path, {**code, "rules": [files]}, [R2])["outcome"] == "findings"  # code file
+    assert typed(tmp_path, {"findings": [], "report": "r"})["outcome"] == "clean"
+    res = typed(tmp_path, {"report": "r"})
+    assert res["retry"] is True and "not a review" in res["log"]
 
 
-def test_the_review_is_handed_the_rules_of_the_tasks_in_the_diff_only(tmp_path: Path) -> None:
-    ms = [{"id": "M1", "tasks": [
-        {"id": "T1", "rules": [R1, R2]},
-        {"id": "T2", "rules": [R1]},  # the same rule once
-        {"id": "T3", "rules": "none: generated"},
-        {"id": "T4", "rules": [{"source": "docs/x.md", "rule": "dropped task's rule"}]},
-        {"id": "T5"},
-    ]}]  # fmt: skip
-    leg = FakeChange(recs=[{"t": "dropped", "M": "M1", "T": "T4"}])
-    prep = review.standards_prepare(doc(None, milestones=ms), Kit(leg, tmp_path, FakeShell({})))
-    assert prep["output"]["inputs"]["rules"] == [R1, R2]
+def test_the_review_is_handed_the_standards_documents_and_no_assigned_rules(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "AGENTS.md").write_text("# rules\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "CLAUDE.md").write_text("# rules\n")
+    shell = FakeShell({"git diff": (0, "src/a.ts\n")})
+    d = doc(None, change={"slug": "x", "approved": SHA})
+    got = review.standards_prepare(d, Kit(FakeChange(), tmp_path, shell))["output"]["inputs"]
+    assert got["standards"] == ["AGENTS.md", "src/CLAUDE.md"] and "rules" not in got
 
 
 def test_findings_in_agent_or_architecture_files_route_to_the_architecture_fix(
@@ -206,15 +151,15 @@ def test_findings_in_agent_or_architecture_files_route_to_the_architecture_fix(
         "message": "m",
         "repro": {"command": "pnpm test", "observed": "red"},
     }
-    both = {"findings": [doc_f], "report": "r", "rules": []}
-    assert typed(tmp_path, both, [])["outcome"] == "architecture"
-    assert typed(tmp_path, {**both, "findings": [doc_f, code_f]}, [])["outcome"] == "findings"
+    both = {"findings": [doc_f], "report": "r"}
+    assert typed(tmp_path, both)["outcome"] == "architecture"
+    assert typed(tmp_path, {**both, "findings": [doc_f, code_f]})["outcome"] == "findings"
     moved = {**doc_f, "file": "src/a.ts", "files": ["CLAUDE.md"]}  # the fix also touches code
-    assert typed(tmp_path, {**both, "findings": [moved]}, [])["outcome"] == "findings"
+    assert typed(tmp_path, {**both, "findings": [moved]})["outcome"] == "findings"
     minor = {**doc_f, "severity": "minor"}
-    assert typed(tmp_path, {**both, "findings": [minor]}, [])["outcome"] == "clean"
+    assert typed(tmp_path, {**both, "findings": [minor]})["outcome"] == "clean"
     advice = {k: v for k, v in doc_f.items() if k != "repro"}  # no repro: an open item, no fix
-    assert typed(tmp_path, {**both, "findings": [advice]}, [])["outcome"] == "clean"
+    assert typed(tmp_path, {**both, "findings": [advice]})["outcome"] == "clean"
 
 
 def test_standards_review_asks_twice_and_the_architecture_fix_gets_its_findings() -> None:
@@ -222,10 +167,11 @@ def test_standards_review_asks_twice_and_the_architecture_fix_gets_its_findings(
     assert sd.max_iterations == 2 and "architecture" in sd.outcomes
     props = (sd.output or {})["properties"]
     assert "read" not in props and "files" in props["findings"]["items"]["properties"]
-    verdicts = props["rules"]["items"]
-    assert verdicts["required"] == ["source", "rule", "verdict", "evidence"]
-    assert verdicts["properties"]["verdict"]["enum"] == ["met", "broken", "not-applicable"]
-    assert "rules" in (sd.output or {})["required"] and sd.prepare
+    assert (
+        "rules" not in props
+        and (sd.output or {})["required"] == ["findings", "report"]
+        and sd.prepare
+    )
     flow = load_merged(SHIPPED / "flows" / "release.yaml")[0]
     step = next(s for s in flow.steps if s.id == "standards")
     assert step.next["architecture"] == "gate"  # a member of `reviews`: the group routes

@@ -1,7 +1,7 @@
 """The light path (owner 2026-12-13): a normal change runs ONE builder session and ONE final check
 on its critical path. Tier by kind, no UX visit below high, a final check that takes only the
 holdouts and the requirements the builders did not prove, the builder proving in the running app,
-one builder session for every milestone, and the rules assigned at plan time."""
+one builder session for every milestone, and no rules agent."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from factory_engine import cli_go, config, ledger, risk
+from factory_engine import config, ledger, risk
 from factory_engine.agents.scripts import parse_stdout
 from factory_engine.config import DEFAULT_RISK, TIERS
 from factory_engine.context import RunContext
@@ -23,8 +23,7 @@ from factory_engine.loader import SHIPPED, load_merged, load_stepdefs
 from factory_engine.ports import Ports, Result, StepCall
 from factory_engine.record import RunRecord
 from factory_engine.schema import SchemaError
-from factory_engine.stepkit import native, receipts, rules, verify
-from factory_engine.stepkit import plan as plan_step
+from factory_engine.stepkit import native, receipts, standards, verify
 from factory_engine.stepkit.fake import FakeChange, FakeShell, FakeTasks
 from factory_engine.stepkit.kit import RealShell
 from factory_engine.stepkit.native import NativeEnv, NativeRouter
@@ -338,70 +337,58 @@ def test_a_held_task_holds_the_whole_session(tmp_path: Path) -> None:
     assert w.t.session_tasks() == []  # T2 needs T1: it is not built around the hold
 
 
-# ---- 5: rules at plan time ----
-
-
-def test_the_plan_flow_runs_the_rules_step() -> None:
-    plan_flow = load_merged(SHIPPED / "flows" / "plan.yaml")[0]
-    assert [s.id for s in plan_flow.steps] == ["plan", "rules"]
-    assert plan_flow.by_id()["rules"].agent == "rules-planner"
-    assert plan_flow.by_id()["rules"].with_["write"] is True
-    assert not hasattr(plan_step, "rules_errs")  # the planner may leave rules to this step
-
+# ---- 5: no rules agent: lint plus a path map computed by code ----
 
 repo, home, issue = test_plan.repo, test_plan.home, test_plan.issue  # the plan tests' fixtures
 defs = test_plan.defs
 
 
-CONFLICT = {
-    "task": "M1/T1", "source": "AGENTS.md", "rule": "Document every endpoint in docs/api.md.",
-    "plan": "keep the filters", "why": "the rule needs the docs file", "files": ["docs/api.md"],
-}  # fmt: skip
+def test_neither_flow_runs_a_rules_step_or_a_rules_agent() -> None:
+    plan_flow = load_merged(SHIPPED / "flows" / "plan.yaml")[0]
+    assert [s.id for s in plan_flow.steps] == ["plan"]
+    assert "rules" not in load_stepdefs(SHIPPED / "steps")
+    assert "rules-planner" not in config.DEFAULT_ROLES
+    change = load_merged(SHIPPED / "flows" / "change.yaml")[0]
+    assert [s.id for s in change.steps] == ["preflight", "milestones", "release"]
 
 
-def test_a_plan_step_output_carries_rules_and_go_runs_no_rules_agent(
+def test_a_plan_that_still_carries_rule_fields_loads_and_a_bad_one_is_ignored(
     repo: Path, home: Path, issue: str, defs: Any
 ) -> None:
-    (repo / "AGENTS.md").write_text((repo / "AGENTS.md").read_text() + f"- {CONFLICT['rule']}\n")
-    test_plan.git(repo, "commit", "-qam", "a second rule")
-    norules = test_plan.with_plan(
-        test_plan.good(), lambda b: b["milestones"][0]["tasks"][0].pop("rules")
-    )
-    given = [{"source": "AGENTS.md", "rule": test_plan.RULE}]
-    answer = {"tasks": [{"task": "M1/T1", "rules": given}], "conflicts": [CONFLICT]}
-    agent = test_plan.FakeAgent(norules, answer)
-    code, lines = test_plan.plan(repo, issue, defs, agent)
-    assert code == 0, lines
-    assert [c.role for c in agent.calls] == ["planner", "rules-planner"]
-    assert any("plan contradicts repo rule" in ln for ln in lines)  # the approver sees it
-    sha = test_plan.git(repo, "rev-parse", f"plan/{test_plan.SLUG}")
-    assert test_plan.git(repo, "log", "-1", "--format=%s", sha) == (
-        f"plan({test_plan.SLUG}): rules assigned"
-    )
-    text = test_plan.git(repo, "show", f"{sha}:changes/{test_plan.SLUG}/plan.md")
-    assert test_plan.RULE in text  # the approved plan carries the rules
-    plan_path = f"changes/{test_plan.SLUG}/plan.md"
-    change = {"slug": test_plan.SLUG, "approved": sha, "planPath": plan_path}
-    plan = cli_go.engine_plan(cli_go.read_block(text), change)
-    at_go = rules.prepare(
-        {"inputs": {"change": change, "milestones": plan["milestones"],
-                    "conflicts": plan["ruleConflicts"]}},
-        kit(FakeChange(), RealShell(), repo),
-    )  # fmt: skip
-    assert at_go["skip"] is True and at_go["outcome"] == "skipped"  # GO: no rules agent visit
-    # the conflict found at plan time still reaches the release plan, with its granted file
-    seen: dict[str, Any] = {}
+    old = test_plan.with_plan(test_plan.good(), lambda b: b["milestones"][0]["tasks"][0].update(
+        rules=[{"source": "no/such/file.md", "rule": "a rule nobody wrote"}]))  # fmt: skip
+    code, lines = test_plan.plan(repo, issue, defs, test_plan.FakeAgent(old))
+    assert code != 1, lines  # the rule fields are not checked: the plan is committed
 
-    def sub(flow: str, p: dict[str, Any], key: str, wt: Path | None) -> RunRecord:
-        seen[flow] = p
-        return RunRecord(run_id=key, flow=flow, status="done")
 
-    e = env(FakeAgent(), FakeTasks(), repo, plan=plan, subflow=sub, shell=FakeShell())
-    native.run_flow(call("run_flow", flow="release", rules=at_go["output"]), e)
-    got = seen["release"]
-    assert got["ruleConflicts"][0]["grantedTo"] == "M1/T1"
-    assert got["ruleConflicts"][0]["files"] == ["docs/api.md"]
-    assert "docs/api.md" in got["milestones"][0]["tasks"][0]["files"]
+def test_the_agent_files_of_a_task_are_found_by_code_from_its_folder_up_to_the_root(
+    tmp_path: Path,
+) -> None:
+    for rel in ("AGENTS.md", "CLAUDE.md", "src/api/AGENTS.md", "src/CLAUDE.md", "web/AGENTS.md"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("x\n")
+    got = standards.agent_files
+    assert got(tmp_path, ["src/api/routes.py"]) == [
+        "src/api/AGENTS.md", "src/CLAUDE.md", "AGENTS.md", "CLAUDE.md"]  # fmt: skip
+    assert got(tmp_path, ["web/app.ts", "src/new/file.py"]) == [
+        "web/AGENTS.md", "AGENTS.md", "CLAUDE.md", "src/CLAUDE.md"]  # fmt: skip
+    assert got(tmp_path, ["src/api/"]) == ["src/api/AGENTS.md", "src/CLAUDE.md", "AGENTS.md",
+                                           "CLAUDE.md"]  # fmt: skip
+    assert got(tmp_path, ["src/api/*.py"])[0] == "src/api/AGENTS.md"
+    assert got(tmp_path / "empty", ["a.py"]) == []
+
+
+def test_the_builder_brief_lists_the_agent_files_per_task(tmp_path: Path) -> None:
+    tasks = FakeTasks({"runnable": Out(True, "T1"), "finish": Out(True, "ok", "accepted")},
+                      root=tmp_path / "wt")  # fmt: skip
+    for rel in ("AGENTS.md", "src/CLAUDE.md"):
+        (tasks.start("T1").path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tasks.start("T1").path / rel).write_text("x\n")
+    agent = FakeAgent()
+    m = {"id": "M1", "tasks": [{"id": "T1", "files": ["src/a.py"]}]}
+    native.build_tasks(call("x", milestone=m), env(agent, tasks, tmp_path))
+    brief = agent.calls[0].inputs
+    assert brief["agentFiles"] == {"T1": ["src/CLAUDE.md", "AGENTS.md"]} and "rules" not in brief
 
 
 # ---- the walk: a two-milestone normal change, agent visits on the critical path ----
@@ -413,7 +400,7 @@ USES = {
     for f in ("change", "milestone", "release")
     for s in load_merged(SHIPPED / "flows" / f"{f}.yaml")[0].steps
 }
-REAL = {"verify": verify, "final-verify": verify, "rules": rules}  # prepare and eval run for real
+REAL = {"verify": verify, "final-verify": verify}  # prepare and eval run for real
 
 
 class Walk(ScriptedPorts):
@@ -505,10 +492,9 @@ def test_a_two_milestone_normal_change_visits_a_builder_then_the_final_check(
 ) -> None:
     rec, visits = walk_change(tmp_path, "d1")
     assert rec.status == "done", rec.reason
-    # one builder session for both milestones; then final verify with its holdouts, beside the
-    # architecture check, the only review the light path keeps; no rules, ux, harden or standards
-    assert visits[0] == "builder" and len(visits) == 3, visits
-    assert set(visits[1:]) == {"final-verify", "architecture-check"}  # one group: any order
+    # one builder session for both milestones; then final verify with its holdouts. The
+    # architecture check is code, not a visit; no rules, ux, harden or standards agent either
+    assert visits == ["builder", "final-verify"], visits
 
 
 def test_with_no_holdouts_and_every_requirement_proved_there_is_no_final_agent(
@@ -516,7 +502,7 @@ def test_with_no_holdouts_and_every_requirement_proved_there_is_no_final_agent(
 ) -> None:
     rec, visits = walk_change(tmp_path, None)
     assert rec.status == "done", rec.reason
-    assert visits == ["builder", "architecture-check"], visits
+    assert visits == ["builder"], visits
 
 
 # ---- review fixes ----

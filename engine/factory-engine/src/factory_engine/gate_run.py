@@ -348,6 +348,7 @@ class Gate:
     cwd: Path  # the candidate checkout
     top: Path  # its toplevel
     root: Path  # the main checkout (holds .worktrees/ and .factory/state/)
+    docs_only: bool = False  # ci-paths.json selects no job for the candidate: the suites do not run
 
     @classmethod
     def from_doc(cls, doc: dict[str, Any], kit: Kit) -> Gate:
@@ -364,6 +365,7 @@ class Gate:
         return cls(
             kit, str(change.get("slug") or ""), plan_path, approved, plan, milestone_of(doc),
             kit.cwd, top, Path(common).parent if common else top,
+            bool(((doc.get("inputs") or {}).get("ci") or {}).get("docsOnly")),
         )  # fmt: skip
 
     @property
@@ -702,7 +704,7 @@ def evaluate(g: Gate) -> GateResult:
     if not ok:
         res.fail("ruletest", why)
     code = g.code(g.top)
-    for suite in (g.plan.get("tests") or {}).get("suites", []):
+    for suite in [] if g.docs_only else (g.plan.get("tests") or {}).get("suites", []):
         name, cmd = str(suite["name"]), str(suite["cmd"])
         verdict, note, tail = check_one(g, name, cmd, target)
         if verdict == "env" and retry_setup(g, name, note, code, target):

@@ -71,7 +71,7 @@ def test_the_release_pr_body_lists_the_open_items_for_the_owner() -> None:
     publish.release_pr_run(release_doc(openItems=[item]), kit(leg, sh))
     create = next(c for c in sh.calls if c[:3] == ["gh", "pr", "create"])
     assert f"## Open items for the owner\n- {item}" in create[create.index("--body") + 1]
-    assert "Open items" not in publish.pr_body("x", [], items=[])
+    assert "Open items" not in publish.pr_body("x", items=[])
 
 
 def test_a_skipped_security_re_review_stands_on_the_last_verdict_and_never_on_none(

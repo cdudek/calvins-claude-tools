@@ -1,5 +1,8 @@
 # Candidate against base: a detached job with a checkpoint and a pending poll (A1-10).
-inputs: { milestone: { required: true }, change: { required: true } }
+inputs:
+  milestone: { required: true }
+  change: { required: true }
+  ci: { required: false }  # the release: what ci-paths.json selects for the candidate; no job (docsOnly) skips the suites and the final check, a tier of ship or show arms auto-merge
 outcomes: [passed, failed, pending, environment]
 mandatory: true
 run: { script: run.py }

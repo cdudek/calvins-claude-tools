@@ -37,4 +37,4 @@ The engine reads the `json factory` block of `plan.md`; every key is in `skills/
 
 ## Agents
 
-`architect` reviews a design note before the plan is written. The engine has its own agents for build, verify, review and scoring, with their prompts under `engine/factory-engine/src/factory_engine/steps/`.
+The engine has its own agents for build, verify, review and scoring, with their prompts under `engine/factory-engine/src/factory_engine/steps/`.

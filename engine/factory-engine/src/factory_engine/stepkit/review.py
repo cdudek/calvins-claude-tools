@@ -11,7 +11,6 @@ import copy
 import json
 import re
 import shutil
-from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +18,7 @@ from factory_engine import ledger
 from factory_engine.agents.parse import tool_runs
 from factory_engine.config import score_enabled
 from factory_engine.profiles import is_architecture_path
-from factory_engine.stepkit import rules
+from factory_engine.stepkit import standards
 from factory_engine.stepkit.app import ux_key, ux_split
 from factory_engine.stepkit.findings import (
     NOT_A_REVIEW,
@@ -31,7 +30,6 @@ from factory_engine.stepkit.findings import (
     prove,
 )
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, write_evidence
-from factory_engine.stepkit.receipts import outcome as task_outcome
 from factory_engine.stepkit.verify import final_path, head_rev
 
 # the ids of references/scorers.md
@@ -265,76 +263,21 @@ def hardener_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
 # ---- standards-review ----
 
-PATH_AT = re.compile(r"^([^\s:]+)(?::(\d+))?")
-
-
-def _under(path: str, owned: str) -> bool:
-    """`path` is the owned file, lies under the owned folder, or matches the owned glob."""
-    return path == owned or path.startswith(owned.rstrip("/") + "/") or fnmatchcase(path, owned)
-
 
 def standards_prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
-    """The rules the plan assigned to every task in the diff (a dropped task is not in it). A
-    later visit re-checks the last report's blocking findings and the rules the fix range may
-    have touched, and reviews only that range; the verdicts on the other rules carry."""
+    """The repo's own standards documents, found by code (the agent files of the changed folders
+    and what they link). A later visit re-checks the last report's blocking findings and reviews
+    only the fix range."""
     ins = inputs(doc)
-    recs = kit.change.records()
-    dropped = {
-        f"{m['id']}/{t['id']}"
-        for m in ins.get("milestones") or []
-        for t in m.get("tasks") or []
-        if task_outcome(recs, m["id"], t["id"]) == "dropped"
-    }
-    assigned = rules.flat_rules(ins.get("milestones"), dropped)
+    got: dict[str, Any] = {"standards": standards.for_run(ins, kit), "previous": None}
     prev = ins.get("previous")
     out = prev if isinstance(prev, dict) else {}
-    verdicts = [v for v in out.get("rules") or [] if isinstance(v, dict)]
     earlier = [f for f in findings_of(out) or [] if blocks(f)]
-    earlier += [_broken(v) for v in verdicts if v.get("verdict") == "broken"]
     hit = REVIEWED.search(str(out.get("report") or ""))
     span = fix_range(hit.group(1), kit) if hit and earlier else None
-    if not span:
-        return {"output": {"inputs": {"rules": assigned, "previous": None}},
-                "log": f"{len(assigned)} assigned rules"}  # fmt: skip
-    # a verdict carries only when the fix touched no file of any task assigned that rule; a rule
-    # no task owns is judged again
-    owned: dict[tuple[str, str], list[str]] = {}
-    for at, t in rules.tasks_of(ins.get("milestones")):
-        if at in dropped:
-            continue
-        for r in t.get("rules") or []:
-            if isinstance(r, dict):
-                owned.setdefault(rules.key(r), []).extend(t.get("files") or [])
-    carried = [
-        {**v, "evidence": f"carried from the previous review: {v.get('evidence', '')}"}
-        for v in verdicts
-        if v.get("verdict") in ("met", "not-applicable")
-        and rules.key(v) in owned
-        and not any(_under(p, g) for p in span["changed"] for g in owned[rules.key(v)])
-    ]
-    kept = {rules.key(v) for v in carried}
-    todo = [r for r in assigned if rules.key(r) not in kept]
-    got = {"rules": todo, "previous": None, "carried": carried,
-           "recheck": {"findings": earlier, "range": span["range"]}}  # fmt: skip
-    why = f"{len(todo)} assigned rules, {len(carried)} carried, {span['range']}"
-    return {"output": {"inputs": got}, "log": why}
-
-
-def _broken(v: dict[str, Any]) -> dict[str, Any]:
-    """A `broken` verdict as a blocking finding, on the file its evidence names (else the rule's
-    own document)."""
-    ev = str(v.get("evidence") or "")
-    hit = PATH_AT.match(ev)
-    path = hit.group(1) if hit and ("/" in hit.group(1) or "." in hit.group(1)) else ""
-    source = str(v.get("source", ""))
-    file = path or source.split("#", 1)[0]
-    f: dict[str, Any] = {"severity": "blocker", "file": file, "rule": source,
-                         "message": f"broken rule: {v.get('rule')} ({ev})"}  # fmt: skip
-    if path and hit and hit.group(2):
-        f["line"] = int(hit.group(2))
-    if more := [p for p in v.get("files") or [] if isinstance(p, str) and p]:
-        f["files"] = more
-    return f
+    if span:
+        got["recheck"] = {"findings": earlier, "range": span["range"]}
+    return {"output": {"inputs": got}, "log": f"{len(got['standards'])} standards files"}
 
 
 def standards_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
@@ -344,30 +287,16 @@ def standards_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     _write(
         kit,
         final_path(_slug(doc), m["id"], str(code), "standards"),
-        str(out.get("report") or "(no report text)")
-        + "\n"
-        + "".join(
-            f"carried | {v['source']} | {v['rule']} | {v['evidence']}\n"
-            for v in inputs(doc).get("carried") or []
-        ),
+        str(out.get("report") or "(no report text)") + "\n",
     )
     fs = findings_of(out)
     if fs is None:  # a review that did not happen is never a clean one: ask again
         return {"outcome": "findings", "retry": True, "log": f"standards: {NOT_A_REVIEW}"}
-    verdicts = [v for v in out.get("rules") or [] if isinstance(v, dict)]
-    carried = inputs(doc).get("carried") or []  # the verdicts a later visit did not redo
-    said = {rules.key(v) for v in [*verdicts, *carried]}
-    absent = [r for r in inputs(doc).get("rules") or [] if rules.key(r) not in said]
-    # code turns a `broken` verdict into a blocking finding (a documented repo rule); a finding
-    # blocks only when the reviewer ran its `repro` itself, the rest is advice
+    # a finding blocks only when the reviewer ran its `repro` itself, the rest is advice
     out = copy.deepcopy(out)
     fs = findings_of(out) or []
     mark(doc, kit, fs)
-    blocking = [f for f in fs if blocks(f)] + [
-        _broken(v)
-        for v in out.get("rules") or []
-        if isinstance(v, dict) and v.get("verdict") == "broken"
-    ]
+    blocking = [f for f in fs if blocks(f)]
     advisory = [{**i, "reason": f"standards: {i['reason']}"} for i in advice(fs)]
     # every blocking finding sits in an agent or architecture file: the architecture fix may edit
     # those; a mixed or code finding goes to the builder
@@ -375,15 +304,6 @@ def standards_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         is_architecture_path(p) for f in blocking for p in finding_files(f)
     ) else "findings"  # fmt: skip
     log = "\n".join(format_finding(f) for f in blocking)
-    if absent:
-        # A rule without a verdict was not checked: ask again. On the last iteration the executor
-        # keeps the retry's log and items instead, so the blocking findings stay and the rules
-        # nobody judged are one open item; the review is never discarded.
-        names = "; ".join(f"{r['source']}: {r['rule'][:60]}" for r in absent)
-        miss = f"standards: no verdict for {len(absent)} assigned rules: {names}"
-        item = {"reason": f"the standards review gave no verdict for {names}"}
-        return {"outcome": where, "retry": True, "log": "\n".join(x for x in (log, miss) if x),
-                "items": [item, *advisory], "output": out}  # fmt: skip
     reply: dict[str, Any] = {"outcome": where, "log": log} if blocking else {"outcome": "clean"}
     return {**reply, "items": advisory, "output": out} if advisory else {**reply, "output": out}
 

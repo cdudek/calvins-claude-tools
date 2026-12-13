@@ -6,8 +6,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from factory_engine import risk
-from factory_engine.config import load_risk
+from factory_engine import ci_paths, risk
+from factory_engine.config import TIERS, load_risk
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
 from factory_engine.stepkit.simple import status_eval
 
@@ -24,6 +24,15 @@ def base_ref(kit: Kit, ins: dict[str, Any]) -> str | None:
         if kit.shell.run(["git", "rev-parse", "--verify", "--quiet", ref], kit.cwd)[0] == 0:
             return ref
     return None
+
+
+def pr_base(kit: Kit, ins: dict[str, Any]) -> str:
+    """The ref the release PR merges into (origin's tip first), "" when git has neither."""
+    base = str(dict(ins.get("shipping") or {}).get("base") or "main")
+    for ref in (f"origin/{base}", base):
+        if kit.shell.run(["git", "rev-parse", "--verify", "--quiet", ref], kit.cwd)[0] == 0:
+            return ref
+    return ""
 
 
 def measure(kit: Kit, ins: dict[str, Any]) -> tuple[int, int, list[str], str]:
@@ -45,6 +54,42 @@ def measure(kit: Kit, ins: dict[str, Any]) -> tuple[int, int, list[str], str]:
     return lines, len(paths), paths, ""
 
 
+def scope_check(
+    paths: list[str], planned: str, protected: tuple[str, ...], rules: dict[str, Any]
+) -> dict[str, Any] | None:
+    """The release's own tier from the changed paths alone (size and history never leave the
+    light path), against the tier the plan was approved at. None while it stays within it."""
+    rank = TIERS.index
+    over = []
+    for path in paths:
+        sig = risk.Signals(paths=(path,), protected=protected)
+        if rank(risk.classify(sig, rules)[0]) > rank(planned):
+            over.append(f"{path} ({', '.join(risk.categories(path, rules, protected))})")
+    if not over:
+        return None
+    actual = risk.classify(risk.Signals(paths=tuple(paths), protected=protected), rules)[0]
+    note = (
+        f"The diff leaves the approved scope: {'; '.join(over[:8])} make this a {actual}-tier "
+        f"change, but the plan was approved as {planned}. Approve a plan for the {actual} tier "
+        "(run `factory plan` again), or take those files out of the change."
+    )
+    return {"planned": planned, "actual": actual, "paths": over, "note": note}
+
+
+def scope_problem(kit: Kit, ins: dict[str, Any]) -> str:
+    """The release's last word before the PR: the owner question when the final candidate's own
+    tier (from its changed paths) is above the tier the plan was approved at, else "". Runs on the
+    final candidate, so a fix round that added a sensitive path is seen."""
+    planned = ins.get("plannedTier")
+    if planned not in TIERS:
+        return ""
+    _, _, paths, unmeasured = measure(kit, ins)
+    protected = tuple(g for g in ins.get("protected") or [] if isinstance(g, str))
+    repo = Path(getattr(kit.change, "repo", kit.cwd))
+    over = None if unmeasured else scope_check(paths, planned, protected, load_risk(repo))
+    return str(over["note"]) if over else ""
+
+
 def risk_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ins, m = inputs(doc), milestone_of(doc)
     repo = Path(getattr(kit.change, "repo", kit.cwd))
@@ -57,7 +102,11 @@ def risk_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         history=risk.history_count(kit.change.records(), paths), unmeasured=unmeasured,
         others={k: t for k, t in tiers.items() if t in ("normal", "high")},
     )  # fmt: skip
-    out = risk.decide(sig, load_risk(repo))
+    rules = load_risk(repo)
+    out = risk.decide(sig, rules)
+    if ins.get("ci") and (base := pr_base(kit, ins)):  # the release: what CI will select
+        if found := ci_paths.for_candidate(kit.shell, kit.cwd, base):  # None: no rules file
+            out["ci"] = found
     return result(output=out, log=f"tier {out['tier']}: " + "; ".join(out["why"]))
 
 

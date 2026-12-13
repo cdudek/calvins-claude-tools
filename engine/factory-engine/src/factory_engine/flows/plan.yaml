@@ -1,8 +1,6 @@
 # An issue to a committed change folder, no human in the loop until the approval at the end.
 # `factory plan` runs it: `ready` means the folder passed the plan checks, `questions` parks the
-# run with what the agent may not decide. The `rules` step then assigns every task the rules it
-# lacks and writes them into plan.md, so the approved plan carries them and GO runs no rules
-# agent (it is skipped there, with no visit, when every code task has rules).
+# run with what the agent may not decide.
 version: 1
 entry: plan
 steps:
@@ -14,12 +12,4 @@ steps:
       slug: plan.slug
       base: plan.base   # set by code from the branch `factory plan` runs on, never by the agent
       commands: ["git diff *", "git log *", "git show *", "git rev-parse *", "git grep *", "git ls-files *"]
-    next: { ready: rules, questions: park, refused: blocked, invalid: blocked }
-  - id: rules
-    uses: rules
-    agent: rules-planner
-    with:
-      change: steps.plan.output.change
-      milestones: steps.plan.output.milestones
-      write: true
-    next: { ready: done, skipped: done, refused: blocked }
+    next: { ready: done, questions: park, refused: blocked, invalid: blocked }

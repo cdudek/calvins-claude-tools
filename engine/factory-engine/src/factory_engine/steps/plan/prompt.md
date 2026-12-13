@@ -67,8 +67,7 @@ One behaviour per requirement, one EARS sentence each (`The system shall`, `When
  "milestones": [
    {"id": "M1", "layer": "backend", "covers": ["req-<n>"],
     "tasks": [{"id": "T1", "module": "mod-<id>", "covers": ["req-<n>"], "files": ["<path>"],
-               "check": "<a command that fails before the change and passes after>", "needs": [],
-               "rules": [{"source": "<repo path>#<anchor>", "rule": "<the rule, copied word for word>"}]}]}]}
+               "check": "<a command that fails before the change and passes after>", "needs": []}]}]}
 ```
 - Layers in order: `components`, `layouts`, `backend`, `screens`, `rest`. Milestone ids `M<n>`, task ids `T<n>`. `needs` lists tasks of earlier milestones only.
 - Every milestone has tasks. Task `files` are the real paths it owns (new files too), disjoint within a milestone. A milestone's `covers` is the union of its tasks' `covers`; `requirements` equals the delta's ids; every requirement is covered.
@@ -76,8 +75,6 @@ One behaviour per requirement, one EARS sentence each (`The system shall`, `When
 - **`setup` is required**: the install or bootstrap command the repo documents (agent files, README, the CI workflow, earlier approved plans under `changes/`), so every check runs with dependencies installed. A repo that needs none gets `"setup": "none: <the reason>"`. Never invent one.
 - **`start` and `health`** let code run the app for the verifiers on its own free port. `start` is the repo's documented dev or start command with `$PORT` where the port goes (`pnpm dev --port $PORT`, `PORT=$PORT bin/rails s`); `health` is a URL with `$PORT` that answers once the app is usable (`http://127.0.0.1:$PORT/`). Take both from the repo's docs, scripts or CI, never invent them. A repo with no runnable app (a CLI, a library) writes `"start": "none: <the reason>"` and no `health`.
 - `check` is a real command from the repo's own docs, never an invented one, never one that ends in `|| true`.
-- **A task may carry `rules`**; when you leave them out, the next step assigns them and code writes them into the plan. If you write them: the documented rules of the `standards` documents that apply to its files. Quote each rule in its own words, copied exactly (one sentence or one list item), with `source` the repo path and `#anchor` of the nearest heading. Leave out a rule a linter or the checks already enforce. A task no rule applies to gets the string `"none: <the reason, in one sentence>"`. Code checks that every source exists and that every quote is in it.
-- A rule that contradicts the issue is not dropped: say so in `assumptions` and keep to the issue.
 
 ## The scenarios
 These are the hidden end-to-end tests the finished change is judged on. The builder never sees them, so write each as a user story with steps and an observable end state, and no hint about how it is built. Every requirement needs at least one; a bug or small feature needs one in all. Each is `{"milestone": "M<n>", "covers": ["req-<n>"], "text": "<the story>"}`: `milestone` is the first milestone that can run it, `covers` the requirements it proves. Where the change shows data to a role, cover every place that role can see it, and the rejection as well as the success.

@@ -26,8 +26,7 @@ VALID: dict[str, dict[str, Any]] = {
     },  # fmt: skip
     "ux-verifier": {"checks": []},
     "hardener": {"ran": True},
-    "standards-review": {"findings": [], "rules": [], "report": "r"},
-    "rules": {"tasks": []},
+    "standards-review": {"findings": [], "report": "r"},
     "architecture-check": {"stale": [], "missing": [], "report": "r"},
     "run-scorer": {"scores": []},
 }
@@ -323,7 +322,7 @@ MAJOR_STD = {
     "reproCommand": "pnpm lint a.ts",
     "reproduced": True,
 }
-STD_FOUND = {"outcome": "findings", "output": {"findings": [MAJOR_STD], "rules": [], "report": "r"}}
+STD_FOUND = {"outcome": "findings", "output": {"findings": [MAJOR_STD], "report": "r"}}
 FIX_ALL = [
     "fix-all",
     "fix-architecture(skipped)",
@@ -405,7 +404,7 @@ def test_a_standards_finding_that_the_round_left_stays_an_open_item_and_the_run_
 ):  # (c)
     minor = {"severity": "minor", "file": "a.ts", "message": "naming"}
     found = {"outcome": "findings",
-             "output": {"findings": [MAJOR_STD, minor], "rules": [], "report": "r"}}  # fmt: skip
+             "output": {"findings": [MAJOR_STD, minor], "report": "r"}}  # fmt: skip
     out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
            "final-verify": ["passed"] * 2, "standards": [found, found],
            "architecture-check": ["current"] * 2, "fix-all": ["done"]}  # fmt: skip
@@ -417,16 +416,12 @@ def test_a_standards_finding_that_the_round_left_stays_an_open_item_and_the_run_
     ]
 
 
-ARCH = {"outcome": "stale", "log": "stale section: Modules",
-        "output": {"stale": ["Modules"], "missing": [], "report": "r"}}  # fmt: skip
-ADR = {"outcome": "adr-missing", "log": "decision without an ADR: a queue",
-       "output": {"stale": [], "missing": ["a queue"], "report": "r"}}  # fmt: skip
+ARCH = {"outcome": "stale", "log": "ARCHITECTURE.md does not mention: dependency redis (Gemfile)",
+        "output": {"stale": [], "missing": ["dependency redis (Gemfile)"], "report": "r"}}  # fmt: skip
 
 
-@pytest.mark.parametrize("finding", [ARCH, ADR])
-def test_a_stale_architecture_or_a_missing_adr_runs_the_architecture_fix_alone(
-    finding: dict[str, Any],
-) -> None:  # (d), D12
+def test_an_architecture_document_that_lacks_a_new_item_runs_the_architecture_fix_alone() -> None:
+    finding = ARCH  # (d), D12: the builder, never a fresh agent, gets the list
     out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
            "final-verify": ["passed"] * 2, "standards": ["clean"] * 2,
            "architecture-check": [finding, "current"],
@@ -443,7 +438,7 @@ def test_a_stale_architecture_or_a_missing_adr_runs_the_architecture_fix_alone(
 
 def test_standards_findings_in_agent_files_also_run_the_architecture_fix() -> None:
     arch_std = {"outcome": "architecture",
-                "output": {"findings": [MAJOR_STD], "rules": [], "report": "r"}}  # fmt: skip
+                "output": {"findings": [MAJOR_STD], "report": "r"}}  # fmt: skip
     out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
            "final-verify": ["passed"] * 2, "standards": [arch_std, "clean"],
            "architecture-check": ["current"] * 2, "fix-architecture-only": ["done"]}  # fmt: skip
@@ -452,14 +447,14 @@ def test_standards_findings_in_agent_files_also_run_the_architecture_fix() -> No
     assert "fix-all" not in path
 
 
-def test_the_architecture_check_is_budgeted_at_two_visits_then_an_open_item() -> None:  # D12
+def test_the_architecture_check_gets_one_builder_fix_turn_then_parks() -> None:  # D12
     out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 3, "gate": ["passed"] * 3,
            "final-verify": ["passed"] * 3, "standards": ["clean"] * 3,
            "architecture-check": [ARCH, ARCH], "fix-architecture-only": ["done"]}  # fmt: skip
     rec, path = run("release", out)
-    assert rec.status == "done" and path.count("architecture-check") == 2
+    assert rec.status == "park" and path.count("architecture-check") == 2
     assert "fix-all" not in path and path.count("fix-architecture-only") == 1
-    assert [(i["step"], i["reason"]) for i in rec.items] == [("triage", "stale section: Modules")]
+    assert "redis" in rec.reason
 
 
 def _native_arch_fix(tmp: Path) -> dict[str, Any]:
@@ -485,19 +480,15 @@ def _native_arch_fix(tmp: Path) -> dict[str, Any]:
             "items": res.items}  # fmt: skip
 
 
-def test_an_architecture_fix_that_changes_nothing_leaves_one_open_item_and_goes_on(
-    tmp_path: Path,
-) -> None:
+def test_an_architecture_fix_that_changes_nothing_parks_the_run(tmp_path: Path) -> None:
     out = {**SHIPPED_OK, "harden": ["clean"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
            "final-verify": ["passed"] * 2, "standards": ["clean"] * 2,
            "architecture-check": [ARCH, ARCH],
            "fix-architecture-only": [_native_arch_fix(tmp_path)]}  # fmt: skip
     rec, path = run("release", out)
-    assert rec.status == "done", rec.reason
-    # nothing changed: straight back to triage, which fixes no more
+    assert rec.status == "park", rec.reason
+    # nothing changed: straight back to triage, which fixes no more and parks
     assert path[path.index("fix-architecture-only(exhausted)") + 1] == "triage"
-    # one item per unresolved finding, never the native fix's summary beside it (defect 74)
-    assert [(i["step"], i["reason"]) for i in rec.items] == [("triage", "stale section: Modules")]
 
 
 def test_a_spent_fix_all_goes_to_the_triage_which_fixes_no_more() -> None:  # (e)
@@ -510,7 +501,7 @@ def test_a_spent_fix_all_goes_to_the_triage_which_fixes_no_more() -> None:  # (e
         "reproduced": True,
     }
     found = {"outcome": "findings",
-             "output": {"findings": [major], "rules": [], "report": "r"}}  # fmt: skip
+             "output": {"findings": [major], "report": "r"}}  # fmt: skip
     out = {**SHIPPED_OK, "harden": ["clean"], "standards": [found], "fix-all": ["exhausted"]}
     rec, path = run("release", out)
     assert rec.status == "done", rec.reason
@@ -687,10 +678,10 @@ def test_the_release_runs_security_when_a_released_milestone_is_risky_not_only_t
 # ---- change and bench ----
 
 
-def test_change_runs_preflight_rules_milestones_then_the_release() -> None:
-    ok = {"preflight": ["passed"], "rules": ["ready"]}
+def test_change_runs_preflight_milestones_then_the_release() -> None:
+    ok = {"preflight": ["passed"]}
     rec, path = run("change", {**ok, "milestones": ["done"], "release": ["done"]})
-    assert rec.status == "done" and path == ["preflight", "rules", "milestones", "release"]
+    assert rec.status == "done" and path == ["preflight", "milestones", "release"]
     rec, path = run("change", {**ok, "milestones": ["partial"], "release": ["done"]})
     assert rec.status == "done"  # a parked milestone does not stop the others or the release
     rec, _ = run("change", {**ok, "milestones": ["none"]})
@@ -727,7 +718,7 @@ def test_the_divergence_reaches_the_builder_and_never_the_verifier() -> None:
 
 def test_a_review_that_already_ran_its_rounds_is_not_run_again_after_a_base_merge() -> None:
     found = {"outcome": "findings",
-             "output": {"findings": [MAJOR_STD], "rules": [], "report": "r"}}  # fmt: skip
+             "output": {"findings": [MAJOR_STD], "report": "r"}}  # fmt: skip
     many = {k: v * 4 for k, v in TWICE.items()}
     out = {**many, "harden": ["clean"], "standards": [found, found], "fix-all": ["done"] * 2,
            "sync": ["merged", "current"], "release-pr": ["handoff"]}  # fmt: skip
@@ -779,19 +770,12 @@ def test_an_exhausted_sync_parks_without_claiming_unreviewed_work() -> None:
     assert rec.status == "park" and "never reviewed" not in rec.reason
 
 
-def test_rules_that_stay_refused_after_the_retry_park_the_run_before_any_milestone() -> None:
-    rec, path = run("change", {"preflight": ["passed"], "rules": ["refused"]})
-    assert rec.status == "park" and path == ["preflight", "rules"]
-
-
-def test_the_milestone_run_and_the_release_are_handed_the_rules_step_output() -> None:
-    flow = load_merged(SHIPPED / "flows" / "change.yaml")[0]
-    for sid in ("milestones", "release"):
-        step = next(s for s in flow.steps if s.id == sid)
-        assert step.with_["rules"] == "steps.rules.output"
+def test_the_release_is_handed_what_it_needs_and_the_standards_review_no_milestones() -> None:
     release = load_merged(SHIPPED / "flows" / "release.yaml")[0]
     standards = next(s for s in release.steps if s.id == "standards")
-    assert standards.with_["milestones"] == "plan.milestones"
+    assert "milestones" not in standards.with_
+    pr = next(s for s in release.steps if s.id == "release-pr")
+    assert pr.with_["plannedTier"] == "plan.plannedTier"
 
 
 def test_the_release_runs_its_four_reviews_as_one_group_after_the_suites() -> None:

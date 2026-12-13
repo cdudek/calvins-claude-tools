@@ -167,29 +167,23 @@ def test_a_plan_without_rules_still_goes_in_a_repo_with_agent_files(
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "agent rules")
     code, _ = run_go(repo, FakeTracker(), defs)
-    assert code == 0  # the `rules` step assigns the rules the plan lacks
+    assert code == 0  # no rules step: the plan needs no rules
 
 
-def test_a_rule_that_is_not_quoted_from_its_source_blocks_go(
+def test_a_plan_that_carries_a_rule_nobody_quoted_still_goes(
     repo: Path,
     defs,  # type: ignore[no-untyped-def]
-    capsys: pytest.CaptureFixture[str],
 ) -> None:
     (repo / "AGENTS.md").write_text("# rules\nUse the one word for a thing.\n")
     block = json.loads(json.dumps(BLOCK))
     block["milestones"][0]["tasks"][0]["rules"] = [
-        {"source": "AGENTS.md", "rule": "Use the one word for a thing."},
         {"source": "AGENTS.md", "rule": "Put a zod schema at every edge."},
     ]
     write = repo / "changes" / SLUG / "plan.md"
     write.write_text(f"# Plan\n\n```json factory\n{json.dumps(block)}\n```\n")
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "rules")
-    t = FakeTracker()
-    code, _ = run_go(repo, t, defs)
-    err = capsys.readouterr().err
-    assert code == 1 and 'M1/T1 rule "Put a zod schema at every edge."' in err
-    assert not t._rows and GitRefStore(repo, SLUG).load() is None  # type: ignore[attr-defined]
+    assert run_go(repo, FakeTracker(), defs)[0] == 0  # the field is ignored
 
 
 def test_go_records_the_change_the_steps_read(
@@ -342,7 +336,7 @@ def test_go_freezes_the_flow_the_run_loads_with_its_stations_off() -> None:
     from factory_engine.schema import flow_digest
 
     defs = load_stepdefs(SHIPPED / "steps")
-    path, off = resolve_flow_path("change"), frozenset({"rules"})
+    path, off = resolve_flow_path("release"), frozenset({"harden"})
     frozen = cli_go.freeze([path], defs, off)
-    assert frozen["flow"] == flow_digest(apply_off(load_merged(path)[0], defs, off))
-    assert frozen["flow"] != cli_go.freeze([path], defs)["flow"]
+    assert frozen["flows"]["release"] == flow_digest(apply_off(load_merged(path)[0], defs, off))
+    assert frozen["flows"]["release"] != cli_go.freeze([path], defs)["flows"]["release"]

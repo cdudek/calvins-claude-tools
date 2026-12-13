@@ -16,9 +16,10 @@ import re
 from typing import Any
 
 from factory_engine import integrate
-from factory_engine.stepkit import receipts, rules
+from factory_engine.stepkit import receipts
 from factory_engine.stepkit.findings import advice, findings_of
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
+from factory_engine.stepkit.risk import scope_problem
 from factory_engine.stepkit.simple import status_eval
 
 # ---- integrate ----
@@ -50,7 +51,7 @@ POLL = 240.0
 
 PR_FIELDS = (
     "number,url,state,headRefOid,headRefName,baseRefName,baseRefOid,mergeStateStatus,"
-    "mergeCommit,isDraft"
+    "mergeCommit,isDraft,autoMergeRequest"
 )
 MERGEABLE = ("CLEAN", "HAS_HOOKS", "UNSTABLE")  # GitHub's merge states a PR may be handed off in
 
@@ -93,16 +94,13 @@ def skipped_line(release: Any) -> str:
 
 
 def pr_body(
-    slug: str, conflicts: Any, off: Any = None, tiers: Any = None, release: Any = None,
+    slug: str, off: Any = None, tiers: Any = None, release: Any = None,
     cadence: Any = None, items: Any = None, advised: Any = None,
 ) -> str:  # fmt: skip
-    """The PR body. The owner approved a plan that contradicts a repo rule: the PR says so."""
+    """The PR body: what the owner should know before merging."""
     lines = [f"Release candidate of {slug}."]
     if cadence:
         lines += ["", f"Test cadence: {cadence}"]
-    if conflicts:
-        lines += ["", "## Plan contradicts repo rules"]
-        lines += [f"- {rules.conflict_line(c)}" for c in conflicts]
     if off:
         lines += ["", "## Stations off for this run"]
         lines += [f"- {s}" for s in off]
@@ -129,6 +127,8 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             output={"status": "held", "why": "spend is none: a push would start paid CI"},
             log="spend none",
         )
+    if why := scope_problem(kit, ins):  # the final candidate left the approved scope: ask the owner
+        return result(output={"status": "refused", "why": why}, log=why)
     code = kit.change.code_sha("HEAD", kit.cwd) or ""
     only = milestone_of(doc) if ins.get("scope") == "milestone" else None
     holdout = kit.change.holdout_digest()
@@ -196,7 +196,6 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                 "--body",
                 pr_body(
                     leg["slug"],
-                    ins.get("conflicts"),
                     ins.get("stationsOff"),
                     ins.get("tiers"),
                     ins.get("release"),
@@ -290,6 +289,10 @@ def release_merge(
         return refused(f"PR {number}'s head {head[:7]} is not the local candidate {candidate[:7]}")
     if info.get("isDraft"):
         return refused(f"PR {number} is a draft")
+    if (ins.get("ci") or {}).get("tier") in ("ship", "show") and not info.get("autoMergeRequest"):
+        # the base's ci-paths.json says CI needs no human for this diff: GitHub merges it when the
+        # required checks are green. An `ask` tier, or no rules file, is never armed.
+        kit.shell.run(["gh", "pr", "merge", number, "--squash", "--auto"], kit.cwd)
     state = info.get("mergeStateStatus")
     if state in ("BEHIND", "DIRTY"):  # base moved after the sync: the flow syncs and verifies again
         if state == "BEHIND":

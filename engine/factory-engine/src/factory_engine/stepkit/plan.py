@@ -8,8 +8,7 @@ scenarios must not reach the repo. Code does the rest here, in the eval:
 * questions left open end the step `questions`; nothing is written or committed
 * the documents are written to `changes/<slug>/` and committed on the plan branch, then the
   native plan checks run on that commit; a failure undoes the commit and the agent is asked again
-* every requirement has a scenario, every scenario names a milestone; a task's `rules` are the
-  next step's (`rules`, in the plan flow), which writes them into the plan before the approval
+* every requirement has a scenario, every scenario names a milestone
 * only then are the scenarios written, to the holdout store outside the repo
 """
 
@@ -178,7 +177,6 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     n = len(out["scenarios"])
     rel = f"changes/{slug}/plan.md"
     block = read_plan_block(Repo(cwd, sha).show(rel) or "")
-    # what the `rules` step reads: the plan as committed (its tasks may lack `rules`)
     carried = {**out, "change": {"slug": slug, "approved": sha, "planPath": rel},
                "milestones": block["milestones"]}  # fmt: skip
     return {"outcome": "ready", "output": carried, "log": "\n".join(

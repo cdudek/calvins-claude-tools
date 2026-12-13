@@ -124,8 +124,7 @@ def test_the_next_visit_sees_the_reproduced_mark(tmp_path: Path, monkeypatch: An
 def test_standards_use_the_same_proof(tmp_path: Path) -> None:
     major = {**_repro("pytest -q", "1 failed"), "severity": "major"}
     k = _setup(tmp_path, "standards", ("pytest -q", "== 1 failed, 3 passed =="))
-    d = {**doc({"findings": [major], "rules": [], "report": "r"}), "step": "standards", "visit": 1}
-    d["inputs"]["rules"] = []
+    d = {**doc({"findings": [major], "report": "r"}), "step": "standards", "visit": 1}
     res = review.standards_eval(d, k)
     assert res["outcome"] == "findings" and "major a.py:3 xss" in res["log"]
     assert advice([{**major, "reproduced": False, "why": "no repro"}])

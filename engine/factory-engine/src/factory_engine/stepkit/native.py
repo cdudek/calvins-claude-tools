@@ -28,7 +28,7 @@ from factory_engine.ports import AgentPort, Result, StepCall
 from factory_engine.profiles import ARCHITECTURE_EDITS, is_architecture_path
 from factory_engine.record import RunRecord, undetailed_ids, undetailed_reason
 from factory_engine.scrub import scrubbed
-from factory_engine.stepkit import app, rules
+from factory_engine.stepkit import app, standards
 from factory_engine.stepkit.app import free_port
 from factory_engine.stepkit.checks import configured
 from factory_engine.stepkit.findings import blocks, finding_files, findings_of
@@ -249,6 +249,7 @@ def _session_visit(
         brief["divergence"] = call.inputs["divergence"]
     if refused:
         brief["refused"] = refused
+    brief["agentFiles"] = {t["id"]: standards.agent_files(wt, t.get("files") or []) for t in todo}
     said = _builder_visit(call, env, m, wt, "build-tasks/prompt.md", brief)
     if said.unavailable:
         return "unavailable", said.unavailable
@@ -330,7 +331,7 @@ def _task_visit(
         brief["divergence"] = call.inputs["divergence"]
     if refused:
         brief["refused"] = refused
-    brief["rules"] = task.get("rules", [])  # `{source, rule}` entries, or "none: <reason>"
+    brief["agentFiles"] = {task["id"]: standards.agent_files(wt, task.get("files") or [])}
     said = _builder_visit(call, env, m, wt, "build-tasks/prompt.md", brief)
     if said.unavailable:  # no finish: the task stays open for the resumed run
         return "unavailable", said.unavailable
@@ -842,15 +843,13 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
         return Result(log="no sub-flow runner")
     flow = str(call.inputs["flow"])
     plan = dict(env.plan)
-    # the rules the `rules` step assigned reach the tasks every child run and review is handed
     held = plan.get("protected") or []
-    found = call.inputs.get("rules")
-    plan["milestones"] = rules.merge(list(plan.get("milestones") or []), found, held)
-    plan["milestones"] = light_milestones(plan["milestones"], held, env)
+    planned = list(plan.get("milestones") or [])
+    plan["plannedTier"] = risk.plan_tier(
+        planned, held, load_risk(env.ctx.repo)
+    )  # the release rechecks
+    plan["milestones"] = light_milestones(planned, held, env)
     plan["off"] = sorted(env.ctx.off)  # the release PR names the stations switched off
-    plan["ruleConflicts"] = rules.annotate(
-        list(env.plan.get("milestones") or []), (found or {}).get("conflicts"), held
-    )
     slug = str((plan.get("change") or {}).get("slug", "change"))
     ship = dict(plan.get("shipping") or {})
     approved = str((plan.get("change") or {}).get("approved") or "")

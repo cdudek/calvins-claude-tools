@@ -2,7 +2,7 @@
 
 Copy this file to `changes/<slug>/design.md` and replace the example. A medium or large change (a plan without `kind`) writes it after the delta and before the tasks are cut; a bug or small feature skips it. It is software design, not UX: the screens live in the boards.
 
-Ground every line in the real code: read the repo first (an Explore agent), name paths that exist. A fresh `factory:architect` agent reviews the note before the plan is written (`SKILL.md`, station 2); the planner fixes what it finds in this file.
+Ground every line in the real code: read the repo first (an Explore agent), name paths that exist. Nobody reviews the note: the plan check reads its structure.
 
 ## Format the plan check reads
 - The eight `## ` sections below, each filled. A section that does not apply says `none` and why.

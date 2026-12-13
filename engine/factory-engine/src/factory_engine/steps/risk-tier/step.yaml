@@ -6,6 +6,7 @@ inputs:
   milestone: { required: true }
   tiers: { required: false }  # the release: the tier of every milestone, which it never goes below
   protected: { required: false }
+  ci: { required: false }  # the release: true reads .github/ci-paths.json from the base (what CI will select)
 outcomes: [tiered]
 run: { script: run.py }
 eval: eval.py

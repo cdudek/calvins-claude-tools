@@ -2,8 +2,8 @@
 
 It is a sorted list of repo-relative paths: the agent files (AGENTS.md, CLAUDE.md) at the root and
 in every changed folder, the `.md` files they link (one hop, existing files only), and the ADRs.
-It is the input of the `rules` step, which assigns the applicable rules to the plan's tasks, and of
-the architecture check.
+It is the standards reviewer's and the planner's input. `agent_files` is the per-task view: the
+builder brief lists, for each file a task owns, the agent files from its folder up to the root.
 """
 
 from __future__ import annotations
@@ -55,6 +55,28 @@ def _linked(root: Path, doc: str) -> list[str]:
                     found[hit] = None
                     break
     return sorted(found)
+
+
+def agent_files(root: Path, files: list[str]) -> list[str]:
+    """For the files (paths, folders or globs) a task owns: every AGENTS.md / CLAUDE.md from the
+    file's folder up to the repo root, nearest first, each once. Code finds them, never a prompt."""
+    found: dict[str, None] = {}
+    for f in files:
+        parts = [p for p in PurePosixPath(f).parts if p != "."]
+        for i, p in enumerate(parts):  # a glob stands for the folder before it
+            if any(c in p for c in "*?["):
+                parts = parts[:i]
+                break
+        else:
+            if not f.endswith("/") and not (root / f).is_dir():
+                parts = parts[:-1]  # a file: its folder
+        for n in range(len(parts), -1, -1):
+            d = "/".join(parts[:n])
+            for a in AGENT_FILES:
+                rel = f"{d}/{a}".lstrip("/")
+                if (root / rel).is_file():
+                    found.setdefault(rel)
+    return list(found)
 
 
 def manifest(root: Path, changed: list[str], notes: list[str] | None = None) -> list[str]:

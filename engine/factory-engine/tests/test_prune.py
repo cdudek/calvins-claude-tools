@@ -226,7 +226,6 @@ STD = {
         },
         {"severity": "nit", "file": "src/a.ts", "message": "naming"},
     ],
-    "rules": [],
     "report": "standards report body",
 }
 ARCH = {"stale": ["Modules"], "missing": ["use of redis"], "report": "architecture report body"}
@@ -270,7 +269,7 @@ def test_the_sweep_runs_both_reviews_on_the_whole_repo_and_changes_nothing(repo:
 
 
 def test_a_clean_sweep_says_so_and_writes_no_issue(repo: Path) -> None:
-    agent = FakeAgent({"findings": [], "rules": [], "report": "ok"},
+    agent = FakeAgent({"findings": [], "report": "ok"},
                       {"stale": [], "missing": [], "report": "current"})  # fmt: skip
     assert sweep.cmd_sweep(repo, issue=True, agent=agent, now=NOW) == 0
     folder = repo / ".factory" / "sweeps"

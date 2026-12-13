@@ -1,4 +1,4 @@
-"""Step `rules`, prepare phase: see factory_engine.stepkit.rules.prepare."""
+"""Step `architecture-script`, run phase: see factory_engine.stepkit.architecture."""
 
 import sys
 from pathlib import Path
@@ -6,4 +6,4 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from factory_engine.stepkit.entry import main  # noqa: E402
 
-raise SystemExit(main("rules", "prepare"))
+raise SystemExit(main("architecture", "script_run"))

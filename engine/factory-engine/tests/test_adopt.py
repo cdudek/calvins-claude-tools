@@ -74,7 +74,7 @@ def test_adopt_dry_run_writes_nothing_and_says_what_it_would_do(
     assert GitRefStore(repo, SLUG).load() is None
     text = "\n".join(lines)
     assert "M1: done: 1 of 1 tasks settled; merged" in text
-    assert "M2: open: 0 of 1 tasks settled; unbuilt: T2 (the rules step covers them)" in text
+    assert "M2: open: 0 of 1 tasks settled; unbuilt: T2" in text
     assert "close 1 done milestone issue(s) (M1) and record 1 open item(s)" in text
 
 

@@ -364,12 +364,12 @@ def test_the_release_pr_body_records_each_milestones_tier_and_why() -> None:
     tiers = {"M1": {"tier": "low", "why": ["12 lines in 2 files, no flag, no sensitive path"]},
              "M2": {"tier": "high", "why": ["pnpm-lock.yaml is a manifests path -> high"]}}  # fmt: skip
     release = {"tier": "high", "why": ["milestone M2 is high -> high"]}
-    body = publish.pr_body("x", [], [], tiers, release)
+    body = publish.pr_body("x", [], tiers, release)
     assert "## Risk tiers" in body
     assert "- M1: low (12 lines in 2 files, no flag, no sensitive path)" in body
     assert "- M2: high (pnpm-lock.yaml is a manifests path -> high)" in body
     assert "- release: high (milestone M2 is high -> high)" in body
-    assert "Risk tiers" not in publish.pr_body("x", [])
+    assert "Risk tiers" not in publish.pr_body("x")
 
 
 def test_the_tiers_reach_the_pr_the_release_step_opens() -> None:

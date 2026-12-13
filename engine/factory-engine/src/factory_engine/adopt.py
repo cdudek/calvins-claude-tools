@@ -4,7 +4,7 @@ A 1.x run left three things in the repo: the approved plan (`changes/<slug>/plan
 (`refs/factory/<slug>/ledger`) and the integration ref and milestone branches. The engine reads the
 same plan block and the same ledger format, so adopting writes only what 1.x never had: the run
 record and the tracker issues. Tasks the ledger settled stay settled (`build-tasks` asks the
-ledger), unbuilt tasks get the `rules` step like any old plan, and every item the ledger left open
+ledger), unbuilt tasks are built like any old plan, and every item the ledger left open
 becomes an open item of the run record, which the owner answers through `factory answer`.
 
 `--dry-run` reads the repo and writes nothing: no run record, no ref, no tracker call.
@@ -148,11 +148,7 @@ def _adopt(
     for s in states:
         built = f"{len(s['settled'])} of {len(s['settled']) + len(s['unbuilt'])} tasks settled"
         tail = "; merged" if s["merged"] else ""
-        todo = (
-            f"; unbuilt: {', '.join(s['unbuilt'])} (the rules step covers them)"
-            if s["unbuilt"]
-            else ""
-        )
+        todo = f"; unbuilt: {', '.join(s['unbuilt'])}" if s["unbuilt"] else ""
         out(f"  {s['id']}: {'done' if s['done'] else 'open'}: {built}{tail}{todo}")
     for it in items:
         out(f"  open item: {it['reason']}")

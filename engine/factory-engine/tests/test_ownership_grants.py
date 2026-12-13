@@ -1,4 +1,4 @@
-"""Ownership grants: a rule conflict's files reach a task (A), a new file beside an owned one is
+"""Ownership: a new file beside an owned one is
 the task's (B), the same refusal twice stops the fix (C), builders run the repo's own check (D)."""
 
 from __future__ import annotations
@@ -10,47 +10,12 @@ import pytest
 
 from factory_engine.integrity import Scope, check
 from factory_engine.profiles import build_profile
-from factory_engine.stepkit import native, rules
+from factory_engine.stepkit import native
 from factory_engine.stepkit.fake import FakeTasks
 from factory_engine.tasks import Out
 
 from .test_integrity import commit, git, write
 from .test_native import FakeAgent, call, env
-from .test_rules import CONFLICT, T1, conflict_doc, conflict_repo, kit, ms
-
-# ---- A: conflict files become grants ----
-
-
-def test_a_conflict_files_are_validated(tmp_path: Path) -> None:
-    sha = conflict_repo(tmp_path)
-    good = {**CONFLICT, "files": ["architecture.yaml"]}
-    assert rules.evaluate(conflict_doc(sha, good), kit(tmp_path))["outcome"] == "ready"
-    hidden = ".factory/" + "scen" + "arios/x"
-    for bad in ("../x.txt", "/etc/passwd", ".github/ci.yml", "specs/a.md", "src/*.ts", hidden,
-                "changes/hello/plan.md"):  # fmt: skip
-        res = rules.evaluate(conflict_doc(sha, {**CONFLICT, "files": [bad]}), kit(tmp_path))
-        assert res["outcome"] == "refused" and res["retry"] is True, bad
-        assert bad in res["log"]
-
-
-def test_a_conflict_files_become_the_tasks_files_and_the_pr_line_says_so() -> None:
-    named = {**CONFLICT, "rule": "Keep architecture.yaml current."}
-    conflict = {**named, "task": "M1/T1", "files": ["architecture.yaml", ".github/x.yml"]}
-    assigned = {"tasks": [], "conflicts": [conflict]}
-    merged = rules.merge(ms(T1), assigned)
-    assert merged[0]["tasks"][0]["files"] == ["src/a.ts", "architecture.yaml"]  # protected is cut
-    out = rules.annotate(ms(T1), [conflict])
-    assert "granted architecture.yaml to M1/T1" in rules.conflict_line(out[0])
-    # a whole-change conflict goes to the first code task of the first milestone
-    whole = {**conflict, "rule": "a.cfg lists modules", "task": "change", "files": ["a.cfg"]}
-    docs = {"id": "T0", "files": ["README.md"]}
-    merged = rules.merge(ms(docs, T1), {"conflicts": [whole]})
-    assert merged[0]["tasks"][1]["files"] == ["src/a.ts", "a.cfg"]
-    assert merged[0]["tasks"][0]["files"] == ["README.md"]
-    # a protected glob the plan lists is never granted
-    kept = rules.merge(ms(T1), assigned, protected=["architecture.yaml"])
-    assert kept[0]["tasks"][0]["files"] == ["src/a.ts"]
-
 
 # ---- B: a new file in an owned folder is the task's ----
 
@@ -141,13 +106,11 @@ def test_d_a_builder_may_run_the_configured_check_and_nothing_wider() -> None:
     assert "Bash(scripts/ci-local --cheap *)" not in prof()
 
 
-# ---- review round: what a conflict may grant, scope, checks, refusals ----
+# ---- review round: scope, checks, refusals ----
 
 from factory_engine.cli_go import engine_plan  # noqa: E402
 from factory_engine.profiles import check_rules  # noqa: E402
 from factory_engine.tasks import Tasks  # noqa: E402
-
-NAMED = {**CONFLICT, "rule": "Keep architecture.yaml and gate.sh current."}
 
 
 def _grant_ms() -> list[dict[str, Any]]:
@@ -157,34 +120,10 @@ def _grant_ms() -> list[dict[str, Any]]:
     ]
 
 
-def test_conflict_never_grants_a_file_another_task_owns_or_the_rule_does_not_name() -> None:
-    files = ["lib/architecture.yaml", "conf/architecture.yaml", "gate.sh", "other.txt",
-             "architecture.yaml"]  # fmt: skip
-    c = {**NAMED, "task": "M1/T1", "files": [*files, "architecture.yaml"]}
-    merged = rules.merge(_grant_ms(), {"conflicts": [c]})
-    assert merged[0]["tasks"][0]["files"] == ["src/a.ts", "architecture.yaml"]  # once
-    line = rules.conflict_line(rules.annotate(_grant_ms(), [c])[0])
-    assert "granted architecture.yaml to M1/T1" in line
-    for f in ("lib/architecture.yaml", "conf/architecture.yaml", "gate.sh"):
-        assert f"{f} is owned by a task of the plan" in line
-    assert "other.txt is not named by the rule" in line
-    assert "architecture.yaml was granted by an earlier conflict" in line
-
-
-def test_conflict_does_not_grant_a_file_an_earlier_conflict_took() -> None:
-    a = {**NAMED, "task": "M1/T1", "files": ["architecture.yaml"]}
-    b = {**NAMED, "task": "M2/T2", "files": ["architecture.yaml"]}
-    merged = rules.merge(_grant_ms(), {"conflicts": [a, b]})
-    assert merged[1]["tasks"][0]["files"] == ["lib/", "conf/*.yaml", "gate.sh"]
-
-
-def test_plan_protected_reaches_the_engine_plan_and_blocks_the_grant() -> None:
+def test_plan_protected_reaches_the_engine_plan() -> None:
     block = {"milestones": [], "protected": ["architecture.yaml", 3]}
     plan = engine_plan(block, {"slug": "x"})
     assert plan["protected"] == ["architecture.yaml"]
-    c = {**NAMED, "task": "M1/T1", "files": ["architecture.yaml"]}
-    out = rules.annotate(_grant_ms(), [c], plan["protected"])
-    assert "protected" in out[0]["notGranted"][0] and not out[0]["files"]
 
 
 def test_a_new_file_may_not_be_one_a_later_milestone_task_owns(tmp_path: Path) -> None:

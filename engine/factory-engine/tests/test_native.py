@@ -333,17 +333,13 @@ def test_run_flow_runs_the_detailed_prefix_then_parks_on_the_untasked_tail(tmp_p
     assert res.log.splitlines()[0].startswith("M2, M3 without tasks")
 
 
-def test_the_assigned_rules_reach_the_milestone_and_release_runs_not_the_plans_own(
+def test_the_release_plan_carries_the_tier_the_plan_was_approved_at_and_no_rule_fields(
     tmp_path: Path,
 ) -> None:
-    own = [{"source": "A.md", "rule": "own"}]
-    given = [{"source": "B.md", "rule": "assigned"}]
     ms = [
-        {"id": "M1", "tasks": [{"id": "T1", "files": ["a.py"]}, {"id": "T2", "rules": own}]},
+        {"id": "M1", "tasks": [{"id": "T1", "files": ["a.py"], "rules": "none: old plan"}]},
         {"id": "M2", "risky": True, "tasks": [{"id": "T3", "files": ["b.py"]}]},  # high
     ]
-    assigned = {"tasks": [{"task": "M1/T1", "rules": given}, {"task": "M1/T2", "rules": given},
-                          {"task": "M2/T3", "rules": "none: generated"}]}  # fmt: skip
     seen: dict[str, dict[str, Any]] = {}
 
     def sub(flow: str, plan: dict[str, Any], key: str, wt: Path | None) -> RunRecord:
@@ -352,17 +348,13 @@ def test_the_assigned_rules_reach_the_milestone_and_release_runs_not_the_plans_o
 
     e = env(FakeAgent(), FakeTasks(), tmp_path, plan={"milestones": ms, "continueOnOpen": True},
             subflow=sub, shell=FakeShell())  # fmt: skip
-    native.run_flow(call("run_flow", flow="milestone", rules=assigned), e)
-    t1, t2 = seen["M1"]["milestone"]["tasks"]
-    assert t1["rules"] == given and t2["rules"] == own  # the plan's own rules win
-    assert seen["M2"]["milestone"]["tasks"][0]["rules"] == "none: generated"
-    native.run_flow(call("run_flow", flow="release", rules=assigned), e)
-    every = [t["rules"] for m in seen["release"]["milestones"] for t in m["tasks"]]
-    assert every == [given, own, "none: generated"]
-    skipped = {"tasks": [], "skipped": True}  # the rules step skipped: tasks stay as they are
-    seen.clear()
-    native.run_flow(call("run_flow", flow="milestone", rules=skipped), e)
-    assert "rules" not in seen["M1"]["milestone"]["tasks"][0]
+    native.run_flow(call("run_flow", flow="release"), e)
+    assert seen["release"]["plannedTier"] == "high" and "ruleConflicts" not in seen["release"]
+    light = [{"id": "M1", "tasks": [{"id": "T1", "files": ["a.py"]}]}]
+    e = env(FakeAgent(), FakeTasks(), tmp_path, plan={"milestones": light}, subflow=sub,
+            shell=FakeShell())  # fmt: skip
+    native.run_flow(call("run_flow", flow="release"), e)
+    assert seen["release"]["plannedTier"] != "high"
 
 
 def test_a_parked_milestone_parks_only_itself_and_its_dependents(tmp_path: Path) -> None:
@@ -668,27 +660,9 @@ def test_a_base_merge_left_open_is_not_done(tmp_path: Path) -> None:
     assert "still in progress" in res.log
 
 
-def test_the_builder_brief_lists_the_tasks_rules(tmp_path: Path) -> None:
-    leg = FakeTasks({"runnable": Out(True, "T1"), "finish": Out(False, "T1 x", "owner")})
-    agent = FakeAgent()
-    rules = [{"source": "docs/stack.md#commands", "rule": "Run pnpm, never npm."}]
-    task = {"id": "T1", "files": ["a.py"], "rules": rules}
-    native.build_tasks(
-        call("x", milestone={"id": "M1", "tasks": [task]}), env(agent, leg, tmp_path)
-    )
-    inputs = agent.calls[0].inputs
-    assert inputs["rules"] == rules and "standards" not in inputs
-    none = {"id": "T1", "files": ["a.py"], "rules": "none: generated"}
-    agent = FakeAgent()
-    native.build_tasks(
-        call("x", milestone={"id": "M1", "tasks": [none]}), env(agent, leg, tmp_path)
-    )
-    assert agent.calls[0].inputs["rules"] == "none: generated"
-
-
-def test_the_prompt_tells_the_builder_each_rule_must_be_met() -> None:
+def test_the_prompt_tells_the_builder_to_read_the_agent_files_of_its_folders() -> None:
     text = (SHIPPED / "steps/build-tasks/prompt.md").read_text()
-    assert "brief's `rules`" in text and "Each must be met" in text
+    assert "brief's `agentFiles`" in text and "follow them" in text
 
 
 # ---- C2: finding-scoped repair files, the ARCH-FIX signal ----

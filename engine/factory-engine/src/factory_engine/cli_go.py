@@ -93,8 +93,6 @@ def engine_plan(
         "start": str(block.get("start") or ""),  # dev/start command and health URL (L7)
         "health": str(block.get("health") or ""),
         "setup": setup_command(block),  # the plan's dependency setup (the check worktree)
-        # the rule conflicts the plan flow found: the GO-time rules step carries them on
-        "ruleConflicts": [c for c in block.get("ruleConflicts") or [] if isinstance(c, dict)],
     }
 
 

@@ -20,7 +20,6 @@ from factory_engine.stepkit import (
     receipts,
     report,
     review,
-    rules,
     simple,
     verify,
 )
@@ -950,24 +949,13 @@ def test_ux_security_hardener_standards_and_scorer_evals(
     std = {"findings": [major], "report": "# r"}
     out = review.standards_eval(doc(std), kit(FakeChange(), REPRO_FAILS, tmp_path))
     assert out["outcome"] == "findings" and "major a.py breaks a rule" in out["log"]
-    # no repro: advice, an open item; a broken repo rule blocks without one
+    # no repro: advice, an open item
     plain = {"findings": [{k: v for k, v in major.items() if k != "repro"}], "report": "# r"}
     out = review.standards_eval(doc(plain), kit(FakeChange(), shell, tmp_path))
     assert out["outcome"] == "clean"
     assert [i["reason"] for i in out["items"]] == [
         "standards: major a.py breaks a rule (no repro: advice)"
     ]
-    broken = {**plain, "rules": [{"source": "AGENTS.md#1", "rule": "r", "verdict": "broken",
-                                  "evidence": "a.py:1"}]}  # fmt: skip
-    out = review.standards_eval(
-        doc(broken),
-        kit(
-            FakeChange(),
-            shell,
-            tmp_path,
-        ),
-    )
-    assert out["outcome"] == "findings" and "broken rule" in out["log"] and len(out["items"]) == 1
     assert (tmp_path / "changes/x/evidence/M1" / "standards-c0de.md").read_text() == "# r\n"
     nit = {"findings": [{"severity": "nit", "file": "a.py", "message": "taste"}], "report": "r"}
     assert review.standards_eval(doc(nit), kit(FakeChange(), shell, tmp_path))["outcome"] == "clean"
@@ -1282,20 +1270,6 @@ def test_premise_verdict_is_computed_in_code_and_needs_evidence() -> None:
     assert premise_eval({"output": {"verdict": "unclear"}}, k)["outcome"] == "holds"
 
 
-def test_release_pr_body_lists_the_rule_conflicts() -> None:
-    conflict = {"task": "M1/T1", "source": "docs/stack.md", "rule": "Use pnpm only.",
-                "plan": "T3 owns no manifest", "why": "no task owns the agent files"}  # fmt: skip
-    sh = FakeShell({"git rev-parse": (0, SHA), "gh pr": (0, "https://example.test/o/r/pull/7")})
-    sh.replies["gh pr list"] = (1, "")
-    leg = FakeChange(recs=full_release_ledger(), holdout="d1")
-    publish.release_pr_run(release_doc(conflicts=[conflict]), kit(leg, sh))
-    create = next(c for c in sh.calls if c[:3] == ["gh", "pr", "create"])
-    body = create[create.index("--body") + 1]
-    assert "## Plan contradicts repo rules" in body
-    assert '- plan contradicts repo rule: "Use pnpm only." (docs/stack.md) vs plan ' in body
-    assert publish.pr_body("x", []) == "Release candidate of x."
-
-
 def test_release_pr_body_names_the_stations_switched_off() -> None:
     sh = FakeShell({"git rev-parse": (0, SHA), "gh pr": (0, "https://example.test/o/r/pull/7")})
     sh.replies["gh pr list"] = (1, "")
@@ -1303,7 +1277,7 @@ def test_release_pr_body_names_the_stations_switched_off() -> None:
     publish.release_pr_run(release_doc(stationsOff=["ux", "security"]), kit(leg, sh))
     create = next(c for c in sh.calls if c[:3] == ["gh", "pr", "create"])
     assert "## Stations off for this run\n- ux\n- security" in create[create.index("--body") + 1]
-    assert "Stations off" not in publish.pr_body("x", [], [])
+    assert "Stations off" not in publish.pr_body("x", [])
 
 
 # ---- review-triage: one fix round for every review of the candidate ----
@@ -1352,9 +1326,11 @@ def test_triage_code_is_false_for_an_architecture_only_round() -> None:
     assert triage(verify="bug", verifyLog="req-1", rounds=0)["code"] is True
 
 
-def test_triage_counts_an_architecture_only_round_as_the_one_round() -> None:
-    again = triage(architecture="stale", rounds=0, architectureRounds=1)
-    assert again["outcome"] == "done"
+def test_triage_parks_when_the_architecture_check_still_fails_after_the_builders_turn() -> None:
+    log = "ARCHITECTURE.md does not mention: dependency left-pad (package.json)"
+    again = triage(architecture="stale", architectureLog=log, rounds=0, architectureRounds=1)
+    assert again["outcome"] == "park" and "left-pad" in again["note"]
+    assert triage(architecture="stale", architectureLog=log, rounds=1)["outcome"] == "park"
 
 
 def test_triage_gives_a_failing_requirement_a_second_round_then_parks() -> None:
@@ -1375,13 +1351,11 @@ def test_triage_leaves_what_a_round_did_not_fix_as_open_items() -> None:
     minor = {"severity": "minor", "file": "a.ts", "message": "nit"}
     got = triage(security="findings", securityOut={"findings": [major, minor]},
                  standards="findings", standardsLog="\n  first line\nsecond", standardsOut={},
-                 architecture="adr-missing", architectureLog="\ndecision without an ADR\nmore",
                  rounds=1)  # fmt: skip
     assert got["outcome"] == "done"
     assert got["items"] == [
         {"reason": "security: major a.ts:3 bad", "finding": major},
         {"reason": "standards: first line"},
-        {"reason": "decision without an ADR"},
     ]
     spent = triage(standards="findings", standardsLog="x", rounds=0, fixed="exhausted")
     assert spent["outcome"] == "done" and spent["items"] == [{"reason": "standards: x"}]
@@ -1426,7 +1400,6 @@ def test_verifier_prepare_hands_over_the_latest_builder_evidence_per_requirement
          {"cadence": "lean", "run": {"verify": False}}),
         ("release", "harden", review, ("hardener_prepare", "hardener_eval"), {"commands": []}),
         ("release", "score", review, ("scorer_prepare", "scorer_eval"), {}),
-        ("change", "rules", rules, ("prepare", "evaluate"), {"milestones": []}),
     ],
 )  # fmt: skip
 def test_every_prepare_skip_routes_through_its_flow(

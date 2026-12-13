@@ -35,7 +35,6 @@ class Role:
 DEFAULT_ROLES = {
     # owner 2026-12-13: no fast mode (it needs extra usage on the account); Sonnet builds
     "builder": Role(model="sonnet"),
-    "rules-planner": Role(model="opus"),  # code checks every quote word for word
     "planner": Role(model="opus", effort="high"),  # `factory plan`: an issue to a change folder
 }
 

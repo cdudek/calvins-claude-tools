@@ -175,6 +175,30 @@ def light(ins: dict[str, Any]) -> bool:
     return ins.get("scope") == "final" and ins.get("tier") not in (None, "high")
 
 
+def docs_only(ins: dict[str, Any]) -> bool:
+    """The release candidate's changed paths select no CI job (`.github/ci-paths.json` at the
+    base): there is nothing for a final check to run."""
+    return ins.get("scope") == "final" and bool((ins.get("ci") or {}).get("docsOnly"))
+
+
+def docs_only_report(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    """The report for a docs-only candidate: every requirement carried, the builder's own live
+    evidence where there is one, else a row that says ci-paths.json selected no job."""
+    exp = expected_for(doc, kit)
+    live = {e["req"]: e for e in builder_evidence(doc, kit) if e.get("result") == "PASS"}
+    note = "ci-paths.json selects no job for the changed paths (docs only): no final check ran"
+    exp["carried"] = [
+        {"id": r["id"], "revision": exp["candidate"], "label": "builder",
+         "observed": live[r["id"]]["observed"], "command": live[r["id"]]["command"]}
+        if r["id"] in live else
+        {"id": r["id"], "revision": exp["candidate"], "label": "ci-paths", "observed": note,
+         "command": "git show <base>:.github/ci-paths.json"}
+        for r in exp["requirements"]
+    ]  # fmt: skip
+    exp["carriedScenarios"] = []
+    return carried_report(exp)
+
+
 def light_carry(
     carry: dict[str, Any],
     exp: dict[str, Any],
@@ -249,6 +273,9 @@ def clean_checkout(kit: Kit, slug: str) -> str:
 
 
 def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    if docs_only(inputs(doc)):
+        return {"skip": True, "output": docs_only_report(doc, kit),
+                "log": "docs only: ci-paths.json selects no job, no final check"}  # fmt: skip
     if not receipts.verify_runs(inputs(doc)):  # lean, a low or normal tier: no agent visit
         return {"skip": True, "output": {}, "log": "lean cadence: no agent verify at this tier"}
     slug = str((inputs(doc).get("change") or {}).get("slug") or "")
@@ -302,11 +329,15 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     exp = ins.get("expected") or expected_for(doc, kit)
     rep = doc.get("output")
     change_info = ins.get("change") or {}
-    gate = checks.run_checks(  # code, not the model, runs the project's checks
-        kit,
-        exp["candidate"],
-        str(change_info.get("approved") or ""),
-        str(ins.get("setup") or ""),
+    gate = (
+        checks.Outcome(transcript="docs only: ci-paths.json selects no job")
+        if docs_only(ins)
+        else checks.run_checks(  # code, not the model, runs the project's checks
+            kit,
+            exp["candidate"],
+            str(change_info.get("approved") or ""),
+            str(ins.get("setup") or ""),
+        )
     )
     slug = (ins.get("change") or {}).get("slug", "change")
     if gate.ran:

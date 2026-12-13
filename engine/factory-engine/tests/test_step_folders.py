@@ -20,7 +20,7 @@ REQUIRED = {
     "build-tasks", "builder-fix", "gate-suites", "security-review", "gate-receipt", "verifier",
     "ux-verifier", "ship-policy", "integrate", "refresh-from-tip", "delta-apply", "hardener",
     "standards-review", "run-scorer", "final-verify", "release-pr", "preflight",
-    "architecture-check", "architecture-fix", "rules", "plan",
+    "architecture-check", "architecture-script", "architecture-fix", "plan",
 }  # fmt: skip
 
 
@@ -45,7 +45,7 @@ def test_a_step_has_its_prompt_or_script_and_an_eval(name: str) -> None:
 
 def test_agent_steps_carry_a_typed_output_schema() -> None:
     for name in ("verifier", "final-verify", "ux-verifier", "hardener", "standards-review",
-                 "run-scorer", "architecture-check", "rules", "plan"):  # fmt: skip
+                 "run-scorer", "architecture-check", "plan"):  # fmt: skip
         assert DEFS[name].output and DEFS[name].output["required"], name  # type: ignore[index]
 
 

@@ -62,7 +62,6 @@ def test_the_owner_path_from_init_to_done(
     seen: list[tuple[str, str | None, str | None]] = []
     ports = ScriptedPorts({
         "preflight": ["passed"],
-        "rules": [{"outcome": "skipped", "output": {"tasks": []}}],
         "milestones": ["blocked", "done"],  # the first visit is the scripted stop
         "release": ["done"],
     })  # fmt: skip
@@ -125,7 +124,6 @@ def test_run_refuses_a_held_lease_and_takes_over_a_dead_one(
     live = ScriptedPorts(
         {
             "preflight": ["passed"],
-            "rules": [{"outcome": "skipped", "output": {"tasks": []}}],
             "milestones": ["done"],
             "release": ["done"],
         }

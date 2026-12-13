@@ -32,7 +32,7 @@ BLOCK: dict[str, Any] = {
     "setup": "none: the fixture installs nothing",
     "milestones": [{
         "id": "M1", "layer": "backend", "covers": ["req-1"], "decision4": "undo",
-        "tasks": [{"id": "T1", "covers": ["req-1"], "files": ["src/app.py"],
+        "tasks": [{"id": "T1", "covers": ["req-1"], "files": ["src/auth/app.py"],  # a high tier path
                    "check": "run-the-test", "needs": [],
                    "rules": [{"source": "AGENTS.md", "rule": RULE}]}],
     }],
@@ -58,6 +58,11 @@ def good(**changes: Any) -> dict[str, Any]:
     }  # fmt: skip
     out.update(changes)
     return out
+
+
+def light(out: dict[str, Any]) -> dict[str, Any]:
+    """The same plan on a path that is not sensitive: the light path, no approval."""
+    return with_plan(out, lambda b: b["milestones"][0]["tasks"][0].update(files=["src/app.py"]))
 
 
 def with_plan(out: dict[str, Any], mutate: Any) -> dict[str, Any]:
@@ -271,7 +276,40 @@ def test_open_questions_end_the_step_and_nothing_is_written(
     assert not (repo / "changes").exists()
 
 
-# ---- approval stays human ----
+# ---- the light path: the tier is the approval (owner decision 2026-12-13) ----
+
+LIGHT = "approved by tier (light): the PR is the approval, owner decision 2026-12-13"
+
+
+def test_a_plan_below_the_high_tier_goes_straight_to_go_and_records_why(
+    repo: Path, home: Path, issue: str, defs, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    tracker = FakeTracker()
+    monkeypatch.setattr(cli_go, "open_tracker", lambda _repo: tracker)
+    code, lines = plan(repo, issue, defs, FakeAgent(light(good())))
+    assert code == 0 and tracker.get("1").state == "ready"
+    assert "approve it by running:" not in lines and LIGHT in lines
+    rec = GitRefStore(repo, SLUG).load()
+    assert rec is not None and rec.plan["change"]["approvedBy"] == LIGHT
+    approved = rec.plan["change"]["approved"]
+    assert approved == git(repo, "rev-parse", f"plan/{SLUG}")
+    text = git(repo, "show", f"{approved}:changes/{SLUG}/plan.md")
+    assert LIGHT in text and text.rstrip().endswith("```")  # the json block stays last
+    assert git(repo, "log", "-1", "--format=%s", approved) == f"plan({SLUG}): {LIGHT}"
+
+
+def test_a_high_tier_plan_still_waits_for_the_owner(
+    repo: Path, home: Path, issue: str, defs, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr(cli_go, "open_tracker", lambda _repo: pytest.fail("GO must not run"))
+    code, lines = plan(repo, issue, defs, FakeAgent(good()))
+    assert (
+        code == 0 and "approve it by running:" in lines and GitRefStore(repo, SLUG).load() is None
+    )
+    assert LIGHT not in git(repo, "show", f"plan/{SLUG}:changes/{SLUG}/plan.md")
+
+
+# ---- the eval harness approves ----
 
 
 def test_then_go_is_refused_without_the_eval_variable_and_before_any_agent_call(

@@ -146,7 +146,7 @@ def test_conflict_item_and_owner_answer_and_park(repo: Path) -> None:
         repo,
         "r4",
         0,
-        items=[{"id": "i", "step": "rules", "reason": reason}],
+        items=[{"id": "i", "step": "plan", "reason": reason}],
         questions=[q_park, q_ans],
     )
     by = {p.key: p for p in keys(repo)}

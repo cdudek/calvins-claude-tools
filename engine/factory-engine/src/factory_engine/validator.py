@@ -44,7 +44,7 @@ DEFAULT_PLAN_SCHEMA: dict[str, str] = {
     "health": "str",
     "stallVisits": "int",
     "baseMoved": "bool",
-    "ruleConflicts": "list",
+    "plannedTier": "str",  # the tier the approved plan implies: the release recomputes it
     "off": "list",
     "cadence": "str",  # lean | full: how often the milestone verifier runs
     "full": "bool",

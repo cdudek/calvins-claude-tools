@@ -5,7 +5,7 @@
 ## ARCHITECTURE.md
 The repo's map for a reader who has never seen the code. It is not the design note: `design.md` is one change, this file is the whole system today.
 
-**When the repo has none** (the first change, or a small change with no `design.md`): draft it from `design.md` and the architect review when there are ones, else from the code itself (an Explore agent reads the folders, entry points, data stores and boundaries). Put it in the approval with the plan and commit it with `changes/<slug>/`.
+**When the repo has none** (the first change, or a small change with no `design.md`): draft it from `design.md` when there is one, else from the code itself (an Explore agent reads the folders, entry points, data stores and boundaries). Put it in the approval with the plan and commit it with `changes/<slug>/`.
 
 **When it exists:** update only what this change makes untrue, in the same commit. The release check reports a section that is still stale and a builder fixes it, but a planner who knows should not leave that to the end.
 

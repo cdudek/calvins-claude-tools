@@ -135,8 +135,8 @@ def test_the_roles_factory_init_writes_keep_the_default_models() -> None:
 
 
 def test_a_lone_timeout_or_kind_keeps_the_default_model() -> None:
-    roles = config.parse_roles({"roles": {"rules-planner": {"deadline": 99}, "builder": {}}})
-    assert roles["rules-planner"].model == "opus" and roles["rules-planner"].deadline == 99.0
+    roles = config.parse_roles({"roles": {"planner": {"deadline": 99}, "builder": {}}})
+    assert roles["planner"].model == "opus" and roles["planner"].deadline == 99.0
     assert roles["builder"].model == "sonnet"
     own = config.parse_roles({"roles": {"builder": {"model": "opus"}}})
     assert own["builder"].model == "opus"

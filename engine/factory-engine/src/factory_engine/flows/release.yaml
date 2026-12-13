@@ -1,6 +1,6 @@
 # The release candidate: the stations run once, in the 1.x order (A1-2). Hardener, survivors back
 # to a builder once, mutation testing again, the four reviews (security, final-verify over every
-# holdout, standards, architecture check), gate. The four reviews are read-only and look at the
+# holdout, standards, architecture script), gate. The four reviews are read-only and look at the
 # same candidate, so the `reviews` group runs them at the same time; each is still its own step
 # with its own visits, outcome and receipt, and a member's own route is ignored: the group goes
 # on to gate (a member's park or open item still counts). Batch rule: every review runs once on
@@ -13,11 +13,14 @@
 # triage's `recheck` names them (their skipUnless keeps the others out of the group). A second
 # standards or security pass checks only its earlier findings and the fix's commit range
 # (`previous`). Reviews
-# advise: security and standards findings block only with a reproCommand that fails when code re-runs it (or a broken repo rule), the rest are open items; the
+# advise: security and standards findings block only with a reproCommand that fails when code re-runs it, the rest are open items; the
 # verifier blocks only on a failing run. Only a requirement that still fails (bug, gap) gets a
-# second round; what is left is an open item, or a park. The light path (any tier below high):
+# second round; what is left is an open item, or a park (the architecture script gets the builder's one fix turn, then parks). The light path (any tier below high):
 # the normal tier runs no standards and no harden, the low tier none of standards, harden or score
-# (config.DEFAULT_RISK); ARCHITECTURE.md is checked on every tier, beside the final check. There
+# (config.DEFAULT_RISK); ARCHITECTURE.md is checked by code on every tier, beside the final check. A
+# diff whose own tier (from its paths) is above the tier the plan was approved at parks at `release-pr`, on the final candidate, right before the PR is pushed.
+# With `.github/ci-paths.json` at the base, a candidate that selects no CI job skips the suites and the
+# final check (docs only), and the PR is armed for auto-merge at tier ship or show, never ask. There
 # final-verify is the one final check: only the holdouts and the requirements whose builder
 # evidence is not PASS (the rest is carried as PASS, label `builder`). A high tier (a path
 # category or a plan flag, never a size) keeps every review and re-verifies everything. Then score, delta,
@@ -30,7 +33,7 @@ entry: risk
 steps:
   - id: risk
     uses: risk-tier            # L3: the whole diff, never below the milestones' tiers; gates the review stations
-    with: { change: plan.change, shipping: plan.shipping, milestone: plan.milestone, tiers: plan.tiers, protected: plan.protected }
+    with: { change: plan.change, shipping: plan.shipping, milestone: plan.milestone, tiers: plan.tiers, protected: plan.protected, ci: true }
     next: { tiered: harden }
   - id: harden
     uses: hardener
@@ -49,7 +52,7 @@ steps:
     next: { done: harden, exhausted: suites }
   - id: suites
     uses: gate-suites
-    with: { change: plan.change, milestone: plan.milestone }
+    with: { change: plan.change, milestone: plan.milestone, ci: steps.risk.output.ci }
     next: { passed: reviews, failed: fix-suites, pending: suites, environment: park }
   - id: fix-suites
     uses: builder-fix
@@ -77,6 +80,7 @@ steps:
       suites: steps.suites.output
       security: steps.security.output
       securityOutcome: steps.security.outcome
+      ci: steps.risk.output.ci
     next: { passed: triage, failed: fix-gate, pending: gate }
   - id: fix-gate
     uses: builder-fix
@@ -92,6 +96,7 @@ steps:
       milestones: plan.milestones
       scope: final
       tier: steps.risk.output.tier   # not high: the light path, only holdouts and non-PASS requirements
+      ci: steps.risk.output.ci
       setup: plan.setup
       start: plan.start
       health: plan.health
@@ -105,22 +110,17 @@ steps:
     maxVisits: 2               # two rejected candidates; a clean report spends nothing
     countVisits: rejected
     onExhausted: open-item     # the second report's findings go to the final report
-    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, refuted: steps.fix-all.output.refuted,
+    with: { change: plan.change, milestone: plan.milestone, refuted: steps.fix-all.output.refuted,
             previous: steps.standards.output }   # none on the first visit
     next: { clean: gate, findings: gate, architecture: gate }
   - id: architecture-check
-    uses: architecture-check   # D12: ARCHITECTURE.md and the ADRs still match the diff
-    agent: architecture-reviewer
+    uses: architecture-script  # code, no agent: every new dependency and top-level source directory is named in ARCHITECTURE.md
     skipUnless: steps.risk.output.run.architecture-check and (not steps.triage.visits or steps.triage.output.recheck.architecture)
     maxVisits: 2
     countVisits: rejected
-    onExhausted: open-item     # what is still stale goes to the final report
-    with:
-      change: plan.change
-      milestone: plan.milestone
-      shipping: plan.shipping
-      commands: ["git diff *", "git log *", "git show *", "git rev-parse *"]
-    next: { current: gate, stale: gate, adr-missing: gate }
+    onExhausted: open-item
+    with: { change: plan.change, milestone: plan.milestone, shipping: plan.shipping }
+    next: { current: gate, stale: gate }
   - id: triage
     uses: review-triage        # every review ran on this candidate: one fix round for all, then once more
     with:
@@ -201,6 +201,7 @@ steps:
       suites: steps.suites.output
       security: steps.security.output
       securityOutcome: steps.security.outcome
+      ci: steps.risk.output.ci
     next: { passed: release-pr, failed: suites, pending: regate }
   - id: fix-sync
     uses: builder-fix          # resolves the merge in progress in the release checkout
@@ -227,11 +228,13 @@ steps:
       stationsOff: plan.off   # stations switched off at GO, named in the PR body
       tiers: plan.tiers       # each milestone's risk tier and why, named in the PR body
       release: steps.risk.output   # the release candidate's own tier
+      ci: steps.risk.output.ci     # ship or show arms auto-merge, ask never
+      plannedTier: plan.plannedTier   # the final candidate's own tier may not exceed it
+      protected: plan.protected
       cadence: plan.cadence   # named in the PR body
       openItems: plan.openItems   # what the milestones left open, listed for the owner
       securityOut: steps.security.output   # advice for the PR body
       standardsOut: steps.standards.output
-      conflicts: plan.ruleConflicts   # repo rules the approved plan contradicts, listed in the PR body
     next: { handoff: done, held: done, waiting: release-pr, ci-red: fix-ci, stale: sync, refused: park }
   - id: fix-ci
     uses: builder-fix
