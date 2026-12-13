@@ -1447,7 +1447,7 @@ def test_ux_second_visit_rechecks_only_failures_and_carries_the_rest(tmp_path: P
     # a FAIL row is the whole recheck list; the PASS rows carry with the prefix
     got = app.prepare(doc(previous=prev), k)["output"]["inputs"]
     assert got["recheck"] == [f1]
-    fixed = {"check": "a11y", "verdict": "PASS", "evidence": "focus ring"}
+    fixed = {"check": "a11y", "verdict": "PASS", "evidence": "focus ring", "file": "a.tsx"}
     res = review.ux_eval(doc({"checks": [fixed]}, previous=prev), k)
     assert res["outcome"] == "passed"
     report = (tmp_path / "changes/x/evidence/M1/ux-report.md").read_text()
@@ -1458,3 +1458,38 @@ def test_ux_second_visit_rechecks_only_failures_and_carries_the_rest(tmp_path: P
     still = {**f1, "evidence": "still no focus"}
     res = review.ux_eval(doc({"checks": [still]}, previous=prev), k)
     assert res["outcome"] == "findings" and "a.tsx" in res["log"]
+
+
+def test_ux_a_row_sent_for_recheck_never_vanishes_and_the_output_keeps_every_row(
+    tmp_path: Path,
+) -> None:
+    from factory_engine.stepkit import app
+
+    k = kit(FakeChange(), tmp=tmp_path)
+    p1 = {"check": "fidelity", "verdict": "PASS", "evidence": "matches"}
+    f1 = {"check": "a11y", "verdict": "FAIL", "evidence": "no focus", "screen": "home"}
+    f2 = {"check": "a11y", "verdict": "FAIL", "evidence": "no label", "screen": "cart"}
+    prev = {"checks": [p1, f1, f2]}
+    assert len(app.prepare(doc(previous=prev), k)["output"]["inputs"]["recheck"]) == 2
+
+    # the agent returns one PASS: the other screen stays failed, it is not a pass
+    fixed = {**f1, "verdict": "PASS", "evidence": "ring"}
+    res = review.ux_eval(doc({"checks": [fixed]}, previous=prev), k)
+    assert res["outcome"] == "findings"
+    rows = res["output"]["checks"]
+    assert {(c["screen"], c["verdict"]) for c in rows if "screen" in c} == {
+        ("home", "PASS"), ("cart", "FAIL")}  # fmt: skip
+    cart = next(c for c in rows if c.get("screen") == "cart")
+    assert cart["evidence"] == "not re-checked on this visit"
+    assert any(c["check"] == "fidelity" and "carried" in c["evidence"] for c in rows)
+
+    # the merged rows are the next visit's `previous`: the carried pass is still there
+    third = review.ux_eval(
+        doc({"checks": [{**f2, "verdict": "PASS", "evidence": "label"}]}, previous=res["output"]), k
+    )
+    assert third["outcome"] == "passed"
+    assert any(c["check"] == "fidelity" for c in third["output"]["checks"])
+    assert not any(
+        "carried from the previous visit: carried" in c["evidence"]
+        for c in third["output"]["checks"]
+    )

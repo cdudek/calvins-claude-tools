@@ -1,59 +1,15 @@
-"""One recheck round per triage (E) and a second standards or security pass that checks only
+"""A second standards or security pass that checks only
 the earlier findings and the fix range (F)."""
 
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
-from factory_engine.loader import SHIPPED, load_merged
-from factory_engine.refs import evaluate, parse_predicate
 from factory_engine.stepkit import review
 from factory_engine.stepkit.fake import FakeChange, FakeShell
 from factory_engine.stepkit.kit import Kit
-from tests.test_flows import MAJOR_STD, SHIPPED_OK, STD_FOUND, run
-
-# ---- E: a pass that comes from the gate, the suites or CI does not review again ----
-
-
-def test_a_gate_fix_after_the_recheck_round_does_not_run_standards_a_third_time() -> None:
-    out = {
-        **{k: v * 3 for k, v in SHIPPED_OK.items() if k not in ("sync", "release-pr")},
-        "harden": ["clean"], "gate": ["passed", "failed", "passed", "passed"], "fix-gate": ["done"], "sync": ["current"],
-        "standards": [STD_FOUND, "clean"], "fix-all": ["done"], "release-pr": ["handoff"],
-    }  # fmt: skip
-    rec, path = run("release", out)
-    assert rec.status == "done", rec.reason
-    # round 1 finds, the triage fix round runs it again once, the gate fix does not
-    assert path.count("standards") == 2, path
-    after = path[path.index("fix-gate") :]
-    assert "standards(skipped)" in after and "standards" not in after
-    assert "final-verify" in after  # the final candidate is always verified
-
-
-def _rec(**kw: Any) -> SimpleNamespace:
-    base: dict[str, Any] = {"visits": {}, "rejections": {}, "outcomes": {}, "data": {},
-                            "plan": {"risky": True}, "issue": {}}  # fmt: skip
-    return SimpleNamespace(**{**base, **kw})
-
-
-def _runs(step: str, rec: SimpleNamespace) -> bool:
-    flow = load_merged(SHIPPED / "flows" / "release.yaml")[0]
-    skip = flow.by_id()[step].skip_unless
-    assert skip is not None
-    return evaluate(parse_predicate(skip), rec)
-
-
-def test_a_base_merge_after_the_recheck_round_runs_the_flagged_reviews_again() -> None:
-    data = {"triage": {"output": {"recheck": {"standards": True}}},
-            "risk": {"output": {"run": {"standards": True}}}}  # fmt: skip
-    assert _runs("standards", _rec(visits={"triage": 1, "standards": 1}, data=data))  # the recheck
-    done = _rec(visits={"triage": 1, "standards": 2}, data=data)
-    assert not _runs("standards", done)  # a gate, suites or CI fix does not review again
-    merged = _rec(visits=done.visits, rejections={"sync": 1}, data=data)
-    assert _runs("standards", merged)  # new base code came in: today's behaviour
-
+from tests.test_flows import MAJOR_STD
 
 # ---- F: a later visit re-checks the earlier findings and the fix range only ----
 
@@ -87,7 +43,12 @@ def test_security_first_visit_is_unchanged_and_a_later_one_gets_findings_and_ran
 RULE_A = {"source": "CLAUDE.md", "rule": "use types"}
 RULE_B = {"source": "CLAUDE.md", "rule": "no globals"}
 RULE_C = {"source": "CLAUDE.md", "rule": "docs"}
-MS = [{"id": "M1", "tasks": [{"id": "T1", "rules": [RULE_A, RULE_B, RULE_C]}]}]
+RULE_D = {"source": "CLAUDE.md", "rule": "owned by no task"}
+MS = [{"id": "M1", "tasks": [
+    {"id": "T1", "files": ["src/a.py"], "rules": [RULE_A, RULE_B]},
+    {"id": "T2", "files": ["src/b.py"], "rules": [RULE_A]},
+    {"id": "T3", "files": ["docs/"], "rules": [RULE_C]},
+]}]  # fmt: skip
 PREV_STD = {
     "findings": [MAJOR_STD],
     "report": f"Reviewed revision: {OLD}\n",
@@ -95,18 +56,32 @@ PREV_STD = {
         {**RULE_A, "verdict": "met", "evidence": "other.py:3"},
         {**RULE_B, "verdict": "met", "evidence": "a.ts:8"},
         {**RULE_C, "verdict": "not-applicable", "evidence": "no docs touched"},
+        {**RULE_D, "verdict": "met", "evidence": "x.py:1"},
     ],
 }
 
 
-def test_standards_later_visit_carries_rules_the_fix_range_does_not_touch(tmp_path: Path) -> None:
-    kit = _kit("a.ts\n")  # the fix touched a.ts only
-    first = review.standards_prepare(_doc(milestones=MS), kit)["output"]["inputs"]
-    assert first["rules"] == [RULE_A, RULE_B, RULE_C] and "recheck" not in first
+def _carried(diff: str) -> tuple[list[str], list[str]]:
+    kit = _kit(diff)
     got = review.standards_prepare(_doc(milestones=MS, previous=PREV_STD), kit)["output"]["inputs"]
-    assert [r["rule"] for r in got["rules"]] == ["no globals", "docs"]  # A is carried by code
-    assert got["carried"][0]["evidence"] == "carried from the previous review: other.py:3"
     assert got["recheck"] == {"findings": [MAJOR_STD], "range": f"{OLD}..{NEW}"}
+    assert "--no-renames" in kit.shell.calls[-1]  # both sides of a rename are listed
+    return [r["rule"] for r in got["rules"]], [v["rule"] for v in got["carried"]]
+
+
+def test_standards_first_visit_judges_every_rule() -> None:
+    first = review.standards_prepare(_doc(milestones=MS), _kit())["output"]["inputs"]
+    assert first["rules"] == [RULE_A, RULE_B, RULE_C] and "recheck" not in first
+
+
+def test_standards_carry_only_when_no_task_of_the_rule_is_touched() -> None:
+    # the fix touched b.py: A is judged again though its verdict cited a.py or other.py; D has no task
+    todo, carried = _carried("src/b.py\n")
+    assert todo == ["use types"] and carried == ["no globals", "docs"]
+    assert "owned by no task" not in carried
+    # a file under a task's folder counts; the old name of a rename is a path too
+    assert "docs" in _carried("docs/x.md\n")[0]
+    assert "no globals" in _carried("src/a.py\n")[0]
 
 
 def test_standards_eval_counts_a_carried_rule_as_judged_and_files_it_in_the_report(

@@ -542,6 +542,8 @@ class Executor:
                 v.outcome = ev.outcome
                 v.log = "\n".join(x for x in (v.log, ev.log) if x)
                 v.why = ev.log
+                if ev.output is not None:  # an eval may merge carried rows into the output
+                    v.output = ev.output
                 if ev.retry and not skip_run and iteration < max_iterations:
                     feedback = ev.log
                     continue
@@ -564,6 +566,8 @@ class Executor:
 
         def route(r: RunRecord) -> None:
             r.outcomes[sid] = o
+            if ev.output is not None and sid in r.data:
+                r.data[sid]["output"] = ev.output
             r.inflight = None
             self._carry(r, sid, sd, o, step.next[o])
             self._go(r, step, sd, step.next[o], f"`{sid}` -> {o} (resumed){headline(ev.log)}")

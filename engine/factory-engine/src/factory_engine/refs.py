@@ -7,9 +7,9 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 ROOTS = ("steps", "plan", "issue")
-STEP_FIELDS = ("log", "output", "commits", "visits", "rejections", "outcome")
+STEP_FIELDS = ("log", "output", "commits", "visits", "outcome")
 _REF = re.compile(r"^[A-Za-z_][\w-]*(\.[A-Za-z_][\w-]*)*$")
-_TOKEN = re.compile(r"\s*(\(|\)|<=|\+|[A-Za-z_][\w.-]*)")
+_TOKEN = re.compile(r"\s*(\(|\)|[A-Za-z_][\w.-]*)")
 
 
 def is_ref(value: Any) -> bool:
@@ -41,7 +41,6 @@ def ref_error(ref: str, step_ids: set[str], plan_schema: dict[str, str]) -> str 
 
 class RecordView(Protocol):
     visits: dict[str, int]
-    rejections: dict[str, int]
     outcomes: dict[str, str]
     data: dict[str, dict[str, Any]]
     plan: dict[str, Any]
@@ -66,16 +65,13 @@ def resolve(ref: str, rec: RecordView) -> Any:
     sid, name = parts[1], parts[2]
     if name == "visits":
         return rec.visits.get(sid, 0)
-    if name == "rejections":
-        return rec.rejections.get(sid, 0)
     if name == "outcome":
         return rec.outcomes.get(sid)
     return _dig(rec.data.get(sid, {}).get(name), parts[3:])
 
 
 # ---- predicate: expr := or ; or := and ('or' and)* ; and := not ('and' not)* ;
-#      not := 'not' not | atom ; atom := '(' expr ')' | ref | sum '<=' sum ; sum := ref ('+' ref)*
-#      (the counters, `visits` and `rejections`: "this step ran no more often than that many times")
+#      not := 'not' not | atom ; atom := '(' expr ')' | ref
 
 
 @dataclass
@@ -95,13 +91,7 @@ class BinOp:
     right: Pred
 
 
-@dataclass
-class AtMost:
-    left: list[str]  # the refs added up on each side
-    right: list[str]
-
-
-Pred = Ref | Not | BinOp | AtMost
+Pred = Ref | Not | BinOp
 
 
 class PredicateError(ValueError):
@@ -163,21 +153,9 @@ class _Parser:
             if self.take() != ")":
                 raise PredicateError("expected `)`")
             return inner
-        if tok in (")", "and", "or", "not", "+", "<="):
+        if tok in (")", "and", "or", "not"):
             raise PredicateError(f"unexpected `{tok}`")
-        if self.peek() not in ("+", "<="):
-            return Ref(tok)
-        left = self.sum_(tok)
-        if self.take() != "<=":
-            raise PredicateError("expected `<=`")
-        return AtMost(left, self.sum_(self.take()))
-
-    def sum_(self, first: str) -> list[str]:
-        refs = [first]
-        while self.peek() == "+":
-            self.take()
-            refs.append(self.take())
-        return refs
+        return Ref(tok)
 
 
 def parse_predicate(text: str) -> Pred:
@@ -193,8 +171,6 @@ def predicate_refs(pred: Pred) -> list[str]:
         return [pred.path]
     if isinstance(pred, Not):
         return predicate_refs(pred.operand)
-    if isinstance(pred, AtMost):
-        return [*pred.left, *pred.right]
     return predicate_refs(pred.left) + predicate_refs(pred.right)
 
 
@@ -203,12 +179,6 @@ def evaluate(pred: Pred, rec: RecordView) -> bool:
         return bool(resolve(pred.path, rec))
     if isinstance(pred, Not):
         return not evaluate(pred.operand, rec)
-    if isinstance(pred, AtMost):
-
-        def total(refs: list[str]) -> int:
-            return sum(v for r in refs if isinstance(v := resolve(r, rec), int))
-
-        return total(pred.left) <= total(pred.right)
     if pred.op == "and":
         return evaluate(pred.left, rec) and evaluate(pred.right, rec)
     return evaluate(pred.left, rec) or evaluate(pred.right, rec)

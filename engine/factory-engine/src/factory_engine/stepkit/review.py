@@ -10,13 +10,14 @@ from __future__ import annotations
 import json
 import re
 import shutil
+from fnmatch import fnmatchcase
 from typing import Any
 
 from factory_engine import ledger
 from factory_engine.config import score_enabled
 from factory_engine.profiles import is_architecture_path
 from factory_engine.stepkit import rules
-from factory_engine.stepkit.app import ux_split
+from factory_engine.stepkit.app import ux_key, ux_split
 from factory_engine.stepkit.findings import (
     NOT_A_REVIEW,
     advice,
@@ -56,6 +57,9 @@ def ux_line(c: dict[str, Any]) -> str:
     return f"major {c.get('file') or '-'} {c.get('check', '?')}: {c.get('evidence', '')}"
 
 
+CARRIED = "carried from the previous visit: "
+
+
 def ux_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """Computed from checks[]. FAIL (or an unknown verdict) goes to the fix round with its file;
     OUT-OF-SCOPE (already so on the base, not asked by the plan) and BLOCKED (the check could not
@@ -64,12 +68,23 @@ def ux_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     checks = (doc.get("output") or {}).get("checks")
     if not isinstance(checks, list) or not checks:
         return {"outcome": "findings", "log": "ux: the output has no checks"}
-    seen = {c.get("check") for c in checks if isinstance(c, dict)}
-    checks = checks + [  # re-check only failures: what passed before is carried, as it was
-        {**c, "evidence": f"carried from the previous visit: {c.get('evidence', '')}"}
-        for c in ux_split(inputs(doc).get("previous"))[1]
-        if c.get("check") not in seen
-    ]
+    again, carried = ux_split(inputs(doc).get("previous"))
+    merged = bool(again)
+    if merged:  # a later visit: every row sent for re-check comes back, the passes carry
+        seen = {ux_key(c) for c in checks if isinstance(c, dict)}
+        checks = [
+            *checks,
+            *(
+                {**c, "evidence": "not re-checked on this visit"}
+                for c in again
+                if ux_key(c) not in seen
+            ),
+            *(
+                {**c, "evidence": CARRIED + str(c.get("evidence", "")).removeprefix(CARRIED)}
+                for c in carried
+                if ux_key(c) not in seen
+            ),
+        ]
     m = milestone_of(doc)
     report = [f"{c.get('check', '?')} | {c.get('verdict', '?')} | {c.get('file') or '-'} | "
               f"{c.get('evidence', '')}" for c in checks]  # fmt: skip
@@ -80,12 +95,17 @@ def ux_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         if (v := c.get("verdict")) in UX_ITEM
     ]
     bad = [c for c in checks if c.get("verdict") not in ("PASS", *UX_ITEM)]
+    res: dict[str, Any]
     if bad:
         log = "fix only these; the other checks passed or are items for the owner:\n"
-        return {"outcome": "findings", "log": log + "\n".join(map(ux_line, bad)), "items": items}
-    if any(c.get("verdict") == "BLOCKED" for c in checks):
-        return {"outcome": "environment", "log": "ux: a check could not run", "items": items}
-    return {"outcome": "passed", "items": items}
+        res = {"outcome": "findings", "log": log + "\n".join(map(ux_line, bad)), "items": items}
+    elif any(c.get("verdict") == "BLOCKED" for c in checks):
+        res = {"outcome": "environment", "log": "ux: a check could not run", "items": items}
+    else:
+        res = {"outcome": "passed", "items": items}
+    if merged:  # the step output holds re-checked and carried rows, so the next visit sees all
+        res["output"] = {**doc["output"], "checks": checks}
+    return res
 
 
 # ---- security-review (A1-1): two reviewers, one candidate SHA ----
@@ -99,7 +119,14 @@ def fix_range(reviewed: Any, kit: Kit) -> dict[str, Any] | None:
     head = head_rev(kit)
     if not isinstance(reviewed, str) or not reviewed or not head or reviewed == head:
         return None
-    code, out = kit.shell.run(["git", "diff", "--name-only", f"{reviewed}..{head}"], kit.cwd)
+    cmd = [
+        "git",
+        "diff",
+        "--name-only",
+        "--no-renames",
+        f"{reviewed}..{head}",
+    ]  # both sides of a rename
+    code, out = kit.shell.run(cmd, kit.cwd)
     return {"range": f"{reviewed}..{head}", "changed": out.split()} if code == 0 else None
 
 
@@ -207,6 +234,11 @@ def hardener_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 PATH_AT = re.compile(r"^([^\s:]+)(?::(\d+))?")
 
 
+def _under(path: str, owned: str) -> bool:
+    """`path` is the owned file, lies under the owned folder, or matches the owned glob."""
+    return path == owned or path.startswith(owned.rstrip("/") + "/") or fnmatchcase(path, owned)
+
+
 def standards_prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """The rules the plan assigned to every task in the diff (a dropped task is not in it). A
     later visit re-checks the last report's blocking findings and the rules the fix range may
@@ -230,12 +262,22 @@ def standards_prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if not span:
         return {"output": {"inputs": {"rules": assigned, "previous": None}},
                 "log": f"{len(assigned)} assigned rules"}  # fmt: skip
-    carried = []
-    for v in verdicts:
-        cited = PATH_AT.match(str(v.get("evidence") or ""))
-        path = cited.group(1) if cited and ("/" in cited.group(1) or "." in cited.group(1)) else ""
-        if v.get("verdict") in ("met", "not-applicable") and path and path not in span["changed"]:
-            carried.append({**v, "evidence": f"carried from the previous review: {v['evidence']}"})
+    # a verdict carries only when the fix touched no file of any task assigned that rule; a rule
+    # no task owns is judged again
+    owned: dict[tuple[str, str], list[str]] = {}
+    for at, t in rules.tasks_of(ins.get("milestones")):
+        if at in dropped:
+            continue
+        for r in t.get("rules") or []:
+            if isinstance(r, dict):
+                owned.setdefault(rules.key(r), []).extend(t.get("files") or [])
+    carried = [
+        {**v, "evidence": f"carried from the previous review: {v.get('evidence', '')}"}
+        for v in verdicts
+        if v.get("verdict") in ("met", "not-applicable")
+        and rules.key(v) in owned
+        and not any(_under(p, g) for p in span["changed"] for g in owned[rules.key(v)])
+    ]
     kept = {rules.key(v) for v in carried}
     todo = [r for r in assigned if rules.key(r) not in kept]
     got = {"rules": todo, "previous": None, "carried": carried,

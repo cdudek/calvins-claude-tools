@@ -168,6 +168,11 @@ def begin(ins: dict[str, Any], kit: Kit) -> dict[str, Any]:
     return {"app": {"url": got.url, "port": got.port, "log": str(got.log)}}
 
 
+def ux_key(c: dict[str, Any]) -> tuple[Any, Any]:
+    """A ux row's identity: where it was checked (screen, else file) and which check."""
+    return (c.get("screen") or c.get("file") or "", c.get("check"))
+
+
 def ux_split(previous: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The last ux report's rows as (recheck, carried): FAIL and BLOCKED are re-checked, PASS and
     OUT-OF-SCOPE carry. Nothing to re-check means the previous report does not apply."""
@@ -186,6 +191,7 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     got = begin(ins, kit)
     if recheck := ux_split(ins.get("previous"))[0]:  # a later visit: only the failures again
         got["recheck"] = [
-            {k: c[k] for k in ("check", "verdict", "evidence", "file") if k in c} for c in recheck
+            {k: c[k] for k in ("check", "verdict", "evidence", "file", "screen") if k in c}
+            for c in recheck
         ]
     return {"output": {"inputs": got}, "log": got.get("appError", "")}

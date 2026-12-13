@@ -22,4 +22,5 @@ output:
           check: { type: string }
           verdict: { enum: [PASS, FAIL, OUT-OF-SCOPE, BLOCKED] }
           evidence: { type: string }
+          screen: { type: string }  # the screen the row is about; a re-checked row repeats it
           file: { type: string }   # FAIL: the repo path the fix goes in

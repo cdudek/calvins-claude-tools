@@ -10,11 +10,9 @@
 # not own). With no code finding, or a code fix that did not land, `fix-architecture-only` runs
 # the architecture fix alone, and nothing changed goes back to triage. final-verify (the one fresh
 # verifier after a fix) always runs again, security, standards and architecture-check only when
-# triage's `recheck` names them (their skipUnless keeps the others out of the group), and only
-# once per triage: a later pass that comes from fix-gate, fix-suites or fix-ci (the code changed
-# only to satisfy the gate, the suites or CI) skips them, a pass after a base merge (`sync`
-# merged) runs them again. A second standards or security pass checks only its earlier findings
-# and the fix's commit range (`previous`). Reviews
+# triage's `recheck` names them (their skipUnless keeps the others out of the group). A second
+# standards or security pass checks only its earlier findings and the fix's commit range
+# (`previous`). Reviews
 # advise: security and standards block only with a repro (or a broken repo rule), the rest are open items; the
 # verifier blocks only on a failing run. Only a requirement that still fails (bug, gap) gets a
 # second round; what is left is an open item, or a park. The low tier runs none of standards,
@@ -59,7 +57,7 @@ steps:
     next: { done: gate }
   - id: security
     uses: security-review
-    skipUnless: (plan.risky or steps.risk.output.run.security) and (not steps.triage.visits or (steps.triage.output.recheck.security and steps.security.visits <= steps.triage.visits + steps.sync.rejections))
+    skipUnless: (plan.risky or steps.risk.output.run.security) and (not steps.triage.visits or steps.triage.output.recheck.security)
     maxVisits: plan.securityVisits   # rounds + 1: the last fix gets its confirming review
     countVisits: rejected      # a pass on an earlier candidate spends no round
     onExhausted: open-item     # past the ceiling the findings stay open and the run goes on (1.x)
@@ -98,7 +96,7 @@ steps:
   - id: standards
     uses: standards-review     # separate report, never merged with the verifier's
     agent: standards-reviewer
-    skipUnless: steps.risk.output.run.standards and (not steps.triage.visits or (steps.triage.output.recheck.standards and steps.standards.visits <= steps.triage.visits + steps.sync.rejections))
+    skipUnless: steps.risk.output.run.standards and (not steps.triage.visits or steps.triage.output.recheck.standards)
     maxVisits: 2               # two rejected candidates; a clean report spends nothing
     countVisits: rejected
     onExhausted: open-item     # the second report's findings go to the final report
@@ -108,7 +106,7 @@ steps:
   - id: architecture-check
     uses: architecture-check   # D12: ARCHITECTURE.md and the ADRs still match the diff
     agent: architecture-reviewer
-    skipUnless: steps.risk.output.run.architecture-check and (not steps.triage.visits or (steps.triage.output.recheck.architecture and steps.architecture-check.visits <= steps.triage.visits + steps.sync.rejections))
+    skipUnless: steps.risk.output.run.architecture-check and (not steps.triage.visits or steps.triage.output.recheck.architecture)
     maxVisits: 2
     countVisits: rejected
     onExhausted: open-item     # what is still stale goes to the final report
