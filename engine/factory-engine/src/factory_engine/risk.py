@@ -52,12 +52,17 @@ def _tokens(part: str) -> list[str]:
     return re.split(r"[^a-z0-9]+", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", part).lower())
 
 
+STYLESHEETS = (".css", ".scss", ".sass", ".less")
+
+
 def match(path: str, glob: str) -> bool:
     """A glob of lowercase letters only is a word: it matches a whole word of any folder or file
     name (`token` matches `token.ts` and `api-token/`, never `tokenizer` or `authors`). Any other
     glob without a slash matches any one folder or file name on the path; one with a slash is a
     path pattern that may sit under any folder. `*` crosses slashes."""
     if glob.isalpha() and glob.islower():
+        if path.lower().endswith(STYLESHEETS):  # design `tokens.css` holds no secret
+            return False
         return any(glob in _tokens(part) for part in path.split("/"))
     if "/" not in glob:
         return any(fnmatchcase(part, glob) for part in path.split("/"))
