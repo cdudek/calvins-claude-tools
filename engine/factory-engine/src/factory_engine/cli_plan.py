@@ -191,9 +191,9 @@ def plan_light(
     try:
         folder = path / "changes" / slug
         folder.mkdir(parents=True)
-        docs = light.stub_documents(
-            slug, issue, base_branch(repo, base), tier, repo_config(repo).get("setup")
-        )
+        profile = repo_config(repo)
+        profile = {**profile, "setup": profile.get("setup") or light.detect_setup(repo)}
+        docs = light.stub_documents(slug, issue, base_branch(repo, base), tier, profile)
         for name, text in docs.items():
             (folder / name).write_text(text)
         ident = ["-c", f"user.name={FACTORY_NAME}", "-c", f"user.email={FACTORY_EMAIL}"]

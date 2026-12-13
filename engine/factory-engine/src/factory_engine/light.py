@@ -58,7 +58,29 @@ def title_of(issue: str) -> str:
     return next((ln.strip() for ln in issue.splitlines() if ln.strip()), "the issue")
 
 
-def stub_plan(slug: str, base: str, tier: str, issue: str, setup: str | None) -> dict[str, Any]:
+# Lockfile -> install command, first match wins.
+_LOCKFILES = (
+    ("pnpm-lock.yaml", "pnpm install --frozen-lockfile"),
+    ("package-lock.json", "npm ci"),
+    ("yarn.lock", "yarn install --frozen-lockfile"),
+    ("bun.lockb", "bun install --frozen-lockfile"),
+    ("bun.lock", "bun install --frozen-lockfile"),
+    ("uv.lock", "uv sync"),
+    ("poetry.lock", "poetry install"),
+    ("Gemfile.lock", "bundle install"),
+    ("go.sum", "go mod download"),
+    ("Cargo.lock", "cargo fetch"),
+)
+
+
+def detect_setup(repo: Path) -> str | None:
+    """The install command for the repo's lockfile, None when it has none."""
+    return next((cmd for name, cmd in _LOCKFILES if (repo / name).is_file()), None)
+
+
+def stub_plan(
+    slug: str, base: str, tier: str, issue: str, profile: Mapping[str, Any]
+) -> dict[str, Any]:
     """The block the stub plan.md carries: the tier intake recorded, the issue as filed, one
     milestone with one task; the builder's change.md replaces its requirement ids, files and
     check."""
@@ -71,17 +93,17 @@ def stub_plan(slug: str, base: str, tier: str, issue: str, setup: str | None) ->
                        "check": "none: the builder names it in change.md"}],
         }],
     }  # fmt: skip
-    if setup:
-        block["setup"] = setup
+    # the repo profile's setup/start/health; `checks:` stays in factory.yaml, read where used
+    block.update({k: profile[k] for k in ("setup", "start", "health") if profile.get(k)})
     return block
 
 
 def stub_documents(
-    slug: str, issue: str, base: str, tier: str, setup: str | None
+    slug: str, issue: str, base: str, tier: str, profile: Mapping[str, Any]
 ) -> dict[str, str]:
     """The files of the stub change folder, by name. Written by code from the issue alone."""
     title = title_of(issue)
-    block = json.dumps(stub_plan(slug, base, tier, issue, setup), indent=2)
+    block = json.dumps(stub_plan(slug, base, tier, issue, profile), indent=2)
     return {
         "intent.md": f"---\nstatus: draft\nauthor: factory\n---\n\n# Intent: {slug}\n\n"
         f"## Problem\n{title}\n\n## Outcome\n- outcome-1: {title}\n\n"

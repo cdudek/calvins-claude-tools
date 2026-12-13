@@ -21,6 +21,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from factory_engine import light
 from factory_engine.config import load_cadence, stations_off
 from factory_engine.loader import apply_off, load_merged, resolve_flow_path
 from factory_engine.plancheck import check_plan, setup_command
@@ -354,14 +355,14 @@ _TOOLS = {  # tracker type -> (cli, fix)
 }
 
 
-def init_text(tracker_type: str) -> str:
+def init_text(tracker_type: str, setup: str | None = None) -> str:
     return (
         "# Factory 2.0 settings, written by `factory init`.\n"
         "engine: 2.0.x\n"
         f"tracker:\n{_TRACKER_BLOCKS[tracker_type]}"
         "roles:\n"
         "  builder:\n    kind: claude\n"
-        "  security-codex:\n    kind: codex\n"
+        "  security-codex:\n    kind: codex\n" + (f"setup: {json.dumps(setup)}\n" if setup else "")
     )
 
 
@@ -379,7 +380,7 @@ def init(
         out(f"{file.relative_to(repo)} exists: kept")
     else:
         file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(init_text(tracker_type))
+        file.write_text(init_text(tracker_type, light.detect_setup(repo)))
         out(f"wrote {file.relative_to(repo)}")
     cfg = load_tracker_config(repo)
     fixes: list[str] = []

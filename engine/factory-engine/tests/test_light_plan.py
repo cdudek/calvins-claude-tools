@@ -174,3 +174,26 @@ def test_turns_come_from_the_claude_result_and_codex_turns() -> None:
     assert parse_claude_stream(result).turns == 12
     turn = json.dumps({"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}})
     assert parse_codex_stream("\n".join([turn, turn])).turns == 2
+
+
+def test_the_stub_plan_takes_the_repo_profile() -> None:
+    profile = {"setup": "pnpm i", "start": "pnpm dev", "health": "http://x/$PORT", "checks": []}
+    block = light.stub_plan("x", "main", "normal", "issue", profile)
+    assert (block["setup"], block["start"]) == ("pnpm i", "pnpm dev")
+    assert block["health"] == "http://x/$PORT"
+    assert "checks" not in block  # checks: stays in factory.yaml, read where used
+    assert "setup" not in light.stub_plan("x", "main", "normal", "issue", {})
+
+
+def test_setup_is_detected_from_the_lockfile(tmp_path: Path) -> None:
+    assert light.detect_setup(tmp_path) is None
+    (tmp_path / "pnpm-lock.yaml").write_text("")
+    (tmp_path / "package-lock.json").write_text("")
+    assert light.detect_setup(tmp_path) == "pnpm install --frozen-lockfile"
+
+
+def test_factory_init_writes_the_detected_setup() -> None:
+    from factory_engine.cli_go import init_text
+
+    assert "setup: " not in init_text("github")
+    assert 'setup: "npm ci"\n' in init_text("github", "npm ci")
