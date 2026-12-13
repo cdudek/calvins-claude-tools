@@ -4,11 +4,13 @@ gate-suites is the gate's poll: integrity, the rule test and the plan's suites o
 and the base (detached jobs, checkpointed by input, so a poll costs nothing). It returns
 `pending` with a job id and a deadline while a detached run is live (A1-10), and `environment`
 when a suite failed for the environment twice (a missing tool is not a builder's to fix, 23/31).
-The security review is not part of the suites: gate-receipt needs its PASS on the same SHA.
+The security review is not part of the suites: at the release, gate-receipt needs its PASS on the
+same SHA (a milestone's gate does not: security runs once, on the release candidate).
 
-gate-receipt checks that the suites result in the run record and the security PASS are for the
-current candidate, and that every ADR the approved plan lists exists with its sections filled in
-(D12), then runs the gate once more over the cached checkpoints and appends the `gate` record.
+gate-receipt checks that the suites result in the run record and (at the release) the security PASS
+are for the current candidate, and that every ADR the approved plan lists exists with its sections
+filled in (D12), then runs the gate once more over the cached checkpoints and appends the `gate`
+record.
 """
 
 from __future__ import annotations
@@ -65,7 +67,7 @@ def receipt_problems(doc: dict[str, Any], kit: Kit) -> list[str]:
     problems = []
     if suites.get("sha") != sha or suites.get("pending") or suites.get("code") not in (0, 1):
         problems.append(f"the suites evidence is not for the candidate code {sha}")
-    if m.get("risky") or m.get("guards"):
+    if receipts.needs_security(list(ins.get("milestones") or [])):  # the release only
         rows = [
             r
             for r in kit.change.records()

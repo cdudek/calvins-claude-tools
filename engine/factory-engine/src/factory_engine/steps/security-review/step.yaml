@@ -1,5 +1,8 @@
 # Claude and Codex review in parallel on the same candidate SHA (A1-1).
-inputs: { milestone: { required: true }, change: { required: true } }
+inputs:
+  milestone: { required: true }  # the release's last milestone: its id keys the ledger record
+  milestones: { required: false }  # every milestone the release ships: their rules and guards are reviewed
+  change: { required: true }
 outcomes: [passed, findings]
 mandatory: true
 run: { native: security_review }

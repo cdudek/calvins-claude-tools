@@ -119,19 +119,12 @@ def security_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         if r.get("t") == "verify" and r.get("req") == "security" and r.get("codeSha") == code
     ]
     if not seen or seen[-1].get("result") != verdict:  # a resumed eval records nothing twice
-        fails = 1 + sum(
-            1 for r in kit.change.records()
-            if r.get("t") == "verify" and r.get("req") == "security" and r.get("M") == m["id"]
-            and r.get("result") == "FAIL"
-        )  # fmt: skip
         guards = json.dumps(m.get("guards", []), sort_keys=True)
         kit.change.add(
             {"t": "verify", "M": m["id"], "req": "security", "codeSha": code,
              "inputHash": ledger.digest("security", m.get("rule", ""), guards), "digest": None,
              "result": verdict, "rule": "-" if verdict == "PASS" else rule}
         )  # fmt: skip
-        if verdict == "FAIL":  # builder-fix reads this as the security round's charge
-            kit.change.add({"t": "attempt", "kind": "security", "M": m["id"], "n": fails})
     return {
         "outcome": "passed" if verdict == "PASS" else "findings",
         "log": "\n".join(format_finding(f) for f in blocking)

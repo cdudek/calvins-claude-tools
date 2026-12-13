@@ -273,27 +273,28 @@ def test_the_release_is_never_below_a_milestone(tmp_path: Path) -> None:
 # ---- the flows ----
 
 
-def test_a_low_milestone_skips_security_and_a_high_one_runs_it_unflagged() -> None:
+def test_a_low_release_skips_security_and_a_high_one_runs_it_unflagged() -> None:
+    from tests.test_flows import SHIPPED_OK
+
     low = tiered("low", security=False)
-    _, path = walk_flow("milestone", {"build": ["done"], "suites": ["passed"], "gate": ["passed"],
-                                      "verify": ["passed"], "ship": ["local"], "risk": [low]})  # fmt: skip
+    _, path = walk_flow("release", {"harden": ["clean"], **SHIPPED_OK, "risk": [low]})
     assert "security(skipped)" in path
     high = tiered("high", security=True)
-    _, path = walk_flow("milestone", {"build": ["done"], "suites": ["passed"], "security": ["passed"],
-                                      "gate": ["passed"], "verify": ["passed"], "ship": ["local"],
-                                      "risk": [high]})  # fmt: skip
+    _, path = walk_flow("release", {"harden": ["clean"], **SHIPPED_OK, "security": ["passed"],
+                                    "risk": [high]})  # fmt: skip
     assert "security" in path and "security(skipped)" not in path
 
 
-def test_a_risky_milestone_keeps_its_security_receipt_whatever_the_tier_table_says() -> None:
-    m = {"id": "M1", "risky": True, "guards": False, "ui": False}
+def test_a_risky_release_keeps_its_security_review_whatever_the_tier_table_says() -> None:
+    from tests.test_flows import SHIPPED_OK
+
     _, path = walk_flow(
-        "milestone",
-        {"build": ["done"], "suites": ["passed"], "security": ["passed"], "gate": ["passed"],
-         "verify": ["passed"], "ship": ["local"], "risk": [tiered("low", security=False)]},
-        milestone=m,
+        "release",
+        {"harden": ["clean"], **SHIPPED_OK, "security": ["passed"],
+         "risk": [tiered("low", security=False)]},
+        risky=True,
     )  # fmt: skip
-    assert "security" in path
+    assert "security" in path and "security(skipped)" not in path
 
 
 def test_a_low_release_skips_the_standards_and_architecture_reviews_but_not_the_final_verify() -> (

@@ -2,13 +2,14 @@
 # true and the loader rejects it. `&ms` / `*ms` are YAML anchors for the inputs every step shares.
 #
 # Budgets, so the flow cannot cycle:
-# * a failing suite, gate or security round goes to a fix step; the fix step's per-task-and-kind
+# * a failing suite or gate round goes to a fix step; the fix step's per-task-and-kind
 #   budget (the 1.x `attempt` ledger) ends in `exhausted`;
 # * a verifier gap gets `plan.gapRounds` visits of fix-gap; then, and for an exhausted bug fix,
 #   `drop-failed` reverts that requirement's tasks and their dependents and records the
 #   requirement item (A1-5). The rest is verified again at the new SHA and ships. The dropped
 #   requirement is no longer asked of the verifier, so verify is never re-entered for it;
 # * drop-failed itself has a visit cap, and parks when there is nothing left to drop.
+# Security does not run here: the release reviews the whole candidate once, for every risky milestone.
 version: 1
 entry: premise
 steps:
@@ -34,28 +35,15 @@ steps:
   - id: suites
     uses: gate-suites          # candidate vs base, detached job, checkpointed
     with: *ms
-    next: { passed: security, failed: fix-suites, pending: suites, environment: park }
+    next: { passed: gate, failed: fix-suites, pending: suites, environment: park }
   - id: fix-suites
     uses: builder-fix
     agent: builder
     with: { <<: *ms, kind: suites, log: steps.suites.log }
     next: { done: suites, exhausted: park }
-  - id: security
-    uses: security-review      # Claude and Codex in parallel, same candidate SHA
-    skipUnless: plan.milestone.risky or plan.milestone.guards or steps.risk.output.run.security
-    maxVisits: plan.securityVisits   # rounds + 1: the last fix gets its confirming review
-    countVisits: rejected      # a pass on an earlier candidate spends no round
-    onExhausted: open-item     # past the ceiling the findings stay open and the run goes on (1.x)
-    with: *ms
-    next: { passed: gate, findings: fix-security }
-  - id: fix-security
-    uses: builder-fix
-    agent: builder
-    with: { <<: *ms, kind: security, log: steps.security.log }
-    next: { done: suites, exhausted: gate }   # spent budget: the findings stay open items (1.x)
   - id: gate
-    uses: gate-receipt         # needs suites + integrity + security on this SHA
-    with: { <<: *ms, suites: steps.suites.output, security: steps.security.output }
+    uses: gate-receipt         # needs suites + integrity on this SHA
+    with: { <<: *ms, suites: steps.suites.output }
     next: { passed: verify, failed: fix-gate, pending: gate }
   - id: fix-gate
     uses: builder-fix

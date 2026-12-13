@@ -31,6 +31,8 @@ Input: the plan path, the task id, the milestone branch, and the delta requireme
 - Check command, its exit code and last lines of output.
 - Anything you could not do, any file you needed but do not own, and any existing test that must change to deliver the requirement. Only report it: the coordinator decides on a gap round and writes the log line, never you.
 
+When the brief's `namesRequirement` is true, every new test's title starts with the requirement id it proves, for example `req-3: rejects an empty name`.
+
 ## A conflict (`kind: conflict`)
 The base branch was merged into the branch and stopped on conflicts, or a merge was left in progress. Nobody will answer questions: decide, do, and report.
 - See the state first: `git status`, `git diff --name-only --diff-filter=U` and `git log --merge` show the conflicts. Find why each side made its change: the commit messages on both sides and this change's spec.

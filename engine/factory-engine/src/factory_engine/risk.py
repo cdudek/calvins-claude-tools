@@ -19,8 +19,9 @@ from factory_engine.profiles import PROTECTED
 # Paths the engine and the owner write on a run (the same ones ledger.code_sha leaves out): they
 # are never a signal about the code.
 RUN_PATHS = ("changes/", "plan.md", "specs/", ".factory/")
-# Stations whose flow predicate already runs them for a risky milestone: `default` means that
-# predicate, so the tier adds nothing. Every other station runs at `default`.
+# Stations whose flow predicate already runs them for a risky change (the release runs security when
+# any milestone it ships is risky): `default` means that predicate, so the tier adds nothing.
+# Every other station runs at `default`.
 GATED = frozenset({"security"})
 
 

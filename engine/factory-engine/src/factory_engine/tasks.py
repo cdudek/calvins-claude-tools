@@ -36,7 +36,7 @@ from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
 MERGE_PREFIX = "factory-merge: "
 # Retries allowed after a failed pass, per kind; the first failure past the number is spent.
 RETRIES = {
-    "builder": 3, "ux": 3, "security": 3, "gap": 5, "flaky": 1, "preflight": 1, "setup": 1,
+    "builder": 3, "ux": 3, "gap": 5, "flaky": 1, "preflight": 1, "setup": 1,
     "conflict": 1, "release_fix": 2,
 }  # fmt: skip
 TIMEOUT = 900  # one setup or hand-back command

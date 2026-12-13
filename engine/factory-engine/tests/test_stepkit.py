@@ -103,13 +103,18 @@ def test_receipt_needs_suites_and_security_on_the_candidate_sha(
     sec = {"t": "verify", "req": "security", "codeSha": "c0de", "result": "PASS"}
     leg = FakeChange(recs=[sec])
     k = kit(leg, plan_shell())
-    out = gate.receipt_run(doc(milestone=risky, suites=suites), k)["output"]
+    out = gate.receipt_run(doc(milestone=risky, milestones=[risky], suites=suites), k)["output"]
     assert out["code"] == 0 and asked == ["gate"]  # the receipt is appended once, by the gate
     assert gate.receipt_eval({"output": out}, k) == {"outcome": "passed"}
     stale = FakeChange(recs=[{**sec, "codeSha": "old"}])
-    out = gate.receipt_run(doc(milestone=risky, suites=suites), kit(stale, plan_shell()))["output"]
+    out = gate.receipt_run(
+        doc(milestone=risky, milestones=[risky], suites=suites), kit(stale, plan_shell())
+    )["output"]
     assert "no security PASS" in out["problems"][0] and asked == ["gate"]  # never asked again
     assert gate.receipt_eval({"output": out}, k)["outcome"] == "failed"
+    # a milestone's gate (no `milestones` input) needs no security, risky or not
+    own = gate.receipt_run(doc(milestone=risky, suites=suites), kit(FakeChange(), plan_shell()))
+    assert own["output"]["code"] == 0 and not own["output"]["problems"]
     other = gate.receipt_run(doc(suites={**suites, "sha": "zzz"}), kit(FakeChange(), plan_shell()))[
         "output"
     ]
@@ -607,17 +612,14 @@ def full_ledger(code: str = "c0de", digest: str | None = "d1") -> list[dict[str,
 
 
 def test_integrate_refuses_each_missing_receipt() -> None:
-    risky = {**M1, "risky": True}
     cases = {
         "gate": [r for r in full_ledger() if r["t"] != "gate"],
         "verify": [r for r in full_ledger() if r.get("req") != "req-2"],
         "integrity": [r for r in full_ledger() if r.get("T") != "T2"],
-        "security": full_ledger(),  # risky and no security PASS
     }
     for name, recs in cases.items():
         leg = FakeChange(recs=recs, holdout="d1")
-        m = risky if name == "security" else M1
-        out = publish.integrate_run(doc(milestone=m), kit(leg))["output"]
+        out = publish.integrate_run(doc(milestone=M1), kit(leg))["output"]
         assert out["status"] == "refused", name
         assert any(x.startswith(name) for x in out["missing"]), (name, out)
 
@@ -772,8 +774,7 @@ def test_ux_security_hardener_standards_and_scorer_evals(tmp_path: Path) -> None
     res = review.security_eval(doc(fail), kit(leg))
     assert res["outcome"] == "findings" and "blocker a.py:3 xss" in res["log"]
     assert (leg.recs[0]["result"], leg.recs[0]["rule"]) == ("FAIL", "xss")
-    assert leg.recs[1] | {"n": 0} == {"t": "attempt", "kind": "security", "M": "M1", "n": 0}
-    assert leg.recs[1]["n"] == 1  # the first FAIL round; builder-fix reads it as the charge
+    assert len(leg.recs) == 1  # no attempt record: the batch fix round is charged as `review`
     minor = {"severity": "minor", "file": "a.py", "message": "hardening"}
     soft = {**both, "reviews": [clean[0], {**clean[1], "findings": [minor]}]}
     assert review.security_eval(doc(soft), kit(FakeChange()))["outcome"] == "passed"

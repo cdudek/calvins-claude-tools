@@ -219,7 +219,7 @@ def test_attempt_counts_one_failure_per_kind_and_is_spent_past_the_retries(w: Wo
     w.t.attempt("builder")
     fourth = w.t.attempt("builder")
     assert not fourth.ok and fourth.spent and fourth.n == 4
-    assert w.t.attempt("security").n == 1  # another kind counts on its own
+    assert w.t.attempt("ux").n == 1  # another kind counts on its own
     assert not w.t.attempt("nonsense").ok
 
 

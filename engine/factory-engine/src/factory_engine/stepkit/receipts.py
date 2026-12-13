@@ -1,7 +1,8 @@
 """Mandatory receipts, checked by the steps that publish work (A1-8).
 
 `integrate` and `release-pr` call these themselves. Whatever the flow says, they refuse without
-the receipts: gate, security (when the milestone is risky or guards), verify and integrity. The
+the receipts: gate, verify and integrity, and at the release one security PASS when any released
+milestone is risky or guards (security runs once, on the release candidate). The
 facts are the 1.x ledger records, keyed by the code SHA, so a receipt for other code counts for
 nothing. Known approximation: the verify check matches the code SHA and the holdout digest, not
 each requirement's input hash (the 1.x `integrate` still checks that one).
@@ -40,6 +41,11 @@ def kept_requirements(recs: Records, m: dict[str, Any]) -> list[str]:
         if not tasks or any(outcome(recs, m["id"], t["id"]) in KEPT for t in tasks):
             kept.append(req)
     return kept
+
+
+def needs_security(milestones: list[dict[str, Any]]) -> bool:
+    """Does the release's security review run? When any milestone it ships is risky or guards."""
+    return any(m.get("risky") or m.get("guards") for m in milestones)
 
 
 def security_open(recs: Records, ms: str) -> bool:
@@ -81,11 +87,6 @@ def milestone_missing(
         missing.append("integrity: every task needs a settled outcome and one must be kept")
     if not latest(recs, "gate", M=ms, codeSha=code):
         missing.append(f"gate: no gate receipt for {ms} at code {code}")
-    if (m.get("risky") or m.get("guards")) and not (
-        ((r := latest(recs, "verify", req="security", codeSha=code)) and r.get("result") == "PASS")
-        or security_open(recs, ms)
-    ):
-        missing.append(f"security: no security PASS for {ms} at code {code}")
     # lean cadence: a milestone without an agent verifier is proved at the release's final verify
     gaps = [r for r in kept_requirements(recs, m) if not verified(recs, r, code, holdout)]
     if verify and gaps:
@@ -111,13 +112,14 @@ def release_missing(
             missing.append(
                 f"integrity: {m['id']} is not built" + (" and merged" if integration else "")
             )
-        if (
-            (m.get("risky") or m.get("guards"))
-            and not latest(recs, "verify", req="security", M=m["id"], result="PASS")
-            and not security_open(recs, m["id"])
-        ):
-            missing.append(f"security: no security PASS for {m['id']}")
     last = milestones[-1]["id"] if milestones else None
+    if (
+        last
+        and needs_security(milestones)
+        and not latest(recs, "verify", req="security", M=last, result="PASS")
+        and not security_open(recs, last)
+    ):  # the release review is recorded under the last milestone's id
+        missing.append(f"security: no security PASS for the release review ({last})")
     if last and not latest(recs, "gate", M=last, codeSha=code):
         missing.append(f"gate: no gate receipt for {last} at the release candidate {code}")
     excused = {

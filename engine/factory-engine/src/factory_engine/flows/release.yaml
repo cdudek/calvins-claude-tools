@@ -9,6 +9,7 @@
 # second round; what is left is an open item, or a park. The low tier runs none of standards,
 # architecture-check, harden or score (config.DEFAULT_RISK). Then score, delta,
 # then ship: merge the moved base in (a merge is a new candidate, verified again), then the PR.
+# Security runs here only, once for every milestone the release ships (`plan.risky`).
 # `plan.milestone` is the last milestone: its id keys the receipts. Every builder-fix gets
 # `plan.milestones`: the candidate holds every milestone, so a fix round owns every task's files.
 version: 1
@@ -44,17 +45,18 @@ steps:
     next: { done: suites, exhausted: park }
   - id: security
     uses: security-review
-    skipUnless: (plan.milestone.risky or plan.milestone.guards or steps.risk.output.run.security) and (not steps.triage.visits or steps.triage.output.recheck.security)
+    skipUnless: (plan.risky or steps.risk.output.run.security) and (not steps.triage.visits or steps.triage.output.recheck.security)
     maxVisits: plan.securityVisits   # rounds + 1: the last fix gets its confirming review
     countVisits: rejected      # a pass on an earlier candidate spends no round
     onExhausted: open-item     # past the ceiling the findings stay open and the run goes on (1.x)
-    with: { change: plan.change, milestone: plan.milestone }
+    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones }
     next: { passed: gate, findings: gate }   # the batch fix comes after every review
   - id: gate
     uses: gate-receipt
     with:
       change: plan.change
       milestone: plan.milestone
+      milestones: plan.milestones
       suites: steps.suites.output
       security: steps.security.output
       securityOutcome: steps.security.outcome
@@ -162,6 +164,7 @@ steps:
     with:
       change: plan.change
       milestone: plan.milestone
+      milestones: plan.milestones
       suites: steps.suites.output
       security: steps.security.output
       securityOutcome: steps.security.outcome

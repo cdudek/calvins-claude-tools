@@ -35,7 +35,7 @@ VALID["final-verify"] = VALID["verifier"]
 PLAN: dict[str, Any] = {
     "cadence": "full", "full": True,  # today's sequence; the lean ones are tested below
     "securityRounds": 2, "securityVisits": 3, "gapRounds": 2, "uxCommands": [], "hardenerCommands": [],
-    "milestone": {"id": "M1", "risky": False, "guards": False, "ui": False},
+    "milestone": {"id": "M1", "risky": False, "guards": False, "ui": False}, "risky": False,
     "milestones": [{"id": "M1"}],
     "change": {}, "requirements": ["req-1"], "shipping": {"integration": "integ"},
 }  # fmt: skip
@@ -92,78 +92,25 @@ def test_milestone_happy_path_integrates_with_every_station_in_order() -> None:
          "ship": ["integrate"], "integrate": ["merged"]},
     )  # fmt: skip
     assert rec.status == "done"
-    assert path == ["premise(skipped)", "build", "risk", "suites", "security(skipped)", "gate", "verify", "ux(skipped)",
-                    "ship", "integrate"]  # fmt: skip
+    assert path == ["premise(skipped)", "build", "risk", "suites", "gate", "verify", "ux(skipped)", "ship", "integrate"]  # fmt: skip
 
 
-def test_security_runs_before_the_gate_on_a_risky_milestone_and_findings_go_back() -> None:
-    risky = {"id": "M1", "risky": True, "guards": False, "ui": False}
+def test_a_risky_milestone_runs_no_security_review_the_release_does() -> None:
+    risky = {"id": "M1", "risky": True, "guards": True, "ui": False}
+    flow = load_merged(SHIPPED / "flows" / "milestone.yaml")[0]
+    assert not {"security", "fix-security"} & {s.id for s in flow.steps}
     rec, path = run(
         "milestone",
-        {"build": ["done"], "suites": ["passed", "passed"], "security": ["findings", "passed"],
-         "fix-security": ["done"], "gate": ["passed"], "verify": ["passed"], "ship": ["local"]},
+        {"build": ["done"], "suites": ["passed"], "gate": ["passed"], "verify": ["passed"],
+         "ship": ["local"]},
         milestone=risky,
     )  # fmt: skip
     assert rec.status == "done"
-    assert path[1:9] == [
-        "build",
-        "risk",
-        "suites",
-        "security",
-        "fix-security",
-        "suites",
-        "security",
-        "gate",
-    ]
-
-
-def test_guards_alone_also_require_security() -> None:
-    m = {"id": "M1", "risky": False, "guards": True, "ui": False}
-    _, path = run(
-        "milestone",
-        {"build": ["done"], "suites": ["passed"], "security": ["passed"], "gate": ["passed"],
-         "verify": ["passed"], "ship": ["local"]},
-        milestone=m,
-    )  # fmt: skip
-    assert "security" in path and "security(skipped)" not in path
+    assert path[1:5] == ["build", "risk", "suites", "gate"]
 
 
 MAJOR = {"severity": "major", "file": "src/http.py", "line": 9, "message": "nosniff missing"}
 FOUND = {"outcome": "findings", "output": {"sha": "a", "reviews": [], "findings": [MAJOR]}}
-
-
-def test_security_rounds_run_out_then_the_findings_stay_open_and_the_milestone_goes_on() -> None:
-    risky = {"id": "M1", "risky": True, "guards": False, "ui": False}
-    rec, path = run(
-        "milestone",
-        {"build": ["done"], "suites": ["passed"] * 4, "security": [FOUND] * 3,
-         "fix-security": ["done"] * 3, "gate": ["passed"], "verify": ["passed"],
-         "ship": ["local"]},
-        milestone=risky, securityRounds=2, securityVisits=3,
-    )  # fmt: skip  # three reviews that fail, three fixes, then the gate
-    assert rec.status == "done", rec.reason
-    assert path.count("security") == 3 and "security(exhausted)" in path
-    assert path[path.index("security(exhausted)") + 1] == "gate"  # 1.x: a cap never stops the run
-    assert {i["step"] for i in rec.items} == {"security"}
-    assert any("nosniff missing" in i["reason"] for i in rec.items)  # the finding, not only a note
-
-
-def test_a_spent_security_fix_budget_leaves_open_items_and_reaches_the_gate() -> None:
-    flow = "milestone"
-    """The confirming review fails again and charges the last attempt: the fix step is exhausted,
-    the findings stay open items, the run goes on (f9 parked here)."""
-    risky = {"id": "M1", "risky": True, "guards": False, "ui": False}
-    ids = {s.id for s in load_merged(SHIPPED / "flows" / f"{flow}.yaml")[0].steps}
-    script = {"build": ["done"], "suites": ["passed"] * 3, "security": [FOUND] * 3,
-              "fix-security": ["done", "done", "exhausted"], "gate": ["passed"],
-              "verify": ["passed"], "ship": ["local"], "harden": ["skipped"],
-              "final-verify": ["passed"], "standards": ["clean"],
-              "architecture-check": ["current"], "score": ["scored"], "delta": ["applied"]}  # fmt: skip
-    rec, path = run(flow, {k: v for k, v in script.items() if k in ids}, milestone=risky)
-    assert rec.status == "done", rec.reason
-    assert "fix-security(exhausted)" in path, " ".join(path)
-    assert path[path.index("fix-security(exhausted)") + 1] == "gate"
-    assert any("nosniff missing" in i["reason"] for i in rec.items)
 
 
 UI = {"id": "M1", "risky": False, "guards": False, "ui": True}
@@ -219,10 +166,9 @@ def test_a_moved_tip_is_refreshed_then_every_receipt_is_taken_again() -> None:  
     )  # fmt: skip
     assert rec.status == "done"
     first = path.index("integrate")
-    assert path[first + 1 : first + 6] == [
+    assert path[first + 1 : first + 5] == [
         "refresh",
         "suites",
-        "security(skipped)",
         "gate",
         "verify",
     ]
@@ -261,7 +207,7 @@ def test_gap_rounds_run_out_then_the_requirement_is_dropped_and_the_rest_ships()
     assert rec.status == "done", rec.reason
     drop_at = path.index("drop-failed")
     assert path.count("fix-gap") == 2 and path[drop_at - 1] == "fix-gap(exhausted)"
-    assert path[drop_at:] == ["drop-failed", "suites", "security(skipped)", "gate", "verify",
+    assert path[drop_at:] == ["drop-failed", "suites", "gate", "verify",
                               "ux(skipped)", "ship"]  # fmt: skip
     assert path.count("verify") == 4  # the last one is for what is left, never the dropped one
     assert [i["req"] for i in rec.items if i.get("req")] == ["req-2"]
@@ -395,7 +341,7 @@ def test_every_review_runs_once_then_one_fix_round_fixes_them_all_together() -> 
            "final-verify": ["passed"] * 2, "security": [FOUND, "passed"],
            "standards": [STD_FOUND, "clean"], "architecture-check": ["current"] * 2,
            "fix-all": ["done"]}  # fmt: skip
-    rec, path = run("release", out, milestone=RISKY)
+    rec, path = run("release", out, risky=True)
     assert rec.status == "done", rec.reason
     assert path.count("fix-all") == 1 and path.count("security") == 2
     at = path.index("fix-all")
@@ -677,12 +623,14 @@ def test_a_gap_after_two_fix_rounds_parks_and_a_refusal_parks() -> None:
     assert rec.status == "park"
 
 
-def test_risky_release_runs_security_before_the_gate() -> None:
-    risky = {"id": "M1", "risky": True, "guards": False, "ui": False}
+def test_the_release_runs_security_when_a_released_milestone_is_risky_not_only_the_last() -> None:
+    # `plan.risky` is any released milestone; the last one (`plan.milestone`) is not risky here
     _, path = run(
-        "release", {"harden": ["clean"], **SHIPPED_OK, "security": ["passed"]}, milestone=risky
+        "release", {"harden": ["clean"], **SHIPPED_OK, "security": ["passed"]}, risky=True
     )
     assert path[1:5] == ["harden", "suites", "security", "gate"]
+    _, path = run("release", {"harden": ["clean"], **SHIPPED_OK}, risky=False)
+    assert path[1:5] == ["harden", "suites", "security(skipped)", "gate"]
 
 
 # ---- change and bench ----
@@ -722,7 +670,7 @@ def test_the_divergence_reaches_the_builder_and_never_the_verifier() -> None:
     flow = load_merged(SHIPPED / "flows" / "milestone.yaml")[0]
     wired = {s.id: s.with_ for s in flow.steps}
     assert "divergence" in wired["build"]
-    assert not [i for i in ("verify", "ux", "security") if "divergence" in wired[i]]
+    assert not [i for i in ("verify", "ux") if "divergence" in wired[i]]
     assert "divergence" not in DEFS["verifier"].inputs
 
 
@@ -743,11 +691,10 @@ def test_a_review_that_already_ran_its_rounds_is_not_run_again_after_a_base_merg
 
 
 def test_a_risky_release_re_reviews_security_only_when_it_failed_and_not_after_a_merge() -> None:
-    risky = {"id": "M1", "risky": True, "guards": False, "ui": False}
     many = {k: v * 3 for k, v in TWICE.items()}
     out = {**many, "harden": ["clean"], "security": [FOUND, "passed", "passed"],
            "fix-all": ["done"], "sync": ["merged", "current"], "release-pr": ["handoff"]}  # fmt: skip
-    rec, path = run("release", out, milestone=risky, securityRounds=2)
+    rec, path = run("release", out, risky=True, securityRounds=2)
     assert rec.status == "done", rec.reason
     assert path.count("security") == 2 and path.count("security(skipped)") == 1
 
@@ -794,15 +741,3 @@ def test_the_milestone_run_and_the_release_are_handed_the_rules_step_output() ->
     release = load_merged(SHIPPED / "flows" / "release.yaml")[0]
     standards = next(s for s in release.steps if s.id == "standards")
     assert standards.with_["milestones"] == "plan.milestones"
-
-
-def test_one_security_round_gets_a_confirming_review() -> None:
-    risky = {"id": "M1", "risky": True, "guards": False, "ui": False}
-    rec, path = run(
-        "milestone",
-        {"build": ["done"], "suites": ["passed"] * 3, "security": ["findings", "passed"],
-         "fix-security": ["done"], "gate": ["passed"], "verify": ["passed"], "ship": ["integrate"],
-         "integrate": ["merged"]},
-        milestone=risky, securityRounds=1, securityVisits=2,
-    )  # fmt: skip
-    assert rec.status == "done" and path.count("security") == 2

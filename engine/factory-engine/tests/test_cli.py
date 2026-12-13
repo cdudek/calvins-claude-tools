@@ -11,7 +11,6 @@ outcomes:
   risk: [tiered]
   suites: [failed, passed, passed]
   fix-suites: [done]
-  security: [passed]
   gate: [passed]
   verify:
     - outcome: passed
@@ -59,7 +58,7 @@ def test_walk_prints_the_visited_path(
     assert main(["walk", "milestone", "--script", str(script)]) == 0
     out = capsys.readouterr().out
     assert out.strip() == (
-        "premise(skipped) > build > risk > suites > fix-suites > suites > security > gate > verify > ux(skipped) "
+        "premise(skipped) > build > risk > suites > fix-suites > suites > gate > verify > ux(skipped) "
         "> ship -> done"
     )
 

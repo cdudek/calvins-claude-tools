@@ -913,3 +913,70 @@ def test_a_missing_evidence_list_is_recorded_as_none_and_never_fails(tmp_path: P
         tasks, env(FakeAgent(), tasks, tmp_path), {"evidence": []}, "M1", "T1", tmp_path
     )
     assert tasks.recs == []
+
+
+def test_the_release_is_risky_when_any_released_milestone_is_not_only_the_last(
+    tmp_path: Path,
+) -> None:
+    seen: list[Any] = []
+
+    def sub(flow: str, plan: dict[str, Any], key: str, wt: Path | None) -> RunRecord:
+        seen.append(plan["risky"])
+        return RunRecord(run_id=key, flow=flow, status="done")
+
+    def release(milestones: list[dict[str, Any]]) -> None:
+        plan = {"milestones": milestones, "shipping": {"integration": "integ"}}
+        e = env(FakeAgent(), FakeTasks(), tmp_path, plan=plan, subflow=sub, shell=FakeShell())
+        native.run_flow(call("run_flow", flow="release"), e)
+
+    release([{"id": "M1", "risky": True}, {"id": "M2"}])
+    release([{"id": "M1"}, {"id": "M2", "guards": [{"pattern": "x"}]}])
+    release([{"id": "M1", "guards": []}, {"id": "M2", "risky": False}])
+    assert seen == [True, True, False]
+
+
+def test_the_security_review_is_briefed_with_every_released_milestones_rule_and_guards(
+    tmp_path: Path,
+) -> None:
+    ok = {"sha": SHA, "findings": []}
+    agent = FakeAgent({"security-claude": ok, "security-codex": ok})
+    guards = [{"pattern": "eval\\("}]
+    milestones = [{"id": "M1", "rule": "no-eval", "guards": guards, "tasks": [{"id": "T1"}]},
+                  {"id": "M2", "tasks": []},
+                  {"id": "M3", "risky": True, "rule": "authz"}]  # fmt: skip
+    native.security_review(
+        call("x", milestone=milestones[-1], milestones=milestones),
+        env(agent, FakeTasks(), tmp_path),
+    )
+    briefed = agent.calls[0].inputs["milestones"]
+    assert briefed == [{"id": "M1", "rule": "no-eval", "guards": guards},
+                       {"id": "M3", "rule": "authz"}]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "config, expected",
+    [
+        ("", False),
+        ("tests: {namesRequirement: true}", True),
+        ("tests: {namesRequirement: false}", False),
+    ],
+)
+def test_the_builder_briefs_carry_names_requirement_from_factory_yaml(
+    tmp_path: Path, config: str, expected: bool
+) -> None:
+    (tmp_path / ".factory").mkdir()
+    (tmp_path / ".factory" / "factory.yaml").write_text(config + "\n")
+    leg = FakeTasks({"runnable": Out(True, "T1"), "finish": Out(False, "T1 x", "owner")})
+    agent = FakeAgent()
+    native.build_tasks(
+        call("x", milestone={"id": "M1", "tasks": [{"id": "T1", "files": ["a.py"]}]}),
+        env(agent, leg, tmp_path),
+    )
+    assert agent.calls[0].inputs["namesRequirement"] is expected
+    fix_tasks = FakeTasks()
+    fix_tasks.replies["start"] = lambda t: Out(True, t, "started", tmp_path / "g")
+    fix = FakeAgent()
+    native.builder_fix(
+        call("x", milestone=MS, kind="gap", log="req-1 fails"), env(fix, fix_tasks, tmp_path)
+    )
+    assert fix.calls[0].inputs["namesRequirement"] is expected

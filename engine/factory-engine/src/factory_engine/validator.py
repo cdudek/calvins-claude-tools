@@ -54,6 +54,7 @@ DEFAULT_PLAN_SCHEMA: dict[str, str] = {
     "issueText": "str",  # the plan flow: the issue as filed
     "slug": "str",
     "base": "str",  # the plan flow: the branch the plan ships against
+    "risky": "bool",  # the release: any milestone it ships is risky or has guards
     "milestone.risky": "bool",
     "milestone.guards": "bool",
     "milestone.ui": "bool",

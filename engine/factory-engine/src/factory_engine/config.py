@@ -96,6 +96,14 @@ def check_tests(doc: Any) -> None:
         raise SchemaError("`tests.namesRequirement` must be true or false")
 
 
+def names_requirement(repo: Path) -> bool:
+    """`tests.namesRequirement` in factory.yaml (default false); `check_tests` has validated it."""
+    path = repo / ".factory" / "factory.yaml"
+    doc = yaml.safe_load(path.read_text()) if path.is_file() else None
+    tests = doc.get("tests") if isinstance(doc, dict) else None
+    return isinstance(tests, dict) and tests.get("namesRequirement") is True
+
+
 def load_roles(repo: Path) -> dict[str, Role]:
     path = repo / ".factory" / "factory.yaml"
     if not path.is_file():

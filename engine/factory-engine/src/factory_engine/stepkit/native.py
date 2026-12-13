@@ -20,6 +20,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
+from factory_engine.config import names_requirement
 from factory_engine.context import RunContext
 from factory_engine.ports import AgentPort, Result, StepCall
 from factory_engine.profiles import ARCHITECTURE_EDITS, is_architecture_path
@@ -36,15 +37,15 @@ from factory_engine.tasks import RETRIES, Tasks, TasksPort
 PARALLEL = 3  # builder visits at a time
 MAX_ROUNDS = 20
 TASK_TRIES = 4  # 1.x allows 3 retries of a builder pass
-KIND_MAP = {  # flow kind -> attempt kind (its budgets: builder 3, ux 3, security 3, gap 5)
+KIND_MAP = {  # flow kind -> attempt kind (its budgets: builder 3, ux 3, gap 5)
     "builder": "builder", "suites": "builder", "gate": "builder", "bug": "builder",
-    "tests": "builder", "security": "security", "ux": "ux", "gap": "gap",
+    "tests": "builder", "ux": "ux", "gap": "gap",
     "conflict": "conflict", "release_fix": "release_fix", "standards": "builder",
     "review": "builder",
 }  # fmt: skip
-# The command that found the failure writes an `attempt` record itself: verify (gap), review
-# (security), release-merge (a red check). builder-fix reads those, never adds one.
-CHARGED_BY_FINDER = frozenset({"bug", "gap", "security", "release_fix"})
+# The command that found the failure writes an `attempt` record itself: verify (gap),
+# release-merge (a red check). builder-fix reads those, never adds one.
+CHARGED_BY_FINDER = frozenset({"bug", "gap", "release_fix"})
 RETRY_LIMIT = RETRIES
 PATH_TOKEN = re.compile(r"[\w@.+\-]+(?:/[\w@.+\-]+)*")  # a repo path inside a finding's text
 Subflow = Callable[[str, dict[str, Any], str, Path | None], RunRecord]
@@ -169,7 +170,8 @@ def _task_visit(
     if not started.ok or started.path is None:
         return "start-failed", started.text[-400:]
     wt = started.path
-    brief: dict[str, Any] = {"milestone": m, "task": task, "worktree": str(wt), "port": free_port()}
+    brief: dict[str, Any] = {"milestone": m, "task": task, "worktree": str(wt), "port": free_port(),
+                             "namesRequirement": names_requirement(env.ctx.repo)}  # fmt: skip
     if started.reqs:
         brief["requirements"] = started.reqs
     if call.inputs.get("divergence"):  # what the premise check found false: build to the code
@@ -232,7 +234,8 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         )
     wt = started.path
     brief = {"milestone": m, "task": task, "kind": kind, "log": log, "worktree": str(wt),
-             "owned": files, "port": free_port()}  # fmt: skip
+             "owned": files, "port": free_port(),
+             "namesRequirement": names_requirement(env.ctx.repo)}  # fmt: skip
     if started.reqs:
         brief["requirements"] = started.reqs
     said = env.agent.run(_agent_call(call, "builder-fix/prompt.md", brief, "builder", wt))
@@ -487,9 +490,15 @@ def security_review(call: StepCall, env: NativeEnv) -> Result:
         return env.shell.run(["git", "rev-parse", "HEAD"], cwd)[1].strip()
 
     sha = head()
+    # every released milestone that names a rule or guards, so the review checks all of them
+    ruled = [
+        {k: m[k] for k in ("id", "rule", "guards") if k in m}
+        for m in call.inputs.get("milestones") or []
+        if m.get("rule") or m.get("guards") or m.get("risky")
+    ]
 
     def one(role: str) -> dict[str, Any]:
-        brief = {**call.inputs, "candidate": sha, "reviewer": role}
+        brief = {**call.inputs, "milestones": ruled, "candidate": sha, "reviewer": role}
         res = env.agent.run(_agent_call(call, "security-review/prompt.md", brief, role, cwd))
         if res.output is None and role != REVIEWERS[0]:  # codex absent or failed: a fresh claude
             res = env.agent.run(
@@ -657,8 +666,12 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
         wt = release_checkout(env, call, slug, str(last.get("id") or ""), ref)
         carried = dict(call.inputs.get("tiers") or {})
         left = list(call.inputs.get("items") or [])  # the milestones' open items, for the PR body
+        risky = any(m.get("risky") or m.get("guards") for m in milestones)  # security: one review
         rec = env.subflow(
-            flow, {**plan, "milestone": last, "tiers": carried, "openItems": left}, "release", wt
+            flow,
+            {**plan, "milestone": last, "risky": risky, "tiers": carried, "openItems": left},
+            "release",
+            wt,
         )
         status = {"done": "done", "park": "parked", "blocked": "blocked"}.get(rec.status, "blocked")
         return Result(output={"runs": {"release": rec.status}}, outcome=status, log=rec.reason,

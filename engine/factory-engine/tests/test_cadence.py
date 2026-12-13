@@ -89,14 +89,10 @@ def test_integrate_wants_a_verifier_receipt_only_where_a_verifier_ran() -> None:
     assert any("verify" in m for m in receipts.milestone_missing(recs, M1, "c0de", None))
 
 
-def test_a_risky_milestone_keeps_its_security_review_under_lean() -> None:
-    risky = {"id": "M1", "risky": True, "guards": False, "ui": False}
-    flow = {"build": ["done"], "suites": ["passed"], "security": ["passed"], "gate": ["passed"],
-            "verify": ["passed"], "ship": ["local"]}  # fmt: skip
-    for guard in ({"risky": True}, {"guards": True}):
-        ms = {**risky, "risky": False, **guard}
-        _, path = run("milestone", flow, milestone=ms, **LEAN)
-        assert "security" in path and "security(skipped)" not in path
+def test_a_risky_release_keeps_its_security_review_under_lean() -> None:
+    _, path = run("release", {"harden": ["clean"], **SHIPPED_OK, "security": ["passed"]},
+                  risky=True, **LEAN)  # fmt: skip
+    assert "security" in path and "security(skipped)" not in path
 
 
 def test_lean_and_full_walk_the_same_milestone_visits() -> None:
