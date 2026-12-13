@@ -77,6 +77,13 @@ NEEDS_LIMIT = (  # fails until the builder's fix turn writes the limit into src/
     "    print('FACTORY-OBSERVED: GET /src/limit.js answered 200 and the body lacks the limit')\n"
     "    raise SystemExit(1)\n"
 )
+NEEDS_EXTRA = (  # fails until the fix turn edits src/extra.js: a file the builder made, not listed
+    "import os, urllib.request\n"
+    "body = urllib.request.urlopen(os.environ['FACTORY_APP_URL'] + '/src/extra.js').read()\n"
+    "if b'429' not in body:\n"
+    "    print('FACTORY-OBSERVED: GET /src/extra.js answered 200 and the body lacks the limit')\n"
+    "    raise SystemExit(1)\n"
+)
 BROKEN = "def broken(:\n"
 LIMIT = "module.exports = (n) => (n > 5 ? 429 : 201);\n"
 
@@ -100,8 +107,12 @@ class Scripted:
     """The agent port: answers by role, never starts a model. `writer` is what the hidden-check
     writer returns (None: no JSON, twice); `calls` is every role asked, in order."""
 
-    def __init__(self, writer: dict[str, Any] | None, buggy: bool = False) -> None:
+    def __init__(
+        self, writer: dict[str, Any] | None, buggy: bool = False, extra: bool = False
+    ) -> None:
         self.writer = writer
+        self.extra = extra  # the builder also made src/extra.js, which change.md does not list
+        self.kind = "api" if extra else "other"  # a typed requirement files a `proof` record
         self.buggy = buggy  # the first build forgets the limit; a hidden-test fix turn adds it
         self.calls: list[str] = []
         self.told: list[str] = []  # what each hidden-test fix turn was told
@@ -121,14 +132,18 @@ class Scripted:
         wt = Path(call.inputs["worktree"])
         if call.inputs.get("kind") == "hidden":  # the fix turn: the missing route
             self.told.append(str(call.inputs.get("log")))
-            (wt / "src" / "limit.js").write_text(LIMIT)
+            (wt / "src" / ("extra.js" if self.extra else "limit.js")).write_text(LIMIT)
+            if self.extra:  # and a piece the build left out entirely: a new file in a new subfolder
+                (wt / "src" / "sub").mkdir()
+                (wt / "src" / "sub" / "added.js").write_text(LIMIT)
             git(wt, "add", "-A")
             git(wt, "commit", "-qm", "fix: answer limit\n\nreq-1")
             return Result(output={"evidence": []})
         for name, text in {
-            f"changes/{SLUG}/change.md": CHANGE_MD,
+            f"changes/{SLUG}/change.md": CHANGE_MD.replace("req-1:", f"req-1 [{self.kind}]:", 1),
             "src/limit.js": LIMIT.replace("429", "200") if self.buggy else LIMIT,
             "tests/limit.test.js": "// req-1\n",
+            **({"src/extra.js": LIMIT.replace("429", "200")} if self.extra else {}),
         }.items():
             (wt / name).parent.mkdir(parents=True, exist_ok=True)
             (wt / name).write_text(text)
@@ -241,6 +256,7 @@ def walks(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Walk]:
         jobs = {
             "written": Scripted(answer(PASSING, PASSING)),
             "fixed": Scripted(answer(PASSING, NEEDS_LIMIT), buggy=True),
+            "extra": Scripted(answer(PASSING, NEEDS_EXTRA), buggy=True, extra=True),
             "writer-error": Scripted(answer(PASSING, BROKEN)),
             "refused": Scripted(None),
         }
@@ -274,6 +290,17 @@ def test_a_failing_hidden_test_gets_one_fix_turn_and_only_it_runs_again(
     body = w.gh("gh.body")
     assert "hidden test test-1:** PASS" in body and "hidden test test-2:** PASS" in body
     assert "pr merge" in w.gh("gh.log")  # a fixed failure is no reason to hold the merge
+
+
+def test_a_fix_turn_may_edit_a_file_the_session_built_and_no_agent_checks_the_release(
+    walks: dict[str, Walk],
+) -> None:
+    w = walks["extra"]  # a typed requirement (a `proof` record) with builder proof, one fix turn
+    assert (w.rec.status, w.code) == ("done", 0), (w.rec.reason, w.agent.calls)
+    assert w.agent.calls.count("builder") == 2 and "verifier" not in w.agent.calls
+    body = w.gh("gh.body")
+    assert "hidden test test-2:** PASS" in body and "FAIL" not in body.split("## Proof")[1]
+    assert "pr merge" in w.gh("gh.log")
 
 
 def test_a_hidden_test_that_cannot_run_is_a_writer_error_released_without_auto_merge(

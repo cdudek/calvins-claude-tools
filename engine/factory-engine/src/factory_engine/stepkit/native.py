@@ -455,7 +455,12 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     # highest one the ledger knows, not this kind's attempt count (defect 37). The flow's visit
     # budget bounds the rounds, not the number.
     task = f"{ms}-repair{n}" if kind == "conflict" else f"{ms}-gap{tasks.next_round()}"
-    files, note = round_files(m, ins.get("milestones"), log, cwd, env.plan.get("milestones"))
+    built = session_built(env, cwd) if env.plan.get("light") else []
+    files, note = round_files(m, ins.get("milestones"), log, cwd, env.plan.get("milestones"), built)
+    if kind == "hidden" and env.plan.get("light"):
+        files = sorted(
+            {*files, "*"}
+        )  # the session is the whole change: a missing piece is a new file
     if kind != "conflict":
         tasks.grant("gap", files, f"{kind}: {what}", task)
     started = tasks.start(task)
@@ -549,12 +554,24 @@ def record_evidence(
     return f"\nevidence: {kept} recorded, {dropped} dropped as malformed"
 
 
+def session_built(env: NativeEnv, cwd: Path) -> list[str]:
+    """The light path's one session owns what it built, not only what change.md lists: the files
+    changed since the approved commit (a new file beside a listed one passes `finish`, so a fix
+    must be able to edit it too)."""
+    approved = str((env.plan.get("change") or {}).get("approved") or "")
+    if not approved:
+        return []
+    code, out = env.shell.run(["git", "diff", "--name-only", approved, "HEAD"], cwd)
+    return out.split() if code == 0 else []
+
+
 def round_files(
     m: dict[str, Any],
     milestones: Any,
     log: Any,
     cwd: Path,
     plan_milestones: Any = None,
+    built: list[str] | None = None,
 ) -> tuple[list[str], str]:
     """The files a repair round owns (its `grant` in the ledger, which integrity holds it to):
     its own milestone's; in the release, which passes every milestone because its candidate holds
@@ -564,7 +581,7 @@ def round_files(
     `file[:line]` head or a "fix touches" entry, never a word of the message, never a glob).
     Without a named path the round falls back to its own milestone's files, and the note says so
     (in the release)."""
-    own = {f for t in m.get("tasks", []) for f in t.get("files", [])}
+    own = {f for t in m.get("tasks", []) for f in t.get("files", [])} | set(built or [])
     text = str(log).replace(f"{cwd}/", "")
     named: set[str] = set()
     if milestones:
