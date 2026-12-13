@@ -29,6 +29,10 @@ def parse_stdout(stdout: str) -> Result | None:
         return None
     if not _CONTROL & set(obj):
         return Result(output=obj)
+    if obj.get("skip") is True:  # a prepare skip: the executor reads `skip` and `output` from it
+        oc = obj.get("outcome")
+        return Result(output=obj, outcome=oc if isinstance(oc, str) else None,
+                      log=str(obj.get("log", "")))  # fmt: skip
     out = obj.get("output")
     pend = obj.get("pending")
     job = (

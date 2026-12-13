@@ -92,6 +92,15 @@ def test_the_ship_policy_shim_decides_from_its_inputs(tmp_path: Path) -> None:
     assert ev.outcome == "hold"
 
 
+def test_a_prepare_skip_survives_the_script_port(tmp_path: Path) -> None:
+    # r30: the lean verifier's prepare said skip, the port dropped the key, the agent ran anyway
+    port = _port(tmp_path)
+    ins = {"cadence": "lean", "run": {"verify": False}, "milestone": {"id": "M1"}, "change": {}}
+    prep = port.run(StepCall("verify", "prepare", DEFS["verifier"].prepare or "", 1, 0, ins))
+    assert prep.output and prep.output.get("skip") is True
+    assert prep.output.get("output") == {} and "lean cadence" in prep.log
+
+
 def test_dry_run_lists_every_shipped_flow_including_native_and_agent_steps(tmp_path: Path) -> None:
     from factory_engine.loader import load_merged
     from factory_engine.portset import dry_run
