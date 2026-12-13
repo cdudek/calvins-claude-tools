@@ -116,6 +116,7 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
     notes: list[str] = []  # what start/finish said per task: the only trace of a refusal
     owner: dict[str, str] = {}  # tasks the gate hands to the owner, with the gate's line
     refused: dict[str, str] = {}  # what finish said about a task's last pass, for its next one
+    outside: dict[str, set[str]] = {}  # the files a task's last pass was refused for
     target = tasks.target()
     if not target.ok:
         notes.append(f"target: {target.text}")
@@ -139,6 +140,13 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
         notes += [f"round {rounds} {t}: {w}: {n}" for t, (w, n) in zip(batch, said, strict=True)]
         for t, (word, text) in zip(batch, said, strict=True):
             refused[t] = "" if word == "accepted" else text
+            gone = outside_files(text) if word == "failed" else set()
+            if gone and gone <= outside.get(
+                t, set()
+            ):  # the same files again: no builder will fix it
+                tries[t] = TASK_TRIES
+                notes.append(f"{t}: refused again for the same files: {', '.join(sorted(gone))}")
+            outside[t] = gone
             if word == "owner":  # the owner's call: another builder visit changes nothing
                 tries[t] = TASK_TRIES
                 fails = [ln for ln in text.splitlines() if " FAIL " in ln]  # the gate's own reason
@@ -153,6 +161,14 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
         output={"status": status, "tasks": outcomes, "rounds": rounds, "owner": owner},
         log="\n".join([*head, f"{status}: {outcomes}", *notes]),
     )
+
+
+OUTSIDE = re.compile(r"INTEGRITY FAIL outside [^:\n]+: (\S+)")
+
+
+def outside_files(text: str) -> set[str]:
+    """The files an integrity refusal names as outside the task."""
+    return set(OUTSIDE.findall(text))
 
 
 def _task_visit(
@@ -243,11 +259,18 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     sha = task_head(env, wt)
     fin = tasks.finish(task)
     if fin.kind == "refused" and not fin.spent:  # a fix is never re-dispatched: one more pass
+        first = outside_files(fin.text)
         again = {**brief, "refused": fin.text}
         ask = _agent_call(call, "builder-fix/prompt.md", again, "builder", wt)
         said = env.agent.run(replace(ask, session=said.session))
         sha = task_head(env, wt)
         fin = tasks.finish(task)
+        same = outside_files(fin.text) if fin.kind == "refused" else set()
+        if same and same <= first:  # the same files refused twice: more retries change nothing
+            return Result(
+                output={"status": "exhausted", "kind": kind, "attempt": n, "task": task},
+                log=f"{note}{kind}: refused twice for the same files: {', '.join(sorted(same))}",
+            )
     ledger = _ledger(said.output)
     seen = record_evidence(tasks, said.output, ms, task, sha) if fin.ok else ""
     if fin.kind == "nochange" and kind != "conflict":
@@ -652,9 +675,13 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
     flow = str(call.inputs["flow"])
     plan = dict(env.plan)
     # the rules the `rules` step assigned reach the tasks every child run and review is handed
-    plan["milestones"] = rules.merge(list(plan.get("milestones") or []), call.inputs.get("rules"))
+    held = plan.get("protected") or []
+    found = call.inputs.get("rules")
+    plan["milestones"] = rules.merge(list(plan.get("milestones") or []), found, held)
     plan["off"] = sorted(env.ctx.off)  # the release PR names the stations switched off
-    plan["ruleConflicts"] = list((call.inputs.get("rules") or {}).get("conflicts") or [])
+    plan["ruleConflicts"] = rules.annotate(
+        list(env.plan.get("milestones") or []), (found or {}).get("conflicts"), held
+    )
     slug = str((plan.get("change") or {}).get("slug", "change"))
     ship = dict(plan.get("shipping") or {})
     approved = str((plan.get("change") or {}).get("approved") or "")

@@ -394,8 +394,8 @@ def test_an_architecture_doc_needs_the_grant_that_names_it(change: Path) -> None
 
 
 def test_an_ordinary_file_is_not_opened_by_an_architecture_grant(change: Path) -> None:
-    commit(change, {"src/other.ts": "x\n"})
-    assert not coordinator(change, arch=["src/other.ts"]).ok
+    commit(change, {"lib/other.ts": "x\n"})  # not beside src/a.ts: a new file there is its own
+    assert not coordinator(change, arch=["lib/other.ts"]).ok
 
 
 def test_content_the_approval_commit_carried_is_not_a_change(change: Path) -> None:

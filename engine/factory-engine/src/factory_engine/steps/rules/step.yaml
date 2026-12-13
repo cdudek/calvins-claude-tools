@@ -43,3 +43,6 @@ output:
           rule: { type: string }  # quoted from the source
           plan: { type: string }  # quoted from plan.md, design.md or delta.md
           why: { type: string }
+          files:  # optional: files the rule needs that no task owns, granted to the task
+            type: array
+            items: { type: string }  # exact repo-relative path, not protected, no glob

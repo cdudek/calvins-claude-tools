@@ -8,8 +8,9 @@ owner may approve it).
 1. No weakened tests: an existing test file may not be edited or deleted unless the task lists it
    in `allowTestEdits`, and then its test blocks may not drop (renames and removals go through a
    `testChanges` entry); no added skip/only/`|| true`; no added lint suppression.
-2. Scope: every changed path is a file of the task, a new test beside them, an allowed test edit,
-   or (a repair round) a path the ledger granted or the milestone's `mayTouch` covers.
+2. Scope: every changed path is a file of the task, a new file or test beside them (the same
+   folder, not a file the plan gives another task), an allowed test edit, or (a repair round) a
+   path the ledger granted or the milestone's `mayTouch` covers.
 3. Protected paths (`profiles.PROTECTED`, the plan's `protected`, the `scripts` of package.json)
    belong to the owner, unless the task's `files` lists exactly that path.
 4. Baselines the plan declares may change only when no entry gets worse.
@@ -95,6 +96,8 @@ class Scope:
     repair: bool = False  # a gap/fix round: new tests anywhere, grants and mayTouch count
     grants: list[str] = field(default_factory=list)  # exact paths the ledger granted this round
     may_touch: list[str] = field(default_factory=list)  # the milestone's approved narrow globs
+    # files the plan gives to the other tasks: a new file beside an owned one is never theirs
+    others: list[str] = field(default_factory=list)
     allow_test_edits: list[str] = field(default_factory=list)
     test_changes: list[dict[str, Any]] = field(default_factory=list)
     protected: list[str] = field(default_factory=list)  # the plan's extra protected globs
@@ -243,6 +246,13 @@ def check(repo: Path, base: str, scope: Scope) -> Result:
 
     def outside(status: str, path: str) -> None:
         if owned(path) or path in allow:
+            return
+        beside_owned = (
+            status.startswith("A")
+            and not in_files(path, scope.others)
+            and any(d and path.rpartition("/")[0] == d for d in dirs)
+        )  # a file the task added in a folder where it owns a file (a split of its own module)
+        if beside_owned:
             return
         test = bool(TEST.search(path))
         if test and is_new(status, path):

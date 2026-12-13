@@ -9,9 +9,12 @@ engine merges it into the task view the builder and the review are handed (`merg
 
 from __future__ import annotations
 
+from fnmatch import fnmatchcase
 from typing import Any
 
+from factory_engine.guards import scenarios
 from factory_engine.plancheck import Repo, _flat, has_agent_files, is_code_task, rule_errs
+from factory_engine.profiles import PROTECTED
 from factory_engine.stepkit import standards
 from factory_engine.stepkit.kit import Kit, inputs
 
@@ -77,6 +80,18 @@ WHOLE_CHANGE = "change"  # a conflict that belongs to no one task
 FIELDS = ("task", "source", "rule", "plan", "why")
 
 
+def bad_file(path: Any, protected: Any = ()) -> str:
+    """Why a conflict's `files` entry cannot be granted to a task, "" when it can: an exact,
+    repo-relative path that is not protected, not a glob and not a holdout path."""
+    if not isinstance(path, str) or not path.strip() or path.startswith("/"):
+        return "must be a repo-relative path"
+    if ".." in path.split("/") or any(ch in path for ch in "*?[") or path.endswith("/"):
+        return "must be one exact path without `..` or a glob"
+    if any(fnmatchcase(path, g) for g in (*PROTECTED, *protected) if isinstance(g, str)):
+        return "is protected: only the owner edits it"
+    return "is a holdout path" if scenarios.mentions(path) else ""
+
+
 def conflict_errs(conflicts: Any, known: set[str], repo: Repo, ins: dict[str, Any]) -> list[str]:
     """A rule the approved plan contradicts is reported, never dropped: both quotes must be real.
     The `rule` is in its source at the approved commit, the `plan` text in the change's plan.md,
@@ -90,6 +105,11 @@ def conflict_errs(conflicts: Any, known: set[str], repo: Repo, ins: dict[str, An
         if not (isinstance(c, dict) and all(str(c.get(k) or "").strip() for k in FIELDS)):
             errs.append(f"conflict {str(c)[:60]} needs a non-empty {', '.join(FIELDS)}")
             continue
+        if c.get("files") is not None and not isinstance(c["files"], list):
+            errs.append("conflict `files` must be a list of repo paths")
+        for f in c["files"] if isinstance(c.get("files"), list) else []:
+            if why := bad_file(f):
+                errs.append(f"conflict file {str(f)[:60]} {why}")
         if c["task"] not in known | {WHOLE_CHANGE}:
             errs.append(f'conflict task {c["task"]} is not a task of the plan or "{WHOLE_CHANGE}"')
         path = str(c["source"]).split("#", 1)[0]
@@ -104,25 +124,66 @@ def conflict_errs(conflicts: Any, known: set[str], repo: Repo, ins: dict[str, An
 
 def conflict_line(c: dict[str, Any]) -> str:
     """The open item, and the release PR line."""
-    return (f'plan contradicts repo rule: "{c["rule"]}" ({c["source"]}) vs plan "{c["plan"]}" '
+    line = (f'plan contradicts repo rule: "{c["rule"]}" ({c["source"]}) vs plan "{c["plan"]}" '
             f"[{c['task']}]: {c['why']}")  # fmt: skip
+    if c.get("grantedTo") and c.get("files"):
+        line += f"; granted {', '.join(c['files'])} to {c['grantedTo']}"
+    return line
 
 
-def merge(milestones: list[dict[str, Any]], assigned: Any) -> list[dict[str, Any]]:
-    """The milestones with the assigned rules on the tasks that carry none (a plan's own win)."""
+def _grant(milestones: list[dict[str, Any]], c: Any, protected: Any) -> tuple[str, list[str]]:
+    """The task a conflict's files go to ("M1/T1", or for a `change` conflict the first code task
+    of the first milestone) and the files that may be granted: a bad one is dropped."""
+    if not isinstance(c, dict) or not isinstance(c.get("files"), list):
+        return "", []
+    files = [f for f in c["files"] if not bad_file(f, protected)]
+    tasks = tasks_of(milestones)
+    at = str(c.get("task"))
+    if at == WHOLE_CHANGE:
+        first = tasks_of(milestones[:1])
+        at = next((a for a, t in first if is_code_task(t)), "")
+    return (at, files) if at in {a for a, _ in tasks} else ("", [])
+
+
+def annotate(milestones: list[dict[str, Any]], conflicts: Any, protected: Any = ()) -> list[Any]:
+    """The conflicts with `files` cut to the grantable ones and `grantedTo` set: what the release
+    PR body shows."""
+    out = []
+    for c in conflicts or []:
+        at, files = _grant(milestones, c, protected)
+        out.append({**c, "files": files, "grantedTo": at} if files else c)
+    return out
+
+
+def merge(
+    milestones: list[dict[str, Any]], assigned: Any, protected: Any = ()
+) -> list[dict[str, Any]]:
+    """The milestones with the assigned rules on the tasks that carry none (a plan's own win), and
+    each conflict's `files` added to the files of the task it names: the grant integrity honours."""
+    grants: dict[str, list[str]] = {}
+    for c in (assigned or {}).get("conflicts") or []:
+        at, files = _grant(milestones, c, protected)
+        grants.setdefault(at, []).extend(files)
     by = {
         str(a["task"]): a["rules"]
         for a in (assigned or {}).get("tasks") or []
         if isinstance(a, dict) and "rules" in a and "task" in a
     }
     return [
-        {**m, "tasks": [
-            {**t, "rules": by[f"{m['id']}/{t['id']}"]}
-            if "rules" not in t and f"{m['id']}/{t['id']}" in by else t
-            for t in m.get("tasks") or []
-        ]} if "tasks" in m else m
+        {**m, "tasks": [_with_grants(m, t, by, grants) for t in m.get("tasks") or []]}
+        if "tasks" in m else m
         for m in milestones
     ]  # fmt: skip
+
+
+def _with_grants(
+    m: dict[str, Any], t: dict[str, Any], by: dict[str, Any], grants: dict[str, list[str]]
+) -> dict[str, Any]:
+    at = f"{m['id']}/{t['id']}"
+    if "rules" not in t and at in by:
+        t = {**t, "rules": by[at]}
+    more = [f for f in grants.get(at, []) if f not in (t.get("files") or [])]
+    return {**t, "files": [*(t.get("files") or []), *more]} if more else t
 
 
 def flat_rules(milestones: Any, dropped: set[str] | None = None) -> list[dict[str, str]]:

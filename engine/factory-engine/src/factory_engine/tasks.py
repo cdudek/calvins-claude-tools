@@ -651,6 +651,12 @@ class Tasks:
         )
         return integrity.Scope(
             files=files,
+            others=[
+                f
+                for t in self.m.get("tasks") or []
+                if t.get("id") != task
+                for f in t.get("files") or []
+            ],  # fmt: skip
             label=f"task {task}",
             repair=repair,
             grants=[*grant_files(recs, self.ms, "arch"), *grant_files(recs, self.ms, "widen")]

@@ -338,7 +338,8 @@ def test_the_milestones_scope_takes_in_every_rounds_grant(w: World) -> None:
     scope = milestone_scope(w.plan, M1, ledger.read(w.main, SLUG), target)
     assert check(w.ms, target, scope).ok  # the gate sees the same files the round was granted
     bare = milestone_scope(w.plan, M1, [], target)
-    assert "outside milestone M1: src/routes.ts" in "\n".join(
+    # src/routes.ts is a new file beside an owned one: no grant needed; the others still need theirs
+    assert "outside milestone M1: elsewhere/new.test.ts" in "\n".join(
         v.why for v in check(w.ms, target, bare).violations
     )
 
