@@ -18,6 +18,8 @@ When the input `scope` is `repo`, there is no change: the repository as it stand
 
 ## How to review
 
+- **A later visit.** When `inputs.recheck` is present this is the review after a fix round: `recheck.findings` are the blocking findings of the last review and `recheck.range` is the fix's commit range (`git diff <range>`). Re-check each of those findings (fixed or still open), review only that range for new problems, and do not re-review untouched code. `inputs.rules` holds only the rules left to judge: the verdicts on the rest are carried by the engine, give none for them.
+
 - **Refuted findings.** When the input has `refuted`, the last fix says each of those findings is wrong. Judge the reason, not the diff: when it holds, drop the finding; when it does not, report the finding again with why the reason fails.
 
 - Finish over the whole diff before you write the report. A failing review still lists every `major` you found, not the first ones: the fix step works from your list, and a `major` you left unread comes back as a new finding on its next review.

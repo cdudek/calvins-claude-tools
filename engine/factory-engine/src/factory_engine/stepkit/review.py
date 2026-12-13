@@ -90,6 +90,30 @@ def ux_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
 # ---- security-review (A1-1): two reviewers, one candidate SHA ----
 
+REVIEWED = re.compile(r"Reviewed revision:\s*`?([0-9a-f]{7,40})", re.I)
+
+
+def fix_range(reviewed: Any, kit: Kit) -> dict[str, Any] | None:
+    """The commits since the candidate a previous report reviewed: `{range, changed}`, or None
+    (no sha, nothing changed, git failed) so the later visit reviews everything as the first."""
+    head = head_rev(kit)
+    if not isinstance(reviewed, str) or not reviewed or not head or reviewed == head:
+        return None
+    code, out = kit.shell.run(["git", "diff", "--name-only", f"{reviewed}..{head}"], kit.cwd)
+    return {"range": f"{reviewed}..{head}", "changed": out.split()} if code == 0 else None
+
+
+def security_prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    """A later visit re-checks the last visit's blocking findings and reviews only the commits
+    since the candidate it reviewed. `previous` itself never reaches the reviewers."""
+    prev = inputs(doc).get("previous")
+    earlier = [f for f in findings_of(prev) or [] if blocks(f)]
+    span = fix_range(prev.get("sha"), kit) if isinstance(prev, dict) and earlier else None
+    if not span:
+        return {"output": {"inputs": {"previous": None}}, "log": ""}
+    got = {"findings": earlier, "range": span["range"]}
+    return {"output": {"inputs": {"previous": None, "recheck": got}}, "log": span["range"]}
+
 
 def security_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     out = doc.get("output") or {}
@@ -184,7 +208,9 @@ PATH_AT = re.compile(r"^([^\s:]+)(?::(\d+))?")
 
 
 def standards_prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
-    """The rules the plan assigned to every task in the diff (a dropped task is not in it)."""
+    """The rules the plan assigned to every task in the diff (a dropped task is not in it). A
+    later visit re-checks the last report's blocking findings and the rules the fix range may
+    have touched, and reviews only that range; the verdicts on the other rules carry."""
     ins = inputs(doc)
     recs = kit.change.records()
     dropped = {
@@ -194,7 +220,28 @@ def standards_prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         if task_outcome(recs, m["id"], t["id"]) == "dropped"
     }
     assigned = rules.flat_rules(ins.get("milestones"), dropped)
-    return {"output": {"inputs": {"rules": assigned}}, "log": f"{len(assigned)} assigned rules"}
+    prev = ins.get("previous")
+    out = prev if isinstance(prev, dict) else {}
+    verdicts = [v for v in out.get("rules") or [] if isinstance(v, dict)]
+    earlier = [f for f in findings_of(out) or [] if blocks(f)]
+    earlier += [_broken(v) for v in verdicts if v.get("verdict") == "broken"]
+    hit = REVIEWED.search(str(out.get("report") or ""))
+    span = fix_range(hit.group(1), kit) if hit and earlier else None
+    if not span:
+        return {"output": {"inputs": {"rules": assigned, "previous": None}},
+                "log": f"{len(assigned)} assigned rules"}  # fmt: skip
+    carried = []
+    for v in verdicts:
+        cited = PATH_AT.match(str(v.get("evidence") or ""))
+        path = cited.group(1) if cited and ("/" in cited.group(1) or "." in cited.group(1)) else ""
+        if v.get("verdict") in ("met", "not-applicable") and path and path not in span["changed"]:
+            carried.append({**v, "evidence": f"carried from the previous review: {v['evidence']}"})
+    kept = {rules.key(v) for v in carried}
+    todo = [r for r in assigned if rules.key(r) not in kept]
+    got = {"rules": todo, "previous": None, "carried": carried,
+           "recheck": {"findings": earlier, "range": span["range"]}}  # fmt: skip
+    why = f"{len(todo)} assigned rules, {len(carried)} carried, {span['range']}"
+    return {"output": {"inputs": got}, "log": why}
 
 
 def _broken(v: dict[str, Any]) -> dict[str, Any]:
@@ -221,13 +268,19 @@ def standards_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     _write(
         kit,
         final_path(_slug(doc), m["id"], str(code), "standards"),
-        str(out.get("report") or "(no report text)") + "\n",
+        str(out.get("report") or "(no report text)")
+        + "\n"
+        + "".join(
+            f"carried | {v['source']} | {v['rule']} | {v['evidence']}\n"
+            for v in inputs(doc).get("carried") or []
+        ),
     )
     fs = findings_of(out)
     if fs is None:  # a review that did not happen is never a clean one: ask again
         return {"outcome": "findings", "retry": True, "log": f"standards: {NOT_A_REVIEW}"}
     verdicts = [v for v in out.get("rules") or [] if isinstance(v, dict)]
-    said = {rules.key(v) for v in verdicts}
+    carried = inputs(doc).get("carried") or []  # the verdicts a later visit did not redo
+    said = {rules.key(v) for v in [*verdicts, *carried]}
     absent = [r for r in inputs(doc).get("rules") or [] if rules.key(r) not in said]
     # code turns a `broken` verdict into a blocking finding; the model's own say-so is not read
     # a finding blocks only with a repro; the rest of the blockers and majors is advice

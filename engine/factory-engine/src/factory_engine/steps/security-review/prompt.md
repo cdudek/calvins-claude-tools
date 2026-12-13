@@ -7,6 +7,8 @@ Review the diff of `inputs.candidate` against its base and the approved delta fo
 
 ## How to review
 
+- **A later visit.** When `inputs.recheck` is present this is the review after a fix round: `recheck.findings` are the blocking findings of the last review and `recheck.range` is the fix's commit range (`git diff <range>`). Re-check each of those findings (fixed or still open), review only that range for new problems, and do not re-review untouched code.
+
 - Finish over the whole diff before you write the report. A failing review still lists every `major` you found, not the first ones: the fix step works from your list, and a `major` you left unread comes back as a new finding on its next review.
 - Report tests that are tautological, implementation-coupled, weakened or deleted.
 - Err toward reporting: an uncertain `major` is better than a silent one, but say why in the message.
