@@ -217,6 +217,102 @@ def test_verifier_prepare_asks_for_kept_requirements_only(tmp_path: Path) -> Non
     assert [r["id"] for r in exp["requirements"]] == ["req-1"]  # req-2 had all its work dropped
 
 
+OLD = "9" * 40
+
+
+def _previous(**row: Any) -> dict[str, Any]:
+    """A final report on an older candidate, both requirements PASS unless `row` says otherwise."""
+    rep = good_report(request(), **row)
+    rep["testedRevision"] = OLD
+    for r in rep["requirements"]:
+        r["candidate"] = OLD
+    return rep
+
+
+def _final(tmp: Path, script: str, **ins: Any) -> tuple[Kit, FakeChange, str, dict[str, Any]]:
+    """A real repo whose check is `script`, the final verify's prepare phase over it."""
+    from factory_engine.stepkit.kit import RealShell
+
+    root, head = _check_repo(tmp, script, "checks:\n  - command: scripts/ci-local\n")
+    leg = FakeChange(recs=[accepted("M1", "T1"), accepted("M1", "T2")], holdout="d1")
+    k = Kit(change=leg, cwd=root, shell=RealShell())
+    return k, leg, head, verify.prepare(doc(milestones=[M1], scope="final", **ins), k)
+
+
+def test_the_first_final_visit_carries_nothing(tmp_path: Path) -> None:
+    _, _, head, out = _final(tmp_path, "#!/usr/bin/env bash\ntrue\n", previous=None)
+    exp = out["output"]["inputs"]["expected"]
+    assert "skip" not in out and "carried" not in exp and exp["candidate"] == head
+
+
+def test_a_second_final_visit_after_an_all_pass_report_skips_the_agent(tmp_path: Path) -> None:
+    ok = "#!/usr/bin/env bash\ntrue\n"
+    k, leg, head, out = _final(tmp_path, ok, previous={**_previous(), "scenarios": [
+        {"id": "s1", "result": "PASS"}]})  # fmt: skip
+    assert out["skip"] is True and "carried 2 requirement(s)" in out["log"]
+    rep = out["output"]
+    assert rep["testedRevision"] == head and rep["holdoutDigest"] == "d1"
+    assert rep["scenarios"] == [{"id": "s1", "result": "PASS"}]
+    assert all(
+        r["label"] == "carried" and f"PASS at {OLD[:12]}" in r["observed"]
+        for r in rep["requirements"]
+    )
+    res = verify.evaluate(doc(rep, milestones=[M1], scope="final"), k)
+    assert res["outcome"] == "passed", res
+    rows = [r for r in leg.recs if r.get("t") == "verify" and r["req"] != "*report*"]
+    assert [(r["req"], r["result"], r["codeSha"], r["label"]) for r in rows] == [
+        ("req-1", "PASS", "c0de", "carried"), ("req-2", "PASS", "c0de", "carried")]  # fmt: skip
+    assert list(tmp_path.glob("changes/*/evidence/*/checks-*.md"))  # the checks ran in code
+
+
+def test_a_failing_check_still_gives_bug_on_a_carried_report(tmp_path: Path) -> None:
+    k, _, _, out = _final(tmp_path, "#!/usr/bin/env bash\nexit 1\n", previous=_previous())
+    assert out["skip"] is True
+    assert (
+        verify.evaluate(doc(out["output"], milestones=[M1], scope="final"), k)["outcome"] == "bug"
+    )
+
+
+def test_a_second_final_visit_asks_the_agent_only_for_what_failed(tmp_path: Path) -> None:
+    prev = _previous()
+    prev["requirements"][1].update(result="FAIL", label="bug")
+    prev["scenarios"] = [{"id": "s1", "result": "PASS"}, {"id": "s2", "result": "FAIL"}]
+    k, leg, head, out = _final(tmp_path, "#!/usr/bin/env bash\ntrue\n", previous=prev)
+    exp = out["output"]["inputs"]["expected"]
+    assert "skip" not in out and exp["recheck"] == ["req-2"] and exp["recheckScenarios"] == ["s2"]
+    assert [c["id"] for c in exp["carried"]] == ["req-1"] and len(exp["requirements"]) == 2
+    # the agent reports only what it re-checked: evaluate fills the carried row
+    rep = {"testedRevision": head, "holdoutDigest": "d1", "scenarios": [{"id": "s2", "result": "PASS"}],
+           "requirements": [{**good_report(exp)["requirements"][1], "candidate": head}]}  # fmt: skip
+    res = verify.evaluate(doc(rep, expected=exp, milestones=[M1], scope="final"), k)
+    assert res["outcome"] == "passed", res
+    rows = {r["req"]: r for r in leg.recs if r.get("t") == "verify"}
+    assert rows["req-1"]["label"] == "carried" and rows["req-2"].get("label") is None
+    # a carried requirement the agent now sees FAIL stays FAIL
+    rep["requirements"].append({**rep["requirements"][0], "id": "req-1", "result": "FAIL"})
+    assert (
+        verify.evaluate(doc(rep, expected=exp, milestones=[M1], scope="final"), k)["outcome"]
+        == "bug"
+    )
+
+
+def test_a_changed_holdout_digest_carries_nothing(tmp_path: Path) -> None:
+    prev = {**_previous(), "holdoutDigest": "d0"}
+    _, _, _, out = _final(tmp_path, "#!/usr/bin/env bash\ntrue\n", previous=prev)
+    assert "skip" not in out and "carried" not in out["output"]["inputs"]["expected"]
+
+
+def test_milestone_scope_never_carries(tmp_path: Path) -> None:
+    from factory_engine.stepkit.kit import RealShell
+
+    root, _ = _check_repo(tmp_path, "#!/usr/bin/env bash\ntrue\n")
+    k = Kit(
+        change=FakeChange(recs=[accepted("M1", "T1")], holdout="d1"), cwd=root, shell=RealShell()
+    )
+    out = verify.prepare(doc(milestones=[M1], previous=_previous()), k)
+    assert "skip" not in out and "carried" not in out["output"]["inputs"]["expected"]
+
+
 def _repo_with_worktrees(tmp: Path, *names: str) -> tuple[Path, dict[str, Path]]:
     import subprocess
 

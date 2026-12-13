@@ -84,6 +84,7 @@ steps:
       setup: plan.setup
       start: plan.start
       health: plan.health
+      previous: steps.final-verify.output   # none on the first visit
     # unproven: a requirement has no PASS here, so the receipts refuse it: park now (71)
     next: { passed: gate, bug: gate, gap: gate, unverified: open-item, unproven: park }
   - id: standards

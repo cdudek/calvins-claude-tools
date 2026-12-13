@@ -54,6 +54,70 @@ def expected_for(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     }
 
 
+def carry_over(previous: Any, exp: dict[str, Any]) -> dict[str, Any]:
+    """The final verify after a fix round re-checks only what did not pass. `previous` is the
+    last final report: when it tested another revision under the same holdout digest, each
+    requirement and scenario it passed (same input hash) is carried, the rest is re-checked.
+    Returns what to add to `expected`: `carried`, `recheck` (requirement ids), `carriedScenarios`
+    and `recheckScenarios` (ids); empty when nothing carries."""
+    if not isinstance(previous, dict):
+        return {}
+    cand, was = str(exp["candidate"]), str(previous.get("testedRevision") or "")
+    same_digest = str(previous.get("holdoutDigest") or report.NO_DIGEST) == (
+        exp.get("holdoutDigest") or report.NO_DIGEST
+    )
+    if not was or not same_digest or report._same_rev(was, cand):
+        return {}
+    rows = {r.get("id"): r for r in report.normalized(previous.get("requirements"))}
+    note = f"carried: PASS at {was[:12]}, re-checked by the project's checks at {cand[:12]}"
+    carried = [
+        {"id": r["id"], "revision": was, "observed": note}
+        for r in exp["requirements"]
+        if rows.get(r["id"], {}).get("result") == "PASS"
+        and rows[r["id"]].get("inputHash") == r["inputHash"]
+    ]
+    done = {c["id"] for c in carried}
+    scenarios = [s for s in previous.get("scenarios") or [] if isinstance(s, dict)]
+    return {
+        "carried": carried,
+        "recheck": [r["id"] for r in exp["requirements"] if r["id"] not in done],
+        "carriedScenarios": [s for s in scenarios if s.get("result") == "PASS"],
+        "recheckScenarios": [s.get("id") for s in scenarios if s.get("result") != "PASS"],
+    }
+
+
+def carried_report(exp: dict[str, Any]) -> dict[str, Any]:
+    """The complete report for a candidate whose every requirement and scenario is carried: an
+    agent report in all but its author, so `evaluate` treats it like one."""
+    rows = {c["id"]: c for c in exp["carried"]}
+    return {
+        "testedRevision": exp["candidate"], "holdoutDigest": exp.get("holdoutDigest"),
+        "requirements": [carried_row(rows[r["id"]], r, exp["candidate"])
+                         for r in exp["requirements"]],
+        "scenarios": exp["carriedScenarios"], "findings": [],
+    }  # fmt: skip
+
+
+def carried_row(c: dict[str, Any], req: dict[str, Any], cand: str) -> dict[str, Any]:
+    return {
+        "id": req["id"], "result": "PASS", "inputHash": req["inputHash"], "candidate": cand,
+        "expected": "passed on the previous candidate", "observed": c["observed"],
+        "command": "carried from the previous final verify", "label": "carried",
+    }  # fmt: skip
+
+
+def with_carried(rows: list[dict[str, Any]], exp: dict[str, Any]) -> list[dict[str, Any]]:
+    """The report's rows, a carried requirement the agent left out or marked UNVERIFIED a carried
+    PASS (the way `proven` fills gate-proved rows). A FAIL or PASS the agent reported stands."""
+    have = {r.get("id"): r for r in rows}
+    reqs = {r["id"]: r for r in exp["requirements"]}
+    return [*rows, *(
+        carried_row(c, reqs[c["id"]], exp["candidate"])
+        for c in exp.get("carried") or []
+        if c["id"] in reqs and have.get(c["id"], {}).get("result") in (None, "UNVERIFIED")
+    )]  # fmt: skip
+
+
 def builder_evidence(doc: dict[str, Any], kit: Kit) -> list[dict[str, Any]]:
     """The latest `evidence` record per requirement for the milestones this verify covers: what
     the builders showed live, for the verifier to re-run instead of rediscovering."""
@@ -107,12 +171,19 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     slug = str((inputs(doc).get("change") or {}).get("slug") or "")
     why = clean_checkout(kit, slug)
     log = f"request built; clean skipped: {why}" if why else "request built"
+    exp = expected_for(doc, kit)
+    if inputs(doc).get("scope") == "final":
+        exp.update(carry_over(inputs(doc).get("previous"), exp))
+    if exp.get("carried") and not exp["recheck"] and not exp["recheckScenarios"]:
+        n = len(exp["carried"])  # nothing failed before: the checks in evaluate are the proof
+        why = f"carried {n} requirement(s) from the previous final verify, no agent"
+        return {"skip": True, "output": carried_report(exp), "log": f"{log}; {why}"}
     running = app.begin(inputs(doc), kit)  # launched and doctor-checked in the candidate checkout
     log += f"; app: {running['appError']}" if "appError" in running else ""
     return {
         "output": {
             "inputs": {
-                "expected": expected_for(doc, kit),
+                "expected": exp,
                 "builderEvidence": builder_evidence(doc, kit),
                 **running,
             }
@@ -162,6 +233,8 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         return {"outcome": "unverified", "retry": True, "log": "; ".join(bad)}  # before any proof
     if isinstance(rep, dict):  # once: routing and the evidence file read the same rows
         rep = {**rep, "requirements": report.normalized(rep.get("requirements"))}
+    if isinstance(rep, dict) and exp.get("carried"):
+        rep = {**rep, "requirements": with_carried(rep["requirements"], exp)}
     if isinstance(rep, dict) and gate.proved:  # a requirement the gate proves needs no model row
         rows = proven(rep.get("requirements"), exp, gate, exp["candidate"])
         rep = {**rep, "requirements": rows}
