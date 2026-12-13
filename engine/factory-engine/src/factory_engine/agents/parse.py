@@ -131,7 +131,8 @@ def tool_runs(log: str) -> list[tuple[str, str]]:
     runs: list[tuple[str, str]] = []
     for e in _events(log):
         kind = e.get("type")
-        blocks = (e.get("message") or {}).get("content")
+        msg = e.get("message")  # a hook or system event may carry a plain string here
+        blocks = msg.get("content") if isinstance(msg, dict) else None
         if kind in ("assistant", "user") and isinstance(blocks, list):
             for b in blocks:
                 if not isinstance(b, dict):

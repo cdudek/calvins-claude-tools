@@ -99,11 +99,13 @@ def cmd_verify_setup(
     if why := vs.add_worktree(shell, repo, wt, branch):
         print(f"verify-setup: could not make a worktree: {why}", file=sys.stderr)
         return 2
+    done = False
     try:
         rec = run_flow(repo, "verify-setup", {}, run_id, wt, agent)
         if rec.status != "done":
             print(f"verify-setup {rec.status}: {rec.reason}")
             return 1
+        done = True
         kept = repo / ".factory" / "verify-evidence" / run_id  # the worktree goes, the proof stays
         if (wt / vs.EVIDENCE).is_dir():
             shutil.copytree(wt / vs.EVIDENCE, kept, dirs_exist_ok=True)
@@ -125,8 +127,16 @@ def cmd_verify_setup(
         print(f"pr: {url}" if url else f"verify-setup: no PR ({why}); the branch is {branch}")
         return 0 if url else 1
     finally:
-        vs.drop_worktree(shell, repo, wt)
+        _leave(shell, repo, wt, runs, done)
+
+
+def _leave(shell: Shell, repo: Path, wt: Path, runs: Path, done: bool) -> None:
+    """Drop the worktree; the run's logs go too, unless the run failed: they say why."""
+    vs.drop_worktree(shell, repo, wt)
+    if done:
         shutil.rmtree(runs, ignore_errors=True)
+    else:
+        print(f"logs kept in {runs.relative_to(repo)}/logs")
 
 
 # ---- fuzz ----
@@ -161,6 +171,7 @@ def cmd_fuzz(
     if why := vs.add_worktree(shell, repo, wt, None, ref):
         print(f"fuzz: could not check out {ref}: {why}", file=sys.stderr)
         return 2
+    done = False
     try:
         sha = _sha(shell, wt)
         plan = {"fuzzMinutes": minutes}
@@ -168,10 +179,10 @@ def cmd_fuzz(
         if rec.status != "done":
             print(f"fuzz {rec.status}: {rec.reason}")
             return 1
+        done = True
         out = dict((rec.data.get("fuzz") or {}).get("output") or {})
     finally:
-        vs.drop_worktree(shell, repo, wt)
-        shutil.rmtree(runs, ignore_errors=True)
+        _leave(shell, repo, wt, runs, done)
     rows = [r for r in out.get("regressions") or [] if isinstance(r, dict)]
     taken = [r for r in rows if r.get("accepted")]
     folder = repo / ".factory" / "fuzz"

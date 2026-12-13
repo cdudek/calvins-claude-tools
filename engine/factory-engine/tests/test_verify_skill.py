@@ -159,6 +159,15 @@ def test_the_gate_checks_the_skill_and_every_feature_file(tmp_path: Path) -> Non
     assert vs.check_skill(tmp_path / "nowhere") == [f"{SKILL}/SKILL.md does not exist"]
 
 
+def test_a_real_log_with_string_messages_still_reads(tmp_path: Path) -> None:
+    """A hook event carries `message` as plain text: the live proof crashed on it."""
+    write_skill(tmp_path)
+    put_log(tmp_path, "verify-setup", RUNS)
+    p = next((tmp_path / ".factory" / "runs").glob("*/logs/*.log"))
+    p.write_text('{"type": "system", "message": "a hook said hi"}\n' + p.read_text())
+    assert vs.setup_eval(setup_doc(tmp_path), kit(FakeChange(), tmp=tmp_path))["outcome"] == "ready"
+
+
 # ---- the sweep: maintain-verify ----
 
 AGENTS = {"standards": {"findings": [], "report": "ok"},
