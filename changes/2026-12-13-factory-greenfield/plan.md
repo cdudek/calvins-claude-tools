@@ -35,6 +35,7 @@ The engine took 7 to 12 times the plain agent's time and never showed better qua
 - [ ] The release PR body is the proof surface: What, Why, one Proof line per requirement from the ledger (builder evidence, final-check rows, holdout results), Decision4 and a Decision record.
 - [ ] One ADR policy: `docs/adr` only, frontmatter plus the blueprint headings, written at planning, `proposed` when drafted at release.
 - [ ] Planner span persisted; the engine revision pinned in every run record.
-- [ ] Eval harness: one stopwatch (issue intake to confirmed merge) for every arm; hello gets the CQ-2 lint rule.
+- [x] Eval harness: one stopwatch (issue intake to confirmed merge) for every arm, per-run base branches, EVAL_CI=local|remote (default local, no Actions minutes), a non-merged outcome fails the run (~/.factory/eval/clock.sh). Dry runs only so far.
+- [ ] CQ-2 lint rule for hello: belongs to experiment E2 (plain agent + lint pack), not to the base.
 - [ ] Gates green (pytest, ruff, format, mypy); one Codex overfit review of the batch; push; PR with the version bump to 2.0.0; install; prune `.factory/` 1.x scripts in the repos; heydiff and chord-maker adopt.
 - [ ] First experiment window (E1 stopwatch baseline, E0 light spike, E17 sous as shipped, E4 case screening), results into experiments.md.
