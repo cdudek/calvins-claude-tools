@@ -18,7 +18,7 @@ from factory_engine.stepkit import risk as risk_step
 from factory_engine.stepkit.fake import FakeChange, FakeShell
 from factory_engine.stepkit.kit import Kit, RealShell
 from tests.test_publish import Gh, ship_it
-from tests.test_stepkit import M1, SHA, accepted, doc, full_release_ledger, release_doc
+from tests.test_stepkit import SHA, doc, full_release_ledger, release_doc
 
 # ---- a throwaway repo with a base commit and a candidate on a branch ----
 
@@ -150,7 +150,8 @@ def test_the_release_checks_the_document_in_code_and_only_the_sweep_runs_the_age
 
 
 def kit_for(tmp: Path, numstat: str) -> Kit:
-    sh = FakeShell({"git rev-parse": (0, SHA), "git diff": (0, numstat)})
+    names = "\n".join(row.split("\t")[-1] for row in numstat.splitlines())  # `diff --name-only`
+    sh = FakeShell({"git rev-parse": (0, SHA), "git diff": (0, names)})
     return Kit(change=FakeChange(), cwd=tmp, shell=sh, now=lambda: 1.0)
 
 
@@ -250,7 +251,8 @@ def test_an_unknown_path_and_the_gate_files_select_every_job_and_ask(tmp_path: P
 def test_the_first_matching_rule_wins_and_the_rules_come_from_the_base(tmp_path: Path) -> None:
     first = {**RULES, "rules": [{"paths": ["src/*"], "tier": "ship", "run": []}, *RULES["rules"]]}
     got = selected(ci_repo(tmp_path / "a", {"src/a.py": "y\n"}, first))
-    assert got is not None and got["docsOnly"] and got["tier"] == "ship"
+    # no job, but a source file is no documentation: its checks still run
+    assert got is not None and got["jobs"] == [] and not got["docsOnly"] and got["tier"] == "ship"
     # the candidate rewrites the rules to relabel its own path: the base's rules still apply
     relaxed = {"rules": [{"paths": ["lib/*"], "tier": "ship", "run": []}]}
     got = selected(ci_repo(tmp_path / "b", {"lib/b.py": "y\n", ".github/ci-paths.json":
@@ -281,34 +283,26 @@ def test_the_release_risk_step_reads_the_rules_for_the_pr_base(tmp_path: Path) -
     assert "ci" not in risk_step.risk_run(doc(**ins), bare)["output"]  # no file: as today
 
 
-DOCS = {"docsOnly": True, "tier": "ship", "jobs": []}
+BOUND = {"baseRef": "origin/main", "base": SHA, "head": SHA}  # the selection's own commits
+DOCS = {"docsOnly": True, "tier": "ship", "jobs": [], **BOUND}
 
 
-def test_a_docs_only_candidate_skips_the_suites_and_the_final_check(tmp_path: Path) -> None:
+def test_a_docs_only_candidate_skips_the_suites_only(tmp_path: Path) -> None:
     from factory_engine import gate_run
 
-    k = Kit(change=FakeChange(), cwd=tmp_path, shell=FakeShell(), now=lambda: 1.0)
+    k = Kit(change=FakeChange(), cwd=tmp_path, shell=FakeShell({"git rev-parse": (0, SHA)}),
+            now=lambda: 1.0)  # fmt: skip
     assert gate_run.Gate.from_doc(doc(ci=DOCS), k).docs_only is True
     assert gate_run.Gate.from_doc(doc(ci=None), k).docs_only is False
-    shell = FakeShell({"git rev-parse": (0, SHA + "\n")})
-    recs = [accepted("M1", "T1"), accepted("M1", "T2")]
-    kit = Kit(change=FakeChange(recs=recs), cwd=tmp_path, shell=shell, now=lambda: 1.0)
-    final = doc(milestones=[M1], scope="final", tier="normal", ci=DOCS)
-    out = verify.prepare(final, kit)
-    assert out["skip"] is True and "docs only" in out["log"]
-    rows = out["output"]["requirements"]
-    assert [(r["id"], r["result"], r["label"]) for r in rows] == [
-        ("req-1", "PASS", "ci-paths"), ("req-2", "PASS", "ci-paths")]  # fmt: skip
-    res = verify.evaluate(doc(out["output"], milestones=[M1], scope="final", ci=DOCS), kit)
-    assert res["outcome"] == "passed", res
-    assert not any("check" in " ".join(c) for c in shell.calls if c[:2] != ["git", "rev-parse"])
 
 
 def test_a_code_candidate_still_runs_the_final_check_in_full(tmp_path: Path) -> None:
-    code = {"docsOnly": False, "tier": "show", "jobs": ["static"]}
-    assert verify.docs_only({"scope": "final", "ci": code}) is False
-    assert verify.docs_only({"scope": "final"}) is False
-    assert verify.docs_only({"scope": "milestone", "ci": DOCS}) is False  # the release's only
+    code = {"docsOnly": False, "tier": "show", "jobs": ["static"], **BOUND}
+    k = Kit(change=FakeChange(), cwd=tmp_path, shell=FakeShell({"git rev-parse": (0, SHA)}),
+            now=lambda: 1.0)  # fmt: skip
+    assert verify.docs_only({"scope": "final", "ci": code}, k) is False
+    assert verify.docs_only({"scope": "final"}, k) is False
+    assert verify.docs_only({"scope": "milestone", "ci": DOCS}, k) is False  # the release's only
 
 
 def test_the_release_flow_hands_the_ci_selection_to_every_station_that_uses_it() -> None:
@@ -327,7 +321,7 @@ def armed(sh: Gh) -> bool:
 @pytest.mark.parametrize(("tier", "arms"), [("ship", True), ("show", True), ("ask", False)])
 def test_auto_merge_is_armed_for_ship_and_show_never_for_ask(tier: str, arms: bool) -> None:
     sh = Gh(checks=[{"name": "ci", "bucket": "pass"}])
-    out, _ = ship_it(sh, ci={"tier": tier, "docsOnly": False, "jobs": ["static"]})
+    out, _ = ship_it(sh, ci={"tier": tier, "docsOnly": False, "jobs": ["static"], **BOUND})
     assert out["output"]["status"] == "handoff" and armed(sh) is arms
 
 
@@ -336,7 +330,7 @@ def test_no_rules_file_arms_nothing_and_an_armed_pr_is_not_armed_twice() -> None
     ship_it(sh)
     assert not armed(sh)
     again = Gh(view={"autoMergeRequest": {"mergeMethod": "SQUASH"}}, checks=[])
-    ship_it(again, ci={"tier": "ship", "docsOnly": False, "jobs": []})
+    ship_it(again, ci={"tier": "ship", "docsOnly": False, "jobs": [], **BOUND})
     assert not armed(again)
 
 
@@ -346,15 +340,14 @@ LEDGER = [
     {"t": "evidence", "M": "M1", "req": "req-1", "command": "npm test", "result": "PASS"},
     {"t": "verify", "M": "M1", "req": "req-1", "codeSha": "c0de", "result": "PASS",
      "label": "builder", "observed": "3 passed"},
-    {"t": "evidence", "kind": "hidden", "M": "M1", "check": "scenario-1", "codeSha": "c0de",
-     "result": "FAIL", "text": "never shown"},
     {"t": "evidence", "kind": "checks", "M": "M1", "codeSha": "c0de", "result": "PASS",
      "command": "make check"},
 ]  # fmt: skip
 
 
 def test_the_proof_has_one_line_per_requirement_and_never_a_hidden_checks_contents() -> None:
-    lines = publish.proof_lines(LEDGER, ["req-1", "req-2"], "c0de")
+    hidden = [{"check": "scenario-1", "codeSha": "c0de", "result": "FAIL", "text": "never shown"}]
+    lines = publish.proof_lines(LEDGER, ["req-1", "req-2"], "c0de", hidden)
     assert lines == [
         "- **req-1:** builder `npm test` PASS; final check PASS (builder) saw `3 passed`",
         "- **req-2:** builder none; final check none",

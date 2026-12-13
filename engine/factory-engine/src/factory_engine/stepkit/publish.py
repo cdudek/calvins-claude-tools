@@ -17,7 +17,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from factory_engine import integrate
+from factory_engine import ci_paths, integrate
 from factory_engine.stepkit import adr, receipts
 from factory_engine.stepkit.findings import advice, findings_of
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
@@ -120,22 +120,28 @@ def what_why(cwd: Path, slug: str) -> tuple[list[str], list[str]]:
     return [f"- **Outcome:** {o}" for o in outcomes], [f"- **Problem:** {problem}"] * bool(problem)
 
 
-def proof_lines(recs: list[dict[str, Any]], reqs: list[str], code: str) -> list[str]:
+def proof_lines(
+    recs: list[dict[str, Any]], reqs: list[str], code: str,
+    hidden: list[dict[str, Any]] | None = None,
+) -> list[str]:  # fmt: skip
     """One line per requirement (the builder's evidence, then the final check's row), one per
-    hidden check (its id and verdict, never its contents), and the repo's own checks."""
+    hidden check (its id and verdict, never its contents; they come from the verifier's private
+    store, `hidden`, not from the ledger), and the repo's own checks."""
     built = {r["req"]: r for r in recs if r.get("t") == "evidence" and r.get("req")}
     final = {r["req"]: r for r in recs
              if r.get("t") == "verify" and r.get("codeSha") == code and r.get("req")}  # fmt: skip
     kind = {
-        k: {str(r.get("check")): r for r in recs
-            if r.get("t") == "evidence" and r.get("kind") == k and r.get("codeSha") == code}
-        for k in ("hidden", "checks")
+        "hidden": {str(r.get("check")): r for r in hidden or [] if r.get("codeSha") == code},
+        "checks": {str(r.get("check")): r for r in recs
+                   if r.get("t") == "evidence" and r.get("kind") == "checks"
+                   and r.get("codeSha") == code},
     }  # fmt: skip
     out = []
     for req in reqs:
         b, f = built.get(req), final.get(req)
         have = f"`{b.get('command')}` {b.get('result')}" if b else "none"
-        row = f"{f.get('result')}" + (f" ({f['label']})" if f.get("label") else "") if f else "none"
+        label = str(f.get("label") or "") if f else ""
+        row = "none" if not f else f"{f.get('result')}" + (f" ({label})" if label else "")
         saw = f" saw `{str(f['observed'])[:120]}`" if f and f.get("observed") else ""
         out.append(f"- **{req}:** builder {have}; final check {row}{saw}")
     out += [f"- **hidden check {i}:** {r.get('result')}" for i, r in sorted(kind["hidden"].items())]
@@ -173,7 +179,7 @@ def pr_body(
     slug: str, off: Any = None, tiers: Any = None, release: Any = None,
     cadence: Any = None, items: Any = None, advised: Any = None, *,
     what: Any = None, why: Any = None, proof: Any = None, ci: Any = None,
-    undo: Any = None, record: Any = None, sample: bool = False,
+    undo: Any = None, record: Any = None, sample: bool = False, head: str = "",
 ) -> str:  # fmt: skip
     """The PR body, the proof surface: What, Why, Proof, Before merge (only when something is
     open), how hard it is to undo, the Decision record. H2 sections, every bullet a bold label."""
@@ -181,8 +187,15 @@ def pr_body(
     if why:
         out += ["", "## Why", *why]
     proof_rows = [*(proof or [])]
+    if head:
+        proof_rows.append(f"- **Verified head:** {head}")
     if ci:
         proof_rows.append(f"- **CI tier:** {ci['tier']} (jobs: {', '.join(ci['jobs']) or 'none'})")
+        if ci.get("docsOnly"):
+            proof_rows.append(
+                "- **Policy skip:** suites skipped (docs-only): ci-paths.json selects no job "
+                "and every changed path is documentation"
+            )
     if cadence:
         proof_rows.append(f"- **Test cadence:** {cadence}")
     if sample:
@@ -205,7 +218,10 @@ def pr_body(
     return "\n".join(out)
 
 
-def release_body(kit: Kit, ins: dict[str, Any], slug: str, code: str, sample: bool) -> str:
+def release_body(
+    kit: Kit, ins: dict[str, Any], slug: str, code: str, sample: bool, head: str = "",
+    ci: Any = None,
+) -> str:  # fmt: skip
     """Everything the PR body needs, read from the plan inputs, the ledger and the checkout."""
     what, why = what_why(kit.cwd, slug)
     ms = list(ins.get("milestones") or [])
@@ -225,10 +241,16 @@ def release_body(kit: Kit, ins: dict[str, Any], slug: str, code: str, sample: bo
         advice_lines(ins.get("securityOut"), ins.get("standardsOut")),
         what=what,
         why=why,
-        ci=ins.get("ci"),
+        ci=ci,
         undo=undo,
         sample=sample,
-        proof=proof_lines(kit.change.records(), list(ins.get("requirements") or []), code),
+        head=head,
+        proof=proof_lines(
+            kit.change.records(),
+            list(ins.get("requirements") or []),
+            code,
+            kit.change.hidden_results(),
+        ),
         record=[*chosen, *adr_lines(kit.cwd, adrs if base else [])] or None,
     )
 
@@ -300,6 +322,12 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         return result(output={"status": "refused", "why": "push failed"}, log=out[-600:])
     number = open_pr(kit, branch, base)
     sample = sampled(leg["slug"], ins.get("release"))
+    ci = ci_paths.current(kit.shell, kit.cwd, ins.get("ci"))
+    body = release_body(kit, ins, leg["slug"], code, sample, src_head, ci)
+    if number:  # a reused PR shows this candidate's proof, never the one before a fix
+        rc, said = kit.shell.run(["gh", "pr", "edit", number, "--body", body], kit.cwd)
+        if rc != 0:
+            return result(output={"status": "refused", "why": "gh pr edit failed"}, log=said[-600:])
     if not number:
         rc, made = kit.shell.run(
             [
@@ -313,7 +341,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                 "--title",
                 f"{leg['slug']}: release",
                 "--body",
-                release_body(kit, ins, leg["slug"], code, sample),
+                body,
             ],
             kit.cwd,
         )
@@ -403,10 +431,18 @@ def release_merge(
         return refused(f"PR {number}'s head {head[:7]} is not the local candidate {candidate[:7]}")
     if info.get("isDraft"):
         return refused(f"PR {number} is a draft")
-    if (ins.get("ci") or {}).get("tier") in ("ship", "show") and not info.get("autoMergeRequest"):
+    note = ""
+    ci = ci_paths.current(kit.shell, kit.cwd, ins.get("ci"))  # this base and this candidate's own
+    if (ci or {}).get("tier") in ("ship", "show") and not info.get("autoMergeRequest"):
         # the base's ci-paths.json says CI needs no human for this diff: GitHub merges it when the
-        # required checks are green. An `ask` tier, or no rules file, is never armed.
-        kit.shell.run(["gh", "pr", "merge", number, "--squash", "--auto"], kit.cwd)
+        # required checks are green, and only for the head verified here. An `ask` tier, or no
+        # rules file, is never armed; a refused request leaves the PR to the owner.
+        rc, said = kit.shell.run(
+            ["gh", "pr", "merge", number, "--squash", "--auto", "--match-head-commit", candidate],
+            kit.cwd,
+        )
+        if rc != 0:
+            note = f"; auto-merge was refused, the owner merges it ({said.strip()[-200:]})"
     state = info.get("mergeStateStatus")
     if state in ("BEHIND", "DIRTY"):  # base moved after the sync: the flow syncs and verifies again
         if state == "BEHIND":
@@ -471,7 +507,7 @@ def release_merge(
         )
     return result(
         output={"status": "handoff", "pr": number, "url": url, "verifiedHead": head},
-        log=f"HANDOFF {url} (the owner merges it; verified head {head})",
+        log=f"HANDOFF {url} (the owner merges it; verified head {head}){note}",
     )
 
 

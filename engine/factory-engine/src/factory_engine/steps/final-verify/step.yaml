@@ -9,7 +9,7 @@ inputs:
   start: { required: false }  # the plan's start command and health URL: code launches the app
   health: { required: false }
   setup: { required: false }
-  ci: { required: false }  # docsOnly: ci-paths.json selects no job, so no check and no agent runs
+  ci: { required: false }  # docsOnly: the repo checks are skipped, the verifier still runs
   previous: { required: false }  # the last final report: what passed there is carried, not re-run
 outcomes: [passed, bug, gap, unverified, unproven]
 mandatory: true

@@ -9,10 +9,12 @@ builder brief lists, for each file a task owns, the agent files from its folder 
 from __future__ import annotations
 
 import re
+from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from factory_engine.profiles import AGENT_FILES
+from factory_engine.risk import tracked
 from factory_engine.stepkit.kit import Kit, inputs
 
 # Three ways a doc points at another: an inline link, a backticked path, an `@path` import. A
@@ -59,17 +61,26 @@ def _linked(root: Path, doc: str) -> list[str]:
 
 def agent_files(root: Path, files: list[str]) -> list[str]:
     """For the files (paths, folders or globs) a task owns: every AGENTS.md / CLAUDE.md from the
-    file's folder up to the repo root, nearest first, each once. Code finds them, never a prompt."""
+    file's folder up to the repo root, nearest first, each once. A glob stands for the files it
+    matches, so `packages/**` finds `packages/api/AGENTS.md`; one that matches nothing yet stands
+    for the folder before it. Code finds them, never a prompt."""
     found: dict[str, None] = {}
+    tree: list[str] | None = None
+    folders: list[list[str]] = []
     for f in files:
         parts = [p for p in PurePosixPath(f).parts if p != "."]
-        for i, p in enumerate(parts):  # a glob stands for the folder before it
-            if any(c in p for c in "*?["):
-                parts = parts[:i]
-                break
-        else:
-            if not f.endswith("/") and not (root / f).is_dir():
-                parts = parts[:-1]  # a file: its folder
+        if any(c in f for c in "*?["):
+            tree = tracked(root) if tree is None else tree
+            hits = [PurePosixPath(p).parts[:-1] for p in tree if fnmatchcase(p, f)]
+            if hits:
+                folders += [list(h) for h in dict.fromkeys(hits)]
+                continue
+            i = next(i for i, p in enumerate(parts) if any(c in p for c in "*?["))
+            parts = parts[:i]  # no match yet: the folder before the glob
+        elif not f.endswith("/") and not (root / f).is_dir():
+            parts = parts[:-1]  # a file: its folder
+        folders.append(parts)
+    for parts in folders:
         for n in range(len(parts), -1, -1):
             d = "/".join(parts[:n])
             for a in AGENT_FILES:

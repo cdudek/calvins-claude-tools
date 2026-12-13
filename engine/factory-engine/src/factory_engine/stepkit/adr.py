@@ -115,10 +115,15 @@ def write_index(cwd: Path) -> bool:
 
 
 def adr_problems(change: dict[str, Any], cwd: Path, shell: Shell) -> list[str]:
+    """Every listed ADR must exist; one the change adds or edits must also be a valid record. An
+    older record the change does not touch is grandfathered: it was written before this policy."""
     paths, why = listed_adrs(change, cwd, shell)
     if why:
         return [why]
     approved = change.get("approved")
+    code, seen = shell.run(["git", "-C", str(cwd), "diff", "--name-only", "--no-renames",
+                            f"{approved}...HEAD"])  # fmt: skip
+    touched = set(seen.split()) if code == 0 else None  # no diff: every listed ADR is checked
     problems: list[str] = []
     for rel in paths:
         file = cwd / rel
@@ -129,6 +134,6 @@ def adr_problems(change: dict[str, Any], cwd: Path, shell: Shell) -> list[str]:
             text = shown if code == 0 else None
         if text is None:
             problems.append(f"{rel}: the plan lists this ADR but the file does not exist")
-        else:
+        elif touched is None or rel in touched:
             problems += adr_file_problems(rel, text)
     return problems

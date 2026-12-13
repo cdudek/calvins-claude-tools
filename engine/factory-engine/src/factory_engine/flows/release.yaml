@@ -19,8 +19,8 @@
 # the normal tier runs no standards and no harden, the low tier none of standards, harden or score
 # (config.DEFAULT_RISK); ARCHITECTURE.md is checked by code on every tier, beside the final check. A
 # diff whose own tier (from its paths) is above the tier the plan was approved at parks at `release-pr`, on the final candidate, right before the PR is pushed.
-# With `.github/ci-paths.json` at the base, a candidate that selects no CI job skips the suites and the
-# final check (docs only), and the PR is armed for auto-merge at tier ship or show, never ask. There
+# With `.github/ci-paths.json` at the base, a candidate that selects no CI job skips the repo suites (docs
+# only; the final check still runs), and the PR is armed for auto-merge at tier ship or show, never ask. There
 # final-verify is the one final check: only the holdouts and the requirements whose builder
 # evidence is not PASS (the rest is carried as PASS, label `builder`). A high tier (a path
 # category or a plan flag, never a size) keeps every review and re-verifies everything. Then score, delta,

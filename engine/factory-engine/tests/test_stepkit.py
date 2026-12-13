@@ -267,7 +267,8 @@ def test_a_second_final_visit_after_an_all_pass_report_skips_the_agent(tmp_path:
     rows = [r for r in leg.recs if r.get("t") == "verify" and r["req"] != "*report*"]
     assert [(r["req"], r["result"], r["codeSha"], r["label"]) for r in rows] == [
         ("req-1", "PASS", "c0de", "carried"), ("req-2", "PASS", "c0de", "carried")]  # fmt: skip
-    assert [r["kind"] for r in leg.recs if r["t"] == "evidence"] == ["checks", "hidden"]
+    assert [r["kind"] for r in leg.recs if r["t"] == "evidence"] == ["checks"]
+    assert [h["check"] for h in leg.hidden] == ["s1"]  # private, never in the ledger
 
 
 def test_a_failing_check_still_gives_bug_on_a_carried_report(tmp_path: Path) -> None:

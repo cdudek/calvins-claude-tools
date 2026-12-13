@@ -250,7 +250,7 @@ def _session_visit(
         brief["divergence"] = call.inputs["divergence"]
     if refused:
         brief["refused"] = refused
-    brief["agentFiles"] = {t["id"]: standards.agent_files(wt, t.get("files") or []) for t in todo}
+    brief["agentFiles"] = {t["id"]: standards.agent_files(wt, owned_files(t)) for t in todo}
     said = _builder_visit(call, env, m, wt, "build-tasks/prompt.md", brief)
     if said.unavailable:
         return "unavailable", said.unavailable
@@ -332,7 +332,7 @@ def _task_visit(
         brief["divergence"] = call.inputs["divergence"]
     if refused:
         brief["refused"] = refused
-    brief["agentFiles"] = {task["id"]: standards.agent_files(wt, task.get("files") or [])}
+    brief["agentFiles"] = {task["id"]: standards.agent_files(wt, owned_files(task))}
     said = _builder_visit(call, env, m, wt, "build-tasks/prompt.md", brief)
     if said.unavailable:  # no finish: the task stays open for the resumed run
         return "unavailable", said.unavailable
@@ -734,6 +734,11 @@ def deps_of(milestones: list[dict[str, Any]], ordered: bool = False) -> dict[str
     return deps
 
 
+def owned_files(task: dict[str, Any]) -> list[str]:
+    """The files a task owns and the existing tests it may edit: both bring their instructions."""
+    return [*(task.get("files") or []), *(task.get("allowTestEdits") or [])]
+
+
 def light_milestones(
     milestones: list[dict[str, Any]], protected: Any, env: NativeEnv
 ) -> list[dict[str, Any]]:
@@ -743,7 +748,7 @@ def light_milestones(
     keeps them too: the run parks on it as before."""
     if not milestones or undetailed_ids(milestones):
         return milestones
-    if risk.plan_tier(milestones, protected or [], load_risk(env.ctx.repo)) == "high":
+    if risk.plan_tier(milestones, protected or [], load_risk(env.ctx.repo), env.ctx.repo) == "high":
         return milestones
     return [risk.collapse(milestones)]
 
@@ -848,7 +853,7 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
     held = plan.get("protected") or []
     planned = list(plan.get("milestones") or [])
     plan["plannedTier"] = risk.plan_tier(
-        planned, held, load_risk(env.ctx.repo)
+        planned, held, load_risk(env.ctx.repo), env.ctx.repo
     )  # the release rechecks
     plan["milestones"] = light_milestones(planned, held, env)
     plan["off"] = sorted(env.ctx.off)  # the release PR names the stations switched off

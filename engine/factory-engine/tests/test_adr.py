@@ -59,8 +59,18 @@ def write(root: Path, text: str, rel: str = PATH) -> None:
     (root / rel).write_text(text)
 
 
+class Touching:
+    """The change adds or edits the ADR: `git diff --name-only` lists it."""
+
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+
+    def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
+        return (0, PATH) if "diff" in argv else self.inner.run(argv, cwd)
+
+
 def problems(root: Path, shell: Any = None) -> list[str]:
-    return adr.adr_problems(CHANGE, root, shell or plan_shell([PATH]))
+    return adr.adr_problems(CHANGE, root, Touching(shell or plan_shell([PATH])))
 
 
 def test_a_complete_adr_passes(tmp_path: Path) -> None:
@@ -75,6 +85,8 @@ class ShowShell:
         self.files = files
 
     def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
+        if "diff" in argv:  # the change touches the ADR
+            return 0, PATH
         path = argv[-1].split(":", 1)[1]
         return (0, self.files[path]) if path in self.files else (128, "fatal")
 

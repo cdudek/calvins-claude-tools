@@ -80,4 +80,6 @@ One behaviour per requirement, one EARS sentence each (`The system shall`, `When
 These are the hidden end-to-end tests the finished change is judged on. The builder never sees them, so write each as a user story with steps and an observable end state, and no hint about how it is built. Every requirement needs at least one; a bug or small feature needs one in all. Each is `{"milestone": "M<n>", "covers": ["req-<n>"], "text": "<the story>"}`: `milestone` is the first milestone that can run it, `covers` the requirements it proves. Where the change shows data to a role, cover every place that role can see it, and the rejection as well as the success.
 
 ## Typed answer
+When the plan lists `adrs`, return each as `{"path": "docs/adr/NNNN-<slug>.md", "text": "<the whole file>"}` in `adrs` (status `proposed`); code writes them with the plan and regenerates the index.
+
 Finish with `<result>{"documents": {"intent": "...", "delta": "...", "design": "...", "plan": "..."}, "assumptions": ["..."], "questions": [{"question": "...", "readings": ["...", "..."], "pick": "..."}], "scenarios": [{"milestone": "M1", "covers": ["req-1"], "text": "..."}]}</result>`. `questions` is an empty list when nothing is left open. Leave `design` out when the plan has `kind`.

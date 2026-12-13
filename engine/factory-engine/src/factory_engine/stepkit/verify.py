@@ -12,6 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from factory_engine import ci_paths
 from factory_engine.stepkit import app, checks, receipts, report
 from factory_engine.stepkit.findings import format_finding, is_blocking
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of
@@ -174,28 +175,13 @@ def light(ins: dict[str, Any]) -> bool:
     return ins.get("scope") == "final" and ins.get("tier") not in (None, "high")
 
 
-def docs_only(ins: dict[str, Any]) -> bool:
-    """The release candidate's changed paths select no CI job (`.github/ci-paths.json` at the
-    base): there is nothing for a final check to run."""
-    return ins.get("scope") == "final" and bool((ins.get("ci") or {}).get("docsOnly"))
-
-
-def docs_only_report(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
-    """The report for a docs-only candidate: every requirement carried, the builder's own live
-    evidence where there is one, else a row that says ci-paths.json selected no job."""
-    exp = expected_for(doc, kit)
-    live = {e["req"]: e for e in builder_evidence(doc, kit) if e.get("result") == "PASS"}
-    note = "ci-paths.json selects no job for the changed paths (docs only): no final check ran"
-    exp["carried"] = [
-        {"id": r["id"], "revision": exp["candidate"], "label": "builder",
-         "observed": live[r["id"]]["observed"], "command": live[r["id"]]["command"]}
-        if r["id"] in live else
-        {"id": r["id"], "revision": exp["candidate"], "label": "ci-paths", "observed": note,
-         "command": "git show <base>:.github/ci-paths.json"}
-        for r in exp["requirements"]
-    ]  # fmt: skip
-    exp["carriedScenarios"] = []
-    return carried_report(exp)
+def docs_only(ins: dict[str, Any], kit: Kit) -> bool:
+    """The release candidate's changed paths select no CI job and are all documentation
+    (`.github/ci-paths.json` at the base): the repo's suites are skipped, never the verifier. The
+    selection is the one for this base and this candidate: a stale one is recomputed."""
+    if ins.get("scope") != "final":
+        return False
+    return bool((ci_paths.current(kit.shell, kit.cwd, ins.get("ci")) or {}).get("docsOnly"))
 
 
 def light_carry(
@@ -272,9 +258,6 @@ def clean_checkout(kit: Kit, slug: str) -> str:
 
 
 def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
-    if docs_only(inputs(doc)):
-        return {"skip": True, "output": docs_only_report(doc, kit),
-                "log": "docs only: ci-paths.json selects no job, no final check"}  # fmt: skip
     if not receipts.verify_runs(inputs(doc)):  # lean, a low or normal tier: no agent visit
         return {"skip": True, "output": {}, "log": "lean cadence: no agent verify at this tier"}
     slug = str((inputs(doc).get("change") or {}).get("slug") or "")
@@ -328,9 +311,10 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     exp = ins.get("expected") or expected_for(doc, kit)
     rep = doc.get("output")
     change_info = ins.get("change") or {}
+    skipped = docs_only(ins, kit)
     gate = (
         checks.Outcome(transcript="docs only: ci-paths.json selects no job")
-        if docs_only(ins)
+        if skipped
         else checks.run_checks(  # code, not the model, runs the project's checks
             kit,
             exp["candidate"],
@@ -373,7 +357,8 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         rows = proven(rep.get("requirements"), exp, gate, exp["candidate"])
         rep = {**rep, "requirements": rows}
         clash = contradictions(rows, gate, exp["candidate"])
-    chk = report.check(rep, exp)
+    owed = kit.change.holdout_ids() if ins.get("scope") == "final" else []
+    chk = report.check(rep, exp, owed)
     if not chk.ok or rep is None:
         return {"outcome": "unverified", "retry": True, "log": "; ".join(chk.problems)}
     code = kit.change.code_sha(exp["candidate"], kit.cwd)
@@ -381,7 +366,7 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     # an Important finding is a follow-up, never a failure: only a failing run blocks
     items = [{"reason": f"verify: {format_finding(f)}", "finding": f}
              for f in chk.findings if is_blocking(f)]  # fmt: skip
-    log = record_verify(kit, m["id"], exp, chk, str(code), report.verdict_of(rep, exp))
+    log = record_verify(kit, m["id"], exp, chk, str(code), report.verdict_of(rep, exp, owed))
     if outcome == "unverified" and (why := unproven(chk.rows, exp, ins.get("scope"))):
         return {"outcome": "unproven", "log": why + "\n" + log, "items": items}
     return {"outcome": outcome, "log": "\n".join(x for x in (seen, clash, log) if x),
@@ -408,11 +393,10 @@ def record_verify(
     ]  # fmt: skip
     # the hidden checks' results, by id only (never their contents): the release PR's proof. Not a
     # `verify` row with a `req`: a builder is told which requirement rows fail, never a scenario id
-    recs += [
-        {"t": "evidence", "kind": "hidden", "M": ms, "check": s.get("id"), "codeSha": code,
-         "result": s.get("result")}
-        for s in chk.scenarios
-    ]  # fmt: skip
+    for s in chk.scenarios:  # private: the ledger is the builder's to read
+        kit.change.add_hidden(
+            {"M": ms, "check": report._sid(s.get("id")), "codeSha": code, "result": s.get("result")}
+        )
     failed = [r["id"] for r, row in rows if row["result"] == "FAIL"]
     wide = verdict == "FAIL" and not failed
     recs.append(

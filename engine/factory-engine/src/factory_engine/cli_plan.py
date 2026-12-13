@@ -170,7 +170,7 @@ def _output(rec: RunRecord) -> dict[str, Any]:
 def is_light(repo: Path, slug: str, path: Path) -> bool:
     """The plan's tier is not high: the files its tasks own and its flags, in code."""
     block = read_plan_block((path / "changes" / slug / "plan.md").read_text())
-    tier = risk.plan_tier(block["milestones"], block.get("protected") or [], load_risk(repo))
+    tier = risk.plan_tier(block["milestones"], block.get("protected") or [], load_risk(repo), path)
     return tier != "high"
 
 

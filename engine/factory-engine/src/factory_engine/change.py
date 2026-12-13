@@ -30,6 +30,12 @@ class ChangePort(Protocol):
 
     def req_hash(self, req: str, covering: list[str]) -> str: ...
 
+    def holdout_ids(self) -> list[str]: ...
+
+    def add_hidden(self, rec: dict[str, Any]) -> None: ...
+
+    def hidden_results(self) -> list[dict[str, Any]]: ...
+
 
 @dataclass
 class Change:
@@ -62,6 +68,28 @@ class Change:
         mounted = os.environ.get("FACTORY_HOLDOUTS")  # the folder a verifier is given
         return holdouts.digest(
             Path(mounted) if mounted else holdouts.store_dir(self.repo, self.slug)
+        )
+
+    def _store(self) -> Path:
+        mounted = os.environ.get("FACTORY_HOLDOUTS")
+        return Path(mounted) if mounted else holdouts.store_dir(self.repo, self.slug)
+
+    def holdout_ids(self) -> list[str]:
+        """The hidden checks the private store holds, derived from it and never from a report."""
+        return holdouts.ids(self._store())
+
+    def add_hidden(self, rec: dict[str, Any]) -> None:
+        """A hidden check's result goes to verifier-private storage: the shared ledger is readable
+        by a builder, and an id and a verdict are enough to learn which check fails."""
+        file = holdouts.results_file(self.repo, self.slug)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        with file.open("a") as out:
+            out.write(json.dumps(rec) + "\n")
+
+    def hidden_results(self) -> list[dict[str, Any]]:
+        file = holdouts.results_file(self.repo, self.slug)
+        return (
+            [json.loads(ln) for ln in file.read_text().splitlines() if ln] if file.is_file() else []
         )
 
     def req_hash(self, req: str, covering: list[str]) -> str:

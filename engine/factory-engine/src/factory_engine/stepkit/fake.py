@@ -17,10 +17,22 @@ class FakeChange:
         recs: list[dict[str, Any]] | None = None,
         code: str = "c0de",
         holdout: str | None = None,
+        scenarios: list[str] | None = None,
     ) -> None:
         self.recs = recs if recs is not None else []
         self.code = code
         self.holdout = holdout
+        self.scenarios = scenarios or []
+        self.hidden: list[dict[str, Any]] = []
+
+    def holdout_ids(self) -> list[str]:
+        return self.scenarios
+
+    def add_hidden(self, rec: dict[str, Any]) -> None:
+        self.hidden.append(rec)
+
+    def hidden_results(self) -> list[dict[str, Any]]:
+        return self.hidden
 
     def records(self) -> list[dict[str, Any]]:
         return self.recs

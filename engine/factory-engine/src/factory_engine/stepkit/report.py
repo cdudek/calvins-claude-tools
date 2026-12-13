@@ -8,6 +8,7 @@ when it carries that requirement's input hash and the candidate SHA. A missing i
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -54,7 +55,16 @@ class Checked:
         return not self.problems
 
 
-def check(report: dict[str, Any] | None, expected: dict[str, Any]) -> Checked:
+def _sid(ident: Any) -> str:
+    """A hidden check's id as the verifier may write it: `scenario-1` or `path/scenario-1.md`."""
+    return str(ident).rsplit("/", 1)[-1].removesuffix(".md")
+
+
+def check(
+    report: dict[str, Any] | None, expected: dict[str, Any], scenario_ids: Iterable[str] = ()
+) -> Checked:
+    """`scenario_ids`: every hidden check the private store holds that this report must answer
+    (the final verify). Derived by code from the store, never from the report or the request."""
     out = Checked()
     if not isinstance(report, dict):
         out.problems.append("the report is not a JSON object")
@@ -91,6 +101,11 @@ def check(report: dict[str, Any] | None, expected: dict[str, Any]) -> Checked:
         else:
             out.scenarios.append(sc)
     ran = {s.get("id") for s in out.scenarios}
+    answered = {
+        _sid(i) for i in ran | {s.get("id") for s in expected.get("carriedScenarios") or []}
+    }
+    if unanswered := [i for i in scenario_ids if _sid(i) not in answered]:
+        out.problems.append(f"no result for hidden check(s) {', '.join(unanswered)}")
     owed = [str(i) for i in expected.get("recheckScenarios") or [] if i not in ran]
     if expected.get("scenariosOwed") and not out.scenarios:
         out.problems.append("no holdout scenario is in the report: the scenarios are owed")
@@ -106,11 +121,13 @@ def _same_rev(a: str, b: str) -> bool:
     return len(a) >= 7 and (b.startswith(a) or a.startswith(b))
 
 
-def verdict_of(report: dict[str, Any], expected: dict[str, Any]) -> str:
+def verdict_of(
+    report: dict[str, Any], expected: dict[str, Any], scenario_ids: Iterable[str] = ()
+) -> str:
     """Computed, never read from the report: PASS iff the report names the candidate and the
     holdout digest and every expected requirement and every scenario is PASS. A finding never
     fails it (it is a follow-up item): only a failing run does."""
-    chk = check(report, expected)
+    chk = check(report, expected, scenario_ids)
     if not chk.ok:
         return "FAIL"
     return "PASS" if outcome_of(chk.rows, chk.scenarios) == "passed" else "FAIL"

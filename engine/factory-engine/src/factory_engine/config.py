@@ -175,9 +175,11 @@ DEFAULT_RISK: dict[str, Any] = {
         "migrations": {"tier": "high", "globs": [
             "migrations/*", "migrate/*", "db/migrate/*", "alembic/*", "prisma/migrations/*",
         ]},  # fmt: skip
+        # a lowercase word is a filename token (`authors.md` is not `auth`): see risk.match
         "sensitive": {"tier": "high", "globs": [
-            "*auth*", "*secret*", "*credential*", "*password*", "*token*", "*.pem", "*.key",
-            ".env*",
+            "auth", "authn", "authz", "authentication", "authorization", "oauth", "secret",
+            "secrets", "credential", "credentials", "password", "passwords", "token", "tokens",
+            "*.pem", "*.key", ".env*",
         ]},  # fmt: skip
         "ci": {"tier": "high", "globs": [
             ".github/*", ".gitlab-ci.yml", ".circleci/*", "Jenkinsfile", "azure-pipelines.yml",

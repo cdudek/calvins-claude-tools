@@ -166,6 +166,18 @@ def test_a_good_plan_is_committed_on_its_branch_and_printed_for_approval(
     assert git(repo, "rev-parse", "HEAD") != sha and GitRefStore(repo, SLUG).load() is None
 
 
+def test_the_planners_adr_files_and_their_index_are_in_the_plan_commit(
+    repo: Path, home: Path, issue: str, defs
+) -> None:  # type: ignore[no-untyped-def]
+    from tests.test_adr import GOOD
+
+    adr = {"path": "docs/adr/0007-use-a-queue.md", "text": GOOD}
+    code, _ = plan(repo, issue, defs, FakeAgent(good(adrs=[adr])))
+    assert code == 0
+    assert "Use a queue" in git(repo, "show", f"plan/{SLUG}:docs/adr/0007-use-a-queue.md")
+    assert "0007" in git(repo, "show", f"plan/{SLUG}:docs/adr/README.md")
+
+
 def test_the_printed_go_line_runs(repo: Path, home: Path, issue: str, defs) -> None:  # type: ignore[no-untyped-def]
     plan(repo, issue, defs, FakeAgent(good()))
     sha = git(repo, "rev-parse", f"plan/{SLUG}")

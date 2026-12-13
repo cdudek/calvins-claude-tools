@@ -47,6 +47,17 @@ def digest(folder: Path) -> str | None:
     return ledger.digest(*parts)
 
 
+def ids(folder: Path) -> list[str]:
+    """The id of each hidden check in the folder: its file name without the extension."""
+    return sorted(p.stem for p in folder.rglob("*") if p.is_file()) if folder.is_dir() else []
+
+
+def results_file(repo: Path, slug: str) -> Path:
+    """Where the verifier's per-check results are kept: beside the store, never in the repo or the
+    shared ledger a builder reads. Outside the folder `digest` covers."""
+    return store_dir(repo, slug).parent / f"{slug}.results.jsonl"
+
+
 def mount_path(runs: Path, step: str, visit: int) -> Path:
     return runs / "holdout" / f"{step}-v{visit}"
 

@@ -10,9 +10,12 @@ of it, and nothing here names a stack: file names and path patterns are config.
 
 from __future__ import annotations
 
+import re
+import subprocess
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
+from pathlib import Path
 from typing import Any
 
 from factory_engine.config import TIERS
@@ -44,9 +47,18 @@ def is_run_path(path: str) -> bool:
     return any(path == p or path.startswith(p) for p in RUN_PATHS)
 
 
+def _tokens(part: str) -> list[str]:
+    """The words of a file or folder name: `authService.ts` is auth, service, ts."""
+    return re.split(r"[^a-z0-9]+", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", part).lower())
+
+
 def match(path: str, glob: str) -> bool:
-    """A glob without a slash matches any one folder or file name on the path; one with a slash is
-    a path pattern that may sit under any folder. `*` crosses slashes."""
+    """A glob of lowercase letters only is a word: it matches a whole word of any folder or file
+    name (`token` matches `token.ts` and `api-token/`, never `tokenizer` or `authors`). Any other
+    glob without a slash matches any one folder or file name on the path; one with a slash is a
+    path pattern that may sit under any folder. `*` crosses slashes."""
+    if glob.isalpha() and glob.islower():
+        return any(glob in _tokens(part) for part in path.split("/"))
     if "/" not in glob:
         return any(fnmatchcase(part, glob) for part in path.split("/"))
     return fnmatchcase(path, glob) or fnmatchcase("/" + path, "*/" + glob)
@@ -132,15 +144,36 @@ def decide(sig: Signals, rules: dict[str, Any]) -> dict[str, Any]:
     }  # fmt: skip
 
 
+def tracked(root: Path) -> list[str]:
+    """The files git tracks under `root` (none when it is no repository)."""
+    p = subprocess.run(["git", "-C", str(root), "ls-files"], capture_output=True, text=True)
+    return p.stdout.splitlines() if p.returncode == 0 else []
+
+
+def expand(globs: Iterable[str], tree: list[str]) -> tuple[str, ...]:
+    """The globs as written plus every file of `tree` a wildcard one covers: `src/**` owns
+    `src/auth/session.py`, so a plan owning it is as sensitive as that file."""
+    out = list(globs)
+    for g in globs:
+        if any(c in g for c in "*?["):
+            out += [p for p in tree if fnmatchcase(p, g)]
+    return tuple(dict.fromkeys(out))
+
+
 def plan_tier(
-    milestones: list[dict[str, Any]], protected: Iterable[str], rules: dict[str, Any]
+    milestones: list[dict[str, Any]],
+    protected: Iterable[str],
+    rules: dict[str, Any],
+    root: Path | None = None,
 ) -> str:
-    """The tier a plan implies before anything is built: its flags and the paths its tasks own.
-    `high` runs the full multi-milestone path with every review; anything else the light one."""
-    paths = tuple(
+    """The tier a plan implies before anything is built: its flags and the paths its tasks own,
+    wildcards expanded against the files of `root`. `high` runs the full multi-milestone path with
+    every review; anything else the light one."""
+    owned = [
         f for m in milestones for t in m.get("tasks") or []
         for f in [*(t.get("files") or []), *(t.get("allowTestEdits") or [])] if isinstance(f, str)
-    )  # fmt: skip
+    ]  # fmt: skip
+    paths = expand(owned, tracked(root) if root else [])
     sig = Signals(
         risky=any(m.get("risky") for m in milestones),
         guards=any(m.get("guards") for m in milestones),

@@ -23,6 +23,8 @@ STAGES = ["static", "unit", "build", "extras"]
 TIERS = {"ship": 0, "show": 1, "ask": 2}
 RULES = ".github/ci-paths.json"
 PROTECTED = (".github/workflows/*", RULES, "scripts/ci-*", "terraform/*")
+# Paths that run nothing: only a change made of these may skip the suites on an empty selection.
+DOC_SUFFIXES = (".md", ".mdx", ".txt", ".rst", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp")
 
 
 class Unreadable(Exception):
@@ -41,7 +43,7 @@ def parse(text: str) -> tuple[list[str], list[dict[str, Any]]]:
     if not (isinstance(jobs, list) and jobs and all(isinstance(j, str) for j in jobs)):
         raise Unreadable("`jobs` must be a nonempty list of job names")
     for number, rule in enumerate(data["rules"], 1):
-        ok = isinstance(rule, dict) and rule.get("tier") in TIERS
+        ok = isinstance(rule, dict) and isinstance(rule.get("tier"), str) and rule["tier"] in TIERS
         ok = ok and isinstance(rule.get("paths"), list) and bool(rule["paths"])
         ok = ok and all(isinstance(p, str) for p in rule["paths"])
         run = rule.get("run") if ok else None
@@ -81,9 +83,12 @@ def select(
 
 
 def for_candidate(shell: Shell, cwd: Path, base: str, head: str = "HEAD") -> dict[str, Any] | None:
-    """What CI will select for `base...head`: `{jobs, tier, docsOnly, reasons}`, or None when the
-    base has no rules file (behave as before). Unreadable rules, or a diff git cannot give, select
-    every job and are `ask`."""
+    """What CI will select for `base...head`: `{jobs, tier, docsOnly, reasons, baseRef, base,
+    head}`, or None when the base has no rules file (behave as before). Unreadable rules, or a
+    diff git cannot give, select every job and are `ask`. `docsOnly` (the suites may be skipped)
+    needs no job selected AND every changed path to be documentation: an unrecognised file is
+    verified. The selection names the commits it was made for: `current` recomputes it when
+    either moved."""
     code, _ = shell.run(["git", "cat-file", "-e", f"{base}:{RULES}"], cwd)
     if code != 0:
         return None
@@ -99,7 +104,37 @@ def for_candidate(shell: Shell, cwd: Path, base: str, head: str = "HEAD") -> dic
         )  # fmt: skip
         if code != 0:
             raise Unreadable(f"git diff {base}...{head} failed")
-        chosen, tier, reasons = select([p for p in out.splitlines() if p.strip()], jobs, rules)
+        names = [p for p in out.splitlines() if p.strip()]
+        chosen, tier, reasons = select(names, jobs, rules)
     except Unreadable as e:
+        names = []
         chosen, tier, reasons = jobs, "ask", [f"{e}: every job, ask"]
-    return {"jobs": chosen, "tier": tier, "docsOnly": not chosen, "reasons": reasons}
+    docs = not chosen and all(p.lower().endswith(DOC_SUFFIXES) for p in names)
+    return {
+        "jobs": chosen, "tier": tier, "docsOnly": docs, "reasons": reasons,
+        "baseRef": base, "base": _rev(shell, cwd, base), "head": _rev(shell, cwd, head),
+    }  # fmt: skip
+
+
+def _rev(shell: Shell, cwd: Path, ref: str) -> str:
+    code, out = shell.run(["git", "rev-parse", "--verify", "--quiet", ref], cwd)
+    return out.strip() if code == 0 else ""
+
+
+def current(shell: Shell, cwd: Path, ci: Any) -> dict[str, Any] | None:
+    """`ci` while it is the selection for the base and the candidate as they are now, else the
+    selection recomputed (a base merge or a fix makes a new candidate; None when the base no
+    longer has a rules file). A selection that names no base cannot be recomputed: it is every job
+    and `ask`."""
+    if not isinstance(ci, dict):
+        return None
+    ref = str(ci.get("baseRef") or "")
+    if not ref:
+        return {"jobs": STAGES, "tier": "ask", "docsOnly": False,
+                "reasons": ["the CI selection names no base: every job"]}  # fmt: skip
+    if ci.get("base") and (ci["base"], ci.get("head")) == (
+        _rev(shell, cwd, ref),
+        _rev(shell, cwd, "HEAD"),
+    ):
+        return ci
+    return for_candidate(shell, cwd, ref)

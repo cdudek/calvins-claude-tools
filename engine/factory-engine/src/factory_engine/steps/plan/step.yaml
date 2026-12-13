@@ -25,6 +25,14 @@ output:
         delta: { type: string }  # delta.md
         design: { type: string }  # design.md; none for a plan with `kind`
         plan: { type: string }  # plan.md, with the json factory block
+    adrs:  # the ADR files the plan's `adrs` list: code writes them and the index in the plan commit
+      type: array
+      items:
+        type: object
+        required: [path, text]
+        properties:
+          path: { type: string }  # docs/adr/NNNN-<slug>.md
+          text: { type: string }  # the whole file: YAML frontmatter, then the record's sections
     assumptions: { type: array, items: { type: string } }  # the choices taken by default
     questions:  # only what an assumption would be wrong to make alone
       type: array

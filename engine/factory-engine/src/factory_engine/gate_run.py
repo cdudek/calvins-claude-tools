@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from factory_engine import compare, ledger
+from factory_engine import ci_paths, compare, ledger
 from factory_engine.integrity import check
 from factory_engine.plancheck import setup_command
 from factory_engine.scrub import scrub_env
@@ -365,7 +365,8 @@ class Gate:
         return cls(
             kit, str(change.get("slug") or ""), plan_path, approved, plan, milestone_of(doc),
             kit.cwd, top, Path(common).parent if common else top,
-            bool(((doc.get("inputs") or {}).get("ci") or {}).get("docsOnly")),
+            bool((ci_paths.current(kit.shell, kit.cwd, (doc.get("inputs") or {}).get("ci")) or {})
+                 .get("docsOnly")),
         )  # fmt: skip
 
     @property

@@ -76,17 +76,33 @@ def scope_check(
     return {"planned": planned, "actual": actual, "paths": over, "note": note}
 
 
+def release_paths(kit: Kit, ins: dict[str, Any]) -> list[str] | None:
+    """What the PR changes: the PR base to the candidate, renames off (a moved file is a delete
+    and an add). None when git cannot say."""
+    base = pr_base(kit, ins)
+    if not base:
+        return None
+    code, out = kit.shell.run(["git", "diff", "--name-only", "--no-renames", f"{base}...HEAD"],
+                              kit.cwd)  # fmt: skip
+    if code != 0:
+        return None
+    return [p for p in out.splitlines() if p.strip() and not risk.is_run_path(p)]
+
+
 def scope_problem(kit: Kit, ins: dict[str, Any]) -> str:
     """The release's last word before the PR: the owner question when the final candidate's own
-    tier (from its changed paths) is above the tier the plan was approved at, else "". Runs on the
-    final candidate, so a fix round that added a sensitive path is seen."""
+    tier (from the paths the PR changes) is above the tier the plan was approved at, else "". Runs
+    on the final candidate, so a fix round that added a sensitive path is seen. When git cannot
+    list the paths the scope is unchecked, so nothing is published."""
     planned = ins.get("plannedTier")
     if planned not in TIERS:
         return ""
-    _, _, paths, unmeasured = measure(kit, ins)
+    paths = release_paths(kit, ins)
+    if paths is None:
+        return "git cannot list the paths this PR changes against its base: the scope is unchecked"
     protected = tuple(g for g in ins.get("protected") or [] if isinstance(g, str))
     repo = Path(getattr(kit.change, "repo", kit.cwd))
-    over = None if unmeasured else scope_check(paths, planned, protected, load_risk(repo))
+    over = scope_check(paths, planned, protected, load_risk(repo))
     return str(over["note"]) if over else ""
 
 

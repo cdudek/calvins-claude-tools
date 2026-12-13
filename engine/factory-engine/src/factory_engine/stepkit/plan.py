@@ -25,6 +25,7 @@ from factory_engine import holdouts
 from factory_engine.context import FACTORY_EMAIL, FACTORY_NAME
 from factory_engine.plancheck import NO_SETUP, Repo, check_plan, read_plan_block
 from factory_engine.stepkit import standards
+from factory_engine.stepkit.adr import adr_file_problems, write_index
 from factory_engine.stepkit.kit import Kit, inputs
 
 FILES = {"intent": "intent.md", "delta": "delta.md", "design": "design.md", "plan": "plan.md"}
@@ -76,6 +77,13 @@ def with_base(plan_text: str, base: str) -> str:
         return plan_text  # plancheck refuses it with the real reason
     block["base"] = base
     return plan_text[: found.start(1)] + json.dumps(block, indent=2) + plan_text[found.end(1) :]
+
+
+def adr_errs(path: str, text: str) -> list[str]:
+    """An ADR the planner returns: a `docs/adr/NNNN-<slug>.md` file that is a valid record."""
+    if not re.fullmatch(r"docs/adr/\d{4}-[a-z0-9-]+\.md", path):
+        return [f"adrs: {path!r} is not docs/adr/NNNN-<slug>.md"]
+    return adr_file_problems(path, text)
 
 
 def question_line(q: Any) -> str:
@@ -154,6 +162,10 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         docs["plan"] = with_base(str(docs["plan"]), str(inputs(doc).get("base") or ""))
     if empty := [k for k in REQUIRED if not str(docs.get(k) or "").strip()]:
         return _refused([f"documents.{k} is empty: write the whole file" for k in empty])
+    adrs = {str(a.get("path")): str(a.get("text") or "")
+            for a in out.get("adrs") or [] if isinstance(a, dict)}  # fmt: skip
+    if bad := [e for p, t in adrs.items() for e in adr_errs(p, t)]:
+        return _refused(bad)
 
     cwd = kit.cwd
     folder = cwd / "changes" / slug
@@ -163,7 +175,12 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     for key, name in FILES.items():
         if str(docs.get(key) or "").strip():
             (folder / name).write_text(str(docs[key]).rstrip() + "\n")
-    _git(cwd, "add", "-A", "--", f"changes/{slug}")
+    for rel, text in adrs.items():  # the decisions the plan lists, written with the plan
+        (cwd / rel).parent.mkdir(parents=True, exist_ok=True)
+        (cwd / rel).write_text(text.rstrip() + "\n")
+    if adrs:
+        write_index(cwd)  # docs/adr/README.md, regenerated in the same commit
+    _git(cwd, "add", "-A", "--", f"changes/{slug}", *(["docs/adr"] if adrs else []))
     made = _git(cwd, "commit", "-q", "-m", f"plan({slug}): derived from the issue")
     if made.returncode != 0:
         return _refused([f"cannot commit the change folder: {made.stderr.strip()}"])

@@ -2,7 +2,9 @@
 
 The release candidate may add two things a map of the system must mention: a new runtime
 dependency in a common manifest (package.json, pyproject.toml, requirements*.txt, Gemfile, go.mod,
-Cargo.toml, composer.json) and a new top-level source directory. The check fails when
+Cargo.toml, composer.json; never one under a fixture, test, example, vendored or generated folder)
+and a new top-level source directory (one holding files of a recognised language, or one a
+configured check's `when` names). The check fails when
 ARCHITECTURE.md does not name one of them, and names each one it misses. It assumes no stack: a
 repo with none of those manifests skips that part. The agent read-through of the whole document
 runs in the `sweep` flow, off the critical path.
@@ -18,17 +20,20 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from factory_engine.profiles import architecture_file
+from factory_engine.stepkit import checks
 from factory_engine.stepkit.kit import Kit, inputs, result
 from factory_engine.stepkit.risk import pr_base
 from factory_engine.stepkit.simple import status_eval
 
-NOT_SOURCE_SUFFIXES = {
-    ".md", ".mdx", ".txt", ".rst", ".json", ".yaml", ".yml", ".toml", ".lock", ".csv", ".png",
-    ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".pdf", ".ini", ".cfg",
+SOURCE_SUFFIXES = {
+    ".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".vue", ".svelte", ".rb", ".go", ".rs",
+    ".java", ".kt", ".kts", ".scala", ".swift", ".php", ".c", ".h", ".cc", ".cpp", ".hpp", ".cs",
+    ".ex", ".exs", ".dart", ".lua",
 }  # fmt: skip
 NOT_SOURCE_DIRS = {
-    "docs", "doc", "changes", "specs", "spec", "test", "tests", "e2e", "fixtures", "examples",
-    "scripts", "dist", "build", "out", "target", "vendor", "node_modules",
+    "docs", "doc", "changes", "specs", "spec", "test", "tests", "__tests__", "e2e", "fixtures",
+    "__fixtures__", "testdata", "examples", "scripts", "dist", "build", "out", "target", "vendor",
+    "third_party", "node_modules", "generated",
 }  # fmt: skip
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@/-]*")
 
@@ -125,13 +130,22 @@ def _top_dirs(kit: Kit, rev: str) -> set[str]:
     return {d.strip() for d in out.splitlines() if d.strip()}
 
 
+def _excluded(path: str) -> bool:
+    """Under a fixture, test, example, vendored or generated folder."""
+    return any(p.lower() in NOT_SOURCE_DIRS for p in PurePosixPath(path).parts[:-1])
+
+
 def _is_source_dir(kit: Kit, d: str) -> bool:
     if d.startswith(".") or d.lower() in NOT_SOURCE_DIRS:
         return False
+    if any(checks._touches([f"{d}/x"], str(c["when"])) for c in checks.configured(kit.cwd)
+           if c.get("when")):  # fmt: skip
+        return True  # the repo declares it
     _, out = kit.shell.run(["git", "ls-tree", "-r", "--name-only", "HEAD", "--", d], kit.cwd)
     return any(
-        PurePosixPath(f).suffix.lower() not in NOT_SOURCE_SUFFIXES for f in out.splitlines() if f
-    )
+        PurePosixPath(f).suffix.lower() in SOURCE_SUFFIXES and not _excluded(f)
+        for f in out.splitlines() if f
+    )  # fmt: skip
 
 
 def missing(kit: Kit, base: str) -> list[str]:
@@ -147,7 +161,7 @@ def missing(kit: Kit, base: str) -> list[str]:
     )
     out: list[str] = []
     for path in sorted({p.strip() for p in changed.splitlines() if p.strip()}):
-        if (parse := parser_for(path)) is None:
+        if _excluded(path) or (parse := parser_for(path)) is None:
             continue
         added = _deps(kit, "HEAD", path, parse) - _deps(kit, start, path, parse)
         out += [f"dependency {n} ({path})" for n in sorted(added) if _norm(n) not in text]
