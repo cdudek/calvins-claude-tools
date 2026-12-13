@@ -39,3 +39,13 @@ The engine took 7 to 12 times the plain agent's time and never showed better qua
 - [ ] CQ-2 lint rule for hello: belongs to experiment E2 (plain agent + lint pack), not to the base.
 - [ ] Gates green (pytest, ruff, format, mypy); one Codex overfit review of the batch; push; PR with the version bump to 2.0.0; install; prune `.factory/` 1.x scripts in the repos; heydiff and chord-maker adopt.
 - [ ] First experiment window (E1 stopwatch baseline, E0 light spike, E17 sous as shipped, E4 case screening), results into experiments.md.
+
+## Lauren's model to green (owner 2026-12-13: "bring all to green")
+
+Spec: `~/Downloads/factory-talks-2026-12/ui-proof.md`. Parallel worktrees, merged into factory-2-0-1.
+
+- [ ] **Proof (worktree lauren-proof):** proof kinds per requirement in `change.md` (ui-flow, design, visual, api, cli, bugfix, data, perf), states and board mapping; a code proof check (evidence bound to the commit, doctor before drive, failing-then-passing repro for bug fixes, every state and board covered, checked against the builder's transcript); the final check covers only gaps and compares screenshots with boards by vision; the PR gallery (board next to app per state).
+- [ ] **Runtime verification (worktree lauren-verify):** `factory init` / `factory verify-setup` generate a per-repo verify skill (launch, doctor, drive with agent-browser, evidence, cleanup) and a feature map, proven once before handover; builders use it; `factory sweep` keeps it current (read-only readers plus one live drive, one PR inside the skill folder); `factory fuzz` per release drives the app like a user and turns reproduced regressions into issues.
+- [ ] **Sampling loop (worktree lauren-sample):** `factory sample` lists the 1-in-5 merged PRs to read with their proof; `factory miss <pr> "<what>"` files an "add a check" issue at the cheapest level (lint, test, runtime, prose last); misses counted for `factory improve`.
+- [ ] **Rules as checks:** the Next.js rule pack in the blueprint (draft PR in progress), installed with a baseline in factory-hello and the TypeScript repos; measured by eval arms D and E.
+- [ ] **Measured:** a factory run reaches a merge on the one stopwatch; compared with plain and plain + scoped rules.
