@@ -37,6 +37,11 @@ DEFAULT_ROLES = {
     "builder": Role(model="sonnet"),
     "planner": Role(model="opus", effort="high"),  # `factory plan`: an issue to a change folder
     "holdout-writer": Role(model="sonnet"),  # the light path's hidden checks, from the issue alone
+    # runtime verification: the setup writes the skill once (Opus), the rest reads, drives, fuzzes
+    "verify-setup": Role(model="opus", effort="high"),
+    "verify-reader": Role(model="sonnet"),  # one per feature, read-only
+    "verify-driver": Role(model="sonnet"),  # the live pass over every feature
+    "fuzzer": Role(model="sonnet"),  # drives a release build like a user for a time budget
 }
 
 

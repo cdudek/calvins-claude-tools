@@ -84,10 +84,16 @@ CACHES = tuple(
 )
 # A verifying role runs the app, its suites, the holdout scenarios and the 1.x digest, but never
 # edits a file with a tool (Edit/Write stay denied below). 1.x's verifier had plain Bash.
-VERIFYING_ROLES = frozenset({scenarios.VERIFIER, "ux-verifier", "hardener"})
+VERIFY_SKILL = ".claude/skills/verify"
+# The roles that make and keep the repo's verify skill: they drive the app, and may edit only the
+# skill's own folder (the maintenance pass never touches product code).
+VERIFY_EDIT_ROLES = frozenset({"verify-setup", "verify-driver"})
+VERIFYING_ROLES = frozenset(
+    {scenarios.VERIFIER, "ux-verifier", "hardener", "fuzzer", *VERIFY_EDIT_ROLES}
+)
 # Roles that start the app on a local port and drive a browser. The OS sandbox refuses both (EPERM
 # on the port, no browser launch), so these keep the Read denies and the guard, not the sandbox.
-APP_ROLES = frozenset({scenarios.VERIFIER, "ux-verifier"})
+APP_ROLES = frozenset({scenarios.VERIFIER, "ux-verifier", "fuzzer", *VERIFY_EDIT_ROLES})
 VERIFY_COMMANDS = (
     *BUILDER_COMMANDS, "cat", "ls", "test", "mktemp", "pnpm exec",
 )  # fmt: skip
@@ -163,6 +169,8 @@ def build_profile(
         deny += [f"Edit({p})" for p in kept]
         logs = abs_rule(runs / "private-logs")
         deny += [f"Read({logs}/**)", f"Edit({logs}/**)"]
+    elif role in VERIFY_EDIT_ROLES:  # allow-only: a deny cannot narrow an allow
+        allow += [f"{tool}({wt}/{VERIFY_SKILL}/**)" for tool in ("Edit", "Write")]
     else:
         deny += ["Edit", "Write", "NotebookEdit"]
     if role in VERIFYING_ROLES:

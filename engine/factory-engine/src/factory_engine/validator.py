@@ -55,6 +55,7 @@ DEFAULT_PLAN_SCHEMA: dict[str, str] = {
     "tiers": "dict",  # the milestones' tiers, for the release
     "issueText": "str",  # the plan flow: the issue as filed
     "slug": "str",
+    "fuzzMinutes": "int",  # the fuzz flow: the time budget of the agent's drive
     "tier": "str",  # the plan flow: the tier intake recorded
     "base": "str",  # the plan flow: the branch the plan ships against
     "risky": "bool",  # the release: any milestone it ships is risky or has guards

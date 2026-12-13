@@ -22,7 +22,7 @@ from factory_engine.executor import Executor
 from factory_engine.fakes import ScriptedPorts
 from factory_engine.holdouts import mount_path
 from factory_engine.loader import apply_off, load_merged, resolve_flow_path
-from factory_engine.ports import Ports, StepCall
+from factory_engine.ports import AgentPort, Ports, StepCall
 from factory_engine.record import RunRecord
 from factory_engine.schema import Flow, StepDef
 from factory_engine.stepkit import app
@@ -42,10 +42,12 @@ class PortSet:
         ctx: RunContext,
         plan: dict[str, Any] | None = None,
         defs: dict[str, StepDef] | None = None,
+        agent: AgentPort | None = None,
     ) -> Ports:
         """`plan` is the run's plan dict (native steps read the milestones from it); with `defs`
-        a native step can start child runs (a milestone per plan milestone, the release)."""
-        agent = AgentRouter(ctx)
+        a native step can start child runs (a milestone per plan milestone, the release). `agent`
+        stands in for the real children, for the plain and the native steps alike (tests)."""
+        agent = agent or AgentRouter(ctx)
         env = NativeEnv(ctx=ctx, agent=agent, plan=plan or {}, shell=RealShell())
         if defs is not None:
             env.subflow = make_subflow(ctx, defs)

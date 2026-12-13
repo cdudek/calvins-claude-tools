@@ -12,7 +12,6 @@ from __future__ import annotations
 import shutil
 import subprocess
 import time
-from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -53,9 +52,7 @@ def run_sweep(repo: Path, agent: AgentPort | None = None) -> RunRecord:
         "milestone": {"id": "sweep"},
         "shipping": {},
     }
-    ports = PortSet.real(ctx, plan, defs)
-    if agent is not None:
-        ports = replace(ports, agent=agent)
+    ports = PortSet.real(ctx, plan, defs, agent)
     ex = Executor(load_merged(path)[0], defs, MemoryStore(), ports, EventLog(), run_id=ctx.run_id)
     ex.start(plan)
     try:
@@ -74,7 +71,9 @@ def findings(rec: RunRecord) -> dict[str, Any]:
     """What the two steps found, as the report and the issue text read it."""
     std = dict((rec.data.get("standards") or {}).get("output") or {})
     arch = dict((rec.data.get("architecture-check") or {}).get("output") or {})
+    ver = dict((rec.data.get("maintain-verify") or {}).get("output") or {})
     return {
+        "verify": {"status": ver.get("status", "skipped"), "why": str(ver.get("why") or "")},
         "standards": findings_of(std) or [],
         "stale": [str(x) for x in arch.get("stale") or []],
         "missing": [str(x) for x in arch.get("missing") or []],
@@ -91,6 +90,9 @@ def report(date: str, sha: str, found: dict[str, Any]) -> str:
     lines += [f"- {s}" for s in stale] or ["- none"]
     lines += ["", f"## Architecture: decisions without an ADR ({len(missing)})"]
     lines += [f"- {m}" for m in missing] or ["- none"]
+    ver = found.get("verify") or {}
+    if ver.get("status", "skipped") != "skipped":  # a repo with no verify skill reports nothing
+        lines += ["", f"## Verify skill: {ver['status']}", "", ver.get("why") or "-"]
     for name, text in found["reports"].items():
         if text:
             lines += ["", f"## The {name} review", "", str(text).rstrip()]
@@ -142,5 +144,7 @@ def cmd_sweep(
     paths = write(repo, date, _head(repo), found, issue)
     n = len(found["standards"]) + len(found["stale"]) + len(found["missing"])
     print(f"sweep: {n} finding(s)")
+    if (v := found["verify"])["status"] != "skipped":
+        print(f"verify skill: {v['status']}: {v['why']}")
     print(*(f"wrote {p}" for p in paths), sep="\n")
     return 0

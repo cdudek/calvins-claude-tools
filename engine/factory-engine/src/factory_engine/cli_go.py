@@ -402,6 +402,9 @@ def init(
         out("note: `codex` is not installed; the security second opinion falls back to claude")
     for fix in fixes:
         out(f"missing: {fix}")
+    if not (repo / ".claude" / "skills" / "verify" / "SKILL.md").is_file():
+        out("optional: `factory verify-setup` (or `init --verify-setup`) writes the repo's verify "
+            "skill and feature map; builders and `factory sweep` use it")  # fmt: skip
     return 1 if fixes else 0
 
 
@@ -423,6 +426,7 @@ def add_parsers(sub: Any) -> None:
     i = sub.add_parser("init", help="write .factory/factory.yaml and check what it needs")
     i.add_argument("--repo", default=".")
     i.add_argument("--tracker", choices=sorted(_TRACKER_BLOCKS), default="linear")
+    i.add_argument("--verify-setup", action="store_true", help="then run `factory verify-setup`")
 
 
 def open_tracker(repo: Path) -> Tracker | None:
@@ -445,7 +449,12 @@ def open_tracker(repo: Path) -> Tracker | None:
 def dispatch(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
     repo = Path(args.repo).resolve()
     if args.cmd == "init":
-        return init(repo, args.tracker)
+        rc = init(repo, args.tracker)
+        if args.verify_setup:
+            from factory_engine.cli_verify import cmd_verify_setup
+
+            rc = cmd_verify_setup(repo) or rc
+        return rc
     if args.cmd == "adopt" and args.dry_run:
         from factory_engine.adopt import adopt
 

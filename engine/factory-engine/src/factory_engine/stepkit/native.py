@@ -1104,7 +1104,15 @@ def child_items(key: str, child: RunRecord) -> list[dict[str, Any]]:
     ]
 
 
+def maintain_verify(call: StepCall, env: NativeEnv) -> Result:
+    """The sweep's verify-skill upkeep; it lives in verify_skill (which does not import this)."""
+    from factory_engine.stepkit.verify_skill import maintain_run
+
+    return maintain_run(call, env)
+
+
 NATIVE: dict[str, Callable[[StepCall, NativeEnv], Result]] = {
+    "maintain_verify": maintain_verify,
     "build_tasks": build_tasks,
     "builder_fix": builder_fix,
     "architecture_fix": architecture_fix,

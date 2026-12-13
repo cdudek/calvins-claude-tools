@@ -1,0 +1,22 @@
+# `factory verify-setup`: an Opus agent writes the repo's verify skill and feature map and proves it
+# once. Code decides: `ready` only when the handover gate passes (verify_skill.setup_eval).
+inputs:
+  commands: { required: false }
+outcomes: [ready, refused]
+maxIterations: 2  # a refusal sends the gate's lines back once
+run: { prompt: prompt.md }
+eval: eval.py
+output:
+  required: [feature, proof, evidence]
+  properties:
+    feature: { type: string }  # the mapped feature the proof drove (its file name without .md)
+    proof:
+      type: object
+      required: [launch, doctor, drive, cleanup]
+      properties:
+        launch: { type: object, required: [command, observed], properties: { command: { type: string }, observed: { type: string } } }
+        doctor: { type: object, required: [command, observed], properties: { command: { type: string }, observed: { type: string } } }
+        drive: { type: object, required: [command, observed], properties: { command: { type: string }, observed: { type: string } } }
+        cleanup: { type: object, required: [command, observed], properties: { command: { type: string }, observed: { type: string } } }
+    evidence: { type: array, items: { type: string } }
+    notes: { type: string }

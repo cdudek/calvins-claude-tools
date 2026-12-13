@@ -1,0 +1,13 @@
+# The sweep's upkeep of the verify skill and feature map: one read-only reader per feature (in
+# parallel), then one live drive over every feature. Native: it makes its own worktree, and a
+# correction ships as one commit and one PR that touches only .claude/skills/verify/.
+inputs:
+  commands: { required: false }
+outcomes: [clean, changed, blocked, skipped]
+run: { native: maintain_verify }
+eval: eval.py
+output:
+  required: [status]
+  properties:
+    status: { enum: [clean, changed, blocked, skipped] }
+    why: { type: string }

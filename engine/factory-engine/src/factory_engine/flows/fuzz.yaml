@@ -1,0 +1,10 @@
+# `factory fuzz`: one agent clicks through a release build like a user; code files each regression
+# whose repro is in its own run. No fix runs.
+version: 1
+entry: fuzz
+steps:
+  - id: fuzz
+    uses: fuzz
+    agent: fuzzer
+    with: { budget: plan.fuzzMinutes }
+    next: { clean: done, regressions: done }

@@ -1,0 +1,8 @@
+# `factory verify-setup`: the repo's verify skill and feature map, proven once before handover.
+version: 1
+entry: verify-setup
+steps:
+  - id: verify-setup
+    uses: verify-setup
+    agent: verify-setup
+    next: { ready: done, refused: blocked }

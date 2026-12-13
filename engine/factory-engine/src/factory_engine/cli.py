@@ -9,7 +9,7 @@ from pathlib import Path
 
 import yaml
 
-from factory_engine import cli_go, cli_owner, cli_plan
+from factory_engine import cli_go, cli_owner, cli_plan, cli_verify
 from factory_engine.config import load_roles, stations_off
 from factory_engine.context import RunContext
 from factory_engine.events import EventLog
@@ -112,9 +112,12 @@ def main(argv: list[str] | None = None) -> int:
     cli_owner.register(sub)
     cli_go.add_parsers(sub)
     cli_plan.add_parsers(sub)
+    cli_verify.add_parsers(sub)
     args = ap.parse_args(argv)
 
     try:
+        if args.cmd in cli_verify.COMMANDS:
+            return cli_verify.dispatch(args)
         if args.cmd == "metrics":
             from factory_engine.metrics import cmd_metrics
 
