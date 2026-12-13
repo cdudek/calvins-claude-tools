@@ -2,10 +2,13 @@
 the approved commit. Three pieces, each named by the plan or the repo, never by a stack:
 
 1. the plan's `setup` command;
-2. starting the app, when the plan (`start`, `health`) or `.factory/factory.yaml` names a start
-   command and a health URL;
-3. one test: the repo's first configured check (`scripts/ci-local --cheap` by default), else the
-   first task's `check`.
+2. one test: the repo's first configured check (`scripts/ci-local --cheap` by default), else the
+   first task's `check`;
+3. starting the app, when the plan (`start`, `health`) or `.factory/factory.yaml` names a start
+   command and a health URL.
+
+The test runs before the app: a dev server may rewrite tracked files (`next dev` appends its agent
+rules to AGENTS.md), and a check that refuses a dirty tree would then fail the approved commit.
 
 Each failing piece is one line naming the missing tool or command and the tail of its output. A
 repo with no toolchain yet (the plan's setup is a no-op: a first milestone that creates it from
@@ -104,14 +107,7 @@ def check_readiness(
                     "app start and test skipped"
                 )
                 return res
-        if start and health:
-            if line := _start_app(start, health, wt, health_timeout):
-                res.failures.append(line)
-            else:
-                res.notes.append(f"app ok: `{start}` answered {health}")
-        else:
-            res.notes.append("app start skipped: no start command and health URL named")
-        if test:
+        if test:  # before the app: what the app writes is not the approved commit
             rc, text = kit.shell.run(["bash", "-c", test], wt)
             if rc != 0:
                 res.failures.append(app.failure("test", test, rc, text))
@@ -119,6 +115,13 @@ def check_readiness(
                 res.notes.append(f"test ok: `{test}`")
         else:
             res.notes.append("test skipped: no check configured")
+        if start and health:
+            if line := _start_app(start, health, wt, health_timeout):
+                res.failures.append(line)
+            else:
+                res.notes.append(f"app ok: `{start}` answered {health}")
+        else:
+            res.notes.append("app start skipped: no start command and health URL named")
     finally:
         kit.shell.run(["git", "worktree", "remove", "--force", str(wt)], kit.cwd)
         shutil.rmtree(wt, ignore_errors=True)

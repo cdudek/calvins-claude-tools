@@ -62,8 +62,21 @@ def test_setup_start_and_test_all_pass_and_the_checkout_is_removed(repo: Path) -
         milestones=[{"tasks": [{"id": "T1", "check": "test -f built.flag"}]}],
     )  # fmt: skip
     assert res.ok, res.failures
-    assert [n.split(":")[0] for n in res.notes] == ["setup ok", "app ok", "test ok"]
+    assert [n.split(":")[0] for n in res.notes] == ["setup ok", "test ok", "app ok"]
     assert worktrees(repo) == 1  # only the main checkout is left
+
+
+def test_the_test_sees_the_approved_commit_not_what_the_app_wrote(repo: Path) -> None:
+    # hello-v3 f11: `next dev` appended its agent rules to AGENTS.md, then `ci-local --cheap`
+    # refused the dirty tree and the run blocked at preflight
+    p = port()
+    res = check_readiness(
+        kit_for(repo), approved(repo),
+        start=f"echo dirty >> README.md; python3 -m http.server {p} --bind 127.0.0.1",
+        health=f"http://127.0.0.1:{p}/README.md",
+        milestones=[{"tasks": [{"id": "T1", "check": "test -z \"$(git status --porcelain)\""}]}],
+    )  # fmt: skip
+    assert res.ok, res.failures
 
 
 def test_a_missing_tool_in_setup_is_named_on_one_line(repo: Path) -> None:
