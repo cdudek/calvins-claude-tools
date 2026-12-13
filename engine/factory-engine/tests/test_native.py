@@ -985,3 +985,26 @@ def test_the_builder_briefs_carry_names_requirement_from_factory_yaml(
         call("x", milestone=MS, kind="gap", log="req-1 fails"), env(fix, fix_tasks, tmp_path)
     )
     assert fix.calls[0].inputs["namesRequirement"] is expected
+
+
+def test_a_refused_fix_pass_is_retried_once_with_the_refusal_and_lands(tmp_path: Path) -> None:
+    tasks = FakeTasks()
+    why = "M1-gap1 refused (retry 1 of 3):\nINTEGRITY FAIL outside task M1-gap1: ARCHITECTURE.md"
+    tasks.replies["finish"] = [Out(False, why, "refused", n=1), Out(True, "done", "accepted")]
+    agent = FakeAgent()
+    res = native.builder_fix(
+        call("x", milestone=MS, kind="review", log="fix it"), env(agent, tasks, tmp_path)
+    )
+    assert len(agent.calls) == 2 and "refused" not in agent.calls[0].inputs
+    assert "outside task M1-gap1: ARCHITECTURE.md" in agent.calls[1].inputs["refused"]
+    assert res.output is not None and res.output["status"] == "done"
+
+
+def test_a_second_refused_fix_pass_fails_with_no_third_call(tmp_path: Path) -> None:
+    tasks = FakeTasks({"finish": Out(False, "refused again", "refused", n=1)})
+    agent = FakeAgent()
+    res = native.builder_fix(
+        call("x", milestone=MS, kind="review", log="fix it"), env(agent, tasks, tmp_path)
+    )
+    assert len(agent.calls) == 2 and tasks.cmds().count("finish") == 2
+    assert res.output is not None and res.output["status"] == "failed"

@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
@@ -240,9 +240,15 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     if started.reqs:
         brief["requirements"] = started.reqs
     said = env.agent.run(_agent_call(call, "builder-fix/prompt.md", brief, "builder", wt))
-    ledger = _ledger(said.output)
     sha = task_head(env, wt)
     fin = tasks.finish(task)
+    if fin.kind == "refused" and not fin.spent:  # a fix is never re-dispatched: one more pass
+        again = {**brief, "refused": fin.text}
+        ask = _agent_call(call, "builder-fix/prompt.md", again, "builder", wt)
+        said = env.agent.run(replace(ask, session=said.session))
+        sha = task_head(env, wt)
+        fin = tasks.finish(task)
+    ledger = _ledger(said.output)
     seen = record_evidence(tasks, said.output, ms, task, sha) if fin.ok else ""
     if fin.kind == "nochange" and kind != "conflict":
         # a fix that changed nothing cannot fix anything: verifying the same commit again would
