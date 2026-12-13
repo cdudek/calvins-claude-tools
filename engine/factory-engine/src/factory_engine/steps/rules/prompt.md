@@ -6,7 +6,7 @@ Input: `tasks`, the code tasks that have no rules yet (each with its `task` id l
 
 ## Procedure
 1. Read the manifest documents that bear on the task's files. You may skim; you need not read a document the task cannot touch.
-2. For each task, pick the rules that apply to the files it owns and what it does: a rule a reviewer can check by reading the change. Leave out a rule that a linter, formatter or the gate already enforces.
+2. For each task, pick the rules that apply to the files it owns and what it does: a rule a reviewer can check by reading the change. A rule about how code in a language is written (types, assertions, error handling, naming) applies to every task that writes code in that language. Leave out a rule that a linter, formatter or the gate already enforces, but only when this repo's gate actually runs that tool: you have seen its config or script in the repo. A document saying a tool enforces the rule is not enough.
 3. Quote each rule in **its own words, copied exactly** from the document (one sentence or one list item, no paraphrase, no summary). Give the `source` as the repo path, with `#anchor` of the nearest heading when there is one.
 4. A task to which no documented rule applies gets the string `none: <the reason, in one sentence>`.
 
