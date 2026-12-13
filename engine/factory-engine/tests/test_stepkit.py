@@ -9,6 +9,8 @@ from typing import Any
 import pytest
 
 from factory_engine import gate_run
+from factory_engine.agents.scripts import parse_stdout
+from factory_engine.loader import SHIPPED, load_flow
 from factory_engine.stepkit import (
     delta,
     findings,
@@ -17,6 +19,7 @@ from factory_engine.stepkit import (
     receipts,
     report,
     review,
+    rules,
     simple,
     verify,
 )
@@ -1267,3 +1270,26 @@ def test_verifier_prepare_hands_over_the_latest_builder_evidence_per_requirement
     out = verify.prepare(doc(milestones=[M1]), kit(FakeChange(recs=recs), shell, tmp_path))
     got = out["output"]["inputs"]["builderEvidence"]
     assert [(e["req"], e["result"]) for e in got] == [("req-1", "PASS")]
+
+
+@pytest.mark.parametrize(
+    ("flow", "sid", "mod", "fns", "ins"),
+    [
+        ("milestone", "verify", verify, ("prepare", "evaluate"),
+         {"cadence": "lean", "run": {"verify": False}}),
+        ("release", "harden", review, ("hardener_prepare", "hardener_eval"), {"commands": []}),
+        ("release", "score", review, ("scorer_prepare", "scorer_eval"), {}),
+        ("change", "rules", rules, ("prepare", "evaluate"), {"milestones": []}),
+    ],
+)  # fmt: skip
+def test_every_prepare_skip_routes_through_its_flow(
+    tmp_path: Path, flow: str, sid: str, mod: Any, fns: tuple[str, str], ins: dict[str, Any]
+) -> None:
+    # the skip paths no run took while the script port dropped `skip`: prepare, the port's own
+    # parse, then eval on the skipped output must land on a key of the step's `next` map
+    k = kit(FakeChange(), tmp=tmp_path)
+    prep = parse_stdout(json.dumps(getattr(mod, fns[0])(doc(**ins), k), default=str))
+    assert prep and prep.output and prep.output.get("skip") is True
+    res = getattr(mod, fns[1])(doc(prep.output.get("output") or {}, **ins), k)
+    step = load_flow(SHIPPED / "flows" / f"{flow}.yaml").by_id()[sid]
+    assert res.get("outcome") in step.next, f"{sid}: {res}"
