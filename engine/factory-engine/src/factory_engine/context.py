@@ -14,6 +14,7 @@ from factory_engine.ports import StepCall
 
 ROLE_VAR, TOKEN_VAR = "FACTORY_ROLE", "FACTORY_TOKEN"
 VERIFIER = "verifier"
+PRIVATE_LOG_ROLES = frozenset({VERIFIER, "planner", "holdout-writer"})
 FACTORY_NAME, FACTORY_EMAIL = "factory", "factory@localhost"  # who commits
 
 
@@ -55,9 +56,10 @@ class RunContext:
         return None
 
     def log_path(self, call: StepCall) -> Path:
-        """One file per call. The verifier's logs may quote holdouts: they go where builder
-        profiles are denied and the guard refuses everyone but the verifier."""
-        folder = "private-logs" if call.role == VERIFIER else "logs"
+        """One file per call. The logs of the verifier, the planner and the hidden-test writer may
+        quote holdouts: they go where builder profiles are denied and the guard refuses everyone
+        but the verifier."""
+        folder = "private-logs" if call.role in PRIVATE_LOG_ROLES else "logs"
         return self.runs / folder / f"{call_name(call)}-{call.phase}.log"
 
     def child_env(self, scrubbed: Mapping[str, str], call: StepCall) -> dict[str, str]:

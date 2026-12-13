@@ -94,15 +94,22 @@ def scope_problem(kit: Kit, ins: dict[str, Any]) -> str:
     tier (from the paths the PR changes) is above the tier the plan was approved at, else "". Runs
     on the final candidate, so a fix round that added a sensitive path is seen. When git cannot
     list the paths the scope is unchecked, so nothing is published."""
-    planned = ins.get("plannedTier")
-    if planned not in TIERS:
-        return ""
+    recorded = ins.get("plannedTier")
+    # no recorded tier never releases a high diff: it is checked as a normal plan, so only a
+    # high-tier path is over it
+    planned = recorded if recorded in TIERS else "normal"
     paths = release_paths(kit, ins)
     if paths is None:
         return "git cannot list the paths this PR changes against its base: the scope is unchecked"
     protected = tuple(g for g in ins.get("protected") or [] if isinstance(g, str))
     repo = Path(getattr(kit.change, "repo", kit.cwd))
     over = scope_check(paths, planned, protected, load_risk(repo))
+    if over and recorded not in TIERS:
+        return (
+            "No tier was recorded for this plan, and its diff is high-tier: "
+            f"{'; '.join(over['paths'][:8])}. Run `factory plan` so intake records one, or take "
+            "those files out of the change."
+        )
     return str(over["note"]) if over else ""
 
 

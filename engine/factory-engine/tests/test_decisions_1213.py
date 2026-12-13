@@ -195,7 +195,9 @@ def test_a_diff_inside_the_plan_a_high_plan_and_a_big_light_diff_release(tmp_pat
     assert risk_step.scope_problem(sensitive, {**ins, "plannedTier": "high"}) == ""
     big = "".join(f"60\t60\tsrc/f{i}.ts\n" for i in range(8))  # size reaches normal, never exceeds
     assert risk_step.scope_problem(kit_for(tmp_path, big), {**ins, "plannedTier": "low"}) == ""
-    assert risk_step.scope_problem(sensitive, ins) == ""  # no plan tier: nothing to compare
+    # no recorded tier never releases a high diff (the release computes it from the diff)
+    assert "No tier was recorded" in risk_step.scope_problem(sensitive, ins)
+    assert risk_step.scope_problem(kit_for(tmp_path, "3\t1\tsrc/ui/a.tsx\n"), ins) == ""
 
 
 def test_the_scope_is_checked_once_on_the_final_candidate_by_the_release_pr_step() -> None:

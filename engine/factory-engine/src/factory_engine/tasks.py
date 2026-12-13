@@ -263,6 +263,8 @@ class TasksPort(Protocol):
 
     def next_round(self) -> int: ...
 
+    def set_milestone(self, milestone: dict[str, Any]) -> None: ...
+
     def drop(self, task: str) -> Out: ...
 
 
@@ -312,6 +314,11 @@ class Tasks:
         )
         self.env = {**(env if env is not None else os.environ), "CI": "true"}
         self.lock = _LOCKS.setdefault(str(self.repo), threading.RLock())
+
+    def set_milestone(self, milestone: dict[str, Any]) -> None:
+        """The light path: the builder's change.md gave the milestone its requirements, files."""
+        self.m = dict(milestone)
+        self.milestones = [self.m if m.get("id") == self.ms else m for m in self.milestones]
 
     # -- facts
     @property

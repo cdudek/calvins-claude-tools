@@ -108,6 +108,7 @@ class _Visit:
     model: str | None = None
     tokens: int | None = None
     cost: float | None = None
+    turns: int | None = None
     iterations: int = 0
     unavailable: str = ""
 
@@ -123,6 +124,8 @@ class _Visit:
             self.tokens = (self.tokens or 0) + res.tokens
         if res.cost is not None:
             self.cost = (self.cost or 0.0) + res.cost
+        if res.turns is not None:
+            self.turns = (self.turns or 0) + res.turns
 
 
 class Executor:
@@ -377,7 +380,7 @@ class Executor:
 
         return self._finish(
             record, step, visit, now, outcome, end=end, model=v.model, tokens=v.tokens,
-            cost=v.cost, log=v.log, poll=True if outcome == "pending" and v.pending else None,
+            cost=v.cost, turns=v.turns, poll=True if outcome == "pending" and v.pending else None,
         )  # fmt: skip
 
     def _enter_group(self, rec: RunRecord, g: FlowStep) -> RunRecord:
@@ -585,7 +588,7 @@ class Executor:
             self._carry(r, sid, sd, o, step.next[o])
             self._go(r, step, sd, step.next[o], f"`{sid}` -> {o} (resumed){headline(ev.log)}")
 
-        return self._finish(route, step, visit, start, o, note="resumed", log=ev.log)
+        return self._finish(route, step, visit, start, o, note="resumed")
 
     # ---- routing and state ----
 

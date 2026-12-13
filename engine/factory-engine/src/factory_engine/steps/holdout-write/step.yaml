@@ -1,0 +1,16 @@
+# The light path's hidden-test writer: a fresh session, the issue alone, beside the build.
+inputs:
+  issue: { required: true }  # the issue as filed
+  change: { required: true }
+outcomes: [written, refused]
+run: { native: holdout_write }
+output:
+  required: [scenarios]
+  properties:
+    scenarios:
+      type: array
+      items:
+        type: object
+        required: [text]
+        properties:
+          text: { type: string }  # one user story: steps and an observable end state

@@ -1,0 +1,176 @@
+"""Light planning inside the builder session: change.md feeds the later steps, a fresh session
+writes the hidden checks, every step's span says what it cost."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from factory_engine import holdouts, light
+from factory_engine.agents.parse import parse_claude_stream, parse_codex_stream
+from factory_engine.context import RunContext
+from factory_engine.events import EventLog
+from factory_engine.ports import Result, StepCall
+from factory_engine.stepkit import native
+from factory_engine.stepkit.fake import FakeTasks
+from factory_engine.stepkit.native import NativeRouter
+from factory_engine.tasks import Out
+from tests.test_native import FakeAgent, call, env
+
+CHANGE_MD = """# Change: x
+## Problem
+Rate limit it.
+## Requirements
+- req-1: When a client posts more than 5 times a minute, the system shall answer 429.
+- req-2: When a client posts once, the system shall answer 201.
+## Files
+- `src/limit.py`
+- `tests/test_limit.py`
+## Check
+`make check`
+"""
+LIGHT = {"light": True, "change": {"slug": "x"}, "plannedTier": "normal"}
+
+
+def test_change_md_is_parsed_and_fed_into_the_one_milestone() -> None:
+    notes = light.parse(CHANGE_MD)
+    assert list(notes.requirements) == ["req-1", "req-2"] and notes.problems() == []
+    assert notes.files == ["src/limit.py", "tests/test_limit.py"] and notes.check == "make check"
+    plan = {"milestones": [{"id": "M1", "covers": ["req-1"], "tasks": [{"id": "T1", "files": []}]}]}
+    got = light.apply(plan, notes)
+    task = got["milestones"][0]["tasks"][0]
+    assert got["requirements"] == ["req-1", "req-2"] == got["milestones"][0]["covers"]
+    assert task["files"] == notes.files and task["covers"] == ["req-1", "req-2"]
+    assert task["check"] == "make check"
+
+
+def test_an_incomplete_change_md_says_what_to_add() -> None:
+    assert len(light.parse("# Change\n## Problem\nx\n").problems()) == 3
+
+
+def test_a_light_session_is_refused_until_change_md_is_complete_then_owns_its_files(
+    tmp_path: Path,
+) -> None:
+    tasks = FakeTasks()
+    ms = {"id": "M1", "tasks": [{"id": "T1", "files": []}]}
+    wt = tmp_path / "wt"
+    tasks.replies["start"] = Out(True, "all", "started", wt)
+    e = env(FakeAgent(), tasks, tmp_path, plan=LIGHT)
+    word, text = native._session_visit(call("x"), e, tasks, ms, ms["tasks"], "")
+    assert word == "failed" and "change.md is incomplete" in text
+    assert "finish_session" not in tasks.cmds()
+    (wt / "changes" / "x").mkdir(parents=True)
+    (wt / "changes" / "x" / "change.md").write_text(CHANGE_MD)
+    native._session_visit(call("x"), e, tasks, ms, ms["tasks"], "")
+    adopted = [a[0] for c, a in tasks.calls if c == "set_milestone"][0]
+    assert adopted["tasks"][0]["files"] == ["src/limit.py", "tests/test_limit.py"]
+    assert tasks.cmds().count("finish_session") == 1
+
+
+def test_the_builder_brief_of_a_light_run_carries_the_issue(tmp_path: Path) -> None:
+    tasks = FakeTasks()
+    ms = {"id": "M1", "tasks": [{"id": "T1", "files": []}]}
+    wt = tmp_path / "wt"
+    (wt / "changes" / "x").mkdir(parents=True)
+    (wt / "changes" / "x" / "change.md").write_text(CHANGE_MD)
+    tasks.replies["start"] = Out(True, "all", "started", wt)
+    agent = FakeAgent()
+    e = env(agent, tasks, tmp_path, plan={**LIGHT, "issueText": "Rate limit the endpoint"})
+    native._session_visit(call("x"), e, tasks, ms, ms["tasks"], "")
+    assert agent.calls[0].inputs["issue"] == "Rate limit the endpoint"
+
+
+# ---- the tier a release is held to ----
+
+
+def test_a_light_run_keeps_the_tier_intake_recorded_and_an_approved_plan_the_higher(
+    tmp_path: Path,
+) -> None:
+    e = env(FakeAgent(), FakeTasks(), tmp_path)
+    ms = [{"id": "M1", "tasks": [{"id": "T1", "files": ["db/migrate/1.rb"]}]}]
+    # a builder naming a migration is no approval: the release still holds the diff to `normal`
+    assert native.planned_tier({"light": True, "plannedTier": "normal"}, ms, [], e) == "normal"
+    # an owner-approved plan whose files are high keeps high, whatever intake said
+    assert native.planned_tier({"plannedTier": "normal"}, ms, [], e) == "high"
+    assert native.planned_tier({}, ms, [], e) == "high"
+
+
+# ---- the hidden-test writer ----
+
+
+class Writer(FakeAgent):
+    def run(self, call: StepCall) -> Result:
+        self.calls.append(call)
+        return Result(output={"scenarios": [{"text": "POST twice, see 429. SENTINEL"}, {"text": ""}]},
+                      model="sonnet", tokens=10, cost=0.5, turns=3)  # fmt: skip
+
+
+def test_the_writer_gets_the_issue_alone_and_its_checks_go_to_the_private_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    agent = Writer()
+    e = env(agent, FakeTasks(), tmp_path)
+    res = native.holdout_write(
+        call("holdout_write", issue="Rate limit it", change={"slug": "x"}), e
+    )
+    asked = agent.calls[0]
+    assert asked.role == "holdout-writer" and asked.inputs == {
+        "issue": "Rate limit it",
+        "slug": "x",
+    }
+    assert asked.cwd and Path(asked.cwd) != tmp_path  # never the builder's disk
+    assert res.outcome == "written" and holdouts.ids(holdouts.store_dir(tmp_path, "x")) == [
+        "scenario-1"
+    ]
+    assert not (tmp_path / "changes").exists()  # nothing in the repo
+
+
+def test_a_writer_with_no_scenario_is_refused(tmp_path: Path) -> None:
+    class Empty(FakeAgent):
+        def run(self, call: StepCall) -> Result:
+            return Result(output={"scenarios": []})
+
+    res = native.holdout_write(
+        call("h", issue="i", change={"slug": "x"}), env(Empty(), FakeTasks(), tmp_path)
+    )
+    assert res.outcome == "refused"
+
+
+def test_the_writers_and_the_planners_logs_go_where_builders_cannot_read(tmp_path: Path) -> None:
+    ctx = RunContext(repo=tmp_path, run_id="r")
+    for role, folder in (("holdout-writer", "private-logs"), ("planner", "private-logs"),
+                         ("builder", "logs")):  # fmt: skip
+        c = StepCall("s", "run", "p", 1, 1, {}, role=role)
+        assert ctx.log_path(c).parent.name == folder
+
+
+# ---- attribution ----
+
+
+def test_a_native_step_reports_what_its_agent_calls_cost(tmp_path: Path) -> None:
+    router = NativeRouter(env(Writer(), FakeTasks(), tmp_path))
+    c = StepCall("holdouts", "run", "holdout_write", 1, 1,
+                 {"issue": "i", "change": {"slug": "x"}}, role="holdout-writer")  # fmt: skip
+    res = router.run(c)
+    assert (res.model, res.tokens, res.turns, res.cost) == ("sonnet", 10, 3, 0.5)
+
+
+def test_a_span_closes_with_seconds_model_turns_and_cost(tmp_path: Path) -> None:
+    log = EventLog(tmp_path / "events.jsonl")
+    log.span(step="plan", visit=1, start=10.0, end=52.5, outcome="ready", model="opus", turns=7,
+             cost=1.25, tokens=9)  # fmt: skip
+    ev: dict[str, Any] = json.loads((tmp_path / "events.jsonl").read_text())
+    assert ev["type"] == "span.close" and ev["seconds"] == 42.5
+    assert (ev["model"], ev["turns"], ev["cost"]) == ("opus", 7, 1.25) and "log" not in ev
+
+
+def test_turns_come_from_the_claude_result_and_codex_turns() -> None:
+    result = json.dumps({"type": "result", "subtype": "success", "result": "x", "num_turns": 12,
+                         "total_cost_usd": 0.4, "usage": {"input_tokens": 5}})  # fmt: skip
+    assert parse_claude_stream(result).turns == 12
+    turn = json.dumps({"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}})
+    assert parse_codex_stream("\n".join([turn, turn])).turns == 2

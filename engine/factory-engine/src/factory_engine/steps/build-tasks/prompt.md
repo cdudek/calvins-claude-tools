@@ -3,6 +3,21 @@ You build one task of one factory milestone.
 
 Input: the plan path, the task id, the milestone branch, and the delta requirement ids you cover.
 
+## Light change (the brief has `issue`)
+There is no plan: the issue is your whole brief. Before any code, write `changes/<slug>/change.md` (the slug is in `change`) with exactly these headings, and commit it with your first commit:
+```
+# Change: <slug>
+## Problem
+<the issue restated in your own words>
+## Requirements
+- req-1: When <event>, the system shall <behaviour>.
+## Files
+- `path/you/will/touch.ts`
+## Check
+`<the repo's check command that must exit 0>`
+```
+One behaviour per requirement, ids `req-1`, `req-2` and so on; every file you will create or edit in backticks (tests included); one check command from the repo's own docs. Code reads this file to learn the requirement ids and the files you own, and refuses your pass if it is missing or incomplete. Then build and prove it as below; report `evidence` for each requirement id. The brief's `requirements` and `task` fields do not apply.
+
 ## Do
 - **One session (the light path).** When the brief has `tasks` (a list) instead of `task`, build every listed task in that order in this one worktree: tests first, one commit per task with the trailer `Factory-Task: T2` (the subject follows the repo's commit convention), tasks in the listed order. Code checks each task's commits against that task's own files, so never put one task's change in another's commit. Report `evidence` for every requirement of every task.
 - Every task runs in a builder like you, even a one-line fix; the coordinator only creates worktrees, runs checks, merges and logs.

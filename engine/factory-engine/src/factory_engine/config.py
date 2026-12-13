@@ -36,6 +36,7 @@ DEFAULT_ROLES = {
     # owner 2026-12-13: no fast mode (it needs extra usage on the account); Sonnet builds
     "builder": Role(model="sonnet"),
     "planner": Role(model="opus", effort="high"),  # `factory plan`: an issue to a change folder
+    "holdout-writer": Role(model="sonnet"),  # the light path's hidden checks, from the issue alone
 }
 
 

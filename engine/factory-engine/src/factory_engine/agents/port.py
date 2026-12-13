@@ -215,7 +215,12 @@ class AgentRouter:
 def _result(run: AgentRun, code: int, stderr: str) -> Result:
     def made(**fields: Any) -> Result:
         return Result(
-            session=run.session, model=run.model, tokens=run.tokens, cost=run.cost, **fields
+            session=run.session,
+            model=run.model,
+            tokens=run.tokens,
+            cost=run.cost,
+            turns=run.turns,
+            **fields,
         )
 
     if run.error or not run.text or code != 0:

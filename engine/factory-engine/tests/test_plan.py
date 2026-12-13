@@ -37,7 +37,8 @@ BLOCK: dict[str, Any] = {
                    "rules": [{"source": "AGENTS.md", "rule": RULE}]}],
     }],
 }  # fmt: skip
-ISSUE = "# Saved search loses its filters\n\nAfter a reload the filters are gone.\n"
+ISSUE = "# Saved search loses its filters\n\nAfter a reload the auth session drops the filters.\n"  # names auth: heavy
+LIGHT_ISSUE = "# Saved search loses its filters\n\nAfter a reload the filters are gone.\n"
 
 
 def good(**changes: Any) -> dict[str, Any]:
@@ -58,11 +59,6 @@ def good(**changes: Any) -> dict[str, Any]:
     }  # fmt: skip
     out.update(changes)
     return out
-
-
-def light(out: dict[str, Any]) -> dict[str, Any]:
-    """The same plan on a path that is not sensitive: the light path, no approval."""
-    return with_plan(out, lambda b: b["milestones"][0]["tasks"][0].update(files=["src/app.py"]))
 
 
 def with_plan(out: dict[str, Any], mutate: Any) -> dict[str, Any]:
@@ -162,7 +158,7 @@ def test_a_good_plan_is_committed_on_its_branch_and_printed_for_approval(
     assert git(checkout, "status", "--porcelain") == ""
     assert lines[-1] == f"factory go changes/{SLUG} --repo {checkout} --approved {sha}"
     assert "approve it by running:" in lines and "- the filters are kept in the URL" in lines
-    assert "1 milestone(s), 1 task(s), 1 hidden scenario(s)" in lines[0]
+    assert "1 milestone(s), 1 task(s), 1 hidden scenario(s)" in lines[1]
     assert git(repo, "rev-parse", "HEAD") != sha and GitRefStore(repo, SLUG).load() is None
 
 
@@ -203,7 +199,7 @@ def test_scenarios_go_to_the_store_and_leave_no_trace_in_the_repo(
 
     # not in any git object (commits, run records), the working trees or the run's folder
     for path in repo.rglob("*"):
-        if path.is_file() and ".git" not in path.parts:
+        if path.is_file() and ".git" not in path.parts and "private-logs" not in path.parts:
             assert SECRET not in path.read_text(errors="ignore"), path
     objects = subprocess.run(
         ["git", "-C", str(repo), "cat-file", "--batch-all-objects", "--batch"],
@@ -211,7 +207,9 @@ def test_scenarios_go_to_the_store_and_leave_no_trace_in_the_repo(
     ).stdout  # fmt: skip
     assert SECRET.encode() not in objects  # --batch prints every object decompressed
     kept = repo / ".factory" / "runs" / f"plan-{SLUG}"
-    assert [p.name for p in kept.iterdir()] == ["events.jsonl"]  # planning time stays measurable
+    # planning time stays measurable; the logs stay too, where the guard hides them from builders
+    assert sorted(p.name for p in kept.iterdir()) == ["events.jsonl", "private-logs"]
+    assert not (kept / "logs").exists()
     assert any(
         json.loads(ln).get("step") == "plan"
         for ln in (kept / "events.jsonl").read_text().splitlines()
@@ -284,35 +282,54 @@ def test_a_plan_without_setup_is_refused_and_one_with_it_is_accepted(
 def test_open_questions_end_the_step_and_nothing_is_written(
     repo: Path, home: Path, issue: str, defs
 ) -> None:  # type: ignore[no-untyped-def]
-    q = {"question": "Should guests see saved searches?", "readings": ["yes", "no"], "pick": "no"}
+    q = {"question": "Should guests see saved searches?", "readings": ["yes", "no"], "pick": "no",
+         "category": "security-risk"}  # fmt: skip
     code, lines = plan(repo, issue, defs, FakeAgent(good(questions=[q])))
     assert code == cli_plan.QUESTIONS_EXIT
-    assert "- Should guests see saved searches?" in lines and "  would pick: no" in lines
+    assert "- [security-risk] Should guests see saved searches?" in lines
+    assert "  would pick: no" in lines
     assert branches(repo) == [] and not store(repo, home).exists()
     assert not (repo / ".factory" / "plans" / SLUG).exists()
     assert not (repo / "changes").exists()
 
 
-# ---- the light path: the tier is the approval (owner decision 2026-12-13) ----
+# ---- the light path: intake picks it, no planner (owner decision 2026-12-13) ----
 
 LIGHT = "approved by tier (light): the PR is the approval, owner decision 2026-12-13"
 
 
-def test_a_plan_below_the_high_tier_goes_straight_to_go_and_records_why(
-    repo: Path, home: Path, issue: str, defs, monkeypatch: pytest.MonkeyPatch
+def test_a_normal_issue_has_no_planner_and_goes_straight_to_go(
+    repo: Path, home: Path, tmp_path: Path, defs, monkeypatch: pytest.MonkeyPatch
 ) -> None:  # type: ignore[no-untyped-def]
     tracker = FakeTracker()
     monkeypatch.setattr(cli_go, "open_tracker", lambda _repo: tracker)
-    code, lines = plan(repo, issue, defs, FakeAgent(light(good())))
-    assert code == 0 and tracker.get("1").state == "ready"
-    assert "approve it by running:" not in lines and LIGHT in lines
+    f = tmp_path / "light.md"
+    f.write_text(LIGHT_ISSUE)
+    agent = FakeAgent()  # any call would pop from no outputs and fail
+    code, lines = plan(repo, str(f), defs, agent)
+    assert code == 0 and agent.calls == [] and tracker.get("1").state == "ready"
     rec = GitRefStore(repo, SLUG).load()
     assert rec is not None and rec.plan["change"]["approvedBy"] == LIGHT
+    assert rec.plan["light"] is True and rec.plan["plannedTier"] == "normal"
+    assert "After a reload the filters are gone." in rec.plan["issueText"]
     approved = rec.plan["change"]["approved"]
     assert approved == git(repo, "rev-parse", f"plan/{SLUG}")
-    text = git(repo, "show", f"{approved}:changes/{SLUG}/plan.md")
-    assert LIGHT in text and text.rstrip().endswith("```")  # the json block stays last
-    assert git(repo, "log", "-1", "--format=%s", approved) == f"plan({SLUG}): {LIGHT}"
+    files = git(repo, "ls-tree", "--name-only", approved, f"changes/{SLUG}/").split()
+    assert sorted(files) == [f"changes/{SLUG}/{n}" for n in ("delta.md", "intent.md", "plan.md")]
+    kept = repo / ".factory" / "runs" / f"plan-{SLUG}" / "events.jsonl"
+    span = json.loads(kept.read_text().splitlines()[0])
+    assert (span["type"], span["step"], span["outcome"]) == ("span.close", "intake", "normal")
+
+
+def test_intake_names_the_high_tier_kinds_from_the_risk_rules() -> None:
+    from factory_engine import light
+    from factory_engine.config import DEFAULT_RISK
+
+    pick = lambda text: light.intake(text, DEFAULT_RISK)[0]  # noqa: E731
+    assert pick("Add a rate limit to the public endpoint") == "normal"
+    for text in ("Rotate the OAuth token", "Add a data migration", "Change the payment flow",
+                 "Update the deployment pipeline", "Fix the security headers"):  # fmt: skip
+        assert pick(text) == "high", text
 
 
 def test_a_high_tier_plan_still_waits_for_the_owner(
@@ -396,3 +413,38 @@ def test_an_explicit_base_wins_over_the_current_branch(
     git(repo, "checkout", "-q", "-b", "other")
     code, _ = plan(repo, issue, defs, FakeAgent(good()), base="release-9")
     assert code == 0 and committed_base(repo) == "release-9"
+
+
+# ---- decide or park, in code (owner rule 2026-12-01) ----
+
+FI3 = {"question": "Should the public endpoint be rate limited?", "category": "other",
+       "readings": ["limit it", "leave it"],
+       "pick": "None, keep the 201/400 contract as it is"}  # fmt: skip
+
+
+def test_a_question_outside_the_closed_list_is_decided_and_recorded(
+    repo: Path, home: Path, issue: str, defs
+) -> None:  # type: ignore[no-untyped-def]
+    code, lines = plan(repo, issue, defs, FakeAgent(good(questions=[FI3])))  # the fi3 question
+    assert code == 0, lines
+    decisions = git(repo, "show", f"plan/{SLUG}:changes/{SLUG}/decisions.md")
+    assert "- Should the public endpoint be rate limited? -> None, keep the 201/400" in decisions
+    assert any("keep the 201/400" in ln for ln in lines) and "approve it by running:" in lines
+
+
+def test_without_a_pick_the_first_reading_is_taken(
+    repo: Path, home: Path, issue: str, defs
+) -> None:  # type: ignore[no-untyped-def]
+    q = {**FI3, "pick": ""}
+    assert plan(repo, issue, defs, FakeAgent(good(questions=[q])))[0] == 0
+    assert "-> limit it" in git(repo, "show", f"plan/{SLUG}:changes/{SLUG}/decisions.md")
+
+
+@pytest.mark.parametrize(
+    "category", ["money", "production-release", "secret", "security-risk", "data-deletion", "scope"]
+)
+def test_every_category_of_the_closed_list_parks(
+    repo: Path, home: Path, issue: str, defs, category: str
+) -> None:  # type: ignore[no-untyped-def]
+    code, _ = plan(repo, issue, defs, FakeAgent(good(questions=[{**FI3, "category": category}])))
+    assert code == cli_plan.QUESTIONS_EXIT and branches(repo) == []

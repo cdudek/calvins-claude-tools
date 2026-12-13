@@ -21,6 +21,7 @@ class AgentRun:
     model: str | None = None
     tokens: int | None = None
     cost: float | None = None
+    turns: int | None = None
     error: str | None = None  # the CLI reported a failure
 
 
@@ -83,6 +84,7 @@ def parse_claude_stream(stdout: str) -> AgentRun:
                 )
             )  # fmt: skip
             run.tokens = total or run.tokens
+            run.turns = _int(e.get("num_turns")) or run.turns
             if e.get("is_error") or str(e.get("subtype", "success")) != "success":
                 run.error = (
                     f"claude reported {e.get('subtype') or 'an error'}: "
@@ -97,7 +99,7 @@ def parse_claude_stream(stdout: str) -> AgentRun:
 
 def parse_codex_stream(stdout: str) -> AgentRun:
     run, texts = AgentRun(), []
-    tokens = 0
+    tokens = turns = 0
     for e in _events(stdout):
         kind = e.get("type")
         if kind == "thread.started":
@@ -109,10 +111,12 @@ def parse_codex_stream(stdout: str) -> AgentRun:
         elif kind == "turn.completed":
             u = e.get("usage") or {}
             tokens += _int(u.get("input_tokens")) + _int(u.get("output_tokens"))
+            turns += 1
         elif kind in ("error", "turn.failed"):
             msg = e.get("message") or (e.get("error") or {}).get("message") or kind
             run.error = f"codex reported: {str(msg)[:300]}"
     run.tokens = tokens or None
+    run.turns = turns or None
     if run.error is None and not texts:
         run.error = "codex printed no agent message"
     run.text = "" if run.error else texts[-1]

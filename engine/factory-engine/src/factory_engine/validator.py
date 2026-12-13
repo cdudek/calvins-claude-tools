@@ -44,7 +44,8 @@ DEFAULT_PLAN_SCHEMA: dict[str, str] = {
     "health": "str",
     "stallVisits": "int",
     "baseMoved": "bool",
-    "plannedTier": "str",  # the tier the approved plan implies: the release recomputes it
+    "plannedTier": "str",  # the tier intake recorded (a light run) or the plan implies
+    "light": "bool",  # the light path: no planner, the builder writes change.md
     "off": "list",
     "cadence": "str",  # lean | full: how often the milestone verifier runs
     "full": "bool",
@@ -53,6 +54,7 @@ DEFAULT_PLAN_SCHEMA: dict[str, str] = {
     "tiers": "dict",  # the milestones' tiers, for the release
     "issueText": "str",  # the plan flow: the issue as filed
     "slug": "str",
+    "tier": "str",  # the plan flow: the tier intake recorded
     "base": "str",  # the plan flow: the branch the plan ships against
     "risky": "bool",  # the release: any milestone it ships is risky or has guards
     "milestone.risky": "bool",

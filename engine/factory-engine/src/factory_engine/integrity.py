@@ -57,7 +57,7 @@ JS_BLOCK = re.compile(
 PY_BLOCK = re.compile(r"^\s*(?:async\s+)?def (test_\w*)", re.M)
 ADDENDA = re.compile(r"^## Addenda \(decided during the run\)[ \t]*$", re.M)
 RUN_FILES = ("checks-*.md", "kickoff-*.md", "handover-*.md", "decisions.md", "decision-sheet.md",
-             "fixes.md")  # fmt: skip
+             "fixes.md", "change.md")  # fmt: skip
 JS_EXT = ("js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts")
 
 

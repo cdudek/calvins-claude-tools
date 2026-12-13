@@ -1,0 +1,169 @@
+"""The light path (owner 2026-12-13, concept section 2): no planner session.
+
+* Intake (code, seconds): the tier of an issue from its words. Nothing but an issue is `normal`
+  unless it names a high-tier kind (`risk.py`'s categories as words), then `high`.
+* A light run commits a stub change folder (the issue as intent, one milestone with one task) so
+  every step that reads the approved commit finds one. The builder's own first act is
+  `changes/<slug>/change.md`: its requirement ids, the files it will touch and the check command.
+  `apply` feeds those into the plan dict the later steps read; the stub is never the truth.
+* A fresh hidden-test writer reads the issue alone (`holdout-write` step).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from factory_engine.config import TIERS
+
+# Kinds the owner names as high-tier beside the path categories of risk.py's rules.
+KIND_WORDS = frozenset({
+    "security", "payment", "payments", "billing", "migration", "migrations", "deletion",
+    "infrastructure", "deployment", "terraform", "kubernetes",
+})  # fmt: skip
+MILESTONE, TASK = "M1", "T1"
+_REQ = re.compile(r"^\s*[-*]\s*(req-\d+)\b:?\s*(.*)$", re.M)
+_SECTION = re.compile(r"^##\s+(.+?)\s*$", re.M)
+_TICKS = re.compile(r"`([^`\n]+)`")
+
+
+def high_words(rules: Mapping[str, Any]) -> frozenset[str]:
+    """The path categories of the risk rules, and their word globs, as words."""
+    words = set(KIND_WORDS)
+    for cat, node in rules["paths"].items():
+        if node.get("tier") != "high":
+            continue
+        words.add(cat)
+        words |= {g for g in node.get("globs") or [] if g.isalpha() and g.islower()}
+    return frozenset(words)
+
+
+def intake(issue: str, rules: Mapping[str, Any]) -> tuple[str, str]:
+    """(tier, why) of an issue: `high` when it names a high-tier kind, else `normal`."""
+    hit = sorted(set(re.findall(r"[a-z]+", issue.lower())) & high_words(rules))
+    if hit:
+        return "high", f"the issue names {', '.join(hit)}"
+    return "normal", "nothing but an issue: no high-tier kind named"
+
+
+def title_of(issue: str) -> str:
+    for line in issue.splitlines():
+        if line.startswith("# "):
+            return line[2:].strip()
+    return next((ln.strip() for ln in issue.splitlines() if ln.strip()), "the issue")
+
+
+def stub_plan(slug: str, base: str, tier: str, issue: str, setup: str | None) -> dict[str, Any]:
+    """The block the stub plan.md carries: the tier intake recorded, the issue as filed, one
+    milestone with one task; the builder's change.md replaces its requirement ids, files and
+    check."""
+    block: dict[str, Any] = {
+        "change": slug, "base": base, "kind": "feature", "requirements": ["req-1"],
+        "light": True, "tier": tier, "issue": issue,
+        "milestones": [{
+            "id": MILESTONE, "layer": "rest", "covers": ["req-1"],
+            "tasks": [{"id": TASK, "covers": ["req-1"], "files": [], "needs": [],
+                       "check": "none: the builder names it in change.md"}],
+        }],
+    }  # fmt: skip
+    if setup:
+        block["setup"] = setup
+    return block
+
+
+def stub_documents(
+    slug: str, issue: str, base: str, tier: str, setup: str | None
+) -> dict[str, str]:
+    """The files of the stub change folder, by name. Written by code from the issue alone."""
+    title = title_of(issue)
+    block = json.dumps(stub_plan(slug, base, tier, issue, setup), indent=2)
+    return {
+        "intent.md": f"---\nstatus: draft\nauthor: factory\n---\n\n# Intent: {slug}\n\n"
+        f"## Problem\n{title}\n\n## Outcome\n- outcome-1: {title}\n\n"
+        "## Constraints\n- constraint-1: None.\n\n## Appetite\nLight path.\n\n"
+        "## Out of scope\nWhat the issue does not ask for.\n\n"
+        f"## Affected\nSee changes/{slug}/change.md.\n\n"
+        "## Assumptions\n- None.\n\n## Open questions\nNone.\n\n"
+        "## Success signal\nThe builder's check exits 0.\n",
+        "delta.md": f"# {slug}: delta, revision 1\n",
+        "plan.md": f"# Plan: {slug}\n\n## Outcome\n{title}\n\n```json factory\n{block}\n```\n",
+    }
+
+
+@dataclass
+class ChangeNotes:
+    """What the builder's change.md says: requirement ids with their text, the files it will
+    touch, the check command."""
+
+    requirements: dict[str, str] = field(default_factory=dict)
+    files: list[str] = field(default_factory=list)
+    check: str = ""
+
+    def problems(self) -> list[str]:
+        out = []
+        if not self.requirements:
+            out.append("list the requirements as `- req-1: <text>` lines")
+        if not self.files:
+            out.append("list the files you will touch, one `path` in backticks per line")
+        if not self.check:
+            out.append("give the check command in backticks")
+        return out
+
+
+def sections(text: str) -> dict[str, str]:
+    marks = list(_SECTION.finditer(text))
+    return {
+        m.group(1).strip().lower(): text[
+            m.end() : marks[i + 1].start() if i + 1 < len(marks) else None
+        ]
+        for i, m in enumerate(marks)
+    }
+
+
+def parse(text: str) -> ChangeNotes:
+    """Read change.md: `## Requirements`, `## Files` and `## Check`, by their headings."""
+    found = sections(text)
+    reqs = {m.group(1): m.group(2).strip() for m in _REQ.finditer(found.get("requirements", ""))}
+    files = list(dict.fromkeys(_TICKS.findall(found.get("files", ""))))
+    check = next(iter(_TICKS.findall(found.get("check", ""))), "")
+    return ChangeNotes(reqs, files, check)
+
+
+def apply(plan: Mapping[str, Any], notes: ChangeNotes) -> dict[str, Any]:
+    """The plan dict with the builder's requirement ids, owned files and check in the one
+    milestone and task: what every later step reads."""
+    ids = list(notes.requirements)
+    ms = [
+        {
+            **m,
+            "covers": ids,
+            "tasks": [
+                {**t, "covers": ids, "files": notes.files, "check": notes.check}
+                for t in m.get("tasks") or []
+            ],
+        }
+        for m in plan.get("milestones") or []
+    ]
+    return {**plan, "milestones": ms, "requirements": ids}
+
+
+def higher(a: str | None, b: str | None) -> str:
+    """The higher of two tiers; a missing or unknown one counts as the other."""
+    known = [t for t in (a, b) if t in TIERS]
+    return max(known, key=TIERS.index) if known else ""
+
+
+def write_scenarios(dest: Path, texts: list[str]) -> Path:
+    """The hidden checks the writer returned, one file each, into the private store `dest` (never
+    the repo). The folder is replaced whole: its digest covers every file in it. The builder's
+    requirement ids do not exist yet, so a check names none."""
+    shutil.rmtree(dest, ignore_errors=True)
+    dest.mkdir(parents=True)
+    for n, text in enumerate(texts, 1):
+        (dest / f"scenario-{n}.md").write_text(f"milestone: {MILESTONE}\ncovers: \n\n{text}\n")
+    return dest

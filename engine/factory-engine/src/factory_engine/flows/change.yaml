@@ -7,7 +7,16 @@ steps:
   - id: preflight
     uses: preflight
     with: { change: plan.change, setup: plan.setup, start: plan.start, health: plan.health, milestones: plan.milestones }
-    next: { passed: milestones, failed: blocked }
+    next: { passed: work, failed: blocked }
+  - id: work
+    parallel: [holdouts, milestones]   # the light path's hidden checks are written beside the build
+    next: { done: release }
+  - id: holdouts
+    uses: holdout-write
+    agent: holdout-writer
+    skipUnless: plan.light
+    with: { issue: plan.issueText, change: plan.change }
+    next: { written: release, refused: blocked }
   - id: milestones
     uses: run-flow
     with: { flow: milestone, change: plan.change }

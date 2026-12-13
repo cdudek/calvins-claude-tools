@@ -681,7 +681,12 @@ def test_the_release_runs_security_when_a_released_milestone_is_risky_not_only_t
 def test_change_runs_preflight_milestones_then_the_release() -> None:
     ok = {"preflight": ["passed"]}
     rec, path = run("change", {**ok, "milestones": ["done"], "release": ["done"]})
-    assert rec.status == "done" and path == ["preflight", "milestones", "release"]
+    assert rec.status == "done" and path == [
+        "preflight",
+        "holdouts(skipped)",
+        "milestones",
+        "release",
+    ]
     rec, path = run("change", {**ok, "milestones": ["partial"], "release": ["done"]})
     assert rec.status == "done"  # a parked milestone does not stop the others or the release
     rec, _ = run("change", {**ok, "milestones": ["none"]})

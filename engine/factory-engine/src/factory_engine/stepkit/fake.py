@@ -132,6 +132,9 @@ class FakeTasks:
     def attempt(self, kind: str, what: str = "", task: str | None = None) -> Out:
         return self._reply("attempt", kind, what, task)
 
+    def set_milestone(self, milestone: dict[str, Any]) -> None:
+        self.calls.append(("set_milestone", (milestone,)))
+
     def drop(self, task: str) -> Out:
         return self._reply("drop", task)
 

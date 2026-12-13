@@ -52,7 +52,7 @@ def _usage(events: list[dict[str, Any]]) -> dict[str, Any]:
     by_model: dict[str, dict[str, float]] = {}
     by_step: dict[str, dict[str, float]] = {}
     for e in events:
-        if "type" in e or "step" not in e:
+        if "end" not in e or "step" not in e:  # a span has an `end`; marks have an `at`
             continue
         _sum_into(by_model, e.get("model") or UNKNOWN, e)
         _sum_into(by_step, e["step"], e)

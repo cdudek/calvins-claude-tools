@@ -349,7 +349,13 @@ def test_neither_flow_runs_a_rules_step_or_a_rules_agent() -> None:
     assert "rules" not in load_stepdefs(SHIPPED / "steps")
     assert "rules-planner" not in config.DEFAULT_ROLES
     change = load_merged(SHIPPED / "flows" / "change.yaml")[0]
-    assert [s.id for s in change.steps] == ["preflight", "milestones", "release"]
+    assert [s.id for s in change.steps] == [
+        "preflight",
+        "work",
+        "holdouts",
+        "milestones",
+        "release",
+    ]
 
 
 def test_a_plan_that_still_carries_rule_fields_loads_and_a_bad_one_is_ignored(

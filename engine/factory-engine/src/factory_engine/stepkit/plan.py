@@ -29,6 +29,11 @@ from factory_engine.stepkit.adr import adr_file_problems, write_index
 from factory_engine.stepkit.kit import Kit, inputs
 
 FILES = {"intent": "intent.md", "delta": "delta.md", "design": "design.md", "plan": "plan.md"}
+DECISIONS = "decisions.md"  # the decision log: every question code decided, shown in the release PR
+# The closed list (owner rule): only these categories of question go to a person.
+OWNER_CATEGORIES = frozenset(
+    {"money", "production-release", "secret", "security-risk", "data-deletion", "scope"}
+)
 REQUIRED = ("intent", "delta", "plan")  # design.md is optional: a bug or small plan has none
 BLOCK = re.compile(r"^```json factory\s*\n(.*?)\n```", re.S | re.M)
 _REQ = re.compile(r"\breq-(\d+)\b")
@@ -65,17 +70,20 @@ def _refused(errs: list[str]) -> dict[str, Any]:
     return {"outcome": "refused", "retry": True, "log": "\n".join(errs)}
 
 
-def with_base(plan_text: str, base: str) -> str:
-    """The plan with its json block's `base` set to the branch the command ran on: the agent
-    cannot know which branch holds the app, code does."""
+def with_base(plan_text: str, base: str, tier: str = "") -> str:
+    """The plan with its json block's `base` set to the branch the command ran on (the agent
+    cannot know which branch holds the app, code does) and the tier intake recorded."""
     found = BLOCK.search(plan_text)
-    if not base or found is None:
+    if not (base or tier) or found is None:
         return plan_text
     try:
         block = json.loads(found.group(1))
     except ValueError:
         return plan_text  # plancheck refuses it with the real reason
-    block["base"] = base
+    if base:
+        block["base"] = base
+    if tier:
+        block["tier"] = tier
     return plan_text[: found.start(1)] + json.dumps(block, indent=2) + plan_text[found.end(1) :]
 
 
@@ -92,6 +100,22 @@ def question_line(q: Any) -> str:
     readings = "; ".join(str(r) for r in q.get("readings") or [])
     pick = f" Would pick: {q['pick']}" if q.get("pick") else ""
     return f"{q.get('question', '')} Readings: {readings}.{pick}"
+
+
+def decide(questions: list[Any]) -> tuple[list[Any], list[str]]:
+    """(the questions only a person may answer, the decisions code takes). A question outside the
+    closed list is decided: its pick, or the first reading when it has none."""
+    owner: list[Any] = []
+    decided: list[str] = []
+    for q in questions:
+        if isinstance(q, dict) and q.get("category") in OWNER_CATEGORIES:
+            owner.append(q)
+            continue
+        q = q if isinstance(q, dict) else {"question": str(q)}
+        readings = [str(r) for r in q.get("readings") or [] if str(r).strip()]
+        pick = str(q.get("pick") or "").strip() or (readings[0] if readings else "")
+        decided.append(f"{q.get('question', '')} -> {pick or 'the simplest reading'}")
+    return owner, decided
 
 
 def scenario_errs(scenarios: Any, block: dict[str, Any]) -> list[str]:
@@ -153,13 +177,18 @@ def write_scenarios(cwd: Path, slug: str, scenarios: list[dict[str, Any]]) -> Pa
 def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     out = doc.get("output") or {}
     slug = str(inputs(doc).get("slug") or "")
-    if questions := out.get("questions") or []:
-        lines = [question_line(q) for q in questions]
+    owner, decisions = decide(out.get("questions") or [])
+    if owner:
+        lines = [question_line(q) for q in owner]
         log = f"{len(lines)} open question(s):\n" + "\n".join(f"- {ln}" for ln in lines)
         return {"outcome": "questions", "items": [{"reason": ln} for ln in lines], "log": log}
     docs = dict(out.get("documents") or {})
     if docs.get("plan"):
-        docs["plan"] = with_base(str(docs["plan"]), str(inputs(doc).get("base") or ""))
+        docs["plan"] = with_base(
+            str(docs["plan"]),
+            str(inputs(doc).get("base") or ""),
+            str(inputs(doc).get("tier") or ""),
+        )
     if empty := [k for k in REQUIRED if not str(docs.get(k) or "").strip()]:
         return _refused([f"documents.{k} is empty: write the whole file" for k in empty])
     adrs = {str(a.get("path")): str(a.get("text") or "")
@@ -175,6 +204,10 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     for key, name in FILES.items():
         if str(docs.get(key) or "").strip():
             (folder / name).write_text(str(docs[key]).rstrip() + "\n")
+    if decisions:
+        (folder / DECISIONS).write_text(
+            "# Decisions\n\n" + "\n".join(f"- {d}" for d in decisions) + "\n"
+        )
     for rel, text in adrs.items():  # the decisions the plan lists, written with the plan
         (cwd / rel).parent.mkdir(parents=True, exist_ok=True)
         (cwd / rel).write_text(text.rstrip() + "\n")
@@ -194,7 +227,8 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     n = len(out["scenarios"])
     rel = f"changes/{slug}/plan.md"
     block = read_plan_block(Repo(cwd, sha).show(rel) or "")
-    carried = {**out, "change": {"slug": slug, "approved": sha, "planPath": rel},
+    carried = {**out, "decisions": decisions,
+               "change": {"slug": slug, "approved": sha, "planPath": rel},
                "milestones": block["milestones"]}  # fmt: skip
     return {"outcome": "ready", "output": carried, "log": "\n".join(
         [f"plan {slug} committed at {sha[:12]}, {n} scenario(s) in the holdout store", *notes]

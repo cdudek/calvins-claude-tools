@@ -89,7 +89,7 @@ def events_of(repo: Path, run_id: str) -> list[dict[str, Any]]:
             event = json.loads(text)
         except ValueError:
             continue  # a half-written last line
-        if "type" not in event:  # span.open and run.end marks are not spans
+        if "end" in event:  # span.open and run.end marks have an `at`, not an `end`
             out.append(event)
     return out
 

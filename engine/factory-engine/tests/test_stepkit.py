@@ -785,7 +785,7 @@ def test_release_pr_refuses_without_receipts_before_pushing() -> None:
     leg = FakeChange(recs=[], holdout="d1")
     out = publish.release_pr_run(release_doc(), kit(leg, sh))["output"]
     assert out["status"] == "refused" and any(m.startswith("gate") for m in out["missing"])
-    assert sh.calls == []
+    assert not any(c[:2] == ["git", "push"] for c in sh.calls)  # only the scope check read git
 
 
 def full_release_ledger() -> list[dict[str, Any]]:

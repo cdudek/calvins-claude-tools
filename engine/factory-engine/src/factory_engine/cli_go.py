@@ -74,7 +74,7 @@ def engine_plan(
     ]
     shipping = {k: block[k] for k in SHIPPING_KEYS if k in block}
     shipping.setdefault("base", "main")
-    return {
+    plan: dict[str, Any] = {
         "change": change,
         "cadence": cadence,  # recorded: the release PR names it
         "full": cadence == "full",
@@ -94,6 +94,12 @@ def engine_plan(
         "health": str(block.get("health") or ""),
         "setup": setup_command(block),  # the plan's dependency setup (the check worktree)
     }
+    # intake's tier and the light path's issue, when the plan carries them (a missing tier stays
+    # missing: the release then computes it from the final diff)
+    for key, name in (("tier", "plannedTier"), ("light", "light"), ("issue", "issueText")):
+        if key in block:
+            plan[name] = block[key]
+    return plan
 
 
 def freeze(
@@ -299,11 +305,12 @@ def _go(
             f"no ARCHITECTURE.md at the root or in docs/ in commit {sha[:12]}: run /factory:run "
             "to draft it from design.md, commit it with the plan, approve, then run GO again"
         )
-    _check_plan(repo, plan_rel, sha, out)
+    block = read_block((repo / plan_rel).read_text())
+    if not block.get("light"):  # a light stub has no requirements yet: change.md brings them
+        _check_plan(repo, plan_rel, sha, out)
     flow_paths = _validate_flows(repo, defs)
     off = stations_off(repo) if existing is None else frozenset(existing.off)
     _check_off(flow_paths, defs, off)
-    block = read_block((repo / plan_rel).read_text())
     plan = engine_plan(
         block, {"planPath": plan_rel, "approved": sha, "slug": slug}, load_cadence(repo)
     )

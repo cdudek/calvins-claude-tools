@@ -5,6 +5,7 @@
 inputs:
   issue: { required: true }  # the issue as filed: ref, title and body
   slug: { required: true }  # the change folder's name
+  tier: { required: false }  # intake's tier: code sets it in plan.md
   base: { required: false }  # the branch the plan ships against: code sets it in plan.md
   commands: { required: false }  # read-only commands the planner may run
   standards: { required: false }  # the manifest `prepare` computes
@@ -38,9 +39,10 @@ output:
       type: array
       items:
         type: object
-        required: [question, readings, pick]
+        required: [question, readings, pick, category]
         properties:
           question: { type: string }
+          category: { enum: [money, production-release, secret, security-risk, data-deletion, scope, other] }  # code parks only on the first six
           readings: { type: array, items: { type: string } }
           pick: { type: string }
     scenarios:  # holdout scenarios: code stores them outside the repo

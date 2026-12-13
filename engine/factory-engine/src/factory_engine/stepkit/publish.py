@@ -166,6 +166,15 @@ def undo_lines(milestones: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
     return undo, chosen
 
 
+def decided_lines(cwd: Path, slug: str) -> list[str]:
+    """The questions the planner left open that code decided (changes/<slug>/decisions.md)."""
+    file = cwd / "changes" / slug / "decisions.md"
+    text = file.read_text() if file.is_file() else ""
+    return [
+        f"- **Decided by default:** {ln[2:]}" for ln in text.splitlines() if ln.startswith("- ")
+    ]
+
+
 def adr_lines(cwd: Path, paths: list[str]) -> list[str]:
     out = []
     for rel in paths:
@@ -251,7 +260,8 @@ def release_body(
             code,
             kit.change.hidden_results(),
         ),
-        record=[*chosen, *adr_lines(kit.cwd, adrs if base else [])] or None,
+        record=[*chosen, *decided_lines(kit.cwd, slug), *adr_lines(kit.cwd, adrs if base else [])]
+        or None,
     )
 
 

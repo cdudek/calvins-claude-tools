@@ -14,6 +14,8 @@ agent port (profiles, holdout isolation, logs), never around it:
 from __future__ import annotations
 
 import re
+import tempfile
+import threading
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
@@ -21,8 +23,8 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
-from factory_engine import risk
-from factory_engine.config import load_risk, names_requirement
+from factory_engine import holdouts, light, risk
+from factory_engine.config import TIERS, load_risk, names_requirement
 from factory_engine.context import RunContext
 from factory_engine.ports import AgentPort, Result, StepCall
 from factory_engine.profiles import ARCHITECTURE_EDITS, is_architecture_path
@@ -78,6 +80,27 @@ class NativeEnv:
             )  # the scrubbed env outlives it
 
 
+class Metered:
+    """The agent a native step sees: every call goes through, and its model, tokens, turns and
+    cost are added up, so the step's span says what its agent visits cost."""
+
+    def __init__(self, agent: AgentPort) -> None:
+        self.agent = agent
+        self.model: str | None = None
+        self.tokens = self.turns = 0
+        self.cost = 0.0
+        self.lock = threading.Lock()
+
+    def run(self, call: StepCall) -> Result:
+        res = self.agent.run(call)
+        with self.lock:
+            self.model = self.model or res.model
+            self.tokens += res.tokens or 0
+            self.turns += res.turns or 0
+            self.cost += res.cost or 0.0
+        return res
+
+
 class NativeRouter:
     def __init__(self, env: NativeEnv) -> None:
         self.env = env
@@ -86,7 +109,13 @@ class NativeRouter:
         fn = NATIVE.get(call.name)
         if fn is None:
             return Result(log=f"no native step `{call.name}`")
-        return fn(call, self.env)
+        meter = Metered(self.env.agent)
+        res = fn(call, replace(self.env, agent=meter))
+        res.model = res.model or meter.model
+        res.tokens = res.tokens or meter.tokens or None
+        res.turns = res.turns or meter.turns or None
+        res.cost = res.cost or meter.cost or None
+        return res
 
 
 def cwd_of(call: StepCall, env: NativeEnv) -> Path:
@@ -251,9 +280,13 @@ def _session_visit(
     if refused:
         brief["refused"] = refused
     brief["agentFiles"] = {t["id"]: standards.agent_files(wt, owned_files(t)) for t in todo}
+    if env.plan.get("light"):  # no plan: the builder writes change.md from the issue
+        brief["issue"], brief["change"] = env.plan.get("issueText"), env.plan.get("change")
     said = _builder_visit(call, env, m, wt, "build-tasks/prompt.md", brief)
     if said.unavailable:
         return "unavailable", said.unavailable
+    if env.plan.get("light") and (problem := adopt_change(env, tasks, m, wt)):
+        return "failed", problem
     sha = task_head(env, wt)
     fin = tasks.finish_session([t["id"] for t in todo])
     word = "accepted" if fin.ok else "owner" if fin.kind == "owner" else "failed"
@@ -261,6 +294,25 @@ def _session_visit(
     if fin.ok:
         text += record_evidence(tasks, said.output, m["id"], SESSION, sha)
     return word, text
+
+
+def change_notes(plan: dict[str, Any], root: Path) -> light.ChangeNotes:
+    """The builder's `changes/<slug>/change.md` in `root`, parsed (empty when it is missing)."""
+    slug = str((plan.get("change") or {}).get("slug") or "")
+    file = root / "changes" / slug / "change.md"
+    return light.parse(file.read_text()) if file.is_file() else light.ChangeNotes()
+
+
+def adopt_change(env: NativeEnv, tasks: TasksPort, m: dict[str, Any], wt: Path) -> str:
+    """The light path's feed: the requirement ids, files and check of the builder's change.md
+    become the milestone's, so the session is checked against the files it said it would touch.
+    "" when adopted, else what the builder must fix."""
+    notes = change_notes(env.plan, wt)
+    if problems := notes.problems():
+        slug = (env.plan.get("change") or {}).get("slug")
+        return f"INTEGRITY FAIL changes/{slug}/change.md is incomplete: " + "; ".join(problems)
+    tasks.set_milestone(light.apply({"milestones": [m]}, notes)["milestones"][0])
+    return ""
 
 
 def _builder_visit(
@@ -845,6 +897,45 @@ def release_checkout(env: NativeEnv, call: StepCall, slug: str, last: str, ref: 
     return wt
 
 
+def planned_tier(
+    plan: dict[str, Any], milestones: list[dict[str, Any]], held: Any, env: NativeEnv
+) -> str:
+    """The tier the release holds the final diff to. A light run keeps the tier intake recorded:
+    the files its builder names are not an approval. An approved plan keeps the higher of its
+    recorded tier and the one its tasks' files imply."""
+    recorded = plan.get("plannedTier")
+    if plan.get("light") and recorded in TIERS:
+        return str(recorded)
+    computed = risk.plan_tier(milestones, held, load_risk(env.ctx.repo), env.ctx.repo)
+    return light.higher(recorded, computed)
+
+
+def holdout_write(call: StepCall, env: NativeEnv) -> Result:
+    """The light path's hidden-test writer: a fresh read-only session that gets the issue alone
+    (an empty checkout, never the builder's), returns scenarios as text; code writes them to the
+    private store, outside the repo. Its log goes to the private logs."""
+    slug = str((call.inputs.get("change") or {}).get("slug") or "")
+    with tempfile.TemporaryDirectory(prefix="factory-holdout-") as bare:
+        ask = _agent_call(
+            call,
+            "holdout-write/prompt.md",
+            {"issue": call.inputs.get("issue"), "slug": slug},
+            "holdout-writer",
+            Path(bare),
+        )
+        res = env.agent.run(ask)
+    if res.unavailable:
+        return stopped(res)
+    scenarios = (res.output or {}).get("scenarios")
+    texts = [str(x.get("text") or "").strip() for x in scenarios if isinstance(x, dict)] \
+        if isinstance(scenarios, list) else []  # fmt: skip
+    if not any(texts):
+        return Result(outcome="refused", log="the hidden-test writer returned no scenario")
+    light.write_scenarios(holdouts.store_dir(env.ctx.repo, slug), [t for t in texts if t])
+    n = sum(1 for t in texts if t)
+    return Result(output={"written": n}, outcome="written", log=f"{n} hidden check(s) written")
+
+
 def run_flow(call: StepCall, env: NativeEnv) -> Result:
     if env.subflow is None:
         return Result(log="no sub-flow runner")
@@ -852,9 +943,6 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
     plan = dict(env.plan)
     held = plan.get("protected") or []
     planned = list(plan.get("milestones") or [])
-    plan["plannedTier"] = risk.plan_tier(
-        planned, held, load_risk(env.ctx.repo), env.ctx.repo
-    )  # the release rechecks
     plan["milestones"] = light_milestones(planned, held, env)
     plan["off"] = sorted(env.ctx.off)  # the release PR names the stations switched off
     slug = str((plan.get("change") or {}).get("slug", "change"))
@@ -879,6 +967,12 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
             else f"milestone/{slug}-{last.get('id')}"
         )
         wt = release_checkout(env, call, slug, str(last.get("id") or ""), ref)
+        notes = change_notes(plan, wt)
+        if plan.get("light") and not notes.problems():  # what the builder's change.md said
+            plan = light.apply(plan, notes)
+            milestones = list(plan["milestones"])
+            last = milestones[-1] if milestones else {}
+        plan["plannedTier"] = planned_tier(plan, planned, held, env)
         carried = dict(call.inputs.get("tiers") or {})
         left = list(call.inputs.get("items") or [])  # the milestones' open items, for the PR body
         risky = any(m.get("risky") or m.get("guards") for m in milestones)  # security: one review
@@ -968,4 +1062,5 @@ NATIVE: dict[str, Callable[[StepCall, NativeEnv], Result]] = {
     "architecture_fix": architecture_fix,
     "security_review": security_review,
     "run_flow": run_flow,
+    "holdout_write": holdout_write,
 }
