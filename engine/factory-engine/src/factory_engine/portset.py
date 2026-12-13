@@ -106,6 +106,8 @@ def dry_run(flow: Flow, defs: dict[str, StepDef], ctx: RunContext) -> list[str]:
     lines: list[str] = []
     secrets = secret_values(ctx)
     for step in flow.steps:
+        if step.parallel is not None:  # a group starts nothing itself: its members are listed
+            continue
         sd = defs[step.uses]
         kind, name = (sd.run.kind, sd.run.target) if sd.run else ("script", sd.name)
         phases = [("prepare", sd.prepare, "script")] if sd.prepare else []

@@ -94,10 +94,12 @@ def validate_flow(
     if flow.entry not in by_id:
         add("", "missing-entry", f"entry `{flow.entry}` is not a step")
     step_ids = set(by_id)
+    listed = [m for s in flow.steps for m in s.parallel or []]
 
     for s in flow.steps:
-        sd = defs.get(s.uses)
-        if sd is None:
+        if s.parallel is not None:
+            _check_group(s, by_id, listed, add)
+        elif (sd := defs.get(s.uses)) is None:
             add(s.id, "unknown-step-def", f"`uses: {s.uses}` names no step definition")
         else:
             _check_step_def(s, sd, add)
@@ -115,6 +117,12 @@ def validate_flow(
         for target in [*s.next.values(), *([s.on_exhausted] if s.on_exhausted else [])]:
             if target not in step_ids and target not in RESERVED:
                 add(s.id, "unknown-target", f"`{target}` is neither a step nor a reserved exit")
+            elif target in listed:
+                add(
+                    s.id,
+                    "member-target",
+                    f"`{target}` runs inside a `parallel` group: route to the group",
+                )
 
     if flow.entry in by_id:
         es = edges(flow, defs)
@@ -140,6 +148,18 @@ def validate_flow(
 
 
 Add = Callable[[str, str, str], None]
+
+
+def _check_group(s: FlowStep, by_id: dict[str, FlowStep], listed: list[str], add: Add) -> None:
+    for m in s.parallel or []:
+        if m not in by_id:
+            add(s.id, "unknown-member", f"`{m}` is not a step of the flow")
+        elif by_id[m].parallel is not None:
+            add(s.id, "nested-group", f"`{m}` is a group: a group lists ordinary steps")
+        elif listed.count(m) > 1:
+            add(s.id, "shared-member", f"`{m}` is listed in more than one place")
+    if s.next.get("done") in CONTINUING_EXITS:
+        add(s.id, "bad-group-route", "`done` of a group cannot be open-item or drop-task")
 
 
 def _check_step_def(s: FlowStep, sd: StepDef, add: Add) -> None:

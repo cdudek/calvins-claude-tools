@@ -37,12 +37,21 @@ Rules the plan left open, decided here:
   fix step), which is a changed outcome; the stall rule catches what that rule cannot see: any
   loop of visits that repeats the same verdicts on the same commit.
 * An outcome that is not declared by the step, or not routed, blocks the run.
+* A `parallel` group step runs its members at the same time and is one visit of the group. Each
+  member goes through the entry rules above and is recorded as a step of its own (outcome, items,
+  one span), in listed order. A member's own route counts only when it is a terminal exit (park,
+  blocked, the first one listed wins) or a continuing exit (open-item, drop-task); every other
+  route is the group's `next.done`. The loop guard and the stall rule see the group, not its
+  members. The members begun are the entries of `progress`: a crash resumes only those, with no
+  second visit, and the apps the members started are stopped once the whole group has ended.
 """
 
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -74,6 +83,16 @@ from factory_engine.stepkit.findings import open_items
 from factory_engine.store import MemoryStore, Store, StoreError
 
 STALL_VISITS = 4  # plan key `stallVisits` overrides
+_GROUP_DEF = StepDef(name="parallel")  # a group's `done` is routed like a step with no outcomes
+
+
+@dataclass
+class _Close:
+    """How a step ends without a visit (skipped, exhausted): what to write and its span."""
+
+    mutate: Callable[[RunRecord], None]
+    visit: int
+    outcome: str
 
 
 @dataclass
@@ -126,6 +145,7 @@ class Executor:
         self.run_id = run_id
         self.clock = clock
         self.after_run = after_run  # D9: ask the owner on the issue when the run stops
+        self._saving = threading.Lock()  # a group's members save their progress from threads
 
     # ---- lifecycle ----
 
@@ -180,6 +200,10 @@ class Executor:
             step = self.steps.get(rec.current or "")
             if step is None:
                 return self._block(f"current step `{rec.current}` is not in the flow")
+            if step.parallel is not None:
+                check_resume = False
+                rec = self._enter_group(rec, step)
+                continue
             sd = self.defs[step.uses]
             if check_resume and rec.visits.get(step.id, 0) > 0 and sd.eval:
                 check_resume = False
@@ -198,58 +222,11 @@ class Executor:
         # a crash left this visit open after an agent call: continue it (B2)
         resuming = rec.inflight == sid and sid in rec.progress
 
-        if step.skip_unless is not None and not evaluate(parse_predicate(step.skip_unless), rec):
-            target = step.next.get(SKIPPED) or step.next.get(sd.proceed_outcome or "")
-
-            def skip(r: RunRecord) -> None:
-                r.outcomes[sid] = SKIPPED
-                # a step that decided which stations run (risk-tier) says why this one did not
-                why = next(
-                    (o["skips"][sid] for d in r.data.values()
-                     if isinstance(o := d.get("output"), dict) and sid in (o.get("skips") or {})),
-                    "",
-                )  # fmt: skip
-                if why and sid not in r.data:
-                    r.data[sid] = {"log": why, "output": None, "commits": []}
-                self._go(r, step, sd, target, f"`{sid}` skipped" + (f": {why}" if why else ""))
-
-            return self._finish(skip, step, rec.visits.get(sid, 0), now, SKIPPED)
-
-        limit = step.max_visits
-        if isinstance(limit, str):
-            limit = resolve(limit, rec)
-            if isinstance(limit, bool) or not isinstance(limit, int):
-                return self._block(f"`{step.max_visits}` is not set to an integer in the plan")
-        used = (rec.rejections if step.count_visits else rec.visits).get(sid, 0)
-        if not resuming and limit is not None and used >= limit:
-            why = f"`{sid}` used its {limit} visit(s)"
-            last = rec.outcomes.get(sid)
-            unreviewed = last not in (None, SKIPPED, sd.proceed_outcome)
-            if step.on_exhausted in CONTINUING_EXITS and unreviewed:
-                why += f"; what changed after its last `{last}` was never reviewed"
-            # the run came back round to a step it already gave up on: nothing changed. A
-            # rejection-counted review is back because another capped station changed the
-            # candidate (a base merge), so it is not a cycle.
-            if (
-                step.on_exhausted in CONTINUING_EXITS
-                and not step.count_visits
-                and any(i["step"] == sid and i["reason"] == why for i in rec.items)
-            ):
-                why, target = (
-                    f"`{sid}` is exhausted again after its item: the run is cycling",
-                    BLOCKED,
-                )
-            else:
-                target = step.on_exhausted
-
-            def exhaust(r: RunRecord) -> None:
-                if target in CONTINUING_EXITS:  # the last review's blocking findings stay visible
-                    for it in open_items((r.data.get(sid) or {}).get("output"), sd.output):
-                        add_item(r, {"step": sid, **it})
-                self._carry(r, sid, sd, EXHAUSTED, target, onward=False)
-                self._go(r, step, sd, target, why)
-
-            return self._finish(exhaust, step, rec.visits.get(sid, 0), now, "exhausted")
+        gate = self._gate(rec, step, sd, resuming)
+        if isinstance(gate, str):
+            return self._block(gate)
+        if gate:
+            return self._finish(gate.mutate, step, gate.visit, now, gate.outcome)
 
         dg = digest([sid, inputs])
         live = bool(rec.pending and rec.pending["step"] == sid and rec.pending["deadline"] > now)
@@ -282,8 +259,82 @@ class Executor:
         resume_at = (rec.sessions.get(sid), rec.progress.get(sid, 0)) if resuming else (None, 0)
         self.events.mark("span.open", run=self.run_id, step=sid, visit=visit, at=now)
         v = self._visit(step, sd, inputs, visit, resume_at)
+        return self._finish_visit(step, sd, v, visit, now)
 
-        outcome, target, why = v.outcome, None, ""
+    def _gate(
+        self, rec: RunRecord, step: FlowStep, sd: StepDef, resuming: bool, group: str | None = None
+    ) -> _Close | str | None:
+        """The entry rules of a step: skipUnless, then maxVisits. A `_Close` ends the step
+        without a visit; a string is a reason that blocks the run; None lets the step run."""
+        sid = step.id
+        if step.skip_unless is not None and not evaluate(parse_predicate(step.skip_unless), rec):
+            target = step.next.get(SKIPPED) or step.next.get(sd.proceed_outcome or "")
+
+            def skip(r: RunRecord) -> None:
+                r.outcomes[sid] = SKIPPED
+                # a step that decided which stations run (risk-tier) says why this one did not
+                why = next(
+                    (o["skips"][sid] for d in r.data.values()
+                     if isinstance(o := d.get("output"), dict) and sid in (o.get("skips") or {})),
+                    "",
+                )  # fmt: skip
+                if why and sid not in r.data:
+                    r.data[sid] = {"log": why, "output": None, "commits": []}
+                msg = f"`{sid}` skipped" + (f": {why}" if why else "")
+                self._go(r, step, sd, target, msg, group)
+
+            return _Close(skip, rec.visits.get(sid, 0), SKIPPED)
+
+        limit = step.max_visits
+        if isinstance(limit, str):
+            limit = resolve(limit, rec)
+            if isinstance(limit, bool) or not isinstance(limit, int):
+                return f"`{step.max_visits}` is not set to an integer in the plan"
+        used = (rec.rejections if step.count_visits else rec.visits).get(sid, 0)
+        if not resuming and limit is not None and used >= limit:
+            why = f"`{sid}` used its {limit} visit(s)"
+            last = rec.outcomes.get(sid)
+            unreviewed = last not in (None, SKIPPED, sd.proceed_outcome)
+            if step.on_exhausted in CONTINUING_EXITS and unreviewed:
+                why += f"; what changed after its last `{last}` was never reviewed"
+            # the run came back round to a step it already gave up on: nothing changed. A
+            # rejection-counted review is back because another capped station changed the
+            # candidate (a base merge), so it is not a cycle.
+            if (
+                step.on_exhausted in CONTINUING_EXITS
+                and not step.count_visits
+                and any(i["step"] == sid and i["reason"] == why for i in rec.items)
+            ):
+                why, target = (
+                    f"`{sid}` is exhausted again after its item: the run is cycling",
+                    BLOCKED,
+                )
+            else:
+                target = step.on_exhausted
+
+            def exhaust(r: RunRecord) -> None:
+                if target in CONTINUING_EXITS:  # the last review's blocking findings stay visible
+                    for it in open_items((r.data.get(sid) or {}).get("output"), sd.output):
+                        add_item(r, {"step": sid, **it})
+                self._carry(r, sid, sd, EXHAUSTED, target, onward=False)
+                self._go(r, step, sd, target, why, group)
+
+            return _Close(exhaust, rec.visits.get(sid, 0), "exhausted")
+        return None
+
+    def _finish_visit(
+        self,
+        step: FlowStep,
+        sd: StepDef,
+        v: _Visit,
+        visit: int,
+        now: float,
+        group: str | None = None,
+        end: float | None = None,
+    ) -> RunRecord:
+        """Record what a visit returned (outcome, items, data, route) and write its span. In a
+        group the route is the group's, and the group closes the visit and checks for a stall."""
+        sid, outcome, target, why = step.id, v.outcome, None, ""
         if outcome is None:
             why = f"`{sid}` produced no outcome"
         elif outcome not in step.next:
@@ -301,7 +352,7 @@ class Executor:
             if step.count_visits and outcome not in (None, SKIPPED, sd.proceed_outcome):
                 r.rejections[sid] = r.rejections.get(sid, 0) + 1
             r.data[sid] = {"log": v.log, "output": v.output, "commits": v.commits or []}
-            self._carry(r, sid, sd, outcome, target)
+            self._carry(r, sid, sd, outcome, target, onward=group is None)
             if v.session:
                 r.sessions[sid] = v.session
             r.budgets[sid] = r.budgets.get(sid, 0) + v.iterations
@@ -311,16 +362,85 @@ class Executor:
                     r.visits[sid] = max(0, r.visits.get(sid, 1) - 1)
             elif r.pending and r.pending["step"] == sid:
                 r.pending = None
-            r.inflight = None
             r.progress.pop(sid, None)
             said = headline(v.why) or headline(v.log)
-            self._go(r, step, sd, target or BLOCKED, why or f"`{sid}` -> {outcome}{said}")
-            self._stall(r, sid)
+            self._go(r, step, sd, target or BLOCKED, why or f"`{sid}` -> {outcome}{said}", group)
+            if group is None:
+                r.inflight = None
+                self._stall(r, sid)
 
         return self._finish(
-            record, step, visit, now, outcome, model=v.model, tokens=v.tokens, cost=v.cost,
-            log=v.log, poll=True if outcome == "pending" and v.pending else None,
+            record, step, visit, now, outcome, end=end, model=v.model, tokens=v.tokens,
+            cost=v.cost, log=v.log, poll=True if outcome == "pending" and v.pending else None,
         )  # fmt: skip
+
+    def _enter_group(self, rec: RunRecord, g: FlowStep) -> RunRecord:
+        """Run the members of a `parallel` group at the same time, see the module docstring."""
+        gid, now = g.id, self.clock()
+        members = [self.steps[m] for m in g.parallel or []]
+        resuming = rec.inflight == gid  # a crash: only the members begun and not recorded run
+        if resuming:
+            run = [m for m in members if m.id in rec.progress]
+        else:
+            run = []
+            for m in members:
+                gate = self._gate(rec, m, self.defs[m.uses], False, gid)
+                if isinstance(gate, str):
+                    return self._block(gate)
+                if gate:
+                    rec = self._finish(gate.mutate, m, gate.visit, now, gate.outcome)
+                else:
+                    run.append(m)
+        if run:
+            inputs = {m.id: self._inputs(m, rec) for m in run}
+            dg = digest([gid, inputs])
+            if not resuming and rec.recent[-2:] == [[gid, dg]] * 2:
+                return self._finish(
+                    lambda r: self._go(
+                        r, g, _GROUP_DEF, BLOCKED,
+                        f"loop guard: `{gid}` would run a third time in a row with the same input",
+                    ),
+                    g, rec.visits.get(gid, 0), now, "loop-guard",
+                )  # fmt: skip
+
+            def begin(r: RunRecord) -> None:
+                if resuming:
+                    return
+                r.inflight = gid
+                r.recent = (r.recent + [[gid, dg]])[-2:]
+                for m in run:  # `progress` holds the members begun and not yet recorded
+                    r.visits[m.id] = r.visits.get(m.id, 0) + 1
+                    r.progress[m.id] = 0
+                    r.sessions.pop(m.id, None)
+
+            rec = self.store.update(begin)
+            at = {m.id: (rec.visits[m.id], rec.sessions.get(m.id), rec.progress[m.id]) for m in run}
+            for m in run:
+                self.events.mark("span.open", run=self.run_id, step=m.id, visit=at[m.id][0], at=now)
+
+            def work(m: FlowStep) -> tuple[_Visit, float]:
+                visit, session, done = at[m.id]
+                resume_at = (session, done) if resuming else (None, 0)
+                v = self._visit(m, self.defs[m.uses], inputs[m.id], visit, resume_at, cleanup=False)
+                return v, self.clock()
+
+            try:
+                with ThreadPoolExecutor(len(run)) as pool:
+                    results = [f.result() for f in [pool.submit(work, m) for m in run]]
+            finally:  # one member's app ends only when the group has: they share its state file
+                if self.ports.cleanup:
+                    for m in run:
+                        self.ports.cleanup(inputs[m.id])
+            for m, (v, ended) in zip(run, results, strict=True):
+                rec = self._finish_visit(m, self.defs[m.uses], v, at[m.id][0], now, gid, ended)
+
+        def close(r: RunRecord) -> None:
+            r.inflight = None
+            if r.status == "running":
+                self._go(r, g, _GROUP_DEF, g.next["done"], f"`{gid}` -> done")
+            self._stall(r, gid)
+
+        return self.store.update(close)
 
     def _finish(
         self,
@@ -329,12 +449,12 @@ class Executor:
         visit: int,
         start: float,
         outcome: str | None,
+        end: float | None = None,
         **extra: Any,
     ) -> RunRecord:
         rec = self.store.update(mutate)
-        self.events.span(
-            step=step.id, visit=visit, start=start, end=self.clock(), outcome=outcome, **extra
-        )
+        end = self.clock() if end is None else end
+        self.events.span(step=step.id, visit=visit, start=start, end=end, outcome=outcome, **extra)
         return rec
 
     def _visit(
@@ -344,11 +464,12 @@ class Executor:
         inputs: dict[str, Any],
         visit: int,
         resume_at: tuple[str | None, int] = (None, 0),
+        cleanup: bool = True,
     ) -> _Visit:
         try:
             return self._visit_calls(step, sd, inputs, visit, resume_at)
         finally:  # the app a checker was given dies with the visit, whatever the agent did
-            if self.ports.cleanup:
+            if cleanup and self.ports.cleanup:
                 self.ports.cleanup(inputs)
 
     def _visit_calls(
@@ -394,7 +515,8 @@ class Executor:
                 if session:
                     r.sessions[step.id] = session
 
-            self.store.update(m)
+            with self._saving:
+                self.store.update(m)
 
         while True:
             iteration += 1
@@ -451,17 +573,28 @@ class Executor:
     # ---- routing and state ----
 
     def _go(
-        self, r: RunRecord, step: FlowStep, sd: StepDef, target: str | None, reason: str
+        self,
+        r: RunRecord,
+        step: FlowStep,
+        sd: StepDef,
+        target: str | None,
+        reason: str,
+        group: str | None = None,
     ) -> None:
-        """Move the record to `target`. Runs inside a store mutation, so it only touches `r`."""
+        """Move the record to `target`. Runs inside a store mutation, so it only touches `r`.
+        A member of group `group` moves the run only to stop it (the first stop wins, and the run
+        resumes at the group) or to record an item; where it goes next is the group's route."""
+        home = group or step.id
+        if group and (r.status != "running" or target in self.steps or target == DONE):
+            return
         if target is None:
-            r.status, r.reason, r.current = BLOCKED, f"{reason}: no route", step.id
+            r.status, r.reason, r.current = BLOCKED, f"{reason}: no route", home
         elif target in self.steps:
             r.current = target
         elif target == DONE:
             r.status, r.reason, r.current = DONE, reason, None
         elif target in (BLOCKED, PARK):
-            r.status, r.reason, r.current = target, reason, step.id
+            r.status, r.reason, r.current = target, reason, home
         elif target in CONTINUING_EXITS:
             add_item(r, {"step": step.id, "reason": reason})
             if target == DROP_TASK:
@@ -469,11 +602,11 @@ class Executor:
                                   "reason": reason})  # fmt: skip
             cont = step.next.get(sd.proceed_outcome or "")
             if cont is None or cont in CONTINUING_EXITS:
-                r.status, r.reason, r.current = BLOCKED, f"{reason}: no way to continue", step.id
+                r.status, r.reason, r.current = BLOCKED, f"{reason}: no way to continue", home
             else:
-                self._go(r, step, sd, cont, reason)
+                self._go(r, step, sd, cont, reason, group)
         else:
-            r.status, r.reason, r.current = BLOCKED, f"unknown target `{target}`", step.id
+            r.status, r.reason, r.current = BLOCKED, f"unknown target `{target}`", home
 
     def _carry(
         self,

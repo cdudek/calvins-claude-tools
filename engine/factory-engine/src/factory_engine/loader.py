@@ -22,7 +22,7 @@ from factory_engine.schema import (
 SHIPPED = Path(__file__).parent
 _STEP_KEYS = {
     "id", "uses", "agent", "with", "next", "maxVisits", "onExhausted", "skipUnless",
-    "maxIterations", "budget", "countVisits",
+    "maxIterations", "budget", "countVisits", "parallel",
 }  # fmt: skip
 _FLOW_KEYS = {"version", "entry", "steps", "extends", "remove"}
 _DEF_KEYS = {
@@ -81,6 +81,8 @@ def _step(node: Any) -> FlowStep:
     unknown = set(raw) - _STEP_KEYS
     if unknown:
         raise SchemaError(f"unknown key(s) {sorted(unknown)}", sid)
+    if (members := raw.get("parallel")) is not None:
+        return _group(sid, raw, members)
     uses = raw.get("uses")
     if not isinstance(uses, str):
         raise SchemaError("`uses` must name a step definition", sid)
@@ -108,6 +110,17 @@ def _step(node: Any) -> FlowStep:
         budget=_opt_str(raw, "budget", sid),
         count_visits=None if count == "all" else count,
     )
+
+
+def _group(sid: str, raw: dict[str, Any], members: Any) -> FlowStep:
+    if not isinstance(members, list) or not members or not all(isinstance(m, str) for m in members):
+        raise SchemaError("`parallel` must be a list of step ids", sid)
+    if extra := set(raw) - {"id", "parallel", "next"}:
+        raise SchemaError(f"a `parallel` step takes only `next`; found {sorted(extra)}", sid)
+    nxt = _check_keys(raw.get("next", {}), "`next`", sid)
+    if set(nxt) != {"done"} or not isinstance(nxt["done"], str):
+        raise SchemaError("a `parallel` step has exactly one route, `done: <target>`", sid)
+    return FlowStep(id=sid, parallel=list(members), next=dict(nxt))
 
 
 def parse_flow(data: dict[str, Any], source: str = "<flow>") -> Flow:
