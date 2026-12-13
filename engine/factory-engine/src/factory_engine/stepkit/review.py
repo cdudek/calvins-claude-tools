@@ -12,12 +12,14 @@ import json
 import re
 import shutil
 from fnmatch import fnmatchcase
+from pathlib import Path
 from typing import Any
 
 from factory_engine import ledger
+from factory_engine.agents.parse import tool_runs
 from factory_engine.config import score_enabled
 from factory_engine.profiles import is_architecture_path
-from factory_engine.stepkit import checks, rules
+from factory_engine.stepkit import rules
 from factory_engine.stepkit.app import ux_key, ux_split
 from factory_engine.stepkit.findings import (
     NOT_A_REVIEW,
@@ -26,7 +28,7 @@ from factory_engine.stepkit.findings import (
     finding_files,
     findings_of,
     format_finding,
-    is_blocking,
+    prove,
 )
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, write_evidence
 from factory_engine.stepkit.receipts import outcome as task_outcome
@@ -110,6 +112,31 @@ def ux_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     return res
 
 
+def transcript(doc: dict[str, Any], kit: Kit) -> list[tuple[str, str]] | None:
+    """The shell commands the reviewer ran in this visit, with their results, read from the
+    visit's run log(s) in `.factory/runs/<run>/logs/<step>-v<visit>-i*-run.log` (the newest run
+    that has one). None when there is no log. The two security reviewers write one log each (their
+    reviewer name is in the file name, `context.call_name`); both are read, and their commands
+    are pooled."""
+    step, visit = doc.get("step"), doc.get("visit")
+    if not step or visit is None:
+        return None
+    for root in [kit.cwd.resolve(), *kit.cwd.resolve().parents]:
+        logs = sorted(Path(root / ".factory" / "runs").glob(f"*/logs/{step}-v{visit}-i*-run.log"),
+                      key=lambda p: p.stat().st_mtime)  # fmt: skip
+        if logs:
+            return [r for p in logs if p.parent == logs[-1].parent
+                    for r in tool_runs(p.read_text(errors="replace"))]  # fmt: skip
+    return None
+
+
+def mark(doc: dict[str, Any], kit: Kit, findings: list[dict[str, Any]]) -> None:
+    """Code's verdict on each finding's `repro`, recorded on it as `reproduced` and `why`."""
+    runs = transcript(doc, kit)
+    for f in findings:
+        f["reproduced"], f["why"] = prove(f, runs)
+
+
 # ---- security-review (A1-1): two reviewers, one candidate SHA ----
 
 REVIEWED = re.compile(r"Reviewed revision:\s*`?([0-9a-f]{7,40})", re.I)
@@ -153,14 +180,13 @@ def security_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             "retry": True,
             "log": "both reviewers must review the same candidate SHA " + str(sha),
         }
-    # Code computes the verdict: a review blocks on a blocker or major finding whose reproCommand
-    # code ran and failed on the candidate (the rest is advice, an open item), and an output with
-    # no findings array is not a review at all.
+    # Code computes the verdict: a review blocks on a blocker or major finding whose `repro` the
+    # reviewer itself ran (found in its transcript), the rest is advice, an open item, and an
+    # output with no findings array is not a review at all.
     out = copy.deepcopy(out)
     reviews = out["reviews"]
-    checks.reproduce(kit, str(sha), [
-        f for r in reviews for f in findings_of(r) or [] if is_blocking(f)
-    ])  # fmt: skip
+    mark(doc, kit, [f for r in reviews for f in findings_of(r) or []])
+    out["findings"] = [f for r in reviews for f in findings_of(r) or []]  # flattened, marked
     blocking: list[dict[str, Any]] = []
     advisory: list[dict[str, Any]] = []
     for r in reviews:
@@ -195,7 +221,7 @@ def security_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         "log": "\n".join(format_finding(f) for f in blocking)
         + (f"\nrule {rule}" if blocking else ""),
         "items": [{**i, "reason": f"security: {i['reason']}"} for i in advisory],
-        "output": out,  # the findings now carry what their reproCommand did
+        "output": out,  # the findings now carry `reproduced` and `why`, for the next visit
     }
 
 
@@ -333,10 +359,10 @@ def standards_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     said = {rules.key(v) for v in [*verdicts, *carried]}
     absent = [r for r in inputs(doc).get("rules") or [] if rules.key(r) not in said]
     # code turns a `broken` verdict into a blocking finding (a documented repo rule); a finding
-    # blocks only when its reproCommand ran and failed on the candidate, the rest is advice
+    # blocks only when the reviewer ran its `repro` itself, the rest is advice
     out = copy.deepcopy(out)
     fs = findings_of(out) or []
-    checks.reproduce(kit, head_rev(kit), [f for f in fs if is_blocking(f)])
+    mark(doc, kit, fs)
     blocking = [f for f in fs if blocks(f)] + [
         _broken(v)
         for v in out.get("rules") or []

@@ -75,7 +75,11 @@ class RunContext:
 def call_name(call: StepCall) -> str:
     """step-v<visit>-i<iteration>, plus the task id when a step runs several tasks at once, so
     parallel builder visits never share a log or a profile file."""
-    task = call.inputs.get("task") if isinstance(call.inputs, Mapping) else None
+    ins = call.inputs if isinstance(call.inputs, Mapping) else {}
+    task = ins.get("task")
     tid = task.get("id") if isinstance(task, Mapping) else task
-    suffix = f"-{tid}" if isinstance(tid, str) and tid.replace("-", "").isalnum() else ""
-    return f"{call.step}-v{call.visit}-i{call.iteration}{suffix}"
+    # parallel reviewers of one step (security: claude and codex) each get their own log too
+    parts = [
+        x for x in (tid, ins.get("reviewer")) if isinstance(x, str) and x.replace("-", "").isalnum()
+    ]
+    return f"{call.step}-v{call.visit}-i{call.iteration}" + "".join(f"-{x}" for x in parts)

@@ -117,3 +117,30 @@ def parse_codex_stream(stdout: str) -> AgentRun:
         run.error = "codex printed no agent message"
     run.text = "" if run.error else texts[-1]
     return run
+
+
+def tool_runs(log: str) -> list[tuple[str, str]]:
+    """Every shell command the agent ran, with its result: (command, output). Reads a run log
+    holding Claude stream-json (a `tool_use` named Bash in an assistant event, its `tool_result`
+    in a later user event) or Codex JSON (`item.completed` of type `command_execution`)."""
+    calls: dict[str, str] = {}
+    runs: list[tuple[str, str]] = []
+    for e in _events(log):
+        kind = e.get("type")
+        blocks = (e.get("message") or {}).get("content")
+        if kind in ("assistant", "user") and isinstance(blocks, list):
+            for b in blocks:
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") == "tool_use" and b.get("name") == "Bash":
+                    calls[str(b.get("id"))] = str((b.get("input") or {}).get("command", ""))
+                elif b.get("type") == "tool_result" and str(b.get("tool_use_id")) in calls:
+                    c = b.get("content")
+                    text = "".join(x.get("text", "") for x in c if isinstance(x, dict)) \
+                        if isinstance(c, list) else str(c or "")  # fmt: skip
+                    runs.append((calls[str(b["tool_use_id"])], text))
+        elif kind == "item.completed":
+            item = e.get("item") or {}
+            if item.get("type") == "command_execution":
+                runs.append((str(item.get("command", "")), str(item.get("aggregated_output", ""))))
+    return runs

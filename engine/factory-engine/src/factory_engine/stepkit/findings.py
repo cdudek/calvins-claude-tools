@@ -6,6 +6,8 @@ A review reports findings in one fixed shape; code decides the outcome. An outpu
 
 from __future__ import annotations
 
+import re
+import shlex
 from typing import Any
 
 BLOCKING_SEVERITIES = frozenset({"blocker", "major"})
@@ -16,33 +18,99 @@ def is_blocking(finding: dict[str, Any]) -> bool:
     return finding["severity"] in BLOCKING_SEVERITIES
 
 
-# exit codes that say the command did not run or did not finish, not that the defect exists
-NOT_A_REPRODUCTION = (0, 124, 126, 127)
+# A command that only reads files is not a reproduction, it is advice. Everything that exercises
+# behaviour (curl, a test runner, a script, the app's CLI) counts. shortcut: a fixed verb list,
+# extend it when a reviewer reads files with a verb that is missing here.
+READ_ONLY = frozenset(
+    "cat head tail sed nl less more ls grep egrep fgrep rg wc file stat tree cut sort "
+    "uniq diff".split()
+)
+READ_ONLY_GIT = frozenset("show diff log blame ls-files grep cat-file status rev-parse".split())
+NEUTRAL = frozenset("cd echo pwd true export set".split())  # runs nothing under test
+SHELLS = frozenset({"bash", "sh", "zsh"})
+
+
+def _verbs(cmd: str) -> list[str] | None:
+    """The command of each pipeline segment, `git <sub>` as one word; None if it cannot be read."""
+    try:
+        whole = shlex.split(cmd)
+    except ValueError:
+        whole = []
+    flag = next((i for i, w in enumerate(whole) if re.fullmatch(r"-\w*c", w)), None)
+    if whole and whole[0] in SHELLS and flag is not None and flag + 1 < len(whole):
+        return _verbs(whole[flag + 1])  # bash -lc '<cmd>'
+    verbs: list[str] = []
+    for seg in re.split(r"\|\||&&|[;|\n]", cmd):
+        try:
+            words = shlex.split(seg)
+        except ValueError:
+            return None
+        while words and re.match(r"\w+=", words[0]):  # leading VAR=value
+            words.pop(0)
+        if words and words[0] == "git":
+            rest = iter(words[1:])
+            sub = ""
+            for w in rest:
+                if w in ("-C", "-c"):
+                    next(rest, None)
+                elif not w.startswith("-"):
+                    sub = w
+                    break
+            verbs.append(f"git {sub}")
+        elif words:
+            verbs.append(words[0])
+    return verbs
+
+
+def only_reads(cmd: str) -> bool:
+    verbs = _verbs(cmd)
+    if verbs is None:  # unreadable quoting: do not call it a reproduction
+        return True
+    return all(
+        v in NEUTRAL or v in READ_ONLY or (v.startswith("git ") and v[4:] in READ_ONLY_GIT)
+        for v in verbs
+    )
+
+
+def _compact(s: Any) -> str:
+    return re.sub(r"\s+", "", str(s or ""))
+
+
+def prove(f: dict[str, Any], runs: list[tuple[str, str]] | None) -> tuple[bool, str]:
+    """Did the reviewer run `repro.command` itself, and did its result show `repro.observed`?
+    `runs` is the (command, result) of every Bash call in the reviewer's own transcript for this
+    visit (None: no transcript). Returns (reproduced, why). Code decides; a `reproduced` or
+    `reproduction` the reviewer wrote is overwritten."""
+    repro = f.get("repro")
+    if not isinstance(repro, dict):
+        return False, "no repro"
+    cmd = " ".join(str(repro.get("command") or "").split())
+    seen = _compact(repro.get("observed"))[:80]
+    if not cmd or not seen:
+        return False, "repro has no command or observed"
+    if only_reads(cmd):
+        return False, "repro only read files"
+    if runs is None:
+        return False, "no transcript to check the repro against"
+    for ran, out in runs:
+        if cmd in " ".join(ran.split()) and seen in _compact(out):
+            return True, "reproduced"
+    return False, "repro not found in the transcript"
 
 
 def reproduced(f: dict[str, Any]) -> bool:
-    """Code ran the finding's `reproCommand` on the candidate (`checks.reproduce` records the
-    result as `reproduction`) and it exited non-zero: the defect is there."""
-    rep = f.get("reproduction")
-    code = rep.get("exit") if isinstance(rep, dict) else None
-    return isinstance(code, int) and code not in NOT_A_REPRODUCTION
+    """Code's own mark (`prove`, set by the review's eval), never the reviewer's words."""
+    return f.get("reproduced") is True
 
 
 def blocks(f: dict[str, Any]) -> bool:
-    """A blocker or major blocks a security or standards review only when its `reproCommand` was
-    run by code and failed on the candidate. Prose in `repro` blocks nothing: it is advice."""
+    """A blocker or major blocks a security or standards review only when code found the
+    reviewer's own run of its reproduction in its transcript. Everything else is advice."""
     return is_blocking(f) and reproduced(f)
 
 
 def why_advice(f: dict[str, Any]) -> str:
-    rep = f.get("reproduction")
-    if not str(f.get("reproCommand") or "").strip():
-        return "no reproCommand"
-    if not isinstance(rep, dict):
-        return "reproCommand not run"
-    if rep.get("timeout"):
-        return "reproCommand timed out"
-    return "reproCommand passed" if rep.get("exit") == 0 else "reproCommand could not run"
+    return str(f.get("why") or "no repro")
 
 
 def advice(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -69,14 +137,20 @@ def finding_files(f: dict[str, Any]) -> list[str]:
 
 
 def _is_finding(v: Any) -> bool:
-    return isinstance(v, dict) and all(
-        isinstance(v.get(k), str) for k in ("severity", "file", "message")
-    )
+    if not isinstance(v, dict) or not all(
+        isinstance(v.get(k), str) for k in ("severity", "message")
+    ):
+        return False
+    if not isinstance(v.get("file"), str):
+        if v["severity"] not in BLOCKING_SEVERITIES:
+            return False
+        v["file"] = "-"  # a blocker or major without a file stays visible, in place
+    return True
 
 
 def findings_of(output: Any) -> list[dict[str, Any]] | None:
     """Recognises a review by shape: any output with a `findings` array. Entries that are not
-    findings are dropped; None means not a review output."""
+    findings are dropped (a blocker or major without `file` gets "-"). None: not a review."""
     if not isinstance(output, dict) or not isinstance(output.get("findings"), list):
         return None
     return [f for f in output["findings"] if _is_finding(f)]

@@ -838,7 +838,11 @@ def test_drop_failed_reverts_the_failing_requirements_tasks_and_records_the_item
     assert nothing["output"]["status"] == "none"
 
 
-def test_ux_security_hardener_standards_and_scorer_evals(tmp_path: Path) -> None:
+def test_ux_security_hardener_standards_and_scorer_evals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran = [("curl --fail '/?q=<script>'", "red"), ("ruff check a.py", "red")]
+    monkeypatch.setattr(review, "transcript", lambda d, k: ran)  # what the reviewer ran itself
     k = kit(FakeChange(), tmp=tmp_path)
     ok_check = {"check": "a11y", "verdict": "PASS"}
     assert review.ux_eval(doc({"checks": [ok_check]}), k)["outcome"] == "passed"
@@ -888,7 +892,7 @@ def test_ux_security_hardener_standards_and_scorer_evals(tmp_path: Path) -> None
         "line": 3,
         "message": "xss",
         "rule": "xss",
-        "reproCommand": "curl --fail '/?q=<script>'",
+        "repro": {"command": "curl --fail '/?q=<script>'", "observed": "red"},
     }
     fail = {**both, "reviews": [clean[0], {**clean[1], "findings": [blocker]}]}
     leg = FakeChange()
@@ -900,16 +904,16 @@ def test_ux_security_hardener_standards_and_scorer_evals(tmp_path: Path) -> None
     soft = {**both, "reviews": [clean[0], {**clean[1], "findings": [minor]}]}
     assert review.security_eval(doc(soft), kit(FakeChange()))["outcome"] == "passed"
     # a blocker or major without a repro is advice: the review passes and the finding is an item
-    advice = {k: v for k, v in blocker.items() if k != "reproCommand"}
+    advice = {k: v for k, v in blocker.items() if k != "repro"}
     leg = FakeChange()
     res = review.security_eval(
         doc({**both, "reviews": [clean[0], {**clean[1], "findings": [advice]}]}), kit(leg)
     )
     assert res["outcome"] == "passed" and leg.recs[0]["result"] == "PASS"
     assert [i["reason"] for i in res["items"]] == [
-        "security: blocker a.py:3 xss (no reproCommand: advice)"
+        "security: blocker a.py:3 xss (no repro: advice)"
     ]
-    blank = {**blocker, "reproCommand": "  "}  # an empty command is none
+    blank = {**blocker, "repro": {"command": "  ", "observed": "red"}}  # an empty command is none
     res = review.security_eval(
         doc({**both, "reviews": [clean[0], {**clean[1], "findings": [blank]}]}), kit(FakeChange())
     )
@@ -941,17 +945,17 @@ def test_ux_security_hardener_standards_and_scorer_evals(tmp_path: Path) -> None
         "severity": "major",
         "file": "a.py",
         "message": "breaks a rule",
-        "reproCommand": "ruff check a.py",
+        "repro": {"command": "ruff check a.py", "observed": "red"},
     }
     std = {"findings": [major], "report": "# r"}
     out = review.standards_eval(doc(std), kit(FakeChange(), REPRO_FAILS, tmp_path))
     assert out["outcome"] == "findings" and "major a.py breaks a rule" in out["log"]
-    # no reproCommand: advice, an open item; a broken repo rule blocks without one
-    plain = {"findings": [{k: v for k, v in major.items() if k != "reproCommand"}], "report": "# r"}
+    # no repro: advice, an open item; a broken repo rule blocks without one
+    plain = {"findings": [{k: v for k, v in major.items() if k != "repro"}], "report": "# r"}
     out = review.standards_eval(doc(plain), kit(FakeChange(), shell, tmp_path))
     assert out["outcome"] == "clean"
     assert [i["reason"] for i in out["items"]] == [
-        "standards: major a.py breaks a rule (no reproCommand: advice)"
+        "standards: major a.py breaks a rule (no repro: advice)"
     ]
     broken = {**plain, "rules": [{"source": "AGENTS.md#1", "rule": "r", "verdict": "broken",
                                   "evidence": "a.py:1"}]}  # fmt: skip
@@ -1366,7 +1370,7 @@ def test_triage_leaves_what_a_round_did_not_fix_as_open_items() -> None:
         "file": "a.ts",
         "line": 3,
         "message": "bad",
-        "reproduction": {"exit": 1, "tail": "red"},
+        "reproduced": True,
     }
     minor = {"severity": "minor", "file": "a.ts", "message": "nit"}
     got = triage(security="findings", securityOut={"findings": [major, minor]},

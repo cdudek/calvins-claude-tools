@@ -16,7 +16,6 @@ out with `checks: []` and a `checks_reason`.
 
 from __future__ import annotations
 
-import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -152,50 +151,3 @@ def run_checks(kit: Kit, candidate: str, base: str = "", setup: str = "") -> Out
     if not out.ok:
         out.proved = []
     return out
-
-
-REPRO_TIMEOUT = 60  # seconds per reproCommand
-REPRO_MAX = 5  # commands run per review; the rest stay advice
-# bash -c with a hard timeout that also kills the command's children; exit 124 is a timeout
-_TIMED = (
-    "import os,signal,subprocess,sys\n"
-    "p=subprocess.Popen(['bash','-c',sys.argv[2]],stdout=subprocess.PIPE,"
-    "stderr=subprocess.STDOUT,text=True,start_new_session=True)\n"
-    "try: out,_=p.communicate(timeout=float(sys.argv[1]))\n"
-    "except subprocess.TimeoutExpired:\n"
-    " os.killpg(p.pid,signal.SIGKILL); p.communicate(); print('timed out'); sys.exit(124)\n"
-    "sys.stdout.write(out); sys.exit(p.returncode)\n"
-)
-
-
-def reproduce(kit: Kit, candidate: str, findings: list[dict[str, Any]]) -> None:
-    """Run each finding's `reproCommand` once, in one clean detached worktree of the candidate
-    (at most REPRO_MAX commands, REPRO_TIMEOUT seconds each), and record on the finding
-    `reproduction: {exit, tail}` (or `{timeout: true}`, or `{skipped: why}`). A reproduction is
-    a command that exits non-zero while the defect exists; `findings.blocks` reads the result."""
-    todo = [f for f in findings if str(f.get("reproCommand") or "").strip()]
-    if not todo:
-        return
-    wt = Path(tempfile.mkdtemp(prefix="factory-repro-"))
-    added, why = kit.shell.run(["git", "worktree", "add", "--detach", str(wt), candidate], kit.cwd)
-    try:
-        for i, f in enumerate(todo):
-            if added != 0:
-                f["reproduction"] = {
-                    "skipped": f"no fresh worktree of {candidate}: {why.strip()[-200:]}"
-                }
-            elif i >= REPRO_MAX:
-                f["reproduction"] = {
-                    "skipped": f"more than {REPRO_MAX} reproCommands in one review"
-                }
-            else:
-                rc, text = kit.shell.run(
-                    [sys.executable, "-c", _TIMED, str(REPRO_TIMEOUT), str(f["reproCommand"])], wt
-                )
-                f["reproduction"] = (
-                    {"timeout": True, "tail": text[-300:]} if rc == 124
-                    else {"exit": rc, "tail": text[-300:]}
-                )  # fmt: skip
-    finally:
-        if added == 0:
-            kit.shell.run(["git", "worktree", "remove", "--force", str(wt)], kit.cwd)

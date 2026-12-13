@@ -21,7 +21,7 @@ SEC = {
     "message": "idor",
     "rule": "authz",
     "reproCommand": "curl",
-    "reproduction": {"exit": 1, "tail": "red"},
+    "reproduced": True,
 }
 
 

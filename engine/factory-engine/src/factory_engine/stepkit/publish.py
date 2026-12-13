@@ -89,8 +89,7 @@ def skipped_line(release: Any) -> str:
         return ""
     run = release.get("run") or {}
     off = sorted(s for s, on in run.items() if not on and s not in NOT_AT_RELEASE)
-    return (f"Not run on the {release['tier']} tier: {', '.join(off)} "
-            "(merged PRs are sampled later).") if off else ""  # fmt: skip
+    return f"Not run on the {release['tier']} tier: {', '.join(off)}" if off else ""
 
 
 def pr_body(

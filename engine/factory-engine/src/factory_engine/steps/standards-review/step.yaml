@@ -26,7 +26,12 @@ output:
           line: { type: integer }
           message: { type: string }
           rule: { type: string }
-          reproCommand: { type: string }  # exits non-zero while the defect exists: a blocker or major without a failing one is advice
+          repro:  # to block: the command you ran yourself and a verbatim line of its output; code checks your session
+            type: object
+            required: [command, observed]
+            properties:
+              command: { type: string }
+              observed: { type: string }
           files: { type: array, items: { type: string } }  # every path the fix touches
     rules:  # one verdict per assigned rule; code turns `broken` into a blocking finding
       type: array

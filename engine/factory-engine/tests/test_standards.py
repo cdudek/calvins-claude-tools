@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 from factory_engine.loader import SHIPPED, load_merged, load_stepdefs
 from factory_engine.profiles import ARCHITECTURE_EDITS, build_profile, is_architecture_path
@@ -112,9 +112,11 @@ def test_the_manifest_caps_depth_and_size_and_says_what_it_dropped(tmp_path: Pat
 def typed(
     tmp: Path, out: dict[str, Any], rules: list[dict[str, str]] | None = None
 ) -> dict[str, Any]:
-    shell = FakeShell({"git rev-parse": (0, SHA), f"{sys.executable} -c": (1, "red")})
+    shell = FakeShell({"git rev-parse": (0, SHA)})
     extra = {} if rules is None else {"rules": rules}
-    return review.standards_eval(doc(out, **extra), Kit(FakeChange(), tmp, shell))
+    ran = [("node check-docs.js", "red"), ("pnpm test", "red")]  # what the reviewer ran itself
+    with mock.patch.object(review, "transcript", lambda d, k: ran):
+        return review.standards_eval(doc(out, **extra), Kit(FakeChange(), tmp, shell))
 
 
 R1 = {"source": "docs/stack.md#edge", "rule": "Parse input with zod at the edge."}
@@ -196,9 +198,14 @@ def test_findings_in_agent_or_architecture_files_route_to_the_architecture_fix(
         "severity": "major",
         "file": "AGENTS.md",
         "message": "names a command that is gone",
-        "reproCommand": "! grep -n 'pnpm old' AGENTS.md",
+        "repro": {"command": "node check-docs.js", "observed": "red"},
     }
-    code_f = {"severity": "major", "file": "src/a.ts", "message": "m", "reproCommand": "pnpm test"}
+    code_f = {
+        "severity": "major",
+        "file": "src/a.ts",
+        "message": "m",
+        "repro": {"command": "pnpm test", "observed": "red"},
+    }
     both = {"findings": [doc_f], "report": "r", "rules": []}
     assert typed(tmp_path, both, [])["outcome"] == "architecture"
     assert typed(tmp_path, {**both, "findings": [doc_f, code_f]}, [])["outcome"] == "findings"
@@ -206,9 +213,7 @@ def test_findings_in_agent_or_architecture_files_route_to_the_architecture_fix(
     assert typed(tmp_path, {**both, "findings": [moved]}, [])["outcome"] == "findings"
     minor = {**doc_f, "severity": "minor"}
     assert typed(tmp_path, {**both, "findings": [minor]}, [])["outcome"] == "clean"
-    advice = {
-        k: v for k, v in doc_f.items() if k != "reproCommand"
-    }  # no reproCommand: an open item, no fix
+    advice = {k: v for k, v in doc_f.items() if k != "repro"}  # no repro: an open item, no fix
     assert typed(tmp_path, {**both, "findings": [advice]}, [])["outcome"] == "clean"
 
 
