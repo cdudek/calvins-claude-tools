@@ -296,6 +296,25 @@ def test_a_second_final_visit_asks_the_agent_only_for_what_failed(tmp_path: Path
     )
 
 
+def test_a_requirement_a_check_proves_is_carried_even_when_the_agent_left_it_unverified(
+    tmp_path: Path,
+) -> None:
+    # the first report left req-2 UNVERIFIED and the gate's check proved it: a re-check of that
+    # requirement would only re-run the check evaluate runs anyway
+    from factory_engine.stepkit.kit import RealShell
+
+    prev = _previous()
+    prev["requirements"][1].update(result="UNVERIFIED")
+    root, _ = _check_repo(
+        tmp_path, "#!/usr/bin/env bash\ntrue\n",
+        "checks:\n  - command: scripts/ci-local\n    proves: [req-2]\n",
+    )  # fmt: skip
+    leg = FakeChange(recs=[accepted("M1", "T1"), accepted("M1", "T2")], holdout="d1")
+    k = Kit(change=leg, cwd=root, shell=RealShell())
+    out = verify.prepare(doc(milestones=[M1], scope="final", previous=prev), k)
+    assert out["skip"] is True and "carried 2 requirement(s)" in out["log"]
+
+
 def test_a_changed_holdout_digest_carries_nothing(tmp_path: Path) -> None:
     prev = {**_previous(), "holdoutDigest": "d0"}
     _, _, _, out = _final(tmp_path, "#!/usr/bin/env bash\ntrue\n", previous=prev)

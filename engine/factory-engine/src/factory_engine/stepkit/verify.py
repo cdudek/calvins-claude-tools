@@ -54,10 +54,13 @@ def expected_for(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     }
 
 
-def carry_over(previous: Any, exp: dict[str, Any]) -> dict[str, Any]:
+def carry_over(
+    previous: Any, exp: dict[str, Any], proved: frozenset[str] = frozenset()
+) -> dict[str, Any]:
     """The final verify after a fix round re-checks only what did not pass. `previous` is the
     last final report: when it tested another revision under the same holdout digest, each
-    requirement and scenario it passed (same input hash) is carried, the rest is re-checked.
+    requirement and scenario it passed (same input hash) is carried, the rest is re-checked. A
+    requirement a configured check `proves` is carried too: evaluate proves it again in code.
     Returns what to add to `expected`: `carried`, `recheck` (requirement ids), `carriedScenarios`
     and `recheckScenarios` (ids); empty when nothing carries."""
     if not isinstance(previous, dict):
@@ -73,8 +76,11 @@ def carry_over(previous: Any, exp: dict[str, Any]) -> dict[str, Any]:
     carried = [
         {"id": r["id"], "revision": was, "observed": note}
         for r in exp["requirements"]
-        if rows.get(r["id"], {}).get("result") == "PASS"
-        and rows[r["id"]].get("inputHash") == r["inputHash"]
+        if r["id"] in proved
+        or (
+            rows.get(r["id"], {}).get("result") == "PASS"
+            and rows[r["id"]].get("inputHash") == r["inputHash"]
+        )
     ]
     done = {c["id"] for c in carried}
     scenarios = [s for s in previous.get("scenarios") or [] if isinstance(s, dict)]
@@ -173,7 +179,10 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     log = f"request built; clean skipped: {why}" if why else "request built"
     exp = expected_for(doc, kit)
     if inputs(doc).get("scope") == "final":
-        exp.update(carry_over(inputs(doc).get("previous"), exp))
+        proves = frozenset(
+            str(r) for c in checks.configured(kit.cwd) for r in c.get("proves") or []
+        )
+        exp.update(carry_over(inputs(doc).get("previous"), exp, proves))
     if exp.get("carried") and not exp["recheck"] and not exp["recheckScenarios"]:
         n = len(exp["carried"])  # nothing failed before: the checks in evaluate are the proof
         why = f"carried {n} requirement(s) from the previous final verify, no agent"
