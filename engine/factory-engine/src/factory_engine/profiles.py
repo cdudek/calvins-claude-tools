@@ -80,6 +80,21 @@ VERIFY_COMMANDS = (
 NEVER = ("Bash(claude *)", "Bash(codex *)", "Bash(*--dangerously-*)", "Bash(*bypassPermissions*)")
 
 
+def check_rules(checks: list[str] | tuple[str, ...]) -> list[str]:
+    """The program of each configured check, so a builder can run the repo's own gate
+    (`scripts/ci-local --cheap` gives `scripts/ci-local *` and `./scripts/ci-local *`). A command
+    with shell operators or a program a builder already runs adds nothing."""
+    out: list[str] = []
+    for c in checks:
+        prog = c.split(None, 1)[0] if c.strip() else ""
+        if not prog or prog in BUILDER_COMMANDS or any(ch in c for ch in "&|;<>$`()\n"):
+            continue
+        out.append(f"{prog} *")
+        if "/" in prog and prog[0] not in "./":
+            out.append(f"./{prog} *")
+    return out
+
+
 def abs_rule(path: Path) -> str:
     """Claude's absolute path syntax: a leading double slash."""
     return "//" + str(path).lstrip("/")
@@ -106,6 +121,7 @@ def build_profile(
     edit_only: list[str] | tuple[str, ...] = (),
     owned: list[str] | tuple[str, ...] = (),
     read_extra: list[Path] | tuple[Path, ...] = (),
+    checks: list[str] | tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """`edit_only` narrows a builder: it may edit those paths of its worktree and run read-only
     git, nothing else (a deny cannot narrow an allow, so the broad allow is never written)."""
@@ -119,6 +135,7 @@ def build_profile(
     elif builder:
         allow += [f"Edit({wt}/**)", f"Write({wt}/**)"]
         allow += [f"Bash({c} *)" for c in BUILDER_COMMANDS]
+        allow += [f"Bash({c})" for c in check_rules(checks)]
     if builder:
         # Edit(path) covers every file-editing tool; claude ignores Write(path) deny rules.
         # A protected glob that covers a file the approved plan gives this task stays editable

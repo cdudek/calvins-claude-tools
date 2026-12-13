@@ -32,6 +32,7 @@ from factory_engine.holdouts import mount_path, mounted
 from factory_engine.ports import Result, StepCall
 from factory_engine.profiles import build_profile, write_profile
 from factory_engine.scrub import scrubbed
+from factory_engine.stepkit.checks import configured
 
 ENVELOPE_RULE = (
     "Finish with exactly one `<result>{...}</result>` block holding a single JSON object, "
@@ -115,6 +116,7 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
         edit_only=_strings(inputs.get("editOnly")),
         owned=_owned(inputs) if builder else [],
         read_extra=_references(),
+        checks=[str(c["command"]) for c in configured(ctx.repo)] if builder else [],
         mount=mount,
         deny_read=wall_paths(ctx),
     )
