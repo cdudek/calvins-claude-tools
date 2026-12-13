@@ -24,4 +24,4 @@ steps:
   - id: maintain-verify
     uses: maintain-verify
     agent: verify-driver
-    next: { clean: done, changed: done, blocked: done, skipped: done }
+    next: { clean: done, changed: done, blocked: done, skipped: done, invalid: park }

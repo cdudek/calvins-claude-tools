@@ -5,4 +5,4 @@ steps:
   - id: verify-setup
     uses: verify-setup
     agent: verify-setup
-    next: { ready: done, refused: blocked }
+    next: { ready: done, refused: blocked, invalid: blocked }
