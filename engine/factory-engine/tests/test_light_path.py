@@ -128,7 +128,19 @@ def test_the_light_final_check_carries_what_the_builders_proved_and_runs_no_agen
     assert all(receipts.verified(leg.recs, r, "c0de", None) for r in ("req-1", "req-2"))
 
 
-HIDDEN = {"status": "passed", "tests": [{"id": "test-1", "requirement": "r", "result": "PASS"}]}
+HIDDEN = {"status": "passed", "tests": [{"id": "test-1", "requirement": "r", "covers": ["ac-1"],
+                                         "result": "PASS"}]}  # fmt: skip
+
+
+def change_md(tmp: Path, tags: dict[str, str]) -> Path:
+    """The builder's change.md in `tmp`: each requirement with the `ac` tag it names."""
+    file = tmp / "changes" / "x" / "change.md"
+    file.parent.mkdir(parents=True)
+    file.write_text(
+        "## Requirements\n"
+        + "".join(f"- {r} [other{t}]: when x, shall y.\n" for r, t in tags.items())
+    )
+    return tmp
 
 
 def test_the_light_final_check_takes_its_scenarios_from_the_code_run_hidden_tests() -> None:
@@ -155,10 +167,11 @@ def test_a_requirement_without_builder_pass_evidence_is_unverified_with_no_agent
 @pytest.mark.parametrize(("result", "carried"), [("FAIL", False), ("INCONCLUSIVE", True),
                                                  (None, True)])  # fmt: skip
 def test_hidden_tests_that_pass_carry_the_requirement_unless_the_builder_saw_it_fail(
-    result: str | None, carried: bool
+    result: str | None, carried: bool, tmp_path: Path
 ) -> None:
     recs = [evidence("req-1"), *([evidence("req-2", result)] if result else [])]
-    out, _ = final(Path("."), recs, "d1", tier="normal", hidden=HIDDEN)
+    tmp = change_md(tmp_path, {"req-1": "; ac: ac-9", "req-2": "; ac: ac-1"})
+    out, _ = final(tmp, recs, "d1", tier="normal", hidden=HIDDEN)
     want = ("PASS", "hidden-tests") if carried else ("UNVERIFIED", None)
     assert rows_of(out) == {"req-1": ("PASS", "builder"), "req-2": want}
 

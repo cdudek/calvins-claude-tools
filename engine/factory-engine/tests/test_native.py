@@ -990,6 +990,7 @@ STORY = {"text": "Scenario 1: list.\n1. GET /things.\n2. The response is 200.\n3
 TEST = {
     "requirement": "listing things answers 200",
     "surface": "http",
+    "covers": ["ac-1"],
     "code": "raise SystemExit(0)",
 }
 

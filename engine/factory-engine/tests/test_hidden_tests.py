@@ -117,21 +117,39 @@ EXP = {"candidate": "abc1234", "holdoutDigest": "d", "requirements": REQS}
 LIVE = [{"req": "req-1", "result": "PASS", "sha": "s", "observed": "ok", "command": "c"}]
 
 
-def test_hidden_tests_that_all_pass_carry_the_requirements_the_builder_did_not_prove() -> None:
-    tests = {"tests": [{"id": "test-1", "result": "PASS"}]}
-    got = verify.light_carry({}, EXP, LIVE, hidden=tests)
+def test_hidden_tests_credit_a_requirement_only_when_every_ac_it_names_is_covered() -> None:
+    """Intended change (spec req-3): the old rule credited every unproved requirement as soon as
+    all hidden tests passed; now only a requirement whose every `ac` a passing test covers."""
+    tests = {"tests": [{"id": "test-1", "covers": ["ac-1", "ac-2"], "result": "PASS"},
+                       {"id": "test-2", "covers": ["ac-3"], "result": "FAIL"}]}  # fmt: skip
+    exp = {**EXP, "requirements": [*REQS, {"id": "req-3", "inputHash": "h3"},
+                                   {"id": "req-4", "inputHash": "h4"},
+                                   {"id": "req-5", "inputHash": "h5"}]}  # fmt: skip
+    acs = {"req-2": ["ac-1", "ac-2"], "req-3": ["ac-1", "ac-3"], "req-4": ["ac-9"], "req-5": []}
+    got = verify.light_carry({}, exp, LIVE, hidden=tests, acs=acs)
     assert {c["id"]: c["label"] for c in got["carried"]} == {"req-1": "builder",
                                                            "req-2": "hidden-tests"}  # fmt: skip
-    assert got["recheck"] == [] and got["carriedScenarios"] == tests["tests"]
+    assert got["recheck"] == ["req-3", "req-4", "req-5"]  # ac-3 failed; ac-9 nobody covers; no ac
+    assert "ac-1, ac-2" in got["carried"][1]["observed"]
+    assert got["carriedScenarios"] == [{"id": "test-1", "result": "PASS"},
+                                       {"id": "test-2", "result": "FAIL"}]  # fmt: skip
+
+
+def test_an_errored_test_is_not_a_scenario_row_and_covers_nothing() -> None:
+    tests = {"tests": [{"id": "test-1", "covers": ["ac-1"], "result": "ERROR"}]}
+    got = verify.light_carry({}, EXP, [], hidden=tests, acs={"req-1": ["ac-1"]})
+    assert got["recheck"] == ["req-1", "req-2"] and got["carriedScenarios"] == []
 
 
 def test_a_failing_test_or_a_builder_fail_or_a_board_carries_nothing_by_the_tests() -> None:
-    ok = {"tests": [{"id": "test-1", "result": "PASS"}]}
-    bad = {"tests": [{"id": "test-1", "result": "FAIL"}]}
-    assert verify.light_carry({}, EXP, LIVE, hidden=bad)["recheck"] == ["req-2"]
+    ok = {"tests": [{"id": "test-1", "covers": ["ac-1"], "result": "PASS"}]}
+    bad = {"tests": [{"id": "test-1", "covers": ["ac-1"], "result": "FAIL"}]}
+    acs = {"req-2": ["ac-1"]}
+    assert verify.light_carry({}, EXP, LIVE, hidden=bad, acs=acs)["recheck"] == ["req-2"]
     refuted = [{"req": "req-2", "result": "FAIL", "sha": "s", "observed": "o", "command": "c"}]
-    assert verify.light_carry({}, EXP, LIVE + refuted, hidden=ok)["recheck"] == ["req-2"]
-    assert verify.light_carry({}, EXP, LIVE, hidden=ok, boards=frozenset({"req-2"}))["recheck"] == [
+    assert verify.light_carry({}, EXP, LIVE + refuted, hidden=ok, acs=acs)["recheck"] == ["req-2"]
+    boards = frozenset({"req-2"})
+    assert verify.light_carry({}, EXP, LIVE, hidden=ok, boards=boards, acs=acs)["recheck"] == [
         "req-2"
     ]
 

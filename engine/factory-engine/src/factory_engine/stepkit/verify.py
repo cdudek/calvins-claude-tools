@@ -8,7 +8,7 @@ appends the `verify` records itself, so `integrate` and the receipts read the sa
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -77,11 +77,13 @@ def checks_prove(kit: Kit, base: str, candidate: str) -> frozenset[str]:
     changed = (
         [ln.strip() for ln in names.splitlines() if ln.strip()] if base and code == 0 else None
     )
+    own = checks.spec_ids(kit.cwd)  # only ids of the repo's own specs
     return frozenset(
         str(r)
         for c in checks.configured(kit.cwd)
         if not c.get("when") or changed is None or checks._touches(changed, str(c["when"]))
         for r in c.get("proves") or []
+        if str(r) in own
     )
 
 
@@ -229,6 +231,7 @@ def light_carry(
     fit: Callable[[str], bool] = lambda req: True,
     hidden: Any = None,
     boards: frozenset[str] = frozenset(),
+    acs: Mapping[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     """The light path's scope. The hidden tests' rows (code ran them, `hidden`) are the scenarios.
     A requirement the builder proved live (latest evidence PASS) is carried into the report as
@@ -237,8 +240,10 @@ def light_carry(
     evidence only counts when its `sha` holds the same code as the candidate (`fresh`): a base
     merge since then makes it a recheck. It must also fit the requirement's kind (`fit`,
     `proof.check`). When every hidden test passed, a requirement the builder did not prove is
-    carried by them (label `hidden-tests`), except one whose builder evidence is FAIL or one a
-    design board is compared for (`boards`, the agent's). `carry` is what `carry_over` found (a
+    carried by them (label `hidden-tests`) only when every acceptance id it names (`acs`, from
+    its `ac` tag in change.md) is covered by a hidden test that passed (`covers`), never one
+    that names none, and never one whose builder evidence is FAIL or one a design board is
+    compared for (`boards`, the agent's). `carry` is what `carry_over` found (a
     previous final report). What stays in `recheck` is the agent's when boards are compared, and
     an UNVERIFIED row otherwise."""
     have = {c["id"] for c in carry.get("carried", [])}
@@ -253,7 +258,7 @@ def light_carry(
         and fit(e["req"])
     }
     tests = [t for t in (hidden or {}).get("tests") or [] if isinstance(t, dict)]
-    by_tests = bool(tests) and all(t.get("result") == "PASS" for t in tests)
+    passed = {a for t in tests if t.get("result") == "PASS" for a in t.get("covers") or []}
     refuted = {e["req"] for e in evidence if e.get("result") == "FAIL"}
     carried = [
         *carry.get("carried", []),
@@ -267,18 +272,29 @@ def light_carry(
     have |= {c["id"] for c in carried}
     carried += [
         {"id": r["id"], "revision": exp["candidate"], "label": "hidden-tests",
-         "observed": f"{len(tests)} hidden test(s) PASS", "command": "hidden tests, run by code"}
+         "observed": f"hidden test(s) PASS, covering {', '.join(want)}",
+         "command": "hidden tests, run by code"}
         for r in exp["requirements"]
-        if by_tests and r["id"] not in have | failed | refuted | boards
+        if (want := (acs or {}).get(r["id"]))
+        and set(want) <= passed
+        and r["id"] not in have | failed | refuted | boards
     ]  # fmt: skip
     done = {c["id"] for c in carried}
     return {
         **carry, "carried": carried,
-        "carriedScenarios": [{"id": t["id"], "result": t["result"]} for t in tests],
+        "carriedScenarios": [
+            {"id": t["id"], "result": t["result"]} for t in tests if t["result"] != "ERROR"
+        ],
         "recheckScenarios": [],
         "recheck": [r["id"] for r in exp["requirements"] if r["id"] not in done],
         "light": True,
     }  # fmt: skip
+
+
+def change_acs(root: Path, change: Any) -> dict[str, list[str]]:
+    """The acceptance ids each requirement names (`ac:` in the builder's change.md at `root`)."""
+    file = root / "changes" / str((change or {}).get("slug") or "-") / "change.md"
+    return light_path.parse(file.read_text()).acs if file.is_file() else {}
 
 
 def foreign_checkout(kit: Kit, slug: str) -> str:
@@ -339,6 +355,7 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                 lambda req: seen is None or seen.fits.get(req, proof.Fit(True)).ok,
                 inputs(doc).get("hidden"),
                 frozenset(str(b.get("req")) for b in (seen.boards if seen else [])),
+                change_acs(kit.cwd, inputs(doc).get("change")),
             )
         exp.update(carry)
     if light(inputs(doc)) and not (seen and seen.boards):

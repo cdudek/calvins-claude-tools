@@ -106,7 +106,7 @@ class Writer(FakeAgent):
         self.calls.append(call)
         answer = {"scenarios": [{"text": "POST twice, see 429. SENTINEL"}, {"text": ""}],
                   "tests": [{"requirement": "a second post is refused", "surface": "http",
-                             "code": "raise SystemExit(0)"}]}  # fmt: skip
+                             "covers": ["ac-1"], "code": "raise SystemExit(0)"}]}  # fmt: skip
         return Result(output=answer, model="sonnet", tokens=10, cost=0.5, turns=3)
 
 
@@ -122,6 +122,7 @@ def test_the_writer_gets_the_issue_alone_and_its_checks_go_to_the_private_store(
     asked = agent.calls[0]
     assert asked.role == "holdout-writer" and asked.inputs == {
         "issue": "Rate limit it",
+        "acceptance": [{"id": "ac-1", "text": "Rate limit it"}],
         "slug": "x",
         "start": "none",  # the profile names no app: the writer is told so, never the code
         "health": "none",

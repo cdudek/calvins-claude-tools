@@ -16,6 +16,7 @@ out with `checks: []` and a `checks_reason`.
 
 from __future__ import annotations
 
+import re
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,6 +27,19 @@ import yaml
 from factory_engine.stepkit.kit import Kit
 
 DEFAULT = "scripts/ci-local --cheap"
+_REQ = re.compile(r"\breq-\d+\b")
+
+
+def spec_ids(root: Path) -> frozenset[str]:
+    """The requirement ids of the repo's own specs (`specs/`): the only ones a check may `prove`,
+    so a change's requirement that reuses an id never inherits a repo check's pass."""
+    return frozenset(
+        i
+        for f in (root / "specs").rglob("*.md")
+        for i in _REQ.findall(f.read_text(errors="replace"))
+    )
+
+
 NO_CHECKS_WARNING = "WARN: no checks configured; put the project's checks in .factory/factory.yaml"
 # what 1.x ledger.code_sha leaves out of "the code under test": a change inside these is not code
 NOT_CODE = ("changes/", "specs/", ".factory/")
@@ -120,6 +134,7 @@ def run_checks(kit: Kit, candidate: str, base: str = "", setup: str = "") -> Out
             out.transcript = "no check applies to the changed paths"
             out.unchecked, out.uncovered = touches_code, code
             return out
+    own = spec_ids(kit.cwd)
     out.commands = [str(c["command"]) for c in checks]
     if changed is not None and all(c.get("when") for c in checks):  # nothing covers the rest
         out.uncovered = [p for p in code if not any(_touches([p], str(c["when"])) for c in checks)]
@@ -144,7 +159,7 @@ def run_checks(kit: Kit, candidate: str, base: str = "", setup: str = "") -> Out
             if rc != 0:
                 out.ok, out.env = False, rc == 127 or "command not found" in text
                 break
-            out.proved += [str(r) for r in c.get("proves") or []]
+            out.proved += [str(r) for r in c.get("proves") or [] if str(r) in own]
         out.transcript = "\n".join(log)
     finally:
         kit.shell.run(["git", "worktree", "remove", "--force", str(wt)], kit.cwd)

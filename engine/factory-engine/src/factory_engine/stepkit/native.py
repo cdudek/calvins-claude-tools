@@ -35,9 +35,10 @@ from factory_engine.scrub import scrubbed
 from factory_engine.stepkit import app, proof, standards
 from factory_engine.stepkit.adr import write_index
 from factory_engine.stepkit.app import free_port
-from factory_engine.stepkit.checks import configured
+from factory_engine.stepkit.checks import configured, spec_ids
 from factory_engine.stepkit.findings import blocks, finding_files, findings_of
 from factory_engine.stepkit.kit import Shell, write_evidence
+from factory_engine.stepkit.plan import next_requirement
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
 from factory_engine.stepkit.simple import only_evidence
 from factory_engine.tasks import RETRIES, SESSION, Tasks, TasksPort
@@ -293,6 +294,8 @@ def _session_visit(
     brief["agentFiles"] = {t["id"]: standards.agent_files(wt, owned_files(t)) for t in todo}
     if env.plan.get("light"):  # no plan: the builder writes change.md from the issue
         brief["issue"], brief["change"] = env.plan.get("issueText"), env.plan.get("change")
+        brief["acceptance"] = light.acceptance(str(env.plan.get("issueText") or ""))
+        brief["nextRequirement"] = next_requirement(wt)
     said = _builder_visit(call, env, m, wt, "build-tasks/prompt.md", brief)
     if said.unavailable:
         return "unavailable", said.unavailable
@@ -328,7 +331,15 @@ def adopt_change(env: NativeEnv, tasks: TasksPort, m: dict[str, Any], wt: Path) 
     become the milestone's, so the session is checked against the files it said it would touch.
     "" when adopted, else what the builder must fix."""
     notes = change_notes(env.plan, wt)
-    if problems := notes.problems():
+    valid = {a["id"] for a in light.acceptance(str(env.plan.get("issueText") or ""))}
+    taken = spec_ids(wt)  # a requirement id of the repo's specs belongs to the repo's own checks
+    problems = [
+        *notes.problems(),
+        *notes.unknown(valid),
+        *(f"{r}: the id is a requirement of the repo's specs; use the next free id"
+          for r in notes.requirements if r in taken),
+    ]  # fmt: skip
+    if problems:
         slug = (env.plan.get("change") or {}).get("slug")
         return f"INTEGRITY FAIL changes/{slug}/change.md is incomplete: " + "; ".join(problems)
     adopted = light.apply({"milestones": [m]}, notes)["milestones"][0]
@@ -967,9 +978,10 @@ WRITER_SCHEMA: dict[str, Any] = {
             "type": "array",
             "items": {
                 "type": "object",
-                "required": ["requirement", "surface", "code"],
+                "required": ["requirement", "surface", "code", "covers"],
                 "properties": {
                     "requirement": {"type": "string"},
+                    "covers": {"type": "array", "items": {"type": "string"}},
                     "surface": {"enum": ["http", "browser"]},
                     "code": {"type": "string"},
                 },
@@ -979,8 +991,9 @@ WRITER_SCHEMA: dict[str, Any] = {
 }  # what the writer's `<result>` must hold; the step's own output (step.yaml) is only the count
 
 
-def _writer_error(output: dict[str, Any] | None) -> str | None:
-    """Why the writer's answer is unusable (schema, or no scenario text at all), else None."""
+def _writer_error(output: dict[str, Any] | None, valid: set[str] | None = None) -> str | None:
+    """Why the writer's answer is unusable (schema, no scenario text at all, a `covers` id the
+    issue does not have, a test that cannot fail), else None."""
     if output is None:
         return "the writer returned no JSON output"
     best = jsonschema.exceptions.best_match(
@@ -992,6 +1005,12 @@ def _writer_error(output: dict[str, Any] | None) -> str | None:
         return "no scenario has any text"
     if not any(t["code"].strip() and t["requirement"].strip() for t in output["tests"]):
         return "no test has code and a requirement"
+    kept = [t for t in output["tests"] if t["code"].strip() and t["requirement"].strip()]
+    for n, t in enumerate(kept, 1):  # named as the store names them: test-N
+        if valid is not None and (bad := [c for c in t["covers"] if c not in valid]):
+            return f"test-{n}: covers {', '.join(bad)}, which the issue's acceptance ids lack"
+        if found := light.disabled_checks(t["code"]):
+            return f"test-{n}: {found[0][1]} at line {found[0][0]}: write a check that can fail"
     return None
 
 
@@ -1007,8 +1026,10 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
     start, health = app.named(
         str(call.inputs.get("start") or ""), str(call.inputs.get("health") or ""), env.ctx.repo
     )
-    inputs = {"issue": call.inputs.get("issue"), "slug": slug, "start": start or "none",
-              "health": health or "none", "driver": proof.drivers(env.ctx.repo)[0]}  # fmt: skip
+    ac = light.acceptance(str(call.inputs.get("issue") or ""))
+    inputs = {"issue": call.inputs.get("issue"), "acceptance": ac, "slug": slug,
+              "start": start or "none", "health": health or "none",
+              "driver": proof.drivers(env.ctx.repo)[0]}  # fmt: skip
     err: str | None = None
     out: dict[str, Any] | None = None
     with tempfile.TemporaryDirectory(prefix="factory-holdout-") as bare:
@@ -1022,7 +1043,11 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
             if res.unavailable:
                 return stopped(res)
             out = res.output
-            err = _writer_error(out) if res.output is not None else (res.log or "no output")[:200]
+            err = (
+                _writer_error(out, {a["id"] for a in ac})
+                if res.output is not None
+                else (res.log or "no output")[:200]
+            )
             if err is None:
                 break
     if err is not None or out is None:

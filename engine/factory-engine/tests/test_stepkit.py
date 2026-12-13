@@ -405,6 +405,8 @@ def _check_repo(tmp: Path, script: str, config: str | None = None) -> tuple[Path
         ).stdout.strip()  # fmt: skip
 
     git("init", "-q")
+    (tmp / "specs").mkdir()  # a check proves only ids of the repo's own specs
+    (tmp / "specs" / "app.md").write_text("req-1 and req-2 of the app\n")
     (tmp / "scripts").mkdir()
     (tmp / "scripts" / "ci-local").write_text(script)
     (tmp / "scripts" / "ci-local").chmod(0o755)

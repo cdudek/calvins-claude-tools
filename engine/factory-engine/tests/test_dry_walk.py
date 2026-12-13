@@ -96,7 +96,7 @@ LIMIT = "module.exports = (n) => (n > 5 ? 429 : 201);\n"
 
 def answer(*codes: str) -> dict[str, Any]:
     tests = [{"requirement": f"the form answers 429 on the sixth post ({n})", "surface": "http",
-              "code": c} for n, c in enumerate(codes, 1)]  # fmt: skip
+              "covers": ["ac-1"], "code": c} for n, c in enumerate(codes, 1)]  # fmt: skip
     return {"scenarios": [{"text": "POST six times: the sixth is a 429"}], "tests": tests}
 
 
@@ -166,7 +166,9 @@ class Scripted:
             git(wt, "commit", "-qm", "fix: answer limit\n\nreq-1")
             return Result(output={"evidence": []})
         for name, text in {
-            f"changes/{SLUG}/change.md": CHANGE_MD.replace("req-1:", f"req-1 [{self.kind}]:", 1),
+            f"changes/{SLUG}/change.md": CHANGE_MD.replace(
+                "req-1:", f"req-1 [{self.kind}; ac: ac-1]:", 1
+            ),
             "src/limit.js": LIMIT.replace("429", "200") if self.buggy else LIMIT,
             "tests/limit.test.js": "// req-1\n",
             **({"src/extra.js": LIMIT.replace("429", "200")} if self.extra else {}),

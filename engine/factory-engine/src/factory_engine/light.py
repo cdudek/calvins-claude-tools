@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import shutil
@@ -34,6 +35,7 @@ _BOARD = re.compile(r"^\s*[-*]\s*`?([^`:\n]+?)`?\s*:\s*(\S.*)$", re.M)
 KINDS = ("ui-flow", "design", "visual", "api", "cli", "bugfix", "data", "perf", "other")
 _SECTION = re.compile(r"^##\s+(.+?)\s*$", re.M)
 _TICKS = re.compile(r"`([^`\n]+)`")
+_ITEM = re.compile(r"^(?:[-*+]|\d+[.)])\s+(\S.*)$")
 
 
 def high_words(rules: Mapping[str, Any]) -> frozenset[str]:
@@ -53,6 +55,27 @@ def intake(issue: str, rules: Mapping[str, Any]) -> tuple[str, str]:
     if hit:
         return "high", f"the issue names {', '.join(hit)}"
     return "normal", "nothing but an issue: no high-tier kind named"
+
+
+def acceptance(issue: str) -> list[dict[str, str]]:
+    """The issue's acceptance ids, by code: `ac-1..n`, one per top-level list item (a bullet or a
+    numbered line at column 0, indented lines continue it), else one per paragraph without its
+    headings. The writer and the builder are handed this same list."""
+    items: list[str] = []
+    live = False
+    for line in issue.splitlines():
+        if m := _ITEM.match(line):
+            items.append(m.group(1).strip())
+            live = True
+        elif live and line[:1] in (" ", "\t") and line.strip():
+            items[-1] += " " + line.strip()
+        else:
+            live = False
+    if not items:
+        for block in re.split(r"\n\s*\n", issue):
+            body = " ".join(x.strip() for x in block.splitlines() if x.strip() and x[0] != "#")
+            items += [body] * bool(body)
+    return [{"id": f"ac-{n}", "text": t} for n, t in enumerate(items, 1)]
 
 
 def title_of(issue: str) -> str:
@@ -130,6 +153,7 @@ class ChangeNotes:
     files: list[str] = field(default_factory=list)
     check: str = ""
     kinds: dict[str, str] = field(default_factory=dict)  # req id -> kind; missing: `other`
+    acs: dict[str, list[str]] = field(default_factory=dict)  # req id -> acceptance ids it names
     states: dict[str, list[str]] = field(default_factory=dict)  # req id -> UI states to show
     boards: dict[str, str] = field(
         default_factory=dict
@@ -138,6 +162,15 @@ class ChangeNotes:
 
     def kind(self, req: str) -> str:
         return self.kinds.get(req, "other")
+
+    def unknown(self, valid: set[str]) -> list[str]:
+        """The `ac` tags that name no acceptance id of the issue."""
+        return [
+            f"{req}: `{ac}` is not an acceptance id of the issue ({', '.join(sorted(valid))})"
+            for req, acs in self.acs.items()
+            for ac in acs
+            if ac not in valid
+        ]
 
     def problems(self) -> list[str]:
         out = list(self.bad)
@@ -167,7 +200,9 @@ def parse(text: str) -> ChangeNotes:
     for m in _REQ.finditer(found.get("requirements", "")):
         notes.requirements[m.group(1)] = m.group(3).strip()
         for part in (p.strip() for p in (m.group(2) or "").split(";") if p.strip()):
-            if part.lower().startswith("states:"):
+            if part.lower().startswith("ac:"):
+                notes.acs[m.group(1)] = [x.strip() for x in part[3:].split(",") if x.strip()]
+            elif part.lower().startswith("states:"):
                 notes.states[m.group(1)] = [x.strip() for x in part[7:].split(",") if x.strip()]
             elif part in KINDS:
                 notes.kinds[m.group(1)] = part
@@ -211,7 +246,41 @@ def higher(a: str | None, b: str | None) -> str:
     return max(known, key=TIERS.index) if known else ""
 
 
-def write_hidden(dest: Path, texts: list[str], tests: list[dict[str, str]]) -> Path:
+def _truth(e: ast.expr) -> bool | None:
+    """The truth value of a condition that is constant, else None (`X and False` is False)."""
+    if isinstance(e, ast.Constant):
+        return bool(e.value)
+    if isinstance(e, ast.Tuple):
+        return bool(e.elts)
+    if isinstance(e, ast.UnaryOp) and isinstance(e.op, ast.Not):
+        return None if (v := _truth(e.operand)) is None else not v
+    if isinstance(e, ast.BoolOp):
+        vals = [_truth(x) for x in e.values]
+        stop = isinstance(e.op, ast.Or)  # the value that decides: True for or, False for and
+        if stop in vals:
+            return stop
+        return (not stop) if all(v is not None for v in vals) else None
+    return None
+
+
+def disabled_checks(code: str) -> list[tuple[int, str]]:
+    """(line, what) of each condition that is constant false (`if`, `while`, a conditional
+    expression) and each assertion that is constant true: a check that cannot fail, written by a
+    model, is a disabled check. Code that does not parse has none here: running it reports it."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []
+    found = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.If | ast.While | ast.IfExp) and _truth(n.test) is False:
+            found.append((n.lineno, "constant-false condition"))
+        elif isinstance(n, ast.Assert) and _truth(n.test) is True:
+            found.append((n.lineno, "constant-true assertion"))
+    return sorted(found)
+
+
+def write_hidden(dest: Path, texts: list[str], tests: list[dict[str, Any]]) -> Path:
     """The hidden checks the writer returned, into the private store `dest` (never the repo): the
     scenario text, one file each, and the runnable tests in `dest/tests/test-N.py`, each opening
     with the requirement it checks in the writer's own words. The folder is replaced whole: its
@@ -223,7 +292,9 @@ def write_hidden(dest: Path, texts: list[str], tests: list[dict[str, str]]) -> P
         (dest / f"scenario-{n}.md").write_text(f"milestone: {MILESTONE}\ncovers: \n\n{text}\n")
     for n, t in enumerate(tests, 1):
         said = " ".join(t["requirement"].split())
+        covers = ", ".join(t.get("covers") or [])
         (dest / "tests" / f"test-{n}.py").write_text(
-            f"# requirement: {said}\n# surface: {t['surface']}\n{t['code'].rstrip()}\n"
+            f"# requirement: {said}\n# surface: {t['surface']}\n# covers: {covers}\n"
+            f"{t['code'].rstrip()}\n"
         )
     return dest
