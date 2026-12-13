@@ -157,10 +157,13 @@ STATION_STATES = ("on", "off", "default")  # default: the flow's own predicate d
 # overrides any key under `risk:` in factory.yaml (dicts merge, lists replace). The tier of a
 # milestone is the highest tier any rule gives it. The `stations` table is a default, not a
 # benchmark result: the ablation runs set it.
+# Tier by kind, not size (owner 2026-12-13): the size rules (lines, files, history) can raise a
+# change to `normal` at most, so they have no `high` bound. `high` comes only from a path category
+# (sensitive, migrations, manifests, ci, protected) or the plan's `risky`/`guards` flags.
 DEFAULT_RISK: dict[str, Any] = {
-    "lines": {"normal": 100, "high": 500},  # added + deleted lines against the milestone base
-    "files": {"normal": 6, "high": 20},
-    "history": {"normal": 1, "high": 3},  # findings the ledger holds on the touched paths
+    "lines": {"normal": 100},  # added + deleted lines against the milestone base
+    "files": {"normal": 6},
+    "history": {"normal": 1},  # findings the ledger holds on the touched paths
     "flags": {"risky": "high", "guards": "high"},  # the plan's milestone flags
     "paths": {
         "protected": {"tier": "high", "globs": []},  # plus the engine's and the plan's protected
@@ -186,10 +189,15 @@ DEFAULT_RISK: dict[str, Any] = {
         # the builder proves each change live and the release's final verify checks the PR head
         # once; a repo sets `risk.stations.high.verify: on` to keep it for its high tier
         # ARCHITECTURE.md is kept current before release on every change (owner 2026-12-13)
+        # `ux`: the milestone's UX visit, high tier only; on the light path the one final check
+        # drives the changed screens (owner 2026-12-13)
         "low": {"security": "off", "standards": "off", "architecture-check": "on",
-                "harden": "off", "score": "off", "verify": "off"},
-        "normal": {"security": "default", "standards": "off", "verify": "off"},  # light path
-        "high": {"security": "on", "standards": "on", "architecture-check": "on", "verify": "off"},
+                "harden": "off", "score": "off", "verify": "off", "ux": "off"},
+        # light path: build, repo checks, one final check
+        "normal": {"security": "default", "standards": "off", "harden": "off", "verify": "off",
+                   "ux": "off"},
+        "high": {"security": "on", "standards": "on", "architecture-check": "on", "verify": "off",
+                 "ux": "on"},
     },
 }  # fmt: skip
 
@@ -238,10 +246,9 @@ def parse_risk(doc: Any) -> dict[str, Any]:
             raise SchemaError(f"`risk.paths.{cat}` takes `tier` and `globs`")
         rules["paths"].setdefault(str(cat), {"tier": "high", "globs": []}).update(node)
     for name in ("lines", "files", "history"):
-        for tier in ("normal", "high"):
-            v = rules[name].get(tier)
-            if isinstance(v, bool) or not isinstance(v, int) or v < 0:
-                raise SchemaError(f"`risk.{name}.{tier}` must be a whole number")
+        v = rules[name].get("normal")
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            raise SchemaError(f"`risk.{name}.normal` must be a whole number")
     tiers = [*rules["flags"].values(), *(p.get("tier") for p in rules["paths"].values())]
     if bad := [t for t in tiers if t not in TIERS]:
         raise SchemaError(f"a risk tier must be one of {list(TIERS)}, not {bad[0]!r}")

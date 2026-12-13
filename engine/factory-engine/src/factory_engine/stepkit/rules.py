@@ -9,13 +9,24 @@ engine merges it into the task view the builder and the review are handed (`merg
 
 from __future__ import annotations
 
+import json
+import subprocess
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
+from factory_engine.context import FACTORY_EMAIL, FACTORY_NAME
 from factory_engine.guards import scenarios
 from factory_engine.integrity import in_files
-from factory_engine.plancheck import Repo, _flat, has_agent_files, is_code_task, rule_errs
+from factory_engine.plancheck import (
+    BLOCK,
+    Repo,
+    _flat,
+    check_plan,
+    has_agent_files,
+    is_code_task,
+    rule_errs,
+)
 from factory_engine.profiles import PROTECTED
 from factory_engine.stepkit import standards
 from factory_engine.stepkit.kit import Kit, inputs
@@ -42,9 +53,10 @@ def lacking(milestones: Any, repo: Repo) -> list[tuple[str, dict[str, Any]]]:
 def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """Every code task already has rules (or the repo documents none): no agent visit."""
     todo = lacking(inputs(doc).get("milestones"), _repo(doc, kit))
-    if not todo:
-        return {"skip": True, "output": {"tasks": [], "skipped": True}, "outcome": "skipped",
-                "log": "every code task already has rules"}  # fmt: skip
+    if not todo:  # the conflicts the plan flow found are carried on: the release PR lists them
+        kept = [c for c in inputs(doc).get("conflicts") or [] if isinstance(c, dict)]
+        return {"skip": True, "output": {"tasks": [], "skipped": True, "conflicts": kept},
+                "outcome": "skipped", "log": "every code task already has rules"}  # fmt: skip
     files = sorted({f for _, t in todo for f in t.get("files") or [] if isinstance(f, str)})
     view = [{**t, "task": at} for at, t in todo]
     log = f"{len(todo)} tasks need rules: {', '.join(at for at, _ in todo)}"
@@ -56,7 +68,9 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """The same source and quote check as plancheck; a bad quote or a missing task asks again."""
     out = doc.get("output") or {}
     if out.get("skipped"):
-        return {"outcome": "skipped", "log": "every code task already has rules"}
+        found = out.get("conflicts") or []
+        return {"outcome": "skipped", "log": "every code task already has rules",
+                "items": [{"reason": conflict_line(c), "conflict": c} for c in found]}  # fmt: skip
     repo = _repo(doc, kit)
     milestones = inputs(doc).get("milestones")
     known = {at for at, _ in tasks_of(milestones)}
@@ -73,8 +87,53 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if errs:
         return {"outcome": "refused", "retry": True, "log": "\n".join(errs)}
     found = out.get("conflicts") or []
-    return {"outcome": "ready", "log": f"rules for {len(given)} tasks, {len(found)} conflicts",
+    note = f"rules for {len(given)} tasks, {len(found)} conflicts"
+    if inputs(doc).get("write") and (bad := write_into_plan(kit.cwd, inputs(doc), given, found)):
+        return {"outcome": "refused", "retry": True, "log": bad}
+    return {"outcome": "ready", "log": note,
             "items": [{"reason": conflict_line(c), "conflict": c} for c in found]}  # fmt: skip
+
+
+def write_into_plan(
+    cwd: Path, ins: dict[str, Any], given: dict[str, Any], conflicts: list[Any]
+) -> str:
+    """The plan flow: the assigned rules go into the plan's json block and are committed on the
+    plan branch, so the owner approves a plan that carries them and GO has no rules step to run.
+    The conflicts go with them (`ruleConflicts`): GO hands them on, so the release PR still lists
+    them and a conflict's granted files still reach their task. A task keeps its own rules.
+    Returns why the written plan fails the plan checks (the commit is undone then), else ""."""
+    slug = str((ins.get("change") or {}).get("slug") or "")
+    rel = f"changes/{slug}/plan.md"
+    text = (cwd / rel).read_text()
+    found = BLOCK.search(text)
+    if found is None:
+        return f"{rel} has no json factory block"
+    block = json.loads(found.group(1))
+    if conflicts:
+        block["ruleConflicts"] = conflicts
+    for m in block["milestones"]:
+        for t in m.get("tasks") or []:
+            if "rules" not in t and f"{m['id']}/{t['id']}" in given:
+                t["rules"] = given[f"{m['id']}/{t['id']}"]
+    head, tail = text[: found.start(1)], text[found.end(1) :]
+    body = json.dumps(block, indent=2) + "\n"  # the block's last line ends before the fence
+    (cwd / rel).write_text(head + body + tail)
+
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        ident = ["-c", f"user.name={FACTORY_NAME}", "-c", f"user.email={FACTORY_EMAIL}"]
+        argv = ["git", *ident, "-C", str(cwd), *args]
+        return subprocess.run(argv, capture_output=True, text=True)
+
+    parent = git("rev-parse", "HEAD").stdout.strip()
+    git("add", "--", rel)
+    made = git("commit", "-q", "-m", f"plan({slug}): rules assigned")
+    if made.returncode != 0:
+        return f"cannot commit the rules: {made.stderr.strip()}"
+    errs = check_plan(cwd, rel, git("rev-parse", "HEAD").stdout.strip()).errors
+    if errs:
+        git("reset", "-q", "--hard", parent)
+        return "\n".join(f"PLAN FAIL {e}" for e in errs)
+    return ""
 
 
 CHANGE_DOCS = ("plan.md", "design.md", "delta.md")

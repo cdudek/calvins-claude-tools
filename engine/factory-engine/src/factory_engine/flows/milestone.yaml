@@ -79,7 +79,7 @@ steps:
   - id: ux
     uses: ux-verifier
     agent: ux-verifier
-    skipUnless: plan.milestone.ui
+    skipUnless: plan.milestone.ui and steps.risk.output.run.ux   # a high-tier station: the light path's one final check drives the screens
     maxVisits: 6
     onExhausted: open-item
     with: { <<: *ms, commands: plan.uxCommands, start: plan.start, health: plan.health,

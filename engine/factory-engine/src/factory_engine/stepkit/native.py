@@ -3,7 +3,8 @@
 They run in the engine's own process through `NativeRouter`, so every agent call goes through the
 agent port (profiles, holdout isolation, logs), never around it:
 
-* build-tasks: the fan-out. 2-3 builder visits at a time, each in its own task worktree.
+* build-tasks: the fan-out. 2-3 builder visits at a time, each in its own task worktree; on the
+  light path (a collapsed milestone) one builder visit builds every task in one worktree.
 * builder-fix: one fix visit (per-task-and-kind budget from the ledger's `attempt` records).
 * architecture-fix: one visit of a builder that may edit only ARCHITECTURE.md and docs/adr (D12).
 * security-review: two reviewers (claude and codex roles) in parallel on one candidate SHA.
@@ -20,20 +21,21 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
-from factory_engine.config import names_requirement
+from factory_engine import risk
+from factory_engine.config import load_risk, names_requirement
 from factory_engine.context import RunContext
 from factory_engine.ports import AgentPort, Result, StepCall
 from factory_engine.profiles import ARCHITECTURE_EDITS, is_architecture_path
 from factory_engine.record import RunRecord, undetailed_ids, undetailed_reason
 from factory_engine.scrub import scrubbed
-from factory_engine.stepkit import rules
+from factory_engine.stepkit import app, rules
 from factory_engine.stepkit.app import free_port
 from factory_engine.stepkit.checks import configured
 from factory_engine.stepkit.findings import blocks, finding_files, findings_of
 from factory_engine.stepkit.kit import Shell
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
 from factory_engine.stepkit.simple import only_evidence
-from factory_engine.tasks import RETRIES, Tasks, TasksPort
+from factory_engine.tasks import RETRIES, SESSION, Tasks, TasksPort
 
 PARALLEL = 3  # builder visits at a time
 MAX_ROUNDS = 20
@@ -128,6 +130,8 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
     m = dict(call.inputs["milestone"])
     ms, tasks = m["id"], env.tasks(call, m["id"], m)
     plan_tasks = {t["id"]: t for t in m.get("tasks", [])}
+    if m.get("session"):
+        return build_session(call, env, tasks, m)
     tries: dict[str, int] = {}
     notes: list[str] = []  # what start/finish said per task: the only trace of a refusal
     owner: dict[str, str] = {}  # tasks the gate hands to the owner, with the gate's line
@@ -169,6 +173,18 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
                 tries[t] = TASK_TRIES
                 fails = [ln for ln in text.splitlines() if " FAIL " in ln]  # the gate's own reason
                 owner[t] = fails[-1] if fails else text.splitlines()[0]
+    return settled(tasks, ms, plan_tasks, rounds, owner, notes)
+
+
+def settled(
+    tasks: TasksPort,
+    ms: str,
+    plan_tasks: dict[str, Any],
+    rounds: int,
+    owner: dict[str, str],
+    notes: list[str],
+) -> Result:
+    """The build step's answer from what the ledger says each task came to."""
     recs = tasks.records()
     outcomes = {t: outcome(recs, ms, t) or "open" for t in plan_tasks}
     kept = [t for t, o in outcomes.items() if o in KEPT]
@@ -179,6 +195,92 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
         output={"status": status, "tasks": outcomes, "rounds": rounds, "owner": owner},
         log="\n".join([*head, f"{status}: {outcomes}", *notes]),
     )
+
+
+def build_session(call: StepCall, env: NativeEnv, tasks: TasksPort, m: dict[str, Any]) -> Result:
+    """The light path: one builder visit builds every task of the change in plan order in one
+    worktree, committing once per task. Code then checks each task's own commits against its own
+    files (`finish_session`). A refusal goes back to the same builder in the same worktree."""
+    ms, plan_tasks = m["id"], {t["id"]: t for t in m.get("tasks", [])}
+    notes: list[str] = []
+    owner: dict[str, str] = {}
+    if not (target := tasks.target()).ok:
+        notes.append(f"target: {target.text}")
+    refused, rounds = "", 0
+    for rounds in range(1, TASK_TRIES + 1):  # noqa: B007
+        todo = tasks.session_tasks()
+        if not todo:
+            break
+        word, text = _session_visit(call, env, tasks, m, [plan_tasks[t] for t in todo], refused)
+        notes.append(f"round {rounds}: {word}: {text}")
+        if word == "unavailable":
+            return Result(unavailable=text, log="\n".join(notes))
+        if word == "accepted":
+            break
+        refused = text
+        if word == "owner":  # the owner's call: another builder visit changes nothing
+            fails = [ln for ln in text.splitlines() if " FAIL " in ln]
+            owner.update({t: fails[-1] if fails else text.splitlines()[0] for t in todo[:1]})
+            break
+    return settled(tasks, ms, plan_tasks, rounds, owner, notes)
+
+
+def _session_visit(
+    call: StepCall,
+    env: NativeEnv,
+    tasks: TasksPort,
+    m: dict[str, Any],
+    todo: list[dict[str, Any]],
+    refused: str,
+) -> tuple[str, str]:
+    """One builder visit over every task still owed: (accepted | owner | failed | start-failed |
+    unavailable, what finish said)."""
+    started = tasks.start(SESSION)
+    if not started.ok or started.path is None:
+        return "start-failed", started.text[-400:]
+    wt = started.path
+    brief: dict[str, Any] = {"milestone": m, "tasks": todo, "worktree": str(wt),
+                             "port": free_port(),
+                             "namesRequirement": names_requirement(env.ctx.repo),
+                             "checks": _checks(env)}  # fmt: skip
+    if started.reqs:
+        brief["requirements"] = started.reqs
+    if call.inputs.get("divergence"):
+        brief["divergence"] = call.inputs["divergence"]
+    if refused:
+        brief["refused"] = refused
+    said = _builder_visit(call, env, m, wt, "build-tasks/prompt.md", brief)
+    if said.unavailable:
+        return "unavailable", said.unavailable
+    sha = task_head(env, wt)
+    fin = tasks.finish_session([t["id"] for t in todo])
+    word = "accepted" if fin.ok else "owner" if fin.kind == "owner" else "failed"
+    text = fin.text[-1500:]
+    if fin.ok:
+        text += record_evidence(tasks, said.output, m["id"], SESSION, sha)
+    return word, text
+
+
+def _builder_visit(
+    call: StepCall,
+    env: NativeEnv,
+    m: dict[str, Any],
+    wt: Path,
+    prompt: str,
+    brief: dict[str, Any],
+    session: str | None = None,
+) -> Result:
+    """One builder visit in `wt`. When the plan or repo config names a start command and a health
+    URL, code starts the app in the worktree first and hands the builder `app` (or `appError`) to
+    prove its change against; the app is stopped when the visit ends, whatever the builder did."""
+    ins = {"change": call.inputs.get("change") or env.plan.get("change"), "milestone": m,
+           "start": env.plan.get("start"), "health": env.plan.get("health")}  # fmt: skip
+    brief = {**brief, **app.begin(ins, wt)}
+    try:
+        ask = _agent_call(call, prompt, brief, "builder", wt)
+        return env.agent.run(replace(ask, session=session) if session else ask)
+    finally:
+        app.end(ins, wt)
 
 
 OUTSIDE = re.compile(r"INTEGRITY FAIL outside [^:\n]+: (.+)")
@@ -219,7 +321,7 @@ def _task_visit(
     if refused:
         brief["refused"] = refused
     brief["rules"] = task.get("rules", [])  # `{source, rule}` entries, or "none: <reason>"
-    said = env.agent.run(_agent_call(call, "build-tasks/prompt.md", brief, "builder", wt))
+    said = _builder_visit(call, env, m, wt, "build-tasks/prompt.md", brief)
     if said.unavailable:  # no finish: the task stays open for the resumed run
         return "unavailable", said.unavailable
     sha = task_head(env, wt)
@@ -282,7 +384,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
              "checks": _checks(env)}  # fmt: skip
     if started.reqs:
         brief["requirements"] = started.reqs
-    said = env.agent.run(_agent_call(call, "builder-fix/prompt.md", brief, "builder", wt))
+    said = _builder_visit(call, env, m, wt, "builder-fix/prompt.md", brief)
     if said.unavailable:
         return stopped(said)
     sha = task_head(env, wt)
@@ -290,8 +392,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     if fin.kind == "refused" and not fin.spent:  # a fix is never re-dispatched: one more pass
         first = outside_files(fin.text)
         again = {**brief, "refused": fin.text}
-        ask = _agent_call(call, "builder-fix/prompt.md", again, "builder", wt)
-        said = env.agent.run(replace(ask, session=said.session))
+        said = _builder_visit(call, env, m, wt, "builder-fix/prompt.md", again, said.session)
         if said.unavailable:
             return stopped(said)
         sha = task_head(env, wt)
@@ -620,6 +721,20 @@ def deps_of(milestones: list[dict[str, Any]], ordered: bool = False) -> dict[str
     return deps
 
 
+def light_milestones(
+    milestones: list[dict[str, Any]], protected: Any, env: NativeEnv
+) -> list[dict[str, Any]]:
+    """The light path: a change whose plan is not high tier (no sensitive, migration, manifest, CI
+    or protected path, no `risky` or `guards` flag) runs as ONE milestone, built in one session on
+    one branch, then the release. A high one keeps its milestones. A plan with an untasked tail
+    keeps them too: the run parks on it as before."""
+    if not milestones or undetailed_ids(milestones):
+        return milestones
+    if risk.plan_tier(milestones, protected or [], load_risk(env.ctx.repo)) == "high":
+        return milestones
+    return [risk.collapse(milestones)]
+
+
 def ensure_worktree(env: NativeEnv, slug: str, name: str, ref: str) -> Path:
     path = env.ctx.repo / ".worktrees" / f"{slug}-{name}"
     if not path.exists():
@@ -721,6 +836,7 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
     held = plan.get("protected") or []
     found = call.inputs.get("rules")
     plan["milestones"] = rules.merge(list(plan.get("milestones") or []), found, held)
+    plan["milestones"] = light_milestones(plan["milestones"], held, env)
     plan["off"] = sorted(env.ctx.off)  # the release PR names the stations switched off
     plan["ruleConflicts"] = rules.annotate(
         list(env.plan.get("milestones") or []), (found or {}).get("conflicts"), held

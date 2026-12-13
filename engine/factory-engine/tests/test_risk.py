@@ -37,13 +37,13 @@ def test_a_small_plain_diff_is_low() -> None:
 
 
 @pytest.mark.parametrize(
-    ("lines", "want"), [(99, "low"), (100, "normal"), (499, "normal"), (500, "high")]
-)
+    ("lines", "want"), [(99, "low"), (100, "normal"), (499, "normal"), (500, "normal")]
+)  # size raises a tier to normal at most
 def test_the_diff_size_sets_the_tier(lines: int, want: str) -> None:
     assert tier(lines=lines, files=1) == want
 
 
-@pytest.mark.parametrize(("files", "want"), [(5, "low"), (6, "normal"), (20, "high")])
+@pytest.mark.parametrize(("files", "want"), [(5, "low"), (6, "normal"), (20, "normal")])
 def test_the_file_count_sets_the_tier(files: int, want: str) -> None:
     assert tier(lines=1, files=files) == want
 
@@ -90,7 +90,7 @@ def test_finding_history_on_the_touched_paths_raises_it() -> None:
     assert risk.history_count(recs, ["src/a.ts"]) == 2
     assert risk.history_count(recs, ["src/q.ts"]) == 0
     assert tier(history=1, lines=1, files=1) == "normal"
-    assert tier(history=3, lines=1, files=1) == "high"
+    assert tier(history=3, lines=1, files=1) == "normal"  # history never makes it high
 
 
 def test_a_diff_that_cannot_be_measured_is_high() -> None:
@@ -120,21 +120,21 @@ def test_the_default_stations_per_tier() -> None:
     low, normal, high = (risk.stations_run(t, RULES) for t in ("low", "normal", "high"))
     # the light path: security (for risky milestones only) and the final verify are all that stay
     assert low == {"security": False, "standards": False, "architecture-check": True,
-                   "harden": False, "score": False, "verify": False}  # fmt: skip
+                   "harden": False, "score": False, "verify": False, "ux": False}  # fmt: skip
     # normal: light path, no prose standards review. Security stays with the flow's risky predicate
     assert normal == {"security": False, "standards": False, "architecture-check": True,
-                      "harden": True, "score": True, "verify": False}  # fmt: skip
+                      "harden": False, "score": True, "verify": False, "ux": False}  # fmt: skip
     # lean cadence: no tier gets the milestone's own agent verifier (the release verifies once)
     assert high == {"security": True, "standards": True, "architecture-check": True,
-                    "harden": True, "score": True, "verify": False}  # fmt: skip
+                    "harden": True, "score": True, "verify": False, "ux": True}  # fmt: skip
 
 
 def test_decide_names_the_tier_and_why_each_skipped_station_skipped() -> None:
     out = risk.decide(risk.Signals(lines=3, files=1), RULES)
     assert out["tier"] == "low" and out["status"] == "tiered"
-    assert set(out["skips"]) == {"security", "standards", "harden", "score", "verify"}  # fmt: skip
+    assert set(out["skips"]) == {"security", "standards", "harden", "score", "verify", "ux"}
     assert all(v.startswith("tier low: ") for v in out["skips"].values())
-    assert set(risk.decide(risk.Signals(risky=True), RULES)["skips"]) == {"verify"}
+    assert set(risk.decide(risk.Signals(risky=True), RULES)["skips"]) == {"verify"}  # high: ux on
 
 
 # ---- overrides in factory.yaml ----
@@ -165,7 +165,7 @@ def test_a_repo_overrides_thresholds_paths_and_the_station_table(tmp_path: Path)
         "    normal: {architecture-check: off}\n",
     )
     rules = load_risk(tmp_path)
-    assert rules["lines"] == {"normal": 10, "high": 500}  # a partial override keeps the rest
+    assert rules["lines"] == {"normal": 10}  # no high bound: size never makes a change high
     assert tier_with(rules, risky=True) == "normal"
     assert tier_with(rules, paths=("billing/x.rb",), lines=1, files=1) == "high"
     assert tier_with(rules, paths=(".github/a.yml",), lines=1, files=1) == "high"  # protected too
@@ -319,9 +319,9 @@ def test_a_skipped_station_records_the_reason_the_tier_gave() -> None:
     assert rec.data["risk"]["output"]["tier"] == "low"  # the run record holds the tier and why
 
 
-def test_the_release_final_verify_is_given_no_tier() -> None:
+def test_the_release_final_verify_is_given_the_tier_for_the_light_path() -> None:
     release = load_merged(SHIPPED / "flows" / "release.yaml")[0].by_id()
-    assert "tier" not in release["final-verify"].with_
+    assert release["final-verify"].with_["tier"] == "steps.risk.output.tier"
     milestone = load_merged(SHIPPED / "flows" / "milestone.yaml")[0].by_id()
     assert milestone["verify"].with_["tier"] == "steps.risk.output.tier"
 
@@ -403,7 +403,10 @@ def test_run_flow_collects_each_milestones_tier_and_hands_them_to_the_release(
         return RunRecord(run_id=key, flow=flow, status="done", data={"risk": {"output": out}})
 
     plan = {
-        "milestones": [{"id": "M1", "tasks": [{"id": "T1"}]}, {"id": "M2", "tasks": [{"id": "T2"}]}]
+        "milestones": [
+            {"id": "M1", "tasks": [{"id": "T1"}]},
+            {"id": "M2", "risky": True, "tasks": [{"id": "T2"}]},
+        ]  # high: kept apart
     }
     e = env(FakeAgent(), FakeTasks(), tmp_path, plan=plan, subflow=sub)
     res = native.run_flow(call("run_flow", flow="milestone"), e)

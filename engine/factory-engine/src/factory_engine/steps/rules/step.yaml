@@ -7,6 +7,8 @@ inputs:
   change: { required: true }
   tasks: { required: false }  # the code tasks without rules: what `prepare` computes
   standards: { required: false }  # the manifest `prepare` computes
+  conflicts: { required: false }  # GO: the conflicts the plan flow found (plan.ruleConflicts), carried on when the step skips
+  write: { required: false }  # the plan flow: write the assigned rules into plan.md and commit it
 outcomes: [ready, skipped, refused]  # refused: a bad quote or a task without rules after the retry
 maxIterations: 2  # a bad quote or a missing task is asked once more
 run: { prompt: prompt.md }

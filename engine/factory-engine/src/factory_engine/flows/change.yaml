@@ -11,7 +11,7 @@ steps:
   - id: rules
     uses: rules                # the plan assigns the rules a plan lacks, before any milestone; skipped when it has them all
     agent: rules-planner
-    with: { change: plan.change, milestones: plan.milestones }
+    with: { change: plan.change, milestones: plan.milestones, conflicts: plan.ruleConflicts }
     next: { ready: milestones, skipped: milestones, refused: park }
   - id: milestones
     uses: run-flow

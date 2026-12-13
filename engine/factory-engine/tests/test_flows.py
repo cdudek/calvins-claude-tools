@@ -49,6 +49,7 @@ def tiered(tier: str = "normal", **run: bool) -> dict[str, Any]:
         "architecture-check": True,
         "harden": True,
         "score": True,
+        "ux": True,
         **run,
     }
     return {"outcome": "tiered", "output": {"tier": tier, "why": [], "run": stations, "skips": {}}}

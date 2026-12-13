@@ -295,7 +295,7 @@ def test_run_flow_runs_independent_milestones_together_and_dependents_after(tmp_
     ms = [
         {"id": "M1", "tasks": [{"id": "T1"}]},
         {"id": "M2", "tasks": [{"id": "T2", "needs": ["T1"]}]},
-        {"id": "M3", "tasks": [{"id": "T3"}]},
+        {"id": "M3", "risky": True, "tasks": [{"id": "T3"}]},  # high: the milestones stay apart
     ]
     ran: list[str] = []
     both = threading.Barrier(2, timeout=5)  # M1 and M3 must be live at the same time
@@ -340,7 +340,7 @@ def test_the_assigned_rules_reach_the_milestone_and_release_runs_not_the_plans_o
     given = [{"source": "B.md", "rule": "assigned"}]
     ms = [
         {"id": "M1", "tasks": [{"id": "T1", "files": ["a.py"]}, {"id": "T2", "rules": own}]},
-        {"id": "M2", "tasks": [{"id": "T3", "files": ["b.py"]}]},
+        {"id": "M2", "risky": True, "tasks": [{"id": "T3", "files": ["b.py"]}]},  # high
     ]
     assigned = {"tasks": [{"task": "M1/T1", "rules": given}, {"task": "M1/T2", "rules": given},
                           {"task": "M2/T3", "rules": "none: generated"}]}  # fmt: skip
@@ -369,7 +369,7 @@ def test_a_parked_milestone_parks_only_itself_and_its_dependents(tmp_path: Path)
     ms = [
         {"id": "M1", "tasks": [{"id": "T1"}]},
         {"id": "M2", "tasks": [{"id": "T2", "needs": ["T1"]}]},
-        {"id": "M3", "tasks": [{"id": "T3"}]},
+        {"id": "M3", "risky": True, "tasks": [{"id": "T3"}]},  # high: the milestones stay apart
     ]
 
     def sub(flow: str, plan: dict[str, Any], key: str, wt: Path | None) -> RunRecord:

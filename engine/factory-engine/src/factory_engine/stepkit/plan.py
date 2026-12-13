@@ -8,7 +8,8 @@ scenarios must not reach the repo. Code does the rest here, in the eval:
 * questions left open end the step `questions`; nothing is written or committed
 * the documents are written to `changes/<slug>/` and committed on the plan branch, then the
   native plan checks run on that commit; a failure undoes the commit and the agent is asked again
-* every task carries `rules`, every requirement has a scenario, every scenario names a milestone
+* every requirement has a scenario, every scenario names a milestone; a task's `rules` are the
+  next step's (`rules`, in the plan flow), which writes them into the plan before the approval
 * only then are the scenarios written, to the holdout store outside the repo
 """
 
@@ -23,10 +24,9 @@ from typing import Any
 
 from factory_engine import holdouts
 from factory_engine.context import FACTORY_EMAIL, FACTORY_NAME
-from factory_engine.plancheck import NO_SETUP, Repo, check_plan, has_agent_files, read_plan_block
+from factory_engine.plancheck import NO_SETUP, Repo, check_plan, read_plan_block
 from factory_engine.stepkit import standards
 from factory_engine.stepkit.kit import Kit, inputs
-from factory_engine.stepkit.rules import tasks_of
 
 FILES = {"intent": "intent.md", "delta": "delta.md", "design": "design.md", "plan": "plan.md"}
 REQUIRED = ("intent", "delta", "plan")  # design.md is optional: a bug or small plan has none
@@ -113,14 +113,6 @@ def scenario_errs(scenarios: Any, block: dict[str, Any]) -> list[str]:
                    for r in sorted(reqs - covered)]  # fmt: skip
 
 
-def rules_errs(block: dict[str, Any], repo: Repo) -> list[str]:
-    """plancheck validates the rules a task carries; here every task must carry them."""
-    if not has_agent_files(repo):
-        return []
-    return [f'{at} has no rules: quote them from the repo docs, or "none: <reason>"'
-            for at, t in tasks_of(block["milestones"]) if "rules" not in t]  # fmt: skip
-
-
 def check(cwd: Path, slug: str, sha: str, out: dict[str, Any]) -> tuple[list[str], list[str]]:
     """(errors, notes) of the committed folder: plancheck first, then what only a plan from an
     issue needs."""
@@ -133,7 +125,7 @@ def check(cwd: Path, slug: str, sha: str, out: dict[str, Any]) -> tuple[list[str
         return errs, res.notes
     repo = Repo(cwd, sha)
     block = read_plan_block(repo.show(rel) or "")
-    errs = rules_errs(block, repo) + scenario_errs(out.get("scenarios"), block)
+    errs = scenario_errs(out.get("scenarios"), block)
     if "setup" not in block:
         errs.append(f"PLAN FAIL {NO_SETUP}")
     return errs, [n for n in res.notes if n != NO_SETUP]
@@ -184,6 +176,11 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         return _refused(errs)
     write_scenarios(cwd, slug, out["scenarios"])
     n = len(out["scenarios"])
-    return {"outcome": "ready", "log": "\n".join(
+    rel = f"changes/{slug}/plan.md"
+    block = read_plan_block(Repo(cwd, sha).show(rel) or "")
+    # what the `rules` step reads: the plan as committed (its tasks may lack `rules`)
+    carried = {**out, "change": {"slug": slug, "approved": sha, "planPath": rel},
+               "milestones": block["milestones"]}  # fmt: skip
+    return {"outcome": "ready", "output": carried, "log": "\n".join(
         [f"plan {slug} committed at {sha[:12]}, {n} scenario(s) in the holdout store", *notes]
     )}  # fmt: skip

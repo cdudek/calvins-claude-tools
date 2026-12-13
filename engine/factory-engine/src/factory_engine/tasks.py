@@ -34,6 +34,7 @@ from factory_engine.plancheck import read_plan_block
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
 
 MERGE_PREFIX = "factory-merge: "
+SESSION = "all"  # the light path's one builder session builds every task of the milestone here
 # Retries allowed after a failed pass, per kind; the first failure past the number is spent.
 RETRIES = {
     "builder": 3, "ux": 3, "gap": 5, "flaky": 1, "preflight": 1, "setup": 1,
@@ -84,6 +85,12 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
 def _out(cwd: Path, *args: str) -> str | None:
     p = _git(cwd, *args)
     return p.stdout.strip() if p.returncode == 0 else None
+
+
+def _changed(cwd: Path, a: str, b: str) -> list[str]:
+    """The paths that differ between `a` and `b` (three-dot: since their merge base)."""
+    names = _out(cwd, "diff", "--name-only", f"{a}...{b}") or ""
+    return [f for f in names.splitlines() if f]
 
 
 def items(recs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -246,6 +253,10 @@ class TasksPort(Protocol):
 
     def finish(self, task: str) -> Out: ...
 
+    def session_tasks(self) -> list[str]: ...
+
+    def finish_session(self, order: list[str]) -> Out: ...
+
     def attempt(self, kind: str, what: str = "", task: str | None = None) -> Out: ...
 
     def grant(self, kind: str, files: list[str], why: str, task: str | None = None) -> None: ...
@@ -325,7 +336,9 @@ class Tasks:
 
     def valid(self, task: str) -> bool:
         round_ = ROUND.fullmatch(task) or REPAIR.fullmatch(task)
-        return bool(self.task_plan(task) or (round_ and task.startswith(self.ms + "-")))
+        return bool(
+            task == SESSION or self.task_plan(task) or (round_ and task.startswith(self.ms + "-"))
+        )
 
     def tip_ref(self) -> str:
         """What milestones are cut from and merged into: the local integration ref when there is an
@@ -496,7 +509,11 @@ class Tasks:
     def req_marks(self, task: str) -> list[str]:
         """Per requirement the task covers (or a repair round repairs): the check that proves it
         (a test reading the config as text proves nothing), or `needs a test`."""
-        covers = (self.task_plan(task) or {}).get("covers") or self.under_repair(task)
+        covers = (
+            (self.task_plan(task) or {}).get("covers")
+            or self.under_repair(task)
+            or (self.m.get("covers") if task == SESSION else [])
+        )
         if not covers:
             return []
         proved = self.proved_by("HEAD")
@@ -531,7 +548,7 @@ class Tasks:
         head = _out(self.repo, "rev-parse", "--verify", f"refs/heads/{branch}") if branch else None
         if not head:
             return Out(False, f"cannot resolve the milestone branch {branch!r}")
-        if outcome(recs, self.ms, task) != "dropped" and self.task_merged(task):
+        if task != SESSION and outcome(recs, self.ms, task) != "dropped" and self.task_merged(task):
             return Out(True, f"{task} already merged into {branch}", "merged")
         reattach = False
         with self.lock:
@@ -750,11 +767,7 @@ class Tasks:
                     f"{task} uncommitted changes in an empty task: {', '.join(sorted(dirty)[:5])}",
                     "refused",
                 )
-            with self.lock:
-                st = self.state()
-                st["tasks"][task] = {"builder": None, "merged": None, "empty": True}
-                self.save(st)
-            self.add({"t": "nochange", "M": self.ms, "T": task})
+            self.record_empty(task)
             _git(self.repo, "worktree", "remove", "--force", "--", str(wt))
             return Out(True, f"{task} no changes (nothing to merge)", "nochange")
         changed = [
@@ -771,6 +784,19 @@ class Tasks:
             if not res.ok:
                 return self.refuse(task, res.text)
             cmds = hand_back_cmds(self.plan.get("tests") or {}, wt, changed)
+        if refused := self.hand_back(task, wt, cmds):
+            return refused
+        return self.merge(task, wt, st)
+
+    def record_empty(self, task: str) -> None:
+        with self.lock:
+            st = self.state()
+            st["tasks"][task] = {"builder": None, "merged": None, "empty": True}
+            self.save(st)
+        self.add({"t": "nochange", "M": self.ms, "T": task})
+
+    def hand_back(self, task: str, wt: Path, cmds: list[str]) -> Out | None:
+        """Run the hand-back commands in `wt`: a refusal for the builder, or None when all pass."""
         for cmd in cmds:
             try:
                 p = subprocess.run(
@@ -789,10 +815,14 @@ class Tasks:
                     "refused",
                 )
             return self.refuse(task, f"tests fail: {cmd}\n{text[-1500:]}")
-        return self.merge(task, wt, st)
+        return None
 
-    def merge(self, task: str, wt: Path, st: dict[str, Any]) -> Out:
-        built = _out(wt, "rev-parse", "HEAD") or ""
+    def merge(
+        self, task: str, wt: Path, st: dict[str, Any], built: str | None = None, keep: bool = False
+    ) -> Out:
+        """Merge `built` (default: the worktree head) as the task's own `factory-merge`; `keep`
+        leaves the worktree for the session's next task."""
+        built = built or _out(wt, "rev-parse", "HEAD") or ""
         with self.lock:
             m = _git(
                 self.repo, "-c", "user.name=factory", "-c", "user.email=factory@localhost",
@@ -829,7 +859,8 @@ class Tasks:
             }
         )
         gone = (
-            not self.tracked_dirty(wt, task)
+            not keep
+            and not self.tracked_dirty(wt, task)
             and _git(self.repo, "worktree", "remove", "--force", "--", str(wt)).returncode == 0
         )
         return Out(
@@ -838,6 +869,103 @@ class Tasks:
             + (" worktree removed" if gone else ""),
             "accepted",
         )
+
+    # -- the light path: one builder session for every task
+    def session_tasks(self) -> list[str]:
+        """The tasks the session still owes, in plan order: not settled, no open item on them.
+        `needs` hold nothing back: the session builds them in order."""
+        recs = self.records()
+        return [
+            t["id"]
+            for t in self.m.get("tasks", [])
+            if outcome(recs, self.ms, t["id"]) not in SETTLED and not self.holding(recs, t["id"])
+        ]
+
+    def session_tips(self, wt: Path, base: str, order: list[str]) -> dict[str, str]:
+        """task -> the last commit of the pass that belongs to it. A commit belongs to the task
+        named by its `Factory-Task: <id>` trailer (any commit convention allows a trailer), else
+        by a subject that starts with the id, else to the task before it."""
+        log = _out(wt, "log", "--reverse", "--no-merges", "--format=%H%x1f%B%x1e", f"{base}..HEAD")
+        tips: dict[str, str] = {}
+        cur = order[0]
+        for row in (log or "").split("\x1e"):
+            sha, _, message = row.strip().partition("\x1f")
+            if not sha:
+                continue
+            trailer = re.search(r"^Factory-Task:\s*(\S+)\s*$", message, re.M)
+            word = re.match(r"[\w.\-]+", message)
+            named = trailer.group(1) if trailer else word.group(0) if word else ""
+            cur = named if named in order else cur
+            tips[cur] = sha
+        return tips
+
+    def finish_session(self, order: list[str]) -> Out:
+        """Finish one builder pass over `order` in the session worktree: each task's commits are
+        checked for integrity against that task's own files (the checkout is moved to each task's
+        last commit in turn), the hand-back tests run once on the whole pass, and every task then
+        merges into the milestone branch as its own `factory-merge`, so `drop` still reverts one.
+        All or nothing: a refusal merges nothing and the builder continues in the same worktree."""
+        st, branch, wt = self.state(), self.branch, self.worktree(SESSION)
+        if not self.target_ok(st.get("target")):
+            return Out(False, "no valid target SHA recorded: run target first", "refused")
+        if not branch or not wt.exists():
+            return Out(False, f"no worktree {wt}: start the session first", "refused")
+        if dirty := self.tracked_dirty(wt, SESSION):
+            return self.refuse(order[0], f"uncommitted changes: {', '.join(dirty[:5])}")
+        base = _out(wt, "merge-base", "HEAD", branch) or ""
+        tips = self.session_tips(wt, base, order)
+        built = [t for t in order if t in tips]
+        shas = [tips[t] for t in built]
+        listed = (_out(wt, "rev-list", "--reverse", f"{base}..HEAD") or "").split()
+        at = [listed.index(sha) for sha in shas]
+        if at != sorted(at):
+            return self.refuse(
+                built[0],
+                "commits are out of plan order: one task at a time, in the listed order, each "
+                "with a `Factory-Task: <task id>` trailer naming its task",
+            )
+        out = self.session_integrity(wt, st, base, built, tips)
+        if out is not None:
+            if not out.ok and len(order) > len(built):  # a task with no commit: say why it may be
+                lost = ", ".join(t for t in order if t not in built)
+                out.text += (
+                    f"\nattribution: no commit is attributed to {lost}. Each commit needs a "
+                    "`Factory-Task: <task id>` trailer naming its task."
+                )
+            return out
+        cmds = hand_back_cmds(self.plan.get("tests") or {}, wt, _changed(wt, base, "HEAD"))
+        if built and (why := self.hand_back(built[-1], wt, cmds)):
+            return why
+        for t in order:
+            if t not in tips:
+                self.record_empty(t)
+        for t in built:
+            _git(self.repo, "branch", "-f", "--", self.name(t), tips[t])
+            if not (merged := self.merge(t, wt, st, tips[t], keep=True)).ok:
+                return merged
+        if not self.tracked_dirty(wt, SESSION):
+            _git(self.repo, "worktree", "remove", "--force", "--", str(wt))
+        done = ", ".join(built) or "no task"
+        return Out(True, f"{done} INTEGRITY OK", "accepted" if built else "nochange")
+
+    def session_integrity(
+        self, wt: Path, st: dict[str, Any], base: str, built: list[str], tips: dict[str, str]
+    ) -> Out | None:
+        """Integrity of each task's own commits (`prev..tip`) against its own files, with the
+        worktree moved to that tip; the worktree is put back on the session branch after."""
+        prev = base
+        try:
+            for t in built:
+                _git(wt, "checkout", "-q", "--detach", tips[t])
+                res = integrity.check(wt, prev, self.scope(t, st, _changed(wt, prev, tips[t])))
+                if res.owner:
+                    return Out(False, f"{t} integrity: owner decision needed\n{res.text}", "owner")
+                if not res.ok:
+                    return self.refuse(t, res.text)
+                prev = tips[t]
+        finally:
+            _git(wt, "checkout", "-q", self.name(SESSION))
+        return None
 
     # -- drop
     def drop(self, task: str) -> Out:

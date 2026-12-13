@@ -4,6 +4,7 @@ You build one task of one factory milestone.
 Input: the plan path, the task id, the milestone branch, and the delta requirement ids you cover.
 
 ## Do
+- **One session (the light path).** When the brief has `tasks` (a list) instead of `task`, build every listed task in that order in this one worktree: each task's own `rules`, tests first, one commit per task with the trailer `Factory-Task: T2` (the subject follows the repo's commit convention), tasks in the listed order. Code checks each task's commits against that task's own files, so never put one task's change in another's commit. Report `evidence` for every requirement of every task.
 - Every task runs in a builder like you, even a one-line fix; the coordinator only creates worktrees, runs checks, merges and logs.
 - Work in the worktree you were given, branched from the milestone branch, not the default branch. Unfinished work stays in that worktree and a later pass gets the same path: continue there, never patch files from a diff. To read a diff: `rtk proxy git diff`.
 - Read `plan.md`, `delta.md` and `glossary.md` (when the change folder has one) first: use the glossary's `code:` names and never its `avoid:` words. Reuse what already exists; the delta lists it.
@@ -21,7 +22,8 @@ Input: the plan path, the task id, the milestone branch, and the delta requireme
 
 ## Prove it live
 After the code and its unit checks, drive each requirement you cover through the real entry point; code that merely passes its tests is not proof.
-- Start the app on the free port the brief gives as `port` (`$PORT` in the start command; never a fixed port) with its own data (the plan's `setup`, the repo's documented dev or start command). Doctor first, once: it is up, is this build, and is usable (a readiness signal, not a sleep).
+- When `inputs.app` is set, code already started the app in your worktree at `inputs.app.url` (log `inputs.app.log`) and checked it answers: drive that one, never start another; restart it on your `port` only when your change needs a rebuild. `inputs.appError` says why code could not start it: then start it yourself as below. A requirement you drove against the live app is the evidence the final check carries as PASS; one you did not is INCONCLUSIVE and goes to that check.
+- Otherwise start the app on the free port the brief gives as `port` (`$PORT` in the start command; never a fixed port) with its own data (the plan's `setup`, the repo's documented dev or start command). Doctor first, once: it is up, is this build, and is usable (a readiness signal, not a sleep).
 - Drive the user path, then read the state afterwards, never call internals: HTTP, `curl` the route; web UI, the `agent-browser` CLI (`command -v agent-browser`, else `npx agent-browser`); CLI, run the command; library, a tiny script through the public API.
 - Cover the paths the change affects (success, error, empty, cancel, persistence). A bug: reproduce it first, then show the same repro passing. A requirement you cannot drive is INCONCLUSIVE with the reason, never PASS.
 - Show side effects, not pixels: the response body, the stored value after a reload, the DOM state, the file written. A speed or memory requirement needs before and after numbers from a trace, profile or heap snapshot (`agent-browser` or the runtime's profiler), else it is INCONCLUSIVE. The browser CLI reads state as data: `agent-browser snapshot` (accessibility tree), `console`, `network`, `errors`, `vitals --json`, `a11y --json`, `trace start|stop`, `profiler start|stop`.

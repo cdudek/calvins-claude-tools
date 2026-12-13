@@ -84,6 +84,6 @@ def test_the_pr_body_lists_advice_and_the_stations_the_tier_skipped() -> None:
     assert release["tier"] == "normal"
     body = publish.pr_body("x", None, release=release, advised=lines)
     assert "## Advice (not blocking)\n- a.py:3 xss\n- b.py style" in body
-    assert "Not run on the normal tier: standards" in body
+    assert "Not run on the normal tier: harden, standards, ux" in body
     quiet = publish.pr_body("x", None, release={"tier": "high", "run": {"standards": True}})
     assert "Advice" not in quiet and "Not run" not in quiet

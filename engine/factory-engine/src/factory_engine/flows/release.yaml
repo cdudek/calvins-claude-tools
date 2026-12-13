@@ -15,8 +15,12 @@
 # (`previous`). Reviews
 # advise: security and standards findings block only with a reproCommand that fails when code re-runs it (or a broken repo rule), the rest are open items; the
 # verifier blocks only on a failing run. Only a requirement that still fails (bug, gap) gets a
-# second round; what is left is an open item, or a park. The normal tier runs no standards; the low tier runs none of standards,
-# architecture-check, harden or score (config.DEFAULT_RISK). Then score, delta,
+# second round; what is left is an open item, or a park. The light path (any tier below high):
+# the normal tier runs no standards and no harden, the low tier none of standards, harden or score
+# (config.DEFAULT_RISK); ARCHITECTURE.md is checked on every tier, beside the final check. There
+# final-verify is the one final check: only the holdouts and the requirements whose builder
+# evidence is not PASS (the rest is carried as PASS, label `builder`). A high tier (a path
+# category or a plan flag, never a size) keeps every review and re-verifies everything. Then score, delta,
 # then ship: merge the moved base in (a merge is a new candidate, verified again), then the PR.
 # Security runs here only, once for every milestone the release ships (`plan.risky`).
 # `plan.milestone` is the last milestone: its id keys the receipts. Every builder-fix gets
@@ -87,6 +91,7 @@ steps:
       milestone: plan.milestone
       milestones: plan.milestones
       scope: final
+      tier: steps.risk.output.tier   # not high: the light path, only holdouts and non-PASS requirements
       setup: plan.setup
       start: plan.start
       health: plan.health

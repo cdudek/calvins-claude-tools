@@ -46,7 +46,8 @@ The base branch was merged into the branch and stopped on conflicts, or a merge 
 
 ## Prove it live
 After the code and its unit checks, drive each requirement you cover through the real entry point; code that merely passes its tests is not proof.
-- Start the app on the free port the brief gives as `port` (`$PORT` in the start command; never a fixed port) with its own data (the plan's `setup`, the repo's documented dev or start command). Doctor first, once: it is up, is this build, and is usable (a readiness signal, not a sleep).
+- When `inputs.app` is set, code already started the app in your worktree at `inputs.app.url` (log `inputs.app.log`) and checked it answers: drive that one, never start another; restart it on your `port` only when your change needs a rebuild. `inputs.appError` says why code could not start it: then start it yourself as below. A requirement you drove against the live app is the evidence the final check carries as PASS; one you did not is INCONCLUSIVE and goes to that check.
+- Otherwise start the app on the free port the brief gives as `port` (`$PORT` in the start command; never a fixed port) with its own data (the plan's `setup`, the repo's documented dev or start command). Doctor first, once: it is up, is this build, and is usable (a readiness signal, not a sleep).
 - Drive the user path, then read the state afterwards, never call internals: HTTP, `curl` the route; web UI, the `agent-browser` CLI (`command -v agent-browser`, else `npx agent-browser`); CLI, run the command; library, a tiny script through the public API.
 - Cover the paths the change affects (success, error, empty, cancel, persistence). For a failure, show the same repro that failed now passing. A requirement you cannot drive is INCONCLUSIVE with the reason, never PASS.
 - Stop only what you started. Report one `evidence` entry per requirement (see the typed answer); nothing runnable means `evidence: []`.

@@ -231,23 +231,14 @@ def test_a_plan_that_keeps_failing_leaves_nothing_behind(
     assert not store(repo, home).exists()
 
 
-def test_every_requirement_needs_a_scenario_and_every_task_rules(
-    repo: Path, home: Path, issue: str, defs
-) -> None:  # type: ignore[no-untyped-def]
+def test_every_requirement_needs_a_scenario(repo: Path, home: Path, issue: str, defs) -> None:  # type: ignore[no-untyped-def]
+    # a task without `rules` is no refusal here any more: the plan flow's `rules` step assigns them
     none_for_req = good(scenarios=[{"milestone": "M1", "covers": ["req-7"], "text": "x"}])
     agent = FakeAgent(none_for_req, good())
     code, _ = plan(repo, issue, defs, agent)
     assert code == 0
     feedback = agent.calls[1].feedback or ""
     assert "req-7, which is no requirement" in feedback and "req-1 has no scenario" in feedback
-
-    norules = with_plan(good(), lambda b: b["milestones"][0]["tasks"][0].pop("rules"))
-    git(repo, "worktree", "remove", "--force", str(repo / ".factory" / "plans" / SLUG))
-    git(repo, "branch", "-D", f"plan/{SLUG}")
-    shutil.rmtree(store(repo, home))
-    agent = FakeAgent(norules, good())
-    assert plan(repo, issue, defs, agent)[0] == 0
-    assert "M1/T1 has no rules" in (agent.calls[1].feedback or "")
 
 
 def test_a_plan_without_setup_is_refused_and_one_with_it_is_accepted(

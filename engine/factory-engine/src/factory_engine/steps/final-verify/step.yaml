@@ -4,6 +4,7 @@ inputs:
   milestones: { required: true }
   change: { required: true }
   scope: { required: false }
+  tier: { required: false }  # the release candidate's tier: anything but high is the light path
   commands: { required: false }
   start: { required: false }  # the plan's start command and health URL: code launches the app
   health: { required: false }

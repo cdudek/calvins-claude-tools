@@ -6,9 +6,9 @@ URL answers below 500 (doctor: the process is alive and the app is usable, not a
 kills the group `launch` made and nothing else. The start command and health URL come from the
 plan or `.factory/factory.yaml`; `none: <reason>` means the repo has no app (a CLI, a library).
 
-A verifier visit gets its app from `begin` (inputs `app` or `appError`) and the executor calls
-`end` when the visit is over, whatever the agent did: the pid lives in a file under the change's
-evidence folder, so the stop works from another process.
+A verifier or builder visit gets its app from `begin` (inputs `app` or `appError`) and `end` runs
+when the visit is over, whatever the agent did (the executor for a step, `native` for a builder):
+the pid lives in a file under the change's evidence folder, so the stop works from another process.
 """
 
 from __future__ import annotations
@@ -149,19 +149,19 @@ def end(ins: dict[str, Any], cwd: Path) -> None:
         stop(pid)
 
 
-def begin(ins: dict[str, Any], kit: Kit) -> dict[str, Any]:
-    """The inputs a checker gets: `app` (url, port, log) when code started and checked the app in
-    the candidate checkout, `appError` (one line) when it could not, nothing when the repo has no
+def begin(ins: dict[str, Any], cwd: Path) -> dict[str, Any]:
+    """The inputs an agent gets: `app` (url, port, log) when code started and checked the app in
+    its checkout `cwd`, `appError` (one line) when it could not, nothing when the repo has no
     app. Never blocks the step: the agent runs either way."""
-    end(ins, kit.cwd)  # a visit that died before its end left its app behind
-    start, health = named(str(ins.get("start") or ""), str(ins.get("health") or ""), kit.cwd)
+    end(ins, cwd)  # a visit that died before its end left its app behind
+    start, health = named(str(ins.get("start") or ""), str(ins.get("health") or ""), cwd)
     if not start:
         return {}
     if not health:
         return {"appError": f"start: `{start}` has no health URL to wait for"}
-    rel, file = _state(ins, kit.cwd)
-    write_evidence(kit.cwd, f"{rel}/app.json", "{}")  # also keeps the folder out of git
-    got = launch(kit.cwd, start, health, HEALTH_TIMEOUT, file.with_name("app.log"))
+    rel, file = _state(ins, cwd)
+    write_evidence(cwd, f"{rel}/app.json", "{}")  # also keeps the folder out of git
+    got = launch(cwd, start, health, HEALTH_TIMEOUT, file.with_name("app.log"))
     if isinstance(got, str):
         return {"appError": got}
     file.write_text(json.dumps({"pid": got.pid, "port": got.port, "url": got.url}))
@@ -188,7 +188,7 @@ def ux_split(previous: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]
 def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """The prepare phase of a checker that has no request to build (ux-verifier)."""
     ins = inputs(doc)
-    got = begin(ins, kit)
+    got = begin(ins, kit.cwd)
     if recheck := ux_split(ins.get("previous"))[0]:  # a later visit: only the failures again
         got["recheck"] = [
             {k: c[k] for k in ("check", "verdict", "evidence", "file", "screen") if k in c}

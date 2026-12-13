@@ -55,7 +55,7 @@ def test_every_code_task_having_rules_skips_the_agent(tmp_path: Path) -> None:
     sha = repo(tmp_path)
     res = rules.prepare(doc(sha, ms(T2, DOCS)), kit(tmp_path))
     assert res["skip"] is True and res["outcome"] == "skipped"
-    assert res["output"] == {"tasks": [], "skipped": True}
+    assert res["output"] == {"tasks": [], "skipped": True, "conflicts": []}  # carried to GO
     assert rules.evaluate(doc(sha, ms(T2), res["output"]), kit(tmp_path))["outcome"] == "skipped"
 
 

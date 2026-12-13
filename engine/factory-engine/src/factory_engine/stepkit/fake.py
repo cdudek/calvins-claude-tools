@@ -85,6 +85,8 @@ class FakeTasks:
             return Out(True, f"{args[0]}", "started", self.root / f"wt-{args[0]}")
         if cmd == "finish":
             return Out(True, f"{args[0]} INTEGRITY OK", "accepted")
+        if cmd == "finish_session":
+            return Out(True, "session INTEGRITY OK", "accepted")
         if cmd == "attempt":
             return Out(True, f"{args[0]} failure 1", n=1)
         return Out(True, cmd)
@@ -108,6 +110,12 @@ class FakeTasks:
 
     def finish(self, task: str) -> Out:
         return self._reply("finish", task)
+
+    def session_tasks(self) -> list[str]:
+        return [t for t in self._reply("session_tasks").text.split() if t]
+
+    def finish_session(self, order: list[str]) -> Out:
+        return self._reply("finish_session", order)
 
     def attempt(self, kind: str, what: str = "", task: str | None = None) -> Out:
         return self._reply("attempt", kind, what, task)

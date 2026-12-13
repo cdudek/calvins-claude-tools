@@ -2,6 +2,8 @@
 
 The tier is the highest tier any rule gives: the plan's flags, the size of the diff against the
 milestone base, the touched paths by category, and the findings the ledger holds on those paths.
+Size and history raise a tier to `normal` at most: `high` is a kind of change (a path category or
+a plan flag), never a number of lines.
 The `stations` table of the rules then says which stations run at that tier. No model decides any
 of it, and nothing here names a stack: file names and path patterns are config.
 """
@@ -62,8 +64,6 @@ def categories(path: str, rules: dict[str, Any], protected: Iterable[str] = ()) 
 
 
 def _step(value: int, bounds: dict[str, int]) -> str:
-    if value >= bounds["high"]:
-        return "high"
     return "normal" if value >= bounds["normal"] else "low"
 
 
@@ -129,4 +129,37 @@ def decide(sig: Signals, rules: dict[str, Any]) -> dict[str, Any]:
     return {
         "status": "tiered", "tier": tier, "why": why, "lines": sig.lines, "files": sig.files,
         "run": run, "skips": {s: note for s, on in run.items() if not on},
+    }  # fmt: skip
+
+
+def plan_tier(
+    milestones: list[dict[str, Any]], protected: Iterable[str], rules: dict[str, Any]
+) -> str:
+    """The tier a plan implies before anything is built: its flags and the paths its tasks own.
+    `high` runs the full multi-milestone path with every review; anything else the light one."""
+    paths = tuple(
+        f for m in milestones for t in m.get("tasks") or [] for f in t.get("files") or []
+        if isinstance(f, str)
+    )  # fmt: skip
+    sig = Signals(
+        risky=any(m.get("risky") for m in milestones),
+        guards=any(m.get("guards") for m in milestones),
+        paths=paths,
+        protected=tuple(protected),
+    )
+    return classify(sig, rules)[0]
+
+
+def collapse(milestones: list[dict[str, Any]]) -> dict[str, Any]:
+    """The light path's one milestone: every task in plan order, the union of what they cover. It
+    keeps the last milestone's id (the release keys its receipts on the last one) and builds in
+    one session (`session`), so there is one branch, one gate and one builder visit."""
+    last = milestones[-1]
+    covers = list(dict.fromkeys(r for m in milestones for r in m.get("covers") or []))
+    touch = list(dict.fromkeys(g for m in milestones for g in m.get("mayTouch") or []))
+    return {
+        **last,
+        "tasks": [t for m in milestones for t in m.get("tasks") or []],
+        "covers": covers, "mayTouch": touch, "needs": [], "session": True,
+        "ui": any(m.get("ui") for m in milestones),
     }  # fmt: skip

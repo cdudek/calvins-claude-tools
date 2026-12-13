@@ -121,7 +121,8 @@ def carried_row(c: dict[str, Any], req: dict[str, Any], cand: str) -> dict[str, 
     return {
         "id": req["id"], "result": "PASS", "inputHash": req["inputHash"], "candidate": cand,
         "expected": "passed on the previous candidate", "observed": c["observed"],
-        "command": "carried from the previous final verify", "label": "carried",
+        "command": c.get("command", "carried from the previous final verify"),
+        "label": c.get("label", "carried"),
     }  # fmt: skip
 
 
@@ -150,6 +151,43 @@ def builder_evidence(doc: dict[str, Any], kit: Kit) -> list[dict[str, Any]]:
             latest[str(r["req"])] = r
     keys = ("req", "command", "observed", "result", "sha", "M", "T")
     return [{k: r.get(k) for k in keys} for r in latest.values()]
+
+
+def light(ins: dict[str, Any]) -> bool:
+    """The final verify of a change that is not high tier: the one final check of the light path."""
+    return ins.get("scope") == "final" and ins.get("tier") not in (None, "high")
+
+
+def light_carry(
+    carry: dict[str, Any], exp: dict[str, Any], evidence: list[dict[str, Any]], previous: Any = None
+) -> dict[str, Any]:
+    """The light path's scope: the holdout scenarios, and the requirements whose builder evidence
+    is not PASS. A requirement the builder proved live (latest evidence PASS) is carried into the
+    report as PASS with the builder's command and observed output, label `builder`, unless the
+    last final report had it FAIL or UNVERIFIED: a fix round's builder does not clear a verifier's
+    FAIL, the final check looks again. `carry` is
+    what `carry_over` found (a previous final report); `scenariosOwed` says that no previous
+    report carries the holdout scenarios, so the agent still owes them."""
+    have = {c["id"] for c in carry.get("carried", [])}
+    failed = {r.get("id") for r in report.normalized((previous or {}).get("requirements"))
+              if r.get("result") != "PASS"}  # fmt: skip
+    live = {e["req"]: e for e in evidence if e.get("result") == "PASS" and e["req"] not in failed}
+    carried = [
+        *carry.get("carried", []),
+        *(
+            {"id": r["id"], "revision": e.get("sha"), "observed": e["observed"],
+             "command": e["command"], "label": "builder"}
+            for r in exp["requirements"]
+            if r["id"] not in have and (e := live.get(r["id"]))
+        ),
+    ]  # fmt: skip
+    done = {c["id"] for c in carried}
+    holdouts = exp.get("holdoutDigest") not in (None, report.NO_DIGEST)
+    return {
+        "carriedScenarios": [], "recheckScenarios": [], **carry, "carried": carried,
+        "recheck": [r["id"] for r in exp["requirements"] if r["id"] not in done],
+        "scenariosOwed": holdouts and not carry, "light": True,
+    }  # fmt: skip
 
 
 def foreign_checkout(kit: Kit, slug: str) -> str:
@@ -195,12 +233,20 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         proves = frozenset(
             str(r) for c in checks.configured(kit.cwd) for r in c.get("proves") or []
         )
-        exp.update(carry_over(inputs(doc).get("previous"), exp, proves))
-    if exp.get("carried") and not exp["recheck"] and not exp["recheckScenarios"]:
+        carry = carry_over(inputs(doc).get("previous"), exp, proves)
+        if light(inputs(doc)):
+            carry = light_carry(carry, exp, builder_evidence(doc, kit), inputs(doc).get("previous"))
+        exp.update(carry)
+    if (
+        exp.get("carried")
+        and not exp["recheck"]
+        and not exp["recheckScenarios"]
+        and not exp.get("scenariosOwed")
+    ):
         n = len(exp["carried"])  # nothing failed before: the checks in evaluate are the proof
-        why = f"carried {n} requirement(s) from the previous final verify, no agent"
+        why = f"carried {n} requirement(s) from the builders or the last final verify, no agent"
         return {"skip": True, "output": carried_report(exp), "log": f"{log}; {why}"}
-    running = app.begin(inputs(doc), kit)  # launched and doctor-checked in the candidate checkout
+    running = app.begin(inputs(doc), kit.cwd)  # started and doctor-checked in the candidate
     base = str((inputs(doc).get("change") or {}).get("approved") or "")
     log += f"; app: {running['appError']}" if "appError" in running else ""
     return {

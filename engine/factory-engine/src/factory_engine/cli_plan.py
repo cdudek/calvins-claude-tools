@@ -36,6 +36,7 @@ from factory_engine.ports import AgentPort
 from factory_engine.portset import PortSet
 from factory_engine.record import RunRecord
 from factory_engine.schema import SchemaError, StepDef
+from factory_engine.stepkit.rules import conflict_line
 from factory_engine.store import GitRefStore, MemoryStore
 from factory_engine.validator import validate_file
 
@@ -171,6 +172,9 @@ def summary(repo: Path, slug: str, sha: str, rec: RunRecord, path: Path) -> list
     ]
     if assumed := out.get("assumptions") or []:
         lines += ["assumptions the plan took:", *(f"- {a}" for a in assumed)]
+    if found := ((rec.data.get("rules") or {}).get("output") or {}).get("conflicts") or []:
+        lines += ["repo rules the plan contradicts (the release PR lists them):",
+                  *(f"- {conflict_line(c)}" for c in found)]  # fmt: skip
     lines += [
         *(f"note: {n}" for n in res.notes),
         "approve it by running:",
