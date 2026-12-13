@@ -73,10 +73,10 @@ Skills are named `<family>-<object>-<verb>` (see [`docs/adr/0001-skill-taxonomy.
 
 ## factory
 
-A lit software factory for one owner: spec-anchored specs and layered plans, builds run as a Claude Code `/goal`, independent verifiers, and platform-gated merges. Agents: `builder`, `verifier`, `ux-verifier`.
+A lit software factory for one owner: spec-anchored specs and layered plans, independent verifiers, and platform-gated merges. The `/factory:run` skill takes a change to an approved plan; the `factory` engine (`engine/factory-engine/`) runs it headless. Agent: `architect`.
 
 - `/factory:run <slug> <intent>`: starts a change. It grills the intent, writes the spec and plan, and waits for your approval.
-- `/factory:run <slug>`: resumes that change at its next milestone.
+- `/factory:run <slug>`: continues that change from where its run stands.
 
 ## Renamed in 0.7.0
 

@@ -2,9 +2,9 @@
 
 Copy this file to `changes/<slug>/design.md` and replace the example. A medium or large change (a plan without `kind`) writes it after the delta and before the tasks are cut; a bug or small feature skips it. It is software design, not UX: the screens live in the boards.
 
-Ground every line in the real code: read the repo first (an Explore agent), name paths that exist. A fresh `factory:architect` agent reviews the note before the plan is written (`SKILL.md`, station 2); the planner fixes what it finds in this file.
+Ground every line in the real code: read the repo first (an Explore agent), name paths that exist. Nobody reviews the note: the plan check reads its structure.
 
-## Format `check-plan.py` reads
+## Format the plan check reads
 - The eight `## ` sections below, each filled. A section that does not apply says `none` and why.
 - Under Modules and boundaries, one heading per module: `### mod-<id>: <title>` (`mod-` then lowercase words and digits). The module section holds a line `- paths:` with its path globs in backticks: `*` stays in one folder, `**` spans folders, a trailing `/` is the whole folder. A new file is in a module when a glob matches it.
 - A task in the plan names its modules in the json block: `"module": "mod-api"` or `"module": ["mod-api", "mod-db"]`. Every id must be defined here, and every file the task owns must match the paths of some module. A file no module covers: widen a module's paths or add a module.
@@ -54,4 +54,4 @@ Save button, `POST /api/saved-searches`, table row. Sidebar load, `GET /api/save
 - **Where the limit lives:** in the screen only. Rejected: the API must enforce it for every client.
 
 ## ADRs raised
-- none. (A choice that is expensive to reverse becomes an ADR file `docs/adr/NNNN-<slug>.md` with Context, Decision, Alternatives, Consequences and Status, listed under the plan's `adrs`: `../../plan/references/architecture.md`. A 1.x run keeps `specs/adr/`.)
+- none. (A choice that is expensive to reverse becomes an ADR file `docs/adr/NNNN-<slug>.md` in the blueprint decision-record shape, listed under the plan's `adrs`: `architecture.md`.)

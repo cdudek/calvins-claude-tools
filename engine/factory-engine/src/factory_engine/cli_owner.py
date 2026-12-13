@@ -21,7 +21,7 @@ from factory_engine.context import RunContext
 from factory_engine.events import EventLog
 from factory_engine.executor import Executor
 from factory_engine.holdouts import sweep
-from factory_engine.loader import SHIPPED, load_merged, resolve_flow_path
+from factory_engine.loader import SHIPPED, apply_off, load_merged, resolve_flow_path
 from factory_engine.ports import Ports
 from factory_engine.portset import PortSet, bind_token, dry_run
 from factory_engine.questions import (
@@ -126,7 +126,7 @@ def default_holdouts(repo: Path, rec: RunRecord, given: Path | None) -> Path | N
     ~/.factory/scenarios/<repo>/<slug>, when it exists."""
     if given is not None:
         return given
-    slug = str((rec.plan.get("legacy") or {}).get("slug") or "")
+    slug = str((rec.plan.get("change") or {}).get("slug") or "")
     store = Path.home() / ".factory" / "scenarios" / repo.name / slug
     return store if slug and store.is_dir() else None
 
@@ -159,7 +159,8 @@ def cmd_run_issue(
         return 1
     holdouts = default_holdouts(repo, rec, holdouts)
     store = GitRefStore(repo, run_id)
-    flow = load_merged(resolve_flow_path(rec.flow))[0]
+    off = frozenset(rec.off)
+    flow = apply_off(load_merged(resolve_flow_path(rec.flow))[0], defs, off)
     me = {"pid": os.getpid(), "host": socket.gethostname()}
 
     def start(r: RunRecord) -> None:
@@ -169,6 +170,7 @@ def cmd_run_issue(
             r.status, r.current = RUNNING, flow.entry
         r.lease = me
 
+    started = rec.status != READY  # a first start is no intervention; a restart is
     store.update(start)
     ctx = RunContext(
         repo=repo,
@@ -178,6 +180,7 @@ def cmd_run_issue(
         step_dirs=(repo / ".factory" / "steps", *steps, SHIPPED / "steps"),
         holdouts=holdouts,
         record_ref=f"refs/factory/{run_id}/run",
+        off=frozenset(rec.off),
     )
     after = owner_hook(repo, store, tracker, cfg) if tracker is not None else None
     ex = Executor(
@@ -193,6 +196,8 @@ def cmd_run_issue(
             tracker.set_state(issue, "running")
         except TrackerError as e:
             print(f"note: could not label the issue running ({e})", file=sys.stderr)
+    if started:
+        ex.events.mark("owner.resume", at=time.time(), step=rec.current, why="factory run again")
     try:
         rec = ex.run(resume=True)
     finally:
@@ -260,8 +265,9 @@ def cmd_resume(
         step_dirs=(repo / ".factory" / "steps", *steps, SHIPPED / "steps"),
         holdouts=holdouts,
         record_ref=f"refs/factory/{run_id}/run",
+        off=frozenset(rec.off),
     )
-    flow = flow or load_merged(resolve_flow_path(rec.flow))[0]
+    flow = apply_off(flow or load_merged(resolve_flow_path(rec.flow))[0], defs, ctx.off)
     after = owner_hook(repo, store, tracker, cfg) if tracker is not None else None
     ex = Executor(
         flow, defs, store, ports or PortSet.real(ctx, rec.plan, defs),
@@ -275,6 +281,7 @@ def cmd_resume(
             tracker.set_state(issue, "running")
         except TrackerError as e:
             print(f"note: could not label the issue running ({e})", file=sys.stderr)
+    ex.events.mark("owner.resume", at=time.time(), step=rec.current, why="factory resume")
     rec = ex.run(resume=True)
     print(f"{run_id}: {rec.status}" + (f": {rec.reason}" if rec.status != "done" else ""))
     return 0 if rec.status == "done" else 1

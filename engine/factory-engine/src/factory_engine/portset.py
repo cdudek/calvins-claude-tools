@@ -21,10 +21,11 @@ from factory_engine.events import EventLog
 from factory_engine.executor import Executor
 from factory_engine.fakes import ScriptedPorts
 from factory_engine.holdouts import mount_path
-from factory_engine.loader import load_merged, resolve_flow_path
+from factory_engine.loader import apply_off, load_merged, resolve_flow_path
 from factory_engine.ports import Ports, StepCall
 from factory_engine.record import RunRecord
 from factory_engine.schema import Flow, StepDef
+from factory_engine.stepkit import app
 from factory_engine.stepkit.kit import RealShell
 from factory_engine.stepkit.native import NativeEnv, NativeRouter, Subflow
 from factory_engine.store import GitRefStore, Store
@@ -53,6 +54,7 @@ class PortSet:
             script=CommandPort(ctx, "script"),
             shell=CommandPort(ctx, "shell"),
             native=NativeRouter(env),
+            cleanup=lambda ins: app.end(ins, ctx.cwd),
         )
 
     @staticmethod
@@ -66,7 +68,7 @@ def make_subflow(ctx: RunContext, defs: dict[str, StepDef]) -> Subflow:
 
     def subflow(flow_name: str, plan: dict[str, Any], key: str, worktree: Path | None) -> RunRecord:
         child = replace(ctx, run_id=f"{ctx.run_id}/{key}", worktree=worktree or ctx.worktree)
-        flow = load_merged(resolve_flow_path(flow_name))[0]
+        flow = apply_off(load_merged(resolve_flow_path(flow_name))[0], defs, ctx.off)
         store = GitRefStore(ctx.repo, child.run_id)
         ex = Executor(
             flow, defs, store, PortSet.real(child, plan, defs),
@@ -104,6 +106,8 @@ def dry_run(flow: Flow, defs: dict[str, StepDef], ctx: RunContext) -> list[str]:
     lines: list[str] = []
     secrets = secret_values(ctx)
     for step in flow.steps:
+        if step.parallel is not None:  # a group starts nothing itself: its members are listed
+            continue
         sd = defs[step.uses]
         kind, name = (sd.run.kind, sd.run.target) if sd.run else ("script", sd.name)
         phases = [("prepare", sd.prepare, "script")] if sd.prepare else []

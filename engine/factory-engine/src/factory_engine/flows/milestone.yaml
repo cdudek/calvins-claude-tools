@@ -2,13 +2,14 @@
 # true and the loader rejects it. `&ms` / `*ms` are YAML anchors for the inputs every step shares.
 #
 # Budgets, so the flow cannot cycle:
-# * a failing suite, gate or security round goes to a fix step; the fix step's per-task-and-kind
+# * a failing suite or gate round goes to a fix step; the fix step's per-task-and-kind
 #   budget (the 1.x `attempt` ledger) ends in `exhausted`;
 # * a verifier gap gets `plan.gapRounds` visits of fix-gap; then, and for an exhausted bug fix,
 #   `drop-failed` reverts that requirement's tasks and their dependents and records the
 #   requirement item (A1-5). The rest is verified again at the new SHA and ships. The dropped
 #   requirement is no longer asked of the verifier, so verify is never re-entered for it;
 # * drop-failed itself has a visit cap, and parks when there is nothing left to drop.
+# Security does not run here: the release reviews the whole candidate once, for every risky milestone.
 version: 1
 entry: premise
 steps:
@@ -19,39 +20,30 @@ steps:
     maxVisits: 1
     onExhausted: build
     with:
-      <<: &ms { legacy: plan.legacy, milestone: plan.milestone }
+      <<: &ms { change: plan.change, milestone: plan.milestone }
       shipping: plan.shipping
       commands: ["git diff *", "git log *", "git show *", "git rev-parse *", "git grep *", "git ls-files *"]
     next: { holds: build, blocked: park }
   - id: build
     uses: build-tasks          # fans out tasks 2-3 at a time; per-task outcomes in the run record
     with: { <<: *ms, divergence: steps.premise.output.divergence }
-    next: { done: suites, partial: suites, none: park }
+    next: { done: risk, partial: risk, none: park }
+  - id: risk
+    uses: risk-tier            # L3: the tier of what was built, in code; it gates the stations below
+    with: { change: plan.change, shipping: plan.shipping, milestone: plan.milestone, protected: plan.protected }
+    next: { tiered: suites }
   - id: suites
     uses: gate-suites          # candidate vs base, detached job, checkpointed
     with: *ms
-    next: { passed: security, failed: fix-suites, pending: suites }
+    next: { passed: gate, failed: fix-suites, pending: suites, environment: park }
   - id: fix-suites
     uses: builder-fix
     agent: builder
     with: { <<: *ms, kind: suites, log: steps.suites.log }
     next: { done: suites, exhausted: park }
-  - id: security
-    uses: security-review      # Claude and Codex in parallel, same candidate SHA
-    skipUnless: plan.milestone.risky or plan.milestone.guards
-    maxVisits: plan.securityRounds
-    countVisits: rejected      # a pass on an earlier candidate spends no round
-    onExhausted: park
-    with: *ms
-    next: { passed: gate, findings: fix-security }
-  - id: fix-security
-    uses: builder-fix
-    agent: builder
-    with: { <<: *ms, kind: security, log: steps.security.log }
-    next: { done: suites, exhausted: park }
   - id: gate
-    uses: gate-receipt         # needs suites + integrity + security on this SHA
-    with: { <<: *ms, suites: steps.suites.output, security: steps.security.output }
+    uses: gate-receipt         # needs suites + integrity on this SHA
+    with: { <<: *ms, suites: steps.suites.output }
     next: { passed: verify, failed: fix-gate, pending: gate }
   - id: fix-gate
     uses: builder-fix
@@ -61,7 +53,9 @@ steps:
   - id: verify
     uses: verifier
     agent: verifier            # fresh session, holdouts mounted only here
-    with: { <<: *ms, milestones: plan.milestones, setup: plan.setup }
+    with: { <<: *ms, milestones: plan.milestones, setup: plan.setup, tier: steps.risk.output.tier,
+           cadence: plan.cadence, run: steps.risk.output.run,
+           start: plan.start, health: plan.health }  # lean: the agent verifier runs on a high tier only (the checks run in code)
     # unproven: a requirement has no PASS here, so the receipts refuse it: park now (71)
     next: { passed: ux, bug: fix-bug, gap: fix-gap, unverified: open-item, unproven: park }
   - id: fix-bug
@@ -85,27 +79,28 @@ steps:
   - id: ux
     uses: ux-verifier
     agent: ux-verifier
-    skipUnless: plan.milestone.ui
+    skipUnless: plan.milestone.ui and steps.risk.output.run.ux   # a high-tier station: the light path's one final check drives the screens
     maxVisits: 6
     onExhausted: open-item
-    with: { <<: *ms, commands: plan.uxCommands }
-    next: { passed: ship, findings: fix-ux }
+    with: { <<: *ms, commands: plan.uxCommands, start: plan.start, health: plan.health,
+           previous: steps.ux.output }   # none on the first visit
+    next: { passed: ship, findings: fix-ux, environment: open-item }   # a check that could not run is an item, never a fix
   - id: fix-ux
     uses: builder-fix
     agent: builder
     with: { <<: *ms, kind: ux, log: steps.ux.log }
-    next: { done: suites, exhausted: park }
+    next: { done: suites, exhausted: ship }   # spent budget: the findings stay open items
   - id: ship
     uses: ship-policy          # routes by the approved shipping policy (A1-3)
     with: { shipping: plan.shipping, milestone: plan.milestone, milestones: plan.milestones }
     next: { integrate: integrate, handoff: handoff, hold: done, local: done }
   - id: integrate
     uses: integrate            # refuses without the mandatory receipts, whatever this flow says
-    with: *ms
+    with: { <<: *ms, shipping: plan.shipping, cadence: plan.cadence, run: steps.risk.output.run }
     next: { merged: done, moved: refresh, refused: park }
   - id: refresh
     uses: refresh-from-tip     # merge the new tip, conflict repair, then fresh receipts (A1-4)
-    with: *ms
+    with: { <<: *ms, shipping: plan.shipping }
     next: { clean: suites, conflict: fix-conflict }
   - id: fix-conflict
     uses: builder-fix
@@ -117,10 +112,12 @@ steps:
     maxVisits: 40
     onExhausted: park
     with:
-      legacy: plan.legacy
+      change: plan.change
       shipping: plan.shipping
       milestones: plan.milestones
       requirements: plan.requirements
       milestone: plan.milestone
       scope: milestone
+      cadence: plan.cadence
+      run: steps.risk.output.run
     next: { handoff: done, held: done, waiting: handoff, ci-red: park, stale: park, refused: park }

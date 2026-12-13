@@ -1,6 +1,6 @@
 # The delta reaches specs/ once, on fresh full coverage (A1-6).
 inputs:
-  legacy: { required: true }
+  change: { required: true }
   milestones: { required: true }
   requirements: { required: true }
 outcomes: [applied, withheld, conflict]

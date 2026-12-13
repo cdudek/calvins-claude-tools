@@ -1,0 +1,402 @@
+"""`factory metrics`: what a run cost, how often a human had to step in, and what happened to its
+release PR afterwards. Code computes every number from the run records, events.jsonl, the ledger
+and `gh`; no model is involved. A figure that cannot be read (no `gh`, no network, the branches are
+gone) is None and prints `unknown`: it is never counted as 0.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import statistics
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from factory_engine import ledger
+from factory_engine.context import FACTORY_EMAIL
+from factory_engine.questions import ANSWERED, ITEM
+from factory_engine.record import RunRecord
+from factory_engine.runs import list_runs
+from factory_engine.stepkit.kit import RealShell, Shell
+
+CACHE = "metrics-gh.json"
+_SHA = re.compile(r"^[0-9a-f]{40}$")
+_PR = re.compile(r"github\.com/([^/]+/[^/]+)/pull/(\d+)")
+UNKNOWN = "unknown"
+PR_FIELDS = "state,createdAt,mergedAt,mergeCommit,baseRefName,comments,reviews,commits"
+
+
+def _family(runs: list[tuple[str, RunRecord]], root: str) -> list[tuple[str, RunRecord]]:
+    return [(i, r) for i, r in runs if i == root or i.startswith(f"{root}/")]
+
+
+def _raw_events(repo: Path, run_id: str) -> list[dict[str, Any]]:
+    path = repo / ".factory" / "runs" / run_id / "events.jsonl"
+    out: list[dict[str, Any]] = []
+    for text in path.read_text().splitlines() if path.is_file() else []:
+        try:
+            out.append(json.loads(text))
+        except ValueError:
+            continue  # a half-written last line
+    return out
+
+
+def _sum_into(table: dict[str, dict[str, float]], key: str, e: dict[str, Any]) -> None:
+    row = table.setdefault(key, {"cost": 0.0, "tokens": 0})
+    row["cost"] += e.get("cost", 0.0)
+    row["tokens"] += e.get("tokens", 0)
+
+
+def _usage(events: list[dict[str, Any]]) -> dict[str, Any]:
+    by_model: dict[str, dict[str, float]] = {}
+    by_step: dict[str, dict[str, float]] = {}
+    for e in events:
+        if "type" in e or "step" not in e:
+            continue
+        _sum_into(by_model, e.get("model") or UNKNOWN, e)
+        _sum_into(by_step, e["step"], e)
+    return {
+        "cost": round(sum(r["cost"] for r in by_model.values()), 4),
+        "tokens": int(sum(r["tokens"] for r in by_model.values())),
+        "byModel": by_model,
+        "byStep": by_step,
+    }
+
+
+def _ends(events: list[dict[str, Any]]) -> list[float]:
+    return [e["end"] if "end" in e else e["at"] for e in events if "end" in e or "at" in e]
+
+
+def _git(shell: Shell, repo: Path, *args: str) -> tuple[int, str]:
+    return shell.run(["git", "-C", str(repo), *args], None)
+
+
+def _human_commits(
+    shell: Shell, repo: Path, root: str, rec: RunRecord, family: list[tuple[str, RunRecord]]
+) -> list[dict[str, str]] | None:
+    """Commits on the run's branches that the factory did not make, or None when they cannot be
+    found. A commit is the factory's when its author or committer email is `factory@localhost`:
+    the engine and every agent step commit under that identity (`RunContext.child_env`).
+    shortcut: commits made before that change carry the repo's identity, so the commits the
+    ledger or a run record names (builder, merged, verified head), with their ancestors, also
+    count as the factory's. Remove that fallback (`named`, `own`) once no run older than the
+    identity stamp is left to measure."""
+    records = ledger.read(repo, root)
+    base = next((r["baseOid"] for r in reversed(records) if r.get("baseOid")), None)
+    if not base:
+        return None
+    shipping = rec.plan.get("shipping") or {}
+    patterns = [f"refs/heads/milestone/{root}-*", f"refs/factory/{root}/integration"]
+    if shipping.get("integration"):
+        patterns.append(f"refs/heads/{shipping['integration']}")
+    rc, out = _git(shell, repo, "for-each-ref", "--format=%(objectname)", *patterns)
+    tips = out.split() if rc == 0 else []
+    if not tips:
+        return None
+    named = {v for r in records for v in r.values() if isinstance(v, str) and _SHA.match(v)}
+    named |= {c for _, fr in family for d in fr.data.values() for c in d.get("commits", [])}
+    known = [
+        s for s in sorted(named) if _git(shell, repo, "cat-file", "-e", f"{s}^{{commit}}")[0] == 0
+    ]
+    own: set[str] = set()
+    if known:
+        rc, out = _git(shell, repo, "rev-list", *known, f"^{base}")
+        own = set(out.split()) if rc == 0 else set()
+    rc, out = _git(shell, repo, "log", "--format=%H%x09%ae%x09%ce%x09%an%x09%s", *tips, f"^{base}")
+    if rc != 0:
+        return None
+    found = []
+    for text in out.splitlines():
+        sha, ae, ce, an, subject = (text.split("\t") + [""] * 5)[:5]
+        if sha in own or FACTORY_EMAIL in (ae, ce):
+            continue
+        found.append({"sha": sha[:12], "author": an, "subject": subject})
+    return found
+
+
+# ---- gh ----
+
+
+def _values(out: str) -> list[Any]:
+    """The JSON values in `out`. The shell joins stderr to stdout and gh adds hints, so text
+    around the JSON is skipped: a value starts at a line that begins with `{` or `[`."""
+    dec, found, pos = json.JSONDecoder(), [], 0
+    while pos < len(out):
+        if out[pos] in "{[" and (pos == 0 or out[pos - 1] == "\n"):
+            try:
+                value, pos = dec.raw_decode(out, pos)
+                found.append(value)
+                continue
+            except ValueError:
+                pass
+        pos += 1
+    return found
+
+
+def _json(shell: Shell, argv: list[str]) -> Any:
+    rc, out = shell.run(argv, None)
+    values = _values(out) if rc == 0 else []
+    return values[0] if values else None
+
+
+def _jsonl(shell: Shell, argv: list[str]) -> list[Any] | None:
+    rc, out = shell.run(argv, None)
+    return _values(out) if rc == 0 else None
+
+
+def _is_bot(who: dict[str, Any] | None) -> bool:
+    who = who or {}
+    return bool(
+        who.get("is_bot") or who.get("type") == "Bot" or str(who.get("login", "")).endswith("[bot]")
+    )
+
+
+def _ts(text: str | None) -> float | None:
+    return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp() if text else None
+
+
+def pr_facts(shell: Shell, url: str, verified_head: str, started: float) -> dict[str, Any] | None:
+    """What happened to one release PR. A part gh cannot answer is None inside the dict; the whole
+    PR is None when gh is missing or fails."""
+    m = _PR.search(url)
+    if not m:
+        return None
+    slug, number = m.groups()
+    view = _json(shell, ["gh", "pr", "view", url, "--json",
+                         PR_FIELDS])  # fmt: skip
+    if not isinstance(view, dict):
+        return None
+    inline = _jsonl(shell, ["gh", "api", f"repos/{slug}/pulls/{number}/comments", "--paginate",
+                            "--jq", ".[] | {login: .user.login, type: .user.type}"])  # fmt: skip
+    humans = None if inline is None else (
+        sum(1 for c in view.get("comments") or [] if not _is_bot(c.get("author")))
+        + sum(1 for r in view.get("reviews") or []
+              if r.get("body") and not _is_bot(r.get("author")))
+        + sum(1 for c in inline if not _is_bot(c))
+    )  # fmt: skip
+    commits = view.get("commits") or []
+    oids = [c.get("oid") for c in commits]
+    after: list[dict[str, str]] | None = None
+    if verified_head and verified_head in oids:
+        after = [
+            {"sha": c["oid"][:12], "subject": c.get("messageHeadline", "")}
+            for c in commits[oids.index(verified_head) + 1 :]
+        ]
+    merged = view.get("state") == "MERGED"
+    merged_at = _ts(view.get("mergedAt"))
+    merge_oid = (view.get("mergeCommit") or {}).get("oid")
+    reverted: bool | None = False if not merged else None
+    if merged and merge_oid and merged_at:
+        since = datetime.fromtimestamp(merged_at, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        later = _jsonl(shell, ["gh", "api", f"repos/{slug}/commits?sha={view.get('baseRefName')}"
+                               f"&since={since}&per_page=100", "--jq",
+                               ".[] | {sha: .sha, message: .commit.message}"])  # fmt: skip
+        if later is not None:
+            reverted = any(
+                c["sha"] != merge_oid
+                and (f"This reverts commit {merge_oid}" in c["message"]
+                     or f"Reverts {slug}#{number}" in c["message"])
+                for c in later
+            )  # fmt: skip
+    created = _ts(view.get("createdAt"))
+    return {
+        "url": url,
+        "state": view.get("state"),
+        "merged": merged,
+        "humanComments": humans,
+        "commitsAfterHandoff": after,
+        "secondsToPr": None if created is None else round(created - started, 1),
+        "secondsToMerge": round(merged_at - started, 1) if merged and merged_at else None,
+        "reverted": reverted,
+    }
+
+
+def _prs(
+    shell: Shell, repo: Path, root: str, family: list[tuple[str, RunRecord]], started: float
+) -> list[dict[str, Any]]:
+    handoffs = [
+        (str(d["output"]["url"]), str(d["output"].get("verifiedHead") or ""))
+        for _, r in family
+        for d in r.data.values()
+        if isinstance(d.get("output"), dict) and d["output"].get("url")
+        and d["output"].get("status") == "handoff"
+    ]  # fmt: skip
+    cache_path = repo / ".factory" / "runs" / root / CACHE
+    try:
+        cache = json.loads(cache_path.read_text()) if cache_path.is_file() else {}
+    except ValueError:
+        cache = {}
+    out = []
+    for url, head in dict.fromkeys(handoffs):
+        facts = cache.get(url) or pr_facts(shell, url, head, started)
+        if facts and facts.get("state") in ("MERGED", "CLOSED"):  # an open PR still changes
+            cache[url] = facts
+        out.append(facts or {"url": url, "unknown": True})
+    if cache and out:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(json.dumps(cache, sort_keys=True, indent=1) + "\n")
+    return out
+
+
+# ---- per run ----
+
+
+def _answers(family: list[tuple[str, RunRecord]]) -> list[dict[str, str]]:
+    return [
+        {"kind": "item-resolved" if q["kind"] == ITEM else "answer",
+         "evidence": f"{i}: {q['id']}={q['answer']} ({q['text']})"}
+        for i, r in family for q in r.questions if q["status"] == ANSWERED
+    ]  # fmt: skip
+
+
+def run_metrics(
+    shell: Shell, repo: Path, runs: list[tuple[str, RunRecord]], root: str
+) -> dict[str, Any]:
+    family = _family(runs, root)
+    rec = next(r for i, r in family if i == root)
+    events = [e for i, _ in family for e in _raw_events(repo, i)]
+    use = _usage(events)
+    ends = _ends(events)
+    interventions = _answers(family)
+    interventions += [
+        {"kind": "resume", "evidence": f"{e.get('why', 'resume')} at {e.get('step')}"}
+        for e in events if e.get("type") == "owner.resume"
+    ]  # fmt: skip
+    commits = _human_commits(shell, repo, root, rec, family)
+    interventions += [
+        {"kind": "commit", "evidence": f"{c['sha']} {c['author']}: {c['subject']}"}
+        for c in commits or []
+    ]
+    items = {str(it.get("reason")) for _, r in family for it in r.items}
+    parks = sum(
+        1 for _, r in family for q in r.questions
+        if q["kind"] != ITEM and str(q["text"]).startswith("Take ")
+    )  # fmt: skip
+    prs = _prs(shell, repo, root, family, rec.started)
+    known = [p for p in prs if not p.get("unknown")]
+    return {
+        "run": root,
+        "status": rec.status,
+        "started": rec.started,
+        "off": rec.off,
+        "wallSeconds": round(max(ends) - rec.started, 1) if ends else None,
+        **use,
+        "fixRounds": sum(n for _, r in family for s, n in r.visits.items() if s.startswith("fix")),
+        "openItems": len(items),
+        "parks": parks,
+        "interventions": interventions,
+        "commitsKnown": commits is not None,
+        "prs": prs,
+        "merged": (
+            None if not prs or len(known) < len(prs) else all(p["merged"] for p in known)
+        ),
+        "humanComments": _total(known, "humanComments", len(prs)),
+        "commitsAfterHandoff": _total(known, "commitsAfterHandoff", len(prs)),
+        "secondsToPr": _first(known, "secondsToPr"),
+        "secondsToMerge": _first(known, "secondsToMerge"),
+        "reverted": None if not known or any(p["reverted"] is None for p in known)
+        else any(p["reverted"] for p in known),
+    }  # fmt: skip
+
+
+def _total(prs: list[dict[str, Any]], key: str, wanted: int) -> int | None:
+    vals = [p[key] for p in prs]
+    if len(prs) < wanted or any(v is None for v in vals) or not prs:
+        return None
+    return sum(len(v) if isinstance(v, list) else v for v in vals)
+
+
+def _first(prs: list[dict[str, Any]], key: str) -> float | None:
+    vals = [p[key] for p in prs if p.get(key) is not None]
+    return min(vals) if vals else None
+
+
+# ---- totals and output ----
+
+
+def _median(vals: list[float | None]) -> float | None:
+    known = [v for v in vals if v is not None]
+    return statistics.median(known) if known else None
+
+
+def totals(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    merged = [r for r in rows if r["merged"]]
+    judged = [r for r in merged if r["reverted"] is not None]
+    return {
+        "runs": len(rows),
+        "interventionsPerRun": round(sum(len(r["interventions"]) for r in rows) / len(rows), 2)
+        if rows else None,
+        "merged": len(merged),
+        "costPerMergedPr": round(sum(r["cost"] for r in rows) / len(merged), 4) if merged else None,
+        "medianSecondsToPr": _median([r["secondsToPr"] for r in rows]),
+        "medianSecondsToMerge": _median([r["secondsToMerge"] for r in merged]),
+        "revertRate": round(sum(1 for r in judged if r["reverted"]) / len(judged), 3)
+        if judged else None,
+    }  # fmt: skip
+
+
+def collect(repo: Path, since: float | None = None, shell: Shell | None = None) -> dict[str, Any]:
+    shell = shell or RealShell()
+    runs = list_runs(repo)
+    roots = [i for i, r in runs if "/" not in i and (since is None or r.started >= since)]
+    rows = [run_metrics(shell, repo, runs, root) for root in roots]
+    return {"runs": rows, "totals": totals(rows)}
+
+
+def _dur(secs: float | None) -> str:
+    if secs is None:
+        return UNKNOWN
+    m = int(secs // 60)
+    return f"{m}m" if m < 60 else f"{m // 60}h{m % 60:02d}m" if m < 1440 else f"{m // 1440}d"
+
+
+def _opt(v: Any, fmt: str = "{}") -> str:
+    return UNKNOWN if v is None else fmt.format(v)
+
+
+def _yn(v: bool | None) -> str:
+    return UNKNOWN if v is None else "yes" if v else "no"
+
+
+def render(data: dict[str, Any]) -> str:
+    head = ["run", "status", "wall", "cost", "interv", "fixes", "items", "parks", "pr-cmts",
+            "pr-commits", "to-PR", "to-merge", "merged", "reverted"]  # fmt: skip
+    table = [head] + [
+        [r["run"], r["status"], _dur(r["wallSeconds"]), f"${r['cost']:.2f}",
+         str(len(r["interventions"])), str(r["fixRounds"]), str(r["openItems"]), str(r["parks"]),
+         _opt(r["humanComments"]), _opt(r["commitsAfterHandoff"]), _dur(r["secondsToPr"]),
+         _dur(r["secondsToMerge"]) if r["merged"] is not False else "-", _yn(r["merged"]),
+         _yn(r["reverted"]) if r["merged"] is not False else "-"]
+        for r in data["runs"]
+    ]  # fmt: skip
+    widths = [max(len(row[i]) for row in table) for i in range(len(head))]
+    lines = ["  ".join(c.ljust(w) for c, w in zip(row, widths, strict=True)) for row in table]
+    for r in data["runs"]:
+        for x in r["interventions"]:
+            lines.append(f"  {r['run']}: {x['kind']}: {x['evidence']}")
+        if r["off"]:
+            lines.append(f"  {r['run']}: stations off: {', '.join(r['off'])}")
+        if not r["commitsKnown"]:
+            lines.append(f"  {r['run']}: commits by people: {UNKNOWN} (no base or branches)")
+    t = data["totals"]
+    lines += [
+        "",
+        f"runs {t['runs']}, merged {t['merged']}",
+        f"interventions per run: {_opt(t['interventionsPerRun'])}",
+        f"cost per merged PR: {_opt(t['costPerMergedPr'], '${:.2f}')}",
+        f"median GO to release PR: {_dur(t['medianSecondsToPr'])}",
+        f"median GO to merge: {_dur(t['medianSecondsToMerge'])}",
+        f"revert rate: {_opt(t['revertRate'])}",
+    ]
+    return "\n".join(lines)
+
+
+def since_epoch(text: str) -> float:
+    return datetime.strptime(text, "%Y-%m-%d").replace(tzinfo=UTC).timestamp()
+
+
+def cmd_metrics(repo: Path, since: str | None, as_json: bool, shell: Shell | None = None) -> int:
+    data = collect(repo, since_epoch(since) if since else None, shell)
+    print(json.dumps(data, indent=1, sort_keys=True) if as_json else render(data))
+    return 0

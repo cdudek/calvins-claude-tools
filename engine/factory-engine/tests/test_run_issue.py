@@ -121,7 +121,13 @@ def test_run_refuses_a_held_lease_and_takes_over_a_dead_one(
     dead.wait()
     store.update(lambda r: r.lease.update(pid=dead.pid))
     store.update(lambda r: setattr(r, "current", "preflight"))
-    live = ScriptedPorts({"preflight": ["passed"], "milestones": ["done"], "release": ["done"]})
+    live = ScriptedPorts(
+        {
+            "preflight": ["passed"],
+            "milestones": ["done"],
+            "release": ["done"],
+        }
+    )
     assert cmd_run_issue(repo, "1", defs=sdefs, tracker=None, cfg=CFG, ports=live.ports) == 0
 
 
@@ -239,7 +245,7 @@ def test_holdouts_default_to_the_store_folder_of_the_slug(
     from factory_engine.record import RunRecord
 
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    rec = RunRecord(run_id=SLUG, flow="change", plan={"legacy": {"slug": SLUG}})
+    rec = RunRecord(run_id=SLUG, flow="change", plan={"change": {"slug": SLUG}})
     assert cli_owner.default_holdouts(repo, rec, None) is None
     store = tmp_path / "home" / ".factory" / "scenarios" / repo.name / SLUG
     store.mkdir(parents=True)

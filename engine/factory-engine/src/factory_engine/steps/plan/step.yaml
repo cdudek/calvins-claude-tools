@@ -1,0 +1,54 @@
+# An issue becomes a change folder: one agent visit reads the issue and the repo and returns the
+# documents, the holdout scenarios and the questions it may not decide. Code writes and commits the
+# folder on the plan branch, runs the native plan checks, and writes the scenarios to the holdout
+# store, outside the repo. A failed check asks the agent once more; open questions end `questions`.
+inputs:
+  issue: { required: true }  # the issue as filed: ref, title and body
+  slug: { required: true }  # the change folder's name
+  base: { required: false }  # the branch the plan ships against: code sets it in plan.md
+  commands: { required: false }  # read-only commands the planner may run
+  standards: { required: false }  # the manifest `prepare` computes
+  nextRequirement: { required: false }  # the next free req-<n>, `prepare` computes it
+outcomes: [ready, questions, refused]  # questions: the human decides; refused: the checks failed twice
+maxIterations: 2  # a failed check is asked once more
+run: { prompt: prompt.md }
+prepare: prepare.py
+eval: eval.py
+output:
+  required: [documents, assumptions, questions, scenarios]
+  properties:
+    documents:
+      type: object
+      required: [intent, delta, plan]
+      properties:
+        intent: { type: string }  # changes/<slug>/intent.md, the whole file
+        delta: { type: string }  # delta.md
+        design: { type: string }  # design.md; none for a plan with `kind`
+        plan: { type: string }  # plan.md, with the json factory block
+    adrs:  # the ADR files the plan's `adrs` list: code writes them and the index in the plan commit
+      type: array
+      items:
+        type: object
+        required: [path, text]
+        properties:
+          path: { type: string }  # docs/adr/NNNN-<slug>.md
+          text: { type: string }  # the whole file: YAML frontmatter, then the record's sections
+    assumptions: { type: array, items: { type: string } }  # the choices taken by default
+    questions:  # only what an assumption would be wrong to make alone
+      type: array
+      items:
+        type: object
+        required: [question, readings, pick]
+        properties:
+          question: { type: string }
+          readings: { type: array, items: { type: string } }
+          pick: { type: string }
+    scenarios:  # holdout scenarios: code stores them outside the repo
+      type: array
+      items:
+        type: object
+        required: [milestone, covers, text]
+        properties:
+          milestone: { type: string }
+          covers: { type: array, items: { type: string } }
+          text: { type: string }

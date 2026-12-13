@@ -9,11 +9,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from factory_engine.config import Role
+from factory_engine.config import DEFAULT_ROLES, Role
 from factory_engine.ports import StepCall
 
 ROLE_VAR, TOKEN_VAR = "FACTORY_ROLE", "FACTORY_TOKEN"
 VERIFIER = "verifier"
+FACTORY_NAME, FACTORY_EMAIL = "factory", "factory@localhost"  # who commits
 
 
 def token_hash(token: str) -> str:
@@ -32,6 +33,7 @@ class RunContext:
     step_dirs: tuple[Path, ...] = ()
     holdouts: Path | None = None  # this change's folder in the holdout store; None: no holdouts
     record_ref: str | None = None  # where the guard finds the token hash (a git ref)
+    off: frozenset[str] = frozenset()  # stations switched off: child flows apply them too
     token: str = field(default_factory=lambda: secrets.token_hex(16), repr=False)
     base_env: Mapping[str, str] = field(default_factory=lambda: dict(os.environ), repr=False)
 
@@ -44,7 +46,7 @@ class RunContext:
         return self.repo / ".factory" / "runs" / self.run_id
 
     def role(self, name: str | None) -> Role:
-        return self.roles.get(name or "", Role())
+        return self.roles.get(name or "") or DEFAULT_ROLES.get(name or "", Role())
 
     def find(self, name: str) -> Path | None:
         for d in self.step_dirs:
@@ -62,6 +64,8 @@ class RunContext:
         """The identity variables are removed from every child and set again for the verifier
         only: a parent environment that happens to carry them never reaches a builder."""
         env = {k: v for k, v in scrubbed.items() if k not in (ROLE_VAR, TOKEN_VAR)}
+        for who in ("AUTHOR", "COMMITTER"):  # metrics tells a human commit by this identity
+            env[f"GIT_{who}_NAME"], env[f"GIT_{who}_EMAIL"] = FACTORY_NAME, FACTORY_EMAIL
         env["PYTHONDONTWRITEBYTECODE"] = "1"  # a __pycache__ left in a checkout makes it dirty
         if call.role == VERIFIER and call.phase == "run":
             env[ROLE_VAR], env[TOKEN_VAR] = VERIFIER, self.token
@@ -71,7 +75,11 @@ class RunContext:
 def call_name(call: StepCall) -> str:
     """step-v<visit>-i<iteration>, plus the task id when a step runs several tasks at once, so
     parallel builder visits never share a log or a profile file."""
-    task = call.inputs.get("task") if isinstance(call.inputs, Mapping) else None
+    ins = call.inputs if isinstance(call.inputs, Mapping) else {}
+    task = ins.get("task")
     tid = task.get("id") if isinstance(task, Mapping) else task
-    suffix = f"-{tid}" if isinstance(tid, str) and tid.replace("-", "").isalnum() else ""
-    return f"{call.step}-v{call.visit}-i{call.iteration}{suffix}"
+    # parallel reviewers of one step (security: claude and codex) each get their own log too
+    parts = [
+        x for x in (tid, ins.get("reviewer")) if isinstance(x, str) and x.replace("-", "").isalnum()
+    ]
+    return f"{call.step}-v{call.visit}-i{call.iteration}" + "".join(f"-{x}" for x in parts)

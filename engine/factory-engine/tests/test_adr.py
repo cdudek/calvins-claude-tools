@@ -8,12 +8,18 @@ from typing import Any
 
 import pytest
 
+from factory_engine import gate_run
 from factory_engine.stepkit import adr, gate
-from factory_engine.stepkit.fake import FakeLegacy, FakeShell
+from factory_engine.stepkit.fake import FakeChange, FakeShell
 from factory_engine.stepkit.kit import Kit
-from tests.test_stepkit import LEGACY, M1, plan_shell
+from tests.test_stepkit import CHANGE, M1, plan_shell
 
-GOOD = """# 0007 Use a queue
+GOOD = """---
+status: accepted
+date: 2026-12-13
+deciders: Calvin
+---
+# 0007 Use a queue
 
 ## Context
 Writes spike.
@@ -21,14 +27,29 @@ Writes spike.
 ## Decision
 Queue them.
 
-## Alternatives
+## Class
+Repair: revert the queue and the writes go direct again.
+
+## Who answers
+The product owner
+
+## Rejected alternative
 Batch inserts.
 
-## Consequences
+## Provenance
+The agent proposed the queue; the owner chose it.
+
+## Class history
+None.
+
+## Commits us to
 One more moving part.
 
-## Status
-accepted
+## Last validated
+At approval.
+
+## Revisit when
+Writes stop spiking.
 """
 PATH = "docs/adr/0007-use-a-queue.md"
 
@@ -38,8 +59,18 @@ def write(root: Path, text: str, rel: str = PATH) -> None:
     (root / rel).write_text(text)
 
 
+class Touching:
+    """The change adds or edits the ADR: `git diff --name-only` lists it."""
+
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+
+    def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
+        return (0, PATH) if "diff" in argv else self.inner.run(argv, cwd)
+
+
 def problems(root: Path, shell: Any = None) -> list[str]:
-    return adr.adr_problems(LEGACY, root, shell or plan_shell([PATH]))
+    return adr.adr_problems(CHANGE, root, Touching(shell or plan_shell([PATH])))
 
 
 def test_a_complete_adr_passes(tmp_path: Path) -> None:
@@ -54,6 +85,8 @@ class ShowShell:
         self.files = files
 
     def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
+        if "diff" in argv:  # the change touches the ADR
+            return 0, PATH
         path = argv[-1].split(":", 1)[1]
         return (0, self.files[path]) if path in self.files else (128, "fatal")
 
@@ -62,12 +95,12 @@ PLAN = "```json factory\n" + json.dumps({"milestones": [], "adrs": [PATH]}) + "\
 
 
 def test_a_missing_file_fails(tmp_path: Path) -> None:
-    out = problems(tmp_path, ShowShell({LEGACY["planPath"]: PLAN}))
+    out = problems(tmp_path, ShowShell({CHANGE["planPath"]: PLAN}))
     assert out and "does not exist" in out[0]
 
 
 def test_a_worktree_without_the_file_reads_the_approved_commit(tmp_path: Path) -> None:
-    shell = ShowShell({LEGACY["planPath"]: PLAN, PATH: GOOD})
+    shell = ShowShell({CHANGE["planPath"]: PLAN, PATH: GOOD})
     assert problems(tmp_path, shell) == []
 
 
@@ -81,15 +114,33 @@ def test_an_empty_or_missing_section_fails_by_name(tmp_path: Path, section: str)
     assert section in problems(tmp_path)[0]
 
 
-def test_status_is_one_of_three_and_superseded_names_its_successor(tmp_path: Path) -> None:
-    write(tmp_path, GOOD.replace("accepted", "Proposed"))
+def test_frontmatter_status_is_known_and_superseded_names_its_successor(tmp_path: Path) -> None:
+    write(tmp_path, GOOD.replace("accepted", "proposed"))
     assert problems(tmp_path) == []
     write(tmp_path, GOOD.replace("accepted", "maybe"))
-    assert "Status must start with" in problems(tmp_path)[0]
+    assert "status must be one of" in problems(tmp_path)[0]
     write(tmp_path, GOOD.replace("accepted", "superseded"))
     assert "names its successor" in problems(tmp_path)[0]
-    write(tmp_path, GOOD.replace("accepted", "Superseded by 0012-use-a-log.md"))
+    write(tmp_path, GOOD.replace("accepted", 'superseded\nsuperseded_by: "0012"'))
     assert problems(tmp_path) == []
+
+
+def test_missing_frontmatter_date_or_deciders_fails(tmp_path: Path) -> None:
+    write(tmp_path, GOOD.split("---\n", 2)[2])
+    assert "frontmatter" in problems(tmp_path)[0]
+    write(tmp_path, GOOD.replace("date: 2026-12-13", "date: soon"))
+    assert "date must be" in problems(tmp_path)[0]
+    write(tmp_path, GOOD.replace("deciders: Calvin", "deciders:"))
+    assert "deciders is empty" in problems(tmp_path)[0]
+
+
+def test_the_index_is_regenerated_from_the_files(tmp_path: Path) -> None:
+    assert adr.write_index(tmp_path) is False  # no ADRs, no index
+    write(tmp_path, GOOD)
+    assert adr.write_index(tmp_path) is True
+    index = (tmp_path / adr.INDEX).read_text()
+    assert "| [0007](0007-use-a-queue.md) | 0007 Use a queue | accepted | 2026-12-13 |" in index
+    assert adr.write_index(tmp_path) is False  # unchanged: nothing to commit
 
 
 def test_an_unreadable_approved_plan_is_a_problem_not_a_pass(tmp_path: Path) -> None:
@@ -98,14 +149,19 @@ def test_an_unreadable_approved_plan_is_a_problem_not_a_pass(tmp_path: Path) -> 
     assert adr.adr_problems({}, tmp_path, FakeShell()) == []  # no plan path: nothing to read
 
 
-def test_gate_receipt_fails_without_the_adr_and_never_asks_the_gate(tmp_path: Path) -> None:
+def test_gate_receipt_fails_without_the_adr_and_never_asks_the_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[str] = []
+    monkeypatch.setattr(gate_run, "evaluate", lambda g: gate_run.GateResult())
+    monkeypatch.setattr(gate_run, "record_gate", lambda g: asked.append("gate") or {})
     suites = {"sha": "c0de", "code": 0, "pending": False}
-    leg = FakeLegacy()
-    shell = ShowShell({LEGACY["planPath"]: PLAN})
-    k = Kit(legacy=leg, cwd=tmp_path, shell=shell, now=lambda: 0.0)
-    out = gate.receipt_run({"inputs": {"legacy": LEGACY, "milestone": M1, "suites": suites}}, k)
-    assert "does not exist" in out["output"]["problems"][0] and leg.cmds() == []
+    leg = FakeChange()
+    shell = ShowShell({CHANGE["planPath"]: PLAN})
+    k = Kit(change=leg, cwd=tmp_path, shell=shell, now=lambda: 0.0)
+    out = gate.receipt_run({"inputs": {"change": CHANGE, "milestone": M1, "suites": suites}}, k)
+    assert "does not exist" in out["output"]["problems"][0] and asked == []
     assert gate.receipt_eval({"output": out["output"]}, k)["outcome"] == "failed"
     write(tmp_path, GOOD)
-    out = gate.receipt_run({"inputs": {"legacy": LEGACY, "milestone": M1, "suites": suites}}, k)
-    assert out["output"]["code"] == 0 and leg.cmds() == ["gate"]
+    out = gate.receipt_run({"inputs": {"change": CHANGE, "milestone": M1, "suites": suites}}, k)
+    assert out["output"]["code"] == 0 and asked == ["gate"]

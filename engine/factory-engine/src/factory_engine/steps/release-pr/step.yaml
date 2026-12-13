@@ -1,12 +1,23 @@
 # Push, open the PR, follow CI and the merge hand-off. `hold` and `spend` are checked before any
 # push (A1-3); the mandatory receipts are checked here too (A1-8).
 inputs:
-  legacy: { required: true }
+  change: { required: true }
   shipping: { required: true }
   milestones: { required: true }
   requirements: { required: true }
+  ci: { required: false }  # the release: what ci-paths.json selects for the candidate; no job (docsOnly) skips the suites and the final check, a tier of ship or show arms auto-merge
+  tiers: { required: false }  # each milestone's risk tier and why: named in the PR body
+  release: { required: false }  # the release candidate's own tier
+  stationsOff: { required: false }  # stations switched off for this run: named in the PR body
   milestone: { required: false }
+  plannedTier: { required: false }  # the release: the tier the plan was approved at; a final diff above it is refused (parks)
+  protected: { required: false }
   scope: { required: false }
+  openItems: { required: false }  # what the milestones left open: listed in the PR body
+  securityOut: { required: false }  # the security review: its unreproduced findings are advice in the PR body
+  standardsOut: { required: false }  # the standards review: the same
+  cadence: { required: false }  # lean or full: which receipts the milestone owes
+  run: { required: false }  # the risk step's stations table
 outcomes: [handoff, held, waiting, ci-red, stale, refused]
 mandatory: true
 run: { script: run.py }

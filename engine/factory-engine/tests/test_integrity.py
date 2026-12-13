@@ -1,0 +1,405 @@
+"""Test integrity: the four kept rules and the defect regressions, on real temporary repos."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from factory_engine.integrity import Result, Scope, check, may_touch
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(repo), *args],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()  # fmt: skip
+
+
+def write(repo: Path, files: dict[str, str | None]) -> None:
+    for name, text in files.items():
+        p = repo / name
+        if text is None:
+            p.unlink()
+        else:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text)
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    git(tmp_path, "init", "-q", "-b", "main")
+    write(tmp_path, {
+        "src/a.ts": "export const a = 1\n",
+        "src/a.test.ts": 'it("adds", () => {\n  expect(1).toBe(1)\n})\n',
+        "src/b.ts": "export const b = 1\n",
+        "README.md": "x\n",
+    })  # fmt: skip
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-qm", "base")
+    git(tmp_path, "checkout", "-qb", "task")
+    return tmp_path
+
+
+def commit(repo: Path, files: dict[str, str | None]) -> None:
+    write(repo, files)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "work", "--allow-empty")
+
+
+def run(repo: Path, **kw: object) -> Result:
+    kw.setdefault("files", ["src/a.ts"])  # type: ignore[arg-type]
+    return check(repo, "main", Scope(**kw))  # type: ignore[arg-type]
+
+
+def whys(res: Result) -> str:
+    return "\n".join(v.why for v in res.violations)
+
+
+def test_a_change_inside_the_tasks_files_with_a_new_test_beside_it_is_clean(repo: Path) -> None:
+    commit(repo, {"src/a.ts": "export const a = 2\n", "src/a.spec.ts": 'it("x", () => {})\n'})
+    assert run(repo).ok
+
+
+def test_a_path_of_another_task_is_refused_as_outside_the_task(repo: Path) -> None:
+    commit(repo, {"src/b.ts": "export const b = 2\n"})
+    res = run(repo, label="task T1")
+    assert not res.ok and "outside task T1: src/b.ts" in whys(res) and not res.owner
+
+
+def test_a_new_test_far_from_the_tasks_files_is_refused(repo: Path) -> None:
+    commit(repo, {"elsewhere/x.test.ts": 'it("x", () => {})\n'})
+    assert "outside task: elsewhere/x.test.ts" in whys(run(repo))
+
+
+def test_a_task_glob_owns_what_it_matches(repo: Path) -> None:
+    commit(repo, {"src/b.ts": "export const b = 2\n"})
+    assert run(repo, files=["src/*.ts"]).ok
+
+
+@pytest.mark.parametrize(
+    "path", [".github/workflows/ci.yml", "specs/x.md", "changes/x/plan.md", ".factory/x.py"]
+)
+def test_a_protected_path_goes_to_the_owner(repo: Path, path: str) -> None:
+    commit(repo, {path: "x\n"})
+    res = run(repo)
+    assert [v.kind for v in res.violations] == ["owner"]
+    assert f"protected path changed: {path}" in whys(res)
+
+
+def test_a_protected_path_the_task_lists_exactly_is_its_own_but_a_plan_glob_never_is(
+    repo: Path,
+) -> None:
+    commit(repo, {".github/workflows/ci.yml": "x\n", "config/x.yml": "x\n"})
+    own = run(repo, files=[".github/workflows/ci.yml", "config/x.yml"])
+    assert own.ok  # defect 9
+    plan = run(repo, files=[".github/workflows/ci.yml", "config/x.yml"], protected=["config/*"])
+    assert [v.why for v in plan.violations] == ["protected path changed: config/x.yml"]
+    approved = run(
+        repo, files=["config/x.yml"], protected=["config/*"], owner_ok=["config/x.yml"],
+    )  # fmt: skip
+    assert "config/x.yml" not in whys(approved)  # the owner's answer, recorded as a grant
+
+
+def test_an_existing_test_may_not_be_edited_or_deleted(repo: Path) -> None:
+    commit(repo, {"src/a.test.ts": 'it("adds", () => {})\n'})
+    assert "existing test changed or deleted: src/a.test.ts" in whys(run(repo))
+    commit(repo, {"src/a.test.ts": None})
+    assert "existing test changed or deleted" in whys(run(repo))
+
+
+def test_an_allowed_test_edit_may_only_grow(repo: Path) -> None:
+    grown = 'it("adds", () => {\n  expect(1).toBe(1)\n})\nit("more", () => {})\n'
+    commit(repo, {"src/a.test.ts": grown})
+    assert run(repo, allow_test_edits=["src/a.test.ts"]).ok
+    commit(repo, {"src/a.test.ts": 'it("more", () => {})\n'})
+    res = run(repo, allow_test_edits=["src/a.test.ts"])
+    assert "block adds: test block removed or renamed" in whys(res)
+
+
+def test_a_count_of_blocks_with_one_name_may_not_drop(repo: Path) -> None:
+    two = 'it("adds", () => {})\nit("adds", () => {})\n'
+    commit(repo, {"src/a.test.ts": two})
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "task")
+    git(repo, "checkout", "-qb", "task2")
+    commit(repo, {"src/a.test.ts": 'it("adds", () => {})\n'})
+    res = check(repo, "main", Scope(files=[], allow_test_edits=["src/a.test.ts"]))
+    assert "block count dropped from 2 to 1" in whys(res)
+
+
+def test_a_testchanges_rename_or_removal_lets_a_block_go(repo: Path) -> None:
+    commit(repo, {"src/a.test.ts": 'it("sums", () => {})\n'})
+    allow = ["src/a.test.ts"]
+    assert not run(repo, allow_test_edits=allow).ok
+    rename = [{"file": "src/a.test.ts", "block": "adds", "to": "sums"}]
+    assert run(repo, allow_test_edits=allow, test_changes=rename).ok
+    commit(repo, {"src/a.test.ts": "// nothing left\n"})
+    remove = [{"file": "src/a.test.ts", "block": "adds", "remove": True, "why": "obsolete"}]
+    assert run(repo, allow_test_edits=allow, test_changes=remove).ok
+
+
+def test_a_test_change_for_a_file_outside_allow_test_edits_is_ignored(repo: Path) -> None:
+    commit(repo, {"src/a.test.ts": 'it("sums", () => {})\n'})
+    rename = [{"file": "src/a.test.ts", "block": "adds", "to": "sums"}]
+    assert "existing test changed" in whys(run(repo, test_changes=rename))
+
+
+def test_a_deleted_allowed_test_file_needs_its_blocks_listed(repo: Path) -> None:
+    commit(repo, {"src/a.test.ts": None})
+    allow = ["src/a.test.ts"]
+    assert "the file is deleted" in whys(run(repo, allow_test_edits=allow))
+    gone = [{"file": "src/a.test.ts", "deleteFile": True, "removed": ["adds"]}]
+    assert run(repo, allow_test_edits=allow, test_changes=gone).ok
+    partial = [{"file": "src/a.test.ts", "deleteFile": True, "removed": ["other"]}]
+    assert "no `removed` entry names: adds" in whys(
+        run(repo, allow_test_edits=allow, test_changes=partial)
+    )
+
+
+def test_a_json_fixture_may_only_gain_keys(repo: Path) -> None:
+    commit(repo, {"tests/f.json": json.dumps({"a": 1, "b": [1]})})
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "task")
+    git(repo, "checkout", "-qb", "t2")
+    commit(repo, {"tests/f.json": json.dumps({"a": 1})})
+    res = check(repo, "main", Scope(files=[], allow_test_edits=["tests/f.json"]))
+    assert "may only gain keys" in whys(res)
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["it.only('x', () => {})", "x.skip('y')", "run || true", "@pytest.mark.skip", "xit('z')"],
+)
+def test_an_added_skip_or_focus_marker_is_refused(repo: Path, line: str) -> None:
+    commit(repo, {"src/new.test.ts": f"{line}\n"})
+    assert "added line contains" in whys(run(repo, files=["src/"]))
+
+
+def test_exit_calls_are_not_the_xit_skip(repo: Path) -> None:  # defect 17
+    commit(repo, {"src/a.ts": "process.exit(1)\nsys.exit(2)\n"})
+    assert run(repo).ok
+
+
+@pytest.mark.parametrize("pat", ["eslint-disable", "@ts-ignore", "# noqa", "biome-ignore"])
+def test_an_added_lint_suppression_in_code_is_refused(repo: Path, pat: str) -> None:
+    commit(repo, {"src/a.ts": f"// {pat}\nexport const a = 2\n"})
+    assert f"added lint suppression {pat}" in whys(run(repo))
+
+
+def test_a_suppression_in_docs_or_an_existing_test_is_not_flagged_here(repo: Path) -> None:
+    commit(repo, {"README.md": "use # noqa sparingly\n"})
+    assert "suppression" not in whys(run(repo, files=["README.md"]))
+
+
+def test_the_scripts_of_package_json_are_the_owners_the_rest_is_not(repo: Path) -> None:
+    commit(repo, {"package.json": json.dumps({"scripts": {"test": "vitest"}, "name": "x"})})
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "task")
+    git(repo, "checkout", "-qb", "t2")
+    commit(repo, {"package.json": json.dumps({"scripts": {"test": "true"}, "name": "x"})})
+    res = run(repo, files=["package.json"])
+    assert [v.kind for v in res.violations] == ["owner"]
+    assert "the scripts of package.json" in whys(res)
+    commit(repo, {"package.json": json.dumps({"scripts": {"test": "vitest"}, "name": "y"})})
+    assert run(repo, files=["package.json"]).ok
+
+
+def test_a_new_package_json_has_no_scripts_to_weaken_but_is_still_scanned(repo: Path) -> None:
+    commit(repo, {"package.json": json.dumps({"scripts": {"test": "vitest || true"}})})
+    res = run(repo, files=["package.json"])
+    assert "protected" not in whys(res) and "added line contains || true" in whys(res)  # defect 18
+
+
+def test_a_declared_baseline_may_improve_never_worsen(repo: Path) -> None:
+    commit(repo, {"limits.json": json.dumps({"max": 10})})
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "task")
+    git(repo, "checkout", "-qb", "t2")
+    base = {"limits.json": "lower-is-better"}
+    commit(repo, {"limits.json": json.dumps({"max": 8})})
+    assert run(repo, files=["limits.json"], baselines=base).ok
+    commit(repo, {"limits.json": json.dumps({"max": 12})})
+    res = run(repo, files=["limits.json"], baselines=base)
+    assert [v.kind for v in res.violations] == ["owner"] and "got worse" in whys(res)
+
+
+def test_an_undeclared_baseline_file_is_the_owners(repo: Path) -> None:
+    commit(repo, {".fitness/x.json": "{}\n", "src/coverage-baseline.json": "{}\n"})
+    res = run(repo, files=["src/"])
+    assert whys(res).count("baseline changed") == 2 and len(res.owner) == 2
+
+
+def test_a_declared_baseline_renamed_with_the_same_content_is_fine(repo: Path) -> None:
+    commit(repo, {"a-baseline.json": json.dumps({"n": 1})})
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "task")
+    git(repo, "checkout", "-qb", "t2")
+    git(repo, "mv", "a-baseline.json", "b-baseline.json")
+    git(repo, "commit", "-qm", "rename")
+    base = {"a-baseline.json": "lower-is-better", "b-baseline.json": "lower-is-better"}
+    assert run(repo, files=[], baselines=base).ok
+
+
+# ---- repair (gap) rounds ----
+
+
+def test_a_repair_round_may_add_a_test_anywhere_but_not_edit_one_or_add_code(repo: Path) -> None:
+    commit(repo, {"elsewhere/new.test.ts": 'it("x", () => {})\n'})
+    assert run(repo, repair=True).ok  # defect 66
+    commit(repo, {"elsewhere/code.ts": "export {}\n"})
+    assert "outside task: elsewhere/code.ts" in whys(run(repo, repair=True))
+    commit(repo, {"src/a.test.ts": "// gone\n"})
+    assert "existing test changed" in whys(run(repo, repair=True))
+
+
+def test_a_repair_round_may_edit_a_test_this_change_wrote_but_none_from_before(
+    repo: Path,
+) -> None:
+    """Owner, 2026-12-12 (f10): a review found a test an earlier task of this change weakened, and
+    the fix round was refused for editing it. Tests that exist before the change stay locked."""
+    before = git(repo, "rev-parse", "main").strip()
+    git(repo, "checkout", "-q", "main")
+    commit(repo, {"src/c.test.ts": 'it("c", () => {\n  expect(1).toBe(1)\n})\n'})  # earlier task
+    git(repo, "checkout", "-qB", "task")
+    commit(repo, {"src/c.test.ts": 'it("c", () => {\n  expect(2).toBe(2)\n})\n'})
+    assert "existing test changed" in whys(run(repo, repair=True))  # without the change's base
+    assert run(repo, repair=True, before=before).ok
+    assert "existing test changed" in whys(run(repo, before=before))  # a task, not a repair round
+    commit(repo, {"src/a.test.ts": "// gone\n"})
+    assert "existing test changed or deleted: src/a.test.ts" in whys(
+        run(repo, repair=True, before=before)
+    )
+
+
+def test_a_round_owns_the_paths_the_ledger_granted_and_only_in_a_repair(repo: Path) -> None:
+    commit(repo, {"ARCHITECTURE.md": "# map\n", "src/b.ts": "export const b = 2\n"})
+    assert "outside task: ARCHITECTURE.md" in whys(run(repo))  # defect 61: no grant, no scope
+    both = ["ARCHITECTURE.md", "src/b.ts"]
+    assert run(repo, repair=True, grants=both).ok
+    assert not run(repo, grants=both).ok  # a plain task ignores grants
+
+
+def test_a_repair_round_may_touch_what_the_approved_may_touch_covers(repo: Path) -> None:
+    commit(repo, {"src/b.ts": "export const b = 2\n"})
+    assert run(repo, repair=True, may_touch=["src/*.ts"]).ok
+    assert not run(repo, repair=True, may_touch=["lib/*.ts"]).ok
+    assert not run(repo, may_touch=["src/*.ts"]).ok  # only a repair round reads it
+
+
+def test_star_never_crosses_a_slash_and_wildcard_first_segments_match_nothing() -> None:
+    assert may_touch("src/api/x.ts", ["src/api/*.ts"])
+    assert not may_touch("src/api/deep/x.ts", ["src/api/*"])
+    assert not may_touch("src/x.ts", ["*/x.ts"]) and not may_touch("a/b.ts", ["a/**"])
+    assert may_touch("tests/api/x.ts", ["tests/api/"])
+
+
+def test_an_unresolvable_base_or_target_is_a_refusal_never_a_pass(repo: Path) -> None:
+    assert "cannot resolve nope" in whys(check(repo, "nope", Scope(files=[])))
+    assert "cannot resolve target" in whys(check(repo, "main", Scope(files=[], target="0" * 40)))
+
+
+def test_what_is_new_is_decided_by_the_recorded_target_not_the_base_ref(repo: Path) -> None:
+    commit(repo, {"src/late.test.ts": 'it("late", () => {})\n'})
+    assert run(repo).ok  # absent on main: new
+    git(repo, "checkout", "-qb", "integration", "main")
+    write(repo, {"src/late.test.ts": 'it("late", () => {})\n'})
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "the integration tip already has it")
+    tip = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "task")
+    assert "existing test changed" in whys(run(repo, target=tip))
+
+
+# ---- the coordinator exemptions: the engine's own writes at the release regate ----
+
+PLAN = '# Plan\n\n```json factory\n{"milestones": []}\n```\n\nlog\n'
+DELTA = "# Delta\n\n## ADDED\n\n### specs/s.md\n\n- req-1: it does x\n"
+
+
+@pytest.fixture
+def change(tmp_path: Path) -> Path:
+    git(tmp_path, "init", "-q", "-b", "main")
+    write(tmp_path, {
+        "src/a.ts": "a\n", "specs/s.md": "# S\n\n- req-0: old\n",
+        "changes/s/plan.md": PLAN, "changes/s/delta.md": DELTA, "ARCHITECTURE.md": "# map\n",
+    })  # fmt: skip
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-qm", "approved")
+    git(tmp_path, "checkout", "-qb", "run")
+    return tmp_path
+
+
+def coordinator(repo: Path, **kw: object) -> Result:
+    kw.setdefault("files", ["src/a.ts"])
+    return check(repo, "main", Scope(approved="main", change="s", **kw))  # type: ignore[arg-type]
+
+
+def test_a_plan_log_line_below_the_block_is_the_engines(change: Path) -> None:
+    commit(change, {"changes/s/plan.md": PLAN + "more\n"})
+    assert coordinator(change).ok
+
+
+def test_a_changed_plan_block_is_refused(change: Path) -> None:
+    commit(change, {"changes/s/plan.md": PLAN.replace("[]", '[{"id": "M9"}]')})
+    assert "protected path changed: changes/s/plan.md" in whys(coordinator(change))
+
+
+def test_the_plan_is_not_exempt_without_a_coordinator_scope(change: Path) -> None:
+    commit(change, {"changes/s/plan.md": PLAN + "more\n"})
+    assert not check(change, "main", Scope(files=["src/a.ts"])).ok
+
+
+def test_the_runs_own_files_in_the_change_folder_are_free(change: Path) -> None:
+    commit(change, {"changes/s/evidence/M1/v.md": "x\n", "changes/s/fixes.md": "x\n",
+                    "changes/s/checks-M1.md": "x\n"})  # fmt: skip
+    assert coordinator(change).ok
+
+
+def test_another_file_in_the_change_folder_is_refused(change: Path) -> None:
+    commit(change, {"changes/s/intent.md": "x\n", "changes/other/evidence/x.md": "x\n"})
+    out = whys(coordinator(change))
+    assert "changes/s/intent.md" in out and "changes/other/evidence/x.md" in out
+
+
+def test_the_approved_delta_applied_to_a_spec_is_the_engines(change: Path) -> None:
+    commit(change, {"specs/s.md": "# S\n\n- req-0: old\n- req-1: it does x\n"})
+    assert coordinator(change).ok
+
+
+def test_a_spec_edit_beyond_the_delta_is_refused(change: Path) -> None:
+    commit(change, {"specs/s.md": "# S\n\n- req-0: old\n- req-1: it does y\n"})
+    assert "protected path changed: specs/s.md" in whys(coordinator(change))
+
+
+def test_delta_addenda_are_allowed_and_an_edit_of_the_delta_is_not(change: Path) -> None:
+    commit(change, {"changes/s/delta.md": DELTA + "\n## Addenda (decided during the run)\n\n- a\n"})
+    assert coordinator(change).ok
+    commit(change, {"changes/s/delta.md": DELTA.replace("does x", "does z")})
+    assert "changes/s/delta.md" in whys(coordinator(change))
+
+
+def test_an_architecture_doc_needs_the_grant_that_names_it(change: Path) -> None:
+    commit(change, {"ARCHITECTURE.md": "# new map\n"})
+    assert "outside" in whys(coordinator(change))
+    assert coordinator(change, arch=["ARCHITECTURE.md"]).ok
+    assert not coordinator(change, arch=["AGENTS.md"]).ok
+
+
+def test_an_ordinary_file_is_not_opened_by_an_architecture_grant(change: Path) -> None:
+    commit(change, {"lib/other.ts": "x\n"})  # not beside src/a.ts: a new file there is its own
+    assert not coordinator(change, arch=["lib/other.ts"]).ok
+
+
+def test_content_the_approval_commit_carried_is_not_a_change(change: Path) -> None:
+    git(change, "checkout", "-q", "main")
+    git(change, "checkout", "-qb", "appr")
+    commit(change, {"changes/s/intent.md": "approved\n"})
+    git(change, "checkout", "-q", "run")
+    commit(change, {"changes/s/intent.md": "approved\n"})
+    res = check(change, "main", Scope(files=["src/a.ts"], approved="appr"))
+    assert res.ok
+    commit(change, {"changes/s/intent.md": "edited\n"})
+    assert not check(change, "main", Scope(files=["src/a.ts"], approved="appr")).ok

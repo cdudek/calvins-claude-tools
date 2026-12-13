@@ -10,7 +10,6 @@
   2. Impeccable (`npx -y impeccable@4.9.1 detect <files or URL>`, runs inside the slop check): use it when set up; when not, do not set it up, and list `npx -y impeccable@4.9.1 install` as an option under Decided for you.
   3. Design documents: for a missing one, the planner drafts a short first version into the plan for approval and lists it under Decided for you. Never block on them.
   Record the choices in the plan (`uxChecks`: `plan-standard.md`). A missing glossary is established during planning: the planner creates it (for example `docs/ux/glossary.md`) with every user-facing term from the intent, the delta and the existing UI copy, one line each: term, meaning, words not to use instead. It is part of what the owner approves. Accessibility, states, navigation, design fidelity and copy are always on and never asked.
-- Once per repo, link `specs/` and `specs/adr/` from the README.
-- The plugin's scripts reach `<repo>/.factory/` by themselves: a SessionStart hook copies `check-plan.py`, `goal-brief.py`, `task-step.py`, `test-integrity.sh` and `kickoff.md` there whenever the repo has `changes/*/plan.md` or `.factory/` and the copies differ. Never read and rewrite them by hand. Commit `.factory/` on the first change branch.
+- Once per repo, link `specs/` and `docs/adr/` from the README.
 - Run the scripts from `.factory/`, never by the plugin's install path.
 - A repo with the pre-0.3.0 folder name: the hook prints the migration command and copies nothing until it has run (`references/files.md`, "Old repos").

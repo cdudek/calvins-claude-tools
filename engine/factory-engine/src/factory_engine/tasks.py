@@ -1,0 +1,1000 @@
+"""The task lifecycle of one milestone checkout: target, runnable, start, finish, attempt, drop.
+
+The native form of the 1.x task commands of the same names. A run's facts live where
+1.x kept them, so a run adopted from 1.x continues: the ledger ref, one task branch
+and worktree per task (`.worktrees/<slug>-<M>-<T>`, merged as `factory-merge: <name>`), and
+`<checkout>/.factory/state/<M>.json` (`target`, `checked`, `tasks`, `setup`).
+
+`finish` returns the refusal text a builder is told, typed: `kind` is `accepted`, `nochange`,
+`refused` (the builder repairs it) or `owner` (a protected path: only the owner approves it).
+Hand-back tests run in the calling thread, one command after the other. Shortcut: a failing
+command is a refusal (1.x also compared its failures with the base's); the milestone's suites and
+gate still compare candidate and base, so a red base cannot ship.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import threading
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+import yaml
+
+from factory_engine import integrity, ledger
+from factory_engine.plancheck import _glob_re as glob_re
+from factory_engine.plancheck import read_plan_block
+from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
+
+MERGE_PREFIX = "factory-merge: "
+SESSION = "all"  # the light path's one builder session builds every task of the milestone here
+# Retries allowed after a failed pass, per kind; the first failure past the number is spent.
+RETRIES = {
+    "builder": 3, "ux": 3, "gap": 5, "flaky": 1, "preflight": 1, "setup": 1,
+    "conflict": 1, "release_fix": 2,
+}  # fmt: skip
+TIMEOUT = 900  # one setup or hand-back command
+ROUND = re.compile(r"(M\d+[a-z]?)-gap(\d*)")
+REPAIR = re.compile(r"M\d+[a-z]?-repair\d+")
+# the checkout lacks what the plan's setup installs: not a result of the code
+ENV_FAIL = re.compile(
+    r"MODULE_NOT_FOUND|Cannot find module|ModuleNotFoundError|command not found"
+    r"|(?:ENOENT|No such file or directory)[^\n]*node_modules|error while loading shared libraries",
+    re.I,
+)
+TEST_FILE = re.compile(
+    r"(?:\.(?:test|spec)\.[^/]+|(?:^|/)test_[^/]+\.py|_test\.(?:py|go)"
+    r"|(?:^|/)(?:tests?|__tests__)/[^/]+)$"
+)
+MANIFESTS = {
+    "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lockb", "uv.lock",
+    "poetry.lock", "pyproject.toml", "requirements.txt", "Gemfile.lock", "go.sum", "Cargo.lock",
+    "composer.lock",
+}  # fmt: skip
+_LOCKS: dict[str, threading.RLock] = {}
+
+
+@dataclass
+class Out:
+    """One command's answer. `kind` (finish): accepted | nochange | refused | owner | pending;
+    (start): started | merged."""
+
+    ok: bool
+    text: str = ""
+    kind: str = ""
+    path: Path | None = None  # start: the task worktree
+    reqs: list[str] = field(default_factory=list)  # start: what each covered requirement needs
+    n: int = 0  # attempt: the number of this failure
+    spent: bool = False  # attempt: the retries are used up
+
+    def tail(self, n: int = 3) -> str:
+        return "\n".join(self.text.splitlines()[-n:])
+
+
+def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+
+
+def _out(cwd: Path, *args: str) -> str | None:
+    p = _git(cwd, *args)
+    return p.stdout.strip() if p.returncode == 0 else None
+
+
+def _changed(cwd: Path, a: str, b: str) -> list[str]:
+    """The paths that differ between `a` and `b` (three-dot: since their merge base)."""
+    names = _out(cwd, "diff", "--name-only", f"{a}...{b}") or ""
+    return [f for f in names.splitlines() if f]
+
+
+def items(recs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The `open` records no `resolve` has closed yet."""
+    closed = {r.get("id") for r in recs if r.get("t") == "resolve"}
+    gone = ledger.pruned(recs)
+    return [
+        r
+        for r in recs
+        if r.get("t") == "open" and r.get("id") not in closed and r.get("n") not in gone
+    ]
+
+
+def next_round(recs: list[dict[str, Any]], ms: str) -> int:
+    """The next repair round of a milestone: one past the highest `<M>-gap<n>` the ledger knows
+    (`<M>-gap` is round 1), whatever kind of failure made the earlier rounds (defect 37)."""
+    seen = [
+        int(m[2] or 1) for r in recs if (m := ROUND.fullmatch(str(r.get("T") or ""))) and m[1] == ms
+    ]
+    return max(seen, default=0) + 1
+
+
+def grant_files(
+    recs: list[dict[str, Any]], ms: str, kind: str, task: str | None = None
+) -> list[str]:
+    """The files the ledger granted milestone `ms`: a `grant` of this kind (a repair round's own
+    files, a docs-only architecture visit, an owner-approved protected path) or a 1.x `widen`;
+    `task` limits it to one round's grant."""
+    out: list[str] = []
+    for r in recs:
+        if r.get("M") != ms or r.get("t") not in ("grant", "widen"):
+            continue
+        what = "widen" if r["t"] == "widen" else r.get("kind")
+        if what == kind and (task is None or r.get("T") in (None, task)):
+            out += [f for f in r.get("files") or [] if f not in out]
+    return out
+
+
+def ms_merged(recs: list[dict[str, Any]], ms: str) -> bool:
+    """The milestone, or the release, is merged (into the tip, or its PR into base)."""
+    return any(
+        r.get("t") == "merged" and (r.get("M") == ms or r.get("kind") == "release") for r in recs
+    )
+
+
+def milestone_scope(
+    plan: Mapping[str, Any], m: Mapping[str, Any], recs: list[dict[str, Any]], target: str | None,
+    approved: str | None = None, slug: str | None = None,
+) -> integrity.Scope:  # fmt: skip
+    """What the whole milestone's merged work may change: every task's files, every repair round's
+    grant, the architecture visit's and the owner's. Rounds may add a test anywhere and touch
+    `mayTouch` (the gate's integrity, not `finish`'s). Dropped from 1.x: the check that each
+    implementation file's blob sits in a commit `finish` merged."""
+    ms = str(m.get("id"))
+    tasks = list(m.get("tasks") or [])
+    rounds = grant_files(recs, ms, "gap")
+    allow = [f for t in tasks for f in t.get("allowTestEdits") or []]
+    return integrity.Scope(
+        files=[*(f for t in tasks for f in t.get("files") or []), *rounds],
+        label=f"milestone {ms}",
+        repair=any(
+            r.get("t") == "grant" and r.get("kind") == "gap" and r.get("M") == ms for r in recs
+        ),
+        grants=[*grant_files(recs, ms, "arch"), *grant_files(recs, ms, "widen")],
+        may_touch=list(m.get("mayTouch") or []),
+        allow_test_edits=allow,
+        test_changes=[
+            e
+            for t in tasks
+            for e in t.get("testChanges") or []
+            if isinstance(e, dict) and e.get("file") in allow
+        ],  # fmt: skip
+        protected=[g for g in plan.get("protected") or [] if isinstance(g, str)],
+        owner_ok=grant_files(recs, ms, "owner"),
+        baselines={k: str(v) for k, v in (plan.get("baselines") or {}).items()},
+        target=target,
+        approved=approved,
+        change=slug,
+        arch=grant_files(recs, ms, "arch"),
+        before=approved,
+    )
+
+
+def nearby_tests(wt: Path, changed: list[str]) -> list[str]:
+    """Test files for the changed files, for stacks with no related-tests tool: the changed tests
+    themselves plus every tracked test whose name contains a changed source file's stem.
+    Shortcut: stems under 3 characters are skipped; a long shared stem over-selects, never
+    under-selects. Go tests become their package directory."""
+    tracked = [f for f in (_out(wt, "ls-files") or "").splitlines() if TEST_FILE.search(f)]
+    picked = {f for f in changed if TEST_FILE.search(f) and (wt / f).exists()}
+    for f in changed:
+        stem = Path(f).stem.split(".")[0]
+        if not TEST_FILE.search(f) and len(stem) >= 3 and (wt / f).exists():
+            picked |= {t for t in tracked if stem in Path(t).name}
+
+    def pkg(t: str) -> str:
+        return "./" + (str(Path(t).parent) if str(Path(t).parent) != "." else "")
+
+    return sorted({pkg(t) if t.endswith("_test.go") else t for t in picked})
+
+
+def derive_unit(related: Any) -> str | None:
+    """The file runner a plan with only `tests.related` implies: `... vitest related <flags>
+    {files}` -> `... vitest run <flags> {tests}`, `... jest <flags> --findRelatedTests {files}`
+    -> `... jest <flags> {tests}`. Any other command derives nothing."""
+    if not isinstance(related, str):
+        return None
+    if m := re.fullmatch(r"(.*\bvitest) related (.*) \{files\}", related):
+        return re.sub(r" --run(?= )", "", f"{m[1]} run {m[2]} {{tests}}")
+    if m := re.fullmatch(r"(.*\bjest\b.*?) --findRelatedTests \{files\}", related):
+        return f"{m[1]} {{tests}}"
+    return None
+
+
+def hand_back_cmds(tests: Mapping[str, Any], wt: Path, changed: list[str]) -> list[str]:
+    """What `finish` runs: with a `tests.unit` file runner the task's own changed tests and the
+    nearby tests of each changed source, `tests.related` only on sources with none; without one
+    `related` on the changed files; plus every trigger whose glob matches. Each command once."""
+
+    def q(fs: list[str]) -> str:
+        return " ".join(shlex.quote(f) for f in fs)
+
+    cmds: list[str] = []
+    unit = tests.get("unit") or derive_unit(tests.get("related"))
+    if changed and unit:
+        found = set(nearby_tests(wt, [f for f in changed if TEST_FILE.search(f)]))
+        bare: list[str] = []
+        for f in changed:
+            if TEST_FILE.search(f):
+                continue
+            hit = nearby_tests(wt, [f])
+            found |= set(hit)
+            if not hit and (wt / f).exists():
+                bare.append(f)
+        if found:
+            cmds.append(unit.replace("{tests}", q(sorted(found))))
+        if bare and tests.get("related"):
+            cmds.append(tests["related"].replace("{files}", q(bare)))
+    elif changed and tests.get("related"):
+        cmds.append(tests["related"].replace("{files}", q(changed)))
+    for t in tests.get("triggers", []):
+        res = [glob_re(g) for g in t["paths"]]
+        if any(r.fullmatch(f) for r in res for f in changed) and t["run"] not in cmds:
+            cmds.append(t["run"])
+    return cmds
+
+
+class TasksPort(Protocol):
+    """What the native steps call: the real `Tasks`, or a fake in the step tests."""
+
+    def records(self) -> list[dict[str, Any]]: ...
+
+    def add(self, rec: dict[str, Any]) -> dict[str, Any]: ...
+
+    def target(self, resume: bool = False) -> Out: ...
+
+    def runnable(self) -> list[str]: ...
+
+    def start(self, task: str) -> Out: ...
+
+    def finish(self, task: str) -> Out: ...
+
+    def session_tasks(self) -> list[str]: ...
+
+    def finish_session(self, order: list[str]) -> Out: ...
+
+    def attempt(self, kind: str, what: str = "", task: str | None = None) -> Out: ...
+
+    def grant(self, kind: str, files: list[str], why: str, task: str | None = None) -> None: ...
+
+    def next_round(self) -> int: ...
+
+    def drop(self, task: str) -> Out: ...
+
+
+class Tasks:
+    """The task commands of one milestone, run in `cwd` (the milestone or release checkout)."""
+
+    @classmethod
+    def for_run(
+        cls,
+        cwd: Path,
+        plan: Mapping[str, Any],
+        ms: str,
+        milestone: Mapping[str, Any] | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> Tasks:
+        """With the keys the engine plan does not carry (`tests`, `protected`, `baselines`, the
+        base and integration branch) read from the approved plan commit."""
+        info = dict(plan.get("change") or {})
+        text = _out(cwd, "show", f"{info.get('approved')}:{info.get('planPath')}")
+        try:
+            block = read_plan_block(text or "")
+        except ValueError:
+            block = {}
+        return cls(cwd, {**block, **plan}, ms, milestone, env)
+
+    def __init__(
+        self,
+        cwd: Path,
+        plan: Mapping[str, Any],
+        ms: str,
+        milestone: Mapping[str, Any] | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> None:
+        info = dict(plan.get("change") or {})
+        ship = dict(
+            plan.get("shipping") or {k: plan[k] for k in ("base", "integration") if k in plan}
+        )
+        self.repo = Path(_out(cwd, "rev-parse", "--show-toplevel") or cwd)
+        common = _out(self.repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        self.root = Path(common).parent if common else self.repo  # the main checkout
+        self.plan, self.ms = dict(plan), ms
+        self.slug, self.approved = str(info.get("slug", "")), str(info.get("approved", ""))
+        self.base, self.integration = str(ship.get("base") or "main"), ship.get("integration")
+        self.milestones: list[dict[str, Any]] = list(plan.get("milestones") or [])
+        self.m = dict(
+            milestone or next((m for m in self.milestones if m.get("id") == ms), {"id": ms})
+        )
+        self.env = {**(env if env is not None else os.environ), "CI": "true"}
+        self.lock = _LOCKS.setdefault(str(self.repo), threading.RLock())
+
+    # -- facts
+    @property
+    def branch(self) -> str:
+        return _out(self.repo, "branch", "--show-current") or ""
+
+    def records(self) -> list[dict[str, Any]]:
+        return ledger.read(self.repo, self.slug)
+
+    def add(self, rec: dict[str, Any]) -> dict[str, Any]:
+        return ledger.add(self.repo, self.slug, rec)
+
+    def name(self, task: str) -> str:
+        round_ = ROUND.fullmatch(task) or REPAIR.fullmatch(task)
+        return f"{self.slug}-{task}" if round_ else f"{self.slug}-{self.ms}-{task}"
+
+    def worktree(self, task: str) -> Path:
+        return self.root / ".worktrees" / self.name(task)
+
+    def task_plan(self, task: str) -> dict[str, Any] | None:
+        return next((t for t in self.m.get("tasks", []) if t.get("id") == task), None)
+
+    def valid(self, task: str) -> bool:
+        round_ = ROUND.fullmatch(task) or REPAIR.fullmatch(task)
+        return bool(
+            task == SESSION or self.task_plan(task) or (round_ and task.startswith(self.ms + "-"))
+        )
+
+    def tip_ref(self) -> str:
+        """What milestones are cut from and merged into: the local integration ref when there is an
+        integration branch and the ref exists, else origin's target."""
+        local = f"refs/factory/{self.slug}/integration"
+        if self.integration and _out(self.repo, "rev-parse", "--verify", "--quiet", local):
+            return local
+        return f"refs/remotes/origin/{self.integration or self.base}"
+
+    def target_ok(self, sha: str | None) -> bool:
+        """The recorded target is a commit of the integration tip the checkout descends from."""
+        if not sha or not re.fullmatch(r"[0-9a-f]{40}", sha):
+            return False
+        if self.tip_ref().startswith("refs/remotes/"):
+            _git(self.repo, "fetch", "-q", "--", "origin")
+        return (
+            _git(self.repo, "merge-base", "--is-ancestor", sha, self.tip_ref()).returncode == 0
+            and _git(self.repo, "merge-base", "--is-ancestor", sha, "HEAD").returncode == 0
+        )
+
+    # -- state file, as 1.x wrote it
+    @property
+    def state_file(self) -> Path:
+        return self.repo / ".factory" / "state" / f"{self.ms}.json"
+
+    def state(self) -> dict[str, Any]:
+        try:
+            st = json.loads(self.state_file.read_text())
+        except (OSError, ValueError):
+            st = {}
+        return {"target": None, "pin": None, "checked": [], "tasks": {}, **st}
+
+    def save(self, st: dict[str, Any]) -> None:
+        self.state_file.parent.mkdir(parents=True, exist_ok=True)
+        (self.state_file.parent / ".gitignore").write_text("*\n")  # ignores itself
+        self.state_file.write_text(json.dumps(st, indent=1) + "\n")
+
+    # -- setup
+    def run_setup(self, path: Path) -> bool:
+        cmd = self.plan.get("setup")
+        if not cmd:
+            return True
+        try:
+            p = subprocess.run(
+                ["bash", "-c", str(cmd)], cwd=path, env=self.env, capture_output=True,
+                timeout=TIMEOUT,
+            )  # fmt: skip
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return p.returncode == 0
+
+    def left_by_setup(self, path: Path) -> list[str]:
+        out = _out(path, "status", "--porcelain", "--untracked-files=all") or ""
+        return [x for x in out.splitlines() if x]
+
+    def setup_current(self, st: dict[str, Any]) -> None:
+        """Run the plan's setup in the milestone checkout once, and again when its dependency
+        manifests changed since (a task added package.json after `target` ran)."""
+        if not self.plan.get("setup"):
+            return
+        tree = _out(self.repo, "ls-tree", "-r", "HEAD") or ""
+        fp = ",".join(
+            sorted(
+                f"{ln.split()[3]}={ln.split()[2]}"
+                for ln in tree.splitlines()
+                if len(ln.split()) >= 4 and Path(ln.split("\t")[-1]).name in MANIFESTS
+            )
+        )
+        have = st.get("setup", {})
+        if "milestone" in have and have.get("milestone_fp", fp) == fp:
+            return
+        if self.run_setup(self.repo):
+            st.setdefault("setup", {}).update(
+                milestone=self.left_by_setup(self.repo), milestone_fp=fp
+            )
+
+    # -- target
+    def target(self, resume: bool = False) -> Out:
+        """Record the integration tip as the milestone's target SHA and run `setup` once."""
+        ref = self.tip_ref()
+        if ref.startswith("refs/remotes/"):
+            _git(self.repo, "fetch", "-q", "--", "origin")
+        sha = (
+            _out(self.repo, "merge-base", "HEAD", ref)
+            if resume
+            else _out(self.repo, "rev-parse", "--verify", ref)
+        )
+        if not sha:
+            return Out(False, f"cannot resolve {ref}: create the integration branch first")
+        with self.lock:
+            st = self.state()
+            st["target"] = sha
+            self.setup_current(st)
+            self.save(st)
+        return Out(True, sha)
+
+    # -- runnable
+    def holding(self, recs: list[dict[str, Any]], task: str) -> dict[str, Any] | None:
+        """An open item that stops the task: a missing credential holds only what needs it."""
+        for i in items(recs):
+            if i.get("kind") == "credential":
+                if "build" in i.get("neededBy", ["build"]) or task in i.get("neededBy", []):
+                    return i
+            elif i.get("M") == self.ms and i.get("T") == task:
+                return i
+        return None
+
+    def runnable(self) -> list[str]:
+        """The tasks that can start now: not settled, every `needs` accepted and merged into the
+        integration tip, no open item on them. Milestone order is the engine's, not this call's."""
+        recs = self.records()
+        owner = {t["id"]: m["id"] for m in self.milestones for t in m.get("tasks", [])}
+        go = []
+        for t in self.m.get("tasks", []):
+            if outcome(recs, self.ms, t["id"]) in SETTLED:
+                continue  # accepted, empty, or dropped (never rebuilt)
+            if any(
+                not ((nm := owner.get(n)) and outcome(recs, nm, n) in KEPT and ms_merged(recs, nm))
+                for n in t.get("needs", [])
+            ):
+                continue
+            if self.holding(recs, t["id"]):
+                continue
+            go.append(t["id"])
+        return go
+
+    # -- start
+    def task_merged(self, task: str) -> bool:
+        """The task branch is the second parent of a merge on the milestone branch's first-parent
+        chain (a branch just cut from the head does not count)."""
+        into = self.branch
+        tip = _out(self.repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{self.name(task)}")
+        if (
+            not (into and tip)
+            or _git(self.repo, "merge-base", "--is-ancestor", tip, into).returncode
+        ):
+            return False
+        log = _out(self.repo, "rev-list", "--first-parent", "--parents", into) or ""
+        return any(tip in ln.split()[2:] for ln in log.splitlines())
+
+    def open_conflict(self) -> dict[str, Any] | None:
+        return next(
+            (i for i in items(self.records()) if i.get("conflict") and i.get("M") == self.ms), None
+        )
+
+    def proved_by(self, head: str) -> dict[str, str]:
+        """{requirement id: command} of each `checks:` entry that `proves` it and applies to this
+        change: one with `when:` only when the diff from the approved plan touches that folder."""
+        file = self.repo / ".factory" / "factory.yaml"
+        raw = yaml.safe_load(file.read_text()) if file.is_file() else None
+        listed = raw.get("checks") if isinstance(raw, dict) else None
+        checks = [
+            c for c in listed or [] if isinstance(c, dict) and isinstance(c.get("command"), str)
+        ]
+        changed: list[str] = []
+        if any(c.get("when") for c in checks):
+            changed = (
+                _out(self.repo, "diff", "--name-only", f"{self.approved}...{head}") or ""
+            ).splitlines()
+        found: dict[str, str] = {}
+        for c in checks:
+            folder = str(c.get("when") or "").strip("/")
+            if not folder or any(p == folder or p.startswith(f"{folder}/") for p in changed):
+                for r in c["proves"] if isinstance(c.get("proves"), list) else []:
+                    found.setdefault(str(r), c["command"])
+        return found
+
+    def req_marks(self, task: str) -> list[str]:
+        """Per requirement the task covers (or a repair round repairs): the check that proves it
+        (a test reading the config as text proves nothing), or `needs a test`."""
+        covers = (
+            (self.task_plan(task) or {}).get("covers")
+            or self.under_repair(task)
+            or (self.m.get("covers") if task == SESSION else [])
+        )
+        if not covers:
+            return []
+        proved = self.proved_by("HEAD")
+        return [
+            f"{r} proved by the check `{proved[r]}`: write no test for it"
+            if r in proved
+            else f"{r} needs a test"
+            for r in covers
+        ]
+
+    def under_repair(self, task: str) -> list[str]:
+        """The requirements a repair round fixes: each one the milestone covers whose latest verify
+        row FAILed."""
+        if not ROUND.fullmatch(task):
+            return []
+        last = {
+            r["req"]: r.get("result")
+            for r in self.records()
+            if r.get("t") == "verify" and r.get("M") == self.ms
+        }
+        return [r for r in self.m.get("covers", []) if last.get(r) == "FAIL"]
+
+    def start(self, task: str) -> Out:
+        """A task branch and worktree at the milestone head, `setup` run, a surviving task branch
+        reattached."""
+        if not self.valid(task):
+            return Out(False, f"{task} is not a task of {self.ms}")
+        branch, path, name = self.branch, self.worktree(task), self.name(task)
+        recs = self.records()
+        if REPAIR.fullmatch(task) and not self.open_conflict():
+            return Out(False, f"{self.ms} has no open merge-conflict item to repair")
+        head = _out(self.repo, "rev-parse", "--verify", f"refs/heads/{branch}") if branch else None
+        if not head:
+            return Out(False, f"cannot resolve the milestone branch {branch!r}")
+        if task != SESSION and outcome(recs, self.ms, task) != "dropped" and self.task_merged(task):
+            return Out(True, f"{task} already merged into {branch}", "merged")
+        reattach = False
+        with self.lock:
+            if not path.exists():
+                have = _out(self.repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}")
+                if have is None:
+                    if _git(self.repo, "branch", "--", name, head).returncode:
+                        return Out(False, f"git branch {name} failed")
+                elif _git(self.repo, "merge-base", "--is-ancestor", name, head).returncode:
+                    reattach = True  # a surviving task branch with its own commits: keep them
+                elif _git(self.repo, "branch", "-f", "--", name, head).returncode:
+                    return Out(False, f"git branch -f {name} failed")
+                made = _git(self.repo, "worktree", "add", "--", str(path), name)
+                if made.returncode:
+                    return Out(
+                        False, f"could not create the worktree {path}: {made.stderr.strip()[:200]}"
+                    )
+                if not reattach and _out(path, "rev-parse", "HEAD") != head:
+                    return Out(False, f"{path} HEAD is not the milestone head {head}")
+                if not self.plan.get("setup"):
+                    self.cow_ignored(path)
+                fresh = True
+            else:
+                fresh = False
+        st = self.state()
+        if fresh or task not in st.get("setup", {}):
+            if not self.run_setup(path):
+                charged = self.attempt("setup", f"setup fails for {task}", task)
+                return Out(
+                    False, f"{task} setup `{self.plan.get('setup')}` failed in {path}", n=charged.n
+                )
+            with self.lock:
+                st = self.state()
+                st.setdefault("setup", {})[task] = self.left_by_setup(path)
+                self.save(st)
+        if REPAIR.fullmatch(task) and fresh and (item := self.open_conflict()):
+            n = sum(
+                1
+                for r in recs
+                if r.get("t") == "attempt"
+                and r.get("kind") == "repair"
+                and r.get("item") == item["id"]
+            )
+            self.add(
+                {
+                    "t": "attempt",
+                    "kind": "repair",
+                    "item": item["id"],
+                    "M": self.ms,
+                    "T": task,
+                    "what": item.get("what", ""),
+                    "n": n + 1,
+                }
+            )
+        return Out(True, f"{task} {path} {head}", "started", path, self.req_marks(task))
+
+    def cow_ignored(self, path: Path) -> None:
+        """A plan without `setup` copies the ignored build output (node_modules) copy-on-write
+        when worktrunk is installed. Best effort, never a failure."""
+        if shutil.which("wt"):
+            try:
+                subprocess.run(
+                    ["wt", "step", "copy-ignored"], cwd=path, capture_output=True, timeout=300
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+    # -- attempt
+    def attempt(self, kind: str, what: str = "", task: str | None = None) -> Out:
+        """Count one failed pass of this kind; `spent` once the kind's retries are used up."""
+        kind = kind.replace("-", "_")
+        if kind not in RETRIES:
+            return Out(False, f"kind must be one of {', '.join(sorted(RETRIES))}")
+        fields = {k: v for k, v in {"M": self.ms, "T": task}.items() if v}
+
+        def build(recs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            n = sum(
+                1
+                for r in recs
+                if r.get("t") == "attempt"
+                and r.get("kind") == kind
+                and all(r.get(k) == v for k, v in fields.items())
+            )
+            return [{"t": "attempt", "kind": kind, **fields, "what": what, "n": n + 1}]
+
+        n = ledger.append(self.repo, self.slug, build)[0]["n"]
+        spent = n > RETRIES[kind]
+        word = "the retries are used up" if spent else f"retries allowed: {RETRIES[kind]}"
+        return Out(not spent, f"{kind} failure {n} ({word})", n=n, spent=spent)
+
+    # -- grants and rounds
+    def grant(self, kind: str, files: list[str], why: str, task: str | None = None) -> None:
+        """Write what a round may touch into the ledger (never into plan.md)."""
+        rec: dict[str, Any] = {"t": "grant", "kind": kind, "M": self.ms, "files": files, "why": why}
+        if task:
+            rec["T"], rec["round"] = task, int(m[2] or 1) if (m := ROUND.fullmatch(task)) else 0
+        self.add(rec)
+
+    def next_round(self) -> int:
+        return next_round(self.records(), self.ms)
+
+    # -- finish
+    def scope(self, task: str, st: dict[str, Any], changed: list[str]) -> integrity.Scope:
+        recs = self.records()
+        plan_task = self.task_plan(task)
+        mine = self.m.get("tasks", []) if task == SESSION else [plan_task or {}]
+        repair = bool(ROUND.fullmatch(task))
+        allow = [e for t in mine for e in t.get("allowTestEdits") or []]
+        for t in (self.plan.get("tests") or {}).get("triggers", []):  # approved with the plan
+            if t.get("edits") and any(
+                glob_re(g).fullmatch(f) for g in t.get("paths", []) for f in changed
+            ):
+                allow += [e for e in t["edits"] if e not in allow]
+        files = (
+            grant_files(recs, self.ms, "gap", task)
+            if repair
+            else [f for t in mine for f in t.get("files") or []]
+        )
+        return integrity.Scope(
+            files=files,
+            others=[
+                f
+                for m in [self.m, *(x for x in self.milestones if x.get("id") != self.ms)]
+                for t in m.get("tasks") or []
+                if not (m is self.m and (task == SESSION or t.get("id") == task))
+                for f in t.get("files") or []
+            ],  # fmt: skip
+            label=f"milestone {self.ms}" if task == SESSION else f"task {task}",
+            repair=repair,
+            grants=[*grant_files(recs, self.ms, "arch"), *grant_files(recs, self.ms, "widen")]
+            if repair
+            else [],
+            may_touch=list(self.m.get("mayTouch") or []) if repair else [],
+            allow_test_edits=allow,
+            test_changes=[
+                e
+                for t in mine
+                for e in t.get("testChanges") or []
+                if isinstance(e, dict) and e.get("file") in allow
+            ],  # fmt: skip
+            protected=[g for g in self.plan.get("protected") or [] if isinstance(g, str)],
+            owner_ok=grant_files(recs, self.ms, "owner"),
+            baselines={k: str(v) for k, v in (self.plan.get("baselines") or {}).items()},
+            target=st.get("target"),
+            before=self.approved or None,
+        )
+
+    def refuse(self, task: str, why: str, kind: str = "builder") -> Out:
+        """A pass the builder must repair: charged to its budget."""
+        n = self.attempt(kind, f"{task} {why.splitlines()[0]}"[:200], task)
+        left = "" if n.spent else f" (retry {n.n} of {RETRIES[kind]})"
+        return Out(False, f"{task} refused{left}:\n{why}", "refused", n=n.n, spent=n.spent)
+
+    def repair_problems(self, wt: Path) -> str | None:
+        """None when a repair worktree holds the integration tip and changed nothing beyond the
+        conflict: a path that differs from both the milestone head and the tip must be one the
+        milestone's tasks own, a conflicting path of the item, or sit beside one."""
+        tip = self.tip_ref()
+        if _git(wt, "merge-base", "--is-ancestor", tip, "HEAD").returncode:
+            return f"does not contain {tip}"
+        head = _out(self.repo, "rev-parse", f"refs/heads/{self.branch}")
+        a = set((_out(wt, "diff", "--name-only", head or "", "HEAD") or "").splitlines())
+        b = set((_out(wt, "diff", "--name-only", tip, "HEAD") or "").splitlines())
+        paths = list((self.open_conflict() or {}).get("conflict", []))
+        near = {os.path.dirname(x) for x in paths}
+        owned = [glob_re(g) for t in self.m.get("tasks", []) for g in t.get("files", [])]
+        bad = sorted(
+            f for f in a & b
+            if f not in paths
+            and os.path.dirname(f) not in near
+            and not any(r.fullmatch(f) for r in owned)
+        )  # fmt: skip
+        return (
+            f"changes {', '.join(bad[:5])}, which no task of {self.ms} owns and no conflict names"
+            if bad
+            else None
+        )
+
+    def tracked_dirty(self, wt: Path, task: str) -> list[str]:
+        left = set(self.state().get("setup", {}).get(task, []))
+        out = _out(wt, "status", "--porcelain", "--untracked-files=no") or ""
+        return [x for x in out.splitlines() if x and x not in left]
+
+    def release_worktree(self, task: str) -> None:
+        wt = self.worktree(task)
+        if wt.exists() and not self.tracked_dirty(wt, task):
+            _git(self.repo, "worktree", "remove", "--force", "--", str(wt))
+
+    def finish(self, task: str) -> Out:
+        """Integrity, the hand-back tests, then the merge into the milestone branch and the
+        ledger's `accepted`. A refusal comes back as text for the builder (defect 33)."""
+        if not self.valid(task):
+            return Out(False, f"{task} is not a task of {self.ms}", "refused")
+        st = self.state()
+        branch, wt, recs = self.branch, self.worktree(task), self.records()
+        if not self.target_ok(st.get("target")):
+            return Out(False, "no valid target SHA recorded: run target first", "refused")
+        if not branch:
+            return Out(False, "run finish from the milestone checkout on its branch", "refused")
+        if not wt.exists():
+            merged = (
+                f"{MERGE_PREFIX}{self.name(task)}"
+                in (
+                    _out(self.repo, "log", "--first-parent", "--format=%s", "HEAD") or ""
+                ).splitlines()
+            )
+            if outcome(recs, self.ms, task) in KEPT or (
+                outcome(recs, self.ms, task) is None and merged
+            ):
+                return Out(True, f"{task} already merged", "accepted")
+            return Out(False, f"no worktree {wt}: start {task} first", "refused")
+        base = _out(wt, "merge-base", "HEAD", branch)
+        if _out(wt, "rev-parse", "HEAD") == base:  # no commit past the milestone head
+            dirty = set(self.left_by_setup(wt)) - set(st.get("setup", {}).get(task, []))
+            if dirty:
+                return Out(
+                    False,
+                    f"{task} uncommitted changes in an empty task: {', '.join(sorted(dirty)[:5])}",
+                    "refused",
+                )
+            self.record_empty(task)
+            _git(self.repo, "worktree", "remove", "--force", "--", str(wt))
+            return Out(True, f"{task} no changes (nothing to merge)", "nochange")
+        changed = [
+            f for f in (_out(wt, "diff", "--name-only", f"{base}...HEAD") or "").splitlines() if f
+        ]
+        cmds: list[str] = []
+        if REPAIR.fullmatch(task):  # a repair holds the tip and a resolved conflict
+            if why := self.repair_problems(wt):
+                return self.refuse(task, why, "conflict")
+        else:
+            res = integrity.check(wt, branch, self.scope(task, st, changed))
+            if res.owner:  # only the owner approves it: another builder pass changes nothing
+                return Out(False, f"{task} integrity: owner decision needed\n{res.text}", "owner")
+            if not res.ok:
+                return self.refuse(task, res.text)
+            cmds = hand_back_cmds(self.plan.get("tests") or {}, wt, changed)
+        if refused := self.hand_back(task, wt, cmds):
+            return refused
+        return self.merge(task, wt, st)
+
+    def record_empty(self, task: str) -> None:
+        with self.lock:
+            st = self.state()
+            st["tasks"][task] = {"builder": None, "merged": None, "empty": True}
+            self.save(st)
+        self.add({"t": "nochange", "M": self.ms, "T": task})
+
+    def hand_back(self, task: str, wt: Path, cmds: list[str]) -> Out | None:
+        """Run the hand-back commands in `wt`: a refusal for the builder, or None when all pass."""
+        for cmd in cmds:
+            try:
+                p = subprocess.run(
+                    ["bash", "-c", cmd], cwd=wt, env=self.env, capture_output=True, text=True,
+                    timeout=TIMEOUT,
+                )  # fmt: skip
+                code, text = p.returncode, p.stdout + p.stderr
+            except subprocess.TimeoutExpired:
+                code, text = 1, f"timed out after {TIMEOUT} s"
+            if code == 0:
+                continue
+            if ENV_FAIL.search(text):  # not a result of the code: nothing is charged
+                return Out(
+                    False,
+                    f"{task} tests: {cmd}: the environment lacks what setup makes\n{text[-900:]}",
+                    "refused",
+                )
+            return self.refuse(task, f"tests fail: {cmd}\n{text[-1500:]}")
+        return None
+
+    def merge(
+        self, task: str, wt: Path, st: dict[str, Any], settles: list[str] | None = None
+    ) -> Out:
+        """Merge the worktree head as `task`'s own `factory-merge`. `settles` (the session's
+        tasks) are all accepted by that one merge."""
+        built = _out(wt, "rev-parse", "HEAD") or ""
+        with self.lock:
+            m = _git(
+                self.repo, "-c", "user.name=factory", "-c", "user.email=factory@localhost",
+                "merge", "--no-ff", "-q", "-m", f"{MERGE_PREFIX}{self.name(task)}", built,
+            )  # fmt: skip
+            if m.returncode:
+                _git(self.repo, "merge", "--abort")
+                out = self.attempt("conflict", f"{task} does not merge into the milestone", task)
+                why = f"{task} merge of {built} failed: {(m.stdout + m.stderr).strip()[:200]}"
+                return Out(
+                    False,
+                    why
+                    + (
+                        ""
+                        if out.spent
+                        else f"\nin {wt} run `git merge {self.branch}`, resolve, commit"
+                    ),
+                    "refused",
+                )
+            merged = _out(self.repo, "rev-parse", "HEAD") or ""
+            st = self.state()
+            if built not in st["checked"]:
+                st["checked"].append(built)
+            for t in settles or [task]:
+                st["tasks"][t] = {"builder": built, "merged": merged}
+            self.save(st)
+        for t in settles or [task]:
+            self.add(
+                {
+                    "t": "accepted",
+                    "M": self.ms,
+                    "T": t,
+                    "codeSha": ledger.code_sha(self.repo, "HEAD"),
+                    "builder": built,
+                    "merged": merged,
+                }
+            )
+        gone = (
+            not self.tracked_dirty(wt, task)
+            and _git(self.repo, "worktree", "remove", "--force", "--", str(wt)).returncode == 0
+        )
+        return Out(
+            True,
+            f"{task} INTEGRITY OK builder={built} merged={merged}"
+            + (" worktree removed" if gone else ""),
+            "accepted",
+        )
+
+    # -- the light path: one builder session builds the whole change and merges as one unit
+    def session_tasks(self) -> list[str]:
+        """The tasks the session still owes, in plan order: not settled. A held task (an open item
+        or a missing credential) holds the whole session: the session is one unit, and a later
+        task may need the held one."""
+        recs = self.records()
+        todo = [
+            t["id"]
+            for t in self.m.get("tasks", [])
+            if outcome(recs, self.ms, t["id"]) not in SETTLED
+        ]
+        return [] if any(self.holding(recs, t) for t in todo) else todo
+
+    def finish_session(self, order: list[str]) -> Out:
+        """Finish the one builder pass over `order` in the session worktree: integrity against the
+        union of the tasks' files, the hand-back tests, then the tested HEAD merges into the
+        milestone branch as ONE `factory-merge` that accepts every task. A refusal merges nothing
+        and the builder continues in the same worktree."""
+        st, branch, wt = self.state(), self.branch, self.worktree(SESSION)
+        if not self.target_ok(st.get("target")):
+            return Out(False, "no valid target SHA recorded: run target first", "refused")
+        if not branch or not wt.exists():
+            return Out(False, f"no worktree {wt}: start the session first", "refused")
+        left = set(self.left_by_setup(wt)) - set(st.get("setup", {}).get(SESSION, []))
+        if left:  # untracked included: a new file the builder never added is unfinished work
+            names = ", ".join(sorted(left)[:5])
+            return self.refuse(SESSION, f"uncommitted or untracked changes: {names}")
+        base = _out(wt, "merge-base", "HEAD", branch) or ""
+        if _out(wt, "rev-parse", "HEAD") == base:
+            for t in order:
+                self.record_empty(t)
+            _git(self.repo, "worktree", "remove", "--force", "--", str(wt))
+            return Out(True, "no changes (nothing to merge)", "nochange")
+        changed = _changed(wt, base, "HEAD")
+        res = integrity.check(wt, branch, self.scope(SESSION, st, changed))
+        if res.owner:
+            return Out(False, f"integrity: owner decision needed\n{res.text}", "owner")
+        if not res.ok:
+            return self.refuse(SESSION, res.text)
+        cmds = hand_back_cmds(self.plan.get("tests") or {}, wt, changed)
+        if refused := self.hand_back(SESSION, wt, cmds):
+            return refused
+        return self.merge(SESSION, wt, st, order)
+
+    # -- drop
+    def drop(self, task: str) -> Out:
+        """Revert an accepted task's merge, and every accepted task that needs it, off the
+        milestone branch."""
+        branch, recs = self.branch, self.records()
+        if not branch:
+            return Out(False, "run drop from the milestone checkout on its branch")
+        if _out(self.repo, "status", "--porcelain", "--untracked-files=no"):
+            return Out(False, "the milestone checkout has uncommitted tracked changes")
+        if outcome(recs, self.ms, task) not in KEPT:
+            return Out(False, f"{task} is not an accepted task of {self.ms}")
+        victims, grow = [task], True
+        while grow:
+            grow = False
+            for t in self.m.get("tasks", []):
+                if (
+                    t["id"] not in victims
+                    and any(n in victims for n in t.get("needs", []))
+                    and outcome(recs, self.ms, t["id"]) in KEPT
+                ):
+                    victims.append(t["id"])
+                    grow = True
+        log = (
+            _out(self.repo, "log", "--first-parent", "--format=%H %s", "HEAD") or ""
+        ).splitlines()
+        order = [
+            (ln.split()[0], v)
+            for ln in log
+            for v in victims
+            if ln.split(" ", 1)[1:] == [f"{MERGE_PREFIX}{self.name(v)}"]
+        ]
+        one = [
+            ln.split()[0]
+            for ln in log
+            if ln.split(" ", 1)[1:] == [f"{MERGE_PREFIX}{self.name(SESSION)}"]
+        ]
+        if one and not order:  # the light path merged the whole change as one unit: drop is whole
+            victims = [
+                t["id"] for t in self.m.get("tasks", []) if outcome(recs, self.ms, t["id"]) in KEPT
+            ]
+            order = [(one[0], SESSION)]
+        elif len(order) != len(victims):
+            return Out(False, "a task to drop has no factory-merge commit on the milestone branch")
+        ident = ["-c", "user.name=factory", "-c", "user.email=factory@localhost"]
+        for sha, v in order:  # newest first
+            r = _git(self.repo, *ident, "revert", "-m", "1", "--no-edit", sha)
+            if r.returncode:
+                _git(self.repo, "revert", "--abort")
+                files = (_out(self.repo, "diff", "--name-only", f"{sha}^1", sha) or "").splitlines()
+                undone = "nothing to commit" in r.stdout + r.stderr or (
+                    files
+                    and not _git(
+                        self.repo, "diff", "--quiet", f"{sha}^1", "HEAD", "--", *files
+                    ).returncode
+                )  # reverted by hand already: that is the drop
+                if not undone:
+                    spent = False
+                    while (
+                        not spent
+                    ):  # a revert that conflicts conflicts again: the whole budget at once
+                        spent = self.attempt(
+                            "conflict", f"reverting {v}'s merge {sha} conflicts", v
+                        ).spent
+                    why = (r.stdout + r.stderr).strip()[:150]
+                    return Out(False, f"reverting {v}'s merge {sha[:9]} conflicts: {why}")
+            for t in victims if v == SESSION else [v]:
+                self.add(
+                    {
+                        "t": "dropped",
+                        "M": self.ms,
+                        "T": t,
+                        "revert": _out(self.repo, "rev-parse", "HEAD"),
+                    }
+                )
+        with self.lock:
+            st = self.state()
+            for v in victims:
+                self.release_worktree(v)
+                st["tasks"].pop(v, None)
+            self.save(st)
+        return Out(True, f"{', '.join(victims)} reverted on {branch}; verify the new candidate")

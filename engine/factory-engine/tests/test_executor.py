@@ -120,7 +120,8 @@ def test_gap_rounds_exhaust_into_an_open_item_and_a_second_exhaustion_blocks(
         "build": ["done"], "suites": ["passed"] * 9, "gate": ["passed"] * 9,
         "verify": ["gap"] * 9, "gap-round": ["done"] * 9,
     }  # fmt: skip
-    rec, path, _ = milestone_walk(defs, script)
+    # no commits change in this script, so the stall rule (L5) is switched off to pin the older one
+    rec, path, _ = milestone_walk(defs, script, {**plan(), "stallVisits": 99})
     # The D3 flow cycles verify -> gap-round -> suites -> gate -> verify. The first exhaustion
     # becomes an open item and the run goes on; coming back to the exhausted step again blocks,
     # because no step of this cycle is adjacent to itself, so the loop guard cannot see it.
@@ -185,7 +186,7 @@ def test_loop_guard_does_not_trip_on_a_live_pending_job(defs: dict[str, StepDef]
     ex = Executor(flow, defs, MemoryStore(), ports.ports, clock=lambda: 1000.0)
     ex.start(plan())
     rec = ex.run()
-    assert rec.status == "done" and rec.visits["suites"] == 7
+    assert rec.status == "done" and rec.visits["suites"] == 1  # six polls, one visit
     assert rec.pending is None  # cleared when the job finished
 
 
@@ -345,6 +346,16 @@ def test_retries_stop_at_max_iterations_and_the_outcome_stands() -> None:
     ports = ScriptedPorts({"judge": [e, e, e]})
     rec, _ = walk(flow, defs, ports.ports)
     assert len(ports.agent_calls()) == 2 and rec.outcomes["judge"] == "failed"
+
+
+def test_an_eval_retry_keeps_its_items_only_when_it_cannot_ask_again() -> None:
+    flow, defs = schema_flow(max_iterations=2, route_invalid=False)
+    item = {"reason": "never read x"}
+    e = {"output": {"verdict": "v"}, "outcome": "failed", "retry": True, "items": [item]}
+    ports = ScriptedPorts({"judge": [e, e]})
+    rec, _ = walk(flow, defs, ports.ports)
+    assert len(ports.agent_calls()) == 2 and rec.outcomes["judge"] == "failed"
+    assert [i["reason"] for i in rec.items] == ["never read x"]  # once, from the last iteration
 
 
 def test_prepare_may_skip_the_agent() -> None:
@@ -566,3 +577,84 @@ def test_only_the_fields_a_review_declares_become_items() -> None:
     ports = ScriptedPorts({"r1": [found], "fix": ["exhausted"], "after": ["ok"]})
     rec, _ = walk(flow, defs, ports.ports)
     assert [(i["step"], i["reason"]) for i in rec.items] == [("r1", "stale section: Modules")]
+
+
+def _ping_pong() -> tuple[Any, dict[str, StepDef]]:
+    return custom(
+        {"a": {"outcomes": ["again", "ok"]}, "b": {"outcomes": ["go"]}},
+        [
+            {"id": "a", "uses": "a", "next": {"again": "b", "ok": "done"}},
+            {"id": "b", "uses": "b", "next": {"go": "a"}},
+        ],
+    )
+
+
+def _again(n: int, item: bool, commits: bool = False) -> list[Any]:
+    return [
+        {
+            "outcome": "again",
+            **({"items": [{"reason": "tests still red"}]} if item else {}),
+            **({"commits": [f"c{i}"]} if commits else {}),
+        }
+        for i in range(n)
+    ]
+
+
+def test_a_run_that_repeats_itself_with_open_items_is_stalled_not_done() -> None:  # L5
+    flow, defs = _ping_pong()
+    script = {"a": _again(20, item=True), "b": ["go"] * 20}
+    rec, path = walk(flow, defs, ScriptedPorts(script).ports, {"stallVisits": 3})
+    assert rec.status == "park" and rec.status != "done"
+    assert rec.reason.startswith("stalled: 3 repeat visits") and "tests still red" in rec.reason
+    assert len(path) == 6 and "a -> again" in rec.reason  # three to settle, then three repeats
+
+
+def test_the_default_stall_limit_is_four_visits() -> None:
+    flow, defs = _ping_pong()
+    script = {"a": _again(20, item=True), "b": ["go"] * 20}
+    rec, path = walk(flow, defs, ScriptedPorts(script).ports)
+    assert rec.status == "park" and "stalled: 4 repeat visits" in rec.reason and len(path) == 7
+
+
+def test_a_new_commit_resets_the_stall_count() -> None:
+    flow, defs = _ping_pong()
+    script = {"a": [*_again(9, item=True, commits=True), "ok"], "b": ["go"] * 20}
+    rec, _ = walk(flow, defs, ScriptedPorts(script).ports, {"stallVisits": 3})
+    assert rec.status == "done"
+
+
+def test_a_run_with_no_open_items_is_never_stalled() -> None:
+    flow, defs = _ping_pong()
+    script = {"a": [*_again(9, item=False), "ok"], "b": ["go"] * 20}
+    rec, _ = walk(flow, defs, ScriptedPorts(script).ports, {"stallVisits": 3})
+    assert rec.status == "done"
+
+
+def test_a_poll_of_a_live_job_is_marked_and_never_counts_as_a_visit(
+    defs: dict[str, StepDef],
+) -> None:
+    job = {"id": "job-1", "deadline": 5000.0}
+    script: dict[str, list[Any]] = {
+        "build": ["done"], "suites": [{"outcome": "pending", "pending": job}] * 3 + ["passed"],
+        "gate": ["passed"], "verify": ["passed"], "ship": ["local"],
+    }  # fmt: skip
+    flow = load_flow(M1 / "flows" / "milestone.yaml")
+    events = EventLog()
+    ex = Executor(flow, defs, MemoryStore(), ScriptedPorts(script).ports, events,
+                  clock=lambda: 1000.0)  # fmt: skip
+    ex.start(plan())
+    ex.run()
+    suites = [e for e in events.events if e["step"] == "suites"]
+    assert [bool(e.get("poll")) for e in suites] == [True, True, True, False]
+
+
+def test_an_unavailable_agent_blocks_the_run_at_once_with_its_reason(
+    defs: dict[str, StepDef],
+) -> None:
+    # round 11: a usage limit came back as `invalid` ("has no route") after a wasted correction call
+    gone = {"output": None, "unavailable": "You've hit your 5-hour limit"}
+    rec, path, ports = milestone_walk(defs, {"build": [gone]})
+    assert rec.status == "blocked" and rec.current == "build"
+    assert "the agent is unavailable (You've hit your 5-hour limit)" in rec.reason
+    assert "no route" not in rec.reason
+    assert len(ports.agent_calls()) == 1  # no correction, no retry

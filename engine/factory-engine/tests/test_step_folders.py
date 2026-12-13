@@ -20,7 +20,7 @@ REQUIRED = {
     "build-tasks", "builder-fix", "gate-suites", "security-review", "gate-receipt", "verifier",
     "ux-verifier", "ship-policy", "integrate", "refresh-from-tip", "delta-apply", "hardener",
     "standards-review", "run-scorer", "final-verify", "release-pr", "preflight",
-    "architecture-check", "architecture-fix",
+    "architecture-check", "architecture-script", "architecture-fix", "plan",
 }  # fmt: skip
 
 
@@ -45,7 +45,7 @@ def test_a_step_has_its_prompt_or_script_and_an_eval(name: str) -> None:
 
 def test_agent_steps_carry_a_typed_output_schema() -> None:
     for name in ("verifier", "final-verify", "ux-verifier", "hardener", "standards-review",
-                 "run-scorer", "architecture-check"):  # fmt: skip
+                 "run-scorer", "architecture-check", "plan"):  # fmt: skip
         assert DEFS[name].output and DEFS[name].output["required"], name  # type: ignore[index]
 
 
@@ -92,12 +92,21 @@ def test_the_ship_policy_shim_decides_from_its_inputs(tmp_path: Path) -> None:
     assert ev.outcome == "hold"
 
 
+def test_a_prepare_skip_survives_the_script_port(tmp_path: Path) -> None:
+    # r30: the lean verifier's prepare said skip, the port dropped the key, the agent ran anyway
+    port = _port(tmp_path)
+    ins = {"cadence": "lean", "run": {"verify": False}, "milestone": {"id": "M1"}, "change": {}}
+    prep = port.run(StepCall("verify", "prepare", DEFS["verifier"].prepare or "", 1, 0, ins))
+    assert prep.output and prep.output.get("skip") is True
+    assert prep.output.get("output") == {} and "lean cadence" in prep.log
+
+
 def test_dry_run_lists_every_shipped_flow_including_native_and_agent_steps(tmp_path: Path) -> None:
     from factory_engine.loader import load_merged
     from factory_engine.portset import dry_run
 
     ctx = RunContext(repo=tmp_path, run_id="r", step_dirs=(STEPS,), worktree=tmp_path)
-    for name in ("milestone", "release", "change", "bench"):
+    for name in ("milestone", "release", "change", "bench", "plan"):
         flow = load_merged(SHIPPED / "flows" / f"{name}.yaml")[0]
         lines = dry_run(flow, DEFS, ctx)
         assert len(lines) >= len(flow.steps)
@@ -125,7 +134,17 @@ def test_the_bench_flow_runs_for_real_through_the_cli_and_touches_nothing(tmp_pa
 def test_every_prompt_references_only_declared_inputs() -> None:
     import re
 
-    derived = {"candidate", "reviewer", "expected"}  # added by a step's prepare or native code
+    derived = {
+        "candidate",
+        "reviewer",
+        "expected",
+        "builderEvidence",
+        "app",
+        "appError",
+        "recheck",
+        "checks",
+        "uncovered",
+    }  # added by a step's prepare or native code
     for folder in sorted(STEPS.glob("*/prompt.md")):
         owners = [
             d

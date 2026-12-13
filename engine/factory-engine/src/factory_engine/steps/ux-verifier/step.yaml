@@ -1,11 +1,26 @@
 inputs:
   milestone: { required: true }
-  legacy: { required: false }
+  change: { required: false }
   commands: { required: false }
-outcomes: [passed, findings]
+  start: { required: false }  # the plan's start command and health URL: code launches the app
+  health: { required: false }
+  previous: { required: false }  # the last ux report of this milestone: its FAIL and BLOCKED checks are re-checked, the rest carried
+outcomes: [passed, findings, environment]
 run: { prompt: prompt.md }
+prepare: prepare.py
 eval: eval.py
 output:
   required: [checks]
   properties:
-    checks: { type: array }
+    checks:
+      type: array
+      openItem: ux          # what a fix round could not fix stays open for the owner
+      items:
+        type: object
+        required: [check, verdict, evidence]
+        properties:
+          check: { type: string }
+          verdict: { enum: [PASS, FAIL, OUT-OF-SCOPE, BLOCKED] }
+          evidence: { type: string }
+          screen: { type: string }  # the screen the row is about; a re-checked row repeats it
+          file: { type: string }   # FAIL: the repo path the fix goes in

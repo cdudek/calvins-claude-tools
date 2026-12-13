@@ -2,6 +2,10 @@
 # independent), or the release.
 inputs:
   flow: { required: true }
-  legacy: { required: false }
+  change: { required: false }
+  tiers: { required: false }  # the milestones' tiers (the release reads them)
+  items: { required: false }  # the milestones' open items (the release PR lists them)
+  rules: { required: false }  # the `rules` step output: merged into the tasks of every child run
+  runs: { required: false }  # how each milestone ended: the release ships only the done ones
 outcomes: [done, partial, none, parked, blocked]
 run: { native: run_flow }

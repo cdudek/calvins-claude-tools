@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 ROOTS = ("steps", "plan", "issue")
-STEP_FIELDS = ("log", "output", "commits", "visits")
+STEP_FIELDS = ("log", "output", "commits", "visits", "outcome")
 _REF = re.compile(r"^[A-Za-z_][\w-]*(\.[A-Za-z_][\w-]*)*$")
 _TOKEN = re.compile(r"\s*(\(|\)|[A-Za-z_][\w.-]*)")
 
@@ -41,6 +41,7 @@ def ref_error(ref: str, step_ids: set[str], plan_schema: dict[str, str]) -> str 
 
 class RecordView(Protocol):
     visits: dict[str, int]
+    outcomes: dict[str, str]
     data: dict[str, dict[str, Any]]
     plan: dict[str, Any]
     issue: dict[str, Any]
@@ -64,6 +65,8 @@ def resolve(ref: str, rec: RecordView) -> Any:
     sid, name = parts[1], parts[2]
     if name == "visits":
         return rec.visits.get(sid, 0)
+    if name == "outcome":
+        return rec.outcomes.get(sid)
     return _dig(rec.data.get(sid, {}).get(name), parts[3:])
 
 

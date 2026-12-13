@@ -3,8 +3,9 @@
 They run in the engine's own process through `NativeRouter`, so every agent call goes through the
 agent port (profiles, holdout isolation, logs), never around it:
 
-* build-tasks: the fan-out. 2-3 builder visits at a time, each in its own task worktree.
-* builder-fix: one fix visit (per-task-and-kind budget from the 1.x `attempt` ledger).
+* build-tasks: the fan-out. 2-3 builder visits at a time, each in its own task worktree; on the
+  light path (a collapsed milestone) one builder visit builds every task in one worktree.
+* builder-fix: one fix visit (per-task-and-kind budget from the ledger's `attempt` records).
 * architecture-fix: one visit of a builder that may edit only ARCHITECTURE.md and docs/adr (D12).
 * security-review: two reviewers (claude and codex roles) in parallel on one candidate SHA.
 * run-flow: a flow of its own (a milestone per plan milestone, or the release) as a child run.
@@ -15,32 +16,42 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
+from factory_engine import risk
+from factory_engine.config import load_risk, names_requirement
 from factory_engine.context import RunContext
-from factory_engine.legacy import Legacy, LegacyPort
 from factory_engine.ports import AgentPort, Result, StepCall
 from factory_engine.profiles import ARCHITECTURE_EDITS, is_architecture_path
-from factory_engine.record import RunRecord
+from factory_engine.record import RunRecord, undetailed_ids, undetailed_reason
 from factory_engine.scrub import scrubbed
+from factory_engine.stepkit import app, standards
+from factory_engine.stepkit.adr import write_index
+from factory_engine.stepkit.app import free_port
+from factory_engine.stepkit.checks import configured
+from factory_engine.stepkit.findings import blocks, finding_files, findings_of
 from factory_engine.stepkit.kit import Shell
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
+from factory_engine.stepkit.simple import only_evidence
+from factory_engine.tasks import RETRIES, SESSION, Tasks, TasksPort
 
 PARALLEL = 3  # builder visits at a time
 MAX_ROUNDS = 20
 TASK_TRIES = 4  # 1.x allows 3 retries of a builder pass
-KIND_MAP = {  # flow kind -> 1.x attempt kind (its budgets: builder 3, ux 3, security 3, gap 5)
+KIND_MAP = {  # flow kind -> attempt kind (its budgets: builder 3, ux 3, gap 5)
     "builder": "builder", "suites": "builder", "gate": "builder", "bug": "builder",
-    "tests": "builder", "security": "security", "ux": "ux", "gap": "gap",
+    "tests": "builder", "ux": "ux", "gap": "gap",
     "conflict": "conflict", "release_fix": "release_fix", "standards": "builder",
+    "review": "builder",
 }  # fmt: skip
-# 1.x writes an `attempt` record itself when the command that found the failure fails: verify
-# (gap), review (security), release-merge (a red check). builder-fix reads those, never adds one.
-CHARGED_BY_1X = frozenset({"bug", "gap", "security", "release_fix"})
-RETRY_LIMIT = {"builder": 3, "ux": 3, "security": 3, "gap": 5, "conflict": 1, "release_fix": 2}
+# The command that found the failure writes an `attempt` record itself: verify (gap),
+# release-merge (a red check). builder-fix reads those, never adds one.
+CHARGED_BY_FINDER = frozenset({"bug", "gap", "release_fix"})
+RETRY_LIMIT = RETRIES
+PATH_TOKEN = re.compile(r"[\w@.+\-]+(?:/[\w@.+\-]+)*")  # a repo path inside a finding's text
 Subflow = Callable[[str, dict[str, Any], str, Path | None], RunRecord]
 
 
@@ -51,17 +62,20 @@ class NativeEnv:
     plan: dict[str, Any]
     shell: Shell
     subflow: Subflow | None = None
-    make_legacy: Callable[[dict[str, Any], Path], LegacyPort] | None = None
+    make_tasks: Callable[[Path, dict[str, Any], str, dict[str, Any] | None], TasksPort] | None = (
+        None
+    )
 
-    def legacy(self, call: StepCall) -> LegacyPort:
+    def tasks(self, call: StepCall, ms: str, milestone: dict[str, Any] | None = None) -> TasksPort:
+        """The task commands of milestone `ms`, run in the call's checkout."""
         cwd = Path(call.cwd) if call.cwd else self.ctx.cwd
-        info = dict(call.inputs.get("legacy") or self.plan.get("legacy") or {})
-        if self.make_legacy:
-            return self.make_legacy(info, cwd)
+        plan = {**self.plan, "change": call.inputs.get("change") or self.plan.get("change") or {}}
+        if self.make_tasks:
+            return self.make_tasks(cwd, plan, ms, milestone)
         with scrubbed(self.ctx.base_env, cwd) as env:
-            leg = Legacy.from_inputs(info, self.ctx.repo)
-            leg.env = dict(env)  # the scrubbed environment outlives the block as a copy
-            return leg
+            return Tasks.for_run(
+                cwd, plan, ms, milestone, dict(env)
+            )  # the scrubbed env outlives it
 
 
 class NativeRouter:
@@ -95,22 +109,41 @@ def _agent_call(
     )
 
 
+def stopped(res: Result, log: str = "") -> Result:
+    """The agent cannot run (usage limit, logged out): the native step stops at once with that
+    reason, so the executor blocks the run (no finish, fallback or partial release follows)."""
+    return Result(unavailable=res.unavailable, log=log or res.unavailable)
+
+
+UNAVAILABLE_IN = re.compile(r"the agent is unavailable \(([^)]*)\)")
+
+
+def child_unavailable(rec: RunRecord) -> str:
+    """The reason a child run is blocked because its agent cannot run, else ''."""
+    found = UNAVAILABLE_IN.search(rec.reason or "") if rec.status == "blocked" else None
+    return found.group(1) if found else ""
+
+
 # ---- build-tasks ----
 
 
 def build_tasks(call: StepCall, env: NativeEnv) -> Result:
     m = dict(call.inputs["milestone"])
-    ms, cwd, leg = m["id"], cwd_of(call, env), env.legacy(call)
+    ms, tasks = m["id"], env.tasks(call, m["id"], m)
     plan_tasks = {t["id"]: t for t in m.get("tasks", [])}
+    if m.get("session"):
+        return build_session(call, env, tasks, m)
     tries: dict[str, int] = {}
     notes: list[str] = []  # what start/finish said per task: the only trace of a refusal
     owner: dict[str, str] = {}  # tasks the gate hands to the owner, with the gate's line
     refused: dict[str, str] = {}  # what finish said about a task's last pass, for its next one
-    leg.run("target", milestone=ms, cwd=cwd)
+    outside: dict[str, set[str]] = {}  # the files a task's last pass was refused for
+    target = tasks.target()
+    if not target.ok:
+        notes.append(f"target: {target.text}")
     rounds = 0
     for rounds in range(1, MAX_ROUNDS + 1):  # noqa: B007
-        r = leg.run("runnable", "--scope", ms, cwd=cwd)
-        go = [t for t in _runnable(r.text, ms) if tries.get(t, 0) < TASK_TRIES]
+        go = [t for t in tasks.runnable() if tries.get(t, 0) < TASK_TRIES]
         if not go:
             break
         batch = go[:PARALLEL]
@@ -120,72 +153,196 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
             said = list(
                 ex.map(
                     lambda t: _task_visit(
-                        call, env, leg, m, plan_tasks.get(t, {"id": t}), cwd, refused.get(t)
+                        call, env, tasks, m, plan_tasks.get(t, {"id": t}), refused.get(t)
                     ),
                     batch,
                 )
             )
-        notes += [f"round {rounds} {t}: {n}" for t, n in zip(batch, said, strict=True)]
-        for t, n in zip(batch, said, strict=True):
-            refused[t] = "" if n.startswith("accepted") else n
-            if OWNER_GATE.search(n):  # the owner's call: another builder visit changes nothing
+        notes += [f"round {rounds} {t}: {w}: {n}" for t, (w, n) in zip(batch, said, strict=True)]
+        if quota := next((n for w, n in said if w == "unavailable"), ""):
+            return Result(unavailable=quota, log="\n".join(notes))
+        for t, (word, text) in zip(batch, said, strict=True):
+            refused[t] = "" if word == "accepted" else text
+            gone = outside_files(text) if word == "failed" else set()
+            if gone and gone == outside.get(
+                t, set()
+            ):  # the same files again: no builder will fix it
                 tries[t] = TASK_TRIES
-                fails = [ln for ln in n.splitlines() if " FAIL " in ln]  # the gate's own reason
-                owner[t] = fails[-1] if fails else n.splitlines()[0]
-    recs = leg.records()
-    tasks = {t: outcome(recs, ms, t) or "open" for t in plan_tasks}
-    kept = [t for t, o in tasks.items() if o in KEPT]
-    done = bool(tasks) and all(o in SETTLED for o in tasks.values()) and bool(kept)
+                notes.append(f"{t}: refused again for the same files: {', '.join(sorted(gone))}")
+            outside[t] = gone
+            if word == "owner":  # the owner's call: another builder visit changes nothing
+                tries[t] = TASK_TRIES
+                fails = [ln for ln in text.splitlines() if " FAIL " in ln]  # the gate's own reason
+                owner[t] = fails[-1] if fails else text.splitlines()[0]
+    return settled(tasks, ms, plan_tasks, rounds, owner, notes)
+
+
+def settled(
+    tasks: TasksPort,
+    ms: str,
+    plan_tasks: dict[str, Any],
+    rounds: int,
+    owner: dict[str, str],
+    notes: list[str],
+) -> Result:
+    """The build step's answer from what the ledger says each task came to."""
+    recs = tasks.records()
+    outcomes = {t: outcome(recs, ms, t) or "open" for t in plan_tasks}
+    kept = [t for t, o in outcomes.items() if o in KEPT]
+    done = bool(outcomes) and all(o in SETTLED for o in outcomes.values()) and bool(kept)
     status = "done" if done else "partial" if kept else "none"
     head = [f"owner decision needed: {t}: {why}" for t, why in owner.items()]
     return Result(
-        output={"status": status, "tasks": tasks, "rounds": rounds, "owner": owner},
-        log="\n".join([*head, f"{status}: {tasks}", *notes]),
+        output={"status": status, "tasks": outcomes, "rounds": rounds, "owner": owner},
+        log="\n".join([*head, f"{status}: {outcomes}", *notes]),
     )
 
 
-# Only a protected path is the owner's: NEXT: OPEN. Everything else (outside the task, a failing
-# test) goes back to the builder with finish's words, which 1.x's coordinator relayed.
-OWNER_GATE = re.compile(r"^NEXT: OPEN\b", re.M)
+def build_session(call: StepCall, env: NativeEnv, tasks: TasksPort, m: dict[str, Any]) -> Result:
+    """The light path: one builder visit builds every task of the change in plan order in one
+    worktree. Code then checks the whole pass against the tasks' files and merges it as one unit
+    (`finish_session`). A refusal goes back to the same builder in the same worktree."""
+    ms, plan_tasks = m["id"], {t["id"]: t for t in m.get("tasks", [])}
+    notes: list[str] = []
+    owner: dict[str, str] = {}
+    if not (target := tasks.target()).ok:
+        notes.append(f"target: {target.text}")
+    refused, rounds = "", 0
+    for rounds in range(1, TASK_TRIES + 1):  # noqa: B007
+        todo = tasks.session_tasks()
+        if not todo:
+            break
+        word, text = _session_visit(call, env, tasks, m, [plan_tasks[t] for t in todo], refused)
+        notes.append(f"round {rounds}: {word}: {text}")
+        if word == "unavailable":
+            return Result(unavailable=text, log="\n".join(notes))
+        if word == "accepted":
+            break
+        refused = text
+        if word == "owner":  # the owner's call: another builder visit changes nothing
+            fails = [ln for ln in text.splitlines() if " FAIL " in ln]
+            owner.update({t: fails[-1] if fails else text.splitlines()[0] for t in todo[:1]})
+            break
+    return settled(tasks, ms, plan_tasks, rounds, owner, notes)
 
 
-def _runnable(text: str, ms: str) -> list[str]:
-    found = (re.match(r"RUNNABLE (\S+) (\S+)$", ln) for ln in text.splitlines())
-    return [g.group(2) for g in found if g and g.group(1) == ms]
+def _session_visit(
+    call: StepCall,
+    env: NativeEnv,
+    tasks: TasksPort,
+    m: dict[str, Any],
+    todo: list[dict[str, Any]],
+    refused: str,
+) -> tuple[str, str]:
+    """One builder visit over every task still owed: (accepted | owner | failed | start-failed |
+    unavailable, what finish said)."""
+    started = tasks.start(SESSION)
+    if not started.ok or started.path is None:
+        return "start-failed", started.text[-400:]
+    wt = started.path
+    brief: dict[str, Any] = {"milestone": m, "tasks": todo, "worktree": str(wt),
+                             "port": free_port(),
+                             "namesRequirement": names_requirement(env.ctx.repo),
+                             "checks": _checks(env)}  # fmt: skip
+    if started.reqs:
+        brief["requirements"] = started.reqs
+    if call.inputs.get("divergence"):
+        brief["divergence"] = call.inputs["divergence"]
+    if refused:
+        brief["refused"] = refused
+    brief["agentFiles"] = {t["id"]: standards.agent_files(wt, owned_files(t)) for t in todo}
+    said = _builder_visit(call, env, m, wt, "build-tasks/prompt.md", brief)
+    if said.unavailable:
+        return "unavailable", said.unavailable
+    sha = task_head(env, wt)
+    fin = tasks.finish_session([t["id"] for t in todo])
+    word = "accepted" if fin.ok else "owner" if fin.kind == "owner" else "failed"
+    text = fin.text[-1500:]
+    if fin.ok:
+        text += record_evidence(tasks, said.output, m["id"], SESSION, sha)
+    return word, text
+
+
+def _builder_visit(
+    call: StepCall,
+    env: NativeEnv,
+    m: dict[str, Any],
+    wt: Path,
+    prompt: str,
+    brief: dict[str, Any],
+    session: str | None = None,
+) -> Result:
+    """One builder visit in `wt`. When the plan or repo config names a start command and a health
+    URL, code starts the app in the worktree first and hands the builder `app` (or `appError`) to
+    prove its change against; the app is stopped when the visit ends, whatever the builder did."""
+    ins = {"change": call.inputs.get("change") or env.plan.get("change"), "milestone": m,
+           "start": env.plan.get("start"), "health": env.plan.get("health")}  # fmt: skip
+    with scrubbed(env.ctx.base_env, wt) as clean:  # the app never sees production credentials
+        brief = {**brief, **app.begin(ins, wt, clean)}
+        try:
+            ask = _agent_call(call, prompt, brief, "builder", wt)
+            if (
+                session
+            ):  # a resumed prompt omits its inputs: the refusal and the new URL go as feedback
+                note = [f"refused: {brief['refused']}"] if brief.get("refused") else []
+                if "app" in brief:
+                    note.append(
+                        f"The app now runs at {brief['app']['url']}; the earlier URL is gone."
+                    )
+                ask = replace(ask, session=session, feedback="\n".join(note) or None)
+            return env.agent.run(ask)
+        finally:
+            app.end(ins, wt)
+
+
+OUTSIDE = re.compile(r"INTEGRITY FAIL outside [^:\n]+: (.+)")
+
+
+def outside_files(text: str) -> set[str]:
+    """The files an integrity refusal names as outside the task."""
+    return set(OUTSIDE.findall(text))
+
+
+def _checks(env: NativeEnv) -> list[str]:
+    """The repo's configured check commands: what a builder runs before it finishes."""
+    return [str(c["command"]) for c in configured(env.ctx.repo)]
 
 
 def _task_visit(
     call: StepCall,
     env: NativeEnv,
-    leg: LegacyPort,
+    tasks: TasksPort,
     m: dict[str, Any],
     task: dict[str, Any],
-    cwd: Path,
     refused: str | None = None,
-) -> str:
-    started = leg.run("start", task["id"], milestone=m["id"], cwd=cwd)
-    line = started.line("START OK")
-    if started.code != 0 or not line:
-        return f"start-failed: {started.tail(3)}"
-    wt = Path(line.split()[3])
-    brief: dict[str, Any] = {"milestone": m, "task": task, "worktree": str(wt)}
-    if reqs := requirement_marks(started.text):
-        brief["requirements"] = reqs
+) -> tuple[str, str]:
+    """One builder visit: (accepted | owner | failed | start-failed, what finish said)."""
+    started = tasks.start(task["id"])
+    if started.kind == "merged":
+        return "accepted", started.text
+    if not started.ok or started.path is None:
+        return "start-failed", started.text[-400:]
+    wt = started.path
+    brief: dict[str, Any] = {"milestone": m, "task": task, "worktree": str(wt), "port": free_port(),
+                             "namesRequirement": names_requirement(env.ctx.repo),
+                             "checks": _checks(env)}  # fmt: skip
+    if started.reqs:
+        brief["requirements"] = started.reqs
     if call.inputs.get("divergence"):  # what the premise check found false: build to the code
         brief["divergence"] = call.inputs["divergence"]
     if refused:
         brief["refused"] = refused
-    env.agent.run(_agent_call(call, "build-tasks/prompt.md", brief, "builder", wt))
-    fin = leg.run("finish", task["id"], milestone=m["id"], cwd=cwd)
-    word = "accepted" if fin.code == 0 else "pending" if fin.code == 3 else "failed"
-    return f"{word}: {fin.tail(3)}"
-
-
-def requirement_marks(start_text: str) -> list[str]:
-    """1.x start's `REQ <id> ...` lines: per covered requirement, a test to name after it or the
-    factory.yaml check that proves it (no test). The script computes them; the brief carries
-    them."""
-    return [ln[4:] for ln in start_text.splitlines() if ln.startswith("REQ ")]
+    brief["agentFiles"] = {task["id"]: standards.agent_files(wt, owned_files(task))}
+    said = _builder_visit(call, env, m, wt, "build-tasks/prompt.md", brief)
+    if said.unavailable:  # no finish: the task stays open for the resumed run
+        return "unavailable", said.unavailable
+    sha = task_head(env, wt)
+    fin = tasks.finish(task["id"])
+    word = "accepted" if fin.ok else "owner" if fin.kind == "owner" else "failed"
+    text = fin.text[-1500:]
+    if fin.ok:
+        text += record_evidence(tasks, said.output, m["id"], task["id"], sha)
+    return word, text
 
 
 def build_eval_outcome(output: dict[str, Any] | None) -> str:
@@ -198,7 +355,7 @@ def build_eval_outcome(output: dict[str, Any] | None) -> str:
 def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     ins = call.inputs
     m = dict(ins["milestone"])
-    ms, cwd, leg = m["id"], cwd_of(call, env), env.legacy(call)
+    ms, cwd, tasks = m["id"], cwd_of(call, env), env.tasks(call, m["id"], m)
     kind = str(ins.get("kind", "builder"))
     log = ins.get("log")
     what = (log if isinstance(log, str) else str(log))[:200]
@@ -207,48 +364,60 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         return resolve_merge(call, env, cwd, m, log)
     attempt = KIND_MAP.get(kind, "builder")
     n = 0
-    if kind in CHARGED_BY_1X:  # the failing 1.x command (verify, review, release-merge) charged it
+    if kind in CHARGED_BY_FINDER:  # the failing command (verify, review, release-merge) charged it
         n = sum(
-            1 for r in leg.records()
+            1 for r in tasks.records()
             if r.get("t") == "attempt" and r.get("kind") == attempt and r.get("M") == ms
         )  # fmt: skip
         spent = n > RETRY_LIMIT[attempt]
-    if n == 0:  # not charged yet (a 2.0 step found it, e.g. final-verify): charge it here
-        charged = leg.run("attempt", attempt, "--what", what, milestone=ms, cwd=cwd)
-        n = int((re.search(r"failure (\d+)", charged.text) or [0, 1])[1])
-        spent = charged.code != 0
+    if n == 0:  # not charged yet (a step that found it, e.g. final-verify): charge it here
+        charged = tasks.attempt(attempt, what)
+        n, spent = charged.n, charged.spent
     if spent:
         return Result(
             output={"status": "exhausted", "kind": kind, "attempt": n}, log=f"{kind}: budget spent"
         )
-    # gap rounds are numbered 1..n per milestone across every kind (the integrity gate checks it),
-    # so the next round follows the highest one the ledger knows, not this kind's attempt count
-    k = next_gap_round(env, cwd, leg, ms)
-    if kind != "conflict" and k > RETRY_LIMIT["gap"]:  # 1.x rejects `M1-gap6` as not a task id
-        return Result(
-            output={"status": "exhausted", "kind": kind, "attempt": n},
-            log=f"{kind}: the gap rounds are spent ({RETRY_LIMIT['gap']})",
-        )
-    task = f"{ms}-repair{n}" if kind == "conflict" else f"{ms}-gap{k}"
-    # the release run passes `milestones`: its candidate holds every milestone, so its round owns
-    # the files of every task of the change (test-integrity allows that at the last milestone)
-    scope = ins.get("milestones") or [m]
-    files = sorted({f for x in scope for t in x.get("tasks", []) for f in t.get("files", [])})
+    # repair rounds are numbered 1..n per milestone across every kind: the next round follows the
+    # highest one the ledger knows, not this kind's attempt count (defect 37). The flow's visit
+    # budget bounds the rounds, not the number.
+    task = f"{ms}-repair{n}" if kind == "conflict" else f"{ms}-gap{tasks.next_round()}"
+    files, note = round_files(m, ins.get("milestones"), log, cwd, env.plan.get("milestones"))
     if kind != "conflict":
-        _commit_gap_line(env, cwd, leg, ms, k, files)
-    started = leg.run("start", task, milestone=ms, cwd=cwd)
-    line = started.line("START OK")
-    if started.code != 0 or not line:
-        return Result(output={"status": "failed", "kind": kind, "attempt": n}, log=started.tail(5))
-    wt = Path(line.split()[3])
+        tasks.grant("gap", files, f"{kind}: {what}", task)
+    started = tasks.start(task)
+    if not started.ok or started.path is None:
+        return Result(
+            output={"status": "failed", "kind": kind, "attempt": n}, log=started.text[-500:]
+        )
+    wt = started.path
     brief = {"milestone": m, "task": task, "kind": kind, "log": log, "worktree": str(wt),
-             "owned": files}  # fmt: skip
-    if reqs := requirement_marks(started.text):
-        brief["requirements"] = reqs
-    said = env.agent.run(_agent_call(call, "builder-fix/prompt.md", brief, "builder", wt))
+             "owned": files, "port": free_port(),
+             "namesRequirement": names_requirement(env.ctx.repo),
+             "checks": _checks(env)}  # fmt: skip
+    if started.reqs:
+        brief["requirements"] = started.reqs
+    said = _builder_visit(call, env, m, wt, "builder-fix/prompt.md", brief)
+    if said.unavailable:
+        return stopped(said)
+    sha = task_head(env, wt)
+    fin = tasks.finish(task)
+    if fin.kind == "refused" and not fin.spent:  # a fix is never re-dispatched: one more pass
+        first = outside_files(fin.text)
+        again = {**brief, "refused": fin.text}
+        said = _builder_visit(call, env, m, wt, "builder-fix/prompt.md", again, said.session)
+        if said.unavailable:
+            return stopped(said)
+        sha = task_head(env, wt)
+        fin = tasks.finish(task)
+        same = outside_files(fin.text) if fin.kind == "refused" else set()
+        if same and same == first:  # the same files refused twice: more retries change nothing
+            return Result(
+                output={"status": "exhausted", "kind": kind, "attempt": n, "task": task},
+                log=f"{note}{kind}: refused twice for the same files: {', '.join(sorted(same))}",
+            )
     ledger = _ledger(said.output)
-    fin = leg.run("finish", task, milestone=ms, cwd=cwd)
-    if fin.code == 0 and "no changes" in fin.text and kind != "conflict":
+    seen = record_evidence(tasks, said.output, ms, task, sha) if fin.ok else ""
+    if fin.kind == "nochange" and kind != "conflict":
         # a fix that changed nothing cannot fix anything: verifying the same commit again would
         # only burn another round. Stop here with the failure's first line as the reason.
         head = next((ln for ln in str(log).splitlines() if ln.strip()), what)[:200]
@@ -256,18 +425,125 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         why = f" The builder said ({(said.output or {}).get('status')}): {notes}" if notes else ""
         return Result(
             output={"status": "exhausted", "kind": kind, "attempt": n, "task": task, **ledger},
-            log=f"{kind}: the fix changed nothing; stopped. {head}{why}",
+            log=f"{note}{kind}: the fix changed nothing; stopped. {head}{why}",
         )
     return Result(
         output={
-            "status": "done" if fin.code == 0 else "failed",
+            "status": "done" if fin.ok else "failed",
             "kind": kind,
             "attempt": n,
             "task": task,
             **ledger,
         },
-        log=fin.tail(5),
+        log=note + fin.text[-1500:] + seen,
     )
+
+
+EVIDENCE_RESULTS = ("PASS", "FAIL", "INCONCLUSIVE")
+EVIDENCE_MAX = 50
+
+
+def task_head(env: NativeEnv, wt: Path) -> str:
+    """The task worktree's HEAD, read before `finish` (an accepted task's worktree is removed)."""
+    code, out = env.shell.run(["git", "rev-parse", "HEAD"], wt)
+    return out.strip() if code == 0 else ""
+
+
+def record_evidence(
+    tasks: TasksPort, out: dict[str, Any] | None, ms: str, task: str, sha: str
+) -> str:
+    """The builder's live proof, one `evidence` ledger record per valid entry of its answer
+    (`req`, `command`, `observed`, `result`), stamped with the task head `sha`. A malformed entry
+    is dropped and counted in the returned log line; nothing here can fail the step."""
+    raw = (out or {}).get("evidence")
+    if not isinstance(raw, list) or not raw:
+        return "\nevidence: none from the builder"
+    kept = dropped = 0
+    for e in raw[:EVIDENCE_MAX]:
+        result = str(e.get("result", "")).upper() if isinstance(e, dict) else ""
+        fields = [str(e.get(k) or "").strip() for k in ("req", "command", "observed")] if (
+            isinstance(e, dict)
+        ) else []  # fmt: skip
+        if result not in EVIDENCE_RESULTS or not all(fields):
+            dropped += 1
+            continue
+        req, command, observed = fields
+        tasks.add({"t": "evidence", "M": ms, "T": task, "req": req, "command": command[:500],
+                   "observed": observed[:500], "result": result, "sha": sha})  # fmt: skip
+        kept += 1
+    dropped += max(len(raw) - EVIDENCE_MAX, 0)
+    return f"\nevidence: {kept} recorded, {dropped} dropped as malformed"
+
+
+def round_files(
+    m: dict[str, Any],
+    milestones: Any,
+    log: Any,
+    cwd: Path,
+    plan_milestones: Any = None,
+) -> tuple[list[str], str]:
+    """The files a repair round owns (its `grant` in the ledger, which integrity holds it to):
+    its own milestone's; in the release, which passes every milestone because its candidate holds
+    them all, every file of any task, of any milestone, that owns a path the triggering findings
+    name (a fix to `src/x.ts` may so touch the manifest and lockfile its task owns with it); and,
+    from any review, a file the findings name explicitly that no task of the plan owns (a
+    `file[:line]` head or a "fix touches" entry, never a word of the message, never a glob).
+    Without a named path the round falls back to its own milestone's files, and the note says so
+    (in the release)."""
+    own = {f for t in m.get("tasks", []) for f in t.get("files", [])}
+    text = str(log).replace(f"{cwd}/", "")
+    named: set[str] = set()
+    if milestones:
+        seen = {tok.rstrip(".") for tok in PATH_TOKEN.findall(text)}
+
+        def names(f: str) -> bool:
+            return f in seen or (f.endswith("/") and any(t.startswith(f) for t in seen))
+
+        owning = [
+            t
+            for x in milestones
+            for t in x.get("tasks", [])
+            if any(names(f) for f in t.get("files", []))
+        ]
+        named = {f for t in owning for f in t.get("files", [])}
+        named |= {t for t in seen if any(f.endswith("/") and t.startswith(f) for f in named)}
+    held = {
+        f
+        for x in plan_milestones or milestones or [m]
+        for t in x.get("tasks", [])
+        for f in t.get("files", [])
+    }
+
+    def owned(p: str) -> bool:
+        return p in held or any(f.endswith("/") and p.startswith(f) for f in held)
+
+    granted = {p for p in explicit_files(text) if p not in own | named and not owned(p)}
+    if named - own or granted:
+        return sorted(own | named | granted), ""
+    if not milestones:
+        return sorted(own), ""
+    return (
+        sorted(own),
+        "no other milestone's file is named in the findings: the round owns its own files only\n",
+    )
+
+
+FINDING_HEAD = re.compile(r"^(?:blocker|major|minor|nit) (\S+?)(?::\d+)? ", re.M)
+FIX_TOUCHES = re.compile(r"\(the fix touches ([^)]*)\)")
+
+
+def explicit_files(text: str) -> list[str]:
+    """The exact repo paths the finding lines of a review log name: the `file[:line]` head of each
+    and the files its fix touches (`findings.format_finding`). Free text names nothing."""
+    found = FINDING_HEAD.findall(text)
+    for group in FIX_TOUCHES.findall(text):
+        found += [p.strip() for p in group.split(",")]
+    return [
+        p
+        for p in dict.fromkeys(found)
+        if p and not p.startswith("/") and ".." not in p.split("/")
+        if not re.search(r"[*?\[\]\s]", p)
+    ]
 
 
 def _ledger(out: dict[str, Any] | None) -> dict[str, Any]:
@@ -296,7 +572,9 @@ def resolve_merge(call: StepCall, env: NativeEnv, cwd: Path, m: dict[str, Any], 
     conflicted = sorted({*(call.inputs.get("conflicted") or []), *open_now})
     brief = {"milestone": m, "task": "base-merge", "kind": "conflict", "log": log,
              "worktree": str(cwd), "conflicted": conflicted}  # fmt: skip
-    said = env.agent.run(_agent_call(call, "builder-fix/prompt.md", brief, "builder", cwd))
+    said = _builder_visit(call, env, m, cwd, "builder-fix/prompt.md", brief)
+    if said.unavailable:
+        return stopped(said)
     owned = [f for x in call.inputs.get("milestones") or [m] for t in x.get("tasks", [])
              for f in t.get("files", [])]  # fmt: skip
     why = merge_problems(env.shell, cwd, head, theirs, conflicted, owned)
@@ -334,46 +612,6 @@ def merge_problems(
     return f"the merge changes {', '.join(bad[:5])}, which no conflict names" if bad else ""
 
 
-def next_gap_round(env: NativeEnv, cwd: Path, leg: LegacyPort, ms: str) -> int:
-    """Gap rounds are numbered 1..n per milestone across every kind (the integrity gate checks
-    it): one past the highest round the ledger or the plan's GAP-FIX lines know."""
-    task = re.compile(rf"{re.escape(ms)}-gap(\d+)$")
-    seen = [int(g[1]) for r in leg.records() if (g := task.match(str(r.get("T") or "")))]
-    plan = cwd / str(dict(env.plan.get("legacy") or {}).get("planPath", "plan.md"))
-    if plan.is_file():
-        line = re.compile(rf"^GAP-FIX {re.escape(ms)} round=(\d+)\b", re.M)
-        seen += [int(x) for x in line.findall(plan.read_text())]
-    return max(seen, default=0) + 1
-
-
-def _commit_gap_line(
-    env: NativeEnv, cwd: Path, leg: LegacyPort, ms: str, n: int, files: list[str]
-) -> None:
-    """1.x derives a gap task from a `GAP-FIX` line in the plan's progress log; the line is the
-    record that this round is inside the approved requirements (`mayTouch`)."""
-    info = dict(env.plan.get("legacy") or {})
-    plan_path = cwd / str(info.get("planPath", "plan.md"))
-    if not plan_path.is_file():
-        return
-    with plan_path.open("a") as f:
-        f.write(f"\nGAP-FIX {ms} round={n} files={','.join(files)} tests=\n")
-    env.shell.run(["git", "add", "--", str(plan_path)], cwd)
-    env.shell.run(
-        [
-            "git",
-            "-c",
-            "user.name=factory",
-            "-c",
-            "user.email=factory@localhost",
-            "commit",
-            "-q",
-            "-m",
-            f"factory: GAP-FIX {ms} round {n}",
-        ],
-        cwd,
-    )
-
-
 # ---- architecture-fix (D12) ----
 
 
@@ -381,15 +619,19 @@ def architecture_fix(call: StepCall, env: NativeEnv) -> Result:
     """One builder visit in the release checkout with a profile that edits only the architecture
     files; the engine commits what it changed there. Nothing changed is `exhausted`: the executor
     keeps each finding the check sent here as one open item, so this step adds none. The visit
-    count is the check's `maxVisits`, so no 1.x task, attempt or gap round is involved."""
+    count is the check's `maxVisits`, so no task, attempt or gap round is involved."""
     cwd = cwd_of(call, env)
     brief = {
         "milestone": call.inputs.get("milestone"),
         "findings": call.inputs.get("findings"),
+        "standards": _architecture_findings(call.inputs.get("reviewed")),
         "editOnly": list(ARCHITECTURE_EDITS),
     }
     role = call.role or "builder"
-    env.agent.run(_agent_call(call, "architecture-fix/prompt.md", brief, role, cwd))
+    said = env.agent.run(_agent_call(call, "architecture-fix/prompt.md", brief, role, cwd))
+    if said.unavailable:
+        return stopped(said)
+    write_index(cwd)  # code, never the builder: docs/adr/README.md lists the ADR files as they are
     _, status = env.shell.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd)
     dirty = [ln[3:].strip().strip('"') for ln in status.splitlines() if len(ln) > 3]
     mine = [p for p in dirty if is_architecture_path(p)]
@@ -405,7 +647,20 @@ def architecture_fix(call: StepCall, env: NativeEnv) -> Result:
     )  # fmt: skip
     if code != 0:
         return Result(output={"status": "exhausted", "stray": stray}, log=out[-500:])
+    ms = dict(call.inputs.get("milestone") or {})
+    if ms.get("id"):  # the files integrity lets a later round of this milestone touch
+        env.tasks(call, str(ms["id"]), ms).grant("arch", mine, "the architecture fix visit")
     return Result(output={"status": "done", "files": mine, "stray": stray}, log=f"updated {mine}")
+
+
+def _architecture_findings(review: Any) -> list[dict[str, Any]]:
+    """The blocking findings of a standards review that sit only in agent or architecture files:
+    what the check routed here. Any other review output (a clean one) gives none."""
+    return [
+        f
+        for f in findings_of(review) or []
+        if blocks(f) and all(is_architecture_path(p) for p in finding_files(f))
+    ]
 
 
 # ---- security-review (A1-1) ----
@@ -420,14 +675,26 @@ def security_review(call: StepCall, env: NativeEnv) -> Result:
         return env.shell.run(["git", "rev-parse", "HEAD"], cwd)[1].strip()
 
     sha = head()
+    # every released milestone that names a rule or guards, so the review checks all of them
+    ruled = [
+        {k: m[k] for k in ("id", "rule", "guards") if k in m}
+        for m in call.inputs.get("milestones") or []
+        if m.get("rule") or m.get("guards") or m.get("risky")
+    ]
+
+    gone: list[str] = []  # an unavailable agent: no fallback reviewer, the run stops
 
     def one(role: str) -> dict[str, Any]:
-        brief = {**call.inputs, "candidate": sha, "reviewer": role}
+        brief = {**call.inputs, "milestones": ruled, "candidate": sha, "reviewer": role}
         res = env.agent.run(_agent_call(call, "security-review/prompt.md", brief, role, cwd))
-        if res.output is None and role != REVIEWERS[0]:  # codex absent or failed: a fresh claude
+        if res.unavailable:
+            gone.append(res.unavailable)
+        elif res.output is None and role != REVIEWERS[0]:  # codex absent or failed: a fresh claude
             res = env.agent.run(
                 _agent_call(call, "security-review/prompt.md", brief, REVIEWERS[0], cwd)
             )
+            if res.unavailable:
+                gone.append(res.unavailable)
         out = res.output or {}
         return {
             "reviewer": role,
@@ -437,9 +704,16 @@ def security_review(call: StepCall, env: NativeEnv) -> Result:
 
     with ThreadPoolExecutor(2) as ex:
         reviews = list(ex.map(one, REVIEWERS))
+    if gone:
+        return Result(unavailable=gone[0], log="security review: " + gone[0])
     if head() != sha:  # the tree moved under the reviewers: neither review counts
         reviews = [{**r, "sha": None} for r in reviews]
-    return Result(output={"sha": sha, "reviews": reviews}, log=f"reviewed {sha}")
+    merged = [
+        f for r in reviews for f in findings_of(r) or []
+    ]  # what an exhausted review leaves open
+    return Result(
+        output={"sha": sha, "reviews": reviews, "findings": merged}, log=f"reviewed {sha}"
+    )
 
 
 # ---- run-flow ----
@@ -460,12 +734,40 @@ def deps_of(milestones: list[dict[str, Any]], ordered: bool = False) -> dict[str
     return deps
 
 
+def owned_files(task: dict[str, Any]) -> list[str]:
+    """The files a task owns and the existing tests it may edit: both bring their instructions."""
+    return [*(task.get("files") or []), *(task.get("allowTestEdits") or [])]
+
+
+def light_milestones(
+    milestones: list[dict[str, Any]], protected: Any, env: NativeEnv
+) -> list[dict[str, Any]]:
+    """The light path: a change whose plan is not high tier (no sensitive, migration, manifest, CI
+    or protected path, no `risky` or `guards` flag) runs as ONE milestone, built in one session on
+    one branch, then the release. A high one keeps its milestones. A plan with an untasked tail
+    keeps them too: the run parks on it as before."""
+    if not milestones or undetailed_ids(milestones):
+        return milestones
+    if risk.plan_tier(milestones, protected or [], load_risk(env.ctx.repo), env.ctx.repo) == "high":
+        return milestones
+    return [risk.collapse(milestones)]
+
+
 def ensure_worktree(env: NativeEnv, slug: str, name: str, ref: str) -> Path:
     path = env.ctx.repo / ".worktrees" / f"{slug}-{name}"
     if not path.exists():
         branch = f"milestone/{slug}-{name}" if name != "release" else f"release/{slug}"
+        # a commit, never a branch name: for a branch only origin has, git ignores `-b` and checks
+        # out a new local copy of that branch, so the milestone would merge into the base itself
+        start = ref
+        for r in (ref, f"origin/{ref}"):
+            argv = ["git", "rev-parse", "--verify", "--quiet", f"{r}^{{commit}}"]
+            code, sha = env.shell.run(argv, env.ctx.repo)
+            if code == 0 and sha.strip():
+                start = sha.strip()
+                break
         code, out = env.shell.run(
-            ["git", "worktree", "add", "-b", branch, str(path), ref], env.ctx.repo
+            ["git", "worktree", "add", "-b", branch, str(path), start], env.ctx.repo
         )
         if code != 0:  # a missing ref or a taken branch: say so, never run steps in no checkout
             raise RuntimeError(f"git worktree add {branch} from {ref} failed: {out.strip()[-300:]}")
@@ -477,7 +779,7 @@ ZERO = "0" * 40
 
 def cut_ref(env: NativeEnv, slug: str, ship: dict[str, Any], approved: str) -> str:
     """Where the next milestone is cut from. Without `integration`: base. With it: the local
-    integration ref, seeded (as 1.x goal-brief's preflight did) at the fork point of the
+    integration ref, seeded (as the 1.x preflight did) at the fork point of the
     approved commit and origin's base when neither the ref nor origin's branch exists; nothing
     is pushed. While the tip is still an ancestor of the approval, the cut is the approval
     itself, so the first milestone carries the plan."""
@@ -512,7 +814,17 @@ def base_moved(env: NativeEnv, ship: dict[str, Any], approved: str) -> bool:
     base, git, repo = str(ship.get("base") or "main"), env.shell.run, env.ctx.repo
     tip = git(["git", "rev-parse", "--verify", base], repo)
     fork = git(["git", "merge-base", base, approved or "HEAD"], repo)
-    return tip[0] == 0 and fork[0] == 0 and tip[1].strip() != fork[1].strip()
+    if not (tip[0] == 0 and fork[0] == 0 and tip[1].strip() != fork[1].strip()):
+        return False
+    # the same rule as the release `same-code` sync: a base that moved only this run's own
+    # evidence (its change folder, never its delta.md, its plan.md only with the same plan
+    # block) gives the premise check nothing to re-read.
+    # Specs, code, a delta or a plan change still run it.
+    info = dict(env.plan.get("change") or {})
+    slug = str(info.get("slug") or "")
+    plan = str(info.get("planPath") or f"changes/{slug}/plan.md")
+    own = f"changes/{slug}/"
+    return not (slug and only_evidence(env.shell, repo, fork[1].strip(), own, plan, tip[1].strip()))
 
 
 def release_checkout(env: NativeEnv, call: StepCall, slug: str, last: str, ref: str) -> Path:
@@ -529,7 +841,7 @@ def release_checkout(env: NativeEnv, call: StepCall, slug: str, last: str, ref: 
             return own
     wt = ensure_worktree(env, slug, "release", ref)
     if last:
-        env.legacy(_agent_call(call, "", {}, "", wt)).run("target", milestone=last, cwd=wt)
+        env.tasks(_agent_call(call, "", {}, "", wt), last).target()
     return wt
 
 
@@ -538,11 +850,28 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
         return Result(log="no sub-flow runner")
     flow = str(call.inputs["flow"])
     plan = dict(env.plan)
-    slug = str((plan.get("legacy") or {}).get("slug", "change"))
+    held = plan.get("protected") or []
+    planned = list(plan.get("milestones") or [])
+    plan["plannedTier"] = risk.plan_tier(
+        planned, held, load_risk(env.ctx.repo), env.ctx.repo
+    )  # the release rechecks
+    plan["milestones"] = light_milestones(planned, held, env)
+    plan["off"] = sorted(env.ctx.off)  # the release PR names the stations switched off
+    slug = str((plan.get("change") or {}).get("slug", "change"))
     ship = dict(plan.get("shipping") or {})
-    approved = str((plan.get("legacy") or {}).get("approved") or "")
+    approved = str((plan.get("change") or {}).get("approved") or "")
     milestones = list(plan.get("milestones") or [])
     if flow != "milestone":
+        runs = call.inputs.get("runs")
+        if isinstance(runs, dict) and runs:  # ship only what finished (f5: M2 parked, M1 done)
+            done = [m for m in milestones if runs.get(m.get("id")) == "done"]
+            if not done:
+                return Result(output={"runs": {}}, outcome="parked",
+                              log="no milestone finished: nothing to release")  # fmt: skip
+            if len(done) < len(milestones):
+                kept = {r for m in done for r in m.get("covers") or []}
+                plan["requirements"] = [r for r in plan.get("requirements") or [] if r in kept]
+                plan["milestones"] = milestones = done
         last = milestones[-1] if milestones else {}
         ref = (
             f"refs/factory/{slug}/integration"
@@ -550,7 +879,17 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
             else f"milestone/{slug}-{last.get('id')}"
         )
         wt = release_checkout(env, call, slug, str(last.get("id") or ""), ref)
-        rec = env.subflow(flow, {**plan, "milestone": last}, "release", wt)
+        carried = dict(call.inputs.get("tiers") or {})
+        left = list(call.inputs.get("items") or [])  # the milestones' open items, for the PR body
+        risky = any(m.get("risky") or m.get("guards") for m in milestones)  # security: one review
+        rec = env.subflow(
+            flow,
+            {**plan, "milestone": last, "risky": risky, "tiers": carried, "openItems": left},
+            "release",
+            wt,
+        )
+        if gone := child_unavailable(rec):
+            return Result(unavailable=gone, log=rec.reason)
         status = {"done": "done", "park": "parked", "blocked": "blocked"}.get(rec.status, "blocked")
         return Result(output={"runs": {"release": rec.status}}, outcome=status, log=rec.reason,
                       items=child_items("release", rec))  # fmt: skip
@@ -558,12 +897,19 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
     finished: dict[str, str] = {}
     why: dict[str, str] = {}  # the stop reason of each milestone that did not finish
     running: dict[Any, str] = {}
+    tiers: dict[
+        str, Any
+    ] = {}  # milestone id -> {tier, why}: the run record and the release read it
     items: list[dict[str, Any]] = []
-    pending = {m["id"]: m for m in milestones}
+    gone = ""  # a child stopped for an unavailable agent: start no more, stop the run after
+    todo = undetailed_ids(milestones)  # the plan's tail: not run, the run parks on them below
+    pending = {m["id"]: m for m in milestones if m["id"] not in todo}
     with ThreadPoolExecutor(max(1, len(milestones))) as ex:
         while pending or running:
             for mid in [
-                i for i in pending if deps[i] <= {k for k, v in finished.items() if v == "done"}
+                i
+                for i in pending
+                if not gone and deps[i] <= {k for k, v in finished.items() if v == "done"}
             ]:
                 m = pending.pop(mid)
                 wt = ensure_worktree(env, slug, mid, cut_ref(env, slug, ship, approved))
@@ -584,13 +930,26 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
                 child = fut.result()
                 mid = running.pop(fut)
                 finished[mid] = child.status
+                if isinstance(risk_out := (child.data.get("risk") or {}).get("output"), dict):
+                    tiers[mid] = {k: risk_out[k] for k in ("tier", "why") if k in risk_out}
                 items += child_items(mid, child)
                 if child.status != "done" and child.reason:
                     why[mid] = child.reason
+                gone = gone or child_unavailable(child)
+    if gone:
+        return Result(unavailable=gone, log="\n".join([*(f"{m}: {r}" for m, r in why.items())]),
+                      items=items)  # fmt: skip
     done = [k for k, v in finished.items() if v == "done"]
     status = "done" if len(done) == len(milestones) else "partial" if done else "none"
     lines = [f"{m} {finished[m]}: {r}" for m, r in why.items()]
-    return Result(output={"runs": finished}, outcome=status, log="\n".join([*lines, str(finished)]),
+    if todo:  # never `done` or `partial`: those go on to the release
+        status = "parked"
+        note = undetailed_reason(todo)
+        lines = [note, *lines] if len(done) == len(milestones) - len(todo) else [*lines, note]
+    open_items = [f"{i['step']}: {i['reason']}" for i in items if i.get("reason")]
+    out = {"runs": finished, "tiers": tiers, "openItems": open_items}
+    return Result(output=out, outcome=status,
+                  log="\n".join([*lines, str(finished)]),
                   items=items)  # fmt: skip
 
 

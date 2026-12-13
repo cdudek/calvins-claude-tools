@@ -1,5 +1,11 @@
-# The plan's preflight commands (1.x `preflight`): credentials and tools the build needs.
-inputs: { legacy: { required: true } }
+# The plan's preflight commands (1.x `preflight`: credentials and tools the build needs), then
+# repo readiness (L7): setup, the app's start and one test in a fresh checkout of the approved commit.
+inputs:
+  change: { required: true }
+  setup: { required: false }
+  start: { required: false }
+  health: { required: false }
+  milestones: { required: false }
 outcomes: [passed, failed]
 run: { script: run.py }
 eval: eval.py

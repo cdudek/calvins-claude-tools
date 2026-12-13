@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -44,6 +45,8 @@ class Result:
     model: str | None = None
     tokens: int | None = None
     cost: float | None = None
+    # the agent cannot run at all (out of quota, logged out): the run stops with this line
+    unavailable: str = ""
 
 
 class AgentPort(Protocol):
@@ -68,3 +71,6 @@ class Ports:
     script: ScriptPort
     shell: ShellPort
     native: NativePort | None = None  # steps that start agents themselves; None: the script port
+    cleanup: Callable[[dict[str, Any]], None] | None = (
+        None  # after every visit: stop what it started
+    )

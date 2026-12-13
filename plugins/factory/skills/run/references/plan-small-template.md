@@ -1,6 +1,6 @@
 # Plan: 2026-11-25-fix-saved-search-reload
 
-A bug or a small feature is a plan with `kind`, one milestone and one task. Copy this file to `changes/<slug>/plan.md`. It passes `check-plan.py` as written, once `delta.md` and `intent.md` exist next to it.
+A bug or a small feature is a plan with `kind`, one milestone and one task. Copy this file to `changes/<slug>/plan.md`. It passes the plan check as written, once `delta.md` and `intent.md` exist next to it.
 
 The other files are short too:
 - No `design.md`: a plan with `kind` skips the design note.
@@ -29,8 +29,8 @@ After a reload the saved search opens with its filters. Covers the reload rule (
 
 ## Bug flow (`kind: bug`)
 1. The builder's first commit holds only the failing test.
-2. The coordinator shows it fails on `main` and records that commit SHA.
-3. The fix pass runs `test-integrity.sh` with `--pin <that sha>`, so the test cannot change.
+2. The verifier shows it fails on `main`.
+3. The fix pass may not change that test: the engine's integrity check refuses an edit of an existing test.
 
 ## Risks
 - **Riskiest step:** the fix touches the filter parser that three screens share. We notice in the verifier's two neighbouring flows.
@@ -40,10 +40,10 @@ After a reload the saved search opens with its filters. Covers the reload rule (
 - **Per milestone session:** 8 goal turns.
 
 ```json factory
-{"change": "2026-11-25-fix-saved-search-reload", "base": "main", "goalTurns": 8, "continueOnOpen": true, "kind": "bug",
+{"change": "2026-11-25-fix-saved-search-reload", "base": "main", "continueOnOpen": true, "kind": "bug",
  "requirements": ["req-4"],
  "milestones": [
-   {"id": "M1", "layer": "backend", "covers": ["req-4"], "decision4": "undo",
+   {"id": "M1", "layer": "backend", "covers": ["req-4"],
     "tasks": [
       {"id": "T1", "covers": ["req-4"], "files": ["src/api/saved-search.ts", "src/api/saved-search.test.ts"], "check": "npm test -- saved-search-reload", "needs": []}]}]}
 ```

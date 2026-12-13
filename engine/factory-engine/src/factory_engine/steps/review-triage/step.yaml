@@ -1,0 +1,22 @@
+# Reads every review of one release candidate and decides: one fix round for all findings
+# together, then the chain once more; what is left is an open item, or a park when a requirement
+# still fails (final-verify bug or gap). Code only, no agent.
+inputs:
+  milestone: { required: true }
+  security: { required: false }
+  securityLog: { required: false }
+  securityOut: { required: false }
+  verify: { required: false }
+  verifyLog: { required: false }
+  standards: { required: false }
+  standardsLog: { required: false }
+  standardsOut: { required: false }
+  architecture: { required: false }
+  architectureLog: { required: false }
+  architectureOut: { required: false }
+  rounds: { required: false }
+  architectureRounds: { required: false }
+  fixed: { required: false }
+outcomes: [clean, fix, done, park]
+run: { script: run.py }
+eval: eval.py

@@ -1,0 +1,766 @@
+"""The gate (A1-1), native: the plan's suites on the candidate and on the base, integrity, the
+rule test and the gate receipt. Ported from the 1.x gate command.
+
+* A suite runs as a detached job (its own session, a flock the worker holds for its whole life, an
+  optional machine-wide heavy lock, its own 900 s limit counted after the slot is taken). A job's
+  result becomes a `checkpoint` ledger record keyed by (suite, side, code SHA, inputs, nonce), so
+  a poll costs nothing and a result is never computed twice.
+* The candidate's failures are compared with the base's (`compare`): only failures the base does
+  not have fail the gate. A run that failed for the environment (a missing module, no
+  node_modules) is no result of the code: it is never checkpointed, the plan's setup is retried
+  once, and a second environment failure is `environment`, which the flows park (defects 23, 31).
+* Integrity is the native `integrity.check` over the milestone's scope (`tasks.milestone_scope`);
+  the milestone's target SHA is the state file `tasks.target` writes.
+
+`python -m factory_engine.gate_run __job <dir> <fd>` is the detached worker.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from factory_engine import ci_paths, compare, ledger
+from factory_engine.integrity import check
+from factory_engine.plancheck import setup_command
+from factory_engine.scrub import scrub_env
+from factory_engine.stepkit.adr import _BLOCK
+from factory_engine.stepkit.kit import Kit, milestone_of
+from factory_engine.stepkit.receipts import outcome as task_outcome
+from factory_engine.tasks import milestone_scope
+
+TEST_TIMEOUT = 900  # one suite, whatever the call's own deadline
+FLAKY_RERUNS = 1  # an inconclusive comparison gets one fresh run of both sides, then an item
+MERGE_PREFIX = "factory-merge: "
+# the checkout lacks what the plan's setup installs: not a result of the code
+ENV_FAIL = re.compile(
+    r"MODULE_NOT_FOUND|Cannot find module|ModuleNotFoundError|command not found"
+    r"|(?:ENOENT|No such file or directory)[^\n]*node_modules"
+    r"|error while loading shared libraries",
+    re.I,
+)
+
+# ---- processes ----
+
+
+def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+
+
+def _out(cwd: Path, *args: str) -> str:
+    p = _git(cwd, *args)
+    return p.stdout.strip() if p.returncode == 0 else ""
+
+
+def job_env(cwd: Path, jobdir: Path | None = None) -> dict[str, str]:
+    """The suite's environment: production credentials scrubbed, headless, and no bytecode (a
+    `__pycache__` in the checkout is a dirty tree for the next check, defect 49)."""
+    env = scrub_env(os.environ, cwd)
+    env.update({"CI": env.get("CI", "true"), "PYTHONDONTWRITEBYTECODE": "1"})
+    if jobdir:
+        env["DOCKER_CONFIG"] = str(jobdir / "docker")
+    return env
+
+
+def run_shell(
+    cmd: str, cwd: Path, timeout: float, env: dict[str, str], pgfile: Path | None = None
+) -> tuple[int, bool, str]:
+    """(returncode, timed out, output) of one shell command in its own session, so a timeout kills
+    its whole group. `pgfile` gets the group id, so a crashed worker's suite can be killed."""
+    p = subprocess.Popen(
+        ["/bin/sh", "-c", cmd], cwd=cwd, env=env, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True, start_new_session=True,
+    )  # fmt: skip
+    if pgfile:
+        pgfile.write_text(str(p.pid))
+    try:
+        text, _ = p.communicate(timeout=timeout)
+        return p.returncode, False, text.strip()
+    except subprocess.TimeoutExpired:
+        _killpg(p.pid)
+        text, _ = p.communicate()
+        return p.returncode, True, text.strip() + f"\ntimed out after {timeout} s"
+
+
+def _killpg(pid: int) -> None:
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+# ---- the machine-wide heavy lock ----
+
+
+def heavy_lock() -> Path:
+    # one fixed machine-wide path: $TMPDIR differs per session
+    return Path(os.environ.get("FACTORY_HEAVY_LOCK") or Path.home() / ".cache/factory/heavy.lock")
+
+
+def heavy_holder(default: str = "another run") -> str:
+    """'<suite> in <repo> (pid N)' of a live run holding a heavy slot; a dead holder's file goes."""
+    lock = heavy_lock()
+    d = lock.with_name(lock.name + ".holders")
+    for f in sorted(d.glob("*.json")) if d.is_dir() else ():
+        try:
+            h = json.loads(f.read_text())
+            if alive(h["pid"]):
+                return f"{h['suite']} in {h['repo']} (pid {h['pid']})"
+        except (OSError, ValueError, KeyError):
+            pass
+        f.unlink(missing_ok=True)
+    return default
+
+
+def pressure_critical() -> bool:
+    """macOS memory pressure level 4. FACTORY_PRESSURE_FILE holds a level for tests.
+    shortcut: no Linux PSI, calibrate its thresholds before adding it."""
+    try:
+        if os.environ.get("FACTORY_PRESSURE_FILE"):
+            return Path(os.environ["FACTORY_PRESSURE_FILE"]).read_text().strip() == "critical"
+        if sys.platform == "darwin":
+            level = subprocess.run(
+                ["sysctl", "-n", "kern.memorystatus_vm_pressure_level"],
+                capture_output=True, text=True, timeout=5,
+            ).stdout.strip()  # fmt: skip
+            return level == "4"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return False
+
+
+def take_heavy(jobdir: Path, heavy: dict[str, str]) -> tuple[Any, Path]:
+    """Block until this run holds the one heavy lock; the 900 s limit starts after. Admission
+    pauses while memory pressure is critical and resumes after three calm reads. Returns the open
+    lock file and the holder file."""
+    lock = heavy_lock()
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    f = open(lock, "a+")  # noqa: SIM115 - held for the run's life, closed by the caller
+    marker, poll = jobdir / "queued", float(os.environ.get("FACTORY_PRESSURE_POLL", "1"))
+
+    def mark(**kw: str) -> None:  # the marker `queue_note` reads
+        marker.write_text(json.dumps({"suite": heavy.get("suite", ""), **kw}))
+
+    paused, calm = False, 0
+    while True:
+        if pressure_critical():
+            paused, calm = True, 0
+            mark(reason="memory pressure is critical")
+            time.sleep(poll)
+            continue
+        if paused:
+            calm += 1
+            if calm < 3:
+                time.sleep(poll)
+                continue
+            paused = False
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            mark(behind=heavy_holder())
+            time.sleep(0.2)
+    marker.unlink(missing_ok=True)
+    holders = lock.with_name(lock.name + ".holders")
+    holders.mkdir(parents=True, exist_ok=True)
+    mine = holders / f"{os.getpid()}.json"
+    mine.write_text(
+        json.dumps({"pid": os.getpid(), "repo": heavy.get("repo", ""),
+                    "suite": heavy.get("suite", ""), "since": int(time.time())})
+    )  # fmt: skip
+    return f, mine
+
+
+def log_timing(state_dir: str, rec: dict[str, Any]) -> None:
+    """One line of `<main checkout>/.factory/state/timings.jsonl`, outside the ledger. Never fails
+    a run."""
+    try:
+        d = Path(state_dir)
+        d.mkdir(parents=True, exist_ok=True)
+        if not (d / ".gitignore").exists():
+            (d / ".gitignore").write_text("*\n")
+        with open(d / "timings.jsonl", "a") as f:
+            f.write(json.dumps(rec) + "\n")
+    except OSError:
+        pass
+
+
+# ---- detached jobs ----
+
+
+def lock_held(path: Path) -> bool:
+    """True while some process holds the flock on `path` (a dead holder's lock is gone with it)."""
+    try:
+        fd = os.open(path, os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def job_state(jobdir: Path) -> tuple[str, dict[str, Any], str]:
+    """('none'|'queued'|'running'|'done'|'lost', result, output). A run is alive exactly while its
+    worker holds the flock on <jobdir>/live (taken by the launcher before the worker exists and
+    inherited by it), so a dead launcher or a reused pid never reads as alive."""
+    if (jobdir / "result.json").exists():
+        out = (jobdir / "out.txt").read_text() if (jobdir / "out.txt").exists() else ""
+        return "done", json.loads((jobdir / "result.json").read_text()), out
+    if not (jobdir / "job.json").exists():
+        return "none", {}, ""
+    if not lock_held(jobdir / "live"):
+        return "lost", {}, ""
+    return ("queued" if (jobdir / "queued").exists() else "running"), {}, ""
+
+
+def reap(jobdir: Path) -> None:
+    """Kill the process group a crashed worker left behind, before the run starts again."""
+    try:
+        os.killpg(int((jobdir / "pgid").read_text()), signal.SIGKILL)
+    except (OSError, ValueError):
+        pass
+
+
+def launch_job(
+    jobdir: Path,
+    cmd: str,
+    cwd: Path,
+    heavy: dict[str, str] | None = None,
+    sha: str | None = None,
+    timing: dict[str, Any] | None = None,
+    timeout: float = TEST_TIMEOUT,
+) -> bool:
+    """Start the detached run unless another caller is launching it or it is live. True when this
+    call started it. The launcher takes the `live` lock and hands the descriptor to the worker."""
+    jobdir.parent.mkdir(parents=True, exist_ok=True)
+    claim = open(jobdir.with_name(jobdir.name + ".claim"), "a+")  # noqa: SIM115
+    try:
+        fcntl.flock(claim, fcntl.LOCK_EX | fcntl.LOCK_NB)  # one launcher at a time
+    except BlockingIOError:
+        claim.close()
+        return False
+    try:
+        if job_state(jobdir)[0] not in ("none", "lost"):
+            return False
+        reap(jobdir)
+        shutil.rmtree(jobdir, ignore_errors=True)
+        jobdir.mkdir(parents=True)
+        (jobdir.parent / ".gitignore").write_text("*\n")
+        live = os.open(jobdir / "live", os.O_CREAT | os.O_RDWR)
+        try:
+            fcntl.flock(live, fcntl.LOCK_EX)
+            spec = {"cmd": cmd, "cwd": str(cwd), "timeout": timeout, "t0": time.time()}
+            spec |= {k: v for k, v in (("heavy", heavy), ("sha", sha), ("timing", timing)) if v}
+            (jobdir / "job.json").write_text(json.dumps(spec))
+            p = subprocess.Popen(
+                [sys.executable, "-m", "factory_engine.gate_run", "__job", str(jobdir), str(live)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True, pass_fds=(live,),
+            )  # fmt: skip  # its own session: the call's deadline never kills it
+        finally:
+            os.close(live)  # the worker's copy keeps the lock
+        (jobdir / "pid").write_text(str(p.pid))
+        return True
+    finally:
+        claim.close()
+
+
+def job_main(jobdir: Path) -> int:
+    """The detached worker: holds the `live` lock it inherited, takes the heavy lock when the job
+    is heavy, checks the checkout is still at the code the job was started for (else the result is
+    `stale` and certifies nothing), runs the command and publishes result.json by rename."""
+    spec = json.loads((jobdir / "job.json").read_text())
+    lock = take_heavy(jobdir, spec["heavy"]) if spec.get("heavy") else None
+    start = time.time()
+    cwd = Path(spec["cwd"])
+
+    def at_sha() -> bool:
+        return not spec.get("sha") or _out(cwd, "rev-parse", "HEAD") == spec["sha"]
+
+    stale = not at_sha()
+    rc, timed_out, text = (
+        (None, False, "")
+        if stale
+        else run_shell(spec["cmd"], cwd, spec["timeout"], job_env(cwd, jobdir), jobdir / "pgid")
+    )
+    stale = stale or not at_sha()  # the checkout moved while the suite ran
+    (jobdir / "out.txt").write_text(text)
+    res = {"rc": rc, "timedOut": timed_out, **({"stale": True} if stale else {})}
+    (jobdir / "result.json.tmp").write_text(json.dumps(res))
+    os.replace(jobdir / "result.json.tmp", jobdir / "result.json")
+    if lock:
+        lock[1].unlink(missing_ok=True)
+        lock[0].close()
+    if t := spec.get("timing"):
+        log_timing(
+            t["dir"],
+            {"kind": "job", "change": t.get("change"), "M": t.get("M"), "digest": t.get("digest"),
+             "suite": (spec.get("heavy") or {}).get("suite") or t.get("name"),
+             "heavy": bool(spec.get("heavy")), "enqueue": spec.get("t0"), "start": start,
+             "end": time.time(), "rc": rc, "timedOut": timed_out, "stale": stale},
+        )  # fmt: skip
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) == 3 and argv[0] == "__job":
+        return job_main(Path(argv[1]))  # argv[2] is the inherited lock descriptor, held open
+    print("usage: python -m factory_engine.gate_run __job <dir> <fd>", file=sys.stderr)
+    return 2
+
+
+# ---- the gate's own context ----
+
+
+@dataclass
+class Gate:
+    kit: Kit
+    slug: str
+    plan_path: str
+    approved: str
+    plan: dict[str, Any]  # the approved plan's json block
+    ms: dict[str, Any]  # this milestone
+    cwd: Path  # the candidate checkout
+    top: Path  # its toplevel
+    root: Path  # the main checkout (holds .worktrees/ and .factory/state/)
+    docs_only: bool = False  # ci-paths.json selects no job for the candidate: the suites do not run
+
+    @classmethod
+    def from_doc(cls, doc: dict[str, Any], kit: Kit) -> Gate:
+        change = dict((doc.get("inputs") or {}).get("change") or {})
+        approved, plan_path = str(change.get("approved") or ""), str(change.get("planPath") or "")
+        text = _out(kit.cwd, "show", f"{approved}:{plan_path}")
+        m = _BLOCK.search(text)
+        try:
+            plan = json.loads(m.group(1)) if m else {}
+        except ValueError:
+            plan = {}
+        top = Path(_out(kit.cwd, "rev-parse", "--show-toplevel") or kit.cwd)
+        common = _out(kit.cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        return cls(
+            kit, str(change.get("slug") or ""), plan_path, approved, plan, milestone_of(doc),
+            kit.cwd, top, Path(common).parent if common else top,
+            bool((ci_paths.current(kit.shell, kit.cwd, (doc.get("inputs") or {}).get("ci")) or {})
+                 .get("docsOnly")),
+        )  # fmt: skip
+
+    @property
+    def mid(self) -> str:
+        return str(self.ms.get("id", ""))
+
+    @property
+    def state_dir(self) -> Path:
+        return self.root / ".factory" / "state"
+
+    @property
+    def jobs_dir(self) -> Path:
+        return self.state_dir / "jobs"
+
+    def records(self) -> list[dict[str, Any]]:
+        return self.kit.change.records()
+
+    def code(self, wt: Path) -> str | None:
+        head = _out(wt, "rev-parse", "HEAD")
+        return self.kit.change.code_sha(head, wt) if head else None
+
+
+# ---- the milestone's state: the file `tasks.target` writes ----
+
+
+def state(g: Gate) -> dict[str, Any]:
+    """`<checkout>/.factory/state/<M>.json` as 1.x `target` wrote it: {target, tasks: {T: {empty}}}.
+    `tasks.target` owns it; this is the only read of it in the gate."""
+    try:
+        return dict(json.loads((g.top / ".factory" / "state" / f"{g.mid}.json").read_text()))
+    except (OSError, ValueError):
+        return {"target": None, "tasks": {}}
+
+
+def tip_ref(g: Gate) -> str:
+    """What milestones are cut from: the local integration ref when there is an integration branch
+    and the ref exists, else origin's base."""
+    local = f"refs/factory/{g.slug}/integration"
+    if g.plan.get("integration") and _out(g.top, "rev-parse", "--verify", "--quiet", local):
+        return local
+    return f"refs/remotes/origin/{g.plan.get('integration') or g.plan.get('base') or 'main'}"
+
+
+def target_ok(g: Gate, sha: str | None) -> bool:
+    """The recorded target must be a commit of the integration tip that HEAD descends from."""
+    if not sha or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return False
+    tip = tip_ref(g)
+    if tip.startswith("refs/remotes/"):
+        _git(g.top, "fetch", "-q", "--", "origin")
+    return all(
+        _git(g.top, "merge-base", "--is-ancestor", sha, ref).returncode == 0
+        for ref in (tip, "HEAD")
+    )
+
+
+def task_name(g: Gate, task: str) -> str:
+    gap = re.search(r"-(?:gap|repair)\d*$", task)
+    return f"{g.slug}-{task}" if gap else f"{g.slug}-{g.mid}-{task}"
+
+
+def merged_names(g: Gate) -> set[str]:
+    return set(_out(g.top, "log", "--first-parent", "--format=%s", "HEAD").splitlines())
+
+
+def checked_commits(g: Gate, target: str) -> list[str]:
+    """The commits `finish` merged: second parents of `factory-merge:` merges on the first-parent
+    chain from HEAD down to the target; a dropped task is left out."""
+    log = _out(
+        g.top, "rev-list", "--first-parent", "--parents", "--format=%s", "HEAD", f"^{target}"
+    )
+    recs = g.records()
+    dropped = {r["T"] for r in recs if r.get("t") == "dropped" and r.get("M") == g.mid}
+    gone = {task_name(g, t) for t in dropped}
+    found: list[str] = []
+    lines = log.split("\n")
+    for i in range(0, len(lines) - 1, 2):
+        shas, subject = lines[i].replace("commit ", "").split(), lines[i + 1]
+        if len(shas) == 3 and subject.startswith(MERGE_PREFIX):
+            if subject[len(MERGE_PREFIX) :] not in gone:
+                found.append(shas[2])
+    reverts = [r["revert"] for r in recs if r.get("t") == "dropped" and r.get("revert")]
+    under = [
+        x for x in reverts if _git(g.top, "merge-base", "--is-ancestor", x, "HEAD").returncode == 0
+    ]
+    return list(reversed(found)) + under
+
+
+def revision(g: Gate) -> str:
+    """The newest `decide` revision that descends from the approved commit and is under HEAD."""
+    for r in reversed(g.records()):
+        sha = r.get("revisionSha") if r.get("t") == "decide" else None
+        if (
+            sha
+            and _git(g.top, "merge-base", "--is-ancestor", g.approved, sha).returncode == 0
+            and _git(g.top, "merge-base", "--is-ancestor", sha, "HEAD").returncode == 0
+        ):
+            return str(sha)
+    return g.approved
+
+
+# ---- baseline worktree ----
+
+
+def baseline_path(g: Gate) -> Path:
+    return g.root / ".worktrees" / task_name(g, "baseline")
+
+
+def run_setup(g: Gate, wt: Path) -> bool:
+    """True when the plan has no `setup` or it succeeds in `wt` (the owner-approved plan's own
+    command, so running it adds no trust)."""
+    setup = setup_command(g.plan)
+    if not setup:
+        return True
+    return run_shell(setup, wt, TEST_TIMEOUT, job_env(wt))[0] == 0
+
+
+def ensure_baseline(g: Gate, target: str) -> tuple[Path, str | None]:
+    """(path, None) of the detached baseline worktree at the target with `setup` run (kept when it
+    exists: a detached run may still be using it), else (path, why it failed)."""
+    path = baseline_path(g)
+    if path.exists():
+        return path, None
+    made = _git(g.top, "worktree", "add", "--detach", "--", str(path), target)
+    if made.returncode:
+        return path, f"could not create the baseline worktree {path}: {made.stderr.strip()[:200]}"
+    if not run_setup(g, path):
+        return path, f"setup `{g.plan.get('setup')}` failed in the baseline worktree {path}"
+    return path, None
+
+
+def drop_baseline(g: Gate) -> None:
+    if baseline_path(g).exists():
+        _git(g.top, "worktree", "remove", "--force", "--", str(baseline_path(g)))
+
+
+# ---- checkpoints ----
+
+
+def flaky_count(recs: list[dict[str, Any]], ms: str, name: str) -> int:
+    return sum(
+        1 for r in recs
+        if r.get("t") == "attempt" and r.get("kind") == "flaky" and r.get("M") == ms
+        and r.get("name") == name
+    )  # fmt: skip
+
+
+def find_checkpoint(
+    recs: list[dict[str, Any]], key: tuple[str, str, str | None, str, int]
+) -> dict[str, Any] | None:
+    """The recorded result of this command at this code, never one that failed for the
+    environment: that is not a result of the code and runs again."""
+    return next(
+        (
+            r for r in reversed(recs)
+            if r.get("t") == "checkpoint" and not r.get("env")
+            and (r.get("suite"), r.get("side"), r.get("codeSha"), r.get("inputHash"),
+                 r.get("nonce")) == key
+        ),
+        None,
+    )  # fmt: skip
+
+
+def checkpoint(
+    g: Gate, name: str, cmd: str, side: str, wt: Path, heavy: bool = True
+) -> dict[str, Any] | None:
+    """The ledger checkpoint of `cmd` on this side at this code SHA: read it, else start the
+    detached run (once; a lost one again) and return None while it runs."""
+    code = g.code(wt)
+    if code is None:
+        return None
+    recs = g.records()
+    inputs = ledger.digest(name, cmd, g.plan.get("setup", ""))
+    nonce = flaky_count(recs, g.mid, name)
+    if rec := find_checkpoint(recs, (name, side, code, inputs, nonce)):
+        return rec
+    jobdir = g.jobs_dir / ledger.digest(name, side, code, inputs, nonce)[:16]
+    state_, res, text = job_state(jobdir)
+    if state_ in ("none", "lost"):
+        launch_job(
+            jobdir, cmd, wt,
+            {"repo": str(g.top), "suite": f"{name} {side}"} if heavy else None,
+            sha=_out(wt, "rev-parse", "HEAD"),
+            timing={"dir": str(g.state_dir), "change": g.slug, "M": g.mid,
+                    "digest": jobdir.name, "name": name},
+        )  # fmt: skip
+        return None
+    if state_ != "done":
+        return None
+    if res.get("stale"):  # the checkout moved under the run: nothing certified, run again
+        shutil.rmtree(jobdir, ignore_errors=True)
+        return None
+    result = "TIMEOUT" if res["timedOut"] else "PASS" if res["rc"] == 0 else "FAIL"
+    ids = dict(compare.diagnostics(text, wt)) if result == "FAIL" else {}
+    env = result == "FAIL" and bool(ENV_FAIL.search(text))
+    if env:  # the finished run is not kept either, or the next call would read the same failure
+        shutil.rmtree(jobdir, ignore_errors=True)
+    rec = {
+        "t": "checkpoint", "suite": name, "side": side, "codeSha": code, "inputHash": inputs,
+        "nonce": nonce, "result": result, "ids": ids,
+        "partial": result == "FAIL" and compare.partial(text),
+        "tail": "\n".join(text.splitlines()[-40:])[-6000:], **({"env": True} if env else {}),
+    }  # fmt: skip
+    return g.kit.change.add(rec)
+
+
+def judge(cand: dict[str, Any], base: dict[str, Any]) -> tuple[str, str]:
+    """('ok'|'pre'|'fail'|'inconclusive', note): the candidate's failures against the base's, as
+    sub-multisets of full diagnostic identities."""
+    if cand["result"] == "PASS":
+        return "ok", ""
+    if "TIMEOUT" in (cand["result"], base["result"]):
+        return "inconclusive", "a run timed out, so the failures cannot be compared"
+    if base["result"] == "PASS":
+        return "fail", ""
+    if cand.get("partial") or base.get("partial"):
+        return "inconclusive", "the output is a partial failure list (a fail-fast run)"
+    if any(k.startswith(("goname:", "heading:")) for k in cand["ids"]):
+        return "inconclusive", "a test failure came with no location or message"
+    if not cand["ids"] or not base["ids"]:
+        return "inconclusive", "no failing test names could be read from the output"
+    ex = compare.excess(Counter(cand["ids"]), Counter(base["ids"]))
+    if ex:
+        names = [
+            (k.split(":", 1)[1] if k.startswith("test:") else k) + (f" x{n}" if n > 1 else "")
+            for k, n in sorted(ex.items())[:5]
+        ]
+        return "fail", "new failing tests: " + ", ".join(names)
+    return "pre", ""
+
+
+def check_one(g: Gate, name: str, cmd: str, target: str) -> tuple[str, str, list[str]]:
+    """Run (or read) one command on both sides as needed: (verdict, note, tail lines), the verdict
+    one of ok|pre|fail|pending|inconclusive|env. For env the note names the side."""
+    cand = checkpoint(g, name, cmd, "candidate", g.top)
+    if cand is None:
+        return "pending", "", []
+    if cand.get("env"):
+        return "env", "candidate", cand["tail"].splitlines()
+    if cand["result"] == "PASS":
+        return "ok", "", []
+    bw, why = ensure_baseline(g, target)
+    if why:
+        return "fail", why, cand["tail"].splitlines()
+    base = checkpoint(g, name, cmd, "base", bw)
+    if base is None:
+        return "pending", "", []
+    if base.get("env"):
+        return "env", "base", base["tail"].splitlines()
+    verdict, note = judge(cand, base)
+    return verdict, note, cand["tail"].splitlines()
+
+
+# ---- the gate ----
+
+
+@dataclass
+class GateResult:
+    code: int = 0  # 0 passed, 1 failed, 3 pending (the 1.x exit codes)
+    failed: list[str] = field(default_factory=list)  # integrity | ruletest | tests | target
+    pending: bool = False
+    environment: bool = False  # a suite failed for the environment twice: not a builder's to fix
+    lines: list[str] = field(default_factory=list)
+    items: list[dict[str, Any]] = field(default_factory=list)
+
+    def fail(self, part: str, text: str) -> None:
+        if part not in self.failed:
+            self.failed.append(part)
+        self.lines.append(f"GATE {part} FAIL {text}")
+
+
+def integrity(g: Gate, st: dict[str, Any], checked: list[str]) -> tuple[bool, list[str]]:
+    """Test integrity of the milestone's merged tasks (the native `integrity.check` over the
+    milestone's scope: its tasks' files and the ledger's grants)."""
+    scope = milestone_scope(g.plan, g.ms, g.records(), str(st["target"]), revision(g), g.slug)
+    res = check(g.top, str(st["target"]), scope)
+    return res.ok, [f"INTEGRITY FAIL {v.why}" for v in res.violations]
+
+
+def rule_test_ok(g: Gate, st: dict[str, Any]) -> tuple[bool, str]:
+    rt = next((t["id"] for t in g.ms.get("tasks", []) if t.get("ruleTest") is True), None)
+    if rt is None:
+        return True, ""
+    out = task_outcome(g.records(), g.mid, rt)
+    merged = f"{MERGE_PREFIX}{task_name(g, rt)}" in merged_names(g)
+    if out in ("accepted", "nochange") or (
+        out is None and (st["tasks"].get(rt, {}).get("empty") or merged)
+    ):
+        return True, ""
+    return (
+        False,
+        f"the rule test {rt} is not merged: the guarded readers are not covered without it",
+    )
+
+
+def retry_setup(g: Gate, name: str, side: str, code: str | None, target: str) -> bool:
+    """One setup retry per suite and candidate: True when it was spent just now."""
+    mark = g.jobs_dir / f"{name}.setup-{(code or 'head')[:12]}-{side}"
+    if mark.exists():
+        return False
+    mark.parent.mkdir(parents=True, exist_ok=True)
+    mark.write_text("1")
+    wt = g.top if side == "candidate" else ensure_baseline(g, target)[0]
+    run_setup(g, wt)
+    return True
+
+
+def evaluate(g: Gate) -> GateResult:
+    """Integrity, the rule test and every suite of the plan, candidate against base. Never waits:
+    a suite still running is `pending`, and a poll costs nothing (checkpoints)."""
+    res = GateResult()
+    st = state(g)
+    target = str(st.get("target") or "")
+    if not target_ok(g, target):
+        res.fail(
+            "target",
+            "no valid target SHA recorded (it must be on the integration tip and under HEAD)",
+        )
+        res.code = 1
+        return res
+    checked = checked_commits(g, target)
+    planned = [t["id"] for t in g.ms.get("tasks", [])]
+    recs = g.records()
+    nothing = bool(planned) and all(
+        st["tasks"].get(t, {}).get("empty") or task_outcome(recs, g.mid, t) == "nochange"
+        for t in planned
+    )  # fmt: skip
+    if not checked and not nothing:
+        res.fail("integrity", "no task has passed `finish` yet: git shows no factory-merge commit")
+    elif checked:
+        ok, shown = integrity(g, st, checked)
+        if not ok:
+            res.fail("integrity", "see the lines below")
+            res.lines += shown
+    ok, why = rule_test_ok(g, st)
+    if not ok:
+        res.fail("ruletest", why)
+    code = g.code(g.top)
+    for suite in [] if g.docs_only else (g.plan.get("tests") or {}).get("suites", []):
+        name, cmd = str(suite["name"]), str(suite["cmd"])
+        verdict, note, tail = check_one(g, name, cmd, target)
+        if verdict == "env" and retry_setup(g, name, note, code, target):
+            verdict = "pending"  # the plan's setup ran again: both sides run fresh
+        if verdict == "pending":
+            res.pending = True
+            res.lines.append(f"GATE tests PENDING {name}")
+        elif verdict == "pre":
+            res.lines.append(f"GATE tests PRE-EXISTING {name}")
+        elif verdict == "ok":
+            res.lines.append(f"GATE tests OK {name}")
+        elif verdict == "env":
+            res.environment = True
+            res.fail("tests", f"{name}: the {note} checkout lacks what the plan's setup installs")
+            res.lines += tail
+        elif verdict == "inconclusive":
+            n = flaky_count(g.records(), g.mid, name) + 1
+            if n > FLAKY_RERUNS:
+                res.fail("tests", f"{name}: {note}")
+                res.items.append({"kind": "suite", "reason": f"{name}: {note}"})
+            else:  # one fresh run of both sides: the new nonce makes every checkpoint miss
+                g.kit.change.add(
+                    {
+                        "t": "attempt",
+                        "kind": "flaky",
+                        "M": g.mid,
+                        "name": name,
+                        "what": note,
+                        "n": n,
+                    }
+                )
+                res.pending = True
+                res.lines.append(f"GATE tests PENDING {name} (rerun: {note})")
+        else:
+            res.fail("tests", f"{name}" + (f" ({note})" if note else ""))
+            res.lines += tail
+    if res.failed:
+        res.code = 1
+    elif res.pending:
+        res.code = 3
+    if not res.pending:
+        drop_baseline(g)
+    return res
+
+
+def record_gate(g: Gate) -> dict[str, Any]:
+    """The receipt `integrate` and `release-merge` require, for the base the candidate was
+    compared against."""
+    st = state(g)
+    base = f"refs/remotes/origin/{g.plan.get('base') or 'main'}"
+    return g.kit.change.add(
+        {"t": "gate", "M": g.mid, "codeSha": g.code(g.top), "target": st.get("target"),
+         "baseOid": _out(g.top, "rev-parse", "--verify", "--quiet", base) or None}
+    )  # fmt: skip
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

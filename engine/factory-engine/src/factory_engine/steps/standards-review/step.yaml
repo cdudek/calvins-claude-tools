@@ -1,10 +1,15 @@
 # Separate from the verifier: its report is never merged with the verifier's.
 inputs:
   milestone: { required: true }
-  legacy: { required: true }
+  change: { required: true }
   refuted: { required: false }  # findings the last fix refuted, with its reasons
-outcomes: [clean, findings]
+  scope: { required: false }  # `repo`: the drift sweep reviews the whole repository at HEAD, no diff
+  previous: { required: false }  # the last standards report of this change: a later visit re-checks its findings and the fix range only
+  standards: { required: false }  # what `prepare` computes: the repo's own standards documents
+outcomes: [clean, findings, architecture]  # architecture: every blocking finding is in an agent or architecture file
+maxIterations: 2  # an answer with no `findings` array is asked once more
 run: { prompt: prompt.md }
+prepare: prepare.py
 eval: eval.py
 output:
   required: [findings, report]
@@ -20,4 +25,11 @@ output:
           line: { type: integer }
           message: { type: string }
           rule: { type: string }
+          repro:  # to block: the command you ran yourself and a verbatim line of its output; code checks your session
+            type: object
+            required: [command, observed]
+            properties:
+              command: { type: string }
+              observed: { type: string }
+          files: { type: array, items: { type: string } }  # every path the fix touches
     report: { type: string }

@@ -1,0 +1,214 @@
+"""The app a checker drives: launch, doctor and cleanup in code, one port per checkout.
+
+`launch` picks a free localhost port, runs the repo's own start command in its checkout with
+`$PORT` filled in (and `PORT` in the env), in its own process group, and waits until the health
+URL answers below 500 (doctor: the process is alive and the app is usable, not a sleep). `stop`
+kills the group `launch` made and nothing else. The start command and health URL come from the
+plan or `.factory/factory.yaml`; `none: <reason>` means the repo has no app (a CLI, a library).
+
+A verifier or builder visit gets its app from `begin` (inputs `app` or `appError`) and `end` runs
+when the visit is over, whatever the agent did (the executor for a step, `native` for a builder):
+the pid lives in a file under the change's evidence folder, so the stop works from another process.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import signal
+import socket
+import subprocess
+import time
+import urllib.request
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from factory_engine.stepkit.kit import Kit, inputs, write_evidence
+
+HEALTH_TIMEOUT = 60.0
+_MISSING = re.compile(r"(\S+): (?:command )?not found")
+
+
+@dataclass
+class App:
+    url: str
+    port: int
+    pid: int
+    log: Path
+
+
+def tail(text: str, n: int = 6) -> str:
+    return " | ".join(ln.strip() for ln in text.strip().splitlines()[-n:]) or "no output"
+
+
+def failure(piece: str, cmd: str, rc: int, text: str) -> str:
+    miss = _MISSING.findall(text)
+    what = f" (missing tool: {miss[-1]})" if rc == 127 and miss else ""
+    return f"{piece}: `{cmd}` exit {rc}{what}: {tail(text)}"
+
+
+def repo_config(root: Path) -> dict[str, Any]:
+    file = root / ".factory" / "factory.yaml"
+    raw = yaml.safe_load(file.read_text()) if file.is_file() else None
+    return raw if isinstance(raw, dict) else {}
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def named(start: str, health: str, root: Path) -> tuple[str, str]:
+    """The start command and health URL the plan names, else the repo's `.factory/factory.yaml`;
+    ("", "") when the plan says `none: <reason>` (the repo has no app)."""
+    if start.strip().lower().startswith("none:"):
+        return "", ""
+    cfg = repo_config(root)
+    return start or str(cfg.get("start") or ""), health or str(cfg.get("health") or "")
+
+
+def launch(
+    checkout: Path, start: str, health: str, timeout: float, log: Path,
+    env: Mapping[str, str] | None = None,
+) -> App | str:  # fmt: skip
+    """Start the app, wait for it to be usable. Returns the running App, or one failure line.
+    `env` is the child's environment (default: this process's); a failed start kills the whole
+    process group, also what a start script backgrounded before it exited."""
+    port = free_port()
+    cmd, url = start.replace("$PORT", str(port)), health.replace("$PORT", str(port))
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("w") as out:
+        proc = subprocess.Popen(
+            ["bash", "-c", cmd], cwd=checkout, stdout=out, stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            env={**(os.environ if env is None else env), "PORT": str(port)},
+            start_new_session=True,
+        )  # fmt: skip
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if (rc := proc.poll()) is not None:
+            _kill_group(proc.pid)
+            return failure("start", cmd, rc, log.read_text())
+        try:
+            with urllib.request.urlopen(url, timeout=2) as r:  # noqa: S310
+                if r.status < 500:
+                    return App(url, port, proc.pid, log)
+        except OSError:
+            time.sleep(0.2)
+    _kill_group(proc.pid)
+    proc.wait()
+    return f"start: `{cmd}` did not answer {url} in {timeout:.0f} s: {tail(log.read_text())}"
+
+
+def _kill_group(pgid: int) -> None:
+    """SIGKILL every process left in the group `launch` made, whether or not its leader is gone."""
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def stop(pid: int) -> None:
+    """Kill the process group `launch` made for `pid`, and nothing else."""
+    try:
+        if os.getpgid(pid) != pid:  # not a group leader we made: not ours
+            return
+        os.killpg(pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return _reap(pid)  # macOS: EPERM when the leader already exited and is a zombie
+    for sig in (None, signal.SIGKILL):
+        try:
+            if sig:
+                os.killpg(pid, sig)
+            for _ in range(50):
+                _reap(pid)
+                os.killpg(pid, 0)  # raises once the group is gone (macOS: EPERM for a zombie)
+                time.sleep(0.1)
+        except (ProcessLookupError, PermissionError):
+            return _reap(pid)  # it may have exited between the reap and the check
+
+
+def _reap(pid: int) -> None:
+    """Collect `pid` when it is our exited child, so it no longer looks alive."""
+    try:
+        os.waitpid(pid, os.WNOHANG)
+    except ChildProcessError:
+        pass
+
+
+# ---- one verifier visit ----
+
+
+def _state(ins: dict[str, Any], cwd: Path) -> tuple[str, Path]:
+    slug = str((ins.get("change") or {}).get("slug") or "change")
+    ms = str((ins.get("milestone") or {}).get("id") or "M")
+    rel = f"changes/{slug}/evidence/{ms}"
+    return rel, cwd / rel / "app.json"
+
+
+def end(ins: dict[str, Any], cwd: Path) -> None:
+    """Stop the app this visit's `begin` started, if any. Safe to call twice."""
+    if not isinstance(ins.get("milestone"), dict):
+        return
+    file = _state(ins, cwd)[1]
+    try:
+        pid = int(json.loads(file.read_text()).get("pid") or 0)
+    except (OSError, ValueError, AttributeError):
+        return
+    file.unlink(missing_ok=True)
+    if pid > 1:
+        stop(pid)
+
+
+def begin(ins: dict[str, Any], cwd: Path, env: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """The inputs an agent gets: `app` (url, port, log) when code started and checked the app in
+    its checkout `cwd`, `appError` (one line) when it could not, nothing when the repo has no
+    app. Never blocks the step: the agent runs either way."""
+    end(ins, cwd)  # a visit that died before its end left its app behind
+    start, health = named(str(ins.get("start") or ""), str(ins.get("health") or ""), cwd)
+    if not start:
+        return {}
+    if not health:
+        return {"appError": f"start: `{start}` has no health URL to wait for"}
+    rel, file = _state(ins, cwd)
+    write_evidence(cwd, f"{rel}/app.json", "{}")  # also keeps the folder out of git
+    got = launch(cwd, start, health, HEALTH_TIMEOUT, file.with_name("app.log"), env)
+    if isinstance(got, str):
+        return {"appError": got}
+    file.write_text(json.dumps({"pid": got.pid, "port": got.port, "url": got.url}))
+    return {"app": {"url": got.url, "port": got.port, "log": str(got.log)}}
+
+
+def ux_key(c: dict[str, Any]) -> tuple[Any, Any]:
+    """A ux row's identity: where it was checked (screen, else file) and which check."""
+    return (c.get("screen") or c.get("file") or "", c.get("check"))
+
+
+def ux_split(previous: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The last ux report's rows as (recheck, carried): FAIL and BLOCKED are re-checked, PASS and
+    OUT-OF-SCOPE carry. Nothing to re-check means the previous report does not apply."""
+    rows = [c for c in (previous or {}).get("checks") or [] if isinstance(c, dict)]
+    recheck = [c for c in rows if c.get("verdict") in ("FAIL", "BLOCKED")]
+    return (
+        (recheck, [c for c in rows if c.get("verdict") in ("PASS", "OUT-OF-SCOPE")])
+        if recheck
+        else ([], [])
+    )
+
+
+def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    """The prepare phase of a checker that has no request to build (ux-verifier)."""
+    ins = inputs(doc)
+    got = begin(ins, kit.cwd)
+    if recheck := ux_split(ins.get("previous"))[0]:  # a later visit: only the failures again
+        got["recheck"] = [
+            {k: c[k] for k in ("check", "verdict", "evidence", "file", "screen") if k in c}
+            for c in recheck
+        ]
+    return {"output": {"inputs": got}, "log": got.get("appError", "")}

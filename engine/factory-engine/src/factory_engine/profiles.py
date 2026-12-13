@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import shlex
 import sys
+from collections.abc import Callable
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
@@ -21,23 +22,50 @@ from factory_engine.guards import scenarios
 
 BUILDER_COMMANDS = (
     "git", "make", "pnpm", "npx", "npm", "uv", "python3", "pytest", "node", "ruff", "mypy",
-    "tsc", "eslint", "bash", "sh", "head", "tail",
+    "tsc", "eslint", "bash", "sh", "head", "tail", "curl", "agent-browser", "sleep", "kill",
 )  # fmt: skip
 # bash/sh: a task's `check` is often `bash scripts/...`; a builder that cannot run its own check
 # hands an unchecked commit to finish (shakedown s12: a format break reached the verifier).
-# Edits nobody but the owner makes (the protected globs of check-plan.py, relative to the cwd).
+# Edits nobody but the owner makes (the protected globs, relative to the cwd).
 PROTECTED = (
     "specs/**", "changes/*/delta.md", "changes/*/intent.md", "changes/*/design.md",
     "changes/*/plan.md", ".github/**", ".factory/**", ".claude/**",
 )  # fmt: skip
 # D12: the only paths the architecture fix visit may edit, and the read-only git it may run.
-ARCHITECTURE_FILES = ("ARCHITECTURE.md", "docs/ARCHITECTURE.md")
-ARCHITECTURE_EDITS = (*ARCHITECTURE_FILES, "docs/adr/**")
+ARCHITECTURE_NAMES = ("architecture.md", "docs/architecture.md")
+
+
+def architecture_file(git: Callable[..., str], rev: str) -> str | None:
+    """The repo's map at `rev`: ARCHITECTURE.md at the root, else in `docs/`, in any letter case.
+    `git(*args)` runs git in the repo and returns stdout."""
+    names = [
+        *git("ls-tree", "--name-only", rev).splitlines(),
+        *git("ls-tree", "--name-only", rev, "docs/").splitlines(),
+    ]
+    return next((n for n in names if n.lower() in ARCHITECTURE_NAMES), None)
+
+
+AGENT_FILES = (
+    "AGENTS.md",
+    "CLAUDE.md",
+)  # the agent files name the commands: kept true like the map
+ARCHITECTURE_EDITS = (
+    "ARCHITECTURE.md",  # shortcut: the two common spellings; another letter case is not editable
+    "docs/ARCHITECTURE.md",
+    *ARCHITECTURE_NAMES,
+    *AGENT_FILES,
+    *(f"**/{a}" for a in AGENT_FILES),
+    "docs/adr/**",
+)
 EDIT_ONLY_COMMANDS = ("git diff *", "git log *", "git show *", "git status *")
 
 
 def is_architecture_path(path: str) -> bool:
-    return path in ARCHITECTURE_FILES or path.startswith("docs/adr/")
+    return (
+        path.lower() in ARCHITECTURE_NAMES
+        or path.startswith("docs/adr/")
+        or path.rsplit("/", 1)[-1] in AGENT_FILES
+    )
 
 
 # Hosts a sandboxed builder may reach: package registries and git hosts. Everything else is
@@ -57,12 +85,33 @@ CACHES = tuple(
 # A verifying role runs the app, its suites, the holdout scenarios and the 1.x digest, but never
 # edits a file with a tool (Edit/Write stay denied below). 1.x's verifier had plain Bash.
 VERIFYING_ROLES = frozenset({scenarios.VERIFIER, "ux-verifier", "hardener"})
+# Roles that start the app on a local port and drive a browser. The OS sandbox refuses both (EPERM
+# on the port, no browser launch), so these keep the Read denies and the guard, not the sandbox.
+APP_ROLES = frozenset({scenarios.VERIFIER, "ux-verifier"})
 VERIFY_COMMANDS = (
-    *BUILDER_COMMANDS, "curl", "cat", "ls", "test", "sleep", "kill", "mktemp",
-    "pnpm exec", "agent-browser",
+    *BUILDER_COMMANDS, "cat", "ls", "test", "mktemp", "pnpm exec",
 )  # fmt: skip
 # A child never starts another agent or asks for a bypass.
 NEVER = ("Bash(claude *)", "Bash(codex *)", "Bash(*--dangerously-*)", "Bash(*bypassPermissions*)")
+
+
+def check_rules(checks: list[str] | tuple[str, ...]) -> list[str]:
+    """The configured invocation itself, so a builder can run the repo's own gate: `bundle exec
+    rubocop` gives `Bash(bundle exec rubocop)` and `Bash(bundle exec rubocop *)`, never `bundle *`
+    (a relative script also gets its `./` form). A compound check (`a && b`) grants each part; a
+    program a builder already runs adds nothing; shell substitution, pipes, redirects and `;`
+    grant nothing."""
+    out: list[str] = []
+    for c in checks:
+        if any(ch in c.replace("&&", "") for ch in "&|;<>$`()\n"):
+            continue
+        for part in (p.strip() for p in c.split("&&")):
+            prog = part.split(None, 1)[0] if part else ""
+            if not prog or prog in BUILDER_COMMANDS:
+                continue
+            forms = [part, f"./{part}"] if "/" in prog and prog[0] not in "./" else [part]
+            out += [f"{f}{sfx}" for f in forms for sfx in ("", " *")]
+    return out
 
 
 def abs_rule(path: Path) -> str:
@@ -91,6 +140,7 @@ def build_profile(
     edit_only: list[str] | tuple[str, ...] = (),
     owned: list[str] | tuple[str, ...] = (),
     read_extra: list[Path] | tuple[Path, ...] = (),
+    checks: list[str] | tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """`edit_only` narrows a builder: it may edit those paths of its worktree and run read-only
     git, nothing else (a deny cannot narrow an allow, so the broad allow is never written)."""
@@ -104,6 +154,7 @@ def build_profile(
     elif builder:
         allow += [f"Edit({wt}/**)", f"Write({wt}/**)"]
         allow += [f"Bash({c} *)" for c in BUILDER_COMMANDS]
+        allow += [f"Bash({c})" for c in check_rules(checks)]
     if builder:
         # Edit(path) covers every file-editing tool; claude ignores Write(path) deny rules.
         # A protected glob that covers a file the approved plan gives this task stays editable
@@ -142,20 +193,21 @@ def build_profile(
         },
     }
     if role != scenarios.VERIFIER and deny_read:
-        writable = [repo / ".git", *CACHES] if builder and not edit_only else []
-        profile["sandbox"] = sandbox_wall(deny_read, writable)
         deny += [f"Read({abs_rule(d)}/**)" for d in deny_read]
+        if role not in APP_ROLES:
+            writable = [repo / ".git", *CACHES] if builder and not edit_only else []
+            profile["sandbox"] = sandbox_wall(deny_read, writable, live=builder and not edit_only)
     return profile
 
 
 def sandbox_wall(
-    paths: list[Path] | tuple[Path, ...], writable: list[Path] | None = None
+    paths: list[Path] | tuple[Path, ...], writable: list[Path] | None = None, live: bool = False
 ) -> dict[str, Any]:
     """The filesystem wall: Claude Code's OS sandbox (Seatbelt, bubblewrap) denies a Bash child
     every read under these paths. Checked against claude 2.1.332: `sandbox.filesystem.denyRead`
     gave `Operation not permitted` to `cat`. The Read tool is not covered by it, so the same
     paths are also `Read(...)` denies. Strict: no unsandboxed retry, no start without a sandbox."""
-    return {
+    wall: dict[str, Any] = {
         "enabled": True,
         "failIfUnavailable": True,
         "allowUnsandboxedCommands": False,
@@ -166,6 +218,11 @@ def sandbox_wall(
         },
         "network": {"allowedDomains": list(ALLOWED_DOMAINS)},
     }
+    if live:  # a builder proves its change in the running app: listen on and reach localhost
+        wall["network"]["allowLocalBinding"] = True
+        # a browser cannot launch inside the OS sandbox; the PreToolUse guard still sees the call
+        wall["excludedCommands"] = ["agent-browser *"]
+    return wall
 
 
 def write_profile(path: Path, profile: dict[str, Any]) -> Path:

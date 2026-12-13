@@ -44,7 +44,10 @@ class ScriptedPorts:
         if call.phase == "eval":
             e = self.current.get(call.step, {})
             return Result(
-                outcome=e.get("outcome"), retry=bool(e.get("retry")), log=str(e.get("log", ""))
+                outcome=e.get("outcome"),
+                retry=bool(e.get("retry")),
+                log=str(e.get("log", "")),
+                items=list(e.get("items", [])),
             )
         queue = self.queues.get(call.step)
         if not queue:
@@ -64,4 +67,5 @@ class ScriptedPorts:
             cost=e.get("cost"),
             pending=PendingJob(pending["id"], float(pending["deadline"])) if pending else None,
             items=list(e.get("items", [])),
+            unavailable=str(e.get("unavailable", "")),
         )

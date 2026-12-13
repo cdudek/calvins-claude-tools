@@ -119,3 +119,28 @@ def test_a_verifying_role_may_run_the_app_but_never_edit() -> None:
         assert "Bash(pnpm *)" in p["allow"] and "Bash(curl *)" in p["allow"], role
         assert {"Edit", "Write"} <= set(p["deny"]), role
     assert "Bash(pnpm *)" not in profile("standards-reviewer")["permissions"]["allow"]
+
+
+def test_roles_that_run_the_app_get_no_os_sandbox_but_keep_the_read_wall() -> None:
+    """The OS sandbox refuses a local port and a browser launch (f5: EPERM on the dev server), so
+    the UX verifier runs like the verifier: Read denies and the guard hook keep holdouts out."""
+    wall = [Path("/h/store")]
+    ux = profile("ux-verifier", deny_read=wall)
+    assert "sandbox" not in ux and "Read(//h/store/**)" in ux["permissions"]["deny"]
+    assert "Bash(agent-browser *)" in ux["permissions"]["allow"]
+    assert profile("builder", deny_read=wall)["sandbox"]["enabled"]
+    assert profile("hardener", deny_read=wall)["sandbox"]["enabled"]
+
+
+def test_only_a_builder_with_the_app_to_run_gets_localhost_and_the_browser_outside_the_sandbox() -> (
+    None
+):
+    wall = [Path("/h/store")]
+    b = profile("builder", deny_read=wall)
+    assert b["sandbox"]["network"]["allowLocalBinding"] is True
+    assert b["sandbox"]["excludedCommands"] == ["agent-browser *"]
+    assert {"Bash(agent-browser *)", "Bash(curl *)"} <= set(b["permissions"]["allow"])
+    for role in ("hardener", "builder"):
+        kw = {"edit_only": ["ARCHITECTURE.md"]} if role == "builder" else {}
+        sb = profile(role, deny_read=wall, **kw)["sandbox"]
+        assert "allowLocalBinding" not in sb["network"] and "excludedCommands" not in sb

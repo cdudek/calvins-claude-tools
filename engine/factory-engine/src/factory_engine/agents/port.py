@@ -18,20 +18,28 @@ Rules decided here, where the plan left them open:
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from factory_engine.agents import claude, codex
 from factory_engine.agents.parse import AgentRun, extract_envelope
 from factory_engine.agents.proc import run_child
-from factory_engine.config import BUILDER_ROLES
+from factory_engine.config import BUILDER_ROLES, LOW_MODEL_DEFAULT
 from factory_engine.context import VERIFIER, RunContext, call_name
 from factory_engine.holdouts import mount_path, mounted
 from factory_engine.ports import Result, StepCall
 from factory_engine.profiles import build_profile, write_profile
 from factory_engine.scrub import scrubbed
+from factory_engine.stepkit.checks import configured
+
+# The agent's account cannot run anything now: the whole run stops, it is not the step's failure.
+UNAVAILABLE = re.compile(
+    r"hit your [^.\n]*limit[^.\n]*|usage limit[^.\n]*|not logged in[^.\n]*|invalid api key[^.\n]*",
+    re.IGNORECASE,
+)
 
 ENVELOPE_RULE = (
     "Finish with exactly one `<result>{...}</result>` block holding a single JSON object, "
@@ -85,6 +93,12 @@ def _json(v: Any) -> str:
 def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) -> Planned:
     cwd = Path(call.cwd) if call.cwd else ctx.cwd
     role = ctx.role(call.role)
+    if (
+        call.role == VERIFIER
+        and call.inputs.get("tier") == "low"
+        and call.inputs.get("scope") != "final"
+    ):
+        role = replace(role, model=role.low_model or LOW_MODEL_DEFAULT)  # L3: a low-risk milestone
     builder = call.role in BUILDER_ROLES
     resume = call.session if builder and call.session else None
     stdin = compose_prompt(base_prompt, call, resumed=bool(resume), mount=mount)
@@ -108,7 +122,8 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
         protected=_strings(inputs.get("protected")),
         edit_only=_strings(inputs.get("editOnly")),
         owned=_owned(inputs) if builder else [],
-        read_extra=_references(inputs),
+        read_extra=_references(),
+        checks=[str(c["command"]) for c in configured(ctx.repo)] if builder else [],
         mount=mount,
         deny_read=wall_paths(ctx),
     )
@@ -143,13 +158,13 @@ def wall_paths(ctx: RunContext) -> list[Path]:
     return [*([ctx.holdouts] if ctx.holdouts else []), *paths]
 
 
-def _references(inputs: Mapping[str, Any]) -> list[Path]:
-    """The 1.x references next to the scripts GO recorded (scorers.md, review-policy.md, ...):
-    prompts name them, so every role may read them."""
-    leg = inputs.get("legacy")
-    scripts = leg.get("scripts") if isinstance(leg, Mapping) else None
-    refs = Path(str(scripts)).parent / "references" if scripts else None
-    return [refs] if refs is not None and refs.is_dir() else []
+REFERENCES = Path(__file__).resolve().parents[1] / "references"
+
+
+def _references() -> list[Path]:
+    """The reference notes the step prompts name (scorers.md, review-policy.md, ...): the engine
+    ships them, and every role may read them."""
+    return [REFERENCES]
 
 
 def _owned(inputs: Mapping[str, Any]) -> list[str]:
@@ -205,7 +220,10 @@ def _result(run: AgentRun, code: int, stderr: str) -> Result:
 
     if run.error or not run.text or code != 0:
         tail = f"\n{stderr[-1000:]}" if stderr.strip() else ""
-        return made(log=f"{run.error or 'no final text'} (exit {code}){tail}")
+        failed = f"{run.error or 'no final text'} (exit {code}){tail}"
+        # only the CLI's own error line: the agent's text or a tool's stderr may quote anything
+        gone = UNAVAILABLE.search(run.error or "")
+        return made(log=failed, unavailable=gone.group(0) if gone else "")
     env, why = extract_envelope(run.text)
     if env is None:
         return made(log=f"{why}\n{run.text[-1000:]}")

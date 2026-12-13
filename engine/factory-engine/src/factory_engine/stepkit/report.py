@@ -8,10 +8,11 @@ when it carries that requirement's input hash and the candidate SHA. A missing i
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from factory_engine.stepkit.findings import findings_of, is_blocking
+from factory_engine.stepkit.findings import findings_of
 
 RESULTS = ("PASS", "FAIL", "UNVERIFIED")
 NO_DIGEST = "none"
@@ -54,7 +55,16 @@ class Checked:
         return not self.problems
 
 
-def check(report: dict[str, Any] | None, expected: dict[str, Any]) -> Checked:
+def _sid(ident: Any) -> str:
+    """A hidden check's id as the verifier may write it: `scenario-1` or `path/scenario-1.md`."""
+    return str(ident).rsplit("/", 1)[-1].removesuffix(".md")
+
+
+def check(
+    report: dict[str, Any] | None, expected: dict[str, Any], scenario_ids: Iterable[str] = ()
+) -> Checked:
+    """`scenario_ids`: every hidden check the private store holds that this report must answer
+    (the final verify). Derived by code from the store, never from the report or the request."""
     out = Checked()
     if not isinstance(report, dict):
         out.problems.append("the report is not a JSON object")
@@ -90,6 +100,19 @@ def check(report: dict[str, Any] | None, expected: dict[str, Any]) -> Checked:
             )
         else:
             out.scenarios.append(sc)
+    ran = {s.get("id") for s in out.scenarios}
+    answered = {
+        _sid(i) for i in ran | {s.get("id") for s in expected.get("carriedScenarios") or []}
+    }
+    if unanswered := [i for i in scenario_ids if _sid(i) not in answered]:
+        out.problems.append(f"no result for hidden check(s) {', '.join(unanswered)}")
+    owed = [str(i) for i in expected.get("recheckScenarios") or [] if i not in ran]
+    if expected.get("scenariosOwed") and not out.scenarios:
+        out.problems.append("no holdout scenario is in the report: the scenarios are owed")
+    elif owed:
+        out.problems.append(
+            f"scenario(s) {', '.join(owed)} failed before and are not in the report"
+        )
     out.findings = findings_of(report) or []
     return out
 
@@ -98,47 +121,27 @@ def _same_rev(a: str, b: str) -> bool:
     return len(a) >= 7 and (b.startswith(a) or a.startswith(b))
 
 
-def to_legacy_markdown(report: dict[str, Any], expected: dict[str, Any]) -> str:
-    """The `verify --report` file the 1.x ledger reads, written from the checked rows."""
-    rev = str(expected["candidate"])
-    lines = []
-    rows = {r.get("id"): r for r in normalized(report["requirements"])}
-    for req in expected["requirements"]:
-        row = rows.get(req["id"])
-        if row is None:
-            continue
-        label = f" | {row['label']}" if row.get("result") == "FAIL" and row.get("label") else ""
-        lines.append(
-            f"{req['id']} | {row.get('expected', '-')} | {row.get('observed', '-')} | "
-            f"{row['result']} | {row.get('command', 'see the log')} {rev}{label}"
-        )
-        lines += [f"  - instance: {i}" for i in row.get("instances", [])]
-    digest = expected.get("holdoutDigest") or NO_DIGEST
-    scope = "Scope: narrowed\n" if report.get("narrow") else ""
-    return (
-        scope + "\n".join(lines) + f"\nTested revision: {rev}\nHoldout digest: {digest}\n"
-        f"VERDICT: {verdict_of(report, expected)}\n"
-    )
-
-
-def verdict_of(report: dict[str, Any], expected: dict[str, Any]) -> str:
+def verdict_of(
+    report: dict[str, Any], expected: dict[str, Any], scenario_ids: Iterable[str] = ()
+) -> str:
     """Computed, never read from the report: PASS iff the report names the candidate and the
-    holdout digest, every expected requirement and every scenario is PASS, no finding blocks."""
-    chk = check(report, expected)
+    holdout digest and every expected requirement and every scenario is PASS. A finding never
+    fails it (it is a follow-up item): only a failing run does."""
+    chk = check(report, expected, scenario_ids)
     if not chk.ok:
         return "FAIL"
-    return "PASS" if outcome_of(chk.rows, chk.scenarios, chk.findings) == "passed" else "FAIL"
+    return "PASS" if outcome_of(chk.rows, chk.scenarios) == "passed" else "FAIL"
 
 
 def outcome_of(
     rows: dict[str, dict[str, Any]],
     scenarios: list[dict[str, Any]] = (),  # type: ignore[assignment]
-    findings: list[dict[str, Any]] = (),  # type: ignore[assignment]
 ) -> str:
-    """passed | bug | gap | unverified from the accepted rows, scenarios and findings. A FAIL
-    without a label is a bug; a failed scenario or a blocking finding is a bug."""
+    """passed | bug | gap | unverified from the accepted rows and scenarios: bug or gap only for a
+    failing run (a requirement row or a scenario that is FAIL). A FAIL without a label is a bug; a
+    failed scenario is a bug. Findings never decide it."""
     fails = [r for r in rows.values() if r.get("result") == "FAIL"]
-    if any(s.get("result") == "FAIL" for s in scenarios) or any(is_blocking(f) for f in findings):
+    if any(s.get("result") == "FAIL" for s in scenarios):
         return "bug"
     if fails:
         return "bug" if any(r.get("label", "bug") != "gap" for r in fails) else "gap"

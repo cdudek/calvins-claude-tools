@@ -58,6 +58,11 @@ def milestone_of(run_id: str) -> str:
 
 
 def line(project: str, run_id: str, rec: RunRecord, now: float) -> str:
+    text = _line(project, run_id, rec, now)
+    return f"{text} · off: {','.join(rec.off)}" if rec.off else text
+
+
+def _line(project: str, run_id: str, rec: RunRecord, now: float) -> str:
     head = " ".join(x for x in (project, milestone_of(run_id)) if x)
     if rec.status == "done":
         return f"{head} · done"
@@ -117,7 +122,7 @@ def status_json(repo: Path, runs: list[tuple[str, RunRecord]], now: float) -> di
         q = open_question(rec)
         card = {
             "run": run_id, "flow": rec.flow, "issue": rec.issue.get("id"), "status": rec.status,
-            "step": rec.current, "visit": rec.visits.get(rec.current or "", 0),
+            "step": rec.current, "visit": rec.visits.get(rec.current or "", 0), "off": rec.off,
             "question": q and {k: q[k] for k in ("id", "text", "digest", "options")},
         }  # fmt: skip
         board[

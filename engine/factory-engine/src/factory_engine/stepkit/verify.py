@@ -2,26 +2,32 @@
 
 `prepare` builds the request from the repo: the candidate SHA, the holdout digest and every
 expected requirement id with its input hash. The agent never sees a way to change it. `evaluate`
-checks the typed report against the request (`report.check`), writes it as the file the 1.x
-`verify` command reads and records the evidence there, so `integrate` and the receipts keep
-working on the same ledger.
+checks the typed report against the request (`report.check`), keeps the report as evidence and
+appends the `verify` records itself, so `integrate` and the receipts read the same ledger.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from factory_engine.stepkit import checks, receipts, report
-from factory_engine.stepkit.kit import Kit, inputs, milestone_of, write_evidence
+from factory_engine import ci_paths
+from factory_engine.stepkit import app, checks, receipts, report
+from factory_engine.stepkit.findings import format_finding, is_blocking
+from factory_engine.stepkit.kit import Kit, inputs, milestone_of
 
 PREFIX = "verifier"
+UNCHECKED = (
+    "final verify: unchecked: no check ran for a change that touches code. Put the project's "
+    "checks in .factory/factory.yaml, or write `checks: []` and a `checks_reason` to opt out."
+)
 
 
 def head_rev(kit: Kit) -> str:
     code, out = kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)
     return (
-        out.strip() if code == 0 and out.strip() else (kit.legacy.code_sha("HEAD", kit.cwd) or "")
+        out.strip() if code == 0 and out.strip() else (kit.change.code_sha("HEAD", kit.cwd) or "")
     )
 
 
@@ -34,7 +40,7 @@ def expected_for(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     release candidate, all holdouts). Requirements whose work was all dropped are not asked."""
     ins, m = inputs(doc), milestone_of(doc)
     milestones = list(ins.get("milestones") or [m])
-    recs = kit.legacy.records()
+    recs = kit.change.records()
     if ins.get("scope") == "final":
         wanted = [r for ms in milestones for r in receipts.kept_requirements(recs, ms)]
     else:
@@ -42,50 +48,280 @@ def expected_for(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     wanted = list(dict.fromkeys(wanted))
     return {
         "candidate": head_rev(kit),
-        "holdoutDigest": kit.legacy.holdout_digest(),
+        "holdoutDigest": kit.change.holdout_digest(),
         "requirements": [
-            {"id": r, "inputHash": kit.legacy.req_hash(r, covering(milestones, r))} for r in wanted
+            {"id": r, "inputHash": kit.change.req_hash(r, covering(milestones, r))} for r in wanted
         ],
     }
 
 
-def clean_checkout(kit: Kit) -> None:
+def uncovered_paths(kit: Kit, base: str, candidate: str) -> list[str]:
+    """The changed code paths no configured check covers (`checks.run_checks`' rule, without
+    running anything): a check with no `when` covers every path, one with a `when` its folder."""
+    code, names = kit.shell.run(["git", "diff", "--name-only", f"{base}...{candidate}"], kit.cwd)
+    if not base or code != 0:
+        return []
+    changed = [p for p in (ln.strip() for ln in names.splitlines()) if p and checks.is_code(p)]
+    listed = checks.configured(kit.cwd)
+    if any(not c.get("when") for c in listed):
+        return []
+    return [p for p in changed if not any(checks._touches([p], str(c["when"])) for c in listed)]
+
+
+def checks_prove(kit: Kit, base: str, candidate: str) -> frozenset[str]:
+    """The requirements the configured checks that run for this diff `prove` (`run_checks`' rule:
+    one with a `when` runs only when the diff touches its folder). A check that is skipped proves
+    nothing."""
+    code, names = kit.shell.run(["git", "diff", "--name-only", f"{base}...{candidate}"], kit.cwd)
+    changed = (
+        [ln.strip() for ln in names.splitlines() if ln.strip()] if base and code == 0 else None
+    )
+    return frozenset(
+        str(r)
+        for c in checks.configured(kit.cwd)
+        if not c.get("when") or changed is None or checks._touches(changed, str(c["when"]))
+        for r in c.get("proves") or []
+    )
+
+
+def carry_over(
+    previous: Any, exp: dict[str, Any], proved: frozenset[str] = frozenset()
+) -> dict[str, Any]:
+    """The final verify after a fix round re-checks only what did not pass. `previous` is the
+    last final report: when it tested another revision under the same holdout digest, each
+    requirement and scenario it passed (same input hash) is carried, the rest is re-checked. A
+    requirement a configured check `proves` is carried too: evaluate proves it again in code.
+    Returns what to add to `expected`: `carried`, `recheck` (requirement ids), `carriedScenarios`
+    and `recheckScenarios` (ids); empty when nothing carries."""
+    if not isinstance(previous, dict):
+        return {}
+    cand, was = str(exp["candidate"]), str(previous.get("testedRevision") or "")
+    same_digest = str(previous.get("holdoutDigest") or report.NO_DIGEST) == (
+        exp.get("holdoutDigest") or report.NO_DIGEST
+    )
+    if not was or not same_digest or report._same_rev(was, cand):
+        return {}
+    rows = {r.get("id"): r for r in report.normalized(previous.get("requirements"))}
+    note = f"carried: PASS at {was[:12]}, re-checked by the project's checks at {cand[:12]}"
+    carried = [
+        {"id": r["id"], "revision": was, "observed": note}
+        for r in exp["requirements"]
+        if (r["id"] in proved and rows.get(r["id"], {}).get("result") != "FAIL")
+        or (
+            rows.get(r["id"], {}).get("result") == "PASS"
+            and rows[r["id"]].get("inputHash") == r["inputHash"]
+        )
+    ]
+    done = {c["id"] for c in carried}
+    scenarios = [s for s in previous.get("scenarios") or [] if isinstance(s, dict)]
+    return {
+        "carried": carried,
+        "recheck": [r["id"] for r in exp["requirements"] if r["id"] not in done],
+        "carriedScenarios": [s for s in scenarios if s.get("result") == "PASS"],
+        "recheckScenarios": [s.get("id") for s in scenarios if s.get("result") != "PASS"],
+    }
+
+
+def carried_report(exp: dict[str, Any]) -> dict[str, Any]:
+    """The complete report for a candidate whose every requirement and scenario is carried: an
+    agent report in all but its author, so `evaluate` treats it like one."""
+    rows = {c["id"]: c for c in exp["carried"]}
+    return {
+        "testedRevision": exp["candidate"], "holdoutDigest": exp.get("holdoutDigest"),
+        "requirements": [carried_row(rows[r["id"]], r, exp["candidate"])
+                         for r in exp["requirements"]],
+        "scenarios": exp["carriedScenarios"], "findings": [],
+    }  # fmt: skip
+
+
+def carried_row(c: dict[str, Any], req: dict[str, Any], cand: str) -> dict[str, Any]:
+    return {
+        "id": req["id"], "result": "PASS", "inputHash": req["inputHash"], "candidate": cand,
+        "expected": "passed on the previous candidate", "observed": c["observed"],
+        "command": c.get("command", "carried from the previous final verify"),
+        "label": c.get("label", "carried"),
+    }  # fmt: skip
+
+
+def with_carried(rows: list[dict[str, Any]], exp: dict[str, Any]) -> list[dict[str, Any]]:
+    """The report's rows, a carried requirement the agent left out or marked UNVERIFIED a carried
+    PASS (the way `proven` fills gate-proved rows). A FAIL or PASS the agent reported stands."""
+    have = {r.get("id"): r for r in rows}
+    reqs = {r["id"]: r for r in exp["requirements"]}
+    return [*rows, *(
+        carried_row(c, reqs[c["id"]], exp["candidate"])
+        for c in exp.get("carried") or []
+        if c["id"] in reqs and have.get(c["id"], {}).get("result") in (None, "UNVERIFIED")
+    )]  # fmt: skip
+
+
+def builder_evidence(doc: dict[str, Any], kit: Kit) -> list[dict[str, Any]]:
+    """The latest `evidence` record per requirement for the milestones this verify covers: what
+    the builders showed live, for the verifier to re-run instead of rediscovering."""
+    ins, m = inputs(doc), milestone_of(doc)
+    scope = {x["id"] for x in ins.get("milestones") or [m]} if ins.get("scope") == "final" else {
+        m.get("id")
+    }  # fmt: skip
+    latest: dict[str, dict[str, Any]] = {}
+    for r in kit.change.records():
+        if r.get("t") == "evidence" and r.get("M") in scope and r.get("req"):
+            latest[str(r["req"])] = r
+    keys = ("req", "command", "observed", "result", "sha", "M", "T")
+    return [{k: r.get(k) for k in keys} for r in latest.values()]
+
+
+def light(ins: dict[str, Any]) -> bool:
+    """The final verify of a change that is not high tier: the one final check of the light path."""
+    return ins.get("scope") == "final" and ins.get("tier") not in (None, "high")
+
+
+def docs_only(ins: dict[str, Any], kit: Kit) -> bool:
+    """The release candidate's changed paths select no CI job and are all documentation
+    (`.github/ci-paths.json` at the base): the repo's suites are skipped, never the verifier. The
+    selection is the one for this base and this candidate: a stale one is recomputed."""
+    if ins.get("scope") != "final":
+        return False
+    return bool((ci_paths.current(kit.shell, kit.cwd, ins.get("ci")) or {}).get("docsOnly"))
+
+
+def light_carry(
+    carry: dict[str, Any],
+    exp: dict[str, Any],
+    evidence: list[dict[str, Any]],
+    previous: Any = None,
+    fresh: Callable[[str], bool] = lambda sha: True,
+) -> dict[str, Any]:
+    """The light path's scope: the holdout scenarios, and the requirements whose builder evidence
+    is not PASS. A requirement the builder proved live (latest evidence PASS) is carried into the
+    report as PASS with the builder's command and observed output, label `builder`, unless the
+    last final report had it FAIL or UNVERIFIED: a fix round's builder does not clear a verifier's
+    FAIL, the final check looks again, and evidence only counts when its `sha` holds the same code
+    as the candidate (`fresh`): a base merge since then makes it a recheck. `carry` is
+    what `carry_over` found (a previous final report); `scenariosOwed` says that no previous
+    report carries the holdout scenarios, so the agent still owes them."""
+    have = {c["id"] for c in carry.get("carried", [])}
+    failed = {r.get("id") for r in report.normalized((previous or {}).get("requirements"))
+              if r.get("result") != "PASS"}  # fmt: skip
+    live = {
+        e["req"]: e
+        for e in evidence
+        if e.get("result") == "PASS" and e["req"] not in failed and fresh(str(e.get("sha")))
+    }
+    carried = [
+        *carry.get("carried", []),
+        *(
+            {"id": r["id"], "revision": e.get("sha"), "observed": e["observed"],
+             "command": e["command"], "label": "builder"}
+            for r in exp["requirements"]
+            if r["id"] not in have and (e := live.get(r["id"]))
+        ),
+    ]  # fmt: skip
+    done = {c["id"] for c in carried}
+    holdouts = exp.get("holdoutDigest") not in (None, report.NO_DIGEST)
+    return {
+        "carriedScenarios": [], "recheckScenarios": [], **carry, "carried": carried,
+        "recheck": [r["id"] for r in exp["requirements"] if r["id"] not in done],
+        "scenariosOwed": holdouts and not carry, "light": True,
+    }  # fmt: skip
+
+
+def foreign_checkout(kit: Kit, slug: str) -> str:
+    """Why `kit.cwd` is not a checkout the engine made for this run (`<repo>/.worktrees/<slug>-*`,
+    see native.ensure_worktree); empty when it is. The repo root and a developer's own worktree,
+    inside `.worktrees/` or not, are never ours to clean."""
+    code, out = kit.shell.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], kit.cwd
+    )
+    cwd = kit.cwd.resolve()
+    if code != 0 or not out.strip():
+        return f"{cwd} has no git repository"
+    mine = Path(out.strip()).resolve().parent / ".worktrees"
+    if slug and cwd.parent == mine and cwd.name.startswith(f"{slug}-"):
+        return ""
+    return f"{cwd} is not a `{slug}-*` checkout under {mine}"
+
+
+def clean_checkout(kit: Kit, slug: str) -> str:
     """A verifier gets a clean checkout: whatever an earlier run (a dev server, a generator)
     left uncommitted is gone, so the read-only verifier and the local gate see the candidate
-    alone. Only the engine's own worktrees (`.worktrees/`) are touched, never the user's
-    checkout, and `changes/` (the evidence earlier steps wrote) is kept."""
-    if ".worktrees" not in kit.cwd.parts:
-        return
+    alone. Only a worktree the engine created for this run is touched, never the repo root or a
+    developer's own worktree, and `changes/` (the evidence earlier steps wrote) is kept. Returns
+    why the clean was skipped, or an empty string."""
+    if why := foreign_checkout(kit, slug):
+        return why
     keep = ":(exclude)changes"
     kit.shell.run(
         ["git", "restore", "--staged", "--worktree", "--source=HEAD", "--", ".", keep], kit.cwd
     )
     kit.shell.run(["git", "clean", "-fdq", "-e", "changes", "-e", ".factory"], kit.cwd)
+    return ""
 
 
 def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
-    clean_checkout(kit)
-    return {"output": {"inputs": {"expected": expected_for(doc, kit)}}, "log": "request built"}
+    if not receipts.verify_runs(inputs(doc)):  # lean, a low or normal tier: no agent visit
+        return {"skip": True, "output": {}, "log": "lean cadence: no agent verify at this tier"}
+    slug = str((inputs(doc).get("change") or {}).get("slug") or "")
+    why = clean_checkout(kit, slug)
+    log = f"request built; clean skipped: {why}" if why else "request built"
+    exp = expected_for(doc, kit)
+    if inputs(doc).get("scope") == "final":
+        proves = checks_prove(
+            kit, str((inputs(doc).get("change") or {}).get("approved") or ""), exp["candidate"]
+        )
+        carry = carry_over(inputs(doc).get("previous"), exp, proves)
+        if light(inputs(doc)):
+            code = kit.change.code_sha(exp["candidate"], kit.cwd)
+            carry = light_carry(
+                carry,
+                exp,
+                builder_evidence(doc, kit),
+                inputs(doc).get("previous"),
+                lambda sha: code is not None and kit.change.code_sha(sha, kit.cwd) == code,
+            )
+        exp.update(carry)
+    if (
+        exp.get("carried")
+        and not exp["recheck"]
+        and not exp["recheckScenarios"]
+        and not exp.get("scenariosOwed")
+    ):
+        n = len(exp["carried"])  # nothing failed before: the checks in evaluate are the proof
+        why = f"carried {n} requirement(s) from the builders or the last final verify, no agent"
+        return {"skip": True, "output": carried_report(exp), "log": f"{log}; {why}"}
+    running = app.begin(inputs(doc), kit.cwd)  # started and doctor-checked in the candidate
+    base = str((inputs(doc).get("change") or {}).get("approved") or "")
+    log += f"; app: {running['appError']}" if "appError" in running else ""
+    return {
+        "output": {
+            "inputs": {
+                "expected": exp,
+                "builderEvidence": builder_evidence(doc, kit),
+                # what code runs after the visit, and the changed code it does not reach
+                "checks": [str(c["command"]) for c in checks.configured(kit.cwd)],
+                "uncovered": uncovered_paths(kit, base, exp["candidate"]),
+                **running,
+            }
+        },
+        "log": log,
+    }
 
 
 def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ins, m = inputs(doc), milestone_of(doc)
     exp = ins.get("expected") or expected_for(doc, kit)
     rep = doc.get("output")
-    legacy_info = ins.get("legacy") or {}
-    gate = checks.run_checks(  # code, not the model, runs the project's checks
-        kit,
-        exp["candidate"],
-        str(legacy_info.get("approved") or ""),
-        str(ins.get("setup") or ""),
-    )
-    slug = (ins.get("legacy") or {}).get("slug", "change")
-    if gate.ran:
-        write_evidence(
-            kit.cwd,
-            final_path(slug, m["id"], exp["candidate"][:12], "checks"),
-            gate.transcript + "\n",
+    change_info = ins.get("change") or {}
+    skipped = docs_only(ins, kit)
+    gate = (
+        checks.Outcome(transcript="docs only: ci-paths.json selects no job")
+        if skipped
+        else checks.run_checks(  # code, not the model, runs the project's checks
+            kit,
+            exp["candidate"],
+            str(change_info.get("approved") or ""),
+            str(ins.get("setup") or ""),
         )
+    )
     if not gate.ok and gate.env:  # a broken environment is not a code bug: no builder can fix it
         return {
             "outcome": "unverified",
@@ -94,29 +330,93 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         }
     if not gate.ok:
         return {"outcome": "bug", "log": gate.transcript[-1500:]}
+    seen = gate.header().splitlines()[0] if gate.unchecked else ""  # said in every verdict's log
+    if gate.ran:  # the repo's own checks, for the release PR's proof
+        kit.change.add(
+            {"t": "evidence", "kind": "checks", "M": m["id"], "result": gate.status.upper(),
+             "codeSha": kit.change.code_sha(exp["candidate"], kit.cwd),
+             "command": "; ".join(gate.commands) or "-"}
+        )  # fmt: skip
+    if gate.blocks and ins.get("scope") == "final":  # the release is never built on no checks
+        return {"outcome": "unproven", "log": UNCHECKED + "\n" + seen}
+    if not receipts.verify_runs(ins):  # the checks above are this milestone's verification
+        return {
+            "outcome": "passed",
+            "log": "\n".join(
+                x for x in ("lean cadence: checks in code, no agent verify", seen) if x
+            ),
+        }
     clash = ""
     if isinstance(rep, dict) and (bad := report.invalid(rep.get("requirements"))):
         return {"outcome": "unverified", "retry": True, "log": "; ".join(bad)}  # before any proof
     if isinstance(rep, dict):  # once: routing and the evidence file read the same rows
         rep = {**rep, "requirements": report.normalized(rep.get("requirements"))}
+    if isinstance(rep, dict) and exp.get("carried"):
+        rep = {**rep, "requirements": with_carried(rep["requirements"], exp)}
     if isinstance(rep, dict) and gate.proved:  # a requirement the gate proves needs no model row
         rows = proven(rep.get("requirements"), exp, gate, exp["candidate"])
         rep = {**rep, "requirements": rows}
         clash = contradictions(rows, gate, exp["candidate"])
-    chk = report.check(rep, exp)
+    owed = kit.change.holdout_ids() if ins.get("scope") == "final" else []
+    chk = report.check(rep, exp, owed)
     if not chk.ok or rep is None:
         return {"outcome": "unverified", "retry": True, "log": "; ".join(chk.problems)}
-    code = kit.legacy.code_sha(exp["candidate"], kit.cwd)
-    path = final_path(slug, m["id"], str(code), "verify")
-    write_evidence(kit.cwd, path, report.to_legacy_markdown(rep, exp))
-    r = kit.legacy.run("verify", "--report", path, milestone=m["id"], cwd=kit.cwd)
-    outcome = report.outcome_of(chk.rows, chk.scenarios, chk.findings)
-    log = r.tail(8)
-    if outcome == "passed" and r.code != 0:  # 1.x refuses it (a digest it computes itself)
-        return {"outcome": "unverified", "retry": False, "log": log}
+    code = kit.change.code_sha(exp["candidate"], kit.cwd)
+    outcome = report.outcome_of(chk.rows, chk.scenarios)
+    # an Important finding is a follow-up, never a failure: only a failing run blocks
+    items = [{"reason": f"verify: {format_finding(f)}", "finding": f}
+             for f in chk.findings if is_blocking(f)]  # fmt: skip
+    log = record_verify(kit, m["id"], exp, chk, str(code), report.verdict_of(rep, exp, owed))
     if outcome == "unverified" and (why := unproven(chk.rows, exp, ins.get("scope"))):
-        return {"outcome": "unproven", "log": why + "\n" + log}
-    return {"outcome": outcome, "log": "\n".join(x for x in (clash, log) if x)}
+        return {"outcome": "unproven", "log": why + "\n" + log, "items": items}
+    return {"outcome": outcome, "log": "\n".join(x for x in (seen, clash, log) if x),
+            "items": items}  # fmt: skip
+
+
+def record_verify(
+    kit: Kit, ms: str, exp: dict[str, Any], chk: report.Checked, code: str, verdict: str
+) -> str:
+    """The checked report as ledger records: one `verify` row per PASS or FAIL requirement (an
+    UNVERIFIED one is not delivered and has no row), then the report-wide row, which is FAIL only
+    for a failure no row names (a holdout or a neighbouring flow). A failing report charges one
+    `gap` attempt, which builder-fix reads as the round's cost."""
+    cand, digest = str(exp["candidate"]), exp.get("holdoutDigest")
+    rows = [(r, chk.rows[r["id"]]) for r in exp["requirements"] if r["id"] in chk.rows]
+    rows = [(r, row) for r, row in rows if row["result"] in ("PASS", "FAIL")]
+    recs: list[dict[str, Any]] = [
+        {"t": "verify", "M": ms, "req": r["id"], "codeSha": code, "inputHash": r["inputHash"],
+         "digest": digest, "result": row["result"], "label": row.get("label"), "revision": cand,
+         "command": str(row.get("command") or "")[:200],
+         "observed": str(row.get("observed") or "")[:300],
+         **({"instances": row["instances"]} if row.get("instances") else {})}
+        for r, row in rows
+    ]  # fmt: skip
+    # the hidden checks' results, by id only (never their contents): the release PR's proof. Not a
+    # `verify` row with a `req`: a builder is told which requirement rows fail, never a scenario id
+    for s in chk.scenarios:  # private: the ledger is the builder's to read
+        kit.change.add_hidden(
+            {"M": ms, "check": report._sid(s.get("id")), "codeSha": code, "result": s.get("result")}
+        )
+    failed = [r["id"] for r, row in rows if row["result"] == "FAIL"]
+    wide = verdict == "FAIL" and not failed
+    recs.append(
+        {"t": "verify", "M": ms, "req": "*report*", "codeSha": code, "inputHash": "",
+         "digest": digest, "result": "FAIL" if wide else "PASS", "revision": cand}
+    )  # fmt: skip
+    for rec in recs:
+        kit.change.add(rec)
+    if not rows:  # nothing exercised: unverified, never a failure to fix
+        return f"{ms}: every requirement is UNVERIFIED at code {code}"
+    if not failed and not wide:
+        return f"{ms} {len(rows)} requirement(s) PASS at code {code}"
+    n = 1 + sum(
+        1 for r in kit.change.records()
+        if r.get("t") == "attempt" and r.get("kind") == "gap" and r.get("M") == ms
+    )  # fmt: skip
+    names = ", ".join(failed) or "report-wide FAIL"
+    what = f"{ms} fails verification: {names}"
+    kit.change.add({"t": "attempt", "kind": "gap", "M": ms, "what": what, "n": n})
+    return f"{what} at code {code} (gap round {n})"
 
 
 def unproven(rows: dict[str, dict[str, Any]], exp: dict[str, Any], scope: Any) -> str:
@@ -147,7 +447,7 @@ def proven(rows: Any, exp: dict[str, Any], gate: checks.Outcome, cand: str) -> l
         {
             "id": r["id"], "result": "PASS", "inputHash": r["inputHash"], "candidate": cand,
             "expected": "the project's check passes", "observed": f"check PASS at {cand[:12]}",
-            "command": "the engine's own check run (changes/.../checks-*.md)",
+            "command": "the engine's own check run",
         }
         for r in exp["requirements"] if r["id"] in gate.proved and r["id"] not in failed
     ]  # fmt: skip
@@ -161,7 +461,3 @@ def contradictions(rows: list[dict[str, Any]], gate: checks.Outcome, cand: str) 
         + (str(r.get("observed") or "").strip().splitlines() or ["-"])[0][:200]
         for r in rows if r.get("id") in gate.proved and r.get("result") == "FAIL"
     )  # fmt: skip
-
-
-def final_path(slug: str, ms: str, code: str, name: str) -> str:
-    return str(Path("changes") / slug / "evidence" / ms / f"{name}-{code}.md")

@@ -1,19 +1,27 @@
 """integrate and release-pr: the two steps that publish work.
 
 Both check the mandatory receipts themselves, before anything moves, whatever the flow says
-(A1-8). integrate is the 1.x compare-and-swap on the local integration ref: a tip that moved is
+(A1-8). integrate is the compare-and-swap on the local integration ref
+(`factory_engine.integrate`): a tip that moved is
 the outcome `moved` (A1-4), which the flow answers with refresh-from-tip, not a retry.
 release-pr checks `hold` and `spend` before the first push (A1-3), then pushes, opens the PR and
-hands it to the 1.x `release-merge`, which follows the checks and records the owner handoff.
+follows the PR's checks itself and records the owner handoff (`handoff`) or the merge (`merged`)
+in the ledger. Nothing here calls the 1.x scripts.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
+from pathlib import Path
 from typing import Any
 
-from factory_engine.stepkit import receipts
+from factory_engine import ci_paths, integrate
+from factory_engine.stepkit import adr, receipts
+from factory_engine.stepkit.findings import advice, findings_of
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
+from factory_engine.stepkit.risk import pr_base, scope_problem
 from factory_engine.stepkit.simple import status_eval
 
 # ---- integrate ----
@@ -21,15 +29,17 @@ from factory_engine.stepkit.simple import status_eval
 
 def integrate_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     m = milestone_of(doc)
-    code = kit.legacy.code_sha("HEAD", kit.cwd) or ""
-    missing = receipts.milestone_missing(kit.legacy.records(), m, code, kit.legacy.holdout_digest())
+    code = kit.change.code_sha("HEAD", kit.cwd) or ""
+    ins = inputs(doc)
+    missing = receipts.milestone_missing(
+        kit.change.records(), m, code, kit.change.holdout_digest(), receipts.verify_runs(ins)
+    )
     if missing:
         return result(output={"status": "refused", "missing": missing}, log="; ".join(missing))
-    r = kit.legacy.run("integrate", milestone=m["id"], cwd=kit.cwd)
-    if r.code == 0:
-        return result(output={"status": "merged"}, log=r.tail(3))
-    moved = "integration tip moved" in r.text
-    return result(output={"status": "moved" if moved else "refused", "code": r.code}, log=r.tail(8))
+    status, log = integrate.integrate(
+        kit, m["id"], dict(ins.get("shipping") or {}), dict(ins["change"])["slug"]
+    )
+    return result(output={"status": status}, log=log)
 
 
 def integrate_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
@@ -41,16 +51,214 @@ def integrate_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 CI_WAIT = 1800.0  # 1.x waits 30 minutes for a pending check, then opens an item
 POLL = 240.0
 
-
-HANDOFF = re.compile(
-    r"^(?:RELEASE OK )?HANDOFF (?P<url>\S+)(?:.*verified head (?P<head>[0-9a-f]{7,40}))?"
+PR_FIELDS = (
+    "number,url,state,headRefOid,headRefName,baseRefName,baseRefOid,mergeStateStatus,"
+    "mergeCommit,isDraft,autoMergeRequest"
 )
+MERGEABLE = ("CLEAN", "HAS_HOOKS", "UNSTABLE")  # GitHub's merge states a PR may be handed off in
+
+
+def tier_lines(tiers: Any, release: Any) -> list[str]:
+    """One line per milestone, then the release candidate: its risk tier and why."""
+    rows = {str(k): v for k, v in dict(tiers or {}).items()}
+    if isinstance(release, dict) and release.get("tier"):
+        rows["release"] = release
+    return [
+        f"- {k}: {v.get('tier')} ({'; '.join(v.get('why') or [])})"
+        for k, v in rows.items()
+        if isinstance(v, dict) and v.get("tier")
+    ]
+
+
+NOT_AT_RELEASE = ("security", "verify")  # security: the flow's own predicate; verify: per milestone
+
+
+def advice_lines(*reviews: Any) -> list[str]:
+    """`file:line message (review)` for every blocker or major whose reproduction did not fail."""
+    out: list[str] = []
+    for review in reviews:
+        parts = review.get("reviews") if isinstance(review, dict) else None
+        for part in parts if isinstance(parts, list) else [review]:
+            for i in advice(findings_of(part) or []):
+                f = i["finding"]
+                line = f":{f['line']}" if f.get("line") is not None else ""
+                out.append(f"- {f['file']}{line} {f['message']}")
+    return list(dict.fromkeys(out))
+
+
+def skipped_line(release: Any) -> str:
+    """The stations the release candidate's tier switched off, named once."""
+    if not isinstance(release, dict) or not release.get("tier"):
+        return ""
+    run = release.get("run") or {}
+    off = sorted(s for s, on in run.items() if not on and s not in NOT_AT_RELEASE)
+    return f"Not run on the {release['tier']} tier: {', '.join(off)}" if off else ""
+
+
+LEVELS = ("undo", "repair", "migrate", "answer")  # Decision4: how hard a wrong change is to undo
+SAMPLE_LABEL = "factory:sample"
+
+
+def sampled(slug: str, release: Any) -> bool:
+    """The owner reads 1 in 5 light PRs: a stable hash of the slug picks them, never chance."""
+    light = not isinstance(release, dict) or release.get("tier") != "high"
+    return light and int(hashlib.sha256(slug.encode()).hexdigest(), 16) % 5 == 0
+
+
+def section(text: str, heading: str) -> str:
+    """The body of `## heading` in a markdown file, "" when it has none."""
+    found = re.search(rf"^## {heading}[ \t]*\n(.*?)(?=^## |\Z)", text, re.S | re.M)
+    return found.group(1).strip() if found else ""
+
+
+def what_why(cwd: Path, slug: str) -> tuple[list[str], list[str]]:
+    """The change's outcomes and its problem, from changes/<slug>/intent.md (both [] without it)."""
+    file = cwd / "changes" / slug / "intent.md"
+    text = file.read_text() if file.is_file() else ""
+    outcomes = re.findall(r"^[-*]\s*outcome-\d+:\s*(.+)$", section(text, "Outcome"), re.M)
+    problem = " ".join(section(text, "Problem").split())
+    return [f"- **Outcome:** {o}" for o in outcomes], [f"- **Problem:** {problem}"] * bool(problem)
+
+
+def proof_lines(
+    recs: list[dict[str, Any]], reqs: list[str], code: str,
+    hidden: list[dict[str, Any]] | None = None,
+) -> list[str]:  # fmt: skip
+    """One line per requirement (the builder's evidence, then the final check's row), one per
+    hidden check (its id and verdict, never its contents; they come from the verifier's private
+    store, `hidden`, not from the ledger), and the repo's own checks."""
+    built = {r["req"]: r for r in recs if r.get("t") == "evidence" and r.get("req")}
+    final = {r["req"]: r for r in recs
+             if r.get("t") == "verify" and r.get("codeSha") == code and r.get("req")}  # fmt: skip
+    kind = {
+        "hidden": {str(r.get("check")): r for r in hidden or [] if r.get("codeSha") == code},
+        "checks": {str(r.get("check")): r for r in recs
+                   if r.get("t") == "evidence" and r.get("kind") == "checks"
+                   and r.get("codeSha") == code},
+    }  # fmt: skip
+    out = []
+    for req in reqs:
+        b, f = built.get(req), final.get(req)
+        have = f"`{b.get('command')}` {b.get('result')}" if b else "none"
+        label = str(f.get("label") or "") if f else ""
+        row = "none" if not f else f"{f.get('result')}" + (f" ({label})" if label else "")
+        saw = f" saw `{str(f['observed'])[:120]}`" if f and f.get("observed") else ""
+        out.append(f"- **{req}:** builder {have}; final check {row}{saw}")
+    out += [f"- **hidden check {i}:** {r.get('result')}" for i, r in sorted(kind["hidden"].items())]
+    out += [f"- **Repo checks:** {r.get('result')} ({r.get('command')})"
+            for r in list(kind["checks"].values())[-1:]]  # fmt: skip
+    return out
+
+
+def undo_lines(milestones: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
+    """(the undo section, the decision-record lines) from each milestone's `decision4` level, its
+    `recovery` steps and its `decision` (what was chosen): only what the plan states."""
+    rows = [(str(m.get("id")), str(m.get("decision4") or "").lower(), m) for m in milestones]
+    rows = [(i, lv, m) for i, lv, m in rows if lv in LEVELS]
+    if not rows:
+        return ["- **Level:** the plan does not say"], []
+    top = max((lv for _, lv, _ in rows), key=LEVELS.index)
+    undo = [f"- **Level:** {top}"]
+    for i, lv, m in rows:
+        rec = m.get("recovery") or ("revert the PR" if lv == "undo" else "")
+        undo += [f"- **{i} recovery:** {rec}"] * bool(rec)
+    chosen = [f"- **{i} ({lv}):** {m['decision']}" for i, lv, m in rows if m.get("decision")]
+    return undo, chosen
+
+
+def adr_lines(cwd: Path, paths: list[str]) -> list[str]:
+    out = []
+    for rel in paths:
+        file = cwd / rel
+        status = adr.frontmatter_of(file.read_text()).get("status") if file.is_file() else None
+        out.append(f"- **ADR {Path(rel).name[:4]}:** {status or 'unknown'} ({rel})")
+    return out
+
+
+def pr_body(
+    slug: str, off: Any = None, tiers: Any = None, release: Any = None,
+    cadence: Any = None, items: Any = None, advised: Any = None, *,
+    what: Any = None, why: Any = None, proof: Any = None, ci: Any = None,
+    undo: Any = None, record: Any = None, sample: bool = False, head: str = "",
+) -> str:  # fmt: skip
+    """The PR body, the proof surface: What, Why, Proof, Before merge (only when something is
+    open), how hard it is to undo, the Decision record. H2 sections, every bullet a bold label."""
+    out = ["## What", f"- **Change:** release candidate of {slug}", *(what or [])]
+    if why:
+        out += ["", "## Why", *why]
+    proof_rows = [*(proof or [])]
+    if head:
+        proof_rows.append(f"- **Verified head:** {head}")
+    if ci:
+        proof_rows.append(f"- **CI tier:** {ci['tier']} (jobs: {', '.join(ci['jobs']) or 'none'})")
+        if ci.get("docsOnly"):
+            proof_rows.append(
+                "- **Policy skip:** suites skipped (docs-only): ci-paths.json selects no job "
+                "and every changed path is documentation"
+            )
+    if cadence:
+        proof_rows.append(f"- **Test cadence:** {cadence}")
+    if sample:
+        proof_rows.append(f"- **Sampled:** the owner reads this light PR (`{SAMPLE_LABEL}`)")
+    if note := skipped_line(release):
+        proof_rows.append(f"- **Tier:** {note}")
+    proof_rows += [f"- **Risk {r[2:].replace(': ', ':** ', 1)}" for r in tier_lines(tiers, release)]
+    if off:
+        proof_rows.append(f"- **Stations off for this run:** {', '.join(off)}")
+    out += ["", "## Proof", *proof_rows]
+    if items or advised:
+        out += ["", "## Before merge", *[f"- **Open item:** {i}" for i in items or []]]
+        out += [f"- **Advice (not blocking):** {a.removeprefix('- ')}" for a in advised or []]
+    out += ["", "## How hard is it to undo this PR after merging?", *(undo or [])]
+    out += [
+        "",
+        "## Decision record",
+        *(record or ["- **None:** no decision beyond what a revert undoes"]),
+    ]
+    return "\n".join(out)
+
+
+def release_body(
+    kit: Kit, ins: dict[str, Any], slug: str, code: str, sample: bool, head: str = "",
+    ci: Any = None,
+) -> str:  # fmt: skip
+    """Everything the PR body needs, read from the plan inputs, the ledger and the checkout."""
+    what, why = what_why(kit.cwd, slug)
+    ms = list(ins.get("milestones") or [])
+    undo, chosen = undo_lines(ms)
+    base = pr_base(kit, ins)
+    names = kit.shell.run(
+        ["git", "diff", "--name-only", f"{base}...HEAD", "--", "docs/adr"], kit.cwd
+    )
+    adrs = [p for p in names[1].splitlines() if re.fullmatch(r"docs/adr/\d{4}-.+\.md", p)]
+    return pr_body(
+        slug,
+        ins.get("stationsOff"),
+        ins.get("tiers"),
+        ins.get("release"),
+        ins.get("cadence"),
+        ins.get("openItems"),
+        advice_lines(ins.get("securityOut"), ins.get("standardsOut")),
+        what=what,
+        why=why,
+        ci=ci,
+        undo=undo,
+        sample=sample,
+        head=head,
+        proof=proof_lines(
+            kit.change.records(),
+            list(ins.get("requirements") or []),
+            code,
+            kit.change.hidden_results(),
+        ),
+        record=[*chosen, *adr_lines(kit.cwd, adrs if base else [])] or None,
+    )
 
 
 def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ins = inputs(doc)
     ship = dict(ins.get("shipping") or {})
-    leg = dict(ins["legacy"])
+    leg = dict(ins["change"])
     milestones = list(ins.get("milestones") or [])
     if ship.get("hold"):  # nothing is pushed: the owner restores the hold
         return result(output={"status": "held", "why": "the plan holds the release"}, log="hold")
@@ -59,14 +267,18 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             output={"status": "held", "why": "spend is none: a push would start paid CI"},
             log="spend none",
         )
-    code = kit.legacy.code_sha("HEAD", kit.cwd) or ""
+    if why := scope_problem(kit, ins):  # the final candidate left the approved scope: ask the owner
+        return result(output={"status": "refused", "why": why}, log=why)
+    code = kit.change.code_sha("HEAD", kit.cwd) or ""
     only = milestone_of(doc) if ins.get("scope") == "milestone" else None
-    holdout = kit.legacy.holdout_digest()
+    holdout = kit.change.holdout_digest()
     if only:  # a milestone PR into base: that milestone's receipts
-        missing = receipts.milestone_missing(kit.legacy.records(), only, code, holdout)
+        missing = receipts.milestone_missing(
+            kit.change.records(), only, code, holdout, receipts.verify_runs(ins)
+        )
     else:
         missing = receipts.release_missing(
-            kit.legacy.records(),
+            kit.change.records(),
             milestones,
             list(ins.get("requirements") or []),
             code,
@@ -109,6 +321,13 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if rc != 0:
         return result(output={"status": "refused", "why": "push failed"}, log=out[-600:])
     number = open_pr(kit, branch, base)
+    sample = sampled(leg["slug"], ins.get("release"))
+    ci = ci_paths.current(kit.shell, kit.cwd, ins.get("ci"))
+    body = release_body(kit, ins, leg["slug"], code, sample, src_head, ci)
+    if number:  # a reused PR shows this candidate's proof, never the one before a fix
+        rc, said = kit.shell.run(["gh", "pr", "edit", number, "--body", body], kit.cwd)
+        if rc != 0:
+            return result(output={"status": "refused", "why": "gh pr edit failed"}, log=said[-600:])
     if not number:
         rc, made = kit.shell.run(
             [
@@ -122,7 +341,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                 "--title",
                 f"{leg['slug']}: release",
                 "--body",
-                f"Release candidate of {leg['slug']}.",
+                body,
             ],
             kit.cwd,
         )
@@ -132,33 +351,164 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                 output={"status": "refused", "why": "gh pr create failed"}, log=made[-600:]
             )
         number = found.group(1)
-    r = kit.legacy.run(
-        "release-merge", "--pr", number, *(["--M", only["id"]] if only else []), cwd=kit.cwd
-    )
-    low = r.text.lower()
-    # `RELEASE OK HANDOFF <pr url> (the owner merges it; verified head <sha>)`: with merge: owner
-    # that is the intended end state, so the step reports it as one and the flow ends `done`.
-    hand = next((m for ln in r.lines if (m := HANDOFF.search(ln))), None)
-    if hand:
+        if sample:  # best effort: a repo that cannot label still gets its PR
+            kit.shell.run(["gh", "label", "create", SAMPLE_LABEL, "--force"], kit.cwd)
+            kit.shell.run(["gh", "pr", "edit", number, "--add-label", SAMPLE_LABEL], kit.cwd)
+    return release_merge(kit, number, branch, base, src_head, leg["slug"], only, ins)
+
+
+def _json(text: str) -> Any:
+    """The JSON value at the start of gh's output (the shell appends stderr after stdout)."""
+    try:
+        return json.JSONDecoder().raw_decode(text.lstrip())[0]
+    except ValueError:
+        return None
+
+
+def release_merge(
+    kit: Kit,
+    number: str,
+    branch: str,
+    base: str,
+    candidate: str,
+    slug: str,
+    only: dict[str, Any] | None,
+    ins: dict[str, Any],
+) -> dict[str, Any]:
+    """Follow the PR to its end state and record it; never merge it. The PR must be the open one
+    from `branch` into `base` at exactly the local candidate (the head the receipts bind to):
+    mergeable, not a draft, every required check green. Then the owner hands off (`handoff`
+    record); a PR the owner already merged is a `merged` record. Both end the run as `handoff`."""
+    rc, out = kit.shell.run(["gh", "pr", "view", number, "--json", PR_FIELDS], kit.cwd)
+    info = _json(out) if rc == 0 else None
+    if not isinstance(info, dict):
+        return result(
+            output={"status": "refused", "pr": number, "why": "gh pr view failed"}, log=out[-600:]
+        )
+
+    def refused(why: str) -> dict[str, Any]:
+        return result(output={"status": "refused", "pr": number, "why": why}, log=why)
+
+    head, url = str(info.get("headRefOid", "")), str(info.get("url", ""))
+    final = only is None
+    code = kit.change.code_sha(head, kit.cwd) or ""
+    if info.get("state") == "MERGED":  # the owner was faster: record the merge, that is the end
+        sha = (info.get("mergeCommit") or {}).get("oid")
+        if info.get("baseRefName") != base or not sha:
+            return refused(f"PR {number} merged into {info.get('baseRefName')}, not {base}")
+        if head != candidate:
+            return refused(f"PR {number} merged head {head[:7]}, not the candidate {candidate[:7]}")
+        kit.change.add(
+            {
+                "t": "merged",
+                "kind": "release" if final else "pr",
+                "M": (only or {}).get("id"),
+                "pr": number,
+                "headSha": head,
+                "codeSha": code,
+                "mergeSha": sha,
+                "base": base,
+            }
+        )
         return result(
             output={
                 "status": "handoff",
                 "pr": number,
-                "url": hand["url"],
-                "verifiedHead": hand["head"] or "",
+                "url": url,
+                "verifiedHead": head,
+                "merged": True,
             },
-            log=r.tail(3),
+            log=f"PR {number} is already merged as {sha}",
         )
-    # base moved after the sync (1.x says `RETRY conflict`, which is no CI wait): sync again
-    if "conflicts with" in low:
-        return result(output={"status": "stale", "pr": number}, log=r.tail(5))
-    # pending checks, or GitHub still computing mergeability right after the PR opened
-    if "pending" in low or "next: retry" in low or " unknown " in f" {low} ":
-        job = {"id": f"ci-{number}", "deadline": kit.now() + CI_WAIT}
-        return result(output={"status": "waiting", "pr": number}, log=r.tail(5), pending=job)
-    if "failing" in low or "failed" in low or "red" in low.split():
-        return result(output={"status": "ci-red", "pr": number}, log=r.tail(8))
-    return result(output={"status": "refused", "pr": number, "code": r.code}, log=r.tail(8))
+    if info.get("state") != "OPEN":
+        return refused(f"PR {number} is {info.get('state')}, not open")
+    if info.get("baseRefName") != base or info.get("headRefName") != branch:
+        return refused(
+            f"PR {number} is {info.get('headRefName')} -> {info.get('baseRefName')}, "
+            f"not {branch} -> {base}"
+        )
+    if head != candidate:  # the handoff is for the candidate this run built and verified
+        return refused(f"PR {number}'s head {head[:7]} is not the local candidate {candidate[:7]}")
+    if info.get("isDraft"):
+        return refused(f"PR {number} is a draft")
+    note = ""
+    ci = ci_paths.current(kit.shell, kit.cwd, ins.get("ci"))  # this base and this candidate's own
+    if (ci or {}).get("tier") in ("ship", "show") and not info.get("autoMergeRequest"):
+        # the base's ci-paths.json says CI needs no human for this diff: GitHub merges it when the
+        # required checks are green, and only for the head verified here. An `ask` tier, or no
+        # rules file, is never armed; a refused request leaves the PR to the owner.
+        rc, said = kit.shell.run(
+            ["gh", "pr", "merge", number, "--squash", "--auto", "--match-head-commit", candidate],
+            kit.cwd,
+        )
+        if rc != 0:
+            note = f"; auto-merge was refused, the owner merges it ({said.strip()[-200:]})"
+    state = info.get("mergeStateStatus")
+    if state in ("BEHIND", "DIRTY"):  # base moved after the sync: the flow syncs and verifies again
+        if state == "BEHIND":
+            kit.shell.run(["gh", "pr", "update-branch", number, "--rebase"], kit.cwd)
+        return result(
+            output={"status": "stale", "pr": number}, log=f"PR {number} is {state} against {base}"
+        )
+    waiting = {"id": f"ci-{number}", "deadline": kit.now() + CI_WAIT}
+    rc, text = kit.shell.run(
+        ["gh", "pr", "checks", number, "--required", "--json", "name,bucket,link"], kit.cwd
+    )
+    rows = _json(text)
+    if not isinstance(rows, list):
+        if not re.search(r"no (?:required )?checks reported", text, re.I):  # unknown is never green
+            return result(
+                output={"status": "waiting", "pr": number},
+                pending=waiting,
+                log=f"the required checks of PR {number} cannot be read: {text[-300:]}",
+            )
+        rows = []
+    red = [x for x in rows if x.get("bucket") in ("fail", "cancel")]
+    wait = [x for x in rows if x.get("bucket") not in ("pass", "skipping", "fail", "cancel")]
+    if red:
+        return result(
+            output={"status": "ci-red", "pr": number},
+            log=f"required check {red[0].get('name')} is red on PR {number}",
+        )
+    if wait:
+        return result(
+            output={"status": "waiting", "pr": number},
+            pending=waiting,
+            log=f"required check {wait[0].get('name')} is pending on PR {number}",
+        )
+    if state == "BLOCKED":  # green checks but a required review or rule is outstanding: the owner's
+        return refused(f"PR {number} is blocked by a required review or rule")
+    if state not in MERGEABLE:  # UNKNOWN right after the PR opened: GitHub is still computing
+        return result(
+            output={"status": "waiting", "pr": number},
+            pending=waiting,
+            log=f"GitHub reports PR {number} as {state}",
+        )
+    base_oid = info.get("baseRefOid")
+    if not any(
+        r.get("t") == "handoff"
+        and r.get("pr") == number
+        and r.get("headSha") == head
+        and r.get("baseOid") == base_oid
+        for r in kit.change.records()
+    ):
+        kit.change.add(
+            {
+                "t": "handoff",
+                "pr": number,
+                "url": url,
+                "headSha": head,
+                "codeSha": code,
+                "base": base,
+                "baseOid": base_oid,
+                "M": (only or {}).get("id"),
+                "final": final,
+            }
+        )
+    return result(
+        output={"status": "handoff", "pr": number, "url": url, "verifiedHead": head},
+        log=f"HANDOFF {url} (the owner merges it; verified head {head}){note}",
+    )
 
 
 def open_pr(kit: Kit, branch: str, base: str) -> str:

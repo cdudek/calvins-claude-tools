@@ -31,7 +31,7 @@ class SchemaError(ValueError):
 @dataclass
 class FlowStep:
     id: str
-    uses: str
+    uses: str = ""  # empty on a `parallel` group, which has no definition of its own
     agent: str | None = None
     with_: dict[str, Any] = field(default_factory=dict)
     next: dict[str, str] = field(default_factory=dict)
@@ -43,6 +43,8 @@ class FlowStep:
     # "rejected": maxVisits counts only visits that rejected their candidate (a review), so a
     # clean report on an earlier candidate never spends the budget a later fix needs (defect 65)
     count_visits: str | None = None
+    # a group: these steps (ordinary steps of the flow) run at the same time; `next.done` follows
+    parallel: list[str] | None = None
 
 
 @dataclass
@@ -100,6 +102,8 @@ def flow_digest(flow: Flow) -> str:
     for st in d["steps"]:  # an unset newer field leaves the digest of a flow frozen before it
         if st["count_visits"] is None:
             del st["count_visits"]
+        if st["parallel"] is None:
+            del st["parallel"]
     return digest(d)
 
 

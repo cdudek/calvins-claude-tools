@@ -262,9 +262,9 @@ def test_the_hook_matcher_covers_every_tool_that_can_name_a_holdout() -> None:
     assert {"Read", "Grep", "Glob", "Bash", "Edit", "Write", "Agent", "Task"} <= set(
         MATCHER.split("|")
     )
-    legacy = Path(__file__).resolve().parents[3] / "plugins/factory/hooks/hooks.json"
-    if legacy.is_file():  # 1.x covered these too: nothing it matched is dropped here
-        old = set(json.loads(legacy.read_text())["hooks"]["PreToolUse"][0]["matcher"].split("|"))
+    change = Path(__file__).resolve().parents[3] / "plugins/factory/hooks/hooks.json"
+    if change.is_file():  # 1.x covered these too: nothing it matched is dropped here
+        old = set(json.loads(change.read_text())["hooks"]["PreToolUse"][0]["matcher"].split("|"))
         assert old - {"AskUserQuestion"} <= set(MATCHER.split("|"))
 
 

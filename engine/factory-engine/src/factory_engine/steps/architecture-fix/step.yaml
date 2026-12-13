@@ -3,6 +3,7 @@
 inputs:
   milestone: { required: true }
   findings: { required: false }
+  reviewed: { required: false }  # a standards review: its blocking findings in agent files are yours
 outcomes: [done, exhausted]
 run: { native: architecture_fix }
 eval: eval.py

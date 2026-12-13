@@ -343,3 +343,32 @@ def test_factory_yaml_tests_key_is_checked_where_the_file_is_loaded(tmp_path: Pa
         f.write_text(bad + "\n")
         with pytest.raises(SchemaError, match=why):
             load_roles(tmp_path)
+
+
+def test_the_engine_ships_the_references_the_prompts_name_and_every_role_may_read_them() -> None:
+    from factory_engine.agents import port
+
+    assert port._references() == [port.REFERENCES]
+    for name in ("scorers.md", "hardener.md", "slop-checks.md", "review-policy.md"):
+        assert (port.REFERENCES / name).is_file(), name
+
+
+def test_the_skill_copy_of_the_review_policy_matches_the_engine_copy() -> None:
+    from factory_engine.agents import port
+
+    skill = Path(__file__).resolve().parents[3] / "plugins/factory/skills/run/references"
+    if not skill.is_dir():
+        pytest.skip("the plugin is not next to the engine")
+    assert (skill / "review-policy.md").read_text() == (
+        port.REFERENCES / "review-policy.md"
+    ).read_text()
+
+
+def test_a_usage_limit_or_logout_marks_the_agent_unavailable() -> None:
+    from factory_engine.agents.parse import AgentRun
+    from factory_engine.agents.port import _result
+
+    limit = AgentRun(error="claude reported success: You've hit your 5-hour limit · resets 9am")
+    assert _result(limit, 1, "").unavailable.startswith("hit your 5-hour limit")
+    assert _result(AgentRun(error="Not logged in · Please run /login"), 1, "").unavailable
+    assert _result(AgentRun(error="claude reported error_max_turns: x"), 1, "").unavailable == ""

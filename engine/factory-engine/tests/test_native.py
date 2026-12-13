@@ -10,15 +10,16 @@ from typing import Any
 import pytest
 
 from factory_engine.context import RunContext
-from factory_engine.legacy import LegacyResult
+from factory_engine.loader import SHIPPED
 from factory_engine.ports import Result, StepCall
 from factory_engine.record import RunRecord
 from factory_engine.stepkit import native
-from factory_engine.stepkit.fake import FakeLegacy, FakeShell
+from factory_engine.stepkit.fake import FakeShell, FakeTasks
 from factory_engine.stepkit.native import NativeEnv, NativeRouter
+from factory_engine.tasks import Out
 
 SHA = "a" * 40
-PLAN: dict[str, Any] = {"legacy": {"slug": "x", "planPath": "changes/x/plan.md"}}
+PLAN: dict[str, Any] = {"change": {"slug": "x", "planPath": "changes/x/plan.md"}}
 
 
 class FakeAgent:
@@ -41,13 +42,17 @@ class FakeAgent:
                 self.live -= 1
 
 
-def env(agent: FakeAgent, leg: FakeLegacy, tmp: Path, **kw: Any) -> NativeEnv:
+def env(agent: FakeAgent, tasks: FakeTasks, tmp: Path, **kw: Any) -> NativeEnv:
+    def make(cwd: Path, plan: dict[str, Any], ms: str, m: dict[str, Any] | None) -> FakeTasks:
+        tasks.asked.append((str(cwd), ms))
+        return tasks
+
     return NativeEnv(
         ctx=RunContext(repo=tmp, run_id="r", worktree=tmp),
         agent=agent,
         plan={**PLAN, **kw.pop("plan", {})},
         shell=kw.pop("shell", FakeShell({"git rev-parse": (0, SHA)})),
-        make_legacy=lambda info, cwd: leg,
+        make_tasks=make,
         **kw,
     )
 
@@ -60,22 +65,19 @@ MS = {"id": "M1", "tasks": [{"id": f"T{n}", "files": [f"f{n}.py"]} for n in rang
 
 
 def test_build_tasks_runs_three_at_a_time_and_records_each_task_outcome(tmp_path: Path) -> None:
-    leg = FakeLegacy(code=SHA)
-    rounds = [
-        "RUNNABLE M1 T1\nRUNNABLE M1 T2\nRUNNABLE M1 T3\nRUNNABLE M1 T4",
-        "RUNNABLE M1 T4",
-        "RUNNABLE none",
-    ]
-    leg.replies["runnable"] = lambda *a: LegacyResult(0, rounds.pop(0))
-    leg.replies["start"] = lambda t, *a: LegacyResult(0, f"START OK {t} {tmp_path}/wt-{t} sha")
+    tasks = FakeTasks()
+    rounds = ["T1 T2 T3 T4", "T4", ""]
+    tasks.replies["runnable"] = lambda *a: Out(True, rounds.pop(0))
+    tasks.replies["start"] = lambda t: Out(True, t, "started", tmp_path / f"wt-{t}")
 
-    def finish(t: str, *a: str) -> LegacyResult:
-        leg.recs.append({"t": "accepted" if t != "T2" else "nochange", "M": "M1", "T": t})
-        return LegacyResult(0, f"FINISH OK {t}")
+    def finish(t: str) -> Out:
+        kind = "accepted" if t != "T2" else "nochange"
+        tasks.recs.append({"t": kind, "M": "M1", "T": t})
+        return Out(True, f"{t} done", kind)
 
-    leg.replies["finish"] = finish
+    tasks.replies["finish"] = finish
     agent = FakeAgent()
-    res = native.build_tasks(call("build_tasks", milestone=MS), env(agent, leg, tmp_path))
+    res = native.build_tasks(call("build_tasks", milestone=MS), env(agent, tasks, tmp_path))
     assert res.output is not None
     assert res.output["status"] == "done"
     assert res.output["tasks"] == {
@@ -84,131 +86,115 @@ def test_build_tasks_runs_three_at_a_time_and_records_each_task_outcome(tmp_path
     assert len(agent.calls) == 4 and agent.peak <= native.PARALLEL
     assert {c.cwd for c in agent.calls} == {f"{tmp_path}/wt-T{n}" for n in range(1, 5)}
     assert all(c.role == "builder" for c in agent.calls)
+    assert tasks.asked[0][1] == "M1" and "target" in tasks.cmds()
 
 
 def test_a_task_the_gate_hands_to_the_owner_is_not_built_again(tmp_path: Path) -> None:
-    leg = FakeLegacy(code=SHA)
-    leg.replies["runnable"] = LegacyResult(0, "RUNNABLE M1 T1")  # the gate keeps it runnable
-    leg.replies["start"] = lambda t, *a: LegacyResult(0, f"START OK {t} {tmp_path}/wt sha")
-    leg.replies["finish"] = LegacyResult(
-        1, "FINISH FAIL T1 integrity\nINTEGRITY FAIL protected path changed: x\nNEXT: OPEN record"
+    tasks = FakeTasks({"runnable": Out(True, "T1")})  # integrity keeps it runnable
+    tasks.replies["finish"] = Out(
+        False,
+        "T1 integrity: owner decision needed\nINTEGRITY FAIL protected path changed: x",
+        "owner",
     )
     agent = FakeAgent()
     ms = {"id": "M1", "tasks": [{"id": "T1"}]}
-    res = native.build_tasks(call("x", milestone=ms), env(agent, leg, tmp_path))
+    res = native.build_tasks(call("x", milestone=ms), env(agent, tasks, tmp_path))
     assert len(agent.calls) == 1
     assert res.output is not None and "T1" in res.output["owner"]
     assert res.log.startswith("owner decision needed: T1: INTEGRITY FAIL protected path changed")
 
 
 def test_a_refused_pass_goes_back_to_the_builder_with_the_reason(tmp_path: Path) -> None:
-    leg = FakeLegacy(code=SHA)
-    rounds = ["RUNNABLE M1 T1", "RUNNABLE M1 T1", "RUNNABLE none"]
-    leg.replies["runnable"] = lambda *a: LegacyResult(0, rounds.pop(0))
-    leg.replies["start"] = lambda t, *a: LegacyResult(0, f"START OK {t} {tmp_path}/wt sha")
-    why = "FINISH FAIL T1 integrity\nINTEGRITY FAIL outside task T1: x.tsbuildinfo\nNEXT: DECIDE"
-    leg.replies["finish"] = [LegacyResult(1, why), LegacyResult(0, "FINISH OK T1")]
+    tasks = FakeTasks()
+    rounds = ["T1", "T1", ""]
+    tasks.replies["runnable"] = lambda *a: Out(True, rounds.pop(0))
+    why = "T1 refused (retry 1 of 3):\nINTEGRITY FAIL outside task T1: x.tsbuildinfo"
+    tasks.replies["finish"] = [Out(False, why, "refused"), Out(True, "T1 done", "accepted")]
     agent = FakeAgent()
     ms = {"id": "M1", "tasks": [{"id": "T1"}]}
-    res = native.build_tasks(call("x", milestone=ms), env(agent, leg, tmp_path))
-    assert len(agent.calls) == 2 and "refused" not in agent.calls[0].inputs
-    assert "outside task T1" in agent.calls[1].inputs["refused"]
+    res = native.build_tasks(call("x", milestone=ms), env(agent, tasks, tmp_path))
+    assert len(agent.calls) == 2 and "refused" not in agent.calls[0].inputs  # defect 33
+    assert "outside task T1: x.tsbuildinfo" in agent.calls[1].inputs["refused"]
     assert res.output is not None and res.output["owner"] == {}
 
 
 def test_build_tasks_reports_partial_and_none_from_the_ledger(tmp_path: Path) -> None:
-    leg = FakeLegacy(code=SHA, recs=[{"t": "accepted", "M": "M1", "T": "T1"}])
-    leg.replies["runnable"] = LegacyResult(0, "RUNNABLE none")
-    res = native.build_tasks(call("x", milestone=MS), env(FakeAgent(), leg, tmp_path))
+    tasks = FakeTasks({"runnable": Out(True, "")}, recs=[{"t": "accepted", "M": "M1", "T": "T1"}])
+    res = native.build_tasks(call("x", milestone=MS), env(FakeAgent(), tasks, tmp_path))
     assert res.output is not None and res.output["status"] == "partial"
-    empty = FakeLegacy(code=SHA)
-    empty.replies["runnable"] = LegacyResult(0, "RUNNABLE none")
+    empty = FakeTasks({"runnable": Out(True, "")})
     res = native.build_tasks(call("x", milestone=MS), env(FakeAgent(), empty, tmp_path))
     assert res.output is not None and res.output["status"] == "none"
 
 
 def test_a_task_that_never_settles_is_not_dispatched_forever(tmp_path: Path) -> None:
-    leg = FakeLegacy(code=SHA)
-    leg.replies["runnable"] = LegacyResult(0, "RUNNABLE M1 T1")
-    leg.replies["start"] = lambda t, *a: LegacyResult(0, f"START OK {t} {tmp_path} sha")
-    leg.replies["finish"] = LegacyResult(1, "FINISH FAIL T1 tests")
+    tasks = FakeTasks({"runnable": Out(True, "T1"), "finish": Out(False, "T1 refused", "refused")})
     agent = FakeAgent()
-    native.build_tasks(call("x", milestone=MS), env(agent, leg, tmp_path))
+    native.build_tasks(call("x", milestone=MS), env(agent, tasks, tmp_path))
     assert len(agent.calls) == native.TASK_TRIES
 
 
 def test_builder_fix_charges_the_budget_then_reports_exhausted(tmp_path: Path) -> None:
     spent = [{"t": "attempt", "kind": "gap", "M": "M1"}] * 6  # verify charged six failures
-    leg = FakeLegacy(code=SHA, recs=list(spent))
+    tasks = FakeTasks(recs=list(spent))
     agent = FakeAgent()
     res = native.builder_fix(
-        call("x", milestone=MS, kind="gap", log="req-1 fails"), env(agent, leg, tmp_path)
+        call("x", milestone=MS, kind="gap", log="req-1 fails"), env(agent, tasks, tmp_path)
     )
     assert res.output is not None and res.output["status"] == "exhausted"
-    assert agent.calls == [] and leg.cmds() == []  # a verify failure is charged by verify, once
-    leg = FakeLegacy(code=SHA)
-    leg.replies["attempt"] = LegacyResult(1, "ATTEMPT FAIL builder failure 4: retries used up")
-    res = native.builder_fix(call("x", milestone=MS, kind="suites"), env(agent, leg, tmp_path))
+    assert agent.calls == [] and tasks.cmds() == []  # a verify failure is charged by verify, once
+    tasks = FakeTasks({"attempt": Out(False, "builder failure 4", n=4, spent=True)})
+    res = native.builder_fix(call("x", milestone=MS, kind="suites"), env(agent, tasks, tmp_path))
     assert res.output is not None and res.output["status"] == "exhausted"
-    assert leg.calls[0][1][0] == "builder"  # a failing suite is charged here, as the 1.x kind
+    assert tasks.calls[0][1][0] == "builder"  # a failing suite is charged here, as the builder kind
 
 
 def test_the_brief_marks_a_requirement_a_check_proves_as_needing_no_test(tmp_path: Path) -> None:
-    marks = "REQ req-1 needs a test named req-1\nREQ req-3 proved by the check `ci --cheap`: write no test for it"
-    leg = FakeLegacy(code=SHA)
-    rounds = ["RUNNABLE M1 T1", "RUNNABLE none"]
-    leg.replies["runnable"] = lambda *a: LegacyResult(0, rounds.pop(0))
-    leg.replies["start"] = lambda t, *a: LegacyResult(0, f"START OK {t} {tmp_path}/wt sha\n{marks}")
-    leg.replies["finish"] = LegacyResult(0, "FINISH OK T1")
+    marks = ["req-1 needs a test", "req-3 proved by the check `ci --cheap`: write no test for it"]
+    tasks = FakeTasks()
+    rounds = ["T1", ""]
+    tasks.replies["runnable"] = lambda *a: Out(True, rounds.pop(0))
+    tasks.replies["start"] = Out(True, "T1", "started", tmp_path / "wt", marks)
     agent = FakeAgent()
     native.build_tasks(call("x", milestone={"id": "M1", "tasks": [{"id": "T1"}]}),
-                       env(agent, leg, tmp_path))  # fmt: skip
-    assert agent.calls[0].inputs["requirements"] == [
-        "req-1 needs a test named req-1",
-        "req-3 proved by the check `ci --cheap`: write no test for it",
-    ]
+                       env(agent, tasks, tmp_path))  # fmt: skip
+    assert agent.calls[0].inputs["requirements"] == marks
     assert agent.calls[0].cwd == f"{tmp_path}/wt"
 
 
 def test_builder_fix_runs_a_builder_in_a_gap_task_worktree(tmp_path: Path) -> None:
-    leg = FakeLegacy(code=SHA, recs=[{"t": "attempt", "kind": "gap", "M": "M1"}] * 2)
-    leg.replies["attempt"] = LegacyResult(0, "ATTEMPT OK conflict failure 2 (retries allowed: 1)")
-    leg.replies["start"] = lambda t, *a: LegacyResult(0, f"START OK {t} {tmp_path}/g sha")
-    plan = tmp_path / "changes/x/plan.md"
-    plan.parent.mkdir(parents=True)
-    plan.write_text("# plan\n")
-    shell = FakeShell()
+    tasks = FakeTasks(recs=[{"t": "attempt", "kind": "gap", "M": "M1"}] * 2)
+    tasks.replies["start"] = lambda t: Out(True, t, "started", tmp_path / "g")
     agent = FakeAgent()
     res = native.builder_fix(
-        call("x", milestone=MS, kind="gap", log="req-1 fails"),
-        env(agent, leg, tmp_path, shell=shell),
+        call("x", milestone=MS, kind="gap", log="req-1 fails"), env(agent, tasks, tmp_path)
     )
     assert res.output is not None
     # no round exists yet: the first is 1, whatever verify charged (integrity wants 1..n)
     assert res.output["task"] == "M1-gap1" and res.output["status"] == "done"
-    assert "GAP-FIX M1 round=1 files=f1.py,f2.py,f3.py,f4.py" in plan.read_text()
+    files = ["f1.py", "f2.py", "f3.py", "f4.py"]  # the round's grant is a ledger record
+    assert tasks.grants == [("gap", files, "gap: req-1 fails", "M1-gap1")]
+    tasks.round = 2  # the ledger now knows round 1
     again = native.builder_fix(
-        call("x", milestone=MS, kind="gap", log="req-1 still fails"),
-        env(agent, leg, tmp_path, shell=shell),
+        call("x", milestone=MS, kind="gap", log="req-1 still fails"), env(agent, tasks, tmp_path)
     )
-    assert again.output is not None and again.output["task"] == "M1-gap2"  # from the plan line
-    assert leg.cmds() == ["start", "finish"] * 2  # verify had charged the gap rounds
+    assert again.output is not None and again.output["task"] == "M1-gap2"
+    assert tasks.cmds() == ["start", "finish"] * 2  # verify had charged the gap rounds
     assert agent.calls[0].role == "builder" and agent.calls[0].cwd == f"{tmp_path}/g"
+    tasks.replies["attempt"] = Out(True, "conflict failure 2", n=2)
     conflict = native.builder_fix(
         call("x", milestone=MS, kind="conflict"),
-        env(agent, leg, tmp_path, shell=FakeShell({"git rev-parse": (1, "")})),  # no MERGE_HEAD
+        env(agent, tasks, tmp_path, shell=FakeShell({"git rev-parse": (1, "")})),  # no MERGE_HEAD
     )
     assert conflict.output is not None and conflict.output["task"] == "M1-repair2"
+    assert len(tasks.grants) == 2  # a conflict repair grants nothing
 
 
 def test_a_fix_that_changes_nothing_stops_instead_of_looping(tmp_path: Path) -> None:
-    leg = FakeLegacy(code=SHA)
-    leg.replies["attempt"] = LegacyResult(0, "ATTEMPT OK gap failure 1")
-    leg.replies["start"] = lambda t, *a: LegacyResult(0, f"START OK {t} {tmp_path}/g sha")
-    leg.replies["finish"] = LegacyResult(0, "FINISH OK M1-gap1 no changes (nothing to merge)")
+    tasks = FakeTasks({"finish": Out(True, "M1-gap1 no changes", "nochange")})
     res = native.builder_fix(
         call("x", milestone=MS, kind="bug", log="CHEAP FAIL: biome failed\nmore"),
-        env(FakeAgent(), leg, tmp_path),
+        env(FakeAgent(), tasks, tmp_path),
     )
     assert res.output is not None and res.output["status"] == "exhausted"
     assert "changed nothing" in res.log and "CHEAP FAIL: biome failed" in res.log
@@ -219,21 +205,16 @@ def test_a_release_fix_round_owns_every_task_of_every_milestone(tmp_path: Path) 
     # milestone owned only M2's files, so the builder made no commit and the release parked
     m1 = {"id": "M1", "tasks": [{"id": "T1", "files": ["next.config.ts"]}]}
     m2 = {"id": "M2", "tasks": [{"id": "T3", "files": ["app/page.tsx"]}]}
-    leg = FakeLegacy(code=SHA)
-    leg.replies["attempt"] = LegacyResult(0, "ATTEMPT OK gap failure 1")
-    leg.replies["start"] = lambda t, *a: LegacyResult(0, f"START OK {t} {tmp_path}/g sha")
-    plan = tmp_path / "changes/x/plan.md"
-    plan.parent.mkdir(parents=True)
-    plan.write_text("# plan\n")
+    tasks = FakeTasks()
     agent = FakeAgent()
     native.builder_fix(
         call("x", milestone=m2, milestones=[m1, m2], kind="bug", log="next.config.ts is wrong"),
-        env(agent, leg, tmp_path),
+        env(agent, tasks, tmp_path),
     )
     assert agent.calls[0].inputs["owned"] == ["app/page.tsx", "next.config.ts"]
-    assert "GAP-FIX M2 round=1 files=app/page.tsx,next.config.ts" in plan.read_text()
+    assert tasks.grants[0][:2] == ("gap", ["app/page.tsx", "next.config.ts"])
     alone = FakeAgent()  # a milestone run's round keeps its own milestone's files
-    native.builder_fix(call("x", milestone=m2, kind="bug", log="x"), env(alone, leg, tmp_path))
+    native.builder_fix(call("x", milestone=m2, kind="bug", log="x"), env(alone, tasks, tmp_path))
     assert alone.calls[0].inputs["owned"] == ["app/page.tsx"]
 
 
@@ -242,39 +223,37 @@ def test_every_release_builder_fix_gets_every_milestone() -> None:
 
     flow = Path(native.__file__).parents[1] / "flows/release.yaml"
     steps = yaml.safe_load(flow.read_text())["steps"]
-    fixes = [s for s in steps if s["uses"] == "builder-fix"]
+    fixes = [s for s in steps if s.get("uses") == "builder-fix"]  # a parallel group has no `uses`
     assert fixes and all(s["with"].get("milestones") == "plan.milestones" for s in fixes)
 
 
 def test_a_blocked_fix_carries_the_builders_reason_into_the_park(tmp_path: Path) -> None:
-    leg = FakeLegacy(code=SHA)
-    leg.replies["attempt"] = LegacyResult(0, "ATTEMPT OK gap failure 1")
-    leg.replies["start"] = lambda t, *a: LegacyResult(0, f"START OK {t} {tmp_path}/g sha")
-    leg.replies["finish"] = LegacyResult(0, "FINISH OK M1-gap1 no changes (nothing to merge)")
+    tasks = FakeTasks({"finish": Out(True, "M1-gap1 no changes", "nochange")})
     said = {"status": "blocked", "commits": [], "notes": "needs next.config.ts, not owned"}
     res = native.builder_fix(
         call("x", milestone=MS, kind="bug", log="the finding"),
-        env(FakeAgent({"builder": said}), leg, tmp_path),
+        env(FakeAgent({"builder": said}), tasks, tmp_path),
     )
     assert res.output is not None and res.output["status"] == "exhausted"
     assert "changed nothing" in res.log and "(blocked): needs next.config.ts, not owned" in res.log
 
 
-def test_gap_rounds_past_the_ceiling_are_exhausted_without_calling_start(tmp_path: Path) -> None:
-    done = [{"t": "accepted", "M": "M1", "T": f"M1-gap{i}"} for i in range(1, 6)]
-    leg = FakeLegacy(code=SHA, recs=done)
-    leg.replies["attempt"] = LegacyResult(0, "ATTEMPT OK gap failure 1")
+def test_a_round_past_five_starts_like_any_other_the_flow_budgets_the_rounds(
+    tmp_path: Path,
+) -> None:  # defects 37 and 59: the number is the ledger's, the cap is the flow's maxVisits
+    tasks = FakeTasks()
+    tasks.round = 6
     res = native.builder_fix(
-        call("x", milestone=MS, kind="gap", log="req-1 fails"), env(FakeAgent(), leg, tmp_path)
+        call("x", milestone=MS, kind="gap", log="req-1 fails"), env(FakeAgent(), tasks, tmp_path)
     )
-    assert res.output is not None and res.output["status"] == "exhausted"
-    assert "start" not in leg.cmds()  # task-step would reject M1-gap6 as not a task id
+    assert res.output is not None and res.output["task"] == "M1-gap6"
+    assert res.output["status"] == "done" and ("start", ("M1-gap6",)) in tasks.calls
 
 
 def test_security_review_runs_both_reviewers_on_one_sha_in_parallel(tmp_path: Path) -> None:
     ok = {"sha": SHA, "findings": []}
     agent = FakeAgent({"security-claude": ok, "security-codex": ok})
-    res = native.security_review(call("x", milestone=MS), env(agent, FakeLegacy(), tmp_path))
+    res = native.security_review(call("x", milestone=MS), env(agent, FakeTasks(), tmp_path))
     assert res.output is not None
     assert [r["reviewer"] for r in res.output["reviews"]] == list(native.REVIEWERS)
     assert {c.role for c in agent.calls} == set(native.REVIEWERS)
@@ -283,7 +262,7 @@ def test_security_review_runs_both_reviewers_on_one_sha_in_parallel(tmp_path: Pa
 
 def test_security_review_falls_back_to_claude_and_voids_a_moved_tree(tmp_path: Path) -> None:
     agent = FakeAgent({"security-claude": {"sha": SHA, "findings": []}, "security-codex": None})
-    res = native.security_review(call("x", milestone=MS), env(agent, FakeLegacy(), tmp_path))
+    res = native.security_review(call("x", milestone=MS), env(agent, FakeTasks(), tmp_path))
     assert res.output is not None
     codex = res.output["reviews"][1]
     assert (
@@ -297,7 +276,7 @@ def test_security_review_falls_back_to_claude_and_voids_a_moved_tree(tmp_path: P
             return 0, f"{len(self.calls)}\n"
 
     res = native.security_review(
-        call("x", milestone=MS), env(FakeAgent({}), FakeLegacy(), tmp_path, shell=Moving())
+        call("x", milestone=MS), env(FakeAgent({}), FakeTasks(), tmp_path, shell=Moving())
     )
     assert res.output is not None and all(r["sha"] is None for r in res.output["reviews"])
 
@@ -316,7 +295,7 @@ def test_run_flow_runs_independent_milestones_together_and_dependents_after(tmp_
     ms = [
         {"id": "M1", "tasks": [{"id": "T1"}]},
         {"id": "M2", "tasks": [{"id": "T2", "needs": ["T1"]}]},
-        {"id": "M3", "tasks": [{"id": "T3"}]},
+        {"id": "M3", "risky": True, "tasks": [{"id": "T3"}]},  # high: the milestones stay apart
     ]
     ran: list[str] = []
     both = threading.Barrier(2, timeout=5)  # M1 and M3 must be live at the same time
@@ -330,7 +309,7 @@ def test_run_flow_runs_independent_milestones_together_and_dependents_after(tmp_
 
     e = env(
         FakeAgent(),
-        FakeLegacy(),
+        FakeTasks(),
         tmp_path,
         plan={"milestones": ms, "continueOnOpen": True},
         subflow=sub,
@@ -340,11 +319,49 @@ def test_run_flow_runs_independent_milestones_together_and_dependents_after(tmp_
     assert ran.index("M2") > ran.index("M1") and sorted(ran) == ["M1", "M2", "M3"]
 
 
+def test_run_flow_runs_the_detailed_prefix_then_parks_on_the_untasked_tail(tmp_path: Path) -> None:
+    ms = [{"id": "M1", "tasks": [{"id": "T1"}]}, {"id": "M2"}, {"id": "M3", "tasks": []}]
+    ran: list[str] = []
+
+    def sub(flow: str, plan: dict[str, Any], key: str, wt: Path | None) -> RunRecord:
+        ran.append(key)
+        return RunRecord(run_id=key, flow=flow, status="done")
+
+    e = env(FakeAgent(), FakeTasks(), tmp_path, plan={"milestones": ms}, subflow=sub)
+    res = native.run_flow(call("run_flow", flow="milestone"), e)
+    assert ran == ["M1"] and res.outcome == "parked"  # never done: that would go on to the release
+    assert res.log.splitlines()[0].startswith("M2, M3 without tasks")
+
+
+def test_the_release_plan_carries_the_tier_the_plan_was_approved_at_and_no_rule_fields(
+    tmp_path: Path,
+) -> None:
+    ms = [
+        {"id": "M1", "tasks": [{"id": "T1", "files": ["a.py"], "rules": "none: old plan"}]},
+        {"id": "M2", "risky": True, "tasks": [{"id": "T3", "files": ["b.py"]}]},  # high
+    ]
+    seen: dict[str, dict[str, Any]] = {}
+
+    def sub(flow: str, plan: dict[str, Any], key: str, wt: Path | None) -> RunRecord:
+        seen[key] = plan
+        return RunRecord(run_id=key, flow=flow, status="done")
+
+    e = env(FakeAgent(), FakeTasks(), tmp_path, plan={"milestones": ms, "continueOnOpen": True},
+            subflow=sub, shell=FakeShell())  # fmt: skip
+    native.run_flow(call("run_flow", flow="release"), e)
+    assert seen["release"]["plannedTier"] == "high" and "ruleConflicts" not in seen["release"]
+    light = [{"id": "M1", "tasks": [{"id": "T1", "files": ["a.py"]}]}]
+    e = env(FakeAgent(), FakeTasks(), tmp_path, plan={"milestones": light}, subflow=sub,
+            shell=FakeShell())  # fmt: skip
+    native.run_flow(call("run_flow", flow="release"), e)
+    assert seen["release"]["plannedTier"] != "high"
+
+
 def test_a_parked_milestone_parks_only_itself_and_its_dependents(tmp_path: Path) -> None:
     ms = [
         {"id": "M1", "tasks": [{"id": "T1"}]},
         {"id": "M2", "tasks": [{"id": "T2", "needs": ["T1"]}]},
-        {"id": "M3", "tasks": [{"id": "T3"}]},
+        {"id": "M3", "risky": True, "tasks": [{"id": "T3"}]},  # high: the milestones stay apart
     ]
 
     def sub(flow: str, plan: dict[str, Any], key: str, wt: Path | None) -> RunRecord:
@@ -352,7 +369,7 @@ def test_a_parked_milestone_parks_only_itself_and_its_dependents(tmp_path: Path)
 
     e = env(
         FakeAgent(),
-        FakeLegacy(),
+        FakeTasks(),
         tmp_path,
         plan={"milestones": ms, "continueOnOpen": True},
         subflow=sub,
@@ -374,10 +391,10 @@ def test_release_runs_in_a_checkout_of_the_candidate_with_the_last_milestone(
 
     plan = {"milestones": [{"id": "M1"}, {"id": "M2"}], "shipping": {"integration": "integ"}}
     sh = FakeShell()
-    leg = FakeLegacy()
-    e = env(FakeAgent(), leg, tmp_path, plan=plan, subflow=sub, shell=sh)
+    tasks = FakeTasks()
+    e = env(FakeAgent(), tasks, tmp_path, plan=plan, subflow=sub, shell=sh)
     res = native.run_flow(call("run_flow", flow="release"), e)
-    assert ("target", "M2") in [(c[0], c[2]) for c in leg.calls]  # the release checkout's target
+    assert tasks.cmds() == ["target"] and tasks.asked[0][1] == "M2"  # the release checkout's target
     assert res.outcome == "parked" and seen == {
         "flow": "release",
         "milestone": "M2",
@@ -386,20 +403,46 @@ def test_release_runs_in_a_checkout_of_the_candidate_with_the_last_milestone(
     assert any("refs/factory/x/integration" in a for c in sh.calls for a in c)
 
 
+def test_a_release_after_a_parked_milestone_ships_only_the_finished_ones(tmp_path: Path) -> None:
+    """f5: M2 parked, the release still keyed its receipts on M2 and failed on a branch that held
+    M1 only. Now it releases M1 with M1's requirements; with nothing finished it parks."""
+    seen: dict[str, Any] = {}
+
+    def sub(flow: str, plan: dict[str, Any], key: str, wt: Path | None) -> RunRecord:
+        seen.update(milestone=plan["milestone"]["id"], reqs=plan["requirements"],
+                    ids=[m["id"] for m in plan["milestones"]])  # fmt: skip
+        return RunRecord(run_id=key, flow=flow, status="done")
+
+    plan = {"milestones": [{"id": "M1", "covers": ["req-1"]}, {"id": "M2", "covers": ["req-2"]}],
+            "requirements": ["req-1", "req-2"], "shipping": {"integration": "integ"}}  # fmt: skip
+    e = env(FakeAgent(), FakeTasks(), tmp_path, plan=plan, subflow=sub, shell=FakeShell())
+    runs = {"M1": "done", "M2": "park"}
+    res = native.run_flow(call("run_flow", flow="release", runs=runs), e)
+    assert res.outcome == "done"
+    assert seen == {"milestone": "M1", "reqs": ["req-1"], "ids": ["M1"]}
+    none = native.run_flow(
+        call("run_flow", flow="release", runs={"M1": "park", "M2": "skipped"}), e
+    )
+    assert none.outcome == "parked"
+
+
 def test_a_child_runs_open_items_reach_the_parent(tmp_path: Path) -> None:  # defect 65
     def sub(flow: str, plan: dict[str, Any], key: str, wt: Path | None) -> RunRecord:
         items = [{"id": "item-1", "step": "standards", "reason": "major a.ts:8 CQ-11"}]
         return RunRecord(run_id=key, flow=flow, status="done", items=items)
 
-    plan = {"milestones": [{"id": "M1"}], "shipping": {"integration": "integ"}}
-    e = env(FakeAgent(), FakeLegacy(), tmp_path, plan=plan, subflow=sub, shell=FakeShell())
+    plan = {
+        "milestones": [{"id": "M1", "tasks": [{"id": "T1"}]}],
+        "shipping": {"integration": "integ"},
+    }
+    e = env(FakeAgent(), FakeTasks(), tmp_path, plan=plan, subflow=sub, shell=FakeShell())
     for flow, key in (("release", "release"), ("milestone", "M1")):
         res = native.run_flow(call("run_flow", flow=flow), e)
         assert res.items == [{"step": f"{key}/standards", "reason": "major a.ts:8 CQ-11"}]
 
 
 def test_the_router_dispatches_by_name_and_reports_an_unknown_step(tmp_path: Path) -> None:
-    r = NativeRouter(env(FakeAgent(), FakeLegacy(), tmp_path))
+    r = NativeRouter(env(FakeAgent(), FakeTasks(), tmp_path))
     assert "no native step" in r.run(call("ghost")).log
 
 
@@ -419,12 +462,15 @@ def test_architecture_fix_commits_only_architecture_files_with_a_narrow_brief(
     status = " M ARCHITECTURE.md\n?? docs/adr/0003-a-queue.md\n M src/app.py\n"
     shell = FakeShell({"git status": (0, status)})
     agent = FakeAgent()
-    res = native.architecture_fix(arch_call(), env(agent, FakeLegacy(), tmp_path, shell=shell))
+    res = native.architecture_fix(arch_call(), env(agent, FakeTasks(), tmp_path, shell=shell))
     assert res.output is not None and res.output["status"] == "done"
     assert res.output["files"] == ["ARCHITECTURE.md", "docs/adr/0003-a-queue.md"]
     assert res.output["stray"] == ["src/app.py"]  # never committed
     brief = agent.calls[0].inputs
-    assert brief["editOnly"] == ["ARCHITECTURE.md", "docs/ARCHITECTURE.md", "docs/adr/**"]
+    assert brief["editOnly"] == [
+        "ARCHITECTURE.md", "docs/ARCHITECTURE.md", "architecture.md", "docs/architecture.md",
+        "AGENTS.md", "CLAUDE.md", "**/AGENTS.md", "**/CLAUDE.md", "docs/adr/**",
+    ]  # fmt: skip
     assert agent.calls[0].role == "builder" and agent.calls[0].cwd == str(tmp_path)
     add = next(c for c in shell.calls if c[3:5] == ["add", "--"] or c[:2] == ["git", "add"])
     assert add[-2:] == ["ARCHITECTURE.md", "docs/adr/0003-a-queue.md"]
@@ -435,9 +481,7 @@ def test_architecture_fix_that_changes_nothing_is_exhausted_and_adds_no_item(
     tmp_path: Path,
 ) -> None:  # the executor keeps the check's findings, one item each (defect 74)
     shell = FakeShell({"git status": (0, " M src/app.py\n")})
-    res = native.architecture_fix(
-        arch_call(), env(FakeAgent(), FakeLegacy(), tmp_path, shell=shell)
-    )
+    res = native.architecture_fix(arch_call(), env(FakeAgent(), FakeTasks(), tmp_path, shell=shell))
     assert res.output is not None and res.output["status"] == "exhausted"
     assert res.items == [] and "changed no architecture file" in res.log
     assert not any("commit" in c for c in shell.calls)
@@ -526,19 +570,19 @@ def test_the_release_runs_in_the_last_milestone_checkout_when_it_holds_the_candi
         str(repo / ".worktrees" / "s-M2"),
         tip,
     )
-    leg = FakeLegacy()
+    tasks = FakeTasks()
     e = NativeEnv(
         ctx=RunContext(repo=repo, run_id="r", worktree=repo),
         agent=FakeAgent(),
         plan={},
         shell=RealShell(),
-        make_legacy=lambda info, cwd: leg,
+        make_tasks=lambda cwd, plan, ms, m: tasks,
     )
     c = call("run_flow", flow="release")
     assert native.release_checkout(e, c, "s", "M2", "refs/factory/s/integration") == (
         repo / ".worktrees" / "s-M2"
     )
-    assert leg.calls == []  # its own state stays: no new target
+    assert tasks.calls == []  # its own state stays: no new target
 
 
 # ---- builder-fix on a base merge in progress (defect 63) ----
@@ -595,14 +639,14 @@ def test_a_base_merge_is_resolved_in_place_and_code_checks_the_result(
     from factory_engine.stepkit.kit import RealShell
 
     repo = _conflicted_merge(tmp_path)
-    leg = FakeLegacy()
-    e = env(Resolver(files), leg, repo, shell=RealShell())
+    tasks = FakeTasks()
+    e = env(Resolver(files), tasks, repo, shell=RealShell())
     c = StepCall("fix-sync", "run", "builder_fix", 1, 1,
                  {"milestone": {"id": "M1", "tasks": []}, "kind": "conflict", "log": "conflicts",
                   "conflicted": ["app.py"]}, cwd=str(repo))  # fmt: skip
     res = native.builder_fix(c, e)
     assert res.output is not None and res.output["status"] == status, res.log
-    assert leg.calls == []  # no 1.x attempt, start or finish: the flow's maxVisits is the budget
+    assert tasks.calls == []  # no attempt, start or finish: the flow's maxVisits is the budget
 
 
 def test_a_base_merge_left_open_is_not_done(tmp_path: Path) -> None:
@@ -611,6 +655,330 @@ def test_a_base_merge_left_open_is_not_done(tmp_path: Path) -> None:
     repo = _conflicted_merge(tmp_path)
     c = StepCall("fix-sync", "run", "builder_fix", 1, 1,
                  {"milestone": {"id": "M1"}, "kind": "conflict"}, cwd=str(repo))  # fmt: skip
-    res = native.builder_fix(c, env(FakeAgent(), FakeLegacy(), repo, shell=RealShell()))
+    res = native.builder_fix(c, env(FakeAgent(), FakeTasks(), repo, shell=RealShell()))
     assert res.output is not None and res.output["status"] == "failed"
     assert "still in progress" in res.log
+
+
+def test_the_prompt_tells_the_builder_to_read_the_agent_files_of_its_folders() -> None:
+    text = (SHIPPED / "steps/build-tasks/prompt.md").read_text()
+    assert "brief's `agentFiles`" in text and "follow them" in text
+
+
+# ---- C2: finding-scoped repair files, the ARCH-FIX signal ----
+
+TWO = [
+    {"id": "M1", "tasks": [{"id": "T1", "files": ["src/a.ts", "lib/"]}]},
+    {"id": "M2", "tasks": [{"id": "T2", "files": ["src/c.ts"]}]},
+]
+
+
+def test_a_release_round_owns_its_own_files_plus_the_paths_the_findings_name(
+    tmp_path: Path,
+) -> None:
+    files, note = native.round_files(
+        TWO[1], TWO, "bug: src/a.ts:12 returns 0; see lib/x.ts", tmp_path
+    )
+    assert files == ["lib/", "lib/x.ts", "src/a.ts", "src/c.ts"] and note == ""  # T1, whole
+
+
+def test_a_finding_owns_the_whole_task_that_owns_the_path_it_names(tmp_path: Path) -> None:
+    ms = [
+        {"id": "M1", "tasks": [{"id": "T1", "files": ["src/x.ts", "package.json", "pnpm-lock.yaml"]},
+                               {"id": "T2", "files": ["src/y.ts"]}]},
+        {"id": "M2", "tasks": [{"id": "T3", "files": ["src/c.ts"]}]},
+    ]  # fmt: skip
+    files, _ = native.round_files(ms[1], ms, "major src/x.ts:3 parses nothing", tmp_path)
+    assert files == ["package.json", "pnpm-lock.yaml", "src/c.ts", "src/x.ts"]  # not T2's file
+
+
+def test_a_round_whose_findings_name_no_path_falls_back_to_its_own_files_and_says_so(
+    tmp_path: Path,
+) -> None:
+    files, note = native.round_files(TWO[1], TWO, "the page is blank", tmp_path)
+    assert files == ["src/c.ts"] and "own files only" in note
+
+
+def test_a_milestone_run_keeps_its_own_files_without_a_note(tmp_path: Path) -> None:
+    assert native.round_files(TWO[0], None, "src/c.ts is wrong", tmp_path) == (
+        ["lib/", "src/a.ts"],
+        "",
+    )
+
+
+def test_architecture_fix_grants_the_files_it_changed_in_the_ledger_not_the_plan(
+    tmp_path: Path,
+) -> None:
+    plan = tmp_path / "changes" / "x" / "plan.md"
+    plan.parent.mkdir(parents=True)
+    plan.write_text("# plan\n")
+    shell = FakeShell({"git status": (0, " M ARCHITECTURE.md\n M AGENTS.md\n")})
+    tasks = FakeTasks()
+    e = env(FakeAgent(), tasks, tmp_path, shell=shell)
+    native.architecture_fix(arch_call(), e)
+    assert [g[:2] for g in tasks.grants] == [("arch", ["ARCHITECTURE.md", "AGENTS.md"])]
+    assert plan.read_text() == "# plan\n"  # the engine never writes plan.md during a run
+    assert not any(str(plan) in " ".join(c) for c in shell.calls)
+
+
+def test_a_finding_that_names_a_file_no_task_owns_grants_it_in_a_milestone_run(
+    tmp_path: Path,
+) -> None:  # eval: the header had to be set at the routing layer, which no task owned
+    plan = [*TWO, {"id": "M3", "tasks": [{"id": "T4", "files": ["src/z.ts"]}]}]
+    log = "major src/routes.ts:12 sets no header\nminor src/z.ts:3 unused"
+    files, note = native.round_files(TWO[0], None, log, tmp_path, plan)
+    assert files == ["lib/", "src/a.ts", "src/routes.ts"] and note == ""
+    # src/z.ts belongs to another milestone's task: a milestone run does not get it
+
+
+def test_the_fix_touches_entries_of_a_finding_are_named_files_too(tmp_path: Path) -> None:
+    log = "major src/a.ts:4 no header (the fix touches src/routes.ts, config/app.yml)"
+    files, _ = native.round_files(TWO[0], None, log, tmp_path, TWO)
+    assert files == ["config/app.yml", "lib/", "src/a.ts", "src/routes.ts"]
+
+
+def test_free_text_and_globs_grant_nothing(tmp_path: Path) -> None:
+    log = "the page is blank, see src/routes.ts\nmajor src/*.ts:1 everything\nmajor ../x.ts a"
+    files, _ = native.round_files(TWO[0], None, log, tmp_path, TWO)
+    assert files == ["lib/", "src/a.ts"]
+
+
+def test_every_review_log_shape_reaches_the_same_rule() -> None:
+    from factory_engine.stepkit.findings import format_finding
+
+    f = {
+        "severity": "major",
+        "file": "src/routes.ts",
+        "line": 9,
+        "message": "x",
+        "files": ["a/b.ts"],
+    }
+    assert native.explicit_files(format_finding(f)) == ["src/routes.ts", "a/b.ts"]
+    assert native.explicit_files("req-1 FAIL: src/routes.ts is wrong") == []
+
+
+# ---- C2: baseMoved ignores a base that only moved the run's own folder and specs/ ----
+
+
+def _moved(tmp: Path, *files: str) -> bool:
+    import subprocess
+
+    def git(*a: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", *a],
+            cwd=tmp, check=True, capture_output=True, text=True,
+        ).stdout.strip()  # fmt: skip
+
+    tmp.mkdir(parents=True, exist_ok=True)
+    git("init", "-q", "-b", "main")
+    (tmp / "a.txt").write_text("a")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    fork = git("rev-parse", "HEAD")
+    for f in files:
+        (tmp / f).parent.mkdir(parents=True, exist_ok=True)
+        (tmp / f).write_text("x")
+    git("add", ".")
+    git("commit", "-qm", "moved", "--allow-empty")
+    from factory_engine.stepkit.kit import RealShell
+
+    e = env(FakeAgent(), FakeTasks(), tmp, shell=RealShell(), plan={"change": {"slug": "x"}})
+    return native.base_moved(e, {"base": "main"}, fork)
+
+
+def test_a_base_that_moved_only_the_runs_own_evidence_does_not_run_the_premise_check(
+    tmp_path: Path,
+) -> None:
+    assert _moved(tmp_path, "changes/x/evidence/M1/v.md", "changes/x/notes.md") is False
+
+
+def test_a_base_that_moved_specs_a_delta_or_the_plan_still_runs_the_premise_check(
+    tmp_path: Path,
+) -> None:
+    assert _moved(tmp_path / "a", "specs/s.md") is True  # a spec can be a runtime contract
+    assert _moved(tmp_path / "b", "changes/x/delta.md") is True
+    assert _moved(tmp_path / "c", "changes/x/plan.md") is True  # no readable same plan block
+    assert _moved(tmp_path / "d", "changes/x/evidence/v.md", "specs/s.md") is True
+
+
+def test_a_base_that_moved_code_or_another_changes_folder_still_does(tmp_path: Path) -> None:
+    assert _moved(tmp_path / "a", "changes/x/plan.md", "src/app.py") is True
+    assert _moved(tmp_path / "b", "changes/other/plan.md") is True
+
+
+def test_a_milestone_is_cut_on_its_own_branch_from_a_base_only_origin_has(tmp_path: Path) -> None:
+    """f5: for a branch only origin has, `git worktree add -b` checked out a local copy of the base
+    itself, and the milestone's merges landed on the base branch."""
+    import subprocess
+    from types import SimpleNamespace
+
+    from factory_engine.stepkit.kit import RealShell
+
+    def git(cwd: Path, *a: str) -> str:
+        return subprocess.run(["git", *a], cwd=cwd, capture_output=True, text=True,
+                              check=True).stdout.strip()  # fmt: skip
+
+    up, down = tmp_path / "up", tmp_path / "down"
+    up.mkdir()
+    git(up, "init", "-q")
+    git(up, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "a")
+    git(up, "branch", "eval/base")
+    git(tmp_path, "clone", "-q", str(up), str(down))
+    git(down, "switch", "-q", "-c", "eval/run-base", "origin/eval/base")
+    env = SimpleNamespace(ctx=SimpleNamespace(repo=down), shell=RealShell())
+    wt = native.ensure_worktree(env, "s", "M1", "eval/base")  # type: ignore[arg-type]
+    assert git(wt, "branch", "--show-current") == "milestone/s-M1"
+    assert not git(down, "branch", "--list", "eval/base")  # no local copy of the base was made
+
+
+def test_the_plan_ships_against_the_branch_it_runs_on_when_origin_has_it(tmp_path: Path) -> None:
+    """f5: a run base pushed under its own name was planned against its upstream instead."""
+    import subprocess
+
+    from factory_engine.cli_plan import base_branch
+
+    def git(cwd: Path, *a: str) -> None:
+        subprocess.run(["git", *a], cwd=cwd, capture_output=True, text=True, check=True)
+
+    up, down = tmp_path / "up", tmp_path / "down"
+    up.mkdir()
+    git(up, "init", "-q", "-b", "main")
+    git(up, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "a")
+    git(up, "branch", "eval/base")
+    git(tmp_path, "clone", "-q", str(up), str(down))
+    git(down, "switch", "-q", "-c", "eval/run-base", "origin/eval/base")
+    assert base_branch(down, "HEAD") == "eval/base"  # origin has no eval/run-base yet
+    git(down, "push", "-q", "origin", "HEAD:refs/heads/eval/run-base")
+    assert base_branch(down, "HEAD") == "eval/run-base"
+    git(down, "switch", "-q", "main")
+    assert base_branch(down, "HEAD") == "main"
+    assert base_branch(down, "origin/release") == "release"
+
+
+GOOD = {"req": "req-1", "command": "curl -s :8080/x", "observed": "200 ok", "result": "pass"}
+
+
+def test_a_built_task_records_its_valid_evidence_and_drops_malformed_entries(
+    tmp_path: Path,
+) -> None:
+    tasks = FakeTasks()
+    tasks.replies["runnable"] = lambda *a: Out(True, "T1" if not tasks.recs else "")
+
+    shell = FakeShell({"git rev-parse": (0, SHA)})
+
+    def finish(t: str) -> Out:  # an accepted task's worktree is gone afterwards
+        tasks.recs.append({"t": "accepted", "M": "M1", "T": t})
+        shell.replies["git rev-parse"] = (1, "[Errno 2] No such file or directory")
+        return Out(True, "done", "accepted")
+
+    tasks.replies["finish"] = finish
+    bad = [{"req": "req-2", "command": "x", "observed": "", "result": "PASS"}, "junk",
+           {**GOOD, "result": "MAYBE"}]  # fmt: skip
+    agent = FakeAgent({"builder": {"status": "built", "evidence": [GOOD, *bad]}})
+    res = native.build_tasks(
+        call("x", milestone={"id": "M1", "tasks": [{"id": "T1"}]}),
+        env(agent, tasks, tmp_path, shell=shell),
+    )
+    ev = [r for r in tasks.recs if r["t"] == "evidence"]
+    assert len(ev) == 1 and ev[0]["result"] == "PASS" and ev[0]["T"] == "T1"
+    assert ev[0]["sha"] == SHA  # the task head, read before finish removed the worktree
+    assert "evidence: 1 recorded, 3 dropped" in res.log
+
+
+def test_a_missing_evidence_list_is_recorded_as_none_and_never_fails(tmp_path: Path) -> None:
+    tasks = FakeTasks({"runnable": Out(True, "")})
+    tasks.recs.clear()
+    assert "none from the builder" in native.record_evidence(
+        tasks, {"evidence": []}, "M1", "T1", SHA
+    )
+    assert tasks.recs == []
+
+
+def test_the_release_is_risky_when_any_released_milestone_is_not_only_the_last(
+    tmp_path: Path,
+) -> None:
+    seen: list[Any] = []
+
+    def sub(flow: str, plan: dict[str, Any], key: str, wt: Path | None) -> RunRecord:
+        seen.append(plan["risky"])
+        return RunRecord(run_id=key, flow=flow, status="done")
+
+    def release(milestones: list[dict[str, Any]]) -> None:
+        plan = {"milestones": milestones, "shipping": {"integration": "integ"}}
+        e = env(FakeAgent(), FakeTasks(), tmp_path, plan=plan, subflow=sub, shell=FakeShell())
+        native.run_flow(call("run_flow", flow="release"), e)
+
+    release([{"id": "M1", "risky": True}, {"id": "M2"}])
+    release([{"id": "M1"}, {"id": "M2", "guards": [{"pattern": "x"}]}])
+    release([{"id": "M1", "guards": []}, {"id": "M2", "risky": False}])
+    assert seen == [True, True, False]
+
+
+def test_the_security_review_is_briefed_with_every_released_milestones_rule_and_guards(
+    tmp_path: Path,
+) -> None:
+    ok = {"sha": SHA, "findings": []}
+    agent = FakeAgent({"security-claude": ok, "security-codex": ok})
+    guards = [{"pattern": "eval\\("}]
+    milestones = [{"id": "M1", "rule": "no-eval", "guards": guards, "tasks": [{"id": "T1"}]},
+                  {"id": "M2", "tasks": []},
+                  {"id": "M3", "risky": True, "rule": "authz"}]  # fmt: skip
+    native.security_review(
+        call("x", milestone=milestones[-1], milestones=milestones),
+        env(agent, FakeTasks(), tmp_path),
+    )
+    briefed = agent.calls[0].inputs["milestones"]
+    assert briefed == [{"id": "M1", "rule": "no-eval", "guards": guards},
+                       {"id": "M3", "rule": "authz"}]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "config, expected",
+    [
+        ("", False),
+        ("tests: {namesRequirement: true}", True),
+        ("tests: {namesRequirement: false}", False),
+    ],
+)
+def test_the_builder_briefs_carry_names_requirement_from_factory_yaml(
+    tmp_path: Path, config: str, expected: bool
+) -> None:
+    (tmp_path / ".factory").mkdir()
+    (tmp_path / ".factory" / "factory.yaml").write_text(config + "\n")
+    leg = FakeTasks({"runnable": Out(True, "T1"), "finish": Out(False, "T1 x", "owner")})
+    agent = FakeAgent()
+    native.build_tasks(
+        call("x", milestone={"id": "M1", "tasks": [{"id": "T1", "files": ["a.py"]}]}),
+        env(agent, leg, tmp_path),
+    )
+    assert agent.calls[0].inputs["namesRequirement"] is expected
+    fix_tasks = FakeTasks()
+    fix_tasks.replies["start"] = lambda t: Out(True, t, "started", tmp_path / "g")
+    fix = FakeAgent()
+    native.builder_fix(
+        call("x", milestone=MS, kind="gap", log="req-1 fails"), env(fix, fix_tasks, tmp_path)
+    )
+    assert fix.calls[0].inputs["namesRequirement"] is expected
+
+
+def test_a_refused_fix_pass_is_retried_once_with_the_refusal_and_lands(tmp_path: Path) -> None:
+    tasks = FakeTasks()
+    why = "M1-gap1 refused (retry 1 of 3):\nINTEGRITY FAIL outside task M1-gap1: ARCHITECTURE.md"
+    tasks.replies["finish"] = [Out(False, why, "refused", n=1), Out(True, "done", "accepted")]
+    agent = FakeAgent()
+    res = native.builder_fix(
+        call("x", milestone=MS, kind="review", log="fix it"), env(agent, tasks, tmp_path)
+    )
+    assert len(agent.calls) == 2 and "refused" not in agent.calls[0].inputs
+    assert "outside task M1-gap1: ARCHITECTURE.md" in agent.calls[1].inputs["refused"]
+    assert res.output is not None and res.output["status"] == "done"
+
+
+def test_a_second_refused_fix_pass_fails_with_no_third_call(tmp_path: Path) -> None:
+    tasks = FakeTasks({"finish": Out(False, "refused again", "refused", n=1)})
+    agent = FakeAgent()
+    res = native.builder_fix(
+        call("x", milestone=MS, kind="review", log="fix it"), env(agent, tasks, tmp_path)
+    )
+    assert len(agent.calls) == 2 and tasks.cmds().count("finish") == 2
+    assert res.output is not None and res.output["status"] == "failed"

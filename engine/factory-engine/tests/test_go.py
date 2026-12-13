@@ -16,7 +16,6 @@ from factory_engine.loader import SHIPPED, load_stepdefs
 from factory_engine.store import GitRefStore
 from factory_engine.trackers import FakeTracker, create_tracker, load_tracker_config
 
-SCRIPTS = Path(__file__).resolve().parents[3] / "plugins" / "factory" / "skills" / "run" / "scripts"
 SLUG = "2026-12-11-search"
 SECTIONS = (
     "Modules and boundaries",
@@ -94,9 +93,7 @@ def defs():  # type: ignore[no-untyped-def]
 
 def run_go(repo: Path, tracker: FakeTracker, defs, **kw):  # type: ignore[no-untyped-def]
     lines: list[str] = []
-    code = cli_go.go(
-        repo, f"changes/{SLUG}", scripts=SCRIPTS, tracker=tracker, defs=defs, out=lines.append, **kw
-    )
+    code = cli_go.go(repo, f"changes/{SLUG}", tracker=tracker, defs=defs, out=lines.append, **kw)
     return code, lines
 
 
@@ -115,10 +112,14 @@ def test_go_writes_the_tracker_once_and_records_it(repo: Path, defs) -> None:  #
     rec = GitRefStore(repo, SLUG).load()
     assert rec is not None
     assert rec.issue == {"id": "1", "children": {"M1": "2", "M2": "3"}}
-    assert rec.plan["legacy"]["approved"] == git(repo, "rev-parse", "HEAD")
+    assert rec.plan["change"]["approved"] == git(repo, "rev-parse", "HEAD")
     assert rec.plan["milestones"][0]["ui"] is True and rec.plan["milestones"][1]["ui"] is False
     assert rec.plan["shipping"] == {"base": "main"}
-    assert (rec.plan["securityRounds"], rec.plan["gapRounds"]) == (1, 3)
+    assert (rec.plan["securityRounds"], rec.plan["securityVisits"], rec.plan["gapRounds"]) == (
+        2,
+        3,
+        3,
+    )
     assert set(rec.frozen["flows"]) == {"change", "milestone", "release"}
     assert rec.frozen["flow"] == rec.frozen["flows"]["change"]
     assert all(len(d) == 64 for d in rec.frozen["flows"].values())
@@ -145,7 +146,7 @@ def test_a_half_written_go_is_completed_not_duplicated(repo: Path, defs) -> None
     assert code == 0 and t.children("1") == ["2", "3"] and t.blockers("3") == ["2"]
 
 
-def test_a_failing_check_plan_blocks_before_anything_is_written(
+def test_a_failing_plan_check_blocks_before_anything_is_written(
     repo: Path,
     defs,  # type: ignore[no-untyped-def]
     capsys: pytest.CaptureFixture[str],
@@ -154,8 +155,44 @@ def test_a_failing_check_plan_blocks_before_anything_is_written(
     git(repo, "commit", "-qam", "break the delta")
     t = FakeTracker()
     code, _ = run_go(repo, t, defs)
-    assert code == 1 and "check-plan failed" in capsys.readouterr().err
+    assert code == 1 and "plan check failed" in capsys.readouterr().err
     assert not t._rows and GitRefStore(repo, SLUG).load() is None  # type: ignore[attr-defined]
+
+
+def test_a_plan_without_rules_still_goes_in_a_repo_with_agent_files(
+    repo: Path,
+    defs,  # type: ignore[no-untyped-def]
+) -> None:
+    (repo / "AGENTS.md").write_text("# rules\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "agent rules")
+    code, _ = run_go(repo, FakeTracker(), defs)
+    assert code == 0  # no rules step: the plan needs no rules
+
+
+def test_a_plan_that_carries_a_rule_nobody_quoted_still_goes(
+    repo: Path,
+    defs,  # type: ignore[no-untyped-def]
+) -> None:
+    (repo / "AGENTS.md").write_text("# rules\nUse the one word for a thing.\n")
+    block = json.loads(json.dumps(BLOCK))
+    block["milestones"][0]["tasks"][0]["rules"] = [
+        {"source": "AGENTS.md", "rule": "Put a zod schema at every edge."},
+    ]
+    write = repo / "changes" / SLUG / "plan.md"
+    write.write_text(f"# Plan\n\n```json factory\n{json.dumps(block)}\n```\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "rules")
+    assert run_go(repo, FakeTracker(), defs)[0] == 0  # the field is ignored
+
+
+def test_go_records_the_change_the_steps_read(
+    repo: Path,
+    defs,  # type: ignore[no-untyped-def]
+) -> None:
+    run_go(repo, FakeTracker(), defs)
+    rec = GitRefStore(repo, SLUG).load()
+    assert rec is not None and set(rec.plan["change"]) == {"planPath", "approved", "slug"}
 
 
 def test_an_uncommitted_plan_blocks(repo: Path, defs, capsys: pytest.CaptureFixture[str]) -> None:  # type: ignore[no-untyped-def]
@@ -181,7 +218,7 @@ def test_a_linear_config_without_its_key_stops_with_the_fix(
     (repo / ".factory" / "factory.yaml").write_text(
         cli_go.init_text("linear").replace("team: TEAM", "team: ENG")
     )
-    rc = main(["go", f"changes/{SLUG}", "--repo", str(repo), "--scripts", str(SCRIPTS)])
+    rc = main(["go", f"changes/{SLUG}", "--repo", str(repo)])
     err = capsys.readouterr().err
     assert rc == 2 and "export LINEAR_API_KEY=" in err
     assert GitRefStore(repo, SLUG).load() is None
@@ -193,15 +230,14 @@ def test_the_placeholder_team_stops_with_the_fix(
     monkeypatch.setenv("LINEAR_API_KEY", "k")
     (repo / ".factory").mkdir()
     (repo / ".factory" / "factory.yaml").write_text(cli_go.init_text("linear"))
-    rc = main(["go", f"changes/{SLUG}", "--repo", str(repo), "--scripts", str(SCRIPTS)])
+    rc = main(["go", f"changes/{SLUG}", "--repo", str(repo)])
     assert rc == 2 and "set tracker.team" in capsys.readouterr().err
     assert GitRefStore(repo, SLUG).load() is None
 
 
-def test_a_milestone_without_tasks_blocks_go(
+def test_a_trailing_milestone_without_tasks_is_accepted_with_a_note(
     repo: Path,
     defs,  # type: ignore[no-untyped-def]
-    capsys: pytest.CaptureFixture[str],
 ) -> None:
     later = {
         **BLOCK,
@@ -211,10 +247,9 @@ def test_a_milestone_without_tasks_blocks_go(
         f"# Plan\n\n```json factory\n{json.dumps(later)}\n```\n"
     )
     git(repo, "commit", "-qam", "add an untasked milestone")
-    t = FakeTracker()
-    code, _ = run_go(repo, t, defs)
-    assert code == 1 and "PLAN-NEXT M3" in capsys.readouterr().err
-    assert not t._rows and GitRefStore(repo, SLUG).load() is None  # type: ignore[attr-defined]
+    code, lines = run_go(repo, FakeTracker(), defs)
+    assert code == 0 and any(ln.startswith("PLAN NOTE PLAN-NEXT M3") for ln in lines)
+    assert GitRefStore(repo, SLUG).load() is not None
 
 
 def test_go_refuses_a_repo_without_architecture_md_and_writes_nothing(
@@ -228,7 +263,7 @@ def test_go_refuses_a_repo_without_architecture_md_and_writes_nothing(
     code, _ = run_go(repo, t, defs)
     err = capsys.readouterr().err
     assert code == 1 and "no ARCHITECTURE.md at the root or in docs/" in err
-    assert "/factory:plan" in err and err.count("\n") == 1  # one line, the fix inside it
+    assert "/factory:run" in err and err.count("\n") == 1  # one line, the fix inside it
     assert not t._rows and GitRefStore(repo, SLUG).load() is None  # type: ignore[attr-defined]
 
 
@@ -244,7 +279,7 @@ def test_go_accepts_architecture_md_in_docs(repo: Path, defs) -> None:  # type: 
 def test_go_without_a_tracker_config_points_at_init(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    rc = main(["go", f"changes/{SLUG}", "--repo", str(repo), "--scripts", str(SCRIPTS)])
+    rc = main(["go", f"changes/{SLUG}", "--repo", str(repo)])
     assert rc == 2 and "factory init" in capsys.readouterr().err
 
 
@@ -292,3 +327,16 @@ def test_the_engine_plan_carries_the_plans_setup() -> None:
     block = {"milestones": [{"id": "M1"}], "setup": "pnpm install --frozen-lockfile"}
     assert engine_plan(block, {})["setup"] == "pnpm install --frozen-lockfile"
     assert engine_plan({"milestones": [{"id": "M1"}]}, {})["setup"] == ""
+
+
+def test_go_freezes_the_flow_the_run_loads_with_its_stations_off() -> None:
+    """o2: GO froze the flow before switching stations off and the run compared the flow after,
+    so every run with a station off blocked at once: "the flow changed since GO"."""
+    from factory_engine.loader import apply_off, load_merged, resolve_flow_path
+    from factory_engine.schema import flow_digest
+
+    defs = load_stepdefs(SHIPPED / "steps")
+    path, off = resolve_flow_path("release"), frozenset({"harden"})
+    frozen = cli_go.freeze([path], defs, off)
+    assert frozen["flows"]["release"] == flow_digest(apply_off(load_merged(path)[0], defs, off))
+    assert frozen["flows"]["release"] != cli_go.freeze([path], defs)["flows"]["release"]

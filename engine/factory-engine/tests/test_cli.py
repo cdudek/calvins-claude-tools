@@ -5,12 +5,12 @@ import pytest
 from factory_engine.cli import main
 
 WALK = """
-plan: { securityRounds: 2, gapRounds: 1, milestone: { risky: true, ui: false } }
+plan: { securityRounds: 2, securityVisits: 3, gapRounds: 1, milestone: { risky: true, ui: false } }
 outcomes:
   build: [done]
+  risk: [tiered]
   suites: [failed, passed, passed]
   fix-suites: [done]
-  security: [passed]
   gate: [passed]
   verify:
     - outcome: passed
@@ -58,7 +58,7 @@ def test_walk_prints_the_visited_path(
     assert main(["walk", "milestone", "--script", str(script)]) == 0
     out = capsys.readouterr().out
     assert out.strip() == (
-        "premise(skipped) > build > suites > fix-suites > suites > security > gate > verify > ux(skipped) "
+        "premise(skipped) > build > risk > suites > fix-suites > suites > gate > verify > ux(skipped) "
         "> ship -> done"
     )
 

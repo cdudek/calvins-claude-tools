@@ -1,0 +1,381 @@
+"""integrate, update and release-pr, native (port batch P5): real git for the refs, a scripted
+gh for the PR. Ported from the 1.x `test_task_step.py` integrate cases and the release-merge
+cases the engine reads (handoff, stale, waiting, ci-red, refused)."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from factory_engine import integrate
+from factory_engine.stepkit import publish, simple
+from factory_engine.stepkit.fake import FakeChange, FakeShell, FakeTasks
+from factory_engine.stepkit.kit import Kit, RealShell
+from tests.test_stepkit import (
+    SHA,
+    doc,
+    full_ledger,
+    full_release_ledger,
+    kit,
+    release_doc,
+)
+
+SHIP = {"integration": "integ", "base": "main"}
+
+
+def git(cwd: Path, *args: str) -> str:
+    p = subprocess.run(
+        ["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        capture_output=True, text=True, check=True,
+    )  # fmt: skip
+    return p.stdout.strip()
+
+
+def real_kit(repo: Path, leg: FakeChange, shell: Any = None) -> Kit:
+    return Kit(change=leg, cwd=repo, shell=shell or RealShell(), now=lambda: 1000.0)
+
+
+def milestone_repo(tmp_path: Path) -> tuple[Path, str]:
+    """A repo on a milestone branch one commit past its recorded target."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "a.txt").write_text("a\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "base")
+    base = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-qb", "milestone/x-M1")
+    (repo / "b.txt").write_text("b\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "work")
+    state = repo / ".factory" / "state"
+    state.mkdir(parents=True)
+    (state / "M1.json").write_text(json.dumps({"target": base}))
+    return repo, base
+
+
+def run_integrate(repo: Path, leg: FakeChange, ship: dict[str, Any] | None = None) -> str:
+    d = doc(shipping=SHIP if ship is None else ship)
+    return str(publish.integrate_run(d, real_kit(repo, leg))["output"]["status"])
+
+
+# ---- integrate: the compare-and-swap ----
+
+
+def test_integrate_advances_the_local_ref_and_records_merged(tmp_path: Path) -> None:
+    repo, base = milestone_repo(tmp_path)
+    leg = FakeChange(recs=full_ledger(), holdout="d1")
+    assert run_integrate(repo, leg) == "merged"
+    head = git(repo, "rev-parse", "HEAD")
+    assert git(repo, "rev-parse", integrate.local_ref("x")) == head
+    assert leg.recs[-1] == {"t": "merged", "kind": "milestone", "M": "M1", "sha": head}
+
+
+def test_integrate_without_an_integration_branch_is_refused(tmp_path: Path) -> None:
+    repo, _ = milestone_repo(tmp_path)
+    leg = FakeChange(recs=full_ledger(), holdout="d1")
+    assert run_integrate(repo, leg, ship={"base": "main"}) == "refused"
+    assert not leg.recs[len(full_ledger()) :]
+
+
+def test_integrate_refuses_a_head_that_does_not_descend_from_the_target(tmp_path: Path) -> None:
+    repo, _ = milestone_repo(tmp_path)
+    (repo / ".factory/state/M1.json").write_text(json.dumps({"target": "f" * 40}))
+    assert run_integrate(repo, FakeChange(recs=full_ledger(), holdout="d1")) == "refused"
+    (repo / ".factory/state/M1.json").unlink()  # no recorded target at all
+    assert run_integrate(repo, FakeChange(recs=full_ledger(), holdout="d1")) == "refused"
+
+
+def test_a_tip_that_moved_since_the_cut_is_moved_and_the_ref_stays(tmp_path: Path) -> None:
+    repo, base = milestone_repo(tmp_path)
+    git(repo, "checkout", "-q", "main")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "other milestone")
+    other = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "milestone/x-M1")
+    git(repo, "update-ref", integrate.local_ref("x"), other)
+    leg = FakeChange(recs=full_ledger(), holdout="d1")
+    assert run_integrate(repo, leg) == "moved"
+    assert git(repo, "rev-parse", integrate.local_ref("x")) == other
+
+
+def test_a_lost_compare_and_swap_is_moved_not_merged(tmp_path: Path) -> None:
+    repo, _ = milestone_repo(tmp_path)
+
+    class Racy(RealShell):
+        def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
+            if argv[:2] == ["git", "update-ref"] and len(argv) == 5 and argv[3] != "0" * 40:
+                return 1, "cannot lock ref"  # the second update-ref is the swap
+            return super().run(argv, cwd)
+
+    leg = FakeChange(recs=full_ledger(), holdout="d1")
+    out = publish.integrate_run(doc(shipping=SHIP), real_kit(repo, leg, Racy()))["output"]
+    assert out["status"] == "moved" and len(leg.recs) == len(full_ledger())
+
+
+def test_integrating_again_after_a_spec_only_commit_advances_its_own_head(tmp_path: Path) -> None:
+    repo, _ = milestone_repo(tmp_path)
+    leg = FakeChange(recs=full_ledger(), holdout="d1")
+    assert run_integrate(repo, leg) == "merged"
+    git(repo, "commit", "-q", "--allow-empty", "-m", "delta applied")
+    assert run_integrate(repo, leg) == "merged"
+    assert git(repo, "rev-parse", integrate.local_ref("x")) == git(repo, "rev-parse", "HEAD")
+
+
+# ---- update: merge the tip into the milestone branch ----
+
+
+def update_repos(tmp_path: Path) -> tuple[Path, Path]:
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    seed = tmp_path / "seed"
+    subprocess.run(["git", "clone", "-q", str(origin), str(seed)], check=True, capture_output=True)
+    (seed / "app.py").write_text("x = 1\n")
+    (seed / ".factory").mkdir()
+    (seed / ".factory/g.txt").write_text("old\n")
+    git(seed, "add", "-A")
+    git(seed, "commit", "-qm", "base")
+    git(seed, "push", "-q", "origin", "HEAD:refs/heads/main", "HEAD:refs/heads/integ")
+    work = tmp_path / "work"
+    subprocess.run(["git", "clone", "-q", str(origin), str(work)], check=True, capture_output=True)
+    git(work, "checkout", "-qb", "milestone/x-M1", "origin/integ")
+    return seed, work
+
+
+def advance(seed: Path, name: str, text: str) -> None:
+    (seed / name).write_text(text)
+    git(seed, "add", "-A")
+    git(seed, "commit", "-qm", f"tip {name}")
+    git(seed, "push", "-q", "origin", "HEAD:refs/heads/integ")
+
+
+def test_update_merges_the_moved_tip_and_is_a_noop_when_current(tmp_path: Path) -> None:
+    seed, work = update_repos(tmp_path)
+    k = real_kit(work, FakeChange())
+    assert integrate.update(k, SHIP, "x", "plan.md")[0] is True
+    advance(seed, "new.py", "n\n")
+    ok, text = integrate.update(k, SHIP, "x", "plan.md")
+    assert ok and (work / "new.py").exists() and "now contains" in text
+    assert "already contains" in integrate.update(k, SHIP, "x", "plan.md")[1]
+
+
+def test_update_prefers_the_local_integration_ref_once_it_exists(tmp_path: Path) -> None:
+    _, work = update_repos(tmp_path)
+    k = real_kit(work, FakeChange())
+    assert integrate.tip_ref(k, SHIP, "x") == "refs/remotes/origin/integ"
+    git(work, "update-ref", integrate.local_ref("x"), "HEAD")
+    assert integrate.tip_ref(k, SHIP, "x") == integrate.local_ref("x")
+
+
+def test_update_takes_the_incoming_run_files_and_leaves_other_conflicts_open(
+    tmp_path: Path,
+) -> None:
+    seed, work = update_repos(tmp_path)
+    (work / ".factory/g.txt").write_text("mine\n")
+    git(work, "commit", "-qam", "mine")
+    advance(seed, ".factory/g.txt", "theirs\n")
+    k = real_kit(work, FakeChange())
+    assert integrate.update(k, SHIP, "x", "plan.md")[0] is True
+    assert (work / ".factory/g.txt").read_text() == "theirs\n"
+    (work / "app.py").write_text("x = 2\n")
+    git(work, "commit", "-qam", "app mine")
+    advance(seed, "app.py", "x = 3\n")
+    ok, text = integrate.update(k, SHIP, "x", "plan.md")
+    assert not ok and "app.py" in text
+    git(work, "rev-parse", "-q", "--verify", "MERGE_HEAD")  # left in progress for a builder
+
+
+def test_refresh_is_update_then_target_without_the_1x_update(tmp_path: Path) -> None:
+    seed, work = update_repos(tmp_path)
+    advance(seed, "new.py", "n\n")
+    leg, tasks = FakeChange(), FakeTasks()
+    k = real_kit(work, leg)
+    k.fake_tasks = tasks
+    out = simple.refresh_run(doc(shipping=SHIP), k)["output"]
+    assert out["status"] == "clean" and tasks.cmds() == ["target"]
+
+
+def test_refresh_reports_an_update_conflict(tmp_path: Path) -> None:
+    seed, work = update_repos(tmp_path)
+    (work / "app.py").write_text("x = 2\n")
+    git(work, "commit", "-qam", "mine")
+    advance(seed, "app.py", "x = 3\n")
+    leg = FakeChange()
+    out = simple.refresh_run(doc(shipping=SHIP), real_kit(work, leg))["output"]
+    assert out["status"] == "conflict" and out["conflicted"] == ["app.py"]
+
+
+# ---- release-pr: gh scripted, the engine writes the records ----
+
+VIEW: dict[str, Any] = {
+    "number": 7, "url": "https://x/pull/7", "state": "OPEN", "headRefOid": SHA,
+    "headRefName": "integ", "baseRefName": "main", "baseRefOid": "b" * 40,
+    "mergeStateStatus": "CLEAN", "mergeCommit": None, "isDraft": False,
+}  # fmt: skip
+
+
+class Gh(FakeShell):
+    """git answers HEAD and the integration ref as SHA; gh answers from `view`, `checks`."""
+
+    def __init__(self, view: dict[str, Any] | None = None, checks: Any = None, **r: Any) -> None:
+        super().__init__()
+        self.view = {**VIEW, **(view or {})}
+        self.checks = [] if checks is None else checks
+        self.listed = r.get("listed", (0, "7\n"))
+        self.create = r.get("create", (1, "unexpected create"))
+
+    def run(self, argv: list[str], cwd: Any = None) -> tuple[int, str]:
+        self.calls.append(argv)
+        if argv[:3] == ["gh", "pr", "list"]:
+            return self.listed
+        if argv[:3] == ["gh", "pr", "create"]:
+            return self.create
+        if argv[:3] == ["gh", "pr", "view"]:
+            return 0, json.dumps(self.view) + "\nhint: noise"
+        if argv[:3] == ["gh", "pr", "checks"]:
+            if isinstance(self.checks, str):
+                return 1, self.checks
+            return 1, json.dumps(self.checks)  # gh exits non-zero for red or pending rows
+        if argv[:2] == ["git", "rev-parse"]:
+            return 0, SHA
+        return 0, ""
+
+
+def ship_it(sh: Gh, recs: list[dict[str, Any]] | None = None, **extra: Any) -> tuple[Any, Any]:
+    leg = FakeChange(recs=recs if recs is not None else full_release_ledger(), holdout="d1")
+    return publish.release_pr_run(release_doc(**extra), kit(leg, sh)), leg
+
+
+def test_a_green_pr_at_the_candidate_is_a_handoff_the_engine_records() -> None:
+    out, leg = ship_it(Gh(checks=[{"name": "ci", "bucket": "pass"}]))
+    assert out["output"] == {
+        "status": "handoff", "pr": "7", "url": "https://x/pull/7", "verifiedHead": SHA,
+    }  # fmt: skip
+    rec = leg.recs[-1]
+    assert rec["t"] == "handoff" and rec["pr"] == "7" and rec["headSha"] == SHA
+    assert rec["baseOid"] == "b" * 40 and rec["final"] is True
+
+
+def test_defect_55_the_handoff_needs_no_text_line() -> None:
+    # nothing parses stdout for HANDOFF any more: the PR state alone ends the run as `handoff`
+    out, _ = ship_it(Gh(checks="no required checks reported on the branch"))
+    assert out["output"]["status"] == "handoff"
+
+
+def test_the_same_handoff_is_recorded_once() -> None:
+    sh = Gh(checks=[{"name": "ci", "bucket": "pass"}])
+    out, leg = ship_it(sh)
+    again = publish.release_pr_run(release_doc(), kit(leg, sh))
+    assert again["output"]["status"] == "handoff"
+    assert [r["t"] for r in leg.recs].count("handoff") == 1
+
+
+def test_defect_39_the_release_pr_comes_from_the_integration_branch() -> None:
+    sh = Gh(checks=[])
+    ship_it(sh)
+    pushed = next(c for c in sh.calls if c[:2] == ["git", "push"])
+    assert pushed[3] == "refs/factory/x/integration:refs/heads/integ"
+    listed = next(c for c in sh.calls if c[:3] == ["gh", "pr", "list"])
+    assert listed[listed.index("--head") + 1] == "integ"
+    bad, _ = ship_it(Gh(view={"headRefName": "release/x"}))  # a PR from any other branch
+    assert bad["output"]["status"] == "refused"
+
+
+def test_defect_64_an_open_pr_is_reused_never_created_twice() -> None:
+    sh = Gh(listed=(0, "7\nhint: if you need to wait, use gh event listen\n"), checks=[])
+    out, _ = ship_it(sh)
+    assert out["output"]["status"] == "handoff"
+    assert not [c for c in sh.calls if c[:3] == ["gh", "pr", "create"]]
+    raced = Gh(listed=(0, ""), create=(1, "already exists:\nhttps://github.com/o/r/pull/7\n"))
+    out, _ = ship_it(raced)
+    assert out["output"]["pr"] == "7"
+
+
+def test_a_pr_that_is_behind_or_conflicts_is_stale() -> None:
+    behind = Gh(view={"mergeStateStatus": "BEHIND"})
+    out, _ = ship_it(behind)
+    assert out["output"]["status"] == "stale"
+    assert any(c[:3] == ["gh", "pr", "update-branch"] for c in behind.calls)
+    dirty, _ = ship_it(Gh(view={"mergeStateStatus": "DIRTY"}))
+    assert dirty["output"]["status"] == "stale" and "pending" not in dirty
+
+
+def test_pending_unreadable_and_unknown_checks_wait_with_a_job() -> None:
+    for sh in (
+        Gh(checks=[{"name": "ci", "bucket": "pending"}]),
+        Gh(checks="boom"),  # unknown is never green
+        Gh(view={"mergeStateStatus": "UNKNOWN"}),
+    ):
+        out, leg = ship_it(sh)
+        assert out["output"]["status"] == "waiting" and out["pending"]["id"] == "ci-7"
+        assert out["pending"]["deadline"] == 1000.0 + publish.CI_WAIT
+        assert not [r for r in leg.recs if r["t"] == "handoff"]
+
+
+def test_a_red_required_check_is_ci_red_and_no_handoff() -> None:
+    out, leg = ship_it(Gh(checks=[{"name": "lint", "bucket": "fail"}]))
+    assert out["output"]["status"] == "ci-red" and "lint" in out["log"]
+    assert not [r for r in leg.recs if r["t"] == "handoff"]
+
+
+def test_the_pr_is_refused_when_it_is_not_the_candidate_or_not_mergeable() -> None:
+    for view in (
+        {"headRefOid": "c" * 40},  # not the verified head
+        {"baseRefName": "dev"},
+        {"isDraft": True},
+        {"mergeStateStatus": "BLOCKED"},
+        {"state": "CLOSED"},
+    ):
+        out, leg = ship_it(Gh(view=view, checks=[]))
+        assert out["output"]["status"] == "refused", view
+        assert len(leg.recs) == len(full_release_ledger()), view  # nothing recorded
+
+
+def test_a_pr_the_owner_already_merged_is_recorded_as_merged() -> None:
+    view = {"state": "MERGED", "mergeCommit": {"oid": "d" * 40}}
+    out, leg = ship_it(Gh(view=view))
+    assert out["output"]["status"] == "handoff" and out["output"]["merged"] is True
+    rec = leg.recs[-1]
+    assert rec["t"] == "merged" and rec["kind"] == "release" and rec["mergeSha"] == "d" * 40
+    other, _ = ship_it(Gh(view={**view, "baseRefName": "dev"}))
+    assert other["output"]["status"] == "refused"
+
+
+def test_a_milestone_pr_is_scoped_and_records_its_milestone() -> None:
+    ship = {"spend": "release-pr", "base": "main"}
+    sh = Gh(view={"headRefName": "release/x"}, checks=[])
+    out, leg = ship_it(sh, scope="milestone", shipping=ship)
+    assert out["output"]["status"] == "handoff"
+    assert leg.recs[-1]["M"] == "M1" and leg.recs[-1]["final"] is False
+
+
+def test_release_pr_publishes_the_verified_candidate_not_a_stale_integration_ref() -> None:
+    new, old = "b" * 40, "a" * 40
+
+    class Sh(Gh):
+        def __init__(self, ancestor: int = 0) -> None:
+            super().__init__(view={"headRefOid": new}, checks=[])
+            self.ancestor = ancestor
+
+        def run(self, argv: list[str], cwd: Any = None) -> tuple[int, str]:
+            if argv[:2] == ["git", "rev-parse"]:
+                self.calls.append(argv)
+                return 0, new if argv[2] == "HEAD" else old
+            if argv[:2] == ["git", "merge-base"]:
+                self.calls.append(argv)
+                return self.ancestor, ""
+            return super().run(argv, cwd)
+
+    sh = Sh()
+    leg = FakeChange(recs=full_release_ledger(), holdout="d1")
+    assert publish.release_pr_run(release_doc(), kit(leg, sh))["output"]["status"] == "handoff"
+    bump = ["git", "update-ref", "refs/factory/x/integration", new, old]
+    assert bump in sh.calls
+    assert sh.calls.index(bump) < next(
+        i for i, c in enumerate(sh.calls) if c[:2] == ["git", "push"]
+    )
+    diverged = Sh(ancestor=1)
+    out = publish.release_pr_run(release_doc(), kit(leg, diverged))["output"]
+    assert out["status"] == "refused" and "not the verified candidate" in out["why"]
+    assert not [c for c in diverged.calls if c[:2] == ["git", "push"]]

@@ -3,11 +3,54 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import tomllib
 from dataclasses import asdict, dataclass, field
+from functools import cache
+from importlib import metadata
+from pathlib import Path
 from typing import Any
 
 RUNNING = "running"
 READY = "ready"  # set up by GO, not started: `factory run <issue>` starts it
+
+
+UNDETAILED = (
+    "without tasks"  # in the reason of a run parked on milestones the plan has not detailed
+)
+
+
+def undetailed_ids(milestones: list[dict[str, Any]]) -> list[str]:
+    """The milestones with no tasks yet. The plan check allows them only as the plan's tail."""
+    return [str(m["id"]) for m in milestones if not m.get("tasks")]
+
+
+def undetailed_reason(ids: list[str]) -> str:
+    return (
+        f"{', '.join(ids)} {UNDETAILED}: the detailed milestones are done, "
+        "so the rest needs a plan revision"
+    )
+
+
+@cache
+def engine_revision() -> str:
+    """The engine that wrote a record: its package version, plus the git SHA of the engine source
+    when it runs from a checkout (`2.0.0+1a2b3c4d5e6f`), so a run's result is traceable to code."""
+    try:
+        version = metadata.version("factory-engine")
+    except metadata.PackageNotFoundError:
+        # run from source (PYTHONPATH=src, as CI does): the version is in the checkout's pyproject
+        pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
+        try:
+            version = str(tomllib.loads(pyproject.read_text())["project"]["version"])
+        except (OSError, KeyError, tomllib.TOMLDecodeError):
+            version = "unknown"
+    git = subprocess.run(
+        ["git", "-C", str(Path(__file__).parent), "rev-parse", "--short=12", "HEAD"],
+        capture_output=True, text=True,
+    )  # fmt: skip
+    sha = git.stdout.strip() if git.returncode == 0 else ""
+    return f"{version}+{sha}" if sha else version
 
 
 @dataclass
@@ -33,16 +76,19 @@ class RunRecord:
     # a fix); an exhausted fix keeps exactly these
     sent: dict[str, dict[str, Any]] = field(default_factory=dict)
     dropped: list[dict[str, Any]] = field(default_factory=list)  # tasks dropped (A1-5)
+    stall: dict[str, Any] = field(default_factory=dict)  # {sig, visits}: visits since progress
     token_hash: str = ""  # sha256 of this process's verifier token (never the token itself)
     plan: dict[str, Any] = field(default_factory=dict)
     issue: dict[str, Any] = field(default_factory=dict)  # the tracker issue: {"id": ...}
     questions: list[dict[str, Any]] = field(default_factory=list)  # asked of the owner (D9)
     lease: dict[str, Any] = field(default_factory=dict)  # {pid, host} of the process running it
     started: float = 0.0  # epoch seconds at GO
+    off: list[str] = field(default_factory=list)  # stations switched off for this run (L2)
+    engine: str = field(default_factory=engine_revision)  # package version + engine source SHA
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), sort_keys=True, indent=1) + "\n"
 
     @classmethod
     def from_json(cls, text: str) -> RunRecord:
-        return cls(**json.loads(text))
+        return cls(**{"engine": "", **json.loads(text)})  # a record from before the pin has none

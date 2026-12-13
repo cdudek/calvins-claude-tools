@@ -1,10 +1,11 @@
 # Mutation testing on the changed files of the release candidate (references/hardener.md).
 inputs:
   milestone: { required: true }
-  legacy: { required: true }
+  change: { required: true }
   commands: { required: false }
-outcomes: [clean, survivors]
+outcomes: [clean, survivors, skipped]
 run: { prompt: prompt.md }
+prepare: prepare.py  # no mutation tool: skipped here, no agent visit
 eval: eval.py
 output:
   required: [ran]

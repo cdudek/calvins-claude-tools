@@ -1,0 +1,11 @@
+# Is ARCHITECTURE.md still true, checked by code (owner 2026-12-13): the release candidate adds no
+# runtime dependency (any common manifest) and no top-level source directory the document does not
+# mention. `stale` names each missing item and sends the builder one fix turn with the list, then
+# the run parks. The agent read-through of the whole document is the sweep flow's.
+inputs:
+  milestone: { required: true }
+  change: { required: true }
+  shipping: { required: true }
+outcomes: [current, stale]
+run: { script: run.py }
+eval: eval.py

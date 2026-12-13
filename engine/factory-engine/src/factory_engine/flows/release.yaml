@@ -1,152 +1,207 @@
 # The release candidate: the stations run once, in the 1.x order (A1-2). Hardener, survivors back
-# to a builder once, mutation testing again, gate, verify every holdout, standards (a fix needs
-# fresh evidence: it goes back through the suites), architecture check (the same), score, delta,
+# to a builder once, mutation testing again, the four reviews (security, final-verify over every
+# holdout, standards, architecture script), gate. The four reviews are read-only and look at the
+# same candidate, so the `reviews` group runs them at the same time; each is still its own step
+# with its own visits, outcome and receipt, and a member's own route is ignored: the group goes
+# on to gate (a member's park or open item still counts). Batch rule: every review runs once on
+# the same candidate, then ONE fix round for all findings together (`triage`), then the reviews
+# once more, but only what failed: the round is `fix-all` for the code reviews' findings, then
+# `fix-architecture` for the architecture ones (ARCHITECTURE.md and docs/adr, which `fix-all` does
+# not own). With no code finding, or a code fix that did not land, `fix-architecture-only` runs
+# the architecture fix alone, and nothing changed goes back to triage. final-verify (the one fresh
+# verifier after a fix) always runs again, security, standards and architecture-check only when
+# triage's `recheck` names them (their skipUnless keeps the others out of the group). A second
+# standards or security pass checks only its earlier findings and the fix's commit range
+# (`previous`). Reviews
+# advise: security and standards findings block only with a reproCommand that fails when code re-runs it, the rest are open items; the
+# verifier blocks only on a failing run. Only a requirement that still fails (bug, gap) gets a
+# second round; what is left is an open item, or a park (the architecture script gets the builder's one fix turn, then parks). The light path (any tier below high):
+# the normal tier runs no standards and no harden, the low tier none of standards, harden or score
+# (config.DEFAULT_RISK); ARCHITECTURE.md is checked by code on every tier, beside the final check. A
+# diff whose own tier (from its paths) is above the tier the plan was approved at parks at `release-pr`, on the final candidate, right before the PR is pushed.
+# With `.github/ci-paths.json` at the base, a candidate that selects no CI job skips the repo suites (docs
+# only; the final check still runs), and the PR is armed for auto-merge at tier ship or show, never ask. There
+# final-verify is the one final check: only the holdouts and the requirements whose builder
+# evidence is not PASS (the rest is carried as PASS, label `builder`). A high tier (a path
+# category or a plan flag, never a size) keeps every review and re-verifies everything. Then score, delta,
 # then ship: merge the moved base in (a merge is a new candidate, verified again), then the PR.
+# Security runs here only, once for every milestone the release ships (`plan.risky`).
 # `plan.milestone` is the last milestone: its id keys the receipts. Every builder-fix gets
 # `plan.milestones`: the candidate holds every milestone, so a fix round owns every task's files.
 version: 1
-entry: harden
+entry: risk
 steps:
+  - id: risk
+    uses: risk-tier            # L3: the whole diff, never below the milestones' tiers; gates the review stations
+    with: { change: plan.change, shipping: plan.shipping, milestone: plan.milestone, tiers: plan.tiers, protected: plan.protected, ci: true }
+    next: { tiered: harden }
   - id: harden
     uses: hardener
     agent: hardener
+    skipUnless: steps.risk.output.run.harden
     maxVisits: 2
     onExhausted: suites        # round 2 is recorded and never blocks
-    with: { legacy: plan.legacy, milestone: plan.milestone, commands: plan.hardenerCommands }
-    next: { clean: suites, survivors: fix-survivors }
+    with: { change: plan.change, milestone: plan.milestone, commands: plan.hardenerCommands }
+    next: { clean: suites, survivors: fix-survivors, skipped: suites }
   - id: fix-survivors
     uses: builder-fix
     agent: builder
     maxVisits: 1
     onExhausted: suites
-    with: { legacy: plan.legacy, milestone: plan.milestone, milestones: plan.milestones, kind: tests, log: steps.harden.output }
+    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: tests, log: steps.harden.output }
     next: { done: harden, exhausted: suites }
   - id: suites
     uses: gate-suites
-    with: { legacy: plan.legacy, milestone: plan.milestone }
-    next: { passed: security, failed: fix-suites, pending: suites }
+    with: { change: plan.change, milestone: plan.milestone, ci: steps.risk.output.ci }
+    next: { passed: reviews, failed: fix-suites, pending: suites, environment: park }
   - id: fix-suites
     uses: builder-fix
     agent: builder
-    with: { legacy: plan.legacy, milestone: plan.milestone, milestones: plan.milestones, kind: suites, log: steps.suites.log }
+    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: suites, log: steps.suites.log }
     next: { done: suites, exhausted: park }
+  - id: reviews
+    parallel: [security, final-verify, standards, architecture-check]   # read-only, same candidate: they run at the same time
+    next: { done: gate }
   - id: security
     uses: security-review
-    skipUnless: plan.milestone.risky or plan.milestone.guards
-    maxVisits: plan.securityRounds
+    skipUnless: (plan.risky or steps.risk.output.run.security) and (not steps.triage.visits or steps.triage.output.recheck.security)
+    maxVisits: plan.securityVisits   # rounds + 1: the last fix gets its confirming review
     countVisits: rejected      # a pass on an earlier candidate spends no round
-    onExhausted: park
-    with: { legacy: plan.legacy, milestone: plan.milestone }
-    next: { passed: gate, findings: fix-security }
-  - id: fix-security
-    uses: builder-fix
-    agent: builder
-    with: { legacy: plan.legacy, milestone: plan.milestone, milestones: plan.milestones, kind: security, log: steps.security.log }
-    next: { done: suites, exhausted: park }
+    onExhausted: open-item     # past the ceiling the findings stay open and the run goes on (1.x)
+    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones,
+            previous: steps.security.output }   # none on the first visit
+    next: { passed: gate, findings: gate }   # in `reviews` a member's own route is ignored: the group goes to gate
   - id: gate
     uses: gate-receipt
     with:
-      legacy: plan.legacy
+      change: plan.change
       milestone: plan.milestone
+      milestones: plan.milestones
       suites: steps.suites.output
       security: steps.security.output
-    next: { passed: final-verify, failed: fix-gate, pending: gate }
+      securityOutcome: steps.security.outcome
+      ci: steps.risk.output.ci
+    next: { passed: triage, failed: fix-gate, pending: gate }
   - id: fix-gate
     uses: builder-fix
     agent: builder
-    with: { legacy: plan.legacy, milestone: plan.milestone, milestones: plan.milestones, kind: gate, log: steps.gate.log }
+    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: gate, log: steps.gate.log }
     next: { done: suites, exhausted: park }
   - id: final-verify
     uses: final-verify         # every requirement, every holdout, the release candidate
     agent: verifier
     with:
-      legacy: plan.legacy
+      change: plan.change
       milestone: plan.milestone
       milestones: plan.milestones
       scope: final
+      tier: steps.risk.output.tier   # not high: the light path, only holdouts and non-PASS requirements
+      ci: steps.risk.output.ci
       setup: plan.setup
+      start: plan.start
+      health: plan.health
+      previous: steps.final-verify.output   # none on the first visit
     # unproven: a requirement has no PASS here, so the receipts refuse it: park now (71)
-    next: { passed: standards, bug: fix-bug, gap: fix-gap, unverified: open-item, unproven: park }
-  - id: fix-bug
-    uses: builder-fix
-    agent: builder
-    maxVisits: 2
-    onExhausted: park
-    with: { legacy: plan.legacy, milestone: plan.milestone, milestones: plan.milestones, kind: bug, log: steps.final-verify.log }
-    next: { done: suites, exhausted: park }
-  - id: fix-gap
-    uses: builder-fix
-    agent: builder
-    maxVisits: plan.gapRounds
-    onExhausted: park
-    with: { legacy: plan.legacy, milestone: plan.milestone, milestones: plan.milestones, kind: gap, log: steps.final-verify.log }
-    next: { done: suites, exhausted: park }
+    next: { passed: gate, bug: gate, gap: gate, unverified: open-item, unproven: park }
   - id: standards
     uses: standards-review     # separate report, never merged with the verifier's
     agent: standards-reviewer
+    skipUnless: steps.risk.output.run.standards and (not steps.triage.visits or steps.triage.output.recheck.standards)
     maxVisits: 2               # two rejected candidates; a clean report spends nothing
     countVisits: rejected
     onExhausted: open-item     # the second report's findings go to the final report
-    with: { legacy: plan.legacy, milestone: plan.milestone, refuted: steps.fix-standards.output.refuted }
-    next: { clean: architecture-check, findings: fix-standards }
-  - id: fix-standards
-    uses: builder-fix
-    agent: builder
-    with:
-      legacy: plan.legacy
-      milestone: plan.milestone
-      milestones: plan.milestones
-      kind: standards
-      log: steps.standards.log
-    next: { done: suites, exhausted: architecture-check }
+    with: { change: plan.change, milestone: plan.milestone, refuted: steps.fix-all.output.refuted,
+            previous: steps.standards.output }   # none on the first visit
+    next: { clean: gate, findings: gate, architecture: gate }
   - id: architecture-check
-    uses: architecture-check   # D12: ARCHITECTURE.md and the ADRs still match the diff
-    agent: architecture-reviewer
+    uses: architecture-script  # code, no agent: every new dependency and top-level source directory is named in ARCHITECTURE.md
+    skipUnless: steps.risk.output.run.architecture-check and (not steps.triage.visits or steps.triage.output.recheck.architecture)
     maxVisits: 2
     countVisits: rejected
-    onExhausted: open-item     # what is still stale goes to the final report
+    onExhausted: open-item
+    with: { change: plan.change, milestone: plan.milestone, shipping: plan.shipping }
+    next: { current: gate, stale: gate }
+  - id: triage
+    uses: review-triage        # every review ran on this candidate: one fix round for all, then once more
     with:
-      legacy: plan.legacy
       milestone: plan.milestone
-      shipping: plan.shipping
-      commands: ["git diff *", "git log *", "git show *", "git rev-parse *"]
-    next: { current: score, stale: fix-architecture, adr-missing: fix-architecture }
+      security: steps.security.outcome
+      securityLog: steps.security.log
+      securityOut: steps.security.output
+      verify: steps.final-verify.outcome
+      verifyLog: steps.final-verify.log
+      standards: steps.standards.outcome
+      standardsLog: steps.standards.log
+      standardsOut: steps.standards.output
+      architecture: steps.architecture-check.outcome
+      architectureLog: steps.architecture-check.log
+      architectureOut: steps.architecture-check.output
+      rounds: steps.fix-all.visits
+      architectureRounds: steps.fix-architecture-only.visits   # an architecture-only round spends the one round too
+      fixed: steps.fix-all.outcome
+    # fix: the first round (a failing requirement gets a second); done: what is left stays open;
+    # park: a requirement still fails after its rounds
+    next: { clean: score, fix: fix-all, done: score, park: park }
+  - id: fix-all
+    uses: builder-fix
+    agent: builder
+    skipUnless: steps.triage.output.code   # only architecture findings: the architecture fixer alone
+    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: review, log: steps.triage.output.log }
+    # exhausted or skipped: nothing landed, so the architecture fix runs alone; either way triage
+    # sees it and fixes no more
+    next: { done: fix-architecture, exhausted: fix-architecture-only, skipped: fix-architecture-only }
   - id: fix-architecture
     uses: architecture-fix     # a builder that may edit only ARCHITECTURE.md and docs/adr
     agent: builder
+    skipUnless: steps.triage.output.architecture
     with:
       milestone: plan.milestone
       findings: steps.architecture-check.output
-    next: { done: suites, exhausted: score }
+      reviewed: steps.standards.output
+    next: { done: suites, exhausted: suites }
+  - id: fix-architecture-only
+    uses: architecture-fix     # the same fix when no code fix landed; nothing changed goes back to triage
+    agent: builder
+    skipUnless: steps.triage.output.architecture
+    with:
+      milestone: plan.milestone
+      findings: steps.architecture-check.output
+      reviewed: steps.standards.output
+    next: { done: suites, exhausted: triage, skipped: triage }
   - id: score
     uses: run-scorer
     agent: run-scorer
-    with: { legacy: plan.legacy, milestone: plan.milestone }
-    next: { scored: delta }
+    skipUnless: steps.risk.output.run.score
+    with: { change: plan.change, milestone: plan.milestone }
+    next: { scored: delta, skipped: delta }
   - id: delta
     uses: delta-apply
-    with: { legacy: plan.legacy, milestones: plan.milestones, requirements: plan.requirements }
+    with: { change: plan.change, milestones: plan.milestones, requirements: plan.requirements }
     next: { applied: ship, withheld: ship, conflict: park }
   - id: ship
     uses: ship-policy
-    with: { shipping: plan.shipping, milestone: plan.milestone, milestones: plan.milestones }
+    with: { shipping: plan.shipping, milestone: plan.milestone, milestones: plan.milestones, release: true }
     next: { integrate: sync, handoff: sync, hold: done, local: done }
   - id: sync
     uses: sync-base            # sous sync-resolve: the base moved during the run (defect 63)
     maxVisits: 3               # three merges: a base that keeps moving parks the release
     countVisits: rejected      # `current` (nothing came in) spends nothing
     onExhausted: park
-    with: { shipping: plan.shipping, legacy: plan.legacy }
+    with: { shipping: plan.shipping, change: plan.change }
     # a merge is a new candidate: the suites, the gate and every review run on it again. A merge
     # that left the code sha alone keeps every receipt; only the gate names the new base.
     next: { current: release-pr, merged: suites, same-code: regate, conflict: fix-sync, refused: park }
   - id: regate
     uses: gate-receipt         # 1.x release-merge wants a gate against the PR's base (baseOid)
+    skipUnless: plan.full      # lean: the gate receipt is keyed by code SHA, and no code came in
     with:
-      legacy: plan.legacy
+      change: plan.change
       milestone: plan.milestone
+      milestones: plan.milestones
       suites: steps.suites.output
       security: steps.security.output
+      securityOutcome: steps.security.outcome
+      ci: steps.risk.output.ci
     next: { passed: release-pr, failed: suites, pending: regate }
   - id: fix-sync
     uses: builder-fix          # resolves the merge in progress in the release checkout
@@ -154,7 +209,7 @@ steps:
     maxVisits: 2
     onExhausted: park
     with:
-      legacy: plan.legacy
+      change: plan.change
       milestone: plan.milestone
       milestones: plan.milestones
       kind: conflict
@@ -166,15 +221,25 @@ steps:
     maxVisits: 40
     onExhausted: park
     with:
-      legacy: plan.legacy
+      change: plan.change
       shipping: plan.shipping
       milestones: plan.milestones
       requirements: plan.requirements
+      stationsOff: plan.off   # stations switched off at GO, named in the PR body
+      tiers: plan.tiers       # each milestone's risk tier and why, named in the PR body
+      release: steps.risk.output   # the release candidate's own tier
+      ci: steps.risk.output.ci     # ship or show arms auto-merge, ask never
+      plannedTier: plan.plannedTier   # the final candidate's own tier may not exceed it
+      protected: plan.protected
+      cadence: plan.cadence   # named in the PR body
+      openItems: plan.openItems   # what the milestones left open, listed for the owner
+      securityOut: steps.security.output   # advice for the PR body
+      standardsOut: steps.standards.output
     next: { handoff: done, held: done, waiting: release-pr, ci-red: fix-ci, stale: sync, refused: park }
   - id: fix-ci
     uses: builder-fix
     agent: builder
     maxVisits: 2
     onExhausted: park
-    with: { legacy: plan.legacy, milestone: plan.milestone, milestones: plan.milestones, kind: release_fix, log: steps.release-pr.log }
+    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: release_fix, log: steps.release-pr.log }
     next: { done: suites, exhausted: park }

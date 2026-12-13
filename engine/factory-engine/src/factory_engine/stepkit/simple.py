@@ -8,8 +8,16 @@ import json
 from pathlib import Path
 from typing import Any
 
+from factory_engine import integrate
 from factory_engine.stepkit.adr import _BLOCK
-from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
+from factory_engine.stepkit.findings import blocks, findings_of, format_finding
+from factory_engine.stepkit.kit import Kit, Shell, inputs, milestone_of, result
+from factory_engine.stepkit.readiness import (
+    check_readiness,
+    plan_block,
+    plan_problem,
+    run_preflight,
+)
 
 
 def status_eval(doc: dict[str, Any], allowed: tuple[str, ...], default: str) -> dict[str, Any]:
@@ -24,9 +32,27 @@ def status_eval(doc: dict[str, Any], allowed: tuple[str, ...], default: str) -> 
 
 
 def preflight_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
-    r = kit.legacy.run("preflight", cwd=kit.cwd)
-    status = "passed" if r.code == 0 else "failed"
-    return result(output={"status": status, "code": r.code}, log=r.tail(20))
+    ins = inputs(doc)
+    change = dict(ins.get("change") or {})
+    block = plan_block(kit, change)
+    if why := plan_problem(kit, change, str(block.get("base") or "main")):
+        return result(
+            output={"status": "failed", "code": 1, "note": why}, log=f"PREFLIGHT FAIL {why}"
+        )
+    pre = run_preflight(list(block.get("preflight") or []), kit.cwd)
+    if pre.failures:
+        text = "\n".join(pre.failures)
+        return result(output={"status": "failed", "code": 1, "note": text}, log=text)
+    approved = str(change.get("approved") or "")
+    ready = check_readiness(  # L7: the toolchain works in a fresh checkout of the approved commit
+        kit, approved, str(ins.get("setup") or ""), str(ins.get("start") or ""),
+        str(ins.get("health") or ""), list(ins.get("milestones") or []),
+    )  # fmt: skip
+    text = "\n".join(ready.failures or ready.notes)
+    status = "passed" if ready.ok else "failed"
+    return result(
+        output={"status": status, "code": 0, "note": text}, log=text, items=pre.items or None
+    )
 
 
 def preflight_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
@@ -37,24 +63,28 @@ def preflight_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
 
 def route(
-    shipping: dict[str, Any], milestone: dict[str, Any], milestones: list[dict[str, Any]]
+    shipping: dict[str, Any],
+    milestone: dict[str, Any],
+    milestones: list[dict[str, Any]],
+    release: bool = False,
 ) -> str:
     """Decided from the approved plan before any push, in this order: a hold pushes nothing; an
-    integration branch means integrate; the last milestone is shipped by the release flow (local
-    here); `spend: none` means nothing that starts paid CI (an absent `spend` is no limit, as in
-    1.x); otherwise the owner gets a handoff."""
+    integration branch means integrate; in a milestone run the last milestone is shipped by the
+    release flow (local there); `spend: none` means nothing that starts paid CI (an absent
+    `spend` is no limit, as in 1.x); otherwise the owner gets a handoff (the release's PR)."""
     if shipping.get("hold"):
         return "hold"
     if shipping.get("integration"):
         return "integrate"
-    if milestones and milestone.get("id") == milestones[-1].get("id"):
+    if not release and milestones and milestone.get("id") == milestones[-1].get("id"):
         return "local"
     return "local" if shipping.get("spend") == "none" else "handoff"
 
 
 def ship_policy_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ins = inputs(doc)
-    r = route(dict(ins.get("shipping") or {}), milestone_of(doc), list(ins.get("milestones") or []))
+    r = route(dict(ins.get("shipping") or {}), milestone_of(doc), list(ins.get("milestones") or []),
+              bool(ins.get("release")))  # fmt: skip
     return result(output={"status": r, "note": f"shipping policy routes to {r}"})
 
 
@@ -62,23 +92,117 @@ def ship_policy_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     return status_eval(doc, ("integrate", "handoff", "hold", "local"), "hold")
 
 
+# ---- review-triage: every review ran on one candidate; one fix round for all of them ----
+
+FAILING = {  # review -> the outcomes that mean it found something
+    "security": ("findings",), "verify": ("bug", "gap"), "standards": ("findings", "architecture"),
+    "architecture": ("stale", "adr-missing"),
+}  # fmt: skip
+
+
+def _first_line(text: Any) -> str:
+    return next((ln.strip() for ln in str(text or "").splitlines() if ln.strip()), "")
+
+
+RECHECKED = ("security", "standards", "architecture")  # final-verify always runs again
+
+
+def verify_feedback(kit: Kit, milestone: dict[str, Any]) -> str:
+    """What a builder may be told about a failed final verify: the public requirement ids, read from
+    the ledger rows on this candidate. Never the verifier's log, which can quote a holdout (its
+    scenario ids and what it observed)."""
+    code = kit.change.code_sha("HEAD", kit.cwd) if kit else None
+    last = {
+        r["req"]: r.get("result")
+        for r in (kit.change.records() if kit else [])
+        if r.get("t") == "verify"
+        and r.get("M") == milestone.get("id")
+        and r.get("codeSha") == code
+        and r.get("req")
+    }
+    ids = sorted(q for q, v in last.items() if v == "FAIL" and q != "*report*")
+    if ids:
+        return (
+            f"final verify: requirement(s) {', '.join(ids)} fail. Fix the behaviour they describe."
+        )
+    if last.get("*report*") == "FAIL":
+        return (
+            "final verify: a hidden acceptance check failed. Re-check each requirement end to end."
+        )
+    return (
+        "final verify: the project's checks failed on this candidate. Run them and fix what fails."
+    )
+
+
+def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    """`recheck` names the reviews the next pass runs again: the ones that failed in this pass,
+    and only when a fix round follows. Every other review keeps its verdict (the batch rule)."""
+    ins = inputs(doc)
+    failing = [n for n, bad in FAILING.items() if ins.get(n) in bad]
+    requirement = ins.get("verify") in FAILING["verify"]
+    rounds = max(int(ins.get("rounds") or 0), int(ins.get("architectureRounds") or 0))
+    out: dict[str, Any] = {"failing": failing, "recheck": {}}
+    if not failing:
+        return result(output={**out, "status": "clean", "note": "every review passed"})
+    if rounds < (2 if requirement else 1) and ins.get("fixed") != "exhausted":
+        arch = "architecture" in failing or ins.get("standards") == "architecture"
+        # a standards `architecture` outcome means every blocking finding is in an architecture or
+        # agent file: the architecture fixer's, so fix-all gets only the code reviews' sections
+        code = [n for n in failing if n != "architecture" and not (
+            n == "standards" and ins.get("standards") == "architecture")]  # fmt: skip
+        sections = {n: ins.get(n + "Log") or "" for n in code}
+        if "verify" in sections:  # never the verifier's own log: it can quote a holdout
+            sections["verify"] = verify_feedback(kit, milestone_of(doc))
+        log = "\n\n".join(f"## {n}\n{text}".rstrip() for n, text in sections.items())
+        recheck = {n: True for n in failing if n in RECHECKED}
+        return result(output={**out, "status": "fix", "log": log, "architecture": arch,
+                              "code": bool(code),
+                              "recheck": recheck,
+                              "note": f"one fix round for: {', '.join(failing)}"})  # fmt: skip
+    if requirement:
+        why = _first_line(ins.get("verifyLog")) or str(ins.get("verify"))
+        note = f"final-verify still fails a requirement after {rounds} fix round(s): {why}"
+        return result(output={**out, "status": "park", "note": note})
+    if "architecture" in failing:  # a code check, so the builder's one fix turn is its only round
+        why = _first_line(ins.get("architectureLog")) or str(ins.get("architecture"))
+        note = f"after the builder's fix turn, {why}"
+        return result(output={**out, "status": "park", "note": note})
+    items: list[dict[str, Any]] = []
+    for n in failing:
+        found = [f for f in findings_of(ins.get(n + "Out")) or [] if blocks(f)]
+        if n != "architecture" and found:
+            items += [{"reason": f"{n}: {format_finding(f)}", "finding": f} for f in found]
+        else:
+            said = _first_line(ins.get(n + "Log")) or str(ins.get(n))
+            items.append({"reason": said if n == "architecture" else f"{n}: {said}"})
+    note = f"{len(items)} item(s) left open after the fix round"
+    return result(output={**out, "status": "done", "items": items, "note": note})
+
+
+def triage_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    out = doc.get("output") or {}
+    return {**status_eval(doc, ("clean", "fix", "done", "park"), "park"),
+            "items": list(out.get("items") or [])}  # fmt: skip
+
+
 # ---- refresh-from-tip (A1-4) ----
 
 
 def refresh_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
-    ms = milestone_of(doc)["id"]
     code, head = kit.shell.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], kit.cwd)
     if code == 0 and head.strip():  # a merge left in progress counts as a conflict (sous sync)
         return result(
             output={"status": "conflict", "mergeInProgress": True},
             log="a merge is already in progress (MERGE_HEAD): finish it, never abort it",
         )
-    up = kit.legacy.run("update", milestone=ms, cwd=kit.cwd)
-    if up.code != 0:
-        return result(output={"status": "conflict", "code": up.code}, log=up.tail(15))
-    tg = kit.legacy.run("target", "--resume", milestone=ms, cwd=kit.cwd)
-    status = "clean" if tg.code == 0 else "conflict"
-    return result(output={"status": status, "code": tg.code}, log=(up.text + tg.text)[-1500:])
+    ins = inputs(doc)
+    leg = dict(ins["change"])
+    ok, text = integrate.update(kit, dict(ins.get("shipping") or {}), leg["slug"], leg["planPath"])
+    if not ok:
+        return result(output={"status": "conflict", "conflicted": unmerged(kit)}, log=text[-1500:])
+    tg = kit.tasks(doc).target(resume=True)
+    status = "clean" if tg.ok else "conflict"
+    return result(output={"status": status, "code": int(not tg.ok)}, log=(text + tg.text)[-1500:])
 
 
 def refresh_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
@@ -132,7 +256,7 @@ def sync_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     builder (`conflict`)."""
     ins = inputs(doc)
     base = (ins.get("shipping") or {}).get("base") or "main"
-    plan = str((ins.get("legacy") or {}).get("planPath") or "")
+    plan = str((ins.get("change") or {}).get("planPath") or "")
     code, _ = kit.shell.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], kit.cwd)
     if code == 0:  # a crash or a builder left the merge open: never merge on top of it
         return result(
@@ -146,15 +270,15 @@ def sync_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     up, _ = kit.shell.run(["git", "merge-base", "--is-ancestor", ref, "HEAD"], kit.cwd)
     if up == 0:
         return result(output={"status": "current"}, log=f"the candidate already contains {base}")
-    before = (kit.legacy.code_sha("HEAD", kit.cwd), kit.legacy.holdout_digest())
+    before = (kit.change.code_sha("HEAD", kit.cwd), kit.change.holdout_digest())
     pre = kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)[1].strip()
     own = f"{Path(plan).parent.as_posix()}/" if Path(plan).parent.parts[:1] == ("changes",) else ""
 
     def merged(log: str) -> dict[str, Any]:
-        after = (kit.legacy.code_sha("HEAD", kit.cwd), kit.legacy.holdout_digest())
+        after = (kit.change.code_sha("HEAD", kit.cwd), kit.change.holdout_digest())
         # code_sha leaves out specs/, .factory/ and every change folder, yet a spec can be a
         # runtime contract and factory.yaml holds the checks: only this run's own folder is safe
-        mine = bool(own and pre) and only_evidence(kit, pre, own, plan)
+        mine = bool(own and pre) and only_evidence(kit.shell, kit.cwd, pre, own, plan)
         if before[0] and after == before and mine:  # no holdouts is a None digest on both sides
             return result(output={"status": "same-code"}, log=f"{log}; only {own} came in")
         return result(output={"status": "merged"}, log=log)
@@ -183,23 +307,37 @@ def sync_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     )
 
 
-def only_evidence(kit: Kit, pre: str, own: str, plan: str) -> bool:
-    """Every path a merge brought in (`pre`..HEAD, both sides of a rename, NUL-delimited so no
-    name is split) lies in the run's own folder `own` and is no requirement input: not its
-    delta.md, and plan.md only with the same json block. A failed diff, or a plan block that
-    cannot be read or parsed on either side, proves nothing: False."""
-    rc, out = kit.shell.run(["git", "diff", "--name-status", "-z", pre, "HEAD"], kit.cwd)
+def changed_paths(shell: Shell, cwd: Path, old: str, new: str) -> list[str] | None:
+    """Every path `old`..`new` changed (both sides of a rename, NUL-delimited so no name is
+    split), or None when the diff failed: a failed diff proves nothing."""
+    rc, out = shell.run(["git", "diff", "--name-status", "-z", old, new], cwd)
     if rc != 0:
-        return False
+        return None
     fields, paths = out.split("\0"), list[str]()
     while fields and fields[0]:  # `<status>\0<path>\0`, a rename or copy `R<n>\0<old>\0<new>\0`
         n = 2 if fields[0][:1] in "RC" else 1
         paths, fields = paths + fields[1 : 1 + n], fields[1 + n :]
-    if any(not p.startswith(own) or p == f"{own}delta.md" for p in paths):
+    return paths
+
+
+def only_inside(paths: list[str], *folders: str) -> bool:
+    """The one path rule behind `same-code` and the premise check's `baseMoved`: every path sits
+    inside one of the folders (prefixes ending in `/`)."""
+    return all(p.startswith(folders) for p in paths)
+
+
+def only_evidence(
+    shell: Shell, cwd: Path, pre: str, own: str, plan: str, post: str = "HEAD"
+) -> bool:
+    """Every path a merge brought in (`pre`..`post`) lies in the run's own folder `own` and is no
+    requirement input: not its delta.md, and plan.md only with the same json block. A failed
+    diff, or a plan block that cannot be read or parsed on either side, proves nothing: False."""
+    paths = changed_paths(shell, cwd, pre, post)
+    if paths is None or not only_inside(paths, own) or f"{own}delta.md" in paths:
         return False
 
     def block(rev: str) -> Any:
-        rc, text = kit.shell.run(["git", "show", f"{rev}:{plan}"], kit.cwd)
+        rc, text = shell.run(["git", "show", f"{rev}:{plan}"], cwd)
         m = _BLOCK.search(text) if rc == 0 else None
         try:
             return json.loads(m.group(1)) if m else None
@@ -209,7 +347,7 @@ def only_evidence(kit: Kit, pre: str, own: str, plan: str) -> bool:
     if plan not in paths:
         return True
     old = block(pre)
-    return old is not None and old == block("HEAD")
+    return old is not None and old == block(post)
 
 
 def sync_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
@@ -259,20 +397,20 @@ def drop_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """Drop every task behind a failing requirement (1.x `drop` also takes the dependents), which
     records the requirement as dropped work an item names. The rest is verified again."""
     m = milestone_of(doc)
-    recs = kit.legacy.records()
+    recs = kit.change.records()
     victims = failing_tasks(recs, m)
     if not victims:
         return result(output={"status": "none", "dropped": []}, log="nothing left to drop")
     log: list[str] = []
     dropped: list[str] = []
     for t in victims:
-        if _accepted(kit.legacy.records(), m["id"], t):  # an earlier drop took it as a dependent
-            r = kit.legacy.run("drop", t, milestone=m["id"], cwd=kit.cwd)
+        if _accepted(kit.change.records(), m["id"], t):  # an earlier drop took it as a dependent
+            r = kit.tasks(doc).drop(t)
             log.append(r.tail(3))
-            if r.code != 0:
+            if not r.ok:
                 return result(output={"status": "none", "dropped": dropped}, log="\n".join(log))
             dropped.append(t)
-    left = [t for t in m.get("tasks", []) if _accepted(kit.legacy.records(), m["id"], t["id"])]
+    left = [t for t in m.get("tasks", []) if _accepted(kit.change.records(), m["id"], t["id"])]
     status = "dropped" if left else "none"
     items = [
         {"kind": "requirement", "req": r, "reason": f"{r} fails verification after the gap rounds"}

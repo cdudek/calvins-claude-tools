@@ -4,7 +4,7 @@
 # lines go to the builder and the reviewer, never to the verifier.
 inputs:
   milestone: { required: true }
-  legacy: { required: true }
+  change: { required: true }
   shipping: { required: true }
   commands: { required: false }
 outcomes: [holds, blocked]

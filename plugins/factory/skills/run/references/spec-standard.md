@@ -4,7 +4,7 @@ Spec-driven: intent first (`changes/<slug>/intent.md`, see `intent-template.md`)
 
 Spec-anchored: a living spec per feature in `specs/<YYYY-MM>/<YYYY-MM-DD>__<feature>.md` (for example `specs/2026-12/2026-12-20__guest-links.md`), plus one delta per change. The date is the day the spec was created, the folder its month; the file keeps its name when later deltas update it, so the path never changes and links never break. The spec is intent, constraints and acceptance only. No spec for a task you can state in one sentence.
 
-Everything about an app lives in that app's repository, versioned with its code: `specs/` (feature specs in month folders, ADRs in `specs/adr/`) and `changes/`. A change that spans several apps writes one delta per repo, each against that repo's own specs. Only the holdout scenarios live outside, so builders cannot fit them.
+Everything about an app lives in that app's repository, versioned with its code: `specs/` (feature specs in month folders, ADRs in `docs/adr/`) and `changes/`. A change that spans several apps writes one delta per repo, each against that repo's own specs. Only the holdout scenarios live outside, so builders cannot fit them.
 
 ## Living spec header
 ```markdown
@@ -74,22 +74,17 @@ Table, one row per design board: `board | screen | components | states`, the boa
 - **Tests that assert the old rule.** The same sweep lists every existing unit test and E2E spec that asserts behaviour the delta changes or removes. Each goes into the owning task's `allowTestEdits` with a check that runs it, or the change is re-scoped. The verifier fails an edit that drops the negative case.
 
 ## Architecture decisions (ADRs)
-- **When:** the delta or plan makes a choice that is expensive to reverse: a new dependency or service, a data model or migration strategy, a boundary between modules or apps, a protocol, an auth or security model. Not for choices a revert undoes.
-- **Where:** `specs/adr/NNNN-<words>.md`, next to the specs it explains. The number is the order; it is never reused or renumbered, and the date sits in the file.
-- **Shape:** title; `Status: proposed | accepted | superseded by NNNN`; date; Context (the forces, two to five lines); Decision (one paragraph); Consequences (what it commits us to, what gets harder); `Supersedes: NNNN` when it replaces one.
-- **Immutable once accepted:** a change of mind is a new ADR that supersedes the old one. The old file stays, and only its status line changes to `superseded by NNNN`. Never delete or rewrite an accepted ADR.
-- **Approval:** a new ADR is `proposed` with the plan and becomes `accepted` at the single approval. The plan and the delta cite ADRs as `adr-<n>` (`adr-7` is `0007-<words>.md`), after an explainer: "links expire on their own (adr-7)".
-- **Builders never write ADRs:** a builder who needs a new decision stops and reports it.
+One policy, in `architecture.md`: `docs/adr/NNNN-<slug>.md`, written by the planner before approval. The plan and the delta cite them as `adr-<n>` (`adr-7` is `0007-<slug>.md`), after an explainer: "links expire on their own (adr-7)". Builders never write ADRs: a builder who needs a new decision stops and reports it.
 
 ## Ids and explainers
 Things with content get `word-<n>`; positions in the plan get a capital letter and a number.
-- `req-<n>`: requirement, unique across the repo. `adr-<n>`: architecture decision (file `specs/adr/NNNN-<words>.md`).
+- `req-<n>`: requirement, unique across the repo. `adr-<n>`: architecture decision (file `docs/adr/NNNN-<slug>.md`).
 - `outcome-<n>` and `constraint-<n>`: the intent's outcomes and constraints, written `- outcome-1: ...` in `intent.md` and cited as `[outcome-1]`.
 - `scenario-<n>`: holdout scenario. `journey-<n>`: journey. `board-<n>`: design board. `deferred-<n>`: deferral. `finding-<n>`: review or verifier finding.
 - `M<n>` (milestone) and `T<n>` (task) are positions and keep their form.
-- **Explainer first.** A person never meets a bare id: say in two to eight words what it does (`check-plan.py` enforces the two; the eight is guidance), then the id in parentheses, as in "guests see only their own comments in mail (req-159)". The plan check enforces this in the plan prose and in `intent.md`.
+- **Explainer first.** A person never meets a bare id: say in two to eight words what it does (the plan check enforces the two; the eight is guidance), then the id in parentheses, as in "guests see only their own comments in mail (req-159)". The plan check enforces this in the plan prose and in `intent.md`.
 - **Bare ids are fine only** in the `json factory` block, in fenced code, as the leading id of a delta requirement line or a defining list item (`- outcome-1: ...`), in headings, and in citation brackets like `[outcome-1]`.
-- A change approved under the old forms (`I1`, `C1`, `<spec-id>/R<n>`) is rewritten by hand to the new ids before its next approval; `check-plan.py` names each old id it finds.
+- A change approved under the old forms (`I1`, `C1`, `<spec-id>/R<n>`) is rewritten by hand to the new ids before its next approval; the plan check names each old id it finds.
 
 ## Bug spec
 A failing example plus the expected result. Nothing else. The test that encodes it must fail on the base and pass on the fix. It is still four files: a one-line intent, a delta of one to three requirements, one scenario and a plan with `kind: bug` (`plan-small-template.md`).

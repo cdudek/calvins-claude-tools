@@ -1,9 +1,12 @@
-# The receipt needs suites, integrity and (when required) security on this SHA (A1-1).
+# The receipt needs suites, integrity and, at the release when a released milestone is risky, security on this SHA (A1-1).
 inputs:
   milestone: { required: true }
-  legacy: { required: true }
+  change: { required: true }
+  milestones: { required: false }  # the release: every milestone it ships (security is required when one is risky)
   suites: { required: false }
   security: { required: false }
+  ci: { required: false }  # docsOnly: the suites did not run
+  securityOutcome: { required: false }  # `skipped`: the batch rule skipped the re-review
 outcomes: [passed, failed, pending]
 mandatory: true
 run: { script: run.py }

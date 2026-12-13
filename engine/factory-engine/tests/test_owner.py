@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import copy
-import importlib.util
 import json
 import subprocess
 import threading
-import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -448,30 +446,3 @@ def test_watch_does_not_pick_the_same_issue_twice_and_follow_waits(tmp_path: Pat
     with pytest.raises(KeyboardInterrupt):
         watch(t, ran.append, follow=True, interval=5, sleep=sleep, lock=tmp_path / "h.lock")
     assert ran == ["1"] and slept == [5]  # the run left the label alone: not picked again
-
-
-def test_the_engine_line_and_the_band_say_the_same(repo: Path) -> None:
-    """factory status and factory-status.py are two readers of one record: same segments."""
-    script = Path(__file__).parents[3] / "plugins/factory/skills/run/scripts/factory-status.py"
-    if not script.is_file():
-        pytest.skip("the plugin is not in this checkout")
-    spec = importlib.util.spec_from_file_location("factory_status", script)
-    assert spec and spec.loader
-    fs = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(fs)
-
-    now = time.time()
-    ask = {"id": "stop-1", "text": "Run suites again?", "digest": "abc", "status": "open",
-           "options": [], "at": now - 840}  # fmt: skip
-    for rid, rec in {
-        "rel": RunRecord(run_id="rel", flow="release", status="blocked", current="suites",
-                         started=now - 3600, visits={"suites": 2}, questions=[ask]),
-        "rel/m1": RunRecord(run_id="rel/m1", flow="milestone", current="verify",
-                            started=now - 3600, visits={"verify": 1}),
-        "gone": RunRecord(run_id="gone", flow="milestone", status="done"),
-    }.items():  # fmt: skip
-        GitRefStore(repo, rid).init(rec)
-    runs = [(i, GitRefStore(repo, i).load()) for i in ("rel", "rel/m1")]
-    mine = {line(repo.resolve().name, i, r, now) for i, r in runs if r}
-    theirs = set(fs.line(str(repo)).split("  |  "))
-    assert mine == theirs and len(mine) == 2

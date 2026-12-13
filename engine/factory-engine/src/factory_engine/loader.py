@@ -3,17 +3,26 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from factory_engine.schema import Flow, FlowStep, InputSpec, RunSpec, SchemaError, StepDef
+from factory_engine.schema import (
+    SKIPPED,
+    Flow,
+    FlowStep,
+    InputSpec,
+    RunSpec,
+    SchemaError,
+    StepDef,
+)
 
 SHIPPED = Path(__file__).parent
 _STEP_KEYS = {
     "id", "uses", "agent", "with", "next", "maxVisits", "onExhausted", "skipUnless",
-    "maxIterations", "budget", "countVisits",
+    "maxIterations", "budget", "countVisits", "parallel",
 }  # fmt: skip
 _FLOW_KEYS = {"version", "entry", "steps", "extends", "remove"}
 _DEF_KEYS = {
@@ -72,6 +81,8 @@ def _step(node: Any) -> FlowStep:
     unknown = set(raw) - _STEP_KEYS
     if unknown:
         raise SchemaError(f"unknown key(s) {sorted(unknown)}", sid)
+    if (members := raw.get("parallel")) is not None:
+        return _group(sid, raw, members)
     uses = raw.get("uses")
     if not isinstance(uses, str):
         raise SchemaError("`uses` must name a step definition", sid)
@@ -99,6 +110,17 @@ def _step(node: Any) -> FlowStep:
         budget=_opt_str(raw, "budget", sid),
         count_visits=None if count == "all" else count,
     )
+
+
+def _group(sid: str, raw: dict[str, Any], members: Any) -> FlowStep:
+    if not isinstance(members, list) or not members or not all(isinstance(m, str) for m in members):
+        raise SchemaError("`parallel` must be a list of step ids", sid)
+    if extra := set(raw) - {"id", "parallel", "next"}:
+        raise SchemaError(f"a `parallel` step takes only `next`; found {sorted(extra)}", sid)
+    nxt = _check_keys(raw.get("next", {}), "`next`", sid)
+    if set(nxt) != {"done"} or not isinstance(nxt["done"], str):
+        raise SchemaError("a `parallel` step has exactly one route, `done: <target>`", sid)
+    return FlowStep(id=sid, parallel=list(members), next=dict(nxt))
 
 
 def parse_flow(data: dict[str, Any], source: str = "<flow>") -> Flow:
@@ -231,3 +253,24 @@ def load_merged(path: Path) -> tuple[Flow, Flow | None]:
         raise SchemaError(f"`extends` names no flow: {flow.extends}")
     base, _ = load_merged(base_path)
     return merge_flows(base, flow), base
+
+
+# A plan key nothing sets: the predicate is false, so the executor ends the step `skipped`.
+STATION_OFF = "plan.stationOff"
+
+
+def apply_off(flow: Flow, defs: dict[str, StepDef], off: frozenset[str] | set[str]) -> Flow:
+    """Switch stations off: each named step that is in the flow ends `skipped` with no agent, and
+    the run goes on along its skip route. Refuses a mandatory station and one with no skip route
+    (no `next.skipped`, and none for its proceed outcome). Ids that are not in this flow are
+    ignored here; GO checks that each is a station of some flow."""
+    steps = flow.by_id()
+    for sid in sorted(set(off) & steps.keys()):
+        step, sd = steps[sid], defs.get(steps[sid].uses)
+        if sd is not None and sd.mandatory:
+            raise SchemaError(f"station `{sid}` is mandatory and cannot be switched off", sid)
+        if not (step.next.get(SKIPPED) or step.next.get((sd and sd.proceed_outcome) or "")):
+            raise SchemaError(f"station `{sid}` has no skip route and cannot be switched off", sid)
+    return replace(
+        flow, steps=[replace(s, skip_unless=STATION_OFF) if s.id in off else s for s in flow.steps]
+    )

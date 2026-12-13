@@ -67,12 +67,12 @@ SERIAL_DENY = out(
     "serial flag (--runInBand, -j1, --maxWorkers=1, --fileParallelism=false)",
     "FIX run the plan's test command exactly as written in the plan",
 )
-# the flags check-plan.py bans in the plan's `tests`
+# the flags the plan check bans in the plan's `tests`
 SERIAL = re.compile(
     r"(?<![\w-])(?:--no-file-parallelism|--fileParallelism(?:=|\s+)false|--runInBand"
     r"|--(?:maxWorkers|workers)(?:=|\s+)1|-p\s*1|-j\s*1)(?![\w-])"
 )
-# check-plan.py's PROD_PATTERNS
+# the plan check's production patterns
 PROD_PATTERNS = [
     r"--prod(?:uction)?\b", r"\bgcloud\s+run\s+deploy\b", r"\bterraform\s+apply\b",
     r"\bkubectl\s+apply\b", r"\bprisma\s+migrate\s+deploy\b", r"\bsupabase\s+db\s+push\b",

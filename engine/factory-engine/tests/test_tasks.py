@@ -1,0 +1,352 @@
+"""The task lifecycle on real temporary repos: target, runnable, start, finish, attempt, drop."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from factory_engine import ledger
+from factory_engine.tasks import Tasks, grant_files, next_round
+
+SLUG = "2026-12-12-x"
+M1: dict[str, Any] = {
+    "id": "M1",
+    "covers": ["req-1"],
+    "mayTouch": ["src/api/*"],
+    "tasks": [
+        {"id": "T1", "covers": ["req-1"], "files": ["src/a.ts"]},
+        {"id": "T2", "files": ["src/b.ts"], "needs": []},
+        {"id": "T3", "files": ["src/c.ts"], "needs": ["T1"]},
+    ],
+}
+PLAN: dict[str, Any] = {
+    "change": {"slug": SLUG, "approved": "", "planPath": f"changes/{SLUG}/plan.md"},
+    "shipping": {"base": "main"},
+    "milestones": [M1],
+}
+
+
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(cwd), *args],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()  # fmt: skip
+
+
+class World:
+    def __init__(self, tmp: Path, **plan: Any) -> None:
+        origin = tmp / "origin.git"
+        git(tmp, "init", "-q", "--bare", "-b", "main", str(origin))
+        self.main = tmp / "main"
+        git(tmp, "clone", "-q", str(origin), str(self.main))
+        git(self.main, "checkout", "-q", "-b", "main")
+        base = {
+            "src/a.ts": "a\n", "src/b.ts": "b\n", "src/a.test.ts": "it('a', () => {})\n",
+            "src/alpha.ts": "x\n", "src/alpha.test.ts": "it('alpha', () => {})\n",
+        }  # fmt: skip
+        for name, text in base.items():
+            (self.main / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.main / name).write_text(text)
+        git(self.main, "add", ".")
+        git(self.main, "commit", "-qm", "base")
+        git(self.main, "push", "-q", "origin", "main")
+        self.plan = {
+            **PLAN,
+            **plan,
+            "change": {**PLAN["change"], "approved": git(self.main, "rev-parse", "HEAD")},
+        }
+        self.ms = self.main / ".worktrees" / f"{SLUG}-M1"
+        git(self.main, "worktree", "add", "-q", "-b", f"milestone/{SLUG}-M1", str(self.ms), "main")
+        self.t = Tasks(self.ms, self.plan, "M1")
+
+    def build(self, task: str, files: dict[str, str]) -> Path:
+        started = self.t.start(task)
+        assert started.ok and started.path, started.text
+        for name, text in files.items():
+            (started.path / name).parent.mkdir(parents=True, exist_ok=True)
+            (started.path / name).write_text(text)
+        git(started.path, "add", "-A")
+        git(started.path, "commit", "-qm", f"{task} work")
+        return started.path
+
+
+@pytest.fixture
+def w(tmp_path: Path) -> World:
+    world = World(tmp_path)
+    assert world.t.target().ok
+    return world
+
+
+def accepted(w: World) -> list[str]:
+    return [r["T"] for r in ledger.read(w.main, SLUG) if r["t"] == "accepted"]
+
+
+def test_target_records_the_tip_and_runs_setup_once(tmp_path: Path) -> None:
+    world = World(tmp_path, setup="echo ran >> .setup-log")
+    out = world.t.target()
+    assert out.ok and out.text == git(world.main, "rev-parse", "origin/main")
+    world.t.target()
+    assert (world.ms / ".setup-log").read_text() == "ran\n"  # the manifests did not change
+    assert world.t.state()["target"] == out.text
+
+
+def test_target_without_the_tip_says_so(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    git(world.main, "remote", "remove", "origin")
+    assert "cannot resolve refs/remotes/origin/main" in world.t.target().text
+
+
+def test_start_cuts_a_task_branch_at_the_milestone_head_and_names_each_requirement(
+    w: World,
+) -> None:
+    out = w.t.start("T1")
+    assert out.ok and out.kind == "started" and out.path == w.main / ".worktrees" / f"{SLUG}-M1-T1"
+    assert git(out.path, "rev-parse", "HEAD") == git(w.ms, "rev-parse", "HEAD")
+    assert out.reqs == ["req-1 needs a test"]
+    again = w.t.start("T1")  # a second visit reuses the checkout
+    assert again.ok and again.path == out.path
+
+
+def test_a_requirement_a_check_proves_needs_no_test(w: World) -> None:
+    (w.ms / ".factory").mkdir(exist_ok=True)
+    (w.ms / ".factory" / "factory.yaml").write_text(
+        "checks:\n  - command: ci --cheap\n    proves: [req-1]\n"
+    )
+    out = w.t.start("T1")
+    assert out.reqs == ["req-1 proved by the check `ci --cheap`: write no test for it"]
+
+
+def test_start_reattaches_a_surviving_task_branch_with_its_commits(w: World) -> None:
+    path = w.build("T1", {"src/a.ts": "a2\n"})
+    sha = git(path, "rev-parse", "HEAD")
+    git(w.main, "worktree", "remove", "--force", str(path))
+    out = w.t.start("T1")
+    assert out.ok and git(out.path or path, "rev-parse", "HEAD") == sha
+
+
+def test_start_fails_for_a_task_the_plan_does_not_have(w: World) -> None:
+    assert "not a task of M1" in w.t.start("T9").text
+
+
+def test_a_failed_setup_is_charged_and_refused(tmp_path: Path) -> None:
+    world = World(tmp_path, setup="false")
+    out = world.t.start("T1")
+    assert not out.ok and "setup `false` failed" in out.text and out.n == 1
+
+
+def test_finish_merges_the_task_and_records_it_accepted(w: World) -> None:
+    path = w.build("T1", {"src/a.ts": "a2\n", "src/a.spec.ts": "it('x', () => {})\n"})
+    out = w.t.finish("T1")
+    assert out.ok and out.kind == "accepted", out.text
+    assert "factory-merge: " + f"{SLUG}-M1-T1" in git(w.ms, "log", "--first-parent", "--format=%s")
+    assert (w.ms / "src/a.ts").read_text() == "a2\n" and not path.exists()
+    rec = next(r for r in ledger.read(w.main, SLUG) if r["t"] == "accepted")
+    assert rec["M"] == "M1" and rec["T"] == "T1" and rec["codeSha"] == ledger.code_sha(w.ms, "HEAD")
+    st = w.t.state()
+    assert st["tasks"]["T1"]["merged"] == git(w.ms, "rev-parse", "HEAD") and st["checked"]
+
+
+def test_a_task_that_committed_nothing_is_recorded_as_no_change(w: World) -> None:
+    w.t.start("T2")
+    out = w.t.finish("T2")
+    assert out.ok and out.kind == "nochange" and "no changes" in out.text
+    assert [r["t"] for r in ledger.read(w.main, SLUG)] == ["nochange"]
+
+
+def test_a_task_that_touches_a_sibling_is_refused_with_text_and_charged(w: World) -> None:
+    w.build("T1", {"src/a.ts": "a2\n", "src/b.ts": "b2\n"})
+    out = w.t.finish("T1")  # defect 33: the builder is told why
+    assert not out.ok and out.kind == "refused" and "outside task T1: src/b.ts" in out.text
+    assert "retry 1 of 3" in out.text
+    assert accepted(w) == [] and (w.ms / "src/b.ts").read_text() == "b\n"
+    att = [r for r in ledger.read(w.main, SLUG) if r["t"] == "attempt"]
+    assert att[0]["kind"] == "builder" and att[0]["T"] == "T1" and att[0]["n"] == 1
+
+
+def test_an_existing_test_edit_is_refused(w: World) -> None:
+    w.build("T1", {"src/a.ts": "a2\n", "src/a.test.ts": "// weaker\n"})
+    out = w.t.finish("T1")
+    assert out.kind == "refused" and "existing test changed or deleted: src/a.test.ts" in out.text
+
+
+def test_a_protected_path_is_the_owners_and_not_charged(w: World) -> None:
+    w.build("T1", {"src/a.ts": "a2\n", ".github/workflows/ci.yml": "x\n"})
+    out = w.t.finish("T1")
+    assert not out.ok and out.kind == "owner" and "protected path changed" in out.text
+    assert [r for r in ledger.read(w.main, SLUG) if r["t"] == "attempt"] == []
+
+
+def test_a_failing_hand_back_command_refuses_with_its_output(tmp_path: Path) -> None:
+    world = World(tmp_path, tests={"related": "echo boom {files}; exit 1"})
+    world.t.target()
+    world.build("T1", {"src/a.ts": "a2\n"})
+    out = world.t.finish("T1")
+    assert out.kind == "refused" and "tests fail: echo boom src/a.ts; exit 1" in out.text
+    assert "boom src/a.ts" in out.text
+
+
+def test_hand_back_runs_the_nearby_unit_tests_of_a_changed_source(tmp_path: Path) -> None:
+    ms = {**M1, "tasks": [{"id": "T1", "files": ["src/alpha.ts"]}]}
+    world = World(tmp_path, tests={"unit": "echo ran {tests} >> ../ran.log"}, milestones=[ms])
+    world.t.target()
+    world.build("T1", {"src/alpha.ts": "a2\n"})
+    assert world.t.finish("T1").ok
+    assert (world.main / ".worktrees" / "ran.log").read_text() == "ran src/alpha.test.ts\n"
+
+
+def test_an_environment_failure_is_not_charged(tmp_path: Path) -> None:
+    world = World(tmp_path, tests={"related": "echo 'Cannot find module x'; exit 1"})
+    world.t.target()
+    world.build("T1", {"src/a.ts": "a2\n"})
+    out = world.t.finish("T1")
+    assert out.kind == "refused" and "environment lacks" in out.text
+    assert [r for r in ledger.read(world.main, SLUG) if r["t"] == "attempt"] == []
+
+
+def test_finish_before_target_asks_for_it(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    world.build("T1", {"src/a.ts": "a2\n"})
+    assert "run target first" in world.t.finish("T1").text
+
+
+def test_attempt_counts_one_failure_per_kind_and_is_spent_past_the_retries(w: World) -> None:
+    first = w.t.attempt("builder", "x")
+    assert first.ok and first.n == 1 and "retries allowed: 3" in first.text
+    w.t.attempt("builder")
+    w.t.attempt("builder")
+    fourth = w.t.attempt("builder")
+    assert not fourth.ok and fourth.spent and fourth.n == 4
+    assert w.t.attempt("ux").n == 1  # another kind counts on its own
+    assert not w.t.attempt("nonsense").ok
+
+
+def test_runnable_leaves_out_settled_tasks_unmet_needs_and_held_ones(w: World) -> None:
+    assert w.t.runnable() == ["T1", "T2"]  # T3 needs T1, a task of the same plan, not merged yet
+    w.build("T1", {"src/a.ts": "a2\n"})
+    assert w.t.finish("T1").ok
+    assert w.t.runnable() == ["T2"]  # T1 settled; T3 waits for the milestone's merge
+    ledger.add(w.main, SLUG, {"t": "merged", "M": "M1"})
+    assert w.t.runnable() == ["T2", "T3"]
+    ledger.add(
+        w.main, SLUG, {"t": "open", "id": "credential-1", "kind": "credential", "neededBy": ["T3"]}
+    )
+    assert w.t.runnable() == ["T2"]
+    ledger.add(w.main, SLUG, {"t": "resolve", "id": "credential-1"})
+    assert w.t.runnable() == ["T2", "T3"]
+
+
+def test_a_dropped_task_is_not_rebuilt(w: World) -> None:
+    w.build("T1", {"src/a.ts": "a2\n"})
+    w.t.finish("T1")
+    assert w.t.drop("T1").ok
+    assert "T1" not in w.t.runnable()
+
+
+def test_drop_reverts_the_merge_and_every_accepted_dependent(tmp_path: Path) -> None:
+    ms = {**M1, "tasks": [M1["tasks"][0], {"id": "T3", "files": ["src/c.ts"], "needs": ["T1"]}]}
+    world = World(tmp_path, milestones=[ms])
+    world.t.target()
+    world.build("T1", {"src/a.ts": "a2\n"})
+    world.t.finish("T1")
+    ledger.add(world.main, SLUG, {"t": "merged", "M": "M1"})
+    world.build("T3", {"src/c.ts": "c\n"})
+    world.t.finish("T3")
+    out = world.t.drop("T1")
+    assert out.ok and "T1, T3 reverted" in out.text
+    assert (world.ms / "src/a.ts").read_text() == "a\n" and not (world.ms / "src/c.ts").exists()
+    recs = ledger.read(world.main, SLUG)
+    assert [(r["T"]) for r in recs if r["t"] == "dropped"] == ["T3", "T1"]
+    assert not world.t.drop("T2").ok  # never accepted
+
+
+# ---- repair rounds and their grants ----
+
+
+def test_the_next_round_follows_the_highest_round_the_ledger_knows() -> None:
+    assert next_round([], "M1") == 1  # defect 37: whatever verify charged
+    recs = [{"t": "grant", "M": "M1", "T": "M1-gap1"}, {"t": "accepted", "M": "M1", "T": "M1-gap3"}]
+    assert next_round(recs, "M1") == 4 and next_round(recs, "M2") == 1
+    assert next_round([{"t": "nochange", "M": "M1", "T": "M1-gap"}], "M1") == 2  # `-gap` is round 1
+
+
+def test_a_round_numbered_past_five_is_a_task_like_any_other(w: World) -> None:
+    for n in range(1, 7):  # defect 59: the engine's flow budgets the rounds, not the id
+        assert w.t.start(f"M1-gap{n}").ok
+
+
+def test_grants_are_read_by_kind_and_by_round() -> None:
+    recs = [
+        {"t": "grant", "kind": "gap", "M": "M1", "T": "M1-gap1", "files": ["a", "b"]},
+        {"t": "grant", "kind": "gap", "M": "M1", "T": "M1-gap2", "files": ["c"]},
+        {"t": "grant", "kind": "arch", "M": "M1", "files": ["ARCHITECTURE.md"]},
+        {"t": "widen", "M": "M1", "files": ["lib/x.ts"]},
+        {"t": "grant", "kind": "gap", "M": "M2", "T": "M2-gap1", "files": ["z"]},
+    ]
+    assert grant_files(recs, "M1", "gap", "M1-gap1") == ["a", "b"]
+    assert grant_files(recs, "M1", "arch") == ["ARCHITECTURE.md"]
+    assert grant_files(recs, "M1", "widen") == ["lib/x.ts"]
+
+
+def test_a_repair_round_touches_the_files_its_grant_names_and_nothing_else(w: World) -> None:
+    w.t.grant(
+        "gap", ["src/a.ts", "src/routes.ts"], "security: set the header at src/routes.ts", "M1-gap1"
+    )
+    w.build("M1-gap1", {"src/routes.ts": "headers\n", "src/a.ts": "a2\n"})
+    out = w.t.finish("M1-gap1")
+    assert out.ok and out.kind == "accepted", out.text  # a file no task owns, granted by name
+    rec = [r for r in ledger.read(w.main, SLUG) if r["t"] == "grant"]
+    assert rec[0]["T"] == "M1-gap1" and rec[0]["round"] == 1 and rec[0]["kind"] == "gap"
+    w.t.grant("gap", ["src/a.ts"], "round 2", "M1-gap2")
+    w.build("M1-gap2", {"src/b.ts": "b2\n"})
+    refused = w.t.finish("M1-gap2")
+    assert refused.kind == "refused" and "outside task M1-gap2: src/b.ts" in refused.text
+
+
+def test_a_repair_round_may_touch_the_approved_may_touch_without_a_grant(w: World) -> None:
+    w.t.grant("gap", ["src/a.ts"], "x", "M1-gap1")
+    w.build("M1-gap1", {"src/api/x.ts": "x\n"})
+    assert w.t.finish("M1-gap1").ok  # `src/api/*` is the milestone's approved mayTouch
+
+
+def test_the_milestones_scope_takes_in_every_rounds_grant(w: World) -> None:
+    from factory_engine.integrity import check
+    from factory_engine.tasks import milestone_scope
+
+    w.t.grant("gap", ["src/routes.ts"], "security", "M1-gap1")
+    w.t.grant("arch", ["ARCHITECTURE.md"], "docs")
+    w.build("M1-gap1", {"src/routes.ts": "h\n", "elsewhere/new.test.ts": "it('x', () => {})\n"})
+    assert w.t.finish("M1-gap1").ok
+    git(
+        w.ms,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "x",
+    )
+    (w.ms / "ARCHITECTURE.md").write_text("# map\n")
+    git(w.ms, "add", "-A")
+    git(w.ms, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "docs")
+    target = w.t.state()["target"]
+    scope = milestone_scope(w.plan, M1, ledger.read(w.main, SLUG), target)
+    assert check(w.ms, target, scope).ok  # the gate sees the same files the round was granted
+    bare = milestone_scope(w.plan, M1, [], target)
+    # src/routes.ts is a new file beside an owned one: no grant needed; the others still need theirs
+    assert "outside milestone M1: elsewhere/new.test.ts" in "\n".join(
+        v.why for v in check(w.ms, target, bare).violations
+    )
+
+
+def test_the_milestones_scope_carries_the_slug_and_the_architecture_grant(w: World) -> None:
+    from factory_engine.tasks import milestone_scope
+
+    w.t.grant("arch", ["ARCHITECTURE.md"], "docs")
+    scope = milestone_scope(w.plan, M1, ledger.read(w.main, SLUG), None, None, SLUG)
+    assert scope.change == SLUG and scope.arch == ["ARCHITECTURE.md"]
