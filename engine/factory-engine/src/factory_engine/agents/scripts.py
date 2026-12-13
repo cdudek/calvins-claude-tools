@@ -68,6 +68,11 @@ class CommandPort:
     def __init__(self, ctx: RunContext, kind: str) -> None:
         self.ctx, self.kind = ctx, kind
 
+    def holdouts_env(self) -> dict[str, str]:
+        """A code step digests the folder a verifier is given, not the default store. Code only:
+        no agent child ever gets this path."""
+        return {"FACTORY_HOLDOUTS": str(self.ctx.holdouts)} if self.ctx.holdouts else {}
+
     def run(self, call: StepCall) -> Result:
         argv = argv_for(self.ctx, call, self.kind)
         if isinstance(argv, str):
@@ -81,7 +86,8 @@ class CommandPort:
         with scrubbed(self.ctx.base_env, self.ctx.cwd) as env:
             res = run_child(
                 argv, stdin=json.dumps(doc), cwd=self.ctx.cwd,
-                env=self.ctx.child_env(env, call), log_path=self.ctx.log_path(call),
+                env=self.ctx.child_env(env, call) | self.holdouts_env(),
+                log_path=self.ctx.log_path(call),
                 idle=role.idle_timeout, deadline=role.deadline,
             )  # fmt: skip
         if res.timeout or res.error or res.code is None:

@@ -8,6 +8,7 @@ and requirement hash reads are native: the `ledger` and `holdouts` modules.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from collections.abc import Mapping
@@ -58,7 +59,10 @@ class Change:
         return ledger.code_sha(cwd or self.repo, rev)
 
     def holdout_digest(self) -> str | None:
-        return holdouts.digest(holdouts.store_dir(self.repo, self.slug))
+        mounted = os.environ.get("FACTORY_HOLDOUTS")  # the folder a verifier is given
+        return holdouts.digest(
+            Path(mounted) if mounted else holdouts.store_dir(self.repo, self.slug)
+        )
 
     def req_hash(self, req: str, covering: list[str]) -> str:
         """What a requirement means: its delta line and the milestones that cover it, so a

@@ -654,8 +654,9 @@ class Tasks:
     def scope(self, task: str, st: dict[str, Any], changed: list[str]) -> integrity.Scope:
         recs = self.records()
         plan_task = self.task_plan(task)
+        mine = self.m.get("tasks", []) if task == SESSION else [plan_task or {}]
         repair = bool(ROUND.fullmatch(task))
-        allow = list((plan_task or {}).get("allowTestEdits") or [])
+        allow = [e for t in mine for e in t.get("allowTestEdits") or []]
         for t in (self.plan.get("tests") or {}).get("triggers", []):  # approved with the plan
             if t.get("edits") and any(
                 glob_re(g).fullmatch(f) for g in t.get("paths", []) for f in changed
@@ -664,7 +665,7 @@ class Tasks:
         files = (
             grant_files(recs, self.ms, "gap", task)
             if repair
-            else list((plan_task or {}).get("files") or [])
+            else [f for t in mine for f in t.get("files") or []]
         )
         return integrity.Scope(
             files=files,
@@ -672,10 +673,10 @@ class Tasks:
                 f
                 for m in [self.m, *(x for x in self.milestones if x.get("id") != self.ms)]
                 for t in m.get("tasks") or []
-                if not (m is self.m and t.get("id") == task)
+                if not (m is self.m and (task == SESSION or t.get("id") == task))
                 for f in t.get("files") or []
             ],  # fmt: skip
-            label=f"task {task}",
+            label=f"milestone {self.ms}" if task == SESSION else f"task {task}",
             repair=repair,
             grants=[*grant_files(recs, self.ms, "arch"), *grant_files(recs, self.ms, "widen")]
             if repair
@@ -684,7 +685,8 @@ class Tasks:
             allow_test_edits=allow,
             test_changes=[
                 e
-                for e in (plan_task or {}).get("testChanges") or []
+                for t in mine
+                for e in t.get("testChanges") or []
                 if isinstance(e, dict) and e.get("file") in allow
             ],  # fmt: skip
             protected=[g for g in self.plan.get("protected") or [] if isinstance(g, str)],
@@ -818,11 +820,11 @@ class Tasks:
         return None
 
     def merge(
-        self, task: str, wt: Path, st: dict[str, Any], built: str | None = None, keep: bool = False
+        self, task: str, wt: Path, st: dict[str, Any], settles: list[str] | None = None
     ) -> Out:
-        """Merge `built` (default: the worktree head) as the task's own `factory-merge`; `keep`
-        leaves the worktree for the session's next task."""
-        built = built or _out(wt, "rev-parse", "HEAD") or ""
+        """Merge the worktree head as `task`'s own `factory-merge`. `settles` (the session's
+        tasks) are all accepted by that one merge."""
+        built = _out(wt, "rev-parse", "HEAD") or ""
         with self.lock:
             m = _git(
                 self.repo, "-c", "user.name=factory", "-c", "user.email=factory@localhost",
@@ -846,21 +848,22 @@ class Tasks:
             st = self.state()
             if built not in st["checked"]:
                 st["checked"].append(built)
-            st["tasks"][task] = {"builder": built, "merged": merged}
+            for t in settles or [task]:
+                st["tasks"][t] = {"builder": built, "merged": merged}
             self.save(st)
-        self.add(
-            {
-                "t": "accepted",
-                "M": self.ms,
-                "T": task,
-                "codeSha": ledger.code_sha(self.repo, "HEAD"),
-                "builder": built,
-                "merged": merged,
-            }
-        )
+        for t in settles or [task]:
+            self.add(
+                {
+                    "t": "accepted",
+                    "M": self.ms,
+                    "T": t,
+                    "codeSha": ledger.code_sha(self.repo, "HEAD"),
+                    "builder": built,
+                    "merged": merged,
+                }
+            )
         gone = (
-            not keep
-            and not self.tracked_dirty(wt, task)
+            not self.tracked_dirty(wt, task)
             and _git(self.repo, "worktree", "remove", "--force", "--", str(wt)).returncode == 0
         )
         return Out(
@@ -870,102 +873,49 @@ class Tasks:
             "accepted",
         )
 
-    # -- the light path: one builder session for every task
+    # -- the light path: one builder session builds the whole change and merges as one unit
     def session_tasks(self) -> list[str]:
-        """The tasks the session still owes, in plan order: not settled, no open item on them.
-        `needs` hold nothing back: the session builds them in order."""
+        """The tasks the session still owes, in plan order: not settled. A held task (an open item
+        or a missing credential) holds the whole session: the session is one unit, and a later
+        task may need the held one."""
         recs = self.records()
-        return [
+        todo = [
             t["id"]
             for t in self.m.get("tasks", [])
-            if outcome(recs, self.ms, t["id"]) not in SETTLED and not self.holding(recs, t["id"])
+            if outcome(recs, self.ms, t["id"]) not in SETTLED
         ]
-
-    def session_tips(self, wt: Path, base: str, order: list[str]) -> dict[str, str]:
-        """task -> the last commit of the pass that belongs to it. A commit belongs to the task
-        named by its `Factory-Task: <id>` trailer (any commit convention allows a trailer), else
-        by a subject that starts with the id, else to the task before it."""
-        log = _out(wt, "log", "--reverse", "--no-merges", "--format=%H%x1f%B%x1e", f"{base}..HEAD")
-        tips: dict[str, str] = {}
-        cur = order[0]
-        for row in (log or "").split("\x1e"):
-            sha, _, message = row.strip().partition("\x1f")
-            if not sha:
-                continue
-            trailer = re.search(r"^Factory-Task:\s*(\S+)\s*$", message, re.M)
-            word = re.match(r"[\w.\-]+", message)
-            named = trailer.group(1) if trailer else word.group(0) if word else ""
-            cur = named if named in order else cur
-            tips[cur] = sha
-        return tips
+        return [] if any(self.holding(recs, t) for t in todo) else todo
 
     def finish_session(self, order: list[str]) -> Out:
-        """Finish one builder pass over `order` in the session worktree: each task's commits are
-        checked for integrity against that task's own files (the checkout is moved to each task's
-        last commit in turn), the hand-back tests run once on the whole pass, and every task then
-        merges into the milestone branch as its own `factory-merge`, so `drop` still reverts one.
-        All or nothing: a refusal merges nothing and the builder continues in the same worktree."""
+        """Finish the one builder pass over `order` in the session worktree: integrity against the
+        union of the tasks' files, the hand-back tests, then the tested HEAD merges into the
+        milestone branch as ONE `factory-merge` that accepts every task. A refusal merges nothing
+        and the builder continues in the same worktree."""
         st, branch, wt = self.state(), self.branch, self.worktree(SESSION)
         if not self.target_ok(st.get("target")):
             return Out(False, "no valid target SHA recorded: run target first", "refused")
         if not branch or not wt.exists():
             return Out(False, f"no worktree {wt}: start the session first", "refused")
-        if dirty := self.tracked_dirty(wt, SESSION):
-            return self.refuse(order[0], f"uncommitted changes: {', '.join(dirty[:5])}")
+        left = set(self.left_by_setup(wt)) - set(st.get("setup", {}).get(SESSION, []))
+        if left:  # untracked included: a new file the builder never added is unfinished work
+            names = ", ".join(sorted(left)[:5])
+            return self.refuse(SESSION, f"uncommitted or untracked changes: {names}")
         base = _out(wt, "merge-base", "HEAD", branch) or ""
-        tips = self.session_tips(wt, base, order)
-        built = [t for t in order if t in tips]
-        shas = [tips[t] for t in built]
-        listed = (_out(wt, "rev-list", "--reverse", f"{base}..HEAD") or "").split()
-        at = [listed.index(sha) for sha in shas]
-        if at != sorted(at):
-            return self.refuse(
-                built[0],
-                "commits are out of plan order: one task at a time, in the listed order, each "
-                "with a `Factory-Task: <task id>` trailer naming its task",
-            )
-        out = self.session_integrity(wt, st, base, built, tips)
-        if out is not None:
-            if not out.ok and len(order) > len(built):  # a task with no commit: say why it may be
-                lost = ", ".join(t for t in order if t not in built)
-                out.text += (
-                    f"\nattribution: no commit is attributed to {lost}. Each commit needs a "
-                    "`Factory-Task: <task id>` trailer naming its task."
-                )
-            return out
-        cmds = hand_back_cmds(self.plan.get("tests") or {}, wt, _changed(wt, base, "HEAD"))
-        if built and (why := self.hand_back(built[-1], wt, cmds)):
-            return why
-        for t in order:
-            if t not in tips:
+        if _out(wt, "rev-parse", "HEAD") == base:
+            for t in order:
                 self.record_empty(t)
-        for t in built:
-            _git(self.repo, "branch", "-f", "--", self.name(t), tips[t])
-            if not (merged := self.merge(t, wt, st, tips[t], keep=True)).ok:
-                return merged
-        if not self.tracked_dirty(wt, SESSION):
             _git(self.repo, "worktree", "remove", "--force", "--", str(wt))
-        done = ", ".join(built) or "no task"
-        return Out(True, f"{done} INTEGRITY OK", "accepted" if built else "nochange")
-
-    def session_integrity(
-        self, wt: Path, st: dict[str, Any], base: str, built: list[str], tips: dict[str, str]
-    ) -> Out | None:
-        """Integrity of each task's own commits (`prev..tip`) against its own files, with the
-        worktree moved to that tip; the worktree is put back on the session branch after."""
-        prev = base
-        try:
-            for t in built:
-                _git(wt, "checkout", "-q", "--detach", tips[t])
-                res = integrity.check(wt, prev, self.scope(t, st, _changed(wt, prev, tips[t])))
-                if res.owner:
-                    return Out(False, f"{t} integrity: owner decision needed\n{res.text}", "owner")
-                if not res.ok:
-                    return self.refuse(t, res.text)
-                prev = tips[t]
-        finally:
-            _git(wt, "checkout", "-q", self.name(SESSION))
-        return None
+            return Out(True, "no changes (nothing to merge)", "nochange")
+        changed = _changed(wt, base, "HEAD")
+        res = integrity.check(wt, branch, self.scope(SESSION, st, changed))
+        if res.owner:
+            return Out(False, f"integrity: owner decision needed\n{res.text}", "owner")
+        if not res.ok:
+            return self.refuse(SESSION, res.text)
+        cmds = hand_back_cmds(self.plan.get("tests") or {}, wt, changed)
+        if refused := self.hand_back(SESSION, wt, cmds):
+            return refused
+        return self.merge(SESSION, wt, st, order)
 
     # -- drop
     def drop(self, task: str) -> Out:
@@ -998,7 +948,17 @@ class Tasks:
             for v in victims
             if ln.split(" ", 1)[1:] == [f"{MERGE_PREFIX}{self.name(v)}"]
         ]
-        if len(order) != len(victims):
+        one = [
+            ln.split()[0]
+            for ln in log
+            if ln.split(" ", 1)[1:] == [f"{MERGE_PREFIX}{self.name(SESSION)}"]
+        ]
+        if one and not order:  # the light path merged the whole change as one unit: drop is whole
+            victims = [
+                t["id"] for t in self.m.get("tasks", []) if outcome(recs, self.ms, t["id"]) in KEPT
+            ]
+            order = [(one[0], SESSION)]
+        elif len(order) != len(victims):
             return Out(False, "a task to drop has no factory-merge commit on the milestone branch")
         ident = ["-c", "user.name=factory", "-c", "user.email=factory@localhost"]
         for sha, v in order:  # newest first
@@ -1022,14 +982,15 @@ class Tasks:
                         ).spent
                     why = (r.stdout + r.stderr).strip()[:150]
                     return Out(False, f"reverting {v}'s merge {sha[:9]} conflicts: {why}")
-            self.add(
-                {
-                    "t": "dropped",
-                    "M": self.ms,
-                    "T": v,
-                    "revert": _out(self.repo, "rev-parse", "HEAD"),
-                }
-            )
+            for t in victims if v == SESSION else [v]:
+                self.add(
+                    {
+                        "t": "dropped",
+                        "M": self.ms,
+                        "T": t,
+                        "revert": _out(self.repo, "rev-parse", "HEAD"),
+                    }
+                )
         with self.lock:
             st = self.state()
             for v in victims:

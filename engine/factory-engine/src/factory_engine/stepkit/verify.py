@@ -9,6 +9,7 @@ appends the `verify` records itself, so `integrate` and the receipts read the sa
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -67,6 +68,22 @@ def uncovered_paths(kit: Kit, base: str, candidate: str) -> list[str]:
     return [p for p in changed if not any(checks._touches([p], str(c["when"])) for c in listed)]
 
 
+def checks_prove(kit: Kit, base: str, candidate: str) -> frozenset[str]:
+    """The requirements the configured checks that run for this diff `prove` (`run_checks`' rule:
+    one with a `when` runs only when the diff touches its folder). A check that is skipped proves
+    nothing."""
+    code, names = kit.shell.run(["git", "diff", "--name-only", f"{base}...{candidate}"], kit.cwd)
+    changed = (
+        [ln.strip() for ln in names.splitlines() if ln.strip()] if base and code == 0 else None
+    )
+    return frozenset(
+        str(r)
+        for c in checks.configured(kit.cwd)
+        if not c.get("when") or changed is None or checks._touches(changed, str(c["when"]))
+        for r in c.get("proves") or []
+    )
+
+
 def carry_over(
     previous: Any, exp: dict[str, Any], proved: frozenset[str] = frozenset()
 ) -> dict[str, Any]:
@@ -89,7 +106,7 @@ def carry_over(
     carried = [
         {"id": r["id"], "revision": was, "observed": note}
         for r in exp["requirements"]
-        if r["id"] in proved
+        if (r["id"] in proved and rows.get(r["id"], {}).get("result") != "FAIL")
         or (
             rows.get(r["id"], {}).get("result") == "PASS"
             and rows[r["id"]].get("inputHash") == r["inputHash"]
@@ -159,19 +176,28 @@ def light(ins: dict[str, Any]) -> bool:
 
 
 def light_carry(
-    carry: dict[str, Any], exp: dict[str, Any], evidence: list[dict[str, Any]], previous: Any = None
+    carry: dict[str, Any],
+    exp: dict[str, Any],
+    evidence: list[dict[str, Any]],
+    previous: Any = None,
+    fresh: Callable[[str], bool] = lambda sha: True,
 ) -> dict[str, Any]:
     """The light path's scope: the holdout scenarios, and the requirements whose builder evidence
     is not PASS. A requirement the builder proved live (latest evidence PASS) is carried into the
     report as PASS with the builder's command and observed output, label `builder`, unless the
     last final report had it FAIL or UNVERIFIED: a fix round's builder does not clear a verifier's
-    FAIL, the final check looks again. `carry` is
+    FAIL, the final check looks again, and evidence only counts when its `sha` holds the same code
+    as the candidate (`fresh`): a base merge since then makes it a recheck. `carry` is
     what `carry_over` found (a previous final report); `scenariosOwed` says that no previous
     report carries the holdout scenarios, so the agent still owes them."""
     have = {c["id"] for c in carry.get("carried", [])}
     failed = {r.get("id") for r in report.normalized((previous or {}).get("requirements"))
               if r.get("result") != "PASS"}  # fmt: skip
-    live = {e["req"]: e for e in evidence if e.get("result") == "PASS" and e["req"] not in failed}
+    live = {
+        e["req"]: e
+        for e in evidence
+        if e.get("result") == "PASS" and e["req"] not in failed and fresh(str(e.get("sha")))
+    }
     carried = [
         *carry.get("carried", []),
         *(
@@ -230,12 +256,19 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     log = f"request built; clean skipped: {why}" if why else "request built"
     exp = expected_for(doc, kit)
     if inputs(doc).get("scope") == "final":
-        proves = frozenset(
-            str(r) for c in checks.configured(kit.cwd) for r in c.get("proves") or []
+        proves = checks_prove(
+            kit, str((inputs(doc).get("change") or {}).get("approved") or ""), exp["candidate"]
         )
         carry = carry_over(inputs(doc).get("previous"), exp, proves)
         if light(inputs(doc)):
-            carry = light_carry(carry, exp, builder_evidence(doc, kit), inputs(doc).get("previous"))
+            code = kit.change.code_sha(exp["candidate"], kit.cwd)
+            carry = light_carry(
+                carry,
+                exp,
+                builder_evidence(doc, kit),
+                inputs(doc).get("previous"),
+                lambda sha: code is not None and kit.change.code_sha(sha, kit.cwd) == code,
+            )
         exp.update(carry)
     if (
         exp.get("carried")

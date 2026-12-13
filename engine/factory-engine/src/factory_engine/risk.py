@@ -138,8 +138,8 @@ def plan_tier(
     """The tier a plan implies before anything is built: its flags and the paths its tasks own.
     `high` runs the full multi-milestone path with every review; anything else the light one."""
     paths = tuple(
-        f for m in milestones for t in m.get("tasks") or [] for f in t.get("files") or []
-        if isinstance(f, str)
+        f for m in milestones for t in m.get("tasks") or []
+        for f in [*(t.get("files") or []), *(t.get("allowTestEdits") or [])] if isinstance(f, str)
     )  # fmt: skip
     sig = Signals(
         risky=any(m.get("risky") for m in milestones),

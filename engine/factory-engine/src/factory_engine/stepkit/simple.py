@@ -107,6 +107,33 @@ def _first_line(text: Any) -> str:
 RECHECKED = ("security", "standards", "architecture")  # final-verify always runs again
 
 
+def verify_feedback(kit: Kit, milestone: dict[str, Any]) -> str:
+    """What a builder may be told about a failed final verify: the public requirement ids, read from
+    the ledger rows on this candidate. Never the verifier's log, which can quote a holdout (its
+    scenario ids and what it observed)."""
+    code = kit.change.code_sha("HEAD", kit.cwd) if kit else None
+    last = {
+        r["req"]: r.get("result")
+        for r in (kit.change.records() if kit else [])
+        if r.get("t") == "verify"
+        and r.get("M") == milestone.get("id")
+        and r.get("codeSha") == code
+        and r.get("req")
+    }
+    ids = sorted(q for q, v in last.items() if v == "FAIL" and q != "*report*")
+    if ids:
+        return (
+            f"final verify: requirement(s) {', '.join(ids)} fail. Fix the behaviour they describe."
+        )
+    if last.get("*report*") == "FAIL":
+        return (
+            "final verify: a hidden acceptance check failed. Re-check each requirement end to end."
+        )
+    return (
+        "final verify: the project's checks failed on this candidate. Run them and fix what fails."
+    )
+
+
 def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """`recheck` names the reviews the next pass runs again: the ones that failed in this pass,
     and only when a fix round follows. Every other review keeps its verdict (the batch rule)."""
@@ -123,7 +150,10 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         # agent file: the architecture fixer's, so fix-all gets only the code reviews' sections
         code = [n for n in failing if n != "architecture" and not (
             n == "standards" and ins.get("standards") == "architecture")]  # fmt: skip
-        log = "\n\n".join(f"## {n}\n{ins.get(n + 'Log') or ''}".rstrip() for n in code)
+        sections = {n: ins.get(n + "Log") or "" for n in code}
+        if "verify" in sections:  # never the verifier's own log: it can quote a holdout
+            sections["verify"] = verify_feedback(kit, milestone_of(doc))
+        log = "\n\n".join(f"## {n}\n{text}".rstrip() for n, text in sections.items())
         recheck = {n: True for n in failing if n in RECHECKED}
         return result(output={**out, "status": "fix", "log": log, "architecture": arch,
                               "code": bool(code),

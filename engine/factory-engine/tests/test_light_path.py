@@ -6,6 +6,8 @@ one builder session for every milestone, and the rules assigned at plan time."""
 from __future__ import annotations
 
 import json
+import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -285,61 +287,55 @@ def commit(path: Path, files: dict[str, str], message: str) -> None:
     git(path, "commit", "-qm", message)
 
 
-def test_a_session_checks_each_tasks_ownership_and_merges_each_task_on_its_own(
-    tmp_path: Path,
-) -> None:
+def test_a_session_merges_the_tested_head_as_one_unit_with_one_receipt(tmp_path: Path) -> None:
     w = World(tmp_path)
     assert w.t.target().ok
     started = w.t.start(SESSION)
     assert started.ok and started.path and started.reqs == ["req-1 needs a test"]
-    commit(started.path, {"src/a.ts": "a2\n"}, "T1: a")
-    commit(started.path, {"src/b.ts": "b2\n"}, "T2: b")
-    commit(started.path, {"src/c.ts": "c\n"}, "T3: c")
+    commit(started.path, {"src/a.ts": "a2\n"}, "feat: a")
+    commit(started.path, {"src/b.ts": "b2\n", "src/c.ts": "c\n"}, "feat: b and c")  # no trailer
     fin = w.t.finish_session(["T1", "T2", "T3"])
     assert fin.ok and fin.kind == "accepted", fin.text
-    assert [r["T"] for r in ledger.read(w.main, SLUG) if r["t"] == "accepted"] == ["T1", "T2", "T3"]
-    merges = git(w.ms, "log", "--first-parent", "--format=%s", "-3").splitlines()
-    assert merges == [f"factory-merge: {SLUG}-M1-{t}" for t in ("T3", "T2", "T1")]
-    assert w.t.session_tasks() == []  # the ledger holds all three: nothing is owed
-    dropped = w.t.drop("T3")  # one task still reverts alone
-    assert dropped.ok and dropped.text.startswith("T3 reverted")
+    recs = [r for r in ledger.read(w.main, SLUG) if r["t"] == "accepted"]
+    assert [r["T"] for r in recs] == ["T1", "T2", "T3"]
+    assert len({r["merged"] for r in recs}) == 1  # one merge, one receipt for the session
+    assert git(w.ms, "log", "--first-parent", "--format=%s", "-2").splitlines() == [
+        f"factory-merge: {SLUG}-M1-{SESSION}",
+        "base",
+    ]
+    assert w.t.session_tasks() == []
+    dropped = w.t.drop("T3")  # drop works per change: the whole session reverts
+    assert dropped.ok, dropped.text
+    assert {r["T"] for r in ledger.read(w.main, SLUG) if r["t"] == "dropped"} == {"T1", "T2", "T3"}
 
 
-def test_a_session_refuses_a_task_that_touches_another_tasks_file(tmp_path: Path) -> None:
+def test_a_session_refuses_an_edit_to_an_existing_test(tmp_path: Path) -> None:
     w = World(tmp_path)
     assert w.t.target().ok
     started = w.t.start(SESSION)
     assert started.path
-    commit(started.path, {"src/a.ts": "a2\n", "src/b.ts": "T2 file\n"}, "T1: a")  # b.ts is T2's
-    commit(started.path, {"src/c.ts": "c\n"}, "T3: c")
-    fin = w.t.finish_session(["T1", "T3"])
-    assert not fin.ok and fin.kind == "refused"
-    assert "INTEGRITY FAIL outside task T1: src/b.ts" in fin.text
-    assert not [r for r in ledger.read(w.main, SLUG) if r["t"] == "accepted"]  # all or nothing
-    assert git(started.path, "branch", "--show-current") == f"{SLUG}-M1-all"  # put back
-
-
-def test_a_commit_is_attributed_by_trailer_so_any_commit_convention_works(tmp_path: Path) -> None:
-    w = World(tmp_path)
-    assert w.t.target().ok
-    started = w.t.start(SESSION)
-    assert started.path
-    commit(started.path, {"src/a.ts": "a2\n"}, "feat(ui): a\n\nFactory-Task: T1")
-    commit(started.path, {"src/b.ts": "b2\n"}, "feat(ui): b\n\nFactory-Task: T2")
+    commit(started.path, {"src/a.ts": "a2\n", "src/a.test.ts": "weaker\n"}, "feat: a")
     fin = w.t.finish_session(["T1", "T2"])
-    assert fin.ok, fin.text
-    assert [r["T"] for r in ledger.read(w.main, SLUG) if r["t"] == "accepted"] == ["T1", "T2"]
+    assert not fin.ok and fin.kind == "refused"
+    assert not [r for r in ledger.read(w.main, SLUG) if r["t"] == "accepted"]  # nothing merged
 
 
-def test_a_refusal_says_when_no_commit_is_attributed_to_a_task(tmp_path: Path) -> None:
+def test_a_new_file_the_builder_never_added_is_not_deleted_as_no_change(tmp_path: Path) -> None:
     w = World(tmp_path)
     assert w.t.target().ok
     started = w.t.start(SESSION)
     assert started.path
-    commit(started.path, {"src/a.ts": "a2\n", "src/b.ts": "b2\n"}, "feat(ui): a and b")
-    fin = w.t.finish_session(["T1", "T2"])  # no trailer: everything lands on T1
-    assert not fin.ok and "outside task T1: src/b.ts" in fin.text
-    assert "attribution: no commit is attributed to T2" in fin.text and "Factory-Task" in fin.text
+    (started.path / "src" / "new.ts").write_text("only copy\n")  # untracked, nothing committed
+    fin = w.t.finish_session(["T1", "T2"])
+    assert not fin.ok and "src/new.ts" in fin.text
+    assert (started.path / "src" / "new.ts").read_text() == "only copy\n"
+    assert not [r for r in ledger.read(w.main, SLUG) if r["t"] in ("nochange", "accepted")]
+
+
+def test_a_held_task_holds_the_whole_session(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    w.t.add({"t": "open", "id": "i1", "M": "M1", "T": "T1", "what": "owner call"})
+    assert w.t.session_tasks() == []  # T2 needs T1: it is not built around the hold
 
 
 # ---- 5: rules at plan time ----
@@ -521,3 +517,138 @@ def test_with_no_holdouts_and_every_requirement_proved_there_is_no_final_agent(
     rec, visits = walk_change(tmp_path, None)
     assert rec.status == "done", rec.reason
     assert visits == ["builder", "architecture-check"], visits
+
+
+# ---- review fixes ----
+
+
+def test_the_builders_app_never_sees_production_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("BILLING_PROD_KEY", "s3cret")
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    agent = ProbingAgent()
+    plan = {"start": f'echo "key=${{BILLING_PROD_KEY:-unset}}"; exec {SERVE}', "health": HEALTH}
+    ms = {"id": "M1", "tasks": [{"id": "T1"}]}
+    native.build_tasks(
+        call("x", milestone=ms), env(agent, one_task(tmp_path, wt), tmp_path, plan=plan)
+    )
+    log = Path(agent.briefs[0]["app"]["log"])  # the app stopped with the visit; its log stays
+    assert "key=unset" in log.read_text()
+
+
+def test_a_start_script_that_backgrounds_its_server_and_exits_leaks_nothing(tmp_path: Path) -> None:
+    from factory_engine.stepkit import app as appmod
+
+    pidfile = tmp_path / "pid"
+    got = appmod.launch(
+        tmp_path, f"sleep 300 & echo $! > {pidfile}; exit 0", "http://127.0.0.1:9/", 5,
+        tmp_path / "log",
+    )  # fmt: skip
+    assert isinstance(got, str)
+    pid = int(pidfile.read_text())
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    raise AssertionError("the backgrounded server survived a failed start")
+
+
+def test_owed_holdout_scenarios_must_be_in_the_report() -> None:
+    from tests.test_stepkit import good_report, request
+
+    exp = {**request(), "scenariosOwed": True}
+    assert any("scenarios are owed" in p for p in report_check(good_report(exp), exp))
+    ok = {**good_report(exp), "scenarios": [{"id": "s1", "result": "PASS"}]}
+    assert not report_check(ok, exp)
+    again = {**request(), "recheckScenarios": ["s2"], "carriedScenarios": []}
+    assert any("s2" in p for p in report_check(ok, again))
+
+
+def report_check(rep: dict[str, Any], exp: dict[str, Any]) -> list[str]:
+    from factory_engine.stepkit import report
+
+    return report.check(rep, exp).problems
+
+
+def test_the_digest_is_of_the_folder_the_verifier_is_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factory_engine import holdouts
+    from factory_engine.change import Change
+
+    (tmp_path / "s1.md").write_text("scenario")
+    monkeypatch.setenv("FACTORY_HOLDOUTS", str(tmp_path))
+    leg = Change(repo=tmp_path, plan_path="p", approved="a", slug="never-written")
+    assert leg.holdout_digest() == holdouts.digest(tmp_path) is not None
+
+
+def test_a_builder_is_told_the_failing_requirement_never_the_verifiers_log() -> None:
+    from factory_engine.stepkit import simple
+
+    recs = [{"t": "verify", "M": "M1", "req": "req-2", "codeSha": "c0de", "result": "FAIL"},
+            {"t": "verify", "M": "M1", "req": "*report*", "codeSha": "c0de", "result": "FAIL"}]  # fmt: skip
+    k = kit(FakeChange(recs=recs))
+    leak = "scenario hidden-login-7 observed HTTP 500 body=secret"
+    out = simple.triage_run(doc(verify="bug", verifyLog=leak, rounds=0), k)["output"]
+    assert (
+        "req-2" in out["log"] and "hidden-login-7" not in out["log"] and "secret" not in out["log"]
+    )
+
+
+class StaleChange(FakeChange):
+    """Code SHAs differ by revision: the builder's evidence was taken on other code."""
+
+    def code_sha(self, rev: str = "HEAD", cwd: Path | None = None) -> str | None:
+        return "new" if rev == SHA else "old"
+
+
+def test_builder_evidence_from_other_code_is_a_recheck_not_a_pass() -> None:
+    leg = StaleChange(recs=[*RECS, evidence("req-1"), evidence("req-2")])
+    k = kit(leg, FakeShell({"git rev-parse": (0, SHA + "\n")}), Path("."))
+    out = verify.prepare(doc(milestones=[M1], scope="final", tier="normal"), k)
+    exp = out["output"]["inputs"]["expected"]
+    assert exp["carried"] == [] and exp["recheck"] == ["req-1", "req-2"]
+
+
+def test_a_failure_a_check_proves_is_never_carried(tmp_path: Path) -> None:
+    from factory_engine.stepkit.kit import Kit
+    from tests.test_stepkit import _check_repo, _previous
+
+    prev = _previous()
+    prev["requirements"][1].update(result="FAIL")
+    root, _ = _check_repo(
+        tmp_path, "#!/usr/bin/env bash\ntrue\n",
+        "checks:\n  - command: scripts/ci-local\n    proves: [req-2]\n",
+    )  # fmt: skip
+    leg = FakeChange(recs=[accepted("M1", "T1"), accepted("M1", "T2")], holdout="d1")
+    k = Kit(change=leg, cwd=root, shell=RealShell())
+    out = verify.prepare(doc(milestones=[M1], scope="final", previous=prev), k)
+    assert "skip" not in out and out["output"]["inputs"]["expected"]["recheck"] == ["req-2"]
+
+
+def test_an_approved_test_edit_on_a_sensitive_path_makes_the_plan_high() -> None:
+    ms = [{"id": "M1", "tasks": [{"id": "T1", "files": [],
+                                  "allowTestEdits": ["src/auth/login.test.ts"]}]}]  # fmt: skip
+    assert risk.plan_tier(ms, [], DEFAULT_RISK) == "high"
+
+
+def test_a_resumed_builder_gets_the_refusal_and_the_new_url_as_feedback(tmp_path: Path) -> None:
+    seen: list[StepCall] = []
+
+    class Spy(FakeAgent):
+        def run(self, c: StepCall) -> Result:
+            seen.append(c)
+            return super().run(c)
+
+    ms = {"id": "M1", "tasks": [{"id": "T1"}]}
+    e = env(Spy(), FakeTasks(), tmp_path, plan={"start": SERVE, "health": HEALTH})
+    native._builder_visit(
+        call("x", milestone=ms), e, ms, tmp_path, "builder-fix/prompt.md",
+        {"refused": "tests fail: x"}, "sid",
+    )  # fmt: skip
+    fb = seen[0].feedback or ""
+    assert "tests fail: x" in fb and "http://127.0.0.1:" in fb

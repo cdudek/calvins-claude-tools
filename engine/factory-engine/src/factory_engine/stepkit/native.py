@@ -199,8 +199,8 @@ def settled(
 
 def build_session(call: StepCall, env: NativeEnv, tasks: TasksPort, m: dict[str, Any]) -> Result:
     """The light path: one builder visit builds every task of the change in plan order in one
-    worktree, committing once per task. Code then checks each task's own commits against its own
-    files (`finish_session`). A refusal goes back to the same builder in the same worktree."""
+    worktree. Code then checks the whole pass against the tasks' files and merges it as one unit
+    (`finish_session`). A refusal goes back to the same builder in the same worktree."""
     ms, plan_tasks = m["id"], {t["id"]: t for t in m.get("tasks", [])}
     notes: list[str] = []
     owner: dict[str, str] = {}
@@ -275,12 +275,22 @@ def _builder_visit(
     prove its change against; the app is stopped when the visit ends, whatever the builder did."""
     ins = {"change": call.inputs.get("change") or env.plan.get("change"), "milestone": m,
            "start": env.plan.get("start"), "health": env.plan.get("health")}  # fmt: skip
-    brief = {**brief, **app.begin(ins, wt)}
-    try:
-        ask = _agent_call(call, prompt, brief, "builder", wt)
-        return env.agent.run(replace(ask, session=session) if session else ask)
-    finally:
-        app.end(ins, wt)
+    with scrubbed(env.ctx.base_env, wt) as clean:  # the app never sees production credentials
+        brief = {**brief, **app.begin(ins, wt, clean)}
+        try:
+            ask = _agent_call(call, prompt, brief, "builder", wt)
+            if (
+                session
+            ):  # a resumed prompt omits its inputs: the refusal and the new URL go as feedback
+                note = [f"refused: {brief['refused']}"] if brief.get("refused") else []
+                if "app" in brief:
+                    note.append(
+                        f"The app now runs at {brief['app']['url']}; the earlier URL is gone."
+                    )
+                ask = replace(ask, session=session, feedback="\n".join(note) or None)
+            return env.agent.run(ask)
+        finally:
+            app.end(ins, wt)
 
 
 OUTSIDE = re.compile(r"INTEGRITY FAIL outside [^:\n]+: (.+)")
@@ -560,7 +570,7 @@ def resolve_merge(call: StepCall, env: NativeEnv, cwd: Path, m: dict[str, Any], 
     conflicted = sorted({*(call.inputs.get("conflicted") or []), *open_now})
     brief = {"milestone": m, "task": "base-merge", "kind": "conflict", "log": log,
              "worktree": str(cwd), "conflicted": conflicted}  # fmt: skip
-    said = env.agent.run(_agent_call(call, "builder-fix/prompt.md", brief, "builder", cwd))
+    said = _builder_visit(call, env, m, cwd, "builder-fix/prompt.md", brief)
     if said.unavailable:
         return stopped(said)
     owned = [f for x in call.inputs.get("milestones") or [m] for t in x.get("tasks", [])

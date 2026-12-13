@@ -21,6 +21,7 @@ import socket
 import subprocess
 import time
 import urllib.request
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -72,20 +73,27 @@ def named(start: str, health: str, root: Path) -> tuple[str, str]:
     return start or str(cfg.get("start") or ""), health or str(cfg.get("health") or "")
 
 
-def launch(checkout: Path, start: str, health: str, timeout: float, log: Path) -> App | str:
-    """Start the app, wait for it to be usable. Returns the running App, or one failure line."""
+def launch(
+    checkout: Path, start: str, health: str, timeout: float, log: Path,
+    env: Mapping[str, str] | None = None,
+) -> App | str:  # fmt: skip
+    """Start the app, wait for it to be usable. Returns the running App, or one failure line.
+    `env` is the child's environment (default: this process's); a failed start kills the whole
+    process group, also what a start script backgrounded before it exited."""
     port = free_port()
     cmd, url = start.replace("$PORT", str(port)), health.replace("$PORT", str(port))
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("w") as out:
         proc = subprocess.Popen(
             ["bash", "-c", cmd], cwd=checkout, stdout=out, stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL, env={**os.environ, "PORT": str(port)},
+            stdin=subprocess.DEVNULL,
+            env={**(os.environ if env is None else env), "PORT": str(port)},
             start_new_session=True,
         )  # fmt: skip
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         if (rc := proc.poll()) is not None:
+            _kill_group(proc.pid)
             return failure("start", cmd, rc, log.read_text())
         try:
             with urllib.request.urlopen(url, timeout=2) as r:  # noqa: S310
@@ -93,8 +101,17 @@ def launch(checkout: Path, start: str, health: str, timeout: float, log: Path) -
                     return App(url, port, proc.pid, log)
         except OSError:
             time.sleep(0.2)
-    stop(proc.pid)
+    _kill_group(proc.pid)
+    proc.wait()
     return f"start: `{cmd}` did not answer {url} in {timeout:.0f} s: {tail(log.read_text())}"
+
+
+def _kill_group(pgid: int) -> None:
+    """SIGKILL every process left in the group `launch` made, whether or not its leader is gone."""
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
 
 
 def stop(pid: int) -> None:
@@ -149,7 +166,7 @@ def end(ins: dict[str, Any], cwd: Path) -> None:
         stop(pid)
 
 
-def begin(ins: dict[str, Any], cwd: Path) -> dict[str, Any]:
+def begin(ins: dict[str, Any], cwd: Path, env: Mapping[str, str] | None = None) -> dict[str, Any]:
     """The inputs an agent gets: `app` (url, port, log) when code started and checked the app in
     its checkout `cwd`, `appError` (one line) when it could not, nothing when the repo has no
     app. Never blocks the step: the agent runs either way."""
@@ -161,7 +178,7 @@ def begin(ins: dict[str, Any], cwd: Path) -> dict[str, Any]:
         return {"appError": f"start: `{start}` has no health URL to wait for"}
     rel, file = _state(ins, cwd)
     write_evidence(cwd, f"{rel}/app.json", "{}")  # also keeps the folder out of git
-    got = launch(cwd, start, health, HEALTH_TIMEOUT, file.with_name("app.log"))
+    got = launch(cwd, start, health, HEALTH_TIMEOUT, file.with_name("app.log"), env)
     if isinstance(got, str):
         return {"appError": got}
     file.write_text(json.dumps({"pid": got.pid, "port": got.port, "url": got.url}))

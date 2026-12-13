@@ -90,6 +90,14 @@ def check(report: dict[str, Any] | None, expected: dict[str, Any]) -> Checked:
             )
         else:
             out.scenarios.append(sc)
+    ran = {s.get("id") for s in out.scenarios}
+    owed = [str(i) for i in expected.get("recheckScenarios") or [] if i not in ran]
+    if expected.get("scenariosOwed") and not out.scenarios:
+        out.problems.append("no holdout scenario is in the report: the scenarios are owed")
+    elif owed:
+        out.problems.append(
+            f"scenario(s) {', '.join(owed)} failed before and are not in the report"
+        )
     out.findings = findings_of(report) or []
     return out
 
