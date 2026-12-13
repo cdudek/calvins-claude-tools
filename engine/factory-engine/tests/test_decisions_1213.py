@@ -338,3 +338,85 @@ def test_no_rules_file_arms_nothing_and_an_armed_pr_is_not_armed_twice() -> None
     again = Gh(view={"autoMergeRequest": {"mergeMethod": "SQUASH"}}, checks=[])
     ship_it(again, ci={"tier": "ship", "docsOnly": False, "jobs": []})
     assert not armed(again)
+
+
+# ---- the release PR body is the proof surface; one ADR policy; the run record ----
+
+LEDGER = [
+    {"t": "evidence", "M": "M1", "req": "req-1", "command": "npm test", "result": "PASS"},
+    {"t": "verify", "M": "M1", "req": "req-1", "codeSha": "c0de", "result": "PASS",
+     "label": "builder", "observed": "3 passed"},
+    {"t": "evidence", "kind": "hidden", "M": "M1", "check": "scenario-1", "codeSha": "c0de",
+     "result": "FAIL", "text": "never shown"},
+    {"t": "evidence", "kind": "checks", "M": "M1", "codeSha": "c0de", "result": "PASS",
+     "command": "make check"},
+]  # fmt: skip
+
+
+def test_the_proof_has_one_line_per_requirement_and_never_a_hidden_checks_contents() -> None:
+    lines = publish.proof_lines(LEDGER, ["req-1", "req-2"], "c0de")
+    assert lines == [
+        "- **req-1:** builder `npm test` PASS; final check PASS (builder) saw `3 passed`",
+        "- **req-2:** builder none; final check none",
+        "- **hidden check scenario-1:** FAIL",
+        "- **Repo checks:** PASS (make check)",
+    ]
+    assert "never shown" not in "\n".join(lines)
+
+
+def test_the_body_has_the_sections_and_open_items_only_when_something_is_open() -> None:
+    undo, chosen = publish.undo_lines([
+        {"id": "M1", "decision4": "undo"},
+        {"id": "M2", "decision4": "repair", "recovery": "drop the column", "decision": "Chose A"},
+    ])  # fmt: skip
+    body = publish.pr_body(
+        "x", what=["- **Outcome:** o"], why=["- **Problem:** p"], proof=["- **req-1:** ok"],
+        ci={"tier": "show", "jobs": ["unit"]}, undo=undo, record=chosen,
+    )  # fmt: skip
+    heads = [ln for ln in body.splitlines() if ln.startswith("## ")]
+    assert heads == ["## What", "## Why", "## Proof",
+                     "## How hard is it to undo this PR after merging?", "## Decision record"]  # fmt: skip
+    assert "- **CI tier:** show (jobs: unit)" in body and "- **Level:** repair" in body
+    assert "- **M2 recovery:** drop the column" in body and "- **M2 (repair):** Chose A" in body
+    assert all(ln.startswith("- **") for ln in body.splitlines() if ln.startswith("- "))
+    assert "## Before merge" in publish.pr_body("x", items=["a"])
+
+
+def test_one_in_five_light_prs_is_sampled_by_a_stable_hash_and_labelled(tmp_path: Path) -> None:
+    slugs = [f"change-{n}" for n in range(200)]
+    hits = [s for s in slugs if publish.sampled(s, {"tier": "low"})]
+    assert 20 < len(hits) < 60 and hits == [s for s in slugs if publish.sampled(s, None)]
+    assert not any(publish.sampled(s, {"tier": "high"}) for s in slugs)  # only light PRs
+    slug = hits[0]
+    sh = FakeShell({"git rev-parse": (0, SHA), "gh pr": (0, "https://example.test/o/r/pull/7")})
+    sh.replies["gh pr list"] = (1, "")
+    d = release_doc(release={"tier": "low"})
+    d["inputs"]["change"] = {**d["inputs"]["change"], "slug": slug}
+    publish.release_pr_run(d, Kit(change=FakeChange(recs=full_release_ledger(), holdout="d1"),
+                                  cwd=tmp_path, shell=sh, now=lambda: 1.0))  # fmt: skip
+    create = next(c for c in sh.calls if c[:3] == ["gh", "pr", "create"])
+    assert "factory:sample" in create[create.index("--body") + 1]
+    assert ["gh", "pr", "edit", "7", "--add-label", "factory:sample"] in sh.calls
+
+
+def test_the_architecture_map_is_found_in_any_letter_case_at_the_root_or_in_docs(
+    tmp_path: Path,
+) -> None:
+    from factory_engine.profiles import architecture_file, is_architecture_path
+
+    kit_ = candidate(
+        tmp_path, {"docs/architecture.md": "# map\n", "a.txt": "a\n"}, {"b.txt": "b\n"}
+    )
+    find = lambda *a: git(kit_.cwd, *a)  # noqa: E731
+    assert architecture_file(find, "HEAD") == "docs/architecture.md"
+    assert is_architecture_path("Docs/Architecture.MD") and not is_architecture_path("src/a.md")
+
+
+def test_a_run_record_pins_the_engine_revision() -> None:
+    from factory_engine.record import RunRecord, engine_revision
+
+    rec = RunRecord(run_id="r", flow="change")
+    assert rec.engine == engine_revision() and rec.engine.startswith("2.")
+    old = json.loads(rec.to_json())
+    del old["engine"]  # a record written before the pin
+    assert RunRecord.from_json(json.dumps(old)).engine == ""

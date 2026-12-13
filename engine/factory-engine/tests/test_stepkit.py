@@ -267,7 +267,7 @@ def test_a_second_final_visit_after_an_all_pass_report_skips_the_agent(tmp_path:
     rows = [r for r in leg.recs if r.get("t") == "verify" and r["req"] != "*report*"]
     assert [(r["req"], r["result"], r["codeSha"], r["label"]) for r in rows] == [
         ("req-1", "PASS", "c0de", "carried"), ("req-2", "PASS", "c0de", "carried")]  # fmt: skip
-    assert list(tmp_path.glob("changes/*/evidence/*/checks-*.md"))  # the checks ran in code
+    assert [r["kind"] for r in leg.recs if r["t"] == "evidence"] == ["checks", "hidden"]
 
 
 def test_a_failing_check_still_gives_bug_on_a_carried_report(tmp_path: Path) -> None:
@@ -433,8 +433,8 @@ def test_the_engine_runs_the_projects_check_and_it_proves_a_mechanical_requireme
     k = Kit(change=leg, cwd=root, shell=RealShell())
     out = verify.evaluate(doc(rep, expected=exp), k)
     assert out["outcome"] == "passed"  # the check's pass satisfies req-2, not the model's row
-    ev = next(root.glob("changes/*/evidence/*/checks-*.md")).read_text()
-    assert f"CHEAP PASS {head}" in ev and "(exit 0)" in ev  # ran in a worktree at the candidate
+    checks = next(r for r in leg.recs if r.get("kind") == "checks")
+    assert checks["result"] == "PASS" and "ci-local --cheap" in checks["command"]
 
 
 def test_a_fail_the_verifier_observed_stands_against_a_passing_check(tmp_path: Path) -> None:
@@ -629,15 +629,17 @@ def test_verifier_eval_records_the_evidence_in_the_ledger(tmp_path: Path) -> Non
     k = kit(leg, tmp=tmp_path)
     ok = verify.evaluate(doc(good_report(exp), expected=exp), k)
     assert ok["outcome"] == "passed"
-    rows = {r["req"]: r for r in leg.recs}
+    rows = {r["req"]: r for r in leg.recs if r["t"] == "verify"}
     assert set(rows) == {"req-1", "req-2", "*report*"}
+    assert {"observed", "command"} <= set(rows["req-1"])  # the release PR's proof reads them
+    del rows["req-1"]["observed"], rows["req-1"]["command"]
     assert rows["req-1"] | {"n": 0} == {
         "t": "verify", "M": "M1", "req": "req-1", "codeSha": "c0de", "digest": "d1",
         "inputHash": exp["requirements"][0]["inputHash"], "result": "PASS", "label": None,
         "revision": SHA, "n": 0,
     }  # fmt: skip
     assert rows["*report*"]["result"] == "PASS" and not [r for r in leg.recs if r["t"] == "attempt"]
-    assert "```json" in (tmp_path / "changes/x/evidence/M1/verify-c0de.md").read_text()
+    assert not list(tmp_path.glob("changes/x/evidence/M1/verify-*.md"))  # the ledger is the proof
 
 
 def test_a_failing_report_charges_one_gap_attempt_and_a_wide_fail_has_its_own_row(
@@ -693,7 +695,8 @@ def test_an_all_unverified_report_records_no_row_and_charges_nothing(tmp_path: P
     leg = FakeChange(code="c0de")
     out = verify.evaluate(doc(rep, expected=exp), kit(leg, tmp=tmp_path))
     assert out["outcome"] == "unproven"  # nothing was exercised: no row, and not a gap to fix
-    assert [r.get("req") for r in leg.recs] == ["*report*"] and leg.recs[0]["result"] == "FAIL"
+    verdicts = [r for r in leg.recs if r["t"] == "verify"]
+    assert [r["req"] for r in verdicts] == ["*report*"] and verdicts[0]["result"] == "FAIL"
 
 
 def test_an_unverified_requirement_is_unproven_and_names_the_row(tmp_path: Path) -> None:
@@ -956,7 +959,7 @@ def test_ux_security_hardener_standards_and_scorer_evals(
     assert [i["reason"] for i in out["items"]] == [
         "standards: major a.py breaks a rule (no repro: advice)"
     ]
-    assert (tmp_path / "changes/x/evidence/M1" / "standards-c0de.md").read_text() == "# r\n"
+    assert not list(tmp_path.glob("changes/x/evidence/M1/standards-*.md"))  # no per-SHA copy
     nit = {"findings": [{"severity": "nit", "file": "a.py", "message": "taste"}], "report": "r"}
     assert review.standards_eval(doc(nit), kit(FakeChange(), shell, tmp_path))["outcome"] == "clean"
     empty = review.standards_eval(
@@ -1211,7 +1214,7 @@ def test_architecture_eval_names_stale_sections_and_missing_decisions(tmp_path: 
     assert out["outcome"] == "stale" and "Modules" in out["log"] and "a queue" in out["log"]
     gone = doc({"stale": [], "missing": ["a queue"], "report": "r"})
     assert review.architecture_eval(gone, k)["outcome"] == "adr-missing"
-    assert list((tmp_path / "changes" / "x" / "evidence" / "M1").glob("architecture-*.md"))
+    assert not list(tmp_path.glob("changes/x/evidence/M1/architecture-*.md"))
 
 
 def test_evidence_is_written_where_1x_reads_it_and_never_dirties_the_tree(tmp_path: Path) -> None:
@@ -1276,7 +1279,7 @@ def test_release_pr_body_names_the_stations_switched_off() -> None:
     leg = FakeChange(recs=full_release_ledger(), holdout="d1")
     publish.release_pr_run(release_doc(stationsOff=["ux", "security"]), kit(leg, sh))
     create = next(c for c in sh.calls if c[:3] == ["gh", "pr", "create"])
-    assert "## Stations off for this run\n- ux\n- security" in create[create.index("--body") + 1]
+    assert "- **Stations off for this run:** ux, security" in create[create.index("--body") + 1]
     assert "Stations off" not in publish.pr_body("x", [])
 
 

@@ -365,11 +365,10 @@ def test_the_release_pr_body_records_each_milestones_tier_and_why() -> None:
              "M2": {"tier": "high", "why": ["pnpm-lock.yaml is a manifests path -> high"]}}  # fmt: skip
     release = {"tier": "high", "why": ["milestone M2 is high -> high"]}
     body = publish.pr_body("x", [], tiers, release)
-    assert "## Risk tiers" in body
-    assert "- M1: low (12 lines in 2 files, no flag, no sensitive path)" in body
-    assert "- M2: high (pnpm-lock.yaml is a manifests path -> high)" in body
-    assert "- release: high (milestone M2 is high -> high)" in body
-    assert "Risk tiers" not in publish.pr_body("x")
+    assert "- **Risk M1:** low (12 lines in 2 files, no flag, no sensitive path)" in body
+    assert "- **Risk M2:** high (pnpm-lock.yaml is a manifests path -> high)" in body
+    assert "- **Risk release:** high (milestone M2 is high -> high)" in body
+    assert "Risk M1" not in publish.pr_body("x")
 
 
 def test_the_tiers_reach_the_pr_the_release_step_opens() -> None:
@@ -385,7 +384,7 @@ def test_the_tiers_reach_the_pr_the_release_step_opens() -> None:
                            release_kit(leg, sh))  # fmt: skip
     create = next(c for c in sh.calls if c[:3] == ["gh", "pr", "create"])
     body = create[create.index("--body") + 1]
-    assert "- M1: low (small)" in body and "- release: low (small)" in body
+    assert "- **Risk M1:** low (small)" in body and "- **Risk release:** low (small)" in body
 
 
 def test_run_flow_collects_each_milestones_tier_and_hands_them_to_the_release(

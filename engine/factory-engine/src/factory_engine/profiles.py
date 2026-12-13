@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import shlex
 import sys
+from collections.abc import Callable
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
@@ -31,13 +32,27 @@ PROTECTED = (
     "changes/*/plan.md", ".github/**", ".factory/**", ".claude/**",
 )  # fmt: skip
 # D12: the only paths the architecture fix visit may edit, and the read-only git it may run.
-ARCHITECTURE_FILES = ("ARCHITECTURE.md", "docs/ARCHITECTURE.md")
+ARCHITECTURE_NAMES = ("architecture.md", "docs/architecture.md")
+
+
+def architecture_file(git: Callable[..., str], rev: str) -> str | None:
+    """The repo's map at `rev`: ARCHITECTURE.md at the root, else in `docs/`, in any letter case.
+    `git(*args)` runs git in the repo and returns stdout."""
+    names = [
+        *git("ls-tree", "--name-only", rev).splitlines(),
+        *git("ls-tree", "--name-only", rev, "docs/").splitlines(),
+    ]
+    return next((n for n in names if n.lower() in ARCHITECTURE_NAMES), None)
+
+
 AGENT_FILES = (
     "AGENTS.md",
     "CLAUDE.md",
 )  # the agent files name the commands: kept true like the map
 ARCHITECTURE_EDITS = (
-    *ARCHITECTURE_FILES,
+    "ARCHITECTURE.md",  # shortcut: the two common spellings; another letter case is not editable
+    "docs/ARCHITECTURE.md",
+    *ARCHITECTURE_NAMES,
     *AGENT_FILES,
     *(f"**/{a}" for a in AGENT_FILES),
     "docs/adr/**",
@@ -47,7 +62,7 @@ EDIT_ONLY_COMMANDS = ("git diff *", "git log *", "git show *", "git status *")
 
 def is_architecture_path(path: str) -> bool:
     return (
-        path in ARCHITECTURE_FILES
+        path.lower() in ARCHITECTURE_NAMES
         or path.startswith("docs/adr/")
         or path.rsplit("/", 1)[-1] in AGENT_FILES
     )

@@ -11,15 +11,17 @@ in the ledger. Nothing here calls the 1.x scripts.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+from pathlib import Path
 from typing import Any
 
 from factory_engine import integrate
-from factory_engine.stepkit import receipts
+from factory_engine.stepkit import adr, receipts
 from factory_engine.stepkit.findings import advice, findings_of
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
-from factory_engine.stepkit.risk import scope_problem
+from factory_engine.stepkit.risk import pr_base, scope_problem
 from factory_engine.stepkit.simple import status_eval
 
 # ---- integrate ----
@@ -93,26 +95,142 @@ def skipped_line(release: Any) -> str:
     return f"Not run on the {release['tier']} tier: {', '.join(off)}" if off else ""
 
 
+LEVELS = ("undo", "repair", "migrate", "answer")  # Decision4: how hard a wrong change is to undo
+SAMPLE_LABEL = "factory:sample"
+
+
+def sampled(slug: str, release: Any) -> bool:
+    """The owner reads 1 in 5 light PRs: a stable hash of the slug picks them, never chance."""
+    light = not isinstance(release, dict) or release.get("tier") != "high"
+    return light and int(hashlib.sha256(slug.encode()).hexdigest(), 16) % 5 == 0
+
+
+def section(text: str, heading: str) -> str:
+    """The body of `## heading` in a markdown file, "" when it has none."""
+    found = re.search(rf"^## {heading}[ \t]*\n(.*?)(?=^## |\Z)", text, re.S | re.M)
+    return found.group(1).strip() if found else ""
+
+
+def what_why(cwd: Path, slug: str) -> tuple[list[str], list[str]]:
+    """The change's outcomes and its problem, from changes/<slug>/intent.md (both [] without it)."""
+    file = cwd / "changes" / slug / "intent.md"
+    text = file.read_text() if file.is_file() else ""
+    outcomes = re.findall(r"^[-*]\s*outcome-\d+:\s*(.+)$", section(text, "Outcome"), re.M)
+    problem = " ".join(section(text, "Problem").split())
+    return [f"- **Outcome:** {o}" for o in outcomes], [f"- **Problem:** {problem}"] * bool(problem)
+
+
+def proof_lines(recs: list[dict[str, Any]], reqs: list[str], code: str) -> list[str]:
+    """One line per requirement (the builder's evidence, then the final check's row), one per
+    hidden check (its id and verdict, never its contents), and the repo's own checks."""
+    built = {r["req"]: r for r in recs if r.get("t") == "evidence" and r.get("req")}
+    final = {r["req"]: r for r in recs
+             if r.get("t") == "verify" and r.get("codeSha") == code and r.get("req")}  # fmt: skip
+    kind = {
+        k: {str(r.get("check")): r for r in recs
+            if r.get("t") == "evidence" and r.get("kind") == k and r.get("codeSha") == code}
+        for k in ("hidden", "checks")
+    }  # fmt: skip
+    out = []
+    for req in reqs:
+        b, f = built.get(req), final.get(req)
+        have = f"`{b.get('command')}` {b.get('result')}" if b else "none"
+        row = f"{f.get('result')}" + (f" ({f['label']})" if f.get("label") else "") if f else "none"
+        saw = f" saw `{str(f['observed'])[:120]}`" if f and f.get("observed") else ""
+        out.append(f"- **{req}:** builder {have}; final check {row}{saw}")
+    out += [f"- **hidden check {i}:** {r.get('result')}" for i, r in sorted(kind["hidden"].items())]
+    out += [f"- **Repo checks:** {r.get('result')} ({r.get('command')})"
+            for r in list(kind["checks"].values())[-1:]]  # fmt: skip
+    return out
+
+
+def undo_lines(milestones: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
+    """(the undo section, the decision-record lines) from each milestone's `decision4` level, its
+    `recovery` steps and its `decision` (what was chosen): only what the plan states."""
+    rows = [(str(m.get("id")), str(m.get("decision4") or "").lower(), m) for m in milestones]
+    rows = [(i, lv, m) for i, lv, m in rows if lv in LEVELS]
+    if not rows:
+        return ["- **Level:** the plan does not say"], []
+    top = max((lv for _, lv, _ in rows), key=LEVELS.index)
+    undo = [f"- **Level:** {top}"]
+    for i, lv, m in rows:
+        rec = m.get("recovery") or ("revert the PR" if lv == "undo" else "")
+        undo += [f"- **{i} recovery:** {rec}"] * bool(rec)
+    chosen = [f"- **{i} ({lv}):** {m['decision']}" for i, lv, m in rows if m.get("decision")]
+    return undo, chosen
+
+
+def adr_lines(cwd: Path, paths: list[str]) -> list[str]:
+    out = []
+    for rel in paths:
+        file = cwd / rel
+        status = adr.frontmatter_of(file.read_text()).get("status") if file.is_file() else None
+        out.append(f"- **ADR {Path(rel).name[:4]}:** {status or 'unknown'} ({rel})")
+    return out
+
+
 def pr_body(
     slug: str, off: Any = None, tiers: Any = None, release: Any = None,
-    cadence: Any = None, items: Any = None, advised: Any = None,
+    cadence: Any = None, items: Any = None, advised: Any = None, *,
+    what: Any = None, why: Any = None, proof: Any = None, ci: Any = None,
+    undo: Any = None, record: Any = None, sample: bool = False,
 ) -> str:  # fmt: skip
-    """The PR body: what the owner should know before merging."""
-    lines = [f"Release candidate of {slug}."]
+    """The PR body, the proof surface: What, Why, Proof, Before merge (only when something is
+    open), how hard it is to undo, the Decision record. H2 sections, every bullet a bold label."""
+    out = ["## What", f"- **Change:** release candidate of {slug}", *(what or [])]
+    if why:
+        out += ["", "## Why", *why]
+    proof_rows = [*(proof or [])]
+    if ci:
+        proof_rows.append(f"- **CI tier:** {ci['tier']} (jobs: {', '.join(ci['jobs']) or 'none'})")
     if cadence:
-        lines += ["", f"Test cadence: {cadence}"]
-    if off:
-        lines += ["", "## Stations off for this run"]
-        lines += [f"- {s}" for s in off]
-    if items:
-        lines += ["", "## Open items for the owner", *[f"- {i}" for i in items]]
-    if advised:
-        lines += ["", "## Advice (not blocking)", *advised]
+        proof_rows.append(f"- **Test cadence:** {cadence}")
+    if sample:
+        proof_rows.append(f"- **Sampled:** the owner reads this light PR (`{SAMPLE_LABEL}`)")
     if note := skipped_line(release):
-        lines += ["", note]
-    if rows := tier_lines(tiers, release):
-        lines += ["", "## Risk tiers", *rows]
-    return "\n".join(lines)
+        proof_rows.append(f"- **Tier:** {note}")
+    proof_rows += [f"- **Risk {r[2:].replace(': ', ':** ', 1)}" for r in tier_lines(tiers, release)]
+    if off:
+        proof_rows.append(f"- **Stations off for this run:** {', '.join(off)}")
+    out += ["", "## Proof", *proof_rows]
+    if items or advised:
+        out += ["", "## Before merge", *[f"- **Open item:** {i}" for i in items or []]]
+        out += [f"- **Advice (not blocking):** {a.removeprefix('- ')}" for a in advised or []]
+    out += ["", "## How hard is it to undo this PR after merging?", *(undo or [])]
+    out += [
+        "",
+        "## Decision record",
+        *(record or ["- **None:** no decision beyond what a revert undoes"]),
+    ]
+    return "\n".join(out)
+
+
+def release_body(kit: Kit, ins: dict[str, Any], slug: str, code: str, sample: bool) -> str:
+    """Everything the PR body needs, read from the plan inputs, the ledger and the checkout."""
+    what, why = what_why(kit.cwd, slug)
+    ms = list(ins.get("milestones") or [])
+    undo, chosen = undo_lines(ms)
+    base = pr_base(kit, ins)
+    names = kit.shell.run(
+        ["git", "diff", "--name-only", f"{base}...HEAD", "--", "docs/adr"], kit.cwd
+    )
+    adrs = [p for p in names[1].splitlines() if re.fullmatch(r"docs/adr/\d{4}-.+\.md", p)]
+    return pr_body(
+        slug,
+        ins.get("stationsOff"),
+        ins.get("tiers"),
+        ins.get("release"),
+        ins.get("cadence"),
+        ins.get("openItems"),
+        advice_lines(ins.get("securityOut"), ins.get("standardsOut")),
+        what=what,
+        why=why,
+        ci=ins.get("ci"),
+        undo=undo,
+        sample=sample,
+        proof=proof_lines(kit.change.records(), list(ins.get("requirements") or []), code),
+        record=[*chosen, *adr_lines(kit.cwd, adrs if base else [])] or None,
+    )
 
 
 def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
@@ -181,6 +299,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if rc != 0:
         return result(output={"status": "refused", "why": "push failed"}, log=out[-600:])
     number = open_pr(kit, branch, base)
+    sample = sampled(leg["slug"], ins.get("release"))
     if not number:
         rc, made = kit.shell.run(
             [
@@ -194,15 +313,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                 "--title",
                 f"{leg['slug']}: release",
                 "--body",
-                pr_body(
-                    leg["slug"],
-                    ins.get("stationsOff"),
-                    ins.get("tiers"),
-                    ins.get("release"),
-                    ins.get("cadence"),
-                    ins.get("openItems"),
-                    advice_lines(ins.get("securityOut"), ins.get("standardsOut")),
-                ),
+                release_body(kit, ins, leg["slug"], code, sample),
             ],
             kit.cwd,
         )
@@ -212,6 +323,9 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                 output={"status": "refused", "why": "gh pr create failed"}, log=made[-600:]
             )
         number = found.group(1)
+        if sample:  # best effort: a repo that cannot label still gets its PR
+            kit.shell.run(["gh", "label", "create", SAMPLE_LABEL, "--force"], kit.cwd)
+            kit.shell.run(["gh", "pr", "edit", number, "--add-label", SAMPLE_LABEL], kit.cwd)
     return release_merge(kit, number, branch, base, src_head, leg["slug"], only, ins)
 
 

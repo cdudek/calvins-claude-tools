@@ -468,8 +468,8 @@ def test_architecture_fix_commits_only_architecture_files_with_a_narrow_brief(
     assert res.output["stray"] == ["src/app.py"]  # never committed
     brief = agent.calls[0].inputs
     assert brief["editOnly"] == [
-        "ARCHITECTURE.md", "docs/ARCHITECTURE.md", "AGENTS.md", "CLAUDE.md",
-        "**/AGENTS.md", "**/CLAUDE.md", "docs/adr/**",
+        "ARCHITECTURE.md", "docs/ARCHITECTURE.md", "architecture.md", "docs/architecture.md",
+        "AGENTS.md", "CLAUDE.md", "**/AGENTS.md", "**/CLAUDE.md", "docs/adr/**",
     ]  # fmt: skip
     assert agent.calls[0].role == "builder" and agent.calls[0].cwd == str(tmp_path)
     add = next(c for c in shell.calls if c[3:5] == ["add", "--"] or c[:2] == ["git", "add"])

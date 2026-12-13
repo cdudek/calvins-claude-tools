@@ -94,7 +94,9 @@ class _Diffing:
         return self.real.run(argv, cwd)  # type: ignore[attr-defined,no-any-return]
 
 
-def _verify(tmp: Path, scope: str | None, shell: FakeShell) -> dict[str, object]:
+def _verify(
+    tmp: Path, scope: str | None, shell: FakeShell, leg: FakeChange | None = None
+) -> dict[str, object]:
     exp = request()
     change = {
         "planPath": "changes/x/plan.md",
@@ -105,14 +107,14 @@ def _verify(tmp: Path, scope: str | None, shell: FakeShell) -> dict[str, object]
     d["inputs"]["change"] = change
     if scope:
         d["inputs"]["scope"] = scope
-    return verify.evaluate(d, kit(FakeChange(code="c0de"), shell, tmp))
+    return verify.evaluate(d, kit(leg or FakeChange(code="c0de"), shell, tmp))
 
 
 def test_final_verify_is_unproven_when_the_release_ran_no_check(tmp_path: Path) -> None:
-    out = _verify(tmp_path, "final", _diff("src/a.py"))
+    leg = FakeChange(code="c0de")
+    out = _verify(tmp_path, "final", _diff("src/a.py"), leg)
     assert out["outcome"] == "unproven" and "unchecked" in str(out["log"])
-    ev = next(tmp_path.glob("changes/x/evidence/M1/checks-*.md")).read_text()
-    assert ev.startswith("RESULT: unchecked\nran: -\n")
+    assert next(r for r in leg.recs if r.get("kind") == "checks")["result"] == "UNCHECKED"
 
 
 def test_a_milestone_verify_passes_but_says_unchecked(tmp_path: Path) -> None:
@@ -122,7 +124,7 @@ def test_a_milestone_verify_passes_but_says_unchecked(tmp_path: Path) -> None:
 
 def test_an_opted_out_release_is_verified_and_the_receipt_says_so(tmp_path: Path) -> None:
     _config(tmp_path, "checks: []\nchecks_reason: nothing runs here\n")
-    out = _verify(tmp_path, "final", _diff("src/a.py"))
+    leg = FakeChange(code="c0de")
+    out = _verify(tmp_path, "final", _diff("src/a.py"), leg)
     assert out["outcome"] == "passed" and "opted out: nothing runs here" in str(out["log"])
-    ev = next(tmp_path.glob("changes/x/evidence/M1/checks-*.md")).read_text()
-    assert ev.startswith("RESULT: unchecked (opted out: nothing runs here)")
+    assert next(r for r in leg.recs if r.get("kind") == "checks")["result"] == "UNCHECKED"

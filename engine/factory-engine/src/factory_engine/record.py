@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from dataclasses import asdict, dataclass, field
+from functools import cache
+from importlib import metadata
+from pathlib import Path
 from typing import Any
 
 RUNNING = "running"
@@ -25,6 +29,22 @@ def undetailed_reason(ids: list[str]) -> str:
         f"{', '.join(ids)} {UNDETAILED}: the detailed milestones are done, "
         "so the rest needs a plan revision"
     )
+
+
+@cache
+def engine_revision() -> str:
+    """The engine that wrote a record: its package version, plus the git SHA of the engine source
+    when it runs from a checkout (`2.0.0+1a2b3c4d5e6f`), so a run's result is traceable to code."""
+    try:
+        version = metadata.version("factory-engine")
+    except metadata.PackageNotFoundError:
+        version = "unknown"
+    git = subprocess.run(
+        ["git", "-C", str(Path(__file__).parent), "rev-parse", "--short=12", "HEAD"],
+        capture_output=True, text=True,
+    )  # fmt: skip
+    sha = git.stdout.strip() if git.returncode == 0 else ""
+    return f"{version}+{sha}" if sha else version
 
 
 @dataclass
@@ -58,10 +78,11 @@ class RunRecord:
     lease: dict[str, Any] = field(default_factory=dict)  # {pid, host} of the process running it
     started: float = 0.0  # epoch seconds at GO
     off: list[str] = field(default_factory=list)  # stations switched off for this run (L2)
+    engine: str = field(default_factory=engine_revision)  # package version + engine source SHA
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), sort_keys=True, indent=1) + "\n"
 
     @classmethod
     def from_json(cls, text: str) -> RunRecord:
-        return cls(**json.loads(text))
+        return cls(**{"engine": "", **json.loads(text)})  # a record from before the pin has none

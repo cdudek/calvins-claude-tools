@@ -30,7 +30,7 @@ from factory_engine.stepkit.findings import (
     prove,
 )
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, write_evidence
-from factory_engine.stepkit.verify import final_path, head_rev
+from factory_engine.stepkit.verify import head_rev
 
 # the ids of references/scorers.md
 SCORERS = {
@@ -282,13 +282,6 @@ def standards_prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
 def standards_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     out = doc.get("output") or {}
-    m = milestone_of(doc)
-    code = kit.change.code_sha(head_rev(kit), kit.cwd)
-    _write(
-        kit,
-        final_path(_slug(doc), m["id"], str(code), "standards"),
-        str(out.get("report") or "(no report text)") + "\n",
-    )
     fs = findings_of(out)
     if fs is None:  # a review that did not happen is never a clean one: ask again
         return {"outcome": "findings", "retry": True, "log": f"standards: {NOT_A_REVIEW}"}
@@ -313,13 +306,6 @@ def standards_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
 def architecture_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     out = doc.get("output") or {}
-    m = milestone_of(doc)
-    code = kit.change.code_sha(head_rev(kit), kit.cwd)
-    _write(
-        kit,
-        final_path(_slug(doc), m["id"], str(code), "architecture"),
-        str(out.get("report") or "(no report text)") + "\n",
-    )
     stale = [str(x) for x in out.get("stale") or []]
     missing = [str(x) for x in out.get("missing") or []]
     parts = []

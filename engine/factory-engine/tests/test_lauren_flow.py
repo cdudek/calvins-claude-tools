@@ -79,7 +79,9 @@ def test_the_pr_body_lists_advice_and_the_stations_the_tier_skipped() -> None:
     release = risk.decide(risk.Signals(lines=150, files=2), config.DEFAULT_RISK)
     assert release["tier"] == "normal"
     body = publish.pr_body("x", release=release, advised=lines)
-    assert "## Advice (not blocking)\n- a.py:3 xss\n- b.py style" in body
+    assert (
+        "- **Advice (not blocking):** a.py:3 xss\n- **Advice (not blocking):** b.py style" in body
+    )
     assert "Not run on the normal tier: harden, standards, ux" in body
     quiet = publish.pr_body("x", release={"tier": "high", "run": {"standards": True}})
     assert "Advice" not in quiet and "Not run" not in quiet

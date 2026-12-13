@@ -16,16 +16,21 @@ Sections, each short and checkable against the code (`none` and why when one doe
 - **Data model:** stores and the entities that matter; who may write them.
 - **Data flow:** the two or three paths that explain how the system behaves.
 - **Deployment and operations:** what runs where, how a release reaches production.
-- **Decisions:** one line per ADR, `0007 Use a queue for writes (accepted)`, linking `docs/adr/`.
+- **Decisions:** a link to `docs/adr/README.md`, the generated index of the ADRs.
 
 ## ADRs
 Every architecture decision in `design.md` writes one file under `docs/adr/` during planning, and the plan lists it under `adrs`. A decision is a choice a later reader would ask "why" about and could not undo cheaply: a module boundary, a new dependency or datastore, a data model or contract change, a pattern chosen over a named alternative, a rule other code must now follow. A routine choice is not one.
 
 **File:** `docs/adr/NNNN-<slug>.md`. NNNN is the highest number already in `docs/adr/` plus one, four digits, never reused. The slug is lowercase words and hyphens. In `design.md`, list each under `## ADRs raised`.
 
-**Sections:** exactly these level-2 headings, each with content. The gate check (`gate-receipt`) fails on a missing or empty one.
+**Frontmatter and headings:** YAML frontmatter with `status`, `date` (YYYY-MM-DD) and `deciders`, then the headings of the blueprint decision record (DEC-18), each with content. The gate check (`gate-receipt`) fails on a missing frontmatter key or an empty heading. The planner writes the ADR at planning, before approval. A decision the release finds with no ADR is drafted by the release-time fix as `status: proposed`, never `accepted`; the owner accepts it. The engine regenerates `docs/adr/README.md` (the index) from the files: never edit it.
 
 ```markdown
+---
+status: accepted
+date: 2026-12-13
+deciders: Calvin
+---
 # 0007 Use a queue for writes
 
 ## Context
@@ -34,17 +39,32 @@ What forced the decision: the problem, the constraint, the numbers.
 ## Decision
 What we do, in one or two sentences, in the active voice.
 
-## Alternatives
-Each real option that was not taken, and why not.
+## Class
+Undo, Repair, Migrate or Answer, and what it takes to put it right.
 
-## Consequences
-What gets easier, what gets harder, what must now be true elsewhere.
+## Who answers
+The person or role who answers for it.
 
-## Status
-accepted
+## Rejected alternative
+A viable option that was not taken, and why not. A straw man is not an alternative.
+
+## Provenance
+What the agent proposed against what the person chose.
+
+## Class history
+Escalations and de-escalations, or `None.`
+
+## Commits us to
+What this ties the team to, and how it could fail later.
+
+## Last validated
+A date.
+
+## Revisit when
+A condition, not only a date.
 ```
 
-**Status** starts with `proposed`, `accepted` or `superseded`. A decision the owner approves with the plan is `accepted`. A superseded ADR stays in place and names its successor: `superseded by 0012`. Never delete or renumber an ADR; write the new one, then mark the old one superseded in the same change.
+**Status** is `proposed`, `accepted`, `superseded`, `retired` or `rejected`. A superseded ADR stays in place and names its successor in the frontmatter: `superseded_by: "0012"` (quote it). Never delete or renumber an ADR, and never edit an accepted one to change its meaning; write the new one, then mark the old one superseded in the same change.
 
 **Plan key:** `"adrs": ["docs/adr/0007-use-a-queue-for-writes.md"]`, the ADR files this change adds. An ADR that only changes status is edited, not listed.
 

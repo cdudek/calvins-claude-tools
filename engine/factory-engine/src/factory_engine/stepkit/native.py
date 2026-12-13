@@ -29,6 +29,7 @@ from factory_engine.profiles import ARCHITECTURE_EDITS, is_architecture_path
 from factory_engine.record import RunRecord, undetailed_ids, undetailed_reason
 from factory_engine.scrub import scrubbed
 from factory_engine.stepkit import app, standards
+from factory_engine.stepkit.adr import write_index
 from factory_engine.stepkit.app import free_port
 from factory_engine.stepkit.checks import configured
 from factory_engine.stepkit.findings import blocks, finding_files, findings_of
@@ -630,6 +631,7 @@ def architecture_fix(call: StepCall, env: NativeEnv) -> Result:
     said = env.agent.run(_agent_call(call, "architecture-fix/prompt.md", brief, role, cwd))
     if said.unavailable:
         return stopped(said)
+    write_index(cwd)  # code, never the builder: docs/adr/README.md lists the ADR files as they are
     _, status = env.shell.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd)
     dirty = [ln[3:].strip().strip('"') for ln in status.splitlines() if len(ln) > 3]
     mine = [p for p in dirty if is_architecture_path(p)]

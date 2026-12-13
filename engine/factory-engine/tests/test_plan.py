@@ -198,7 +198,12 @@ def test_scenarios_go_to_the_store_and_leave_no_trace_in_the_repo(
         capture_output=True,
     ).stdout  # fmt: skip
     assert SECRET.encode() not in objects  # --batch prints every object decompressed
-    assert not (repo / ".factory" / "runs" / f"plan-{SLUG}").exists()
+    kept = repo / ".factory" / "runs" / f"plan-{SLUG}"
+    assert [p.name for p in kept.iterdir()] == ["events.jsonl"]  # planning time stays measurable
+    assert any(
+        json.loads(ln).get("step") == "plan"
+        for ln in (kept / "events.jsonl").read_text().splitlines()
+    )
 
 
 def test_the_planner_is_read_only_and_cannot_read_the_store(repo: Path, home: Path) -> None:

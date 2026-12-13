@@ -24,6 +24,7 @@ from typing import Any
 from factory_engine.config import load_cadence, stations_off
 from factory_engine.loader import apply_off, load_merged, resolve_flow_path
 from factory_engine.plancheck import check_plan, setup_command
+from factory_engine.profiles import architecture_file
 from factory_engine.record import READY, RunRecord
 from factory_engine.schema import SchemaError, StepDef, flow_digest, stepdef_digest
 from factory_engine.stepkit.native import deps_of
@@ -39,7 +40,6 @@ from factory_engine.validator import validate_file
 
 COMMANDS = ("go", "init", "adopt")
 FLOWS = ("change", "milestone", "release")
-ARCHITECTURE_FILES = ("ARCHITECTURE.md", "docs/ARCHITECTURE.md")  # D12: the repo's map, required
 UI_LAYERS = ("components", "layouts", "screens")  # a milestone in these layers has `ui` unless set
 SHIPPING_KEYS = ("base", "integration", "hold", "spend", "merge", "releaseBranch")
 _BLOCK = re.compile(r"^```json factory\s*\n(.*?)\n```", re.S | re.M)
@@ -294,9 +294,7 @@ def _go(
             f"{rel.as_posix()} has uncommitted changes: the plan GO runs on is the commit"
         )
 
-    if existing is None and not any(
-        _git(repo, "cat-file", "-e", f"{sha}:{f}").returncode == 0 for f in ARCHITECTURE_FILES
-    ):
+    if existing is None and not architecture_file(lambda *a: _git(repo, *a).stdout, sha):
         raise GoError(
             f"no ARCHITECTURE.md at the root or in docs/ in commit {sha[:12]}: run /factory:run "
             "to draft it from design.md, commit it with the plan, approve, then run GO again"

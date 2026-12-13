@@ -36,6 +36,7 @@ from factory_engine.loader import SHIPPED, load_merged, resolve_flow_path
 from factory_engine.plancheck import BLOCK, check_plan, read_plan_block
 from factory_engine.ports import AgentPort
 from factory_engine.portset import PortSet
+from factory_engine.profiles import architecture_file
 from factory_engine.record import RunRecord
 from factory_engine.schema import SchemaError, StepDef
 from factory_engine.store import GitRefStore, MemoryStore
@@ -81,10 +82,7 @@ def preflight(repo: Path, slug: str, base: str) -> str:
     if head.returncode != 0:
         raise PlanError(f"{base} is not a commit of {repo}")
     sha = head.stdout.strip()
-    if not any(
-        _git(repo, "cat-file", "-e", f"{sha}:{f}").returncode == 0
-        for f in cli_go.ARCHITECTURE_FILES
-    ):
+    if not architecture_file(lambda *a: _git(repo, *a).stdout, sha):
         raise PlanError(
             f"no ARCHITECTURE.md at the root or in docs/ of {base}: GO needs it, so write it first"
         )
@@ -148,15 +146,21 @@ def run_plan(
         ports = PortSet.real(ctx, plan, defs)
         if agent is not None:
             ports = replace(ports, agent=agent)
-        ex = Executor(load_merged(flow_path)[0], defs, MemoryStore(), ports, EventLog(),
-                      run_id=ctx.run_id)  # fmt: skip
+        ex = Executor(load_merged(flow_path)[0], defs, MemoryStore(), ports,
+                      EventLog(ctx.runs / "events.jsonl"), run_id=ctx.run_id)  # fmt: skip
         ex.start(plan)
         return ex.run(), path
     except BaseException:
         _drop_checkout(repo, slug)
         raise
-    finally:
-        shutil.rmtree(ctx.runs, ignore_errors=True)  # logs of the planner's answer, scenarios too
+    finally:  # logs of the planner's answer (scenarios too) go; the spans stay, to time planning
+        for kept in ctx.runs.glob("*"):
+            if kept.name == "events.jsonl":
+                continue
+            if kept.is_dir():
+                shutil.rmtree(kept, ignore_errors=True)
+            else:
+                kept.unlink()
 
 
 def _output(rec: RunRecord) -> dict[str, Any]:

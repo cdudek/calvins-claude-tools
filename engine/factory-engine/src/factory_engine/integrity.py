@@ -374,7 +374,7 @@ def _engine_write(repo: Path, mb: str, path: str, scope: Scope) -> bool:
             return then is not None and then == _plan_block(_show(repo, "HEAD", path))
         if ref and rest == "delta.md":
             return delta_same(_show(repo, ref, path), _show(repo, "HEAD", path))
-    if ref and path.startswith("specs/") and not path.startswith("specs/adr/"):
+    if ref and path.startswith("specs/"):
         return spec_patch.check(str(repo), mb, f"{ref}:{folder}delta.md", path)
     return path in scope.arch and is_architecture_path(path)
 

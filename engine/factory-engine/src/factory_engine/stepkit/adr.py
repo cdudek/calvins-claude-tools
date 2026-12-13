@@ -1,9 +1,12 @@
 """The ADR gate check (D12): every ADR the approved plan lists under `adrs` must exist in the
-candidate with its five sections filled in.
+candidate as a decision record: YAML frontmatter (`status`, `date`, `deciders`) and the headings of
+the blueprint's DEC-18 record, each with content.
 
-It runs inside `gate-receipt`, which is mandatory and frozen at GO (A1-8), so no flow override
-can drop it. The list is read from the approved plan commit, never from a flow input, so an
-override cannot pass an empty one. The section names are the ones `skills/run/references/
+One policy: ADRs live in `docs/adr/NNNN-<slug>.md` only. The planner writes them at planning; a
+release-time draft is `proposed`, never `accepted`. `write_index` regenerates `docs/adr/README.md`
+from the files. The check runs inside `gate-receipt`, which is mandatory and frozen at GO (A1-8),
+so no flow override can drop it. The list is read from the approved plan commit, never from a flow
+input, so an override cannot pass an empty one. The headings are the ones `skills/run/references/
 architecture.md` gives the planner; keep the two in step.
 """
 
@@ -11,16 +14,24 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import date
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from factory_engine.stepkit.kit import Shell
 
-SECTIONS = ("Context", "Decision", "Alternatives", "Consequences", "Status")
-STATUSES = ("proposed", "accepted", "superseded")
+SECTIONS = (
+    "Context", "Decision", "Class", "Who answers", "Rejected alternative", "Provenance",
+    "Class history", "Commits us to", "Last validated", "Revisit when",
+)  # fmt: skip
+STATUSES = ("proposed", "accepted", "superseded", "retired", "rejected")
+INDEX = "docs/adr/README.md"
 _BLOCK = re.compile(r"^```json factory\s*\n(.*?)\n```", re.S | re.M)
+_FRONT = re.compile(r"\A---\n(.*?)\n---\n", re.S)
 _HEADING = re.compile(r"^##[ \t]+(.+?)[ \t]*$", re.M)
-_SUCCESSOR = re.compile(r"\b\d{4}\b")
+_SUCCESSOR = re.compile(r"\d{4}")
 
 
 def _show(shell: Shell, cwd: Path, approved: object, path: str) -> tuple[int, str]:
@@ -54,18 +65,53 @@ def sections_of(text: str) -> dict[str, str]:
     }
 
 
+def frontmatter_of(text: str) -> dict[str, Any]:
+    m = _FRONT.match(text)
+    try:
+        data = yaml.safe_load(m.group(1)) if m else None
+    except yaml.YAMLError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def adr_file_problems(path: str, text: str) -> list[str]:
-    found = sections_of(text)
+    front = frontmatter_of(text)
+    if not front:
+        return [f"{path}: frontmatter with status, date and deciders is missing or not YAML"]
+    if str(front.get("status")) not in STATUSES:
+        return [f"{path}: status must be one of {', '.join(STATUSES)}, not `{front.get('status')}`"]
+    if not isinstance(front.get("date"), date):
+        return [f"{path}: date must be a YYYY-MM-DD date"]
+    if not front.get("deciders"):
+        return [f"{path}: deciders is empty: name who answers for the decision"]
+    if front["status"] == "superseded" and not _SUCCESSOR.fullmatch(
+        str(front.get("superseded_by"))
+    ):
+        return [f"{path}: a superseded ADR names its successor (`superseded_by: NNNN`)"]
+    found = sections_of(_FRONT.sub("", text, count=1))
     empty = [s for s in SECTIONS if not found.get(s, "").strip()]
-    if empty:
-        return [f"{path}: missing or empty section(s) {', '.join(empty)}"]
-    words = found["Status"].strip().split()
-    status = words[0].strip("*_`.:,").lower()
-    if status not in STATUSES:
-        return [f"{path}: Status must start with proposed, accepted or superseded, not `{status}`"]
-    if status == "superseded" and not _SUCCESSOR.search(found["Status"]):
-        return [f"{path}: a superseded ADR names its successor (its 4-digit number)"]
-    return []
+    return [f"{path}: missing or empty section(s) {', '.join(empty)}"] if empty else []
+
+
+def write_index(cwd: Path) -> bool:
+    """Regenerate `docs/adr/README.md`; True when it changed (no ADRs: no index)."""
+    files = sorted((cwd / "docs" / "adr").glob("[0-9][0-9][0-9][0-9]-*.md"))
+    if not files:
+        return False
+    rows = ["| ADR | Title | Status | Date |", "|---|---|---|---|"]
+    for f in files:
+        text = f.read_text()
+        front = frontmatter_of(text)
+        title = next((ln[2:].strip() for ln in text.splitlines() if ln.startswith("# ")), f.stem)
+        rows.append(f"| [{f.name[:4]}]({f.name}) | {title} | {front.get('status', '?')} "
+                    f"| {front.get('date', '?')} |")  # fmt: skip
+    body = "# Architecture decisions\n\nGenerated from the files in this folder; do not edit.\n\n"
+    out = cwd / INDEX
+    new = body + "\n".join(rows) + "\n"
+    if out.is_file() and out.read_text() == new:
+        return False
+    out.write_text(new)
+    return True
 
 
 def adr_problems(change: dict[str, Any], cwd: Path, shell: Shell) -> list[str]:

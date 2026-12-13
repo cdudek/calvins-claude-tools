@@ -8,14 +8,13 @@ appends the `verify` records itself, so `integrate` and the receipts read the sa
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from factory_engine.stepkit import app, checks, receipts, report
 from factory_engine.stepkit.findings import format_finding, is_blocking
-from factory_engine.stepkit.kit import Kit, inputs, milestone_of, write_evidence
+from factory_engine.stepkit.kit import Kit, inputs, milestone_of
 
 PREFIX = "verifier"
 UNCHECKED = (
@@ -339,13 +338,6 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             str(ins.get("setup") or ""),
         )
     )
-    slug = (ins.get("change") or {}).get("slug", "change")
-    if gate.ran:
-        write_evidence(
-            kit.cwd,
-            final_path(slug, m["id"], exp["candidate"][:12], "checks"),
-            gate.header() + "\n\n" + gate.transcript + "\n",
-        )
     if not gate.ok and gate.env:  # a broken environment is not a code bug: no builder can fix it
         return {
             "outcome": "unverified",
@@ -355,6 +347,12 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if not gate.ok:
         return {"outcome": "bug", "log": gate.transcript[-1500:]}
     seen = gate.header().splitlines()[0] if gate.unchecked else ""  # said in every verdict's log
+    if gate.ran:  # the repo's own checks, for the release PR's proof
+        kit.change.add(
+            {"t": "evidence", "kind": "checks", "M": m["id"], "result": gate.status.upper(),
+             "codeSha": kit.change.code_sha(exp["candidate"], kit.cwd),
+             "command": "; ".join(gate.commands) or "-"}
+        )  # fmt: skip
     if gate.blocks and ins.get("scope") == "final":  # the release is never built on no checks
         return {"outcome": "unproven", "log": UNCHECKED + "\n" + seen}
     if not receipts.verify_runs(ins):  # the checks above are this milestone's verification
@@ -379,11 +377,6 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if not chk.ok or rep is None:
         return {"outcome": "unverified", "retry": True, "log": "; ".join(chk.problems)}
     code = kit.change.code_sha(exp["candidate"], kit.cwd)
-    write_evidence(
-        kit.cwd,
-        final_path(slug, m["id"], str(code), "verify"),
-        "```json\n" + json.dumps(rep, indent=1) + "\n```\n",
-    )
     outcome = report.outcome_of(chk.rows, chk.scenarios)
     # an Important finding is a follow-up, never a failure: only a failing run blocks
     items = [{"reason": f"verify: {format_finding(f)}", "finding": f}
@@ -408,8 +401,17 @@ def record_verify(
     recs: list[dict[str, Any]] = [
         {"t": "verify", "M": ms, "req": r["id"], "codeSha": code, "inputHash": r["inputHash"],
          "digest": digest, "result": row["result"], "label": row.get("label"), "revision": cand,
+         "command": str(row.get("command") or "")[:200],
+         "observed": str(row.get("observed") or "")[:300],
          **({"instances": row["instances"]} if row.get("instances") else {})}
         for r, row in rows
+    ]  # fmt: skip
+    # the hidden checks' results, by id only (never their contents): the release PR's proof. Not a
+    # `verify` row with a `req`: a builder is told which requirement rows fail, never a scenario id
+    recs += [
+        {"t": "evidence", "kind": "hidden", "M": ms, "check": s.get("id"), "codeSha": code,
+         "result": s.get("result")}
+        for s in chk.scenarios
     ]  # fmt: skip
     failed = [r["id"] for r, row in rows if row["result"] == "FAIL"]
     wide = verdict == "FAIL" and not failed
@@ -461,7 +463,7 @@ def proven(rows: Any, exp: dict[str, Any], gate: checks.Outcome, cand: str) -> l
         {
             "id": r["id"], "result": "PASS", "inputHash": r["inputHash"], "candidate": cand,
             "expected": "the project's check passes", "observed": f"check PASS at {cand[:12]}",
-            "command": "the engine's own check run (changes/.../checks-*.md)",
+            "command": "the engine's own check run",
         }
         for r in exp["requirements"] if r["id"] in gate.proved and r["id"] not in failed
     ]  # fmt: skip
@@ -475,7 +477,3 @@ def contradictions(rows: list[dict[str, Any]], gate: checks.Outcome, cand: str) 
         + (str(r.get("observed") or "").strip().splitlines() or ["-"])[0][:200]
         for r in rows if r.get("id") in gate.proved and r.get("result") == "FAIL"
     )  # fmt: skip
-
-
-def final_path(slug: str, ms: str, code: str, name: str) -> str:
-    return str(Path("changes") / slug / "evidence" / ms / f"{name}-{code}.md")

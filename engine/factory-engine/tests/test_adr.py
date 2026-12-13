@@ -14,7 +14,12 @@ from factory_engine.stepkit.fake import FakeChange, FakeShell
 from factory_engine.stepkit.kit import Kit
 from tests.test_stepkit import CHANGE, M1, plan_shell
 
-GOOD = """# 0007 Use a queue
+GOOD = """---
+status: accepted
+date: 2026-12-13
+deciders: Calvin
+---
+# 0007 Use a queue
 
 ## Context
 Writes spike.
@@ -22,14 +27,29 @@ Writes spike.
 ## Decision
 Queue them.
 
-## Alternatives
+## Class
+Repair: revert the queue and the writes go direct again.
+
+## Who answers
+The product owner
+
+## Rejected alternative
 Batch inserts.
 
-## Consequences
+## Provenance
+The agent proposed the queue; the owner chose it.
+
+## Class history
+None.
+
+## Commits us to
 One more moving part.
 
-## Status
-accepted
+## Last validated
+At approval.
+
+## Revisit when
+Writes stop spiking.
 """
 PATH = "docs/adr/0007-use-a-queue.md"
 
@@ -82,15 +102,33 @@ def test_an_empty_or_missing_section_fails_by_name(tmp_path: Path, section: str)
     assert section in problems(tmp_path)[0]
 
 
-def test_status_is_one_of_three_and_superseded_names_its_successor(tmp_path: Path) -> None:
-    write(tmp_path, GOOD.replace("accepted", "Proposed"))
+def test_frontmatter_status_is_known_and_superseded_names_its_successor(tmp_path: Path) -> None:
+    write(tmp_path, GOOD.replace("accepted", "proposed"))
     assert problems(tmp_path) == []
     write(tmp_path, GOOD.replace("accepted", "maybe"))
-    assert "Status must start with" in problems(tmp_path)[0]
+    assert "status must be one of" in problems(tmp_path)[0]
     write(tmp_path, GOOD.replace("accepted", "superseded"))
     assert "names its successor" in problems(tmp_path)[0]
-    write(tmp_path, GOOD.replace("accepted", "Superseded by 0012-use-a-log.md"))
+    write(tmp_path, GOOD.replace("accepted", 'superseded\nsuperseded_by: "0012"'))
     assert problems(tmp_path) == []
+
+
+def test_missing_frontmatter_date_or_deciders_fails(tmp_path: Path) -> None:
+    write(tmp_path, GOOD.split("---\n", 2)[2])
+    assert "frontmatter" in problems(tmp_path)[0]
+    write(tmp_path, GOOD.replace("date: 2026-12-13", "date: soon"))
+    assert "date must be" in problems(tmp_path)[0]
+    write(tmp_path, GOOD.replace("deciders: Calvin", "deciders:"))
+    assert "deciders is empty" in problems(tmp_path)[0]
+
+
+def test_the_index_is_regenerated_from_the_files(tmp_path: Path) -> None:
+    assert adr.write_index(tmp_path) is False  # no ADRs, no index
+    write(tmp_path, GOOD)
+    assert adr.write_index(tmp_path) is True
+    index = (tmp_path / adr.INDEX).read_text()
+    assert "| [0007](0007-use-a-queue.md) | 0007 Use a queue | accepted | 2026-12-13 |" in index
+    assert adr.write_index(tmp_path) is False  # unchanged: nothing to commit
 
 
 def test_an_unreadable_approved_plan_is_a_problem_not_a_pass(tmp_path: Path) -> None:

@@ -17,7 +17,7 @@ from collections.abc import Callable
 from pathlib import PurePosixPath
 from typing import Any
 
-from factory_engine.profiles import ARCHITECTURE_FILES
+from factory_engine.profiles import architecture_file
 from factory_engine.stepkit.kit import Kit, inputs, result
 from factory_engine.stepkit.risk import pr_base
 from factory_engine.stepkit.simple import status_eval
@@ -139,7 +139,8 @@ def missing(kit: Kit, base: str) -> list[str]:
     Without a base or an ARCHITECTURE.md there is nothing to compare (GO refuses that repo)."""
     code, mb = kit.shell.run(["git", "merge-base", base, "HEAD"], kit.cwd)
     start = mb.strip() if code == 0 and mb.strip() else base
-    doc = next((t for f in ARCHITECTURE_FILES if (t := _show(kit, "HEAD", f))), "")
+    found = architecture_file(lambda *a: kit.shell.run(["git", *a], kit.cwd)[1], "HEAD")
+    doc = _show(kit, "HEAD", found) if found else ""
     text = _norm(doc)
     _, changed = kit.shell.run(
         ["git", "diff", "--name-only", "--no-renames", f"{start}...HEAD"], kit.cwd

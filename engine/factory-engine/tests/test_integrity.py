@@ -374,11 +374,6 @@ def test_a_spec_edit_beyond_the_delta_is_refused(change: Path) -> None:
     assert "protected path changed: specs/s.md" in whys(coordinator(change))
 
 
-def test_a_spec_adr_is_never_the_engines(change: Path) -> None:
-    commit(change, {"specs/adr/1.md": "- req-1: it does x\n"})
-    assert not coordinator(change).ok
-
-
 def test_delta_addenda_are_allowed_and_an_edit_of_the_delta_is_not(change: Path) -> None:
     commit(change, {"changes/s/delta.md": DELTA + "\n## Addenda (decided during the run)\n\n- a\n"})
     assert coordinator(change).ok

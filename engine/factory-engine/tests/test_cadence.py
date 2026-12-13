@@ -72,7 +72,7 @@ def test_a_lean_milestone_is_proved_by_its_checks_in_code_and_a_failing_check_is
     d = doc({}, expected=request(), **LOW)
     ok = verify.evaluate(d, kit(change, FakeShell({"git diff": (0, "src/a.py\n")}), tmp_path))
     assert ok["outcome"] == "passed" and "no agent verify" in str(ok["log"])
-    assert change.recs == []  # no verifier receipt is claimed
+    assert not [r for r in change.recs if r["t"] == "verify"]  # no verifier receipt is claimed
     bad = FakeShell({"git diff": (0, "src/a.py\n"), "bash -c": (1, "boom")})
     assert verify.evaluate(d, kit(change, bad, tmp_path))["outcome"] == "bug"
 
@@ -138,7 +138,7 @@ def test_the_release_candidate_needs_a_pass_for_every_requirement_whatever_the_c
 
 
 def test_the_pr_body_names_the_cadence() -> None:
-    assert "Test cadence: lean" in publish.pr_body("x", cadence="lean")
+    assert "- **Test cadence:** lean" in publish.pr_body("x", cadence="lean")
     assert "Test cadence" not in publish.pr_body("x")
 
 
