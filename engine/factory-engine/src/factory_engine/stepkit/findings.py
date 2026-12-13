@@ -16,17 +16,39 @@ def is_blocking(finding: dict[str, Any]) -> bool:
     return finding["severity"] in BLOCKING_SEVERITIES
 
 
-def blocks(finding: dict[str, Any]) -> bool:
-    """A blocker or major blocks a security or standards review only with a concrete `repro`
-    (the command or request and what it showed). Without one it is advice: an open item."""
-    repro = finding.get("repro")
-    return is_blocking(finding) and isinstance(repro, str) and bool(repro.strip())
+# exit codes that say the command did not run or did not finish, not that the defect exists
+NOT_A_REPRODUCTION = (0, 124, 126, 127)
+
+
+def reproduced(f: dict[str, Any]) -> bool:
+    """Code ran the finding's `reproCommand` on the candidate (`checks.reproduce` records the
+    result as `reproduction`) and it exited non-zero: the defect is there."""
+    rep = f.get("reproduction")
+    code = rep.get("exit") if isinstance(rep, dict) else None
+    return isinstance(code, int) and code not in NOT_A_REPRODUCTION
+
+
+def blocks(f: dict[str, Any]) -> bool:
+    """A blocker or major blocks a security or standards review only when its `reproCommand` was
+    run by code and failed on the candidate. Prose in `repro` blocks nothing: it is advice."""
+    return is_blocking(f) and reproduced(f)
+
+
+def why_advice(f: dict[str, Any]) -> str:
+    rep = f.get("reproduction")
+    if not str(f.get("reproCommand") or "").strip():
+        return "no reproCommand"
+    if not isinstance(rep, dict):
+        return "reproCommand not run"
+    if rep.get("timeout"):
+        return "reproCommand timed out"
+    return "reproCommand passed" if rep.get("exit") == 0 else "reproCommand could not run"
 
 
 def advice(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The blockers and majors of a review that carry no repro, as open items."""
+    """The blockers and majors of a review whose reproduction did not fail, as open items."""
     return [
-        {"reason": f"{format_finding(f)} (no repro: advice)", "finding": f}
+        {"reason": f"{format_finding(f)} ({why_advice(f)}: advice)", "finding": f}
         for f in findings
         if is_blocking(f) and not blocks(f)
     ]

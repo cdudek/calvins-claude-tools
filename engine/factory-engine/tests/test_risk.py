@@ -121,8 +121,8 @@ def test_the_default_stations_per_tier() -> None:
     # the light path: security (for risky milestones only) and the final verify are all that stay
     assert low == {"security": False, "standards": False, "architecture-check": False,
                    "harden": False, "score": False, "verify": False}  # fmt: skip
-    # normal: as today. Security stays with the flow's risky predicate, the reviews run
-    assert normal == {"security": False, "standards": True, "architecture-check": True,
+    # normal: light path, no prose standards review. Security stays with the flow's risky predicate
+    assert normal == {"security": False, "standards": False, "architecture-check": True,
                       "harden": True, "score": True, "verify": False}  # fmt: skip
     # lean cadence: no tier gets the milestone's own agent verifier (the release verifies once)
     assert high == {"security": True, "standards": True, "architecture-check": True,

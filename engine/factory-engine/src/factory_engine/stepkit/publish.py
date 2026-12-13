@@ -17,6 +17,7 @@ from typing import Any
 
 from factory_engine import integrate
 from factory_engine.stepkit import receipts, rules
+from factory_engine.stepkit.findings import advice, findings_of
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
 from factory_engine.stepkit.simple import status_eval
 
@@ -66,9 +67,35 @@ def tier_lines(tiers: Any, release: Any) -> list[str]:
     ]
 
 
+NOT_AT_RELEASE = ("security", "verify")  # security: the flow's own predicate; verify: per milestone
+
+
+def advice_lines(*reviews: Any) -> list[str]:
+    """`file:line message (review)` for every blocker or major whose reproduction did not fail."""
+    out: list[str] = []
+    for review in reviews:
+        parts = review.get("reviews") if isinstance(review, dict) else None
+        for part in parts if isinstance(parts, list) else [review]:
+            for i in advice(findings_of(part) or []):
+                f = i["finding"]
+                line = f":{f['line']}" if f.get("line") is not None else ""
+                out.append(f"- {f['file']}{line} {f['message']}")
+    return list(dict.fromkeys(out))
+
+
+def skipped_line(release: Any) -> str:
+    """The stations the release candidate's tier switched off, named once."""
+    if not isinstance(release, dict) or not release.get("tier"):
+        return ""
+    run = release.get("run") or {}
+    off = sorted(s for s, on in run.items() if not on and s not in NOT_AT_RELEASE)
+    return (f"Not run on the {release['tier']} tier: {', '.join(off)} "
+            "(merged PRs are sampled later).") if off else ""  # fmt: skip
+
+
 def pr_body(
     slug: str, conflicts: Any, off: Any = None, tiers: Any = None, release: Any = None,
-    cadence: Any = None, items: Any = None,
+    cadence: Any = None, items: Any = None, advised: Any = None,
 ) -> str:  # fmt: skip
     """The PR body. The owner approved a plan that contradicts a repo rule: the PR says so."""
     lines = [f"Release candidate of {slug}."]
@@ -82,6 +109,10 @@ def pr_body(
         lines += [f"- {s}" for s in off]
     if items:
         lines += ["", "## Open items for the owner", *[f"- {i}" for i in items]]
+    if advised:
+        lines += ["", "## Advice (not blocking)", *advised]
+    if note := skipped_line(release):
+        lines += ["", note]
     if rows := tier_lines(tiers, release):
         lines += ["", "## Risk tiers", *rows]
     return "\n".join(lines)
@@ -172,6 +203,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                     ins.get("release"),
                     ins.get("cadence"),
                     ins.get("openItems"),
+                    advice_lines(ins.get("securityOut"), ins.get("standardsOut")),
                 ),
             ],
             kit.cwd,

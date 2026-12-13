@@ -319,7 +319,8 @@ MAJOR_STD = {
     "file": "a.ts",
     "line": 8,
     "message": "CQ-11",
-    "repro": "pnpm lint a.ts: CQ-11 on line 8",
+    "reproCommand": "pnpm lint a.ts",
+    "reproduction": {"exit": 1, "tail": "red"},
 }
 STD_FOUND = {"outcome": "findings", "output": {"findings": [MAJOR_STD], "rules": [], "report": "r"}}
 FIX_ALL = [
@@ -504,7 +505,8 @@ def test_a_spent_fix_all_goes_to_the_triage_which_fixes_no_more() -> None:  # (e
         "file": "src/app/page.test.tsx",
         "line": 14,
         "message": "TEST-2",
-        "repro": "pnpm test page.test.tsx: red",
+        "reproCommand": "pnpm test page.test.tsx",
+        "reproduction": {"exit": 1, "tail": "red"},
     }
     found = {"outcome": "findings",
              "output": {"findings": [major], "rules": [], "report": "r"}}  # fmt: skip

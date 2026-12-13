@@ -13,9 +13,9 @@
 # triage's `recheck` names them (their skipUnless keeps the others out of the group). A second
 # standards or security pass checks only its earlier findings and the fix's commit range
 # (`previous`). Reviews
-# advise: security and standards block only with a repro (or a broken repo rule), the rest are open items; the
+# advise: security and standards findings block only with a reproCommand that fails when code re-runs it (or a broken repo rule), the rest are open items; the
 # verifier blocks only on a failing run. Only a requirement that still fails (bug, gap) gets a
-# second round; what is left is an open item, or a park. The low tier runs none of standards,
+# second round; what is left is an open item, or a park. The normal tier runs no standards; the low tier runs none of standards,
 # architecture-check, harden or score (config.DEFAULT_RISK). Then score, delta,
 # then ship: merge the moved base in (a merge is a new candidate, verified again), then the PR.
 # Security runs here only, once for every milestone the release ships (`plan.risky`).
@@ -224,6 +224,8 @@ steps:
       release: steps.risk.output   # the release candidate's own tier
       cadence: plan.cadence   # named in the PR body
       openItems: plan.openItems   # what the milestones left open, listed for the owner
+      securityOut: steps.security.output   # advice for the PR body
+      standardsOut: steps.standards.output
       conflicts: plan.ruleConflicts   # repo rules the approved plan contradicts, listed in the PR body
     next: { handoff: done, held: done, waiting: release-pr, ci-red: fix-ci, stale: sync, refused: park }
   - id: fix-ci

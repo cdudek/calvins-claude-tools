@@ -26,7 +26,7 @@ output:
           line: { type: integer }
           message: { type: string }
           rule: { type: string }
-          repro: { type: string }  # the command run and what it showed: a blocker or major without it is advice
+          reproCommand: { type: string }  # exits non-zero while the defect exists: a blocker or major without a failing one is advice
           files: { type: array, items: { type: string } }  # every path the fix touches
     rules:  # one verdict per assigned rule; code turns `broken` into a blocking finding
       type: array

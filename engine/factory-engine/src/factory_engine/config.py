@@ -187,7 +187,7 @@ DEFAULT_RISK: dict[str, Any] = {
         # once; a repo sets `risk.stations.high.verify: on` to keep it for its high tier
         "low": {"security": "off", "standards": "off", "architecture-check": "off",
                 "harden": "off", "score": "off", "verify": "off"},
-        "normal": {"security": "default", "verify": "off"},  # security runs when risky
+        "normal": {"security": "default", "standards": "off", "verify": "off"},  # light path
         "high": {"security": "on", "standards": "on", "architecture-check": "on", "verify": "off"},
     },
 }  # fmt: skip

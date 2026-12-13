@@ -15,7 +15,14 @@ from tests.test_flows import MAJOR_STD
 
 NEW = "b" * 40
 OLD = "a" * 40
-SEC = {"severity": "major", "file": "api.py", "message": "idor", "rule": "authz", "repro": "curl"}
+SEC = {
+    "severity": "major",
+    "file": "api.py",
+    "message": "idor",
+    "rule": "authz",
+    "reproCommand": "curl",
+    "reproduction": {"exit": 1, "tail": "red"},
+}
 
 
 def _kit(diff: str = "api.py\n") -> Kit:
