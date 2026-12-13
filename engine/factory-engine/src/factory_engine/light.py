@@ -27,7 +27,10 @@ KIND_WORDS = frozenset({
     "infrastructure", "deployment", "terraform", "kubernetes",
 })  # fmt: skip
 MILESTONE, TASK = "M1", "T1"
-_REQ = re.compile(r"^\s*[-*]\s*(req-\d+)\b:?\s*(.*)$", re.M)
+_REQ = re.compile(r"^\s*[-*]\s*(req-\d+)\b(?:\s*\[([^\]\n]*)\])?:?\s*(.*)$", re.M)
+_BOARD = re.compile(r"^\s*[-*]\s*`?([^`:\n]+?)`?\s*:\s*(\S.*)$", re.M)
+# What a requirement is proved by (`stepkit/proof.py` judges each kind); `other` is the default.
+KINDS = ("ui-flow", "design", "visual", "api", "cli", "bugfix", "data", "perf", "other")
 _SECTION = re.compile(r"^##\s+(.+?)\s*$", re.M)
 _TICKS = re.compile(r"`([^`\n]+)`")
 
@@ -125,9 +128,18 @@ class ChangeNotes:
     requirements: dict[str, str] = field(default_factory=dict)
     files: list[str] = field(default_factory=list)
     check: str = ""
+    kinds: dict[str, str] = field(default_factory=dict)  # req id -> kind; missing: `other`
+    states: dict[str, list[str]] = field(default_factory=dict)  # req id -> UI states to show
+    boards: dict[str, str] = field(
+        default_factory=dict
+    )  # board -> "screen, state" | "dropped: why"
+    bad: list[str] = field(default_factory=list)  # kinds and board lines that do not parse
+
+    def kind(self, req: str) -> str:
+        return self.kinds.get(req, "other")
 
     def problems(self) -> list[str]:
-        out = []
+        out = list(self.bad)
         if not self.requirements:
             out.append("list the requirements as `- req-1: <text>` lines")
         if not self.files:
@@ -150,10 +162,28 @@ def sections(text: str) -> dict[str, str]:
 def parse(text: str) -> ChangeNotes:
     """Read change.md: `## Requirements`, `## Files` and `## Check`, by their headings."""
     found = sections(text)
-    reqs = {m.group(1): m.group(2).strip() for m in _REQ.finditer(found.get("requirements", ""))}
-    files = list(dict.fromkeys(_TICKS.findall(found.get("files", ""))))
-    check = next(iter(_TICKS.findall(found.get("check", ""))), "")
-    return ChangeNotes(reqs, files, check)
+    notes = ChangeNotes()
+    for m in _REQ.finditer(found.get("requirements", "")):
+        notes.requirements[m.group(1)] = m.group(3).strip()
+        for part in (p.strip() for p in (m.group(2) or "").split(";") if p.strip()):
+            if part.lower().startswith("states:"):
+                notes.states[m.group(1)] = [x.strip() for x in part[7:].split(",") if x.strip()]
+            elif part in KINDS:
+                notes.kinds[m.group(1)] = part
+            else:
+                notes.bad.append(f"{m.group(1)}: `{part}` is not a kind ({', '.join(KINDS)})")
+    notes.files = list(dict.fromkeys(_TICKS.findall(found.get("files", ""))))
+    notes.check = next(iter(_TICKS.findall(found.get("check", ""))), "")
+    for m in _BOARD.finditer(found.get("boards", "")):
+        board, what = m.group(1).strip(), m.group(2).strip()
+        screen, _, state = what.rpartition(",")
+        if what.lower().startswith("dropped:") and what[8:].strip():
+            notes.boards[board] = "dropped: " + what[8:].strip()
+        elif screen.strip() and state.strip() and not what.lower().startswith("dropped"):
+            notes.boards[board] = f"{screen.strip()}, {state.strip()}"
+        else:
+            notes.bad.append(f"board `{board}`: write `<screen>, <state>` or `dropped: <reason>`")
+    return notes
 
 
 def apply(plan: Mapping[str, Any], notes: ChangeNotes) -> dict[str, Any]:

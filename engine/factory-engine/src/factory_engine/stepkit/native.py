@@ -37,7 +37,7 @@ from factory_engine.stepkit.adr import write_index
 from factory_engine.stepkit.app import free_port
 from factory_engine.stepkit.checks import configured
 from factory_engine.stepkit.findings import blocks, finding_files, findings_of
-from factory_engine.stepkit.kit import Shell
+from factory_engine.stepkit.kit import Shell, write_evidence
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
 from factory_engine.stepkit.simple import only_evidence
 from factory_engine.tasks import RETRIES, SESSION, Tasks, TasksPort
@@ -274,7 +274,7 @@ def _session_visit(
     brief: dict[str, Any] = {"milestone": m, "tasks": todo, "worktree": str(wt),
                              "port": free_port(),
                              "namesRequirement": names_requirement(env.ctx.repo),
-                             "checks": _checks(env)}  # fmt: skip
+                             "checks": _checks(env), "evidenceDir": evidence_dir(env)}  # fmt: skip
     if started.reqs:
         brief["requirements"] = started.reqs
     if call.inputs.get("divergence"):
@@ -296,6 +296,15 @@ def _session_visit(
     if fin.ok:
         text += record_evidence(tasks, said.output, m["id"], SESSION, sha)
     return word, text
+
+
+def evidence_dir(env: NativeEnv) -> str:
+    """Where a builder saves screenshots: the change's evidence folder in the repo root, outside
+    every worktree (an accepted task's worktree is removed), git-excluded like every report."""
+    slug = str((env.plan.get("change") or {}).get("slug") or "change")
+    folder = f"changes/{slug}/evidence"
+    write_evidence(env.ctx.repo, f"{folder}/.keep", "")
+    return str(env.ctx.repo / folder)
 
 
 def change_notes(plan: dict[str, Any], root: Path) -> light.ChangeNotes:
@@ -379,7 +388,7 @@ def _task_visit(
     wt = started.path
     brief: dict[str, Any] = {"milestone": m, "task": task, "worktree": str(wt), "port": free_port(),
                              "namesRequirement": names_requirement(env.ctx.repo),
-                             "checks": _checks(env)}  # fmt: skip
+                             "checks": _checks(env), "evidenceDir": evidence_dir(env)}  # fmt: skip
     if started.reqs:
         brief["requirements"] = started.reqs
     if call.inputs.get("divergence"):  # what the premise check found false: build to the code
@@ -447,7 +456,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     brief = {"milestone": m, "task": task, "kind": kind, "log": log, "worktree": str(wt),
              "owned": files, "port": free_port(),
              "namesRequirement": names_requirement(env.ctx.repo),
-             "checks": _checks(env)}  # fmt: skip
+             "checks": _checks(env), "evidenceDir": evidence_dir(env)}  # fmt: skip
     if started.reqs:
         brief["requirements"] = started.reqs
     said = _builder_visit(call, env, m, wt, "builder-fix/prompt.md", brief)

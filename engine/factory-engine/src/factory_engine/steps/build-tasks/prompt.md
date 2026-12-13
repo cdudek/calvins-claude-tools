@@ -10,13 +10,15 @@ There is no plan: the issue is your whole brief. Before any code, write `changes
 ## Problem
 <the issue restated in your own words>
 ## Requirements
-- req-1: When <event>, the system shall <behaviour>.
+- req-1 [<kind>]: When <event>, the system shall <behaviour>.
+## Boards
+- `<board image path>`: <screen>, <state>
 ## Files
 - `path/you/will/touch.ts`
 ## Check
 `<the repo's check command that must exit 0>`
 ```
-One behaviour per requirement, ids `req-1`, `req-2` and so on; every file you will create or edit in backticks (tests included); one check command from the repo's own docs. Code reads this file to learn the requirement ids and the files you own, and refuses your pass if it is missing or incomplete. Then build and prove it as below; report `evidence` for each requirement id. The brief's `requirements` and `task` fields do not apply.
+Every requirement names its proof `kind` in brackets: `ui-flow` (a user path in the UI; add `; states: empty, loading, error, filled`, the states you will show), `design` (matches a design board), `visual` (parity or an approved baseline), `api`, `cli`, `bugfix`, `data`, `perf`, or `other`. `## Boards` appears only when the issue or plan links design boards: one line per board, mapped to the screen and state it shows, or `dropped: <the owner's reason>`; never drop one on your own. One behaviour per requirement, ids `req-1`, `req-2` and so on; every file you will create or edit in backticks (tests included); one check command from the repo's own docs. Code reads this file to learn the requirement ids and the files you own, and refuses your pass if it is missing or incomplete. Then build and prove it as below; report `evidence` for each requirement id. The brief's `requirements` and `task` fields do not apply.
 
 ## Do
 - **One session (the light path).** When the brief has `tasks` (a list) instead of `task`, build every listed task in that order in this one worktree: tests first, one commit per task with the trailer `Factory-Task: T2` (the subject follows the repo's commit convention), tasks in the listed order. Code checks each task's commits against that task's own files, so never put one task's change in another's commit. Report `evidence` for every requirement of every task.
@@ -42,6 +44,7 @@ After the code and its unit checks, drive each requirement you cover through the
 - Drive the user path, then read the state afterwards, never call internals: HTTP, `curl` the route; web UI, the `agent-browser` CLI (`command -v agent-browser`, else `npx agent-browser`); CLI, run the command; library, a tiny script through the public API.
 - Cover the paths the change affects (success, error, empty, cancel, persistence). A bug: reproduce it first, then show the same repro passing. A requirement you cannot drive is INCONCLUSIVE with the reason, never PASS.
 - Show side effects, not pixels: the response body, the stored value after a reload, the DOM state, the file written. A speed or memory requirement needs before and after numbers from a trace, profile or heap snapshot (`agent-browser` or the runtime's profiler), else it is INCONCLUSIVE. The browser CLI reads state as data: `agent-browser snapshot` (accessibility tree), `console`, `network`, `errors`, `vitals --json`, `a11y --json`, `trace start|stop`, `profiler start|stop`.
+- **Proof fits the kind** (code reads your transcript, not your words): `ui-flow`: a doctor or health command first (`agent-browser doctor` or `curl` the health URL), then the driving commands, then one `agent-browser screenshot <dir>/<state>.png` per listed state; `design`: one such screenshot per mapped board state, the state in the file name; `bugfix`: run the repro, see it fail, commit the fix, run it again passing; `api` and `cli`: the real command and its output; `data`: a write, then a read back; `perf`: a measurement before and after. Save screenshots in `<dir>` = `inputs.evidenceDir` (an absolute path outside the worktree, so they survive it). Proof that does not fit goes to the final check, which costs a full agent session.
 - Stop only what you started. Report one `evidence` entry per requirement (see the typed answer); nothing runnable means `evidence: []`.
 
 ## Never (`finish` refuses each of these and sends you its words)

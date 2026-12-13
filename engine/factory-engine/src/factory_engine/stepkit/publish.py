@@ -14,6 +14,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -150,6 +152,116 @@ def proof_lines(
     return out
 
 
+GALLERY_MAX = 12  # images in the PR body; the rest are links
+
+
+def gallery_items(recs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The screens to show, from the latest `proof` record (`verify.proof_check`): one per design
+    board with its app screenshot, then one per other state the builder screenshotted."""
+    last: dict[str, Any] = next((r for r in reversed(recs) if r.get("t") == "proof"), {})
+    boards = [{"req": b.get("req"), "screen": b.get("screen"), "state": b.get("state"),
+               "board": b.get("boardImage"), "app": b.get("appScreenshot")}
+              for b in last.get("boards") or []]  # fmt: skip
+    seen = {str(b["state"]).lower() for b in boards}
+    return boards + [{"screen": "", "state": st, "board": None, "app": path}
+                     for st, path in (last.get("shots") or {}).items()
+                     if st.lower() not in seen]  # fmt: skip
+
+
+def gallery_lines(items: list[dict[str, Any]], url: Any, failed: dict[str, str]) -> list[str]:
+    """The `## Gallery` rows: board and app side by side per screen and state, a deviation flagged
+    (the final check failed that board's requirement, or an image is missing). `url(name)` links
+    an uploaded image; items carry `board_name` and `app_name` once uploaded. Past GALLERY_MAX
+    images the rest are plain links."""
+    rows = ["| Screen, state | Board | App |", "|---|---|---|"]
+    shown = 0
+
+    def cell(item: dict[str, Any], key: str) -> str:
+        nonlocal shown
+        name = item.get(f"{key}_name")
+        if not name:
+            return "none" if not item.get(key) and key == "board" else "missing"
+        if shown >= GALLERY_MAX:
+            return f"[{key}]({url(name)})"
+        shown += 1
+        return f"![{key}]({url(name)})"
+
+    for it in items:
+        flag = ""
+        if it.get("board") and not it.get("app_name"):
+            flag = " **deviation:** no app screenshot"
+        elif it.get("board") and not it.get("board_name"):
+            flag = " **deviation:** board image missing"
+        elif it.get("req") in failed:
+            flag = f" **deviation:** {failed[it['req']][:120]}"
+        label = ", ".join(x for x in (it.get("screen"), it.get("state")) if x) or "screen"
+        rows.append(f"| {label}{flag} | {cell(it, 'board')} | {cell(it, 'app')} |")
+    return rows
+
+
+def publish_gallery(kit: Kit, slug: str, recs: list[dict[str, Any]], code: str) -> list[str]:
+    """The PR body's Gallery section, [] when the builders took no screenshots. The images (board
+    and app) are committed to the orphan branch `factory/evidence/<slug>` and pushed; each row
+    links `https://github.com/<owner>/<repo>/blob/<sha>/<file>?raw=true`."""
+    items = gallery_items(recs)
+    files: dict[str, Path] = {}
+    for n, it in enumerate(items, 1):
+        for key in ("board", "app"):
+            src = Path(str(it[key])) if it.get(key) else None
+            if src and src.is_file():
+                it[f"{key}_name"] = name = f"{n:02d}-{key}-{src.name}"
+                files[name] = src
+    if not files:
+        return []
+    branch, tmp = f"factory/evidence/{slug}", Path(tempfile.mkdtemp()) / "w"
+
+    def git(*argv: str, cwd: Path | None = None) -> tuple[int, str]:
+        return kit.shell.run(["git", *argv], cwd or tmp)
+
+    try:
+        rc, out = git("worktree", "add", "--detach", str(tmp), cwd=kit.cwd)
+        if rc == 0:
+            rc, out = (
+                git("checkout", "-q", "-B", branch, "FETCH_HEAD")
+                if (git("fetch", "origin", branch, cwd=kit.cwd)[0] == 0)
+                else git("checkout", "-q", "--orphan", branch)
+            )
+        if rc == 0:
+            git("rm", "-rfq", "--ignore-unmatch", ".")
+            for name, src in files.items():
+                shutil.copy(src, tmp / name)
+            ident = ["-c", "user.name=factory", "-c", "user.email=factory@localhost"]
+            rc, out = git("add", "-A")
+            rc, out = (
+                git(*ident, "commit", "-q", "-m", f"evidence: {slug} at {code[:12]}")
+                if (rc == 0)
+                else (rc, out)
+            )
+        if rc == 0:
+            rc, out = git("push", "origin", branch)
+        sha = git("rev-parse", "HEAD")[1].strip() if rc == 0 else ""
+    finally:
+        shutil.rmtree(tmp.parent, ignore_errors=True)
+        git("worktree", "prune", cwd=kit.cwd)
+        git("update-ref", "-d", f"refs/heads/{branch}", cwd=kit.cwd)
+    if rc != 0 or not sha:
+        return [f"- **Gallery:** not published: {out.strip()[-200:]}"]
+    repo = kit.shell.run(["gh", "repo", "view", "--json", "nameWithOwner", "-q",
+                          ".nameWithOwner"], kit.cwd)[1].strip()  # fmt: skip
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+        remote = kit.shell.run(["git", "remote", "get-url", "origin"], kit.cwd)[1]
+        found = re.search(r"github\.com[:/](.+?)(?:\.git)?\s*$", remote)
+        repo = found.group(1) if found else ""
+    if not repo:
+        return ["- **Gallery:** not published: the GitHub repository is unknown"]
+    failed = {str(r["req"]): str(r.get("observed") or "differs") for r in recs
+              if r.get("t") == "verify" and r.get("codeSha") == code
+              and r.get("result") == "FAIL" and r.get("req")}  # fmt: skip
+    return gallery_lines(
+        items, lambda n: f"https://github.com/{repo}/blob/{sha}/{n}?raw=true", failed
+    )
+
+
 def undo_lines(milestones: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
     """(the undo section, the decision-record lines) from each milestone's `decision4` level, its
     `recovery` steps and its `decision` (what was chosen): only what the plan states."""
@@ -189,6 +301,7 @@ def pr_body(
     cadence: Any = None, items: Any = None, advised: Any = None, *,
     what: Any = None, why: Any = None, proof: Any = None, ci: Any = None,
     undo: Any = None, record: Any = None, sample: bool = False, head: str = "",
+    gallery: Any = None,
 ) -> str:  # fmt: skip
     """The PR body, the proof surface: What, Why, Proof, Before merge (only when something is
     open), how hard it is to undo, the Decision record. H2 sections, every bullet a bold label."""
@@ -215,6 +328,8 @@ def pr_body(
     if off:
         proof_rows.append(f"- **Stations off for this run:** {', '.join(off)}")
     out += ["", "## Proof", *proof_rows]
+    if gallery:
+        out += ["", "## Gallery", *gallery]
     if items or advised:
         out += ["", "## Before merge", *[f"- **Open item:** {i}" for i in items or []]]
         out += [f"- **Advice (not blocking):** {a.removeprefix('- ')}" for a in advised or []]
@@ -254,6 +369,7 @@ def release_body(
         undo=undo,
         sample=sample,
         head=head,
+        gallery=publish_gallery(kit, slug, kit.change.records(), code),
         proof=proof_lines(
             kit.change.records(),
             list(ins.get("requirements") or []),
