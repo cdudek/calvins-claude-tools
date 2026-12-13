@@ -109,9 +109,11 @@ class _Visit:
     tokens: int | None = None
     cost: float | None = None
     iterations: int = 0
+    unavailable: str = ""
 
     def absorb(self, res: Result) -> None:
         self.log = res.log
+        self.unavailable = res.unavailable
         self.commits = res.commits or self.commits
         self.session = res.session or self.session
         self.pending = res.pending
@@ -335,7 +337,9 @@ class Executor:
         """Record what a visit returned (outcome, items, data, route) and write its span. In a
         group the route is the group's, and the group closes the visit and checks for a stall."""
         sid, outcome, target, why = step.id, v.outcome, None, ""
-        if outcome is None:
+        if v.unavailable:
+            why = f"`{sid}`: the agent is unavailable ({v.unavailable}); resume the run then"
+        elif outcome is None:
             why = f"`{sid}` produced no outcome"
         elif outcome not in step.next:
             why = f"outcome `{outcome}` of `{sid}` has no route"
@@ -524,6 +528,9 @@ class Executor:
                 res = port.run(call("run", name, iteration, session=session, feedback=feedback))
                 v.absorb(res)
                 session = res.session or session
+                if res.unavailable:  # no correction or retry reaches an agent that cannot run
+                    v.outcome = None
+                    break
                 err = _schema_error(sd.output, res.output)
                 if err:  # one correction request, in the same session
                     res = port.run(call("run", name, iteration, session=session, correction=err))

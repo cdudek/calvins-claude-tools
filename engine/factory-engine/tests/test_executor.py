@@ -646,3 +646,15 @@ def test_a_poll_of_a_live_job_is_marked_and_never_counts_as_a_visit(
     ex.run()
     suites = [e for e in events.events if e["step"] == "suites"]
     assert [bool(e.get("poll")) for e in suites] == [True, True, True, False]
+
+
+def test_an_unavailable_agent_blocks_the_run_at_once_with_its_reason(
+    defs: dict[str, StepDef],
+) -> None:
+    # round 11: a usage limit came back as `invalid` ("has no route") after a wasted correction call
+    gone = {"output": None, "unavailable": "You've hit your 5-hour limit"}
+    rec, path, ports = milestone_walk(defs, {"build": [gone]})
+    assert rec.status == "blocked" and rec.current == "build"
+    assert "the agent is unavailable (You've hit your 5-hour limit)" in rec.reason
+    assert "no route" not in rec.reason
+    assert len(ports.agent_calls()) == 1  # no correction, no retry

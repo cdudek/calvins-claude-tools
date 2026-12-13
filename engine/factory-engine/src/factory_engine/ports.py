@@ -45,6 +45,8 @@ class Result:
     model: str | None = None
     tokens: int | None = None
     cost: float | None = None
+    # the agent cannot run at all (out of quota, logged out): the run stops with this line
+    unavailable: str = ""
 
 
 class AgentPort(Protocol):

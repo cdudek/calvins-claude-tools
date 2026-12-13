@@ -18,6 +18,7 @@ Rules decided here, where the plan left them open:
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -33,6 +34,12 @@ from factory_engine.ports import Result, StepCall
 from factory_engine.profiles import build_profile, write_profile
 from factory_engine.scrub import scrubbed
 from factory_engine.stepkit.checks import configured
+
+# The agent's account cannot run anything now: the whole run stops, it is not the step's failure.
+UNAVAILABLE = re.compile(
+    r"hit your [^.\n]*limit[^.\n]*|usage limit[^.\n]*|not logged in[^.\n]*|invalid api key[^.\n]*",
+    re.IGNORECASE,
+)
 
 ENVELOPE_RULE = (
     "Finish with exactly one `<result>{...}</result>` block holding a single JSON object, "
@@ -213,7 +220,9 @@ def _result(run: AgentRun, code: int, stderr: str) -> Result:
 
     if run.error or not run.text or code != 0:
         tail = f"\n{stderr[-1000:]}" if stderr.strip() else ""
-        return made(log=f"{run.error or 'no final text'} (exit {code}){tail}")
+        failed = f"{run.error or 'no final text'} (exit {code}){tail}"
+        gone = UNAVAILABLE.search(failed)
+        return made(log=failed, unavailable=gone.group(0) if gone else "")
     env, why = extract_envelope(run.text)
     if env is None:
         return made(log=f"{why}\n{run.text[-1000:]}")
