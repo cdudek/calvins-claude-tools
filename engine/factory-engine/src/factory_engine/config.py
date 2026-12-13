@@ -33,9 +33,9 @@ class Role:
 
 # Roles the engine itself needs a model for; factory.yaml's `roles:` overrides them.
 DEFAULT_ROLES = {
-    # owner 2026-12-11: the headless builders run Opus in fast mode (speed over cost per run)
-    "builder": Role(model="opus", fast=True),
-    "rules-planner": Role(model="opus", fast=True),  # code checks every quote word for word
+    # owner 2026-12-13: no fast mode (it needs extra usage on the account); Sonnet builds
+    "builder": Role(model="sonnet"),
+    "rules-planner": Role(model="opus"),  # code checks every quote word for word
     "planner": Role(model="opus", effort="high"),  # `factory plan`: an issue to a change folder
 }
 

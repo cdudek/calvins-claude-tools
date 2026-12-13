@@ -116,14 +116,14 @@ def test_merge_gives_rules_to_the_tasks_without_and_keeps_the_plans_own() -> Non
     assert "rules" not in plan[0]["tasks"][0]  # the plan itself is never changed
 
 
-def test_the_step_is_wired_with_two_iterations_a_prepare_skip_and_an_opus_fast_default() -> None:
+def test_the_step_is_wired_with_two_iterations_a_prepare_skip_and_the_owners_models() -> None:
     sd = load_stepdefs(SHIPPED / "steps")["rules"]
     assert sd.max_iterations == 2 and sd.prepare and sd.eval
     assert sd.outcomes == ("ready", "skipped", "refused")
     ctx = RunContext(repo=Path("/r"), run_id="r1")
-    for name in ("rules-planner", "builder"):  # owner 2026-12-11: builders run Opus fast
-        assert DEFAULT_ROLES[name] == ctx.role(name)
-        assert ctx.role(name).model == "opus" and ctx.role(name).fast
+    # owner 2026-12-13: Sonnet builders, the rules planner on Opus, no fast mode
+    assert ctx.role("builder").model == "sonnet" and ctx.role("rules-planner").model == "opus"
+    assert not ctx.role("builder").fast and not ctx.role("rules-planner").fast
 
 
 # ---- conflicts: a rule the approved plan contradicts is reported, never dropped ----
