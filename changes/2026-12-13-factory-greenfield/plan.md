@@ -32,9 +32,9 @@ The engine took 7 to 12 times the plain agent's time and never showed better qua
 - [x] Architect review of design notes removed; `architecture-check` agent replaced by a script check (new module, dependency, route or datastore not written up fails); the agent read moves to the sweep flow.
 - [x] Light path skips plan approval: `factory plan --issue` goes straight to GO when the tier is not high; high parks for approval. A diff that leaves the approved scope stops as `ask`.
 - [x] The factory gate reads `.github/ci-paths.json` and runs the repo's one check command (the same as CI); non-code changes skip the suites.
-- [ ] The release PR body is the proof surface: What, Why, one Proof line per requirement from the ledger (builder evidence, final-check rows, holdout results), Decision4 and a Decision record.
-- [ ] One ADR policy: `docs/adr` only, frontmatter plus the blueprint headings, written at planning, `proposed` when drafted at release.
-- [ ] Planner span persisted; the engine revision pinned in every run record.
+- [x] The release PR body is the proof surface: What, Why, one Proof line per requirement from the ledger (builder evidence, final-check rows, holdout results), Decision4 and a Decision record.
+- [x] One ADR policy: `docs/adr` only, frontmatter plus the blueprint headings, written at planning, `proposed` when drafted at release.
+- [x] Planner span persisted; the engine revision pinned in every run record.
 - [x] Eval harness: one stopwatch (issue intake to confirmed merge) for every arm, per-run base branches, EVAL_CI=local|remote (default local, no Actions minutes), a non-merged outcome fails the run (~/.factory/eval/clock.sh). Dry runs only so far.
 - [ ] CQ-2 lint rule for hello: belongs to experiment E2 (plain agent + lint pack), not to the base.
 - [ ] Gates green (pytest, ruff, format, mypy); one Codex overfit review of the batch; push; PR with the version bump to 2.0.0; install; prune `.factory/` 1.x scripts in the repos; heydiff and chord-maker adopt.
