@@ -16,6 +16,7 @@ import json
 import re
 import shutil
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,27 @@ from factory_engine.stepkit.findings import advice, findings_of
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
 from factory_engine.stepkit.risk import pr_base, scope_problem
 from factory_engine.stepkit.simple import status_eval
+
+# ---- gh: one place that retries a transient failure ----
+
+BACKOFF = (2, 5)  # seconds before the first and the second retry
+TRANSIENT = re.compile(
+    r"something went wrong while executing your query|HTTP 5\d\d|timed? ?out|connection reset",
+    re.I,
+)
+
+
+def gh_run(kit: Kit, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
+    """Run a `gh` command; a transient failure (a GraphQL hiccup, HTTP 5xx, a timeout, a reset
+    connection) is retried twice after 2 s and 5 s, any other failure is returned at once."""
+    rc, out = kit.shell.run(argv, cwd)
+    for wait in BACKOFF:
+        if rc == 0 or not TRANSIENT.search(out):
+            break
+        time.sleep(wait)
+        rc, out = kit.shell.run(argv, cwd)
+    return rc, out
+
 
 # ---- integrate ----
 
@@ -246,7 +268,7 @@ def publish_gallery(kit: Kit, slug: str, recs: list[dict[str, Any]], code: str) 
         git("update-ref", "-d", f"refs/heads/{branch}", cwd=kit.cwd)
     if rc != 0 or not sha:
         return [f"- **Gallery:** not published: {out.strip()[-200:]}"]
-    repo = kit.shell.run(["gh", "repo", "view", "--json", "nameWithOwner", "-q",
+    repo = gh_run(kit,["gh", "repo", "view", "--json", "nameWithOwner", "-q",
                           ".nameWithOwner"], kit.cwd)[1].strip()  # fmt: skip
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
         remote = kit.shell.run(["git", "remote", "get-url", "origin"], kit.cwd)[1]
@@ -493,11 +515,12 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ci = ci_paths.current(kit.shell, kit.cwd, ins.get("ci"))
     body = release_body(kit, ins, leg["slug"], code, sample, src_head, ci)
     if number:  # a reused PR shows this candidate's proof, never the one before a fix
-        rc, said = kit.shell.run(["gh", "pr", "edit", number, "--body", body], kit.cwd)
+        rc, said = gh_run(kit, ["gh", "pr", "edit", number, "--body", body], kit.cwd)
         if rc != 0:
             return result(output={"status": "refused", "why": "gh pr edit failed"}, log=said[-600:])
     if not number:
-        rc, made = kit.shell.run(
+        rc, made = gh_run(
+            kit,
             [
                 "gh",
                 "pr",
@@ -520,8 +543,8 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             )
         number = found.group(1)
         if sample:  # best effort: a repo that cannot label still gets its PR
-            kit.shell.run(["gh", "label", "create", SAMPLE_LABEL, "--force"], kit.cwd)
-            kit.shell.run(["gh", "pr", "edit", number, "--add-label", SAMPLE_LABEL], kit.cwd)
+            gh_run(kit, ["gh", "label", "create", SAMPLE_LABEL, "--force"], kit.cwd)
+            gh_run(kit, ["gh", "pr", "edit", number, "--add-label", SAMPLE_LABEL], kit.cwd)
     return release_merge(kit, number, branch, base, src_head, leg["slug"], only, ins)
 
 
@@ -547,7 +570,7 @@ def release_merge(
     from `branch` into `base` at exactly the local candidate (the head the receipts bind to):
     mergeable, not a draft, every required check green. Then the owner hands off (`handoff`
     record); a PR the owner already merged is a `merged` record. Both end the run as `handoff`."""
-    rc, out = kit.shell.run(["gh", "pr", "view", number, "--json", PR_FIELDS], kit.cwd)
+    rc, out = gh_run(kit, ["gh", "pr", "view", number, "--json", PR_FIELDS], kit.cwd)
     info = _json(out) if rc == 0 else None
     if not isinstance(info, dict):
         return result(
@@ -609,7 +632,8 @@ def release_merge(
         # the base's ci-paths.json says CI needs no human for this diff: GitHub merges it when the
         # required checks are green, and only for the head verified here. An `ask` tier, or no
         # rules file, is never armed; a refused request leaves the PR to the owner.
-        rc, said = kit.shell.run(
+        rc, said = gh_run(
+            kit,
             ["gh", "pr", "merge", number, "--squash", "--auto", "--match-head-commit", candidate],
             kit.cwd,
         )
@@ -618,13 +642,13 @@ def release_merge(
     state = info.get("mergeStateStatus")
     if state in ("BEHIND", "DIRTY"):  # base moved after the sync: the flow syncs and verifies again
         if state == "BEHIND":
-            kit.shell.run(["gh", "pr", "update-branch", number, "--rebase"], kit.cwd)
+            gh_run(kit, ["gh", "pr", "update-branch", number, "--rebase"], kit.cwd)
         return result(
             output={"status": "stale", "pr": number}, log=f"PR {number} is {state} against {base}"
         )
     waiting = {"id": f"ci-{number}", "deadline": kit.now() + CI_WAIT}
-    rc, text = kit.shell.run(
-        ["gh", "pr", "checks", number, "--required", "--json", "name,bucket,link"], kit.cwd
+    rc, text = gh_run(
+        kit, ["gh", "pr", "checks", number, "--required", "--json", "name,bucket,link"], kit.cwd
     )
     rows = _json(text)
     if not isinstance(rows, list):
@@ -698,13 +722,13 @@ def vetoed(ins: dict[str, Any]) -> bool:
 
 def disarm(kit: Kit, number: str) -> str:
     """Turn off an auto-merge request on a reused PR; the reason it could not be, else ''."""
-    rc, text = kit.shell.run(["gh", "pr", "view", number, "--json", "autoMergeRequest"], kit.cwd)
+    rc, text = gh_run(kit, ["gh", "pr", "view", number, "--json", "autoMergeRequest"], kit.cwd)
     info = _json(text)
     if rc != 0 or not isinstance(info, dict):
         return f"cannot read PR {number}'s auto-merge state before pushing a vetoed candidate"
     if not info.get("autoMergeRequest"):
         return ""
-    rc, said = kit.shell.run(["gh", "pr", "merge", number, "--disable-auto"], kit.cwd)
+    rc, said = gh_run(kit, ["gh", "pr", "merge", number, "--disable-auto"], kit.cwd)
     return "" if rc == 0 else f"cannot disarm PR {number}'s auto-merge: {said.strip()[-200:]}"
 
 
@@ -712,7 +736,7 @@ def open_pr(kit: Kit, branch: str, base: str) -> str | None:
     """The number of the open PR from `branch` into `base`, "" when there is none (sous merge:
     reuse, never a second create) and None when the lookup itself failed.
     The shell joins stderr after stdout, so gh's hints follow the number."""
-    rc, out = kit.shell.run(
+    rc, out = gh_run(kit,
         ["gh", "pr", "list", "--head", branch, "--base", base, "--state", "open",
          "--json", "number", "-q", ".[0].number"],
         kit.cwd,
