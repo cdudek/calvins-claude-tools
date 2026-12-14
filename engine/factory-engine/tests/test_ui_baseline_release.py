@@ -84,3 +84,17 @@ def test_a_changed_baseline_file_vetoes_auto_merge(tmp_path: Path) -> None:
 def test_a_unasked_ui_change_vetoes_auto_merge_and_is_listed() -> None:
     assert publish.vetoed({"uiUnasked": ["home-default: x"]})
     assert not publish.vetoed({"uiUnasked": []})
+
+
+def test_a_hand_edited_baseline_vetoes_auto_merge_even_with_no_snapshot(tmp_path: Path) -> None:
+    r = repo(tmp_path)
+    k = Kit(change=FakeChange(), cwd=r, shell=RealShell())
+    publish.ui_baseline(k, "x", None)  # commits the baseline
+    base = git(r, "rev-parse", "HEAD").strip()
+    (r / ".factory/ui-baseline/home-default.style.json").write_text("{}\n")
+    git(r, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "edit baseline")
+    (r / "changes/x/evidence/home-default.style.json").unlink()  # no snapshot this time
+    assert publish.ui_baseline(k, "x", base) == (
+        [],
+        [".factory/ui-baseline/home-default.style.json"],
+    )

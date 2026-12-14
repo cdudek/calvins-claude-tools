@@ -558,8 +558,15 @@ def ui_baseline(kit: Kit, slug: str, ref: str | None) -> tuple[list[str], list[s
     listed = {str(x) for x in (ui.get("baseline") if isinstance(ui, dict) else None) or []}
     snaps = {n: v for n, v in baseline.snapshots(proof.evidence_dir(kit.cwd, slug)).items()
              if n.rsplit("-", 1)[0] in listed}  # fmt: skip
+
+    def changed() -> list[str]:  # a hand edit of a tracked baseline file needs approval too
+        rc, out = kit.shell.run(
+            ["git", "diff", "--name-only", f"{ref}...HEAD", "--", str(baseline.BASELINE)], kit.cwd
+        )
+        return out.split() if ref and rc == 0 else []
+
     if not snaps:
-        return [], []
+        return [], changed()
     file = kit.cwd / "changes" / slug / "change.md"
     raw = file.read_text() if file.is_file() else ""
     text, boards = raw.lower(), (light.parse(raw).boards.values() if raw else ())
@@ -571,10 +578,7 @@ def ui_baseline(kit: Kit, slug: str, ref: str | None) -> tuple[list[str], list[s
     kit.shell.run(["git", "add", "--", *paths], kit.cwd)
     if kit.shell.run(["git", "diff", "--cached", "--quiet", "--", *paths], kit.cwd)[0] != 0:
         kit.shell.run([*git, "commit", "-q", "-m", "chore: ui baseline", "--", *paths], kit.cwd)
-    rc, out = kit.shell.run(
-        ["git", "diff", "--name-only", f"{ref}...HEAD", "--", str(baseline.BASELINE)], kit.cwd
-    )
-    return findings, out.split() if ref and rc == 0 else []
+    return findings, changed()
 
 
 def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
