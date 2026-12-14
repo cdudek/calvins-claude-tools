@@ -608,8 +608,14 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if outcome == "unverified" and (why := unproven(chk.rows, exp, ins.get("scope"))):
         if light(ins) and ins.get("lightPlan"):  # a light plan's builder never supplied proof here
             reasons = proof_reasons(kit, chk.rows, exp)  # the engine's, never the verifier's text
-            # nothing a capture could show (kind `other`, no evidence): named once, no round
-            nocap = {i: v for i, v in reasons.items() if v.startswith(f"{i} (other): ")}
+            # nothing a capture or a command could show (kind `other`): named once, no round
+            rerun = {
+                r.get("req")
+                for r in kit.change.records()
+                if r.get("t") == "evidence" and r.get("command")
+            }  # a command can prove it
+            nocap = {i: v for i, v in reasons.items()
+                     if v.startswith(f"{i} (other): ") and i not in rerun}  # fmt: skip
             reasons = {i: v for i, v in reasons.items() if i not in nocap}
             nocap = {i: f"{i} (other): not provable by capture" for i in nocap}
             return {"outcome": "proof", "log": "\n".join([*reasons.values(), *nocap.values()]),

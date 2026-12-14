@@ -9,7 +9,7 @@ from typing import Any
 from factory_engine.stepkit import simple, verify
 from factory_engine.stepkit.fake import FakeChange, FakeShell
 from tests.test_flows import SHIPPED_OK, VALID, run
-from tests.test_light_path import final
+from tests.test_light_path import evidence, final
 from tests.test_proof_carry import ev
 from tests.test_stepkit import M1, SHA, doc, kit
 
@@ -230,3 +230,18 @@ def test_a_requirement_nothing_can_capture_is_named_once_and_never_a_proof_round
             "notCapturable": rep["notCapturable"]}  # fmt: skip
     done = triage(verify="proof", verifyOut=only)
     assert done["status"] == "done" and done["unproven"][0]["id"] == "req-1"
+
+
+def test_an_other_requirement_with_a_stored_command_is_not_exempt_from_a_proof_round(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "changes" / "x").mkdir(parents=True)
+    (tmp_path / "changes" / "x" / "change.md").write_text(
+        "## Requirements\n- req-1 [other]: when x, shall y.\n"
+    )
+    out, leg = final(tmp_path, [evidence("req-1", "INCONCLUSIVE")], None, tier="normal")
+    k = kit(leg, FakeShell({"git rev-parse": (0, SHA + "\n")}), tmp_path)
+    d = doc(out["output"], milestones=[M1], scope="final", tier="normal", lightPlan=True)
+    got = verify.evaluate(d, k)
+    assert got["outcome"] == "proof" and "req-1" in got["output"]["proofReasons"]
+    assert "req-1" not in got["output"]["notCapturable"]
