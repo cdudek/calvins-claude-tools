@@ -181,8 +181,11 @@ def proof_round(
     ):  # a proof round ran since: progress is a requirement now proved
         gained = set(prev.get("proofIds") or []) - set(left) if left else set()
         stalled = 0 if gained else int(prev.get("stalled") or 0) + 1
+        if ins.get("proofFix") == "unchanged" and lines == prev.get("gaps"):
+            stalled = STALL_LIMIT  # the builder ran the round, changed no code and the gaps are
+            #                        word for word the last round's: a third try proves nothing new
     kept = held if held is not None else list(out.get("carried") or [])
-    out = {**out, "proofIds": left, "stalled": stalled, "carried": kept}
+    out = {**out, "proofIds": left, "gaps": lines, "stalled": stalled, "carried": kept}
     if not left:  # only requirements no capture can show: the PR names them, no round
         note = f"not provable by capture: {', '.join(i['id'] for i in named)}"
         return result(output={**out, "status": "done", "unproven": named, "items": kept,

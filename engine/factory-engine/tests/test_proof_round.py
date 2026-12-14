@@ -118,11 +118,11 @@ def test_a_proof_round_that_changed_no_code_skips_the_suites() -> None:
     assert "suites" not in path[at:] and path.count("suites") == 1
 
 
-def test_the_release_goes_on_to_the_pr_after_two_proof_rounds_that_proved_nothing_new() -> None:
-    out = {**SETTLED, "final-verify": [PROOF] * 3, "fix-proof": ["unchanged"] * 2}
+def test_the_release_goes_on_to_the_pr_after_a_proof_round_that_left_the_same_gaps() -> None:
+    out = {**SETTLED, "final-verify": [PROOF] * 2, "fix-proof": ["unchanged"]}
     rec, path = run("release", out)
     assert rec.status == "done", rec.reason
-    assert path.count("fix-proof") == 2 and path.count("final-verify") == 3
+    assert path.count("fix-proof") == 1 and path.count("final-verify") == 2  # w90: not four rounds
     assert path[-2:] == ["ship", "release-pr"] or "release-pr" in path
 
 
@@ -245,3 +245,29 @@ def test_an_other_requirement_with_a_stored_command_is_not_exempt_from_a_proof_r
     got = verify.evaluate(d, k)
     assert got["outcome"] == "proof" and "req-1" in got["output"]["proofReasons"]
     assert "req-1" not in got["output"]["notCapturable"]
+
+
+# w90: four proof rounds ended `unchanged`; the same seven gaps came back word for word and only
+# the two-in-a-row count on proved requirements (reset once by req-20) ever ended the loop.
+
+
+def test_w90_an_unchanged_round_that_leaves_the_same_gaps_ends_the_loop() -> None:
+    why = {
+        "req-13": "req-13 (ui-flow): no proof from state loading",
+        "req-14": "req-14 (ui-flow): x",
+    }
+    ins = {"verify": "proof", "verifyOut": {**rows("req-13", "req-14"), "proofReasons": why}}
+    first = triage(**ins)
+    assert first["outcome"] == "proof"
+    two = triage(**ins, previous=first, proofFix="unchanged")
+    assert two["outcome"] == "done" and two["stalled"] >= 2
+    assert [u["id"] for u in two["unproven"]] == ["req-13", "req-14"]  # the PR names them
+
+
+def test_w90_a_round_that_changed_code_or_the_gaps_goes_on() -> None:
+    why = {"req-13": "req-13 (ui-flow): a", "req-14": "req-14 (ui-flow): b"}
+    ins = {"verify": "proof", "verifyOut": {**rows("req-13", "req-14"), "proofReasons": why}}
+    first = triage(**ins)
+    assert triage(**ins, previous=first, proofFix="done")["outcome"] == "proof"  # code moved
+    moved = {**ins, "verifyOut": {**ins["verifyOut"], "proofReasons": {**why, "req-14": "b2"}}}
+    assert triage(**moved, previous=first, proofFix="unchanged")["outcome"] == "proof"

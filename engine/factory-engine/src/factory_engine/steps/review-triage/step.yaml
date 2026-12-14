@@ -20,6 +20,7 @@ inputs:
   rounds: { required: false }
   architectureRounds: { required: false }
   fixed: { required: false }
+  proofFix: { required: false }  # the last proof round's outcome: `unchanged` with the same gaps ends the loop
   previous: { required: false }  # the last pass's output: its open blocking findings carry forward
 outcomes: [clean, fix, done, park, recheck, proof]
 run: { script: run.py }
