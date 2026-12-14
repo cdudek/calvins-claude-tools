@@ -16,6 +16,8 @@ Grammar: EARS for the rule, Gherkin for the proof. Every rule is enforced by cod
 
 **req-1 [code] One capture per proof.** A `ui-flow` evidence row shall name one capture: in the submitting visit, a `record start <file>` driver command, then the trigger (a driving command that is not a read), then an end-state read (`eval`, `snapshot`, `get`, `is`) whose output contains `observed`, then `record stop`; the video file shall exist. When the repo sets `proof: {record: false}` in `.factory/factory.yaml` (a driver without video), the same order without the record commands, plus a screenshot after the trigger, shall suffice.
 
+> **Owner call 2026-12-14 (after E1):** req-1. Captures are advisory: the recording, the trigger order and the start-state read are requested from the builder and published to the PR gallery, but a gap never causes a proof round and never blocks. It adds a "Flagged for sampling" line to the PR body and the sample label, so the owner samples the PR; auto-merge stays armed when the gate passes. The gate is the repo checks, the hidden tests and one end-state read per requirement (a driver read or command in the builder's transcript whose output contains the row's `observed`), with the doctor bound to the commit.
+
 ```gherkin
 Given a ui-flow row whose end-state read ran before its click
 When the proof check runs
@@ -24,7 +26,11 @@ Then the row does not fit: "the end state was read before the trigger"
 
 **req-2 [code] Side effects.** A `ui-flow` row shall carry `sideEffect: {command, observed}`: a command run after the trigger in the same capture that reads something other than pixels: a `reload` or re-`open` followed by a read, `network requests`, an HTTP read (`curl` GET), or a file or stored-value read; its output shall contain `observed`.
 
+> **Owner call 2026-12-14 (after E1):** req-2. Captures are advisory: the recording, the side-effect read are requested from the builder and published to the PR gallery, but a gap never causes a proof round and never blocks. It adds a "Flagged for sampling" line to the PR body and the sample label, so the owner samples the PR; auto-merge stays armed when the gate passes. The gate is the repo checks, the hidden tests and one end-state read per requirement (a driver read or command in the builder's transcript whose output contains the row's `observed`), with the doctor bound to the commit.
+
 **req-3 [code] Every affected state.** Each `ui-flow` requirement shall be proven from each of its states: the union of the states the builder lists in `change.md` and the state names the holdout writer listed from the issue (names only; the builder never sees a hidden test). A row carries `state`; for a non-default state the capture shall show the command that puts the app in that state (for example `network route <url> --abort`) before the trigger. A state with no fitting row shall go to the proof round as "req-n from state <s>".
+
+> **Owner call 2026-12-14 (after E1):** req-3. Captures are advisory: the recording, the per-state captures are requested from the builder and published to the PR gallery, but a gap never causes a proof round and never blocks. It adds a "Flagged for sampling" line to the PR body and the sample label, so the owner samples the PR; auto-merge stays armed when the gate passes. The gate is the repo checks, the hidden tests and one end-state read per requirement (a driver read or command in the builder's transcript whose output contains the row's `observed`), with the doctor bound to the commit.
 
 ```gherkin
 Given V/w82 (issue lists the error state, builder proved add only from the default state)
@@ -36,6 +42,8 @@ Then req "add a greeting" does not fit: "no proof from state error"
 **req-4 [code] Doctor on this commit.** `factory doctor --port <n>` shall exit 0 and print `DOCTOR OK <short-sha>` only when the port answers below 500, the listening process runs from this checkout, and the checkout's HEAD is `<short-sha>`; otherwise it prints `STALE BUILD` or the failure and exits 1. A repo verify skill's doctor shall print the same line. A capture fits only when a `DOCTOR OK <sha>` line for the commit the row is bound to precedes it in the same visit; a command merely named `health` no longer counts.
 
 **req-5 [code] Feature-flag variants.** `change.md` may list `flags: <name>, ...` per requirement. The repo names how to set a flag (`proof: {flag: "<command with {name} and {value}>"}` in `.factory/factory.yaml`, or the verify skill's flags section). A flagged requirement shall be proven with the flag on and with it off, each capture running the flag command before its trigger; a listed flag with no flag command configured is a `change.md` problem.
+
+> **Owner call 2026-12-14 (after E1):** req-5. Captures are advisory: the recording, the per-flag captures are requested from the builder and published to the PR gallery, but a gap never causes a proof round and never blocks. It adds a "Flagged for sampling" line to the PR body and the sample label, so the owner samples the PR; auto-merge stays armed when the gate passes. The gate is the repo checks, the hidden tests and one end-state read per requirement (a driver read or command in the builder's transcript whose output contains the row's `observed`), with the doctor bound to the commit.
 
 **req-5a [code] Keep it inside 3x.** Flags are proven on and off from the default state only; non-default states are proven with flags at their defaults. One recording may cover several states in sequence when each state's set-up command precedes its own trigger and end-state read.
 
