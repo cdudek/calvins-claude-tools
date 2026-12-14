@@ -230,6 +230,7 @@ def gallery_lines(
 
 VIDEO_MAX = 20 * 1024 * 1024  # bytes; a bigger capture is not pushed, the Proof row says so
 VIDEO_EXT = (".webm", ".mp4")
+PR_FILE = "pr.json"  # beside the evidence: the PR it was published for
 
 
 def video_items(kit: Kit, recs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -700,6 +701,10 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         if sample:  # best effort: a repo that cannot label still gets its PR
             gh_run(kit, ["gh", "label", "create", SAMPLE_LABEL, "--force"], kit.cwd)
             gh_run(kit, ["gh", "pr", "edit", number, "--add-label", SAMPLE_LABEL], kit.cwd)
+    if number and not only:  # evidence-prune follows this PR, whatever branch it came from
+        evi = proof.evidence_dir(kit.cwd, leg["slug"])
+        evi.mkdir(parents=True, exist_ok=True)
+        (evi / PR_FILE).write_text(json.dumps({"number": int(number)}))
     return release_merge(kit, number, branch, base, src_head, leg["slug"], only, ins)
 
 

@@ -128,3 +128,21 @@ def test_a_failed_later_row_never_replaces_the_passing_recording(tmp_path: Path)
     (tmp_path / "b.webm").write_bytes(b"v")
     k = kit(FakeChange(recs=[row("a.webm"), row("b.webm", result="FAIL")]), None, tmp_path)
     assert [v["src"].name for v in publish.video_items(k, k.change.records())] == ["a.webm"]
+
+
+def test_prune_follows_the_recorded_pr_not_the_release_branch_name(tmp_path: Path) -> None:
+    class ByNumber(Gh):
+        def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
+            if argv[:3] == ["gh", "pr", "view"]:
+                self.calls.append(argv)
+                return 0, json.dumps({"state": "CLOSED", "closedAt": "2026-12-19T00:00:00Z",
+                                      "labels": [{"name": "factory:sampled"}]})  # fmt: skip
+            return super().run(argv, cwd)
+
+    sh = ByNumber({}, ["feat"])  # no PR from release/feat: it came from an integration branch
+    evi = tmp_path / "changes" / "feat" / "evidence"
+    evi.mkdir(parents=True)
+    (evi / publish.PR_FILE).write_text('{"number": 42}')
+    out = cli_evidence.prune(tmp_path, shell=sh, now=datetime(2026, 12, 20, tzinfo=UTC))
+    assert out[0].startswith("feat: deleted")
+    assert ["gh", "pr", "view", "42"] == sh.calls[1][:4]

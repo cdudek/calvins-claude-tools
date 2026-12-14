@@ -1,6 +1,7 @@
 """`factory evidence-prune [--repo .] [--days 14] [--dry-run]` (req-11): evidence after review.
 
-Every remote branch `factory/evidence/<slug>` belongs to the PR from `release/<slug>`. An open PR
+Every remote branch `factory/evidence/<slug>` belongs to the PR it was published for (the number
+in `changes/<slug>/evidence/pr.json`, else the PR from `release/<slug>`). An open PR
 keeps its evidence. A merged or closed PR loses it once the owner's sample is recorded (the PR
 carries the `factory:sampled` label, set by `factory sample --done`) or `--days` after it merged or
 closed, whichever comes first; the local `changes/<slug>/evidence` folder goes with it.
@@ -17,7 +18,7 @@ from typing import Any
 
 from factory_engine.sample import SAMPLED_LABEL
 from factory_engine.stepkit.kit import Kit, RealShell, Shell
-from factory_engine.stepkit.publish import gh_run
+from factory_engine.stepkit.publish import PR_FILE, gh_run
 
 PREFIX = "factory/evidence/"
 
@@ -44,10 +45,22 @@ def prune(
     lines = []
     for slug in sorted(slugs):
         fields = "state,closedAt,mergedAt,labels"
-        argv = ["gh", "pr", "list", "--state", "all", "--head", f"release/{slug}", "--limit", "1"]
-        rc, out = gh_run(kit, [*argv, "--json", fields], repo)
         try:
-            pr: dict[str, Any] = json.loads(out)[0]
+            number = int(
+                json.loads((repo / "changes" / slug / "evidence" / PR_FILE).read_text())["number"]
+            )
+        except (OSError, ValueError, KeyError, TypeError):
+            number = 0
+        if number:
+            rc, out = gh_run(kit, ["gh", "pr", "view", str(number), "--json", fields], repo)
+        else:
+            argv = ["gh", "pr", "list", "--state", "all", "--head", f"release/{slug}",
+                    "--limit", "1"]  # fmt: skip
+            rc, out = gh_run(kit, [*argv, "--json", fields], repo)
+        try:
+            pr: dict[str, Any] = json.loads(out) if number else json.loads(out)[0]
+            if not isinstance(pr, dict):
+                raise ValueError
         except (ValueError, IndexError):
             lines.append(
                 f"{slug}: kept, no pull request found"
