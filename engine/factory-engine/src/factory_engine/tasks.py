@@ -800,7 +800,7 @@ class Tasks:
                 return Out(False, f"{task} integrity: owner decision needed\n{res.text}", "owner")
             if not res.ok:
                 return self.refuse(task, res.text)
-            changed = _changed(wt, base, "HEAD")  # a dropped app rewrite is no longer in it
+            changed = _changed(wt, str(base), "HEAD")  # a dropped rewrite is no longer in it
             cmds = hand_back_cmds(self.plan.get("tests") or {}, wt, changed)
         if refused := self.hand_back(task, wt, cmds):
             return refused
