@@ -13,6 +13,7 @@ agent port (profiles, holdout isolation, logs), never around it:
 
 from __future__ import annotations
 
+import json
 import re
 import tempfile
 import threading
@@ -432,7 +433,10 @@ def unfit_evidence(env: NativeEnv, wt: Path, said: Result) -> dict[str, str]:
     if not (notes.requirements and rows and visits and said.log_name in visits):
         return {}
     runs = [r for v in visits.values() for r in v]
-    gaps = proof.check(notes, rows, runs, wt, proof.drivers(env.ctx.repo), visits).gaps()
+    writer = proof.writer_states(env.ctx.repo, slug)
+    styles = proof.evidence_dir(env.ctx.repo, slug)
+    gaps = proof.check(notes, rows, runs, wt, proof.drivers(env.ctx.repo), visits,
+                       writer=writer, styles=styles).gaps()  # fmt: skip
     return {
         str(r["req"]): gaps[str(r["req"])]
         for r in rows
@@ -1092,6 +1096,7 @@ WRITER_SCHEMA: dict[str, Any] = {
             },
         },
         "mainAction": {"type": "string"},  # the action the feature exists for
+        "statesNone": {"type": "string"},  # why the issue names no state, quoted from the issue
         "states": {  # a name, or {name, observedOnly | mainActionUnavailable: <why>}
             "type": "array",
             "items": {
@@ -1157,6 +1162,11 @@ def _writer_error(output: dict[str, Any] | None, valid: set[str] | None = None) 
         for t in kept
         if main and t.get("transition", {}).get("action", "").strip().lower() == main
     }
+    if not output.get("states") and not str(output.get("statesNone") or "").strip():
+        return (
+            'states is empty: add `statesNone: "<why the issue names no state, quoted from the '
+            'issue>"`, or list the states the issue names'
+        )
     for state in output.get("states", []):  # none listed: nothing is required
         if isinstance(state, str):
             state = {"name": state}
@@ -1170,6 +1180,30 @@ def _writer_error(output: dict[str, Any] | None, valid: set[str] | None = None) 
                 "add one, or mark the state mainActionUnavailable with the issue's reason"
             )
     return None
+
+
+def writer_state_names(out: dict[str, Any], tests: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The writer's states as names only, for the proof check: `{name, kind, covers}`, where
+    `covers` is the acceptance ids of the tests whose transition starts in that state."""
+    names = []
+    for s in out.get("states") or []:
+        d = {"name": s} if isinstance(s, str) else s
+        kind = (
+            "observed"
+            if d.get("observedOnly") is True
+            else ("unavailable" if str(d.get("mainActionUnavailable") or "").strip() else "action")
+        )
+        name = str(d["name"]).strip().lower()
+        covers = sorted(
+            {
+                c
+                for t in tests
+                if str(t.get("transition", {}).get("from", "")).strip().lower() == name
+                for c in t.get("covers") or []
+            }
+        )
+        names.append({"name": name, "kind": kind, "covers": covers})
+    return names
 
 
 def holdout_write(call: StepCall, env: NativeEnv) -> Result:
@@ -1214,6 +1248,7 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
     texts = [str(x.get("text") or "").strip() for x in out["scenarios"]]
     tests = [t for t in out["tests"] if t["code"].strip() and t["requirement"].strip()]
     light.write_hidden(holdouts.store_dir(env.ctx.repo, slug), [t for t in texts if t], tests)
+    holdouts.states_file(env.ctx.repo, slug).write_text(json.dumps(writer_state_names(out, tests)))
     n = sum(1 for t in texts if t)
     return Result(output={"written": len(tests)}, outcome="written",
                   log=f"{n} scenario(s), {len(tests)} runnable test(s) written")  # fmt: skip

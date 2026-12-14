@@ -15,7 +15,7 @@ from typing import Any
 
 from factory_engine import ci_paths
 from factory_engine import light as light_path
-from factory_engine.stepkit import app, checks, proof, receipts, report
+from factory_engine.stepkit import app, baseline, checks, proof, receipts, report
 from factory_engine.stepkit.findings import format_finding, is_blocking
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of
 
@@ -239,7 +239,8 @@ def builder_evidence(doc: dict[str, Any], kit: Kit) -> list[dict[str, Any]]:
             if old and old.get("result") == "PASS" and r.get("result") == "INCONCLUSIVE":
                 continue  # a later visit that could not drive it does not erase an earlier PASS
             latest[str(r["req"])] = r
-    keys = ("req", "command", "observed", "result", "sha", "M", "T", "log")
+    keys = ("req", "command", "observed", "result", "sha", "M", "T", "log", "state", "flag",
+            "capture", "sideEffect")  # fmt: skip
     return [{k: r.get(k) for k in keys} for r in latest.values()]
 
 
@@ -256,7 +257,9 @@ def proof_check(
     notes = light_path.parse(file.read_text())
     visits = proof.builder_visits(kit.cwd, slug)
     runs = None if visits is None else [r for v in visits.values() for r in v]
-    seen = proof.check(notes, evidence, runs, kit.cwd, proof.drivers(kit.cwd), visits)
+    seen = proof.check(notes, evidence, runs, kit.cwd, proof.drivers(kit.cwd), visits,
+                       writer=proof.writer_states(kit.cwd, slug),
+                       styles=proof.evidence_dir(kit.cwd, slug))  # fmt: skip
     if seen.boards or seen.shots or any(k != "other" for k in notes.kinds.values()):
         kit.change.add({"t": "proof", "kinds": notes.kinds, "boards": seen.boards,
                         "shots": seen.shots, "gaps": seen.gaps()})  # fmt: skip
@@ -274,10 +277,12 @@ def proof_why(seen: proof.Check | None, ids: list[str]) -> dict[str, str]:
     }
 
 
-def proof_inputs(seen: proof.Check) -> dict[str, Any]:
+def proof_inputs(seen: proof.Check, evidence_dir: Path | None = None) -> dict[str, Any]:
     """What the final check is told: the requirements whose proof did not fit, and each board
-    with the app screenshot of its state, to compare by vision."""
-    return {"gaps": seen.gaps(), "boards": seen.boards}
+    with the app screenshot of its state, to compare by vision, and (with the evidence folder)
+    the style snapshot of the same screen and state."""
+    boards = baseline.with_styles(seen.boards, evidence_dir) if evidence_dir else seen.boards
+    return {"gaps": seen.gaps(), "boards": boards}
 
 
 def light(ins: dict[str, Any]) -> bool:
@@ -500,7 +505,11 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                 # what code runs after the visit, and the changed code it does not reach
                 "checks": [str(c["command"]) for c in checks.configured(kit.cwd)],
                 "uncovered": uncovered_paths(kit, base, exp["candidate"]),
-                **({"proof": proof_inputs(seen)} if seen and (seen.gaps() or seen.boards) else {}),
+                **(
+                    {"proof": proof_inputs(seen, proof.evidence_dir(kit.cwd, slug))}
+                    if seen and (seen.gaps() or seen.boards)
+                    else {}
+                ),
                 **running,
             }
         },
@@ -552,6 +561,8 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     clash = ""
     if isinstance(rep, dict) and (bad := report.invalid(rep.get("requirements"))):
         return {"outcome": "unverified", "retry": True, "log": "; ".join(bad)}  # before any proof
+    if isinstance(rep, dict) and (bad := baseline.deviation_problems(rep)):
+        return {"outcome": "unverified", "retry": True, "log": "; ".join(bad)}
     if isinstance(rep, dict):  # once: routing and the evidence file read the same rows
         rep = {**rep, "requirements": report.normalized(rep.get("requirements"))}
     if isinstance(rep, dict) and exp.get("carried"):
@@ -574,6 +585,8 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     chk = report.check(rep, exp, owed)
     if not chk.ok or rep is None:
         return {"outcome": "unverified", "retry": True, "log": "; ".join(chk.problems)}
+    if rec := baseline.deviations_record(rep):
+        kit.change.add(rec)
     code = kit.change.code_sha(exp["candidate"], kit.cwd)
     outcome = report.outcome_of(chk.rows, chk.scenarios)
     # an Important finding is a follow-up, never a failure: only a failing run blocks

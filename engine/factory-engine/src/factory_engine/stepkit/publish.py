@@ -20,8 +20,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from factory_engine import ci_paths, integrate
-from factory_engine.stepkit import adr, receipts
+from factory_engine import ci_paths, integrate, light
+from factory_engine.stepkit import adr, baseline, proof, receipts
+from factory_engine.stepkit.app import repo_config
 from factory_engine.stepkit.findings import advice, findings_of
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
 from factory_engine.stepkit.risk import pr_base, scope_problem
@@ -190,7 +191,10 @@ def gallery_items(recs: list[dict[str, Any]]) -> list[dict[str, Any]]:
                      if st.lower() not in seen]  # fmt: skip
 
 
-def gallery_lines(items: list[dict[str, Any]], url: Any, failed: dict[str, str]) -> list[str]:
+def gallery_lines(
+    items: list[dict[str, Any]], url: Any, failed: dict[str, str],
+    deviations: dict[tuple[str, str], list[str]] | None = None,
+) -> list[str]:  # fmt: skip
     """The `## Gallery` rows: board and app side by side per screen and state, a deviation flagged
     (the final check failed that board's requirement, or an image is missing). `url(name)` links
     an uploaded image; items carry `board_name` and `app_name` once uploaded. Past GALLERY_MAX
@@ -216,17 +220,105 @@ def gallery_lines(items: list[dict[str, Any]], url: Any, failed: dict[str, str])
             flag = " **deviation:** board image missing"
         elif it.get("req") in failed:
             flag = f" **deviation:** {failed[it['req']][:120]}"
+        if found := (deviations or {}).get((str(it.get("screen")), str(it.get("state")))):
+            flag += " **deviations:** " + "; ".join(d[:80] for d in found[:3])
+            flag += f" (+{len(found) - 3} more)" * (len(found) > 3)
         label = ", ".join(x for x in (it.get("screen"), it.get("state")) if x) or "screen"
         rows.append(f"| {label}{flag} | {cell(it, 'board')} | {cell(it, 'app')} |")
     return rows
 
 
-def publish_gallery(kit: Kit, slug: str, recs: list[dict[str, Any]], code: str) -> list[str]:
+VIDEO_MAX = 20 * 1024 * 1024  # bytes; a bigger capture is not pushed, the Proof row says so
+VIDEO_EXT = (".webm", ".mp4")
+
+
+def video_items(kit: Kit, recs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The latest evidence row per requirement, state and flag that carries a capture file."""
+    latest: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for r in recs:
+        if r.get("t") == "evidence" and str(r.get("capture") or "").lower().endswith(VIDEO_EXT):
+            latest[(str(r.get("req")), str(r.get("state") or ""), str(r.get("flag") or ""))] = r
+    out = []
+    for r in latest.values():
+        src = Path(str(r["capture"]))
+        src = src if src.is_absolute() else kit.cwd / src
+        if src.is_file():
+            out.append({"row": r, "src": src, "size": src.stat().st_size})
+    return out
+
+
+def contact_sheet(kit: Kit, video: Path, dest: Path) -> Path | None:
+    """One image of key frames: the sheet `agent-browser record --contact-sheet` saved beside the
+    video, else a 3x2 tile made with ffmpeg, else None (the Proof row keeps the video link)."""
+    beside = sorted(video.parent.glob(f"{video.stem}*.png"))
+    if beside:
+        return beside[0]
+    if shutil.which("ffmpeg"):
+        tile = "fps=1,scale=320:-1,tile=3x2"
+        rc, _ = kit.shell.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-y",
+                "-i",
+                str(video),
+                "-vf",
+                tile,
+                "-frames:v",
+                "1",
+                str(dest),
+            ]
+        )
+        return dest if rc == 0 and dest.is_file() else None
+    return None
+
+
+def video_lines(vids: list[dict[str, Any]], url: Any, inline: int) -> list[str]:
+    """One Proof row per requirement, state and flag: the contact sheet (inline up to `inline`
+    images), the video link, the end state the check read and the side effect it saw."""
+    out = []
+    for v in vids:
+        r = v["row"]
+        label = " / ".join(str(x) for x in (r.get("req"), r.get("state"), r.get("flag")) if x)
+        parts = []
+        if v.get("sheet_name"):
+            parts.append(f"![sheet]({url(v['sheet_name'])})" if inline > 0 else
+                         f"[sheet]({url(v['sheet_name'])})")  # fmt: skip
+            inline -= 1
+        if v.get("name"):
+            parts.append(f"[video]({url(v['name'])})")
+        else:
+            parts.append(f"video not published ({v['size'] // 1048576} MB, cap "
+                         f"{VIDEO_MAX // 1048576} MB)")  # fmt: skip
+        if r.get("observed"):
+            parts.append(f"end state: `{str(r['observed'])[:120]}`")
+        if (se := r.get("sideEffect")) and se.get("observed"):
+            parts.append(f"side effect: `{str(se['observed'])[:120]}`")
+        out.append(f"- **{label}:** " + "; ".join(parts))
+    return out
+
+
+def publish_gallery(
+    kit: Kit, slug: str, recs: list[dict[str, Any]], code: str,
+    proof_out: list[str] | None = None,
+) -> list[str]:  # fmt: skip
     """The PR body's Gallery section, [] when the builders took no screenshots. The images (board
-    and app) are committed to the orphan branch `factory/evidence/<slug>` and pushed; each row
-    links `https://github.com/<owner>/<repo>/blob/<sha>/<file>?raw=true`."""
+    and app), the captured videos and their contact sheets are committed to the orphan branch
+    `factory/evidence/<slug>` and pushed; each row links
+    `https://github.com/<owner>/<repo>/blob/<sha>/<file>?raw=true`. The video Proof rows are
+    appended to `proof_out` when given."""
     items = gallery_items(recs)
     files: dict[str, Path] = {}
+    vids = video_items(kit, recs) if proof_out is not None else []
+    sheets = Path(tempfile.mkdtemp())
+    for n, v in enumerate(vids, 1):
+        if v["size"] <= VIDEO_MAX:
+            v["name"] = f"video-{n:02d}-{v['src'].name}"
+            files[v["name"]] = v["src"]
+        if sheet := contact_sheet(kit, v["src"], sheets / f"sheet-{n:02d}.png"):
+            v["sheet_name"] = f"video-{n:02d}-sheet.png"
+            files[v["sheet_name"]] = sheet
     for n, it in enumerate(items, 1):
         for key in ("board", "app"):
             src = Path(str(it[key])) if it.get(key) else None
@@ -234,6 +326,7 @@ def publish_gallery(kit: Kit, slug: str, recs: list[dict[str, Any]], code: str) 
                 it[f"{key}_name"] = name = f"{n:02d}-{key}-{src.name}"
                 files[name] = src
     if not files:
+        shutil.rmtree(sheets, ignore_errors=True)
         return []
     branch, tmp = f"factory/evidence/{slug}", Path(tempfile.mkdtemp()) / "w"
 
@@ -264,6 +357,7 @@ def publish_gallery(kit: Kit, slug: str, recs: list[dict[str, Any]], code: str) 
         sha = git("rev-parse", "HEAD")[1].strip() if rc == 0 else ""
     finally:
         shutil.rmtree(tmp.parent, ignore_errors=True)
+        shutil.rmtree(sheets, ignore_errors=True)
         git("worktree", "prune", cwd=kit.cwd)
         git("update-ref", "-d", f"refs/heads/{branch}", cwd=kit.cwd)
     if rc != 0 or not sha:
@@ -279,9 +373,15 @@ def publish_gallery(kit: Kit, slug: str, recs: list[dict[str, Any]], code: str) 
     failed = {str(r["req"]): str(r.get("observed") or "differs") for r in recs
               if r.get("t") == "verify" and r.get("codeSha") == code
               and r.get("result") == "FAIL" and r.get("req")}  # fmt: skip
-    return gallery_lines(
-        items, lambda n: f"https://github.com/{repo}/blob/{sha}/{n}?raw=true", failed
-    )
+
+    def url(n: str) -> str:
+        return f"https://github.com/{repo}/blob/{sha}/{n}?raw=true"
+
+    shown = any(it.get("board_name") or it.get("app_name") for it in items)
+    rows = gallery_lines(items, url, failed, baseline.gallery_deviations(recs)) if shown else []
+    if proof_out is not None:
+        proof_out += video_lines(vids, url, GALLERY_MAX - "\n".join(rows).count("!["))
+    return rows
 
 
 def undo_lines(milestones: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
@@ -392,6 +492,8 @@ def release_body(
 ) -> str:  # fmt: skip
     """Everything the PR body needs, read from the plan inputs, the ledger and the checkout."""
     what, why = what_why(kit.cwd, slug)
+    videos: list[str] = []
+    gallery = publish_gallery(kit, slug, kit.change.records(), code, videos)
     ms = list(ins.get("milestones") or [])
     undo, chosen = undo_lines(ms)
     base = pr_base(kit, ins)
@@ -410,6 +512,11 @@ def release_body(
             *(ins.get("unverified") or []),
             *(f"unproven: {u['reason']}" for u in ins.get("unproven") or []),
             *(f"loosens a gate, the owner countersigns: {x}" for x in ins.get("loosened") or []),
+            *(f"UI changed without being asked: {x}" for x in ins.get("uiUnasked") or []),
+            *(
+                f"UI baseline changed, the owner approves it: {x}"
+                for x in ins.get("uiBaseline") or []
+            ),
             *(i["reason"] for i in ins.get("triageItems") or [] if i.get("reason")),
             *([ins["hiddenNote"]] if ins.get("hiddenNote") else []),
         ],
@@ -420,18 +527,50 @@ def release_body(
         undo=undo,
         sample=sample,
         head=head,
-        gallery=publish_gallery(kit, slug, kit.change.records(), code),
+        gallery=gallery,
         proof=proof_lines(
             kit.change.records(),
             list(ins.get("requirements") or []),
             code,
             kit.change.hidden_results(),
         )
+        + videos
         + [f"- **Hidden checks:** {n}" for n in [ins.get("holdoutNote")] if n]
         + [final_check_line(kit, ins, code)],
         record=[*chosen, *decided_lines(kit.cwd, slug), *adr_lines(kit.cwd, adrs if base else [])]
         or None,
     )
+
+
+def ui_baseline(kit: Kit, slug: str, ref: str | None) -> tuple[list[str], list[str]]:
+    """req-14b, opt-in per screen (`ui: {baseline: [<screen>, ...]}` in .factory/factory.yaml; no
+    key, nothing happens). For the listed screens: (findings for a snapshot that differs from its
+    baseline on a screen the change does not name, the baseline files this PR adds or changes vs
+    `ref`). The baseline is rewritten from the snapshots and committed onto the candidate (one
+    `chore: ui baseline` commit, only when files changed; `.factory` is outside `code_sha`, so no
+    receipt moves). A screen is named when its name appears in change.md (a board's screen or
+    anywhere in a requirement): shortcut, a substring match; sharpen when screens share a name."""
+    ui = repo_config(kit.cwd).get("ui")
+    listed = {str(x) for x in (ui.get("baseline") if isinstance(ui, dict) else None) or []}
+    snaps = {n: v for n, v in baseline.snapshots(proof.evidence_dir(kit.cwd, slug)).items()
+             if n.rsplit("-", 1)[0] in listed}  # fmt: skip
+    if not snaps:
+        return [], []
+    file = kit.cwd / "changes" / slug / "change.md"
+    raw = file.read_text() if file.is_file() else ""
+    text, boards = raw.lower(), (light.parse(raw).boards.values() if raw else ())
+    named = {v.split(",")[0].strip() for v in boards if not v.startswith("dropped:")}
+    named |= {n.rsplit("-", 1)[0] for n in snaps if n.rsplit("-", 1)[0].lower() in text}
+    findings = baseline.diff(kit.cwd, snaps, named)
+    paths = baseline.write_baseline(kit.cwd, snaps)
+    git = ["git", "-c", "user.name=factory", "-c", "user.email=factory@localhost"]
+    kit.shell.run(["git", "add", "--", *paths], kit.cwd)
+    if kit.shell.run(["git", "diff", "--cached", "--quiet", "--", *paths], kit.cwd)[0] != 0:
+        kit.shell.run([*git, "commit", "-q", "-m", "chore: ui baseline", "--", *paths], kit.cwd)
+    rc, out = kit.shell.run(
+        ["git", "diff", "--name-only", f"{ref}...HEAD", "--", str(baseline.BASELINE)], kit.cwd
+    )
+    return findings, out.split() if ref and rc == 0 else []
 
 
 def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
@@ -470,6 +609,9 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     # 1.x release-merge accepts only the integration branch's PR when the plan has one
     branch = ship.get("integration") or ship.get("releaseBranch") or f"release/{leg['slug']}"
     base = ship.get("base") or "main"
+    if not only:  # the snapshots against the approved baseline, then the new baseline joins the PR
+        unasked, approve = ui_baseline(kit, leg["slug"], pr_base(kit, ins))
+        ins = {**ins, "uiUnasked": unasked, "uiBaseline": approve}
     rc, sha = kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)
     src_head = sha.strip()
     src = sha.strip()
@@ -784,6 +926,8 @@ def vetoed(ins: dict[str, Any]) -> bool:
     its proof rounds, triage left a blocking finding open, or the diff loosens a gate."""
     return bool(
         ins.get("loosened")
+        or ins.get("uiUnasked")
+        or ins.get("uiBaseline")
         or ins.get("holdoutNote")
         or ins.get("hiddenNote")
         or ins.get("unverified")
