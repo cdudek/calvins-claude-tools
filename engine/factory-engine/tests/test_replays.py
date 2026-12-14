@@ -188,3 +188,22 @@ def test_w82_add_has_no_proof_from_the_error_state(tmp_path: Path) -> None:
     assert proof.check(notes, [row], runs, tmp_path, cfg={}).fits["req-14"].ok  # no writer: fits
     other = [{"name": "error", "kind": "action", "covers": ["ac-5"]}]  # another requirement's
     assert proof.check(notes, [row], runs, tmp_path, cfg={}, writer=other).fits["req-14"].ok
+
+
+# ---- w90: the driver prints a string result with its JSON quotes and the builder copied it as
+# printed; the check decoded the output once and never found it (4 wasted proof rounds) ----
+
+
+@pytest.mark.parametrize("observed", ['"Enter a name."', "Enter a name."])
+def test_w90_an_observed_quote_as_the_driver_printed_it_is_found(
+    tmp_path: Path, observed: str
+) -> None:
+    from tests.test_lauren_proof import CLICK, DOCTOR, RELOAD, STOP, go, rec, row
+
+    read = (
+        "agent-browser eval \"document.querySelector('[data-testid=name-error]').textContent\"",
+        '"Enter a name."',
+    )  # w90 fix-proof-v3 gap3-a2, as its transcript holds it
+    side = ("agent-browser get text .greeting", "hello world")
+    runs = [DOCTOR, rec(tmp_path), CLICK, read, RELOAD, side, STOP]
+    assert go([row(command=read[0], observed=observed)], runs, tmp_path).ok
