@@ -338,7 +338,9 @@ def change_notes(plan: dict[str, Any], root: Path) -> light.ChangeNotes:
     """The builder's `changes/<slug>/change.md` in `root`, parsed (empty when it is missing)."""
     slug = str((plan.get("change") or {}).get("slug") or "")
     file = root / "changes" / slug / "change.md"
-    return light.parse(file.read_text()) if file.is_file() else light.ChangeNotes()
+    notes = light.parse(file.read_text()) if file.is_file() else light.ChangeNotes()
+    notes.flag_cmd = str(proof.proof_config(root).get("flag") or "")  # a listed flag needs it
+    return notes
 
 
 def adopt_change(env: NativeEnv, tasks: TasksPort, m: dict[str, Any], wt: Path) -> str:
@@ -673,9 +675,10 @@ def record_evidence(
             dropped += 1
             continue
         req, command, observed = fields
+        extra = {k: e[k] for k in ("state", "flag", "capture", "sideEffect") if e.get(k)}
         tasks.add({"t": "evidence", "M": ms, "T": task, "req": req, "command": command[:500],
                    "observed": observed[:500], "result": result, "sha": sha,
-                   "log": str(e.get("log") or log)})  # fmt: skip
+                   "log": str(e.get("log") or log), **extra})  # fmt: skip
         kept += 1
     dropped += max(len(raw) - EVIDENCE_MAX, 0)
     return f"\nevidence: {kept} recorded, {dropped} dropped as malformed"

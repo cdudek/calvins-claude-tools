@@ -81,25 +81,23 @@ def check(kind: str, runs: list[tuple[str, str]], tmp: Path, **extra: Any) -> pr
     return proof.check(notes, [ev], runs, tmp).fits["req-1"]
 
 
-def test_ui_flow_needs_a_doctor_before_driving_and_a_screenshot_per_state(tmp_path: Path) -> None:
-    tag = "; states: empty, error"
-    shots = [shot(tmp_path, "empty"), shot(tmp_path, "error")]
-    assert check("ui-flow", [DOCTOR, OPEN, *shots], tmp_path, tag=tag, command=OPEN[0]).ok
-    assert (
-        "doctor" in check("ui-flow", [OPEN, DOCTOR, *shots], tmp_path, tag=tag, command=OPEN[0]).why
-    )
-    assert "no driver" in check("ui-flow", [DOCTOR, *shots], tmp_path, tag=tag, command=OPEN[0]).why
-    assert (
-        "error"
-        in check("ui-flow", [DOCTOR, OPEN, shots[0]], tmp_path, tag=tag, command=OPEN[0]).why
-    )
-
-
-def test_a_screenshot_file_that_is_gone_is_no_screenshot(tmp_path: Path) -> None:
-    ghost = ("agent-browser screenshot /nowhere/empty.png", "saved")
-    assert not check(
-        "ui-flow", [DOCTOR, OPEN, ghost], tmp_path, tag="; states: empty", command=OPEN[0]
-    ).ok
+def test_ui_flow_needs_a_doctor_line_a_capture_and_a_proof_per_state(tmp_path: Path) -> None:
+    # the old rule (any `doctor` command, one screenshot per state) is gone: see test_lauren_proof
+    (tmp_path / "a.webm").write_bytes(b"v")
+    doctor = ("factory doctor --port 1", "DOCTOR OK abc123def456\n")
+    runs = [doctor, ("agent-browser record start a.webm", "ok"), ("agent-browser click @e1", "ok"),
+            ("agent-browser eval 1", "done"), ("agent-browser reload", "ok"),
+            ("agent-browser get text p", "saved"), ("agent-browser record stop", "ok")]  # fmt: skip
+    se = {"command": "agent-browser get text p", "observed": "saved"}
+    ev = {"req": "req-1", "command": "agent-browser eval 1", "observed": "done", "result": "PASS",
+          "sideEffect": se}  # fmt: skip
+    notes = light.parse("## Requirements\n- req-1 [ui-flow; states: empty, error]: x\n")
+    why = proof.check(notes, [{**ev, "state": "empty"}], runs, tmp_path, cfg={}).fits["req-1"].why
+    assert why == "no proof from state error"
+    both = [{**ev, "state": "empty"}, {**ev, "state": "error"}]
+    assert proof.check(notes, both, runs, tmp_path, cfg={}).fits["req-1"].ok
+    old = [("agent-browser doctor", "ok"), *runs[1:]]
+    assert not proof.check(notes, both, old, tmp_path, cfg={}).fits["req-1"].ok
 
 
 def test_bugfix_needs_the_repro_failing_then_a_fix_commit_then_passing(tmp_path: Path) -> None:

@@ -1,0 +1,174 @@
+"""The ui-flow proof at Lauren's bar: one capture per (state, flag variant), read from the
+builder's own transcript."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from factory_engine import light
+from factory_engine.stepkit import proof
+
+AB = "agent-browser"
+SHA = "abc123def456"
+DOCTOR = ("factory doctor --port 3001", f"DOCTOR OK {SHA}\n")
+CLICK = (f"{AB} click @e3", "ok")
+READ = (f"{AB} eval document.title", "Saved: hello")
+STOP = (f"{AB} record stop", "ok")
+RELOAD = (f"{AB} reload", "ok")
+READ2 = (f"{AB} get text .greeting", "hello world")
+
+
+def rec(d: Path, name: str = "a.webm") -> tuple[str, str]:
+    (d / name).write_bytes(b"v")
+    return (f"{AB} record start {d / name}", "recording")
+
+
+def row(**kw: Any) -> dict[str, Any]:
+    base = {"req": "req-1", "command": READ[0], "observed": "Saved: hello", "result": "PASS",
+            "sideEffect": {"command": READ2[0], "observed": "hello world"}}  # fmt: skip
+    return {**base, **kw}
+
+
+def go(rows: list[dict[str, Any]], runs: list[tuple[str, str]], tmp: Path, tag: str = "",
+       cfg: dict[str, Any] | None = None) -> proof.Fit:  # fmt: skip
+    notes = light.parse(f"## Requirements\n- req-1 [ui-flow{tag}]: x\n")
+    return proof.check(notes, rows, runs, tmp, cfg=cfg or {}).fits["req-1"]
+
+
+def good(tmp: Path) -> list[tuple[str, str]]:
+    return [DOCTOR, rec(tmp), CLICK, READ, RELOAD, READ2, STOP]
+
+
+def test_a_full_capture_fits(tmp_path: Path) -> None:
+    assert go([row()], good(tmp_path), tmp_path).ok
+
+
+def test_end_state_read_before_the_trigger(tmp_path: Path) -> None:
+    runs = [DOCTOR, rec(tmp_path), READ, CLICK, RELOAD, READ2, STOP]
+    assert go([row()], runs, tmp_path).why == "the end state was read before the trigger"
+
+
+def test_no_record_start_stop_or_video(tmp_path: Path) -> None:
+    g = good(tmp_path)
+    assert "record start" in go([row()], [g[0], *g[2:]], tmp_path).why
+    assert "record stop" in go([row()], g[:-1], tmp_path).why
+    (tmp_path / "a.webm").unlink()
+    assert "does not exist" in go([row()], g, tmp_path).why
+
+
+def test_record_false_needs_a_screenshot_after_the_trigger(tmp_path: Path) -> None:
+    cfg = {"record": False}
+    png = tmp_path / "s.png"
+    png.write_bytes(b"p")
+    shot = (f"{AB} screenshot {png}", "saved")
+    runs = [DOCTOR, CLICK, READ, shot, RELOAD, READ2]
+    assert go([row()], runs, tmp_path, cfg=cfg).ok
+    assert "screenshot" in go([row()], [DOCTOR, CLICK, READ, RELOAD, READ2], tmp_path, cfg=cfg).why
+
+
+def test_side_effect_kinds(tmp_path: Path) -> None:
+    g = good(tmp_path)
+    no_se = {k: v for k, v in row().items() if k != "sideEffect"}
+    assert "sideEffect" in go([no_se], g, tmp_path).why
+    pixels = [DOCTOR, g[1], CLICK, READ, READ2, STOP]  # no reload before the read
+    assert "pixels" in go([row()], pixels, tmp_path).why
+    net = (f"{AB} network requests", "POST /greet 201")
+    se = {"command": net[0], "observed": "201"}
+    assert go([row(sideEffect=se)], [DOCTOR, g[1], CLICK, READ, net, STOP], tmp_path).ok
+    curl = ("curl -s localhost:3001/greetings", "hello world")
+    se = {"command": curl[0], "observed": "hello world"}
+    assert go([row(sideEffect=se)], [DOCTOR, g[1], CLICK, READ, curl, STOP], tmp_path).ok
+    post = ("curl -X POST localhost:3001/g", "hello world")
+    se = {"command": post[0], "observed": "hello world"}
+    assert not go([row(sideEffect=se)], [DOCTOR, g[1], CLICK, READ, post, STOP], tmp_path).ok
+    cat = ("cat store.json", '{"g": "hello world"}')
+    se = {"command": cat[0], "observed": "hello world"}
+    assert go([row(sideEffect=se)], [DOCTOR, g[1], CLICK, READ, cat, STOP], tmp_path).ok
+
+
+def test_doctor_line_must_precede_and_match_the_row_sha(tmp_path: Path) -> None:
+    g = good(tmp_path)
+    assert "DOCTOR OK" in go([row()], g[1:], tmp_path).why
+    assert (
+        go([row(sha=SHA[:12])], g, tmp_path).ok
+        and go([row(sha="abc123def999")], g, tmp_path).ok is False
+    )
+    assert "not on the commit" in go([row(sha="ffff00001111")], g, tmp_path).why
+    old = [("agent-browser doctor", "ok"), *g[1:]]  # the old regex rule no longer counts
+    assert not go([row()], old, tmp_path).ok
+    forged = [("echo 'DOCTOR OK abc123def456'", "DOCTOR OK abc123def456"), *g[1:]]
+    assert not go([row()], forged, tmp_path).ok
+
+
+FLAG = {"flag": "app-flag {name} {value}", "record": True}
+
+
+def flagged(tmp: Path) -> tuple[list[tuple[str, str]], list[dict[str, Any]]]:
+    on, off = ("app-flag beta on", "set"), ("app-flag beta off", "set")
+    r = rec(tmp)
+    read_off = (READ[0], "Saved: bye")
+    runs = [DOCTOR, r, on, CLICK, READ, RELOAD, READ2, off, CLICK, read_off, RELOAD, READ2, STOP]
+    rows = [row(flag={"name": "beta", "value": "on"}),
+            row(flag={"name": "beta", "value": "off"}, observed="Saved: bye")]  # fmt: skip
+    return runs, rows
+
+
+def test_flags_need_on_and_off_each_with_the_flag_command_before_the_trigger(
+    tmp_path: Path,
+) -> None:
+    runs, rows = flagged(tmp_path)
+    tag = "; flags: beta"
+    assert go(rows, runs, tmp_path, tag, FLAG).ok
+    assert go(rows[:1], runs, tmp_path, tag, FLAG).why == "no proof with flag beta off"
+    swapped = [r for r in runs if r[0] != "app-flag beta off"]
+    assert "did not run" in go(rows, swapped, tmp_path, tag, FLAG).why
+
+
+def test_flags_without_a_template_are_a_change_md_problem_and_a_gap(tmp_path: Path) -> None:
+    notes = light.parse(
+        "## Requirements\n- req-1 [ui-flow; flags: beta, gamma]: x\n## Files\n- `a`\n## Check\n`c`\n"
+    )
+    assert notes.flags == {"req-1": ["beta", "gamma"]} and notes.problems() == []
+    notes.flag_cmd = ""
+    assert "flag command" in notes.problems()[0]
+    notes.flag_cmd = "x {name} {value}"
+    assert notes.problems() == []
+    runs, rows = flagged(tmp_path)
+    assert "not set" in go(rows, runs, tmp_path, "; flags: beta", {}).why
+
+
+def test_one_recording_covers_several_states_and_a_missing_one_is_named(tmp_path: Path) -> None:
+    fail = (f"{AB} network route /api --abort", "ok")
+    runs = [
+        DOCTOR,
+        rec(tmp_path),
+        CLICK,
+        READ,
+        RELOAD,
+        READ2,
+        fail,
+        CLICK,
+        READ,
+        RELOAD,
+        READ2,
+        STOP,
+    ]
+    rows = [row(state="empty"), row(state="error")]
+    tag = "; states: empty, error"
+    assert go(rows, runs, tmp_path, tag).ok
+    assert go(rows[:1], runs, tmp_path, tag).why == "no proof from state error"
+
+
+def test_other_kinds_are_unchanged(tmp_path: Path) -> None:
+    def fit(kind: str, runs: list[tuple[str, str]], **ev: Any) -> bool:
+        n = light.parse(f"## Requirements\n- req-1 [{kind}]: x\n")
+        e = {"req": "req-1", "command": "curl /x", "observed": "ok", "result": "PASS", **ev}
+        return proof.check(n, [e], runs, tmp_path, cfg={}).fits["req-1"].ok
+
+    assert fit("api", [("curl /x", "ok")]) and fit("cli", [("curl /x", "ok")])
+    assert not fit("api", [("curl /x", "")])
+    assert fit("data", [("curl -X POST /i -d a=1", "201"), ("curl /i", "a=1")])
+    assert fit("perf", [(f"{AB} vitals", "1s"), (f"{AB} vitals", "2s")])
+    red, green = ("pytest t", "1 failed"), ("pytest t", "1 passed")
+    assert fit("bugfix", [red, ("git commit -m f", "x"), green], command="pytest t")
