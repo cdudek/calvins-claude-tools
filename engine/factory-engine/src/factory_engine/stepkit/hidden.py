@@ -116,8 +116,9 @@ def run_one(file: Path, env: dict[str, str], candidate: Path | None = None) -> d
 def broken_at_base(files: list[Path], ins: dict[str, Any], cwd: Path) -> dict[str, str]:
     """Tests that crash against the base commit's app (the feature is absent: a correct test exits
     1 with a `FACTORY-OBSERVED:` line, or 0 for behaviour that exists). A crash, no observation, a
-    timeout, or one identical observation on two or more tests is a broken test; its output is for the writer's repair turn. An app that cannot
-    start checks nothing (the same tests are checked again at the first hidden-test run)."""
+    timeout, or one identical observation on two or more tests is a broken test; its output is for
+    the writer's repair turn. An app that cannot start checks nothing (the same tests are checked
+    again at the first hidden-test run)."""
     running = app.begin(ins, cwd)
     try:
         if "appError" in running:
