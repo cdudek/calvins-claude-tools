@@ -51,10 +51,27 @@ Then req "add a greeting" does not fit: "no proof from state error"
 
 **req-9 [code] States are always considered.** The holdout writer's answer with an empty `states` list shall carry `statesNone: "<why, quoted from the issue>"`; an empty list without it is refused once.
 
+## Video for review
+
+Owner 2026-12-14: watch the videos in the PR; delete them once reviewed.
+
+**req-10 [code] Videos in the PR.** At publish, every capture that fits shall be pushed with the screenshots to the orphan branch `factory/evidence/<slug>`, with a contact sheet (one image of key frames) beside it. The PR body shall get one Proof row per requirement, state and flag variant: the contact sheet inline, a link to the video, and the end-state and side-effect text the code checked.
+
+**req-11 [code] Delete after review.** `factory evidence-prune` shall delete the evidence branch of a merged or closed PR once the owner's sample of it is recorded, or 14 days after merge, whichever is first; and shall delete the local `changes/<slug>/evidence` folder of a pruned run. The daily upkeep shall run it. A PR still open keeps its evidence.
+
+## Visual check without pixels
+
+**req-12 [code] Style snapshot.** `factory style --port <n> --name <screen>-<state>` shall read the page through the driver and write `<evidenceDir>/<name>.style.json`: for each element with a role or test id, its role, accessible name, text, order, and computed colour, background, font family, size, weight, margin, padding, gap and radius, each value mapped to the repo's design token when one matches (tokens read from the repo's CSS custom properties). A value with no token, or a user-visible text not in the repo's copy catalogue when it has one, is listed as a finding. A `ui-flow` or `design` capture shall run it after the end-state read; the proof check requires the file per state.
+
+**req-13 [agent, judged by code] Board against the app.** The final check's board comparison shall read the board image and the style snapshot of the same screen and state (not a screenshot alone), list the expected elements, texts, order, colour and spacing tokens, and return each deviation as `{element, property, expected, actual}`; deviations appear in the PR gallery beside board and screenshot.
+
+**req-14b [code] Baseline after approval.** The release PR shall add or update `.factory/ui-baseline/<screen>-<state>.style.json` for every snapshot, so merging the PR approves them. When a baseline exists, a snapshot that differs in a token, a spacing value, a text or the element order is a finding naming element and property, unless the change's requirements name that screen; such a finding blocks auto-merge as a failed gate.
+
 ## Plan
 
-- [ ] **M1 (this session):** req-1, 2, 4, 5, 5a, 6, 7, 8. Four builders by file ownership: proof check and builder prompts; `factory doctor`; evidence stamping and carry; findings and publish.
-- [ ] **M2 (after the Claude Code restart):** req-3 and req-9. They touch the holdout writer and its store, which the stale 1.x guard hook in this session blocks. req-3 is the fix for the w82 miss; its replay test pins w82 and asserts the reason "no proof from state error".
+- [x] **M1:** req-1, 2, 4, 5, 5a, 6, 7, 8. Four builders by file ownership: proof check and builder prompts; `factory doctor`; evidence stamping and carry; findings and publish.
+- [ ] **M2:** req-3 and req-9. They touch the holdout writer; if the stale 1.x guard hook of this session blocks a step, that step waits for the restart. req-3 is the fix for the w82 miss; its replay test pins w82 and asserts the reason "no proof from state error".
+- [ ] **M3:** req-10, 11, 12, 13, 14b.
 - [ ] **Ship:** one PR, 2.1.0, auto-merge; one hello run, then a short wave.
 
 ## Not in scope
