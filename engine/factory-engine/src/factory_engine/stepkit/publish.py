@@ -351,11 +351,10 @@ def publish_gallery(
                 shutil.copy(src, tmp / name)
             ident = ["-c", "user.name=factory", "-c", "user.email=factory@localhost"]
             rc, out = git("add", "-A")
-            rc, out = (
-                git(*ident, "commit", "-q", "-m", f"evidence: {slug} at {code[:12]}")
-                if (rc == 0)
-                else (rc, out)
-            )
+            # a branch that already holds identical files (a re-run) has nothing to commit: that
+            # is published, not failed
+            if rc == 0 and git("status", "--porcelain")[1].strip():
+                rc, out = git(*ident, "commit", "-q", "-m", f"evidence: {slug} at {code[:12]}")
         if rc == 0:
             rc, out = git("push", "origin", branch)
         sha = git("rev-parse", "HEAD")[1].strip() if rc == 0 else ""

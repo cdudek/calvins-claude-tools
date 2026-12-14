@@ -328,6 +328,30 @@ def test_publish_gallery_twice_adds_a_file_to_the_existing_branch(tmp_path: Path
     assert git(repo, "for-each-ref", "refs/factory") == ""
 
 
+def test_publish_gallery_of_files_the_branch_already_holds_is_published(tmp_path: Path) -> None:
+    """PR 566: the second publish said 'not published: nothing to commit, working tree clean'."""
+    from factory_engine.stepkit.kit import RealShell
+
+    origin, repo = tmp_path / "o.git", tmp_path / "r"
+    git(tmp_path, "init", "-q", "--bare", str(origin))
+    git(tmp_path, "init", "-q", "-b", "main", str(repo))
+    git(repo, "remote", "add", "origin", str(origin))
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty",
+        "-m", "i")  # fmt: skip
+    (tmp_path / "a.png").write_bytes(b"a")
+    recs = [{"t": "proof", "boards": [], "shots": {"a.png": str(tmp_path / "a.png")}}]
+
+    def publish_once() -> list[str]:
+        k = kit(FakeChange(recs=recs), None, repo)
+        k.shell = _GhLess(RealShell())
+        return publish.publish_gallery(k, "x", recs, "c0de")
+
+    first, again = publish_once(), publish_once()
+    assert first and again and not any("not published" in x for x in first + again)
+    sha = git(origin, "rev-parse", "factory/evidence/x").strip()
+    assert f"/blob/{sha}/" in "\n".join(again)
+
+
 class _GhLess:
     """gh is not available here: answer the repo name from a fake remote."""
 
