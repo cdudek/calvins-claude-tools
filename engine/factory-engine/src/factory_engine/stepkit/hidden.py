@@ -144,9 +144,13 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         again = set()
     todo = [f for f in files if f.stem in again] if again else files
     code = kit.change.code_sha("HEAD", kit.cwd)
+    # a fix round that left the code as it was cannot change a result: the same failing tests on
+    # the same code are not run again (no app start), the round counts as no progress
+    same = bool(code) and prev.get("sha") == code and bool(failed_before) and "app" not in again
+    todo = [] if same else todo
     ms = str(milestone_of(doc).get("id") or "")
     start = time.monotonic()
-    running = app.begin(ins, kit.cwd)
+    running = {} if same else app.begin(ins, kit.cwd)
     try:
         rows: list[dict[str, Any]]
         if "appError" in running:  # the candidate does not start: a product failure, public text
@@ -203,7 +207,7 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     out = {
         "status": status, "tests": tests, "failed": failed, "errors": errors,
         "ran": len(tests), "seconds": seconds, "note": note, "feedback": feedback(failed),
-        "history": history, "stalled": stalled,
+        "history": history, "stalled": stalled, "sha": code,
     }  # fmt: skip
     stop = (  # one line: a park reason shows its first line, and it names the requirements
         f"stop the line: no progress in {stalled} consecutive fix rounds; still failing: "

@@ -642,7 +642,16 @@ def integrity(g: Gate, st: dict[str, Any], checked: list[str]) -> tuple[bool, li
     """Test integrity of the milestone's merged tasks (the native `integrity.check` over the
     milestone's scope: its tasks' files and the ledger's grants)."""
     scope = milestone_scope(g.plan, g.ms, g.records(), str(st["target"]), revision(g), g.slug)
+    # the same checkout tree against the same target and scope gives the same answer: a pass is
+    # kept (a visit after a fix that changed nothing, and the receipt's own pass, cost nothing)
+    key = ledger.digest(_out(g.top, "rev-parse", "HEAD^{tree}"), st["target"], repr(scope))
+    mark = g.state_dir / "integrity-ok" / key[:20]
+    if mark.exists():
+        return True, []
     res = check(g.top, str(st["target"]), scope)
+    if res.ok:
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.write_text("1")
     return res.ok, [f"INTEGRITY FAIL {v.why}" for v in res.violations]
 
 

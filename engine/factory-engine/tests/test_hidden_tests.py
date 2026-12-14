@@ -29,8 +29,10 @@ def store(tmp_path: Path, *codes: str) -> list[Path]:
     return holdouts.tests(dest)
 
 
-def step(tmp_path: Path, files: list[Path], previous: Any = None) -> dict[str, Any]:
-    kit = Kit(change=FakeChange(tests=files), cwd=tmp_path, shell=FakeShell())
+def step(
+    tmp_path: Path, files: list[Path], previous: Any = None, code: str = "c1"
+) -> dict[str, Any]:
+    kit = Kit(change=FakeChange(tests=files, code=code), cwd=tmp_path, shell=FakeShell())
     doc = {"inputs": {"milestone": {"id": "M1"}, "change": {"slug": "x"}, "start": "none: no app",
                       "previous": previous}}  # fmt: skip
     out = hidden.run(doc, kit)
@@ -68,14 +70,26 @@ def test_after_a_fix_only_the_failed_test_runs_again_and_two_stalled_rounds_stop
     files = store(tmp_path, PASSING, FAILING)
     first = step(tmp_path, files)
     files[1].write_text("# requirement: requirement 2\nimport sys\nsys.exit(0)\n")  # the fix landed
-    again = step(tmp_path, files, previous=first)
+    again = step(tmp_path, files, previous=first, code="c2")
     assert again["status"] == "passed" and again["ran"] == 2  # test-1 carried, test-2 re-run
     assert again["history"] == [{"round": 1, "failing": 0, "progress": 1}]
     files[1].write_text(FAILING)
-    one = step(tmp_path, files, previous=first)  # round 1 gained nothing: the builder fixes again
+    one = step(tmp_path, files, previous=first, code="c2")  # round 1 gained nothing
     assert one["status"] == "failed" and one["stalled"] == 1
-    two = step(tmp_path, files, previous=one)  # round 2 gained nothing: stop the line
+    two = step(tmp_path, files, previous=one, code="c3")  # round 2 gained nothing: stop the line
     assert two["status"] == "unfixed" and "404" in two["feedback"]
+
+
+def test_a_fix_that_left_the_code_unchanged_runs_nothing_again(tmp_path: Path) -> None:
+    files = store(tmp_path, PASSING, FAILING)
+    first = step(tmp_path, files)
+    files[1].write_text("# requirement: requirement 2\nimport sys\nsys.exit(0)\n")  # would pass
+    same = step(tmp_path, files, previous=first)  # the same code sha: not run, so still failing
+    assert same["status"] == "failed" and same["stalled"] == 1 and same["failed"] == first["failed"]
+    assert same["history"] == [{"round": 1, "failing": 1, "progress": 0}]
+    assert (
+        step(tmp_path, files, previous=same)["status"] == "unfixed"
+    )  # the stall rule still ends it
 
 
 @pytest.mark.parametrize(

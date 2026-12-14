@@ -106,6 +106,20 @@ def _touches(paths: list[str], folder: str) -> bool:
     return any(p == folder or p.startswith(f"{folder}/") for p in paths)
 
 
+def _passed_before(kit: Kit, candidate: str, commands: list[str]) -> str:
+    """The code sha when the ledger's `kind: checks` record says this very command list passed on
+    this very code (`code_sha`: the tree without changes/, specs/ and .factory/), else "". Other
+    code, or another list, always runs again; so does anything that did not pass."""
+    sha = kit.change.code_sha(candidate, kit.cwd)
+    want = "; ".join(commands) or "-"
+    seen = any(
+        r.get("t") == "evidence" and r.get("kind") == "checks" and r.get("result") == "PASS"
+        and r.get("codeSha") == sha and r.get("command") == want
+        for r in kit.change.records()
+    )  # fmt: skip
+    return (sha or "") if seen and sha else ""
+
+
 def run_checks(kit: Kit, candidate: str, base: str = "", setup: str = "") -> Outcome:
     checks = configured(kit.cwd)
     changed: list[str] | None = None  # None: the diff is unknown, which counts as touching code
@@ -138,6 +152,10 @@ def run_checks(kit: Kit, candidate: str, base: str = "", setup: str = "") -> Out
     out.commands = [str(c["command"]) for c in checks]
     if changed is not None and all(c.get("when") for c in checks):  # nothing covers the rest
         out.uncovered = [p for p in code if not any(_touches([p], str(c["when"])) for c in checks)]
+    if cached := _passed_before(kit, candidate, out.commands):
+        out.transcript = f"cached: these checks already passed on this code ({cached})"
+        out.proved = [str(r) for c in checks for r in c.get("proves") or [] if str(r) in own]
+        return out
     wt = Path(tempfile.mkdtemp(prefix="factory-checks-"))
     added, why = kit.shell.run(["git", "worktree", "add", "--detach", str(wt), candidate], kit.cwd)
     if added != 0:

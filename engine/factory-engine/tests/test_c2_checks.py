@@ -128,3 +128,33 @@ def test_an_opted_out_release_is_verified_and_the_receipt_says_so(tmp_path: Path
     out = _verify(tmp_path, "final", _diff("src/a.py"), leg)
     assert out["outcome"] == "passed" and "opted out: nothing runs here" in str(out["log"])
     assert next(r for r in leg.recs if r.get("kind") == "checks")["result"] == "UNCHECKED"
+
+
+def test_the_same_checks_on_the_same_code_run_once_and_other_code_runs_again(
+    tmp_path: Path,
+) -> None:
+    from .test_stepkit import _check_repo
+
+    count = tmp_path / "count"
+    (tmp_path / "r").mkdir()
+    script = f"#!/usr/bin/env bash\necho x >> {count}\n"
+    root, head = _check_repo(tmp_path / "r", script, "checks:\n  - command: scripts/ci-local\n")
+    leg = FakeChange(code="c1")
+    k = Kit(change=leg, cwd=root)
+
+    def record(out: checks.Outcome) -> None:  # what verify.evaluate files after every run
+        leg.add({"t": "evidence", "kind": "checks", "result": out.status.upper(),
+                 "codeSha": leg.code, "command": "; ".join(out.commands)})  # fmt: skip
+
+    first = checks.run_checks(k, head)
+    record(first)
+    assert first.ok and count.read_text() == "x\n"
+    again = checks.run_checks(k, head)
+    assert again.ok and again.commands == first.commands and "cached" in again.transcript
+    assert count.read_text() == "x\n"  # not run a second time
+    leg.code = "c2"  # different code
+    assert "cached" not in checks.run_checks(k, head).transcript
+    assert count.read_text() == "x\nx\n"
+    leg.code = "c1"
+    leg.recs[:] = [{**r, "result": "FAIL"} for r in leg.recs]  # a failure is never reused
+    assert "cached" not in checks.run_checks(k, head).transcript

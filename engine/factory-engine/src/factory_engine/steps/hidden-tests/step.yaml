@@ -24,3 +24,4 @@ output:
     seconds: { type: number }
     note: { type: string }     # writer errors: a Before merge line, auto-merge stays off
     feedback: { type: string } # what the builder is told about a failure
+    sha: { type: [string, 'null'] }  # the code the tests ran on: a fix that left it unchanged runs nothing again
