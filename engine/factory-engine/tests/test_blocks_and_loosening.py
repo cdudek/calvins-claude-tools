@@ -84,6 +84,14 @@ def test_a_reproduction_the_diff_touches_still_blocks(repo: Path, changed: set[s
     assert blocks(f)
 
 
+def test_a_reproduction_that_names_no_path_still_blocks(repo: Path) -> None:
+    f = finding(
+        file="", repro={"command": "curl -s localhost:3000/api/greetings", "observed": "500"}
+    )
+    judge(f, repo, {}, {"src/other.py"})  # a route only: never judged the base's
+    assert "touched" not in f and blocks(f)
+
+
 def test_with_no_diff_known_a_reproduction_blocks_as_before(repo: Path) -> None:
     f = finding()
     judge(f, repo, {}, None)

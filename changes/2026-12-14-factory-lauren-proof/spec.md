@@ -6,9 +6,9 @@ author: Calvin Dudek (owner), Claude (coordinator)
 project: factory engine 2.1.0
 ---
 
-# Factory proof at Lauren Tan's bar
+# Factory proof at the verify-skill bar
 
-Owner go 2026-12-14: "close the gaps", adopt Lauren's outcomes and evidence; repos use feature flags and will have variants. Sources: Lauren's verify-atlas skill (proof bar) and autopilot-full playbook (verdicts), the owner's talks folder; gap list from the astra review section 4. `V/` = `~/.factory/eval/factory-hello-v4`.
+Owner go 2026-12-14: "close the gaps", adopt the reference practice's outcomes and evidence; repos use feature flags and will have variants. Sources: the reference verify skill (proof bar) and autopilot-full playbook (verdicts), the owner's talks folder; gap list from the astra review section 4. `V/` = `~/.factory/eval/factory-hello-v4`.
 
 Grammar: EARS for the rule, Gherkin for the proof. Every rule is enforced by code reading the builder's own transcript (`proof.py`), never by the builder's words.
 
@@ -41,7 +41,7 @@ Then req "add a greeting" does not fit: "no proof from state error"
 
 ## Outcomes
 
-**req-6 [code] Verdict per patch.** Code shall stamp each evidence row with the commit it was proven on. Every new head runs the repo checks and the hidden tests again (one verifier lane). A row from an earlier commit carries only when the diff since that commit is a minor fix (no new source file, at most 40 changed source lines, no file outside the change's listed files); otherwise the requirement is proven again. A head whose diff since the last proven commit touches only docs and copy files skips the reruns. Why 40 lines: Lauren's tiers (minor fix: one verifier at the new head; new behaviour or a large diff: full proof) need a line; 40 covers the fix commits seen in w65–w83 while a new handler or component exceeds it. Tune from metrics, not by argument.
+**req-6 [code] Verdict per patch.** Code shall stamp each evidence row with the commit it was proven on. Every new head runs the repo checks and the hidden tests again (one verifier lane). A row from an earlier commit carries only when the diff since that commit is a minor fix (no new source file, at most 40 changed source lines, no file outside the change's listed files); otherwise the requirement is proven again. A head whose diff since the last proven commit touches only docs and copy files skips the reruns. Why 40 lines: The reference tiers (minor fix: one verifier at the new head; new behaviour or a large diff: full proof) need a line; 40 covers the fix commits seen in w65–w83 while a new handler or component exceeds it. Tune from metrics, not by argument.
 
 **req-7 [code] What blocks.** A finding blocks auto-merge only for: a failing run at the head (existing reproduction rule), a failed gate (a configured check, a hidden test, a broken repo rule), or a doc line this PR added or changed that a run at the head contradicts (the quoted line must be in the PR's diff of a doc file, and the run must be in the finder's transcript). A reproduction that also reproduces on the base shall not block unless the PR's diff touches the reproduced path.
 

@@ -160,13 +160,12 @@ def doc_ok(f: dict[str, Any], root: Path, added: dict[str, set[int]]) -> bool:
 
 def touches(f: dict[str, Any], changed: set[str]) -> bool:
     """Does the reproduction concern a path this change changed: a path the finding points at, or
-    one its command or observed text names. shortcut: a path match, not a route match; a route
-    the diff touches but no file name shows is judged as not touched."""
+    one its command or observed text names. A finding that names no path (a route, a command)
+    counts as touched: only a finding whose named paths all lie outside the diff is the base's."""
     repro = f["repro"] if isinstance(f.get("repro"), dict) else {}
-    text = " ".join(
-        [*finding_files(f), str(repro.get("command") or ""), str(repro.get("observed") or "")]
-    )
-    return any(p in text for p in changed)
+    named = [p for p in finding_files(f) if p]
+    text = " ".join([*named, str(repro.get("command") or ""), str(repro.get("observed") or "")])
+    return not named or any(p in text for p in changed)
 
 
 def judge(
