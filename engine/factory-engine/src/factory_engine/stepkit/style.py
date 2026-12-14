@@ -233,8 +233,17 @@ def collect(cwd: Path, port: int, drivers: tuple[str, ...] | None = None) -> lis
 
 
 def missing(evidence_dir: Path, names: list[str]) -> list[str]:
-    """The names with no `<name>.style.json` in the evidence folder."""
-    return [n for n in names if not (evidence_dir / f"{n}.style.json").is_file()]
+    """The names with no usable `<name>.style.json` in the evidence folder: a file that is not a
+    snapshot of that name with at least one element (an empty `{}` or another screen's) is none."""
+    out = []
+    for n in names:
+        try:
+            doc = json.loads((evidence_dir / f"{n}.style.json").read_text())
+        except (OSError, ValueError):
+            doc = None
+        if not (isinstance(doc, dict) and doc.get("name") == n and doc.get("elements")):
+            out.append(n)
+    return out
 
 
 def snapshot(

@@ -84,8 +84,13 @@ def test_decode():
 
 
 def test_missing(tmp_path):
-    (tmp_path / "home-default.style.json").write_text("{}")
+    ok = {"name": "home-default", "elements": [{"index": 0, "role": "button"}]}
+    (tmp_path / "home-default.style.json").write_text(json.dumps(ok))
     assert style.missing(tmp_path, ["home-default", "home-error"]) == ["home-error"]
+    (tmp_path / "home-error.style.json").write_text("{}")  # empty, or another name: not a snapshot
+    assert style.missing(tmp_path, ["home-error"]) == ["home-error"]
+    (tmp_path / "home-error.style.json").write_text(json.dumps({**ok, "name": "home-default"}))
+    assert style.missing(tmp_path, ["home-error"]) == ["home-error"]
 
 
 class _Tty:

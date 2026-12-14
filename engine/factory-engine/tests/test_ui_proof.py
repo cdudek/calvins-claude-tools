@@ -207,7 +207,9 @@ def test_boards_with_a_screenshot_are_compared_by_the_final_check_never_carried(
     md = "## Requirements\n- req-1 [design]: x\n## Boards\n- `b/login.png`: login, error\n"
     world(tmp_path, [shot(tmp_path, "error")], md)
     (tmp_path / "changes" / "x" / "evidence").mkdir()  # a design proof needs its style snapshot
-    (tmp_path / "changes" / "x" / "evidence" / "login-error.style.json").write_text("{}")
+    (tmp_path / "changes" / "x" / "evidence" / "login-error.style.json").write_text(
+        '{"name": "login-error", "elements": [{"index": 0}]}'
+    )
     out, _ = final(tmp_path, evs("req-1"), ("req-1",))
     ins = out["output"]["inputs"]
     assert "skip" not in out and ins["expected"]["recheck"] == ["req-1"]

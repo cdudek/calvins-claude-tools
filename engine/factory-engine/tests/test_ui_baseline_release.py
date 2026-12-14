@@ -24,7 +24,12 @@ def test_a_design_proof_needs_a_style_snapshot_per_mapped_state(tmp_path: Path) 
     evi.mkdir()
     why = proof.check(notes, ev, runs, tmp_path, styles=evi).fits["req-1"].why
     assert why == "no style snapshot for login-error"
-    (evi / "login-error.style.json").write_text("{}")
+    (evi / "login-error.style.json").write_text("{}")  # an empty file is not a snapshot
+    assert proof.check(notes, ev, runs, tmp_path, styles=evi).fits["req-1"].why == why
+    other = {**SNAP, "name": "home-default"}  # another screen's snapshot under this name
+    (evi / "login-error.style.json").write_text(json.dumps(other))
+    assert proof.check(notes, ev, runs, tmp_path, styles=evi).fits["req-1"].why == why
+    (evi / "login-error.style.json").write_text(json.dumps({**SNAP, "name": "login-error"}))
     assert "style" not in proof.check(notes, ev, runs, tmp_path, styles=evi).fits["req-1"].why
 
 
