@@ -179,7 +179,7 @@ def test_w82_add_has_no_proof_from_the_error_state(tmp_path: Path) -> None:
     from tests.test_lauren_proof import CLICK, DOCTOR, READ, READ2, RELOAD, STOP, rec
 
     notes = light.parse((FIX / "w82-change.md").read_text())
-    row = {"req": "req-14", "command": READ[0], "observed": "Saved: hello", "result": "PASS",
+    row = {"req": "req-14", "command": READ[0], "observed": "Saved: hello", "result": "PASS", "capture": "a.webm",
            "sideEffect": {"command": READ2[0], "observed": "hello world"}}  # fmt: skip
     runs = [DOCTOR, rec(tmp_path), CLICK, READ, RELOAD, READ2, STOP]  # default state only
     writer = [{"name": "error", "kind": "action", "covers": ["ac-4"]}]
