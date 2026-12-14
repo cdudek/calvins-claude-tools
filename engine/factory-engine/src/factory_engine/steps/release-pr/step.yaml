@@ -15,6 +15,7 @@ inputs:
   scope: { required: false }
   holdoutNote: { required: false }  # the hidden-check writer failed twice: a Proof line, and the PR is never auto-merged
   unverified: { required: false }  # the final check stayed unverified after its re-check: a Before merge line, never auto-merged
+  unproven: { required: false }  # the light path: requirements the proof rounds could not prove, each a Before merge line, never auto-merged
   triageItems: { required: false }  # what triage left open: Before merge lines; a reproduced blocking finding is never auto-merged
   hiddenNote: { required: false }  # a hidden test could not run (writer error): a Before merge line, never auto-merged
   hiddenRun: { required: false }  # the code-run final check (hidden-tests output): the Proof line's tests and seconds

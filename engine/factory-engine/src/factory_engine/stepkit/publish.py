@@ -386,6 +386,7 @@ def release_body(
         [
             *(ins.get("openItems") or []),
             *(ins.get("unverified") or []),
+            *(f"unproven: {u['reason']}" for u in ins.get("unproven") or []),
             *(i["reason"] for i in ins.get("triageItems") or [] if i.get("reason")),
             *([ins["hiddenNote"]] if ins.get("hiddenNote") else []),
         ],
@@ -439,6 +440,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             code,
             holdout,
             bool(ship.get("integration")),
+            [str(u.get("id")) for u in ins.get("unproven") or []],
         )
     if missing:
         return result(output={"status": "refused", "missing": missing}, log="; ".join(missing))
@@ -676,11 +678,13 @@ def release_merge(
 
 def vetoed(ins: dict[str, Any]) -> bool:
     """Facts that make the owner merge this candidate: no hidden checks ran, a hidden test could
-    not run, the final check stayed inconclusive, or triage left a blocking finding open."""
+    not run, the final check stayed inconclusive, a requirement stayed unproven after
+    its proof rounds, or triage left a blocking finding open."""
     return bool(
         ins.get("holdoutNote")
         or ins.get("hiddenNote")
         or ins.get("unverified")
+        or ins.get("unproven")
         or any(i.get("finding") for i in ins.get("triageItems") or [])
     )
 

@@ -63,13 +63,18 @@ def test_triage_sends_a_proof_round_to_the_builder_with_the_reasons() -> None:
     assert got["proofIds"] == ["req-2"] and got["stalled"] == 0
 
 
-def test_triage_parks_after_two_proof_rounds_that_proved_nothing_new() -> None:
-    ins = {"verify": "proof", "verifyLog": "l", "verifyOut": rows("req-2")}
+def test_triage_goes_on_after_two_proof_rounds_that_proved_nothing_new_naming_what_is_unproven() -> (
+    None
+):
+    ins = {"verify": "proof", "verifyLog": "req-2 (api): why\nreq-3 (other): later",
+           "verifyOut": rows("req-2", "req-3")}  # fmt: skip
     one = triage(**ins)
     two = triage(**ins, previous=one)
     assert two["outcome"] == "proof" and two["stalled"] == 1
     three = triage(**ins, previous=two)
-    assert three["outcome"] == "park" and "req-2" in three["note"]
+    assert three["outcome"] == "done" and "req-2" in three["note"]
+    assert three["unproven"] == [{"id": "req-2", "reason": "req-2 (api): why"},
+                                 {"id": "req-3", "reason": "req-3 (other): later"}]  # fmt: skip
 
 
 def test_progress_resets_the_stall_count() -> None:
@@ -111,11 +116,19 @@ def test_a_proof_round_that_changed_no_code_skips_the_suites() -> None:
     assert "suites" not in path[at:] and path.count("suites") == 1
 
 
-def test_the_release_parks_after_two_proof_rounds_that_proved_nothing_new() -> None:
+def test_the_release_goes_on_to_the_pr_after_two_proof_rounds_that_proved_nothing_new() -> None:
     out = {**SETTLED, "final-verify": [PROOF] * 3, "fix-proof": ["unchanged"] * 2}
     rec, path = run("release", out)
-    assert rec.status == "park" and "req-2" in rec.reason, rec.reason
+    assert rec.status == "done", rec.reason
     assert path.count("fix-proof") == 2 and path.count("final-verify") == 3
+    assert path[-2:] == ["ship", "release-pr"] or "release-pr" in path
+
+
+def test_release_pr_is_given_what_stayed_unproven() -> None:
+    from factory_engine.loader import SHIPPED, load_merged
+
+    step = load_merged(SHIPPED / "flows" / "release.yaml")[0].by_id()["release-pr"]
+    assert step.with_["unproven"] == "steps.triage.output.unproven"
 
 
 # ---- the builder's proof visit ----
@@ -164,3 +177,33 @@ def test_the_proof_step_declares_the_unchanged_outcome_and_the_proof_kind() -> N
     assert "unchanged" in load_stepdefs(SHIPPED / "steps")["proof-fix"].outcomes
     assert "proof" in load_stepdefs(SHIPPED / "steps")["final-verify"].outcomes
     assert "proof" in load_stepdefs(SHIPPED / "steps")["review-triage"].outcomes
+
+
+# ---- the PR: unproven requirements are listed, excused from the receipts and never auto-merged ----
+
+
+def test_an_unproven_requirement_is_excused_by_the_release_receipts_only_when_named() -> None:
+    from factory_engine.stepkit import receipts
+    from tests.test_stepkit import full_release_ledger
+
+    args = (full_release_ledger(), [M1], ["req-1", "req-9"], "c0de", None, True)
+    assert any("req-9" in m for m in receipts.release_missing(*args))
+    assert not any("req-9" in m for m in receipts.release_missing(*args, unproven=["req-9"]))
+
+
+def test_the_release_pr_lists_each_unproven_requirement_and_is_never_auto_merged() -> None:
+    from factory_engine.stepkit import publish
+    from tests.test_publish import Gh
+    from tests.test_stepkit import full_release_ledger, release_doc
+
+    unproven = [{"id": "req-9", "reason": "req-9 (api): no builder PASS evidence"}]
+    assert publish.vetoed({"unproven": unproven}) and not publish.vetoed({"unproven": []})
+    sh = Gh(listed=(1, ""), create=(0, "https://x/pull/7"))
+    leg = FakeChange(recs=full_release_ledger(), holdout="d1")
+    ins = release_doc(requirements=["req-1", "req-2", "req-9"], unproven=unproven)
+    out = publish.release_pr_run(ins, kit(leg, sh))["output"]
+    assert out["status"] == "handoff", out
+    create = next(c for c in sh.calls if c[:3] == ["gh", "pr", "create"])
+    body = create[create.index("--body") + 1]
+    assert "- **Open item:** unproven: req-9 (api): no builder PASS evidence" in body
+    assert not any(c[:3] == ["gh", "pr", "merge"] for c in sh.calls)

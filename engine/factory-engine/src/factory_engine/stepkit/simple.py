@@ -173,10 +173,14 @@ def proof_round(ins: dict[str, Any], out: dict[str, Any]) -> dict[str, Any]:
         gained = set(prev.get("proofIds") or []) - set(left) if left else set()
         stalled = 0 if gained else int(prev.get("stalled") or 0) + 1
     out = {**out, "proofIds": left, "stalled": stalled}
-    if stalled >= STALL_LIMIT:
-        why = f"{', '.join(left)}: {_first_line(ins.get('verifyLog'))}"
-        note = f"proof rounds stalled: {stalled} in a row proved nothing new; still unproven: {why}"
-        return result(output={**out, "status": "park", "note": note})
+    if stalled >= STALL_LIMIT:  # the release goes on: the PR names them and is never auto-merged
+        lines = str(ins.get("verifyLog") or "").splitlines()
+        unproven = [
+            {"id": i, "reason": next((ln.strip() for ln in lines if ln.startswith(i)), i)}
+            for i in left
+        ]
+        note = f"proof rounds stalled ({stalled} in a row); unproven: {', '.join(left)}"
+        return result(output={**out, "status": "done", "unproven": unproven, "note": note})
     return result(
         output={
             **out,
