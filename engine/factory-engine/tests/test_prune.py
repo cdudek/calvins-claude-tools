@@ -222,7 +222,7 @@ STD = {
             "file": "src/a.ts",
             "line": 2,
             "message": "dup of b.ts",
-            "rule": "R1",
+            "rule": {"id": "R1", "file": "AGENTS.md", "line": 1},
         },
         {"severity": "nit", "file": "src/a.ts", "message": "naming"},
     ],

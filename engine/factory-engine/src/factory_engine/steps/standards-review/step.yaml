@@ -24,7 +24,13 @@ output:
           file: { type: string }
           line: { type: integer }
           message: { type: string }
-          rule: { type: string }
+          rule:  # a broken repo rule: with a file:line the change added, it blocks without a repro; code checks both
+            type: object
+            required: [id, file, line]
+            properties:
+              id: { type: string }  # the rule's own id or wording, as written in its document
+              file: { type: string }  # the rule document, from the `standards` list
+              line: { type: integer }  # the line of that document that states the rule
           repro:  # to block: the command you ran yourself and a verbatim line of its output; code checks your session
             type: object
             required: [command, observed]

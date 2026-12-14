@@ -10,6 +10,7 @@ from typing import Any
 from factory_engine.stepkit import review
 from factory_engine.stepkit.fake import FakeChange
 from factory_engine.stepkit.findings import advice, blocks, only_reads
+from factory_engine.stepkit.kit import Kit, RealShell
 from tests.test_stepkit import SHA, doc, kit
 
 CURL = "curl -s localhost:3000/?q=%3Cscript%3E"
@@ -141,3 +142,53 @@ def test_parallel_security_reviewers_write_separate_logs_the_transcript_reads_bo
     }
     assert names == {"security-v1-i1-security-claude", "security-v1-i1-security-codex"}
     assert all(Path(f"{n}-run.log").match("security-v1-i*-run.log") for n in names)
+
+
+# ---- req-13: a broken repo rule blocks too, found by code ----
+
+
+def _rule_repo(tmp: Path) -> tuple[Path, str]:
+    from tests.test_publish import git
+
+    tmp.mkdir(parents=True)
+    git(tmp, "init", "-q", "-b", "main")
+    (tmp / "AGENTS.md").write_text("# Rules\n- RULE-7: never print in services\n")
+    (tmp / "a.py").write_text("x = 1\n")
+    git(tmp, "add", "-A")
+    git(tmp, "commit", "-qm", "base")
+    base = git(tmp, "rev-parse", "HEAD")
+    (tmp / "a.py").write_text("x = 1\nprint(x)\n")
+    git(tmp, "commit", "-qam", "change")
+    return tmp, base
+
+
+def _standards(tmp: Path, **finding: Any) -> dict[str, Any]:
+    repo, base = _rule_repo(tmp)
+    f = {"severity": "major", "file": "a.py", "line": 2, "message": "prints", **finding}
+    d = {**doc({"findings": [f], "report": "r"}), "step": "standards", "visit": 1}
+    d["inputs"]["change"] = {**d["inputs"]["change"], "approved": base}
+    k = Kit(change=FakeChange(), cwd=repo, shell=RealShell(), now=lambda: 1.0)
+    return review.standards_eval(d, k)
+
+
+RULE = {"id": "RULE-7", "file": "AGENTS.md", "line": 2}
+
+
+def test_a_broken_repo_rule_on_an_added_line_blocks_without_a_reproduction(tmp_path: Path) -> None:
+    res = _standards(tmp_path / "a", rule=RULE)
+    assert res["outcome"] == "findings" and "major a.py:2 prints" in res["log"]
+    assert res["output"]["findings"][0]["ruled"] is True
+
+
+def test_a_rule_code_cannot_find_or_a_line_the_change_did_not_add_is_advice(tmp_path: Path) -> None:
+    for n, f in enumerate(
+        (
+            {"rule": {**RULE, "id": "RULE-99"}},  # not in the rule file
+            {"rule": {**RULE, "file": "a.py"}},  # not a rule document
+            {"rule": RULE, "line": 1},  # the change did not add line 1
+            {"rule": "RULE-7"},  # a bare string is no citation
+            {"rule": RULE, "ruled": True, "line": 1},  # a self-written mark is overwritten
+        )
+    ):
+        res = _standards(tmp_path / str(n), **f)
+        assert res["outcome"] == "clean", f

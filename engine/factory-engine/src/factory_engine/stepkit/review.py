@@ -128,11 +128,19 @@ def transcript(doc: dict[str, Any], kit: Kit) -> list[tuple[str, str]] | None:
     return None
 
 
+def rule_id(f: dict[str, Any]) -> str:
+    r = f.get("rule")
+    return str(r.get("id") or "") if isinstance(r, dict) else str(r or "")
+
+
 def mark(doc: dict[str, Any], kit: Kit, findings: list[dict[str, Any]]) -> None:
     """Code's verdict on each finding's `repro`, recorded on it as `reproduced` and `why`."""
     runs = transcript(doc, kit)
+    approved = str((inputs(doc).get("change") or {}).get("approved") or "")
+    added = standards.added_lines(kit, approved) if approved and findings else {}
     for f in findings:
         f["reproduced"], f["why"] = prove(f, runs)
+        f["ruled"] = standards.cites_rule(f, kit.cwd, added)  # a broken repo rule blocks too
 
 
 # ---- security-review (A1-1): two reviewers, one candidate SHA ----
@@ -194,7 +202,7 @@ def security_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         blocking += [f for f in fs or [] if blocks(f)]
         advisory += advice(fs or [])
     rule = next(
-        (str(f["rule"]) for f in blocking if f.get("rule") not in (None, "", "-")),
+        (rule_id(f) for f in blocking if rule_id(f) not in ("", "-")),
         "review-incomplete"
         if any(f["message"] == NOT_A_REVIEW for f in blocking)
         else "review-failed",

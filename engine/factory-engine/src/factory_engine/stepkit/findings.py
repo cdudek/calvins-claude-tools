@@ -114,8 +114,10 @@ def reproduced(f: dict[str, Any]) -> bool:
 
 def blocks(f: dict[str, Any]) -> bool:
     """A blocker or major blocks a security or standards review only when code found the
-    reviewer's own run of its reproduction in its transcript. Everything else is advice."""
-    return is_blocking(f) and reproduced(f)
+    reviewer's own run of its reproduction in its transcript, or found the repo rule it cites in
+    the repo's rule files and its `file:line` among the change's added lines (`ruled`, set by
+    code like `reproduced`). Everything else is advice."""
+    return is_blocking(f) and (reproduced(f) or f.get("ruled") is True)
 
 
 def why_advice(f: dict[str, Any]) -> str:
