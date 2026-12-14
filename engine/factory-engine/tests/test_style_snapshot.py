@@ -142,3 +142,17 @@ def test_driver_failure(tmp_path, monkeypatch, capsys):
         ["style", "--port", "1", "--name", "x", "--cwd", str(tmp_path), "--out", str(tmp_path)]
     )
     assert rc == 1 and "STYLE FAIL" in capsys.readouterr().out
+
+
+def test_multi_value_property_keeps_every_component(tmp_path):
+    from factory_engine.stepkit import baseline
+
+    toks = style.tokens(repo(tmp_path))
+
+    def view(pad):
+        raw = [{**RAW[0], "style": {"padding": pad}}]
+        els, _ = style.analyze(raw, toks, None)
+        return baseline.normalized({"name": "s", "elements": els})
+
+    assert view("8px 11px") != view("8px 17px")
+    assert view("8px 11px")["elements"][0]["styles"]["padding"] == ["--space-2", "11px"]

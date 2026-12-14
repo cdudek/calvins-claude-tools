@@ -193,9 +193,10 @@ def analyze(raw: list[dict], toks: dict[str, str], cat: set[str] | None) -> tupl
             parts = [norm(val)] if prop in ("color", "background-color") else norm(val).split()
             if prop == "font-family":
                 parts = [norm(val)]
-            names = [toks[p] for p in parts if p in toks]
-            if names:
-                mapped[prop] = names[0] if len(parts) == 1 else names
+            if any(p in toks for p in parts):  # every component stays: its token, else its value
+                mapped[prop] = (
+                    toks[parts[0]] if len(parts) == 1 else [toks.get(p, p) for p in parts]
+                )
             if prop in FINDING_PROPS:
                 findings += [f"{label}: no token: {prop} {p}" for p in parts
                              if p not in toks and not _ignored(prop, p)]  # fmt: skip
