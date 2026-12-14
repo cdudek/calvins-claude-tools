@@ -1309,19 +1309,28 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
                 break
         if err is None and out is not None:
             out, tests = _write_store(env, slug, str(inputs["issue"] or ""), out)
-            if crashes := _base_crashes(env, slug, start, health):
+            crashes, same = _base_crashes(env, slug, start, health)
+            if crashes or same:
                 # a test that crashes on the base commit is broken: one repair turn with the crash
-                # output (the writer's own test), then what still crashes is dropped
+                # output (the writer's own test), then what still crashes is dropped. Tests that
+                # all fail with one observation get the turn too, and are never dropped for it
                 said = "\n".join(
                     f"- the test for \"{tests[int(k.split('-')[1]) - 1]['requirement']}\" crashed "
                     f"when run on the unchanged app:\n{v}" for k, v in crashes.items()
                 )  # fmt: skip
+                if same:
+                    obs = "\n".join(sorted(set(same.values())))
+                    said += (
+                        f"\n- {len(same)} tests all fail on the unchanged app with the same "
+                        f"observation:\n{obs}\nFix the shared entry point if it is wrong; keep the "
+                        "tests as they are if that observation is the feature being absent."
+                    )
                 fix = env.agent.run(
                     replace(
                         _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer",
                                     Path(bare)),
                         schema=WRITER_SCHEMA,
-                        correction="Repair the crashing tests (a crash is a broken test, never a "
+                        correction="Repair the tests below (a crash is a broken test, never a "
                         "product failure) and answer again in full:\n" + said,
                     )
                 )  # fmt: skip
@@ -1332,7 +1341,7 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
                     and _writer_error(fix.output, valid, str(inputs["issue"] or "")) is None
                 ):
                     out, tests = _write_store(env, slug, str(inputs["issue"] or ""), fix.output)
-                    crashes = _base_crashes(env, slug, start, health)
+                    crashes = _base_crashes(env, slug, start, health)[0]
                 if crashes:
                     keep = [t for n, t in enumerate(tests, 1) if f"test-{n}" not in crashes]
                     out, tests = _write_store(
@@ -1360,13 +1369,17 @@ def _write_store(
     return out, tests
 
 
-def _base_crashes(env: NativeEnv, slug: str, start: str, health: str) -> dict[str, str]:
-    """Each stored test that crashes against the base commit's app, with its output. shortcut: the
-    base is the repo checkout the plan runs in; an app that cannot start there checks nothing here
-    and the same check runs again at the first hidden-test run."""
+def _base_crashes(
+    env: NativeEnv, slug: str, start: str, health: str
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Each stored test that crashes against the base commit's app, with its output, and the tests
+    that fail there with one identical observation. shortcut: the base is the repo checkout the
+    plan runs in; an app that cannot start there checks nothing here and the same check runs again
+    at the first hidden-test run."""
     files = holdouts.tests(holdouts.store_dir(env.ctx.repo, slug))
     ins = {"start": start, "health": health, "change": {"slug": slug}, "milestone": {"id": "base"}}
-    return hidden.broken_at_base(files, ins, env.ctx.repo)
+    same: dict[str, str] = {}
+    return hidden.broken_at_base(files, ins, env.ctx.repo, same), same
 
 
 def run_flow(call: StepCall, env: NativeEnv) -> Result:

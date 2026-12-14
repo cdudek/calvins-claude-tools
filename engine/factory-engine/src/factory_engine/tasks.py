@@ -31,7 +31,7 @@ import yaml
 from factory_engine import integrity, ledger
 from factory_engine.plancheck import _glob_re as glob_re
 from factory_engine.plancheck import read_plan_block
-from factory_engine.stepkit.app import restore_recorded_dirt
+from factory_engine.stepkit.app import is_rewrite, recorded_dirt, restore_recorded_dirt
 from factory_engine.stepkit.checks import spec_ids
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
 
@@ -795,15 +795,43 @@ class Tasks:
             if why := self.repair_problems(wt):
                 return self.refuse(task, why, "conflict")
         else:
-            res = integrity.check(wt, branch, self.scope(task, st, changed))
+            res = self.check_scope(wt, branch, self.scope(task, st, changed))
             if res.owner:  # only the owner approves it: another builder pass changes nothing
                 return Out(False, f"{task} integrity: owner decision needed\n{res.text}", "owner")
             if not res.ok:
                 return self.refuse(task, res.text)
+            changed = _changed(wt, str(base), "HEAD")  # a dropped rewrite is no longer in it
             cmds = hand_back_cmds(self.plan.get("tests") or {}, wt, changed)
         if refused := self.hand_back(task, wt, cmds):
             return refused
         return self.merge(task, wt, st)
+
+    def check_scope(self, wt: Path, branch: str, scope: integrity.Scope) -> integrity.Result:
+        """`integrity.check`, except that when every refusal is a path the app's start recorded as
+        its own dirt (a dev server's rewrite the builder committed), code puts those paths back to
+        the task's base in one commit and checks again. Any other refusal stands."""
+        res = integrity.check(wt, branch, scope)
+        prefix = f"outside {scope.label}: "
+        paths = [v.why[len(prefix) :] for v in res.violations if v.why.startswith(prefix)]
+        if res.ok or len(paths) != len(res.violations):
+            return res
+        known = recorded_dirt(self.repo, wt)
+        if not all(
+            p in known and is_rewrite(_out(wt, "rev-parse", f"HEAD:{p}") or "", known[p])
+            for p in paths
+        ):  # only the app's exact rewrite is dropped: any other content at the path stands refused
+            return res
+        base = _out(wt, "merge-base", "HEAD", branch) or branch
+        for p in paths:
+            if _git(wt, "cat-file", "-e", f"{base}:{p}").returncode:
+                _git(wt, "rm", "-q", "-f", "--", p)
+            else:
+                _git(wt, "checkout", base, "--", p)
+        _git(
+            wt, "-c", "user.name=factory", "-c", "user.email=factory@localhost", "commit", "-q",
+            "-m", f"chore(factory): drop the app's own rewrite of {', '.join(paths)}", "--", *paths,
+        )  # fmt: skip
+        return integrity.check(wt, branch, scope)
 
     def record_empty(self, task: str) -> None:
         with self.lock:
@@ -928,11 +956,12 @@ class Tasks:
             _git(self.repo, "worktree", "remove", "--force", "--", str(wt))
             return Out(True, "no changes (nothing to merge)", "nochange")
         changed = _changed(wt, base, "HEAD")
-        res = integrity.check(wt, branch, self.scope(SESSION, st, changed))
+        res = self.check_scope(wt, branch, self.scope(SESSION, st, changed))
         if res.owner:
             return Out(False, f"integrity: owner decision needed\n{res.text}", "owner")
         if not res.ok:
             return self.refuse(SESSION, res.text)
+        changed = _changed(wt, base, "HEAD")  # a dropped app rewrite is no longer in it
         cmds = hand_back_cmds(self.plan.get("tests") or {}, wt, changed)
         if refused := self.hand_back(SESSION, wt, cmds):
             return refused

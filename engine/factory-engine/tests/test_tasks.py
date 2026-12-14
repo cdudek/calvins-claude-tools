@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -46,7 +47,7 @@ class World:
         base = {
             "src/a.ts": "a\n", "src/b.ts": "b\n", "src/a.test.ts": "it('a', () => {})\n",
             "src/alpha.ts": "x\n", "src/alpha.test.ts": "it('alpha', () => {})\n",
-            "specs/app.md": "req-1 is a requirement of the app\n",
+            "specs/app.md": "req-1 is a requirement of the app\n", "AGENTS.md": "agents\n",
         }  # fmt: skip
         for name, text in base.items():
             (self.main / name).parent.mkdir(parents=True, exist_ok=True)
@@ -165,6 +166,31 @@ def test_a_task_that_touches_a_sibling_is_refused_with_text_and_charged(w: World
     assert accepted(w) == [] and (w.ms / "src/b.ts").read_text() == "b\n"
     att = [r for r in ledger.read(w.main, SLUG) if r["t"] == "attempt"]
     assert att[0]["kind"] == "builder" and att[0]["T"] == "T1" and att[0]["n"] == 1
+
+
+def record_app_dirt(w: World, *paths: str) -> None:
+    f = w.ms / "changes" / SLUG / "evidence" / "M1" / "app.json"
+    f.parent.mkdir(parents=True)
+    f.write_text(json.dumps({"port": 1, "dirt": list(paths)}))
+
+
+def test_a_committed_rewrite_by_the_app_is_dropped_by_code_not_refused(w: World) -> None:
+    record_app_dirt(w, "AGENTS.md")
+    w.build("T1", {"src/a.ts": "a2\n", "AGENTS.md": "next dev block\n"})
+    out = w.t.finish("T1")
+    assert out.ok and out.kind == "accepted", out.text
+    assert (w.ms / "AGENTS.md").read_text() == "agents\n"  # back to the base content
+    assert (w.ms / "src/a.ts").read_text() == "a2\n"
+    log = git(w.ms, "log", "--format=%an %s")
+    assert "factory chore(factory): drop the app's own rewrite of AGENTS.md" in log
+
+
+def test_an_app_rewrite_does_not_excuse_another_outside_path(w: World) -> None:
+    record_app_dirt(w, "AGENTS.md")
+    w.build("T1", {"src/a.ts": "a2\n", "AGENTS.md": "x\n", "src/b.ts": "b2\n"})
+    out = w.t.finish("T1")
+    assert out.kind == "refused" and "outside task T1: src/b.ts" in out.text
+    assert "factory" not in git(w.ms, "log", "--format=%an")
 
 
 def test_an_existing_test_edit_is_refused(w: World) -> None:
@@ -351,3 +377,38 @@ def test_the_milestones_scope_carries_the_slug_and_the_architecture_grant(w: Wor
     w.t.grant("arch", ["ARCHITECTURE.md"], "docs")
     scope = milestone_scope(w.plan, M1, ledger.read(w.main, SLUG), None, None, SLUG)
     assert scope.change == SLUG and scope.arch == ["ARCHITECTURE.md"]
+
+
+def keep_app_dirt(w: World, path: str, content: str) -> None:
+    """What stays after `end` ran: `dirt.json`, with the content id of the app's rewrite."""
+    import subprocess
+
+    blob = subprocess.run(["git", "-C", str(w.ms), "hash-object", "--stdin"], input=content,
+                          capture_output=True, text=True).stdout.strip()  # fmt: skip
+    f = w.ms / "changes" / SLUG / "evidence" / "M1" / "dirt.json"
+    f.parent.mkdir(parents=True)
+    f.write_text(json.dumps({path: [blob]}))
+
+
+def test_an_exact_rewrite_is_dropped_after_the_visit_ended(w: World) -> None:
+    keep_app_dirt(w, "AGENTS.md", "next dev block\n")  # app.json is gone, dirt.json stays
+    w.build("T1", {"src/a.ts": "a2\n", "AGENTS.md": "next dev block\n"})
+    out = w.t.finish("T1")
+    assert out.ok and out.kind == "accepted", out.text
+    assert (w.ms / "AGENTS.md").read_text() == "agents\n"
+
+
+def test_different_content_at_a_recorded_path_is_still_refused(w: World) -> None:
+    keep_app_dirt(w, "AGENTS.md", "next dev block\n")
+    w.build("T1", {"src/a.ts": "a2\n", "AGENTS.md": "the builder's own rule\n"})
+    out = w.t.finish("T1")
+    assert out.kind == "refused" and "outside task T1: AGENTS.md" in out.text
+
+
+def test_hand_back_checks_skip_a_rewrite_the_corrective_commit_dropped(tmp_path: Path) -> None:
+    world = World(tmp_path, tests={"related": "echo ran {files} >> ../ran.log"})
+    world.t.target()
+    keep_app_dirt(world, "AGENTS.md", "next dev block\n")
+    world.build("T1", {"src/a.ts": "a2\n", "AGENTS.md": "next dev block\n"})
+    assert world.t.finish("T1").ok
+    assert (world.main / ".worktrees" / "ran.log").read_text() == "ran src/a.ts\n"
