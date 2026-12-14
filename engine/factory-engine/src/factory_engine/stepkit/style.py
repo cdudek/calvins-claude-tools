@@ -238,10 +238,16 @@ def missing(evidence_dir: Path, names: list[str]) -> list[str]:
 
 
 def snapshot(
-    cwd: Path, port: int, name: str, out: Path, drivers: tuple[str, ...] | None = None
-) -> str:
-    """Write `<out>/<name>.style.json`; returns the one summary line."""
-    elements, findings = analyze(collect(cwd, port, drivers), tokens(cwd), catalogue(cwd))
+    cwd: Path, port: int, name: str, out: Path, drivers: tuple[str, ...] | None = None,
+    raw: str | None = None,
+) -> str:  # fmt: skip
+    """Write `<out>/<name>.style.json`; returns the one summary line. `raw` is the driver's
+    output already read (piped in, for a sandbox that cannot start the driver); else the driver
+    is run here."""
+    data = collect(cwd, port, drivers) if raw is None else decode(raw)
+    if not isinstance(data, list):
+        raise ValueError("the driver output is not a list")
+    elements, findings = analyze(data, tokens(cwd), catalogue(cwd))
     sha = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--short=12", "HEAD"],
                          capture_output=True, text=True).stdout.strip()  # fmt: skip
     out.mkdir(parents=True, exist_ok=True)

@@ -106,10 +106,16 @@ def writer_states(cwd: Path, slug: str) -> list[dict[str, Any]] | None:
 
 
 def _applies(req: str, w: dict[str, Any], notes: ChangeNotes) -> bool:
-    """A writer state applies to a ui-flow requirement when the acceptance ids its transition
-    tests cover overlap the requirement's `ac`; with no such link on either side it applies."""
-    covers, acs = set(w.get("covers") or []), set(notes.acs.get(req) or [])
-    return not (covers and acs) or bool(covers & acs)
+    """A writer state applies to a ui-flow requirement only when the acceptance ids its transition
+    tests cover overlap the requirement's `ac`; a state with no link applies to none."""
+    return bool(set(w.get("covers") or []) & set(notes.acs.get(req) or []))
+
+
+def own_runs(visits: dict[str, Runs], log: str) -> Runs:
+    """What the session that wrote `log` ran: every visit whose name differs from it only by an
+    `-a<n>` attempt suffix (a resumed session) belongs together, oldest first."""
+    base = re.sub(r"-a\d+$", "", log)
+    return [r for k, v in visits.items() if re.sub(r"-a\d+$", "", k) == base for r in v]
 
 
 def builder_visits(cwd: Path, slug: str) -> dict[str, Runs] | None:
@@ -296,7 +302,8 @@ def _side_effect(row: dict[str, Any], own: Runs, t: int, stop: int | None,
 
 def _row_fit(row: dict[str, Any], flag: tuple[str, str], setup: str, own: Runs, cwd: Path,
              drive: tuple[str, ...], cfg: dict[str, Any]) -> str:  # fmt: skip
-    """`setup` is the non-default state this capture must put the app in (before the trigger)."""
+    """`setup` is the non-default state this capture starts in: the row's `stateObserved` read
+    must have run after `record start` and before the trigger, and shown the state."""
     command, observed = str(row.get("command") or ""), row.get("observed")
     ends = _match(own, command, observed)
     if not ends:
@@ -342,11 +349,10 @@ def _row_fit(row: dict[str, Any], flag: tuple[str, str], setup: str, own: Runs, 
         for c, _ in own[t + 1 :]
     ):
         return "no screenshot after the trigger"
-    if setup and not _setup(own[(start if cfg.get("record") is not False else 0) : t], drive):
-        return (
-            f"no command before the trigger puts the app in state {setup} "
-            "(for example `network route <url> --abort`)"
-        )
+    if setup and (
+        why := _start_state(row, own, start if cfg.get("record") is not False else 0, t, setup)
+    ):
+        return why
     sha = str(row.get("sha") or "")
     oks = [m.group(1) for c, o in own[:start] if "DOCTOR OK" not in c
            for m in _DOCTOR_OK.finditer(o)]  # fmt: skip
@@ -364,23 +370,20 @@ def _row_fit(row: dict[str, Any], flag: tuple[str, str], setup: str, own: Runs, 
     return _side_effect(row, own, t, stop, drive)
 
 
-_SETS_STATE = re.compile(r"setItem|document\.cookie|fetch\(|\bPOST\b|\bPUT\b|\bDELETE\b")
-
-
-def _setup(runs: Runs, drive: tuple[str, ...]) -> bool:
-    """Did a command that puts the app in a state run in `runs`? A driver `network route`, `set`,
-    `cookies` or `storage`; an `eval` that writes a cookie or stored value or fetches; or a
-    non-driver command that writes (`curl -X POST`, a redirect). Reads and navigation do not."""
-    for c, _ in runs:
-        d = _drv(c, drive)
-        if d:
-            if d[0] == "network" and d[1][:1] == ["route"] or d[0] in ("set", "cookies", "storage"):
-                return True
-            if d[0] == "eval" and _SETS_STATE.search(c):
-                return True
-        elif _WRITE.search(c) and "DOCTOR OK" not in c:
-            return True
-    return False
+def _start_state(row: dict[str, Any], own: Runs, lo: int, t: int, state: str) -> str:
+    """Why the row does not show the app in `state` before the trigger, or "". Any way of getting
+    there is fine; what counts is a read between `lo` and the trigger `t` that showed it."""
+    so = row.get("stateObserved")
+    if not isinstance(so, dict) or not so.get("command") or not so.get("observed"):
+        return (
+            f"no stateObserved {{command, observed}} for state {state} (a read before the trigger)"
+        )
+    if not any(lo <= i < t for i in _match(own, so["command"], so["observed"])):
+        return (
+            f"the start-state read `{so['command']}` was not run after `record start` and before "
+            "the trigger, or its output lacks the observed text"
+        )
+    return ""
 
 
 def _norm(row: dict[str, Any]) -> tuple[str, str, str]:
@@ -397,16 +400,18 @@ def _ui_flow(req: str, rows: list[dict[str, Any]], notes: ChangeNotes, runs: Run
     """One fitting capture per required (state, flag variant): the union of change.md's states
     and the applicable writer states (and `default` when change.md lists none), flags at their
     defaults, and each flag on and off from the default state. A state other than `default`
-    needs a set-up command before the trigger, except one the writer marked observed-only."""
+    needs a `stateObserved` start-state read before the trigger, except one the writer marked
+    observed-only."""
     flags = notes.flags.get(req, [])
     if flags and not cfg.get("flag"):
         return "flags are listed but `proof: {flag: ...}` is not set in .factory/factory.yaml"
     names = [s.lower() for s in notes.states.get(req) or ([] if flags else ["default"])]
-    seen_only = set()
+    seen_only, quote = set(), {}
     for w in writer or []:
         n = str(w["name"]).strip().lower()
         if _applies(req, w, notes):
             names += [n] * (n not in names)
+            quote[n] = str(w.get("from") or "").strip()
             if w.get("kind") == "observed":
                 seen_only.add(n)
     need = [(s, "", "") for s in names]
@@ -418,7 +423,7 @@ def _ui_flow(req: str, rows: list[dict[str, Any]], notes: ChangeNotes, runs: Run
         whys = []
         for r in reversed(got):
             log = str(r.get("log") or "")
-            own = visits.get(log, []) if visits is not None and log else runs
+            own = own_runs(visits, log) if visits is not None and log else runs
             if not (why := _row_fit(r, (key[1], key[2]), setup, own, cwd, drive, cfg)):
                 break
             whys.append(why)
@@ -427,6 +432,7 @@ def _ui_flow(req: str, rows: list[dict[str, Any]], notes: ChangeNotes, runs: Run
                 whys[0]
                 if whys
                 else f"no proof from state {key[0]}"
+                + (f' ("{quote[key[0]]}")' if quote.get(key[0]) else "")
                 if not key[1]
                 else f"no proof with flag {key[1]} {key[2]}"
             )
@@ -461,7 +467,7 @@ def check(
             out.fits[req] = Fit(False, "no builder transcript to judge the proof by")
         else:
             log = str(ev.get("log") or "")
-            own = visits.get(log, []) if visits is not None and log else runs or []
+            own = own_runs(visits, log) if visits is not None and log else runs or []
             why = _fit(kind, req, ev, notes, runs or [], cwd, drive, own, styles)
             out.fits[req] = Fit(not why, why)
     owner = next((r for k in ("design", "ui-flow", "visual", "other")

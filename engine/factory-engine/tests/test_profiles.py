@@ -140,6 +140,7 @@ def test_only_a_builder_with_the_app_to_run_gets_localhost_and_the_browser_outsi
     assert b["sandbox"]["network"]["allowLocalBinding"] is True
     assert b["sandbox"]["excludedCommands"] == ["agent-browser *"]
     assert {"Bash(agent-browser *)", "Bash(curl *)"} <= set(b["permissions"]["allow"])
+    assert "Bash(factory style *)" in b["permissions"]["allow"]  # every segment of the style pipe
     for role in ("hardener", "builder"):
         kw = {"edit_only": ["ARCHITECTURE.md"]} if role == "builder" else {}
         sb = profile(role, deny_read=wall, **kw)["sandbox"]

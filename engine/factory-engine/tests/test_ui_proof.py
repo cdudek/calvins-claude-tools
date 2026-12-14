@@ -86,12 +86,14 @@ def test_ui_flow_needs_a_doctor_line_a_capture_and_a_proof_per_state(tmp_path: P
     (tmp_path / "a.webm").write_bytes(b"v")
     doctor = ("factory doctor --port 1", "DOCTOR OK abc123def456\n")
     runs = [doctor, ("agent-browser record start a.webm", "ok"),
+            ("agent-browser get text .state", "state shown"),
             ("agent-browser network route http://x/api --abort", "ok"), ("agent-browser click @e1", "ok"),
             ("agent-browser eval 1", "done"), ("agent-browser reload", "ok"),
             ("agent-browser get text p", "saved"), ("agent-browser record stop", "ok")]  # fmt: skip
     se = {"command": "agent-browser get text p", "observed": "saved"}
+    so = {"command": "agent-browser get text .state", "observed": "state shown"}
     ev = {"req": "req-1", "command": "agent-browser eval 1", "observed": "done", "result": "PASS",
-          "sideEffect": se}  # fmt: skip
+          "sideEffect": se, "stateObserved": so}  # fmt: skip
     notes = light.parse("## Requirements\n- req-1 [ui-flow; states: empty, error]: x\n")
     why = proof.check(notes, [{**ev, "state": "empty"}], runs, tmp_path, cfg={}).fits["req-1"].why
     assert why == "no proof from state error"
@@ -286,6 +288,42 @@ def test_publish_gallery_pushes_an_orphan_branch_and_links_the_commit(tmp_path: 
     assert sorted(git(origin, "ls-tree", "--name-only", sha).split()) == [
         "01-app-app.png", "01-board-board.png"]  # fmt: skip
     assert git(repo, "branch", "--list", "factory/evidence/x") == ""
+
+
+def test_publish_gallery_twice_adds_a_file_to_the_existing_branch(tmp_path: Path) -> None:
+    from factory_engine.stepkit.kit import RealShell
+
+    origin, repo = tmp_path / "o.git", tmp_path / "r"
+    git(tmp_path, "init", "-q", "--bare", str(origin))
+    git(tmp_path, "init", "-q", "-b", "main", str(repo))
+    git(repo, "remote", "add", "origin", str(origin))
+    git(
+        repo,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "i",
+    )
+    (tmp_path / "a.png").write_bytes(b"a")
+    (tmp_path / "b.png").write_bytes(b"b")
+
+    def publish_with(*shots: str) -> list[str]:
+        recs = [{"t": "proof", "boards": [], "shots": {s: str(tmp_path / s) for s in shots}}]
+        k = kit(FakeChange(recs=recs), None, repo)
+        k.shell = _GhLess(RealShell())
+        return publish.publish_gallery(k, "x", recs, "c0de")
+
+    first = publish_with("a.png")
+    second = publish_with("a.png", "b.png")
+    assert first and second and not any("not published" in x for x in first + second)
+    sha = git(origin, "rev-parse", "factory/evidence/x").strip()
+    assert len(git(origin, "ls-tree", "--name-only", sha).split()) == 2
+    assert git(repo, "for-each-ref", "refs/factory") == ""
 
 
 class _GhLess:

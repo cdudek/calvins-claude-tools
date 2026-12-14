@@ -679,7 +679,9 @@ def record_evidence(
             dropped += 1
             continue
         req, command, observed = fields
-        extra = {k: e[k] for k in ("state", "flag", "capture", "sideEffect") if e.get(k)}
+        extra = {
+            k: e[k] for k in ("state", "flag", "capture", "sideEffect", "stateObserved") if e.get(k)
+        }
         tasks.add({"t": "evidence", "M": ms, "T": task, "req": req, "command": command[:500],
                    "observed": observed[:500], "result": result, "sha": sha,
                    "log": str(e.get("log") or log), **extra})  # fmt: skip
@@ -1109,6 +1111,7 @@ WRITER_SCHEMA: dict[str, Any] = {
                             "name": {"type": "string"},
                             "observedOnly": {"type": "boolean"},
                             "mainActionUnavailable": {"type": "string"},
+                            "from": {"type": "string"},  # a short quote from the issue
                         },
                     },
                 ]
@@ -1183,7 +1186,7 @@ def _writer_error(output: dict[str, Any] | None, valid: set[str] | None = None) 
 
 
 def writer_state_names(out: dict[str, Any], tests: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The writer's states as names only, for the proof check: `{name, kind, covers}`, where
+    """The writer's states as names only, for the proof check: `{name, kind, covers, from}`, where
     `covers` is the acceptance ids of the tests whose transition starts in that state."""
     names = []
     for s in out.get("states") or []:
@@ -1202,7 +1205,8 @@ def writer_state_names(out: dict[str, Any], tests: list[dict[str, Any]]) -> list
                 for c in t.get("covers") or []
             }
         )
-        names.append({"name": name, "kind": kind, "covers": covers})
+        names.append({"name": name, "kind": kind, "covers": covers,
+                      "from": str(d.get("from") or "").strip()})  # fmt: skip
     return names
 
 

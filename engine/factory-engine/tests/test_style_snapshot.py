@@ -88,7 +88,13 @@ def test_missing(tmp_path):
     assert style.missing(tmp_path, ["home-default", "home-error"]) == ["home-error"]
 
 
+class _Tty:
+    def isatty(self):
+        return True
+
+
 def test_end_to_end_fake_driver(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("sys.stdin", _Tty())  # a TTY: the driver is spawned here (the fallback)
     root = repo(tmp_path / "repo")
     bindir = tmp_path / "bin"
     bindir.mkdir()
@@ -109,7 +115,23 @@ def test_end_to_end_fake_driver(tmp_path, monkeypatch, capsys):
     assert style.missing(out, ["home-default"]) == []
 
 
+def test_piped_driver_output_and_script(tmp_path, monkeypatch, capsys):
+    import io
+
+    root = repo(tmp_path / "repo")
+    assert main(["style", "--script"]) == 0
+    assert capsys.readouterr().out.strip() == style.SCRIPT.strip()
+    monkeypatch.setattr("sys.stdin", io.StringIO("noise\n" + json.dumps(json.dumps(RAW)) + "\n"))
+    out = tmp_path / "ev"
+    rc = main(["style", "--name", "home-default", "--cwd", str(root), "--out", str(out)])
+    assert rc == 0 and style.missing(out, ["home-default"]) == []
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    assert main(["style", "--name", "x", "--cwd", str(root), "--out", str(out)]) == 1
+    assert "STYLE FAIL" in capsys.readouterr().out
+
+
 def test_driver_failure(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("sys.stdin", _Tty())
     monkeypatch.setenv("PATH", str(tmp_path))
     rc = main(
         ["style", "--port", "1", "--name", "x", "--cwd", str(tmp_path), "--out", str(tmp_path)]

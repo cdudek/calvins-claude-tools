@@ -240,7 +240,7 @@ def builder_evidence(doc: dict[str, Any], kit: Kit) -> list[dict[str, Any]]:
                 continue  # a later visit that could not drive it does not erase an earlier PASS
             latest[str(r["req"])] = r
     keys = ("req", "command", "observed", "result", "sha", "M", "T", "log", "state", "flag",
-            "capture", "sideEffect")  # fmt: skip
+            "capture", "sideEffect", "stateObserved")  # fmt: skip
     return [{k: r.get(k) for k in keys} for r in latest.values()]
 
 

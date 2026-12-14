@@ -329,6 +329,7 @@ def publish_gallery(
         shutil.rmtree(sheets, ignore_errors=True)
         return []
     branch, tmp = f"factory/evidence/{slug}", Path(tempfile.mkdtemp()) / "w"
+    tmp_ref = f"refs/factory/evidence-tmp/{slug}"  # FETCH_HEAD is per worktree: use a named ref
 
     def git(*argv: str, cwd: Path | None = None) -> tuple[int, str]:
         return kit.shell.run(["git", *argv], cwd or tmp)
@@ -337,8 +338,8 @@ def publish_gallery(
         rc, out = git("worktree", "add", "--detach", str(tmp), cwd=kit.cwd)
         if rc == 0:
             rc, out = (
-                git("checkout", "-q", "-B", branch, "FETCH_HEAD")
-                if (git("fetch", "origin", branch, cwd=kit.cwd)[0] == 0)
+                git("checkout", "-q", "-B", branch, tmp_ref)
+                if (git("fetch", "origin", f"+refs/heads/{branch}:{tmp_ref}", cwd=kit.cwd)[0] == 0)
                 else git("checkout", "-q", "--orphan", branch)
             )
         if rc == 0:
@@ -360,6 +361,7 @@ def publish_gallery(
         shutil.rmtree(sheets, ignore_errors=True)
         git("worktree", "prune", cwd=kit.cwd)
         git("update-ref", "-d", f"refs/heads/{branch}", cwd=kit.cwd)
+        git("update-ref", "-d", tmp_ref, cwd=kit.cwd)
     if rc != 0 or not sha:
         return [f"- **Gallery:** not published: {out.strip()[-200:]}"]
     repo = gh_run(kit,["gh", "repo", "view", "--json", "nameWithOwner", "-q",

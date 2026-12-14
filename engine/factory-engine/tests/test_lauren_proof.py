@@ -139,25 +139,60 @@ def test_flags_without_a_template_are_a_change_md_problem_and_a_gap(tmp_path: Pa
 
 
 def test_one_recording_covers_several_states_and_a_missing_one_is_named(tmp_path: Path) -> None:
-    fail = (f"{AB} network route /api --abort", "ok")
+    empty = (f"{AB} get text .list", "Nothing here yet")
+    err = (f"{AB} get text .banner", "Could not load")
+    late = (f"{AB} get text .after", "Saved after the click")
     runs = [
         DOCTOR,
         rec(tmp_path),
+        empty,
         CLICK,
         READ,
         RELOAD,
         READ2,
-        fail,
+        (f"{AB} network route /api --abort", "ok"),
+        err,
         CLICK,
+        late,
         READ,
         RELOAD,
         READ2,
         STOP,
     ]
-    rows = [row(state="empty"), row(state="error")]
+    seen = lambda c: {"command": c[0], "observed": c[1]}  # noqa: E731
+    rows = [row(state="empty", stateObserved=seen(empty)),
+            row(state="error", stateObserved=seen(err))]  # fmt: skip
     tag = "; states: empty, error"
     assert go(rows, runs, tmp_path, tag).ok
     assert go(rows[:1], runs, tmp_path, tag).why == "no proof from state error"
+    # any way of reaching the state counts, but the read must be there and run before the trigger
+    bare = row(state="error")
+    assert "no stateObserved" in go([rows[0], bare], runs, tmp_path, tag).why
+    after = row(state="error", stateObserved={"command": late[0], "observed": late[1]})
+    assert "start-state read" in go([rows[0], after], runs, tmp_path, tag).why
+
+
+def test_the_gap_quotes_the_writer_state_and_states_apply_only_where_covers_overlap(
+    tmp_path: Path,
+) -> None:
+    notes = light.parse("## Requirements\n- req-1 [ui-flow; ac: ac-1]: x\n- req-2 [ui-flow]: y\n")
+    writer = [{"name": "error", "kind": "action", "covers": ["ac-1"], "from": "the list fails"},
+              {"name": "gone", "kind": "observed", "covers": []}]  # fmt: skip
+    runs = good(tmp_path)
+    got = proof.check(notes, [row(), row(req="req-2")], runs, tmp_path, cfg={}, writer=writer)
+    assert got.fits["req-1"].why == 'no proof from state error ("the list fails")'
+    assert got.fits["req-2"].ok  # no ac link: the writer's states apply to none
+
+
+def test_a_resumed_session_is_judged_as_one_visit(tmp_path: Path) -> None:
+    g = good(tmp_path)
+    visits = {"build-v1-i1-M1-gap2": g[:3], "build-v1-i1-M1-gap2-a2": g[3:]}
+    notes = light.parse("## Requirements\n- req-1 [ui-flow]: x\n")
+    r = row(log="build-v1-i1-M1-gap2-a2")
+    got = proof.check(notes, [r], g, tmp_path, visits=visits, cfg={})
+    assert got.fits["req-1"].ok
+    alone = proof.check(notes, [r], g, tmp_path, visits={"build-v1-i1-M1-gap2-a2": g[3:]}, cfg={})
+    assert not alone.fits["req-1"].ok
 
 
 def test_other_kinds_are_unchanged(tmp_path: Path) -> None:

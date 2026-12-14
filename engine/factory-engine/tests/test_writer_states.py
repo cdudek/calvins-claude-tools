@@ -19,23 +19,34 @@ def go(writer: list[dict[str, Any]], runs: list[tuple[str, str]], rows: list[dic
     return proof.check(notes, rows, runs, tmp, cfg={}, writer=writer).fits["req-1"]
 
 
-def test_a_non_default_state_needs_a_setup_command_before_the_trigger(tmp_path: Path) -> None:
+def test_a_non_default_state_needs_a_start_state_read_before_the_trigger(tmp_path: Path) -> None:
     r = rec(tmp_path)
-    rows = [row(), row(state="error")]
-    assert go(ERR, [DOCTOR, r, ROUTE, CLICK, READ, RELOAD, READ2, STOP], rows, tmp_path).ok
-    bare = [DOCTOR, r, CLICK, READ, RELOAD, READ2, STOP]
-    assert "puts the app in state error" in go(ERR, bare, rows, tmp_path).why
+    shown = (f"{AB} get text .banner", "Could not load")
+    so = {"command": shown[0], "observed": shown[1]}
+    rows = [row(), row(state="error", stateObserved=so)]
+    for reach in (ROUTE, (f"{AB} click @e9", "ok")):  # a route abort or a UI action: both count
+        runs = [DOCTOR, r, reach, shown, CLICK, READ, RELOAD, READ2, STOP]
+        assert go(ERR, runs, rows, tmp_path).ok
+    bare = [DOCTOR, r, ROUTE, CLICK, READ, RELOAD, READ2, STOP]  # a route alone is not enough
+    assert "no stateObserved" in go(ERR, bare, [row(), row(state="error")], tmp_path).why
+    assert "start-state read" in go(ERR, bare, rows, tmp_path).why
     assert go(ERR, bare, [row()], tmp_path).why == "no proof from state error"
+    quoted = [{**ERR[0], "from": "the list fails to load"}]
+    assert go(quoted, bare, [row()], tmp_path).why == (
+        'no proof from state error ("the list fails to load")'
+    )
 
 
-def test_observed_only_needs_no_setup_and_other_requirements_are_skipped(tmp_path: Path) -> None:
+def test_observed_only_needs_no_start_read_and_unlinked_states_apply_to_none(
+    tmp_path: Path,
+) -> None:
     runs = [DOCTOR, rec(tmp_path), CLICK, READ, RELOAD, READ2, STOP]
-    seen = [{"name": "done", "kind": "observed", "covers": []}]
+    seen = [{"name": "done", "kind": "observed", "covers": ["ac-1"]}]
     assert go(seen, runs, [row(), row(state="done")], tmp_path).ok
     elsewhere = [{"name": "error", "kind": "action", "covers": ["ac-9"]}]
     assert go(elsewhere, runs, [row()], tmp_path).ok  # covers no ac of req-1
-    unlinked = [{"name": "error", "kind": "unavailable", "covers": []}]  # no link: applies
-    assert go(unlinked, runs, [row()], tmp_path).why == "no proof from state error"
+    unlinked = [{"name": "error", "kind": "unavailable", "covers": []}]  # no link: applies to none
+    assert go(unlinked, runs, [row()], tmp_path).ok
 
 
 def test_statesNone_is_required_for_an_empty_states_list() -> None:
@@ -52,10 +63,10 @@ def test_statesNone_is_required_for_an_empty_states_list() -> None:
 
 
 def test_writer_state_names_hold_names_kinds_and_covers_only() -> None:
-    out = {"states": ["error", {"name": "Done", "observedOnly": True}]}
+    out = {"states": ["error", {"name": "Done", "observedOnly": True, "from": "it is final"}]}
     tests = [{"transition": {"from": "error", "action": "add", "to": "list"}, "covers": ["ac-4"],
               "code": "SECRET"}]  # fmt: skip
     assert native.writer_state_names(out, tests) == [
-        {"name": "error", "kind": "action", "covers": ["ac-4"]},
-        {"name": "done", "kind": "observed", "covers": []},
+        {"name": "error", "kind": "action", "covers": ["ac-4"], "from": ""},
+        {"name": "done", "kind": "observed", "covers": [], "from": "it is final"},
     ]

@@ -141,7 +141,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.cmd == "style":
-            return cli_style.run(args.port, args.name, args.out, Path(args.cwd))
+            return cli_style.run(args.port, args.name, args.out, Path(args.cwd), args.script)
         if args.cmd == "evidence-prune":
             return cli_evidence.run(args)
         if args.cmd == "doctor":
