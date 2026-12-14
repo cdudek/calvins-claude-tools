@@ -125,7 +125,7 @@ def test_hidden_tests_credit_a_requirement_only_when_every_ac_it_names_is_covere
     exp = {**EXP, "requirements": [*REQS, {"id": "req-3", "inputHash": "h3"},
                                    {"id": "req-4", "inputHash": "h4"},
                                    {"id": "req-5", "inputHash": "h5"}]}  # fmt: skip
-    acs = {"req-2": ["ac-1", "ac-2"], "req-3": ["ac-1", "ac-3"], "req-4": ["ac-9"], "req-5": []}
+    acs = {"req-2": ["ac-1", "ac-2"], "req-3": ["ac-3"], "req-4": ["ac-9"], "req-5": []}
     got = verify.light_carry({}, exp, LIVE, hidden=tests, acs=acs)
     assert {c["id"]: c["label"] for c in got["carried"]} == {"req-1": "builder",
                                                            "req-2": "hidden-tests"}  # fmt: skip

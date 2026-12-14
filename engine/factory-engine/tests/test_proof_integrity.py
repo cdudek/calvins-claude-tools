@@ -234,7 +234,7 @@ def test_a_refused_answer_is_corrected_once(
     )
 
 
-# ---- a heavy plan's own ids are provable; a light change's are not ----
+# ---- a check proves only the repo's own spec ids, a heavy plan's included ----
 
 
 def plan_md(root: Path, block: str) -> None:
@@ -242,18 +242,15 @@ def plan_md(root: Path, block: str) -> None:
     (root / "changes" / "x" / "plan.md").write_text(f"# Plan\n\n```json factory\n{block}\n```\n")
 
 
-def test_a_check_proves_a_heavy_plans_delta_only_id_but_not_a_light_changes(
+def test_a_check_never_proves_a_plans_requirement_that_only_shares_a_number(
     tmp_path: Path,
 ) -> None:
-    change = {"planPath": "changes/x/plan.md"}
-    cfg = "checks:\n  - command: scripts/ci-local\n    proves: [req-2, req-30, req-31]\n"
+    cfg = "checks:\n  - command: scripts/ci-local\n    proves: [req-2, req-30]\n"
     root, head = _check_repo(tmp_path, "#!/usr/bin/env bash\ntrue\n", cfg)
     k = Kit(change=FakeChange(), cwd=root, shell=RealShell())
-    plan_md(root, '{"milestones": [], "requirements": ["req-30"]}')
-    assert verify.checks_prove(k, "", head, change) == {"req-2", "req-30"}  # req-31 is nobody's
-    assert checks.run_checks(k, head, change=change).proved == ["req-2", "req-30"]
-    plan_md(root, '{"milestones": [], "light": true, "requirements": ["req-30"]}')
-    assert verify.checks_prove(k, "", head, change) == {"req-2"}  # change-scoped: never credited
+    plan_md(root, '{"milestones": [], "requirements": ["req-30"]}')  # no specs/ holds req-30
+    assert verify.checks_prove(k, "", head) == {"req-2"}
+    assert checks.run_checks(k, head).proved == ["req-2"]
 
 
 # ---- req-8: every state the issue lists needs a test that takes the main action from it ----

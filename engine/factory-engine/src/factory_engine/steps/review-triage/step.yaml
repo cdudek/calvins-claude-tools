@@ -19,6 +19,7 @@ inputs:
   rounds: { required: false }
   architectureRounds: { required: false }
   fixed: { required: false }
+  previous: { required: false }  # the last pass's output: its open blocking findings carry forward
 outcomes: [clean, fix, done, park, recheck]
 run: { script: run.py }
 eval: eval.py

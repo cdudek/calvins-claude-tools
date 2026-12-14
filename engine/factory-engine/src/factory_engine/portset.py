@@ -47,10 +47,11 @@ class PortSet:
         """`plan` is the run's plan dict (native steps read the milestones from it); with `defs`
         a native step can start child runs (a milestone per plan milestone, the release). `agent`
         replaces every agent, native steps' and children's too (the dry walk's scripted one)."""
+        override = agent
         agent = agent or AgentRouter(ctx)
         env = NativeEnv(ctx=ctx, agent=agent, plan=plan or {}, shell=RealShell())
-        if defs is not None:
-            env.subflow = make_subflow(ctx, defs, agent)
+        if defs is not None:  # a child builds its own router: its logs go to its own run folder
+            env.subflow = make_subflow(ctx, defs, override)
         return Ports(
             agent=agent,
             script=CommandPort(ctx, "script"),

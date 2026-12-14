@@ -472,6 +472,10 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                     },
                     log="integration ref differs from the verified candidate",
                 )
+    if vetoed(ins) and (old := open_pr(kit, branch, base)):  # a reused PR may already be armed
+        why = disarm(kit, old)
+        if why:
+            return result(output={"status": "refused", "pr": old, "why": why}, log=why)
     rc, out = kit.shell.run(["git", "push", "origin", f"{src}:refs/heads/{branch}"], kit.cwd)
     if rc != 0:
         return result(output={"status": "refused", "why": "push failed"}, log=out[-600:])
@@ -591,11 +595,7 @@ def release_merge(
     if (
         (ci or {}).get("tier") in ("ship", "show")
         and not info.get("autoMergeRequest")
-        and not ins.get("holdoutNote")  # no hidden checks ran: the owner merges it
-        and not ins.get("hiddenNote")  # a hidden test could not run: the owner merges it
-        and not ins.get("unverified")  # the final check stayed inconclusive: the owner merges it
-        # a reproduced blocking finding triage left open: the owner merges it
-        and not any(i.get("finding") for i in ins.get("triageItems") or [])
+        and not vetoed(ins)
     ):
         # the base's ci-paths.json says CI needs no human for this diff: GitHub merges it when the
         # required checks are green, and only for the head verified here. An `ask` tier, or no
@@ -672,6 +672,29 @@ def release_merge(
         output={"status": "handoff", "pr": number, "url": url, "verifiedHead": head},
         log=f"HANDOFF {url} (the owner merges it; verified head {head}){note}",
     )
+
+
+def vetoed(ins: dict[str, Any]) -> bool:
+    """Facts that make the owner merge this candidate: no hidden checks ran, a hidden test could
+    not run, the final check stayed inconclusive, or triage left a blocking finding open."""
+    return bool(
+        ins.get("holdoutNote")
+        or ins.get("hiddenNote")
+        or ins.get("unverified")
+        or any(i.get("finding") for i in ins.get("triageItems") or [])
+    )
+
+
+def disarm(kit: Kit, number: str) -> str:
+    """Turn off an auto-merge request on a reused PR; the reason it could not be, else ''."""
+    rc, text = kit.shell.run(["gh", "pr", "view", number, "--json", "autoMergeRequest"], kit.cwd)
+    info = _json(text)
+    if rc != 0 or not isinstance(info, dict):
+        return f"cannot read PR {number}'s auto-merge state before pushing a vetoed candidate"
+    if not info.get("autoMergeRequest"):
+        return ""
+    rc, said = kit.shell.run(["gh", "pr", "merge", number, "--disable-auto"], kit.cwd)
+    return "" if rc == 0 else f"cannot disarm PR {number}'s auto-merge: {said.strip()[-200:]}"
 
 
 def open_pr(kit: Kit, branch: str, base: str) -> str:

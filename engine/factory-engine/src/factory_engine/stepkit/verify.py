@@ -69,7 +69,7 @@ def uncovered_paths(kit: Kit, base: str, candidate: str) -> list[str]:
     return [p for p in changed if not any(checks._touches([p], str(c["when"])) for c in listed)]
 
 
-def checks_prove(kit: Kit, base: str, candidate: str, change: Any = None) -> frozenset[str]:
+def checks_prove(kit: Kit, base: str, candidate: str) -> frozenset[str]:
     """The requirements the configured checks that run for this diff `prove` (`run_checks`' rule:
     one with a `when` runs only when the diff touches its folder). A check that is skipped proves
     nothing."""
@@ -77,7 +77,7 @@ def checks_prove(kit: Kit, base: str, candidate: str, change: Any = None) -> fro
     changed = (
         [ln.strip() for ln in names.splitlines() if ln.strip()] if base and code == 0 else None
     )
-    own = checks.own_ids(kit.cwd, change)  # the repo's spec ids and an approved heavy plan's
+    own = checks.spec_ids(kit.cwd)  # only the repo's own spec ids
     return frozenset(
         str(r)
         for c in checks.configured(kit.cwd)
@@ -243,7 +243,8 @@ def light_carry(
     carried by them (label `hidden-tests`) only when every acceptance id it names (`acs`, from
     its `ac` tag in change.md) is covered by a hidden test that passed (`covers`), never one
     that names none, and never one whose builder evidence is FAIL or one a design board is
-    compared for (`boards`, the agent's). `carry` is what `carry_over` found (a
+    compared for (`boards`, the agent's). Requirements that share an acceptance id need their own
+    builder evidence: hidden tests credit none of them. `carry` is what `carry_over` found (a
     previous final report). What stays in `recheck` is the agent's when boards are compared, and
     an UNVERIFIED row otherwise."""
     have = {c["id"] for c in carry.get("carried", [])}
@@ -270,6 +271,10 @@ def light_carry(
         ),
     ]  # fmt: skip
     have |= {c["id"] for c in carried}
+    asked = [a for r in exp["requirements"] for a in (acs or {}).get(r["id"]) or []]
+    shared = {
+        a for a in asked if asked.count(a) > 1
+    }  # one test cannot stand for several behaviours
     carried += [
         {"id": r["id"], "revision": exp["candidate"], "label": "hidden-tests",
          "observed": f"hidden test(s) PASS, covering {', '.join(want)}",
@@ -277,6 +282,7 @@ def light_carry(
         for r in exp["requirements"]
         if (want := (acs or {}).get(r["id"]))
         and set(want) <= passed
+        and not set(want) & shared
         and r["id"] not in have | failed | refuted | boards
     ]  # fmt: skip
     done = {c["id"] for c in carried}
@@ -342,7 +348,6 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             kit,
             str((inputs(doc).get("change") or {}).get("approved") or ""),
             exp["candidate"],
-            inputs(doc).get("change"),
         )
         carry = carry_over(inputs(doc).get("previous"), exp, proves)
         if light(inputs(doc)):
@@ -402,7 +407,6 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             exp["candidate"],
             str(change_info.get("approved") or ""),
             str(ins.get("setup") or ""),
-            change_info,
         )
     )
     if not gate.ok and gate.env:  # a broken environment is not a code bug: no builder can fix it

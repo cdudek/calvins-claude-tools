@@ -143,14 +143,28 @@ def verify_feedback(kit: Kit, milestone: dict[str, Any]) -> str:
     )
 
 
+def carried_items(ins: dict[str, Any]) -> list[dict[str, Any]]:
+    """The blocking findings the last pass left open whose review did not run this pass (a CI
+    repair re-enters the chain with it skipped): they stay open until that review runs again."""
+    prev = ins.get("previous") or {}
+    rows = [*(prev.get("items") or []), *(prev.get("carried") or [])]
+    old = {i.get("reason"): i for i in rows}  # a carried item sits in both lists
+    return [
+        i
+        for i in old.values()
+        if isinstance(i.get("finding"), dict) and ins.get(i.get("review")) == "skipped"
+    ]
+
+
 def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """`recheck` names the reviews the next pass runs again: the ones that failed in this pass,
     and only when a fix round follows. Every other review keeps its verdict (the batch rule)."""
     ins = inputs(doc)
+    carried = carried_items(ins)
     failing = [n for n, bad in FAILING.items() if ins.get(n) in bad]
     requirement = ins.get("verify") in FAILING["verify"]
     rounds = max(int(ins.get("rounds") or 0), int(ins.get("architectureRounds") or 0))
-    out: dict[str, Any] = {"failing": failing, "recheck": {}}
+    out: dict[str, Any] = {"failing": failing, "recheck": {}, "carried": carried}
     unverified = ins.get("verify") == "unverified"  # inconclusive is never a pass
     if unverified and not failing and int(ins.get("verifyVisits") or 0) < 2:
         why = _first_line(ins.get("verifyLog")) or "no reason given"
@@ -158,11 +172,11 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if unverified:  # still unverified: the release goes on, named, and is never auto-merged
         why = _first_line(ins.get("verifyLog")) or "no reason given"
         out["unverified"] = [f"final check unverified after a re-check: {why}"]
-    if not failing and not unverified:
+    if not failing and not unverified and not carried:
         return result(output={**out, "status": "clean", "note": "every review passed"})
     if not failing:
-        line = out["unverified"][0]
-        return result(output={**out, "status": "done", "items": [{"reason": line}], "note": line})
+        left = [*carried, *([{"reason": out["unverified"][0]}] if unverified else [])]
+        return result(output={**out, "status": "done", "items": left, "note": left[-1]["reason"]})
     if rounds < (2 if requirement else 1) and ins.get("fixed") != "exhausted":
         arch = "architecture" in failing or ins.get("standards") == "architecture"
         # a standards `architecture` outcome means every blocking finding is in an architecture or
@@ -190,11 +204,12 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     for n in failing:
         found = [f for f in findings_of(ins.get(n + "Out")) or [] if blocks(f)]
         if n != "architecture" and found:
-            items += [{"reason": f"{n}: {format_finding(f)}", "finding": f} for f in found]
+            items += [{"reason": f"{n}: {format_finding(f)}", "finding": f, "review": n}
+                      for f in found]  # fmt: skip
         else:
             said = _first_line(ins.get(n + "Log")) or str(ins.get(n))
             items.append({"reason": said if n == "architecture" else f"{n}: {said}"})
-    items += [{"reason": u} for u in out.get("unverified", [])]
+    items += [*carried, *({"reason": u} for u in out.get("unverified", []))]
     note = f"{len(items)} item(s) left open after the fix round"
     return result(output={**out, "status": "done", "items": items, "note": note})
 

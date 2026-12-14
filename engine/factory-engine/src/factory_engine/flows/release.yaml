@@ -162,6 +162,7 @@ steps:
       rounds: steps.fix-all.visits
       architectureRounds: steps.fix-architecture-only.visits   # an architecture-only round spends the one round too
       fixed: steps.fix-all.outcome
+      previous: steps.triage.output   # none on the first visit: blocking findings of a review that did not run again carry forward
     # fix: the first round (a failing requirement gets a second); done: what is left stays open;
     # park: a requirement still fails after its rounds
     next: { clean: score, fix: fix-all, done: score, park: park, recheck: reviews }

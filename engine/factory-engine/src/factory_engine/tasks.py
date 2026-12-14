@@ -507,12 +507,7 @@ class Tasks:
                 _out(self.repo, "diff", "--name-only", f"{self.approved}...{head}") or ""
             ).splitlines()
         found: dict[str, str] = {}
-        # the repo's spec ids and an approved heavy plan's; a light change's own never count
-        own = spec_ids(self.repo) | (
-            set()
-            if self.plan.get("light")
-            else {str(r) for r in self.plan.get("requirements") or []}
-        )
+        own = spec_ids(self.repo)  # a change's own requirement ids never count
         for c in checks:
             folder = str(c.get("when") or "").strip("/")
             if not folder or any(p == folder or p.startswith(f"{folder}/") for p in changed):

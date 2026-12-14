@@ -1360,7 +1360,7 @@ def test_triage_leaves_what_a_round_did_not_fix_as_open_items() -> None:
                  rounds=1)  # fmt: skip
     assert got["outcome"] == "done"
     assert got["items"] == [
-        {"reason": "security: major a.ts:3 bad", "finding": major},
+        {"reason": "security: major a.ts:3 bad", "finding": major, "review": "security"},
         {"reason": "standards: first line"},
     ]
     spent = triage(standards="findings", standardsLog="x", rounds=0, fixed="exhausted")
