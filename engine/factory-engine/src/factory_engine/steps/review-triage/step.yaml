@@ -3,11 +3,14 @@
 # still fails (final-verify bug or gap). Code only, no agent.
 inputs:
   milestone: { required: true }
+  change: { required: false }  # the ledger verify_feedback reads
+  verifyVisits: { required: false }  # final-verify visits: one re-check of an unverified answer
   security: { required: false }
   securityLog: { required: false }
   securityOut: { required: false }
   verify: { required: false }
   verifyLog: { required: false }
+  verifyOut: { required: false }  # final-verify output: its rows name the requirements still unproven
   standards: { required: false }
   standardsLog: { required: false }
   standardsOut: { required: false }
@@ -17,6 +20,7 @@ inputs:
   rounds: { required: false }
   architectureRounds: { required: false }
   fixed: { required: false }
-outcomes: [clean, fix, done, park]
+  previous: { required: false }  # the last pass's output: its open blocking findings carry forward
+outcomes: [clean, fix, done, park, recheck, proof]
 run: { script: run.py }
 eval: eval.py

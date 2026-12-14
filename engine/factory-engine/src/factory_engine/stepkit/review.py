@@ -112,15 +112,20 @@ def ux_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
 def transcript(doc: dict[str, Any], kit: Kit) -> list[tuple[str, str]] | None:
     """The shell commands the reviewer ran in this visit, with their results, read from the
-    visit's run log(s) in `.factory/runs/<run>/logs/<step>-v<visit>-i*-run.log` (the newest run
-    that has one). None when there is no log. The two security reviewers write one log each (their
-    reviewer name is in the file name, `context.call_name`); both are read, and their commands
+    visit's run log(s) in the current run's own `.factory/runs/<run>/logs/` or a child run's, one
+    level deeper: `<step>-v<visit>-i*-run.log` (the newest folder that has one), never another
+    run's. None when there is no log or the document names no run. The two security reviewers
+    write one log each (their reviewer name is in the file name, `context.call_name`); both are
+    read, and their commands
     are pooled."""
     step, visit = doc.get("step"), doc.get("visit")
-    if not step or visit is None:
+    run = doc.get("run")
+    if not step or visit is None or not run:
         return None
+    name = f"{step}-v{visit}-i*-run.log"
     for root in [kit.cwd.resolve(), *kit.cwd.resolve().parents]:
-        logs = sorted(Path(root / ".factory" / "runs").glob(f"*/logs/{step}-v{visit}-i*-run.log"),
+        own = Path(root / ".factory" / "runs" / str(run))
+        logs = sorted([*own.glob(f"logs/{name}"), *own.glob(f"*/logs/{name}")],
                       key=lambda p: p.stat().st_mtime)  # fmt: skip
         if logs:
             return [r for p in logs if p.parent == logs[-1].parent
@@ -128,11 +133,19 @@ def transcript(doc: dict[str, Any], kit: Kit) -> list[tuple[str, str]] | None:
     return None
 
 
+def rule_id(f: dict[str, Any]) -> str:
+    r = f.get("rule")
+    return str(r.get("id") or "") if isinstance(r, dict) else str(r or "")
+
+
 def mark(doc: dict[str, Any], kit: Kit, findings: list[dict[str, Any]]) -> None:
     """Code's verdict on each finding's `repro`, recorded on it as `reproduced` and `why`."""
     runs = transcript(doc, kit)
+    approved = str((inputs(doc).get("change") or {}).get("approved") or "")
+    added = standards.added_lines(kit, approved) if approved and findings else {}
     for f in findings:
         f["reproduced"], f["why"] = prove(f, runs)
+        f["ruled"] = standards.cites_rule(f, kit.cwd, added)  # a broken repo rule blocks too
 
 
 # ---- security-review (A1-1): two reviewers, one candidate SHA ----
@@ -194,7 +207,7 @@ def security_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         blocking += [f for f in fs or [] if blocks(f)]
         advisory += advice(fs or [])
     rule = next(
-        (str(f["rule"]) for f in blocking if f.get("rule") not in (None, "", "-")),
+        (rule_id(f) for f in blocking if rule_id(f) not in ("", "-")),
         "review-incomplete"
         if any(f["message"] == NOT_A_REVIEW for f in blocking)
         else "review-failed",

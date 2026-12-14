@@ -464,3 +464,24 @@ def test_python_gate_blocks_a_change_that_breaks_another_test(tmp_path: Path) ->
     res = f.drive()
     assert res.code == 1 and res.failed == ["tests"]
     assert any("new failing tests: tests/test_mul.py::test_mul" in ln for ln in res.lines)
+
+
+def test_integrity_runs_once_per_tree_and_a_failure_is_never_remembered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    f = Fixture(tmp_path, [suite("true")])
+    f.merge_task()
+    calls: list[int] = []
+    real = gate_run.check
+
+    def counted(*a: Any, **k: Any) -> Any:
+        calls.append(1)
+        return real(*a, **k)
+
+    monkeypatch.setattr(gate_run, "check", counted)
+    assert f.drive().code == 0 and len(calls) == 1
+    assert gate_run.evaluate(f.gate()).code == 0  # the receipt's own evaluate: no second check
+    assert len(calls) == 1
+    f.commit("b.txt")  # new tree, and a file no task owns: runs again, fails, is not kept
+    assert gate_run.evaluate(f.gate()).failed == ["integrity"] and len(calls) == 2
+    assert gate_run.evaluate(f.gate()).failed == ["integrity"] and len(calls) == 3

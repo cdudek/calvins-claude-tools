@@ -1,0 +1,17 @@
+# The light path's hidden-test writer: a fresh session, the issue alone, beside the build.
+inputs:
+  issue: { required: true }  # the issue as filed
+  change: { required: true }
+  start: { required: false }   # the profile's start command and health URL: the writer learns how
+  health: { required: false }  # to reach the app from them, never from the code
+  driver: { required: false }  # the browser driver CLI of the repo profile (agent-browser by default); code fills it in
+outcomes: [written, refused]
+run: { native: holdout_write }
+# The writer's own answer ({scenarios: [{text}], tests: [{requirement, surface, code}]}) is checked
+# in code (WRITER_SCHEMA in native.py): scenarios and runnable tests go to the private store, so
+# the step's recorded output is only the count of tests.
+output:
+  required: [written]
+  properties:
+    written: { type: integer }
+    failure: { type: string }  # the writer failed twice: the run goes on without hidden checks

@@ -1,0 +1,13 @@
+# One proof round of the light path: the builder runs the app or the command for each requirement
+# the final check could not credit and reports evidence; it may also fix what the proof shows.
+# Same visit as builder-fix (kind proof); `unchanged` means no code changed, so the suites and the
+# hidden tests are not run again.
+inputs:
+  milestone: { required: true }
+  change: { required: true }
+  kind: { required: true }
+  log: { required: false }
+  milestones: { required: false }
+outcomes: [done, unchanged, exhausted]
+run: { native: builder_fix }
+eval: eval.py

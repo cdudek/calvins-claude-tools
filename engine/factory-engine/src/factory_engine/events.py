@@ -22,8 +22,11 @@ class EventLog:
         outcome: str | None,
         **extra: Any,
     ) -> None:
-        """One span: `model`, `tokens`, `cost`, `log` and `note` go in `extra` when known."""
+        """One `span.close`: seconds, then `model`, `tokens`, `turns`, `cost` and `note` in `extra`
+        when known. A span is the line with an `end`; the log stays in its own file."""
         event = {
+            "type": "span.close",
+            "seconds": round(end - start, 3),
             "step": step,
             "visit": visit,
             "start": start,

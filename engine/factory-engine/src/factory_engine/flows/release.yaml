@@ -21,9 +21,12 @@
 # diff whose own tier (from its paths) is above the tier the plan was approved at parks at `release-pr`, on the final candidate, right before the PR is pushed.
 # With `.github/ci-paths.json` at the base, a candidate that selects no CI job skips the repo suites (docs
 # only; the final check still runs), and the PR is armed for auto-merge at tier ship or show, never ask. There
-# final-verify is the one final check: only the holdouts and the requirements whose builder
-# evidence is not PASS (the rest is carried as PASS, label `builder`). A high tier (a path
-# category or a plan flag, never a size) keeps every review and re-verifies everything. Then score, delta,
+# the final check is `hidden-tests` (owner 2026-12-13): CODE starts the app on the candidate and
+# runs the hidden tests the writer stored (suites, hidden-tests, triage, release-pr), fix rounds
+# on a real failure until they pass or two rounds in a row gain nothing, and no agent. `final-verify` then only turns the builder's proof (label
+# `builder`) and those test rows into the receipts in code; its agent runs only on a high tier or
+# when a UI change has design boards to compare. A high tier (a path category or a plan flag,
+# never a size) keeps every review and the agent verifier over everything. Then score, delta,
 # then ship: merge the moved base in (a merge is a new candidate, verified again), then the PR.
 # Security runs here only, once for every milestone the release ships (`plan.risky`).
 # `plan.milestone` is the last milestone: its id keys the receipts. Every builder-fix gets
@@ -42,7 +45,7 @@ steps:
     maxVisits: 2
     onExhausted: suites        # round 2 is recorded and never blocks
     with: { change: plan.change, milestone: plan.milestone, commands: plan.hardenerCommands }
-    next: { clean: suites, survivors: fix-survivors, skipped: suites }
+    next: { clean: suites, survivors: fix-survivors, skipped: suites, invalid: suites }  # advice: a broken report never blocks
   - id: fix-survivors
     uses: builder-fix
     agent: builder
@@ -53,18 +56,35 @@ steps:
   - id: suites
     uses: gate-suites
     with: { change: plan.change, milestone: plan.milestone, ci: steps.risk.output.ci }
-    next: { passed: reviews, failed: fix-suites, pending: suites, environment: park }
+    next: { passed: hidden-tests, failed: fix-suites, pending: suites, environment: park }
   - id: fix-suites
     uses: builder-fix
     agent: builder
     with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: suites, log: steps.suites.log }
+    next: { done: suites, exhausted: park }
+  - id: hidden-tests
+    uses: hidden-tests         # code, no agent: the light path's final check runs the writer's hidden tests on the candidate
+    maxVisits: 30              # the first run, each fix round's re-run, and each base merge; the stall rule ends the loop
+    onExhausted: park
+    with: { change: plan.change, milestone: plan.milestone, start: plan.start, health: plan.health,
+            previous: steps.hidden-tests.output }   # none on the first visit; after a fix only the failed tests run again
+    # failed: a fix turn, then suites and the failed tests again, until they pass; unfixed: two fix
+    # rounds in a row with no newly passing test, stop the line and park;
+    # writer-error: a test could not run, never a product failure: the PR says so and is not auto-merged
+    next: { passed: reviews, none: reviews, writer-error: reviews, failed: fix-hidden, unfixed: park, invalid: park }
+  - id: fix-hidden
+    uses: builder-fix          # the builder session gets the failed requirement and a public observation, never the test
+    agent: builder
+    maxVisits: 12              # a safety ceiling; the stall rule in hidden-tests ends the loop first
+    onExhausted: park
+    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: hidden, log: steps.hidden-tests.output.feedback }
     next: { done: suites, exhausted: park }
   - id: reviews
     parallel: [security, final-verify, standards, architecture-check]   # read-only, same candidate: they run at the same time
     next: { done: gate }
   - id: security
     uses: security-review
-    skipUnless: (plan.risky or steps.risk.output.run.security) and (not steps.triage.visits or steps.triage.output.recheck.security)
+    skipUnless: (plan.risky or steps.risk.output.run.security) and (not steps.triage.visits or steps.triage.output.recheck.security or steps.fix-proof.output.changed)
     maxVisits: plan.securityVisits   # rounds + 1: the last fix gets its confirming review
     countVisits: rejected      # a pass on an earlier candidate spends no round
     onExhausted: open-item     # past the ceiling the findings stay open and the run goes on (1.x)
@@ -95,27 +115,30 @@ steps:
       milestone: plan.milestone
       milestones: plan.milestones
       scope: final
-      tier: steps.risk.output.tier   # not high: the light path, only holdouts and non-PASS requirements
+      tier: steps.risk.output.tier   # not high: the light path, no agent unless a design board is to be compared
+      lightPlan: plan.light          # the plan itself was light: only then an unproven requirement is a proof round
+      hidden: steps.hidden-tests.output   # the light path's scenarios: the code-run hidden tests
       ci: steps.risk.output.ci
       setup: plan.setup
       start: plan.start
       health: plan.health
       previous: steps.final-verify.output   # none on the first visit
-    # unproven: a requirement has no PASS here, so the receipts refuse it: park now (71)
-    next: { passed: gate, bug: gate, gap: gate, unverified: open-item, unproven: park }
+    # unproven: a requirement has no PASS here, so the receipts refuse it: park now (71). proof: the
+    # same on the light path, where the builder never got to supply proof: triage sends one proof round
+    next: { passed: gate, bug: gate, gap: gate, unverified: gate, unproven: park, proof: gate, invalid: park }
   - id: standards
     uses: standards-review     # separate report, never merged with the verifier's
     agent: standards-reviewer
-    skipUnless: steps.risk.output.run.standards and (not steps.triage.visits or steps.triage.output.recheck.standards)
+    skipUnless: steps.risk.output.run.standards and (not steps.triage.visits or steps.triage.output.recheck.standards or steps.fix-proof.output.changed)
     maxVisits: 2               # two rejected candidates; a clean report spends nothing
     countVisits: rejected
     onExhausted: open-item     # the second report's findings go to the final report
     with: { change: plan.change, milestone: plan.milestone, refuted: steps.fix-all.output.refuted,
             previous: steps.standards.output }   # none on the first visit
-    next: { clean: gate, findings: gate, architecture: gate }
+    next: { clean: gate, findings: gate, architecture: gate, invalid: open-item }
   - id: architecture-check
     uses: architecture-script  # code, no agent: every new dependency and top-level source directory is named in ARCHITECTURE.md
-    skipUnless: steps.risk.output.run.architecture-check and (not steps.triage.visits or steps.triage.output.recheck.architecture)
+    skipUnless: steps.risk.output.run.architecture-check and (not steps.triage.visits or steps.triage.output.recheck.architecture or steps.fix-proof.output.changed)
     maxVisits: 2
     countVisits: rejected
     onExhausted: open-item
@@ -125,11 +148,14 @@ steps:
     uses: review-triage        # every review ran on this candidate: one fix round for all, then once more
     with:
       milestone: plan.milestone
+      change: plan.change
+      verifyVisits: steps.final-verify.visits
       security: steps.security.outcome
       securityLog: steps.security.log
       securityOut: steps.security.output
       verify: steps.final-verify.outcome
       verifyLog: steps.final-verify.log
+      verifyOut: steps.final-verify.output
       standards: steps.standards.outcome
       standardsLog: steps.standards.log
       standardsOut: steps.standards.output
@@ -139,9 +165,17 @@ steps:
       rounds: steps.fix-all.visits
       architectureRounds: steps.fix-architecture-only.visits   # an architecture-only round spends the one round too
       fixed: steps.fix-all.outcome
+      previous: steps.triage.output   # none on the first visit: blocking findings of a review that did not run again carry forward
     # fix: the first round (a failing requirement gets a second); done: what is left stays open;
     # park: a requirement still fails after its rounds
-    next: { clean: score, fix: fix-all, done: score, park: park }
+    next: { clean: score, fix: fix-all, done: score, park: park, recheck: reviews, proof: fix-proof }
+  - id: fix-proof
+    uses: proof-fix            # the light path: the builder runs what final-verify could not credit; after two rounds that proved nothing new triage goes on: the PR names what is unproven and is never auto-merged
+    agent: builder
+    maxVisits: 12              # a safety ceiling; the stall rule in triage ends the loop first
+    onExhausted: park
+    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: proof, log: steps.triage.output.log }
+    next: { done: suites, unchanged: reviews, exhausted: park }   # unchanged: no code moved, so no suites
   - id: fix-all
     uses: builder-fix
     agent: builder
@@ -173,7 +207,7 @@ steps:
     agent: run-scorer
     skipUnless: steps.risk.output.run.score
     with: { change: plan.change, milestone: plan.milestone }
-    next: { scored: delta, skipped: delta }
+    next: { scored: delta, skipped: delta, invalid: delta }
   - id: delta
     uses: delta-apply
     with: { change: plan.change, milestones: plan.milestones, requirements: plan.requirements }
@@ -232,7 +266,14 @@ steps:
       plannedTier: plan.plannedTier   # the final candidate's own tier may not exceed it
       protected: plan.protected
       cadence: plan.cadence   # named in the PR body
+      holdoutNote: plan.holdoutNote   # the hidden-check writer failed: no auto-merge, named in the PR
+      hiddenNote: steps.hidden-tests.output.note   # a hidden test could not run (writer error): a Before merge line, no auto-merge
+      hiddenRun: steps.hidden-tests.output   # the code-run final check: tests and seconds, a Proof line
       openItems: plan.openItems   # what the milestones left open, listed for the owner
+      triageItems: steps.triage.output.items   # the open items triage left, a blocking finding among them vetoes auto-merge
+      unverified: steps.triage.output.unverified   # a final check still inconclusive: named in the PR, no auto-merge
+      unproven: steps.triage.output.unproven   # proof rounds that proved nothing new: each named in the PR, no auto-merge
+      finalTurns: steps.final-verify.turns   # the final check's turns, a Proof line
       securityOut: steps.security.output   # advice for the PR body
       standardsOut: steps.standards.output
     next: { handoff: done, held: done, waiting: release-pr, ci-red: fix-ci, stale: sync, refused: park }

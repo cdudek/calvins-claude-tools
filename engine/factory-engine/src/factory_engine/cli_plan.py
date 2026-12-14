@@ -4,10 +4,11 @@ The plan flow runs one agent visit (the `plan` step) in a checkout of a new bran
 Code writes `changes/<slug>/` there, runs the native plan checks and commits it; the holdout
 scenarios go to the holdout store outside the repo and nowhere else. The command ends by printing
 the plan summary and the exact `factory go` line. It never runs GO itself: the approval is the
-human's, except on the light path (owner decision 2026-12-13): a plan whose tier is not high goes
-straight to GO, with the approval recorded in plan.md ("the PR is the approval"). The eval harness
-sets FACTORY_EVAL_AUTO_APPROVE=1 and passes `--then-go`; that run is recorded as approved by the
-eval harness.
+human's, except on the light path (owner decision 2026-12-13): intake (code) gives an issue that
+names no high-tier kind the tier `normal`, and that run has no planner at all: code commits a stub
+change folder and goes straight to GO ("the PR is the approval"); the builder writes change.md.
+The eval harness sets FACTORY_EVAL_AUTO_APPROVE=1 and passes `--then-go`; a heavy plan it runs is
+recorded as approved by the eval harness.
 
 The run record lives in memory and the run's folder is deleted at the end: the planner's answer
 holds the scenarios, and neither a ref nor a log under `.factory/` may keep them.
@@ -22,23 +23,25 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from factory_engine import cli_go, holdouts, risk
+from factory_engine import cli_go, holdouts, light
 from factory_engine.config import load_risk, load_roles
 from factory_engine.context import FACTORY_EMAIL, FACTORY_NAME, RunContext
 from factory_engine.events import EventLog
 from factory_engine.executor import Executor
 from factory_engine.loader import SHIPPED, load_merged, resolve_flow_path
-from factory_engine.plancheck import BLOCK, check_plan, read_plan_block
+from factory_engine.plancheck import check_plan
 from factory_engine.ports import AgentPort
 from factory_engine.portset import PortSet
 from factory_engine.profiles import architecture_file
 from factory_engine.record import RunRecord
 from factory_engine.schema import SchemaError, StepDef
+from factory_engine.stepkit.app import repo_config
 from factory_engine.store import GitRefStore, MemoryStore
 from factory_engine.validator import validate_file
 
@@ -126,7 +129,7 @@ def _drop_checkout(repo: Path, slug: str) -> None:
 
 def run_plan(
     repo: Path, slug: str, issue: str, base_sha: str, defs: dict[str, StepDef],
-    agent: AgentPort | None = None, base: str = "",
+    agent: AgentPort | None = None, base: str = "", tier: str = "high",
 ) -> tuple[RunRecord, Path]:  # fmt: skip
     """Run the plan flow in a new checkout of `plan/<slug>`; the record stays in memory."""
     path = checkout_path(repo, slug)
@@ -142,7 +145,7 @@ def run_plan(
         flow_path = resolve_flow_path("plan")
         if problems := validate_file(flow_path, defs):
             raise PlanError("the plan flow is invalid:\n" + "\n".join(str(p) for p in problems))
-        plan = {"issueText": issue, "slug": slug, "base": base}
+        plan = {"issueText": issue, "slug": slug, "base": base, "tier": tier}
         ports = PortSet.real(ctx, plan, defs)
         if agent is not None:
             ports = replace(ports, agent=agent)
@@ -153,9 +156,9 @@ def run_plan(
     except BaseException:
         _drop_checkout(repo, slug)
         raise
-    finally:  # logs of the planner's answer (scenarios too) go; the spans stay, to time planning
+    finally:  # the spans and the private logs stay (what ran, how long); the rest goes
         for kept in ctx.runs.glob("*"):
-            if kept.name == "events.jsonl":
+            if kept.name in ("events.jsonl", "private-logs"):
                 continue
             if kept.is_dir():
                 shutil.rmtree(kept, ignore_errors=True)
@@ -167,39 +170,50 @@ def _output(rec: RunRecord) -> dict[str, Any]:
     return dict((rec.data.get("plan") or {}).get("output") or {})
 
 
-def is_light(repo: Path, slug: str, path: Path) -> bool:
-    """The plan's tier is not high: the files its tasks own and its flags, in code."""
-    block = read_plan_block((path / "changes" / slug / "plan.md").read_text())
-    tier = risk.plan_tier(block["milestones"], block.get("protected") or [], load_risk(repo), path)
-    return tier != "high"
-
-
-def record_light_approval(path: Path, slug: str) -> str:
-    """Write the approval into plan.md (above its json block, which stays last), commit it on the
-    plan branch and return the commit GO approves."""
-    plan = path / "changes" / slug / "plan.md"
-    text = plan.read_text()
-    at = BLOCK.search(text)
-    assert at is not None  # the plan checks passed
-    cut = text.rfind("```json factory", 0, at.start(1))
-    plan.write_text(f"{text[:cut]}{APPROVED_BY_TIER}\n\n{text[cut:]}")
-    ident = ["-c", f"user.name={FACTORY_NAME}", "-c", f"user.email={FACTORY_EMAIL}"]
-    rel = f"changes/{slug}/plan.md"
-    _git(path, "add", "--", rel)
-    made = subprocess.run(
-        ["git", *ident, "-C", str(path), "commit", "-q", "-m", f"plan({slug}): {APPROVED_BY_TIER}"],
-        capture_output=True,
-        text=True,
-    )
+def plan_light(
+    repo: Path,
+    slug: str,
+    issue: str,
+    base_sha: str,
+    base: str,
+    tier: str,
+    why: str,
+    defs: dict[str, StepDef],
+    out: Callable[[str], None],
+) -> int:
+    """The light path: no planner. Code commits the stub change folder on `plan/<slug>` and goes
+    straight to GO; the builder's first act is change.md, the hidden checks come from a fresh
+    session beside the build (the `change` flow's `holdouts` step)."""
+    path = checkout_path(repo, slug)
+    made = _git(repo, "worktree", "add", "-q", "-b", f"plan/{slug}", str(path), base_sha)
     if made.returncode != 0:
-        raise PlanError(f"cannot commit the approval: {made.stderr.strip()}")
-    return _git(path, "rev-parse", "HEAD").stdout.strip()
+        raise PlanError(f"cannot create the checkout {path}: {made.stderr.strip()}")
+    try:
+        folder = path / "changes" / slug
+        folder.mkdir(parents=True)
+        profile = repo_config(repo)
+        profile = {**profile, "setup": profile.get("setup") or light.detect_setup(repo)}
+        docs = light.stub_documents(slug, issue, base_branch(repo, base), tier, profile)
+        for name, text in docs.items():
+            (folder / name).write_text(text)
+        ident = ["-c", f"user.name={FACTORY_NAME}", "-c", f"user.email={FACTORY_EMAIL}"]
+        _git(path, "add", "--", f"changes/{slug}")
+        done = subprocess.run(
+            ["git", *ident, "-C", str(path), "commit", "-q", "-m", f"plan({slug}): light path"],
+            capture_output=True, text=True,
+        )  # fmt: skip
+        if done.returncode != 0:
+            raise PlanError(f"cannot commit the stub change folder: {done.stderr.strip()}")
+    except BaseException:
+        _drop_checkout(repo, slug)
+        raise
+    out(f"plan {slug}: light path ({why}): no planner; the builder writes changes/{slug}/change.md")
+    return _then_go(repo, path, slug, _git(path, "rev-parse", "HEAD").stdout.strip(), defs,
+                    APPROVED_BY_TIER)  # fmt: skip
 
 
-def summary(
-    repo: Path, slug: str, sha: str, rec: RunRecord, path: Path, approve: bool = True
-) -> list[str]:
-    """What the human approves, and the one line that approves it (none on the light path)."""
+def summary(repo: Path, slug: str, sha: str, rec: RunRecord, path: Path) -> list[str]:
+    """What the human approves, and the one line that approves it."""
     res = check_plan(repo, f"changes/{slug}/plan.md", sha)
     out = _output(rec)
     lines = [
@@ -209,9 +223,10 @@ def summary(
     ]
     if assumed := out.get("assumptions") or []:
         lines += ["assumptions the plan took:", *(f"- {a}" for a in assumed)]
+    if decided := out.get("decisions") or []:
+        lines += ["decided by default, recorded in decisions.md:", *(f"- {d}" for d in decided)]
     lines += [*(f"note: {n}" for n in res.notes)]
-    if approve:
-        lines += ["approve it by running:", go_line(slug, path, sha)]
+    lines += ["approve it by running:", go_line(slug, path, sha)]
     return lines
 
 
@@ -225,7 +240,7 @@ def _stopped(repo: Path, slug: str, rec: RunRecord, out: Callable[[str], None]) 
         qs = _output(rec).get("questions") or []
         out(f"plan {slug}: {len(qs)} question(s) only a person can answer:")
         for q in qs:
-            out(f"- {q.get('question')}")
+            out(f"- [{q.get('category')}] {q.get('question')}")
             out(f"  readings: {'; '.join(str(r) for r in q.get('readings') or [])}")
             out(f"  would pick: {q.get('pick')}")
         out("answer them in the issue and run `factory plan` again")
@@ -275,19 +290,25 @@ def plan_issue(
     try:
         issue = read_issue(issue_ref)
         base_sha = preflight(repo, slug, base)
-        rec, path = run_plan(repo, slug, issue, base_sha, defs, agent, base_branch(repo, base))
+        start = time.time()
+        tier, why = light.intake(issue, load_risk(repo))
+        EventLog(RunContext(repo=repo, run_id=f"plan-{slug}").runs / "events.jsonl").span(
+            step="intake", visit=1, start=start, end=time.time(), outcome=tier, note=why
+        )
+        if tier != "high":
+            return plan_light(repo, slug, issue, base_sha, base, tier, why, defs, out)
+        rec, path = run_plan(
+            repo, slug, issue, base_sha, defs, agent, base_branch(repo, base), tier
+        )
     except (PlanError, SchemaError) as e:
         print(f"factory plan: {e}", file=sys.stderr)
         return 1
     if rec.status != "done":
         return _stopped(repo, slug, rec, out)
     sha = _git(path, "rev-parse", "HEAD").stdout.strip()
-    light = not then_go and is_light(repo, slug, path)
-    for line in summary(repo, slug, sha, rec, path, approve=not light):
+    out(f"intake: tier {tier} ({why})")
+    for line in summary(repo, slug, sha, rec, path):
         out(line)
-    if light:
-        out(APPROVED_BY_TIER)
-        return _then_go(repo, path, slug, record_light_approval(path, slug), defs, APPROVED_BY_TIER)
     return _then_go(repo, path, slug, sha, defs) if then_go else 0
 
 

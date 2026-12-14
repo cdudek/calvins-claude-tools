@@ -32,6 +32,8 @@ class ChangePort(Protocol):
 
     def holdout_ids(self) -> list[str]: ...
 
+    def hidden_tests(self) -> list[Path]: ...
+
     def add_hidden(self, rec: dict[str, Any]) -> None: ...
 
     def hidden_results(self) -> list[dict[str, Any]]: ...
@@ -77,6 +79,10 @@ class Change:
     def holdout_ids(self) -> list[str]:
         """The hidden checks the private store holds, derived from it and never from a report."""
         return holdouts.ids(self._store())
+
+    def hidden_tests(self) -> list[Path]:
+        """The runnable hidden tests in the private store (code runs them, never an agent)."""
+        return holdouts.tests(self._store())
 
     def add_hidden(self, rec: dict[str, Any]) -> None:
         """A hidden check's result goes to verifier-private storage: the shared ledger is readable

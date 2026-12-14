@@ -37,7 +37,7 @@ The brief from the coordinator names them. Design fidelity, states, navigation, 
 - A check the brief does not list is not run and not reported.
 
 ### Capture path per surface
-- **Web:** the `agent-browser` CLI. Check `command -v agent-browser` first; if it is not on PATH, use `npx agent-browser`.
+- **Web:** the `agent-browser` CLI. Check `command -v agent-browser` first; if it is not on PATH, use `npx agent-browser`. When the repo has `.claude/skills/verify/SKILL.md`, launch, doctor and drive through that skill and open only the feature-map file(s) of the screens the milestone changes.
 - **Chrome extension:** Playwright with the unpacked extension loaded (`launchPersistentContext` with `--disable-extensions-except=<dir>` and `--load-extension=<dir>`); open the popup, options and side panel by their `chrome-extension://<id>/...` URLs.
 - **Electron (Mac app):** Playwright's `_electron.launch({ args: [<main file>] })`, then `firstWindow()` and screenshots.
 The checks below apply to every surface.

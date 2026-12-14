@@ -16,6 +16,7 @@ out with `checks: []` and a `checks_reason`.
 
 from __future__ import annotations
 
+import re
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,6 +27,19 @@ import yaml
 from factory_engine.stepkit.kit import Kit
 
 DEFAULT = "scripts/ci-local --cheap"
+_REQ = re.compile(r"\breq-\d+\b")
+
+
+def spec_ids(root: Path) -> frozenset[str]:
+    """The requirement ids of the repo's own specs (`specs/`): the only ones a check may `prove`,
+    so a change's requirement that reuses an id never inherits a repo check's pass."""
+    return frozenset(
+        i
+        for f in (root / "specs").rglob("*.md")
+        for i in _REQ.findall(f.read_text(errors="replace"))
+    )
+
+
 NO_CHECKS_WARNING = "WARN: no checks configured; put the project's checks in .factory/factory.yaml"
 # what 1.x ledger.code_sha leaves out of "the code under test": a change inside these is not code
 NOT_CODE = ("changes/", "specs/", ".factory/")
@@ -92,6 +106,22 @@ def _touches(paths: list[str], folder: str) -> bool:
     return any(p == folder or p.startswith(f"{folder}/") for p in paths)
 
 
+def _passed_before(kit: Kit, candidate: str, commands: list[str], setup: str) -> str:
+    """The code sha when the ledger's `kind: checks` record says this very command list passed on
+    this very code (`code_sha`: the tree without changes/, specs/ and .factory/) after this very
+    setup, else "". Other code, another list or another setup always runs again; so does anything
+    that did not pass."""
+    sha = kit.change.code_sha(candidate, kit.cwd)
+    want = "; ".join(commands) or "-"
+    seen = any(
+        r.get("t") == "evidence" and r.get("kind") == "checks" and r.get("result") == "PASS"
+        and r.get("codeSha") == sha and r.get("command") == want
+        and r.get("setup", "") == setup
+        for r in kit.change.records()
+    )  # fmt: skip
+    return (sha or "") if seen and sha else ""
+
+
 def run_checks(kit: Kit, candidate: str, base: str = "", setup: str = "") -> Outcome:
     checks = configured(kit.cwd)
     changed: list[str] | None = None  # None: the diff is unknown, which counts as touching code
@@ -120,9 +150,14 @@ def run_checks(kit: Kit, candidate: str, base: str = "", setup: str = "") -> Out
             out.transcript = "no check applies to the changed paths"
             out.unchecked, out.uncovered = touches_code, code
             return out
+    own = spec_ids(kit.cwd)
     out.commands = [str(c["command"]) for c in checks]
     if changed is not None and all(c.get("when") for c in checks):  # nothing covers the rest
         out.uncovered = [p for p in code if not any(_touches([p], str(c["when"])) for c in checks)]
+    if cached := _passed_before(kit, candidate, out.commands, setup):
+        out.transcript = f"cached: these checks already passed on this code ({cached})"
+        out.proved = [str(r) for c in checks for r in c.get("proves") or [] if str(r) in own]
+        return out
     wt = Path(tempfile.mkdtemp(prefix="factory-checks-"))
     added, why = kit.shell.run(["git", "worktree", "add", "--detach", str(wt), candidate], kit.cwd)
     if added != 0:
@@ -144,7 +179,7 @@ def run_checks(kit: Kit, candidate: str, base: str = "", setup: str = "") -> Out
             if rc != 0:
                 out.ok, out.env = False, rc == 127 or "command not found" in text
                 break
-            out.proved += [str(r) for r in c.get("proves") or []]
+            out.proved += [str(r) for r in c.get("proves") or [] if str(r) in own]
         out.transcript = "\n".join(log)
     finally:
         kit.shell.run(["git", "worktree", "remove", "--force", str(wt)], kit.cwd)

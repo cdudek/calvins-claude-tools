@@ -1,0 +1,27 @@
+# The hidden acceptance tests of the light path, run by code on the release candidate (owner
+# 2026-12-13): no agent final check. Code starts the app on the candidate (stepkit/app.py), runs
+# every test the writer stored privately and records one row per test. A test that cannot run
+# (syntax, wrong surface) is a writer error: it never blocks and the PR is not auto-merged. A real
+# failure goes to the builder once, named by the requirement the test declares plus a public,
+# sanitized observation, never the test.
+inputs:
+  milestone: { required: true }
+  change: { required: true }
+  start: { required: false }   # the plan's start command and health URL: code launches the app
+  health: { required: false }
+  previous: { required: false }  # the last output of this step: after a fix only the failed tests run again
+outcomes: [passed, failed, unfixed, writer-error, none]  # unfixed: still failing after the fix turn
+run: { script: run.py }
+eval: eval.py
+output:
+  required: [status]
+  properties:
+    status: { type: string }
+    tests: { type: array }     # one {id, requirement, result: PASS|FAIL} row per test that ran
+    failed: { type: array }    # {id, requirement, observed}: public, sanitized
+    errors: { type: array }    # {id, why}: tests that could not run
+    ran: { type: integer }
+    seconds: { type: number }
+    note: { type: string }     # writer errors: a Before merge line, auto-merge stays off
+    feedback: { type: string } # what the builder is told about a failure
+    sha: { type: [string, 'null'] }  # the code the tests ran on: a fix that left it unchanged runs nothing again

@@ -1,0 +1,174 @@
+"""hidden-tests: the light path's final check, run by code (owner 2026-12-13)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from factory_engine import holdouts, light
+from factory_engine.loader import SHIPPED, load_stepdefs
+from factory_engine.stepkit import hidden, verify
+from factory_engine.stepkit.fake import FakeChange, FakeShell
+from factory_engine.stepkit.kit import Kit
+
+DEFS = load_stepdefs(SHIPPED / "steps")
+PASSING = "import sys\nsys.exit(0)\n"
+FAILING = (
+    "print('FACTORY-OBSERVED: GET /x answered 404, expected \"secret\"')\nraise SystemExit(1)\n"
+)
+
+
+def store(tmp_path: Path, *codes: str) -> list[Path]:
+    """A private store written the way the writer's answer is: `light.write_hidden`."""
+    dest = tmp_path / "store"
+    tests = [{"requirement": f"requirement {n}", "surface": "http", "code": c}
+             for n, c in enumerate(codes, 1)]  # fmt: skip
+    light.write_hidden(dest, ["a story"], tests)
+    return holdouts.tests(dest)
+
+
+def step(
+    tmp_path: Path, files: list[Path], previous: Any = None, code: str = "c1"
+) -> dict[str, Any]:
+    kit = Kit(change=FakeChange(tests=files, code=code), cwd=tmp_path, shell=FakeShell())
+    doc = {"inputs": {"milestone": {"id": "M1"}, "change": {"slug": "x"}, "start": "none: no app",
+                      "previous": previous}}  # fmt: skip
+    out = hidden.run(doc, kit)
+    assert hidden.evaluate({"output": out["output"]}, kit)["outcome"] == out["output"]["status"]
+    return out["output"]  # type: ignore[no-any-return]
+
+
+def test_the_writers_store_keeps_scenarios_apart_from_the_runnable_tests(tmp_path: Path) -> None:
+    files = store(tmp_path, PASSING, FAILING)
+    assert [f.name for f in files] == ["test-1.py", "test-2.py"]
+    assert holdouts.ids(tmp_path / "store") == ["scenario-1"]  # no agent answers a test
+    assert files[0].read_text().startswith("# requirement: requirement 1\n# surface: http\n")
+
+
+def test_every_test_passing_is_passed_with_a_row_per_test(tmp_path: Path) -> None:
+    out = step(tmp_path, store(tmp_path, PASSING, PASSING))
+    assert out["status"] == "passed" and out["ran"] == 2
+    assert [t["result"] for t in out["tests"]] == ["PASS", "PASS"]
+
+
+def test_a_failure_is_told_by_requirement_and_a_sanitized_observation_never_the_test(
+    tmp_path: Path,
+) -> None:
+    out = step(tmp_path, store(tmp_path, PASSING, FAILING))
+    assert out["status"] == "failed"
+    assert out["failed"] == [{"id": "test-2", "requirement": "requirement 2",
+                              "observed": "GET /x answered 404, expected <value>"}]  # fmt: skip
+    assert "requirement 2" in out["feedback"] and "secret" not in out["feedback"]
+    assert "print(" not in out["feedback"] and "test-2" not in out["feedback"]
+
+
+def test_after_a_fix_only_the_failed_test_runs_again_and_two_stalled_rounds_stop_the_line(
+    tmp_path: Path,
+) -> None:
+    files = store(tmp_path, PASSING, FAILING)
+    first = step(tmp_path, files)
+    files[1].write_text("# requirement: requirement 2\nimport sys\nsys.exit(0)\n")  # the fix landed
+    again = step(tmp_path, files, previous=first, code="c2")
+    assert again["status"] == "passed" and again["ran"] == 2  # test-1 carried, test-2 re-run
+    assert again["history"] == [{"round": 1, "failing": 0, "progress": 1}]
+    files[1].write_text(FAILING)
+    one = step(tmp_path, files, previous=first, code="c2")  # round 1 gained nothing
+    assert one["status"] == "failed" and one["stalled"] == 1
+    two = step(tmp_path, files, previous=one, code="c3")  # round 2 gained nothing: stop the line
+    assert two["status"] == "unfixed" and "404" in two["feedback"]
+
+
+def test_a_fix_that_left_the_code_unchanged_runs_nothing_again(tmp_path: Path) -> None:
+    files = store(tmp_path, PASSING, FAILING)
+    first = step(tmp_path, files)
+    files[1].write_text("# requirement: requirement 2\nimport sys\nsys.exit(0)\n")  # would pass
+    same = step(tmp_path, files, previous=first)  # the same code sha: not run, so still failing
+    assert same["status"] == "failed" and same["stalled"] == 1 and same["failed"] == first["failed"]
+    assert same["history"] == [{"round": 1, "failing": 1, "progress": 0}]
+    assert (
+        step(tmp_path, files, previous=same)["status"] == "unfixed"
+    )  # the stall rule still ends it
+
+
+@pytest.mark.parametrize(
+    "code", ["def broken(:\n", "raise RuntimeError('a test bug')\n"], ids=["syntax", "traceback"]
+)
+def test_a_test_that_cannot_run_is_a_writer_error_that_never_blocks(
+    code: str, tmp_path: Path
+) -> None:
+    out = step(tmp_path, store(tmp_path, PASSING, code))
+    assert out["status"] == "writer-error" and out["failed"] == []
+    assert "could not run" in out["note"] and "test-2" in out["note"]
+
+
+def test_no_test_in_the_store_is_none(tmp_path: Path) -> None:
+    assert step(tmp_path, [])["status"] == "none"
+
+
+def test_a_candidate_that_does_not_start_fails_the_run_with_a_public_line(tmp_path: Path) -> None:
+    files = store(tmp_path, PASSING)
+    kit = Kit(change=FakeChange(tests=files), cwd=tmp_path, shell=FakeShell())
+    doc = {"inputs": {"milestone": {"id": "M1"}, "change": {"slug": "x"},
+                      "start": "exit 3", "health": "http://127.0.0.1:$PORT/"}}  # fmt: skip
+    out = hidden.run(doc, kit)["output"]
+    assert out["status"] == "failed" and "starts" in out["failed"][0]["requirement"]
+
+
+def test_the_step_declares_the_output_it_produces(tmp_path: Path) -> None:
+    import jsonschema
+
+    out = step(tmp_path, store(tmp_path, PASSING))
+    jsonschema.validate(out, DEFS["hidden-tests"].output)
+    assert out["status"] in DEFS["hidden-tests"].outcomes
+
+
+# ---- the final check's requirement receipts, no agent ----
+
+REQS = [{"id": "req-1", "inputHash": "h1"}, {"id": "req-2", "inputHash": "h2"}]
+EXP = {"candidate": "abc1234", "holdoutDigest": "d", "requirements": REQS}
+LIVE = [{"req": "req-1", "result": "PASS", "sha": "s", "observed": "ok", "command": "c"}]
+
+
+def test_hidden_tests_credit_a_requirement_only_when_every_ac_it_names_is_covered() -> None:
+    """Intended change (spec req-3): the old rule credited every unproved requirement as soon as
+    all hidden tests passed; now only a requirement whose every `ac` a passing test covers."""
+    tests = {"tests": [{"id": "test-1", "covers": ["ac-1", "ac-2"], "result": "PASS"},
+                       {"id": "test-2", "covers": ["ac-3"], "result": "FAIL"}]}  # fmt: skip
+    exp = {**EXP, "requirements": [*REQS, {"id": "req-3", "inputHash": "h3"},
+                                   {"id": "req-4", "inputHash": "h4"},
+                                   {"id": "req-5", "inputHash": "h5"}]}  # fmt: skip
+    acs = {"req-2": ["ac-1", "ac-2"], "req-3": ["ac-3"], "req-4": ["ac-9"], "req-5": []}
+    got = verify.light_carry({}, exp, LIVE, hidden=tests, acs=acs)
+    assert {c["id"]: c["label"] for c in got["carried"]} == {"req-1": "builder",
+                                                           "req-2": "hidden-tests"}  # fmt: skip
+    assert got["recheck"] == ["req-3", "req-4", "req-5"]  # ac-3 failed; ac-9 nobody covers; no ac
+    assert "ac-1, ac-2" in got["carried"][1]["observed"]
+    assert got["carriedScenarios"] == [{"id": "test-1", "result": "PASS"},
+                                       {"id": "test-2", "result": "FAIL"}]  # fmt: skip
+
+
+def test_an_errored_test_is_not_a_scenario_row_and_covers_nothing() -> None:
+    tests = {"tests": [{"id": "test-1", "covers": ["ac-1"], "result": "ERROR"}]}
+    got = verify.light_carry({}, EXP, [], hidden=tests, acs={"req-1": ["ac-1"]})
+    assert got["recheck"] == ["req-1", "req-2"] and got["carriedScenarios"] == []
+
+
+def test_a_failing_test_or_a_builder_fail_or_a_board_carries_nothing_by_the_tests() -> None:
+    ok = {"tests": [{"id": "test-1", "covers": ["ac-1"], "result": "PASS"}]}
+    bad = {"tests": [{"id": "test-1", "covers": ["ac-1"], "result": "FAIL"}]}
+    acs = {"req-2": ["ac-1"]}
+    assert verify.light_carry({}, EXP, LIVE, hidden=bad, acs=acs)["recheck"] == ["req-2"]
+    refuted = [{"req": "req-2", "result": "FAIL", "sha": "s", "observed": "o", "command": "c"}]
+    assert verify.light_carry({}, EXP, LIVE + refuted, hidden=ok, acs=acs)["recheck"] == ["req-2"]
+    boards = frozenset({"req-2"})
+    assert verify.light_carry({}, EXP, LIVE, hidden=ok, boards=boards, acs=acs)["recheck"] == [
+        "req-2"
+    ]
+
+
+def test_a_requirement_nobody_carried_is_an_unverified_row_for_the_receipts() -> None:
+    exp = {**EXP, **verify.light_carry({}, EXP, LIVE)}
+    rep = verify.carried_report(exp)
+    assert [r["result"] for r in rep["requirements"]] == ["PASS", "UNVERIFIED"]

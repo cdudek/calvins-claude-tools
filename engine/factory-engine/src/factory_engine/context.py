@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -14,6 +15,7 @@ from factory_engine.ports import StepCall
 
 ROLE_VAR, TOKEN_VAR = "FACTORY_ROLE", "FACTORY_TOKEN"
 VERIFIER = "verifier"
+PRIVATE_LOG_ROLES = frozenset({VERIFIER, "planner", "holdout-writer"})
 FACTORY_NAME, FACTORY_EMAIL = "factory", "factory@localhost"  # who commits
 
 
@@ -45,6 +47,13 @@ class RunContext:
     def runs(self) -> Path:
         return self.repo / ".factory" / "runs" / self.run_id
 
+    @property
+    def sockets(self) -> Path:
+        """The browser driver's socket folder for this run: one writable place (the OS sandbox
+        refuses its default under the home folder, EPERM on the lock), short because a unix
+        socket path is capped near 100 bytes."""
+        return Path("/tmp") / f"fab-{hashlib.sha1(self.run_id.encode()).hexdigest()[:8]}"
+
     def role(self, name: str | None) -> Role:
         return self.roles.get(name or "") or DEFAULT_ROLES.get(name or "", Role())
 
@@ -55,9 +64,10 @@ class RunContext:
         return None
 
     def log_path(self, call: StepCall) -> Path:
-        """One file per call. The verifier's logs may quote holdouts: they go where builder
-        profiles are denied and the guard refuses everyone but the verifier."""
-        folder = "private-logs" if call.role == VERIFIER else "logs"
+        """One file per call. The logs of the verifier, the planner and the hidden-test writer may
+        quote holdouts: they go where builder profiles are denied and the guard refuses everyone
+        but the verifier."""
+        folder = "private-logs" if call.role in PRIVATE_LOG_ROLES else "logs"
         return self.runs / folder / f"{call_name(call)}-{call.phase}.log"
 
     def child_env(self, scrubbed: Mapping[str, str], call: StepCall) -> dict[str, str]:
@@ -67,6 +77,11 @@ class RunContext:
         for who in ("AUTHOR", "COMMITTER"):  # metrics tells a human commit by this identity
             env[f"GIT_{who}_NAME"], env[f"GIT_{who}_EMAIL"] = FACTORY_NAME, FACTORY_EMAIL
         env["PYTHONDONTWRITEBYTECODE"] = "1"  # a __pycache__ left in a checkout makes it dirty
+        # parallel runs never share one browser: a driver session per step call
+        session = f"factory-{self.run_id}-{call_name(call)}"
+        env["AGENT_BROWSER_SESSION"] = re.sub(r"[^A-Za-z0-9_-]", "-", session)
+        self.sockets.mkdir(mode=0o700, exist_ok=True)
+        env["AGENT_BROWSER_SOCKET_DIR"] = str(self.sockets)
         if call.role == VERIFIER and call.phase == "run":
             env[ROLE_VAR], env[TOKEN_VAR] = VERIFIER, self.token
         return env
@@ -82,4 +97,7 @@ def call_name(call: StepCall) -> str:
     parts = [
         x for x in (tid, ins.get("reviewer")) if isinstance(x, str) and x.replace("-", "").isalnum()
     ]
+    attempt = ins.get("attempt")
+    if isinstance(attempt, int) and attempt > 1:  # a retry never reopens an earlier call's log
+        parts.append(f"a{attempt}")
     return f"{call.step}-v{call.visit}-i{call.iteration}" + "".join(f"-{x}" for x in parts)

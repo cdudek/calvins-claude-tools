@@ -10,6 +10,7 @@ each requirement's input hash (the 1.x `integrate` still checks that one).
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any
 
 Records = list[dict[str, Any]]
@@ -101,8 +102,10 @@ def release_missing(
     code: str,
     holdout: str | None,
     integration: bool,
+    unproven: Collection[str] = (),
 ) -> list[str]:
-    """The receipts of the whole run at the release candidate's code SHA."""
+    """The receipts of the whole run at the release candidate's code SHA. `unproven` names
+    requirements the light path's proof rounds could not prove: the PR lists them."""
     missing: list[str] = []
     for m in milestones:
         outs = [outcome(recs, m["id"], t["id"]) for t in m.get("tasks", [])]
@@ -125,6 +128,7 @@ def release_missing(
     excused = {
         r for m in milestones for r in m.get("covers", []) if r not in kept_requirements(recs, m)
     }
+    excused |= set(unproven)
     gaps = [r for r in requirements if r not in excused and not verified(recs, r, code, holdout)]
     if gaps:
         missing.append(f"verify: no verifier PASS at the release candidate for {', '.join(gaps)}")

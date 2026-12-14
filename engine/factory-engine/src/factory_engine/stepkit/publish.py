@@ -14,6 +14,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
+import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +26,27 @@ from factory_engine.stepkit.findings import advice, findings_of
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
 from factory_engine.stepkit.risk import pr_base, scope_problem
 from factory_engine.stepkit.simple import status_eval
+
+# ---- gh: one place that retries a transient failure ----
+
+BACKOFF = (2, 5)  # seconds before the first and the second retry
+TRANSIENT = re.compile(
+    r"something went wrong while executing your query|HTTP 5\d\d|timed? ?out|connection reset",
+    re.I,
+)
+
+
+def gh_run(kit: Kit, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
+    """Run a `gh` command; a transient failure (a GraphQL hiccup, HTTP 5xx, a timeout, a reset
+    connection) is retried twice after 2 s and 5 s, any other failure is returned at once."""
+    rc, out = kit.shell.run(argv, cwd)
+    for wait in BACKOFF:
+        if rc == 0 or not TRANSIENT.search(out):
+            break
+        time.sleep(wait)
+        rc, out = kit.shell.run(argv, cwd)
+    return rc, out
+
 
 # ---- integrate ----
 
@@ -144,10 +168,120 @@ def proof_lines(
         row = "none" if not f else f"{f.get('result')}" + (f" ({label})" if label else "")
         saw = f" saw `{str(f['observed'])[:120]}`" if f and f.get("observed") else ""
         out.append(f"- **{req}:** builder {have}; final check {row}{saw}")
-    out += [f"- **hidden check {i}:** {r.get('result')}" for i, r in sorted(kind["hidden"].items())]
+    out += [f"- **hidden test {i}:** {r.get('result')}" for i, r in sorted(kind["hidden"].items())]
     out += [f"- **Repo checks:** {r.get('result')} ({r.get('command')})"
             for r in list(kind["checks"].values())[-1:]]  # fmt: skip
     return out
+
+
+GALLERY_MAX = 12  # images in the PR body; the rest are links
+
+
+def gallery_items(recs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The screens to show, from the latest `proof` record (`verify.proof_check`): one per design
+    board with its app screenshot, then one per other state the builder screenshotted."""
+    last: dict[str, Any] = next((r for r in reversed(recs) if r.get("t") == "proof"), {})
+    boards = [{"req": b.get("req"), "screen": b.get("screen"), "state": b.get("state"),
+               "board": b.get("boardImage"), "app": b.get("appScreenshot")}
+              for b in last.get("boards") or []]  # fmt: skip
+    seen = {str(b["state"]).lower() for b in boards}
+    return boards + [{"screen": "", "state": st, "board": None, "app": path}
+                     for st, path in (last.get("shots") or {}).items()
+                     if st.lower() not in seen]  # fmt: skip
+
+
+def gallery_lines(items: list[dict[str, Any]], url: Any, failed: dict[str, str]) -> list[str]:
+    """The `## Gallery` rows: board and app side by side per screen and state, a deviation flagged
+    (the final check failed that board's requirement, or an image is missing). `url(name)` links
+    an uploaded image; items carry `board_name` and `app_name` once uploaded. Past GALLERY_MAX
+    images the rest are plain links."""
+    rows = ["| Screen, state | Board | App |", "|---|---|---|"]
+    shown = 0
+
+    def cell(item: dict[str, Any], key: str) -> str:
+        nonlocal shown
+        name = item.get(f"{key}_name")
+        if not name:
+            return "none" if not item.get(key) and key == "board" else "missing"
+        if shown >= GALLERY_MAX:
+            return f"[{key}]({url(name)})"
+        shown += 1
+        return f"![{key}]({url(name)})"
+
+    for it in items:
+        flag = ""
+        if it.get("board") and not it.get("app_name"):
+            flag = " **deviation:** no app screenshot"
+        elif it.get("board") and not it.get("board_name"):
+            flag = " **deviation:** board image missing"
+        elif it.get("req") in failed:
+            flag = f" **deviation:** {failed[it['req']][:120]}"
+        label = ", ".join(x for x in (it.get("screen"), it.get("state")) if x) or "screen"
+        rows.append(f"| {label}{flag} | {cell(it, 'board')} | {cell(it, 'app')} |")
+    return rows
+
+
+def publish_gallery(kit: Kit, slug: str, recs: list[dict[str, Any]], code: str) -> list[str]:
+    """The PR body's Gallery section, [] when the builders took no screenshots. The images (board
+    and app) are committed to the orphan branch `factory/evidence/<slug>` and pushed; each row
+    links `https://github.com/<owner>/<repo>/blob/<sha>/<file>?raw=true`."""
+    items = gallery_items(recs)
+    files: dict[str, Path] = {}
+    for n, it in enumerate(items, 1):
+        for key in ("board", "app"):
+            src = Path(str(it[key])) if it.get(key) else None
+            if src and src.is_file():
+                it[f"{key}_name"] = name = f"{n:02d}-{key}-{src.name}"
+                files[name] = src
+    if not files:
+        return []
+    branch, tmp = f"factory/evidence/{slug}", Path(tempfile.mkdtemp()) / "w"
+
+    def git(*argv: str, cwd: Path | None = None) -> tuple[int, str]:
+        return kit.shell.run(["git", *argv], cwd or tmp)
+
+    try:
+        rc, out = git("worktree", "add", "--detach", str(tmp), cwd=kit.cwd)
+        if rc == 0:
+            rc, out = (
+                git("checkout", "-q", "-B", branch, "FETCH_HEAD")
+                if (git("fetch", "origin", branch, cwd=kit.cwd)[0] == 0)
+                else git("checkout", "-q", "--orphan", branch)
+            )
+        if rc == 0:
+            git("rm", "-rfq", "--ignore-unmatch", ".")
+            for name, src in files.items():
+                shutil.copy(src, tmp / name)
+            ident = ["-c", "user.name=factory", "-c", "user.email=factory@localhost"]
+            rc, out = git("add", "-A")
+            rc, out = (
+                git(*ident, "commit", "-q", "-m", f"evidence: {slug} at {code[:12]}")
+                if (rc == 0)
+                else (rc, out)
+            )
+        if rc == 0:
+            rc, out = git("push", "origin", branch)
+        sha = git("rev-parse", "HEAD")[1].strip() if rc == 0 else ""
+    finally:
+        shutil.rmtree(tmp.parent, ignore_errors=True)
+        git("worktree", "prune", cwd=kit.cwd)
+        git("update-ref", "-d", f"refs/heads/{branch}", cwd=kit.cwd)
+    if rc != 0 or not sha:
+        return [f"- **Gallery:** not published: {out.strip()[-200:]}"]
+    repo = gh_run(kit,["gh", "repo", "view", "--json", "nameWithOwner", "-q",
+                          ".nameWithOwner"], kit.cwd)[1].strip()  # fmt: skip
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+        remote = kit.shell.run(["git", "remote", "get-url", "origin"], kit.cwd)[1]
+        found = re.search(r"github\.com[:/](.+?)(?:\.git)?\s*$", remote)
+        repo = found.group(1) if found else ""
+    if not repo:
+        return ["- **Gallery:** not published: the GitHub repository is unknown"]
+    failed = {str(r["req"]): str(r.get("observed") or "differs") for r in recs
+              if r.get("t") == "verify" and r.get("codeSha") == code
+              and r.get("result") == "FAIL" and r.get("req")}  # fmt: skip
+    return gallery_lines(
+        items, lambda n: f"https://github.com/{repo}/blob/{sha}/{n}?raw=true", failed
+    )
 
 
 def undo_lines(milestones: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
@@ -166,6 +300,15 @@ def undo_lines(milestones: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
     return undo, chosen
 
 
+def decided_lines(cwd: Path, slug: str) -> list[str]:
+    """The questions the planner left open that code decided (changes/<slug>/decisions.md)."""
+    file = cwd / "changes" / slug / "decisions.md"
+    text = file.read_text() if file.is_file() else ""
+    return [
+        f"- **Decided by default:** {ln[2:]}" for ln in text.splitlines() if ln.startswith("- ")
+    ]
+
+
 def adr_lines(cwd: Path, paths: list[str]) -> list[str]:
     out = []
     for rel in paths:
@@ -180,6 +323,7 @@ def pr_body(
     cadence: Any = None, items: Any = None, advised: Any = None, *,
     what: Any = None, why: Any = None, proof: Any = None, ci: Any = None,
     undo: Any = None, record: Any = None, sample: bool = False, head: str = "",
+    gallery: Any = None,
 ) -> str:  # fmt: skip
     """The PR body, the proof surface: What, Why, Proof, Before merge (only when something is
     open), how hard it is to undo, the Decision record. H2 sections, every bullet a bold label."""
@@ -206,6 +350,8 @@ def pr_body(
     if off:
         proof_rows.append(f"- **Stations off for this run:** {', '.join(off)}")
     out += ["", "## Proof", *proof_rows]
+    if gallery:
+        out += ["", "## Gallery", *gallery]
     if items or advised:
         out += ["", "## Before merge", *[f"- **Open item:** {i}" for i in items or []]]
         out += [f"- **Advice (not blocking):** {a.removeprefix('- ')}" for a in advised or []]
@@ -216,6 +362,28 @@ def pr_body(
         *(record or ["- **None:** no decision beyond what a revert undoes"]),
     ]
     return "\n".join(out)
+
+
+def final_check_line(kit: Kit, ins: dict[str, Any], code: str) -> str:
+    """The final check's scope. By code (the light path): the hidden tests it ran and the seconds.
+    With an agent (a high tier, or design boards to compare): the hidden tests, requirements and
+    boards it was asked about, and the agent turns it used."""
+    recs = kit.change.records()
+    boards = next((r.get("boards") or [] for r in reversed(recs) if r.get("t") == "proof"), [])
+    hidden = len({r.get("check") for r in kit.change.hidden_results() if r.get("codeSha") == code})
+    turns = ins.get("finalTurns")
+    if turns is None:
+        ran = ins.get("hiddenRun") or {}
+        n, secs = ran.get("ran", hidden), ran.get("seconds", 0)
+        rounds = "".join(
+            f"; fix round {h['round']}: {h['failing']} failing, {h['progress']} newly passing"
+            for h in ran.get("history") or []
+        )
+        return f"- **Final check:** code-run, {n} tests, {secs} s{rounds}"
+    return (
+        f"- **Final check:** {hidden} hidden tests, {len(ins.get('requirements') or [])} "
+        f"requirements, {len(boards)} boards, {turns} turns"
+    )
 
 
 def release_body(
@@ -237,7 +405,13 @@ def release_body(
         ins.get("tiers"),
         ins.get("release"),
         ins.get("cadence"),
-        ins.get("openItems"),
+        [
+            *(ins.get("openItems") or []),
+            *(ins.get("unverified") or []),
+            *(f"unproven: {u['reason']}" for u in ins.get("unproven") or []),
+            *(i["reason"] for i in ins.get("triageItems") or [] if i.get("reason")),
+            *([ins["hiddenNote"]] if ins.get("hiddenNote") else []),
+        ],
         advice_lines(ins.get("securityOut"), ins.get("standardsOut")),
         what=what,
         why=why,
@@ -245,13 +419,17 @@ def release_body(
         undo=undo,
         sample=sample,
         head=head,
+        gallery=publish_gallery(kit, slug, kit.change.records(), code),
         proof=proof_lines(
             kit.change.records(),
             list(ins.get("requirements") or []),
             code,
             kit.change.hidden_results(),
-        ),
-        record=[*chosen, *adr_lines(kit.cwd, adrs if base else [])] or None,
+        )
+        + [f"- **Hidden checks:** {n}" for n in [ins.get("holdoutNote")] if n]
+        + [final_check_line(kit, ins, code)],
+        record=[*chosen, *decided_lines(kit.cwd, slug), *adr_lines(kit.cwd, adrs if base else [])]
+        or None,
     )
 
 
@@ -284,6 +462,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             code,
             holdout,
             bool(ship.get("integration")),
+            [str(u.get("id")) for u in ins.get("unproven") or []],
         )
     if missing:
         return result(output={"status": "refused", "missing": missing}, log="; ".join(missing))
@@ -317,19 +496,31 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                     },
                     log="integration ref differs from the verified candidate",
                 )
+    if vetoed(ins):  # a reused PR may already be armed: an unreadable lookup is not "no PR"
+        old = open_pr(kit, branch, base)
+        why = (
+            "cannot look up the open PR before pushing a vetoed candidate"
+            if old is None
+            else disarm(kit, old)
+            if old
+            else ""
+        )
+        if why:
+            return result(output={"status": "refused", "pr": old or "", "why": why}, log=why)
     rc, out = kit.shell.run(["git", "push", "origin", f"{src}:refs/heads/{branch}"], kit.cwd)
     if rc != 0:
         return result(output={"status": "refused", "why": "push failed"}, log=out[-600:])
-    number = open_pr(kit, branch, base)
+    number = open_pr(kit, branch, base) or ""
     sample = sampled(leg["slug"], ins.get("release"))
     ci = ci_paths.current(kit.shell, kit.cwd, ins.get("ci"))
     body = release_body(kit, ins, leg["slug"], code, sample, src_head, ci)
     if number:  # a reused PR shows this candidate's proof, never the one before a fix
-        rc, said = kit.shell.run(["gh", "pr", "edit", number, "--body", body], kit.cwd)
+        rc, said = gh_run(kit, ["gh", "pr", "edit", number, "--body", body], kit.cwd)
         if rc != 0:
             return result(output={"status": "refused", "why": "gh pr edit failed"}, log=said[-600:])
     if not number:
-        rc, made = kit.shell.run(
+        rc, made = gh_run(
+            kit,
             [
                 "gh",
                 "pr",
@@ -352,8 +543,8 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             )
         number = found.group(1)
         if sample:  # best effort: a repo that cannot label still gets its PR
-            kit.shell.run(["gh", "label", "create", SAMPLE_LABEL, "--force"], kit.cwd)
-            kit.shell.run(["gh", "pr", "edit", number, "--add-label", SAMPLE_LABEL], kit.cwd)
+            gh_run(kit, ["gh", "label", "create", SAMPLE_LABEL, "--force"], kit.cwd)
+            gh_run(kit, ["gh", "pr", "edit", number, "--add-label", SAMPLE_LABEL], kit.cwd)
     return release_merge(kit, number, branch, base, src_head, leg["slug"], only, ins)
 
 
@@ -379,7 +570,7 @@ def release_merge(
     from `branch` into `base` at exactly the local candidate (the head the receipts bind to):
     mergeable, not a draft, every required check green. Then the owner hands off (`handoff`
     record); a PR the owner already merged is a `merged` record. Both end the run as `handoff`."""
-    rc, out = kit.shell.run(["gh", "pr", "view", number, "--json", PR_FIELDS], kit.cwd)
+    rc, out = gh_run(kit, ["gh", "pr", "view", number, "--json", PR_FIELDS], kit.cwd)
     info = _json(out) if rc == 0 else None
     if not isinstance(info, dict):
         return result(
@@ -433,11 +624,16 @@ def release_merge(
         return refused(f"PR {number} is a draft")
     note = ""
     ci = ci_paths.current(kit.shell, kit.cwd, ins.get("ci"))  # this base and this candidate's own
-    if (ci or {}).get("tier") in ("ship", "show") and not info.get("autoMergeRequest"):
+    if (
+        (ci or {}).get("tier") in ("ship", "show")
+        and not info.get("autoMergeRequest")
+        and not vetoed(ins)
+    ):
         # the base's ci-paths.json says CI needs no human for this diff: GitHub merges it when the
         # required checks are green, and only for the head verified here. An `ask` tier, or no
         # rules file, is never armed; a refused request leaves the PR to the owner.
-        rc, said = kit.shell.run(
+        rc, said = gh_run(
+            kit,
             ["gh", "pr", "merge", number, "--squash", "--auto", "--match-head-commit", candidate],
             kit.cwd,
         )
@@ -446,13 +642,13 @@ def release_merge(
     state = info.get("mergeStateStatus")
     if state in ("BEHIND", "DIRTY"):  # base moved after the sync: the flow syncs and verifies again
         if state == "BEHIND":
-            kit.shell.run(["gh", "pr", "update-branch", number, "--rebase"], kit.cwd)
+            gh_run(kit, ["gh", "pr", "update-branch", number, "--rebase"], kit.cwd)
         return result(
             output={"status": "stale", "pr": number}, log=f"PR {number} is {state} against {base}"
         )
     waiting = {"id": f"ci-{number}", "deadline": kit.now() + CI_WAIT}
-    rc, text = kit.shell.run(
-        ["gh", "pr", "checks", number, "--required", "--json", "name,bucket,link"], kit.cwd
+    rc, text = gh_run(
+        kit, ["gh", "pr", "checks", number, "--required", "--json", "name,bucket,link"], kit.cwd
     )
     rows = _json(text)
     if not isinstance(rows, list):
@@ -511,16 +707,42 @@ def release_merge(
     )
 
 
-def open_pr(kit: Kit, branch: str, base: str) -> str:
-    """The number of the open PR from `branch` into `base`, or "" (sous merge: reuse, never a
-    second create). The shell joins stderr after stdout, so gh's hints follow the number."""
-    rc, out = kit.shell.run(
+def vetoed(ins: dict[str, Any]) -> bool:
+    """Facts that make the owner merge this candidate: no hidden checks ran, a hidden test could
+    not run, the final check stayed inconclusive, a requirement stayed unproven after
+    its proof rounds, or triage left a blocking finding open."""
+    return bool(
+        ins.get("holdoutNote")
+        or ins.get("hiddenNote")
+        or ins.get("unverified")
+        or ins.get("unproven")
+        or any(i.get("finding") for i in ins.get("triageItems") or [])
+    )
+
+
+def disarm(kit: Kit, number: str) -> str:
+    """Turn off an auto-merge request on a reused PR; the reason it could not be, else ''."""
+    rc, text = gh_run(kit, ["gh", "pr", "view", number, "--json", "autoMergeRequest"], kit.cwd)
+    info = _json(text)
+    if rc != 0 or not isinstance(info, dict):
+        return f"cannot read PR {number}'s auto-merge state before pushing a vetoed candidate"
+    if not info.get("autoMergeRequest"):
+        return ""
+    rc, said = gh_run(kit, ["gh", "pr", "merge", number, "--disable-auto"], kit.cwd)
+    return "" if rc == 0 else f"cannot disarm PR {number}'s auto-merge: {said.strip()[-200:]}"
+
+
+def open_pr(kit: Kit, branch: str, base: str) -> str | None:
+    """The number of the open PR from `branch` into `base`, "" when there is none (sous merge:
+    reuse, never a second create) and None when the lookup itself failed.
+    The shell joins stderr after stdout, so gh's hints follow the number."""
+    rc, out = gh_run(kit,
         ["gh", "pr", "list", "--head", branch, "--base", base, "--state", "open",
          "--json", "number", "-q", ".[0].number"],
         kit.cwd,
     )  # fmt: skip
     found = re.match(r"\s*(\d+)\s", out + "\n")
-    return found.group(1) if rc == 0 and found else ""
+    return None if rc != 0 else found.group(1) if found else ""
 
 
 def release_pr_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:

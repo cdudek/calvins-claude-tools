@@ -7,12 +7,21 @@ steps:
   - id: preflight
     uses: preflight
     with: { change: plan.change, setup: plan.setup, start: plan.start, health: plan.health, milestones: plan.milestones }
-    next: { passed: milestones, failed: blocked }
+    next: { passed: work, failed: blocked }
+  - id: work
+    parallel: [holdouts, milestones]   # the light path's hidden checks are written beside the build
+    next: { done: release }
+  - id: holdouts
+    uses: holdout-write
+    agent: holdout-writer
+    skipUnless: plan.light
+    with: { issue: plan.issueText, change: plan.change, start: plan.start, health: plan.health }
+    next: { written: release, refused: release, invalid: park }  # a failed writer never blocks: the release says so; a writer that breaks its own contract is an engine bug: park
   - id: milestones
     uses: run-flow
     with: { flow: milestone, change: plan.change }
     next: { done: release, partial: release, none: park, parked: park, blocked: blocked }
   - id: release
     uses: run-flow
-    with: { flow: release, change: plan.change, tiers: steps.milestones.output.tiers, items: steps.milestones.output.openItems, runs: steps.milestones.output.runs }
+    with: { flow: release, change: plan.change, tiers: steps.milestones.output.tiers, items: steps.milestones.output.openItems, holdoutNote: steps.holdouts.output.failure, runs: steps.milestones.output.runs }
     next: { done: done, partial: done, none: park, parked: park, blocked: blocked }

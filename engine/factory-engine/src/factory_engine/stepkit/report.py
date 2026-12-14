@@ -107,9 +107,7 @@ def check(
     if unanswered := [i for i in scenario_ids if _sid(i) not in answered]:
         out.problems.append(f"no result for hidden check(s) {', '.join(unanswered)}")
     owed = [str(i) for i in expected.get("recheckScenarios") or [] if i not in ran]
-    if expected.get("scenariosOwed") and not out.scenarios:
-        out.problems.append("no holdout scenario is in the report: the scenarios are owed")
-    elif owed:
+    if owed:
         out.problems.append(
             f"scenario(s) {', '.join(owed)} failed before and are not in the report"
         )

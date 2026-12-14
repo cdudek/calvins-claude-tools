@@ -222,7 +222,7 @@ STD = {
             "file": "src/a.ts",
             "line": 2,
             "message": "dup of b.ts",
-            "rule": "R1",
+            "rule": {"id": "R1", "file": "AGENTS.md", "line": 1},
         },
         {"severity": "nit", "file": "src/a.ts", "message": "naming"},
     ],
@@ -294,4 +294,8 @@ def test_the_sweep_flow_is_valid_and_uses_the_release_steps() -> None:
     path = SHIPPED / "flows" / "sweep.yaml"
     assert validate_file(path, defs) == []
     uses = {s.id: s.uses for s in load_merged(path)[0].steps}
-    assert uses == {"standards": "standards-review", "architecture-check": "architecture-check"}
+    assert uses == {
+        "standards": "standards-review",
+        "architecture-check": "architecture-check",
+        "maintain-verify": "maintain-verify",  # the verify skill's upkeep, skipped without one
+    }

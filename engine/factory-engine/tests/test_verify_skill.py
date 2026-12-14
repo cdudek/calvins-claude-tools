@@ -1,0 +1,491 @@
+"""Runtime verification: the handover gate, the sweep's maintain-verify outcomes, the fuzz
+acceptance rule. Agents are fakes that write a Claude transcript where the engine reads it."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from factory_engine import sweep
+from factory_engine.cli import main
+from factory_engine.cli_verify import cmd_fuzz, cmd_verify_setup
+from factory_engine.context import call_name
+from factory_engine.loader import SHIPPED, load_merged, load_stepdefs
+from factory_engine.ports import Result, StepCall
+from factory_engine.profiles import build_profile
+from factory_engine.stepkit import verify_skill as vs
+from factory_engine.stepkit.fake import FakeChange
+from factory_engine.trackers.fake import FakeTracker
+from factory_engine.validator import validate_file
+from tests.test_stepkit import kit
+
+SKILL = Path(".claude/skills/verify")
+SKILL_MD = """---
+name: verify
+description: drive the demo app like a user
+---
+# Verify
+## Launch
+`npm start`, ready when `listening` prints. Teardown: `kill $PID`.
+## Doctor
+`./doctor.sh` prints STALE BUILD when the build is old.
+## Drive
+agent-browser with roles.
+## Evidence
+`.factory/verify-evidence/`
+## Cleanup
+Kill only what you started.
+## Isolation
+Own port and profile.
+"""
+FEATURE = """# Create note
+## Sub-features
+- title
+## How to get to it (user POV)
+Home, New.
+## Driving it with agent-browser
+click New.
+## Gotchas
+none
+"""
+
+
+def write_skill(root: Path, features: tuple[str, ...] = ("create-note",)) -> None:
+    folder = root / SKILL / "references" / "features"
+    folder.mkdir(parents=True, exist_ok=True)
+    (root / SKILL / "SKILL.md").write_text(SKILL_MD)
+    (folder / "README.md").write_text("\n".join(f"- {f}" for f in features) + "\n")
+    for f in features:
+        (folder / f"{f}.md").write_text(FEATURE)
+
+
+def transcript(runs: list[tuple[str, str]]) -> str:
+    lines = []
+    for i, (cmd, out) in enumerate(runs):
+        use = {"type": "tool_use", "id": f"t{i}", "name": "Bash", "input": {"command": cmd}}
+        res = {"type": "tool_result", "tool_use_id": f"t{i}", "content": out}
+        lines.append(json.dumps({"type": "assistant", "message": {"content": [use]}}))
+        lines.append(json.dumps({"type": "user", "message": {"content": [res]}}))
+    return "\n".join(lines) + "\n"
+
+
+def put_log(root: Path, step: str, runs: list[tuple[str, str]], run: str = "r1") -> None:
+    p = root / ".factory" / "runs" / run / "logs" / f"{step}-v1-i1-run.log"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(transcript(runs))
+
+
+RUNS = [
+    ("npm start", "listening on 4101"),
+    ("./doctor.sh", "build ok, port ours"),
+    ("agent-browser click New", "clicked New; note saved"),
+    ("kill 4242", "stopped"),
+]
+PROOF = {
+    "launch": {"command": "npm start", "observed": "listening on 4101"},
+    "doctor": {"command": "./doctor.sh", "observed": "build ok"},
+    "drive": {"command": "agent-browser click New", "observed": "note saved"},
+    "cleanup": {"command": "kill 4242", "observed": "stopped"},
+}
+
+
+def setup_doc(root: Path, **over: Any) -> dict[str, Any]:
+    ev = root / ".factory" / "verify-evidence" / "x" / "shot.txt"
+    ev.parent.mkdir(parents=True, exist_ok=True)
+    ev.write_text("a screenshot")
+    out = {"feature": "create-note", "proof": PROOF, "evidence": [str(ev.relative_to(root))]}
+    return {
+        "step": "verify-setup",
+        "run": "r1",
+        "visit": 1,
+        "iteration": 1,
+        "output": {**out, **over},
+    }
+
+
+# ---- the handover gate ----
+
+
+def test_the_gate_passes_a_proven_skill(tmp_path: Path) -> None:
+    write_skill(tmp_path)
+    put_log(tmp_path, "verify-setup", RUNS)
+    got = vs.setup_eval(setup_doc(tmp_path), kit(FakeChange(), tmp=tmp_path))
+    assert got["outcome"] == "ready", got
+
+
+def test_the_gate_installs_the_agents_draft_folder_as_the_skill(tmp_path: Path) -> None:
+    """Claude Code refuses a child's writes under `.claude/`: the agent writes a plain draft."""
+    write_skill(tmp_path / "scratch")
+    (tmp_path / "scratch" / SKILL).rename(tmp_path / "verify-skill-draft")
+    vs.install(tmp_path)
+    assert (tmp_path / SKILL / "SKILL.md").is_file()
+    assert (tmp_path / SKILL / "references" / "features" / "README.md").is_file()
+
+
+def test_the_gate_refuses_a_proof_the_agent_never_ran(tmp_path: Path) -> None:
+    write_skill(tmp_path)
+    put_log(tmp_path, "verify-setup", RUNS[:3])  # no cleanup in its own run
+    got = vs.setup_eval(setup_doc(tmp_path), kit(FakeChange(), tmp=tmp_path))
+    assert got["outcome"] == "refused" and got["retry"] and "proof.cleanup" in got["log"]
+
+
+def test_the_gate_refuses_a_proof_out_of_order(tmp_path: Path) -> None:
+    write_skill(tmp_path)
+    put_log(tmp_path, "verify-setup", [RUNS[0], RUNS[3], RUNS[1], RUNS[2]])  # cleanup before drive
+    got = vs.setup_eval(setup_doc(tmp_path), kit(FakeChange(), tmp=tmp_path))
+    assert got["outcome"] == "refused" and "proof." in got["log"]
+
+
+def test_the_gate_refuses_when_cleanup_ate_the_evidence(tmp_path: Path) -> None:
+    write_skill(tmp_path)
+    put_log(tmp_path, "verify-setup", RUNS)
+    doc = setup_doc(tmp_path)
+    (tmp_path / doc["output"]["evidence"][0]).unlink()
+    got = vs.setup_eval(doc, kit(FakeChange(), tmp=tmp_path))
+    assert got["outcome"] == "refused" and "missing or empty after cleanup" in got["log"]
+
+
+def test_the_gate_refuses_evidence_inside_the_skill_folder(tmp_path: Path) -> None:
+    write_skill(tmp_path)
+    put_log(tmp_path, "verify-setup", RUNS)
+    shot = tmp_path / SKILL / "shot.png"
+    shot.write_text("x")
+    got = vs.setup_eval(
+        setup_doc(tmp_path, evidence=[str(SKILL / "shot.png")]), kit(FakeChange(), tmp=tmp_path)
+    )
+    assert got["outcome"] == "refused" and "would ship in the PR" in got["log"]
+
+
+def test_the_gate_checks_the_skill_and_every_feature_file(tmp_path: Path) -> None:
+    write_skill(tmp_path)
+    (tmp_path / SKILL / "SKILL.md").write_text(
+        SKILL_MD.replace("STALE BUILD", "").replace("## Isolation", "## Other")
+    )
+    f = tmp_path / SKILL / "references" / "features" / "create-note.md"
+    f.write_text(FEATURE.replace("## Gotchas", "## Notes"))
+    bad = "\n".join(vs.check_skill(tmp_path))
+    assert "STALE BUILD" in bad and "`isolation` section" in bad
+    assert "create-note.md: no `## gotchas` section" in bad
+    assert vs.check_skill(tmp_path / "nowhere") == [f"{SKILL}/SKILL.md does not exist"]
+
+
+def test_a_real_log_with_string_messages_still_reads(tmp_path: Path) -> None:
+    """A hook event carries `message` as plain text: the live proof crashed on it."""
+    write_skill(tmp_path)
+    put_log(tmp_path, "verify-setup", RUNS)
+    p = next((tmp_path / ".factory" / "runs").glob("*/logs/*.log"))
+    p.write_text('{"type": "system", "message": "a hook said hi"}\n' + p.read_text())
+    assert vs.setup_eval(setup_doc(tmp_path), kit(FakeChange(), tmp=tmp_path))["outcome"] == "ready"
+
+
+# ---- the sweep: maintain-verify ----
+
+AGENTS = {"standards": {"findings": [], "report": "ok"},
+          "architecture-check": {"stale": [], "missing": [], "report": "ok"}}  # fmt: skip
+
+
+def git(cwd: Path, *args: str) -> str:
+    p = subprocess.run(
+        ["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        capture_output=True, text=True, check=True,
+    )  # fmt: skip
+    return p.stdout.strip()
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "AGENTS.md").write_text("# rules\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.ts").write_text("one\n")
+    write_skill(tmp_path, ("create-note", "search"))
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "base")
+    return tmp_path
+
+
+class Agent:
+    """Answers the two review steps and the verify readers and driver. `drive` receives the
+    driver's worktree and returns the driver's answer; its Bash run is written as its transcript."""
+
+    def __init__(self, drive: Callable[[Path], dict[str, Any]] | None = None) -> None:
+        self.drive, self.calls = drive, []  # type: ignore[var-annotated]
+
+    def run(self, call: StepCall) -> Result:
+        self.calls.append(call)
+        if call.step in AGENTS:
+            return Result(output=AGENTS[call.step], log="ok")
+        wt = Path(call.cwd or ".")
+        if call.role == "verify-reader":
+            return Result(output={"feature": "f", "summary": "s", "drift": [], "recipe": "r"})
+        assert call.role == "verify-driver" and self.drive is not None
+        out = self.drive(wt)
+        log = wt.parent / "logs" / f"{call_name(call)}-run.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(
+            transcript([(f"agent-browser open {r}", f"page {r} ok") for r in ("a", "b")])
+        )
+        return Result(output=out, log="driven")
+
+
+def rows(*names: str, verdict: str = "verified") -> list[dict[str, Any]]:
+    return [{"feature": n, "verdict": verdict, "proof": {"command": "agent-browser open a",
+             "observed": "page a ok"}} for n in names]  # fmt: skip
+
+
+def test_a_repo_without_a_skill_skips_the_upkeep(tmp_path: Path) -> None:
+    git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "AGENTS.md").write_text("# r\n")
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "b")
+    agent = Agent()
+    assert sweep.cmd_sweep(tmp_path, agent=agent) == 0
+    assert [c.role for c in agent.calls if c.role and c.role.startswith("verify")] == []
+
+
+def test_clean_when_every_feature_is_read_and_driven_and_nothing_is_wrong(repo: Path) -> None:
+    agent = Agent(lambda wt: {"features": rows("create-note", "search")})
+    rec = sweep.run_sweep(repo, agent)
+    out = rec.data["maintain-verify"]["output"]
+    assert out["status"] == "clean", out
+    readers = [c for c in agent.calls if c.role == "verify-reader"]
+    assert len(readers) == 2 and all(c.cwd and "verify-wt" in c.cwd for c in readers)
+    assert git(repo, "branch", "--list") == "* main"  # no branch for a clean pass
+    assert git(repo, "worktree", "list").count("\n") == 0
+
+
+def test_changed_is_one_commit_touching_only_the_skill_folder(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def drive(wt: Path) -> dict[str, Any]:
+        f = wt / "verify-skill-draft" / "references" / "features" / "search.md"
+        f.write_text(FEATURE.replace("none", "the box is labelled Find now"))
+        (wt / "src" / "a.ts").write_text("stray\n")  # product code: never in the PR
+        return {"features": rows("create-note", "search"), "fixes": ["search: label is Find"]}
+
+    monkeypatch.setattr(vs, "open_pr", lambda *a: ("https://example/pr/1", ""))
+    rec = sweep.run_sweep(repo, Agent(drive))
+    out = rec.data["maintain-verify"]["output"]
+    assert out["status"] == "changed" and out["pr"] == "https://example/pr/1"
+    changed = git(repo, "diff", "--name-only", f"main..{out['branch']}").splitlines()
+    assert changed == [f"{SKILL}/references/features/search.md"]
+    assert (repo / "src" / "a.ts").read_text() == "one\n"
+
+
+@pytest.mark.parametrize(
+    "answer, why",
+    [
+        ({"features": rows("create-note")}, "search: not driven"),
+        ({"features": [*rows("create-note"), {"feature": "search", "verdict": "verified",
+          "proof": {"command": "agent-browser open zzz", "observed": "nope"}}]},
+         "search: `verified` without a drive"),
+        ({"features": [*rows("create-note"), {"feature": "search", "verdict": "unreachable"}]},
+         "search: `unreachable` needs the prerequisite"),
+        ({"features": rows("create-note", "search"), "blocked": "the app would not start"},
+         "the app would not start"),
+    ],
+)  # fmt: skip
+def test_blocked_names_the_reason(repo: Path, answer: dict[str, Any], why: str) -> None:
+    out = sweep.run_sweep(repo, Agent(lambda wt: answer)).data["maintain-verify"]["output"]
+    assert out["status"] == "blocked" and why in out["why"]
+    assert git(repo, "branch", "--list") == "* main"
+
+
+def test_a_correction_that_cannot_ship_is_blocked_and_kept_on_its_branch(repo: Path) -> None:
+    def drive(wt: Path) -> dict[str, Any]:
+        draft = wt / "verify-skill-draft" / "references" / "features" / "search.md"
+        draft.write_text(FEATURE + "\nmore\n")
+        return {"features": rows("create-note", "search")}
+
+    out = sweep.run_sweep(repo, Agent(drive)).data["maintain-verify"]["output"]  # no remote
+    assert out["status"] == "blocked" and "could not ship" in out["why"]
+    assert git(repo, "branch", "--list", "factory/verify-*")
+
+
+def test_an_unreachable_feature_with_its_prerequisite_is_covered(repo: Path) -> None:
+    ans = {"features": [*rows("create-note"), {"feature": "search", "verdict": "unreachable",
+           "prerequisite": "an admin login", "route": "tried /admin"}]}  # fmt: skip
+    out = sweep.run_sweep(repo, Agent(lambda wt: ans)).data["maintain-verify"]["output"]
+    assert out["status"] == "clean"
+
+
+def test_a_broken_feature_is_a_product_gap_not_a_doc_change(repo: Path) -> None:
+    ans = {"features": [*rows("create-note"), {"feature": "search", "verdict": "broken",
+           "note": "empty result crashes"}]}  # fmt: skip
+    rec = sweep.run_sweep(repo, Agent(lambda wt: ans))
+    assert rec.data["maintain-verify"]["output"]["status"] == "clean"
+    assert any("empty result crashes" in i["reason"] for i in rec.items)
+
+
+def test_the_sweep_flow_is_valid_and_the_report_names_the_outcome(repo: Path) -> None:
+    defs = load_stepdefs(SHIPPED / "steps")
+    for flow in ("sweep", "verify-setup", "fuzz"):
+        assert validate_file(SHIPPED / "flows" / f"{flow}.yaml", defs) == []
+    assert (
+        load_merged(SHIPPED / "flows" / "sweep.yaml")[0].by_id()["maintain-verify"].next["blocked"]
+        == "done"
+    )
+    agent = Agent(lambda wt: {"features": rows("create-note", "search")})
+    assert sweep.cmd_sweep(repo, agent=agent, now=0) == 0
+    text = next((repo / ".factory" / "sweeps").iterdir()).read_text()
+    assert "## Verify skill: clean" in text
+
+
+def test_the_verify_roles_edit_only_the_skill_folder(tmp_path: Path) -> None:
+    def prof(role: str) -> dict[str, Any]:
+        return build_profile(
+            role, worktree=tmp_path, repo=tmp_path, runs=tmp_path / "runs", record_ref=None
+        )["permissions"]
+
+    for role in ("verify-setup", "verify-driver"):
+        p = prof(role)
+        wt = "//" + str(tmp_path.resolve()).lstrip("/")
+        assert f"Edit({wt}/verify-skill-draft/**)" in p["allow"]
+        assert "Edit" not in p["deny"] and f"Edit({wt}/**)" not in p["allow"]
+    assert "Edit" in prof("verify-reader")["deny"] and "Edit" in prof("fuzzer")["deny"]
+
+
+# ---- verify-setup end to end ----
+
+
+def wt_of(repo: Path) -> Path:
+    """The worktree a command made for its one agent step (the step call carries no cwd)."""
+    return next((repo / ".factory" / "runs").glob("*/wt"))
+
+
+def test_verify_setup_commits_only_the_skill_and_keeps_the_evidence(repo: Path) -> None:
+    import shutil
+
+    shutil.rmtree(repo / ".claude")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "no skill")
+
+    class Setup:
+        def run(self, call: StepCall) -> Result:
+            wt = wt_of(repo)
+            write_skill(wt)
+            (wt / "src" / "a.ts").write_text("stray build output\n")
+            doc = setup_doc(wt)
+            log = wt.parent / "logs" / f"{call_name(call)}-run.log"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text(transcript(RUNS))
+            return Result(output=doc["output"], log="proved")
+
+    assert cmd_verify_setup(repo, pr=False, agent=Setup()) == 0  # type: ignore[arg-type]
+    branch = git(repo, "branch", "--list", "factory/verify-setup-*").strip("* ").strip()
+    files = git(repo, "diff", "--name-only", f"main..{branch}").splitlines()
+    assert files and all(f.startswith(f"{SKILL}/") for f in files)
+    assert list((repo / ".factory" / "verify-evidence").rglob("shot.txt"))
+    write_skill(repo)
+    assert cmd_verify_setup(repo, pr=False) == 1  # an existing skill is left to the sweep
+
+
+def test_a_refused_gate_blocks_the_setup_and_leaves_no_commit(repo: Path) -> None:
+    import shutil
+
+    shutil.rmtree(repo / ".claude")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "no skill")
+
+    class Lazy:
+        def run(self, call: StepCall) -> Result:
+            write_skill(wt_of(repo))
+            return Result(output={"feature": "create-note", "proof": PROOF, "evidence": ["x"]})
+
+    assert cmd_verify_setup(repo, pr=False, agent=Lazy()) == 1  # type: ignore[arg-type]
+    assert git(repo, "branch", "--list", "factory/verify-setup-*") != ""
+    assert git(repo, "rev-list", "--count", "main") == git(repo, "rev-list", "--count", "HEAD")
+
+
+# ---- fuzz ----
+
+REG = {
+    "feature": "create-note", "title": "saving twice loses the note", "steps": ["New", "Save", "Save"],
+    "expected": "one note", "actual": "none",
+    "repro": {"command": "agent-browser eval count", "observed": "notes: 0"},
+}  # fmt: skip
+
+
+def fuzz_doc(tmp_path: Path, runs: list[tuple[str, str]], regs: list[dict[str, Any]]) -> Any:
+    put_log(tmp_path, "fuzz", runs)
+    return {
+        "step": "fuzz",
+        "run": "r1",
+        "visit": 1,
+        "iteration": 1,
+        "output": {"regressions": regs},
+    }
+
+
+def test_a_regression_is_accepted_only_with_its_repro_in_the_agents_own_run(tmp_path: Path) -> None:
+    ran = [("agent-browser eval count", "notes: 0")]
+    got = vs.fuzz_eval(fuzz_doc(tmp_path, ran, [REG]), kit(FakeChange(), tmp=tmp_path))
+    assert got["outcome"] == "regressions" and got["output"]["regressions"][0]["accepted"]
+
+
+@pytest.mark.parametrize(
+    "ran, why",
+    [
+        ([("agent-browser eval count", "notes: 3")], "not found in the transcript"),
+        ([("agent-browser snapshot", "notes: 0")], "not found in the transcript"),
+        ([], "not found in the transcript"),
+    ],
+)
+def test_a_regression_the_agent_never_ran_is_advice(
+    tmp_path: Path, ran: list[tuple[str, str]], why: str
+) -> None:
+    got = vs.fuzz_eval(fuzz_doc(tmp_path, ran, [REG]), kit(FakeChange(), tmp=tmp_path))
+    assert got["outcome"] == "clean" and why in got["items"][0]["reason"]
+    assert not got["output"]["regressions"][0]["accepted"]
+
+
+def test_a_repro_that_only_reads_a_file_is_not_a_reproduction(tmp_path: Path) -> None:
+    reg = {**REG, "repro": {"command": "cat notes.txt", "observed": "notes: 0"}}
+    got = vs.fuzz_eval(
+        fuzz_doc(tmp_path, [("cat notes.txt", "notes: 0")], [reg]), kit(FakeChange(), tmp=tmp_path)
+    )
+    assert got["outcome"] == "clean" and "only read" in got["items"][0]["reason"]
+
+
+def test_fuzz_files_each_accepted_regression_and_fixes_nothing(repo: Path) -> None:
+    class Fuzzer:
+        def __init__(self) -> None:
+            self.call: StepCall | None = None
+
+        def run(self, call: StepCall) -> Result:
+            self.call = call
+            wt = wt_of(repo)
+            log = wt.parent / "logs" / f"{call_name(call)}-run.log"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text(transcript([("agent-browser eval count", "notes: 0")]))
+            ghost = {
+                **REG,
+                "title": "never ran",
+                "repro": {"command": "curl /x", "observed": "500"},
+            }
+            return Result(output={"regressions": [REG, ghost], "report": "drove create-note"})
+
+    agent, tracker = Fuzzer(), FakeTracker()
+    head = git(repo, "rev-parse", "HEAD")
+    assert cmd_fuzz(repo, "HEAD", 3, agent=agent, tracker=tracker) == 0  # type: ignore[arg-type]
+    assert agent.call and agent.call.inputs["budget"] == 3
+    issues = tracker._rows  # noqa: SLF001
+    assert len(issues) == 1
+    (row,) = issues.values()
+    assert "saving twice loses the note" in row.title and "agent-browser eval count" in row.body
+    report = next((repo / ".factory" / "fuzz").iterdir()).read_text()
+    assert "Not filed (1)" in report and "never ran" in report
+    assert (
+        git(repo, "rev-parse", "HEAD") == head
+        and git(repo, "status", "--porcelain", "--", ".", ":!.factory") == ""
+    )
+
+
+def test_fuzz_needs_a_verify_skill(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["fuzz", "--repo", str(tmp_path)]) == 1
+    assert "factory verify-setup" in capsys.readouterr().out

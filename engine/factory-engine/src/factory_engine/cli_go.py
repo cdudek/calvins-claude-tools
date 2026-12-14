@@ -21,6 +21,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from factory_engine import light
 from factory_engine.config import load_cadence, stations_off
 from factory_engine.loader import apply_off, load_merged, resolve_flow_path
 from factory_engine.plancheck import check_plan, setup_command
@@ -74,7 +75,7 @@ def engine_plan(
     ]
     shipping = {k: block[k] for k in SHIPPING_KEYS if k in block}
     shipping.setdefault("base", "main")
-    return {
+    plan: dict[str, Any] = {
         "change": change,
         "cadence": cadence,  # recorded: the release PR names it
         "full": cadence == "full",
@@ -94,6 +95,12 @@ def engine_plan(
         "health": str(block.get("health") or ""),
         "setup": setup_command(block),  # the plan's dependency setup (the check worktree)
     }
+    # intake's tier and the light path's issue, when the plan carries them (a missing tier stays
+    # missing: the release then computes it from the final diff)
+    for key, name in (("tier", "plannedTier"), ("light", "light"), ("issue", "issueText")):
+        if key in block:
+            plan[name] = block[key]
+    return plan
 
 
 def freeze(
@@ -299,11 +306,12 @@ def _go(
             f"no ARCHITECTURE.md at the root or in docs/ in commit {sha[:12]}: run /factory:run "
             "to draft it from design.md, commit it with the plan, approve, then run GO again"
         )
-    _check_plan(repo, plan_rel, sha, out)
+    block = read_block((repo / plan_rel).read_text())
+    if not block.get("light"):  # a light stub has no requirements yet: change.md brings them
+        _check_plan(repo, plan_rel, sha, out)
     flow_paths = _validate_flows(repo, defs)
     off = stations_off(repo) if existing is None else frozenset(existing.off)
     _check_off(flow_paths, defs, off)
-    block = read_block((repo / plan_rel).read_text())
     plan = engine_plan(
         block, {"planPath": plan_rel, "approved": sha, "slug": slug}, load_cadence(repo)
     )
@@ -347,14 +355,14 @@ _TOOLS = {  # tracker type -> (cli, fix)
 }
 
 
-def init_text(tracker_type: str) -> str:
+def init_text(tracker_type: str, setup: str | None = None) -> str:
     return (
         "# Factory 2.0 settings, written by `factory init`.\n"
         "engine: 2.0.x\n"
         f"tracker:\n{_TRACKER_BLOCKS[tracker_type]}"
         "roles:\n"
         "  builder:\n    kind: claude\n"
-        "  security-codex:\n    kind: codex\n"
+        "  security-codex:\n    kind: codex\n" + (f"setup: {json.dumps(setup)}\n" if setup else "")
     )
 
 
@@ -372,7 +380,7 @@ def init(
         out(f"{file.relative_to(repo)} exists: kept")
     else:
         file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(init_text(tracker_type))
+        file.write_text(init_text(tracker_type, light.detect_setup(repo)))
         out(f"wrote {file.relative_to(repo)}")
     cfg = load_tracker_config(repo)
     fixes: list[str] = []
@@ -394,6 +402,9 @@ def init(
         out("note: `codex` is not installed; the security second opinion falls back to claude")
     for fix in fixes:
         out(f"missing: {fix}")
+    if not (repo / ".claude" / "skills" / "verify" / "SKILL.md").is_file():
+        out("optional: `factory verify-setup` (or `init --verify-setup`) writes the repo's verify "
+            "skill and feature map; builders and `factory sweep` use it")  # fmt: skip
     return 1 if fixes else 0
 
 
@@ -415,6 +426,7 @@ def add_parsers(sub: Any) -> None:
     i = sub.add_parser("init", help="write .factory/factory.yaml and check what it needs")
     i.add_argument("--repo", default=".")
     i.add_argument("--tracker", choices=sorted(_TRACKER_BLOCKS), default="linear")
+    i.add_argument("--verify-setup", action="store_true", help="then run `factory verify-setup`")
 
 
 def open_tracker(repo: Path) -> Tracker | None:
@@ -437,7 +449,12 @@ def open_tracker(repo: Path) -> Tracker | None:
 def dispatch(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
     repo = Path(args.repo).resolve()
     if args.cmd == "init":
-        return init(repo, args.tracker)
+        rc = init(repo, args.tracker)
+        if args.verify_setup:
+            from factory_engine.cli_verify import cmd_verify_setup
+
+            rc = cmd_verify_setup(repo) or rc
+        return rc
     if args.cmd == "adopt" and args.dry_run:
         from factory_engine.adopt import adopt
 

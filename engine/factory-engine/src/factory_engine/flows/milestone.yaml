@@ -1,6 +1,9 @@
 # One milestone, from build to ship. The key is `next`, never a bare `on`: YAML 1.1 reads `on` as
 # true and the loader rejects it. `&ms` / `*ms` are YAML anchors for the inputs every step shares.
 #
+# Every step after `build` reads the milestone from build's output (`*built`), not the plan: on the
+# light path the builder's change.md gives the milestone its requirements and files.
+#
 # Budgets, so the flow cannot cycle:
 # * a failing suite or gate round goes to a fix step; the fix step's per-task-and-kind
 #   budget (the 1.x `attempt` ledger) ends in `exhausted`;
@@ -23,58 +26,58 @@ steps:
       <<: &ms { change: plan.change, milestone: plan.milestone }
       shipping: plan.shipping
       commands: ["git diff *", "git log *", "git show *", "git rev-parse *", "git grep *", "git ls-files *"]
-    next: { holds: build, blocked: park }
+    next: { holds: build, blocked: park, invalid: park }
   - id: build
     uses: build-tasks          # fans out tasks 2-3 at a time; per-task outcomes in the run record
-    with: { <<: *ms, divergence: steps.premise.output.divergence }
+    with: { <<: *ms, divergence: steps.premise.output.divergence }   # its output carries `milestone`: on the light path, with the files and requirements change.md named
     next: { done: risk, partial: risk, none: park }
   - id: risk
     uses: risk-tier            # L3: the tier of what was built, in code; it gates the stations below
-    with: { change: plan.change, shipping: plan.shipping, milestone: plan.milestone, protected: plan.protected }
+    with: { change: plan.change, shipping: plan.shipping, milestone: steps.build.output.milestone, protected: plan.protected }
     next: { tiered: suites }
   - id: suites
     uses: gate-suites          # candidate vs base, detached job, checkpointed
-    with: *ms
+    with: &built { change: plan.change, milestone: steps.build.output.milestone }
     next: { passed: gate, failed: fix-suites, pending: suites, environment: park }
   - id: fix-suites
     uses: builder-fix
     agent: builder
-    with: { <<: *ms, kind: suites, log: steps.suites.log }
+    with: { <<: *built, kind: suites, log: steps.suites.log }
     next: { done: suites, exhausted: park }
   - id: gate
     uses: gate-receipt         # needs suites + integrity on this SHA
-    with: { <<: *ms, suites: steps.suites.output }
+    with: { <<: *built, suites: steps.suites.output }
     next: { passed: verify, failed: fix-gate, pending: gate }
   - id: fix-gate
     uses: builder-fix
     agent: builder
-    with: { <<: *ms, kind: gate, log: steps.gate.log }
+    with: { <<: *built, kind: gate, log: steps.gate.log }
     next: { done: suites, exhausted: park }
   - id: verify
     uses: verifier
     agent: verifier            # fresh session, holdouts mounted only here
-    with: { <<: *ms, milestones: plan.milestones, setup: plan.setup, tier: steps.risk.output.tier,
+    with: { <<: *built, milestones: plan.milestones, setup: plan.setup, tier: steps.risk.output.tier,
            cadence: plan.cadence, run: steps.risk.output.run,
            start: plan.start, health: plan.health }  # lean: the agent verifier runs on a high tier only (the checks run in code)
     # unproven: a requirement has no PASS here, so the receipts refuse it: park now (71)
-    next: { passed: ux, bug: fix-bug, gap: fix-gap, unverified: open-item, unproven: park }
+    next: { passed: ux, bug: fix-bug, gap: fix-gap, unverified: open-item, unproven: park, proof: park, invalid: park }   # proof: the light path's release only
   - id: fix-bug
     uses: builder-fix
     agent: builder
-    with: { <<: *ms, kind: bug, log: steps.verify.log }
-    next: { done: suites, exhausted: drop-failed }
+    with: { <<: *built, kind: bug, log: steps.verify.log }
+    next: { done: suites, exhausted: park }   # a spent bug budget keeps every task for the owner
   - id: fix-gap
     uses: builder-fix
     agent: builder
     maxVisits: plan.gapRounds
     onExhausted: drop-failed
-    with: { <<: *ms, kind: gap, log: steps.verify.log }
+    with: { <<: *built, kind: gap, log: steps.verify.log }
     next: { done: suites, exhausted: drop-failed }
   - id: drop-failed
     uses: drop-failed
     maxVisits: 8
     onExhausted: park
-    with: *ms
+    with: *built
     next: { dropped: suites, none: park }
   - id: ux
     uses: ux-verifier
@@ -82,30 +85,30 @@ steps:
     skipUnless: plan.milestone.ui and steps.risk.output.run.ux   # a high-tier station: the light path's one final check drives the screens
     maxVisits: 6
     onExhausted: open-item
-    with: { <<: *ms, commands: plan.uxCommands, start: plan.start, health: plan.health,
+    with: { <<: *built, commands: plan.uxCommands, start: plan.start, health: plan.health,
            previous: steps.ux.output }   # none on the first visit
-    next: { passed: ship, findings: fix-ux, environment: open-item }   # a check that could not run is an item, never a fix
+    next: { passed: ship, findings: fix-ux, environment: open-item, invalid: open-item }   # a check that could not run is an item, never a fix
   - id: fix-ux
     uses: builder-fix
     agent: builder
-    with: { <<: *ms, kind: ux, log: steps.ux.log }
+    with: { <<: *built, kind: ux, log: steps.ux.log }
     next: { done: suites, exhausted: ship }   # spent budget: the findings stay open items
   - id: ship
     uses: ship-policy          # routes by the approved shipping policy (A1-3)
-    with: { shipping: plan.shipping, milestone: plan.milestone, milestones: plan.milestones }
+    with: { shipping: plan.shipping, milestone: steps.build.output.milestone, milestones: plan.milestones }
     next: { integrate: integrate, handoff: handoff, hold: done, local: done }
   - id: integrate
     uses: integrate            # refuses without the mandatory receipts, whatever this flow says
-    with: { <<: *ms, shipping: plan.shipping, cadence: plan.cadence, run: steps.risk.output.run }
+    with: { <<: *built, shipping: plan.shipping, cadence: plan.cadence, run: steps.risk.output.run }
     next: { merged: done, moved: refresh, refused: park }
   - id: refresh
     uses: refresh-from-tip     # merge the new tip, conflict repair, then fresh receipts (A1-4)
-    with: { <<: *ms, shipping: plan.shipping }
+    with: { <<: *built, shipping: plan.shipping }
     next: { clean: suites, conflict: fix-conflict }
   - id: fix-conflict
     uses: builder-fix
     agent: builder
-    with: { <<: *ms, kind: conflict, log: steps.refresh.log }
+    with: { <<: *built, kind: conflict, log: steps.refresh.log }
     next: { done: suites, exhausted: park }
   - id: handoff
     uses: release-pr           # a milestone PR into base for the owner (no integration branch)
@@ -116,7 +119,7 @@ steps:
       shipping: plan.shipping
       milestones: plan.milestones
       requirements: plan.requirements
-      milestone: plan.milestone
+      milestone: steps.build.output.milestone
       scope: milestone
       cadence: plan.cadence
       run: steps.risk.output.run

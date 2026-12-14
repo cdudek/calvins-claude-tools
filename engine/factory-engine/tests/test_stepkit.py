@@ -405,6 +405,8 @@ def _check_repo(tmp: Path, script: str, config: str | None = None) -> tuple[Path
         ).stdout.strip()  # fmt: skip
 
     git("init", "-q")
+    (tmp / "specs").mkdir()  # a check proves only ids of the repo's own specs
+    (tmp / "specs" / "app.md").write_text("req-1 and req-2 of the app\n")
     (tmp / "scripts").mkdir()
     (tmp / "scripts" / "ci-local").write_text(script)
     (tmp / "scripts" / "ci-local").chmod(0o755)
@@ -785,7 +787,7 @@ def test_release_pr_refuses_without_receipts_before_pushing() -> None:
     leg = FakeChange(recs=[], holdout="d1")
     out = publish.release_pr_run(release_doc(), kit(leg, sh))["output"]
     assert out["status"] == "refused" and any(m.startswith("gate") for m in out["missing"])
-    assert sh.calls == []
+    assert not any(c[:2] == ["git", "push"] for c in sh.calls)  # only the scope check read git
 
 
 def full_release_ledger() -> list[dict[str, Any]]:
@@ -1358,7 +1360,7 @@ def test_triage_leaves_what_a_round_did_not_fix_as_open_items() -> None:
                  rounds=1)  # fmt: skip
     assert got["outcome"] == "done"
     assert got["items"] == [
-        {"reason": "security: major a.ts:3 bad", "finding": major},
+        {"reason": "security: major a.ts:3 bad", "finding": major, "review": "security"},
         {"reason": "standards: first line"},
     ]
     spent = triage(standards="findings", standardsLog="x", rounds=0, fixed="exhausted")

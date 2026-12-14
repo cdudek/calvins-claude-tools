@@ -11,5 +11,6 @@ steps:
       issue: plan.issueText
       slug: plan.slug
       base: plan.base   # set by code from the branch `factory plan` runs on, never by the agent
+      tier: plan.tier   # intake's tier, set by code into the plan's block
       commands: ["git diff *", "git log *", "git show *", "git rev-parse *", "git grep *", "git ls-files *"]
     next: { ready: done, questions: park, refused: blocked, invalid: blocked }

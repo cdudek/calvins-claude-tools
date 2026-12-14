@@ -6,6 +6,7 @@ A review reports findings in one fixed shape; code decides the outcome. An outpu
 
 from __future__ import annotations
 
+import json
 import re
 import shlex
 from typing import Any
@@ -76,6 +77,40 @@ def _compact(s: Any) -> str:
     return re.sub(r"\s+", "", str(s or ""))
 
 
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+def _output(out: str) -> str:
+    """A run's output as a person saw it: a JSON string (a browser tool's result) decoded once,
+    terminal colour codes removed, whitespace ignored."""
+    text = out.strip()
+    if text.startswith('"'):
+        try:
+            text = json.loads(text)
+        except ValueError:
+            pass
+    return _compact(_ANSI.sub("", text if isinstance(text, str) else out))
+
+
+def _is_run_of(command: str, ran: str) -> bool:
+    """The whole command, never a prefix of a longer one (`curl /o/1` is not `curl /o/10`): the
+    whole invocation. A step of a `a && b` chain is not accepted: the output is the chain's, not
+    the step's (output is not captured per command)."""
+    wrapped = re.fullmatch(r"\s*\S*sh\s+-l?c\s+(['\"])(.*)\1\s*", ran, re.S)  # codex's shell
+    ran = wrapped.group(2) if wrapped else ran
+    return " ".join(ran.split()) == command
+
+
+def ran_and_saw(command: Any, observed: Any, runs: list[tuple[str, str]]) -> bool:
+    """Is `command` one of the transcript's own runs, and does that run's output contain all of
+    `observed`? Whitespace is ignored. Used by a reviewer's repro and a builder's proof."""
+    cmd = " ".join(str(command or "").split())
+    seen = _compact(_ANSI.sub("", str(observed or "")))
+    return bool(cmd and seen) and any(
+        _is_run_of(cmd, ran) and seen in _output(out) for ran, out in runs
+    )
+
+
 def prove(f: dict[str, Any], runs: list[tuple[str, str]] | None) -> tuple[bool, str]:
     """Did the reviewer run `repro.command` itself, and did its result show `repro.observed`?
     `runs` is the (command, result) of every Bash call in the reviewer's own transcript for this
@@ -85,16 +120,15 @@ def prove(f: dict[str, Any], runs: list[tuple[str, str]] | None) -> tuple[bool, 
     if not isinstance(repro, dict):
         return False, "no repro"
     cmd = " ".join(str(repro.get("command") or "").split())
-    seen = _compact(repro.get("observed"))[:80]
+    seen = _compact(repro.get("observed"))
     if not cmd or not seen:
         return False, "repro has no command or observed"
     if only_reads(cmd):
         return False, "repro only read files"
     if runs is None:
         return False, "no transcript to check the repro against"
-    for ran, out in runs:
-        if cmd in " ".join(ran.split()) and seen in _compact(out):
-            return True, "reproduced"
+    if ran_and_saw(cmd, seen, runs):
+        return True, "reproduced"
     return False, "repro not found in the transcript"
 
 
@@ -105,8 +139,10 @@ def reproduced(f: dict[str, Any]) -> bool:
 
 def blocks(f: dict[str, Any]) -> bool:
     """A blocker or major blocks a security or standards review only when code found the
-    reviewer's own run of its reproduction in its transcript. Everything else is advice."""
-    return is_blocking(f) and reproduced(f)
+    reviewer's own run of its reproduction in its transcript, or found the repo rule it cites in
+    the repo's rule files and its `file:line` among the change's added lines (`ruled`, set by
+    code like `reproduced`). Everything else is advice."""
+    return is_blocking(f) and (reproduced(f) or f.get("ruled") is True)
 
 
 def why_advice(f: dict[str, Any]) -> str:

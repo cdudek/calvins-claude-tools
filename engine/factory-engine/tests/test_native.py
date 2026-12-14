@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from factory_engine.context import RunContext
-from factory_engine.loader import SHIPPED
+from factory_engine.loader import SHIPPED, load_merged
 from factory_engine.ports import Result, StepCall
 from factory_engine.record import RunRecord
 from factory_engine.stepkit import native
@@ -149,6 +149,32 @@ def test_builder_fix_charges_the_budget_then_reports_exhausted(tmp_path: Path) -
     assert tasks.calls[0][1][0] == "builder"  # a failing suite is charged here, as the builder kind
 
 
+def test_every_bug_round_is_charged_so_the_loop_parks_when_the_budget_is_spent(
+    tmp_path: Path,
+) -> None:
+    # verify records a `gap` attempt for a bug; the repair must charge its own kind every round
+    tasks = FakeTasks()
+
+    def attempt(kind: str, what: str, task: str | None) -> Out:
+        n = 1 + sum(1 for r in tasks.recs if r.get("kind") == kind)
+        tasks.recs.append({"t": "attempt", "kind": kind, "M": "M1"})
+        return Out(
+            n <= native.RETRY_LIMIT[kind], f"{kind} {n}", n=n, spent=n > native.RETRY_LIMIT[kind]
+        )
+
+    tasks.replies["attempt"] = attempt
+    agent = FakeAgent()
+    statuses = []
+    for _ in range(native.RETRY_LIMIT["builder"] + 1):
+        tasks.recs.append({"t": "attempt", "kind": "gap", "M": "M1"})  # what verify writes
+        res = native.builder_fix(
+            call("x", milestone=MS, kind="bug", log="req-1 fails"), env(agent, tasks, tmp_path)
+        )
+        assert res.output is not None
+        statuses.append(res.output["status"])
+    assert statuses[-1] == "exhausted" and "exhausted" not in statuses[:-1]
+
+
 def test_the_brief_marks_a_requirement_a_check_proves_as_needing_no_test(tmp_path: Path) -> None:
     marks = ["req-1 needs a test", "req-3 proved by the check `ci --cheap`: write no test for it"]
     tasks = FakeTasks()
@@ -198,6 +224,16 @@ def test_a_fix_that_changes_nothing_stops_instead_of_looping(tmp_path: Path) -> 
     )
     assert res.output is not None and res.output["status"] == "exhausted"
     assert "changed nothing" in res.log and "CHEAP FAIL: biome failed" in res.log
+
+
+def test_a_hidden_fix_that_changes_nothing_is_one_round_without_progress(tmp_path: Path) -> None:
+    tasks = FakeTasks({"finish": Out(True, "M1-gap1 no changes", "nochange")})
+    res = native.builder_fix(
+        call("x", milestone=MS, kind="hidden", log="- hidden acceptance check failed: req-1"),
+        env(FakeAgent(), tasks, tmp_path),
+    )  # the flow re-runs the failed tests; hidden-tests parks after two rounds with no progress
+    assert res.output is not None and res.output["status"] == "done"
+    assert "changed nothing" in res.log
 
 
 def test_a_release_fix_round_owns_every_task_of_every_milestone(tmp_path: Path) -> None:
@@ -982,3 +1018,76 @@ def test_a_second_refused_fix_pass_fails_with_no_third_call(tmp_path: Path) -> N
     )
     assert len(agent.calls) == 2 and tasks.cmds().count("finish") == 2
     assert res.output is not None and res.output["status"] == "failed"
+
+
+# ---- the hidden-test writer: a bad answer never blocks the run ----
+
+STORY = {"text": "Scenario 1: list.\n1. GET /things.\n2. The response is 200.\n3. It holds a list."}
+TEST = {
+    "requirement": "listing things answers 200",
+    "surface": "http",
+    "covers": ["ac-1"],
+    "code": "raise SystemExit(0)",
+}
+
+
+class Writer(FakeAgent):
+    def __init__(self, *answers: dict[str, Any] | None) -> None:
+        super().__init__()
+        self.answers = list(answers)
+
+    def run(self, call: StepCall) -> Result:
+        self.calls.append(call)
+        return Result(output=self.answers.pop(0))
+
+
+def write_hidden(agent: Writer, tmp: Path, monkeypatch: pytest.MonkeyPatch) -> Result:
+    monkeypatch.setenv("HOME", str(tmp / "home"))
+    plan = {"change": {"slug": "x"}}
+    return native.holdout_write(
+        call("p", issue="an issue", change=plan["change"]), env(agent, FakeTasks(), tmp)
+    )
+
+
+def test_a_writer_that_returns_numbered_prose_scenarios_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = Writer({"scenarios": [STORY, STORY], "tests": [TEST, TEST]})
+    res = write_hidden(agent, tmp_path, monkeypatch)
+    assert (res.outcome, res.output) == ("written", {"written": 2})  # the count of runnable tests
+    assert agent.calls[0].schema == native.WRITER_SCHEMA  # the writer is told its own shape
+
+
+def test_a_writer_whose_tests_have_no_code_is_asked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    empty = {"scenarios": [STORY], "tests": [{**TEST, "code": " "}]}
+    agent = Writer(empty, {"scenarios": [STORY], "tests": [TEST]})
+    res = write_hidden(agent, tmp_path, monkeypatch)
+    assert res.outcome == "written" and "no test has code" in (agent.calls[1].correction or "")
+
+
+def test_an_invalid_writer_answer_is_asked_again_with_the_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = Writer({"scenarios": "none", "tests": []}, {"scenarios": [STORY], "tests": [TEST]})
+    res = write_hidden(agent, tmp_path, monkeypatch)
+    assert res.outcome == "written"
+    assert "is not of type 'array'" in (agent.calls[1].correction or "")
+
+
+def test_a_writer_invalid_twice_lets_the_run_go_on_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = Writer({"scenarios": [], "tests": []}, {"checks": ["x"]})
+    res = write_hidden(agent, tmp_path, monkeypatch)
+    assert res.outcome == "refused" and len(agent.calls) == 2
+    assert res.output is not None and res.output["failure"].startswith(
+        "hidden checks: writer failed ("
+    )
+
+
+def test_a_refused_writer_routes_to_the_release_not_to_blocked() -> None:
+    flow = load_merged(SHIPPED / "flows" / "change.yaml")[0]
+    holdouts = next(s for s in flow.steps if s.id == "holdouts")
+    assert holdouts.next["refused"] == "release"

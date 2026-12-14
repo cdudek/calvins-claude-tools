@@ -1,0 +1,96 @@
+"""Bad builder proof goes back to the still-open session before the pass is accepted."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+from factory_engine.context import RunContext
+from factory_engine.ports import Result, StepCall
+from factory_engine.stepkit import native
+from factory_engine.stepkit.fake import FakeTasks
+from tests.test_native import FakeAgent, env
+from tests.test_ui_proof_helpers import log_of
+
+CHANGE = "## Requirements\n- req-1 [api]: x\n- req-2: y\n## Files\n- `a.py`\n## Check\n`true`\n"
+CALL = StepCall("build", "run", "x", 1, 1, {})
+BRIEF = {"task": {"id": "T1"}, "refused": "old"}
+
+
+def row(req: str, observed: str, command: str = "curl /x") -> dict[str, str]:
+    return {"req": req, "command": command, "observed": observed, "result": "PASS"}
+
+
+class Redoer(FakeAgent):
+    """Answers a resumed visit: writes the transcript of its own log, returns `answer`."""
+
+    def __init__(self, ctx: RunContext, runs: list[tuple[str, str]], answer: dict[str, Any]):
+        super().__init__()
+        self.ctx, self.runs, self.answer = ctx, runs, answer
+
+    def run(self, call: StepCall) -> Result:
+        super().run(call)
+        log = self.ctx.log_path(call)
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(log_of(self.runs))
+        return Result(output=self.answer, session="s2")
+
+
+def world(tmp: Path, agent_for: Any) -> tuple[native.NativeEnv, Path, Result]:
+    wt = tmp / "wt"
+    (wt / "changes" / "x").mkdir(parents=True)
+    (wt / "changes" / "x" / "change.md").write_text(CHANGE)
+    ctx = RunContext(repo=tmp, run_id="x", worktree=tmp)
+    first = ctx.log_path(replace(CALL, inputs={"task": {"id": "T1"}}))
+    first.parent.mkdir(parents=True)
+    first.write_text(log_of([("curl /x", '{"ok":1}')]))  # the first visit's own transcript
+    agent = agent_for(ctx)
+    e = replace(env(agent, FakeTasks(), tmp), ctx=ctx)
+    said = Result(
+        output={"evidence": [row("req-1", '{"ok":...}'), row("req-2", "fine", "whatever")]},
+        session="s1", log_name=first.name.removesuffix("-run.log"),
+    )  # fmt: skip
+    return e, wt, said
+
+
+def test_a_row_that_does_not_fit_goes_back_once_and_the_redone_row_replaces_it(
+    tmp_path: Path,
+) -> None:
+    good = [row("req-1", '{"ok":1}')]
+    e, wt, said = world(
+        tmp_path, lambda ctx: Redoer(ctx, [("curl /x", '{"ok":1}')], {"evidence": good})
+    )
+    out = native.checked_visit(CALL, e, {"id": "M1"}, wt, "build-tasks/prompt.md", BRIEF, said)
+    [asked] = e.agent.calls  # type: ignore[attr-defined]
+    assert asked.session == "s1" and "req-1" in (asked.feedback or "")
+    assert "contiguous" in (asked.feedback or "") and "refused: old" not in (asked.feedback or "")
+    assert out.output is not None
+    by_req = {r["req"]: r for r in out.output["evidence"]}
+    assert by_req["req-1"]["observed"] == '{"ok":1}' and by_req["req-1"]["log"].endswith("-a2")
+    assert by_req["req-2"]["log"] == said.log_name  # the fine row is kept, not restated
+
+
+def test_proof_that_fits_is_never_sent_back(tmp_path: Path) -> None:
+    e, wt, said = world(tmp_path, lambda ctx: Redoer(ctx, [], {}))
+    said.output["evidence"][0]["observed"] = '{"ok":1}'  # type: ignore[index]
+    out = native.checked_visit(CALL, e, {"id": "M1"}, wt, "build-tasks/prompt.md", BRIEF, said)
+    assert e.agent.calls == [] and out.output is not None  # type: ignore[attr-defined]
+
+
+def test_without_a_transcript_of_the_visit_nothing_is_judged(tmp_path: Path) -> None:
+    e, wt, said = world(tmp_path, lambda ctx: Redoer(ctx, [], {}))
+    out = native.checked_visit(
+        CALL, e, {"id": "M1"}, wt, "build-tasks/prompt.md", BRIEF, replace(said, log_name="nope")
+    )
+    assert e.agent.calls == [] and out.output is not None  # type: ignore[attr-defined]
+
+
+def test_both_builder_prompts_say_how_to_record_evidence_and_run_each_check_once() -> None:
+    from factory_engine.loader import SHIPPED
+
+    for name in ("build-tasks", "builder-fix"):
+        text = (SHIPPED / "steps" / name / "prompt.md").read_text()
+        for rule in ("never chained", "contiguous excerpt", "never restate an earlier pass",
+                     "INCONCLUSIVE", "Never run the same check twice"):  # fmt: skip
+            assert rule in text, (name, rule)

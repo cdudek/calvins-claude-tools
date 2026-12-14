@@ -132,3 +132,39 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     paths = for_run(inputs(doc), kit, notes)
     log = "\n".join([f"{len(paths)} standards files", *notes])
     return {"output": {"inputs": {"standards": paths}}, "log": log}
+
+
+def added_lines(kit: Kit, approved: str) -> dict[str, set[int]]:
+    """The lines the change adds, by path: `git diff -U0` from the approved commit to HEAD."""
+    code, out = kit.shell.run(["git", "diff", "-U0", "--no-renames", f"{approved}...HEAD"], kit.cwd)
+    added: dict[str, set[int]] = {}
+    path = ""
+    for ln in out.splitlines() if code == 0 else []:
+        if ln.startswith("+++ "):
+            path = ln[6:] if ln.startswith("+++ b/") else ""
+        elif path and (m := re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", ln)):
+            start, n = int(m[1]), int(m[2] if m[2] is not None else 1)
+            added.setdefault(path, set()).update(range(start, start + n))
+    return added
+
+
+def cites_rule(f: dict[str, Any], root: Path, added: dict[str, set[int]]) -> bool:
+    """Does the finding's `rule` ({id, file, line}) name an id that stands in a rule document of
+    the finding's own file (the agent files up to the root, the docs they link, the ADRs), and
+    does its `file:line` sit among the change's added lines? Code decides, never the reviewer."""
+    rule = f.get("rule")
+    if not isinstance(rule, dict) or f.get("line") not in added.get(str(f.get("file")), ()):
+        return False
+    rid, rfile, rline = (
+        str(rule.get("id") or "").strip(),
+        str(rule.get("file") or ""),
+        rule.get("line"),
+    )
+    if not rid or rfile not in manifest(root, [str(f["file"])]):
+        return False
+    lines = (root / rfile).read_text(errors="replace").splitlines()
+    if not isinstance(rline, int) or not 0 < rline <= len(lines):
+        return False  # a line that does not exist cites nothing
+    # the whole id or wording on the cited line, never the start of a longer id (RULE-1, RULE-10)
+    stated = r"(?<![\w-])" + r"\s+".join(map(re.escape, rid.split())) + r"(?![\w-])"
+    return re.search(stated, lines[rline - 1], re.I) is not None

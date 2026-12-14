@@ -8,12 +8,13 @@ appends the `verify` records itself, so `integrate` and the receipts read the sa
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 from factory_engine import ci_paths
-from factory_engine.stepkit import app, checks, receipts, report
+from factory_engine import light as light_path
+from factory_engine.stepkit import app, checks, proof, receipts, report
 from factory_engine.stepkit.findings import format_finding, is_blocking
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of
 
@@ -76,11 +77,13 @@ def checks_prove(kit: Kit, base: str, candidate: str) -> frozenset[str]:
     changed = (
         [ln.strip() for ln in names.splitlines() if ln.strip()] if base and code == 0 else None
     )
+    own = checks.spec_ids(kit.cwd)  # only the repo's own spec ids
     return frozenset(
         str(r)
         for c in checks.configured(kit.cwd)
         if not c.get("when") or changed is None or checks._touches(changed, str(c["when"]))
         for r in c.get("proves") or []
+        if str(r) in own
     )
 
 
@@ -123,14 +126,26 @@ def carry_over(
 
 
 def carried_report(exp: dict[str, Any]) -> dict[str, Any]:
-    """The complete report for a candidate whose every requirement and scenario is carried: an
-    agent report in all but its author, so `evaluate` treats it like one."""
+    """The complete report for a candidate that no agent checks: every carried requirement is a
+    PASS row, one nobody could carry an UNVERIFIED row (the receipts refuse it and the run parks).
+    An agent report in all but its author, so `evaluate` treats it like one."""
     rows = {c["id"]: c for c in exp["carried"]}
     return {
         "testedRevision": exp["candidate"], "holdoutDigest": exp.get("holdoutDigest"),
-        "requirements": [carried_row(rows[r["id"]], r, exp["candidate"])
+        "requirements": [carried_row(rows[r["id"]], r, exp["candidate"]) if r["id"] in rows
+                         else open_row(r, exp["candidate"], (exp.get("why") or {}).get(r["id"], ""))
                          for r in exp["requirements"]],
         "scenarios": exp["carriedScenarios"], "findings": [],
+    }  # fmt: skip
+
+
+def open_row(req: dict[str, Any], cand: str, why: str = "") -> dict[str, Any]:
+    return {
+        "id": req["id"], "result": "UNVERIFIED", "inputHash": req["inputHash"], "candidate": cand,
+        "expected": "proof on the candidate",
+        "observed": why
+        or "no builder PASS that fits its kind, and no hidden test passed to carry it",
+        "command": "-",
     }  # fmt: skip
 
 
@@ -157,7 +172,9 @@ def with_carried(rows: list[dict[str, Any]], exp: dict[str, Any]) -> list[dict[s
 
 def builder_evidence(doc: dict[str, Any], kit: Kit) -> list[dict[str, Any]]:
     """The latest `evidence` record per requirement for the milestones this verify covers: what
-    the builders showed live, for the verifier to re-run instead of rediscovering."""
+    the builders showed live, for the verifier to re-run instead of rediscovering. An earlier PASS
+    stays over a later INCONCLUSIVE (the proof check and `fresh` still judge it against its own
+    visit and the candidate's code); a later FAIL or PASS replaces it."""
     ins, m = inputs(doc), milestone_of(doc)
     scope = {x["id"] for x in ins.get("milestones") or [m]} if ins.get("scope") == "final" else {
         m.get("id")
@@ -165,9 +182,49 @@ def builder_evidence(doc: dict[str, Any], kit: Kit) -> list[dict[str, Any]]:
     latest: dict[str, dict[str, Any]] = {}
     for r in kit.change.records():
         if r.get("t") == "evidence" and r.get("M") in scope and r.get("req"):
+            old = latest.get(str(r["req"]))
+            if old and old.get("result") == "PASS" and r.get("result") == "INCONCLUSIVE":
+                continue  # a later visit that could not drive it does not erase an earlier PASS
             latest[str(r["req"])] = r
-    keys = ("req", "command", "observed", "result", "sha", "M", "T")
+    keys = ("req", "command", "observed", "result", "sha", "M", "T", "log")
     return [{k: r.get(k) for k in keys} for r in latest.values()]
+
+
+def proof_check(
+    ins: dict[str, Any], evidence: list[dict[str, Any]], kit: Kit
+) -> proof.Check | None:
+    """The code proof check of the light path: change.md's kinds against the builder's transcript.
+    None when the change has no change.md (an old plan): every requirement is `other`. A verdict
+    is filed in the ledger as a `proof` record, for the PR gallery."""
+    slug = str((ins.get("change") or {}).get("slug") or "")
+    file = kit.cwd / "changes" / slug / "change.md"
+    if not slug or not file.is_file():
+        return None
+    notes = light_path.parse(file.read_text())
+    visits = proof.builder_visits(kit.cwd, slug)
+    runs = None if visits is None else [r for v in visits.values() for r in v]
+    seen = proof.check(notes, evidence, runs, kit.cwd, proof.drivers(kit.cwd), visits)
+    if seen.boards or seen.shots or any(k != "other" for k in notes.kinds.values()):
+        kit.change.add({"t": "proof", "kinds": notes.kinds, "boards": seen.boards,
+                        "shots": seen.shots, "gaps": seen.gaps()})  # fmt: skip
+    return seen
+
+
+def proof_why(seen: proof.Check | None, ids: list[str]) -> dict[str, str]:
+    """For each requirement nobody could carry: `req-n (kind): why its proof did not fit`, the proof
+    check's own reason, or that no proof stands on the candidate's code. A builder reads it."""
+    gaps = seen.gaps() if seen else {}
+    return {
+        r: f"{r} ({seen.kinds.get(r, 'other') if seen else 'other'}): "
+        + (gaps.get(r) or "no builder proof of the candidate's code, and no hidden test covers it")
+        for r in ids
+    }
+
+
+def proof_inputs(seen: proof.Check) -> dict[str, Any]:
+    """What the final check is told: the requirements whose proof did not fit, and each board
+    with the app screenshot of its state, to compare by vision."""
+    return {"gaps": seen.gaps(), "boards": seen.boards}
 
 
 def light(ins: dict[str, Any]) -> bool:
@@ -190,23 +247,40 @@ def light_carry(
     evidence: list[dict[str, Any]],
     previous: Any = None,
     fresh: Callable[[str], bool] = lambda sha: True,
+    fit: Callable[[str], bool] = lambda req: True,
+    hidden: Any = None,
+    boards: frozenset[str] = frozenset(),
+    acs: Mapping[str, list[str]] | None = None,
 ) -> dict[str, Any]:
-    """The light path's scope: the holdout scenarios, and the requirements whose builder evidence
-    is not PASS. A requirement the builder proved live (latest evidence PASS) is carried into the
-    report as PASS with the builder's command and observed output, label `builder`, unless the
-    last final report had it FAIL or UNVERIFIED: a fix round's builder does not clear a verifier's
-    FAIL, the final check looks again, and evidence only counts when its `sha` holds the same code
-    as the candidate (`fresh`): a base merge since then makes it a recheck. `carry` is
-    what `carry_over` found (a previous final report); `scenariosOwed` says that no previous
-    report carries the holdout scenarios, so the agent still owes them."""
+    """The light path's scope. The hidden tests' rows (code ran them, `hidden`) are the scenarios.
+    A requirement the builder proved live (latest evidence PASS) is carried into the report as
+    PASS with the builder's command and observed output, label `builder`, unless the last final
+    report had it FAIL (a fix round's builder does not clear a verifier's FAIL; fresh proof does
+    clear an UNVERIFIED, which is what asked for it) and
+    evidence only counts when its `sha` holds the same code as the candidate (`fresh`): a base
+    merge since then makes it a recheck. It must also fit the requirement's kind (`fit`,
+    `proof.check`). When every hidden test passed, a requirement the builder did not prove is
+    carried by them (label `hidden-tests`) only when every acceptance id it names (`acs`, from
+    its `ac` tag in change.md) is covered by a hidden test that passed (`covers`), never one
+    that names none, and never one whose builder evidence is FAIL or one a design board is
+    compared for (`boards`, the agent's). Requirements that share an acceptance id need their own
+    builder evidence: hidden tests credit none of them. `carry` is what `carry_over` found (a
+    previous final report). What stays in `recheck` is the agent's when boards are compared, and
+    an UNVERIFIED row otherwise."""
     have = {c["id"] for c in carry.get("carried", [])}
     failed = {r.get("id") for r in report.normalized((previous or {}).get("requirements"))
-              if r.get("result") != "PASS"}  # fmt: skip
+              if r.get("result") == "FAIL"}  # fmt: skip
     live = {
         e["req"]: e
         for e in evidence
-        if e.get("result") == "PASS" and e["req"] not in failed and fresh(str(e.get("sha")))
+        if e.get("result") == "PASS"
+        and e["req"] not in failed
+        and fresh(str(e.get("sha")))
+        and fit(e["req"])
     }
+    tests = [t for t in (hidden or {}).get("tests") or [] if isinstance(t, dict)]
+    passed = {a for t in tests if t.get("result") == "PASS" for a in t.get("covers") or []}
+    refuted = {e["req"] for e in evidence if e.get("result") == "FAIL"}
     carried = [
         *carry.get("carried", []),
         *(
@@ -216,13 +290,37 @@ def light_carry(
             if r["id"] not in have and (e := live.get(r["id"]))
         ),
     ]  # fmt: skip
+    have |= {c["id"] for c in carried}
+    asked = [a for r in exp["requirements"] for a in (acs or {}).get(r["id"]) or []]
+    shared = {
+        a for a in asked if asked.count(a) > 1
+    }  # one test cannot stand for several behaviours
+    carried += [
+        {"id": r["id"], "revision": exp["candidate"], "label": "hidden-tests",
+         "observed": f"hidden test(s) PASS, covering {', '.join(want)}",
+         "command": "hidden tests, run by code"}
+        for r in exp["requirements"]
+        if (want := (acs or {}).get(r["id"]))
+        and set(want) <= passed
+        and not set(want) & shared
+        and r["id"] not in have | failed | refuted | boards
+    ]  # fmt: skip
     done = {c["id"] for c in carried}
-    holdouts = exp.get("holdoutDigest") not in (None, report.NO_DIGEST)
     return {
-        "carriedScenarios": [], "recheckScenarios": [], **carry, "carried": carried,
+        **carry, "carried": carried,
+        "carriedScenarios": [
+            {"id": t["id"], "result": t["result"]} for t in tests if t["result"] != "ERROR"
+        ],
+        "recheckScenarios": [],
         "recheck": [r["id"] for r in exp["requirements"] if r["id"] not in done],
-        "scenariosOwed": holdouts and not carry, "light": True,
+        "light": True,
     }  # fmt: skip
+
+
+def change_acs(root: Path, change: Any) -> dict[str, list[str]]:
+    """The acceptance ids each requirement names (`ac:` in the builder's change.md at `root`)."""
+    file = root / "changes" / str((change or {}).get("slug") or "-") / "change.md"
+    return light_path.parse(file.read_text()).acs if file.is_file() else {}
 
 
 def foreign_checkout(kit: Kit, slug: str) -> str:
@@ -264,27 +362,36 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     why = clean_checkout(kit, slug)
     log = f"request built; clean skipped: {why}" if why else "request built"
     exp = expected_for(doc, kit)
+    seen = None
     if inputs(doc).get("scope") == "final":
         proves = checks_prove(
-            kit, str((inputs(doc).get("change") or {}).get("approved") or ""), exp["candidate"]
+            kit,
+            str((inputs(doc).get("change") or {}).get("approved") or ""),
+            exp["candidate"],
         )
         carry = carry_over(inputs(doc).get("previous"), exp, proves)
         if light(inputs(doc)):
             code = kit.change.code_sha(exp["candidate"], kit.cwd)
+            evidence = builder_evidence(doc, kit)
+            seen = proof_check(inputs(doc), evidence, kit)
             carry = light_carry(
                 carry,
                 exp,
-                builder_evidence(doc, kit),
+                evidence,
                 inputs(doc).get("previous"),
                 lambda sha: code is not None and kit.change.code_sha(sha, kit.cwd) == code,
+                lambda req: seen is None or seen.fits.get(req, proof.Fit(True)).ok,
+                inputs(doc).get("hidden"),
+                frozenset(str(b.get("req")) for b in (seen.boards if seen else [])),
+                change_acs(kit.cwd, inputs(doc).get("change")),
             )
+            carry["why"] = proof_why(seen, carry["recheck"])
         exp.update(carry)
-    if (
-        exp.get("carried")
-        and not exp["recheck"]
-        and not exp["recheckScenarios"]
-        and not exp.get("scenariosOwed")
-    ):
+    if light(inputs(doc)) and not (seen and seen.boards):
+        n = len(exp["carried"])  # the light path: code ran the hidden tests, no agent final check
+        why = f"final check by code: {n} requirement(s) carried from the builders and hidden tests"
+        return {"skip": True, "output": carried_report(exp), "log": f"{log}; {why}"}
+    if exp.get("carried") and not exp["recheck"] and not exp["recheckScenarios"]:
         n = len(exp["carried"])  # nothing failed before: the checks in evaluate are the proof
         why = f"carried {n} requirement(s) from the builders or the last final verify, no agent"
         return {"skip": True, "output": carried_report(exp), "log": f"{log}; {why}"}
@@ -299,6 +406,7 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                 # what code runs after the visit, and the changed code it does not reach
                 "checks": [str(c["command"]) for c in checks.configured(kit.cwd)],
                 "uncovered": uncovered_paths(kit, base, exp["candidate"]),
+                **({"proof": proof_inputs(seen)} if seen and (seen.gaps() or seen.boards) else {}),
                 **running,
             }
         },
@@ -335,7 +443,7 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         kit.change.add(
             {"t": "evidence", "kind": "checks", "M": m["id"], "result": gate.status.upper(),
              "codeSha": kit.change.code_sha(exp["candidate"], kit.cwd),
-             "command": "; ".join(gate.commands) or "-"}
+             "command": "; ".join(gate.commands) or "-", "setup": str(ins.get("setup") or "")}
         )  # fmt: skip
     if gate.blocks and ins.get("scope") == "final":  # the release is never built on no checks
         return {"outcome": "unproven", "log": UNCHECKED + "\n" + seen}
@@ -357,7 +465,17 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         rows = proven(rep.get("requirements"), exp, gate, exp["candidate"])
         rep = {**rep, "requirements": rows}
         clash = contradictions(rows, gate, exp["candidate"])
-    owed = kit.change.holdout_ids() if ins.get("scope") == "final" else []
+    if isinstance(rep, dict) and light(ins) and exp.get("carriedScenarios"):
+        have = {s.get("id") for s in rep.get("scenarios") or [] if isinstance(s, dict)}
+        rep = {
+            **rep,
+            "scenarios": [
+                *(rep.get("scenarios") or []),
+                *(s for s in exp["carriedScenarios"] if s.get("id") not in have),
+            ],
+        }  # the code-run tests
+    # the light path's hidden tests ran in code (`hidden-tests`): no agent owes a scenario
+    owed = kit.change.holdout_ids() if ins.get("scope") == "final" and not light(ins) else []
     chk = report.check(rep, exp, owed)
     if not chk.ok or rep is None:
         return {"outcome": "unverified", "retry": True, "log": "; ".join(chk.problems)}
@@ -368,6 +486,10 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
              for f in chk.findings if is_blocking(f)]  # fmt: skip
     log = record_verify(kit, m["id"], exp, chk, str(code), report.verdict_of(rep, exp, owed))
     if outcome == "unverified" and (why := unproven(chk.rows, exp, ins.get("scope"))):
+        if light(ins) and ins.get("lightPlan"):  # a light plan's builder never supplied proof here
+            reasons = proof_reasons(kit, chk.rows, exp)  # the engine's, never the verifier's text
+            return {"outcome": "proof", "log": "\n".join(reasons.values()), "items": items,
+                    "output": {**rep, "proofReasons": reasons}}  # fmt: skip
         return {"outcome": "unproven", "log": why + "\n" + log, "items": items}
     return {"outcome": outcome, "log": "\n".join(x for x in (seen, clash, log) if x),
             "items": items}  # fmt: skip
@@ -429,6 +551,22 @@ def unproven(rows: dict[str, dict[str, Any]], exp: dict[str, Any], scope: Any) -
     seen = str(rows[ids[0]].get("observed") or "").strip().splitlines() or ["-"]
     label = "final verify" if scope == "final" else "verify"
     return f"{label}: {', '.join(ids)} UNVERIFIED at {exp['candidate'][:12]}: {seen[0][:160]}"
+
+
+def proof_reasons(kit: Kit, rows: dict[str, dict[str, Any]], exp: dict[str, Any]) -> dict[str, str]:
+    """For each requirement with no PASS: `req-n (kind): why`, from the proof check's own verdict
+    (the `proof` ledger record `prepare` filed, see `proof_why`). The verifier's free text can
+    quote a hidden scenario, so it is never part of it; a builder reads these."""
+    rec: dict[str, Any] = next(
+        (r for r in reversed(kit.change.records()) if r.get("t") == "proof"), {}
+    )
+    kinds, gaps = rec.get("kinds") or {}, rec.get("gaps") or {}
+    none = "no builder proof of the candidate's code, and no hidden test covers it"
+    return {
+        r["id"]: f"{r['id']} ({kinds.get(r['id'], 'other')}): {gaps.get(r['id']) or none}"
+        for r in exp["requirements"]
+        if rows[r["id"]].get("result") != "PASS"
+    }
 
 
 def proven(rows: Any, exp: dict[str, Any], gate: checks.Outcome, cand: str) -> list[dict[str, Any]]:

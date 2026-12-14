@@ -46,6 +46,7 @@ class World:
         base = {
             "src/a.ts": "a\n", "src/b.ts": "b\n", "src/a.test.ts": "it('a', () => {})\n",
             "src/alpha.ts": "x\n", "src/alpha.test.ts": "it('alpha', () => {})\n",
+            "specs/app.md": "req-1 is a requirement of the app\n",
         }  # fmt: skip
         for name, text in base.items():
             (self.main / name).parent.mkdir(parents=True, exist_ok=True)

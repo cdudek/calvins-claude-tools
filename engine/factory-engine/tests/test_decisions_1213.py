@@ -195,7 +195,9 @@ def test_a_diff_inside_the_plan_a_high_plan_and_a_big_light_diff_release(tmp_pat
     assert risk_step.scope_problem(sensitive, {**ins, "plannedTier": "high"}) == ""
     big = "".join(f"60\t60\tsrc/f{i}.ts\n" for i in range(8))  # size reaches normal, never exceeds
     assert risk_step.scope_problem(kit_for(tmp_path, big), {**ins, "plannedTier": "low"}) == ""
-    assert risk_step.scope_problem(sensitive, ins) == ""  # no plan tier: nothing to compare
+    # no recorded tier never releases a high diff (the release computes it from the diff)
+    assert "No tier was recorded" in risk_step.scope_problem(sensitive, ins)
+    assert risk_step.scope_problem(kit_for(tmp_path, "3\t1\tsrc/ui/a.tsx\n"), ins) == ""
 
 
 def test_the_scope_is_checked_once_on_the_final_candidate_by_the_release_pr_step() -> None:
@@ -325,6 +327,25 @@ def test_auto_merge_is_armed_for_ship_and_show_never_for_ask(tier: str, arms: bo
     assert out["output"]["status"] == "handoff" and armed(sh) is arms
 
 
+def test_a_reproduced_blocking_finding_left_open_is_never_auto_merged_and_reaches_the_pr() -> None:
+    finding = {
+        "severity": "major",
+        "file": "a.py",
+        "line": 3,
+        "message": "leaks",
+        "reproduced": True,
+    }
+    ci = {"tier": "ship", "docsOnly": False, "jobs": ["static"], **BOUND}
+    sh = Gh(checks=[{"name": "ci", "bucket": "pass"}])
+    out, _ = ship_it(sh, ci=ci, triageItems=[{"reason": "security: major a.py:3 leaks",
+                                              "finding": finding}])  # fmt: skip
+    assert out["output"]["status"] == "handoff" and not armed(sh)
+    assert any("security: major a.py:3 leaks" in a for c in sh.calls for a in c)  # the PR body
+    plain = Gh(checks=[{"name": "ci", "bucket": "pass"}])  # an item with no finding stays armed
+    ship_it(plain, ci=ci, triageItems=[{"reason": "architecture: stale"}])
+    assert armed(plain)
+
+
 def test_no_rules_file_arms_nothing_and_an_armed_pr_is_not_armed_twice() -> None:
     sh = Gh(checks=[])
     ship_it(sh)
@@ -351,7 +372,7 @@ def test_the_proof_has_one_line_per_requirement_and_never_a_hidden_checks_conten
     assert lines == [
         "- **req-1:** builder `npm test` PASS; final check PASS (builder) saw `3 passed`",
         "- **req-2:** builder none; final check none",
-        "- **hidden check scenario-1:** FAIL",
+        "- **hidden test scenario-1:** FAIL",
         "- **Repo checks:** PASS (make check)",
     ]
     assert "never shown" not in "\n".join(lines)

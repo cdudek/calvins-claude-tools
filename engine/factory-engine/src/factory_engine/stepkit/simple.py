@@ -9,11 +9,14 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import integrate
+from factory_engine.stepkit import report
 from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.findings import blocks, findings_of, format_finding
 from factory_engine.stepkit.kit import Kit, Shell, inputs, milestone_of, result
 from factory_engine.stepkit.readiness import (
     check_readiness,
+    effective_setup,
+    missing_config,
     plan_block,
     plan_problem,
     run_preflight,
@@ -39,15 +42,21 @@ def preflight_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         return result(
             output={"status": "failed", "code": 1, "note": why}, log=f"PREFLIGHT FAIL {why}"
         )
+    setup, start, health = (
+        str(ins.get(k) or block.get(k) or "") for k in ("setup", "start", "health")
+    )
+    milestones = list(ins.get("milestones") or [])
+    if missing := missing_config(kit.cwd, setup, start, health, milestones):
+        text = "\n".join(f"preflight: {m}" for m in missing)
+        return result(output={"status": "failed", "code": 1, "note": text}, log=text)
     pre = run_preflight(list(block.get("preflight") or []), kit.cwd)
     if pre.failures:
         text = "\n".join(pre.failures)
         return result(output={"status": "failed", "code": 1, "note": text}, log=text)
     approved = str(change.get("approved") or "")
     ready = check_readiness(  # L7: the toolchain works in a fresh checkout of the approved commit
-        kit, approved, str(ins.get("setup") or ""), str(ins.get("start") or ""),
-        str(ins.get("health") or ""), list(ins.get("milestones") or []),
-    )  # fmt: skip
+        kit, approved, effective_setup(setup, kit.cwd), start, health, milestones
+    )
     text = "\n".join(ready.failures or ready.notes)
     status = "passed" if ready.ok else "failed"
     return result(
@@ -111,10 +120,11 @@ def verify_feedback(kit: Kit, milestone: dict[str, Any]) -> str:
     """What a builder may be told about a failed final verify: the public requirement ids, read from
     the ledger rows on this candidate. Never the verifier's log, which can quote a holdout (its
     scenario ids and what it observed)."""
-    code = kit.change.code_sha("HEAD", kit.cwd) if kit else None
+    port = kit.change if kit else None  # a triage with no change input has no ledger to read
+    code = port.code_sha("HEAD", kit.cwd) if port else None
     last = {
         r["req"]: r.get("result")
-        for r in (kit.change.records() if kit else [])
+        for r in (port.records() if port else [])
         if r.get("t") == "verify"
         and r.get("M") == milestone.get("id")
         and r.get("codeSha") == code
@@ -134,16 +144,82 @@ def verify_feedback(kit: Kit, milestone: dict[str, Any]) -> str:
     )
 
 
+def carried_items(ins: dict[str, Any]) -> list[dict[str, Any]]:
+    """The blocking findings the last pass left open whose review did not run this pass (a CI
+    repair re-enters the chain with it skipped): they stay open until that review runs again."""
+    prev = ins.get("previous") or {}
+    rows = [*(prev.get("items") or []), *(prev.get("carried") or [])]
+    old = {i.get("reason"): i for i in rows}  # a carried item sits in both lists
+    return [
+        i
+        for i in old.values()
+        if isinstance(i.get("finding"), dict) and ins.get(i.get("review")) == "skipped"
+    ]
+
+
+def proof_round(
+    ins: dict[str, Any], out: dict[str, Any], held: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """The light path's final check found requirements with no proof that fits: the builder gets
+    one round to run and show them (the reasons are the brief: the proof check's own, never the
+    verifier's text, which can quote a hidden scenario). The loop stops, as hidden-tests does,
+    after STALL_LIMIT consecutive rounds that proved no requirement the last one left open.
+    `held` are the blocking review findings still open: they ride along and are handed to the
+    owner with the unproven requirements."""
+    from factory_engine.stepkit.hidden import STALL_LIMIT  # hidden imports this module
+
+    prev = ins.get("previous") or {}
+    rows = report.normalized((ins.get("verifyOut") or {}).get("requirements"))
+    left = sorted(str(r["id"]) for r in rows if r.get("result") != "PASS")
+    reasons = (ins.get("verifyOut") or {}).get("proofReasons") or {}
+    lines = {i: str(reasons.get(i) or f"{i}: no proof the engine accepts") for i in left}
+    stalled = 0
+    if (
+        prev.get("status") == "proof"
+    ):  # a proof round ran since: progress is a requirement now proved
+        gained = set(prev.get("proofIds") or []) - set(left) if left else set()
+        stalled = 0 if gained else int(prev.get("stalled") or 0) + 1
+    kept = held if held is not None else list(out.get("carried") or [])
+    out = {**out, "proofIds": left, "stalled": stalled, "carried": kept}
+    if stalled >= STALL_LIMIT:  # the release goes on: the PR names them and is never auto-merged
+        unproven = [{"id": i, "reason": line} for i, line in lines.items()]
+        note = f"proof rounds stalled ({stalled} in a row); unproven: {', '.join(left)}"
+        return result(
+            output={**out, "status": "done", "unproven": unproven, "items": kept, "note": note}
+        )
+    return result(
+        output={
+            **out,
+            "status": "proof",
+            "log": "\n".join(lines.values()),
+            "note": f"one proof round for: {', '.join(left) or 'the unproven'}",
+        }
+    )
+
+
 def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """`recheck` names the reviews the next pass runs again: the ones that failed in this pass,
     and only when a fix round follows. Every other review keeps its verdict (the batch rule)."""
     ins = inputs(doc)
+    carried = carried_items(ins)
     failing = [n for n, bad in FAILING.items() if ins.get(n) in bad]
     requirement = ins.get("verify") in FAILING["verify"]
     rounds = max(int(ins.get("rounds") or 0), int(ins.get("architectureRounds") or 0))
-    out: dict[str, Any] = {"failing": failing, "recheck": {}}
-    if not failing:
+    out: dict[str, Any] = {"failing": failing, "recheck": {}, "carried": carried}
+    unverified = ins.get("verify") == "unverified"  # inconclusive is never a pass
+    if unverified and not failing and int(ins.get("verifyVisits") or 0) < 2:
+        why = _first_line(ins.get("verifyLog")) or "no reason given"
+        return result(output={**out, "status": "recheck", "note": f"final check unverified: {why}"})
+    if unverified:  # still unverified: the release goes on, named, and is never auto-merged
+        why = _first_line(ins.get("verifyLog")) or "no reason given"
+        out["unverified"] = [f"final check unverified after a re-check: {why}"]
+    if ins.get("verify") == "proof" and not failing:
+        return proof_round(ins, out)
+    if not failing and not unverified and not carried:
         return result(output={**out, "status": "clean", "note": "every review passed"})
+    if not failing:
+        left = [*carried, *([{"reason": out["unverified"][0]}] if unverified else [])]
+        return result(output={**out, "status": "done", "items": left, "note": left[-1]["reason"]})
     if rounds < (2 if requirement else 1) and ins.get("fixed") != "exhausted":
         arch = "architecture" in failing or ins.get("standards") == "architecture"
         # a standards `architecture` outcome means every blocking finding is in an architecture or
@@ -171,17 +247,21 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     for n in failing:
         found = [f for f in findings_of(ins.get(n + "Out")) or [] if blocks(f)]
         if n != "architecture" and found:
-            items += [{"reason": f"{n}: {format_finding(f)}", "finding": f} for f in found]
+            items += [{"reason": f"{n}: {format_finding(f)}", "finding": f, "review": n}
+                      for f in found]  # fmt: skip
         else:
             said = _first_line(ins.get(n + "Log")) or str(ins.get(n))
             items.append({"reason": said if n == "architecture" else f"{n}: {said}"})
+    items += [*carried, *({"reason": u} for u in out.get("unverified", []))]
+    if ins.get("verify") == "proof":  # the unproven requirement still gets its proof round
+        return proof_round(ins, out, [i for i in items if isinstance(i.get("finding"), dict)])
     note = f"{len(items)} item(s) left open after the fix round"
     return result(output={**out, "status": "done", "items": items, "note": note})
 
 
 def triage_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     out = doc.get("output") or {}
-    return {**status_eval(doc, ("clean", "fix", "done", "park"), "park"),
+    return {**status_eval(doc, ("clean", "fix", "done", "park", "recheck", "proof"), "park"),
             "items": list(out.get("items") or [])}  # fmt: skip
 
 
@@ -448,6 +528,14 @@ def fix_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if out.get("status") == "failed":
         out["status"] = "exhausted"
     return status_eval({"output": out}, ("done", "exhausted"), "exhausted")
+
+
+def proof_fix_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    """A proof round: `unchanged` (proof shown, no code changed) skips the suites."""
+    out = dict(doc.get("output") or {})
+    if out.get("status") == "failed":
+        out["status"] = "exhausted"
+    return status_eval({"output": out}, ("done", "unchanged", "exhausted"), "exhausted")
 
 
 def architecture_fix_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:

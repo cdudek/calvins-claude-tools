@@ -1,0 +1,30 @@
+# One agent drives the running release build through the feature map like a user, for a time
+# budget, and reports regressions with repro steps. Code accepts a regression only when its repro
+# command is in the agent's own run with the failing line (verify_skill.fuzz_eval). Nothing is fixed.
+inputs:
+  budget: { required: true }  # minutes
+  commands: { required: false }
+outcomes: [clean, regressions]
+run: { prompt: prompt.md }
+eval: eval.py
+maxIterations: 2  # an answer with no `regressions` array is asked once more
+output:
+  required: [regressions]
+  properties:
+    regressions:
+      type: array
+      items:
+        type: object
+        required: [feature, title, steps, repro]
+        properties:
+          feature: { type: string }
+          title: { type: string }
+          steps: { type: array, items: { type: string } }
+          expected: { type: string }
+          actual: { type: string }
+          repro:
+            type: object
+            required: [command, observed]
+            properties: { command: { type: string }, observed: { type: string } }
+    covered: { type: array, items: { type: string } }
+    report: { type: string }

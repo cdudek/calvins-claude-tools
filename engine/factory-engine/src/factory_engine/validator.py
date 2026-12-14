@@ -44,15 +44,19 @@ DEFAULT_PLAN_SCHEMA: dict[str, str] = {
     "health": "str",
     "stallVisits": "int",
     "baseMoved": "bool",
-    "plannedTier": "str",  # the tier the approved plan implies: the release recomputes it
+    "plannedTier": "str",  # the tier intake recorded (a light run) or the plan implies
+    "light": "bool",  # the light path: no planner, the builder writes change.md
     "off": "list",
     "cadence": "str",  # lean | full: how often the milestone verifier runs
     "full": "bool",
+    "holdoutNote": "str",  # the release: the hidden-check writer failed twice
     "openItems": "list",  # the release: what the milestones left open
     "protected": "list",
     "tiers": "dict",  # the milestones' tiers, for the release
     "issueText": "str",  # the plan flow: the issue as filed
     "slug": "str",
+    "fuzzMinutes": "int",  # the fuzz flow: the time budget of the agent's drive
+    "tier": "str",  # the plan flow: the tier intake recorded
     "base": "str",  # the plan flow: the branch the plan ships against
     "risky": "bool",  # the release: any milestone it ships is risky or has guards
     "milestone.risky": "bool",
@@ -106,10 +110,12 @@ def validate_flow(
         for key, value in s.with_.items():
             if is_ref(value) and (err := ref_error(value, step_ids, schema)):
                 add(s.id, "bad-ref", f"`with.{key}`: {err}")
+            elif is_ref(value) and (err := _output_field_error(value, by_id, defs)):
+                add(s.id, "bad-ref", f"`with.{key}`: {err}")
         if s.skip_unless is not None:
             try:
                 for r in predicate_refs(parse_predicate(s.skip_unless)):
-                    if err := ref_error(r, step_ids, schema):
+                    if err := ref_error(r, step_ids, schema) or _output_field_error(r, by_id, defs):
                         add(s.id, "bad-ref", f"`skipUnless`: {err}")
             except PredicateError as e:
                 add(s.id, "bad-predicate", f"`skipUnless`: {e}")
@@ -147,6 +153,21 @@ def validate_flow(
     return found
 
 
+def _output_field_error(
+    ref: str, by_id: dict[str, FlowStep], defs: dict[str, StepDef]
+) -> str | None:
+    """`steps.<id>.output.<field>` names a field the step's declared output never has."""
+    parts = ref.split(".")
+    if len(parts) < 4 or parts[0] != "steps" or parts[2] != "output":
+        return None
+    step = by_id.get(parts[1])
+    sd = defs.get(step.uses) if step else None
+    props = (sd.output or {}).get("properties") if sd else None
+    if props and parts[3] not in props:
+        return f"`{ref}`: `{sd.name if sd else ''}` declares no output field `{parts[3]}`"
+    return None
+
+
 Add = Callable[[str, str, str], None]
 
 
@@ -175,6 +196,8 @@ def _check_step_def(s: FlowStep, sd: StepDef, add: Add) -> None:
     for outcome in sd.outcomes:
         if outcome not in s.next:
             add(s.id, "unrouted-outcome", f"outcome `{outcome}` of `{sd.name}` has no route")
+    if sd.output is not None and INVALID not in s.next:  # the executor emits it on a bad output
+        add(s.id, "unrouted-outcome", f"`{sd.name}` checks its output, so `invalid` needs a route")
     for outcome in s.next:
         if outcome not in declared and outcome not in (SKIPPED, INVALID):
             add(s.id, "unknown-outcome", f"`{sd.name}` never emits `{outcome}`")

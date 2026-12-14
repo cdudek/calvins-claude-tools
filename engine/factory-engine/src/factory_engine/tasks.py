@@ -22,7 +22,7 @@ import shutil
 import subprocess
 import threading
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -31,6 +31,7 @@ import yaml
 from factory_engine import integrity, ledger
 from factory_engine.plancheck import _glob_re as glob_re
 from factory_engine.plancheck import read_plan_block
+from factory_engine.stepkit.checks import spec_ids
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
 
 MERGE_PREFIX = "factory-merge: "
@@ -38,7 +39,7 @@ SESSION = "all"  # the light path's one builder session builds every task of the
 # Retries allowed after a failed pass, per kind; the first failure past the number is spent.
 RETRIES = {
     "builder": 3, "ux": 3, "gap": 5, "flaky": 1, "preflight": 1, "setup": 1,
-    "conflict": 1, "release_fix": 2,
+    "conflict": 1, "release_fix": 2, "hidden": 12, "proof": 6,
 }  # fmt: skip
 TIMEOUT = 900  # one setup or hand-back command
 ROUND = re.compile(r"(M\d+[a-z]?)-gap(\d*)")
@@ -73,6 +74,7 @@ class Out:
     reqs: list[str] = field(default_factory=list)  # start: what each covered requirement needs
     n: int = 0  # attempt: the number of this failure
     spent: bool = False  # attempt: the retries are used up
+    dirty: bool = False  # finish: refused for uncommitted work, so HEAD is not what the builder ran
 
     def tail(self, n: int = 3) -> str:
         return "\n".join(self.text.splitlines()[-n:])
@@ -263,6 +265,8 @@ class TasksPort(Protocol):
 
     def next_round(self) -> int: ...
 
+    def set_milestone(self, milestone: dict[str, Any]) -> None: ...
+
     def drop(self, task: str) -> Out: ...
 
 
@@ -312,6 +316,11 @@ class Tasks:
         )
         self.env = {**(env if env is not None else os.environ), "CI": "true"}
         self.lock = _LOCKS.setdefault(str(self.repo), threading.RLock())
+
+    def set_milestone(self, milestone: dict[str, Any]) -> None:
+        """The light path: the builder's change.md gave the milestone its requirements, files."""
+        self.m = dict(milestone)
+        self.milestones = [self.m if m.get("id") == self.ms else m for m in self.milestones]
 
     # -- facts
     @property
@@ -499,11 +508,13 @@ class Tasks:
                 _out(self.repo, "diff", "--name-only", f"{self.approved}...{head}") or ""
             ).splitlines()
         found: dict[str, str] = {}
+        own = spec_ids(self.repo)  # a change's own requirement ids never count
         for c in checks:
             folder = str(c.get("when") or "").strip("/")
             if not folder or any(p == folder or p.startswith(f"{folder}/") for p in changed):
                 for r in c["proves"] if isinstance(c.get("proves"), list) else []:
-                    found.setdefault(str(r), c["command"])
+                    if str(r) in own:
+                        found.setdefault(str(r), c["command"])
         return found
 
     def req_marks(self, task: str) -> list[str]:
@@ -693,6 +704,8 @@ class Tasks:
             owner_ok=grant_files(recs, self.ms, "owner"),
             baselines={k: str(v) for k, v in (self.plan.get("baselines") or {}).items()},
             target=st.get("target"),
+            approved=self.approved or None,
+            change=self.slug or None,  # the engine's own files in the change folder (change.md)
             before=self.approved or None,
         )
 
@@ -768,6 +781,7 @@ class Tasks:
                     False,
                     f"{task} uncommitted changes in an empty task: {', '.join(sorted(dirty)[:5])}",
                     "refused",
+                    dirty=True,
                 )
             self.record_empty(task)
             _git(self.repo, "worktree", "remove", "--force", "--", str(wt))
@@ -899,7 +913,9 @@ class Tasks:
         left = set(self.left_by_setup(wt)) - set(st.get("setup", {}).get(SESSION, []))
         if left:  # untracked included: a new file the builder never added is unfinished work
             names = ", ".join(sorted(left)[:5])
-            return self.refuse(SESSION, f"uncommitted or untracked changes: {names}")
+            return replace(
+                self.refuse(SESSION, f"uncommitted or untracked changes: {names}"), dirty=True
+            )
         base = _out(wt, "merge-base", "HEAD", branch) or ""
         if _out(wt, "rev-parse", "HEAD") == base:
             for t in order:

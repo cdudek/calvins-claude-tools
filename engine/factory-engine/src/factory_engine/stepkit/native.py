@@ -14,6 +14,8 @@ agent port (profiles, holdout isolation, logs), never around it:
 from __future__ import annotations
 
 import re
+import tempfile
+import threading
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
@@ -21,19 +23,22 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
-from factory_engine import risk
-from factory_engine.config import load_risk, names_requirement
-from factory_engine.context import RunContext
+import jsonschema
+
+from factory_engine import holdouts, light, risk
+from factory_engine.config import TIERS, load_risk, names_requirement
+from factory_engine.context import RunContext, call_name
 from factory_engine.ports import AgentPort, Result, StepCall
 from factory_engine.profiles import ARCHITECTURE_EDITS, is_architecture_path
 from factory_engine.record import RunRecord, undetailed_ids, undetailed_reason
 from factory_engine.scrub import scrubbed
-from factory_engine.stepkit import app, standards
+from factory_engine.stepkit import app, proof, standards
 from factory_engine.stepkit.adr import write_index
 from factory_engine.stepkit.app import free_port
-from factory_engine.stepkit.checks import configured
+from factory_engine.stepkit.checks import configured, spec_ids
 from factory_engine.stepkit.findings import blocks, finding_files, findings_of
-from factory_engine.stepkit.kit import Shell
+from factory_engine.stepkit.kit import Shell, write_evidence
+from factory_engine.stepkit.plan import next_requirement
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
 from factory_engine.stepkit.simple import only_evidence
 from factory_engine.tasks import RETRIES, SESSION, Tasks, TasksPort
@@ -45,11 +50,13 @@ KIND_MAP = {  # flow kind -> attempt kind (its budgets: builder 3, ux 3, gap 5)
     "builder": "builder", "suites": "builder", "gate": "builder", "bug": "builder",
     "tests": "builder", "ux": "ux", "gap": "gap",
     "conflict": "conflict", "release_fix": "release_fix", "standards": "builder",
-    "review": "builder",
+    "review": "builder", "hidden": "hidden", "proof": "proof",
 }  # fmt: skip
 # The command that found the failure writes an `attempt` record itself: verify (gap),
-# release-merge (a red check). builder-fix reads those, never adds one.
-CHARGED_BY_FINDER = frozenset({"bug", "gap", "release_fix"})
+# release-merge (a red check). builder-fix reads those, never adds one. A `bug` is not here:
+# verify charges it as a `gap`, which the builder kind never counts, so every bug round
+# charges its own budget here.
+CHARGED_BY_FINDER = frozenset({"gap", "release_fix"})
 RETRY_LIMIT = RETRIES
 PATH_TOKEN = re.compile(r"[\w@.+\-]+(?:/[\w@.+\-]+)*")  # a repo path inside a finding's text
 Subflow = Callable[[str, dict[str, Any], str, Path | None], RunRecord]
@@ -78,6 +85,27 @@ class NativeEnv:
             )  # the scrubbed env outlives it
 
 
+class Metered:
+    """The agent a native step sees: every call goes through, and its model, tokens, turns and
+    cost are added up, so the step's span says what its agent visits cost."""
+
+    def __init__(self, agent: AgentPort) -> None:
+        self.agent = agent
+        self.model: str | None = None
+        self.tokens = self.turns = 0
+        self.cost = 0.0
+        self.lock = threading.Lock()
+
+    def run(self, call: StepCall) -> Result:
+        res = self.agent.run(call)
+        with self.lock:
+            self.model = self.model or res.model
+            self.tokens += res.tokens or 0
+            self.turns += res.turns or 0
+            self.cost += res.cost or 0.0
+        return res
+
+
 class NativeRouter:
     def __init__(self, env: NativeEnv) -> None:
         self.env = env
@@ -86,7 +114,13 @@ class NativeRouter:
         fn = NATIVE.get(call.name)
         if fn is None:
             return Result(log=f"no native step `{call.name}`")
-        return fn(call, self.env)
+        meter = Metered(self.env.agent)
+        res = fn(call, replace(self.env, agent=meter))
+        res.model = res.model or meter.model
+        res.tokens = res.tokens or meter.tokens or None
+        res.turns = res.turns or meter.turns or None
+        res.cost = res.cost or meter.cost or None
+        return res
 
 
 def cwd_of(call: StepCall, env: NativeEnv) -> Path:
@@ -109,6 +143,16 @@ def _agent_call(
     )
 
 
+def _fresh_log(env: NativeEnv, ask: StepCall) -> StepCall:
+    """A retry, a resumed visit or a later round of the same step must not open the log of an
+    earlier invocation (a retained PASS is checked against its own transcript): the first free
+    `attempt` number names the call."""
+    n = 1
+    while env.ctx.log_path(replace(ask, inputs={**ask.inputs, "attempt": n})).exists():
+        n += 1
+    return replace(ask, inputs={**ask.inputs, "attempt": n}) if n > 1 else ask
+
+
 def stopped(res: Result, log: str = "") -> Result:
     """The agent cannot run (usage limit, logged out): the native step stops at once with that
     reason, so the executor blocks the run (no finish, fallback or partial release follows)."""
@@ -129,7 +173,7 @@ def child_unavailable(rec: RunRecord) -> str:
 
 def build_tasks(call: StepCall, env: NativeEnv) -> Result:
     m = dict(call.inputs["milestone"])
-    ms, tasks = m["id"], env.tasks(call, m["id"], m)
+    tasks = env.tasks(call, m["id"], m)
     plan_tasks = {t["id"]: t for t in m.get("tasks", [])}
     if m.get("session"):
         return build_session(call, env, tasks, m)
@@ -174,18 +218,21 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
                 tries[t] = TASK_TRIES
                 fails = [ln for ln in text.splitlines() if " FAIL " in ln]  # the gate's own reason
                 owner[t] = fails[-1] if fails else text.splitlines()[0]
-    return settled(tasks, ms, plan_tasks, rounds, owner, notes)
+    return settled(tasks, m, plan_tasks, rounds, owner, notes)
 
 
 def settled(
     tasks: TasksPort,
-    ms: str,
+    m: dict[str, Any],
     plan_tasks: dict[str, Any],
     rounds: int,
     owner: dict[str, str],
     notes: list[str],
 ) -> Result:
-    """The build step's answer from what the ledger says each task came to."""
+    """The build step's answer from what the ledger says each task came to. `milestone` is what
+    every later step of the flow reads: on the light path the builder's change.md gave it its
+    requirements and files."""
+    ms = m["id"]
     recs = tasks.records()
     outcomes = {t: outcome(recs, ms, t) or "open" for t in plan_tasks}
     kept = [t for t, o in outcomes.items() if o in KEPT]
@@ -193,7 +240,13 @@ def settled(
     status = "done" if done else "partial" if kept else "none"
     head = [f"owner decision needed: {t}: {why}" for t, why in owner.items()]
     return Result(
-        output={"status": status, "tasks": outcomes, "rounds": rounds, "owner": owner},
+        output={
+            "status": status,
+            "tasks": outcomes,
+            "rounds": rounds,
+            "owner": owner,
+            "milestone": m,
+        },
         log="\n".join([*head, f"{status}: {outcomes}", *notes]),
     )
 
@@ -202,7 +255,7 @@ def build_session(call: StepCall, env: NativeEnv, tasks: TasksPort, m: dict[str,
     """The light path: one builder visit builds every task of the change in plan order in one
     worktree. Code then checks the whole pass against the tasks' files and merges it as one unit
     (`finish_session`). A refusal goes back to the same builder in the same worktree."""
-    ms, plan_tasks = m["id"], {t["id"]: t for t in m.get("tasks", [])}
+    plan_tasks = {t["id"]: t for t in m.get("tasks", [])}
     notes: list[str] = []
     owner: dict[str, str] = {}
     if not (target := tasks.target()).ok:
@@ -223,7 +276,7 @@ def build_session(call: StepCall, env: NativeEnv, tasks: TasksPort, m: dict[str,
             fails = [ln for ln in text.splitlines() if " FAIL " in ln]
             owner.update({t: fails[-1] if fails else text.splitlines()[0] for t in todo[:1]})
             break
-    return settled(tasks, ms, plan_tasks, rounds, owner, notes)
+    return settled(tasks, m, plan_tasks, rounds, owner, notes)
 
 
 def _session_visit(
@@ -243,7 +296,7 @@ def _session_visit(
     brief: dict[str, Any] = {"milestone": m, "tasks": todo, "worktree": str(wt),
                              "port": free_port(),
                              "namesRequirement": names_requirement(env.ctx.repo),
-                             "checks": _checks(env)}  # fmt: skip
+                             "checks": _checks(env), "evidenceDir": evidence_dir(env)}  # fmt: skip
     if started.reqs:
         brief["requirements"] = started.reqs
     if call.inputs.get("divergence"):
@@ -251,16 +304,63 @@ def _session_visit(
     if refused:
         brief["refused"] = refused
     brief["agentFiles"] = {t["id"]: standards.agent_files(wt, owned_files(t)) for t in todo}
+    if env.plan.get("light"):  # no plan: the builder writes change.md from the issue
+        brief["issue"], brief["change"] = env.plan.get("issueText"), env.plan.get("change")
+        brief["acceptance"] = light.acceptance(str(env.plan.get("issueText") or ""))
+        brief["nextRequirement"] = next_requirement(wt)
     said = _builder_visit(call, env, m, wt, "build-tasks/prompt.md", brief)
+    said = checked_visit(call, env, m, wt, "build-tasks/prompt.md", brief, said)
     if said.unavailable:
         return "unavailable", said.unavailable
+    if env.plan.get("light") and (problem := adopt_change(env, tasks, m, wt)):
+        return "failed", problem
     sha = task_head(env, wt)
     fin = tasks.finish_session([t["id"] for t in todo])
     word = "accepted" if fin.ok else "owner" if fin.kind == "owner" else "failed"
     text = fin.text[-1500:]
-    if fin.ok:
-        text += record_evidence(tasks, said.output, m["id"], SESSION, sha)
+    # a refused visit's live proof is kept too: the resumed visit may report less (its proof still
+    # has to fit its own transcript and the final code to count)
+    if not fin.dirty:  # uncommitted work is not what HEAD (and the release) holds
+        text += record_evidence(tasks, said.output, m["id"], SESSION, sha, said.log_name)
     return word, text
+
+
+def evidence_dir(env: NativeEnv) -> str:
+    """Where a builder saves screenshots: the change's evidence folder in the repo root, outside
+    every worktree (an accepted task's worktree is removed), git-excluded like every report."""
+    slug = str((env.plan.get("change") or {}).get("slug") or "change")
+    folder = f"changes/{slug}/evidence"
+    write_evidence(env.ctx.repo, f"{folder}/.keep", "")
+    return str(env.ctx.repo / folder)
+
+
+def change_notes(plan: dict[str, Any], root: Path) -> light.ChangeNotes:
+    """The builder's `changes/<slug>/change.md` in `root`, parsed (empty when it is missing)."""
+    slug = str((plan.get("change") or {}).get("slug") or "")
+    file = root / "changes" / slug / "change.md"
+    return light.parse(file.read_text()) if file.is_file() else light.ChangeNotes()
+
+
+def adopt_change(env: NativeEnv, tasks: TasksPort, m: dict[str, Any], wt: Path) -> str:
+    """The light path's feed: the requirement ids, files and check of the builder's change.md
+    become the milestone's, so the session is checked against the files it said it would touch.
+    "" when adopted, else what the builder must fix."""
+    notes = change_notes(env.plan, wt)
+    valid = {a["id"] for a in light.acceptance(str(env.plan.get("issueText") or ""))}
+    taken = spec_ids(wt)  # a requirement id of the repo's specs belongs to the repo's own checks
+    problems = [
+        *notes.problems(),
+        *notes.unknown(valid),
+        *(f"{r}: the id is a requirement of the repo's specs; use the next free id"
+          for r in notes.requirements if r in taken),
+    ]  # fmt: skip
+    if problems:
+        slug = (env.plan.get("change") or {}).get("slug")
+        return f"INTEGRITY FAIL changes/{slug}/change.md is incomplete: " + "; ".join(problems)
+    adopted = light.apply({"milestones": [m]}, notes)["milestones"][0]
+    tasks.set_milestone(adopted)
+    m.update(adopted)  # the build step's output carries it: every later step reads that one
+    return ""
 
 
 def _builder_visit(
@@ -271,6 +371,7 @@ def _builder_visit(
     prompt: str,
     brief: dict[str, Any],
     session: str | None = None,
+    extra: str = "",
 ) -> Result:
     """One builder visit in `wt`. When the plan or repo config names a start command and a health
     URL, code starts the app in the worktree first and hands the builder `app` (or `appError`) to
@@ -278,21 +379,101 @@ def _builder_visit(
     ins = {"change": call.inputs.get("change") or env.plan.get("change"), "milestone": m,
            "start": env.plan.get("start"), "health": env.plan.get("health")}  # fmt: skip
     with scrubbed(env.ctx.base_env, wt) as clean:  # the app never sees production credentials
+        was = app.tracked_dirty(wt)
         brief = {**brief, **app.begin(ins, wt, clean)}
+        # what the app start itself rewrote (a dev server touching AGENTS.md): not the builder's
+        dirtied = app.tracked_dirty(wt) - was if "app" in brief else set()
+        since = app.head(wt)
         try:
-            ask = _agent_call(call, prompt, brief, "builder", wt)
+            ask = _fresh_log(env, _agent_call(call, prompt, brief, "builder", wt))
             if (
                 session
             ):  # a resumed prompt omits its inputs: the refusal and the new URL go as feedback
                 note = [f"refused: {brief['refused']}"] if brief.get("refused") else []
+                note += [extra] * bool(extra)
                 if "app" in brief:
                     note.append(
                         f"The app now runs at {brief['app']['url']}; the earlier URL is gone."
                     )
                 ask = replace(ask, session=session, feedback="\n".join(note) or None)
-            return env.agent.run(ask)
+            return replace(env.agent.run(ask), log_name=call_name(ask))
         finally:
             app.end(ins, wt)
+            if dirtied:
+                listed = change_notes(env.plan, wt).files
+                app.restore_app_dirt(
+                    wt, dirtied, since, lambda p: any(fnmatch(p, g) for g in listed)
+                )
+
+
+def _rows(said: Result) -> list[Any]:
+    """The visit's evidence rows, each dict stamped with the visit's own log: code names the
+    transcript a row is judged against and recorded under, never the builder."""
+    raw = (said.output or {}).get("evidence")
+    if not isinstance(raw, list):
+        return []
+    return [{**e, "log": said.log_name} if isinstance(e, dict) else e for e in raw]
+
+
+def unfit_evidence(env: NativeEnv, wt: Path, said: Result) -> dict[str, str]:
+    """req -> why, for each PASS row of this visit whose proof does not fit its requirement's kind:
+    the final check's own proof rule (`proof.check`), applied while the builder's session is open.
+    Empty when there is no change.md or no transcript of this visit to judge by."""
+    notes = change_notes(env.plan, wt)
+    slug = str((env.plan.get("change") or {}).get("slug") or "")
+    visits = proof.builder_visits(env.ctx.repo, slug) if slug else None
+    rows = [
+        r for r in _rows(said)
+        if isinstance(r, dict) and str(r.get("result", "")).upper() == "PASS"
+        and all(str(r.get(k) or "").strip() for k in ("req", "command", "observed"))
+    ]  # fmt: skip
+    if not (notes.requirements and rows and visits and said.log_name in visits):
+        return {}
+    runs = [r for v in visits.values() for r in v]
+    gaps = proof.check(notes, rows, runs, wt, proof.drivers(env.ctx.repo), visits).gaps()
+    return {
+        str(r["req"]): gaps[str(r["req"])]
+        for r in rows
+        if gaps.get(str(r["req"])) and gaps[str(r["req"])] != proof.BOARDS_BY_VISION
+    }
+
+
+def checked_visit(
+    call: StepCall,
+    env: NativeEnv,
+    m: dict[str, Any],
+    wt: Path,
+    prompt: str,
+    brief: dict[str, Any],
+    said: Result,
+) -> Result:
+    """Bad proof goes back before the pass is accepted: when a PASS row does not fit, the still-open
+    session gets the reasons once, so the builder re-runs the command and copies the output while
+    it is warm (a proof round later costs a whole session). What it re-answers replaces those rows;
+    every other row, and the proof round as the fallback, stay as they are."""
+    if said.output is None or said.unavailable:
+        return said
+    said = replace(said, output={**said.output, "evidence": _rows(said)}) if _rows(said) else said
+    bad = unfit_evidence(env, wt, said)
+    if not bad or not said.session:
+        return said
+    lines = [f"- {req}: {why}" for req, why in bad.items()]
+    ask = (
+        "Your evidence for these requirements does not fit, so the final check cannot credit it:\n"
+        + "\n".join(lines)
+        + "\nRun each proof command again as ONE Bash call (never chained with `&&` or `;`), copy a"
+        " contiguous excerpt of its output exactly into `observed` (never `...`), and answer again"
+        " with the corrected `evidence` rows only: a row that was fine stays recorded."
+    )
+    again = _builder_visit(
+        call, env, m, wt, prompt, {k: v for k, v in brief.items() if k != "refused"},
+        said.session, ask,
+    )  # fmt: skip
+    if again.unavailable or again.output is None:
+        return again if again.unavailable else said
+    redone = {str(r.get("req")) for r in _rows(again) if isinstance(r, dict)}
+    kept = [r for r in _rows(said) if not (isinstance(r, dict) and str(r.get("req")) in redone)]
+    return replace(again, output={**again.output, "evidence": [*kept, *_rows(again)]})
 
 
 OUTSIDE = re.compile(r"INTEGRITY FAIL outside [^:\n]+: (.+)")
@@ -325,7 +506,7 @@ def _task_visit(
     wt = started.path
     brief: dict[str, Any] = {"milestone": m, "task": task, "worktree": str(wt), "port": free_port(),
                              "namesRequirement": names_requirement(env.ctx.repo),
-                             "checks": _checks(env)}  # fmt: skip
+                             "checks": _checks(env), "evidenceDir": evidence_dir(env)}  # fmt: skip
     if started.reqs:
         brief["requirements"] = started.reqs
     if call.inputs.get("divergence"):  # what the premise check found false: build to the code
@@ -334,6 +515,7 @@ def _task_visit(
         brief["refused"] = refused
     brief["agentFiles"] = {task["id"]: standards.agent_files(wt, owned_files(task))}
     said = _builder_visit(call, env, m, wt, "build-tasks/prompt.md", brief)
+    said = checked_visit(call, env, m, wt, "build-tasks/prompt.md", brief, said)
     if said.unavailable:  # no finish: the task stays open for the resumed run
         return "unavailable", said.unavailable
     sha = task_head(env, wt)
@@ -341,7 +523,7 @@ def _task_visit(
     word = "accepted" if fin.ok else "owner" if fin.kind == "owner" else "failed"
     text = fin.text[-1500:]
     if fin.ok:
-        text += record_evidence(tasks, said.output, m["id"], task["id"], sha)
+        text += record_evidence(tasks, said.output, m["id"], task["id"], sha, said.log_name)
     return word, text
 
 
@@ -381,7 +563,12 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     # highest one the ledger knows, not this kind's attempt count (defect 37). The flow's visit
     # budget bounds the rounds, not the number.
     task = f"{ms}-repair{n}" if kind == "conflict" else f"{ms}-gap{tasks.next_round()}"
-    files, note = round_files(m, ins.get("milestones"), log, cwd, env.plan.get("milestones"))
+    built = session_built(env, cwd) if env.plan.get("light") else []
+    files, note = round_files(m, ins.get("milestones"), log, cwd, env.plan.get("milestones"), built)
+    if env.plan.get("light"):
+        note = ""  # one milestone is the whole change: "no other milestone" hid the real reason
+        if kind in ("hidden", "proof"):
+            files = sorted({*files, "*"})  # a missing piece is a new file
     if kind != "conflict":
         tasks.grant("gap", files, f"{kind}: {what}", task)
     started = tasks.start(task)
@@ -393,18 +580,24 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     brief = {"milestone": m, "task": task, "kind": kind, "log": log, "worktree": str(wt),
              "owned": files, "port": free_port(),
              "namesRequirement": names_requirement(env.ctx.repo),
-             "checks": _checks(env)}  # fmt: skip
+             "checks": _checks(env), "evidenceDir": evidence_dir(env)}  # fmt: skip
     if started.reqs:
         brief["requirements"] = started.reqs
+    if env.plan.get("light"):
+        brief["issue"] = env.plan.get("issueText")  # the whole change, in the issue's own words
     said = _builder_visit(call, env, m, wt, "builder-fix/prompt.md", brief)
+    said = checked_visit(call, env, m, wt, "builder-fix/prompt.md", brief, said)
     if said.unavailable:
         return stopped(said)
     sha = task_head(env, wt)
     fin = tasks.finish(task)
     if fin.kind == "refused" and not fin.spent:  # a fix is never re-dispatched: one more pass
         first = outside_files(fin.text)
+        if not fin.dirty:  # kept, as in a session
+            record_evidence(tasks, said.output, ms, task, sha, said.log_name)
         again = {**brief, "refused": fin.text}
         said = _builder_visit(call, env, m, wt, "builder-fix/prompt.md", again, said.session)
+        said = checked_visit(call, env, m, wt, "builder-fix/prompt.md", again, said)
         if said.unavailable:
             return stopped(said)
         sha = task_head(env, wt)
@@ -416,23 +609,35 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
                 log=f"{note}{kind}: refused twice for the same files: {', '.join(sorted(same))}",
             )
     ledger = _ledger(said.output)
-    seen = record_evidence(tasks, said.output, ms, task, sha) if fin.ok else ""
+    seen = record_evidence(tasks, said.output, ms, task, sha, said.log_name) if fin.ok else ""
     if fin.kind == "nochange" and kind != "conflict":
         # a fix that changed nothing cannot fix anything: verifying the same commit again would
         # only burn another round. Stop here with the failure's first line as the reason.
         head = next((ln for ln in str(log).splitlines() if ln.strip()), what)[:200]
         notes = str((said.output or {}).get("notes") or "").strip()[:300]
         why = f" The builder said ({(said.output or {}).get('status')}): {notes}" if notes else ""
+        # a hidden-test fix is one round without progress: the stall rule of hidden-tests counts
+        # it and parks after two in a row, so the next check runs instead of ending the loop here
+        retry = kind == "hidden"
+        if kind == "proof":  # showing proof with no code change is the round's good outcome
+            return Result(
+                output={"status": "unchanged", "kind": kind, "attempt": n, "task": task, **ledger},
+                log=f"{note}proof round: no code changed.{seen}",
+            )
         return Result(
-            output={"status": "exhausted", "kind": kind, "attempt": n, "task": task, **ledger},
-            log=f"{note}{kind}: the fix changed nothing; stopped. {head}{why}",
-        )
+            output={"status": "done" if retry else "exhausted", "kind": kind, "attempt": n,
+                    "task": task, **ledger},
+            log=f"{note}{kind}: the fix changed nothing; "
+            f"{'no progress this round' if retry else 'stopped'}. {head}{why}",
+        )  # fmt: skip
     return Result(
         output={
             "status": "done" if fin.ok else "failed",
             "kind": kind,
             "attempt": n,
             "task": task,
+            # a proof round that landed code: the reviews of the new code run again
+            **({"changed": True} if kind == "proof" and fin.ok else {}),
             **ledger,
         },
         log=note + fin.text[-1500:] + seen,
@@ -450,7 +655,7 @@ def task_head(env: NativeEnv, wt: Path) -> str:
 
 
 def record_evidence(
-    tasks: TasksPort, out: dict[str, Any] | None, ms: str, task: str, sha: str
+    tasks: TasksPort, out: dict[str, Any] | None, ms: str, task: str, sha: str, log: str = ""
 ) -> str:
     """The builder's live proof, one `evidence` ledger record per valid entry of its answer
     (`req`, `command`, `observed`, `result`), stamped with the task head `sha`. A malformed entry
@@ -469,10 +674,22 @@ def record_evidence(
             continue
         req, command, observed = fields
         tasks.add({"t": "evidence", "M": ms, "T": task, "req": req, "command": command[:500],
-                   "observed": observed[:500], "result": result, "sha": sha})  # fmt: skip
+                   "observed": observed[:500], "result": result, "sha": sha,
+                   "log": str(e.get("log") or log)})  # fmt: skip
         kept += 1
     dropped += max(len(raw) - EVIDENCE_MAX, 0)
     return f"\nevidence: {kept} recorded, {dropped} dropped as malformed"
+
+
+def session_built(env: NativeEnv, cwd: Path) -> list[str]:
+    """The light path's one session owns what it built, not only what change.md lists: the files
+    changed since the approved commit (a new file beside a listed one passes `finish`, so a fix
+    must be able to edit it too)."""
+    approved = str((env.plan.get("change") or {}).get("approved") or "")
+    if not approved:
+        return []
+    code, out = env.shell.run(["git", "diff", "--name-only", approved, "HEAD"], cwd)
+    return out.split() if code == 0 else []
 
 
 def round_files(
@@ -481,6 +698,7 @@ def round_files(
     log: Any,
     cwd: Path,
     plan_milestones: Any = None,
+    built: list[str] | None = None,
 ) -> tuple[list[str], str]:
     """The files a repair round owns (its `grant` in the ledger, which integrity holds it to):
     its own milestone's; in the release, which passes every milestone because its candidate holds
@@ -490,7 +708,7 @@ def round_files(
     `file[:line]` head or a "fix touches" entry, never a word of the message, never a glob).
     Without a named path the round falls back to its own milestone's files, and the note says so
     (in the release)."""
-    own = {f for t in m.get("tasks", []) for f in t.get("files", [])}
+    own = {f for t in m.get("tasks", []) for f in t.get("files", [])} | set(built or [])
     text = str(log).replace(f"{cwd}/", "")
     named: set[str] = set()
     if milestones:
@@ -845,6 +1063,159 @@ def release_checkout(env: NativeEnv, call: StepCall, slug: str, last: str, ref: 
     return wt
 
 
+def planned_tier(
+    plan: dict[str, Any], milestones: list[dict[str, Any]], held: Any, env: NativeEnv
+) -> str:
+    """The tier the release holds the final diff to. A light run keeps the tier intake recorded:
+    the files its builder names are not an approval. An approved plan keeps the higher of its
+    recorded tier and the one its tasks' files imply."""
+    recorded = plan.get("plannedTier")
+    if plan.get("light") and recorded in TIERS:
+        return str(recorded)
+    computed = risk.plan_tier(milestones, held, load_risk(env.ctx.repo), env.ctx.repo)
+    return light.higher(recorded, computed)
+
+
+WRITER_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "required": ["scenarios", "tests"],
+    "properties": {
+        "scenarios": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["text"],
+                "properties": {"text": {"type": "string"}},
+            },
+        },
+        "mainAction": {"type": "string"},  # the action the feature exists for
+        "states": {  # a name, or {name, observedOnly | mainActionUnavailable: <why>}
+            "type": "array",
+            "items": {
+                "anyOf": [
+                    {"type": "string"},
+                    {
+                        "type": "object",
+                        "required": ["name"],
+                        "properties": {
+                            "name": {"type": "string"},
+                            "observedOnly": {"type": "boolean"},
+                            "mainActionUnavailable": {"type": "string"},
+                        },
+                    },
+                ]
+            },
+        },
+        "tests": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["requirement", "surface", "code", "covers"],
+                "properties": {
+                    "requirement": {"type": "string"},
+                    "transition": {
+                        "type": "object",
+                        "required": ["from", "action", "to"],
+                        "properties": {k: {"type": "string"} for k in ("from", "action", "to")},
+                    },
+                    "covers": {"type": "array", "items": {"type": "string"}},
+                    "surface": {"enum": ["http", "browser", "cli"]},
+                    "code": {"type": "string"},
+                },
+            },
+        },
+    },
+}  # what the writer's `<result>` must hold; the step's own output (step.yaml) is only the count
+
+
+def _writer_error(output: dict[str, Any] | None, valid: set[str] | None = None) -> str | None:
+    """Why the writer's answer is unusable (schema, no scenario text at all, a `covers` id the
+    issue does not have, a test that cannot fail), else None."""
+    if output is None:
+        return "the writer returned no JSON output"
+    best = jsonschema.exceptions.best_match(
+        jsonschema.Draft202012Validator(WRITER_SCHEMA).iter_errors(output)
+    )
+    if best is not None:
+        return f"output does not match the schema: {best.message}"
+    if not any(str(x.get("text") or "").strip() for x in output["scenarios"]):
+        return "no scenario has any text"
+    if not any(t["code"].strip() and t["requirement"].strip() for t in output["tests"]):
+        return "no test has code and a requirement"
+    kept = [t for t in output["tests"] if t["code"].strip() and t["requirement"].strip()]
+    for n, t in enumerate(kept, 1):  # named as the store names them: test-N
+        if valid is not None and (bad := [c for c in t["covers"] if c not in valid]):
+            return f"test-{n}: covers {', '.join(bad)}, which the issue's acceptance ids lack"
+        if found := light.disabled_checks(t["code"]):
+            return f"test-{n}: {found[0][1]} at line {found[0][0]}: write a check that can fail"
+    main = str(output.get("mainAction") or "").strip().lower()
+    taken = {
+        t["transition"]["from"]
+        for t in kept
+        if main and t.get("transition", {}).get("action", "").strip().lower() == main
+    }
+    for state in output.get("states", []):  # none listed: nothing is required
+        if isinstance(state, str):
+            state = {"name": state}
+        if state.get("observedOnly") is True or state.get("mainActionUnavailable", "").strip():
+            continue  # no action out of it, or the issue says why the main action is not possible
+        if not main:
+            return "mainAction: name the action the feature exists for (the issue's main action)"
+        if state["name"] not in taken:
+            return (
+                f"state {state['name']}: no test takes the main action ({main}) from this state; "
+                "add one, or mark the state mainActionUnavailable with the issue's reason"
+            )
+    return None
+
+
+def holdout_write(call: StepCall, env: NativeEnv) -> Result:
+    """The light path's hidden-test writer: a fresh read-only session that gets the issue alone
+    (an empty checkout, never the builder's) and the profile's start command, port variable,
+    health URL and browser driver (never the code). It returns scenarios as text and runnable
+    tests; code writes them to the private store, outside the repo. Its log goes to the private
+    logs. An invalid answer is asked
+    for once more with the error as feedback; if that fails too the run goes on without hidden
+    checks and says so (`failure`): the writer never blocks the run."""
+    slug = str((call.inputs.get("change") or {}).get("slug") or "")
+    start, health = app.named(
+        str(call.inputs.get("start") or ""), str(call.inputs.get("health") or ""), env.ctx.repo
+    )
+    ac = light.acceptance(str(call.inputs.get("issue") or ""))
+    inputs = {"issue": call.inputs.get("issue"), "acceptance": ac, "slug": slug,
+              "start": start or "none", "health": health or "none",
+              "driver": proof.drivers(env.ctx.repo)[0]}  # fmt: skip
+    err: str | None = None
+    out: dict[str, Any] | None = None
+    with tempfile.TemporaryDirectory(prefix="factory-holdout-") as bare:
+        for _ in range(2):
+            ask = replace(
+                _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer", Path(bare)),
+                schema=WRITER_SCHEMA,
+                correction=err,
+            )
+            res = env.agent.run(ask)
+            if res.unavailable:
+                return stopped(res)
+            out = res.output
+            err = (
+                _writer_error(out, {a["id"] for a in ac})
+                if res.output is not None
+                else (res.log or "no output")[:200]
+            )
+            if err is None:
+                break
+    if err is not None or out is None:
+        why = f"hidden checks: writer failed ({(err or 'no output').splitlines()[0][:200]})"
+        return Result(output={"written": 0, "failure": why}, outcome="refused", log=why)
+    texts = [str(x.get("text") or "").strip() for x in out["scenarios"]]
+    tests = [t for t in out["tests"] if t["code"].strip() and t["requirement"].strip()]
+    light.write_hidden(holdouts.store_dir(env.ctx.repo, slug), [t for t in texts if t], tests)
+    n = sum(1 for t in texts if t)
+    return Result(output={"written": len(tests)}, outcome="written",
+                  log=f"{n} scenario(s), {len(tests)} runnable test(s) written")  # fmt: skip
+
+
 def run_flow(call: StepCall, env: NativeEnv) -> Result:
     if env.subflow is None:
         return Result(log="no sub-flow runner")
@@ -852,9 +1223,6 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
     plan = dict(env.plan)
     held = plan.get("protected") or []
     planned = list(plan.get("milestones") or [])
-    plan["plannedTier"] = risk.plan_tier(
-        planned, held, load_risk(env.ctx.repo), env.ctx.repo
-    )  # the release rechecks
     plan["milestones"] = light_milestones(planned, held, env)
     plan["off"] = sorted(env.ctx.off)  # the release PR names the stations switched off
     slug = str((plan.get("change") or {}).get("slug", "change"))
@@ -879,12 +1247,27 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
             else f"milestone/{slug}-{last.get('id')}"
         )
         wt = release_checkout(env, call, slug, str(last.get("id") or ""), ref)
+        notes = change_notes(plan, wt)
+        if plan.get("light") and not notes.problems():  # what the builder's change.md said
+            plan = light.apply(plan, notes)
+            milestones = list(plan["milestones"])
+            last = milestones[-1] if milestones else {}
+        plan["plannedTier"] = planned_tier(plan, planned, held, env)
         carried = dict(call.inputs.get("tiers") or {})
         left = list(call.inputs.get("items") or [])  # the milestones' open items, for the PR body
+        note = str(call.inputs.get("holdoutNote") or "")  # the hidden-check writer failed twice
+        left += [note] * bool(note)
         risky = any(m.get("risky") or m.get("guards") for m in milestones)  # security: one review
         rec = env.subflow(
             flow,
-            {**plan, "milestone": last, "risky": risky, "tiers": carried, "openItems": left},
+            {
+                **plan,
+                "milestone": last,
+                "risky": risky,
+                "tiers": carried,
+                "openItems": left,
+                "holdoutNote": note,
+            },
             "release",
             wt,
         )
@@ -962,10 +1345,19 @@ def child_items(key: str, child: RunRecord) -> list[dict[str, Any]]:
     ]
 
 
+def maintain_verify(call: StepCall, env: NativeEnv) -> Result:
+    """The sweep's verify-skill upkeep; it lives in verify_skill (which does not import this)."""
+    from factory_engine.stepkit.verify_skill import maintain_run
+
+    return maintain_run(call, env)
+
+
 NATIVE: dict[str, Callable[[StepCall, NativeEnv], Result]] = {
+    "maintain_verify": maintain_verify,
     "build_tasks": build_tasks,
     "builder_fix": builder_fix,
     "architecture_fix": architecture_fix,
     "security_review": security_review,
     "run_flow": run_flow,
+    "holdout_write": holdout_write,
 }

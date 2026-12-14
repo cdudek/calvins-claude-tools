@@ -9,11 +9,12 @@ from __future__ import annotations
 import json
 import re
 import statistics
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from factory_engine import ledger
+from factory_engine import ledger, sample
 from factory_engine.context import FACTORY_EMAIL
 from factory_engine.questions import ANSWERED, ITEM
 from factory_engine.record import RunRecord
@@ -52,7 +53,7 @@ def _usage(events: list[dict[str, Any]]) -> dict[str, Any]:
     by_model: dict[str, dict[str, float]] = {}
     by_step: dict[str, dict[str, float]] = {}
     for e in events:
-        if "type" in e or "step" not in e:
+        if "end" not in e or "step" not in e:  # a span has an `end`; marks have an `at`
             continue
         _sum_into(by_model, e.get("model") or UNKNOWN, e)
         _sum_into(by_step, e["step"], e)
@@ -359,6 +360,18 @@ def _yn(v: bool | None) -> str:
     return UNKNOWN if v is None else "yes" if v else "no"
 
 
+def _miss_lines(m: dict[str, Any] | None) -> list[str]:
+    if not m:
+        return []
+    if m["rate"] is None:
+        return [f"miss rate (30 days): {UNKNOWN} (merged light PRs: {_opt(m['merged'])})"]
+    flag = f", ABOVE {MISS_LIMIT:.0%}" if m["flag"] else ""
+    return [
+        f"miss rate (30 days): {m['rate']:.1%} = ({m['reverted']} reverted + {m['fixForward']} "
+        f"fix-forward + {m['misses']} misses) / {m['merged']} merged light PRs{flag}"
+    ]
+
+
 def render(data: dict[str, Any]) -> str:
     head = ["run", "status", "wall", "cost", "interv", "fixes", "items", "parks", "pr-cmts",
             "pr-commits", "to-PR", "to-merge", "merged", "reverted"]  # fmt: skip
@@ -388,8 +401,51 @@ def render(data: dict[str, Any]) -> str:
         f"median GO to release PR: {_dur(t['medianSecondsToPr'])}",
         f"median GO to merge: {_dur(t['medianSecondsToMerge'])}",
         f"revert rate: {_opt(t['revertRate'])}",
+        *_miss_lines(data.get("missRate")),
+        *(sample.render(data["sample"]) if "sample" in data else []),
     ]
     return "\n".join(lines)
+
+
+MISS_DAYS, MISS_LIMIT = 30, 0.02  # owner 2026-12-13: a 1-2% miss rate after merge is fine
+LIGHT_MARK = "**Final check:** code-run"  # the release PR body of a light run says so
+
+
+def miss_rate(repo: Path, shell: Shell, now: float | None = None) -> dict[str, Any]:
+    """Of the light PRs merged in the last 30 days: (reverted + fix-forward PRs + `factory miss`
+    findings) / merged. A fix-forward PR names (`#N`, `/issues/N`) a `factory miss` or `factory
+    fuzz` issue, or an issue that links a merged light PR. `rate` is None without `gh` or without
+    a merged light PR: unknown, never 0."""
+    cutoff = datetime.fromtimestamp((now or time.time()) - MISS_DAYS * 86400, UTC)
+    day = cutoff.strftime("%Y-%m-%dT%H:%M:%SZ")
+    prs = _json(shell, ["gh", "pr", "list", "--state", "all", "--limit", "200", "--json",
+                        "number,title,body,createdAt,mergedAt"])  # fmt: skip
+    issues = _json(shell, ["gh", "issue", "list", "--state", "all", "--limit", "200", "--json",
+                           "number,title,body"])  # fmt: skip
+    if prs is None or issues is None:
+        return {"merged": None, "reverted": None, "fixForward": None, "misses": None,
+                "rate": None, "flag": None}  # fmt: skip
+    light = [p for p in prs if (p.get("mergedAt") or "") >= day and LIGHT_MARK in (p["body"] or "")]
+    titles = {f'Revert "{p["title"]}"' for p in light}
+    reverted = sum(1 for p in prs if p.get("mergedAt") and p["title"] in titles)
+    refs = [f"#{p['number']}" for p in light] + [f"/pull/{p['number']}" for p in light]
+    source = {
+        i["number"] for i in issues
+        if i["title"].startswith(("Add a check:", "fuzz ")) or any(
+            re.search(rf"{re.escape(r)}\b", i["body"] or "") for r in refs)
+    }  # fmt: skip
+    mentions = [re.compile(rf"(?:#|/issues/){n}\b") for n in source]
+    forward = sum(
+        1 for p in prs
+        if p["createdAt"] >= day and p["title"] not in titles
+        and any(m.search(p["body"] or "") for m in mentions)
+    )  # fmt: skip
+    log = repo / ".factory" / "sample" / "log.jsonl"
+    recs = [json.loads(x) for x in log.read_text().splitlines()] if log.is_file() else []
+    found = sum(1 for r in recs if r.get("t") == "miss" and r.get("at", "") >= day)
+    rate = round((reverted + forward + found) / len(light), 3) if light else None
+    return {"merged": len(light), "reverted": reverted, "fixForward": forward, "misses": found,
+            "rate": rate, "flag": None if rate is None else rate > MISS_LIMIT}  # fmt: skip
 
 
 def since_epoch(text: str) -> float:
@@ -398,5 +454,7 @@ def since_epoch(text: str) -> float:
 
 def cmd_metrics(repo: Path, since: str | None, as_json: bool, shell: Shell | None = None) -> int:
     data = collect(repo, since_epoch(since) if since else None, shell)
+    data["sample"] = sample.stats(repo)
+    data["missRate"] = miss_rate(repo, shell or RealShell())
     print(json.dumps(data, indent=1, sort_keys=True) if as_json else render(data))
     return 0

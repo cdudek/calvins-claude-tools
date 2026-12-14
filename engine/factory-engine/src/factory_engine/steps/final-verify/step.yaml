@@ -5,13 +5,15 @@ inputs:
   change: { required: true }
   scope: { required: false }
   tier: { required: false }  # the release candidate's tier: anything but high is the light path
+  lightPlan: { required: false }  # the approved plan was light (plan.light): the proof round is its route only
   commands: { required: false }
   start: { required: false }  # the plan's start command and health URL: code launches the app
   health: { required: false }
   setup: { required: false }
   ci: { required: false }  # docsOnly: the repo checks are skipped, the verifier still runs
+  hidden: { required: false }  # the light path: the hidden-tests output, its rows are the scenarios and carry the requirements the builder did not prove
   previous: { required: false }  # the last final report: what passed there is carried, not re-run
-outcomes: [passed, bug, gap, unverified, unproven]
+outcomes: [passed, bug, gap, unverified, unproven, proof]
 mandatory: true
 run: { prompt: ../verifier/prompt.md }
 prepare: prepare.py
@@ -21,6 +23,7 @@ output:
   required: [testedRevision, holdoutDigest, requirements]
   properties:
     testedRevision: { type: string }
+    holdoutDigest: { type: [string, "null"] }  # the digest the verifier was given, echoed back
     requirements:
       type: array
       items: { properties: { result: { enum: [PASS, FAIL, UNVERIFIED] } } }

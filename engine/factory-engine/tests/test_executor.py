@@ -431,7 +431,7 @@ def test_events_open_before_the_call_and_end_with_the_run_outcome(tmp_path: Any)
     ex.start({})
     ex.run()
     kinds = [json.loads(x).get("type", "span") for x in path.read_text().splitlines()]
-    assert kinds == ["span.open", "span", "run.end"]
+    assert kinds == ["span.open", "span.close", "run.end"]
     assert json.loads(path.read_text().splitlines()[-1])["outcome"] == "done"
 
 

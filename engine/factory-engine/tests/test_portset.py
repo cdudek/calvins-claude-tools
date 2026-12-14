@@ -150,3 +150,25 @@ def test_redact_handles_values_assignments_and_bearer_tokens() -> None:
 def test_portset_scripted_is_the_m1_fake() -> None:
     ports = PortSet.scripted({"a": ["done"]})
     assert ports.agent is ports.script is ports.shell
+
+
+def test_a_child_release_run_writes_its_agent_log_where_the_review_reads_it(
+    world: dict[str, Path],
+) -> None:
+    from factory_engine.stepkit import review
+    from factory_engine.stepkit.fake import FakeChange
+    from factory_engine.stepkit.kit import Kit
+
+    defs = load_stepdefs(SHIPPED / "steps", world["steps"])
+    ctx = RunContext(
+        repo=world["repo"], run_id="p1", step_dirs=(world["steps"],), holdouts=world["store"],
+        record_ref="refs/factory/p1/run", base_env={**os.environ},
+    )  # fmt: skip
+    ports = PortSet.real(ctx, {}, defs)
+    assert ports.native.env.subflow is not None  # type: ignore[attr-defined]
+    ports.native.env.subflow(str(world["flow"]), {}, "release", None)  # type: ignore[attr-defined]
+    log = world["repo"] / ".factory/runs/p1/release/logs/build-v1-i1-run.log"
+    assert log.is_file()  # the child's own agent wrote it, not the parent's router
+    doc = {"step": "build", "visit": 1, "run": "p1/release"}
+    kit = Kit(change=FakeChange(), cwd=world["repo"])
+    assert review.transcript(doc, kit) is not None

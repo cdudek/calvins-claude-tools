@@ -48,8 +48,14 @@ def digest(folder: Path) -> str | None:
 
 
 def ids(folder: Path) -> list[str]:
-    """The id of each hidden check in the folder: its file name without the extension."""
-    return sorted(p.stem for p in folder.rglob("*") if p.is_file()) if folder.is_dir() else []
+    """The id of each hidden scenario in the folder: its file name without the extension. The
+    runnable tests (`tests/`) are run by code, never answered by an agent: they are not listed."""
+    return sorted(p.stem for p in folder.glob("*") if p.is_file()) if folder.is_dir() else []
+
+
+def tests(folder: Path) -> list[Path]:
+    """The runnable hidden tests the writer stored in `folder/tests/`, in order."""
+    return sorted((folder / "tests").glob("test-*.py")) if folder.is_dir() else []
 
 
 def results_file(repo: Path, slug: str) -> Path:

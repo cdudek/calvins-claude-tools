@@ -80,7 +80,7 @@ class CommandPort:
         doc: dict[str, Any] = {
             "step": call.step, "phase": call.phase, "visit": call.visit,
             "iteration": call.iteration, "role": call.role, "inputs": call.inputs,
-            "output": call.output, "feedback": call.feedback,
+            "output": call.output, "feedback": call.feedback, "run": self.ctx.run_id,
         }  # fmt: skip
         role = self.ctx.role(call.role)
         with scrubbed(self.ctx.base_env, self.ctx.cwd) as env:

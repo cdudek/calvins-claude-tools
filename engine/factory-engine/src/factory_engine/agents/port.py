@@ -72,12 +72,16 @@ class Planned:
     resumed: bool = False
 
 
-def compose_prompt(base: str, call: StepCall, *, resumed: bool, mount: Path | None) -> str:
+def compose_prompt(
+    base: str, call: StepCall, *, resumed: bool, mount: Path | None, budget: str = ""
+) -> str:
     parts = (
         [] if resumed else [base.rstrip(), "## Inputs\n```json\n" + _json(call.inputs) + "\n```"]
     )
     if mount is not None and not resumed:
         parts.append(f"## Holdouts\nThe holdout scenarios are mounted read-only at {mount}.")
+    if budget and not resumed:
+        parts.append(budget)
     if call.feedback:
         parts.append(f"## The last attempt failed\n{call.feedback}")
     if call.correction:
@@ -101,7 +105,17 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
         role = replace(role, model=role.low_model or LOW_MODEL_DEFAULT)  # L3: a low-risk milestone
     builder = call.role in BUILDER_ROLES
     resume = call.session if builder and call.session else None
-    stdin = compose_prompt(base_prompt, call, resumed=bool(resume), mount=mount)
+    budget = ""
+    if call.role == VERIFIER and call.phase == "run" and call.inputs.get("scope") == "final":
+        cap = (
+            role.max_turns or 30
+        )  # the CLI has no turn flag: the prompt says it, the span records it
+        budget = (
+            f"## Turn budget\nYou have at most {cap} turns. Answer only the gaps in this brief "
+            "(hidden checks, the requirements in `expected.recheck`, `proof.gaps`, boards) and "
+            "stop as soon as they are answered; do not explore the repo."
+        )
+    stdin = compose_prompt(base_prompt, call, resumed=bool(resume), mount=mount, budget=budget)
     name = call_name(call)
     identity = call.role == VERIFIER and call.phase == "run"
     if role.kind == "codex":
@@ -126,6 +140,7 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
         checks=[str(c["command"]) for c in configured(ctx.repo)] if builder else [],
         mount=mount,
         deny_read=wall_paths(ctx),
+        sockets=ctx.sockets,
     )
     if role.fast:
         if claude.fast_ok(role):
@@ -215,7 +230,12 @@ class AgentRouter:
 def _result(run: AgentRun, code: int, stderr: str) -> Result:
     def made(**fields: Any) -> Result:
         return Result(
-            session=run.session, model=run.model, tokens=run.tokens, cost=run.cost, **fields
+            session=run.session,
+            model=run.model,
+            tokens=run.tokens,
+            cost=run.cost,
+            turns=run.turns,
+            **fields,
         )
 
     if run.error or not run.text or code != 0:

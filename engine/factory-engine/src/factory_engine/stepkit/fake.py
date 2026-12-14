@@ -18,12 +18,17 @@ class FakeChange:
         code: str = "c0de",
         holdout: str | None = None,
         scenarios: list[str] | None = None,
+        tests: list[Path] | None = None,
     ) -> None:
         self.recs = recs if recs is not None else []
         self.code = code
         self.holdout = holdout
         self.scenarios = scenarios or []
         self.hidden: list[dict[str, Any]] = []
+        self.tests = tests or []
+
+    def hidden_tests(self) -> list[Path]:
+        return self.tests
 
     def holdout_ids(self) -> list[str]:
         return self.scenarios
@@ -131,6 +136,9 @@ class FakeTasks:
 
     def attempt(self, kind: str, what: str = "", task: str | None = None) -> Out:
         return self._reply("attempt", kind, what, task)
+
+    def set_milestone(self, milestone: dict[str, Any]) -> None:
+        self.calls.append(("set_milestone", (milestone,)))
 
     def drop(self, task: str) -> Out:
         return self._reply("drop", task)
