@@ -194,3 +194,12 @@ def test_a_state_the_issue_names_but_the_writer_omits_is_required(tmp_path: Path
     assert native._writer_error(why, {"ac-2"}, HELLO) is None
     fake = {"name": "ghost", "from": "never in the issue"}
     assert len(native.with_issue_states({**seen, "issueStates": [fake]}, HELLO)["states"]) == 1
+
+
+def test_the_writer_is_told_a_driver_read_that_does_not_decode_is_retried_then_a_fail() -> None:
+    from factory_engine.loader import SHIPPED
+
+    hold = (SHIPPED / "steps" / "holdout-write" / "prompt.md").read_text()
+    assert "tolerate that, never crash" in hold and "retry the read" in hold
+    assert "FACTORY-OBSERVED: the page state could not be read" in hold
+    assert "raise, never print" not in hold
