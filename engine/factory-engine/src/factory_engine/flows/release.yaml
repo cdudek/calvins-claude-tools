@@ -116,6 +116,7 @@ steps:
       milestones: plan.milestones
       scope: final
       tier: steps.risk.output.tier   # not high: the light path, no agent unless a design board is to be compared
+      lightPlan: plan.light          # the plan itself was light: only then an unproven requirement is a proof round
       hidden: steps.hidden-tests.output   # the light path's scenarios: the code-run hidden tests
       ci: steps.risk.output.ci
       setup: plan.setup

@@ -16,14 +16,14 @@ from tests.test_stepkit import M1, SHA, doc, kit
 # ---- defect A: unproven on the light path is a proof round, on the heavy path a park ----
 
 
-def unproven_row(tmp: Path, tier: str) -> dict[str, Any]:
+def unproven_row(tmp: Path, tier: str, light_plan: bool = True) -> dict[str, Any]:
     (tmp / "changes" / "x").mkdir(parents=True)
     (tmp / "changes" / "x" / "change.md").write_text(
         "## Requirements\n- req-1 [other]: when x, shall y.\n- req-2 [api]: when z, shall w.\n"
     )
     out, leg = final(tmp, [ev("req-1", "PASS", "v1")], None, tier=tier)
     k = kit(leg, FakeShell({"git rev-parse": (0, SHA + "\n")}), tmp)
-    d = doc(out["output"], milestones=[M1], scope="final", tier=tier)
+    d = doc(out["output"], milestones=[M1], scope="final", tier=tier, lightPlan=light_plan)
     return verify.evaluate(d, k)
 
 
@@ -43,7 +43,7 @@ def test_a_high_tier_unproven_requirement_still_parks(tmp_path: Path) -> None:
     rep = good_report(exp)
     rep["requirements"][1].update(result="UNVERIFIED", observed="no live run")
     for tier, outcome in (("high", "unproven"), ("normal", "proof")):
-        d = doc(rep, expected=exp, scope="final", tier=tier)
+        d = doc(rep, expected=exp, scope="final", tier=tier, lightPlan=True)
         assert verify.evaluate(d, kit(FakeChange(code="c0de"), tmp=tmp_path))["outcome"] == outcome
 
 

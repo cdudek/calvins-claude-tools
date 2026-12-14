@@ -128,3 +128,26 @@ def test_a_proof_fix_that_changed_code_runs_the_reviews_again_and_an_evidence_vi
     landed = path_after({"outcome": "done", "output": {"changed": True}})
     assert "architecture-check" in landed and "standards" in landed
     assert "architecture-check" not in path_after("unchanged")
+
+
+def test_a_heavy_plan_never_gets_the_proof_round_whatever_its_final_diff_measures(
+    tmp_path: Path,
+) -> None:
+    from tests.test_proof_round import unproven_row
+
+    assert unproven_row(tmp_path, "normal", light_plan=False)["outcome"] == "unproven"
+
+
+def test_fresh_proof_resolves_an_unverified_row_but_never_an_observed_fail() -> None:
+    from factory_engine.stepkit import verify
+
+    exp = {"candidate": "abc1234", "requirements": [{"id": "req-2", "inputHash": "h"}]}
+    own = [{"req": "req-2", "result": "PASS", "sha": "s", "observed": "ok", "command": "c"}]
+
+    def carried(result: str) -> list[str]:
+        row = {"id": "req-2", "result": result, "inputHash": "h", "observed": "x", "command": "c",
+               "expected": "e", "candidate": "abc1234"}  # fmt: skip
+        got = verify.light_carry({}, exp, own, {"requirements": [row]})
+        return [c["id"] for c in got["carried"]]
+
+    assert carried("UNVERIFIED") == ["req-2"] and carried("FAIL") == []

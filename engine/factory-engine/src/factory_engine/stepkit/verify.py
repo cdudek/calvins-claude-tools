@@ -255,7 +255,8 @@ def light_carry(
     """The light path's scope. The hidden tests' rows (code ran them, `hidden`) are the scenarios.
     A requirement the builder proved live (latest evidence PASS) is carried into the report as
     PASS with the builder's command and observed output, label `builder`, unless the last final
-    report had it FAIL or UNVERIFIED: a fix round's builder does not clear a verifier's FAIL, and
+    report had it FAIL (a fix round's builder does not clear a verifier's FAIL; fresh proof does
+    clear an UNVERIFIED, which is what asked for it) and
     evidence only counts when its `sha` holds the same code as the candidate (`fresh`): a base
     merge since then makes it a recheck. It must also fit the requirement's kind (`fit`,
     `proof.check`). When every hidden test passed, a requirement the builder did not prove is
@@ -268,7 +269,7 @@ def light_carry(
     an UNVERIFIED row otherwise."""
     have = {c["id"] for c in carry.get("carried", [])}
     failed = {r.get("id") for r in report.normalized((previous or {}).get("requirements"))
-              if r.get("result") != "PASS"}  # fmt: skip
+              if r.get("result") == "FAIL"}  # fmt: skip
     live = {
         e["req"]: e
         for e in evidence
@@ -485,7 +486,7 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
              for f in chk.findings if is_blocking(f)]  # fmt: skip
     log = record_verify(kit, m["id"], exp, chk, str(code), report.verdict_of(rep, exp, owed))
     if outcome == "unverified" and (why := unproven(chk.rows, exp, ins.get("scope"))):
-        if light(ins):  # the builder never got to supply proof here: one round, not a park
+        if light(ins) and ins.get("lightPlan"):  # a light plan's builder never supplied proof here
             reasons = proof_reasons(kit, chk.rows, exp)  # the engine's, never the verifier's text
             return {"outcome": "proof", "log": "\n".join(reasons.values()), "items": items,
                     "output": {**rep, "proofReasons": reasons}}  # fmt: skip
