@@ -113,9 +113,16 @@ def _applies(req: str, w: dict[str, Any], notes: ChangeNotes) -> bool:
 
 def own_runs(visits: dict[str, Runs], log: str) -> Runs:
     """What the session that wrote `log` ran: every visit whose name differs from it only by an
-    `-a<n>` attempt suffix (a resumed session) belongs together, oldest first."""
-    base = re.sub(r"-a\d+$", "", log)
-    return [r for k, v in visits.items() if re.sub(r"-a\d+$", "", k) == base for r in v]
+    `-a<n>` attempt suffix (a resumed session) belongs together, oldest first, up to the attempt
+    `log` names: a later attempt cannot supply proof to a row submitted in an earlier one."""
+
+    def split(name: str) -> tuple[str, int]:
+        m = re.fullmatch(r"(.*)-a(\d+)", name)
+        return (m[1], int(m[2])) if m else (name, 1)
+
+    base, last = split(log)
+    return [r for k, v in visits.items() if split(k)[0] == base and split(k)[1] <= last
+            for r in v]  # fmt: skip
 
 
 def builder_visits(cwd: Path, slug: str) -> dict[str, Runs] | None:

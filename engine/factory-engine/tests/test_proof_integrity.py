@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from factory_engine import light
-from factory_engine.stepkit import checks, native, verify
+from factory_engine.stepkit import checks, native, proof, verify
 from factory_engine.stepkit.fake import FakeChange, FakeTasks
 from factory_engine.stepkit.kit import Kit, RealShell
 from tests.test_hidden_tests import FAILING, PASSING, step, store
@@ -338,3 +338,11 @@ def test_a_missing_state_is_corrected_once_through_the_writer_correction(
     assert res.outcome == "written" and "state empty: no test takes the main action" in (
         agent.calls[1].correction or ""
     )
+
+
+def test_a_later_attempt_does_not_supply_proof_to_an_earlier_one() -> None:
+    visits = {"build-v1-i1-t": [("a", "1")], "build-v1-i1-t-a2": [("b", "2")],
+              "build-v1-i1-t-a3": [("c", "3")], "build-v1-i1-other": [("x", "9")]}  # fmt: skip
+    assert proof.own_runs(visits, "build-v1-i1-t") == [("a", "1")]
+    assert proof.own_runs(visits, "build-v1-i1-t-a2") == [("a", "1"), ("b", "2")]
+    assert proof.own_runs(visits, "build-v1-i1-t-a3")[-1] == ("c", "3")
