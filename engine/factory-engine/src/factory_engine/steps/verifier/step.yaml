@@ -27,3 +27,4 @@ output:
       items: { properties: { result: { enum: [PASS, FAIL, UNVERIFIED] } } }
     scenarios: { type: array }
     findings: { type: array }
+    deviations: { type: array }  # board against style snapshot (baseline.deviation_problems)
