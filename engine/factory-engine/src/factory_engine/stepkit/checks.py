@@ -24,6 +24,7 @@ from typing import Any
 
 import yaml
 
+from factory_engine.plancheck import read_plan_block
 from factory_engine.stepkit.kit import Kit
 
 DEFAULT = "scripts/ci-local --cheap"
@@ -78,6 +79,19 @@ class Outcome:
         return "\n".join(out)
 
 
+def own_ids(root: Path, change: Any) -> frozenset[str]:
+    """What a check may `prove`: the repo's spec ids plus the requirement ids of an approved
+    heavy plan (its delta reaches `specs/` only at release). The light path's change.md ids are
+    change-scoped and never count."""
+    file = root / str((change or {}).get("planPath") or "-")
+    try:
+        block = read_plan_block(file.read_text()) if file.is_file() else {}
+    except ValueError:
+        block = {}
+    plan = [] if block.get("light") else block.get("requirements") or []
+    return spec_ids(root) | {str(r) for r in plan}
+
+
 def configured(root: Path) -> list[dict[str, Any]]:
     file = root / ".factory" / "factory.yaml"
     raw = yaml.safe_load(file.read_text()) if file.is_file() else None
@@ -106,7 +120,9 @@ def _touches(paths: list[str], folder: str) -> bool:
     return any(p == folder or p.startswith(f"{folder}/") for p in paths)
 
 
-def run_checks(kit: Kit, candidate: str, base: str = "", setup: str = "") -> Outcome:
+def run_checks(
+    kit: Kit, candidate: str, base: str = "", setup: str = "", change: Any = None
+) -> Outcome:
     checks = configured(kit.cwd)
     changed: list[str] | None = None  # None: the diff is unknown, which counts as touching code
     if base:
@@ -134,7 +150,7 @@ def run_checks(kit: Kit, candidate: str, base: str = "", setup: str = "") -> Out
             out.transcript = "no check applies to the changed paths"
             out.unchecked, out.uncovered = touches_code, code
             return out
-    own = spec_ids(kit.cwd)
+    own = own_ids(kit.cwd, change)
     out.commands = [str(c["command"]) for c in checks]
     if changed is not None and all(c.get("when") for c in checks):  # nothing covers the rest
         out.uncovered = [p for p in code if not any(_touches([p], str(c["when"])) for c in checks)]

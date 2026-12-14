@@ -232,3 +232,25 @@ def test_a_refused_answer_is_corrected_once(
     assert res.outcome == "written" and "constant-false condition at line 4" in (
         agent.calls[1].correction or ""
     )
+
+
+# ---- a heavy plan's own ids are provable; a light change's are not ----
+
+
+def plan_md(root: Path, block: str) -> None:
+    (root / "changes" / "x").mkdir(parents=True, exist_ok=True)
+    (root / "changes" / "x" / "plan.md").write_text(f"# Plan\n\n```json factory\n{block}\n```\n")
+
+
+def test_a_check_proves_a_heavy_plans_delta_only_id_but_not_a_light_changes(
+    tmp_path: Path,
+) -> None:
+    change = {"planPath": "changes/x/plan.md"}
+    cfg = "checks:\n  - command: scripts/ci-local\n    proves: [req-2, req-30, req-31]\n"
+    root, head = _check_repo(tmp_path, "#!/usr/bin/env bash\ntrue\n", cfg)
+    k = Kit(change=FakeChange(), cwd=root, shell=RealShell())
+    plan_md(root, '{"milestones": [], "requirements": ["req-30"]}')
+    assert verify.checks_prove(k, "", head, change) == {"req-2", "req-30"}  # req-31 is nobody's
+    assert checks.run_checks(k, head, change=change).proved == ["req-2", "req-30"]
+    plan_md(root, '{"milestones": [], "light": true, "requirements": ["req-30"]}')
+    assert verify.checks_prove(k, "", head, change) == {"req-2"}  # change-scoped: never credited

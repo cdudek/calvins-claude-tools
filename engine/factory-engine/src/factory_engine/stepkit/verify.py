@@ -69,7 +69,7 @@ def uncovered_paths(kit: Kit, base: str, candidate: str) -> list[str]:
     return [p for p in changed if not any(checks._touches([p], str(c["when"])) for c in listed)]
 
 
-def checks_prove(kit: Kit, base: str, candidate: str) -> frozenset[str]:
+def checks_prove(kit: Kit, base: str, candidate: str, change: Any = None) -> frozenset[str]:
     """The requirements the configured checks that run for this diff `prove` (`run_checks`' rule:
     one with a `when` runs only when the diff touches its folder). A check that is skipped proves
     nothing."""
@@ -77,7 +77,7 @@ def checks_prove(kit: Kit, base: str, candidate: str) -> frozenset[str]:
     changed = (
         [ln.strip() for ln in names.splitlines() if ln.strip()] if base and code == 0 else None
     )
-    own = checks.spec_ids(kit.cwd)  # only ids of the repo's own specs
+    own = checks.own_ids(kit.cwd, change)  # the repo's spec ids and an approved heavy plan's
     return frozenset(
         str(r)
         for c in checks.configured(kit.cwd)
@@ -339,7 +339,10 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     seen = None
     if inputs(doc).get("scope") == "final":
         proves = checks_prove(
-            kit, str((inputs(doc).get("change") or {}).get("approved") or ""), exp["candidate"]
+            kit,
+            str((inputs(doc).get("change") or {}).get("approved") or ""),
+            exp["candidate"],
+            inputs(doc).get("change"),
         )
         carry = carry_over(inputs(doc).get("previous"), exp, proves)
         if light(inputs(doc)):
@@ -399,6 +402,7 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             exp["candidate"],
             str(change_info.get("approved") or ""),
             str(ins.get("setup") or ""),
+            change_info,
         )
     )
     if not gate.ok and gate.env:  # a broken environment is not a code bug: no builder can fix it
