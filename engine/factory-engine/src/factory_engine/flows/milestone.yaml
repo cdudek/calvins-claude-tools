@@ -60,7 +60,7 @@ steps:
            cadence: plan.cadence, run: steps.risk.output.run,
            start: plan.start, health: plan.health }  # lean: the agent verifier runs on a high tier only (the checks run in code)
     # unproven: a requirement has no PASS here, so the receipts refuse it: park now (71)
-    next: { passed: ux, bug: fix-bug, gap: fix-gap, unverified: open-item, unproven: park, invalid: park }
+    next: { passed: ux, bug: fix-bug, gap: fix-gap, unverified: open-item, unproven: park, proof: park, invalid: park }   # proof: the light path's release only
   - id: fix-bug
     uses: builder-fix
     agent: builder

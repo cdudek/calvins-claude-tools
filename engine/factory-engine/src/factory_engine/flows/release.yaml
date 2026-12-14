@@ -122,8 +122,9 @@ steps:
       start: plan.start
       health: plan.health
       previous: steps.final-verify.output   # none on the first visit
-    # unproven: a requirement has no PASS here, so the receipts refuse it: park now (71)
-    next: { passed: gate, bug: gate, gap: gate, unverified: gate, unproven: park, invalid: park }
+    # unproven: a requirement has no PASS here, so the receipts refuse it: park now (71). proof: the
+    # same on the light path, where the builder never got to supply proof: triage sends one proof round
+    next: { passed: gate, bug: gate, gap: gate, unverified: gate, unproven: park, proof: gate, invalid: park }
   - id: standards
     uses: standards-review     # separate report, never merged with the verifier's
     agent: standards-reviewer
@@ -153,6 +154,7 @@ steps:
       securityOut: steps.security.output
       verify: steps.final-verify.outcome
       verifyLog: steps.final-verify.log
+      verifyOut: steps.final-verify.output
       standards: steps.standards.outcome
       standardsLog: steps.standards.log
       standardsOut: steps.standards.output
@@ -165,7 +167,14 @@ steps:
       previous: steps.triage.output   # none on the first visit: blocking findings of a review that did not run again carry forward
     # fix: the first round (a failing requirement gets a second); done: what is left stays open;
     # park: a requirement still fails after its rounds
-    next: { clean: score, fix: fix-all, done: score, park: park, recheck: reviews }
+    next: { clean: score, fix: fix-all, done: score, park: park, recheck: reviews, proof: fix-proof }
+  - id: fix-proof
+    uses: proof-fix            # the light path: the builder runs what final-verify could not credit; triage parks after two rounds that proved nothing new
+    agent: builder
+    maxVisits: 12              # a safety ceiling; the stall rule in triage ends the loop first
+    onExhausted: park
+    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: proof, log: steps.triage.output.log }
+    next: { done: suites, unchanged: reviews, exhausted: park }   # unchanged: no code moved, so no suites
   - id: fix-all
     uses: builder-fix
     agent: builder

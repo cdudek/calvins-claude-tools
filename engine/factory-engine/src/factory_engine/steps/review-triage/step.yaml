@@ -10,6 +10,7 @@ inputs:
   securityOut: { required: false }
   verify: { required: false }
   verifyLog: { required: false }
+  verifyOut: { required: false }  # final-verify output: its rows name the requirements still unproven
   standards: { required: false }
   standardsLog: { required: false }
   standardsOut: { required: false }
@@ -20,6 +21,6 @@ inputs:
   architectureRounds: { required: false }
   fixed: { required: false }
   previous: { required: false }  # the last pass's output: its open blocking findings carry forward
-outcomes: [clean, fix, done, park, recheck]
+outcomes: [clean, fix, done, park, recheck, proof]
 run: { script: run.py }
 eval: eval.py

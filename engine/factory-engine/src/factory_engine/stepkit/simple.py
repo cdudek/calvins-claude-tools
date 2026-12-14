@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import integrate
+from factory_engine.stepkit import report
 from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.findings import blocks, findings_of, format_finding
 from factory_engine.stepkit.kit import Kit, Shell, inputs, milestone_of, result
@@ -156,6 +157,36 @@ def carried_items(ins: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def proof_round(ins: dict[str, Any], out: dict[str, Any]) -> dict[str, Any]:
+    """The light path's final check found requirements with no proof that fits: the builder gets
+    one round to run and show them (the reasons are the brief). The loop stops, as hidden-tests
+    does, after STALL_LIMIT consecutive rounds that proved no requirement the last one left open."""
+    from factory_engine.stepkit.hidden import STALL_LIMIT  # hidden imports this module
+
+    prev = ins.get("previous") or {}
+    rows = report.normalized((ins.get("verifyOut") or {}).get("requirements"))
+    left = sorted(str(r["id"]) for r in rows if r.get("result") != "PASS")
+    stalled = 0
+    if (
+        prev.get("status") == "proof"
+    ):  # a proof round ran since: progress is a requirement now proved
+        gained = set(prev.get("proofIds") or []) - set(left) if left else set()
+        stalled = 0 if gained else int(prev.get("stalled") or 0) + 1
+    out = {**out, "proofIds": left, "stalled": stalled}
+    if stalled >= STALL_LIMIT:
+        why = f"{', '.join(left)}: {_first_line(ins.get('verifyLog'))}"
+        note = f"proof rounds stalled: {stalled} in a row proved nothing new; still unproven: {why}"
+        return result(output={**out, "status": "park", "note": note})
+    return result(
+        output={
+            **out,
+            "status": "proof",
+            "log": str(ins.get("verifyLog") or ""),
+            "note": f"one proof round for: {', '.join(left) or 'the unproven'}",
+        }
+    )
+
+
 def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """`recheck` names the reviews the next pass runs again: the ones that failed in this pass,
     and only when a fix round follows. Every other review keeps its verdict (the batch rule)."""
@@ -172,6 +203,8 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if unverified:  # still unverified: the release goes on, named, and is never auto-merged
         why = _first_line(ins.get("verifyLog")) or "no reason given"
         out["unverified"] = [f"final check unverified after a re-check: {why}"]
+    if ins.get("verify") == "proof" and not failing:
+        return proof_round(ins, out)
     if not failing and not unverified and not carried:
         return result(output={**out, "status": "clean", "note": "every review passed"})
     if not failing:
@@ -216,7 +249,7 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
 def triage_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     out = doc.get("output") or {}
-    return {**status_eval(doc, ("clean", "fix", "done", "park", "recheck"), "park"),
+    return {**status_eval(doc, ("clean", "fix", "done", "park", "recheck", "proof"), "park"),
             "items": list(out.get("items") or [])}  # fmt: skip
 
 
@@ -483,6 +516,14 @@ def fix_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if out.get("status") == "failed":
         out["status"] = "exhausted"
     return status_eval({"output": out}, ("done", "exhausted"), "exhausted")
+
+
+def proof_fix_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    """A proof round: `unchanged` (proof shown, no code changed) skips the suites."""
+    out = dict(doc.get("output") or {})
+    if out.get("status") == "failed":
+        out["status"] = "exhausted"
+    return status_eval({"output": out}, ("done", "unchanged", "exhausted"), "exhausted")
 
 
 def architecture_fix_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:

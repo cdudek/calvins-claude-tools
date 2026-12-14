@@ -11,7 +11,7 @@ inputs:
   cadence: { required: false }  # lean: the agent verifier runs only where `run.verify` is on
   run: { required: false }  # the risk step's stations table
   tier: { required: false }  # the risk tier: a low one runs the verifier at its cheaper model
-outcomes: [passed, bug, gap, unverified, unproven]
+outcomes: [passed, bug, gap, unverified, unproven, proof]
 mandatory: true
 run: { prompt: prompt.md }
 prepare: prepare.py

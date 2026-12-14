@@ -46,6 +46,9 @@ class Check:
     fits: dict[str, Fit] = field(default_factory=dict)
     boards: list[dict[str, Any]] = field(default_factory=list)
     shots: dict[str, str] = field(default_factory=dict)  # state -> app screenshot, resolved
+    kinds: dict[str, str] = field(
+        default_factory=dict
+    )  # requirement -> its kind, for a gap's words
 
     def gaps(self) -> dict[str, str]:
         return {r: f.why for r, f in self.fits.items() if not f.ok}
@@ -187,6 +190,7 @@ def check(
     out = Check()
     for req in notes.requirements:
         ev, kind = by.get(req), notes.kind(req)
+        out.kinds[req] = kind
         if ev is None or ev.get("result") != "PASS":
             out.fits[req] = Fit(False, "no builder PASS evidence")
         elif kind != "other" and runs is None:

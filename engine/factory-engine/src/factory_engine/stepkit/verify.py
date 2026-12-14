@@ -133,16 +133,18 @@ def carried_report(exp: dict[str, Any]) -> dict[str, Any]:
     return {
         "testedRevision": exp["candidate"], "holdoutDigest": exp.get("holdoutDigest"),
         "requirements": [carried_row(rows[r["id"]], r, exp["candidate"]) if r["id"] in rows
-                         else open_row(r, exp["candidate"]) for r in exp["requirements"]],
+                         else open_row(r, exp["candidate"], (exp.get("why") or {}).get(r["id"], ""))
+                         for r in exp["requirements"]],
         "scenarios": exp["carriedScenarios"], "findings": [],
     }  # fmt: skip
 
 
-def open_row(req: dict[str, Any], cand: str) -> dict[str, Any]:
+def open_row(req: dict[str, Any], cand: str, why: str = "") -> dict[str, Any]:
     return {
         "id": req["id"], "result": "UNVERIFIED", "inputHash": req["inputHash"], "candidate": cand,
         "expected": "proof on the candidate",
-        "observed": "no builder PASS that fits its kind, and no hidden test passed to carry it",
+        "observed": why
+        or "no builder PASS that fits its kind, and no hidden test passed to carry it",
         "command": "-",
     }  # fmt: skip
 
@@ -206,6 +208,17 @@ def proof_check(
         kit.change.add({"t": "proof", "kinds": notes.kinds, "boards": seen.boards,
                         "shots": seen.shots, "gaps": seen.gaps()})  # fmt: skip
     return seen
+
+
+def proof_why(seen: proof.Check | None, ids: list[str]) -> dict[str, str]:
+    """For each requirement nobody could carry: `req-n (kind): why its proof did not fit`, the proof
+    check's own reason, or that no proof stands on the candidate's code. A builder reads it."""
+    gaps = seen.gaps() if seen else {}
+    return {
+        r: f"{r} ({seen.kinds.get(r, 'other') if seen else 'other'}): "
+        + (gaps.get(r) or "no builder proof of the candidate's code, and no hidden test covers it")
+        for r in ids
+    }
 
 
 def proof_inputs(seen: proof.Check) -> dict[str, Any]:
@@ -371,6 +384,7 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                 frozenset(str(b.get("req")) for b in (seen.boards if seen else [])),
                 change_acs(kit.cwd, inputs(doc).get("change")),
             )
+            carry["why"] = proof_why(seen, carry["recheck"])
         exp.update(carry)
     if light(inputs(doc)) and not (seen and seen.boards):
         n = len(exp["carried"])  # the light path: code ran the hidden tests, no agent final check
@@ -471,6 +485,8 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
              for f in chk.findings if is_blocking(f)]  # fmt: skip
     log = record_verify(kit, m["id"], exp, chk, str(code), report.verdict_of(rep, exp, owed))
     if outcome == "unverified" and (why := unproven(chk.rows, exp, ins.get("scope"))):
+        if light(ins):  # the builder never got to supply proof here: one round, not a park
+            return {"outcome": "proof", "log": proof_log(chk.rows, exp), "items": items}
         return {"outcome": "unproven", "log": why + "\n" + log, "items": items}
     return {"outcome": outcome, "log": "\n".join(x for x in (seen, clash, log) if x),
             "items": items}  # fmt: skip
@@ -532,6 +548,16 @@ def unproven(rows: dict[str, dict[str, Any]], exp: dict[str, Any], scope: Any) -
     seen = str(rows[ids[0]].get("observed") or "").strip().splitlines() or ["-"]
     label = "final verify" if scope == "final" else "verify"
     return f"{label}: {', '.join(ids)} UNVERIFIED at {exp['candidate'][:12]}: {seen[0][:160]}"
+
+
+def proof_log(rows: dict[str, dict[str, Any]], exp: dict[str, Any]) -> str:
+    """One line per requirement with no PASS: its id, kind and why (the row's own first line)."""
+    lines = []
+    for r in exp["requirements"]:
+        if rows[r["id"]].get("result") != "PASS":
+            seen = (str(rows[r["id"]].get("observed") or "").strip().splitlines() or ["-"])[0]
+            lines.append(seen if seen.startswith(r["id"]) else f"{r['id']}: {seen}")
+    return "\n".join(lines)
 
 
 def proven(rows: Any, exp: dict[str, Any], gate: checks.Outcome, cand: str) -> list[dict[str, Any]]:

@@ -50,7 +50,7 @@ KIND_MAP = {  # flow kind -> attempt kind (its budgets: builder 3, ux 3, gap 5)
     "builder": "builder", "suites": "builder", "gate": "builder", "bug": "builder",
     "tests": "builder", "ux": "ux", "gap": "gap",
     "conflict": "conflict", "release_fix": "release_fix", "standards": "builder",
-    "review": "builder", "hidden": "hidden",
+    "review": "builder", "hidden": "hidden", "proof": "proof",
 }  # fmt: skip
 # The command that found the failure writes an `attempt` record itself: verify (gap),
 # release-merge (a red check). builder-fix reads those, never adds one. A `bug` is not here:
@@ -472,7 +472,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     files, note = round_files(m, ins.get("milestones"), log, cwd, env.plan.get("milestones"), built)
     if env.plan.get("light"):
         note = ""  # one milestone is the whole change: "no other milestone" hid the real reason
-        if kind == "hidden":
+        if kind in ("hidden", "proof"):
             files = sorted({*files, "*"})  # a missing piece is a new file
     if kind != "conflict":
         tasks.grant("gap", files, f"{kind}: {what}", task)
@@ -520,6 +520,11 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         # a hidden-test fix is one round without progress: the stall rule of hidden-tests counts
         # it and parks after two in a row, so the next check runs instead of ending the loop here
         retry = kind == "hidden"
+        if kind == "proof":  # showing proof with no code change is the round's good outcome
+            return Result(
+                output={"status": "unchanged", "kind": kind, "attempt": n, "task": task, **ledger},
+                log=f"{note}proof round: no code changed.{seen}",
+            )
         return Result(
             output={"status": "done" if retry else "exhausted", "kind": kind, "attempt": n,
                     "task": task, **ledger},
