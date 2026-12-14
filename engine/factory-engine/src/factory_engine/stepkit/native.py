@@ -517,10 +517,15 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         head = next((ln for ln in str(log).splitlines() if ln.strip()), what)[:200]
         notes = str((said.output or {}).get("notes") or "").strip()[:300]
         why = f" The builder said ({(said.output or {}).get('status')}): {notes}" if notes else ""
+        # a hidden-test fix is one round without progress: the stall rule of hidden-tests counts
+        # it and parks after two in a row, so the next check runs instead of ending the loop here
+        retry = kind == "hidden"
         return Result(
-            output={"status": "exhausted", "kind": kind, "attempt": n, "task": task, **ledger},
-            log=f"{note}{kind}: the fix changed nothing; stopped. {head}{why}",
-        )
+            output={"status": "done" if retry else "exhausted", "kind": kind, "attempt": n,
+                    "task": task, **ledger},
+            log=f"{note}{kind}: the fix changed nothing; "
+            f"{'no progress this round' if retry else 'stopped'}. {head}{why}",
+        )  # fmt: skip
     return Result(
         output={
             "status": "done" if fin.ok else "failed",

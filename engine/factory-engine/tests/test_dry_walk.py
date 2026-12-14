@@ -387,7 +387,9 @@ def test_a_fix_turn_that_changes_nothing_parks_with_its_own_reason_and_got_the_i
 ) -> None:
     w = walks["refuses"]  # w40: the parked reason was a note about other milestones, not this
     assert w.rec.status == "park", (w.rec.status, w.agent.calls)
-    assert "the fix changed nothing" in w.rec.reason and "no other milestone" not in w.rec.reason
+    # req-10: a fix that changed nothing is a round without progress; two in a row park the run
+    assert "no progress in 2 consecutive fix rounds" in w.rec.reason
+    assert "no other milestone" not in w.rec.reason
     assert w.agent.issues and "rate limit" in str(w.agent.issues[0]).lower()
 
 

@@ -226,6 +226,16 @@ def test_a_fix_that_changes_nothing_stops_instead_of_looping(tmp_path: Path) -> 
     assert "changed nothing" in res.log and "CHEAP FAIL: biome failed" in res.log
 
 
+def test_a_hidden_fix_that_changes_nothing_is_one_round_without_progress(tmp_path: Path) -> None:
+    tasks = FakeTasks({"finish": Out(True, "M1-gap1 no changes", "nochange")})
+    res = native.builder_fix(
+        call("x", milestone=MS, kind="hidden", log="- hidden acceptance check failed: req-1"),
+        env(FakeAgent(), tasks, tmp_path),
+    )  # the flow re-runs the failed tests; hidden-tests parks after two rounds with no progress
+    assert res.output is not None and res.output["status"] == "done"
+    assert "changed nothing" in res.log
+
+
 def test_a_release_fix_round_owns_every_task_of_every_milestone(tmp_path: Path) -> None:
     # live run r12: final verify found a bug in M1/T1's next.config.ts; the round of the last
     # milestone owned only M2's files, so the builder made no commit and the release parked

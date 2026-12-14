@@ -331,7 +331,7 @@ def test_a_hidden_test_still_failing_after_the_fix_turn_parks_and_names_the_step
     rec, path = run("release", {"harden": ["clean"], **out})
     assert rec.status == "park" and "hidden-tests" in rec.reason
     assert "reviews" not in path and "release-pr" not in path
-    out["fix-hidden"] = ["exhausted"]  # a fix that changed nothing parks too
+    out["fix-hidden"] = ["exhausted"]  # a spent budget parks too
     rec, _ = run("release", {"harden": ["clean"], **{**out, "hidden-tests": hidden("failed")}})
     assert rec.status == "park"
 
