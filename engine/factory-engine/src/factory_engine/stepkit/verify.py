@@ -486,7 +486,9 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     log = record_verify(kit, m["id"], exp, chk, str(code), report.verdict_of(rep, exp, owed))
     if outcome == "unverified" and (why := unproven(chk.rows, exp, ins.get("scope"))):
         if light(ins):  # the builder never got to supply proof here: one round, not a park
-            return {"outcome": "proof", "log": proof_log(chk.rows, exp), "items": items}
+            reasons = proof_reasons(kit, chk.rows, exp)  # the engine's, never the verifier's text
+            return {"outcome": "proof", "log": "\n".join(reasons.values()), "items": items,
+                    "output": {**rep, "proofReasons": reasons}}  # fmt: skip
         return {"outcome": "unproven", "log": why + "\n" + log, "items": items}
     return {"outcome": outcome, "log": "\n".join(x for x in (seen, clash, log) if x),
             "items": items}  # fmt: skip
@@ -550,14 +552,20 @@ def unproven(rows: dict[str, dict[str, Any]], exp: dict[str, Any], scope: Any) -
     return f"{label}: {', '.join(ids)} UNVERIFIED at {exp['candidate'][:12]}: {seen[0][:160]}"
 
 
-def proof_log(rows: dict[str, dict[str, Any]], exp: dict[str, Any]) -> str:
-    """One line per requirement with no PASS: its id, kind and why (the row's own first line)."""
-    lines = []
-    for r in exp["requirements"]:
-        if rows[r["id"]].get("result") != "PASS":
-            seen = (str(rows[r["id"]].get("observed") or "").strip().splitlines() or ["-"])[0]
-            lines.append(seen if seen.startswith(r["id"]) else f"{r['id']}: {seen}")
-    return "\n".join(lines)
+def proof_reasons(kit: Kit, rows: dict[str, dict[str, Any]], exp: dict[str, Any]) -> dict[str, str]:
+    """For each requirement with no PASS: `req-n (kind): why`, from the proof check's own verdict
+    (the `proof` ledger record `prepare` filed, see `proof_why`). The verifier's free text can
+    quote a hidden scenario, so it is never part of it; a builder reads these."""
+    rec: dict[str, Any] = next(
+        (r for r in reversed(kit.change.records()) if r.get("t") == "proof"), {}
+    )
+    kinds, gaps = rec.get("kinds") or {}, rec.get("gaps") or {}
+    none = "no builder proof of the candidate's code, and no hidden test covers it"
+    return {
+        r["id"]: f"{r['id']} ({kinds.get(r['id'], 'other')}): {gaps.get(r['id']) or none}"
+        for r in exp["requirements"]
+        if rows[r["id"]].get("result") != "PASS"
+    }
 
 
 def proven(rows: Any, exp: dict[str, Any], gate: checks.Outcome, cand: str) -> list[dict[str, Any]]:

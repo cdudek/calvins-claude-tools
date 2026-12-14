@@ -551,6 +551,8 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
             "kind": kind,
             "attempt": n,
             "task": task,
+            # a proof round that landed code: the reviews of the new code run again
+            **({"changed": True} if kind == "proof" and fin.ok else {}),
             **ledger,
         },
         log=note + fin.text[-1500:] + seen,

@@ -157,35 +157,41 @@ def carried_items(ins: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def proof_round(ins: dict[str, Any], out: dict[str, Any]) -> dict[str, Any]:
+def proof_round(
+    ins: dict[str, Any], out: dict[str, Any], held: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
     """The light path's final check found requirements with no proof that fits: the builder gets
-    one round to run and show them (the reasons are the brief). The loop stops, as hidden-tests
-    does, after STALL_LIMIT consecutive rounds that proved no requirement the last one left open."""
+    one round to run and show them (the reasons are the brief: the proof check's own, never the
+    verifier's text, which can quote a hidden scenario). The loop stops, as hidden-tests does,
+    after STALL_LIMIT consecutive rounds that proved no requirement the last one left open.
+    `held` are the blocking review findings still open: they ride along and are handed to the
+    owner with the unproven requirements."""
     from factory_engine.stepkit.hidden import STALL_LIMIT  # hidden imports this module
 
     prev = ins.get("previous") or {}
     rows = report.normalized((ins.get("verifyOut") or {}).get("requirements"))
     left = sorted(str(r["id"]) for r in rows if r.get("result") != "PASS")
+    reasons = (ins.get("verifyOut") or {}).get("proofReasons") or {}
+    lines = {i: str(reasons.get(i) or f"{i}: no proof the engine accepts") for i in left}
     stalled = 0
     if (
         prev.get("status") == "proof"
     ):  # a proof round ran since: progress is a requirement now proved
         gained = set(prev.get("proofIds") or []) - set(left) if left else set()
         stalled = 0 if gained else int(prev.get("stalled") or 0) + 1
-    out = {**out, "proofIds": left, "stalled": stalled}
+    kept = held if held is not None else list(out.get("carried") or [])
+    out = {**out, "proofIds": left, "stalled": stalled, "carried": kept}
     if stalled >= STALL_LIMIT:  # the release goes on: the PR names them and is never auto-merged
-        lines = str(ins.get("verifyLog") or "").splitlines()
-        unproven = [
-            {"id": i, "reason": next((ln.strip() for ln in lines if ln.startswith(i)), i)}
-            for i in left
-        ]
+        unproven = [{"id": i, "reason": line} for i, line in lines.items()]
         note = f"proof rounds stalled ({stalled} in a row); unproven: {', '.join(left)}"
-        return result(output={**out, "status": "done", "unproven": unproven, "note": note})
+        return result(
+            output={**out, "status": "done", "unproven": unproven, "items": kept, "note": note}
+        )
     return result(
         output={
             **out,
             "status": "proof",
-            "log": str(ins.get("verifyLog") or ""),
+            "log": "\n".join(lines.values()),
             "note": f"one proof round for: {', '.join(left) or 'the unproven'}",
         }
     )
@@ -247,6 +253,8 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             said = _first_line(ins.get(n + "Log")) or str(ins.get(n))
             items.append({"reason": said if n == "architecture" else f"{n}: {said}"})
     items += [*carried, *({"reason": u} for u in out.get("unverified", []))]
+    if ins.get("verify") == "proof":  # the unproven requirement still gets its proof round
+        return proof_round(ins, out, [i for i in items if isinstance(i.get("finding"), dict)])
     note = f"{len(items)} item(s) left open after the fix round"
     return result(output={**out, "status": "done", "items": items, "note": note})
 

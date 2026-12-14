@@ -62,3 +62,69 @@ def test_each_builder_invocation_has_its_own_log_id(tmp_path: Path) -> None:
 def test_call_name_numbers_a_retry_only() -> None:
     c = call("x", attempt=1)
     assert call_name(c) == "s-v1-i1" and call_name(call("x", attempt=2)) == "s-v1-i1-a2"
+
+
+def test_a_failed_pr_lookup_before_a_vetoed_push_stops_the_push() -> None:
+    """The armed PR could not be read, so it could not be disarmed: nothing is pushed."""
+    from tests.test_overfit_1214 import ARMED, CI, OPEN
+    from tests.test_publish import Gh, ship_it
+
+    class Flaky(Gh):
+        def run(self, argv: list[str], cwd: Any = None) -> tuple[int, str]:
+            if argv[:3] == ["gh", "pr", "list"] and not any(c[:3] == argv[:3] for c in self.calls):
+                self.calls.append(argv)
+                return 1, "HTTP 502"
+            return super().run(argv, cwd)
+
+    sh = Flaky(view=ARMED, checks=[])
+    out, _ = ship_it(sh, ci=CI, triageItems=[OPEN])
+    assert out["output"]["status"] == "refused" and "look up" in out["output"]["why"]
+    assert not any(c[:2] == ["git", "push"] for c in sh.calls)
+
+
+def test_the_proof_round_brief_never_carries_the_verifiers_text() -> None:
+    from tests.test_proof_round import rows, triage
+
+    secret = "scenario hs-4 expected 42 observed 41"
+    why = {"req-2": "req-2 (api): no builder PASS evidence"}
+    got = triage(verify="proof", verifyLog=secret, verifyOut={**rows("req-2"), "proofReasons": why})
+    assert got["log"] == "req-2 (api): no builder PASS evidence" and secret not in str(got)
+    bare = triage(verify="proof", verifyLog=secret, verifyOut=rows("req-2"))  # no engine reason
+    assert secret not in str(bare) and "req-2" in bare["log"]
+
+
+def test_the_verify_eval_hands_triage_only_the_engines_reasons(tmp_path: Path) -> None:
+    from tests.test_proof_round import unproven_row
+
+    got = unproven_row(tmp_path, "normal")
+    assert got["output"]["proofReasons"]["req-2"].startswith("req-2 (api): no builder PASS")
+
+
+def test_a_residual_review_finding_does_not_skip_the_proof_round() -> None:
+    from tests.test_overfit_1214 import OPEN
+    from tests.test_proof_round import rows, triage
+
+    ins = {"verify": "proof", "verifyOut": rows("req-2"), "standards": "findings",
+           "standardsOut": {"findings": [OPEN["finding"]]}, "rounds": 1}  # fmt: skip
+    one = triage(**ins)
+    assert one["outcome"] == "proof" and one["carried"] and not one.get("items")
+    stuck = triage(**ins, previous=triage(**ins, previous=one))
+    assert stuck["outcome"] == "done" and [u["id"] for u in stuck["unproven"]] == ["req-2"]
+    assert any("standards" in i["reason"] for i in stuck["items"])  # both go to the owner
+
+
+def test_a_proof_fix_that_changed_code_runs_the_reviews_again_and_an_evidence_visit_does_not() -> (
+    None
+):
+    from tests.test_flows import run
+    from tests.test_proof_round import PROOF, SETTLED
+
+    def path_after(fix: Any) -> list[str]:
+        out = {**SETTLED, "final-verify": [PROOF, "passed"], "fix-proof": [fix]}
+        rec, path = run("release", out)
+        assert rec.status == "done", rec.reason
+        return path[path.index("fix-proof") :]
+
+    landed = path_after({"outcome": "done", "output": {"changed": True}})
+    assert "architecture-check" in landed and "standards" in landed
+    assert "architecture-check" not in path_after("unchanged")

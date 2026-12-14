@@ -474,14 +474,21 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                     },
                     log="integration ref differs from the verified candidate",
                 )
-    if vetoed(ins) and (old := open_pr(kit, branch, base)):  # a reused PR may already be armed
-        why = disarm(kit, old)
+    if vetoed(ins):  # a reused PR may already be armed: an unreadable lookup is not "no PR"
+        old = open_pr(kit, branch, base)
+        why = (
+            "cannot look up the open PR before pushing a vetoed candidate"
+            if old is None
+            else disarm(kit, old)
+            if old
+            else ""
+        )
         if why:
-            return result(output={"status": "refused", "pr": old, "why": why}, log=why)
+            return result(output={"status": "refused", "pr": old or "", "why": why}, log=why)
     rc, out = kit.shell.run(["git", "push", "origin", f"{src}:refs/heads/{branch}"], kit.cwd)
     if rc != 0:
         return result(output={"status": "refused", "why": "push failed"}, log=out[-600:])
-    number = open_pr(kit, branch, base)
+    number = open_pr(kit, branch, base) or ""
     sample = sampled(leg["slug"], ins.get("release"))
     ci = ci_paths.current(kit.shell, kit.cwd, ins.get("ci"))
     body = release_body(kit, ins, leg["slug"], code, sample, src_head, ci)
@@ -701,16 +708,17 @@ def disarm(kit: Kit, number: str) -> str:
     return "" if rc == 0 else f"cannot disarm PR {number}'s auto-merge: {said.strip()[-200:]}"
 
 
-def open_pr(kit: Kit, branch: str, base: str) -> str:
-    """The number of the open PR from `branch` into `base`, or "" (sous merge: reuse, never a
-    second create). The shell joins stderr after stdout, so gh's hints follow the number."""
+def open_pr(kit: Kit, branch: str, base: str) -> str | None:
+    """The number of the open PR from `branch` into `base`, "" when there is none (sous merge:
+    reuse, never a second create) and None when the lookup itself failed.
+    The shell joins stderr after stdout, so gh's hints follow the number."""
     rc, out = kit.shell.run(
         ["gh", "pr", "list", "--head", branch, "--base", base, "--state", "open",
          "--json", "number", "-q", ".[0].number"],
         kit.cwd,
     )  # fmt: skip
     found = re.match(r"\s*(\d+)\s", out + "\n")
-    return found.group(1) if rc == 0 and found else ""
+    return None if rc != 0 else found.group(1) if found else ""
 
 
 def release_pr_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:

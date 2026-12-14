@@ -84,7 +84,7 @@ steps:
     next: { done: gate }
   - id: security
     uses: security-review
-    skipUnless: (plan.risky or steps.risk.output.run.security) and (not steps.triage.visits or steps.triage.output.recheck.security)
+    skipUnless: (plan.risky or steps.risk.output.run.security) and (not steps.triage.visits or steps.triage.output.recheck.security or steps.fix-proof.output.changed)
     maxVisits: plan.securityVisits   # rounds + 1: the last fix gets its confirming review
     countVisits: rejected      # a pass on an earlier candidate spends no round
     onExhausted: open-item     # past the ceiling the findings stay open and the run goes on (1.x)
@@ -128,7 +128,7 @@ steps:
   - id: standards
     uses: standards-review     # separate report, never merged with the verifier's
     agent: standards-reviewer
-    skipUnless: steps.risk.output.run.standards and (not steps.triage.visits or steps.triage.output.recheck.standards)
+    skipUnless: steps.risk.output.run.standards and (not steps.triage.visits or steps.triage.output.recheck.standards or steps.fix-proof.output.changed)
     maxVisits: 2               # two rejected candidates; a clean report spends nothing
     countVisits: rejected
     onExhausted: open-item     # the second report's findings go to the final report
@@ -137,7 +137,7 @@ steps:
     next: { clean: gate, findings: gate, architecture: gate, invalid: open-item }
   - id: architecture-check
     uses: architecture-script  # code, no agent: every new dependency and top-level source directory is named in ARCHITECTURE.md
-    skipUnless: steps.risk.output.run.architecture-check and (not steps.triage.visits or steps.triage.output.recheck.architecture)
+    skipUnless: steps.risk.output.run.architecture-check and (not steps.triage.visits or steps.triage.output.recheck.architecture or steps.fix-proof.output.changed)
     maxVisits: 2
     countVisits: rejected
     onExhausted: open-item

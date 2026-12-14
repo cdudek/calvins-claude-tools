@@ -58,7 +58,9 @@ def rows(*ids: str) -> dict[str, Any]:
 
 
 def test_triage_sends_a_proof_round_to_the_builder_with_the_reasons() -> None:
-    got = triage(verify="proof", verifyLog="req-2 (api): why", verifyOut=rows("req-2"))
+    why = {"req-2": "req-2 (api): why"}
+    out = {**rows("req-2"), "proofReasons": why}
+    got = triage(verify="proof", verifyLog="free text", verifyOut=out)
     assert got["outcome"] == "proof" and got["log"] == "req-2 (api): why"
     assert got["proofIds"] == ["req-2"] and got["stalled"] == 0
 
@@ -66,8 +68,8 @@ def test_triage_sends_a_proof_round_to_the_builder_with_the_reasons() -> None:
 def test_triage_goes_on_after_two_proof_rounds_that_proved_nothing_new_naming_what_is_unproven() -> (
     None
 ):
-    ins = {"verify": "proof", "verifyLog": "req-2 (api): why\nreq-3 (other): later",
-           "verifyOut": rows("req-2", "req-3")}  # fmt: skip
+    why = {"req-2": "req-2 (api): why", "req-3": "req-3 (other): later"}
+    ins = {"verify": "proof", "verifyOut": {**rows("req-2", "req-3"), "proofReasons": why}}
     one = triage(**ins)
     two = triage(**ins, previous=one)
     assert two["outcome"] == "proof" and two["stalled"] == 1
@@ -198,7 +200,7 @@ def test_the_release_pr_lists_each_unproven_requirement_and_is_never_auto_merged
 
     unproven = [{"id": "req-9", "reason": "req-9 (api): no builder PASS evidence"}]
     assert publish.vetoed({"unproven": unproven}) and not publish.vetoed({"unproven": []})
-    sh = Gh(listed=(1, ""), create=(0, "https://x/pull/7"))
+    sh = Gh(listed=(0, ""), create=(0, "https://x/pull/7"))
     leg = FakeChange(recs=full_release_ledger(), holdout="d1")
     ins = release_doc(requirements=["req-1", "req-2", "req-9"], unproven=unproven)
     out = publish.release_pr_run(ins, kit(leg, sh))["output"]
