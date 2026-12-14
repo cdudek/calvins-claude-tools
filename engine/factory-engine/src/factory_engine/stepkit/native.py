@@ -1098,6 +1098,14 @@ WRITER_SCHEMA: dict[str, Any] = {
             },
         },
         "mainAction": {"type": "string"},  # the action the feature exists for
+        "issueStates": {  # every state the issue names, each with its quote: unioned into `states`
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["name", "from"],
+                "properties": {"name": {"type": "string"}, "from": {"type": "string"}},
+            },
+        },
         "statesNone": {"type": "string"},  # why the issue names no state, quoted from the issue
         "states": {  # a name, or {name, observedOnly | mainActionUnavailable: <why>}
             "type": "array",
@@ -1153,6 +1161,26 @@ def issue_quote(issue: str, quote: str) -> str:
     return flat[at : at + len(q)][:200] if at >= 0 else ""
 
 
+def with_issue_states(output: dict[str, Any], issue: str | None) -> dict[str, Any]:
+    """`output` with every `issueStates` entry the writer's own `states` lack added (by name,
+    case ignored). An entry whose name is not a short label or whose quote is not in the issue is
+    dropped. The writer cannot skip a state it listed there: it needs a main-action test or its
+    own `mainActionUnavailable` entry in `states`."""
+    states = list(output.get("states") or [])
+    have = {str(s if isinstance(s, str) else s.get("name", "")).strip().lower() for s in states}
+    for e in output.get("issueStates") or []:
+        name = str(e.get("name") or "").strip()
+        if (
+            name.lower() in have
+            or not STATE_NAME.fullmatch(name)
+            or (issue is not None and not issue_quote(issue, str(e.get("from") or "")))
+        ):
+            continue
+        have.add(name.lower())
+        states.append({"name": name, "from": e["from"]})
+    return {**output, "states": states}
+
+
 def _writer_error(
     output: dict[str, Any] | None, valid: set[str] | None = None, issue: str | None = None
 ) -> str | None:
@@ -1176,6 +1204,7 @@ def _writer_error(
             return f"test-{n}: covers {', '.join(bad)}, which the issue's acceptance ids lack"
         if found := light.disabled_checks(t["code"]):
             return f"test-{n}: {found[0][1]} at line {found[0][0]}: write a check that can fail"
+    output = with_issue_states(output, issue)
     main = str(output.get("mainAction") or "").strip().lower()
     taken = {
         t["transition"]["from"]
@@ -1199,7 +1228,7 @@ def _writer_error(
             return f"state {str(state['name'])[:40]!r}: a name is a short label (words, -, spaces)"
         if valid is not None and (bad := [c for c in state.get("covers") or [] if c not in valid]):
             return f"state {state['name']}: covers {', '.join(bad)}, which the issue lacks"
-        if issue is not None and state.get("from") and not issue_quote(issue, state["from"]):
+        if issue is not None and "from" in state and not issue_quote(issue, state["from"]):
             return f"state {state['name']}: `from` is not a quote of the issue"
         if state.get("observedOnly") is True or state.get("mainActionUnavailable", "").strip():
             continue  # no action out of it, or the issue says why the main action is not possible
@@ -1281,6 +1310,7 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
     if err is not None or out is None:
         why = f"hidden checks: writer failed ({(err or 'no output').splitlines()[0][:200]})"
         return Result(output={"written": 0, "failure": why}, outcome="refused", log=why)
+    out = with_issue_states(out, str(inputs["issue"] or ""))
     texts = [str(x.get("text") or "").strip() for x in out["scenarios"]]
     tests = [t for t in out["tests"] if t["code"].strip() and t["requirement"].strip()]
     light.write_hidden(holdouts.store_dir(env.ctx.repo, slug), [t for t in texts if t], tests)

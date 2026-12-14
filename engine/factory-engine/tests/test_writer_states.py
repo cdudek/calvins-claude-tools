@@ -152,3 +152,44 @@ def test_a_terminal_state_names_its_acceptance_ids_and_applies_to_the_requiremen
     runs = [DOCTOR, rec(tmp_path), CLICK, READ, RELOAD, READ2, STOP]
     assert not go(names, runs, [row()], tmp_path).ok  # applies: needs its own end-state capture
     assert go(names, runs, [row(), row(state="completed")], tmp_path).ok
+
+
+HELLO = (
+    "The page shows exactly one of: loading (`role=status`), empty (`role=status`), the list, "
+    "or an error (`role=alert`, with a button that loads the list again)."
+)  # the w98 issue's sentence, kept here so the test needs no file outside the repo
+
+
+def w98(**over: Any) -> dict[str, Any]:
+    """What run w98's writer answered: only `empty`, with an empty `from`."""
+    test = {"requirement": "r", "surface": "browser", "code": "x = 1", "covers": ["ac-2"],
+            "transition": {"from": "empty", "action": "add", "to": "list"}}  # fmt: skip
+    return {"scenarios": [{"text": "s"}], "mainAction": "add", "tests": [test],
+            "states": [{"name": "empty", "covers": ["ac-2"], "from": ""}], **over}  # fmt: skip
+
+
+def test_an_empty_from_is_refused_like_a_non_quote() -> None:
+    assert "not a quote" in (native._writer_error(w98(), {"ac-2"}, HELLO) or "")
+    blank = w98(states=[{"name": "empty", "from": "  "}])
+    assert "not a quote" in (native._writer_error(blank, {"ac-2"}, HELLO) or "")
+
+
+def test_a_state_the_issue_names_but_the_writer_omits_is_required(tmp_path: Path) -> None:
+    quoted = w98(states=[{"name": "empty", "from": "empty (`role=status`)"}])
+    assert native._writer_error(quoted, {"ac-2"}, HELLO) is None  # w98 passed with only `empty`
+    seen = {**quoted, "issueStates": [{"name": "empty", "from": "empty"},
+                                      {"name": "error", "from": "or an error"}]}  # fmt: skip
+    assert "state error: no test takes the main action" in (
+        native._writer_error(seen, {"ac-2"}, HELLO) or ""
+    )
+    union = native.with_issue_states(seen, HELLO)
+    assert [s["name"] for s in union["states"]] == ["empty", "error"]
+    out = native.writer_state_names(union, seen["tests"], HELLO)
+    assert [(s["name"], s["from"]) for s in out] == [("empty", "empty (`role=status`)"),
+                                                     ("error", "or an error")]  # fmt: skip
+    # the writer settles it by listing the state itself, or by a test from it
+    why = {**seen, "states": [*quoted["states"],
+                              {"name": "error", "mainActionUnavailable": "the issue says so"}]}  # fmt: skip
+    assert native._writer_error(why, {"ac-2"}, HELLO) is None
+    fake = {"name": "ghost", "from": "never in the issue"}
+    assert len(native.with_issue_states({**seen, "issueStates": [fake]}, HELLO)["states"]) == 1
