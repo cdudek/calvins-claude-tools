@@ -35,7 +35,7 @@ _BOARD = re.compile(r"^\s*[-*]\s*`?([^`:\n]+?)`?\s*:\s*(\S.*)$", re.M)
 KINDS = ("ui-flow", "design", "visual", "api", "cli", "bugfix", "data", "perf", "other")
 _SECTION = re.compile(r"^##\s+(.+?)\s*$", re.M)
 _TICKS = re.compile(r"`([^`\n]+)`")
-_ITEM = re.compile(r"^(?:[-*+]|\d+[.)])\s+(\S.*)$")
+_ITEM = re.compile(r"^ {0,3}(?:[-*+]|\d+[.)])\s+(\S.*)$")
 
 
 def high_words(rules: Mapping[str, Any]) -> frozenset[str]:
@@ -57,13 +57,32 @@ def intake(issue: str, rules: Mapping[str, Any]) -> tuple[str, str]:
     return "normal", "nothing but an issue: no high-tier kind named"
 
 
+def _outside_fences(issue: str) -> list[str]:
+    """The issue's lines with every fenced code block replaced by one blank line."""
+    out: list[str] = []
+    fence = ""
+    for line in issue.splitlines():
+        mark = re.match(r" {0,3}(`{3,}|~{3,})", line)
+        if fence:
+            if mark and mark[1][0] == fence[0] and len(mark[1]) >= len(fence):
+                fence = ""
+        elif mark:
+            fence = mark[1]
+            out.append("")
+        else:
+            out.append(line)
+    return out
+
+
 def acceptance(issue: str) -> list[dict[str, str]]:
     """The issue's acceptance ids, by code: `ac-1..n`, one per top-level list item (a bullet or a
-    numbered line at column 0, indented lines continue it), else one per paragraph without its
-    headings. The writer and the builder are handed this same list."""
+    numbered line with up to three leading spaces, more indentation continues it), else one per
+    paragraph without its headings. Fenced code is never an item. The writer and the builder are
+    handed this same list."""
+    lines = _outside_fences(issue)
     items: list[str] = []
     live = False
-    for line in issue.splitlines():
+    for line in lines:
         if m := _ITEM.match(line):
             items.append(m.group(1).strip())
             live = True
@@ -72,7 +91,7 @@ def acceptance(issue: str) -> list[dict[str, str]]:
         else:
             live = False
     if not items:
-        for block in re.split(r"\n\s*\n", issue):
+        for block in re.split(r"\n\s*\n", "\n".join(lines)):
             body = " ".join(x.strip() for x in block.splitlines() if x.strip() and x[0] != "#")
             items += [body] * bool(body)
     return [{"id": f"ac-{n}", "text": t} for n, t in enumerate(items, 1)]
@@ -250,8 +269,19 @@ def _truth(e: ast.expr) -> bool | None:
     """The truth value of a condition that is constant, else None (`X and False` is False)."""
     if isinstance(e, ast.Constant):
         return bool(e.value)
-    if isinstance(e, ast.Tuple):
-        return bool(e.elts)
+    if isinstance(e, ast.Tuple):  # `(*rows,)` is as long as rows: unknown unless one is plain
+        return (
+            True
+            if any(not isinstance(x, ast.Starred) for x in e.elts)
+            else (False if not e.elts else None)
+        )
+    if isinstance(e, ast.Compare) and all(
+        isinstance(x, ast.Constant) for x in (e.left, *e.comparators)
+    ):
+        try:  # only literals and comparison operators: nothing to run
+            return bool(eval(compile(ast.Expression(e), "<check>", "eval"), {"__builtins__": {}}))
+        except Exception:
+            return None
     if isinstance(e, ast.UnaryOp) and isinstance(e.op, ast.Not):
         return None if (v := _truth(e.operand)) is None else not v
     if isinstance(e, ast.BoolOp):

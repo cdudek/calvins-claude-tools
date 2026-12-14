@@ -180,3 +180,59 @@ def test_progress_is_a_failed_test_that_now_passes(tmp_path: Path) -> None:
     first = step(tmp_path, files)
     files[1].write_text("# requirement: requirement 2\nraise SystemExit(0)\n")
     assert step(tmp_path, files, previous=first)["history"][-1]["progress"] == 1
+
+
+# ---- 9: a cited rule must stand on the cited line, as a whole id ----
+
+
+def test_a_cited_rule_needs_an_in_range_line_and_the_whole_id(tmp_path: Path) -> None:
+    from factory_engine.stepkit import standards
+
+    (tmp_path / "AGENTS.md").write_text("# rules\nRULE-10: no globals\nSay `no eval` always\n")
+    (tmp_path / "a.py").write_text("x = 1\n")
+    added = {"a.py": {1}}
+
+    def cites(rid: str, line: int) -> bool:
+        rule = {"id": rid, "file": "AGENTS.md", "line": line}
+        f = {"file": "a.py", "line": 1, "rule": rule}
+        return standards.cites_rule(f, tmp_path, added)
+
+    assert cites("RULE-10", 2)
+    assert not cites("RULE-1", 2)  # the start of RULE-10 is not RULE-1
+    assert not cites("RULE-1", 9999)  # no such line: no whole-file search
+    assert not cites("RULE-10", 0)
+    assert cites("no eval", 3)  # quoted wording on the line
+
+
+# ---- 11: the acceptance list reads the issue's own list, never a fenced example ----
+
+
+def test_a_fenced_example_never_becomes_an_acceptance_item() -> None:
+    from factory_engine import light
+
+    issue = "Die Umsatzzahl stimmt.\n\nDie Summe ist netto.\n\n```yaml\n- name: umsatz\n```\n"
+    assert [a["text"] for a in light.acceptance(issue)] == [
+        "Die Umsatzzahl stimmt.",
+        "Die Summe ist netto.",
+    ]
+    listed = "- first\n```\n- code\n```\n- second\n"
+    assert [a["text"] for a in light.acceptance(listed)] == ["first", "second"]
+
+
+def test_top_level_items_may_be_indented_up_to_three_spaces() -> None:
+    from factory_engine import light
+
+    got = light.acceptance("Must hold:\n  - one\n  - two\n      nested more\n   1. three\n")
+    assert [a["text"] for a in got] == ["one", "two nested more", "three"]
+
+
+# ---- 12: literal comparisons are constants, a starred tuple has an unknown length ----
+
+
+def test_the_constant_checker_judges_literal_comparisons_and_starred_tuples() -> None:
+    from factory_engine import light
+
+    assert light.disabled_checks("assert 1 == 1\n") == [(1, "constant-true assertion")]
+    assert light.disabled_checks("if 1 > 2:\n    pass\n") == [(1, "constant-false condition")]
+    assert light.disabled_checks("assert x == 1\nassert (*rows,)\nassert 1 == 2\n") == []
+    assert light.disabled_checks("assert (1, *rows)\n") == [(1, "constant-true assertion")]

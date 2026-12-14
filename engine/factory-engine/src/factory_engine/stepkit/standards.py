@@ -163,6 +163,8 @@ def cites_rule(f: dict[str, Any], root: Path, added: dict[str, set[int]]) -> boo
     if not rid or rfile not in manifest(root, [str(f["file"])]):
         return False
     lines = (root / rfile).read_text(errors="replace").splitlines()
-    if isinstance(rline, int) and 0 < rline <= len(lines):
-        return rid in lines[rline - 1]
-    return rid in "\n".join(lines)
+    if not isinstance(rline, int) or not 0 < rline <= len(lines):
+        return False  # a line that does not exist cites nothing
+    # the whole id or wording on the cited line, never the start of a longer id (RULE-1, RULE-10)
+    stated = r"(?<![\w-])" + r"\s+".join(map(re.escape, rid.split())) + r"(?![\w-])"
+    return re.search(stated, lines[rline - 1], re.I) is not None
