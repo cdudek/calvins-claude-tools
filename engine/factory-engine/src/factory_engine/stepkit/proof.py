@@ -16,6 +16,7 @@ from typing import Any
 from factory_engine.agents.parse import tool_runs
 from factory_engine.light import ChangeNotes
 from factory_engine.stepkit.app import repo_config
+from factory_engine.stepkit.findings import ran_and_saw
 
 Runs = list[tuple[str, str]]
 DRIVERS = ("agent-browser",)
@@ -123,13 +124,10 @@ def _fit(kind: str, req: str, evidence: dict[str, Any], notes: ChangeNotes, runs
     command = str(evidence.get("command") or "")
     if kind == "other":
         return ""
+    shown = ran_and_saw(command, evidence.get("observed"), runs)  # the builder's own run shows it
+    unproven = "" if shown else f"`{command}` was not run, or its output lacks the observed text"
     if kind in ("api", "cli"):
-        hit = _ran(runs, command)
-        return (
-            ""
-            if any(runs[i][1].strip() for i in hit)
-            else f"`{command}` and its output are not in the transcript"
-        )  # noqa: E501
+        return unproven
     if kind == "bugfix":
         return _bugfix(runs, command)
     if kind == "data":
@@ -146,6 +144,8 @@ def _fit(kind: str, req: str, evidence: dict[str, Any], notes: ChangeNotes, runs
             return "no driver command in the transcript"
         if not any(_DOCTOR.search(c) for c, _ in runs[:drive_at]):
             return "no doctor or health command before the first driving command"
+        if unproven:
+            return unproven
     if kind == "design":
         if not notes.boards or notes.bad:
             return "the boards are not all mapped or dropped"

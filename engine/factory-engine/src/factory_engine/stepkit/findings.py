@@ -76,6 +76,16 @@ def _compact(s: Any) -> str:
     return re.sub(r"\s+", "", str(s or ""))
 
 
+def ran_and_saw(command: Any, observed: Any, runs: list[tuple[str, str]]) -> bool:
+    """Is `command` in one of the transcript's own runs, and does that run's output contain the
+    start of `observed`? Whitespace is ignored. Used by a reviewer's repro and a builder's proof."""
+    cmd = " ".join(str(command or "").split())
+    seen = _compact(observed)[:80]
+    return bool(cmd and seen) and any(
+        cmd in " ".join(ran.split()) and seen in _compact(out) for ran, out in runs
+    )
+
+
 def prove(f: dict[str, Any], runs: list[tuple[str, str]] | None) -> tuple[bool, str]:
     """Did the reviewer run `repro.command` itself, and did its result show `repro.observed`?
     `runs` is the (command, result) of every Bash call in the reviewer's own transcript for this
@@ -92,9 +102,8 @@ def prove(f: dict[str, Any], runs: list[tuple[str, str]] | None) -> tuple[bool, 
         return False, "repro only read files"
     if runs is None:
         return False, "no transcript to check the repro against"
-    for ran, out in runs:
-        if cmd in " ".join(ran.split()) and seen in _compact(out):
-            return True, "reproduced"
+    if ran_and_saw(cmd, seen, runs):
+        return True, "reproduced"
     return False, "repro not found in the transcript"
 
 
