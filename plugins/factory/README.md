@@ -29,7 +29,7 @@ The engine's commands: `factory init | go | adopt | plan | run | status | answer
 
 ## Runtime verification
 
-Lauren Tan's layer, per repo: a verify skill the agents drive the real app with, a feature map of short files (one per feature), a daily upkeep and a fuzz pass per release. OMR's driver for web is the `agent-browser` CLI; a CLI or service repo gets tmux or HTTP driving in the skill instead.
+The runtime verification layer, per repo: a verify skill the agents drive the real app with, a feature map of short files (one per feature), a daily upkeep and a fuzz pass per release. The default driver for web is the `agent-browser` CLI; a CLI or service repo gets tmux or HTTP driving in the skill instead.
 
 - **`factory verify-setup [--no-pr] [--force]`** (also `factory init --verify-setup`): an Opus agent writes `.claude/skills/verify/SKILL.md` (launch, doctor, drive, evidence, cleanup, isolation) and `references/features/` (an index plus the top 3 to 5 features: Sub-features, How to get to it, Driving it, Gotchas). **The handover gate is code:** the skill and every feature file must have their sections, and the agent's own transcript must show launch, doctor, one feature driven and cleanup, in that order, with the evidence still on disk afterwards. It runs in a worktree, commits only the skill folder on a branch and opens one PR (`--no-pr` stops at the commit). The evidence is kept in `.factory/verify-evidence/`.
 - **Builders and the final check use it:** the builder, the verifier and the UX verifier open only the feature file(s) of what the change touches, and the builder updates that file when its task lists it.
