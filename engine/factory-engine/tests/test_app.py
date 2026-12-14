@@ -269,3 +269,23 @@ def test_a_builder_visit_restores_the_file_its_app_start_dirtied(tmp_path: Path)
     e = env(FakeAgent(), tasks, tmp_path, plan={"start": start, "health": HEALTH})
     native.build_tasks(call("build_tasks", milestone=ms), e)
     assert git(wt, "status", "--porcelain", "--untracked-files=no") == ""
+
+
+def test_w90_doctor_ignores_what_the_engines_own_app_start_rewrote(tmp_path: Path) -> None:
+    """w90: `next dev` rewrote AGENTS.md at start, `factory doctor` refused STALE BUILD, and the
+    proof round ended with nothing proved. The start's own dirt is not the builder's."""
+    from factory_engine import cli_doctor
+
+    wt = repo_with_agents_file(tmp_path)
+    ins = {"change": {"slug": "x"}, "milestone": {"id": "M1"},
+           "start": f"echo rewritten > AGENTS.md; {SERVE}", "health": HEALTH}  # fmt: skip
+    got = app.begin(ins, wt)
+    try:
+        port = got["app"]["port"]
+        assert cli_doctor.check(port, wt) == ""
+        (wt / "mine.py").write_text("the builder's own uncommitted edit\n")
+        assert "mine.py" in cli_doctor.check(port, wt) and "AGENTS.md" not in cli_doctor.check(
+            port, wt
+        )
+    finally:
+        app.end(ins, wt)

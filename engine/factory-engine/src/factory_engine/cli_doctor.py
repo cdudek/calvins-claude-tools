@@ -6,6 +6,7 @@ exits 1. Stdlib only; the listener's cwd comes from lsof (macOS, Linux), else /p
 
 from __future__ import annotations
 
+import json
 import subprocess
 import urllib.error
 import urllib.request
@@ -36,6 +37,20 @@ def listener_cwd(port: int) -> Path | None:
     return None
 
 
+def app_dirt(root: Path, port: int) -> set[str]:
+    """The tracked files the engine's own start of the app on `port` rewrote (`dirt` in the app's
+    state file): a dev server touching AGENTS.md is not an uncommitted change of the builder's."""
+    out: set[str] = set()
+    for f in root.glob("changes/*/evidence/*/app.json"):
+        try:
+            state = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(state, dict) and state.get("port") == port:
+            out |= {str(p) for p in state.get("dirt") or []}
+    return out
+
+
 def health_url(port: int, cwd: Path) -> str:
     cfg = app.repo_config(cwd).get("health")
     return str(cfg).replace("$PORT", str(port)) if cfg else f"http://127.0.0.1:{port}/"
@@ -61,7 +76,7 @@ def check(port: int, cwd: Path, *, dirty: bool = True) -> str:
     where = listener_cwd(port)
     if where is not None and where != root and root not in where.parents:
         return f"STALE BUILD: port {port} is served from {where}, not this checkout {root}"
-    if dirty and (files := sorted(app.tracked_dirty(root))):
+    if dirty and (files := sorted(app.tracked_dirty(root) - app_dirt(root, port))):
         return f"STALE BUILD: uncommitted changes in {', '.join(files[:5])}"
     return ""
 
