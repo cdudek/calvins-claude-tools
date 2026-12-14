@@ -161,3 +161,14 @@ def test_an_observed_only_state_needs_no_transition_test() -> None:
     assert native._writer_error(got) is None  # a terminal state has no action out of it
     plain = {**states_answer("error"), "states": ["error", {"name": "completed"}]}
     assert "state completed: no test takes the main action" in str(native._writer_error(plain))
+
+
+def test_a_state_name_may_have_spaces_but_no_other_punctuation_and_stays_short() -> None:
+    from tests.test_proof_integrity import states_answer
+
+    def err(name: str) -> str | None:
+        done = {"name": name, "observedOnly": True}
+        return native._writer_error({**states_answer("error"), "states": ["error", done]})
+
+    assert err("awaiting payment") is None
+    assert "short label" in str(err("awaiting: payment")) and "short label" in str(err("x" * 33))

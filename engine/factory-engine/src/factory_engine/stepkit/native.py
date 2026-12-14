@@ -1140,7 +1140,9 @@ WRITER_SCHEMA: dict[str, Any] = {
 }  # what the writer's `<result>` must hold; the step's own output (step.yaml) is only the count
 
 
-STATE_NAME = re.compile(r"[\w-]{1,32}")
+STATE_NAME = re.compile(
+    r"(?=.{1,32}$)[\w-]+(?: [\w-]+)*"
+)  # words and hyphens; spaces as in change.md
 
 
 def issue_quote(issue: str, quote: str) -> str:
@@ -1194,9 +1196,7 @@ def _writer_error(
         if isinstance(state, str):
             state = {"name": state}
         if not STATE_NAME.fullmatch(str(state["name"]).strip()):
-            return (
-                f"state {str(state['name'])[:40]!r}: a name is a short label (word characters, -)"
-            )
+            return f"state {str(state['name'])[:40]!r}: a name is a short label (words, -, spaces)"
         if valid is not None and (bad := [c for c in state.get("covers") or [] if c not in valid]):
             return f"state {state['name']}: covers {', '.join(bad)}, which the issue lacks"
         if issue is not None and state.get("from") and not issue_quote(issue, state["from"]):
