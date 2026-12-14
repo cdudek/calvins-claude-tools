@@ -153,6 +153,7 @@ def build_profile(
     read_extra: list[Path] | tuple[Path, ...] = (),
     checks: list[str] | tuple[str, ...] = (),
     sockets: Path | None = None,
+    evidence: Path | None = None,
 ) -> dict[str, Any]:
     """`edit_only` narrows a builder: it may edit those paths of its worktree and run read-only
     git, nothing else (a deny cannot narrow an allow, so the broad allow is never written)."""
@@ -210,7 +211,12 @@ def build_profile(
         deny += [f"Read({abs_rule(d)}/**)" for d in deny_read]
         if role not in APP_ROLES:
             writable = (
-                [repo / ".git", *CACHES, *([sockets] if sockets else [])]
+                [
+                    repo / ".git",
+                    *CACHES,
+                    *([sockets] if sockets else []),
+                    *([evidence] if evidence else []),
+                ]  # recordings and screenshots (w86)
                 if builder and not edit_only
                 else []
             )

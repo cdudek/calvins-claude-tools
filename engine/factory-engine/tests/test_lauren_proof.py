@@ -172,3 +172,15 @@ def test_other_kinds_are_unchanged(tmp_path: Path) -> None:
     assert fit("perf", [(f"{AB} vitals", "1s"), (f"{AB} vitals", "2s")])
     red, green = ("pytest t", "1 failed"), ("pytest t", "1 passed")
     assert fit("bugfix", [red, ("git commit -m f", "x"), green], command="pytest t")
+
+
+def test_a_relative_capture_resolves_from_the_repo_above_the_checkout(tmp_path: Path) -> None:
+    from factory_engine.stepkit.proof import resolve
+
+    video = tmp_path / "changes/s/evidence/M1/a.webm"
+    video.parent.mkdir(parents=True)
+    video.write_text("v")
+    wt = tmp_path / ".worktrees/s-release"
+    wt.mkdir(parents=True)
+    assert resolve(wt, "changes/s/evidence/M1/a.webm") == video
+    assert not resolve(wt, "changes/s/evidence/M1/gone.webm").exists()

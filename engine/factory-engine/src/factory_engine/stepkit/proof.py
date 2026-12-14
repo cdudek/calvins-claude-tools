@@ -117,8 +117,13 @@ def builder_runs(cwd: Path, slug: str) -> Runs | None:
 
 
 def resolve(cwd: Path, path: str) -> Path:
+    """A relative evidence path, from the checkout or the repo above it: a builder writes into
+    the main repo's `changes/<slug>/evidence`, and the check runs in a worktree under it (w86)."""
     p = Path(path)
-    return p if p.is_absolute() else cwd / p
+    if p.is_absolute():
+        return p
+    here = cwd.resolve()
+    return next((r / p for r in [here, *here.parents] if (r / p).exists()), cwd / p)
 
 
 def screenshots(runs: Runs) -> list[tuple[str, str]]:
