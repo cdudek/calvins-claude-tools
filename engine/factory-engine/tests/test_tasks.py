@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -46,7 +47,7 @@ class World:
         base = {
             "src/a.ts": "a\n", "src/b.ts": "b\n", "src/a.test.ts": "it('a', () => {})\n",
             "src/alpha.ts": "x\n", "src/alpha.test.ts": "it('alpha', () => {})\n",
-            "specs/app.md": "req-1 is a requirement of the app\n",
+            "specs/app.md": "req-1 is a requirement of the app\n", "AGENTS.md": "agents\n",
         }  # fmt: skip
         for name, text in base.items():
             (self.main / name).parent.mkdir(parents=True, exist_ok=True)
@@ -165,6 +166,31 @@ def test_a_task_that_touches_a_sibling_is_refused_with_text_and_charged(w: World
     assert accepted(w) == [] and (w.ms / "src/b.ts").read_text() == "b\n"
     att = [r for r in ledger.read(w.main, SLUG) if r["t"] == "attempt"]
     assert att[0]["kind"] == "builder" and att[0]["T"] == "T1" and att[0]["n"] == 1
+
+
+def record_app_dirt(w: World, *paths: str) -> None:
+    f = w.ms / "changes" / SLUG / "evidence" / "M1" / "app.json"
+    f.parent.mkdir(parents=True)
+    f.write_text(json.dumps({"port": 1, "dirt": list(paths)}))
+
+
+def test_a_committed_rewrite_by_the_app_is_dropped_by_code_not_refused(w: World) -> None:
+    record_app_dirt(w, "AGENTS.md")
+    w.build("T1", {"src/a.ts": "a2\n", "AGENTS.md": "next dev block\n"})
+    out = w.t.finish("T1")
+    assert out.ok and out.kind == "accepted", out.text
+    assert (w.ms / "AGENTS.md").read_text() == "agents\n"  # back to the base content
+    assert (w.ms / "src/a.ts").read_text() == "a2\n"
+    log = git(w.ms, "log", "--format=%an %s")
+    assert "factory chore(factory): drop the app's own rewrite of AGENTS.md" in log
+
+
+def test_an_app_rewrite_does_not_excuse_another_outside_path(w: World) -> None:
+    record_app_dirt(w, "AGENTS.md")
+    w.build("T1", {"src/a.ts": "a2\n", "AGENTS.md": "x\n", "src/b.ts": "b2\n"})
+    out = w.t.finish("T1")
+    assert out.kind == "refused" and "outside task T1: src/b.ts" in out.text
+    assert "factory" not in git(w.ms, "log", "--format=%an")
 
 
 def test_an_existing_test_edit_is_refused(w: World) -> None:
