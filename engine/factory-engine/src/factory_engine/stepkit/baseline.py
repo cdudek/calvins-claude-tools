@@ -1,7 +1,9 @@
 """UI style snapshots (`factory style`): the board comparison's inputs and answer (req-13) and the
 approved baseline in `.factory/ui-baseline/` (req-14b). A snapshot is `<screen>-<state>.style.json`:
-`{name, sha, elements: [{role, name, text, order, styles: {property: {value, token|null}}}]}`.
-Every reader tolerates missing keys."""
+`{name, sha, elements: [{index, role, testid, name, text, style: {property: value},
+tokens: {property: token}}]}`, as `style.py` collects it (the stored baseline reads `order` and
+`styles`, one value per property: its token, else the raw value). Every reader tolerates
+missing keys."""
 
 import json
 from pathlib import Path
@@ -29,25 +31,25 @@ def _elements(snap: dict[str, Any]) -> list[dict[str, Any]]:
     return [e for e in snap.get("elements") or [] if isinstance(e, dict)]
 
 
-def _style(v: Any) -> Any:
-    """The token when the value maps to one, else the raw value."""
-    return (v.get("token") or v.get("value")) if isinstance(v, dict) else v
+def _styles(e: dict[str, Any]) -> dict[str, Any]:
+    """The element's properties, each as its token when it maps to one, else the raw value."""
+    tokens = e.get("tokens") or {}
+    return {p: tokens.get(p) or v for p, v in sorted((e.get("style") or {}).items())}
+
+
+def _view(e: dict[str, Any]) -> dict[str, Any]:
+    return {"role": e.get("role"), "name": e.get("name"), "text": e.get("text"),
+            "order": e.get("index"), "styles": _styles(e)}  # fmt: skip
 
 
 def normalized(snap: dict[str, Any]) -> dict[str, Any]:
     """The stable form of a snapshot: no sha, no findings, only what a person approves."""
-    els = [{"role": e.get("role"), "name": e.get("name"), "text": e.get("text"),
-            "order": e.get("order"),
-            "styles": {p: _style(v) for p, v in sorted((e.get("styles") or {}).items())}}
-           for e in _elements(snap)]  # fmt: skip
-    return {"name": snap.get("name"), "elements": els}
+    return {"name": snap.get("name"), "elements": [_view(e) for e in _elements(snap)]}
 
 
 def trimmed(snap: dict[str, Any]) -> dict[str, Any]:
     """The snapshot as the board comparison reads it: elements only, tokens beside values."""
-    return {"name": snap.get("name"),
-            "elements": [{k: e.get(k) for k in ("role", "name", "text", "order", "styles")}
-                         for e in _elements(snap)]}  # fmt: skip
+    return normalized(snap)
 
 
 def style_for(evidence_dir: Path, screen: str, state: str) -> dict[str, Any] | None:

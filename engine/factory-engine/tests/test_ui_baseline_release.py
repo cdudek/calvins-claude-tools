@@ -13,7 +13,7 @@ from tests.test_ui_proof import git, shot
 
 BOARDS = "## Boards\n- `b/login.png`: login, error\n"
 SNAP = {"name": "home-default", "elements": [
-    {"role": "button", "name": "Save", "text": "Save", "order": 0, "styles": {"color": "red"}}]}  # fmt: skip
+    {"role": "button", "name": "Save", "text": "Save", "index": 0, "style": {"color": "red"}}]}  # fmt: skip
 
 
 def test_a_design_proof_needs_a_style_snapshot_per_mapped_state(tmp_path: Path) -> None:
@@ -52,7 +52,7 @@ def test_the_baseline_is_committed_once_and_an_unnamed_change_is_a_finding(tmp_p
         publish.ui_baseline(k, "x", None)[0] == []
         and git(r, "rev-list", "--count", "HEAD").strip() == n
     )
-    changed = {**SNAP, "elements": [{**SNAP["elements"][0], "styles": {"color": "blue"}}]}
+    changed = {**SNAP, "elements": [{**SNAP["elements"][0], "style": {"color": "blue"}}]}
     (r / "changes/x/evidence/home-default.style.json").write_text(json.dumps(changed))
     assert "color red -> blue" in publish.ui_baseline(k, "x", None)[0][0]
     (r / "changes/x/change.md").write_text("## Requirements\n- req-1 [ui-flow]: edit home\n")

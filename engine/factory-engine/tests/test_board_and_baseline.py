@@ -5,9 +5,9 @@ from factory_engine.stepkit import baseline
 
 
 def snap(name="home-empty", text="Hi", token="space-4", order=0, extra=()):
-    els = [{"role": "heading", "name": "Title", "text": text, "order": order,
-            "styles": {"spacing": {"value": "16px", "token": token},
-                       "color": {"value": "#fff", "token": None}}}, *extra]  # fmt: skip
+    els = [{"role": "heading", "name": "Title", "text": text, "index": order,
+            "style": {"spacing": "16px", "color": "#fff"},
+            "tokens": {"spacing": token}}, *extra]  # fmt: skip
     return {"name": name, "sha": "abc", "elements": els, "findings": []}
 
 
@@ -40,7 +40,7 @@ def test_diff(tmp_path):
     baseline.write_baseline(tmp_path, {"home-empty": snap()})
     assert baseline.diff(tmp_path, {"home-empty": snap()}, set()) == []
     new = snap(text="Hello", token="space-8", order=1,
-               extra=[{"role": "button", "name": "Go", "order": 2}])  # fmt: skip
+               extra=[{"role": "button", "name": "Go", "index": 2}])  # fmt: skip
     got = baseline.diff(tmp_path, {"home-empty": new}, set())
     assert "home-empty: heading 'Title' text 'Hi' -> 'Hello'" in got
     assert "home-empty: heading 'Title' order 0 -> 1" in got
@@ -68,3 +68,28 @@ def test_deviations_validate_record_and_gallery():
     got = baseline.gallery_deviations([proof, rec])
     assert got == {("home", "empty"): ["Title color: expected a, actual b"]}
     assert baseline.gallery_deviations([]) == {}
+
+
+def test_a_collector_snapshot_keeps_its_styles_through_both_readers(tmp_path):
+    """One element shaped as `style.analyze` writes it: red and blue must stay different."""
+
+    def el(color):
+        return {
+            "index": 3,
+            "role": "button",
+            "testid": "",
+            "name": "Save",
+            "text": "Save",
+            "style": {"color": color},
+            "tokens": {},
+        }
+
+    red = {"name": "home-default", "sha": "a", "elements": [el("rgb(255, 0, 0)")], "findings": []}
+    blue = {"name": "home-default", "sha": "a", "elements": [el("rgb(0, 0, 255)")], "findings": []}
+    assert baseline.normalized(red) != baseline.normalized(blue)
+    put(tmp_path, red)
+    got = baseline.style_for(tmp_path, "home", "default")
+    assert got and got["elements"][0]["styles"] == {"color": "rgb(255, 0, 0)"}
+    assert got["elements"][0]["order"] == 3
+    baseline.write_baseline(tmp_path, {"home-default": red})
+    assert any("color" in d for d in baseline.diff(tmp_path, {"home-default": blue}, set()))
