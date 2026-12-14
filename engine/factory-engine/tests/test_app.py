@@ -343,3 +343,44 @@ def test_end_restores_the_files_the_app_start_rewrote(tmp_path: Path) -> None:
     app.end(ins, tmp_path)
     assert (tmp_path / "AGENTS.md").read_text() == "a\n" and not state.exists()
     assert (tmp_path / "mine.txt").read_text() == "builder edit\n"
+
+
+def _repo_with_rewrite(tmp_path: Path) -> tuple[dict[str, Any], Path]:
+    """A repo whose AGENTS.md the app's start rewrote; the record holds that content's id."""
+    import subprocess
+
+    def g(*a: str) -> str:
+        p = subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@x", *a],
+                           capture_output=True, text=True)  # fmt: skip
+        return p.stdout.strip()
+
+    g("init", "-q", "-b", "main")
+    (tmp_path / "AGENTS.md").write_text("a\n")
+    g("add", "."), g("commit", "-qm", "base")
+    (tmp_path / "AGENTS.md").write_text("rewritten\n")
+    state = tmp_path / "changes/s/evidence/M1/app.json"
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps({"pid": 0, "dirt": {"AGENTS.md": app.blob(tmp_path, "AGENTS.md")}}))
+    return {"change": {"slug": "s"}, "milestone": {"id": "M1"}}, state
+
+
+def test_end_restores_an_exact_rewrite_and_keeps_an_edit_made_after_it(tmp_path: Path) -> None:
+    ins, state = _repo_with_rewrite(tmp_path)
+    (tmp_path / "AGENTS.md").write_text("the builder's own edit\n")
+    app.end(ins, tmp_path)
+    assert (tmp_path / "AGENTS.md").read_text() == "the builder's own edit\n"
+    (tmp_path / "AGENTS.md").write_text("rewritten\n")
+    state.write_text(json.dumps({"pid": 0, "dirt": {"AGENTS.md": app.blob(tmp_path, "AGENTS.md")}}))
+    app.end(ins, tmp_path)
+    assert (tmp_path / "AGENTS.md").read_text() == "a\n"
+
+
+def test_end_keeps_a_staged_edit_of_a_file_the_app_also_rewrote(tmp_path: Path) -> None:
+    import subprocess
+
+    ins, _ = _repo_with_rewrite(tmp_path)
+    (tmp_path / "AGENTS.md").write_text("staged by the builder\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "AGENTS.md"], check=True)
+    (tmp_path / "AGENTS.md").write_text("rewritten\n")  # the app rewrites on top of it
+    app.end(ins, tmp_path)
+    assert (tmp_path / "AGENTS.md").read_text() == "staged by the builder\n"

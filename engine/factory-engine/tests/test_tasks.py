@@ -377,3 +377,29 @@ def test_the_milestones_scope_carries_the_slug_and_the_architecture_grant(w: Wor
     w.t.grant("arch", ["ARCHITECTURE.md"], "docs")
     scope = milestone_scope(w.plan, M1, ledger.read(w.main, SLUG), None, None, SLUG)
     assert scope.change == SLUG and scope.arch == ["ARCHITECTURE.md"]
+
+
+def keep_app_dirt(w: World, path: str, content: str) -> None:
+    """What stays after `end` ran: `dirt.json`, with the content id of the app's rewrite."""
+    import subprocess
+
+    blob = subprocess.run(["git", "-C", str(w.ms), "hash-object", "--stdin"], input=content,
+                          capture_output=True, text=True).stdout.strip()  # fmt: skip
+    f = w.ms / "changes" / SLUG / "evidence" / "M1" / "dirt.json"
+    f.parent.mkdir(parents=True)
+    f.write_text(json.dumps({path: [blob]}))
+
+
+def test_an_exact_rewrite_is_dropped_after_the_visit_ended(w: World) -> None:
+    keep_app_dirt(w, "AGENTS.md", "next dev block\n")  # app.json is gone, dirt.json stays
+    w.build("T1", {"src/a.ts": "a2\n", "AGENTS.md": "next dev block\n"})
+    out = w.t.finish("T1")
+    assert out.ok and out.kind == "accepted", out.text
+    assert (w.ms / "AGENTS.md").read_text() == "agents\n"
+
+
+def test_different_content_at_a_recorded_path_is_still_refused(w: World) -> None:
+    keep_app_dirt(w, "AGENTS.md", "next dev block\n")
+    w.build("T1", {"src/a.ts": "a2\n", "AGENTS.md": "the builder's own rule\n"})
+    out = w.t.finish("T1")
+    assert out.kind == "refused" and "outside task T1: AGENTS.md" in out.text

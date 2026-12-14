@@ -145,6 +145,9 @@ def _reap(pid: int) -> None:
 # ---- one verifier visit ----
 
 
+DIRT_FILE = "dirt.json"
+
+
 def _state(ins: dict[str, Any], cwd: Path) -> tuple[str, Path]:
     slug = str((ins.get("change") or {}).get("slug") or "change")
     ms = str((ins.get("milestone") or {}).get("id") or "M")
@@ -160,15 +163,15 @@ def end(ins: dict[str, Any], cwd: Path) -> None:
     try:
         record = json.loads(file.read_text())
         pid = int(record.get("pid") or 0)
-        dirt = {str(p) for p in record.get("dirt") or []}
+        dirt = _dirt(record.get("dirt"))
     except (OSError, ValueError, AttributeError):
         return
     if pid > 1:
         stop(pid)
-    # the app's rewrite of tracked files must not outlive the visit (a later merge would refuse)
-    if back := sorted(dirt & tracked_dirty(cwd)):
-        _git(cwd, "restore", "--staged", "--worktree", "--source=HEAD", "--", *back)
-    file.unlink(missing_ok=True)
+    restore_rewrites(
+        cwd, dirt
+    )  # the app's rewrite must not outlive the visit (a merge would refuse)
+    file.unlink(missing_ok=True)  # `dirt.json` stays: later checks still need to know the rewrite
 
 
 def begin(ins: dict[str, Any], cwd: Path, env: Mapping[str, str] | None = None) -> dict[str, Any]:
@@ -192,10 +195,14 @@ def begin(ins: dict[str, Any], cwd: Path, env: Mapping[str, str] | None = None) 
     if bad := check(got.port, cwd, dirty=False):  # mid-build the tree is dirty by design
         stop(got.pid)
         return {"appError": bad}
-    dirt = sorted(
-        tracked_dirty(cwd) - was
-    )  # what the start rewrote (a dev server touching AGENTS.md)
+    # what the start rewrote (a dev server touching AGENTS.md), with the content it left there
+    dirt = {p: blob(cwd, p) for p in sorted(tracked_dirty(cwd) - was)}
     file.write_text(json.dumps({"pid": got.pid, "port": got.port, "url": got.url, "dirt": dirt}))
+    if dirt:  # survives `end`: the record that tells an exact rewrite from the builder's edit
+        keep = file.with_name(DIRT_FILE)
+        old = _dirt(_load(keep))
+        keep.write_text(json.dumps({**{p: sorted(h for h in hs if h) for p, hs in old.items()},
+                                    **{p: [h] for p, h in dirt.items()}}))  # fmt: skip
     return {"app": {"url": got.url, "port": got.port, "log": str(got.log)}}
 
 
@@ -225,27 +232,73 @@ def restore_app_dirt(cwd: Path, dirtied: set[str], since: str, keep: Callable[[s
         _git(cwd, "restore", "--staged", "--worktree", "--source=HEAD", "--", *back)
 
 
-def recorded_dirt(cwd: Path, *homes: Path) -> set[str]:
-    """The tracked files an app start recorded as its own dirt (`dirt` in any
-    `changes/*/evidence/*/app.json` under `cwd` or `homes`)."""
-    recorded: set[str] = set()
+def blob(cwd: Path, path: str) -> str:
+    """The git blob id of `path` as it is on disk now (empty when the file is gone)."""
+    f = cwd / path
+    return _git(cwd, "hash-object", "--", path).strip() if f.is_file() else ""
+
+
+def _load(file: Path) -> Any:
+    try:
+        return json.loads(file.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def _dirt(raw: Any) -> dict[str, set[str | None]]:
+    """A `dirt` record as path -> the blob ids the app's rewrite left there. The old shape (a list
+    of paths) has no content to compare: its value is `None`, which matches anything."""
+    if isinstance(raw, dict):
+        return {str(p): {h} if isinstance(h, str) else {str(x) for x in h or []}
+                for p, h in raw.items()}  # fmt: skip
+    if isinstance(raw, list):
+        return {str(p): {None} for p in raw}
+    return {}
+
+
+def recorded_dirt(cwd: Path, *homes: Path) -> dict[str, set[str | None]]:
+    """The tracked files an app start recorded as its own dirt, each with the content ids of its
+    rewrite (`dirt` of any `changes/*/evidence/*/app.json`, or `dirt.json` kept after the visit,
+    under `cwd` or `homes`)."""
+    recorded: dict[str, set[str | None]] = {}
     for root in (cwd, *homes):
-        for f in root.glob("changes/*/evidence/*/app.json"):
-            try:
-                recorded |= {str(p) for p in json.loads(f.read_text()).get("dirt") or []}
-            except (OSError, ValueError, AttributeError):
-                continue
+        for name in ("app.json", DIRT_FILE):
+            for f in root.glob(f"changes/*/evidence/*/{name}"):
+                raw = _load(f)
+                for p, hs in _dirt(raw.get("dirt") if name == "app.json" and isinstance(raw, dict)
+                                   else raw).items():  # fmt: skip
+                    recorded.setdefault(p, set()).update(hs)
     return recorded
+
+
+def is_rewrite(blob_id: str, known: set[str | None]) -> bool:
+    """`blob_id` is exactly what the app's start left (a record with no content matches any)."""
+    return None in known or blob_id in known
+
+
+def restore_rewrites(cwd: Path, dirt: dict[str, set[str | None]]) -> list[str]:
+    """Put back the tracked files that are still exactly the app's rewrite, and nothing else: a
+    file whose content is the builder's own edit stays. The worktree alone goes back (to what the
+    index holds) unless the index holds the rewrite too. Returns the files restored."""
+    done: list[str] = []
+    for p in sorted(dirt.keys() & tracked_dirty(cwd)):
+        if not is_rewrite(blob(cwd, p), dirt[p]):
+            continue
+        staged = _git(cwd, "rev-parse", f":{p}").strip()
+        if is_rewrite(staged, dirt[p]) and staged != _git(cwd, "rev-parse", f"HEAD:{p}").strip():
+            _git(cwd, "restore", "--staged", "--worktree", "--source=HEAD", "--", p)
+        else:
+            _git(cwd, "restore", "--worktree", "--", p)
+        done.append(p)
+    return done
 
 
 def restore_recorded_dirt(cwd: Path, *homes: Path) -> list[str]:
     """Before the engine merges or checks out in `cwd`: put back the tracked files that an app
-    start recorded as its own dirt and that are still modified, so a dev server's rewrite never
-    blocks the merge. A file the app did not record is never touched. Returns the files restored."""
-    back = sorted(recorded_dirt(cwd, *homes) & tracked_dirty(cwd))
-    if back:
-        _git(cwd, "restore", "--staged", "--worktree", "--source=HEAD", "--", *back)
-    return back
+    start recorded as its own dirt and that are still exactly that rewrite, so a dev server's
+    rewrite never blocks the merge. Any other content is never touched. Returns the files
+    restored."""
+    return restore_rewrites(cwd, recorded_dirt(cwd, *homes))
 
 
 def ux_key(c: dict[str, Any]) -> tuple[Any, Any]:

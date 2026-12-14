@@ -31,7 +31,7 @@ import yaml
 from factory_engine import integrity, ledger
 from factory_engine.plancheck import _glob_re as glob_re
 from factory_engine.plancheck import read_plan_block
-from factory_engine.stepkit.app import recorded_dirt, restore_recorded_dirt
+from factory_engine.stepkit.app import is_rewrite, recorded_dirt, restore_recorded_dirt
 from factory_engine.stepkit.checks import spec_ids
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
 
@@ -812,11 +812,13 @@ class Tasks:
         res = integrity.check(wt, branch, scope)
         prefix = f"outside {scope.label}: "
         paths = [v.why[len(prefix) :] for v in res.violations if v.why.startswith(prefix)]
-        if (
-            res.ok
-            or len(paths) != len(res.violations)
-            or not set(paths) <= recorded_dirt(self.repo, wt)
-        ):
+        if res.ok or len(paths) != len(res.violations):
+            return res
+        known = recorded_dirt(self.repo, wt)
+        if not all(
+            p in known and is_rewrite(_out(wt, "rev-parse", f"HEAD:{p}") or "", known[p])
+            for p in paths
+        ):  # only the app's exact rewrite is dropped: any other content at the path stands refused
             return res
         base = _out(wt, "merge-base", "HEAD", branch) or branch
         for p in paths:
