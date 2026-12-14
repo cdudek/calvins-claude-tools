@@ -14,7 +14,7 @@ from factory_engine.stepkit import proof, publish, verify
 from factory_engine.stepkit.fake import FakeChange, FakeShell
 from tests.test_light_path import evidence
 from tests.test_stepkit import M1, SHA, accepted, doc, kit
-from tests.test_ui_proof_helpers import log_of
+from tests.test_ui_proof_helpers import log_of, strict
 
 CHANGE_MD = """# Change: x
 ## Problem
@@ -78,26 +78,32 @@ def check(kind: str, runs: list[tuple[str, str]], tmp: Path, **extra: Any) -> pr
     notes = light.parse(md)
     ev = {"req": "req-1", "command": extra.get("command", "run"), "result": "PASS",
           "observed": extra.get("observed", "ok")}  # fmt: skip
-    return proof.check(notes, [ev], runs, tmp).fits["req-1"]
+    seen = proof.check(notes, [ev], runs, tmp)
+    return strict(seen, "req-1")
 
 
 def test_ui_flow_needs_a_doctor_line_a_capture_and_a_proof_per_state(tmp_path: Path) -> None:
     # the old rule (any `doctor` command, one screenshot per state) is gone: see test_lauren_proof
     (tmp_path / "a.webm").write_bytes(b"v")
     doctor = ("factory doctor --port 1", "DOCTOR OK abc123def456\n")
-    runs = [doctor, ("agent-browser record start a.webm", "ok"), ("agent-browser click @e1", "ok"),
+    runs = [doctor, ("agent-browser record start a.webm", "ok"),
+            ("agent-browser get text .state", "state shown"),
+            ("agent-browser network route http://x/api --abort", "ok"), ("agent-browser click @e1", "ok"),
             ("agent-browser eval 1", "done"), ("agent-browser reload", "ok"),
             ("agent-browser get text p", "saved"), ("agent-browser record stop", "ok")]  # fmt: skip
     se = {"command": "agent-browser get text p", "observed": "saved"}
+    so = {"command": "agent-browser get text .state", "observed": "state shown"}
     ev = {"req": "req-1", "command": "agent-browser eval 1", "observed": "done", "result": "PASS",
-          "sideEffect": se}  # fmt: skip
+          "capture": "a.webm", "sideEffect": se, "stateObserved": so}  # fmt: skip
     notes = light.parse("## Requirements\n- req-1 [ui-flow; states: empty, error]: x\n")
-    why = proof.check(notes, [{**ev, "state": "empty"}], runs, tmp_path, cfg={}).fits["req-1"].why
+    why = strict(
+        proof.check(notes, [{**ev, "state": "empty"}], runs, tmp_path, cfg={}), "req-1"
+    ).why
     assert why == "no proof from state error"
     both = [{**ev, "state": "empty"}, {**ev, "state": "error"}]
-    assert proof.check(notes, both, runs, tmp_path, cfg={}).fits["req-1"].ok
+    assert strict(proof.check(notes, both, runs, tmp_path, cfg={}), "req-1").ok
     old = [("agent-browser doctor", "ok"), *runs[1:]]
-    assert not proof.check(notes, both, old, tmp_path, cfg={}).fits["req-1"].ok
+    assert not strict(proof.check(notes, both, old, tmp_path, cfg={}), "req-1").ok
 
 
 def test_bugfix_needs_the_repro_failing_then_a_fix_commit_then_passing(tmp_path: Path) -> None:
@@ -203,6 +209,10 @@ def test_boards_with_a_screenshot_are_compared_by_the_final_check_never_carried(
 ) -> None:
     md = "## Requirements\n- req-1 [design]: x\n## Boards\n- `b/login.png`: login, error\n"
     world(tmp_path, [shot(tmp_path, "error")], md)
+    (tmp_path / "changes" / "x" / "evidence").mkdir()  # a design proof needs its style snapshot
+    (tmp_path / "changes" / "x" / "evidence" / "login-error.style.json").write_text(
+        '{"name": "login-error", "elements": [{"index": 0}]}'
+    )
     out, _ = final(tmp_path, evs("req-1"), ("req-1",))
     ins = out["output"]["inputs"]
     assert "skip" not in out and ins["expected"]["recheck"] == ["req-1"]
@@ -283,6 +293,66 @@ def test_publish_gallery_pushes_an_orphan_branch_and_links_the_commit(tmp_path: 
     assert sorted(git(origin, "ls-tree", "--name-only", sha).split()) == [
         "01-app-app.png", "01-board-board.png"]  # fmt: skip
     assert git(repo, "branch", "--list", "factory/evidence/x") == ""
+
+
+def test_publish_gallery_twice_adds_a_file_to_the_existing_branch(tmp_path: Path) -> None:
+    from factory_engine.stepkit.kit import RealShell
+
+    origin, repo = tmp_path / "o.git", tmp_path / "r"
+    git(tmp_path, "init", "-q", "--bare", str(origin))
+    git(tmp_path, "init", "-q", "-b", "main", str(repo))
+    git(repo, "remote", "add", "origin", str(origin))
+    git(
+        repo,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "i",
+    )
+    (tmp_path / "a.png").write_bytes(b"a")
+    (tmp_path / "b.png").write_bytes(b"b")
+
+    def publish_with(*shots: str) -> list[str]:
+        recs = [{"t": "proof", "boards": [], "shots": {s: str(tmp_path / s) for s in shots}}]
+        k = kit(FakeChange(recs=recs), None, repo)
+        k.shell = _GhLess(RealShell())
+        return publish.publish_gallery(k, "x", recs, "c0de")
+
+    first = publish_with("a.png")
+    second = publish_with("a.png", "b.png")
+    assert first and second and not any("not published" in x for x in first + second)
+    sha = git(origin, "rev-parse", "factory/evidence/x").strip()
+    assert len(git(origin, "ls-tree", "--name-only", sha).split()) == 2
+    assert git(repo, "for-each-ref", "refs/factory") == ""
+
+
+def test_publish_gallery_of_files_the_branch_already_holds_is_published(tmp_path: Path) -> None:
+    """PR 566: the second publish said 'not published: nothing to commit, working tree clean'."""
+    from factory_engine.stepkit.kit import RealShell
+
+    origin, repo = tmp_path / "o.git", tmp_path / "r"
+    git(tmp_path, "init", "-q", "--bare", str(origin))
+    git(tmp_path, "init", "-q", "-b", "main", str(repo))
+    git(repo, "remote", "add", "origin", str(origin))
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty",
+        "-m", "i")  # fmt: skip
+    (tmp_path / "a.png").write_bytes(b"a")
+    recs = [{"t": "proof", "boards": [], "shots": {"a.png": str(tmp_path / "a.png")}}]
+
+    def publish_once() -> list[str]:
+        k = kit(FakeChange(recs=recs), None, repo)
+        k.shell = _GhLess(RealShell())
+        return publish.publish_gallery(k, "x", recs, "c0de")
+
+    first, again = publish_once(), publish_once()
+    assert first and again and not any("not published" in x for x in first + again)
+    sha = git(origin, "rev-parse", "factory/evidence/x").strip()
+    assert f"/blob/{sha}/" in "\n".join(again)
 
 
 class _GhLess:

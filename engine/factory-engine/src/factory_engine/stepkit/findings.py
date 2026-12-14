@@ -81,16 +81,18 @@ def _compact(s: Any) -> str:
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 
-def _output(out: str) -> str:
-    """A run's output as a person saw it: a JSON string (a browser tool's result) decoded once,
-    terminal colour codes removed, whitespace ignored."""
-    text = out.strip()
+def _output(out: str) -> list[str]:
+    """A run's output as a person saw it, in both forms a builder quotes: the text as printed
+    (`"Enter a name."`, a browser tool's JSON string with its quotes) and decoded once
+    (`Enter a name.`), terminal colour codes removed, whitespace ignored."""
+    text = _ANSI.sub("", out.strip())
+    forms = [_compact(text)]
     if text.startswith('"'):
         try:
-            text = json.loads(text)
+            forms.append(_compact(json.loads(text)))
         except ValueError:
             pass
-    return _compact(_ANSI.sub("", text if isinstance(text, str) else out))
+    return forms
 
 
 def _is_run_of(command: str, ran: str) -> bool:
@@ -108,7 +110,7 @@ def ran_and_saw(command: Any, observed: Any, runs: list[tuple[str, str]]) -> boo
     cmd = " ".join(str(command or "").split())
     seen = _compact(_ANSI.sub("", str(observed or "")))
     return bool(cmd and seen) and any(
-        _is_run_of(cmd, ran) and seen in _output(out) for ran, out in runs
+        _is_run_of(cmd, ran) and any(seen in f for f in _output(out)) for ran, out in runs
     )
 
 

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import integrate
-from factory_engine.stepkit import report
+from factory_engine.stepkit import app, report
 from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.findings import blocks, findings_of, format_finding
 from factory_engine.stepkit.kit import Kit, Shell, inputs, milestone_of, result
@@ -113,6 +113,7 @@ def _first_line(text: Any) -> str:
     return next((ln.strip() for ln in str(text or "").splitlines() if ln.strip()), "")
 
 
+PROOF_ROUNDS = 2  # proof rounds per release, however much progress each makes (the 3x time budget)
 RECHECKED = ("security", "standards", "architecture")  # final-verify always runs again
 
 
@@ -162,28 +163,35 @@ def proof_round(
 ) -> dict[str, Any]:
     """The light path's final check found requirements with no proof that fits: the builder gets
     one round to run and show them (the reasons are the brief: the proof check's own, never the
-    verifier's text, which can quote a hidden scenario). The loop stops, as hidden-tests does,
-    after STALL_LIMIT consecutive rounds that proved no requirement the last one left open.
+    verifier's text, which can quote a hidden scenario). The loop stops after
+    a round whose gap ids did not strictly shrink, and after PROOF_ROUNDS rounds regardless.
     `held` are the blocking review findings still open: they ride along and are handed to the
     owner with the unproven requirements."""
-    from factory_engine.stepkit.hidden import STALL_LIMIT  # hidden imports this module
-
     prev = ins.get("previous") or {}
     rows = report.normalized((ins.get("verifyOut") or {}).get("requirements"))
-    left = sorted(str(r["id"]) for r in rows if r.get("result") != "PASS")
+    nocap = (ins.get("verifyOut") or {}).get("notCapturable") or {}  # no round can prove these
+    left = sorted(str(r["id"]) for r in rows if r.get("result") != "PASS" and r["id"] not in nocap)
     reasons = (ins.get("verifyOut") or {}).get("proofReasons") or {}
+    named = [{"id": i, "reason": str(v)} for i, v in sorted(nocap.items())]
     lines = {i: str(reasons.get(i) or f"{i}: no proof the engine accepts") for i in left}
-    stalled = 0
-    if (
-        prev.get("status") == "proof"
-    ):  # a proof round ran since: progress is a requirement now proved
-        gained = set(prev.get("proofIds") or []) - set(left) if left else set()
-        stalled = 0 if gained else int(prev.get("stalled") or 0) + 1
+    after = prev.get("status") == "proof"  # a proof round ran since the last visit
+    rounds = int(prev.get("proofRounds") or 0) if after else 0
+    # progress = the set of requirements with gaps strictly shrank; the gap text is no signal (the
+    # proof check words a gap differently every round, w100/w101), the ids are
+    stop = ""
+    if after and not set(left) < set(prev.get("proofIds") or []):
+        stop = "no requirement newly proved"
+    elif rounds >= PROOF_ROUNDS:
+        stop = f"{rounds} proof rounds spent"
     kept = held if held is not None else list(out.get("carried") or [])
-    out = {**out, "proofIds": left, "stalled": stalled, "carried": kept}
-    if stalled >= STALL_LIMIT:  # the release goes on: the PR names them and is never auto-merged
-        unproven = [{"id": i, "reason": line} for i, line in lines.items()]
-        note = f"proof rounds stalled ({stalled} in a row); unproven: {', '.join(left)}"
+    out = {**out, "proofIds": left, "proofRounds": rounds + 1, "carried": kept}
+    if not left:  # only requirements no capture can show: the PR names them, no round
+        note = f"not provable by capture: {', '.join(i['id'] for i in named)}"
+        return result(output={**out, "status": "done", "unproven": named, "items": kept,
+                              "note": note})  # fmt: skip
+    if stop:  # the release goes on: the PR names them and is never auto-merged
+        unproven = [*({"id": i, "reason": line} for i, line in lines.items()), *named]
+        note = f"proof rounds ended ({stop}); unproven: {', '.join(left)}"
         return result(
             output={**out, "status": "done", "unproven": unproven, "items": kept, "note": note}
         )
@@ -363,6 +371,7 @@ def sync_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             return result(output={"status": "same-code"}, log=f"{log}; only {own} came in")
         return result(output={"status": "merged"}, log=log)
 
+    app.restore_recorded_dirt(kit.cwd)  # the app's own rewrite of a tracked file is not in the way
     rc, out = kit.shell.run(
         ["git", *IDENT, "-c", "merge.conflictStyle=merge", "merge", "--no-edit", ref], kit.cwd
     )

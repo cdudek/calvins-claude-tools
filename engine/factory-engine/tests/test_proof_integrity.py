@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from factory_engine import light
-from factory_engine.stepkit import checks, native, verify
+from factory_engine.stepkit import checks, native, proof, verify
 from factory_engine.stepkit.fake import FakeChange, FakeTasks
 from factory_engine.stepkit.kit import Kit, RealShell
 from tests.test_hidden_tests import FAILING, PASSING, step, store
@@ -47,8 +47,19 @@ def test_the_writer_is_told_the_ids_and_an_unknown_covers_is_corrected_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    bad = {"scenarios": [STORY], "tests": [{**TEST, "covers": ["ac-7"]}]}
-    agent = Writer(bad, {"scenarios": [STORY], "tests": [{**TEST, "covers": ["ac-2"]}]})
+    bad = {
+        "scenarios": [STORY],
+        "statesNone": "the issue names no state",
+        "tests": [{**TEST, "covers": ["ac-7"]}],
+    }
+    agent = Writer(
+        bad,
+        {
+            "scenarios": [STORY],
+            "statesNone": "the issue names no state",
+            "tests": [{**TEST, "covers": ["ac-2"]}],
+        },
+    )
     issue = "- first\n- second\n"
     res = native.holdout_write(
         call("p", issue=issue, change={"slug": "x"}), env(agent, FakeTasks(), tmp_path)
@@ -60,7 +71,12 @@ def test_the_writer_is_told_the_ids_and_an_unknown_covers_is_corrected_once(
 
 def test_a_test_without_covers_does_not_match_the_schema() -> None:
     no_covers = {k: v for k, v in TEST.items() if k != "covers"}
-    assert "covers" in (native._writer_error({"scenarios": [STORY], "tests": [no_covers]}) or "")
+    assert "covers" in (
+        native._writer_error(
+            {"scenarios": [STORY], "statesNone": "the issue names no state", "tests": [no_covers]}
+        )
+        or ""
+    )
 
 
 def test_a_stored_test_carries_its_covers_and_a_run_reports_them(tmp_path: Path) -> None:
@@ -140,26 +156,17 @@ BROKEN = "def broken(:\n"
 RAISES = "raise RuntimeError('a test bug')\n"
 
 
-def test_an_errored_test_stays_in_the_results_and_runs_again_with_the_failed_one(
-    tmp_path: Path,
-) -> None:
+def test_an_errored_test_stays_in_the_results_and_is_not_run_again(tmp_path: Path) -> None:
     files = store(tmp_path, BROKEN, FAILING)  # test-1 ERROR, test-2 FAIL
     first = step(tmp_path, files)
     assert [t["result"] for t in first["tests"]] == ["ERROR", "FAIL"]
+    files[0].write_text(PASSING)  # even a repaired file is not run again: dropped for this run
     files[1].write_text("# requirement: requirement 2\nimport sys\nsys.exit(0)\n")  # the fix landed
     again = step(tmp_path, files, previous=first, code="c2")
-    assert again["status"] == "writer-error", again  # test-1 ran again, still ERROR
-    assert "test-1" in again["note"] and again["errors"][0]["id"] == "test-1"
+    assert again["status"] == "writer-error", again
+    assert again["flagged"] == [again["note"]] and "test-1 could not run" in again["note"]
+    assert again["errors"][0]["id"] == "test-1"
     assert {t["id"]: t["result"] for t in again["tests"]} == {"test-1": "ERROR", "test-2": "PASS"}
-
-
-def test_an_errored_test_that_later_passes_clears_the_note(tmp_path: Path) -> None:
-    files = store(tmp_path, BROKEN, FAILING)
-    first = step(tmp_path, files)
-    files[0].write_text(PASSING)
-    files[1].write_text(PASSING)
-    again = step(tmp_path, files, previous=first, code="c2")
-    assert again["status"] == "passed" and again["note"] == "" and again["errors"] == []
 
 
 def test_a_fail_that_becomes_an_error_is_no_progress(tmp_path: Path) -> None:
@@ -185,7 +192,11 @@ W60 = (  # the shape of w60's test-6: a failure branch disabled by `and False`
 
 
 def answer(code: str) -> dict[str, Any]:
-    return {"scenarios": [STORY], "tests": [TEST, {**TEST, "code": code}]}
+    return {
+        "scenarios": [STORY],
+        "statesNone": "the issue names no state",
+        "tests": [TEST, {**TEST, "code": code}],
+    }
 
 
 @pytest.mark.parametrize(
@@ -318,3 +329,25 @@ def test_a_missing_state_is_corrected_once_through_the_writer_correction(
     assert res.outcome == "written" and "state empty: no test takes the main action" in (
         agent.calls[1].correction or ""
     )
+
+
+def test_a_later_attempt_does_not_supply_proof_to_an_earlier_one() -> None:
+    visits = {"build-v1-i1-t": [("a", "1")], "build-v1-i1-t-a2": [("b", "2")],
+              "build-v1-i1-t-a3": [("c", "3")], "build-v1-i1-other": [("x", "9")]}  # fmt: skip
+    assert proof.own_runs(visits, "build-v1-i1-t") == [("a", "1")]
+    assert proof.own_runs(visits, "build-v1-i1-t-a2") == [("a", "1"), ("b", "2")]
+    assert proof.own_runs(visits, "build-v1-i1-t-a3")[-1] == ("c", "3")
+
+
+def test_a_test_that_crashes_on_the_base_gets_one_repair_turn_then_is_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    crashes = iter([{"test-1": "Traceback ... JSONDecodeError"}, {"test-1": "still"}])
+    monkeypatch.setattr(native.hidden, "broken_at_base", lambda *a: next(crashes))
+    agent = Writer(answer("x = 1\n"), answer("y = 2\n"))
+    res = native.holdout_write(
+        call("p", issue="- a\n", change={"slug": "x"}), env(agent, FakeTasks(), tmp_path)
+    )
+    assert len(agent.calls) == 2 and "JSONDecodeError" in (agent.calls[1].correction or "")
+    assert res.outcome == "written" and res.output == {"written": 1}  # test-1 still broken: dropped

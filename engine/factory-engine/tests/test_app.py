@@ -269,3 +269,53 @@ def test_a_builder_visit_restores_the_file_its_app_start_dirtied(tmp_path: Path)
     e = env(FakeAgent(), tasks, tmp_path, plan={"start": start, "health": HEALTH})
     native.build_tasks(call("build_tasks", milestone=ms), e)
     assert git(wt, "status", "--porcelain", "--untracked-files=no") == ""
+
+
+def test_w90_doctor_ignores_what_the_engines_own_app_start_rewrote(tmp_path: Path) -> None:
+    """w90: `next dev` rewrote AGENTS.md at start, `factory doctor` refused STALE BUILD, and the
+    proof round ended with nothing proved. The start's own dirt is not the builder's."""
+    from factory_engine import cli_doctor
+
+    wt = repo_with_agents_file(tmp_path)
+    ins = {"change": {"slug": "x"}, "milestone": {"id": "M1"},
+           "start": f"echo rewritten > AGENTS.md; {SERVE}", "health": HEALTH}  # fmt: skip
+    got = app.begin(ins, wt)
+    try:
+        port = got["app"]["port"]
+        assert cli_doctor.check(port, wt) == ""
+        (wt / "mine.py").write_text("the builder's own uncommitted edit\n")
+        assert "mine.py" in cli_doctor.check(port, wt) and "AGENTS.md" not in cli_doctor.check(
+            port, wt
+        )
+    finally:
+        app.end(ins, wt)
+
+
+def test_a_merge_succeeds_when_the_apps_recorded_dirt_is_modified(tmp_path: Path) -> None:
+    """w99: the dev server rewrote tracked AGENTS.md in the milestone worktree; the gap branch's
+    merge failed with 'local changes would be overwritten' and was charged to the builder."""
+    import subprocess
+
+    def g(*a: str, cwd: Path = tmp_path) -> str:
+        p = subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@x", *a],
+                           capture_output=True, text=True)  # fmt: skip
+        return p.stdout
+
+    g("init", "-q", "-b", "main")
+    (tmp_path / "AGENTS.md").write_text("a\n")
+    g("add", "."), g("commit", "-qm", "base")
+    g("checkout", "-qb", "gap")
+    (tmp_path / "AGENTS.md").write_text("b\n")
+    g("commit", "-qam", "gap")
+    g("checkout", "-q", "main")
+    (tmp_path / "AGENTS.md").write_text("rewritten by next dev\n")
+    state = tmp_path / "changes/s/evidence/M1/app.json"
+    state.parent.mkdir(parents=True)
+    state.write_text('{"port": 1, "dirt": ["AGENTS.md"]}')
+    assert subprocess.run(["git", "-C", str(tmp_path), "merge", "-q", "gap"],
+                          capture_output=True).returncode  # fails as in w99  # fmt: skip
+    assert app.restore_recorded_dirt(tmp_path) == ["AGENTS.md"]
+    assert g("merge", "-q", "gap") == "" and (tmp_path / "AGENTS.md").read_text() == "b\n"
+    (tmp_path / "other.txt").write_text("x")  # an unrecorded edit is never touched
+    g("add", "other.txt")
+    assert app.restore_recorded_dirt(tmp_path) == [] and (tmp_path / "other.txt").exists()

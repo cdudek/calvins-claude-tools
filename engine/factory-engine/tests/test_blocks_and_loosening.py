@@ -191,7 +191,7 @@ class DiffGh(Gh):
         self.text = text
 
     def run(self, argv: list[str], cwd: Any = None) -> tuple[int, str]:
-        if argv[:2] == ["git", "diff"]:
+        if argv[:2] == ["git", "diff"] and "--name-only" not in argv:
             self.calls.append(argv)
             return 0, self.text
         return super().run(argv, cwd)

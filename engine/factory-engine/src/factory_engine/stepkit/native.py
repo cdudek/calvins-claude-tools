@@ -13,6 +13,7 @@ agent port (profiles, holdout isolation, logs), never around it:
 
 from __future__ import annotations
 
+import json
 import re
 import tempfile
 import threading
@@ -32,7 +33,7 @@ from factory_engine.ports import AgentPort, Result, StepCall
 from factory_engine.profiles import ARCHITECTURE_EDITS, is_architecture_path
 from factory_engine.record import RunRecord, undetailed_ids, undetailed_reason
 from factory_engine.scrub import scrubbed
-from factory_engine.stepkit import app, proof, standards
+from factory_engine.stepkit import app, hidden, proof, standards
 from factory_engine.stepkit.adr import write_index
 from factory_engine.stepkit.app import free_port
 from factory_engine.stepkit.checks import configured, spec_ids
@@ -432,7 +433,10 @@ def unfit_evidence(env: NativeEnv, wt: Path, said: Result) -> dict[str, str]:
     if not (notes.requirements and rows and visits and said.log_name in visits):
         return {}
     runs = [r for v in visits.values() for r in v]
-    gaps = proof.check(notes, rows, runs, wt, proof.drivers(env.ctx.repo), visits).gaps()
+    writer = proof.writer_states(env.ctx.repo, slug)
+    styles = proof.evidence_dir(env.ctx.repo, slug)
+    gaps = proof.check(notes, rows, runs, wt, proof.drivers(env.ctx.repo), visits,
+                       writer=writer, styles=styles).gaps()  # fmt: skip
     return {
         str(r["req"]): gaps[str(r["req"])]
         for r in rows
@@ -473,8 +477,8 @@ def checked_visit(
     )  # fmt: skip
     if again.unavailable or again.output is None:
         return again if again.unavailable else said
-    redone = {str(r.get("req")) for r in _rows(again) if isinstance(r, dict)}
-    kept = [r for r in _rows(said) if not (isinstance(r, dict) and str(r.get("req")) in redone)]
+    redone = {proof.row_key(r) for r in _rows(again) if isinstance(r, dict)}
+    kept = [r for r in _rows(said) if not (isinstance(r, dict) and proof.row_key(r) in redone)]
     return replace(again, output={**again.output, "evidence": [*kept, *_rows(again)]})
 
 
@@ -675,7 +679,9 @@ def record_evidence(
             dropped += 1
             continue
         req, command, observed = fields
-        extra = {k: e[k] for k in ("state", "flag", "capture", "sideEffect") if e.get(k)}
+        extra = {
+            k: e[k] for k in ("state", "flag", "capture", "sideEffect", "stateObserved") if e.get(k)
+        }
         tasks.add({"t": "evidence", "M": ms, "T": task, "req": req, "command": command[:500],
                    "observed": observed[:500], "result": result, "sha": sha,
                    "log": str(e.get("log") or log), **extra})  # fmt: skip
@@ -1092,6 +1098,15 @@ WRITER_SCHEMA: dict[str, Any] = {
             },
         },
         "mainAction": {"type": "string"},  # the action the feature exists for
+        "issueStates": {  # every state the issue names, each with its quote: unioned into `states`
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["name", "from"],
+                "properties": {"name": {"type": "string"}, "from": {"type": "string"}},
+            },
+        },
+        "statesNone": {"type": "string"},  # why the issue names no state, quoted from the issue
         "states": {  # a name, or {name, observedOnly | mainActionUnavailable: <why>}
             "type": "array",
             "items": {
@@ -1104,6 +1119,8 @@ WRITER_SCHEMA: dict[str, Any] = {
                             "name": {"type": "string"},
                             "observedOnly": {"type": "boolean"},
                             "mainActionUnavailable": {"type": "string"},
+                            "from": {"type": "string"},  # a short quote from the issue
+                            "covers": {"type": "array", "items": {"type": "string"}},
                         },
                     },
                 ]
@@ -1131,9 +1148,45 @@ WRITER_SCHEMA: dict[str, Any] = {
 }  # what the writer's `<result>` must hold; the step's own output (step.yaml) is only the count
 
 
-def _writer_error(output: dict[str, Any] | None, valid: set[str] | None = None) -> str | None:
+STATE_NAME = re.compile(
+    r"(?=.{1,32}$)[\w-]+(?: [\w-]+)*"
+)  # words and hyphens; spaces as in change.md
+
+
+def issue_quote(issue: str, quote: str) -> str:
+    """The text of `issue` that `quote` matches (whitespace and case ignored), else "": what a
+    builder is shown is the issue's own words, never the writer's string."""
+    flat, q = " ".join(issue.split()), " ".join(quote.strip(" \"'").split())
+    at = flat.lower().find(q.lower()) if q else -1
+    return flat[at : at + len(q)][:200] if at >= 0 else ""
+
+
+def with_issue_states(output: dict[str, Any], issue: str | None) -> dict[str, Any]:
+    """`output` with every `issueStates` entry the writer's own `states` lack added (by name,
+    case ignored). An entry whose name is not a short label or whose quote is not in the issue is
+    dropped. The writer cannot skip a state it listed there: it needs a main-action test or its
+    own `mainActionUnavailable` entry in `states`."""
+    states = list(output.get("states") or [])
+    have = {str(s if isinstance(s, str) else s.get("name", "")).strip().lower() for s in states}
+    for e in output.get("issueStates") or []:
+        name = str(e.get("name") or "").strip()
+        if (
+            name.lower() in have
+            or not STATE_NAME.fullmatch(name)
+            or (issue is not None and not issue_quote(issue, str(e.get("from") or "")))
+        ):
+            continue
+        have.add(name.lower())
+        states.append({"name": name, "from": e["from"]})
+    return {**output, "states": states}
+
+
+def _writer_error(
+    output: dict[str, Any] | None, valid: set[str] | None = None, issue: str | None = None
+) -> str | None:
     """Why the writer's answer is unusable (schema, no scenario text at all, a `covers` id the
-    issue does not have, a test that cannot fail), else None."""
+    issue does not have, a test that cannot fail, a state name that is not a short label, a
+    quote that is not in the `issue` when it is given), else None."""
     if output is None:
         return "the writer returned no JSON output"
     best = jsonschema.exceptions.best_match(
@@ -1151,15 +1204,32 @@ def _writer_error(output: dict[str, Any] | None, valid: set[str] | None = None) 
             return f"test-{n}: covers {', '.join(bad)}, which the issue's acceptance ids lack"
         if found := light.disabled_checks(t["code"]):
             return f"test-{n}: {found[0][1]} at line {found[0][0]}: write a check that can fail"
+    output = with_issue_states(output, issue)
     main = str(output.get("mainAction") or "").strip().lower()
     taken = {
         t["transition"]["from"]
         for t in kept
         if main and t.get("transition", {}).get("action", "").strip().lower() == main
     }
+    none = str(output.get("statesNone") or "").strip()
+    if not output.get("states") and not none:
+        return (
+            'states is empty: add `statesNone: "<why the issue names no state, quoted from the '
+            'issue>"`, or list the states the issue names'
+        )
+    if issue is not None and none:
+        quoted = re.findall(r'"([^"]+)"', none)
+        if len(none) > 200 or not all(issue_quote(issue, q) for q in quoted):
+            return "statesNone is one short reason, and any passage it quotes is in the issue"
     for state in output.get("states", []):  # none listed: nothing is required
         if isinstance(state, str):
             state = {"name": state}
+        if not STATE_NAME.fullmatch(str(state["name"]).strip()):
+            return f"state {str(state['name'])[:40]!r}: a name is a short label (words, -, spaces)"
+        if valid is not None and (bad := [c for c in state.get("covers") or [] if c not in valid]):
+            return f"state {state['name']}: covers {', '.join(bad)}, which the issue lacks"
+        if issue is not None and "from" in state and not issue_quote(issue, state["from"]):
+            return f"state {state['name']}: `from` is not a quote of the issue"
         if state.get("observedOnly") is True or state.get("mainActionUnavailable", "").strip():
             continue  # no action out of it, or the issue says why the main action is not possible
         if not main:
@@ -1170,6 +1240,35 @@ def _writer_error(output: dict[str, Any] | None, valid: set[str] | None = None) 
                 "add one, or mark the state mainActionUnavailable with the issue's reason"
             )
     return None
+
+
+def writer_state_names(
+    out: dict[str, Any], tests: list[dict[str, Any]], issue: str = ""
+) -> list[dict[str, Any]]:
+    """The writer's states as names only, for the proof check: `{name, kind, covers, from}`, where
+    `covers` is the acceptance ids the state names itself plus those of the tests whose transition
+    starts in it, and `from` the issue's own text the writer's quote matches (else empty)."""
+    names = []
+    for s in out.get("states") or []:
+        d = {"name": s} if isinstance(s, str) else s
+        kind = (
+            "observed"
+            if d.get("observedOnly") is True
+            else ("unavailable" if str(d.get("mainActionUnavailable") or "").strip() else "action")
+        )
+        name = str(d["name"]).strip().lower()
+        covers = sorted(
+            {
+                c
+                for t in tests
+                if str(t.get("transition", {}).get("from", "")).strip().lower() == name
+                for c in t.get("covers") or []
+            }
+            | set(d.get("covers") or [])
+        )
+        names.append({"name": name, "kind": kind, "covers": covers,
+                      "from": issue_quote(issue, str(d.get("from") or ""))})  # fmt: skip
+    return names
 
 
 def holdout_write(call: StepCall, env: NativeEnv) -> Result:
@@ -1202,21 +1301,72 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
                 return stopped(res)
             out = res.output
             err = (
-                _writer_error(out, {a["id"] for a in ac})
+                _writer_error(out, {a["id"] for a in ac}, str(inputs["issue"] or ""))
                 if res.output is not None
                 else (res.log or "no output")[:200]
             )
             if err is None:
                 break
+        if err is None and out is not None:
+            out, tests = _write_store(env, slug, str(inputs["issue"] or ""), out)
+            if crashes := _base_crashes(env, slug, start, health):
+                # a test that crashes on the base commit is broken: one repair turn with the crash
+                # output (the writer's own test), then what still crashes is dropped
+                said = "\n".join(
+                    f"- the test for \"{tests[int(k.split('-')[1]) - 1]['requirement']}\" crashed "
+                    f"when run on the unchanged app:\n{v}" for k, v in crashes.items()
+                )  # fmt: skip
+                fix = env.agent.run(
+                    replace(
+                        _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer",
+                                    Path(bare)),
+                        schema=WRITER_SCHEMA,
+                        correction="Repair the crashing tests (a crash is a broken test, never a "
+                        "product failure) and answer again in full:\n" + said,
+                    )
+                )  # fmt: skip
+                valid = {a["id"] for a in ac}
+                if (
+                    not fix.unavailable
+                    and fix.output is not None
+                    and _writer_error(fix.output, valid, str(inputs["issue"] or "")) is None
+                ):
+                    out, tests = _write_store(env, slug, str(inputs["issue"] or ""), fix.output)
+                    crashes = _base_crashes(env, slug, start, health)
+                if crashes:
+                    keep = [t for n, t in enumerate(tests, 1) if f"test-{n}" not in crashes]
+                    out, tests = _write_store(
+                        env, slug, str(inputs["issue"] or ""), {**out, "tests": keep}
+                    )
     if err is not None or out is None:
         why = f"hidden checks: writer failed ({(err or 'no output').splitlines()[0][:200]})"
         return Result(output={"written": 0, "failure": why}, outcome="refused", log=why)
+    n = sum(1 for x in out["scenarios"] if str(x.get("text") or "").strip())
+    return Result(output={"written": len(tests)}, outcome="written",
+                  log=f"{n} scenario(s), {len(tests)} runnable test(s) written")  # fmt: skip
+
+
+def _write_store(
+    env: NativeEnv, slug: str, issue: str, out: dict[str, Any]
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The writer's answer into the private store (scenarios, runnable tests, state names)."""
+    out = with_issue_states(out, issue)
     texts = [str(x.get("text") or "").strip() for x in out["scenarios"]]
     tests = [t for t in out["tests"] if t["code"].strip() and t["requirement"].strip()]
     light.write_hidden(holdouts.store_dir(env.ctx.repo, slug), [t for t in texts if t], tests)
-    n = sum(1 for t in texts if t)
-    return Result(output={"written": len(tests)}, outcome="written",
-                  log=f"{n} scenario(s), {len(tests)} runnable test(s) written")  # fmt: skip
+    holdouts.states_file(env.ctx.repo, slug).write_text(
+        json.dumps(writer_state_names(out, tests, issue))
+    )
+    return out, tests
+
+
+def _base_crashes(env: NativeEnv, slug: str, start: str, health: str) -> dict[str, str]:
+    """Each stored test that crashes against the base commit's app, with its output. shortcut: the
+    base is the repo checkout the plan runs in; an app that cannot start there checks nothing here
+    and the same check runs again at the first hidden-test run."""
+    files = holdouts.tests(holdouts.store_dir(env.ctx.repo, slug))
+    ins = {"start": start, "health": health, "change": {"slug": slug}, "milestone": {"id": "base"}}
+    return hidden.broken_at_base(files, ins, env.ctx.repo)
 
 
 def run_flow(call: StepCall, env: NativeEnv) -> Result:

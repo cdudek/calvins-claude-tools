@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -44,7 +45,12 @@ REPRO_FAILS = FakeShell(
 
 
 def kit(change: FakeChange, shell: FakeShell | None = None, tmp: Path | None = None) -> Kit:
-    return Kit(change=change, cwd=tmp or Path("."), shell=shell or FakeShell(), now=lambda: 1000.0)
+    return Kit(
+        change=change,
+        cwd=tmp or Path(tempfile.mkdtemp()),
+        shell=shell or FakeShell(),
+        now=lambda: 1000.0,
+    )
 
 
 def doc(output: dict[str, Any] | None = None, **inputs: Any) -> dict[str, Any]:
@@ -1284,6 +1290,19 @@ def test_release_pr_body_names_the_stations_switched_off() -> None:
     create = next(c for c in sh.calls if c[:3] == ["gh", "pr", "create"])
     assert "- **Stations off for this run:** ux, security" in create[create.index("--body") + 1]
     assert "Stations off" not in publish.pr_body("x", [])
+
+
+def test_release_pr_flags_capture_gaps_for_sampling_and_labels_the_pr() -> None:
+    sh = FakeShell({"git rev-parse": (0, SHA), "gh pr": (0, "https://example.test/o/r/pull/7")})
+    sh.replies["gh pr list"] = (1, "")
+    flag = {"t": "proof", "flags": {"req-1": "no `record stop` after the end-state read"}}
+    leg = FakeChange(recs=[*full_release_ledger(), flag], holdout="d1")
+    publish.release_pr_run(release_doc(), kit(leg, sh))
+    create = next(c for c in sh.calls if c[:3] == ["gh", "pr", "create"])
+    body = create[create.index("--body") + 1]
+    assert "- **Flagged for sampling:** req-1: no `record stop`" in body
+    assert ["gh", "pr", "edit", "7", "--add-label", publish.SAMPLE_LABEL] in sh.calls
+    assert "Flagged for sampling" not in publish.pr_body("x", [])
 
 
 # ---- review-triage: one fix round for every review of the candidate ----

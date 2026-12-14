@@ -371,4 +371,7 @@ def test_a_usage_limit_or_logout_marks_the_agent_unavailable() -> None:
     limit = AgentRun(error="claude reported success: You've hit your 5-hour limit · resets 9am")
     assert _result(limit, 1, "").unavailable.startswith("hit your 5-hour limit")
     assert _result(AgentRun(error="Not logged in · Please run /login"), 1, "").unavailable
+    # w90 fix-proof-v4: access cut mid-session, which a proof round counted as `unchanged`
+    off = "Your organization has disabled Claude subscription access for Claude Code · Use a key"
+    assert _result(AgentRun(error=off), 1, "").unavailable.startswith("organization has disabled")
     assert _result(AgentRun(error="claude reported error_max_turns: x"), 1, "").unavailable == ""

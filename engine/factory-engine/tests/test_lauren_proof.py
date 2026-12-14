@@ -8,6 +8,7 @@ from typing import Any
 
 from factory_engine import light
 from factory_engine.stepkit import proof
+from tests.test_ui_proof_helpers import strict
 
 AB = "agent-browser"
 SHA = "abc123def456"
@@ -26,14 +27,14 @@ def rec(d: Path, name: str = "a.webm") -> tuple[str, str]:
 
 def row(**kw: Any) -> dict[str, Any]:
     base = {"req": "req-1", "command": READ[0], "observed": "Saved: hello", "result": "PASS",
-            "sideEffect": {"command": READ2[0], "observed": "hello world"}}  # fmt: skip
+            "capture": "a.webm", "sideEffect": {"command": READ2[0], "observed": "hello world"}}  # fmt: skip
     return {**base, **kw}
 
 
 def go(rows: list[dict[str, Any]], runs: list[tuple[str, str]], tmp: Path, tag: str = "",
        cfg: dict[str, Any] | None = None) -> proof.Fit:  # fmt: skip
     notes = light.parse(f"## Requirements\n- req-1 [ui-flow{tag}]: x\n")
-    return proof.check(notes, rows, runs, tmp, cfg=cfg or {}).fits["req-1"]
+    return strict(proof.check(notes, rows, runs, tmp, cfg=cfg or {}), "req-1")
 
 
 def good(tmp: Path) -> list[tuple[str, str]]:
@@ -51,7 +52,9 @@ def test_end_state_read_before_the_trigger(tmp_path: Path) -> None:
 
 def test_no_record_start_stop_or_video(tmp_path: Path) -> None:
     g = good(tmp_path)
-    assert "record start" in go([row()], [g[0], *g[2:]], tmp_path).why
+    assert (
+        "not a recording the submitting visit started" in go([row()], [g[0], *g[2:]], tmp_path).why
+    )
     assert "record stop" in go([row()], g[:-1], tmp_path).why
     (tmp_path / "a.webm").unlink()
     assert "does not exist" in go([row()], g, tmp_path).why
@@ -139,32 +142,67 @@ def test_flags_without_a_template_are_a_change_md_problem_and_a_gap(tmp_path: Pa
 
 
 def test_one_recording_covers_several_states_and_a_missing_one_is_named(tmp_path: Path) -> None:
-    fail = (f"{AB} network route /api --abort", "ok")
+    empty = (f"{AB} get text .list", "Nothing here yet")
+    err = (f"{AB} get text .banner", "Could not load")
+    late = (f"{AB} get text .after", "Saved after the click")
     runs = [
         DOCTOR,
         rec(tmp_path),
+        empty,
         CLICK,
         READ,
         RELOAD,
         READ2,
-        fail,
+        (f"{AB} network route /api --abort", "ok"),
+        err,
         CLICK,
+        late,
         READ,
         RELOAD,
         READ2,
         STOP,
     ]
-    rows = [row(state="empty"), row(state="error")]
+    seen = lambda c: {"command": c[0], "observed": c[1]}  # noqa: E731
+    rows = [row(state="empty", stateObserved=seen(empty)),
+            row(state="error", stateObserved=seen(err))]  # fmt: skip
     tag = "; states: empty, error"
     assert go(rows, runs, tmp_path, tag).ok
     assert go(rows[:1], runs, tmp_path, tag).why == "no proof from state error"
+    # any way of reaching the state counts, but the read must be there and run before the trigger
+    bare = row(state="error")
+    assert "no stateObserved" in go([rows[0], bare], runs, tmp_path, tag).why
+    after = row(state="error", stateObserved={"command": late[0], "observed": late[1]})
+    assert "start-state read" in go([rows[0], after], runs, tmp_path, tag).why
+
+
+def test_the_gap_quotes_the_writer_state_and_states_apply_only_where_covers_overlap(
+    tmp_path: Path,
+) -> None:
+    notes = light.parse("## Requirements\n- req-1 [ui-flow; ac: ac-1]: x\n- req-2 [ui-flow]: y\n")
+    writer = [{"name": "error", "kind": "action", "covers": ["ac-1"], "from": "the list fails"},
+              {"name": "gone", "kind": "observed", "covers": []}]  # fmt: skip
+    runs = good(tmp_path)
+    got = proof.check(notes, [row(), row(req="req-2")], runs, tmp_path, cfg={}, writer=writer)
+    assert strict(got, "req-1").why == 'no proof from state error ("the list fails")'
+    assert got.fits["req-2"].ok  # no ac link: the writer's states apply to none
+
+
+def test_a_resumed_session_is_judged_as_one_visit(tmp_path: Path) -> None:
+    g = good(tmp_path)
+    visits = {"build-v1-i1-M1-gap2": g[:3], "build-v1-i1-M1-gap2-a2": g[3:]}
+    notes = light.parse("## Requirements\n- req-1 [ui-flow]: x\n")
+    r = row(log="build-v1-i1-M1-gap2-a2")
+    got = proof.check(notes, [r], g, tmp_path, visits=visits, cfg={})
+    assert strict(got, "req-1").ok
+    alone = proof.check(notes, [r], g, tmp_path, visits={"build-v1-i1-M1-gap2-a2": g[3:]}, cfg={})
+    assert not strict(alone, "req-1").ok
 
 
 def test_other_kinds_are_unchanged(tmp_path: Path) -> None:
     def fit(kind: str, runs: list[tuple[str, str]], **ev: Any) -> bool:
         n = light.parse(f"## Requirements\n- req-1 [{kind}]: x\n")
         e = {"req": "req-1", "command": "curl /x", "observed": "ok", "result": "PASS", **ev}
-        return proof.check(n, [e], runs, tmp_path, cfg={}).fits["req-1"].ok
+        return strict(proof.check(n, [e], runs, tmp_path, cfg={}), "req-1").ok
 
     assert fit("api", [("curl /x", "ok")]) and fit("cli", [("curl /x", "ok")])
     assert not fit("api", [("curl /x", "")])
@@ -184,3 +222,34 @@ def test_a_relative_capture_resolves_from_the_repo_above_the_checkout(tmp_path: 
     wt.mkdir(parents=True)
     assert resolve(wt, "changes/s/evidence/M1/a.webm") == video
     assert not resolve(wt, "changes/s/evidence/M1/gone.webm").exists()
+
+
+def test_a_row_without_a_capture_never_passes_so_every_passing_row_publishes_a_video(
+    tmp_path: Path,
+) -> None:
+    why = go([row(capture=None)], good(tmp_path), tmp_path).why
+    assert "no `capture`" in why
+
+
+def test_a_multi_word_configured_driver_is_matched_as_a_command_prefix() -> None:
+    drive = ("npx agent-browser",)
+    assert proof._drv("npx agent-browser snapshot --json", drive) == ("snapshot", [])
+    assert proof._drv("agent-browser snapshot", drive) is None
+
+
+def test_an_end_state_read_without_a_recording_passes_the_gate_and_is_flagged(
+    tmp_path: Path,
+) -> None:
+    notes = light.parse("## Requirements\n- req-1 [ui-flow]: x\n")
+    runs = [DOCTOR, CLICK, READ]  # the read ran; no recording, no side effect
+    seen = proof.check(notes, [row(capture=None, sideEffect=None)], runs, tmp_path, cfg={})
+    assert seen.fits["req-1"].ok and not seen.gaps()
+    assert "capture" in seen.flagged()["req-1"] or "recording" in seen.flagged()["req-1"]
+
+
+def test_no_end_state_read_is_a_gap_and_a_proof_round(tmp_path: Path) -> None:
+    notes = light.parse("## Requirements\n- req-1 [ui-flow]: x\n")
+    runs = [DOCTOR, rec(tmp_path), CLICK, STOP]  # the row's read never ran
+    seen = proof.check(notes, [row()], runs, tmp_path, cfg={})
+    assert not seen.fits["req-1"].ok and "req-1" in seen.gaps() and not seen.flagged()
+    assert "was not run in the submitting visit" in seen.gaps()["req-1"]

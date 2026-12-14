@@ -31,6 +31,7 @@ import yaml
 from factory_engine import integrity, ledger
 from factory_engine.plancheck import _glob_re as glob_re
 from factory_engine.plancheck import read_plan_block
+from factory_engine.stepkit.app import restore_recorded_dirt
 from factory_engine.stepkit.checks import spec_ids
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
 
@@ -840,10 +841,14 @@ class Tasks:
         tasks) are all accepted by that one merge."""
         built = _out(wt, "rev-parse", "HEAD") or ""
         with self.lock:
-            m = _git(
-                self.repo, "-c", "user.name=factory", "-c", "user.email=factory@localhost",
-                "merge", "--no-ff", "-q", "-m", f"{MERGE_PREFIX}{self.name(task)}", built,
-            )  # fmt: skip
+            for _ in range(2):  # the app may rewrite its dirt between the restore and the merge
+                restore_recorded_dirt(self.repo, wt)  # a dev server's rewrite is not the builder's
+                m = _git(
+                    self.repo, "-c", "user.name=factory", "-c", "user.email=factory@localhost",
+                    "merge", "--no-ff", "-q", "-m", f"{MERGE_PREFIX}{self.name(task)}", built,
+                )  # fmt: skip
+                if not m.returncode or "would be overwritten" not in m.stdout + m.stderr:
+                    break
             if m.returncode:
                 _git(self.repo, "merge", "--abort")
                 out = self.attempt("conflict", f"{task} does not merge into the milestone", task)
