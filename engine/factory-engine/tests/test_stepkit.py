@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -44,7 +45,7 @@ REPRO_FAILS = FakeShell(
 
 
 def kit(change: FakeChange, shell: FakeShell | None = None, tmp: Path | None = None) -> Kit:
-    return Kit(change=change, cwd=tmp or Path("."), shell=shell or FakeShell(), now=lambda: 1000.0)
+    return Kit(change=change, cwd=tmp or Path(tempfile.mkdtemp()), shell=shell or FakeShell(), now=lambda: 1000.0)
 
 
 def doc(output: dict[str, Any] | None = None, **inputs: Any) -> dict[str, Any]:
