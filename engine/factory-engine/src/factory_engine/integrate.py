@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from factory_engine.stepkit.app import restore_recorded_dirt
 from factory_engine.stepkit.kit import Kit
 
 ZERO = "0" * 40
@@ -64,6 +65,7 @@ def update(kit: Kit, ship: dict[str, Any], slug: str, plan: str) -> tuple[bool, 
         kit.shell.run(["git", "fetch", "-q", "--", "origin"], kit.cwd)
     if _is_ancestor(kit, tip, "HEAD"):
         return True, f"already contains {tip}"
+    restore_recorded_dirt(kit.cwd)  # the app's own rewrite of a tracked file is not in the way
     rc, out = kit.shell.run(
         ["git", *IDENT, "-c", "merge.conflictStyle=merge", "merge", "--no-edit", tip], kit.cwd
     )

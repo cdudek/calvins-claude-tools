@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import integrate
-from factory_engine.stepkit import report
+from factory_engine.stepkit import app, report
 from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.findings import blocks, findings_of, format_finding
 from factory_engine.stepkit.kit import Kit, Shell, inputs, milestone_of, result
@@ -372,6 +372,7 @@ def sync_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             return result(output={"status": "same-code"}, log=f"{log}; only {own} came in")
         return result(output={"status": "merged"}, log=log)
 
+    app.restore_recorded_dirt(kit.cwd)  # the app's own rewrite of a tracked file is not in the way
     rc, out = kit.shell.run(
         ["git", *IDENT, "-c", "merge.conflictStyle=merge", "merge", "--no-edit", ref], kit.cwd
     )

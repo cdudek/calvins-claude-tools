@@ -220,6 +220,24 @@ def restore_app_dirt(cwd: Path, dirtied: set[str], since: str, keep: Callable[[s
         _git(cwd, "restore", "--staged", "--worktree", "--source=HEAD", "--", *back)
 
 
+def restore_recorded_dirt(cwd: Path, *homes: Path) -> list[str]:
+    """Before the engine merges or checks out in `cwd`: put back the tracked files that an app
+    start recorded as its own dirt (`dirt` in any `changes/*/evidence/*/app.json` under `cwd` or
+    `homes`) and that are still modified, so a dev server's rewrite never blocks the merge. A file
+    the app did not record is never touched. Returns the files restored."""
+    recorded: set[str] = set()
+    for root in (cwd, *homes):
+        for f in root.glob("changes/*/evidence/*/app.json"):
+            try:
+                recorded |= {str(p) for p in json.loads(f.read_text()).get("dirt") or []}
+            except (OSError, ValueError, AttributeError):
+                continue
+    back = sorted(recorded & tracked_dirty(cwd))
+    if back:
+        _git(cwd, "restore", "--staged", "--worktree", "--source=HEAD", "--", *back)
+    return back
+
+
 def ux_key(c: dict[str, Any]) -> tuple[Any, Any]:
     """A ux row's identity: where it was checked (screen, else file) and which check."""
     return (c.get("screen") or c.get("file") or "", c.get("check"))
