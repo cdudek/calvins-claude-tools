@@ -207,3 +207,28 @@ def test_w90_an_observed_quote_as_the_driver_printed_it_is_found(
     side = ("agent-browser get text .greeting", "hello world")
     runs = [DOCTOR, rec(tmp_path), CLICK, read, RELOAD, side, STOP]
     assert go([row(command=read[0], observed=observed)], runs, tmp_path).ok
+
+
+# ---- w90: the builder gave a `network route --abort` as its start-state read and was told only that
+# the read "was not run"; and a missing state said nothing of the row that would satisfy it ----
+
+
+def test_w90_a_start_state_that_is_not_a_read_says_which_commands_are(tmp_path: Path) -> None:
+    from tests.test_lauren_proof import CLICK, DOCTOR, READ, READ2, RELOAD, STOP, go, rec, row
+
+    route = ("agent-browser network route /api --abort", "✓ Done")  # w90 gap2-a2, req-13/16
+    runs = [DOCTOR, rec(tmp_path), route, CLICK, READ, RELOAD, READ2, STOP]
+    seen = {"command": route[0], "observed": route[1]}
+    why = go([row(state="error", stateObserved=seen)], runs, tmp_path, "; states: error").why
+    assert "start-state read" in why and "eval, snapshot, get or is" in why
+
+
+def test_w90_a_missing_state_names_the_row_that_satisfies_it() -> None:
+    from factory_engine.stepkit import proof
+    from factory_engine.stepkit.verify import proof_why
+
+    seen = proof.Check(fits={"req-15": proof.Fit(False, 'no proof from state empty ("[]")')},
+                       kinds={"req-15": "ui-flow"})  # fmt: skip
+    line = proof_why(seen, ["req-15"])["req-15"]
+    assert "`state` set to that name" in line and "`stateObserved`" in line
+    assert "record start" in line and "record stop" in line

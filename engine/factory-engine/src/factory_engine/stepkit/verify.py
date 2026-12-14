@@ -267,6 +267,15 @@ def proof_check(
     return seen
 
 
+# what a builder does about a `no proof from state X` gap: the row shape the check reads
+STATE_ROW = (
+    " (what satisfies it: one `evidence` row with `state` set to that name, from a recording"
+    " that holds `record start <file>`, the state set and read once as `stateObserved` (a driver"
+    " eval, snapshot, get or is), the trigger, the end-state read as `command`, a side-effect"
+    " read, `record stop`)"
+)
+
+
 def proof_why(seen: proof.Check | None, ids: list[str]) -> dict[str, str]:
     """For each requirement nobody could carry: `req-n (kind): why its proof did not fit`, the proof
     check's own reason, or that no proof stands on the candidate's code. A builder reads it."""
@@ -274,6 +283,7 @@ def proof_why(seen: proof.Check | None, ids: list[str]) -> dict[str, str]:
     return {
         r: f"{r} ({seen.kinds.get(r, 'other') if seen else 'other'}): "
         + (gaps.get(r) or "no builder proof of the candidate's code, and no hidden test covers it")
+        + (STATE_ROW if "no proof from state" in (gaps.get(r) or "") else "")
         for r in ids
     }
 

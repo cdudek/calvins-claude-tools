@@ -414,6 +414,13 @@ def _start_state(row: dict[str, Any], own: Runs, lo: int, t: int, state: str,
         return (
             f"no stateObserved {{command, observed}} for state {state} (a read before the trigger)"
         )
+    shape = _drv(str(so["command"]), drive)
+    if not shape or shape[0] not in _STATE_READS:
+        return (
+            f"the start-state read `{so['command']}` is not a driver eval, snapshot, get or is "
+            "command: set the state any way (a route abort, a click, seeded data), then read it "
+            "with one of those after `record start` and before the trigger, and give that read"
+        )
     if not any(
         lo < i < t and (d := _drv(own[i][0], drive)) and d[0] in _STATE_READS
         for i in _match(own, so["command"], so["observed"])
