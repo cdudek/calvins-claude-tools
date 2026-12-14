@@ -35,8 +35,9 @@ Owner, 2026-12-14: "full plan now, then implementation and then experiments with
   11. prompts stack-neutral; style only for design requirements
   12. PR number stored with evidence; prune checks that PR
 - [ ] **No proof rounds** for requirements with nothing observable (kind `other` without evidence): reported, not looped.
-- [ ] **Full suite**, Codex re-review of the fix commits (one round), PR #183 ready, auto-merge, reinstall.
-- [ ] **E1 hello screen:** 5 factory runs + 1 plain agent (`wave.sh factory-hello-v4`). Done at >= 4/5 inside 3x.
+- [ ] **Full suite**, Codex re-review of the fix commits (one round), install the engine from the branch head (measure before merge).
+- [ ] **E1 hello screen:** 5 factory runs + 3 plain-agent runs (`wave.sh factory-hello-v4`). Done at >= 4/5 passing, median <= 3x the plain agent, and every PR body has a video and contact-sheet row per requirement and state. Report proof rounds and per-step times next to the pass rate.
+- [ ] **Then** PR #183 ready, auto-merge, reinstall from main. Below the bar: nothing ships, the stop rule decides.
 
 ## Phase 2: beyond hello (no version)
 
