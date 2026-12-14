@@ -6,6 +6,7 @@ A review reports findings in one fixed shape; code decides the outcome. An outpu
 
 from __future__ import annotations
 
+import json
 import re
 import shlex
 from typing import Any
@@ -76,13 +77,37 @@ def _compact(s: Any) -> str:
     return re.sub(r"\s+", "", str(s or ""))
 
 
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+def _output(out: str) -> str:
+    """A run's output as a person saw it: a JSON string (a browser tool's result) decoded once,
+    terminal colour codes removed, whitespace ignored."""
+    text = out.strip()
+    if text.startswith('"'):
+        try:
+            text = json.loads(text)
+        except ValueError:
+            pass
+    return _compact(_ANSI.sub("", text if isinstance(text, str) else out))
+
+
+def _is_run_of(command: str, ran: str) -> bool:
+    """The whole command, never a prefix of a longer one (`curl /o/1` is not `curl /o/10`): the
+    call itself, or one step of a `cd x && cmd` chain."""
+    wrapped = re.fullmatch(r"\s*\S*sh\s+-l?c\s+(['\"])(.*)\1\s*", ran, re.S)  # codex's shell
+    ran = wrapped.group(2) if wrapped else ran
+    steps = [ran, *re.split(r"&&|;|\n", ran)]
+    return any(" ".join(x.split()) == command for x in steps)
+
+
 def ran_and_saw(command: Any, observed: Any, runs: list[tuple[str, str]]) -> bool:
-    """Is `command` in one of the transcript's own runs, and does that run's output contain the
-    start of `observed`? Whitespace is ignored. Used by a reviewer's repro and a builder's proof."""
+    """Is `command` one of the transcript's own runs, and does that run's output contain all of
+    `observed`? Whitespace is ignored. Used by a reviewer's repro and a builder's proof."""
     cmd = " ".join(str(command or "").split())
-    seen = _compact(observed)[:80]
+    seen = _compact(_ANSI.sub("", str(observed or "")))
     return bool(cmd and seen) and any(
-        cmd in " ".join(ran.split()) and seen in _compact(out) for ran, out in runs
+        _is_run_of(cmd, ran) and seen in _output(out) for ran, out in runs
     )
 
 
@@ -95,7 +120,7 @@ def prove(f: dict[str, Any], runs: list[tuple[str, str]] | None) -> tuple[bool, 
     if not isinstance(repro, dict):
         return False, "no repro"
     cmd = " ".join(str(repro.get("command") or "").split())
-    seen = _compact(repro.get("observed"))[:80]
+    seen = _compact(repro.get("observed"))
     if not cmd or not seen:
         return False, "repro has no command or observed"
     if only_reads(cmd):

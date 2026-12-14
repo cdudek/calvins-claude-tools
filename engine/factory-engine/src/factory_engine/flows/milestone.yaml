@@ -65,7 +65,7 @@ steps:
     uses: builder-fix
     agent: builder
     with: { <<: *built, kind: bug, log: steps.verify.log }
-    next: { done: suites, exhausted: drop-failed }
+    next: { done: suites, exhausted: park }   # a spent bug budget keeps every task for the owner
   - id: fix-gap
     uses: builder-fix
     agent: builder

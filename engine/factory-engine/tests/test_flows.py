@@ -231,14 +231,13 @@ def test_a_dropped_requirement_with_nothing_else_left_parks_the_milestone() -> N
     assert rec.status == "park" and path[-1] == "drop-failed"
 
 
-def test_an_exhausted_bug_fix_drops_instead_of_cycling() -> None:
+def test_an_exhausted_bug_fix_parks_and_keeps_every_task() -> None:
     rec, path = run(
         "milestone",
-        {"build": ["done"], "suites": ["passed"] * 2, "gate": ["passed"] * 2,
-         "verify": ["bug", "passed"], "fix-bug": ["exhausted"], "drop-failed": ["dropped"],
-         "ship": ["local"]},
+        {"build": ["done"], "suites": ["passed"], "gate": ["passed"],
+         "verify": ["bug"], "fix-bug": ["exhausted"]},
     )  # fmt: skip
-    assert rec.status == "done" and path.count("verify") == 2
+    assert rec.status == "park" and "drop-failed" not in path
 
 
 def test_a_failing_suite_that_a_builder_cannot_fix_parks() -> None:

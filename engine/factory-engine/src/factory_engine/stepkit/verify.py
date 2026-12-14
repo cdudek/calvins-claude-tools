@@ -179,7 +179,7 @@ def builder_evidence(doc: dict[str, Any], kit: Kit) -> list[dict[str, Any]]:
     for r in kit.change.records():
         if r.get("t") == "evidence" and r.get("M") in scope and r.get("req"):
             latest[str(r["req"])] = r
-    keys = ("req", "command", "observed", "result", "sha", "M", "T")
+    keys = ("req", "command", "observed", "result", "sha", "M", "T", "log")
     return [{k: r.get(k) for k in keys} for r in latest.values()]
 
 
@@ -194,8 +194,9 @@ def proof_check(
     if not slug or not file.is_file():
         return None
     notes = light_path.parse(file.read_text())
-    seen = proof.check(notes, evidence, proof.builder_runs(kit.cwd, slug), kit.cwd,
-                       proof.drivers(kit.cwd))  # fmt: skip
+    visits = proof.builder_visits(kit.cwd, slug)
+    runs = None if visits is None else [r for v in visits.values() for r in v]
+    seen = proof.check(notes, evidence, runs, kit.cwd, proof.drivers(kit.cwd), visits)
     if seen.boards or seen.shots or any(k != "other" for k in notes.kinds.values()):
         kit.change.add({"t": "proof", "kinds": notes.kinds, "boards": seen.boards,
                         "shots": seen.shots, "gaps": seen.gaps()})  # fmt: skip

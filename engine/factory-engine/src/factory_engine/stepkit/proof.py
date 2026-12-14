@@ -56,8 +56,9 @@ def drivers(cwd: Path) -> tuple[str, ...]:
     return tuple(str(d) for d in raw) if isinstance(raw, list) and raw else DRIVERS
 
 
-def builder_runs(cwd: Path, slug: str) -> Runs | None:
-    """What the builder sessions ran, oldest first: the logs of the `build` and `fix-*` steps in
+def builder_visits(cwd: Path, slug: str) -> dict[str, Runs] | None:
+    """What each builder session ran, oldest first, keyed by its log name (`build-v1-i1-<task>`,
+    what an evidence record's `log` names): the logs of the `build` and `fix-*` steps in
     `.factory/runs/<slug>/` (children included). None when there is no such log."""
     for root in [cwd.resolve(), *cwd.resolve().parents]:
         logs = sorted(
@@ -66,8 +67,19 @@ def builder_runs(cwd: Path, slug: str) -> Runs | None:
             key=lambda p: p.stat().st_mtime,
         )  # fmt: skip
         if logs:
-            return [r for p in logs for r in tool_runs(p.read_text(errors="replace"))]
+            out: dict[str, Runs] = {}
+            for p in logs:
+                out.setdefault(p.name.removesuffix("-run.log"), []).extend(
+                    tool_runs(p.read_text(errors="replace"))
+                )
+            return out
     return None
+
+
+def builder_runs(cwd: Path, slug: str) -> Runs | None:
+    """Everything the builder sessions ran, oldest first. None when there is no such log."""
+    visits = builder_visits(cwd, slug)
+    return None if visits is None else [r for v in visits.values() for r in v]
 
 
 def resolve(cwd: Path, path: str) -> Path:
@@ -119,13 +131,19 @@ def _data(runs: Runs) -> str:
 
 
 def _fit(kind: str, req: str, evidence: dict[str, Any], notes: ChangeNotes, runs: Runs,
-         cwd: Path, drive: tuple[str, ...]) -> str:  # fmt: skip
-    """Why the proof does not fit `kind`, or ""."""
+         cwd: Path, drive: tuple[str, ...], own: Runs) -> str:  # fmt: skip
+    """Why the proof does not fit `kind`, or "". `own` is what the visit that submitted the
+    evidence ran; `runs` is everything the builder ran."""
     command = str(evidence.get("command") or "")
     if kind == "other":
         return ""
-    shown = ran_and_saw(command, evidence.get("observed"), runs)  # the builder's own run shows it
-    unproven = "" if shown else f"`{command}` was not run, or its output lacks the observed text"
+    shown = ran_and_saw(command, evidence.get("observed"), own)  # that visit's own run shows it
+    unproven = (
+        ""
+        if shown
+        else f"`{command}` was not run in the submitting visit, or its output lacks the observed "
+        "text (quote a shorter line, or rerun it with shorter output)"
+    )
     if kind in ("api", "cli"):
         return unproven
     if kind == "bugfix":
@@ -160,7 +178,7 @@ def _fit(kind: str, req: str, evidence: dict[str, Any], notes: ChangeNotes, runs
 
 def check(
     notes: ChangeNotes, evidence: list[dict[str, Any]], runs: Runs | None, cwd: Path,
-    drive: tuple[str, ...] = DRIVERS,
+    drive: tuple[str, ...] = DRIVERS, visits: dict[str, Runs] | None = None,
 ) -> Check:  # fmt: skip
     """Per requirement of change.md: does the latest builder evidence PASS and fit its kind? The
     boards that have an app screenshot are paired for the final check, which compares them by
@@ -174,7 +192,9 @@ def check(
         elif kind != "other" and runs is None:
             out.fits[req] = Fit(False, "no builder transcript to judge the proof by")
         else:
-            why = _fit(kind, req, ev, notes, runs or [], cwd, drive)
+            log = str(ev.get("log") or "")
+            own = visits.get(log, []) if visits is not None and log else runs or []
+            why = _fit(kind, req, ev, notes, runs or [], cwd, drive, own)
             out.fits[req] = Fit(not why, why)
     owner = next((r for k in ("design", "ui-flow", "visual", "other")
                   for r in notes.requirements if notes.kind(r) == k), "")  # fmt: skip

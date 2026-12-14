@@ -258,17 +258,20 @@ def test_a_check_never_proves_a_plans_requirement_that_only_shares_a_number(
 
 def states_answer(*froms: str, states: tuple[str, ...] = ("error", "empty")) -> dict[str, Any]:
     tests = [{**TEST, "transition": {"from": f, "action": "submit", "to": "list"}} for f in froms]
-    return {**answer("assert x == 1\n"), "tests": tests or [TEST], "states": list(states),
-            "mainAction": "submit"}  # fmt: skip
+    return {**answer("assert x == 1\n"), "tests": tests or [TEST], "states": list(states)}
 
 
-def test_a_listed_state_without_a_test_taking_the_main_action_is_refused() -> None:
-    only_retry = states_answer("error")
-    only_retry["tests"].append(
-        {**TEST, "transition": {"from": "empty", "action": "retry", "to": "x"}}
-    )
-    assert native._writer_error(only_retry) == "state empty: no test takes submit from this state"
+def test_a_listed_state_without_a_transition_test_is_refused() -> None:
+    no_empty = states_answer("error")
+    assert native._writer_error(no_empty) == "state empty: no test takes an action from this state"
     assert native._writer_error(states_answer("error", "empty")) is None
+
+
+def test_each_state_may_have_its_own_action_and_a_cli_test_is_a_surface() -> None:
+    answer = states_answer("error", "empty")
+    answer["tests"][0]["transition"]["action"] = "retry"  # error allows retry, empty allows submit
+    answer["tests"][0]["surface"] = "cli"
+    assert native._writer_error(answer) is None
 
 
 def test_an_issue_without_states_requires_nothing() -> None:
@@ -284,6 +287,6 @@ def test_a_missing_state_is_corrected_once_through_the_writer_correction(
     res = native.holdout_write(
         call("p", issue="- a\n", change={"slug": "x"}), env(agent, FakeTasks(), tmp_path)
     )
-    assert res.outcome == "written" and "state empty: no test takes submit" in (
+    assert res.outcome == "written" and "state empty: no test takes an action" in (
         agent.calls[1].correction or ""
     )

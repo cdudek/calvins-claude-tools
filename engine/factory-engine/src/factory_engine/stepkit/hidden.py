@@ -118,7 +118,6 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if again - {f.stem for f in files}:  # the app itself failed to start: everything runs again
         again = set()
     todo = [f for f in files if f.stem in again] if again else files
-    carried = [t for t in prev.get("tests") or [] if again and t.get("id") not in again]
     code = kit.change.code_sha("HEAD", kit.cwd)
     ms = str(milestone_of(doc).get("id") or "")
     start = time.monotonic()
@@ -145,17 +144,24 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             rec = {"M": ms, "check": r["id"], "codeSha": code, "result": r["result"]}
             kit.change.add_hidden({**rec, "output": r.get("output", "")})
     keys = ("id", "requirement", "covers", "result")  # an ERROR row stays until it passes or fails
+    # a test that did not run keeps its last result (an app that cannot start ran none of them)
+    ran = {r["id"] for r in rows}
+    stems = {f.stem for f in files}
+    kept = {str(t.get("id")) for t in prev.get("tests") or []} & stems - ran
+    carried = [t for t in prev.get("tests") or [] if str(t.get("id")) in kept]
     tests = [*carried, *({k: r[k] for k in keys} for r in rows)]
-    failed = [{k: r[k] for k in ("id", "requirement", "observed")} for r in rows
-              if r["result"] == "FAIL"]  # fmt: skip
-    errors = [{"id": r["id"], "why": r["why"]} for r in rows if r["result"] == "ERROR"]
+    failed = [f for f in prev.get("failed") or [] if str(f.get("id")) in kept]
+    failed += [{k: r[k] for k in ("id", "requirement", "observed")} for r in rows
+               if r["result"] == "FAIL"]  # fmt: skip
+    errors = [e for e in prev.get("errors") or [] if str(e.get("id")) in kept]
+    errors += [{"id": r["id"], "why": r["why"]} for r in rows if r["result"] == "ERROR"]
     seconds = round(float(prev.get("seconds") or 0) + time.monotonic() - start, 1)
     note = (f"hidden tests: {len(errors)} of {len(files)} could not run (writer error: "
             + ", ".join(e["id"] for e in errors) + ")") if errors else ""  # fmt: skip
     history = list(prev.get("history") or [])
     stalled = int(prev.get("stalled") or 0)
     if prev.get("failed"):  # a fix round ran: progress is only a FAIL that now passes
-        gained = len(failed_before - {f["id"] for f in failed} - {e["id"] for e in errors})
+        gained = len(failed_before & {r["id"] for r in rows if r["result"] == "PASS"})
         stalled = 0 if gained else stalled + 1
         history.append({"round": len(history) + 1, "failing": len(failed), "progress": gained})
     status = (

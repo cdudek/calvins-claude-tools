@@ -48,6 +48,7 @@ class Result:
     turns: int | None = None
     # the agent cannot run at all (out of quota, logged out): the run stops with this line
     unavailable: str = ""
+    log_name: str = ""  # the log file stem of the agent call that made this result
 
 
 class AgentPort(Protocol):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from factory_engine.stepkit import publish, simple
@@ -99,3 +100,83 @@ def test_requirements_sharing_an_ac_get_no_hidden_test_credit() -> None:
     got = verify.light_carry({}, exp, own, hidden=tests, acs=acs)
     labels = {c["id"]: c["label"] for c in got["carried"]}
     assert labels == {"req-2": "builder", "req-4": "hidden-tests"}
+
+
+# ---- 6: builder proof matches the exact invocation, the decoded output, its own visit ----
+
+
+def test_a_run_is_credited_only_for_its_whole_command_and_full_excerpt() -> None:
+    from factory_engine.stepkit.findings import ran_and_saw
+
+    runs = [("cd app && curl /orders/10", "ok " + "x" * 90 + " tail")]
+    assert not ran_and_saw("curl /orders/1", "ok", runs)  # a longer command is not this one
+    assert ran_and_saw("curl  /orders/10", "ok", runs)
+    assert not ran_and_saw("curl /orders/10", "ok " + "x" * 90 + " other", runs)  # past char 80
+
+
+def test_colour_codes_and_a_json_string_output_do_not_hide_the_observation() -> None:
+    from factory_engine.stepkit.findings import ran_and_saw
+
+    assert ran_and_saw("pytest", "1 passed", [("pytest", "1 \x1b[32mpassed\x1b[0m in 0.1s")])
+    encoded = '"{\\"id\\": 1, \\"name\\": \\"a\\"}\\n"'
+    assert ran_and_saw("browser eval x", '{"id": 1, "name": "a"}', [("browser eval x", encoded)])
+
+
+def test_evidence_is_checked_only_against_the_visit_that_submitted_it() -> None:
+    from pathlib import Path
+
+    from factory_engine import light
+    from factory_engine.stepkit import proof
+
+    notes = light.parse("## Requirements\n- req-1 [api]: x\n## Files\n- `a.py`\n## Check\n`true`\n")
+    ev = {"req": "req-1", "result": "PASS", "command": "curl /a", "observed": "200 ok"}
+    visits = {"build-v1-i1-T1": [("curl /a", "200 ok")], "build-v2-i1-T1": [("ls", "a.py")]}
+    runs = [r for v in visits.values() for r in v]
+    late = {**ev, "log": "build-v2-i1-T1"}  # submitted after a visit that never ran the command
+    got = proof.check(notes, [late], runs, Path("."), visits=visits)
+    assert not got.fits["req-1"].ok
+    early = {**ev, "log": "build-v1-i1-T1"}
+    assert proof.check(notes, [early], runs, Path("."), visits=visits).fits["req-1"].ok
+
+
+def test_a_recorded_evidence_names_the_log_of_the_visit_that_gave_it() -> None:
+    from factory_engine.stepkit import native
+    from factory_engine.stepkit.fake import FakeTasks
+
+    tasks = FakeTasks()
+    out = {"evidence": [{"req": "req-1", "command": "c", "observed": "o", "result": "PASS"}]}
+    native.record_evidence(tasks, out, "M1", "T1", "sha", "build-v1-i1-T1")
+    assert tasks.recs[-1]["log"] == "build-v1-i1-T1"
+
+
+# ---- 7: a startup failure runs no test, so no test changes its result ----
+
+
+def test_a_startup_failure_keeps_every_last_result_and_counts_no_progress(tmp_path: Path) -> None:
+    from factory_engine.stepkit import hidden
+    from factory_engine.stepkit.fake import FakeShell
+    from factory_engine.stepkit.kit import Kit
+    from tests.test_hidden_tests import FAILING, PASSING, step, store
+
+    files = store(tmp_path, "def broken(:\n", FAILING, PASSING)  # A errors, B fails, C passes
+    first = step(tmp_path, files)
+    assert [t["result"] for t in first["tests"]] == ["ERROR", "FAIL", "PASS"]
+    kit = Kit(change=FakeChange(tests=files), cwd=tmp_path, shell=FakeShell())
+    doc = {"inputs": {"milestone": {"id": "M1"}, "change": {"slug": "x"}, "previous": first,
+                      "start": "exit 3", "health": "http://127.0.0.1:$PORT/"}}  # fmt: skip
+    out = hidden.run(doc, kit)["output"]
+    results = {t["id"]: t["result"] for t in out["tests"]}
+    assert results["test-1"] == "ERROR" and results["test-2"] == "FAIL"
+    assert results["test-3"] == "PASS" and results["app"] == "FAIL"
+    assert [e["id"] for e in out["errors"]] == ["test-1"] and "test-1" in out["note"]
+    assert out["history"][-1]["progress"] == 0 and out["stalled"] == 1
+    assert {f["id"] for f in out["failed"]} == {"test-2", "app"}
+
+
+def test_progress_is_a_failed_test_that_now_passes(tmp_path: Path) -> None:
+    from tests.test_hidden_tests import FAILING, PASSING, step, store
+
+    files = store(tmp_path, PASSING, FAILING)
+    first = step(tmp_path, files)
+    files[1].write_text("# requirement: requirement 2\nraise SystemExit(0)\n")
+    assert step(tmp_path, files, previous=first)["history"][-1]["progress"] == 1

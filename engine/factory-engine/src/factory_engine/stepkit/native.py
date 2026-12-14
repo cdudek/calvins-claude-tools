@@ -27,7 +27,7 @@ import jsonschema
 
 from factory_engine import holdouts, light, risk
 from factory_engine.config import TIERS, load_risk, names_requirement
-from factory_engine.context import RunContext
+from factory_engine.context import RunContext, call_name
 from factory_engine.ports import AgentPort, Result, StepCall
 from factory_engine.profiles import ARCHITECTURE_EDITS, is_architecture_path
 from factory_engine.record import RunRecord, undetailed_ids, undetailed_reason
@@ -308,7 +308,7 @@ def _session_visit(
     word = "accepted" if fin.ok else "owner" if fin.kind == "owner" else "failed"
     text = fin.text[-1500:]
     if fin.ok:
-        text += record_evidence(tasks, said.output, m["id"], SESSION, sha)
+        text += record_evidence(tasks, said.output, m["id"], SESSION, sha, said.log_name)
     return word, text
 
 
@@ -377,7 +377,7 @@ def _builder_visit(
                         f"The app now runs at {brief['app']['url']}; the earlier URL is gone."
                     )
                 ask = replace(ask, session=session, feedback="\n".join(note) or None)
-            return env.agent.run(ask)
+            return replace(env.agent.run(ask), log_name=call_name(ask))
         finally:
             app.end(ins, wt)
 
@@ -428,7 +428,7 @@ def _task_visit(
     word = "accepted" if fin.ok else "owner" if fin.kind == "owner" else "failed"
     text = fin.text[-1500:]
     if fin.ok:
-        text += record_evidence(tasks, said.output, m["id"], task["id"], sha)
+        text += record_evidence(tasks, said.output, m["id"], task["id"], sha, said.log_name)
     return word, text
 
 
@@ -510,7 +510,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
                 log=f"{note}{kind}: refused twice for the same files: {', '.join(sorted(same))}",
             )
     ledger = _ledger(said.output)
-    seen = record_evidence(tasks, said.output, ms, task, sha) if fin.ok else ""
+    seen = record_evidence(tasks, said.output, ms, task, sha, said.log_name) if fin.ok else ""
     if fin.kind == "nochange" and kind != "conflict":
         # a fix that changed nothing cannot fix anything: verifying the same commit again would
         # only burn another round. Stop here with the failure's first line as the reason.
@@ -549,7 +549,7 @@ def task_head(env: NativeEnv, wt: Path) -> str:
 
 
 def record_evidence(
-    tasks: TasksPort, out: dict[str, Any] | None, ms: str, task: str, sha: str
+    tasks: TasksPort, out: dict[str, Any] | None, ms: str, task: str, sha: str, log: str = ""
 ) -> str:
     """The builder's live proof, one `evidence` ledger record per valid entry of its answer
     (`req`, `command`, `observed`, `result`), stamped with the task head `sha`. A malformed entry
@@ -568,7 +568,8 @@ def record_evidence(
             continue
         req, command, observed = fields
         tasks.add({"t": "evidence", "M": ms, "T": task, "req": req, "command": command[:500],
-                   "observed": observed[:500], "result": result, "sha": sha})  # fmt: skip
+                   "observed": observed[:500], "result": result, "sha": sha,
+                   "log": log})  # fmt: skip
         kept += 1
     dropped += max(len(raw) - EVIDENCE_MAX, 0)
     return f"\nevidence: {kept} recorded, {dropped} dropped as malformed"
@@ -982,7 +983,6 @@ WRITER_SCHEMA: dict[str, Any] = {
             },
         },
         "states": {"type": "array", "items": {"type": "string"}},
-        "mainAction": {"type": "string"},
         "tests": {
             "type": "array",
             "items": {
@@ -996,7 +996,7 @@ WRITER_SCHEMA: dict[str, Any] = {
                         "properties": {k: {"type": "string"} for k in ("from", "action", "to")},
                     },
                     "covers": {"type": "array", "items": {"type": "string"}},
-                    "surface": {"enum": ["http", "browser"]},
+                    "surface": {"enum": ["http", "browser", "cli"]},
                     "code": {"type": "string"},
                 },
             },
@@ -1025,12 +1025,14 @@ def _writer_error(output: dict[str, Any] | None, valid: set[str] | None = None) 
             return f"test-{n}: covers {', '.join(bad)}, which the issue's acceptance ids lack"
         if found := light.disabled_checks(t["code"]):
             return f"test-{n}: {found[0][1]} at line {found[0][0]}: write a check that can fail"
-    taken = {(t["transition"]["from"], t["transition"]["action"])
-             for t in kept if "transition" in t}  # fmt: skip
-    action = output.get("mainAction", "")
+    taken = {
+        t["transition"]["from"] for t in kept if t.get("transition", {}).get("action", "").strip()
+    }
     for state in output.get("states", []):  # none listed: nothing is required
-        if (state, action) not in taken:
-            return f"state {state}: no test takes {action or 'the main action'} from this state"
+        if (
+            state not in taken
+        ):  # each transition names its own action: states differ in what is legal
+            return f"state {state}: no test takes an action from this state"
     return None
 
 
