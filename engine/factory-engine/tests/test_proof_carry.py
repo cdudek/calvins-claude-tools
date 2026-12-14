@@ -67,3 +67,36 @@ def test_the_kept_pass_must_still_fit_its_kind_against_its_own_visit() -> None:
     assert proof.check(notes, [e], saw["v1"], cwd, visits=saw).fits["req-1"].ok
     bare = {"v1": [("curl /b", "nothing")], "v2": [("curl /a", "200 ok")]}  # v2 ran it, v1 did not
     assert not proof.check(notes, [e], bare["v1"] + bare["v2"], cwd, visits=bare).fits["req-1"].ok
+
+
+def test_a_refused_visits_evidence_is_kept_for_the_resumed_visit_to_build_on(
+    tmp_path: Path,
+) -> None:
+    """w63: finish refused the first visit for a stray file, the resumed visit reported only
+    INCONCLUSIVE, and the first visit's live proof was never recorded at all."""
+    from factory_engine import risk
+    from factory_engine.stepkit import native
+    from factory_engine.stepkit.fake import FakeTasks
+    from factory_engine.tasks import Out
+    from tests.test_light_path import UI, ProbingAgent
+    from tests.test_native import call, env
+
+    answers = iter([
+        {"status": "built", "evidence": [{"req": "req-1", "command": "curl /a", "observed": "200",
+                                          "result": "PASS"}]},
+        {"status": "built", "evidence": [{"req": "req-1", "command": "ls", "observed": "x",
+                                          "result": "INCONCLUSIVE"}]},
+    ])  # fmt: skip
+
+    class Agent(ProbingAgent):
+        def run(self, c: Any) -> Any:
+            res = super().run(c)
+            return type(res)(output=next(answers))
+
+    tasks = FakeTasks()
+    tasks.replies["session_tasks"] = [Out(True, "T1 T2 T3"), Out(True, "T1 T2 T3"), Out(True, "")]
+    verdicts = iter([Out(False, "refused: AGENTS.md", "refused"), Out(True, "OK", "accepted")])
+    tasks.replies["finish_session"] = lambda order: next(verdicts)
+    native.build_tasks(call("x", milestone=risk.collapse(UI)), env(Agent(), tasks, tmp_path))
+    got = [r["result"] for r in tasks.recs if r.get("t") == "evidence"]
+    assert got == ["PASS", "INCONCLUSIVE"]  # builder_evidence then keeps the PASS

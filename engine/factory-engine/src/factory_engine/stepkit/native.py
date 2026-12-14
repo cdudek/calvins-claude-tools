@@ -307,8 +307,9 @@ def _session_visit(
     fin = tasks.finish_session([t["id"] for t in todo])
     word = "accepted" if fin.ok else "owner" if fin.kind == "owner" else "failed"
     text = fin.text[-1500:]
-    if fin.ok:
-        text += record_evidence(tasks, said.output, m["id"], SESSION, sha, said.log_name)
+    # a refused visit's live proof is kept too: the resumed visit may report less (its proof still
+    # has to fit its own transcript and the final code to count)
+    text += record_evidence(tasks, said.output, m["id"], SESSION, sha, said.log_name)
     return word, text
 
 
@@ -497,6 +498,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     fin = tasks.finish(task)
     if fin.kind == "refused" and not fin.spent:  # a fix is never re-dispatched: one more pass
         first = outside_files(fin.text)
+        record_evidence(tasks, said.output, ms, task, sha, said.log_name)  # kept, as in a session
         again = {**brief, "refused": fin.text}
         said = _builder_visit(call, env, m, wt, "builder-fix/prompt.md", again, said.session)
         if said.unavailable:
