@@ -143,6 +143,16 @@ def _agent_call(
     )
 
 
+def _fresh_log(env: NativeEnv, ask: StepCall) -> StepCall:
+    """A retry, a resumed visit or a later round of the same step must not open the log of an
+    earlier invocation (a retained PASS is checked against its own transcript): the first free
+    `attempt` number names the call."""
+    n = 1
+    while env.ctx.log_path(replace(ask, inputs={**ask.inputs, "attempt": n})).exists():
+        n += 1
+    return replace(ask, inputs={**ask.inputs, "attempt": n}) if n > 1 else ask
+
+
 def stopped(res: Result, log: str = "") -> Result:
     """The agent cannot run (usage limit, logged out): the native step stops at once with that
     reason, so the executor blocks the run (no finish, fallback or partial release follows)."""
@@ -309,7 +319,8 @@ def _session_visit(
     text = fin.text[-1500:]
     # a refused visit's live proof is kept too: the resumed visit may report less (its proof still
     # has to fit its own transcript and the final code to count)
-    text += record_evidence(tasks, said.output, m["id"], SESSION, sha, said.log_name)
+    if not fin.dirty:  # uncommitted work is not what HEAD (and the release) holds
+        text += record_evidence(tasks, said.output, m["id"], SESSION, sha, said.log_name)
     return word, text
 
 
@@ -368,7 +379,7 @@ def _builder_visit(
     with scrubbed(env.ctx.base_env, wt) as clean:  # the app never sees production credentials
         brief = {**brief, **app.begin(ins, wt, clean)}
         try:
-            ask = _agent_call(call, prompt, brief, "builder", wt)
+            ask = _fresh_log(env, _agent_call(call, prompt, brief, "builder", wt))
             if (
                 session
             ):  # a resumed prompt omits its inputs: the refusal and the new URL go as feedback
@@ -498,7 +509,8 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     fin = tasks.finish(task)
     if fin.kind == "refused" and not fin.spent:  # a fix is never re-dispatched: one more pass
         first = outside_files(fin.text)
-        record_evidence(tasks, said.output, ms, task, sha, said.log_name)  # kept, as in a session
+        if not fin.dirty:  # kept, as in a session
+            record_evidence(tasks, said.output, ms, task, sha, said.log_name)
         again = {**brief, "refused": fin.text}
         said = _builder_visit(call, env, m, wt, "builder-fix/prompt.md", again, said.session)
         if said.unavailable:

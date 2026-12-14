@@ -22,7 +22,7 @@ import shutil
 import subprocess
 import threading
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -74,6 +74,7 @@ class Out:
     reqs: list[str] = field(default_factory=list)  # start: what each covered requirement needs
     n: int = 0  # attempt: the number of this failure
     spent: bool = False  # attempt: the retries are used up
+    dirty: bool = False  # finish: refused for uncommitted work, so HEAD is not what the builder ran
 
     def tail(self, n: int = 3) -> str:
         return "\n".join(self.text.splitlines()[-n:])
@@ -780,6 +781,7 @@ class Tasks:
                     False,
                     f"{task} uncommitted changes in an empty task: {', '.join(sorted(dirty)[:5])}",
                     "refused",
+                    dirty=True,
                 )
             self.record_empty(task)
             _git(self.repo, "worktree", "remove", "--force", "--", str(wt))
@@ -911,7 +913,9 @@ class Tasks:
         left = set(self.left_by_setup(wt)) - set(st.get("setup", {}).get(SESSION, []))
         if left:  # untracked included: a new file the builder never added is unfinished work
             names = ", ".join(sorted(left)[:5])
-            return self.refuse(SESSION, f"uncommitted or untracked changes: {names}")
+            return replace(
+                self.refuse(SESSION, f"uncommitted or untracked changes: {names}"), dirty=True
+            )
         base = _out(wt, "merge-base", "HEAD", branch) or ""
         if _out(wt, "rev-parse", "HEAD") == base:
             for t in order:

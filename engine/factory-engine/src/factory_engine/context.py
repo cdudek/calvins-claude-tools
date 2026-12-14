@@ -88,4 +88,7 @@ def call_name(call: StepCall) -> str:
     parts = [
         x for x in (tid, ins.get("reviewer")) if isinstance(x, str) and x.replace("-", "").isalnum()
     ]
+    attempt = ins.get("attempt")
+    if isinstance(attempt, int) and attempt > 1:  # a retry never reopens an earlier call's log
+        parts.append(f"a{attempt}")
     return f"{call.step}-v{call.visit}-i{call.iteration}" + "".join(f"-{x}" for x in parts)

@@ -110,8 +110,17 @@ def test_a_run_is_credited_only_for_its_whole_command_and_full_excerpt() -> None
 
     runs = [("cd app && curl /orders/10", "ok " + "x" * 90 + " tail")]
     assert not ran_and_saw("curl /orders/1", "ok", runs)  # a longer command is not this one
-    assert ran_and_saw("curl  /orders/10", "ok", runs)
+    assert ran_and_saw("cd  app && curl /orders/10", "ok", runs)
     assert not ran_and_saw("curl /orders/10", "ok " + "x" * 90 + " other", runs)  # past char 80
+
+
+def test_a_chain_step_alone_is_not_credited_with_the_chains_output() -> None:
+    from factory_engine.stepkit.findings import ran_and_saw
+
+    runs = [("probe left && probe right", "right-says-ok")]
+    assert not ran_and_saw("probe left", "right-says-ok", runs)
+    assert not ran_and_saw("cd app && curl /o/1", "x", [("cd app && curl /o/1; other", "x")])
+    assert ran_and_saw("probe left && probe right", "right-says-ok", runs)
 
 
 def test_colour_codes_and_a_json_string_output_do_not_hide_the_observation() -> None:

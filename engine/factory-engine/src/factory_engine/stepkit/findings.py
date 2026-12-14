@@ -94,11 +94,11 @@ def _output(out: str) -> str:
 
 def _is_run_of(command: str, ran: str) -> bool:
     """The whole command, never a prefix of a longer one (`curl /o/1` is not `curl /o/10`): the
-    call itself, or one step of a `cd x && cmd` chain."""
+    whole invocation. A step of a `a && b` chain is not accepted: the output is the chain's, not
+    the step's (output is not captured per command)."""
     wrapped = re.fullmatch(r"\s*\S*sh\s+-l?c\s+(['\"])(.*)\1\s*", ran, re.S)  # codex's shell
     ran = wrapped.group(2) if wrapped else ran
-    steps = [ran, *re.split(r"&&|;|\n", ran)]
-    return any(" ".join(x.split()) == command for x in steps)
+    return " ".join(ran.split()) == command
 
 
 def ran_and_saw(command: Any, observed: Any, runs: list[tuple[str, str]]) -> bool:
