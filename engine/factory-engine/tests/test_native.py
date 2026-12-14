@@ -149,6 +149,32 @@ def test_builder_fix_charges_the_budget_then_reports_exhausted(tmp_path: Path) -
     assert tasks.calls[0][1][0] == "builder"  # a failing suite is charged here, as the builder kind
 
 
+def test_every_bug_round_is_charged_so_the_loop_parks_when_the_budget_is_spent(
+    tmp_path: Path,
+) -> None:
+    # verify records a `gap` attempt for a bug; the repair must charge its own kind every round
+    tasks = FakeTasks()
+
+    def attempt(kind: str, what: str, task: str | None) -> Out:
+        n = 1 + sum(1 for r in tasks.recs if r.get("kind") == kind)
+        tasks.recs.append({"t": "attempt", "kind": kind, "M": "M1"})
+        return Out(
+            n <= native.RETRY_LIMIT[kind], f"{kind} {n}", n=n, spent=n > native.RETRY_LIMIT[kind]
+        )
+
+    tasks.replies["attempt"] = attempt
+    agent = FakeAgent()
+    statuses = []
+    for _ in range(native.RETRY_LIMIT["builder"] + 1):
+        tasks.recs.append({"t": "attempt", "kind": "gap", "M": "M1"})  # what verify writes
+        res = native.builder_fix(
+            call("x", milestone=MS, kind="bug", log="req-1 fails"), env(agent, tasks, tmp_path)
+        )
+        assert res.output is not None
+        statuses.append(res.output["status"])
+    assert statuses[-1] == "exhausted" and "exhausted" not in statuses[:-1]
+
+
 def test_the_brief_marks_a_requirement_a_check_proves_as_needing_no_test(tmp_path: Path) -> None:
     marks = ["req-1 needs a test", "req-3 proved by the check `ci --cheap`: write no test for it"]
     tasks = FakeTasks()

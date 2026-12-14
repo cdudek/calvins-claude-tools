@@ -53,8 +53,10 @@ KIND_MAP = {  # flow kind -> attempt kind (its budgets: builder 3, ux 3, gap 5)
     "review": "builder", "hidden": "hidden",
 }  # fmt: skip
 # The command that found the failure writes an `attempt` record itself: verify (gap),
-# release-merge (a red check). builder-fix reads those, never adds one.
-CHARGED_BY_FINDER = frozenset({"bug", "gap", "release_fix"})
+# release-merge (a red check). builder-fix reads those, never adds one. A `bug` is not here:
+# verify charges it as a `gap`, which the builder kind never counts, so every bug round
+# charges its own budget here.
+CHARGED_BY_FINDER = frozenset({"gap", "release_fix"})
 RETRY_LIMIT = RETRIES
 PATH_TOKEN = re.compile(r"[\w@.+\-]+(?:/[\w@.+\-]+)*")  # a repo path inside a finding's text
 Subflow = Callable[[str, dict[str, Any], str, Path | None], RunRecord]
