@@ -22,7 +22,30 @@ Runs = list[tuple[str, str]]
 BOARDS_BY_VISION = "boards are compared with the screenshots by vision"
 DRIVERS = ("agent-browser",)
 _IMAGE = re.compile(r"(\S+\.(?:png|jpe?g|webp))", re.I)
-_DOCTOR = re.compile(r"\b(doctor|health|healthz|readiness)\b", re.I)
+_DOCTOR_OK = re.compile(r"^DOCTOR OK ([0-9a-f]{4,40})\s*$", re.M)
+# agent-browser verbs that are not a trigger: they read state or manage the capture
+_READS = frozenset(
+    {
+        "eval",
+        "snapshot",
+        "get",
+        "is",
+        "screenshot",
+        "record",
+        "network",
+        "console",
+        "doctor",
+        "errors",
+        "vitals",
+        "a11y",
+        "trace",
+        "profiler",
+        "wait",
+    }
+)
+_STATE_READS = frozenset({"eval", "snapshot", "get", "is"})
+_FILE_READS = ("cat", "head", "tail", "grep", "jq", "sqlite3", "psql", "redis-cli", "ls", "wc")
+_ON, _OFF = ("on", "true", "1", "yes"), ("off", "false", "0", "no", "")
 _FAILED = re.compile(
     r"\b(fail(?:ed|ures?)?|errors?|assert\w*|traceback|not ok|exit (?:code )?[1-9])\b", re.I
 )
@@ -60,6 +83,13 @@ def drivers(cwd: Path) -> tuple[str, ...]:
     return tuple(str(d) for d in raw) if isinstance(raw, list) and raw else DRIVERS
 
 
+def proof_config(cwd: Path) -> dict[str, Any]:
+    """`proof:` of .factory/factory.yaml: `drivers`, `record` (false: a driver without video) and
+    `flag` (the command that sets a feature flag, with `{name}` and `{value}`)."""
+    raw = repo_config(cwd).get("proof")
+    return raw if isinstance(raw, dict) else {}
+
+
 def builder_visits(cwd: Path, slug: str) -> dict[str, Runs] | None:
     """What each builder session ran, oldest first, keyed by its log name (`build-v1-i1-<task>`,
     what an evidence record's `log` names): the logs of the `build` and `fix-*` steps in
@@ -87,8 +117,13 @@ def builder_runs(cwd: Path, slug: str) -> Runs | None:
 
 
 def resolve(cwd: Path, path: str) -> Path:
+    """A relative evidence path, from the checkout or the repo above it: a builder writes into
+    the main repo's `changes/<slug>/evidence`, and the check runs in a worktree under it (w86)."""
     p = Path(path)
-    return p if p.is_absolute() else cwd / p
+    if p.is_absolute():
+        return p
+    here = cwd.resolve()
+    return next((r / p for r in [here, *here.parents] if (r / p).exists()), cwd / p)
 
 
 def screenshots(runs: Runs) -> list[tuple[str, str]]:
@@ -159,15 +194,6 @@ def _fit(kind: str, req: str, evidence: dict[str, Any], notes: ChangeNotes, runs
         return "" if len(runs_) >= 2 else "fewer than two measurements (before and after)"
     states = notes.states.get(req, [])
     missing = [s for s in states if not find_shot(cwd, runs, "", s)]
-    if kind == "ui-flow":
-        drive_at = next((i for i, (c, _) in enumerate(runs) if any(d in c for d in drive)
-                         and not _DOCTOR.search(c) and "screenshot" not in c), None)  # fmt: skip
-        if drive_at is None:
-            return "no driver command in the transcript"
-        if not any(_DOCTOR.search(c) for c, _ in runs[:drive_at]):
-            return "no doctor or health command before the first driving command"
-        if unproven:
-            return unproven
     if kind == "design":
         if not notes.boards or notes.bad:
             return "the boards are not all mapped or dropped"
@@ -180,19 +206,185 @@ def _fit(kind: str, req: str, evidence: dict[str, Any], notes: ChangeNotes, runs
     return f"no screenshot for: {', '.join(missing)}" if missing else ""
 
 
+def _drv(command: str, drive: tuple[str, ...]) -> tuple[str, list[str]] | None:
+    """(verb, arguments) of a driver command, None when it is not one."""
+    wrapped = re.fullmatch(r"\s*\S*sh\s+-l?c\s+(['\"])(.*)\1\s*", command, re.S)
+    toks = (wrapped.group(2) if wrapped else command).split()
+    at = next((i for i, t in enumerate(toks) if any(d in t for d in drive)), None)
+    rest = (
+        [t.strip("'\"") for t in toks[at + 1 :] if not t.startswith("-")] if at is not None else []
+    )
+    return (rest[0], rest[1:]) if rest else None
+
+
+def _match(runs: Runs, command: Any, observed: Any) -> list[int]:
+    return [i for i, r in enumerate(runs) if ran_and_saw(command, observed, [r])]
+
+
+def _flag_cmds(template: str, name: str, value: str) -> list[str]:
+    aliases = _ON if value in _ON else _OFF
+    return [" ".join(template.replace("{name}", name).replace("{value}", v).split())
+            for v in dict.fromkeys([value, *aliases])]  # fmt: skip
+
+
+def _side_effect(row: dict[str, Any], own: Runs, t: int, stop: int | None,
+                 drive: tuple[str, ...]) -> str:  # fmt: skip
+    se = row.get("sideEffect")
+    if not isinstance(se, dict) or not se.get("command") or not se.get("observed"):
+        return "no sideEffect {command, observed} (reload then read, network requests, curl, file)"
+    cmd = str(se["command"])
+    hits = [i for i in _match(own, cmd, se["observed"]) if i > t and (stop is None or i < stop)]
+    if not hits:
+        return (
+            f"the side effect `{cmd}` was not run after the trigger inside the capture, "
+            "or its output lacks the observed text"
+        )
+    d, c = _drv(cmd, drive), " ".join(cmd.split())
+    for i in hits:
+        if d and d[0] == "network" and d[1][:1] == ["requests"]:
+            return ""
+        if (
+            d
+            and d[0] in _STATE_READS
+            and any(
+                (x := _drv(own[j][0], drive)) and x[0] in ("reload", "open")
+                for j in range(t + 1, i)
+            )
+        ):
+            return ""
+        if not d and not _WRITE.search(c) and (c.startswith("curl") or c.split()[0] in _FILE_READS):
+            return ""
+    return (
+        f"the side effect `{cmd}` reads only pixels (reload then a read, network requests, "
+        "a curl GET or a file read)"
+    )
+
+
+def _row_fit(row: dict[str, Any], flag: tuple[str, str], notes_req: str, own: Runs, cwd: Path,
+             drive: tuple[str, ...], cfg: dict[str, Any]) -> str:  # fmt: skip
+    command, observed = str(row.get("command") or ""), row.get("observed")
+    ends = _match(own, command, observed)
+    if not ends:
+        return (
+            f"`{command}` was not run in the submitting visit, or its output lacks the observed "
+            "text (quote a shorter line, or rerun it with shorter output)"
+        )
+    d = _drv(command, drive)
+    if not d or d[0] not in _STATE_READS:
+        return f"the end-state read `{command}` is not a driver eval, snapshot, get or is command"
+    drv = [(i, x) for i, (c, _) in enumerate(own) if (x := _drv(c, drive))]
+    if not drv:
+        return "no driver command in the transcript"
+    triggers = [i for i, x in drv if x[0] not in _READS]
+    t = next((max(x for x in triggers if x < e) for e in reversed(ends)
+              if any(x < e for x in triggers)), None)  # fmt: skip
+    if t is None:
+        return (
+            "the end state was read before the trigger"
+            if triggers
+            else "no trigger (a driver command that is not a read) before the end-state read"
+        )
+    e = max(e for e in ends if e > t)
+    start, stop = t, None
+    if cfg.get("record") is not False:
+        starts = [i for i, x in drv if x[0] == "record" and x[1][:1] == ["start"] and i < t]
+        if not starts:
+            return "no `record start <file>` before the trigger"
+        start = starts[-1]
+        stops = [i for i, x in drv if x[0] == "record" and x[1][:1] == ["stop"] and i > start]
+        stop = stops[0] if stops else None
+        if stop is None or stop < e:
+            return "no `record stop` after the end-state read"
+        video = _drv(own[start][0], drive)
+        name = video[1][1] if video and len(video[1]) > 1 else ""
+        if not name or not resolve(cwd, name).is_file():
+            return f"the recording `{name or 'record start <file>'}` does not exist"
+    elif not any(
+        (x := _drv(c, drive))
+        and x[0] == "screenshot"
+        and (m := _IMAGE.search(c))
+        and resolve(cwd, m.group(1).strip("'\"")).is_file()
+        for c, _ in own[t + 1 :]
+    ):
+        return "no screenshot after the trigger"
+    sha = str(row.get("sha") or "")
+    oks = [m.group(1) for c, o in own[:start] if "DOCTOR OK" not in c
+           for m in _DOCTOR_OK.finditer(o)]  # fmt: skip
+    if not oks:
+        return "no `DOCTOR OK <sha>` line (`factory doctor --port <port>`) before the capture"
+    if sha and not any(sha.startswith(k) for k in oks):
+        return f"doctor ran on {oks[-1]}, not on the commit {sha[:12]} the proof is bound to"
+    if flag[0]:
+        template = str(cfg.get("flag") or "")
+        cmds = [c for v in (_ON, _OFF) for a in v for c in _flag_cmds(template, flag[0], a)]
+        mine = _flag_cmds(template, flag[0], flag[1])
+        ran = [i for i, (c, _) in enumerate(own[:t]) if " ".join(c.split()) in cmds]
+        if not ran or " ".join(own[ran[-1]][0].split()) not in mine:
+            return f"the flag command for {flag[0]} {flag[1]} did not run before the trigger"
+    return _side_effect(row, own, t, stop, drive)
+
+
+def _norm(row: dict[str, Any]) -> tuple[str, str, str]:
+    raw = row.get("flag")
+    f: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    v = str(f.get("value", "")).strip().lower()
+    return (str(row.get("state") or "default").strip().lower(), str(f.get("name") or ""),
+            "on" if v in _ON else "off" if f else "")  # fmt: skip
+
+
+def _ui_flow(req: str, rows: list[dict[str, Any]], notes: ChangeNotes, runs: Runs,
+             visits: dict[str, Runs] | None, cwd: Path, drive: tuple[str, ...],
+             cfg: dict[str, Any]) -> str:  # fmt: skip
+    """One fitting capture per required (state, flag variant): every listed state with flags at
+    their defaults, and each flag on and off from the default state."""
+    flags = notes.flags.get(req, [])
+    if flags and not cfg.get("flag"):
+        return "flags are listed but `proof: {flag: ...}` is not set in .factory/factory.yaml"
+    need = [(s.lower(), "", "") for s in notes.states.get(req) or ([] if flags else ["default"])]
+    need += [("default", f, v) for f in flags for v in ("on", "off")]
+    out = []
+    for key in need:
+        got = [r for r in rows if _norm(r) == key]
+        whys = []
+        for r in reversed(got):
+            log = str(r.get("log") or "")
+            own = visits.get(log, []) if visits is not None and log else runs
+            if not (why := _row_fit(r, (key[1], key[2]), req, own, cwd, drive, cfg)):
+                break
+            whys.append(why)
+        else:
+            out.append(
+                whys[0]
+                if whys
+                else f"no proof from state {key[0]}"
+                if not key[1]
+                else f"no proof with flag {key[1]} {key[2]}"
+            )
+    return "; ".join(out)
+
+
 def check(
     notes: ChangeNotes, evidence: list[dict[str, Any]], runs: Runs | None, cwd: Path,
     drive: tuple[str, ...] = DRIVERS, visits: dict[str, Runs] | None = None,
+    cfg: dict[str, Any] | None = None,
 ) -> Check:  # fmt: skip
     """Per requirement of change.md: does the latest builder evidence PASS and fit its kind? The
     boards that have an app screenshot are paired for the final check, which compares them by
     vision: those requirements are never carried."""
     by = {str(e.get("req")): e for e in evidence}
+    allrows: dict[str, list[dict[str, Any]]] = {}
+    for e in evidence:
+        allrows.setdefault(str(e.get("req")), []).append(e)
+    cfg = proof_config(cwd) if cfg is None else cfg
     out = Check()
     for req in notes.requirements:
         ev, kind = by.get(req), notes.kind(req)
         out.kinds[req] = kind
-        if ev is None or ev.get("result") != "PASS":
+        passing = [e for e in allrows.get(req, []) if e.get("result") == "PASS"]
+        if kind == "ui-flow" and runs is not None and passing:
+            why = _ui_flow(req, passing, notes, runs, visits, cwd, drive, cfg)
+            out.fits[req] = Fit(not why, why)
+        elif ev is None or ev.get("result") != "PASS":
             out.fits[req] = Fit(False, "no builder PASS evidence")
         elif kind != "other" and runs is None:
             out.fits[req] = Fit(False, "no builder transcript to judge the proof by")

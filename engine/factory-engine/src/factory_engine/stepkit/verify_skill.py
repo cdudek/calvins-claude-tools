@@ -92,6 +92,8 @@ def check_skill(root: Path) -> list[str]:
     ]
     if "STALE BUILD" not in text:
         bad.append("the doctor must print STALE BUILD when the build is not the checkout's")
+    if "DOCTOR OK" not in text:
+        bad.append("the doctor must print `DOCTOR OK <short-sha>` (`factory doctor --port <n>`)")
     if PLACEHOLDER.search(text):
         bad.append("SKILL.md still holds a placeholder (TODO, TBD, <fill)")
     readme = root / FEATURES / "README.md"

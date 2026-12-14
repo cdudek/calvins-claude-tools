@@ -116,3 +116,12 @@ def test_the_browser_driver_gets_one_short_writable_socket_folder_per_run(tmp_pa
     )  # fmt: skip
     assert str(ctx.sockets.resolve()) in prof["sandbox"]["filesystem"]["allowWrite"]
     ctx.sockets.rmdir()
+
+
+def test_a_builder_may_write_its_recordings_into_the_evidence_folder(tmp_path: Path) -> None:
+    ev = tmp_path / "changes" / "s" / "evidence"  # w86: the sandbox refused it, the proof failed
+    prof = build_profile(
+        "builder", worktree=tmp_path, repo=tmp_path, runs=tmp_path / ".factory/runs/r",
+        record_ref=None, deny_read=[Path("/h/store")], evidence=ev,
+    )  # fmt: skip
+    assert str(ev.resolve()) in prof["sandbox"]["filesystem"]["allowWrite"]

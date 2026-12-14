@@ -23,7 +23,7 @@ from factory_engine.guards import scenarios
 BUILDER_COMMANDS = (
     "git", "make", "pnpm", "npx", "npm", "uv", "python3", "pytest", "node", "ruff", "mypy",
     "tsc", "eslint", "bash", "sh", "head", "tail", "curl", "agent-browser", "sleep", "kill",
-    "cat", "ls", "grep", "sed -n", "echo", "mkdir", "test", "wc",
+    "cat", "ls", "grep", "sed -n", "echo", "mkdir", "test", "wc", "factory doctor",
 )  # fmt: skip
 # bash/sh: a task's `check` is often `bash scripts/...`; a builder that cannot run its own check
 # hands an unchecked commit to finish (shakedown s12: a format break reached the verifier).
@@ -153,6 +153,7 @@ def build_profile(
     read_extra: list[Path] | tuple[Path, ...] = (),
     checks: list[str] | tuple[str, ...] = (),
     sockets: Path | None = None,
+    evidence: Path | None = None,
 ) -> dict[str, Any]:
     """`edit_only` narrows a builder: it may edit those paths of its worktree and run read-only
     git, nothing else (a deny cannot narrow an allow, so the broad allow is never written)."""
@@ -210,7 +211,12 @@ def build_profile(
         deny += [f"Read({abs_rule(d)}/**)" for d in deny_read]
         if role not in APP_ROLES:
             writable = (
-                [repo / ".git", *CACHES, *([sockets] if sockets else [])]
+                [
+                    repo / ".git",
+                    *CACHES,
+                    *([sockets] if sockets else []),
+                    *([evidence] if evidence else []),
+                ]  # recordings and screenshots (w86)
                 if builder and not edit_only
                 else []
             )

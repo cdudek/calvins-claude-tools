@@ -174,6 +174,8 @@ class ChangeNotes:
     kinds: dict[str, str] = field(default_factory=dict)  # req id -> kind; missing: `other`
     acs: dict[str, list[str]] = field(default_factory=dict)  # req id -> acceptance ids it names
     states: dict[str, list[str]] = field(default_factory=dict)  # req id -> UI states to show
+    flags: dict[str, list[str]] = field(default_factory=dict)  # req id -> feature flags to flip
+    flag_cmd: str | None = None  # the repo's flag command; None: not looked up, "": not set
     boards: dict[str, str] = field(
         default_factory=dict
     )  # board -> "screen, state" | "dropped: why"
@@ -193,6 +195,11 @@ class ChangeNotes:
 
     def problems(self) -> list[str]:
         out = list(self.bad)
+        if self.flags and self.flag_cmd == "":
+            out.append(
+                f"{', '.join(self.flags)} list flags but the repo names no flag command: set "
+                '`proof: {flag: "<command with {name} and {value}>"}` in .factory/factory.yaml'
+            )
         if not self.requirements:
             out.append("list the requirements as `- req-1: <text>` lines")
         if not self.files:
@@ -223,6 +230,8 @@ def parse(text: str) -> ChangeNotes:
                 notes.acs[m.group(1)] = [x.strip() for x in part[3:].split(",") if x.strip()]
             elif part.lower().startswith("states:"):
                 notes.states[m.group(1)] = [x.strip() for x in part[7:].split(",") if x.strip()]
+            elif part.lower().startswith("flags:"):
+                notes.flags[m.group(1)] = [x.strip() for x in part[6:].split(",") if x.strip()]
             elif part in KINDS:
                 notes.kinds[m.group(1)] = part
             else:

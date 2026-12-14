@@ -629,7 +629,8 @@ class StaleChange(FakeChange):
 
 def test_builder_evidence_from_other_code_is_a_recheck_not_a_pass() -> None:
     leg = StaleChange(recs=[*RECS, evidence("req-1"), evidence("req-2")])
-    k = kit(leg, FakeShell({"git rev-parse": (0, SHA + "\n")}), Path("."))
+    shell = FakeShell({"git rev-parse": (0, SHA + "\n"), "git diff": (1, "")})  # diff unreadable
+    k = kit(leg, shell, Path("."))
     out = verify.prepare(doc(milestones=[M1], scope="final", tier="normal"), k)
     assert rows_of(out) == {"req-1": ("UNVERIFIED", None), "req-2": ("UNVERIFIED", None)}
 

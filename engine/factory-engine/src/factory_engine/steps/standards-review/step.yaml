@@ -24,6 +24,13 @@ output:
           file: { type: string }
           line: { type: integer }
           message: { type: string }
+          doc:  # a doc contradiction: a documentation line this change added or changed that your run at the head contradicts (put that run in `repro`); code checks the line is in the diff and the run is in your session
+            type: object
+            required: [file, line, quote]
+            properties:
+              file: { type: string }  # a *.md, *.mdx, docs/** or README* file
+              line: { type: integer }
+              quote: { type: string }  # the doc line, verbatim
           rule:  # a broken repo rule: with a file:line the change added, it blocks without a repro; code checks both
             type: object
             required: [id, file, line]

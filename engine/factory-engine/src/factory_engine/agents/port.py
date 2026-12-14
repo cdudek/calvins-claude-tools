@@ -141,6 +141,7 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
         mount=mount,
         deny_read=wall_paths(ctx),
         sockets=ctx.sockets,
+        evidence=Path(str(inputs["evidenceDir"])) if inputs.get("evidenceDir") else None,
     )
     if role.fast:
         if claude.fast_ok(role):

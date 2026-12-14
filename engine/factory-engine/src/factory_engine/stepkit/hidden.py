@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from factory_engine.stepkit import app, proof
+from factory_engine.stepkit import app, proof, verify
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
 from factory_engine.stepkit.simple import status_eval
 
@@ -147,10 +147,15 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     # a fix round that left the code as it was cannot change a result: the same failing tests on
     # the same code are not run again (no app start), the round counts as no progress
     same = bool(code) and prev.get("sha") == code and bool(failed_before) and "app" not in again
-    todo = [] if same else todo
+    # a head that changed only docs and copy since the tests passed keeps those results
+    docs = (
+        bool(code) and prev.get("status") == "passed" and bool(prev.get("sha"))
+        and prev["sha"] != code and verify.docs_only_between(kit, str(prev["sha"]), str(code))
+    )  # fmt: skip
+    todo = [] if same or docs else todo
     ms = str(milestone_of(doc).get("id") or "")
     start = time.monotonic()
-    running = {} if same else app.begin(ins, kit.cwd)
+    running = {} if same or docs else app.begin(ins, kit.cwd)
     try:
         rows: list[dict[str, Any]]
         if "appError" in running:  # the candidate does not start: a product failure, public text
@@ -174,6 +179,8 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         if r["id"] != "app":
             rec = {"M": ms, "check": r["id"], "codeSha": code, "result": r["result"]}
             kit.change.add_hidden({**rec, "output": r.get("output", "")})
+    for t in prev.get("tests") or [] if docs else []:  # the release PR counts rows at this head
+        kit.change.add_hidden({"M": ms, "check": t["id"], "codeSha": code, "result": t["result"]})
     keys = ("id", "requirement", "covers", "result")  # an ERROR row stays until it passes or fails
     # a test that did not run keeps its last result (an app that cannot start ran none of them)
     ran = {r["id"] for r in rows}
