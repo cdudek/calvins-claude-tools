@@ -96,3 +96,15 @@ def test_two_states_ending_in_the_same_read_are_each_checked_in_their_own_record
     assert not go(ERR, runs, wrong, tmp_path).ok
     lost = [row(capture=str(tmp_path / "other.webm"))]
     assert "not a recording" in go(ERR, runs, lost, tmp_path).why
+
+
+def test_prompts_carry_no_one_app_workflow_and_style_is_required_for_design_only() -> None:
+    from factory_engine.loader import SHIPPED
+
+    steps = SHIPPED / "steps"
+    hold = (steps / "holdout-write" / "prompt.md").read_text()
+    assert "network route" not in hold and "unroute" not in hold
+    for name in ("build-tasks", "builder-fix"):
+        text = (steps / name / "prompt.md").read_text()
+        assert "`ui-flow` or design capture, run `factory style" not in text
+        assert "of a `design` capture" in text and "network unroute" not in text
