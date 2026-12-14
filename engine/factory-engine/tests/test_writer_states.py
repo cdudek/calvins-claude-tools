@@ -66,7 +66,7 @@ def test_writer_state_names_hold_names_kinds_and_covers_only() -> None:
     out = {"states": ["error", {"name": "Done", "observedOnly": True, "from": "it is final"}]}
     tests = [{"transition": {"from": "error", "action": "add", "to": "list"}, "covers": ["ac-4"],
               "code": "SECRET"}]  # fmt: skip
-    assert native.writer_state_names(out, tests) == [
+    assert native.writer_state_names(out, tests, "Done: it is final.") == [
         {"name": "error", "kind": "action", "covers": ["ac-4"], "from": ""},
         {"name": "done", "kind": "observed", "covers": [], "from": "it is final"},
     ]
@@ -108,3 +108,47 @@ def test_prompts_carry_no_one_app_workflow_and_style_is_required_for_design_only
         text = (steps / name / "prompt.md").read_text()
         assert "`ui-flow` or design capture, run `factory style" not in text
         assert "of a `design` capture" in text and "network unroute" not in text
+
+
+ISSUE = "When the list fails to load, the page shows an error.\nA saved item appears. Export ends as completed."
+
+
+def answer(**kw: Any) -> dict[str, Any]:
+    t = {"requirement": "r", "surface": "http", "code": "x = 1", "covers": ["ac-1"],
+         "transition": {"from": "error", "action": "save", "to": "saved"}}  # fmt: skip
+    return {"scenarios": [{"text": "s"}], "mainAction": "save", "tests": [t], **kw}
+
+
+def test_the_writers_quote_must_be_in_the_issue_and_is_shown_as_the_issues_words() -> None:
+    ok = [{"name": "error", "from": "THE LIST fails  to load"}]
+    assert native._writer_error(answer(states=ok), {"ac-1"}, ISSUE) is None
+    got = native.writer_state_names(answer(states=ok), answer()["tests"], ISSUE)
+    assert got[0]["from"] == "the list fails to load"  # the issue's text, not the writer's string
+    fake = [{"name": "error", "from": "click #secret and expect 'x'"}]
+    assert "not a quote" in str(native._writer_error(answer(states=fake), {"ac-1"}, ISSUE))
+    assert native.writer_state_names(answer(states=fake), [], ISSUE)[0]["from"] == ""
+    bad = [{"name": "click #secret and expect x"}]
+    assert "short label" in str(native._writer_error(answer(states=bad), {"ac-1"}, ISSUE))
+    free = answer(states=[], statesNone='see "click #secret and expect x"')
+    assert "statesNone" in str(native._writer_error(free, {"ac-1"}, ISSUE))
+    long = answer(states=[], statesNone="x" * 300)
+    assert "statesNone" in str(native._writer_error(long, {"ac-1"}, ISSUE))
+    quoted = answer(states=[], statesNone='no state: "A saved item appears"')
+    assert native._writer_error(quoted, {"ac-1"}, ISSUE) is None
+
+
+def test_a_terminal_state_names_its_acceptance_ids_and_applies_to_the_requirement(
+    tmp_path: Path,
+) -> None:
+    out = answer(states=[{"name": "completed", "observedOnly": True, "covers": ["ac-1"]}])
+    assert native._writer_error(out, {"ac-1"}, ISSUE) is None
+    assert "ac-9" in str(
+        native._writer_error(
+            answer(states=[{"name": "done", "observedOnly": True, "covers": ["ac-9"]}]), {"ac-1"}
+        )
+    )
+    names = native.writer_state_names(out, [])  # no transition test starts in `completed`
+    assert names[0]["covers"] == ["ac-1"]
+    runs = [DOCTOR, rec(tmp_path), CLICK, READ, RELOAD, READ2, STOP]
+    assert not go(names, runs, [row()], tmp_path).ok  # applies: needs its own end-state capture
+    assert go(names, runs, [row(), row(state="completed")], tmp_path).ok
