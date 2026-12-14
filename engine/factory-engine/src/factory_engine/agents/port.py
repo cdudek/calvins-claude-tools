@@ -37,7 +37,8 @@ from factory_engine.stepkit.checks import configured
 
 # The agent's account cannot run anything now: the whole run stops, it is not the step's failure.
 UNAVAILABLE = re.compile(
-    r"hit your [^.\n]*limit[^.\n]*|usage limit[^.\n]*|not logged in[^.\n]*|invalid api key[^.\n]*",
+    r"hit your [^.\n]*limit[^.\n]*|usage limit[^.\n]*|organization has disabled[^.\n]*"
+    r"|not logged in[^.\n]*|invalid api key[^.\n]*",
     re.IGNORECASE,
 )
 
