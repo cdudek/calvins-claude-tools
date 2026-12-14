@@ -43,5 +43,7 @@ There is no verdict line: the engine computes the outcome from your findings. A 
 
 What not to report is in `references/review-policy.md`.
 
+**What blocks, in short.** A run that fails at the head, a failed gate, a broken repo rule, or a doc line this change added or changed that a run at the head contradicts. For the last, add `doc: {"file": "<*.md, *.mdx, docs/** or README*>", "line": <integer>, "quote": "<the doc line, verbatim>"}` and put the run in `repro`; code checks that the line is one the diff added or changed and that the run is in your session; a doc line the change did not touch is advice. A reproduction that fails the same way on the base, in a path the diff does not touch, is advice, not a blocker.
+
 ## Typed answer (factory 2.0)
 Finish with `<result>{"findings": [{"severity": "blocker|major|minor|nit", "file": "<path>", "line": <optional integer>, "message": "<what and where>", "rule": {"id": "<the rule's id or wording>", "file": "<its document>", "line": <integer>}, "repro": {"command": "<what you ran>", "observed": "<a verbatim output line>"}, "files": ["<every path the fix touches, optional: a dependency manifest, a lockfile, an agent file>"]}], "report": "<the whole report as markdown>"}</result>`. A clean review is `"findings": []`.

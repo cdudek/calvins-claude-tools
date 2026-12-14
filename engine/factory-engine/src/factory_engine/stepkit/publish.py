@@ -409,6 +409,7 @@ def release_body(
             *(ins.get("openItems") or []),
             *(ins.get("unverified") or []),
             *(f"unproven: {u['reason']}" for u in ins.get("unproven") or []),
+            *(f"loosens a gate, the owner countersigns: {x}" for x in ins.get("loosened") or []),
             *(i["reason"] for i in ins.get("triageItems") or [] if i.get("reason")),
             *([ins["hiddenNote"]] if ins.get("hiddenNote") else []),
         ],
@@ -496,6 +497,10 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                     },
                     log="integration ref differs from the verified candidate",
                 )
+    ref = pr_base(kit, ins)
+    if ref:  # a loosened gate opens the PR for the owner: no auto-merge, each one listed
+        rc, diff = kit.shell.run(["git", "diff", "-U0", "--no-renames", f"{ref}...HEAD"], kit.cwd)
+        ins = {**ins, "loosened": loosenings(diff) if rc == 0 else []}
     if vetoed(ins):  # a reused PR may already be armed: an unreadable lookup is not "no PR"
         old = open_pr(kit, branch, base)
         why = (
@@ -707,12 +712,79 @@ def release_merge(
     )
 
 
+DOC_EXT = (".md", ".mdx")
+CONFIG_EXT = (".json", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf")
+ALLOWLIST = re.compile(r"allowlist|allow-list|allow_list|ignore", re.I)
+LIMIT_KEY = re.compile(
+    r"""^\s*["']?([\w.-]*(?:budget|threshold|max|limit)[\w.-]*)["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?)""",
+    re.I,
+)
+
+
+def diff_lines(diff: str) -> list[tuple[str, int, str, str]]:
+    """(path, line, "+" or "-", text) of every added and removed line of a `git diff -U0`."""
+    out: list[tuple[str, int, str, str]] = []
+    path, new, old, hunk = "", 0, 0, False
+    for ln in diff.splitlines():
+        if ln.startswith("diff --git"):
+            path, hunk = "", False
+        elif not hunk and ln.startswith("--- a/"):  # a header, never a removed `-- sql comment`
+            path = ln[6:]
+        elif not hunk and ln.startswith("+++ b/"):
+            path = ln[6:]
+        elif m := re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)", ln):
+            old, new, hunk = int(m[1]), int(m[2]), True
+        elif hunk and ln.startswith("+"):
+            out.append((path, new, "+", ln[1:]))
+            new += 1
+        elif hunk and ln.startswith("-"):
+            out.append((path, old, "-", ln[1:]))
+            old += 1
+    return out
+
+
+def loosenings(diff: str) -> list[str]:
+    """Every way a diff loosens a gate, as `file:line: what`: a skip, an `only`, a lint or type
+    suppression (the builder's own refused list, `integrity`), `continue-on-error: true`, a raised
+    number on a budget/threshold/max/limit key of a config file, an added allowlist entry, any
+    change of `.github/ci-paths.json`. Docs are not scanned. shortcut: a key is matched by name
+    on one line, a number split over lines is missed."""
+    from factory_engine import integrity  # lazy: integrity imports the plan checker
+
+    rows = [r for r in diff_lines(diff) if not r[0].endswith(DOC_EXT)]
+    found: list[str] = []
+    removed = {(p, k.group(1).lower()): float(k.group(2))
+               for p, _, s, t in rows if s == "-" and (k := LIMIT_KEY.match(t))}  # fmt: skip
+    for path, line, sign, text in rows:
+        at = f"{path}:{line}:"
+        if path == ".github/ci-paths.json":
+            found.append(f"{at} ci-paths.json rule {'added' if sign == '+' else 'removed'}")
+        if sign != "+":
+            continue
+        pats = (*integrity.SKIPS, *integrity.SUPPRESSIONS)
+        found += [f"{at} added {p}" for p in pats if p in text]
+        if integrity.XIT.search(text):
+            found.append(f"{at} added xit(")
+        if "continue-on-error: true" in text.replace('"', ""):
+            found.append(f"{at} continue-on-error: true")
+        if path.endswith(CONFIG_EXT) and (k := LIMIT_KEY.match(text)):
+            was, now = removed.get((path, k.group(1).lower())), float(k.group(2))
+            if was is not None and now > was:
+                found.append(f"{at} raised {k.group(1)} from {was:g} to {now:g}")
+        stripped = text.strip()
+        if (ALLOWLIST.search(path) and not path.endswith(".gitignore") and stripped
+                and not stripped.startswith("#")):  # fmt: skip
+            found.append(f"{at} added allowlist entry {stripped[:60]}")
+    return found
+
+
 def vetoed(ins: dict[str, Any]) -> bool:
     """Facts that make the owner merge this candidate: no hidden checks ran, a hidden test could
     not run, the final check stayed inconclusive, a requirement stayed unproven after
-    its proof rounds, or triage left a blocking finding open."""
+    its proof rounds, triage left a blocking finding open, or the diff loosens a gate."""
     return bool(
-        ins.get("holdoutNote")
+        ins.get("loosened")
+        or ins.get("holdoutNote")
         or ins.get("hiddenNote")
         or ins.get("unverified")
         or ins.get("unproven")

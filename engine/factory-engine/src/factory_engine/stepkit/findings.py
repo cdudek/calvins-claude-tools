@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+from pathlib import Path
 from typing import Any
 
 BLOCKING_SEVERITIES = frozenset({"blocker", "major"})
@@ -137,12 +138,63 @@ def reproduced(f: dict[str, Any]) -> bool:
     return f.get("reproduced") is True
 
 
+DOC_FILE = re.compile(r"(?:\.mdx?$|^docs/|(?:^|/)README)", re.I)
+
+
+def doc_ok(f: dict[str, Any], root: Path, added: dict[str, set[int]]) -> bool:
+    """A doc-contradiction finding (`doc: {file, line, quote}`) stands only when code finds the
+    run in the reviewer's transcript (`reproduced`), the file is documentation, its quoted line
+    is a line this change added or changed, and the quote is on that line at the head."""
+    doc = f.get("doc")
+    if not isinstance(doc, dict) or not reproduced(f):
+        return False
+    path, line, quote = str(doc.get("file") or ""), doc.get("line"), _compact(doc.get("quote"))
+    if not DOC_FILE.search(path) or not quote or line not in added.get(path, ()):
+        return False
+    try:
+        text = (root / path).read_text(errors="replace").splitlines()[int(str(line)) - 1]
+    except (OSError, IndexError, ValueError):
+        return False
+    return quote in _compact(text)
+
+
+def touches(f: dict[str, Any], changed: set[str]) -> bool:
+    """Does the reproduction concern a path this change changed: a path the finding points at, or
+    one its command or observed text names. shortcut: a path match, not a route match; a route
+    the diff touches but no file name shows is judged as not touched."""
+    repro = f["repro"] if isinstance(f.get("repro"), dict) else {}
+    text = " ".join(
+        [*finding_files(f), str(repro.get("command") or ""), str(repro.get("observed") or "")]
+    )
+    return any(p in text for p in changed)
+
+
+def judge(
+    f: dict[str, Any], root: Path, added: dict[str, set[int]], changed: set[str] | None
+) -> None:
+    """What the change's diff says about a finding, recorded on it by code like `reproduced`:
+    `docOk` for a doc contradiction; `touched` False for a reproduction that concerns nothing the
+    diff changed (the same failure is there on the base), which then does not block."""
+    if isinstance(f.get("doc"), dict):
+        f["docOk"] = doc_ok(f, root, added)
+        if not f["docOk"]:
+            f["why"] = "the doc line is not one this change added or changed, or no run shows it"
+    elif changed is not None and reproduced(f) and not touches(f, changed):
+        f["touched"], f["why"] = False, "reproduces on the base: nothing in the diff touches it"
+
+
 def blocks(f: dict[str, Any]) -> bool:
     """A blocker or major blocks a security or standards review only when code found the
-    reviewer's own run of its reproduction in its transcript, or found the repo rule it cites in
-    the repo's rule files and its `file:line` among the change's added lines (`ruled`, set by
-    code like `reproduced`). Everything else is advice."""
-    return is_blocking(f) and (reproduced(f) or f.get("ruled") is True)
+    reviewer's own run of its reproduction in its transcript (and the diff touches what it
+    reproduces), or found the repo rule it cites in the repo's rule files and its `file:line`
+    among the change's added lines (`ruled`, set by code like `reproduced`), or, for a doc
+    contradiction, a doc line this change added or changed that the run contradicts (`docOk`).
+    Everything else is advice."""
+    if not is_blocking(f):
+        return False
+    if isinstance(f.get("doc"), dict):
+        return f.get("docOk") is True
+    return (reproduced(f) and f.get("touched") is not False) or f.get("ruled") is True
 
 
 def why_advice(f: dict[str, Any]) -> str:

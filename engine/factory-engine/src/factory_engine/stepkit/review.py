@@ -18,6 +18,7 @@ from factory_engine import ledger
 from factory_engine.agents.parse import tool_runs
 from factory_engine.config import score_enabled
 from factory_engine.profiles import is_architecture_path
+from factory_engine.stepkit import findings as findings_mod
 from factory_engine.stepkit import standards
 from factory_engine.stepkit.app import ux_key, ux_split
 from factory_engine.stepkit.findings import (
@@ -143,9 +144,14 @@ def mark(doc: dict[str, Any], kit: Kit, findings: list[dict[str, Any]]) -> None:
     runs = transcript(doc, kit)
     approved = str((inputs(doc).get("change") or {}).get("approved") or "")
     added = standards.added_lines(kit, approved) if approved and findings else {}
+    changed: set[str] | None = None  # the paths the diff touches; None: not known, so no veto
+    if approved and findings:
+        rc, names = kit.shell.run(["git", "diff", "--name-only", f"{approved}...HEAD"], kit.cwd)
+        changed = set(names.split()) if rc == 0 and names.strip() else None
     for f in findings:
         f["reproduced"], f["why"] = prove(f, runs)
         f["ruled"] = standards.cites_rule(f, kit.cwd, added)  # a broken repo rule blocks too
+        findings_mod.judge(f, kit.cwd, added, changed)  # a doc contradiction, a base reproduction
 
 
 # ---- security-review (A1-1): two reviewers, one candidate SHA ----
