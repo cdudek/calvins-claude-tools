@@ -477,8 +477,8 @@ def checked_visit(
     )  # fmt: skip
     if again.unavailable or again.output is None:
         return again if again.unavailable else said
-    redone = {str(r.get("req")) for r in _rows(again) if isinstance(r, dict)}
-    kept = [r for r in _rows(said) if not (isinstance(r, dict) and str(r.get("req")) in redone)]
+    redone = {proof.row_key(r) for r in _rows(again) if isinstance(r, dict)}
+    kept = [r for r in _rows(said) if not (isinstance(r, dict) and proof.row_key(r) in redone)]
     return replace(again, output={**again.output, "evidence": [*kept, *_rows(again)]})
 
 

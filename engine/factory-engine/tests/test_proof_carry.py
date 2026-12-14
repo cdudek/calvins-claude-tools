@@ -101,3 +101,13 @@ def test_a_refused_visits_evidence_is_kept_for_the_resumed_visit_to_build_on(
     native.build_tasks(call("x", milestone=risk.collapse(UI)), env(Agent(), tasks, tmp_path))
     got = [r["result"] for r in tasks.recs if r.get("t") == "evidence"]
     assert got == ["PASS", "INCONCLUSIVE"]  # builder_evidence then keeps the PASS
+
+
+def test_evidence_is_kept_per_state_not_per_requirement(tmp_path: Path) -> None:
+    """Two passing captures of one requirement (default and error state) both reach the check."""
+    recs = [{**ev("req-1", "PASS", "v1"), "state": "default"},
+            {**ev("req-1", "PASS", "v1"), "state": "error"}]  # fmt: skip
+    k = kit(FakeChange(recs=[*RECS, *recs]), FakeShell({"git rev-parse": (0, SHA + "\n")}),
+            tmp_path)  # fmt: skip
+    got = verify.builder_evidence(doc(milestones=[{"id": "M1"}], scope="final"), k)
+    assert sorted(e["state"] for e in got) == ["default", "error"]

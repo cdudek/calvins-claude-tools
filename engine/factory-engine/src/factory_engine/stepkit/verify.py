@@ -224,21 +224,22 @@ def with_carried(rows: list[dict[str, Any]], exp: dict[str, Any]) -> list[dict[s
 
 
 def builder_evidence(doc: dict[str, Any], kit: Kit) -> list[dict[str, Any]]:
-    """The latest `evidence` record per requirement for the milestones this verify covers: what
-    the builders showed live, for the verifier to re-run instead of rediscovering. An earlier PASS
+    """The latest `evidence` record per requirement, state and flag variant for the milestones
+    this verify covers: what the builders showed live, for the verifier to re-run instead of
+    rediscovering. An earlier PASS
     stays over a later INCONCLUSIVE (the proof check and `fresh` still judge it against its own
     visit and the candidate's code); a later FAIL or PASS replaces it."""
     ins, m = inputs(doc), milestone_of(doc)
     scope = {x["id"] for x in ins.get("milestones") or [m]} if ins.get("scope") == "final" else {
         m.get("id")
     }  # fmt: skip
-    latest: dict[str, dict[str, Any]] = {}
+    latest: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     for r in kit.change.records():
         if r.get("t") == "evidence" and r.get("M") in scope and r.get("req"):
-            old = latest.get(str(r["req"]))
+            old = latest.get(proof.row_key(r))
             if old and old.get("result") == "PASS" and r.get("result") == "INCONCLUSIVE":
                 continue  # a later visit that could not drive it does not erase an earlier PASS
-            latest[str(r["req"])] = r
+            latest[proof.row_key(r)] = r
     keys = ("req", "command", "observed", "result", "sha", "M", "T", "log", "state", "flag",
             "capture", "sideEffect", "stateObserved")  # fmt: skip
     return [{k: r.get(k) for k in keys} for r in latest.values()]
@@ -309,6 +310,7 @@ def light_carry(
     hidden: Any = None,
     boards: frozenset[str] = frozenset(),
     acs: Mapping[str, list[str]] | None = None,
+    gaps: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """The light path's scope. The hidden tests' rows (code ran them, `hidden`) are the scenarios.
     A requirement the builder proved live (latest evidence PASS) is carried into the report as
@@ -321,7 +323,9 @@ def light_carry(
     carried by them (label `hidden-tests`) only when every acceptance id it names (`acs`, from
     its `ac` tag in change.md) is covered by a hidden test that passed (`covers`), never one
     that names none, and never one whose builder evidence is FAIL or one a design board is
-    compared for (`boards`, the agent's). Requirements that share an acceptance id need their own
+    compared for (`boards`, the agent's) or a ui-flow one with a proof gap (`gaps`: a missing
+    capture is for the builder to supply, a hidden test does not stand in). Requirements that
+    share an acceptance id need their own
     builder evidence: hidden tests credit none of them. `carry` is what `carry_over` found (a
     previous final report). What stays in `recheck` is the agent's when boards are compared, and
     an UNVERIFIED row otherwise."""
@@ -361,7 +365,7 @@ def light_carry(
         if (want := (acs or {}).get(r["id"]))
         and set(want) <= passed
         and not set(want) & shared
-        and r["id"] not in have | failed | refuted | boards
+        and r["id"] not in have | failed | refuted | boards | gaps
     ]  # fmt: skip
     done = {c["id"] for c in carried}
     return {

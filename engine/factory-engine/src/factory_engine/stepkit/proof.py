@@ -394,6 +394,11 @@ def _norm(row: dict[str, Any]) -> tuple[str, str, str]:
             "on" if v in _ON else "off" if f else "")  # fmt: skip
 
 
+def row_key(row: dict[str, Any]) -> tuple[str, str, str, str]:
+    """An evidence row's identity: its requirement, state and flag variant."""
+    return (str(row.get("req")), *_norm(row))
+
+
 def _ui_flow(req: str, rows: list[dict[str, Any]], notes: ChangeNotes, runs: Runs,
              visits: dict[str, Runs] | None, cwd: Path, drive: tuple[str, ...],
              cfg: dict[str, Any], writer: list[dict[str, Any]] | None = None) -> str:  # fmt: skip
