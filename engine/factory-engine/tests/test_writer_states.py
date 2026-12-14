@@ -8,6 +8,7 @@ from typing import Any
 from factory_engine import light
 from factory_engine.stepkit import native, proof
 from tests.test_lauren_proof import AB, CLICK, DOCTOR, READ, READ2, RELOAD, STOP, rec, row
+from tests.test_ui_proof_helpers import strict
 
 ROUTE = (f"{AB} network route http://x/api --abort", "ok")
 ERR = [{"name": "error", "kind": "action", "covers": ["ac-1"]}]
@@ -16,7 +17,7 @@ ERR = [{"name": "error", "kind": "action", "covers": ["ac-1"]}]
 def go(writer: list[dict[str, Any]], runs: list[tuple[str, str]], rows: list[dict[str, Any]],
        tmp: Path) -> proof.Fit:  # fmt: skip
     notes = light.parse("## Requirements\n- req-1 [ui-flow; ac: ac-1]: x\n")
-    return proof.check(notes, rows, runs, tmp, cfg={}, writer=writer).fits["req-1"]
+    return strict(proof.check(notes, rows, runs, tmp, cfg={}, writer=writer), "req-1")
 
 
 def test_a_non_default_state_needs_a_start_state_read_before_the_trigger(tmp_path: Path) -> None:

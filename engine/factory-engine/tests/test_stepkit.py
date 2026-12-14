@@ -1292,6 +1292,19 @@ def test_release_pr_body_names_the_stations_switched_off() -> None:
     assert "Stations off" not in publish.pr_body("x", [])
 
 
+def test_release_pr_flags_capture_gaps_for_sampling_and_labels_the_pr() -> None:
+    sh = FakeShell({"git rev-parse": (0, SHA), "gh pr": (0, "https://example.test/o/r/pull/7")})
+    sh.replies["gh pr list"] = (1, "")
+    flag = {"t": "proof", "flags": {"req-1": "no `record stop` after the end-state read"}}
+    leg = FakeChange(recs=[*full_release_ledger(), flag], holdout="d1")
+    publish.release_pr_run(release_doc(), kit(leg, sh))
+    create = next(c for c in sh.calls if c[:3] == ["gh", "pr", "create"])
+    body = create[create.index("--body") + 1]
+    assert "- **Flagged for sampling:** req-1: no `record stop`" in body
+    assert ["gh", "pr", "edit", "7", "--add-label", publish.SAMPLE_LABEL] in sh.calls
+    assert "Flagged for sampling" not in publish.pr_body("x", [])
+
+
 # ---- review-triage: one fix round for every review of the candidate ----
 
 

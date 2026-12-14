@@ -14,7 +14,7 @@ from factory_engine.stepkit import proof, publish, verify
 from factory_engine.stepkit.fake import FakeChange, FakeShell
 from tests.test_light_path import evidence
 from tests.test_stepkit import M1, SHA, accepted, doc, kit
-from tests.test_ui_proof_helpers import log_of
+from tests.test_ui_proof_helpers import log_of, strict
 
 CHANGE_MD = """# Change: x
 ## Problem
@@ -78,7 +78,8 @@ def check(kind: str, runs: list[tuple[str, str]], tmp: Path, **extra: Any) -> pr
     notes = light.parse(md)
     ev = {"req": "req-1", "command": extra.get("command", "run"), "result": "PASS",
           "observed": extra.get("observed", "ok")}  # fmt: skip
-    return proof.check(notes, [ev], runs, tmp).fits["req-1"]
+    seen = proof.check(notes, [ev], runs, tmp)
+    return strict(seen, "req-1")
 
 
 def test_ui_flow_needs_a_doctor_line_a_capture_and_a_proof_per_state(tmp_path: Path) -> None:
@@ -95,12 +96,14 @@ def test_ui_flow_needs_a_doctor_line_a_capture_and_a_proof_per_state(tmp_path: P
     ev = {"req": "req-1", "command": "agent-browser eval 1", "observed": "done", "result": "PASS",
           "capture": "a.webm", "sideEffect": se, "stateObserved": so}  # fmt: skip
     notes = light.parse("## Requirements\n- req-1 [ui-flow; states: empty, error]: x\n")
-    why = proof.check(notes, [{**ev, "state": "empty"}], runs, tmp_path, cfg={}).fits["req-1"].why
+    why = strict(
+        proof.check(notes, [{**ev, "state": "empty"}], runs, tmp_path, cfg={}), "req-1"
+    ).why
     assert why == "no proof from state error"
     both = [{**ev, "state": "empty"}, {**ev, "state": "error"}]
-    assert proof.check(notes, both, runs, tmp_path, cfg={}).fits["req-1"].ok
+    assert strict(proof.check(notes, both, runs, tmp_path, cfg={}), "req-1").ok
     old = [("agent-browser doctor", "ok"), *runs[1:]]
-    assert not proof.check(notes, both, old, tmp_path, cfg={}).fits["req-1"].ok
+    assert not strict(proof.check(notes, both, old, tmp_path, cfg={}), "req-1").ok
 
 
 def test_bugfix_needs_the_repro_failing_then_a_fix_commit_then_passing(tmp_path: Path) -> None:

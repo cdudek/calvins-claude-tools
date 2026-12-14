@@ -130,6 +130,13 @@ def sampled(slug: str, release: Any) -> bool:
     return light and int(hashlib.sha256(slug.encode()).hexdigest(), 16) % 5 == 0
 
 
+def flagged_lines(recs: list[dict[str, Any]]) -> list[str]:
+    """What the builders' captures lack, from the latest `proof` record: advisory, never a block
+    (owner call 2026-12-14). The PR names it and carries the sample label."""
+    last: dict[str, Any] = next((r for r in reversed(recs) if r.get("t") == "proof"), {})
+    return [f"{req}: {why}" for req, why in (last.get("flags") or {}).items()]
+
+
 def section(text: str, heading: str) -> str:
     """The body of `## heading` in a markdown file, "" when it has none."""
     found = re.search(rf"^## {heading}[ \t]*\n(.*?)(?=^## |\Z)", text, re.S | re.M)
@@ -427,7 +434,7 @@ def pr_body(
     cadence: Any = None, items: Any = None, advised: Any = None, *,
     what: Any = None, why: Any = None, proof: Any = None, ci: Any = None,
     undo: Any = None, record: Any = None, sample: bool = False, head: str = "",
-    gallery: Any = None,
+    gallery: Any = None, flagged: Any = None,
 ) -> str:  # fmt: skip
     """The PR body, the proof surface: What, Why, Proof, Before merge (only when something is
     open), how hard it is to undo, the Decision record. H2 sections, every bullet a bold label."""
@@ -448,6 +455,7 @@ def pr_body(
         proof_rows.append(f"- **Test cadence:** {cadence}")
     if sample:
         proof_rows.append(f"- **Sampled:** the owner reads this light PR (`{SAMPLE_LABEL}`)")
+    proof_rows += [f"- **Flagged for sampling:** {f}" for f in flagged or []]
     if note := skipped_line(release):
         proof_rows.append(f"- **Tier:** {note}")
     proof_rows += [f"- **Risk {r[2:].replace(': ', ':** ', 1)}" for r in tier_lines(tiers, release)]
@@ -532,6 +540,7 @@ def release_body(
         sample=sample,
         head=head,
         gallery=gallery,
+        flagged=flagged_lines(kit.change.records()),
         proof=proof_lines(
             kit.change.records(),
             list(ins.get("requirements") or []),
@@ -666,7 +675,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if rc != 0:
         return result(output={"status": "refused", "why": "push failed"}, log=out[-600:])
     number = open_pr(kit, branch, base) or ""
-    sample = sampled(leg["slug"], ins.get("release"))
+    sample = sampled(leg["slug"], ins.get("release")) or bool(flagged_lines(kit.change.records()))
     ci = ci_paths.current(kit.shell, kit.cwd, ins.get("ci"))
     body = release_body(kit, ins, leg["slug"], code, sample, src_head, ci)
     if number:  # a reused PR shows this candidate's proof, never the one before a fix

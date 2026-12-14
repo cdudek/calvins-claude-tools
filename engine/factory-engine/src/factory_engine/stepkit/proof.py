@@ -75,9 +75,16 @@ class Check:
     kinds: dict[str, str] = field(
         default_factory=dict
     )  # requirement -> its kind, for a gap's words
+    flags: dict[str, str] = field(default_factory=dict)  # requirement -> capture gaps, advisory
 
     def gaps(self) -> dict[str, str]:
         return {r: f.why for r, f in self.fits.items() if not f.ok}
+
+    def flagged(self) -> dict[str, str]:
+        """Capture gaps (recording, start state, side effect, flag and state captures, style
+        snapshots). Owner call 2026-12-14: they never block and never cause a proof round; the PR
+        names them and the owner samples it."""
+        return dict(self.flags)
 
 
 def drivers(cwd: Path) -> tuple[str, ...]:
@@ -211,12 +218,13 @@ def _data(runs: Runs) -> str:
 
 def _fit(kind: str, req: str, evidence: dict[str, Any], notes: ChangeNotes, runs: Runs,
          cwd: Path, drive: tuple[str, ...], own: Runs,
-         styles: Path | None = None) -> str:  # fmt: skip
-    """Why the proof does not fit `kind`, or "". `own` is what the visit that submitted the
-    evidence ran; `runs` is everything the builder ran."""
+         styles: Path | None = None) -> tuple[str, str]:  # fmt: skip
+    """(why the proof does not fit `kind`, advisory capture gap): both "" when it fits. `own` is
+    what the visit that submitted the evidence ran; `runs` is everything the builder ran. A
+    screenshot, board or style snapshot gap is advisory (never blocks)."""
     command = str(evidence.get("command") or "")
     if kind == "other":
-        return ""
+        return "", ""
     shown = ran_and_saw(command, evidence.get("observed"), own)  # that visit's own run shows it
     unproven = (
         ""
@@ -225,19 +233,19 @@ def _fit(kind: str, req: str, evidence: dict[str, Any], notes: ChangeNotes, runs
         "text (quote a shorter line, or rerun it with shorter output)"
     )
     if kind in ("api", "cli"):
-        return unproven
+        return unproven, ""
     if kind == "bugfix":
-        return _bugfix(runs, command)
+        return _bugfix(runs, command), ""
     if kind == "data":
-        return _data(runs)
+        return _data(runs), ""
     if kind == "perf":
         runs_ = {o.strip() for c, o in runs if _PERF.search(c) and o.strip()}
-        return "" if len(runs_) >= 2 else "fewer than two measurements (before and after)"
+        return ("" if len(runs_) >= 2 else "fewer than two measurements (before and after)"), ""
     states = notes.states.get(req, [])
     missing = [s for s in states if not find_shot(cwd, runs, "", s)]
     if kind == "design":
         if not notes.boards or notes.bad:
-            return "the boards are not all mapped or dropped"
+            return "", "the boards are not all mapped or dropped"
         mapped = [v for v in notes.boards.values() if not v.startswith("dropped:")]
         missing = [
             v for v in mapped if not find_shot(cwd, runs, *(x.strip() for x in v.split(",")))
@@ -247,10 +255,10 @@ def _fit(kind: str, req: str, evidence: dict[str, Any], notes: ChangeNotes, runs
 
             names = ["-".join(x.strip() for x in v.split(",")) for v in mapped]
             if lost := style.missing(styles, names):
-                return "; ".join(f"no style snapshot for {n}" for n in lost)
+                return "", "; ".join(f"no style snapshot for {n}" for n in lost)
     if kind == "visual" and not screenshots(runs):
-        return "no screenshot"
-    return f"no screenshot for: {', '.join(missing)}" if missing else ""
+        return "", "no screenshot"
+    return "", f"no screenshot for: {', '.join(missing)}" if missing else ""
 
 
 def _drv(command: str, drive: tuple[str, ...]) -> tuple[str, list[str]] | None:
@@ -315,16 +323,37 @@ def _side_effect(row: dict[str, Any], own: Runs, t: int, stop: int | None,
 
 
 def _row_fit(row: dict[str, Any], flag: tuple[str, str], setup: str, own: Runs, cwd: Path,
-             drive: tuple[str, ...], cfg: dict[str, Any]) -> str:  # fmt: skip
-    """`setup` is the non-default state this capture starts in: the row's `stateObserved` read
-    must have run after `record start` and before the trigger, and shown the state."""
+             drive: tuple[str, ...], cfg: dict[str, Any]) -> tuple[str, str]:  # fmt: skip
+    """(hard, soft). Hard, the merge gate: the row's end-state command ran in the submitting visit
+    and its output holds the observed text, and a `DOCTOR OK` line bound to the row's commit came
+    before the capture. Soft, advisory (owner call 2026-12-14): the recording, trigger, start
+    state, side effect and flag captures."""
     command, observed = str(row.get("command") or ""), row.get("observed")
     ends = _match(own, command, observed)
     if not ends:
         return (
             f"`{command}` was not run in the submitting visit, or its output lacks the observed "
             "text (quote a shorter line, or rerun it with shorter output)"
-        )
+        ), ""
+    marks = [i for i, (c, _) in enumerate(own) if (x := _drv(c, drive)) and x[0] == "record"
+             and x[1][:1] == ["start"] and i < ends[-1]]  # fmt: skip
+    sha = str(row.get("sha") or "")
+    oks = [m.group(1) for c, o in own[: marks[-1] if marks else ends[-1]] if "DOCTOR OK" not in c
+           for m in _DOCTOR_OK.finditer(o)]  # fmt: skip
+    if not oks:
+        return "no `DOCTOR OK <sha>` line (`factory doctor --port <port>`) before the capture", ""
+    if sha and not any(sha.startswith(k) for k in oks):
+        return f"doctor ran on {oks[-1]}, not on the commit {sha[:12]} the proof is bound to", ""
+    return "", _capture_why(row, flag, setup, own, cwd, drive, cfg)
+
+
+def _capture_why(row: dict[str, Any], flag: tuple[str, str], setup: str, own: Runs, cwd: Path,
+                 drive: tuple[str, ...], cfg: dict[str, Any]) -> str:  # fmt: skip
+    """Why the row's capture is incomplete, or "": the recording, trigger, start state, side
+    effect and flag. `setup` is the non-default state this capture starts in: the row's
+    `stateObserved` read must have run after `record start` and before the trigger."""
+    command, observed = str(row.get("command") or ""), row.get("observed")
+    ends = _match(own, command, observed)
     d = _drv(command, drive)
     if not d or d[0] not in _STATE_READS:
         return f"the end-state read `{command}` is not a driver eval, snapshot, get or is command"
@@ -387,13 +416,6 @@ def _row_fit(row: dict[str, Any], flag: tuple[str, str], setup: str, own: Runs, 
         )
     ):
         return why
-    sha = str(row.get("sha") or "")
-    oks = [m.group(1) for c, o in own[:start] if "DOCTOR OK" not in c
-           for m in _DOCTOR_OK.finditer(o)]  # fmt: skip
-    if not oks:
-        return "no `DOCTOR OK <sha>` line (`factory doctor --port <port>`) before the capture"
-    if sha and not any(sha.startswith(k) for k in oks):
-        return f"doctor ran on {oks[-1]}, not on the commit {sha[:12]} the proof is bound to"
     if flag[0]:
         template = str(cfg.get("flag") or "")
         cmds = [c for v in (_ON, _OFF) for a in v for c in _flag_cmds(template, flag[0], a)]
@@ -447,15 +469,15 @@ def row_key(row: dict[str, Any]) -> tuple[str, str, str, str]:
 
 def _ui_flow(req: str, rows: list[dict[str, Any]], notes: ChangeNotes, runs: Runs,
              visits: dict[str, Runs] | None, cwd: Path, drive: tuple[str, ...],
-             cfg: dict[str, Any], writer: list[dict[str, Any]] | None = None) -> str:  # fmt: skip
-    """One fitting capture per required (state, flag variant): the union of change.md's states
-    and the applicable writer states (and `default` when change.md lists none), flags at their
-    defaults, and each flag on and off from the default state. A state other than `default`
-    needs a `stateObserved` start-state read before the trigger, except one the writer marked
+             cfg: dict[str, Any],
+             writer: list[dict[str, Any]] | None = None) -> tuple[str, str]:  # fmt: skip
+    """(gap, flagged). The gap: no passing row has an end-state read at all (owner call
+    2026-12-14: one read per requirement is the gate). The flagged text: what the recordings and
+    captures lack, for the states (change.md's and the applicable writer states, `default` when
+    none are listed), the flags on and off, and the start-state read of a non-default state. A
+    state other than `default` is read from its start state, except one the writer marked
     observed-only."""
     flags = notes.flags.get(req, [])
-    if flags and not cfg.get("flag"):
-        return "flags are listed but `proof: {flag: ...}` is not set in .factory/factory.yaml"
     names = [s.lower() for s in notes.states.get(req) or ([] if flags else ["default"])]
     seen_only, quote = set(), {}
     for w in writer or []:
@@ -467,27 +489,35 @@ def _ui_flow(req: str, rows: list[dict[str, Any]], notes: ChangeNotes, runs: Run
                 seen_only.add(n)
     need = [(s, "", "") for s in names]
     need += [("default", f, v) for f in flags for v in ("on", "off")]
-    out = []
+    soft: list[str] = []
+    if flags and not cfg.get("flag"):
+        soft.append("flags are listed but `proof: {flag: ...}` is not set in .factory/factory.yaml")
+    read, gap = False, ""
     for key in need:
         got = [r for r in rows if _norm(r) == key]
         setup = "" if key[0] == "default" or key[1] or key[0] in seen_only else key[0]
-        whys = []
+        whys: list[str] = []
         for r in reversed(got):
             log = str(r.get("log") or "")
             own = own_runs(visits, log) if visits is not None and log else runs
-            if not (why := _row_fit(r, (key[1], key[2]), setup, own, cwd, drive, cfg)):
+            hard, advice = _row_fit(r, (key[1], key[2]), setup, own, cwd, drive, cfg)
+            if not hard:
+                read = True
+                soft += [advice if key == ("default", "", "") else f"{key[0]}: {advice}"] * bool(
+                    advice
+                )
                 break
-            whys.append(why)
+            whys.append(hard)
         else:
-            out.append(
-                whys[0]
-                if whys
-                else f"no proof from state {key[0]}"
+            what = (
+                f"no proof from state {key[0]}"
                 + (f' ("{quote[key[0]]}")' if quote.get(key[0]) else "")
                 if not key[1]
                 else f"no proof with flag {key[1]} {key[2]}"
             )
-    return "; ".join(out)
+            gap = gap or (whys[0] if whys else what)
+            soft.append(whys[0] if whys else what)
+    return ("" if read else gap or "no end-state read"), "; ".join(soft)
 
 
 def check(
@@ -510,8 +540,10 @@ def check(
         out.kinds[req] = kind
         passing = [e for e in allrows.get(req, []) if e.get("result") == "PASS"]
         if kind == "ui-flow" and runs is not None and passing:
-            why = _ui_flow(req, passing, notes, runs, visits, cwd, drive, cfg, writer)
+            why, flagged = _ui_flow(req, passing, notes, runs, visits, cwd, drive, cfg, writer)
             out.fits[req] = Fit(not why, why)
+            if flagged and not why:
+                out.flags[req] = flagged
         elif ev is None or ev.get("result") != "PASS":
             out.fits[req] = Fit(False, "no builder PASS evidence")
         elif kind != "other" and runs is None:
@@ -519,8 +551,10 @@ def check(
         else:
             log = str(ev.get("log") or "")
             own = own_runs(visits, log) if visits is not None and log else runs or []
-            why = _fit(kind, req, ev, notes, runs or [], cwd, drive, own, styles)
+            why, flagged = _fit(kind, req, ev, notes, runs or [], cwd, drive, own, styles)
             out.fits[req] = Fit(not why, why)
+            if flagged and not why:
+                out.flags[req] = flagged
     owner = next((r for k in ("design", "ui-flow", "visual", "other")
                   for r in notes.requirements if notes.kind(r) == k), "")  # fmt: skip
     for board, to in notes.boards.items():

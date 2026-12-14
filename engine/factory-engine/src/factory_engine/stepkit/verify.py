@@ -263,7 +263,8 @@ def proof_check(
                        styles=proof.evidence_dir(kit.cwd, slug))  # fmt: skip
     if seen.boards or seen.shots or any(k != "other" for k in notes.kinds.values()):
         kit.change.add({"t": "proof", "kinds": notes.kinds, "boards": seen.boards,
-                        "shots": seen.shots, "gaps": seen.gaps()})  # fmt: skip
+                        "shots": seen.shots, "gaps": seen.gaps(),
+                        "flags": seen.flagged()})  # fmt: skip
     return seen
 
 

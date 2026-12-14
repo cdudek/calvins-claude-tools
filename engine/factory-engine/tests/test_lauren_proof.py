@@ -8,6 +8,7 @@ from typing import Any
 
 from factory_engine import light
 from factory_engine.stepkit import proof
+from tests.test_ui_proof_helpers import strict
 
 AB = "agent-browser"
 SHA = "abc123def456"
@@ -33,7 +34,7 @@ def row(**kw: Any) -> dict[str, Any]:
 def go(rows: list[dict[str, Any]], runs: list[tuple[str, str]], tmp: Path, tag: str = "",
        cfg: dict[str, Any] | None = None) -> proof.Fit:  # fmt: skip
     notes = light.parse(f"## Requirements\n- req-1 [ui-flow{tag}]: x\n")
-    return proof.check(notes, rows, runs, tmp, cfg=cfg or {}).fits["req-1"]
+    return strict(proof.check(notes, rows, runs, tmp, cfg=cfg or {}), "req-1")
 
 
 def good(tmp: Path) -> list[tuple[str, str]]:
@@ -182,7 +183,7 @@ def test_the_gap_quotes_the_writer_state_and_states_apply_only_where_covers_over
               {"name": "gone", "kind": "observed", "covers": []}]  # fmt: skip
     runs = good(tmp_path)
     got = proof.check(notes, [row(), row(req="req-2")], runs, tmp_path, cfg={}, writer=writer)
-    assert got.fits["req-1"].why == 'no proof from state error ("the list fails")'
+    assert strict(got, "req-1").why == 'no proof from state error ("the list fails")'
     assert got.fits["req-2"].ok  # no ac link: the writer's states apply to none
 
 
@@ -192,16 +193,16 @@ def test_a_resumed_session_is_judged_as_one_visit(tmp_path: Path) -> None:
     notes = light.parse("## Requirements\n- req-1 [ui-flow]: x\n")
     r = row(log="build-v1-i1-M1-gap2-a2")
     got = proof.check(notes, [r], g, tmp_path, visits=visits, cfg={})
-    assert got.fits["req-1"].ok
+    assert strict(got, "req-1").ok
     alone = proof.check(notes, [r], g, tmp_path, visits={"build-v1-i1-M1-gap2-a2": g[3:]}, cfg={})
-    assert not alone.fits["req-1"].ok
+    assert not strict(alone, "req-1").ok
 
 
 def test_other_kinds_are_unchanged(tmp_path: Path) -> None:
     def fit(kind: str, runs: list[tuple[str, str]], **ev: Any) -> bool:
         n = light.parse(f"## Requirements\n- req-1 [{kind}]: x\n")
         e = {"req": "req-1", "command": "curl /x", "observed": "ok", "result": "PASS", **ev}
-        return proof.check(n, [e], runs, tmp_path, cfg={}).fits["req-1"].ok
+        return strict(proof.check(n, [e], runs, tmp_path, cfg={}), "req-1").ok
 
     assert fit("api", [("curl /x", "ok")]) and fit("cli", [("curl /x", "ok")])
     assert not fit("api", [("curl /x", "")])
@@ -234,3 +235,21 @@ def test_a_multi_word_configured_driver_is_matched_as_a_command_prefix() -> None
     drive = ("npx agent-browser",)
     assert proof._drv("npx agent-browser snapshot --json", drive) == ("snapshot", [])
     assert proof._drv("agent-browser snapshot", drive) is None
+
+
+def test_an_end_state_read_without_a_recording_passes_the_gate_and_is_flagged(
+    tmp_path: Path,
+) -> None:
+    notes = light.parse("## Requirements\n- req-1 [ui-flow]: x\n")
+    runs = [DOCTOR, CLICK, READ]  # the read ran; no recording, no side effect
+    seen = proof.check(notes, [row(capture=None, sideEffect=None)], runs, tmp_path, cfg={})
+    assert seen.fits["req-1"].ok and not seen.gaps()
+    assert "capture" in seen.flagged()["req-1"] or "recording" in seen.flagged()["req-1"]
+
+
+def test_no_end_state_read_is_a_gap_and_a_proof_round(tmp_path: Path) -> None:
+    notes = light.parse("## Requirements\n- req-1 [ui-flow]: x\n")
+    runs = [DOCTOR, rec(tmp_path), CLICK, STOP]  # the row's read never ran
+    seen = proof.check(notes, [row()], runs, tmp_path, cfg={})
+    assert not seen.fits["req-1"].ok and "req-1" in seen.gaps() and not seen.flagged()
+    assert "was not run in the submitting visit" in seen.gaps()["req-1"]
