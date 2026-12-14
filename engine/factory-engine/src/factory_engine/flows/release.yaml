@@ -259,6 +259,7 @@ steps:
       hiddenNote: steps.hidden-tests.output.note   # a hidden test could not run (writer error): a Before merge line, no auto-merge
       hiddenRun: steps.hidden-tests.output   # the code-run final check: tests and seconds, a Proof line
       openItems: plan.openItems   # what the milestones left open, listed for the owner
+      triageItems: steps.triage.output.items   # the open items triage left, a blocking finding among them vetoes auto-merge
       unverified: steps.triage.output.unverified   # a final check still inconclusive: named in the PR, no auto-merge
       finalTurns: steps.final-verify.turns   # the final check's turns, a Proof line
       securityOut: steps.security.output   # advice for the PR body

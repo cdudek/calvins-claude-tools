@@ -386,6 +386,7 @@ def release_body(
         [
             *(ins.get("openItems") or []),
             *(ins.get("unverified") or []),
+            *(i["reason"] for i in ins.get("triageItems") or [] if i.get("reason")),
             *([ins["hiddenNote"]] if ins.get("hiddenNote") else []),
         ],
         advice_lines(ins.get("securityOut"), ins.get("standardsOut")),
@@ -593,6 +594,8 @@ def release_merge(
         and not ins.get("holdoutNote")  # no hidden checks ran: the owner merges it
         and not ins.get("hiddenNote")  # a hidden test could not run: the owner merges it
         and not ins.get("unverified")  # the final check stayed inconclusive: the owner merges it
+        # a reproduced blocking finding triage left open: the owner merges it
+        and not any(i.get("finding") for i in ins.get("triageItems") or [])
     ):
         # the base's ci-paths.json says CI needs no human for this diff: GitHub merges it when the
         # required checks are green, and only for the head verified here. An `ask` tier, or no

@@ -327,6 +327,25 @@ def test_auto_merge_is_armed_for_ship_and_show_never_for_ask(tier: str, arms: bo
     assert out["output"]["status"] == "handoff" and armed(sh) is arms
 
 
+def test_a_reproduced_blocking_finding_left_open_is_never_auto_merged_and_reaches_the_pr() -> None:
+    finding = {
+        "severity": "major",
+        "file": "a.py",
+        "line": 3,
+        "message": "leaks",
+        "reproduced": True,
+    }
+    ci = {"tier": "ship", "docsOnly": False, "jobs": ["static"], **BOUND}
+    sh = Gh(checks=[{"name": "ci", "bucket": "pass"}])
+    out, _ = ship_it(sh, ci=ci, triageItems=[{"reason": "security: major a.py:3 leaks",
+                                              "finding": finding}])  # fmt: skip
+    assert out["output"]["status"] == "handoff" and not armed(sh)
+    assert any("security: major a.py:3 leaks" in a for c in sh.calls for a in c)  # the PR body
+    plain = Gh(checks=[{"name": "ci", "bucket": "pass"}])  # an item with no finding stays armed
+    ship_it(plain, ci=ci, triageItems=[{"reason": "architecture: stale"}])
+    assert armed(plain)
+
+
 def test_no_rules_file_arms_nothing_and_an_armed_pr_is_not_armed_twice() -> None:
     sh = Gh(checks=[])
     ship_it(sh)
