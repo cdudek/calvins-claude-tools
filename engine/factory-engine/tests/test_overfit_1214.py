@@ -188,7 +188,7 @@ def test_progress_is_a_failed_test_that_now_passes(tmp_path: Path) -> None:
     files = store(tmp_path, PASSING, FAILING)
     first = step(tmp_path, files)
     files[1].write_text("# requirement: requirement 2\nraise SystemExit(0)\n")
-    assert step(tmp_path, files, previous=first)["history"][-1]["progress"] == 1
+    assert step(tmp_path, files, previous=first, code="c2")["history"][-1]["progress"] == 1
 
 
 # ---- 9: a cited rule must stand on the cited line, as a whole id ----

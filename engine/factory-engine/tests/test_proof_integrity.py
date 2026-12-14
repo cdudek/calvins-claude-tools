@@ -147,7 +147,7 @@ def test_an_errored_test_stays_in_the_results_and_runs_again_with_the_failed_one
     first = step(tmp_path, files)
     assert [t["result"] for t in first["tests"]] == ["ERROR", "FAIL"]
     files[1].write_text("# requirement: requirement 2\nimport sys\nsys.exit(0)\n")  # the fix landed
-    again = step(tmp_path, files, previous=first)
+    again = step(tmp_path, files, previous=first, code="c2")
     assert again["status"] == "writer-error", again  # test-1 ran again, still ERROR
     assert "test-1" in again["note"] and again["errors"][0]["id"] == "test-1"
     assert {t["id"]: t["result"] for t in again["tests"]} == {"test-1": "ERROR", "test-2": "PASS"}
@@ -158,7 +158,7 @@ def test_an_errored_test_that_later_passes_clears_the_note(tmp_path: Path) -> No
     first = step(tmp_path, files)
     files[0].write_text(PASSING)
     files[1].write_text(PASSING)
-    again = step(tmp_path, files, previous=first)
+    again = step(tmp_path, files, previous=first, code="c2")
     assert again["status"] == "passed" and again["note"] == "" and again["errors"] == []
 
 
@@ -166,7 +166,7 @@ def test_a_fail_that_becomes_an_error_is_no_progress(tmp_path: Path) -> None:
     files = store(tmp_path, FAILING)
     first = step(tmp_path, files)
     files[0].write_text(RAISES)  # the fix broke the test file: FAIL -> ERROR
-    one = step(tmp_path, files, previous=first)
+    one = step(tmp_path, files, previous=first, code="c2")
     assert one["status"] == "writer-error" and one["history"] == [
         {"round": 1, "failing": 0, "progress": 0}
     ]

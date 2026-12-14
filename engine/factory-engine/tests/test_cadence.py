@@ -74,7 +74,8 @@ def test_a_lean_milestone_is_proved_by_its_checks_in_code_and_a_failing_check_is
     assert ok["outcome"] == "passed" and "no agent verify" in str(ok["log"])
     assert not [r for r in change.recs if r["t"] == "verify"]  # no verifier receipt is claimed
     bad = FakeShell({"git diff": (0, "src/a.py\n"), "bash -c": (1, "boom")})
-    assert verify.evaluate(d, kit(change, bad, tmp_path))["outcome"] == "bug"
+    other = FakeChange(code="beef")  # the same code would not run its passing checks again
+    assert verify.evaluate(d, kit(other, bad, tmp_path))["outcome"] == "bug"
 
 
 def test_integrate_wants_a_verifier_receipt_only_where_a_verifier_ran() -> None:

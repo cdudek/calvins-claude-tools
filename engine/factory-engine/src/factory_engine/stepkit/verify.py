@@ -443,7 +443,7 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         kit.change.add(
             {"t": "evidence", "kind": "checks", "M": m["id"], "result": gate.status.upper(),
              "codeSha": kit.change.code_sha(exp["candidate"], kit.cwd),
-             "command": "; ".join(gate.commands) or "-"}
+             "command": "; ".join(gate.commands) or "-", "setup": str(ins.get("setup") or "")}
         )  # fmt: skip
     if gate.blocks and ins.get("scope") == "final":  # the release is never built on no checks
         return {"outcome": "unproven", "log": UNCHECKED + "\n" + seen}
