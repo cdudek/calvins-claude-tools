@@ -257,9 +257,16 @@ def _drv(command: str, drive: tuple[str, ...]) -> tuple[str, list[str]] | None:
     """(verb, arguments) of a driver command, None when it is not one."""
     wrapped = re.fullmatch(r"\s*\S*sh\s+-l?c\s+(['\"])(.*)\1\s*", command, re.S)
     toks = (wrapped.group(2) if wrapped else command).split()
-    at = next((i for i, t in enumerate(toks) if any(d in t for d in drive)), None)
+    # a configured driver may be several words (`npx agent-browser`): its words match consecutive
+    # tokens, each as a substring (so a path to the binary still counts)
+    hits = []
+    for d in drive:
+        w = d.split()
+        hits += [(i, len(w)) for i in range(len(toks) - len(w) + 1)
+                 if w and all(x in toks[i + j] for j, x in enumerate(w))]  # fmt: skip
+    at, n = min(hits) if hits else (None, 0)
     rest = (
-        [t.strip("'\"") for t in toks[at + 1 :] if not t.startswith("-")] if at is not None else []
+        [t.strip("'\"") for t in toks[at + n :] if not t.startswith("-")] if at is not None else []
     )
     return (rest[0], rest[1:]) if rest else None
 

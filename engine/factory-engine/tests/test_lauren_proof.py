@@ -228,3 +228,9 @@ def test_a_row_without_a_capture_never_passes_so_every_passing_row_publishes_a_v
 ) -> None:
     why = go([row(capture=None)], good(tmp_path), tmp_path).why
     assert "no `capture`" in why
+
+
+def test_a_multi_word_configured_driver_is_matched_as_a_command_prefix() -> None:
+    drive = ("npx agent-browser",)
+    assert proof._drv("npx agent-browser snapshot --json", drive) == ("snapshot", [])
+    assert proof._drv("agent-browser snapshot", drive) is None
