@@ -209,3 +209,24 @@ def test_the_release_pr_lists_each_unproven_requirement_and_is_never_auto_merged
     body = create[create.index("--body") + 1]
     assert "- **Open item:** unproven: req-9 (api): no builder PASS evidence" in body
     assert not any(c[:3] == ["gh", "pr", "merge"] for c in sh.calls)
+
+
+def test_a_requirement_nothing_can_capture_is_named_once_and_never_a_proof_round(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "changes" / "x").mkdir(parents=True)
+    (tmp_path / "changes" / "x" / "change.md").write_text(
+        "## Requirements\n- req-1 [other]: when x, shall y.\n- req-2 [api]: when z, shall w.\n"
+    )
+    out, leg = final(tmp_path, [], None, tier="normal")
+    k = kit(leg, FakeShell({"git rev-parse": (0, SHA + "\n")}), tmp_path)
+    d = doc(out["output"], milestones=[M1], scope="final", tier="normal", lightPlan=True)
+    got = verify.evaluate(d, k)
+    assert got["outcome"] == "proof"
+    rep = got["output"]
+    assert rep["notCapturable"] == {"req-1": "req-1 (other): not provable by capture"}
+    assert "req-1" not in rep["proofReasons"] and "req-2" in rep["proofReasons"]
+    only = {"requirements": [{"id": "req-1", "result": "UNVERIFIED"}],
+            "notCapturable": rep["notCapturable"]}  # fmt: skip
+    done = triage(verify="proof", verifyOut=only)
+    assert done["status"] == "done" and done["unproven"][0]["id"] == "req-1"

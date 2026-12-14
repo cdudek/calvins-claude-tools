@@ -170,8 +170,10 @@ def proof_round(
 
     prev = ins.get("previous") or {}
     rows = report.normalized((ins.get("verifyOut") or {}).get("requirements"))
-    left = sorted(str(r["id"]) for r in rows if r.get("result") != "PASS")
+    nocap = (ins.get("verifyOut") or {}).get("notCapturable") or {}  # no round can prove these
+    left = sorted(str(r["id"]) for r in rows if r.get("result") != "PASS" and r["id"] not in nocap)
     reasons = (ins.get("verifyOut") or {}).get("proofReasons") or {}
+    named = [{"id": i, "reason": str(v)} for i, v in sorted(nocap.items())]
     lines = {i: str(reasons.get(i) or f"{i}: no proof the engine accepts") for i in left}
     stalled = 0
     if (
@@ -181,8 +183,12 @@ def proof_round(
         stalled = 0 if gained else int(prev.get("stalled") or 0) + 1
     kept = held if held is not None else list(out.get("carried") or [])
     out = {**out, "proofIds": left, "stalled": stalled, "carried": kept}
+    if not left:  # only requirements no capture can show: the PR names them, no round
+        note = f"not provable by capture: {', '.join(i['id'] for i in named)}"
+        return result(output={**out, "status": "done", "unproven": named, "items": kept,
+                              "note": note})  # fmt: skip
     if stalled >= STALL_LIMIT:  # the release goes on: the PR names them and is never auto-merged
-        unproven = [{"id": i, "reason": line} for i, line in lines.items()]
+        unproven = [*({"id": i, "reason": line} for i, line in lines.items()), *named]
         note = f"proof rounds stalled ({stalled} in a row); unproven: {', '.join(left)}"
         return result(
             output={**out, "status": "done", "unproven": unproven, "items": kept, "note": note}
