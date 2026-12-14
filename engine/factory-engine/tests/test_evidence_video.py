@@ -146,3 +146,14 @@ def test_prune_follows_the_recorded_pr_not_the_release_branch_name(tmp_path: Pat
     out = cli_evidence.prune(tmp_path, shell=sh, now=datetime(2026, 12, 20, tzinfo=UTC))
     assert out[0].startswith("feat: deleted")
     assert ["gh", "pr", "view", "42"] == sh.calls[1][:4]
+
+
+def test_an_explicit_default_state_supersedes_an_earlier_row_that_omitted_it(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "a.webm").write_bytes(b"v")
+    (tmp_path / "b.webm").write_bytes(b"v")
+    k = kit(
+        FakeChange(recs=[row("a.webm", state=None), row("b.webm", state="default")]), None, tmp_path
+    )
+    assert [v["src"].name for v in publish.video_items(k, k.change.records())] == ["b.webm"]

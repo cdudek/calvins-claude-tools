@@ -26,7 +26,7 @@ def rec(d: Path, name: str = "a.webm") -> tuple[str, str]:
 
 def row(**kw: Any) -> dict[str, Any]:
     base = {"req": "req-1", "command": READ[0], "observed": "Saved: hello", "result": "PASS",
-            "sideEffect": {"command": READ2[0], "observed": "hello world"}}  # fmt: skip
+            "capture": "a.webm", "sideEffect": {"command": READ2[0], "observed": "hello world"}}  # fmt: skip
     return {**base, **kw}
 
 
@@ -51,7 +51,9 @@ def test_end_state_read_before_the_trigger(tmp_path: Path) -> None:
 
 def test_no_record_start_stop_or_video(tmp_path: Path) -> None:
     g = good(tmp_path)
-    assert "record start" in go([row()], [g[0], *g[2:]], tmp_path).why
+    assert (
+        "not a recording the submitting visit started" in go([row()], [g[0], *g[2:]], tmp_path).why
+    )
     assert "record stop" in go([row()], g[:-1], tmp_path).why
     (tmp_path / "a.webm").unlink()
     assert "does not exist" in go([row()], g, tmp_path).why
@@ -219,3 +221,10 @@ def test_a_relative_capture_resolves_from_the_repo_above_the_checkout(tmp_path: 
     wt.mkdir(parents=True)
     assert resolve(wt, "changes/s/evidence/M1/a.webm") == video
     assert not resolve(wt, "changes/s/evidence/M1/gone.webm").exists()
+
+
+def test_a_row_without_a_capture_never_passes_so_every_passing_row_publishes_a_video(
+    tmp_path: Path,
+) -> None:
+    why = go([row(capture=None)], good(tmp_path), tmp_path).why
+    assert "no `capture`" in why

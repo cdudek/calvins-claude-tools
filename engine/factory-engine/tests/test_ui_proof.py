@@ -93,7 +93,7 @@ def test_ui_flow_needs_a_doctor_line_a_capture_and_a_proof_per_state(tmp_path: P
     se = {"command": "agent-browser get text p", "observed": "saved"}
     so = {"command": "agent-browser get text .state", "observed": "state shown"}
     ev = {"req": "req-1", "command": "agent-browser eval 1", "observed": "done", "result": "PASS",
-          "sideEffect": se, "stateObserved": so}  # fmt: skip
+          "capture": "a.webm", "sideEffect": se, "stateObserved": so}  # fmt: skip
     notes = light.parse("## Requirements\n- req-1 [ui-flow; states: empty, error]: x\n")
     why = proof.check(notes, [{**ev, "state": "empty"}], runs, tmp_path, cfg={}).fits["req-1"].why
     assert why == "no proof from state error"

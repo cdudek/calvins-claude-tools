@@ -325,6 +325,8 @@ def _row_fit(row: dict[str, Any], flag: tuple[str, str], setup: str, own: Runs, 
     if not drv:
         return "no driver command in the transcript"
     lo, hi, cap = -1, len(own), str(row.get("capture") or "")
+    if not cap and cfg.get("record") is not False:
+        return "the row has no `capture` (the recording file) the PR could publish"
     if cap and cfg.get("record") is not False:
         # the row's `capture` is the file the PR publishes: the checked interval is its own
         want = resolve(cwd, cap)

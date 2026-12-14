@@ -236,11 +236,11 @@ PR_FILE = "pr.json"  # beside the evidence: the PR it was published for
 def video_items(kit: Kit, recs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The latest PASS evidence row per requirement, state and flag that carries a capture file:
     a failed row's recording is never the one the PR shows."""
-    latest: dict[tuple[str, str, str], dict[str, Any]] = {}
+    latest: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     for r in recs:
         if (r.get("t") == "evidence" and r.get("result") == "PASS"
                 and str(r.get("capture") or "").lower().endswith(VIDEO_EXT)):  # fmt: skip
-            latest[(str(r.get("req")), str(r.get("state") or ""), str(r.get("flag") or ""))] = r
+            latest[proof.row_key(r)] = r  # the key verification used: `default` is no state
     out = []
     for r in latest.values():
         src = Path(str(r["capture"]))
