@@ -158,12 +158,17 @@ def end(ins: dict[str, Any], cwd: Path) -> None:
         return
     file = _state(ins, cwd)[1]
     try:
-        pid = int(json.loads(file.read_text()).get("pid") or 0)
+        record = json.loads(file.read_text())
+        pid = int(record.get("pid") or 0)
+        dirt = {str(p) for p in record.get("dirt") or []}
     except (OSError, ValueError, AttributeError):
         return
-    file.unlink(missing_ok=True)
     if pid > 1:
         stop(pid)
+    # the app's rewrite of tracked files must not outlive the visit (a later merge would refuse)
+    if back := sorted(dirt & tracked_dirty(cwd)):
+        _git(cwd, "restore", "--staged", "--worktree", "--source=HEAD", "--", *back)
+    file.unlink(missing_ok=True)
 
 
 def begin(ins: dict[str, Any], cwd: Path, env: Mapping[str, str] | None = None) -> dict[str, Any]:

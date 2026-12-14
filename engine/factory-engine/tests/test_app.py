@@ -319,3 +319,27 @@ def test_a_merge_succeeds_when_the_apps_recorded_dirt_is_modified(tmp_path: Path
     (tmp_path / "other.txt").write_text("x")  # an unrecorded edit is never touched
     g("add", "other.txt")
     assert app.restore_recorded_dirt(tmp_path) == [] and (tmp_path / "other.txt").exists()
+
+
+def test_end_restores_the_files_the_app_start_rewrote(tmp_path: Path) -> None:
+    """w126: `next dev` rewrote tracked AGENTS.md; end() dropped app.json, so the dirt outlived the
+    visit and a later merge failed."""
+    import subprocess
+
+    def g(*a: str) -> None:
+        subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@x", *a],
+                       capture_output=True)  # fmt: skip
+
+    g("init", "-q", "-b", "main")
+    (tmp_path / "AGENTS.md").write_text("a\n")
+    (tmp_path / "mine.txt").write_text("a\n")
+    g("add", "."), g("commit", "-qm", "base")
+    (tmp_path / "AGENTS.md").write_text("rewritten\n")
+    (tmp_path / "mine.txt").write_text("builder edit\n")  # not in the record
+    ins = {"change": {"slug": "s"}, "milestone": {"id": "M1"}}
+    state = tmp_path / "changes/s/evidence/M1/app.json"
+    state.parent.mkdir(parents=True)
+    state.write_text('{"pid": 0, "dirt": ["AGENTS.md"]}')
+    app.end(ins, tmp_path)
+    assert (tmp_path / "AGENTS.md").read_text() == "a\n" and not state.exists()
+    assert (tmp_path / "mine.txt").read_text() == "builder edit\n"
