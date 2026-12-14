@@ -254,3 +254,39 @@ def test_a_check_proves_a_heavy_plans_delta_only_id_but_not_a_light_changes(
     assert checks.run_checks(k, head, change=change).proved == ["req-2", "req-30"]
     plan_md(root, '{"milestones": [], "light": true, "requirements": ["req-30"]}')
     assert verify.checks_prove(k, "", head, change) == {"req-2"}  # change-scoped: never credited
+
+
+# ---- req-8: every state the issue lists needs a test that takes the main action from it ----
+
+
+def states_answer(*froms: str, states: tuple[str, ...] = ("error", "empty")) -> dict[str, Any]:
+    tests = [{**TEST, "transition": {"from": f, "action": "submit", "to": "list"}} for f in froms]
+    return {**answer("assert x == 1\n"), "tests": tests or [TEST], "states": list(states),
+            "mainAction": "submit"}  # fmt: skip
+
+
+def test_a_listed_state_without_a_test_taking_the_main_action_is_refused() -> None:
+    only_retry = states_answer("error")
+    only_retry["tests"].append(
+        {**TEST, "transition": {"from": "empty", "action": "retry", "to": "x"}}
+    )
+    assert native._writer_error(only_retry) == "state empty: no test takes submit from this state"
+    assert native._writer_error(states_answer("error", "empty")) is None
+
+
+def test_an_issue_without_states_requires_nothing() -> None:
+    assert native._writer_error(answer("assert x == 1\n")) is None
+    assert native._writer_error({**answer("assert x == 1\n"), "states": []}) is None
+
+
+def test_a_missing_state_is_corrected_once_through_the_writer_correction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    agent = Writer(states_answer("error"), states_answer("error", "empty"))
+    res = native.holdout_write(
+        call("p", issue="- a\n", change={"slug": "x"}), env(agent, FakeTasks(), tmp_path)
+    )
+    assert res.outcome == "written" and "state empty: no test takes submit" in (
+        agent.calls[1].correction or ""
+    )

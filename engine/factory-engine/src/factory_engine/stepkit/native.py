@@ -974,6 +974,8 @@ WRITER_SCHEMA: dict[str, Any] = {
                 "properties": {"text": {"type": "string"}},
             },
         },
+        "states": {"type": "array", "items": {"type": "string"}},
+        "mainAction": {"type": "string"},
         "tests": {
             "type": "array",
             "items": {
@@ -981,6 +983,11 @@ WRITER_SCHEMA: dict[str, Any] = {
                 "required": ["requirement", "surface", "code", "covers"],
                 "properties": {
                     "requirement": {"type": "string"},
+                    "transition": {
+                        "type": "object",
+                        "required": ["from", "action", "to"],
+                        "properties": {k: {"type": "string"} for k in ("from", "action", "to")},
+                    },
                     "covers": {"type": "array", "items": {"type": "string"}},
                     "surface": {"enum": ["http", "browser"]},
                     "code": {"type": "string"},
@@ -1011,6 +1018,12 @@ def _writer_error(output: dict[str, Any] | None, valid: set[str] | None = None) 
             return f"test-{n}: covers {', '.join(bad)}, which the issue's acceptance ids lack"
         if found := light.disabled_checks(t["code"]):
             return f"test-{n}: {found[0][1]} at line {found[0][0]}: write a check that can fail"
+    taken = {(t["transition"]["from"], t["transition"]["action"])
+             for t in kept if "transition" in t}  # fmt: skip
+    action = output.get("mainAction", "")
+    for state in output.get("states", []):  # none listed: nothing is required
+        if (state, action) not in taken:
+            return f"state {state}: no test takes {action or 'the main action'} from this state"
     return None
 
 
