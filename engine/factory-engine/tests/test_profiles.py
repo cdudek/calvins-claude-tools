@@ -163,3 +163,11 @@ def test_a_builder_may_read_and_list_but_the_store_stays_closed_to_cat() -> None
         "tool_input": {"command": f"cat /u/.factory/{marker}/x/a.md"},
     }
     assert scenarios.guard(event, {}, {}) is not None  # still denied for a builder
+
+
+def test_builders_and_verifiers_may_look_a_command_up_but_never_run_any_command() -> None:
+    """A refused `command -v agent-browser` made a builder skip its browser proof."""
+    for role in ("builder", "verifier"):
+        allow = profile(role)["permissions"]["allow"]
+        assert {"Bash(command -v *)", "Bash(which *)"} <= set(allow), role
+        assert "Bash(command *)" not in allow, role
