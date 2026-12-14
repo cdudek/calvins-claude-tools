@@ -97,7 +97,11 @@ LIMIT = "module.exports = (n) => (n > 5 ? 429 : 201);\n"
 def answer(*codes: str) -> dict[str, Any]:
     tests = [{"requirement": f"the form answers 429 on the sixth post ({n})", "surface": "http",
               "covers": ["ac-1"], "code": c} for n, c in enumerate(codes, 1)]  # fmt: skip
-    return {"scenarios": [{"text": "POST six times: the sixth is a 429"}], "tests": tests}
+    return {
+        "scenarios": [{"text": "POST six times: the sixth is a 429"}],
+        "statesNone": "the issue names no state",
+        "tests": tests,
+    }
 
 
 def git(repo: Path, *args: str) -> str:

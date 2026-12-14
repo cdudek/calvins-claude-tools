@@ -64,6 +64,12 @@ def results_file(repo: Path, slug: str) -> Path:
     return store_dir(repo, slug).parent / f"{slug}.results.jsonl"
 
 
+def states_file(repo: Path, slug: str) -> Path:
+    """The state names the writer listed (names and the acceptance ids their tests cover, no test,
+    no code), for the proof check. Beside the store like the results, outside the digest."""
+    return store_dir(repo, slug).parent / f"{slug}.states.json"
+
+
 def mount_path(runs: Path, step: str, visit: int) -> Path:
     return runs / "holdout" / f"{step}-v{visit}"
 
