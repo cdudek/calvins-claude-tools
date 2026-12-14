@@ -140,6 +140,7 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
         checks=[str(c["command"]) for c in configured(ctx.repo)] if builder else [],
         mount=mount,
         deny_read=wall_paths(ctx),
+        sockets=ctx.sockets,
     )
     if role.fast:
         if claude.fast_ok(role):

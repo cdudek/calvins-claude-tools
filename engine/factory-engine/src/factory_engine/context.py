@@ -47,6 +47,13 @@ class RunContext:
     def runs(self) -> Path:
         return self.repo / ".factory" / "runs" / self.run_id
 
+    @property
+    def sockets(self) -> Path:
+        """The browser driver's socket folder for this run: one writable place (the OS sandbox
+        refuses its default under the home folder, EPERM on the lock), short because a unix
+        socket path is capped near 100 bytes."""
+        return Path("/tmp") / f"fab-{hashlib.sha1(self.run_id.encode()).hexdigest()[:8]}"
+
     def role(self, name: str | None) -> Role:
         return self.roles.get(name or "") or DEFAULT_ROLES.get(name or "", Role())
 
@@ -73,6 +80,8 @@ class RunContext:
         # parallel runs never share one browser: a driver session per step call
         session = f"factory-{self.run_id}-{call_name(call)}"
         env["AGENT_BROWSER_SESSION"] = re.sub(r"[^A-Za-z0-9_-]", "-", session)
+        self.sockets.mkdir(mode=0o700, exist_ok=True)
+        env["AGENT_BROWSER_SOCKET_DIR"] = str(self.sockets)
         if call.role == VERIFIER and call.phase == "run":
             env[ROLE_VAR], env[TOKEN_VAR] = VERIFIER, self.token
         return env

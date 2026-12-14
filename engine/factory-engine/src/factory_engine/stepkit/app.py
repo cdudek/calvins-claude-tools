@@ -21,7 +21,7 @@ import socket
 import subprocess
 import time
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -183,6 +183,32 @@ def begin(ins: dict[str, Any], cwd: Path, env: Mapping[str, str] | None = None) 
         return {"appError": got}
     file.write_text(json.dumps({"pid": got.pid, "port": got.port, "url": got.url}))
     return {"app": {"url": got.url, "port": got.port, "log": str(got.log)}}
+
+
+def _git(cwd: Path, *args: str) -> str:
+    p = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+    return p.stdout if p.returncode == 0 else ""
+
+
+def head(cwd: Path) -> str:
+    return _git(cwd, "rev-parse", "HEAD").strip()
+
+
+def tracked_dirty(cwd: Path) -> set[str]:
+    """The tracked files that differ from HEAD (`git status --porcelain`, untracked left out)."""
+    out = _git(cwd, "status", "--porcelain", "--untracked-files=no")
+    return {ln[3:].split(" -> ")[-1].strip('"') for ln in out.splitlines() if len(ln) > 3}
+
+
+def restore_app_dirt(cwd: Path, dirtied: set[str], since: str, keep: Callable[[str], bool]) -> None:
+    """Put back the tracked files the app start dirtied (`dirtied`, recorded right after the start)
+    and the builder never committed since `since` nor chose to touch (`keep`): a dev server that
+    rewrites AGENTS.md is not the builder's change. Nothing else is touched."""
+    committed = set(_git(cwd, "diff", "--name-only", since, "HEAD").splitlines())
+    still = tracked_dirty(cwd)
+    back = sorted(p for p in dirtied & still if p not in committed and not keep(p))
+    if back:
+        _git(cwd, "restore", "--staged", "--worktree", "--source=HEAD", "--", *back)
 
 
 def ux_key(c: dict[str, Any]) -> tuple[Any, Any]:

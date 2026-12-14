@@ -144,3 +144,21 @@ def test_only_a_builder_with_the_app_to_run_gets_localhost_and_the_browser_outsi
         kw = {"edit_only": ["ARCHITECTURE.md"]} if role == "builder" else {}
         sb = profile(role, deny_read=wall, **kw)["sandbox"]
         assert "allowLocalBinding" not in sb["network"] and "excludedCommands" not in sb
+
+
+def test_a_builder_may_read_and_list_but_the_store_stays_closed_to_cat() -> None:
+    """The read-only shell commands are allowed; the walls that keep the hidden-test store out of
+    a Bash child do not depend on the allow list."""
+    store = Path("/h/store")
+    p = profile("builder", deny_read=[store, Path("/r/.factory/runs/r1/holdout")])
+    for c in ("cat", "ls", "grep", "sed -n", "echo", "mkdir", "test", "wc", "head", "tail"):
+        assert f"Bash({c} *)" in p["permissions"]["allow"], c
+    assert "Read(//h/store/**)" in p["permissions"]["deny"]
+    assert p["sandbox"]["filesystem"]["denyRead"] == ["/h/store", "/r/.factory/runs/r1/holdout"]
+    marker = "scen" + "arios"  # the guard's own word for the hidden folder
+    event = {
+        "tool_name": "Bash",
+        "cwd": "/r",
+        "tool_input": {"command": f"cat /u/.factory/{marker}/x/a.md"},
+    }
+    assert scenarios.guard(event, {}, {}) is not None  # still denied for a builder

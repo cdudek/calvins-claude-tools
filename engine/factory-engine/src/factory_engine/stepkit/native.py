@@ -377,7 +377,11 @@ def _builder_visit(
     ins = {"change": call.inputs.get("change") or env.plan.get("change"), "milestone": m,
            "start": env.plan.get("start"), "health": env.plan.get("health")}  # fmt: skip
     with scrubbed(env.ctx.base_env, wt) as clean:  # the app never sees production credentials
+        was = app.tracked_dirty(wt)
         brief = {**brief, **app.begin(ins, wt, clean)}
+        # what the app start itself rewrote (a dev server touching AGENTS.md): not the builder's
+        dirtied = app.tracked_dirty(wt) - was if "app" in brief else set()
+        since = app.head(wt)
         try:
             ask = _fresh_log(env, _agent_call(call, prompt, brief, "builder", wt))
             if (
@@ -392,6 +396,11 @@ def _builder_visit(
             return replace(env.agent.run(ask), log_name=call_name(ask))
         finally:
             app.end(ins, wt)
+            if dirtied:
+                listed = change_notes(env.plan, wt).files
+                app.restore_app_dirt(
+                    wt, dirtied, since, lambda p: any(fnmatch(p, g) for g in listed)
+                )
 
 
 OUTSIDE = re.compile(r"INTEGRITY FAIL outside [^:\n]+: (.+)")

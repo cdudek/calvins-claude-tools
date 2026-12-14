@@ -23,9 +23,13 @@ from factory_engine.guards import scenarios
 BUILDER_COMMANDS = (
     "git", "make", "pnpm", "npx", "npm", "uv", "python3", "pytest", "node", "ruff", "mypy",
     "tsc", "eslint", "bash", "sh", "head", "tail", "curl", "agent-browser", "sleep", "kill",
+    "cat", "ls", "grep", "sed -n", "echo", "mkdir", "test", "wc",
 )  # fmt: skip
 # bash/sh: a task's `check` is often `bash scripts/...`; a builder that cannot run its own check
 # hands an unchecked commit to finish (shakedown s12: a format break reached the verifier).
+# cat..wc: read-only shell the builder kept asking for (a permission denial is a lost turn). They
+# open no path the walls close: the Read denies, the OS sandbox and the guard still refuse the
+# hidden-test store and the private logs to every Bash child.
 # Edits nobody but the owner makes (the protected globs, relative to the cwd).
 PROTECTED = (
     "specs/**", "changes/*/delta.md", "changes/*/intent.md", "changes/*/design.md",
@@ -97,9 +101,7 @@ VERIFYING_ROLES = frozenset(
 # Roles that start the app on a local port and drive a browser. The OS sandbox refuses both (EPERM
 # on the port, no browser launch), so these keep the Read denies and the guard, not the sandbox.
 APP_ROLES = frozenset({scenarios.VERIFIER, "ux-verifier", "fuzzer", *VERIFY_EDIT_ROLES})
-VERIFY_COMMANDS = (
-    *BUILDER_COMMANDS, "cat", "ls", "test", "mktemp", "pnpm exec",
-)  # fmt: skip
+VERIFY_COMMANDS = (*BUILDER_COMMANDS, "mktemp", "pnpm exec")
 # A child never starts another agent or asks for a bypass.
 NEVER = ("Bash(claude *)", "Bash(codex *)", "Bash(*--dangerously-*)", "Bash(*bypassPermissions*)")
 
@@ -150,6 +152,7 @@ def build_profile(
     owned: list[str] | tuple[str, ...] = (),
     read_extra: list[Path] | tuple[Path, ...] = (),
     checks: list[str] | tuple[str, ...] = (),
+    sockets: Path | None = None,
 ) -> dict[str, Any]:
     """`edit_only` narrows a builder: it may edit those paths of its worktree and run read-only
     git, nothing else (a deny cannot narrow an allow, so the broad allow is never written)."""
@@ -206,7 +209,11 @@ def build_profile(
     if role != scenarios.VERIFIER and deny_read:
         deny += [f"Read({abs_rule(d)}/**)" for d in deny_read]
         if role not in APP_ROLES:
-            writable = [repo / ".git", *CACHES] if builder and not edit_only else []
+            writable = (
+                [repo / ".git", *CACHES, *([sockets] if sockets else [])]
+                if builder and not edit_only
+                else []
+            )
             profile["sandbox"] = sandbox_wall(deny_read, writable, live=builder and not edit_only)
     return profile
 

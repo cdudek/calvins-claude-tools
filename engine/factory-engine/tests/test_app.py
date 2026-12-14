@@ -213,3 +213,59 @@ def test_every_builder_brief_carries_its_own_free_port(tmp_path: Path) -> None:
         text = (SHIPPED / "steps" / name / "prompt.md").read_text()
         assert "`port`" in text and "never a fixed port" in text
     json.dumps(ports)
+
+
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True
+    ).stdout
+
+
+def repo_with_agents_file(tmp_path: Path) -> Path:
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    git(wt, "init", "-q")
+    for name in ("AGENTS.md", "mine.py", "listed.py"):
+        (wt / name).write_text("one\n")
+    git(wt, "add", ".")
+    git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+    return wt
+
+
+def test_what_the_app_start_rewrote_is_put_back_and_nothing_else(tmp_path: Path) -> None:
+    wt = repo_with_agents_file(tmp_path)
+    (wt / "mine.py").write_text("builder edit, uncommitted\n")  # dirty before the app started
+    was = app.tracked_dirty(wt)
+    (wt / "AGENTS.md").write_text("rewritten by next dev\n")
+    (wt / "listed.py").write_text("app wrote it, change.md lists it\n")
+    (wt / "new.txt").write_text("untracked\n")
+    dirtied = app.tracked_dirty(wt) - was
+    assert dirtied == {"AGENTS.md", "listed.py"}
+    app.restore_app_dirt(wt, dirtied, app.head(wt), lambda p: p == "listed.py")
+    assert (wt / "AGENTS.md").read_text() == "one\n"
+    assert (wt / "listed.py").read_text() == "app wrote it, change.md lists it\n"  # the builder's
+    assert (wt / "mine.py").read_text() == "builder edit, uncommitted\n"
+    assert (wt / "new.txt").exists()
+
+
+def test_a_file_the_builder_committed_is_never_restored(tmp_path: Path) -> None:
+    wt = repo_with_agents_file(tmp_path)
+    since = app.head(wt)
+    (wt / "AGENTS.md").write_text("rewritten by next dev\n")
+    dirtied = app.tracked_dirty(wt)
+    git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "builder updates it")
+    (wt / "AGENTS.md").write_text("rewritten again\n")
+    app.restore_app_dirt(wt, dirtied, since, lambda p: False)
+    assert (wt / "AGENTS.md").read_text() == "rewritten again\n"
+
+
+def test_a_builder_visit_restores_the_file_its_app_start_dirtied(tmp_path: Path) -> None:
+    wt = repo_with_agents_file(tmp_path)
+    tasks = FakeTasks()
+    tasks.replies["runnable"] = [Out(True, "T1"), Out(True, "")]
+    tasks.replies["start"] = lambda t: Out(True, t, "started", wt)
+    start = f"echo rewritten > AGENTS.md; {SERVE}"
+    ms = {"id": "M1", "tasks": [{"id": "T1", "files": ["f1.py"]}]}
+    e = env(FakeAgent(), tasks, tmp_path, plan={"start": start, "health": HEALTH})
+    native.build_tasks(call("build_tasks", milestone=ms), e)
+    assert git(wt, "status", "--porcelain", "--untracked-files=no") == ""

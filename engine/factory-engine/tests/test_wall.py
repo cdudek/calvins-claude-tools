@@ -101,3 +101,18 @@ def test_each_step_call_drives_its_own_browser_session(tmp_path: Path) -> None:
     sb = b.child_env({}, call)["AGENT_BROWSER_SESSION"]
     assert sa != sb and sa != "shared"
     assert all(c.isalnum() or c in "-_" for c in sa + sb)
+
+
+def test_the_browser_driver_gets_one_short_writable_socket_folder_per_run(tmp_path: Path) -> None:
+    ctx = RunContext(repo=tmp_path, run_id="r1", roles={"builder": Role()}, worktree=tmp_path)
+    other = RunContext(repo=tmp_path, run_id="r2", roles={"builder": Role()}, worktree=tmp_path)
+    call = StepCall("build", "run", "x.md", 1, 1, {}, role="builder")
+    env = ctx.child_env({}, call)
+    assert env["AGENT_BROWSER_SOCKET_DIR"] == str(ctx.sockets) and ctx.sockets.is_dir()
+    assert ctx.sockets != other.sockets and len(str(ctx.sockets)) < 30
+    prof = build_profile(
+        "builder", worktree=tmp_path, repo=tmp_path, runs=ctx.runs, record_ref=None,
+        deny_read=[Path("/h/store")], sockets=ctx.sockets,
+    )  # fmt: skip
+    assert str(ctx.sockets.resolve()) in prof["sandbox"]["filesystem"]["allowWrite"]
+    ctx.sockets.rmdir()
