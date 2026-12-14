@@ -8,6 +8,7 @@ appends the `verify` records itself, so `integrate` and the receipts read the sa
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,58 @@ UNCHECKED = (
     "final verify: unchecked: no check ran for a change that touches code. Put the project's "
     "checks in .factory/factory.yaml, or write `checks: []` and a `checks_reason` to opt out."
 )
+
+MINOR_LINES = (
+    40  # a fix commit seen in w65-w83; a new handler or component is more. Tune by metrics
+)
+TEST_PATH = re.compile(
+    r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|_test\.\w+$|\.(test|spec)\.\w+$"
+)
+
+
+def is_doc(path: str) -> bool:
+    """Docs and copy: `*.md`, `*.mdx` and `docs/**` (the repo has no copy config to add to this)."""
+    return path.lower().endswith((".md", ".mdx")) or path.startswith("docs/")
+
+
+def _diff(kit: Kit, *args: str) -> list[str] | None:
+    code, out = kit.shell.run(["git", "diff", "--no-renames", *args], kit.cwd)
+    return out.splitlines() if code == 0 else None
+
+
+def docs_only_between(kit: Kit, old: str, new: str) -> bool:
+    """Every code path that differs between two commits or trees is documentation. An unreadable
+    diff is not docs-only."""
+    names = _diff(kit, "--name-only", old, new)
+    return names is not None and all(is_doc(p) or not checks.is_code(p) for p in names)
+
+
+def minor_fix(kit: Kit, old: str, new: str, listed: list[str]) -> bool:
+    """The diff from `old` to `new` is a minor fix: no new source file, at most MINOR_LINES
+    added + deleted source lines (tests and docs excluded), and no source file outside the files
+    the change listed. An unreadable diff, a binary file or an unknown commit is not minor."""
+    added = _diff(kit, "--diff-filter=A", "--name-only", old, new)
+    stat = _diff(kit, "--numstat", old, new)
+    if added is None or stat is None:
+        return False
+
+    def source(p: str) -> bool:
+        return checks.is_code(p) and not is_doc(p) and not TEST_PATH.search(p)
+
+    lines = 0
+    for row in stat:
+        add, _, rest = row.partition("\t")
+        gone, _, path = rest.partition("\t")
+        if not source(path):
+            continue
+        if (
+            not add.isdigit()
+            or not gone.isdigit()
+            or not any(checks._touches([path], f) for f in listed)
+        ):
+            return False
+        lines += int(add) + int(gone)
+    return lines <= MINOR_LINES and not any(source(p) for p in added)
 
 
 def head_rev(kit: Kit) -> str:
@@ -323,6 +376,40 @@ def change_acs(root: Path, change: Any) -> dict[str, list[str]]:
     return light_path.parse(file.read_text()).acs if file.is_file() else {}
 
 
+def change_files(root: Path, change: Any) -> list[str]:
+    """The files `change.md` at `root` lists as the change's own."""
+    file = root / "changes" / str((change or {}).get("slug") or "-") / "change.md"
+    return light_path.parse(file.read_text()).files if file.is_file() else []
+
+
+def docs_since_proven(kit: Kit, candidate: str, setup: str) -> checks.Outcome | None:
+    """The previous PASS of the repo's checks (the newest `kind: checks` record) stands when only
+    docs and copy changed since the code it passed on: no rerun, the same result at the new head.
+    Any other diff, another command list or setup, or a code tree already cached (checks.py's
+    own key) returns None and the checks run as before."""
+    configured = checks.configured(kit.cwd)
+    code = kit.change.code_sha(candidate, kit.cwd)
+    want = "; ".join(str(c["command"]) for c in configured)
+    last = next(
+        (r for r in reversed(kit.change.records())
+         if r.get("t") == "evidence" and r.get("kind") == "checks"),
+        None,
+    )  # fmt: skip
+    if not (configured and code and last and last.get("result") == "PASS"):
+        return None
+    old = str(last.get("codeSha") or "")
+    if not old or old == code or last.get("command") != want or last.get("setup", "") != setup:
+        return None
+    if not docs_only_between(kit, old, code):
+        return None
+    own = checks.spec_ids(kit.cwd)
+    return checks.Outcome(
+        ran=True, commands=[str(c["command"]) for c in configured],
+        proved=[str(r) for c in configured for r in c.get("proves") or [] if str(r) in own],
+        transcript=f"docs only since the checks passed on {old[:12]}: not run again",
+    )  # fmt: skip
+
+
 def foreign_checkout(kit: Kit, slug: str) -> str:
     """Why `kit.cwd` is not a checkout the engine made for this run (`<repo>/.worktrees/<slug>-*`,
     see native.ensure_worktree); empty when it is. The repo root and a developer's own worktree,
@@ -374,12 +461,19 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             code = kit.change.code_sha(exp["candidate"], kit.cwd)
             evidence = builder_evidence(doc, kit)
             seen = proof_check(inputs(doc), evidence, kit)
+            notes_files = change_files(kit.cwd, inputs(doc).get("change"))
             carry = light_carry(
                 carry,
                 exp,
                 evidence,
                 inputs(doc).get("previous"),
-                lambda sha: code is not None and kit.change.code_sha(sha, kit.cwd) == code,
+                lambda sha: (
+                    code is not None
+                    and (
+                        kit.change.code_sha(sha, kit.cwd) == code
+                        or minor_fix(kit, sha, exp["candidate"], notes_files)
+                    )
+                ),
                 lambda req: seen is None or seen.fits.get(req, proof.Fit(True)).ok,
                 inputs(doc).get("hidden"),
                 frozenset(str(b.get("req")) for b in (seen.boards if seen else [])),
@@ -423,7 +517,8 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     gate = (
         checks.Outcome(transcript="docs only: ci-paths.json selects no job")
         if skipped
-        else checks.run_checks(  # code, not the model, runs the project's checks
+        else docs_since_proven(kit, exp["candidate"], str(ins.get("setup") or ""))
+        or checks.run_checks(  # code, not the model, runs the project's checks
             kit,
             exp["candidate"],
             str(change_info.get("approved") or ""),
