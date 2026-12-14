@@ -1,0 +1,102 @@
+{
+ "source": {
+  "hidden": "~/.factory/eval/factory-hello-v4/w58/repo/.factory/runs/2026-12-12-hello-v4-w58/release/logs/hidden-tests-v1-i1-run.log (output.tests, ids/requirement/result only)",
+  "oldCredit": "~/.factory/eval/factory-hello-v4/w58/repo/.factory/runs/2026-12-12-hello-v4-w58/release/private-logs/final-verify-v1-i0-prepare.log (output.requirements)"
+ },
+ "candidate": "8002cd31d66c88edb8b3459bc639ca83dd1ad81f",
+ "hidden": {
+  "tests": [
+   {
+    "id": "test-1",
+    "requirement": "GET and POST /api/greetings return the stated shapes and status codes, list newest first and cap it at 10.",
+    "result": "PASS"
+   },
+   {
+    "id": "test-2",
+    "requirement": "POST /api/greetings rejects empty, blank, non-string and over-40-character names with the stated 400 errors and accepts exactly 40 characters after trimming.",
+    "result": "PASS"
+   },
+   {
+    "id": "test-3",
+    "requirement": "The /greetings page renders its root and title, submits a name, shows the new greeting first as literal text, clears and focuses the field; existing routes still answer.",
+    "result": "PASS"
+   },
+   {
+    "id": "test-4",
+    "requirement": "When loading the list fails the page shows only the error alert with a retry button that reloads the list.",
+    "result": "PASS"
+   },
+   {
+    "id": "test-5",
+    "requirement": "An empty or too long name sends nothing and shows an accessible field error that disappears when the text changes while the text is kept.",
+    "result": "PASS"
+   }
+  ],
+  "status": "passed"
+ },
+ "oldCredit": [
+  {
+   "id": "req-1",
+   "label": "hidden-tests",
+   "command": "hidden tests, run by code",
+   "observed": "5 hidden test(s) PASS",
+   "candidate": "8002cd31d66c88edb8b3459bc639ca83dd1ad81f"
+  },
+  {
+   "id": "req-2",
+   "label": "hidden-tests",
+   "command": "hidden tests, run by code",
+   "observed": "5 hidden test(s) PASS",
+   "candidate": "8002cd31d66c88edb8b3459bc639ca83dd1ad81f"
+  },
+  {
+   "id": "req-3",
+   "label": "hidden-tests",
+   "command": "hidden tests, run by code",
+   "observed": "5 hidden test(s) PASS",
+   "candidate": "8002cd31d66c88edb8b3459bc639ca83dd1ad81f"
+  },
+  {
+   "id": "req-4",
+   "label": "hidden-tests",
+   "command": "hidden tests, run by code",
+   "observed": "5 hidden test(s) PASS",
+   "candidate": "8002cd31d66c88edb8b3459bc639ca83dd1ad81f"
+  },
+  {
+   "id": "req-5",
+   "label": "hidden-tests",
+   "command": "hidden tests, run by code",
+   "observed": "5 hidden test(s) PASS",
+   "candidate": "8002cd31d66c88edb8b3459bc639ca83dd1ad81f"
+  },
+  {
+   "id": "req-6",
+   "label": "hidden-tests",
+   "command": "hidden tests, run by code",
+   "observed": "5 hidden test(s) PASS",
+   "candidate": "8002cd31d66c88edb8b3459bc639ca83dd1ad81f"
+  },
+  {
+   "id": "req-7",
+   "label": "hidden-tests",
+   "command": "hidden tests, run by code",
+   "observed": "5 hidden test(s) PASS",
+   "candidate": "8002cd31d66c88edb8b3459bc639ca83dd1ad81f"
+  },
+  {
+   "id": "req-8",
+   "label": "hidden-tests",
+   "command": "hidden tests, run by code",
+   "observed": "5 hidden test(s) PASS",
+   "candidate": "8002cd31d66c88edb8b3459bc639ca83dd1ad81f"
+  },
+  {
+   "id": "req-9",
+   "label": "hidden-tests",
+   "command": "hidden tests, run by code",
+   "observed": "5 hidden test(s) PASS",
+   "candidate": "8002cd31d66c88edb8b3459bc639ca83dd1ad81f"
+  }
+ ]
+}

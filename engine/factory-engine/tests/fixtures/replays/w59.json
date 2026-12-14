@@ -1,0 +1,107 @@
+{
+ "source": {
+  "hidden": "~/.factory/eval/factory-hello-v4/w59/repo/.factory/runs/2026-12-12-hello-v4-w59/release/logs/hidden-tests-v1-i1-run.log (output.tests, ids/requirement/result only)",
+  "oldCredit": "~/.factory/eval/factory-hello-v4/w59/repo/.factory/runs/2026-12-12-hello-v4-w59/release/private-logs/final-verify-v1-i0-prepare.log (output.requirements)"
+ },
+ "candidate": "eea3914e4ac3119ec47e426f26ed79a7ddcdbd48",
+ "hidden": {
+  "tests": [
+   {
+    "id": "test-1",
+    "requirement": "GET/POST /api/greetings contract: shape, 201, newest first, max 10, trimming",
+    "result": "PASS"
+   },
+   {
+    "id": "test-2",
+    "requirement": "Invalid names are rejected with 400 name_required / name_too_long; 40 chars after trimming is accepted; old pages still answer",
+    "result": "PASS"
+   },
+   {
+    "id": "test-3",
+    "requirement": "Page structure and add flow: heading, new greeting first, field cleared and focused, names rendered as text",
+    "result": "PASS"
+   },
+   {
+    "id": "test-4",
+    "requirement": "Client-side validation: empty or too long name sends nothing, shows an accessible field error, text stays, error clears on change",
+    "result": "PASS"
+   },
+   {
+    "id": "test-5",
+    "requirement": "Error state: failed list load shows only the error with retry; retry reloads the list",
+    "result": "PASS"
+   },
+   {
+    "id": "test-6",
+    "requirement": "Responsive layout at 360/768/1280: no horizontal overflow with a 40-char unbroken name, form above list below 768 and left of it from 768, controls at least 24px",
+    "result": "PASS"
+   }
+  ],
+  "status": "passed"
+ },
+ "oldCredit": [
+  {
+   "id": "req-1",
+   "label": "hidden-tests",
+   "command": "hidden tests, run by code",
+   "observed": "6 hidden test(s) PASS",
+   "candidate": "eea3914e4ac3119ec47e426f26ed79a7ddcdbd48"
+  },
+  {
+   "id": "req-2",
+   "label": "hidden-tests",
+   "command": "hidden tests, run by code",
+   "observed": "6 hidden test(s) PASS",
+   "candidate": "eea3914e4ac3119ec47e426f26ed79a7ddcdbd48"
+  },
+  {
+   "id": "req-3",
+   "label": "hidden-tests",
+   "command": "hidden tests, run by code",
+   "observed": "6 hidden test(s) PASS",
+   "candidate": "eea3914e4ac3119ec47e426f26ed79a7ddcdbd48"
+  },
+  {
+   "id": "req-4",
+   "label": "hidden-tests",
+   "command": "hidden tests, run by code",
+   "observed": "6 hidden test(s) PASS",
+   "candidate": "eea3914e4ac3119ec47e426f26ed79a7ddcdbd48"
+  },
+  {
+   "id": "req-5",
+   "label": "hidden-tests",
+   "command": "hidden tests, run by code",
+   "observed": "6 hidden test(s) PASS",
+   "candidate": "eea3914e4ac3119ec47e426f26ed79a7ddcdbd48"
+  },
+  {
+   "id": "req-6",
+   "label": "hidden-tests",
+   "command": "hidden tests, run by code",
+   "observed": "6 hidden test(s) PASS",
+   "candidate": "eea3914e4ac3119ec47e426f26ed79a7ddcdbd48"
+  },
+  {
+   "id": "req-7",
+   "label": "hidden-tests",
+   "command": "hidden tests, run by code",
+   "observed": "6 hidden test(s) PASS",
+   "candidate": "eea3914e4ac3119ec47e426f26ed79a7ddcdbd48"
+  },
+  {
+   "id": "req-8",
+   "label": "hidden-tests",
+   "command": "hidden tests, run by code",
+   "observed": "6 hidden test(s) PASS",
+   "candidate": "eea3914e4ac3119ec47e426f26ed79a7ddcdbd48"
+  },
+  {
+   "id": "req-9",
+   "label": "hidden-tests",
+   "command": "hidden tests, run by code",
+   "observed": "6 hidden test(s) PASS",
+   "candidate": "eea3914e4ac3119ec47e426f26ed79a7ddcdbd48"
+  }
+ ]
+}

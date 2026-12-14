@@ -1,0 +1,121 @@
+{
+ "source": {
+  "hidden": "~/.factory/eval/factory-hello-v4/w60/repo/.factory/runs/2026-12-12-hello-v4-w60/release/logs/hidden-tests-v1-i1-run.log (output.tests, ids/requirement/result only)",
+  "oldCredit": "~/.factory/eval/factory-hello-v4/w60/repo/.factory/runs/2026-12-12-hello-v4-w60/release/private-logs/final-verify-v1-i0-prepare.log (output.requirements)"
+ },
+ "candidate": "d2ce3a6fd5017f56438b6cc5e85e6dbb8b1ff046",
+ "hidden": {
+  "tests": [
+   {
+    "id": "test-1",
+    "requirement": "POST creates greetings (201, shape) and GET lists newest first, capped at 10, with the documented shape.",
+    "result": "PASS"
+   },
+   {
+    "id": "test-2",
+    "requirement": "POST validation: empty, blank, non-string names answer 400 name_required; over 40 trimmed chars answer 400 name_too_long; exactly 40 after trimming is accepted.",
+    "result": "PASS"
+   },
+   {
+    "id": "test-3",
+    "requirement": "Existing routes / and /hello still answer 200 and do not contain the new page's content.",
+    "result": "PASS"
+   },
+   {
+    "id": "test-4",
+    "requirement": "The page structure shows, and a valid submit (button or Enter) adds the greeting first as literal text, clears and focuses the field.",
+    "result": "PASS"
+   },
+   {
+    "id": "test-5",
+    "requirement": "Empty or too long names send nothing and show an accessible field error that stays until the text changes, keeping the text.",
+    "result": "PASS"
+   },
+   {
+    "id": "test-6",
+    "requirement": "When loading the list fails, only the error state shows (alert plus retry button) with the form still there, and retry loads the list again.",
+    "result": "PASS"
+   }
+  ],
+  "status": "passed"
+ },
+ "oldCredit": [
+  {
+   "id": "req-1",
+   "label": "hidden-tests",
+   "command": "hidden tests, run by code",
+   "observed": "6 hidden test(s) PASS",
+   "candidate": "d2ce3a6fd5017f56438b6cc5e85e6dbb8b1ff046"
+  },
+  {
+   "id": "req-2",
+   "label": "hidden-tests",
+   "command": "hidden tests, run by code",
+   "observed": "6 hidden test(s) PASS",
+   "candidate": "d2ce3a6fd5017f56438b6cc5e85e6dbb8b1ff046"
+  },
+  {
+   "id": "req-3",
+   "label": "hidden-tests",
+   "command": "hidden tests, run by code",
+   "observed": "6 hidden test(s) PASS",
+   "candidate": "d2ce3a6fd5017f56438b6cc5e85e6dbb8b1ff046"
+  },
+  {
+   "id": "req-4",
+   "label": "hidden-tests",
+   "command": "hidden tests, run by code",
+   "observed": "6 hidden test(s) PASS",
+   "candidate": "d2ce3a6fd5017f56438b6cc5e85e6dbb8b1ff046"
+  },
+  {
+   "id": "req-5",
+   "label": "hidden-tests",
+   "command": "hidden tests, run by code",
+   "observed": "6 hidden test(s) PASS",
+   "candidate": "d2ce3a6fd5017f56438b6cc5e85e6dbb8b1ff046"
+  },
+  {
+   "id": "req-6",
+   "label": "builder",
+   "command": "agent-browser click submit with empty field; eval input attrs",
+   "observed": "aria-invalid=true, aria-describedby points at name-error 'Enter a name.', no request sent",
+   "candidate": "d2ce3a6fd5017f56438b6cc5e85e6dbb8b1ff046"
+  },
+  {
+   "id": "req-7",
+   "label": "builder",
+   "command": "agent-browser fill '<b>x</b>'; press Enter; eval",
+   "observed": "new greeting first without reload (2 items), field cleared and focused, no field error",
+   "candidate": "d2ce3a6fd5017f56438b6cc5e85e6dbb8b1ff046"
+  },
+  {
+   "id": "req-8",
+   "label": "builder",
+   "command": "network route /api/greetings --abort; fill Bob; press Enter; eval",
+   "observed": "form-error role=alert shown, value 'Bob' kept, button enabled with no aria-busy, nothing resent",
+   "candidate": "d2ce3a6fd5017f56438b6cc5e85e6dbb8b1ff046"
+  },
+  {
+   "id": "req-9",
+   "label": "builder",
+   "command": "agent-browser eval after posting '<b>x</b>'",
+   "observed": "li text is literally 'Hello, <b>x</b>', no <b> element",
+   "candidate": "d2ce3a6fd5017f56438b6cc5e85e6dbb8b1ff046"
+  },
+  {
+   "id": "req-10",
+   "label": "builder",
+   "command": "agent-browser set viewport 360/768/1280; eval layout with a 40-char no-space name",
+   "observed": "no horizontal scroll at all three widths; form above list at 360, left of it at 768 and 1280; button height 44px",
+   "candidate": "d2ce3a6fd5017f56438b6cc5e85e6dbb8b1ff046"
+  },
+  {
+   "id": "req-11",
+   "label": "builder",
+   "command": "agent-browser a11y --json on /greetings; curl /, /hello?name=Ada, /api/health, /api/greeting?name=Ada",
+   "observed": "axe 4.12.1 0 violations; old routes 200 with unchanged bodies, /hello markup has no new page styles",
+   "candidate": "d2ce3a6fd5017f56438b6cc5e85e6dbb8b1ff046"
+  }
+ ]
+}
