@@ -487,6 +487,11 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                 inputs(doc).get("hidden"),
                 frozenset(str(b.get("req")) for b in (seen.boards if seen else [])),
                 change_acs(kit.cwd, inputs(doc).get("change")),
+                frozenset(
+                    r
+                    for r, f in (seen.fits if seen else {}).items()
+                    if not f.ok and seen and seen.kinds.get(r) == "ui-flow"
+                ),
             )
             carry["why"] = proof_why(seen, carry["recheck"])
         exp.update(carry)

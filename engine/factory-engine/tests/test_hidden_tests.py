@@ -172,3 +172,11 @@ def test_a_requirement_nobody_carried_is_an_unverified_row_for_the_receipts() ->
     exp = {**EXP, **verify.light_carry({}, EXP, LIVE)}
     rep = verify.carried_report(exp)
     assert [r["result"] for r in rep["requirements"]] == ["PASS", "UNVERIFIED"]
+
+
+def test_a_hidden_test_does_not_carry_a_ui_flow_requirement_with_a_proof_gap() -> None:
+    ok = {"tests": [{"id": "test-1", "covers": ["ac-1"], "result": "PASS"}]}
+    acs = {"req-2": ["ac-1"]}
+    assert verify.light_carry({}, EXP, LIVE, hidden=ok, acs=acs)["recheck"] == []
+    got = verify.light_carry({}, EXP, LIVE, hidden=ok, acs=acs, gaps=frozenset({"req-2"}))
+    assert got["recheck"] == ["req-2"]
