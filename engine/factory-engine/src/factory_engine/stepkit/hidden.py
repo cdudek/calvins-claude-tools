@@ -113,12 +113,16 @@ def run_one(file: Path, env: dict[str, str], candidate: Path | None = None) -> d
             "output": out[-OUTPUT_KEPT:]}  # fmt: skip
 
 
-def broken_at_base(files: list[Path], ins: dict[str, Any], cwd: Path) -> dict[str, str]:
+def broken_at_base(
+    files: list[Path], ins: dict[str, Any], cwd: Path, same: dict[str, str] | None = None
+) -> dict[str, str]:
     """Tests that crash against the base commit's app (the feature is absent: a correct test exits
-    1 with a `FACTORY-OBSERVED:` line, or 0 for behaviour that exists). A crash, no observation, a
-    timeout, or one identical observation on two or more tests is a broken test; its output is for
-    the writer's repair turn. An app that cannot start checks nothing (the same tests are checked
-    again at the first hidden-test run)."""
+    1 with a `FACTORY-OBSERVED:` line, or 0 for behaviour that exists). A crash, no observation or
+    a timeout is a broken test; its output is for the writer's repair turn. An app that cannot
+    start checks nothing (the same tests are checked again at the first hidden-test run). `same`,
+    when given, is filled with the tests that fail with one identical observation as two or more:
+    advisory only (a wrong shared entry point looks like that, and so does a new endpoint), never
+    a reason to drop a test."""
     running = app.begin(ins, cwd)
     try:
         if "appError" in running:
@@ -128,12 +132,13 @@ def broken_at_base(files: list[Path], ins: dict[str, Any], cwd: Path) -> dict[st
         rows = _drive(files, environment(running, ins, cwd), cwd)
     finally:
         app.end(ins, cwd)
-    # two or more tests failing with one identical observation share a wrong setup (an entry point
-    # that is not the page), not an absent feature: broken like a crash
-    seen = [r["observed"] for r in rows if r["result"] == "FAIL" and r["observed"] != TIMED_OUT]
-    same = {o for o in seen if seen.count(o) > 1}
+    if same is not None:
+        seen = [r["observed"] for r in rows if r["result"] == "FAIL" and r["observed"] != TIMED_OUT]
+        same.update({r["id"]: r["observed"] for r in rows
+                     if r["result"] == "FAIL" and seen.count(r["observed"]) > 1
+                     and r["observed"] != TIMED_OUT})  # fmt: skip
     return {r["id"]: (r.get("output") or r.get("why") or r["observed"])[-OUTPUT_KEPT:]
-            for r in rows if r.get("observed") == TIMED_OUT or r.get("observed") in same
+            for r in rows if r.get("observed") == TIMED_OUT
             or (r["result"] == "ERROR" and r["why"] != NO_CHECKOUT)}  # fmt: skip
 
 

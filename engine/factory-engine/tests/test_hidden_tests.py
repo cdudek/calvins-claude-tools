@@ -227,7 +227,7 @@ def test_a_test_that_crashes_on_the_base_commit_is_found_and_the_rest_are_not(
     assert list(found) == ["test-1"] and "JSONDecodeError" in found["test-1"]
 
 
-def test_tests_failing_with_one_identical_observation_at_base_are_broken(
+def test_tests_failing_with_one_identical_observation_at_base_are_reported_not_broken(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from factory_engine.stepkit import app
@@ -236,9 +236,12 @@ def test_tests_failing_with_one_identical_observation_at_base_are_broken(
     monkeypatch.setattr(app, "end", lambda ins, cwd: None)
     other = "print('FACTORY-OBSERVED: no form on the page')\nraise SystemExit(1)\n"
     files = store(tmp_path, FAILING, FAILING, other, PASSING)
-    found = hidden.broken_at_base(files, {"start": "x"}, tmp_path)
-    assert list(found) == ["test-1", "test-2"] and "FACTORY-OBSERVED" in found["test-1"]
-    assert hidden.broken_at_base(store(tmp_path, FAILING), {"start": "x"}, tmp_path) == {}
+    same: dict[str, str] = {}
+    assert hidden.broken_at_base(files, {"start": "x"}, tmp_path, same) == {}
+    assert list(same) == ["test-1", "test-2"] and "404" in same["test-1"]
+    alone: dict[str, str] = {}
+    hidden.broken_at_base(store(tmp_path, FAILING), {"start": "x"}, tmp_path, alone)
+    assert alone == {}
 
 
 def test_an_app_that_does_not_start_checks_nothing(

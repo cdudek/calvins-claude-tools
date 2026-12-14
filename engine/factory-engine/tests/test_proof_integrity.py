@@ -351,3 +351,22 @@ def test_a_test_that_crashes_on_the_base_gets_one_repair_turn_then_is_dropped(
     )
     assert len(agent.calls) == 2 and "JSONDecodeError" in (agent.calls[1].correction or "")
     assert res.outcome == "written" and res.output == {"written": 1}  # test-1 still broken: dropped
+
+
+def test_tests_failing_alike_on_the_base_get_one_repair_turn_and_are_never_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+    def alike(files: Any, ins: Any, cwd: Any, same: dict[str, str]) -> dict[str, str]:
+        same.update({"test-1": "HTTP 404", "test-2": "HTTP 404"})  # a new endpoint: absent
+        return {}
+
+    monkeypatch.setattr(native.hidden, "broken_at_base", alike)
+    agent = Writer(answer("x = 1\n"), answer("y = 2\n"))
+    res = native.holdout_write(
+        call("p", issue="- a\n", change={"slug": "x"}), env(agent, FakeTasks(), tmp_path)
+    )
+    said = agent.calls[1].correction or ""
+    assert len(agent.calls) == 2 and "same observation" in said and "HTTP 404" in said
+    assert res.outcome == "written" and res.output == {"written": 2}  # both kept, even if it recurs
