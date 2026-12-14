@@ -22,15 +22,15 @@ def test_a_design_proof_needs_a_style_snapshot_per_mapped_state(tmp_path: Path) 
     runs = [shot(tmp_path, "error"), ("agent-browser eval 1", "ok")]
     evi = tmp_path / "evidence"
     evi.mkdir()
-    why = proof.check(notes, ev, runs, tmp_path, styles=evi).fits["req-1"].why
+    why = proof.check(notes, ev, runs, tmp_path, styles=evi).flags.get("req-1", "")
     assert why == "no style snapshot for login-error"
     (evi / "login-error.style.json").write_text("{}")  # an empty file is not a snapshot
-    assert proof.check(notes, ev, runs, tmp_path, styles=evi).fits["req-1"].why == why
+    assert proof.check(notes, ev, runs, tmp_path, styles=evi).flags.get("req-1", "") == why
     other = {**SNAP, "name": "home-default"}  # another screen's snapshot under this name
     (evi / "login-error.style.json").write_text(json.dumps(other))
-    assert proof.check(notes, ev, runs, tmp_path, styles=evi).fits["req-1"].why == why
+    assert proof.check(notes, ev, runs, tmp_path, styles=evi).flags.get("req-1", "") == why
     (evi / "login-error.style.json").write_text(json.dumps({**SNAP, "name": "login-error"}))
-    assert "style" not in proof.check(notes, ev, runs, tmp_path, styles=evi).fits["req-1"].why
+    assert "style" not in proof.check(notes, ev, runs, tmp_path, styles=evi).flags.get("req-1", "")
 
 
 def repo(tmp_path: Path) -> Path:

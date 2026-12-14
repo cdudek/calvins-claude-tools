@@ -183,11 +183,11 @@ def test_w82_add_has_no_proof_from_the_error_state(tmp_path: Path) -> None:
            "sideEffect": {"command": READ2[0], "observed": "hello world"}}  # fmt: skip
     runs = [DOCTOR, rec(tmp_path), CLICK, READ, RELOAD, READ2, STOP]  # default state only
     writer = [{"name": "error", "kind": "action", "covers": ["ac-4"]}]
-    fits = proof.check(notes, [row], runs, tmp_path, cfg={}, writer=writer).fits
-    assert fits["req-14"].why == "no proof from state error"
-    assert proof.check(notes, [row], runs, tmp_path, cfg={}).fits["req-14"].ok  # no writer: fits
+    got = proof.check(notes, [row], runs, tmp_path, cfg={}, writer=writer)
+    assert got.fits["req-14"].ok and got.flagged()["req-14"] == "no proof from state error"
+    assert not proof.check(notes, [row], runs, tmp_path, cfg={}).flags  # no writer: fits
     other = [{"name": "error", "kind": "action", "covers": ["ac-5"]}]  # another requirement's
-    assert proof.check(notes, [row], runs, tmp_path, cfg={}, writer=other).fits["req-14"].ok
+    assert not proof.check(notes, [row], runs, tmp_path, cfg={}, writer=other).flags
 
 
 # ---- w90: the driver prints a string result with its JSON quotes and the builder copied it as
