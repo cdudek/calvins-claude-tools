@@ -317,7 +317,19 @@ def _row_fit(row: dict[str, Any], flag: tuple[str, str], setup: str, own: Runs, 
     drv = [(i, x) for i, (c, _) in enumerate(own) if (x := _drv(c, drive))]
     if not drv:
         return "no driver command in the transcript"
-    triggers = [i for i, x in drv if x[0] not in _READS]
+    lo, hi, cap = -1, len(own), str(row.get("capture") or "")
+    if cap and cfg.get("record") is not False:
+        # the row's `capture` is the file the PR publishes: the checked interval is its own
+        want = resolve(cwd, cap)
+        marks = [i for i, x in drv if x[0] == "record" and x[1][:1] == ["start"]
+                 and len(x[1]) > 1 and resolve(cwd, x[1][1]) == want]  # fmt: skip
+        if not marks:
+            return f"the capture `{cap}` is not a recording the submitting visit started"
+        lo = marks[-1]
+        hi = next((i for i, x in drv if x[0] == "record" and x[1][:1] == ["stop"] and i > lo), hi)
+        if not (ends := [e for e in ends if lo < e < hi]):
+            return f"the end-state read `{command}` did not run inside the recording `{cap}`"
+    triggers = [i for i, x in drv if x[0] not in _READS and lo < i < hi]
     t = next((max(x for x in triggers if x < e) for e in reversed(ends)
               if any(x < e for x in triggers)), None)  # fmt: skip
     if t is None:
@@ -329,7 +341,11 @@ def _row_fit(row: dict[str, Any], flag: tuple[str, str], setup: str, own: Runs, 
     e = max(e for e in ends if e > t)
     start, stop = t, None
     if cfg.get("record") is not False:
-        starts = [i for i, x in drv if x[0] == "record" and x[1][:1] == ["start"] and i < t]
+        starts = (
+            [lo]
+            if lo >= 0
+            else [i for i, x in drv if x[0] == "record" and x[1][:1] == ["start"] and i < t]
+        )
         if not starts:
             return "no `record start <file>` before the trigger"
         start = starts[-1]

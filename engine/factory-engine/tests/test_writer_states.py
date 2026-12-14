@@ -78,3 +78,21 @@ def test_the_recorder_start_is_not_a_start_state_read(tmp_path: Path) -> None:
     runs = [DOCTOR, r, ROUTE, CLICK, READ, RELOAD, READ2, STOP]
     rows = [row(), row(state="error", stateObserved=so)]
     assert "start-state read" in go(ERR, runs, rows, tmp_path).why
+
+
+def test_two_states_ending_in_the_same_read_are_each_checked_in_their_own_recording(
+    tmp_path: Path,
+) -> None:
+    a, b = rec(tmp_path, "a.webm"), rec(tmp_path, "b.webm")
+    one = [DOCTOR, a, CLICK, READ, RELOAD, READ2, STOP]
+    shown = (f"{AB} get text .banner", "Could not load")
+    so = {"command": shown[0], "observed": shown[1]}
+    runs = [*one, b, ROUTE, shown, CLICK, READ, RELOAD, READ2, STOP]
+    ca, cb = a[0].split()[-1], b[0].split()[-1]
+    ok = [row(capture=ca), row(state="error", stateObserved=so, capture=cb)]
+    assert go(ERR, runs, ok, tmp_path).ok
+    # the error row names the first recording: its start-state read ran outside it
+    wrong = [row(capture=ca), row(state="error", stateObserved=so, capture=ca)]
+    assert not go(ERR, runs, wrong, tmp_path).ok
+    lost = [row(capture=str(tmp_path / "other.webm"))]
+    assert "not a recording" in go(ERR, runs, lost, tmp_path).why

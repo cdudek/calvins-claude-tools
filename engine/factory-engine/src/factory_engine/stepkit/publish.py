@@ -233,10 +233,12 @@ VIDEO_EXT = (".webm", ".mp4")
 
 
 def video_items(kit: Kit, recs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The latest evidence row per requirement, state and flag that carries a capture file."""
+    """The latest PASS evidence row per requirement, state and flag that carries a capture file:
+    a failed row's recording is never the one the PR shows."""
     latest: dict[tuple[str, str, str], dict[str, Any]] = {}
     for r in recs:
-        if r.get("t") == "evidence" and str(r.get("capture") or "").lower().endswith(VIDEO_EXT):
+        if (r.get("t") == "evidence" and r.get("result") == "PASS"
+                and str(r.get("capture") or "").lower().endswith(VIDEO_EXT)):  # fmt: skip
             latest[(str(r.get("req")), str(r.get("state") or ""), str(r.get("flag") or ""))] = r
     out = []
     for r in latest.values():

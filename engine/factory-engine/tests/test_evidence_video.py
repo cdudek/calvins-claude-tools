@@ -35,7 +35,7 @@ def make_repo(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def row(path: str, **more: Any) -> dict[str, Any]:
-    return {"t": "evidence", "req": "req-1", "state": "saved", "flag": "on", "capture": path,
+    return {"t": "evidence", "req": "req-1", "state": "saved", "flag": "on", "capture": path, "result": "PASS",
             "observed": "toast: Saved", "sideEffect": {"command": "q", "observed": "1 row"},
             **more}  # fmt: skip
 
@@ -121,3 +121,10 @@ def test_dry_run_deletes_nothing(tmp_path: Path) -> None:
 def test_no_remote_means_no_lines(tmp_path: Path) -> None:
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     assert cli_evidence.prune(tmp_path) == []
+
+
+def test_a_failed_later_row_never_replaces_the_passing_recording(tmp_path: Path) -> None:
+    (tmp_path / "a.webm").write_bytes(b"v")
+    (tmp_path / "b.webm").write_bytes(b"v")
+    k = kit(FakeChange(recs=[row("a.webm"), row("b.webm", result="FAIL")]), None, tmp_path)
+    assert [v["src"].name for v in publish.video_items(k, k.change.records())] == ["a.webm"]
