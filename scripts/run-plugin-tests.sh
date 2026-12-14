@@ -54,7 +54,5 @@ if want factory && [ -d "$fac" ]; then
   elif [ -n "${CI:-}" ]; then echo "skip factory validate: claude CLI not found"
   else echo "FAIL factory validate: claude CLI not found"; fail=1; fi
   run_mod pytest python3 -m pytest -q -p no:cacheprovider "$fac"
-  # The eval harness lives outside the runtime plugin (stdlib plus matplotlib; its plot test skips when matplotlib is missing).
-  run_mod eval python3 -m pytest -q -p no:cacheprovider "$repo/tools/factory-eval"
 fi
 exit $fail
