@@ -170,7 +170,9 @@ def with_carried(rows: list[dict[str, Any]], exp: dict[str, Any]) -> list[dict[s
 
 def builder_evidence(doc: dict[str, Any], kit: Kit) -> list[dict[str, Any]]:
     """The latest `evidence` record per requirement for the milestones this verify covers: what
-    the builders showed live, for the verifier to re-run instead of rediscovering."""
+    the builders showed live, for the verifier to re-run instead of rediscovering. An earlier PASS
+    stays over a later INCONCLUSIVE (the proof check and `fresh` still judge it against its own
+    visit and the candidate's code); a later FAIL or PASS replaces it."""
     ins, m = inputs(doc), milestone_of(doc)
     scope = {x["id"] for x in ins.get("milestones") or [m]} if ins.get("scope") == "final" else {
         m.get("id")
@@ -178,6 +180,9 @@ def builder_evidence(doc: dict[str, Any], kit: Kit) -> list[dict[str, Any]]:
     latest: dict[str, dict[str, Any]] = {}
     for r in kit.change.records():
         if r.get("t") == "evidence" and r.get("M") in scope and r.get("req"):
+            old = latest.get(str(r["req"]))
+            if old and old.get("result") == "PASS" and r.get("result") == "INCONCLUSIVE":
+                continue  # a later visit that could not drive it does not erase an earlier PASS
             latest[str(r["req"])] = r
     keys = ("req", "command", "observed", "result", "sha", "M", "T", "log")
     return [{k: r.get(k) for k in keys} for r in latest.values()]
