@@ -109,3 +109,15 @@ def test_no_listener_fails(repo, capsys):
 
     rc, out = doctor(free_port(), repo, capsys)
     assert rc == 1 and out.startswith("DOCTOR FAIL:")
+
+
+def test_a_listener_the_sandbox_hides_still_passes_on_a_clean_commit(repo, capsys, monkeypatch):
+    proc, port = serve(repo)
+    monkeypatch.setattr(cli_doctor, "listener_cwd", lambda _port: None)  # w85: lsof sees nothing
+    try:
+        rc, out = doctor(port, repo, capsys)
+        assert rc == 0 and out.startswith("DOCTOR OK ")
+        (repo / "a.py").write_text("x = 3\n")
+        assert doctor(port, repo, capsys)[1].startswith("STALE BUILD:")
+    finally:
+        proc.kill()

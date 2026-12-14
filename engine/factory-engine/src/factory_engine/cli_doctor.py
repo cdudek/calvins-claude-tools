@@ -55,10 +55,11 @@ def check(port: int, cwd: Path, *, dirty: bool = True) -> str:
         return f"DOCTOR FAIL: {url} does not answer: {e}"
     if status >= 500:
         return f"DOCTOR FAIL: {url} answered {status}"
+    # The port answered, so a missing listener means it is hidden: the builder's OS sandbox hides
+    # every process from lsof (w85). Then only the commit and the clean tree are checked; the
+    # engine's own launch check runs outside the sandbox and still sees the checkout.
     where = listener_cwd(port)
-    if where is None:
-        return f"DOCTOR FAIL: no process found listening on port {port}"
-    if where != root and root not in where.parents:
+    if where is not None and where != root and root not in where.parents:
         return f"STALE BUILD: port {port} is served from {where}, not this checkout {root}"
     if dirty and (files := sorted(app.tracked_dirty(root))):
         return f"STALE BUILD: uncommitted changes in {', '.join(files[:5])}"
