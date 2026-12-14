@@ -403,3 +403,12 @@ def test_different_content_at_a_recorded_path_is_still_refused(w: World) -> None
     w.build("T1", {"src/a.ts": "a2\n", "AGENTS.md": "the builder's own rule\n"})
     out = w.t.finish("T1")
     assert out.kind == "refused" and "outside task T1: AGENTS.md" in out.text
+
+
+def test_hand_back_checks_skip_a_rewrite_the_corrective_commit_dropped(tmp_path: Path) -> None:
+    world = World(tmp_path, tests={"related": "echo ran {files} >> ../ran.log"})
+    world.t.target()
+    keep_app_dirt(world, "AGENTS.md", "next dev block\n")
+    world.build("T1", {"src/a.ts": "a2\n", "AGENTS.md": "next dev block\n"})
+    assert world.t.finish("T1").ok
+    assert (world.main / ".worktrees" / "ran.log").read_text() == "ran src/a.ts\n"
