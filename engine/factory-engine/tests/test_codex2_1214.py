@@ -151,3 +151,13 @@ def test_fresh_proof_resolves_an_unverified_row_but_never_an_observed_fail() -> 
         return [c["id"] for c in got["carried"]]
 
     assert carried("UNVERIFIED") == ["req-2"] and carried("FAIL") == []
+
+
+def test_an_observed_only_state_needs_no_transition_test() -> None:
+    from tests.test_proof_integrity import states_answer
+
+    done = {"name": "completed", "observedOnly": True}
+    got = {**states_answer("error"), "states": ["error", done]}
+    assert native._writer_error(got) is None  # a terminal state has no action out of it
+    plain = {**states_answer("error"), "states": ["error", {"name": "completed"}]}
+    assert native._writer_error(plain) == "state completed: no test takes an action from this state"

@@ -1003,7 +1003,22 @@ WRITER_SCHEMA: dict[str, Any] = {
                 "properties": {"text": {"type": "string"}},
             },
         },
-        "states": {"type": "array", "items": {"type": "string"}},
+        "states": {  # a name, or {name, observedOnly} for a state the issue only has observed
+            "type": "array",
+            "items": {
+                "anyOf": [
+                    {"type": "string"},
+                    {
+                        "type": "object",
+                        "required": ["name"],
+                        "properties": {
+                            "name": {"type": "string"},
+                            "observedOnly": {"type": "boolean"},
+                        },
+                    },
+                ]
+            },
+        },
         "tests": {
             "type": "array",
             "items": {
@@ -1050,10 +1065,12 @@ def _writer_error(output: dict[str, Any] | None, valid: set[str] | None = None) 
         t["transition"]["from"] for t in kept if t.get("transition", {}).get("action", "").strip()
     }
     for state in output.get("states", []):  # none listed: nothing is required
+        name, observed = (state, False) if isinstance(state, str) else (
+            state["name"], state.get("observedOnly") is True)  # fmt: skip
         if (
-            state not in taken
+            name not in taken and not observed
         ):  # each transition names its own action: states differ in what is legal
-            return f"state {state}: no test takes an action from this state"
+            return f"state {name}: no test takes an action from this state"
     return None
 
 

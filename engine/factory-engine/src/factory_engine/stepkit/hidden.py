@@ -21,6 +21,8 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -33,6 +35,7 @@ TIMEOUT = 120  # seconds per test
 OBSERVED = re.compile(r"^FACTORY-OBSERVED:[ \t]*(.+)$", re.M)
 REQUIREMENT = re.compile(r"^# requirement:[ \t]*(.+)$", re.M)
 COVERS = re.compile(r"^# covers:[ \t]*(.+)$", re.M)
+SURFACE = re.compile(r"^# surface:[ \t]*(\w+)$", re.M)
 QUOTED = re.compile(r"""(["'`]).*?\1""")
 STALL_LIMIT = 2  # consecutive fix rounds without a newly passing test: stop the line
 OUTPUT_KEPT = 2000  # characters of a failing test's output, kept private
@@ -46,8 +49,26 @@ def sanitize(text: str) -> str:
     return " ".join(QUOTED.sub("<value>", text).split())[:160]
 
 
-def run_one(file: Path, env: dict[str, str]) -> dict[str, Any]:
-    """One test: `PASS`, `FAIL` (with its public observation) or `ERROR` (a writer error)."""
+@contextmanager
+def checkout(cwd: Path) -> Iterator[Path | None]:
+    """An isolated checkout of the candidate (the HEAD of `cwd`) for the CLI-surface tests: a
+    temporary detached git worktree, removed after the run. None when git cannot make one."""
+    with tempfile.TemporaryDirectory(prefix="factory-candidate-") as tmp:
+        wt = Path(tmp) / "candidate"
+        git = ["git", "-C", str(cwd)]
+        made = subprocess.run([*git, "worktree", "add", "--detach", str(wt), "HEAD"],
+                              capture_output=True)  # fmt: skip
+        try:
+            yield wt if made.returncode == 0 else None
+        finally:
+            subprocess.run([*git, "worktree", "remove", "--force", str(wt)], capture_output=True)
+            subprocess.run([*git, "worktree", "prune"], capture_output=True)
+
+
+def run_one(file: Path, env: dict[str, str], candidate: Path | None = None) -> dict[str, Any]:
+    """One test: `PASS`, `FAIL` (with its public observation) or `ERROR` (a writer error). A CLI
+    test runs in `candidate`, the isolated checkout; every test gets its own scratch folder
+    (`FACTORY_SCRATCH`, also `TMPDIR`), which is its cwd unless it is a CLI test."""
     text = file.read_text()
     said = REQUIREMENT.search(text)
     covers = COVERS.search(text)
@@ -58,11 +79,15 @@ def run_one(file: Path, env: dict[str, str]) -> dict[str, Any]:
         compile(text, file.name, "exec")
     except SyntaxError as e:
         return {**row, "result": "ERROR", "why": f"does not compile: {e.msg}"}
+    cli = (m := SURFACE.search(text)) is not None and m.group(1) == "cli"
+    if cli and candidate is None:
+        return {**row, "result": "ERROR", "why": "no isolated checkout of the candidate"}
     start = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="factory-hidden-") as cwd:
+    with tempfile.TemporaryDirectory(prefix="factory-hidden-") as scratch:
         try:
             p = subprocess.run(
-                [sys.executable, str(file)], cwd=cwd, env={**os.environ, **env},
+                [sys.executable, str(file)], cwd=candidate if cli else scratch,
+                env={**os.environ, **env, "FACTORY_SCRATCH": scratch, "TMPDIR": scratch},
                 capture_output=True, text=True, timeout=TIMEOUT, stdin=subprocess.DEVNULL,
             )  # fmt: skip
         except subprocess.TimeoutExpired as e:
@@ -136,7 +161,9 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             ]
         else:
             env = environment(running, ins, kit.cwd)
-            rows = [run_one(f, env) for f in todo]
+            cli = any((m := SURFACE.search(f.read_text())) and m.group(1) == "cli" for f in todo)
+            with checkout(kit.cwd) if cli else nullcontext(None) as candidate:
+                rows = [run_one(f, env, candidate) for f in todo]
     finally:
         app.end(ins, kit.cwd)
     for r in rows:  # private: the failing output stays here, beside the store
