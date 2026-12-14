@@ -160,4 +160,4 @@ def test_an_observed_only_state_needs_no_transition_test() -> None:
     got = {**states_answer("error"), "states": ["error", done]}
     assert native._writer_error(got) is None  # a terminal state has no action out of it
     plain = {**states_answer("error"), "states": ["error", {"name": "completed"}]}
-    assert native._writer_error(plain) == "state completed: no test takes an action from this state"
+    assert "state completed: no test takes the main action" in str(native._writer_error(plain))

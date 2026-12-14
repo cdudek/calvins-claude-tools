@@ -253,25 +253,53 @@ def test_a_check_never_proves_a_plans_requirement_that_only_shares_a_number(
     assert checks.run_checks(k, head).proved == ["req-2"]
 
 
-# ---- req-8: every state the issue lists needs a test that takes the main action from it ----
+# ---- req-8: every listed state needs a test of the main action from it ----
+
+WHY = "the issue lets nothing be submitted while it runs"
 
 
-def states_answer(*froms: str, states: tuple[str, ...] = ("error", "empty")) -> dict[str, Any]:
+def states_answer(*froms: str, states: tuple[Any, ...] = ("error", "empty")) -> dict[str, Any]:
     tests = [{**TEST, "transition": {"from": f, "action": "submit", "to": "list"}} for f in froms]
-    return {**answer("assert x == 1\n"), "tests": tests or [TEST], "states": list(states)}
+    return {
+        **answer("assert x == 1\n"),
+        "mainAction": "submit",
+        "tests": tests or [TEST],
+        "states": list(states),
+    }
 
 
-def test_a_listed_state_without_a_transition_test_is_refused() -> None:
+def test_a_listed_state_without_a_main_action_test_is_refused() -> None:
     no_empty = states_answer("error")
-    assert native._writer_error(no_empty) == "state empty: no test takes an action from this state"
+    assert "state empty: no test takes the main action" in str(native._writer_error(no_empty))
     assert native._writer_error(states_answer("error", "empty")) is None
 
 
-def test_each_state_may_have_its_own_action_and_a_cli_test_is_a_surface() -> None:
-    answer = states_answer("error", "empty")
-    answer["tests"][0]["transition"]["action"] = "retry"  # error allows retry, empty allows submit
-    answer["tests"][0]["surface"] = "cli"
-    assert native._writer_error(answer) is None
+def test_a_state_tested_only_with_another_action_is_refused() -> None:
+    got = states_answer("error", "empty")
+    got["tests"][0]["transition"]["action"] = "retry"  # retry is an extra, never the main action
+    assert "state error: no test takes the main action" in str(native._writer_error(got))
+    got["tests"].append({**TEST, "transition": {"from": "error", "action": "submit", "to": "list"}})
+    assert native._writer_error(got) is None  # the extra retry test may stay beside it
+
+
+def test_a_main_action_must_be_named_when_a_state_needs_it() -> None:
+    got = states_answer("error", "empty")
+    del got["mainAction"]
+    assert "mainAction" in str(native._writer_error(got))
+
+
+def test_a_state_marked_main_action_unavailable_needs_no_main_action_test() -> None:
+    running = {"name": "running", "mainActionUnavailable": WHY}
+    got = states_answer("empty", states=("empty", running))
+    assert native._writer_error(got) is None
+    blank = {"name": "running", "mainActionUnavailable": " "}  # a reason is the point of it
+    assert native._writer_error({**got, "states": ["empty", blank]}) is not None
+
+
+def test_a_cli_test_is_a_surface() -> None:
+    got = states_answer("error", "empty")
+    got["tests"][0]["surface"] = "cli"
+    assert native._writer_error(got) is None
 
 
 def test_an_issue_without_states_requires_nothing() -> None:
@@ -287,6 +315,6 @@ def test_a_missing_state_is_corrected_once_through_the_writer_correction(
     res = native.holdout_write(
         call("p", issue="- a\n", change={"slug": "x"}), env(agent, FakeTasks(), tmp_path)
     )
-    assert res.outcome == "written" and "state empty: no test takes an action" in (
+    assert res.outcome == "written" and "state empty: no test takes the main action" in (
         agent.calls[1].correction or ""
     )

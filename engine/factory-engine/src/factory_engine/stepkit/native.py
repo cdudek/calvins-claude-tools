@@ -1088,7 +1088,8 @@ WRITER_SCHEMA: dict[str, Any] = {
                 "properties": {"text": {"type": "string"}},
             },
         },
-        "states": {  # a name, or {name, observedOnly} for a state the issue only has observed
+        "mainAction": {"type": "string"},  # the action the feature exists for
+        "states": {  # a name, or {name, observedOnly | mainActionUnavailable: <why>}
             "type": "array",
             "items": {
                 "anyOf": [
@@ -1099,6 +1100,7 @@ WRITER_SCHEMA: dict[str, Any] = {
                         "properties": {
                             "name": {"type": "string"},
                             "observedOnly": {"type": "boolean"},
+                            "mainActionUnavailable": {"type": "string"},
                         },
                     },
                 ]
@@ -1146,16 +1148,24 @@ def _writer_error(output: dict[str, Any] | None, valid: set[str] | None = None) 
             return f"test-{n}: covers {', '.join(bad)}, which the issue's acceptance ids lack"
         if found := light.disabled_checks(t["code"]):
             return f"test-{n}: {found[0][1]} at line {found[0][0]}: write a check that can fail"
+    main = str(output.get("mainAction") or "").strip().lower()
     taken = {
-        t["transition"]["from"] for t in kept if t.get("transition", {}).get("action", "").strip()
+        t["transition"]["from"]
+        for t in kept
+        if main and t.get("transition", {}).get("action", "").strip().lower() == main
     }
     for state in output.get("states", []):  # none listed: nothing is required
-        name, observed = (state, False) if isinstance(state, str) else (
-            state["name"], state.get("observedOnly") is True)  # fmt: skip
-        if (
-            name not in taken and not observed
-        ):  # each transition names its own action: states differ in what is legal
-            return f"state {name}: no test takes an action from this state"
+        if isinstance(state, str):
+            state = {"name": state}
+        if state.get("observedOnly") is True or state.get("mainActionUnavailable", "").strip():
+            continue  # no action out of it, or the issue says why the main action is not possible
+        if not main:
+            return "mainAction: name the action the feature exists for (the issue's main action)"
+        if state["name"] not in taken:
+            return (
+                f"state {state['name']}: no test takes the main action ({main}) from this state; "
+                "add one, or mark the state mainActionUnavailable with the issue's reason"
+            )
     return None
 
 
