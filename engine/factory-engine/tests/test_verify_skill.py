@@ -33,7 +33,7 @@ description: drive the demo app like a user
 ## Launch
 `npm start`, ready when `listening` prints. Teardown: `kill $PID`.
 ## Doctor
-`./doctor.sh` prints STALE BUILD when the build is old.
+`./doctor.sh` prints DOCTOR OK abc1234, or STALE BUILD when the build is old.
 ## Drive
 agent-browser with roles.
 ## Evidence

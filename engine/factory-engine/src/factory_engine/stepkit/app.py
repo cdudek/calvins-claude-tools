@@ -181,6 +181,11 @@ def begin(ins: dict[str, Any], cwd: Path, env: Mapping[str, str] | None = None) 
     got = launch(cwd, start, health, HEALTH_TIMEOUT, file.with_name("app.log"), env)
     if isinstance(got, str):
         return {"appError": got}
+    from factory_engine.cli_doctor import check  # a late import: cli_doctor imports this module
+
+    if bad := check(got.port, cwd, dirty=False):  # mid-build the tree is dirty by design
+        stop(got.pid)
+        return {"appError": bad}
     file.write_text(json.dumps({"pid": got.pid, "port": got.port, "url": got.url}))
     return {"app": {"url": got.url, "port": got.port, "log": str(got.log)}}
 
