@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from factory_engine import cli_evidence
 from factory_engine.config import load_roles
 from factory_engine.context import RunContext
 from factory_engine.events import EventLog
@@ -136,6 +137,7 @@ def cmd_sweep(
     repo: Path, issue: bool = False, agent: AgentPort | None = None, now: float | None = None
 ) -> int:
     date = datetime.fromtimestamp(time.time() if now is None else now, UTC).strftime("%Y-%m-%d")
+    print(*cli_evidence.prune(repo), sep="\n")  # the daily upkeep drops reviewed evidence too
     rec = run_sweep(repo, agent)
     if rec.status != "done":
         print(f"sweep {rec.status}: {rec.reason}")
