@@ -33,7 +33,7 @@ from factory_engine.ports import AgentPort, Result, StepCall
 from factory_engine.profiles import ARCHITECTURE_EDITS, is_architecture_path
 from factory_engine.record import RunRecord, undetailed_ids, undetailed_reason
 from factory_engine.scrub import scrubbed
-from factory_engine.stepkit import app, proof, standards
+from factory_engine.stepkit import app, hidden, proof, standards
 from factory_engine.stepkit.adr import write_index
 from factory_engine.stepkit.app import free_port
 from factory_engine.stepkit.checks import configured, spec_ids
@@ -1307,19 +1307,66 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
             )
             if err is None:
                 break
+        if err is None and out is not None:
+            out, tests = _write_store(env, slug, str(inputs["issue"] or ""), out)
+            if crashes := _base_crashes(env, slug, start, health):
+                # a test that crashes on the base commit is broken: one repair turn with the crash
+                # output (the writer's own test), then what still crashes is dropped
+                said = "\n".join(
+                    f"- the test for \"{tests[int(k.split('-')[1]) - 1]['requirement']}\" crashed "
+                    f"when run on the unchanged app:\n{v}" for k, v in crashes.items()
+                )  # fmt: skip
+                fix = env.agent.run(
+                    replace(
+                        _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer",
+                                    Path(bare)),
+                        schema=WRITER_SCHEMA,
+                        correction="Repair the crashing tests (a crash is a broken test, never a "
+                        "product failure) and answer again in full:\n" + said,
+                    )
+                )  # fmt: skip
+                valid = {a["id"] for a in ac}
+                if (
+                    not fix.unavailable
+                    and fix.output is not None
+                    and _writer_error(fix.output, valid, str(inputs["issue"] or "")) is None
+                ):
+                    out, tests = _write_store(env, slug, str(inputs["issue"] or ""), fix.output)
+                    crashes = _base_crashes(env, slug, start, health)
+                if crashes:
+                    keep = [t for n, t in enumerate(tests, 1) if f"test-{n}" not in crashes]
+                    out, tests = _write_store(
+                        env, slug, str(inputs["issue"] or ""), {**out, "tests": keep}
+                    )
     if err is not None or out is None:
         why = f"hidden checks: writer failed ({(err or 'no output').splitlines()[0][:200]})"
         return Result(output={"written": 0, "failure": why}, outcome="refused", log=why)
-    out = with_issue_states(out, str(inputs["issue"] or ""))
+    n = sum(1 for x in out["scenarios"] if str(x.get("text") or "").strip())
+    return Result(output={"written": len(tests)}, outcome="written",
+                  log=f"{n} scenario(s), {len(tests)} runnable test(s) written")  # fmt: skip
+
+
+def _write_store(
+    env: NativeEnv, slug: str, issue: str, out: dict[str, Any]
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The writer's answer into the private store (scenarios, runnable tests, state names)."""
+    out = with_issue_states(out, issue)
     texts = [str(x.get("text") or "").strip() for x in out["scenarios"]]
     tests = [t for t in out["tests"] if t["code"].strip() and t["requirement"].strip()]
     light.write_hidden(holdouts.store_dir(env.ctx.repo, slug), [t for t in texts if t], tests)
     holdouts.states_file(env.ctx.repo, slug).write_text(
-        json.dumps(writer_state_names(out, tests, str(inputs["issue"] or "")))
+        json.dumps(writer_state_names(out, tests, issue))
     )
-    n = sum(1 for t in texts if t)
-    return Result(output={"written": len(tests)}, outcome="written",
-                  log=f"{n} scenario(s), {len(tests)} runnable test(s) written")  # fmt: skip
+    return out, tests
+
+
+def _base_crashes(env: NativeEnv, slug: str, start: str, health: str) -> dict[str, str]:
+    """Each stored test that crashes against the base commit's app, with its output. shortcut: the
+    base is the repo checkout the plan runs in; an app that cannot start there checks nothing here
+    and the same check runs again at the first hidden-test run."""
+    files = holdouts.tests(holdouts.store_dir(env.ctx.repo, slug))
+    ins = {"start": start, "health": health, "change": {"slug": slug}, "milestone": {"id": "base"}}
+    return hidden.broken_at_base(files, ins, env.ctx.repo)
 
 
 def run_flow(call: StepCall, env: NativeEnv) -> Result:

@@ -17,7 +17,7 @@ inputs:
   unverified: { required: false }  # the final check stayed unverified after its re-check: a Before merge line, never auto-merged
   unproven: { required: false }  # the light path: requirements the proof rounds could not prove, each a Before merge line, never auto-merged
   triageItems: { required: false }  # what triage left open: Before merge lines; a reproduced blocking finding is never auto-merged
-  hiddenNote: { required: false }  # a hidden test could not run (writer error): a Before merge line, never auto-merged
+  hiddenFlagged: { required: false }  # hidden tests that could not run: "Flagged for sampling" lines and the sample label, no veto
   hiddenRun: { required: false }  # the code-run final check (hidden-tests output): the Proof line's tests and seconds
   finalTurns: { required: false }  # turns the agent final check used (none: the code ran the hidden tests)
   openItems: { required: false }  # what the milestones left open: listed in the PR body

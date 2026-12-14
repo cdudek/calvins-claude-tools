@@ -70,7 +70,7 @@ steps:
             previous: steps.hidden-tests.output }   # none on the first visit; after a fix only the failed tests run again
     # failed: a fix turn, then suites and the failed tests again, until they pass; unfixed: two fix
     # rounds in a row with no newly passing test, stop the line and park;
-    # writer-error: a test could not run, never a product failure: the PR says so and is not auto-merged
+    # writer-error: a test could not run, never a product failure: dropped from the gate, flagged in the PR
     next: { passed: reviews, none: reviews, writer-error: reviews, failed: fix-hidden, unfixed: park, invalid: park }
   - id: fix-hidden
     uses: builder-fix          # the builder session gets the failed requirement and a public observation, never the test
@@ -267,7 +267,7 @@ steps:
       protected: plan.protected
       cadence: plan.cadence   # named in the PR body
       holdoutNote: plan.holdoutNote   # the hidden-check writer failed: no auto-merge, named in the PR
-      hiddenNote: steps.hidden-tests.output.note   # a hidden test could not run (writer error): a Before merge line, no auto-merge
+      hiddenFlagged: steps.hidden-tests.output.flagged   # a hidden test could not run (writer error): flagged for sampling, no veto
       hiddenRun: steps.hidden-tests.output   # the code-run final check: tests and seconds, a Proof line
       openItems: plan.openItems   # what the milestones left open, listed for the owner
       triageItems: steps.triage.output.items   # the open items triage left, a blocking finding among them vetoes auto-merge

@@ -530,7 +530,6 @@ def release_body(
                 for x in ins.get("uiBaseline") or []
             ),
             *(i["reason"] for i in ins.get("triageItems") or [] if i.get("reason")),
-            *([ins["hiddenNote"]] if ins.get("hiddenNote") else []),
         ],
         advice_lines(ins.get("securityOut"), ins.get("standardsOut")),
         what=what,
@@ -540,7 +539,7 @@ def release_body(
         sample=sample,
         head=head,
         gallery=gallery,
-        flagged=flagged_lines(kit.change.records()),
+        flagged=[*flagged_lines(kit.change.records()), *(ins.get("hiddenFlagged") or [])],
         proof=proof_lines(
             kit.change.records(),
             list(ins.get("requirements") or []),
@@ -675,7 +674,9 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if rc != 0:
         return result(output={"status": "refused", "why": "push failed"}, log=out[-600:])
     number = open_pr(kit, branch, base) or ""
-    sample = sampled(leg["slug"], ins.get("release")) or bool(flagged_lines(kit.change.records()))
+    sample = sampled(leg["slug"], ins.get("release")) or bool(
+        flagged_lines(kit.change.records()) or ins.get("hiddenFlagged")
+    )
     ci = ci_paths.current(kit.shell, kit.cwd, ins.get("ci"))
     body = release_body(kit, ins, leg["slug"], code, sample, src_head, ci)
     if number:  # a reused PR shows this candidate's proof, never the one before a fix
@@ -942,15 +943,14 @@ def loosenings(diff: str) -> list[str]:
 
 
 def vetoed(ins: dict[str, Any]) -> bool:
-    """Facts that make the owner merge this candidate: no hidden checks ran, a hidden test could
-    not run, the final check stayed inconclusive, a requirement stayed unproven after
+    """Facts that make the owner merge this candidate: no hidden checks ran, the final check
+    stayed inconclusive, a requirement stayed unproven after
     its proof rounds, triage left a blocking finding open, or the diff loosens a gate."""
     return bool(
         ins.get("loosened")
         or ins.get("uiUnasked")
         or ins.get("uiBaseline")
         or ins.get("holdoutNote")
-        or ins.get("hiddenNote")
         or ins.get("unverified")
         or ins.get("unproven")
         or any(i.get("finding") for i in ins.get("triageItems") or [])

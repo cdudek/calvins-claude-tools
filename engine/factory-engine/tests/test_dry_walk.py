@@ -71,15 +71,23 @@ PASSING = (
     "urllib.request.urlopen(os.environ['FACTORY_APP_URL'] + '/').read()\n"
 )
 NEEDS_LIMIT = (  # fails until the builder's fix turn writes the limit into src/limit.js
-    "import os, urllib.request\n"
-    "body = urllib.request.urlopen(os.environ['FACTORY_APP_URL'] + '/src/limit.js').read()\n"
+    "import os, urllib.error, urllib.request\n"
+    "try:\n"
+    "    body = urllib.request.urlopen(os.environ['FACTORY_APP_URL'] + '/src/limit.js').read()\n"
+    "except urllib.error.HTTPError as e:\n"  # absent on the base commit: a failing check, no crash
+    "    print('FACTORY-OBSERVED: GET /src/limit.js answered', e.code)\n"
+    "    raise SystemExit(1)\n"
     "if b'429' not in body:\n"
     "    print('FACTORY-OBSERVED: GET /src/limit.js answered 200 and the body lacks the limit')\n"
     "    raise SystemExit(1)\n"
 )
 NEEDS_EXTRA = (  # fails until the fix turn edits src/extra.js: a file the builder made, not listed
-    "import os, urllib.request\n"
-    "body = urllib.request.urlopen(os.environ['FACTORY_APP_URL'] + '/src/extra.js').read()\n"
+    "import os, urllib.error, urllib.request\n"
+    "try:\n"
+    "    body = urllib.request.urlopen(os.environ['FACTORY_APP_URL'] + '/src/extra.js').read()\n"
+    "except urllib.error.HTTPError as e:\n"  # absent on the base commit: a failing check, no crash
+    "    print('FACTORY-OBSERVED: GET /src/extra.js answered', e.code)\n"
+    "    raise SystemExit(1)\n"
     "if b'429' not in body:\n"
     "    print('FACTORY-OBSERVED: GET /src/extra.js answered 200 and the body lacks the limit')\n"
     "    raise SystemExit(1)\n"
@@ -343,15 +351,15 @@ def test_a_fix_turn_may_edit_a_file_the_session_built_and_no_agent_checks_the_re
     assert "pr merge" in w.gh("gh.log")
 
 
-def test_a_hidden_test_that_cannot_run_is_a_writer_error_released_without_auto_merge(
+def test_a_test_broken_on_the_base_gets_one_repair_turn_and_is_dropped_before_the_build(
     walks: dict[str, Walk],
 ) -> None:
     w = walks["writer-error"]
     assert (w.rec.status, w.code) == ("done", 0), (w.rec.reason, w.agent.calls)
+    assert w.agent.calls.count("holdout-writer") == 2  # the answer, then one repair turn
     body = w.gh("gh.body")
-    assert "## Before merge" in body and "could not run (writer error" in body
-    assert "hidden test test-1:** PASS" in body and "FAIL" not in body.split("## Proof")[1]
-    assert "pr merge" not in w.gh("gh.log")
+    assert "## Before merge" not in body and "hidden test test-1:** PASS" in body
+    assert "test-2" not in body and "pr merge" in w.gh("gh.log")  # dropped, not parked
 
 
 def test_a_writer_that_fails_twice_still_releases_with_the_note_and_no_auto_merge(

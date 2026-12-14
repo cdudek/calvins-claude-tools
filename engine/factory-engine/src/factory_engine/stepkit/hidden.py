@@ -4,8 +4,9 @@ The hidden-test writer stored runnable acceptance tests in the private store. He
 app on the release candidate (`app.begin`, the same launch and doctor as every checker), runs every
 test with a timeout and records one row per test. A test passes when it exits 0. A failing test
 prints `FACTORY-OBSERVED: <what it saw>` and exits 1; anything else that goes wrong (a syntax
-error, an uncaught exception, no observation) is a writer error: it never blocks, it gets a
-Before merge line and the PR is not auto-merged. A real failure is told to the builder by the
+error, an uncaught exception, no observation) is a writer error: it is dropped from the gate, never
+blocks and never goes to the builder; the PR lists it as "Flagged for sampling" with the sample
+label. A real failure is told to the builder by the
 requirement the test declares and that sanitized observation, never the test, and only the failed
 tests run again after each fix. The loop is Lauren Tan's: the builder keeps fixing until the tests
 pass and stops the line after STALL_LIMIT consecutive rounds with no newly passing test (`unfixed`,
@@ -32,6 +33,8 @@ from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
 from factory_engine.stepkit.simple import status_eval
 
 TIMEOUT = 120  # seconds per test
+NO_CHECKOUT = "no isolated checkout of the candidate"
+TIMED_OUT = f"no answer within {TIMEOUT} s"
 OBSERVED = re.compile(r"^FACTORY-OBSERVED:[ \t]*(.+)$", re.M)
 REQUIREMENT = re.compile(r"^# requirement:[ \t]*(.+)$", re.M)
 COVERS = re.compile(r"^# covers:[ \t]*(.+)$", re.M)
@@ -81,7 +84,7 @@ def run_one(file: Path, env: dict[str, str], candidate: Path | None = None) -> d
         return {**row, "result": "ERROR", "why": f"does not compile: {e.msg}"}
     cli = (m := SURFACE.search(text)) is not None and m.group(1) == "cli"
     if cli and candidate is None:
-        return {**row, "result": "ERROR", "why": "no isolated checkout of the candidate"}
+        return {**row, "result": "ERROR", "why": NO_CHECKOUT}
     start = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="factory-hidden-") as scratch:
         try:
@@ -92,7 +95,7 @@ def run_one(file: Path, env: dict[str, str], candidate: Path | None = None) -> d
             )  # fmt: skip
         except subprocess.TimeoutExpired as e:
             tail = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else ""
-            return {**row, "result": "FAIL", "observed": f"no answer within {TIMEOUT} s",
+            return {**row, "result": "FAIL", "observed": TIMED_OUT,
                     "output": tail[-OUTPUT_KEPT:], "seconds": TIMEOUT}  # fmt: skip
     out = p.stdout + p.stderr
     row["seconds"] = round(time.monotonic() - start, 1)
@@ -105,8 +108,34 @@ def run_one(file: Path, env: dict[str, str], candidate: Path | None = None) -> d
             "observed": sanitize(seen[-1]),
             "output": out[-OUTPUT_KEPT:],
         }
-    return {**row, "result": "ERROR", "why": f"exit {p.returncode} with no observation",
+    last = next((ln.strip() for ln in reversed(out.splitlines()) if ln.strip()), "no output")
+    return {**row, "result": "ERROR", "why": f"exit {p.returncode}, no observation: {last}",
             "output": out[-OUTPUT_KEPT:]}  # fmt: skip
+
+
+def broken_at_base(files: list[Path], ins: dict[str, Any], cwd: Path) -> dict[str, str]:
+    """Tests that crash against the base commit's app (the feature is absent: a correct test exits
+    1 with a `FACTORY-OBSERVED:` line, or 0 for behaviour that exists). A crash, no observation or
+    a timeout is a broken test; its output is for the writer's repair turn. An app that cannot
+    start checks nothing (the same tests are checked again at the first hidden-test run)."""
+    running = app.begin(ins, cwd)
+    try:
+        if "appError" in running:
+            return {}
+        if not running:  # a repo with no app: only a CLI test has anything to run against
+            files = [f for f in files if "# surface: cli" in f.read_text()]
+        rows = _drive(files, environment(running, ins, cwd), cwd)
+    finally:
+        app.end(ins, cwd)
+    return {r["id"]: (r.get("output") or r.get("why") or r["observed"])[-OUTPUT_KEPT:]
+            for r in rows if r.get("observed") == TIMED_OUT
+            or (r["result"] == "ERROR" and r["why"] != NO_CHECKOUT)}  # fmt: skip
+
+
+def _drive(todo: list[Path], env: dict[str, str], cwd: Path) -> list[dict[str, Any]]:
+    cli = any((m := SURFACE.search(f.read_text())) and m.group(1) == "cli" for f in todo)
+    with checkout(cwd) if cli else nullcontext(None) as candidate:
+        return [run_one(f, env, candidate) for f in todo]
 
 
 def environment(running: dict[str, Any], ins: dict[str, Any], cwd: Path) -> dict[str, str]:
@@ -118,6 +147,11 @@ def environment(running: dict[str, Any], ins: dict[str, Any], cwd: Path) -> dict
         env |= {"FACTORY_APP_URL": f"{parts.scheme}://{parts.netloc}",
                 "FACTORY_APP_PORT": str(got["port"]), "FACTORY_APP_HEALTH": got["url"]}  # fmt: skip
     return env
+
+
+def one_line(error: dict[str, Any]) -> str:
+    """A PR line for a hidden test that could not run: the id and one line of why."""
+    return f"hidden test {error['id']} could not run: {' '.join(str(error['why']).split())[:160]}"
 
 
 def feedback(failed: list[dict[str, Any]]) -> str:
@@ -138,8 +172,9 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                       log="no runnable hidden test in the store")  # fmt: skip
     prev: dict[str, Any] = ins["previous"] if isinstance(ins.get("previous"), dict) else {}
     failed_before = {str(f.get("id")) for f in prev.get("failed") or []}
-    # after a fix: the failed tests and the errored ones (an error is neither a pass nor a fail)
-    again = failed_before | {str(e.get("id")) for e in prev.get("errors") or []}
+    # after a fix: only the failed tests run again; an errored test is dropped from the gate for
+    # this run (flagged in the PR, never sent to the builder)
+    again = failed_before
     if again - {f.stem for f in files}:  # the app itself failed to start: everything runs again
         again = set()
     todo = [f for f in files if f.stem in again] if again else files
@@ -170,9 +205,7 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             ]
         else:
             env = environment(running, ins, kit.cwd)
-            cli = any((m := SURFACE.search(f.read_text())) and m.group(1) == "cli" for f in todo)
-            with checkout(kit.cwd) if cli else nullcontext(None) as candidate:
-                rows = [run_one(f, env, candidate) for f in todo]
+            rows = _drive(todo, env, kit.cwd)
     finally:
         app.end(ins, kit.cwd)
     for r in rows:  # private: the failing output stays here, beside the store
@@ -194,8 +227,8 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     errors = [e for e in prev.get("errors") or [] if str(e.get("id")) in kept]
     errors += [{"id": r["id"], "why": r["why"]} for r in rows if r["result"] == "ERROR"]
     seconds = round(float(prev.get("seconds") or 0) + time.monotonic() - start, 1)
-    note = (f"hidden tests: {len(errors)} of {len(files)} could not run (writer error: "
-            + ", ".join(e["id"] for e in errors) + ")") if errors else ""  # fmt: skip
+    flagged = [one_line(e) for e in errors]
+    note = "; ".join(flagged)
     history = list(prev.get("history") or [])
     stalled = int(prev.get("stalled") or 0)
     if prev.get("failed"):  # a fix round ran: progress is only a FAIL that now passes
@@ -214,7 +247,7 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     out = {
         "status": status, "tests": tests, "failed": failed, "errors": errors,
         "ran": len(tests), "seconds": seconds, "note": note, "feedback": feedback(failed),
-        "history": history, "stalled": stalled, "sha": code,
+        "history": history, "stalled": stalled, "sha": code, "flagged": flagged,
     }  # fmt: skip
     stop = (  # one line: a park reason shows its first line, and it names the requirements
         f"stop the line: no progress in {stalled} consecutive fix rounds; still failing: "

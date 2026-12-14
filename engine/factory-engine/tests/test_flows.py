@@ -350,7 +350,7 @@ def test_the_light_release_needs_no_agent_final_check_wiring() -> None:
     assert steps["fix-hidden"].with_["kind"] == "hidden"
     assert steps["fix-hidden"].with_["log"] == "steps.hidden-tests.output.feedback"
     assert steps["final-verify"].with_["hidden"] == "steps.hidden-tests.output"
-    assert steps["release-pr"].with_["hiddenNote"] == "steps.hidden-tests.output.note"
+    assert steps["release-pr"].with_["hiddenFlagged"] == "steps.hidden-tests.output.flagged"
 
 
 def test_survivors_go_back_once_then_mutation_testing_runs_again() -> None:

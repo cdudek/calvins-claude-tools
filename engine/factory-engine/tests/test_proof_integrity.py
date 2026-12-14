@@ -156,26 +156,17 @@ BROKEN = "def broken(:\n"
 RAISES = "raise RuntimeError('a test bug')\n"
 
 
-def test_an_errored_test_stays_in_the_results_and_runs_again_with_the_failed_one(
-    tmp_path: Path,
-) -> None:
+def test_an_errored_test_stays_in_the_results_and_is_not_run_again(tmp_path: Path) -> None:
     files = store(tmp_path, BROKEN, FAILING)  # test-1 ERROR, test-2 FAIL
     first = step(tmp_path, files)
     assert [t["result"] for t in first["tests"]] == ["ERROR", "FAIL"]
+    files[0].write_text(PASSING)  # even a repaired file is not run again: dropped for this run
     files[1].write_text("# requirement: requirement 2\nimport sys\nsys.exit(0)\n")  # the fix landed
     again = step(tmp_path, files, previous=first, code="c2")
-    assert again["status"] == "writer-error", again  # test-1 ran again, still ERROR
-    assert "test-1" in again["note"] and again["errors"][0]["id"] == "test-1"
+    assert again["status"] == "writer-error", again
+    assert again["flagged"] == [again["note"]] and "test-1 could not run" in again["note"]
+    assert again["errors"][0]["id"] == "test-1"
     assert {t["id"]: t["result"] for t in again["tests"]} == {"test-1": "ERROR", "test-2": "PASS"}
-
-
-def test_an_errored_test_that_later_passes_clears_the_note(tmp_path: Path) -> None:
-    files = store(tmp_path, BROKEN, FAILING)
-    first = step(tmp_path, files)
-    files[0].write_text(PASSING)
-    files[1].write_text(PASSING)
-    again = step(tmp_path, files, previous=first, code="c2")
-    assert again["status"] == "passed" and again["note"] == "" and again["errors"] == []
 
 
 def test_a_fail_that_becomes_an_error_is_no_progress(tmp_path: Path) -> None:
@@ -346,3 +337,17 @@ def test_a_later_attempt_does_not_supply_proof_to_an_earlier_one() -> None:
     assert proof.own_runs(visits, "build-v1-i1-t") == [("a", "1")]
     assert proof.own_runs(visits, "build-v1-i1-t-a2") == [("a", "1"), ("b", "2")]
     assert proof.own_runs(visits, "build-v1-i1-t-a3")[-1] == ("c", "3")
+
+
+def test_a_test_that_crashes_on_the_base_gets_one_repair_turn_then_is_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    crashes = iter([{"test-1": "Traceback ... JSONDecodeError"}, {"test-1": "still"}])
+    monkeypatch.setattr(native.hidden, "broken_at_base", lambda *a: next(crashes))
+    agent = Writer(answer("x = 1\n"), answer("y = 2\n"))
+    res = native.holdout_write(
+        call("p", issue="- a\n", change={"slug": "x"}), env(agent, FakeTasks(), tmp_path)
+    )
+    assert len(agent.calls) == 2 and "JSONDecodeError" in (agent.calls[1].correction or "")
+    assert res.outcome == "written" and res.output == {"written": 1}  # test-1 still broken: dropped

@@ -101,6 +101,9 @@ def test_a_test_that_cannot_run_is_a_writer_error_that_never_blocks(
     out = step(tmp_path, store(tmp_path, PASSING, code))
     assert out["status"] == "writer-error" and out["failed"] == []
     assert "could not run" in out["note"] and "test-2" in out["note"]
+    assert out["flagged"] == [out["note"]] and out["note"].startswith(
+        "hidden test test-2 could not"
+    )
 
 
 def test_no_test_in_the_store_is_none(tmp_path: Path) -> None:
@@ -187,3 +190,57 @@ def test_one_fresh_row_never_carries_a_requirement_whose_other_state_row_is_stal
             {**LIVE[0], "sha": "old", "state": "error"}]  # fmt: skip
     got = verify.light_carry({}, EXP, rows, fresh=lambda sha: sha == "new")
     assert "req-1" not in {c["id"] for c in got["carried"]}
+
+
+# ---- w111: broken tests are the factory's fault and never park the run ----
+
+CRASH = "import json\njson.loads('')\n"
+
+
+def test_w111_three_errors_one_fail_two_pass_goes_to_fix_hidden_for_the_fail_only(
+    tmp_path: Path,
+) -> None:
+    files = store(tmp_path, CRASH, PASSING, CRASH, FAILING, CRASH, PASSING)
+    first = step(tmp_path, files)
+    assert first["status"] == "failed"  # fix-hidden, not a park
+    assert [f["id"] for f in first["failed"]] == ["test-4"]
+    assert "requirement 4" in first["feedback"] and "requirement 1" not in first["feedback"]
+    assert [e["id"] for e in first["errors"]] == ["test-1", "test-3", "test-5"]
+    assert len(first["flagged"]) == 3 and first["flagged"][0].startswith(
+        "hidden test test-1 could not run: exit 1, no observation: "
+    )
+    files[3].write_text(PASSING)  # the builder's fix landed
+    done = step(tmp_path, files, previous=first, code="c2")
+    assert done["status"] == "writer-error" and done["failed"] == []  # errors never block
+    assert done["flagged"] == first["flagged"] and done["history"][-1]["progress"] == 1
+
+
+def test_a_test_that_crashes_on_the_base_commit_is_found_and_the_rest_are_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factory_engine.stepkit import app
+
+    monkeypatch.setattr(app, "begin", lambda ins, cwd: {"app": {"url": "http://x/", "port": 1}})
+    monkeypatch.setattr(app, "end", lambda ins, cwd: None)
+    files = store(tmp_path, CRASH, PASSING, FAILING)  # a crash, an existing behaviour, a clean FAIL
+    found = hidden.broken_at_base(files, {"start": "x"}, tmp_path)
+    assert list(found) == ["test-1"] and "JSONDecodeError" in found["test-1"]
+
+
+def test_an_app_that_does_not_start_checks_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factory_engine.stepkit import app
+
+    monkeypatch.setattr(app, "begin", lambda ins, cwd: {"appError": "no start"})
+    monkeypatch.setattr(app, "end", lambda ins, cwd: None)
+    assert hidden.broken_at_base(store(tmp_path, CRASH), {}, tmp_path) == {}
+
+
+def test_a_flagged_hidden_test_is_a_sampling_line_and_no_veto() -> None:
+    from factory_engine.stepkit import publish
+
+    line = "hidden test test-2 could not run: exit 1, no observation: JSONDecodeError"
+    assert not publish.vetoed({"hiddenFlagged": [line]})
+    body = publish.pr_body("x", flagged=[line])
+    assert f"- **Flagged for sampling:** {line}" in body and "## Before merge" not in body
