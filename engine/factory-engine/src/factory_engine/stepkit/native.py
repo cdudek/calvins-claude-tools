@@ -309,6 +309,7 @@ def _session_visit(
         brief["acceptance"] = light.acceptance(str(env.plan.get("issueText") or ""))
         brief["nextRequirement"] = next_requirement(wt)
     said = _builder_visit(call, env, m, wt, "build-tasks/prompt.md", brief)
+    said = checked_visit(call, env, m, wt, "build-tasks/prompt.md", brief, said)
     if said.unavailable:
         return "unavailable", said.unavailable
     if env.plan.get("light") and (problem := adopt_change(env, tasks, m, wt)):
@@ -370,6 +371,7 @@ def _builder_visit(
     prompt: str,
     brief: dict[str, Any],
     session: str | None = None,
+    extra: str = "",
 ) -> Result:
     """One builder visit in `wt`. When the plan or repo config names a start command and a health
     URL, code starts the app in the worktree first and hands the builder `app` (or `appError`) to
@@ -388,6 +390,7 @@ def _builder_visit(
                 session
             ):  # a resumed prompt omits its inputs: the refusal and the new URL go as feedback
                 note = [f"refused: {brief['refused']}"] if brief.get("refused") else []
+                note += [extra] * bool(extra)
                 if "app" in brief:
                     note.append(
                         f"The app now runs at {brief['app']['url']}; the earlier URL is gone."
@@ -401,6 +404,76 @@ def _builder_visit(
                 app.restore_app_dirt(
                     wt, dirtied, since, lambda p: any(fnmatch(p, g) for g in listed)
                 )
+
+
+def _rows(said: Result) -> list[Any]:
+    """The visit's evidence rows, each dict stamped with the visit's own log: code names the
+    transcript a row is judged against and recorded under, never the builder."""
+    raw = (said.output or {}).get("evidence")
+    if not isinstance(raw, list):
+        return []
+    return [{**e, "log": said.log_name} if isinstance(e, dict) else e for e in raw]
+
+
+def unfit_evidence(env: NativeEnv, wt: Path, said: Result) -> dict[str, str]:
+    """req -> why, for each PASS row of this visit whose proof does not fit its requirement's kind:
+    the final check's own proof rule (`proof.check`), applied while the builder's session is open.
+    Empty when there is no change.md or no transcript of this visit to judge by."""
+    notes = change_notes(env.plan, wt)
+    slug = str((env.plan.get("change") or {}).get("slug") or "")
+    visits = proof.builder_visits(env.ctx.repo, slug) if slug else None
+    rows = [
+        r for r in _rows(said)
+        if isinstance(r, dict) and str(r.get("result", "")).upper() == "PASS"
+        and all(str(r.get(k) or "").strip() for k in ("req", "command", "observed"))
+    ]  # fmt: skip
+    if not (notes.requirements and rows and visits and said.log_name in visits):
+        return {}
+    runs = [r for v in visits.values() for r in v]
+    gaps = proof.check(notes, rows, runs, wt, proof.drivers(env.ctx.repo), visits).gaps()
+    return {
+        str(r["req"]): gaps[str(r["req"])]
+        for r in rows
+        if gaps.get(str(r["req"])) and gaps[str(r["req"])] != proof.BOARDS_BY_VISION
+    }
+
+
+def checked_visit(
+    call: StepCall,
+    env: NativeEnv,
+    m: dict[str, Any],
+    wt: Path,
+    prompt: str,
+    brief: dict[str, Any],
+    said: Result,
+) -> Result:
+    """Bad proof goes back before the pass is accepted: when a PASS row does not fit, the still-open
+    session gets the reasons once, so the builder re-runs the command and copies the output while
+    it is warm (a proof round later costs a whole session). What it re-answers replaces those rows;
+    every other row, and the proof round as the fallback, stay as they are."""
+    if said.output is None or said.unavailable:
+        return said
+    said = replace(said, output={**said.output, "evidence": _rows(said)}) if _rows(said) else said
+    bad = unfit_evidence(env, wt, said)
+    if not bad or not said.session:
+        return said
+    lines = [f"- {req}: {why}" for req, why in bad.items()]
+    ask = (
+        "Your evidence for these requirements does not fit, so the final check cannot credit it:\n"
+        + "\n".join(lines)
+        + "\nRun each proof command again as ONE Bash call (never chained with `&&` or `;`), copy a"
+        " contiguous excerpt of its output exactly into `observed` (never `...`), and answer again"
+        " with the corrected `evidence` rows only: a row that was fine stays recorded."
+    )
+    again = _builder_visit(
+        call, env, m, wt, prompt, {k: v for k, v in brief.items() if k != "refused"},
+        said.session, ask,
+    )  # fmt: skip
+    if again.unavailable or again.output is None:
+        return again if again.unavailable else said
+    redone = {str(r.get("req")) for r in _rows(again) if isinstance(r, dict)}
+    kept = [r for r in _rows(said) if not (isinstance(r, dict) and str(r.get("req")) in redone)]
+    return replace(again, output={**again.output, "evidence": [*kept, *_rows(again)]})
 
 
 OUTSIDE = re.compile(r"INTEGRITY FAIL outside [^:\n]+: (.+)")
@@ -442,6 +515,7 @@ def _task_visit(
         brief["refused"] = refused
     brief["agentFiles"] = {task["id"]: standards.agent_files(wt, owned_files(task))}
     said = _builder_visit(call, env, m, wt, "build-tasks/prompt.md", brief)
+    said = checked_visit(call, env, m, wt, "build-tasks/prompt.md", brief, said)
     if said.unavailable:  # no finish: the task stays open for the resumed run
         return "unavailable", said.unavailable
     sha = task_head(env, wt)
@@ -512,6 +586,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     if env.plan.get("light"):
         brief["issue"] = env.plan.get("issueText")  # the whole change, in the issue's own words
     said = _builder_visit(call, env, m, wt, "builder-fix/prompt.md", brief)
+    said = checked_visit(call, env, m, wt, "builder-fix/prompt.md", brief, said)
     if said.unavailable:
         return stopped(said)
     sha = task_head(env, wt)
@@ -522,6 +597,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
             record_evidence(tasks, said.output, ms, task, sha, said.log_name)
         again = {**brief, "refused": fin.text}
         said = _builder_visit(call, env, m, wt, "builder-fix/prompt.md", again, said.session)
+        said = checked_visit(call, env, m, wt, "builder-fix/prompt.md", again, said)
         if said.unavailable:
             return stopped(said)
         sha = task_head(env, wt)
@@ -599,7 +675,7 @@ def record_evidence(
         req, command, observed = fields
         tasks.add({"t": "evidence", "M": ms, "T": task, "req": req, "command": command[:500],
                    "observed": observed[:500], "result": result, "sha": sha,
-                   "log": log})  # fmt: skip
+                   "log": str(e.get("log") or log)})  # fmt: skip
         kept += 1
     dropped += max(len(raw) - EVIDENCE_MAX, 0)
     return f"\nevidence: {kept} recorded, {dropped} dropped as malformed"

@@ -19,6 +19,7 @@ from factory_engine.stepkit.app import repo_config
 from factory_engine.stepkit.findings import ran_and_saw
 
 Runs = list[tuple[str, str]]
+BOARDS_BY_VISION = "boards are compared with the screenshots by vision"
 DRIVERS = ("agent-browser",)
 _IMAGE = re.compile(r"(\S+\.(?:png|jpe?g|webp))", re.I)
 _DOCTOR = re.compile(r"\b(doctor|health|healthz|readiness)\b", re.I)
@@ -211,7 +212,7 @@ def check(
         out.boards.append({"req": owner, "board": board, "screen": screen, "state": state,
                            "boardImage": image, "appScreenshot": shot})  # fmt: skip
         if owner and shot and out.fits.get(owner, Fit(False)).ok:
-            out.fits[owner] = Fit(False, "boards are compared with the screenshots by vision")
+            out.fits[owner] = Fit(False, BOARDS_BY_VISION)
     for states in notes.states.values():
         for s in states:
             if shot := find_shot(cwd, runs or [], "", s):
