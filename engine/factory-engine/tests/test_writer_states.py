@@ -70,3 +70,11 @@ def test_writer_state_names_hold_names_kinds_and_covers_only() -> None:
         {"name": "error", "kind": "action", "covers": ["ac-4"], "from": ""},
         {"name": "done", "kind": "observed", "covers": [], "from": "it is final"},
     ]
+
+
+def test_the_recorder_start_is_not_a_start_state_read(tmp_path: Path) -> None:
+    r = rec(tmp_path)
+    so = {"command": r[0], "observed": r[1]}  # the `record start` command and its own output
+    runs = [DOCTOR, r, ROUTE, CLICK, READ, RELOAD, READ2, STOP]
+    rows = [row(), row(state="error", stateObserved=so)]
+    assert "start-state read" in go(ERR, runs, rows, tmp_path).why

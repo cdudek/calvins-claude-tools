@@ -350,7 +350,9 @@ def _row_fit(row: dict[str, Any], flag: tuple[str, str], setup: str, own: Runs, 
     ):
         return "no screenshot after the trigger"
     if setup and (
-        why := _start_state(row, own, start if cfg.get("record") is not False else 0, t, setup)
+        why := _start_state(
+            row, own, start if cfg.get("record") is not False else -1, t, setup, drive
+        )
     ):
         return why
     sha = str(row.get("sha") or "")
@@ -370,15 +372,20 @@ def _row_fit(row: dict[str, Any], flag: tuple[str, str], setup: str, own: Runs, 
     return _side_effect(row, own, t, stop, drive)
 
 
-def _start_state(row: dict[str, Any], own: Runs, lo: int, t: int, state: str) -> str:
+def _start_state(row: dict[str, Any], own: Runs, lo: int, t: int, state: str,
+                 drive: tuple[str, ...]) -> str:  # fmt: skip
     """Why the row does not show the app in `state` before the trigger, or "". Any way of getting
-    there is fine; what counts is a read between `lo` and the trigger `t` that showed it."""
+    there is fine; what counts is a driver state read strictly between `lo` (the recording's
+    start) and the trigger `t` that showed it."""
     so = row.get("stateObserved")
     if not isinstance(so, dict) or not so.get("command") or not so.get("observed"):
         return (
             f"no stateObserved {{command, observed}} for state {state} (a read before the trigger)"
         )
-    if not any(lo <= i < t for i in _match(own, so["command"], so["observed"])):
+    if not any(
+        lo < i < t and (d := _drv(own[i][0], drive)) and d[0] in _STATE_READS
+        for i in _match(own, so["command"], so["observed"])
+    ):
         return (
             f"the start-state read `{so['command']}` was not run after `record start` and before "
             "the trigger, or its output lacks the observed text"
