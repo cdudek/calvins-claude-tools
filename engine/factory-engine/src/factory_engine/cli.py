@@ -9,7 +9,15 @@ from pathlib import Path
 
 import yaml
 
-from factory_engine import cli_doctor, cli_go, cli_owner, cli_plan, cli_verify
+from factory_engine import (
+    cli_doctor,
+    cli_evidence,
+    cli_go,
+    cli_owner,
+    cli_plan,
+    cli_style,
+    cli_verify,
+)
 from factory_engine.config import load_roles, stations_off
 from factory_engine.context import RunContext
 from factory_engine.events import EventLog
@@ -127,9 +135,15 @@ def main(argv: list[str] | None = None) -> int:
     cli_plan.add_parsers(sub)
     cli_verify.add_parsers(sub)
     cli_doctor.add_parsers(sub)
+    cli_evidence.add_parsers(sub)
+    cli_style.add_parsers(sub)
     args = ap.parse_args(argv)
 
     try:
+        if args.cmd == "style":
+            return cli_style.run(args.port, args.name, args.out, Path(args.cwd))
+        if args.cmd == "evidence-prune":
+            return cli_evidence.run(args)
         if args.cmd == "doctor":
             return cli_doctor.run(args.port, Path(args.cwd))
         if args.cmd in cli_verify.COMMANDS:

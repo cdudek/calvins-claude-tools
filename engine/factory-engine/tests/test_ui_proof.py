@@ -85,7 +85,8 @@ def test_ui_flow_needs_a_doctor_line_a_capture_and_a_proof_per_state(tmp_path: P
     # the old rule (any `doctor` command, one screenshot per state) is gone: see test_lauren_proof
     (tmp_path / "a.webm").write_bytes(b"v")
     doctor = ("factory doctor --port 1", "DOCTOR OK abc123def456\n")
-    runs = [doctor, ("agent-browser record start a.webm", "ok"), ("agent-browser click @e1", "ok"),
+    runs = [doctor, ("agent-browser record start a.webm", "ok"),
+            ("agent-browser network route http://x/api --abort", "ok"), ("agent-browser click @e1", "ok"),
             ("agent-browser eval 1", "done"), ("agent-browser reload", "ok"),
             ("agent-browser get text p", "saved"), ("agent-browser record stop", "ok")]  # fmt: skip
     se = {"command": "agent-browser get text p", "observed": "saved"}
@@ -203,6 +204,8 @@ def test_boards_with_a_screenshot_are_compared_by_the_final_check_never_carried(
 ) -> None:
     md = "## Requirements\n- req-1 [design]: x\n## Boards\n- `b/login.png`: login, error\n"
     world(tmp_path, [shot(tmp_path, "error")], md)
+    (tmp_path / "changes" / "x" / "evidence").mkdir()  # a design proof needs its style snapshot
+    (tmp_path / "changes" / "x" / "evidence" / "login-error.style.json").write_text("{}")
     out, _ = final(tmp_path, evs("req-1"), ("req-1",))
     ins = out["output"]["inputs"]
     assert "skip" not in out and ins["expected"]["recheck"] == ["req-1"]

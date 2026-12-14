@@ -8,11 +8,13 @@ PASS by default. Nothing here is stack-specific: the driver commands are a confi
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from factory_engine import holdouts
 from factory_engine.agents.parse import tool_runs
 from factory_engine.light import ChangeNotes
 from factory_engine.stepkit.app import repo_config
@@ -90,6 +92,26 @@ def proof_config(cwd: Path) -> dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
+def writer_states(cwd: Path, slug: str) -> list[dict[str, Any]] | None:
+    """The holdout writer's state NAMES for this change (never a test or code): each
+    `{name, kind: action | unavailable | observed, covers: [ac ids]}`. None: no writer answer."""
+    f = holdouts.states_file(cwd, slug)
+    try:
+        raw = json.loads(f.read_text()) if f.is_file() else None
+    except ValueError:
+        return None
+    return (
+        [s for s in raw if isinstance(s, dict) and s.get("name")] if isinstance(raw, list) else None
+    )
+
+
+def _applies(req: str, w: dict[str, Any], notes: ChangeNotes) -> bool:
+    """A writer state applies to a ui-flow requirement when the acceptance ids its transition
+    tests cover overlap the requirement's `ac`; with no such link on either side it applies."""
+    covers, acs = set(w.get("covers") or []), set(notes.acs.get(req) or [])
+    return not (covers and acs) or bool(covers & acs)
+
+
 def builder_visits(cwd: Path, slug: str) -> dict[str, Runs] | None:
     """What each builder session ran, oldest first, keyed by its log name (`build-v1-i1-<task>`,
     what an evidence record's `log` names): the logs of the `build` and `fix-*` steps in
@@ -124,6 +146,11 @@ def resolve(cwd: Path, path: str) -> Path:
         return p
     here = cwd.resolve()
     return next((r / p for r in [here, *here.parents] if (r / p).exists()), cwd / p)
+
+
+def evidence_dir(cwd: Path, slug: str) -> Path:
+    """The change's evidence folder, found the way a capture is (`resolve`)."""
+    return resolve(cwd, f"changes/{slug}/evidence")
 
 
 def screenshots(runs: Runs) -> list[tuple[str, str]]:
@@ -170,7 +197,8 @@ def _data(runs: Runs) -> str:
 
 
 def _fit(kind: str, req: str, evidence: dict[str, Any], notes: ChangeNotes, runs: Runs,
-         cwd: Path, drive: tuple[str, ...], own: Runs) -> str:  # fmt: skip
+         cwd: Path, drive: tuple[str, ...], own: Runs,
+         styles: Path | None = None) -> str:  # fmt: skip
     """Why the proof does not fit `kind`, or "". `own` is what the visit that submitted the
     evidence ran; `runs` is everything the builder ran."""
     command = str(evidence.get("command") or "")
@@ -201,6 +229,12 @@ def _fit(kind: str, req: str, evidence: dict[str, Any], notes: ChangeNotes, runs
         missing = [
             v for v in mapped if not find_shot(cwd, runs, *(x.strip() for x in v.split(",")))
         ]
+        if not missing and styles is not None:  # req-12: one style snapshot per mapped screen state
+            from factory_engine.stepkit import style  # style imports proof
+
+            names = ["-".join(x.strip() for x in v.split(",")) for v in mapped]
+            if lost := style.missing(styles, names):
+                return "; ".join(f"no style snapshot for {n}" for n in lost)
     if kind == "visual" and not screenshots(runs):
         return "no screenshot"
     return f"no screenshot for: {', '.join(missing)}" if missing else ""
@@ -260,8 +294,9 @@ def _side_effect(row: dict[str, Any], own: Runs, t: int, stop: int | None,
     )
 
 
-def _row_fit(row: dict[str, Any], flag: tuple[str, str], notes_req: str, own: Runs, cwd: Path,
+def _row_fit(row: dict[str, Any], flag: tuple[str, str], setup: str, own: Runs, cwd: Path,
              drive: tuple[str, ...], cfg: dict[str, Any]) -> str:  # fmt: skip
+    """`setup` is the non-default state this capture must put the app in (before the trigger)."""
     command, observed = str(row.get("command") or ""), row.get("observed")
     ends = _match(own, command, observed)
     if not ends:
@@ -307,6 +342,11 @@ def _row_fit(row: dict[str, Any], flag: tuple[str, str], notes_req: str, own: Ru
         for c, _ in own[t + 1 :]
     ):
         return "no screenshot after the trigger"
+    if setup and not _setup(own[(start if cfg.get("record") is not False else 0) : t], drive):
+        return (
+            f"no command before the trigger puts the app in state {setup} "
+            "(for example `network route <url> --abort`)"
+        )
     sha = str(row.get("sha") or "")
     oks = [m.group(1) for c, o in own[:start] if "DOCTOR OK" not in c
            for m in _DOCTOR_OK.finditer(o)]  # fmt: skip
@@ -324,6 +364,25 @@ def _row_fit(row: dict[str, Any], flag: tuple[str, str], notes_req: str, own: Ru
     return _side_effect(row, own, t, stop, drive)
 
 
+_SETS_STATE = re.compile(r"setItem|document\.cookie|fetch\(|\bPOST\b|\bPUT\b|\bDELETE\b")
+
+
+def _setup(runs: Runs, drive: tuple[str, ...]) -> bool:
+    """Did a command that puts the app in a state run in `runs`? A driver `network route`, `set`,
+    `cookies` or `storage`; an `eval` that writes a cookie or stored value or fetches; or a
+    non-driver command that writes (`curl -X POST`, a redirect). Reads and navigation do not."""
+    for c, _ in runs:
+        d = _drv(c, drive)
+        if d:
+            if d[0] == "network" and d[1][:1] == ["route"] or d[0] in ("set", "cookies", "storage"):
+                return True
+            if d[0] == "eval" and _SETS_STATE.search(c):
+                return True
+        elif _WRITE.search(c) and "DOCTOR OK" not in c:
+            return True
+    return False
+
+
 def _norm(row: dict[str, Any]) -> tuple[str, str, str]:
     raw = row.get("flag")
     f: dict[str, Any] = raw if isinstance(raw, dict) else {}
@@ -334,22 +393,33 @@ def _norm(row: dict[str, Any]) -> tuple[str, str, str]:
 
 def _ui_flow(req: str, rows: list[dict[str, Any]], notes: ChangeNotes, runs: Runs,
              visits: dict[str, Runs] | None, cwd: Path, drive: tuple[str, ...],
-             cfg: dict[str, Any]) -> str:  # fmt: skip
-    """One fitting capture per required (state, flag variant): every listed state with flags at
-    their defaults, and each flag on and off from the default state."""
+             cfg: dict[str, Any], writer: list[dict[str, Any]] | None = None) -> str:  # fmt: skip
+    """One fitting capture per required (state, flag variant): the union of change.md's states
+    and the applicable writer states (and `default` when change.md lists none), flags at their
+    defaults, and each flag on and off from the default state. A state other than `default`
+    needs a set-up command before the trigger, except one the writer marked observed-only."""
     flags = notes.flags.get(req, [])
     if flags and not cfg.get("flag"):
         return "flags are listed but `proof: {flag: ...}` is not set in .factory/factory.yaml"
-    need = [(s.lower(), "", "") for s in notes.states.get(req) or ([] if flags else ["default"])]
+    names = [s.lower() for s in notes.states.get(req) or ([] if flags else ["default"])]
+    seen_only = set()
+    for w in writer or []:
+        n = str(w["name"]).strip().lower()
+        if _applies(req, w, notes):
+            names += [n] * (n not in names)
+            if w.get("kind") == "observed":
+                seen_only.add(n)
+    need = [(s, "", "") for s in names]
     need += [("default", f, v) for f in flags for v in ("on", "off")]
     out = []
     for key in need:
         got = [r for r in rows if _norm(r) == key]
+        setup = "" if key[0] == "default" or key[1] or key[0] in seen_only else key[0]
         whys = []
         for r in reversed(got):
             log = str(r.get("log") or "")
             own = visits.get(log, []) if visits is not None and log else runs
-            if not (why := _row_fit(r, (key[1], key[2]), req, own, cwd, drive, cfg)):
+            if not (why := _row_fit(r, (key[1], key[2]), setup, own, cwd, drive, cfg)):
                 break
             whys.append(why)
         else:
@@ -366,7 +436,8 @@ def _ui_flow(req: str, rows: list[dict[str, Any]], notes: ChangeNotes, runs: Run
 def check(
     notes: ChangeNotes, evidence: list[dict[str, Any]], runs: Runs | None, cwd: Path,
     drive: tuple[str, ...] = DRIVERS, visits: dict[str, Runs] | None = None,
-    cfg: dict[str, Any] | None = None,
+    cfg: dict[str, Any] | None = None, writer: list[dict[str, Any]] | None = None,
+    styles: Path | None = None,
 ) -> Check:  # fmt: skip
     """Per requirement of change.md: does the latest builder evidence PASS and fit its kind? The
     boards that have an app screenshot are paired for the final check, which compares them by
@@ -382,7 +453,7 @@ def check(
         out.kinds[req] = kind
         passing = [e for e in allrows.get(req, []) if e.get("result") == "PASS"]
         if kind == "ui-flow" and runs is not None and passing:
-            why = _ui_flow(req, passing, notes, runs, visits, cwd, drive, cfg)
+            why = _ui_flow(req, passing, notes, runs, visits, cwd, drive, cfg, writer)
             out.fits[req] = Fit(not why, why)
         elif ev is None or ev.get("result") != "PASS":
             out.fits[req] = Fit(False, "no builder PASS evidence")
@@ -391,7 +462,7 @@ def check(
         else:
             log = str(ev.get("log") or "")
             own = visits.get(log, []) if visits is not None and log else runs or []
-            why = _fit(kind, req, ev, notes, runs or [], cwd, drive, own)
+            why = _fit(kind, req, ev, notes, runs or [], cwd, drive, own, styles)
             out.fits[req] = Fit(not why, why)
     owner = next((r for k in ("design", "ui-flow", "visual", "other")
                   for r in notes.requirements if notes.kind(r) == k), "")  # fmt: skip
