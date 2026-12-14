@@ -47,8 +47,19 @@ def test_the_writer_is_told_the_ids_and_an_unknown_covers_is_corrected_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    bad = {"scenarios": [STORY], "tests": [{**TEST, "covers": ["ac-7"]}]}
-    agent = Writer(bad, {"scenarios": [STORY], "tests": [{**TEST, "covers": ["ac-2"]}]})
+    bad = {
+        "scenarios": [STORY],
+        "statesNone": "the issue names no state",
+        "tests": [{**TEST, "covers": ["ac-7"]}],
+    }
+    agent = Writer(
+        bad,
+        {
+            "scenarios": [STORY],
+            "statesNone": "the issue names no state",
+            "tests": [{**TEST, "covers": ["ac-2"]}],
+        },
+    )
     issue = "- first\n- second\n"
     res = native.holdout_write(
         call("p", issue=issue, change={"slug": "x"}), env(agent, FakeTasks(), tmp_path)
@@ -60,7 +71,12 @@ def test_the_writer_is_told_the_ids_and_an_unknown_covers_is_corrected_once(
 
 def test_a_test_without_covers_does_not_match_the_schema() -> None:
     no_covers = {k: v for k, v in TEST.items() if k != "covers"}
-    assert "covers" in (native._writer_error({"scenarios": [STORY], "tests": [no_covers]}) or "")
+    assert "covers" in (
+        native._writer_error(
+            {"scenarios": [STORY], "statesNone": "the issue names no state", "tests": [no_covers]}
+        )
+        or ""
+    )
 
 
 def test_a_stored_test_carries_its_covers_and_a_run_reports_them(tmp_path: Path) -> None:
@@ -185,7 +201,11 @@ W60 = (  # the shape of w60's test-6: a failure branch disabled by `and False`
 
 
 def answer(code: str) -> dict[str, Any]:
-    return {"scenarios": [STORY], "tests": [TEST, {**TEST, "code": code}]}
+    return {
+        "scenarios": [STORY],
+        "statesNone": "the issue names no state",
+        "tests": [TEST, {**TEST, "code": code}],
+    }
 
 
 @pytest.mark.parametrize(

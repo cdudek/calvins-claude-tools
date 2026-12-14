@@ -105,6 +105,7 @@ class Writer(FakeAgent):
     def run(self, call: StepCall) -> Result:
         self.calls.append(call)
         answer = {"scenarios": [{"text": "POST twice, see 429. SENTINEL"}, {"text": ""}],
+                  "statesNone": "the issue names no state",
                   "tests": [{"requirement": "a second post is refused", "surface": "http",
                              "covers": ["ac-1"], "code": "raise SystemExit(0)"}]}  # fmt: skip
         return Result(output=answer, model="sonnet", tokens=10, cost=0.5, turns=3)

@@ -1052,7 +1052,13 @@ def write_hidden(agent: Writer, tmp: Path, monkeypatch: pytest.MonkeyPatch) -> R
 def test_a_writer_that_returns_numbered_prose_scenarios_is_written(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    agent = Writer({"scenarios": [STORY, STORY], "tests": [TEST, TEST]})
+    agent = Writer(
+        {
+            "scenarios": [STORY, STORY],
+            "statesNone": "the issue names no state",
+            "tests": [TEST, TEST],
+        }
+    )
     res = write_hidden(agent, tmp_path, monkeypatch)
     assert (res.outcome, res.output) == ("written", {"written": 2})  # the count of runnable tests
     assert agent.calls[0].schema == native.WRITER_SCHEMA  # the writer is told its own shape
@@ -1061,8 +1067,14 @@ def test_a_writer_that_returns_numbered_prose_scenarios_is_written(
 def test_a_writer_whose_tests_have_no_code_is_asked_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    empty = {"scenarios": [STORY], "tests": [{**TEST, "code": " "}]}
-    agent = Writer(empty, {"scenarios": [STORY], "tests": [TEST]})
+    empty = {
+        "scenarios": [STORY],
+        "statesNone": "the issue names no state",
+        "tests": [{**TEST, "code": " "}],
+    }
+    agent = Writer(
+        empty, {"scenarios": [STORY], "statesNone": "the issue names no state", "tests": [TEST]}
+    )
     res = write_hidden(agent, tmp_path, monkeypatch)
     assert res.outcome == "written" and "no test has code" in (agent.calls[1].correction or "")
 
@@ -1070,7 +1082,10 @@ def test_a_writer_whose_tests_have_no_code_is_asked_again(
 def test_an_invalid_writer_answer_is_asked_again_with_the_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    agent = Writer({"scenarios": "none", "tests": []}, {"scenarios": [STORY], "tests": [TEST]})
+    agent = Writer(
+        {"scenarios": "none", "tests": []},
+        {"scenarios": [STORY], "statesNone": "the issue names no state", "tests": [TEST]},
+    )
     res = write_hidden(agent, tmp_path, monkeypatch)
     assert res.outcome == "written"
     assert "is not of type 'array'" in (agent.calls[1].correction or "")

@@ -165,3 +165,26 @@ def test_w58_hidden_credit_is_bounded_by_covered_acceptance_ids() -> None:
 def test_a_failing_covering_test_credits_nothing(run: str) -> None:
     got = Replay(run).labels(covers=DERIVED_COVERS[run], result="FAIL")
     assert hidden_credit(got) == set()
+
+
+# ---- w82: the issue lists the error state, the builder proved add only from the default state ----
+# FIXTURE: w82-change.md is an excerpt of the saved run's change.md (req-14 is the add flow, ac-4).
+# The saved run predates the capture rules and the writer's states are not kept, so the builder's
+# capture below is SYNTHETIC (shaped as today's rule demands) and the writer's `error` state is
+# the one the issue names.
+
+
+def test_w82_add_has_no_proof_from_the_error_state(tmp_path: Path) -> None:
+    from factory_engine.stepkit import proof
+    from tests.test_lauren_proof import CLICK, DOCTOR, READ, READ2, RELOAD, STOP, rec
+
+    notes = light.parse((FIX / "w82-change.md").read_text())
+    row = {"req": "req-14", "command": READ[0], "observed": "Saved: hello", "result": "PASS",
+           "sideEffect": {"command": READ2[0], "observed": "hello world"}}  # fmt: skip
+    runs = [DOCTOR, rec(tmp_path), CLICK, READ, RELOAD, READ2, STOP]  # default state only
+    writer = [{"name": "error", "kind": "action", "covers": ["ac-4"]}]
+    fits = proof.check(notes, [row], runs, tmp_path, cfg={}, writer=writer).fits
+    assert fits["req-14"].why == "no proof from state error"
+    assert proof.check(notes, [row], runs, tmp_path, cfg={}).fits["req-14"].ok  # no writer: fits
+    other = [{"name": "error", "kind": "action", "covers": ["ac-5"]}]  # another requirement's
+    assert proof.check(notes, [row], runs, tmp_path, cfg={}, writer=other).fits["req-14"].ok
