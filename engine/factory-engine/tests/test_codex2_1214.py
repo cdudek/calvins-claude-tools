@@ -108,7 +108,7 @@ def test_a_residual_review_finding_does_not_skip_the_proof_round() -> None:
            "standardsOut": {"findings": [OPEN["finding"]]}, "rounds": 1}  # fmt: skip
     one = triage(**ins)
     assert one["outcome"] == "proof" and one["carried"] and not one.get("items")
-    stuck = triage(**ins, previous=triage(**ins, previous=one))
+    stuck = triage(**ins, previous=one)  # the gap ids did not shrink: the guard ends the loop
     assert stuck["outcome"] == "done" and [u["id"] for u in stuck["unproven"]] == ["req-2"]
     assert any("standards" in i["reason"] for i in stuck["items"])  # both go to the owner
 
