@@ -180,3 +180,10 @@ def test_a_hidden_test_does_not_carry_a_ui_flow_requirement_with_a_proof_gap() -
     assert verify.light_carry({}, EXP, LIVE, hidden=ok, acs=acs)["recheck"] == []
     got = verify.light_carry({}, EXP, LIVE, hidden=ok, acs=acs, gaps=frozenset({"req-2"}))
     assert got["recheck"] == ["req-2"]
+
+
+def test_one_fresh_row_never_carries_a_requirement_whose_other_state_row_is_stale() -> None:
+    rows = [{**LIVE[0], "sha": "new", "state": "default"},
+            {**LIVE[0], "sha": "old", "state": "error"}]  # fmt: skip
+    got = verify.light_carry({}, EXP, rows, fresh=lambda sha: sha == "new")
+    assert "req-1" not in {c["id"] for c in got["carried"]}

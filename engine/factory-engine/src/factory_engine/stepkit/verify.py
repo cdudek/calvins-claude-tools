@@ -332,11 +332,14 @@ def light_carry(
     have = {c["id"] for c in carry.get("carried", [])}
     failed = {r.get("id") for r in report.normalized((previous or {}).get("requirements"))
               if r.get("result") == "FAIL"}  # fmt: skip
-    live = {
+    stale = {
+        e["req"] for e in evidence if e.get("result") == "PASS" and not fresh(str(e.get("sha")))
+    }
+    live = {  # every state and flag row of a requirement must be fresh, not just one
         e["req"]: e
         for e in evidence
         if e.get("result") == "PASS"
-        and e["req"] not in failed
+        and e["req"] not in failed | stale
         and fresh(str(e.get("sha")))
         and fit(e["req"])
     }
