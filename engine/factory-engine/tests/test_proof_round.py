@@ -62,31 +62,19 @@ def test_triage_sends_a_proof_round_to_the_builder_with_the_reasons() -> None:
     out = {**rows("req-2"), "proofReasons": why}
     got = triage(verify="proof", verifyLog="free text", verifyOut=out)
     assert got["outcome"] == "proof" and got["log"] == "req-2 (api): why"
-    assert got["proofIds"] == ["req-2"] and got["stalled"] == 0
+    assert got["proofIds"] == ["req-2"] and got["proofRounds"] == 1
 
 
-def test_triage_goes_on_after_two_proof_rounds_that_proved_nothing_new_naming_what_is_unproven() -> (
+def test_triage_goes_on_after_a_proof_round_that_proved_nothing_new_naming_what_is_unproven() -> (
     None
 ):
     why = {"req-2": "req-2 (api): why", "req-3": "req-3 (other): later"}
     ins = {"verify": "proof", "verifyOut": {**rows("req-2", "req-3"), "proofReasons": why}}
     one = triage(**ins)
     two = triage(**ins, previous=one)
-    assert two["outcome"] == "proof" and two["stalled"] == 1
-    three = triage(**ins, previous=two)
-    assert three["outcome"] == "done" and "req-2" in three["note"]
-    assert three["unproven"] == [{"id": "req-2", "reason": "req-2 (api): why"},
-                                 {"id": "req-3", "reason": "req-3 (other): later"}]  # fmt: skip
-
-
-def test_progress_resets_the_stall_count() -> None:
-    first = triage(verify="proof", verifyLog="l", verifyOut=rows("req-1", "req-2"))
-    stalled = triage(
-        verify="proof", verifyLog="l", verifyOut=rows("req-1", "req-2"), previous=first
-    )
-    assert stalled["stalled"] == 1
-    gained = triage(verify="proof", verifyLog="l", verifyOut=rows("req-2"), previous=stalled)
-    assert gained["outcome"] == "proof" and gained["stalled"] == 0
+    assert two["outcome"] == "done" and "req-2" in two["note"]
+    assert two["unproven"] == [{"id": "req-2", "reason": "req-2 (api): why"},
+                               {"id": "req-3", "reason": "req-3 (other): later"}]  # fmt: skip
 
 
 def test_a_proof_round_that_ends_proven_goes_on_clean() -> None:
@@ -247,27 +235,50 @@ def test_an_other_requirement_with_a_stored_command_is_not_exempt_from_a_proof_r
     assert "req-1" not in got["output"]["notCapturable"]
 
 
-# w90: four proof rounds ended `unchanged`; the same seven gaps came back word for word and only
-# the two-in-a-row count on proved requirements (reset once by req-20) ever ended the loop.
+# w100/w101: the proof check worded every gap differently each round, so an equal-text guard never
+# matched and three rounds ran (309 s, 360 s). Only the ids carry a signal.
+
+W100 = [  # the gap ids of w100's triage visits 1-3, with their real changing texts
+    {
+        "req-12": "no proof from state loading; the side effect `curl` was not run",
+        "req-13": "no builder PASS evidence",
+        "req-14": "the side effect `curl` was not run",
+    },
+    {
+        "req-12": "no proof from state loading",
+        "req-13": "the start-state read `agent-browser eval` was not run after `record start`",
+        "req-14": "the start-state read `agent-browser eval` was not run; `curl` is not a driver",
+    },
+    {"req-12": "no proof from state loading", "req-14": "the start-state read was not run"},
+]
 
 
-def test_w90_an_unchanged_round_that_leaves_the_same_gaps_ends_the_loop() -> None:
-    why = {
-        "req-13": "req-13 (ui-flow): no proof from state loading",
-        "req-14": "req-14 (ui-flow): x",
-    }
-    ins = {"verify": "proof", "verifyOut": {**rows("req-13", "req-14"), "proofReasons": why}}
-    first = triage(**ins)
+def w_visit(gaps: dict[str, str], previous: dict[str, Any] | None = None) -> dict[str, Any]:
+    out = {"verify": "proof", "verifyOut": {**rows(*gaps), "proofReasons": gaps}}
+    return triage(**out, previous=previous) if previous else triage(**out)
+
+
+def test_w100_replay_the_same_ids_with_new_text_end_the_loop_after_one_round() -> None:
+    first = w_visit(W100[0])
     assert first["outcome"] == "proof"
-    two = triage(**ins, previous=first, proofFix="unchanged")
-    assert two["outcome"] == "done" and two["stalled"] >= 2
-    assert [u["id"] for u in two["unproven"]] == ["req-13", "req-14"]  # the PR names them
+    second = w_visit(W100[1], first)  # the text changed, the ids did not
+    assert second["outcome"] == "done"
+    assert [u["id"] for u in second["unproven"]] == ["req-12", "req-13", "req-14"]
 
 
-def test_w90_a_round_that_changed_code_or_the_gaps_goes_on() -> None:
-    why = {"req-13": "req-13 (ui-flow): a", "req-14": "req-14 (ui-flow): b"}
-    ins = {"verify": "proof", "verifyOut": {**rows("req-13", "req-14"), "proofReasons": why}}
-    first = triage(**ins)
-    assert triage(**ins, previous=first, proofFix="done")["outcome"] == "proof"  # code moved
-    moved = {**ins, "verifyOut": {**ins["verifyOut"], "proofReasons": {**why, "req-14": "b2"}}}
-    assert triage(**moved, previous=first, proofFix="unchanged")["outcome"] == "proof"
+def test_shrinking_ids_keep_the_loop_going_until_the_cap() -> None:
+    first = w_visit(W100[0])
+    second = w_visit(W100[2], first)  # req-13 proved: progress
+    assert second["outcome"] == "proof" and second["proofIds"] == ["req-12", "req-14"]
+    shrunk = w_visit({"req-14": "still"}, second)
+    assert shrunk["outcome"] == "done"  # cap: two rounds spent, even though ids shrank again
+
+
+def test_the_cap_is_two_proof_rounds_whatever_the_progress() -> None:
+    ids = ["req-1", "req-2", "req-3"]
+    one = w_visit({i: "a" for i in ids})
+    two = w_visit({i: "a" for i in ids[:2]}, one)
+    assert one["outcome"] == "proof" and two["outcome"] == "proof"
+    three = w_visit({"req-1": "a"}, two)
+    assert three["outcome"] == "done" and [u["id"] for u in three["unproven"]] == ["req-1"]
+    assert "2 proof rounds" in three["note"]
