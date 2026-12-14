@@ -38,7 +38,13 @@ def _setup(tmp: Path, step: str, *runs: tuple[str, str]) -> Any:
 def _security(finding: dict[str, Any], k: Any) -> dict[str, Any]:
     clean = {"reviewer": "a", "sha": SHA, "findings": []}
     reviews = [clean, {**clean, "reviewer": "b", "findings": [finding]}]
-    d = {**doc({"sha": SHA, "reviews": reviews}), "step": "security", "visit": 1, "iteration": 1}
+    d = {
+        **doc({"sha": SHA, "reviews": reviews}),
+        "step": "security",
+        "run": "r1",
+        "visit": 1,
+        "iteration": 1,
+    }
     return review.security_eval(d, k)
 
 
@@ -117,7 +123,7 @@ def test_the_next_visit_sees_the_reproduced_mark(tmp_path: Path, monkeypatch: An
     monkeypatch.setattr(
         review, "fix_range", lambda sha, kit: {"range": "a..b", "changed": ["a.py"]}
     )
-    d = {**doc(None, previous={**out, "sha": SHA}), "step": "security", "visit": 2}
+    d = {**doc(None, previous={**out, "sha": SHA}), "step": "security", "run": "r1", "visit": 2}
     got = review.security_prepare(d, k)["output"]["inputs"]["recheck"]
     assert [f["message"] for f in got["findings"]] == ["xss"]
 
@@ -125,7 +131,7 @@ def test_the_next_visit_sees_the_reproduced_mark(tmp_path: Path, monkeypatch: An
 def test_standards_use_the_same_proof(tmp_path: Path) -> None:
     major = {**_repro("pytest -q", "1 failed"), "severity": "major"}
     k = _setup(tmp_path, "standards", ("pytest -q", "== 1 failed, 3 passed =="))
-    d = {**doc({"findings": [major], "report": "r"}), "step": "standards", "visit": 1}
+    d = {**doc({"findings": [major], "report": "r"}), "step": "standards", "run": "r1", "visit": 1}
     res = review.standards_eval(d, k)
     assert res["outcome"] == "findings" and "major a.py:3 xss" in res["log"]
     assert advice([{**major, "reproduced": False, "why": "no repro"}])
@@ -165,7 +171,7 @@ def _rule_repo(tmp: Path) -> tuple[Path, str]:
 def _standards(tmp: Path, **finding: Any) -> dict[str, Any]:
     repo, base = _rule_repo(tmp)
     f = {"severity": "major", "file": "a.py", "line": 2, "message": "prints", **finding}
-    d = {**doc({"findings": [f], "report": "r"}), "step": "standards", "visit": 1}
+    d = {**doc({"findings": [f], "report": "r"}), "step": "standards", "run": "r1", "visit": 1}
     d["inputs"]["change"] = {**d["inputs"]["change"], "approved": base}
     k = Kit(change=FakeChange(), cwd=repo, shell=RealShell(), now=lambda: 1.0)
     return review.standards_eval(d, k)
@@ -192,3 +198,19 @@ def test_a_rule_code_cannot_find_or_a_line_the_change_did_not_add_is_advice(tmp_
     ):
         res = _standards(tmp_path / str(n), **f)
         assert res["outcome"] == "clean", f
+
+
+def test_another_runs_log_is_never_credited_and_a_child_runs_is(tmp_path: Path) -> None:
+    runs = tmp_path / ".factory" / "runs"
+    other = runs / "r2" / "logs"
+    other.mkdir(parents=True)
+    (other / "security-v1-i1-run.log").write_text(_claude_log((CURL, f"HTTP 200\n{SEEN}\n")))
+    k = kit(FakeChange(), None, tmp_path)
+    d = {"step": "security", "visit": 1, "run": "r1"}
+    assert review.transcript(d, k) is None  # r2's log is not r1's
+    child = runs / "r1" / "release" / "logs"
+    child.mkdir(parents=True)
+    (child / "security-v1-i1-run.log").write_text(_claude_log((CURL, f"HTTP 200\n{SEEN}\n")))
+    got = review.transcript(d, k)
+    assert got is not None and [c for c, _ in got] == [CURL]
+    assert review.transcript({"step": "security", "visit": 1}, k) is None  # no run in the doc

@@ -99,7 +99,13 @@ def setup_doc(root: Path, **over: Any) -> dict[str, Any]:
     ev.parent.mkdir(parents=True, exist_ok=True)
     ev.write_text("a screenshot")
     out = {"feature": "create-note", "proof": PROOF, "evidence": [str(ev.relative_to(root))]}
-    return {"step": "verify-setup", "visit": 1, "iteration": 1, "output": {**out, **over}}
+    return {
+        "step": "verify-setup",
+        "run": "r1",
+        "visit": 1,
+        "iteration": 1,
+        "output": {**out, **over},
+    }
 
 
 # ---- the handover gate ----
@@ -407,7 +413,13 @@ REG = {
 
 def fuzz_doc(tmp_path: Path, runs: list[tuple[str, str]], regs: list[dict[str, Any]]) -> Any:
     put_log(tmp_path, "fuzz", runs)
-    return {"step": "fuzz", "visit": 1, "iteration": 1, "output": {"regressions": regs}}
+    return {
+        "step": "fuzz",
+        "run": "r1",
+        "visit": 1,
+        "iteration": 1,
+        "output": {"regressions": regs},
+    }
 
 
 def test_a_regression_is_accepted_only_with_its_repro_in_the_agents_own_run(tmp_path: Path) -> None:
