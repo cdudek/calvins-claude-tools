@@ -245,9 +245,13 @@ def sandbox_wall(
     }
     if live:  # a builder proves its change in the running app: listen on and reach localhost
         wall["network"]["allowLocalBinding"] = True
-        # No `excludedCommands` for agent-browser: the OS sandbox always applies, a compound
-        # command was sandboxed anyway, and an exempt browser would run with both sandboxes off.
-        # The browser runs without Chrome's own sandbox instead (AGENT_BROWSER_ARGS, context.py).
+        # Chrome cannot start inside Claude Code's macOS sandbox through any setting (measured,
+        # claude 2.1.332): the profile allows only a fixed sysctl list (hw.model, kern.boottime,
+        # sysctl.proc_translated are EPERM, a Chromium CHECK then aborts) and never mach-register
+        # (crashpad). So the browser driver runs outside the OS sandbox, with Chrome's own sandbox
+        # on. Only a call made of `agent-browser` commands alone is exempt; the PreToolUse guard
+        # still reads every call, and a holdout path in it is denied.
+        wall["excludedCommands"] = ["agent-browser *"]
     return wall
 
 
