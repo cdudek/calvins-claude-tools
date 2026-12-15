@@ -36,6 +36,15 @@ TIMEOUT = 120  # seconds per test
 NO_CHECKOUT = "no isolated checkout of the candidate"
 TIMED_OUT = f"no answer within {TIMEOUT} s"
 OBSERVED = re.compile(r"^FACTORY-OBSERVED:[ \t]*(.+)$", re.M)
+# A test whose LAST line is `FACTORY-SETUP: <what>` failed while making its data, finding its page
+# or reading a setup response: the test is broken, the product is not at fault. It is a writer
+# error (never a failure, never sent to the builder). At the base run it goes back to the writer
+# only when it failed making data (a 4xx other than 404/405 on a call to something that exists
+# there): a page or control that is "not found" is what a new feature looks like before the build.
+# At release it goes back to the writer once (the `repair` outcome); one that still ends in SETUP
+# is flagged for sampling, never a park.
+SETUP = re.compile(r"^FACTORY-SETUP:[ \t]*(.+)$")
+STATUS_4XX = re.compile(r"\b4\d\d\b")
 REQUIREMENT = re.compile(r"^# requirement:[ \t]*(.+)$", re.M)
 COVERS = re.compile(r"^# covers:[ \t]*(.+)$", re.M)
 SURFACE = re.compile(r"^# surface:[ \t]*(\w+)$", re.M)
@@ -102,6 +111,10 @@ def run_one(file: Path, env: dict[str, str], candidate: Path | None = None) -> d
     row["seconds"] = round(time.monotonic() - start, 1)
     if p.returncode == 0:
         return {**row, "result": "PASS"}
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    if lines and (setup := SETUP.match(lines[-1])):
+        why = f"setup: {sanitize(setup.group(1))}"
+        return {**row, "result": "ERROR", "setup": True, "why": why, "output": out[-OUTPUT_KEPT:]}
     if seen := OBSERVED.findall(out):
         return {
             **row,
@@ -140,7 +153,14 @@ def broken_at_base(
                      and r["observed"] != TIMED_OUT})  # fmt: skip
     return {r["id"]: (r.get("output") or r.get("why") or r["observed"])[-OUTPUT_KEPT:]
             for r in rows if r.get("observed") == TIMED_OUT
-            or (r["result"] == "ERROR" and r["why"] != NO_CHECKOUT)}  # fmt: skip
+            or (r["result"] == "ERROR" and r["why"] != NO_CHECKOUT
+                and (not r.get("setup") or data_setup(r["why"])))}  # fmt: skip
+
+
+def data_setup(why: str) -> bool:
+    """A SETUP line that names a refused request (a 4xx other than 404/405): the test failed making
+    its data. 404 and 405 are what an endpoint the change adds looks like before the build."""
+    return any(c not in ("404", "405") for c in STATUS_4XX.findall(why))
 
 
 def _drive(todo: list[Path], env: dict[str, str], cwd: Path) -> list[dict[str, Any]]:
@@ -189,10 +209,17 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if again - {f.stem for f in files}:  # the app itself failed to start: everything runs again
         again = set()
     todo = [f for f in files if f.stem in again] if again else files
+    just = prev.get("status")
+    if just == "repair":  # the writer repaired the tests that ended in SETUP: only they run again
+        pending = {str(t["id"]) for t in prev.get("pending") or []}
+        todo = [f for f in files if f.stem in pending]
     code = kit.change.code_sha("HEAD", kit.cwd)
     # a fix round that left the code as it was cannot change a result: the same failing tests on
     # the same code are not run again (no app start), the round counts as no progress
-    same = bool(code) and prev.get("sha") == code and bool(failed_before) and "app" not in again
+    same = (
+        bool(code) and prev.get("sha") == code and bool(failed_before) and "app" not in again
+        and just != "repair"
+    )  # fmt: skip
     # a head that changed only docs and copy since the tests passed keeps those results
     docs = (
         bool(code) and prev.get("status") == "passed" and bool(prev.get("sha"))
@@ -201,7 +228,7 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     todo = [] if same or docs else todo
     ms = str(milestone_of(doc).get("id") or "")
     start = time.monotonic()
-    running = {} if same or docs else app.begin(ins, kit.cwd)
+    running = {} if same or docs or not todo else app.begin(ins, kit.cwd)
     try:
         rows: list[dict[str, Any]]
         if "appError" in running:  # the candidate does not start: a product failure, public text
@@ -236,18 +263,25 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     failed += [{k: r[k] for k in ("id", "requirement", "observed")} for r in rows
                if r["result"] == "FAIL"]  # fmt: skip
     errors = [e for e in prev.get("errors") or [] if str(e.get("id")) in kept]
-    errors += [{"id": r["id"], "why": r["why"]} for r in rows if r["result"] == "ERROR"]
+    errors += [{"id": r["id"], "why": r["why"], **({"setup": True} if r.get("setup") else {})}
+               for r in rows if r["result"] == "ERROR"]  # fmt: skip
     seconds = round(float(prev.get("seconds") or 0) + time.monotonic() - start, 1)
     flagged = [one_line(e) for e in errors]
     note = "; ".join(flagged)
     history = list(prev.get("history") or [])
     stalled = int(prev.get("stalled") or 0)
-    if prev.get("failed"):  # a fix round ran: progress is only a FAIL that now passes
+    if prev.get("failed") and just != "repair":  # a fix round ran: progress is only a FAIL now PASS
         gained = len(failed_before & {r["id"] for r in rows if r["result"] == "PASS"})
         stalled = 0 if gained else stalled + 1
         history.append({"round": len(history) + 1, "failing": len(failed), "progress": gained})
+    repaired = {str(i) for i in prev.get("repaired") or []} | (
+        {str(t["id"]) for t in prev.get("pending") or []} if just == "repair" else set()
+    )
+    broken = [e["id"] for e in errors if e.get("setup") and e["id"] not in repaired]
     status = (
-        ("unfixed" if stalled >= STALL_LIMIT else "failed")
+        "repair"
+        if broken
+        else ("unfixed" if stalled >= STALL_LIMIT else "failed")
         if failed
         else "writer-error"
         if errors
@@ -259,6 +293,7 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         "status": status, "tests": tests, "failed": failed, "errors": errors,
         "ran": len(tests), "seconds": seconds, "note": note, "feedback": feedback(failed),
         "history": history, "stalled": stalled, "sha": code, "flagged": flagged,
+        "pending": [{"id": i} for i in broken], "repaired": sorted(repaired),
     }  # fmt: skip
     stop = (  # one line: a park reason shows its first line, and it names the requirements
         f"stop the line: no progress in {stalled} consecutive fix rounds; still failing: "
@@ -270,4 +305,6 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
 
 def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
-    return status_eval(doc, ("passed", "failed", "unfixed", "writer-error", "none"), "writer-error")
+    return status_eval(
+        doc, ("passed", "failed", "unfixed", "writer-error", "none", "repair"), "writer-error"
+    )

@@ -1374,6 +1374,89 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
                   log=f"{n} scenario(s), {len(tests)} runnable test(s) written")  # fmt: skip
 
 
+def holdout_rewrite(call: StepCall, env: NativeEnv) -> Result:
+    """A second writer turn in the release flow (`repair` a test that ended in FACTORY-SETUP,
+    `dispute` a failure the fix builder refuted). The writer answers in full, the same number of
+    tests in the same order; only the tests in question are replaced, and one it hands back
+    unchanged is confirmed. An answer code refuses, or an unavailable writer, changes nothing."""
+    ins = call.inputs
+    slug = str((ins.get("change") or {}).get("slug") or "")
+    issue = str(ins.get("issue") or "")
+    asked = {str(t["id"]): t for t in ins.get("tests") or [] if isinstance(t, dict) and t.get("id")}
+    store = holdouts.store_dir(env.ctx.repo, slug)
+    files = holdouts.tests(store)
+    before = {f.stem: f.read_text() for f in files}
+    private: dict[str, str] = {}
+    results = holdouts.results_file(env.ctx.repo, slug)
+    for line in results.read_text().splitlines() if results.is_file() else []:
+        rec = json.loads(line)
+        if rec.get("output"):
+            private[str(rec.get("check"))] = str(rec["output"])
+    start, health = app.named(
+        str(ins.get("start") or ""), str(ins.get("health") or ""), env.ctx.repo
+    )
+    ac = light.acceptance(issue)
+    said = {"issue": issue, "acceptance": ac, "slug": slug, "start": start or "none",
+            "health": health or "none", "driver": proof.drivers(env.ctx.repo)[0]}  # fmt: skip
+    repair = ins.get("kind") == "repair"
+    parts = []
+    for n, f in enumerate(files, 1):
+        t = asked.get(f.stem)
+        if t is None:
+            continue
+        why = (
+            "ended in FACTORY-SETUP: it failed making its data or finding its page, so the test "
+            "is broken, not the product"
+            if repair
+            else f"failed (observed: {t.get('observed')}); the fix builder says that failure is "
+            f"wrong and gave this evidence:\n{t.get('refutation')}"
+        )
+        parts.append(f"- test {n} (`{f.stem}`) {why}.\nIts code:\n{f.read_text()}\nIts output:\n"
+                     f"{private.get(f.stem, '(none)')}")  # fmt: skip
+    task = (
+        "Repair the tests below and answer again in full, the same number of tests in the same "
+        "order:\n" if repair else
+        "Decide each disputed test below from the builder's evidence and answer again in full, "
+        "the same number of tests in the same order. When the test is wrong, rewrite it; when the "
+        "builder's evidence does not show the test is wrong, return it exactly as it is.\n"
+    ) + "\n".join(parts)  # fmt: skip
+    with (
+        hidden.checkout(env.ctx.repo, base_commit(env)) as base,
+        tempfile.TemporaryDirectory(prefix="factory-holdout-") as empty,
+    ):
+        bare = base.resolve() if base else Path(empty)
+        if base:
+            said["base"] = str(bare)
+        res = env.agent.run(
+            replace(
+                _agent_call(call, "holdout-write/prompt.md", said, "holdout-writer", bare),
+                schema=WRITER_SCHEMA,
+                correction=task,
+            )
+        )
+    if res.unavailable:
+        return stopped(res)
+    out = res.output
+    ok = (
+        out is not None
+        and _writer_error(out, {a["id"] for a in ac}, issue) is None
+        and len([t for t in out["tests"] if t["code"].strip() and t["requirement"].strip()])
+        == len(files)
+    )
+    if ok and out is not None:
+        _write_store(env, slug, issue, out)
+        for f in holdouts.tests(store):  # only the tests in question change
+            if f.stem not in asked:
+                f.write_text(before[f.stem])
+    after = {f.stem: f.read_text() for f in holdouts.tests(store)}
+    rewritten = [i for i in asked if after.get(i) != before.get(i)]
+    return Result(
+        output={"rewritten": rewritten, "confirmed": [i for i in asked if i not in rewritten]},
+        outcome="done",
+        log=f"{len(rewritten)} test(s) rewritten, {len(asked) - len(rewritten)} confirmed",
+    )
+
+
 def _write_store(
     env: NativeEnv, slug: str, issue: str, out: dict[str, Any]
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -1545,4 +1628,5 @@ NATIVE: dict[str, Callable[[StepCall, NativeEnv], Result]] = {
     "security_review": security_review,
     "run_flow": run_flow,
     "holdout_write": holdout_write,
+    "holdout_rewrite": holdout_rewrite,
 }

@@ -261,3 +261,52 @@ def test_a_flagged_hidden_test_is_a_sampling_line_and_no_veto() -> None:
     assert not publish.vetoed({"hiddenFlagged": [line]})
     body = publish.pr_body("x", flagged=[line])
     assert f"- **Flagged for sampling:** {line}" in body and "## Before merge" not in body
+
+
+# ---- FACTORY-SETUP: a broken test, never a product failure ----
+
+SETUP_400 = "print('FACTORY-SETUP: POST /items answered 400')\nraise SystemExit(1)\n"
+SETUP_NOPAGE = "print('FACTORY-SETUP: the form was not found on any page')\nraise SystemExit(1)\n"
+
+
+def test_a_setup_line_is_a_writer_error_never_a_failure_and_asks_for_one_repair(
+    tmp_path: Path,
+) -> None:
+    files = store(tmp_path, PASSING, SETUP_400, FAILING)
+    out = step(tmp_path, files)
+    assert [f["id"] for f in out["failed"]] == ["test-3"]  # the SETUP test is not a failure
+    assert out["errors"][0]["id"] == "test-2" and out["errors"][0]["setup"] is True
+    assert "test-2" not in out["feedback"] and "400" not in out["feedback"]  # never the builder's
+    assert out["status"] == "repair" and out["pending"] == [{"id": "test-2"}]
+    files[1].write_text(SETUP_400)  # the writer's turn left it broken
+    again = step(tmp_path, files, previous=out)
+    assert again["status"] == "failed" and again["repaired"] == ["test-2"]  # flagged, no 2nd turn
+    assert again["flagged"] and again["pending"] == [] and again["history"] == []
+    only = step(tmp_path, store(tmp_path, PASSING, SETUP_400), previous=again)
+    assert only["status"] == "writer-error"  # still SETUP: flagged for sampling, never a park
+
+
+def test_a_repaired_setup_test_runs_again_and_counts_as_no_fix_round(tmp_path: Path) -> None:
+    files = store(tmp_path, SETUP_400, FAILING)
+    first = step(tmp_path, files)
+    assert first["status"] == "repair"
+    files[0].write_text(PASSING)  # the writer's repair
+    back = step(tmp_path, files, previous=first)
+    assert {t["id"]: t["result"] for t in back["tests"]} == {"test-1": "PASS", "test-2": "FAIL"}
+    assert back["status"] == "failed" and back["stalled"] == 0 and back["history"] == []
+
+
+def test_at_base_only_a_setup_that_made_data_goes_back_to_the_writer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factory_engine.stepkit import app
+
+    monkeypatch.setattr(app, "begin", lambda ins, cwd: {"app": {"url": "http://x/", "port": 1}})
+    monkeypatch.setattr(app, "end", lambda ins, cwd: None)
+    files = store(
+        tmp_path,
+        SETUP_400,
+        SETUP_NOPAGE,
+        "print('FACTORY-SETUP: GET /new answered 404')\nraise SystemExit(1)\n",
+    )
+    assert list(hidden.broken_at_base(files, {"start": "x"}, tmp_path)) == ["test-1"]

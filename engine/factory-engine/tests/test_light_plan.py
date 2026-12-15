@@ -244,3 +244,31 @@ def test_the_writer_reads_the_base_commit_never_the_builders_work(
     native.holdout_write(call("holdout_write", issue="Rate limit it", change={"slug": "x"}), e)
     assert seen["text"] == "ROUTE = '/notes'\n" and seen["cwd"] == seen["base"]
     assert not Path(seen["base"]).exists()  # removed after the visit
+
+
+def test_a_second_writer_turn_replaces_only_the_tests_in_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    store = holdouts.store_dir(tmp_path, "x")
+    two = [{"requirement": f"r{n}", "surface": "http", "covers": ["ac-1"], "code": f"# old {n}\n"}
+           for n in (1, 2)]  # fmt: skip
+    light.write_hidden(store, ["s"], two)
+
+    class Again(FakeAgent):
+        def run(self, call: StepCall) -> Result:
+            self.calls.append(call)
+            new = [{**t, "code": f"# new {n}\n"} for n, t in enumerate(two, 1)]  # rewrites both
+            out = {"scenarios": [{"text": "s"}], "statesNone": "none", "tests": new}
+            return Result(output=out)
+
+    agent = Again()
+    asked = {"kind": "repair", "issue": "Rate limit it", "change": {"slug": "x"},
+             "tests": [{"id": "test-2"}]}  # fmt: skip
+    res = native.holdout_rewrite(
+        call("holdout_rewrite", **asked), env(agent, FakeTasks(), tmp_path)
+    )
+    assert res.output == {"rewritten": ["test-2"], "confirmed": []}
+    texts = [f.read_text() for f in holdouts.tests(store)]
+    assert "# old 1" in texts[0] and "# new 2" in texts[1]  # test-1 was not in question
+    assert "broken, not the product" in str(agent.calls[0].correction)

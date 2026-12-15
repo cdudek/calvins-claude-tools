@@ -71,7 +71,13 @@ steps:
     # failed: a fix turn, then suites and the failed tests again, until they pass; unfixed: two fix
     # rounds in a row with no newly passing test, stop the line and park;
     # writer-error: a test could not run, never a product failure: dropped from the gate, flagged in the PR
-    next: { passed: reviews, none: reviews, writer-error: reviews, failed: fix-hidden, unfixed: park, invalid: park }
+    next: { passed: reviews, none: reviews, writer-error: reviews, failed: fix-hidden, unfixed: park, repair: repair-hidden, invalid: park }
+  - id: repair-hidden
+    uses: holdout-rewrite      # a test that ended in FACTORY-SETUP is broken: the writer gets it back once with its output, then it runs again
+    agent: holdout-writer
+    with: { kind: repair, issue: plan.issueText, change: plan.change, start: plan.start, health: plan.health,
+            tests: steps.hidden-tests.output.pending }
+    next: { done: hidden-tests, invalid: park }
   - id: fix-hidden
     uses: builder-fix          # the builder session gets the failed requirement and a public observation, never the test
     agent: builder

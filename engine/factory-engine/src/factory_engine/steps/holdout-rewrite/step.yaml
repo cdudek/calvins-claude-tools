@@ -1,0 +1,19 @@
+# A second turn for the hidden-test writer in the release flow: a fresh session gets the issue, the
+# base app, and the tests in question with what happened to them (`repair`: they ended in
+# FACTORY-SETUP, so they are broken; `dispute`: the fix builder refuted their failure with live
+# evidence). It answers in full as the writer does; a test it hands back unchanged is confirmed.
+# One turn per test per run, enforced by hidden-tests (`repaired`, `disputed`).
+inputs:
+  kind: { required: true }    # repair | dispute
+  issue: { required: true }
+  change: { required: true }
+  tests: { required: true }   # [{id, observed?, refutation?}] from hidden-tests' `pending`
+  start: { required: false }
+  health: { required: false }
+outcomes: [done]
+run: { native: holdout_rewrite }
+output:
+  required: [rewritten, confirmed]
+  properties:
+    rewritten: { type: array }   # ids whose code changed in the store: they run again
+    confirmed: { type: array }   # ids the writer left as they were
