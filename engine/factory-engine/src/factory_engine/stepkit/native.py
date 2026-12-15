@@ -317,7 +317,9 @@ def _session_visit(
         brief["acceptance"] = light.acceptance(str(env.plan.get("issueText") or ""))
         brief["nextRequirement"] = next_requirement(wt)
     said = _builder_visit(call, env, m, wt, "build-tasks/prompt.md", brief)
-    said = checked_visit(call, env, m, wt, "build-tasks/prompt.md", brief, said)
+    proved = {str(r.get("req")) for r in tasks.records()
+              if r.get("t") == "evidence" and r.get("result") == "PASS"}  # fmt: skip
+    said = checked_visit(call, env, m, wt, "build-tasks/prompt.md", brief, said, proved)
     if said.unavailable:
         return "unavailable", said.unavailable
     if env.plan.get("light") and (problem := adopt_change(env, tasks, m, wt)):
@@ -482,6 +484,30 @@ def unfit_evidence(env: NativeEnv, wt: Path, said: Result) -> dict[str, str]:
     }
 
 
+def unproven(env: NativeEnv, wt: Path, said: Result, proved: set[str]) -> list[str]:
+    """The requirements of change.md with no PASS row in this visit and none recorded by an
+    earlier pass (`proved`): without one the final check opens a whole proof round for it."""
+    have = {str(r.get("req")) for r in _rows(said) if isinstance(r, dict)
+            and str(r.get("result", "")).upper() == "PASS"}  # fmt: skip
+    return [r for r in change_notes(env.plan, wt).requirements if r not in have | proved]
+
+
+UNFIT_ASK = (
+    "Your evidence for these requirements does not fit, so the final check cannot credit it:\n"
+    "{lines}\nRun each proof command again as ONE Bash call (never chained with `&&` or `;`), "
+    "copy a contiguous excerpt of its output exactly into `observed` (never `...`), and answer "
+    "again with the corrected `evidence` rows only: a row that was fine stays recorded."
+)
+LACKING_ASK = (
+    "You gave no PASS evidence for: {reqs}. Prove each now, in this session, and answer with "
+    "those `evidence` rows only. {data}."
+)
+DATA_PROOF = (
+    "A requirement the live app cannot seed or drive (a data or unit-level one): run its own test "
+    "file alone in ONE Bash call and quote its PASS line as `observed`"
+)
+
+
 def checked_visit(
     call: StepCall,
     env: NativeEnv,
@@ -490,28 +516,27 @@ def checked_visit(
     prompt: str,
     brief: dict[str, Any],
     said: Result,
+    proved: set[str] | None = None,
 ) -> Result:
-    """Bad proof goes back before the pass is accepted: when a PASS row does not fit, the still-open
-    session gets the reasons once, so the builder re-runs the command and copies the output while
-    it is warm (a proof round later costs a whole session). What it re-answers replaces those rows;
-    every other row, and the proof round as the fallback, stay as they are."""
+    """Bad or missing proof goes back before the pass is accepted: when a PASS row does not fit, or
+    (with `proved`, the requirements an earlier pass already proved) a requirement has none, the
+    still-open session gets the reasons once, so the builder runs the command and copies the
+    output while it is warm (a proof round later costs a whole cold session). What it re-answers
+    replaces those rows; every other row, and the proof round as the fallback, stay as they are."""
     if said.output is None or said.unavailable:
         return said
     said = replace(said, output={**said.output, "evidence": _rows(said)}) if _rows(said) else said
     bad = unfit_evidence(env, wt, said)
-    if not bad or not said.session:
+    lacking = [] if proved is None else [r for r in unproven(env, wt, said, proved) if r not in bad]
+    if not (bad or lacking) or not said.session:
         return said
-    lines = [f"- {req}: {why}" for req, why in bad.items()]
-    ask = (
-        "Your evidence for these requirements does not fit, so the final check cannot credit it:\n"
-        + "\n".join(lines)
-        + "\nRun each proof command again as ONE Bash call (never chained with `&&` or `;`), copy a"
-        " contiguous excerpt of its output exactly into `observed` (never `...`), and answer again"
-        " with the corrected `evidence` rows only: a row that was fine stays recorded."
-    )
+    lines = "\n".join(f"- {req}: {why}" for req, why in bad.items())
+    asks = [UNFIT_ASK.format(lines=lines)] * bool(bad)
+    if lacking:
+        asks.append(LACKING_ASK.format(reqs=", ".join(lacking), data=DATA_PROOF))
     again = _builder_visit(
         call, env, m, wt, prompt, {k: v for k, v in brief.items() if k != "refused"},
-        said.session, ask,
+        said.session, "\n".join(asks),
     )  # fmt: skip
     if again.unavailable or again.output is None:
         return again if again.unavailable else said

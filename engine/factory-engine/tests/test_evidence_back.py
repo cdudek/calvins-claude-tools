@@ -94,3 +94,38 @@ def test_both_builder_prompts_say_how_to_record_evidence_and_run_each_check_once
         for rule in ("never chained", "contiguous excerpt", "never restate an earlier pass",
                      "INCONCLUSIVE", "Never run the same check twice"):  # fmt: skip
             assert rule in text, (name, rule)
+
+
+def test_a_requirement_with_no_pass_row_goes_back_to_the_open_session(tmp_path: Path) -> None:
+    """The data requirement the app cannot seed: asked while the builder is warm, so no cold
+    proof round ends `unchanged` later."""
+    unit = [row("req-2", "1 passed", "pytest tests/test_x.py")]
+    e, wt, said = world(
+        tmp_path,
+        lambda ctx: Redoer(ctx, [("pytest tests/test_x.py", "1 passed")], {"evidence": unit}),
+    )
+    said.output["evidence"] = [row("req-1", '{"ok":1}')]  # type: ignore[index]
+    out = native.checked_visit(
+        CALL, e, {"id": "M1"}, wt, "build-tasks/prompt.md", BRIEF, said, proved=set()
+    )
+    [asked] = e.agent.calls  # type: ignore[attr-defined]
+    assert asked.session == "s1" and "req-2" in (asked.feedback or "")
+    assert "own test file alone" in (asked.feedback or "")
+    assert out.output is not None
+    assert {r["req"] for r in out.output["evidence"]} == {"req-1", "req-2"}
+
+
+def test_a_requirement_an_earlier_pass_proved_is_not_asked_again(tmp_path: Path) -> None:
+    e, wt, said = world(tmp_path, lambda ctx: Redoer(ctx, [], {}))
+    said.output["evidence"] = [row("req-1", '{"ok":1}')]  # type: ignore[index]
+    native.checked_visit(
+        CALL, e, {"id": "M1"}, wt, "build-tasks/prompt.md", BRIEF, said, proved={"req-2"}
+    )
+    assert e.agent.calls == []  # type: ignore[attr-defined]
+
+
+def test_the_build_prompt_proves_an_undrivable_data_requirement_by_its_own_test() -> None:
+    from factory_engine.loader import SHIPPED
+
+    text = (SHIPPED / "steps" / "build-tasks" / "prompt.md").read_text()
+    assert "its own test file alone in ONE Bash call" in text
