@@ -269,19 +269,8 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         bool(code) and prev.get("sha") == code and bool(failed_before) and "app" not in again
         and just not in ("repair", "dispute")
     )  # fmt: skip
-    # Dispute (once per test per run): a fix round that left the code as it was, whose builder
-    # refuted the failure with live evidence, is no stall. The test, its output and the builder's
-    # refutation go to the writer, who rewrites the test (it runs again) or confirms it (the round
-    # then counts as no progress, as any round without a newly passing test does).
     fix: dict[str, Any] = ins["fix"] if isinstance(ins.get("fix"), dict) else {}
     disputed = {str(i) for i in prev.get("disputed") or []}
-    # only a test whose public finding a refutation names, and only with evidence (a command and
-    # what it printed): a bare claim, or a claim about another test, disputes nothing
-    due = (
-        [f for f in prev.get("failed") or [] if str(f["id"]) not in disputed and named(f, fix)]
-        if fix.get("evidence") else []
-    )  # fmt: skip
-    dispute = just == "failed" and same and bool(due)
     # a head that changed only docs and copy since the tests passed keeps those results
     docs = (
         bool(code) and prev.get("status") == "passed" and bool(prev.get("sha"))
@@ -333,6 +322,17 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     failed = [f for f in prev.get("failed") or [] if str(f.get("id")) in kept]
     failed += [{k: r[k] for k in ("id", "requirement", "observed")} for r in rows
                if r["result"] == "FAIL"]  # fmt: skip
+    # Dispute (once per test per run): a test that still fails after a fix round whose builder
+    # refuted it with live evidence, whether or not that round committed, is no stall. The test,
+    # its (new) output and the refutation go to the writer, who rewrites the test (it runs again)
+    # or confirms it (the round then counts as no progress). Only a test whose public finding a
+    # refutation names, and only with evidence (a command and what it printed): a bare claim, or
+    # a claim about another test, disputes nothing.
+    due = (
+        [f for f in failed if str(f["id"]) in failed_before - disputed and named(f, fix)]
+        if fix.get("evidence") else []
+    )  # fmt: skip
+    dispute = just == "failed" and bool(due)
     errors = [e for e in prev.get("errors") or [] if str(e.get("id")) in kept]
     errors += [{"id": r["id"], "why": r["why"], **({"setup": True} if r.get("setup") else {})}
                for r in rows if r["result"] == "ERROR"]  # fmt: skip

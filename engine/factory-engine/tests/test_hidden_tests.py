@@ -346,6 +346,28 @@ def test_a_fix_round_that_refutes_with_no_commit_goes_to_the_writer_once_not_a_s
     assert fresh["history"] == [{"round": 1, "failing": 0, "progress": 1}]
 
 
+def test_a_fix_round_that_commits_and_still_refutes_with_evidence_is_disputed(
+    tmp_path: Path,
+) -> None:
+    files = store(tmp_path, PASSING, FAILING)
+    first = step(tmp_path, files)
+    kit = Kit(change=FakeChange(tests=files, code="c2"), cwd=tmp_path, shell=FakeShell())
+
+    def visit(prev: Any, **more: Any) -> dict[str, Any]:
+        doc = {"inputs": {"milestone": {"id": "M1"}, "change": {"slug": "x"}, "start": "none: no app",
+                          "previous": prev, **more}}  # fmt: skip
+        return hidden.run(doc, kit)["output"]  # type: ignore[no-any-return]
+
+    asked = visit(first, fix=REFUTED)  # the builder committed (c1 -> c2), the test still fails
+    assert asked["status"] == "dispute" and asked["stalled"] == 0 and asked["history"] == []
+    assert [p["id"] for p in asked["pending"]] == ["test-2"] and asked["disputed"] == ["test-2"]
+    assert "404" in asked["pending"][0]["observed"]  # the failure on the new code
+    confirmed = visit(asked, rewrite={"rewritten": [], "confirmed": ["test-2"]})
+    assert confirmed["status"] == "failed" and confirmed["stalled"] == 1
+    again = visit(confirmed, fix=REFUTED)  # one dispute per test, even with a new commit
+    assert again["status"] == "unfixed" and again["stalled"] == 2
+
+
 def test_a_builders_evidence_rows_become_commands_and_what_they_printed() -> None:
     from factory_engine.stepkit import native
 
