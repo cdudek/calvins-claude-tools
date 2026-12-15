@@ -19,6 +19,7 @@ from factory_engine.stepkit.adr import write_index
 from factory_engine.stepkit.kit import Kit, inputs
 
 FILES = {"data": "data-model.md", "ux": "ux.md"}  # architecture is the repo's own ARCHITECTURE.md
+ADR_PATH = re.compile(r"docs/adr/\d{4}-[a-z0-9-]+\.md")  # the only place a design may add an ADR
 _MERMAID = re.compile(r"```mermaid\s*\n\s*erDiagram\b", re.I)
 _MIGRATION_WORDS = ("expand", "backfill", "contract", "rollback")
 
@@ -57,6 +58,22 @@ def states_by_req(text: str) -> dict[str, list[str]]:
         for r in s["covers"]:
             out.setdefault(r, []).append(s["state"])
     return out
+
+
+def add_states(notes: Any, text: str) -> None:
+    """Join the design's UX states to each `ui-flow` requirement's proof states: the table's
+    `Covers` cell names a requirement id, or an acceptance id the requirement's `ac:` lists."""
+    named: dict[str, list[str]] = {}
+    for s in ux_states(text):
+        for i in s["covers"]:
+            named.setdefault(i, []).append(str(s["state"]))
+    for req in notes.requirements:
+        if notes.kind(req) != "ui-flow":
+            continue
+        have = notes.states.setdefault(req, [])
+        for i in (req, *notes.acs.get(req, [])):
+            have += [n for n in named.get(i, []) if n not in have]
+    notes.states = {r: v for r, v in notes.states.items() if v}
 
 
 def decision_errs(text: str, name: str) -> list[str]:
@@ -101,6 +118,9 @@ def write_design(cwd: Path, slug: str, out: dict[str, Any]) -> list[str]:
         touched.append(where or "ARCHITECTURE.md")
     adrs = [a for a in out.get("adrs") or [] if isinstance(a, dict)]
     for a in adrs:
+        if not ADR_PATH.fullmatch(str(a.get("path"))):
+            raise ValueError(f"adrs: {a.get('path')!r} is not docs/adr/NNNN-<slug>.md")
+    for a in adrs:
         (cwd / str(a["path"])).parent.mkdir(parents=True, exist_ok=True)
         (cwd / str(a["path"])).write_text(str(a["text"]).rstrip() + "\n")
     if adrs:
@@ -139,9 +159,12 @@ def errors(
 ) -> list[str]:
     errs = [f"documents.{p} is empty: write the whole file" for p in parts
             if not str(docs.get(p) or "").strip()]  # fmt: skip
-    if (
-        "architecture" in parts and not adrs
-    ):  # the ADR is where an architecture decision is recorded
+    errs += [
+        f"adrs: {a.get('path')!r} is not docs/adr/NNNN-<slug>.md"
+        for a in adrs or []
+        if not (isinstance(a, dict) and ADR_PATH.fullmatch(str(a.get("path"))))
+    ]
+    if "architecture" in parts and not adrs:  # the ADR is where the decision is recorded
         errs.append("architecture: write the decision as an ADR (chose X over Y because Z)")
     if "data" in parts and docs.get("data"):
         errs += data_errs(str(docs["data"]), work_type)

@@ -309,6 +309,16 @@ def _then_go(
     return code
 
 
+def route(issue: str, repo: Path, work_type: str | None) -> tuple[str, str, worktype.WorkType]:
+    """(tier, why, work) of an issue: intake's risk rules, then the work-type template; the one
+    decision `factory plan` acts on and `factory worktype` previews."""
+    tier, why = light.intake(issue, load_risk(repo))
+    work = worktype.classify(issue, work_type)
+    if work.path == "heavy" and tier != "high":  # the template (project, migration) raises it
+        tier, why = "high", work.why
+    return tier, why, work
+
+
 def plan_issue(
     repo: Path,
     issue_ref: str,
@@ -331,10 +341,7 @@ def plan_issue(
         issue = read_issue(issue_ref)
         base_sha = preflight(repo, slug, base)
         start = time.time()
-        tier, why = light.intake(issue, load_risk(repo))
-        work = worktype.classify(issue, work_type)
-        if work.path == "heavy" and tier != "high":  # the template (project, migration) raises it
-            tier, why = "high", work.why
+        tier, why, work = route(issue, repo, work_type)
         EventLog(RunContext(repo=repo, run_id=f"plan-{slug}").runs / "events.jsonl").span(
             step="intake", visit=1, start=start, end=time.time(), outcome=tier, note=why
         )
@@ -385,12 +392,12 @@ def add_parsers(sub: Any) -> None:
 def show_worktype(repo: Path, issue_ref: str, override: str | None) -> int:
     """`factory worktype`: what `factory plan` would decide for this issue, and nothing else."""
     try:
-        wt = worktype.classify(read_issue(issue_ref), override)
+        tier, why, wt = route(read_issue(issue_ref), repo, override)
         tool, note = worktype.tool_for(load_design(repo), wt, os.environ, Path.home(), repo)
     except (PlanError, SchemaError, ValueError) as e:
         print(f"factory worktype: {e}", file=sys.stderr)
         return 1
-    print(f"type: {wt.type}\npath: {wt.path} ({wt.why})")
+    print(f"type: {wt.type}\npath: {'heavy' if tier == 'high' else wt.path} ({why})")
     print(f"design: {', '.join(wt.design) or 'none'} ({tool}{'; ' + note if note else ''})")
     print(f"auto-merge: {'never' if wt.no_auto_merge else 'by the repo rules'}")
     return 0

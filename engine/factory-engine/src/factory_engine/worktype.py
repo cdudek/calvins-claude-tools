@@ -30,16 +30,19 @@ TEMPLATES: dict[str, tuple[str, bool]] = {
     "project": ("heavy", False),
     "migration": ("heavy", True),
 }
-# changing or moving data that already exists: a backfill, expand/contract, or a rename/drop/move
-# of a column, table or its rows (a plain "add a table" is not one)
+# changing or moving data that already exists: the verb migrate, a backfill, expand/contract, or a
+# rename/drop/move of a column, table or its rows. "A migration file for a new table" is a noun
+# and no migration.
 _MIGRATION = re.compile(
-    r"\b(backfill\w*|expand[/ -]+contract|data migration|"
-    r"migrate\s+(?:(?:the|all|existing|old)\s+)*(?:data|rows|records|users|entries)|"
+    r"\b(migrat(?:e|es|ed|ing)|backfill\w*|expand[/ -]+contract|data migration|"
     r"(?:rename|drop|remove|delete|move|convert|split|merge)\w*\b[^.\n]{0,30}?"
     r"\b(?:columns?|tables?|fields?|data|rows|records))\b",
     re.I,
 )
-_PROJECT = re.compile(r"\b(milestones?|project|epic|roadmap|multi-?phase)\b", re.I)
+_STRONG_PROJECT = re.compile(r"\b(milestones?|epic|roadmap|multi-?phase)\b", re.I)
+_PROJECT_TITLE = re.compile(
+    r"^\s*project\b", re.I
+)  # "Project: x" names a project; "the project name" does not
 # the title only: "show an error state" in a feature's body must not make it a bug
 _BUG = re.compile(
     r"\b(bugs?|fix\w*|regress\w*|crash\w*|broken|breaks?|wrong|incorrect|not working|"
@@ -90,6 +93,13 @@ def title(issue: str) -> str:
     return next((ln for ln in issue.splitlines() if ln.strip()), "")
 
 
+_NEGATED = re.compile(
+    r"\b(?:no|without|lacks?|lacking|missing|not\s+(?:have|got)|(?:does|do|did)n'?t\s+have)\b"
+    r"[^.\n]{0,30}?(?:mock-?ups?|wireframes?|storyboards?|designs?)\b",
+    re.I,
+)
+
+
 def design_needs(issue: str) -> tuple[str, ...]:
     """The design parts an issue's words call for: data (a schema), architecture, ux (a UI with no
     design of its own). Stack-neutral: words only."""
@@ -99,7 +109,7 @@ def design_needs(issue: str) -> tuple[str, ...]:
         out.append("data")
     if _ARCH.search(text):
         out.append("architecture")
-    if _UI.search(text) and not _HAS_DESIGN.search(text):
+    if _UI.search(text) and not _HAS_DESIGN.search(_NEGATED.sub(" ", text)):
         out.append("ux")
     return tuple(out)
 
@@ -112,14 +122,18 @@ def classify(issue: str, override: str | None = None) -> WorkType:
         kind, why = override, "chosen by the planner"
     elif _MIGRATION.search(text):
         kind, why = "migration", "the issue names a migration"
-    elif _PROJECT.search(text):
-        kind, why = "project", "the issue names a milestone or project"
+    elif _STRONG_PROJECT.search(text):
+        kind, why = "project", "the issue names a milestone, epic or roadmap"
     elif _BUG.search(title(issue)):
         kind, why = "bug", "the title reads as a defect"
+    elif _PROJECT_TITLE.search(title(issue)):
+        kind, why = "project", "the title names a project"
     else:
         kind, why = "feature", "nothing names a defect, a migration or a project"
     path, veto = TEMPLATES[kind]
     parts = design_needs(issue)
+    if kind == "migration" and "data" not in parts:  # a migration is data work whatever its words
+        parts = ("data", *parts)
     if parts:  # decided and recorded by the factory; the path stays the template's
         why = f"{why}; design needed: {', '.join(parts)}"
     return WorkType(kind, path, why, parts, veto)

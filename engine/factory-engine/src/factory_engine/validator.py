@@ -56,6 +56,7 @@ DEFAULT_PLAN_SCHEMA: dict[str, str] = {
     "issueText": "str",  # the plan flow: the issue as filed
     "slug": "str",
     "fuzzMinutes": "int",  # the fuzz flow: the time budget of the agent's drive
+    "kind": "str",  # bug | feature: the plan's own size word
     "workType": "str",  # bug | feature | project | migration, set by code at intake
     "designParts": "list",  # the plan flow: the design documents the issue calls for
     "designTool": "str",  # the plan flow: builtin | impeccable | claude-design
