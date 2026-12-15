@@ -107,6 +107,8 @@ def driver_denied(cmd: str) -> bool:
         if "agent-browser" in p and (DRIVER_OPTS.search(p) or "upload" in p.split()):
             return True
     return False
+
+
 # the plan check's production patterns
 PROD_PATTERNS = [
     r"--prod(?:uction)?\b", r"\bgcloud\s+run\s+deploy\b", r"\bterraform\s+apply\b",
