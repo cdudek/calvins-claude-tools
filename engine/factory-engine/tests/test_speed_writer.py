@@ -107,3 +107,13 @@ def test_the_design_prompt_limits_states_and_marks_transient_ones() -> None:
     text = (SHIPPED / "steps" / "design" / "prompt.md").read_text()
     assert "empty and error state each NEW screen needs" in text.replace("default, ", "")
     assert "not testable" in text
+
+
+def test_a_malformed_top_up_falls_back_to_the_first_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bad = {"scenarios": [{"text": "s"}], "tests": [None]}
+    agent = Scripted(writer_answer(REAL_REQS), bad)
+    e, c = writer_env(tmp_path, agent, monkeypatch)
+    res = native.holdout_write(c, e)
+    assert res.outcome == "written" and res.output["written"] == 4

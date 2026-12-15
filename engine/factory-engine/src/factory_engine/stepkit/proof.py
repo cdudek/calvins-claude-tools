@@ -23,6 +23,8 @@ BOARDS_BY_VISION = "boards are compared with the screenshots by vision"
 DRIVERS = ("agent-browser",)
 _IMAGE = re.compile(r"(\S+\.(?:png|jpe?g|webp))", re.I)
 _DOCTOR_OK = re.compile(r"^DOCTOR OK ([0-9a-f]{4,40})\s*$", re.M)
+_STATE_READS = frozenset({"eval", "snapshot", "get", "is"})
+_TEST_RUN = re.compile(r"\b(pytest|vitest|jest|mocha|go test|cargo test|rspec|phpunit|test)\b")
 _ON, _OFF = ("on", "true", "1", "yes"), ("off", "false", "0", "no", "")
 _FAILED = re.compile(
     r"\b(fail(?:ed|ures?)?|errors?|assert\w*|traceback|not ok|exit (?:code )?[1-9])\b", re.I
@@ -192,8 +194,8 @@ def _fit(kind: str, req: str, evidence: dict[str, Any], notes: ChangeNotes, runs
         return unproven, ""
     if kind == "bugfix":
         return _bugfix(runs, command), ""
-    if kind == "data":
-        return _data(runs), ""
+    if kind == "data":  # a write then a read back, or the requirement's own passing test run
+        return ("" if shown and _TEST_RUN.search(command) else _data(runs)), ""
     if kind == "perf":
         runs_ = {o.strip() for c, o in runs if _PERF.search(c) and o.strip()}
         return ("" if len(runs_) >= 2 else "fewer than two measurements (before and after)"), ""
@@ -246,6 +248,9 @@ def _row_fit(row: dict[str, Any], own: Runs, drive: tuple[str, ...]) -> str:
             f"`{command}` was not run in the submitting visit, or its output lacks the observed "
             "text (quote a shorter line, or rerun it with shorter output)"
         )
+    d = _drv(command, drive)
+    if not d or d[0] not in _STATE_READS:
+        return f"the end-state read `{command}` is not a driver eval, snapshot, get or is command"
     sha = str(row.get("sha") or "")
     oks = [m.group(1) for c, o in own[: ends[-1]] if "DOCTOR OK" not in c
            for m in _DOCTOR_OK.finditer(o)]  # fmt: skip

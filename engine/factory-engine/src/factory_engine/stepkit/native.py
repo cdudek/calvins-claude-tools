@@ -317,8 +317,10 @@ def _session_visit(
         brief["acceptance"] = light.acceptance(str(env.plan.get("issueText") or ""))
         brief["nextRequirement"] = next_requirement(wt)
     said = _builder_visit(call, env, m, wt, "build-tasks/prompt.md", brief)
-    proved = {str(r.get("req")) for r in tasks.records()
-              if r.get("t") == "evidence" and r.get("result") == "PASS"}  # fmt: skip
+    latest = {
+        str(r.get("req")): r.get("result") for r in tasks.records() if r.get("t") == "evidence"
+    }  # the last word per requirement: a later FAIL wins
+    proved = {req for req, result in latest.items() if result == "PASS"}
     said = checked_visit(call, env, m, wt, "build-tasks/prompt.md", brief, said, proved)
     if said.unavailable:
         return "unavailable", said.unavailable
@@ -481,11 +483,19 @@ def unfit_evidence(env: NativeEnv, wt: Path, said: Result) -> dict[str, str]:
     }
 
 
+def proved_reqs(records: list[dict[str, Any]]) -> set[str]:
+    """The requirements whose last recorded evidence is a PASS (a later FAIL supersedes it)."""
+    latest = {str(r.get("req")): r.get("result") for r in records if r.get("t") == "evidence"}
+    return {req for req, result in latest.items() if result == "PASS"}
+
+
 def unproven(env: NativeEnv, wt: Path, said: Result, proved: set[str]) -> list[str]:
     """The requirements of change.md with no PASS row in this visit and none recorded by an
     earlier pass (`proved`): without one the final check opens a whole proof round for it."""
-    have = {str(r.get("req")) for r in _rows(said) if isinstance(r, dict)
-            and str(r.get("result", "")).upper() == "PASS"}  # fmt: skip
+    need = ("req", "command", "observed")
+    have = {str(r["req"]) for r in _rows(said) if isinstance(r, dict)
+            and str(r.get("result", "")).upper() == "PASS"
+            and all(str(r.get(k) or "").strip() for k in need)}  # fmt: skip
     return [r for r in change_notes(env.plan, wt).requirements if r not in have | proved]
 
 
@@ -1495,6 +1505,12 @@ def merge_answers(first: dict[str, Any], more: dict[str, Any]) -> dict[str, Any]
     requirement text and state name, case ignored); None when `more` is not a writer answer."""
     if not all(isinstance(more.get(k), list) for k in ("scenarios", "tests")):
         return None
+    mixed = [*more["scenarios"], *more["tests"], *(more.get("states") or []),
+             *(more.get("issueStates") or [])]  # fmt: skip
+    if not all(isinstance(x, dict | str) for x in mixed) or any(
+        isinstance(x, str) for x in [*more["scenarios"], *more["tests"]]
+    ):
+        return None  # a null or a bare string where an object belongs: the first answer stands
 
     def wording(t: dict[str, Any]) -> str:
         return " ".join(str(t.get("requirement") or "").lower().split())
