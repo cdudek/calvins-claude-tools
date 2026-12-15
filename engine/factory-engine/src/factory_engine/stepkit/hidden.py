@@ -78,6 +78,24 @@ def checkout(cwd: Path, ref: str = "HEAD") -> Iterator[Path | None]:
             subprocess.run([*git, "worktree", "prune"], capture_output=True)
 
 
+@contextmanager
+def snapshot(cwd: Path, ref: str) -> Iterator[Path | None]:
+    """The files of commit `ref` in a temporary folder with no git metadata (`git archive`): the
+    writer reads the base app there and shares no ref or object with a builder's checkout. None
+    when `ref` is empty or git cannot archive it."""
+    with tempfile.TemporaryDirectory(prefix="factory-base-") as tmp:
+        dest = Path(tmp) / "app"
+        dest.mkdir()
+        ok = False
+        if ref:
+            pack = subprocess.run(["git", "-C", str(cwd), "archive", ref], capture_output=True)
+            ok = pack.returncode == 0 and (
+                subprocess.run(["tar", "-x", "-C", str(dest)], input=pack.stdout,
+                               capture_output=True).returncode == 0
+            )  # fmt: skip
+        yield dest if ok else None
+
+
 def run_one(file: Path, env: dict[str, str], candidate: Path | None = None) -> dict[str, Any]:
     """One test: `PASS`, `FAIL` (with its public observation) or `ERROR` (a writer error). A CLI
     test runs in `candidate`, the isolated checkout; every test gets its own scratch folder

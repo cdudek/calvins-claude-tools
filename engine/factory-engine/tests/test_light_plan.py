@@ -237,13 +237,30 @@ def test_the_writer_reads_the_base_commit_never_the_builders_work(
         def run(self, call: StepCall) -> Result:
             seen["base"] = str(call.inputs.get("base"))
             seen["cwd"] = str(call.cwd)
-            seen["text"] = (Path(seen["base"]) / "app.py").read_text()  # a live checkout
+            seen["text"] = (Path(seen["base"]) / "app.py").read_text()  # a live snapshot
+            seen["git"] = str((Path(seen["base"]) / ".git").exists())
             return super().run(call)
 
-    e = env(Reader(), FakeTasks(), repo, shell=FakeShell({"git rev-parse": (0, base)}))
+    e = env(Reader(), FakeTasks(), repo, shell=FakeShell({"git rev-parse": (0, base)}),
+            plan={"change": {"slug": "x", "approved": "plancommit"}})  # fmt: skip
     native.holdout_write(call("holdout_write", issue="Rate limit it", change={"slug": "x"}), e)
     assert seen["text"] == "ROUTE = '/notes'\n" and seen["cwd"] == seen["base"]
     assert not Path(seen["base"]).exists()  # removed after the visit
+    assert seen["git"] == "False"  # a source snapshot: no refs or objects shared with builders
+
+    # no resolvable parent of the approved commit: never the caller's HEAD, the old empty folder
+    nobase = {}
+
+    class Blind(Writer):
+        def run(self, call: StepCall) -> Result:
+            nobase["has"] = "base" in call.inputs
+            return super().run(call)
+
+    for shell, plan in ((FakeShell({"git rev-parse": (1, "")}), {"change": {"approved": "x"}}),
+                        (FakeShell({"git rev-parse": (0, base)}), {})):  # fmt: skip
+        e = env(Blind(), FakeTasks(), repo, shell=shell, plan=plan)
+        native.holdout_write(call("holdout_write", issue="i", change={"slug": "x"}), e)
+        assert nobase["has"] is False
 
 
 def test_a_second_writer_turn_replaces_only_the_tests_in_question(

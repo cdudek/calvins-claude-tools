@@ -1281,14 +1281,16 @@ def writer_state_names(
 
 
 def base_commit(env: NativeEnv) -> str:
-    """The commit the change starts from: the fork point of the base branch and the approved plan
-    commit (so no plan file, no builder work), else the base branch, else HEAD."""
-    ship = dict(env.plan.get("shipping") or {})
+    """The commit the change starts from: the parent of the approved plan commit, so no plan file
+    and no builder work. Never a branch lookup and never the caller's HEAD: empty when the
+    approved commit is unknown or has no parent (the writer then has no base to read)."""
     approved = str((env.plan.get("change") or {}).get("approved") or "")
-    base = str(ship.get("base") or "main")
-    argv = ["git", "merge-base", base, approved] if approved else ["git", "rev-parse", base]
-    code, out = env.shell.run(argv, env.ctx.repo)
-    return out.strip() if code == 0 and out.strip() else "HEAD"
+    if not approved:
+        return ""
+    code, out = env.shell.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"{approved}^{{commit}}^"], env.ctx.repo
+    )
+    return out.strip() if code == 0 else ""
 
 
 def holdout_write(call: StepCall, env: NativeEnv) -> Result:
@@ -1312,7 +1314,7 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
     # the writer reads the app as it was before any builder work: a detached checkout of the base
     # commit (never the builder's worktree or branch), made here before the build moves on
     with (
-        hidden.checkout(env.ctx.repo, base_commit(env)) as base,
+        hidden.snapshot(env.ctx.repo, base_commit(env)) as base,
         tempfile.TemporaryDirectory(prefix="factory-holdout-") as empty,
     ):
         bare = base.resolve() if base else Path(empty)
@@ -1430,7 +1432,7 @@ def holdout_rewrite(call: StepCall, env: NativeEnv) -> Result:
         "builder's evidence does not show the test is wrong, return it exactly as it is.\n"
     ) + "\n".join(parts)  # fmt: skip
     with (
-        hidden.checkout(env.ctx.repo, base_commit(env)) as base,
+        hidden.snapshot(env.ctx.repo, base_commit(env)) as base,
         tempfile.TemporaryDirectory(prefix="factory-holdout-") as empty,
     ):
         bare = base.resolve() if base else Path(empty)
