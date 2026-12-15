@@ -34,6 +34,7 @@ BUILDER_COMMANDS = (
 # Edits nobody but the owner makes (the protected globs, relative to the cwd).
 PROTECTED = (
     "specs/**", "changes/*/delta.md", "changes/*/intent.md", "changes/*/design.md",
+    "changes/*/data-model.md", "changes/*/ux.md",
     "changes/*/plan.md", ".github/**", ".factory/**", ".claude/**",
 )  # fmt: skip
 # D12: the only paths the architecture fix visit may edit, and the read-only git it may run.

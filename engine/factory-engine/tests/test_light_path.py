@@ -375,7 +375,7 @@ defs = test_plan.defs
 
 def test_neither_flow_runs_a_rules_step_or_a_rules_agent() -> None:
     plan_flow = load_merged(SHIPPED / "flows" / "plan.yaml")[0]
-    assert [s.id for s in plan_flow.steps] == ["plan"]
+    assert [s.id for s in plan_flow.steps] == ["design", "plan"]  # design: skipped without a need
     assert "rules" not in load_stepdefs(SHIPPED / "steps")
     assert "rules-planner" not in config.DEFAULT_ROLES
     change = load_merged(SHIPPED / "flows" / "change.yaml")[0]

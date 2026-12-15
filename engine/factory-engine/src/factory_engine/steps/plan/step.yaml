@@ -6,6 +6,8 @@ inputs:
   issue: { required: true }  # the issue as filed: ref, title and body
   slug: { required: true }  # the change folder's name
   tier: { required: false }  # intake's tier: code sets it in plan.md
+  workType: { required: false }  # intake's work type: code sets it in plan.md
+  design: { required: false }  # the design step's documents: code writes them into the change folder
   base: { required: false }  # the branch the plan ships against: code sets it in plan.md
   commands: { required: false }  # read-only commands the planner may run
   standards: { required: false }  # the manifest `prepare` computes
