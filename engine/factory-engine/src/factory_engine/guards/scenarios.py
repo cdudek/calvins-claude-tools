@@ -79,7 +79,7 @@ FILE_URL_DENY = out(
     "from the running app instead",
     "FIX run the app, then open its http://127.0.0.1:<port>/ URL with agent-browser",
 )
-FILE_URL = re.compile(r"file(?::|%3a)", re.I)
+FILE_URL = re.compile(r"(?<![a-z0-9])file(?::|%3a)", re.I)  # a scheme, not "Profile:"
 # the plan check's production patterns
 PROD_PATTERNS = [
     r"--prod(?:uction)?\b", r"\bgcloud\s+run\s+deploy\b", r"\bterraform\s+apply\b",

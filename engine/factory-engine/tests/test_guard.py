@@ -296,5 +296,6 @@ def test_agent_browser_with_a_file_url_is_denied_in_any_spelling(tmp_path: Path)
         "agent-browser open http://127.0.0.1:3000/",
         "agent-browser open 'data:text/html,<p>hi</p>'",
         "cat file:notes.txt",
+        'agent-browser fill @e1 "Profile: updated"',
     ):
         assert go({"tool_name": "Bash", "tool_input": {"command": ok}}, tmp_path=tmp_path) is None
