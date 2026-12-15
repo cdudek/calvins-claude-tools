@@ -6,15 +6,16 @@ from typing import Any
 
 from factory_engine import data_rules as dr
 
-GOOD = """-- down
--- +goose Down
-CREATE TABLE users (
+GOOD = """CREATE TABLE users (
   id uuid PRIMARY KEY,
   name text NOT NULL,
   created_at timestamptz NOT NULL,
   updated_at timestamptz NOT NULL
 );
+-- +goose Down
+DROP TABLE users;
 """
+TAIL = "\n-- down\nDROP TABLE t;\n"
 M = "db/migrations/001_users.sql"
 
 
@@ -27,7 +28,7 @@ def rules(files: dict[str, str], cfg: dict[str, Any] | None = None) -> set[str]:
 
 
 def sql(body: str) -> dict[str, str]:
-    return {M: "-- down\n" + body}
+    return {M: body + TAIL}
 
 
 def table(cols: str, extra: str = "") -> str:
@@ -57,7 +58,7 @@ def test_timestamps_must_exist_and_be_utc() -> None:
     assert "DATA-TIMESTAMPS" in rules(sql("CREATE TABLE t (id uuid PRIMARY KEY);"))
     naive = "CREATE TABLE t (id uuid PRIMARY KEY, created_at timestamp NOT NULL, updated_at timestamptz NOT NULL);"
     f = [x for x in run(sql(naive)) if x.rule == "DATA-TIMESTAMPS"]
-    assert len(f) == 1 and "not UTC" in f[0].message and f[0].line == 2
+    assert len(f) == 1 and "not UTC" in f[0].message and f[0].line == 1
     tz = "CREATE TABLE t (id uuid PRIMARY KEY, created_at timestamp(3) with time zone NOT NULL, updated_at timestamptz NOT NULL);"
     assert "DATA-TIMESTAMPS" not in rules(sql(tz))
 
@@ -67,7 +68,7 @@ def test_fk_needs_an_index_in_any_migration() -> None:
     assert "DATA-FK-INDEX" in rules(sql(fk))
     both = fk + "CREATE INDEX c_t_id ON c (t_id);"
     assert "DATA-FK-INDEX" not in rules(sql(both))
-    later = {M: "-- down\n" + fk, "db/migrations/002.sql": "-- down\nCREATE INDEX i ON c (t_id);"}
+    later = {M: fk + TAIL, "db/migrations/002.sql": "CREATE INDEX i ON c (t_id);" + TAIL}
     assert "DATA-FK-INDEX" not in rules(later)
     alter = "ALTER TABLE c ADD CONSTRAINT x FOREIGN KEY (t_id) REFERENCES t(id);"
     assert "DATA-FK-INDEX" in rules(sql(table("  t_id uuid NOT NULL,") + alter))
@@ -76,7 +77,8 @@ def test_fk_needs_an_index_in_any_migration() -> None:
 def test_one_id_type_across_the_schema() -> None:
     mixed = {
         M: GOOD,
-        "db/migrations/002.sql": "-- down\nCREATE TABLE b (id bigserial PRIMARY KEY, created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL);",
+        "db/migrations/002.sql": "CREATE TABLE b (id bigserial PRIMARY KEY, created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL);"
+        + TAIL,
     }
     found = [f for f in run(mixed) if f.rule == "DATA-ID-TYPE"]
     assert [f.path for f in found] == ["db/migrations/002.sql"]
@@ -132,7 +134,7 @@ def test_backfills_must_be_idempotent() -> None:
 
 
 def test_a_rollback_is_written_per_migration() -> None:
-    body = GOOD.replace("-- down\n-- +goose Down\n", "")
+    body = GOOD.split("-- +goose Down")[0]
     assert "DATA-ROLLBACK" in rules({M: body})
     assert "DATA-ROLLBACK" not in rules({M: "-- migrate:down\n" + body})
     sib = dr.check({M: body}, {M: None}, None, {M, "db/migrations/001_users.down.sql"})
@@ -171,7 +173,7 @@ def test_soft_delete_is_off_unless_the_repo_enables_it() -> None:
 
 
 def test_only_added_lines_of_a_modified_file_are_judged() -> None:
-    body = "-- down\n" + table("  note text,")
+    body = table("  note text,") + TAIL
     note_line = next(i for i, ln in enumerate(body.split("\n"), 1) if "note" in ln)
     assert dr.check({M: body}, {M: {1}}, None) == [] or all(
         f.kind != dr.FAIL for f in dr.check({M: body}, {M: {1}}, None)
@@ -183,8 +185,8 @@ def test_only_added_lines_of_a_modified_file_are_judged() -> None:
 
 def test_a_finding_names_rule_file_line_message_and_fix() -> None:
     f = next(f for f in run(sql(table("  note text,"))) if f.rule == "DATA-NOT-NULL")
-    assert f.path == M and f.line == 4 and f.message and f.fix
-    assert f.text().startswith(f"DATA-NOT-NULL {M}:4 ") and "fix:" in f.text()
+    assert f.path == M and f.line == 3 and f.message and f.fix
+    assert f.text().startswith(f"DATA-NOT-NULL {M}:3 ") and "fix:" in f.text()
 
 
 def test_other_stacks_are_listed_as_not_checked() -> None:
@@ -342,10 +344,10 @@ def test_a_broken_data_rule_fails_the_checks_outcome(tmp_path: Path) -> None:
     (tmp_path / ".factory" / "factory.yaml").write_text(
         "checks: []\nchecks_reason: only data here\n"
     )
-    bad = _kit(tmp_path, {M: "-- down\n" + table("  note text,")})
+    bad = _kit(tmp_path, {M: table("  note text,") + TAIL})
     out = checks.run_checks(bad, SHA, "base")
     assert not out.ok and out.status == "fail"
-    assert any(ln.startswith("DATA-NOT-NULL db/migrations/001_users.sql:4 ") for ln in out.data)
+    assert any(ln.startswith("DATA-NOT-NULL db/migrations/001_users.sql:3 ") for ln in out.data)
     assert "DATA-NOT-NULL" in out.transcript and "data-rules:" in out.header()
 
 
@@ -361,14 +363,14 @@ def test_config_turns_soft_delete_and_has_users_on(tmp_path: Path) -> None:
     (tmp_path / ".factory" / "factory.yaml").write_text(
         "checks: []\nchecks_reason: x\ndata: {soft_delete: true, has_users: true}\n"
     )
-    drop = "-- down\nALTER TABLE t DROP COLUMN old;\n"
+    drop = "ALTER TABLE t DROP COLUMN old;\n" + TAIL
     out = checks.run_checks(_kit(tmp_path, {M: drop}), SHA, "base")
     assert not out.ok and any(x.startswith("DATA-EXPAND-CONTRACT") for x in out.data)
 
 
 def test_only_added_lines_of_a_modified_file_are_judged_through_the_diff(tmp_path: Path) -> None:
-    body = "-- down\n" + table("  old text,\n  note text,")
-    diff = f"diff --git a/{M} b/{M}\n--- a/{M}\n+++ b/{M}\n@@ -0,0 +5,1 @@\n+  note text,\n"
+    body = table("  old text,\n  note text,") + TAIL
+    diff = f"diff --git a/{M} b/{M}\n--- a/{M}\n+++ b/{M}\n@@ -0,0 +4,1 @@\n+  note text,\n"
     out = checks.run_checks(_kit(tmp_path, {M: body}, diff), SHA, "base")
     msgs = [x for x in out.data if x.startswith("DATA-NOT-NULL")]
     assert len(msgs) == 1 and "t.note" in msgs[0]  # `old` was there before: not this change's
@@ -381,3 +383,157 @@ def test_squawk_runs_only_when_the_repo_has_it(tmp_path: Path) -> None:
     k = Kit(change=FakeChange(), cwd=tmp_path, shell=shell, now=lambda: 1.0)
     # no squawk binary in the fake: the shell answers 0 for anything else, so nothing is added
     assert [f for f in data.findings(k, SHA, "", [M]) if f.rule == "DATA-SQUAWK"] == []
+
+
+# --- Codex review of 2.3.0: each scenario as it was reported ----------------------------------
+
+UP = "CREATE TABLE users (id uuid PRIMARY KEY, created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL);\n"
+DOWN_END = "\n-- +goose Down\nDROP TABLE users;\n"
+M1, M2 = "db/migrations/001.sql", "db/migrations/002.sql"
+
+
+def only(path: str, files: dict[str, str], cfg: dict[str, Any] | None = None, lines: Any = None):
+    return {f.rule for f in dr.check(files, {path: lines}, cfg) if f.kind == dr.FAIL}
+
+
+def test_c1_a_new_migration_altering_an_existing_table_is_judged() -> None:
+    files = {
+        M1: UP + DOWN_END,
+        M2: "ALTER TABLE users ADD COLUMN price double precision;" + DOWN_END,
+    }
+    assert {"DATA-MONEY", "DATA-NOT-NULL"} <= only(M2, files)
+
+
+def test_c2_an_orm_schema_does_not_erase_a_defect_in_the_sql_that_ships() -> None:
+    bad = (
+        "CREATE TABLE users (id uuid PRIMARY KEY, price double precision NOT NULL, created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL);"
+        + DOWN_END
+    )
+    prisma = 'model User {\n  id String @id @db.Uuid\n  price Decimal\n  createdAt DateTime\n  updatedAt DateTime\n  @@map("users")\n}\n'
+    assert "DATA-MONEY" in only(M1, {M1: bad, "prisma/schema.prisma": prisma})
+
+
+def test_c3_drop_without_the_word_column_is_a_drop() -> None:
+    cfg = {"has_users": True}
+    assert "DATA-EXPAND-CONTRACT" in only(
+        M2, {M2: "ALTER TABLE users DROP legacy;" + DOWN_END}, cfg
+    )
+    assert "DATA-EXPAND-CONTRACT" not in only(
+        M2, {M2: "ALTER TABLE users ALTER COLUMN a DROP DEFAULT;" + DOWN_END}, cfg
+    )
+
+
+def test_c4_a_backfill_must_be_guarded_by_what_it_sets() -> None:
+    twice = "UPDATE accounts SET balance = balance + 1 WHERE deleted_at IS NULL;" + DOWN_END
+    assert "DATA-BACKFILL" in only(M2, {M2: twice})
+    ok = "UPDATE accounts SET region = 'eu' WHERE region IS NULL;" + DOWN_END
+    assert "DATA-BACKFILL" not in only(M2, {M2: ok})
+
+
+def test_c5_a_reversed_soft_delete_predicate_is_not_partial() -> None:
+    cfg = {"soft_delete": True}
+    t = "CREATE TABLE t (id uuid PRIMARY KEY, k text NOT NULL, deleted_at timestamptz, created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL);\n"
+    rev = t + "CREATE UNIQUE INDEX u ON t (k) WHERE deleted_at IS NOT NULL;" + DOWN_END
+    assert "DATA-SOFT-DELETE" in only(M1, {M1: rev}, cfg)
+    good = t + "CREATE UNIQUE INDEX u ON t (k) WHERE deleted_at IS NULL;" + DOWN_END
+    assert "DATA-SOFT-DELETE" not in only(M1, {M1: good}, cfg)
+    drz = DRIZZLE_OK.replace(
+        'index("posts_author").on(t.authorId)',
+        'uniqueIndex("u").on(t.authorId).where(sql`${t.deletedAt} IS NOT NULL`)',
+    )
+    assert "DATA-SOFT-DELETE" in only(D, {D: drz}, cfg)
+    ok = drz.replace("IS NOT NULL", "IS NULL")
+    assert not [
+        f
+        for f in dr.check({D: ok}, {D: None}, cfg)
+        if f.rule == "DATA-SOFT-DELETE" and "partial" in f.message
+    ]
+
+
+def test_c6_goose_down_is_not_forward_and_an_empty_down_is_no_rollback() -> None:
+    body = "CREATE TABLE t2 (id uuid PRIMARY KEY, created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL);\n-- +goose Down\nDROP TABLE t2;\n"
+    assert "DATA-EXPAND-CONTRACT" not in only(M2, {M2: body}, {"has_users": True})
+    assert "DATA-ROLLBACK" in only(
+        M2,
+        {
+            M2: "CREATE TABLE t2 (id uuid PRIMARY KEY, created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL);\n-- down\n"
+        },
+    )
+    assert "DATA-ROLLBACK" not in only(M2, {M2: body})
+    assert "DATA-ROLLBACK" in only(
+        M2,
+        {
+            M2: "CREATE TABLE t2 (id uuid PRIMARY KEY, created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL); -- down payment"
+        },
+    )
+
+
+def test_c7_a_changed_type_line_of_a_multiline_column_is_judged() -> None:
+    body = (
+        "CREATE TABLE t (\n  id uuid PRIMARY KEY,\n  price\n    double precision NOT NULL,\n  created_at timestamptz NOT NULL,\n  updated_at timestamptz NOT NULL\n);"
+        + DOWN_END
+    )
+    assert "DATA-MONEY" in only(M1, {M1: body}, None, {4})
+
+
+def test_c8_a_backfill_waiver_covers_its_own_statement_only() -> None:
+    body = (
+        "-- data-ok(DATA-BACKFILL): one-off, table is empty\nUPDATE a SET x = 1;\nUPDATE b SET y = 2;\n"
+        + DOWN_END
+    )
+    found = [f for f in dr.check({M2: body}, {M2: None}) if f.rule == "DATA-BACKFILL"]
+    assert [f.line for f in found] == [3]
+
+
+def test_c9_read_only_sql_needs_no_rollback_and_a_schema_dump_no_migration_rules() -> None:
+    q = "db/queries/list.sql"
+    assert not [f for f in dr.check({q: "SELECT * FROM users;"}, {q: None}) if f.kind == dr.FAIL]
+    assert dr.kind_of("db/queries/list.sql") == "sqlschema"
+    assert dr.kind_of("db/migrations/1.sql") == "sql"
+    sel = "db/migrations/003.sql"
+    assert "DATA-ROLLBACK" not in only(sel, {sel: "SELECT 1;"})
+
+
+def test_c10_a_table_level_primary_key_makes_the_column_non_null() -> None:
+    body = (
+        "CREATE TABLE t (id uuid, created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL, PRIMARY KEY (id));"
+        + DOWN_END
+    )
+    assert not only(M1, {M1: body})
+    other = body.replace("t (id uuid", "b (id bigint")
+    both = {M1: body, M2: other}
+    assert "DATA-ID-TYPE" in only(M2, both)  # the table-level key still counts as an id type
+
+
+def test_c11_names_match_by_word_not_substring() -> None:
+    cols = "  feedback_score real NOT NULL,\n  memory_address integer NOT NULL,"
+    assert not {"DATA-MONEY", "DATA-PII"} & rules(sql(table(cols) + DOWN_END))
+    assert "DATA-MONEY" in rules(sql(table("  late_fee real NOT NULL,") + DOWN_END))
+    assert "DATA-PII" in rules(sql(table("  billing_address text NOT NULL,") + DOWN_END))
+
+
+def test_c12_squawk_findings_on_untouched_lines_do_not_block(tmp_path: Path) -> None:
+    from factory_engine.stepkit import data
+
+    class Squawk(TreeShell):
+        def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
+            if argv[0] == "squawk":
+                f = argv[-1]
+                return 1, f"{f}:1:1: warning: old problem\n{f}:5:1: warning: new problem\n"
+            return super().run(argv, cwd)
+
+    shell = Squawk({M: GOOD, ".squawk.toml": ""})
+    diff = f"diff --git a/{M} b/{M}\n--- a/{M}\n+++ b/{M}\n@@ -0,0 +5,1 @@\n+x\n"
+    shell.diff = diff
+    k = Kit(change=FakeChange(), cwd=tmp_path, shell=shell, now=lambda: 1.0)
+    got = [f for f in data.findings(k, SHA, "base", [M]) if f.rule == "DATA-SQUAWK"]
+    assert [f.line for f in got] == [5] and M in got[0].path
+
+
+def test_c13_an_unsupported_migration_is_listed_not_dropped(tmp_path: Path) -> None:
+    from factory_engine.stepkit import data
+
+    p = "app/migrations/0002_x.py"
+    k = Kit(change=FakeChange(), cwd=tmp_path, shell=TreeShell({p: "x"}), now=lambda: 1.0)
+    got = data.findings(k, SHA, "", [p])
+    assert [(f.rule, f.kind) for f in got] == [("DATA-STACK", dr.NOT_CHECKED)]
