@@ -1271,10 +1271,21 @@ def writer_state_names(
     return names
 
 
+def base_commit(env: NativeEnv) -> str:
+    """The commit the change starts from: the fork point of the base branch and the approved plan
+    commit (so no plan file, no builder work), else the base branch, else HEAD."""
+    ship = dict(env.plan.get("shipping") or {})
+    approved = str((env.plan.get("change") or {}).get("approved") or "")
+    base = str(ship.get("base") or "main")
+    argv = ["git", "merge-base", base, approved] if approved else ["git", "rev-parse", base]
+    code, out = env.shell.run(argv, env.ctx.repo)
+    return out.strip() if code == 0 and out.strip() else "HEAD"
+
+
 def holdout_write(call: StepCall, env: NativeEnv) -> Result:
-    """The light path's hidden-test writer: a fresh read-only session that gets the issue alone
-    (an empty checkout, never the builder's) and the profile's start command, port variable,
-    health URL and browser driver (never the code). It returns scenarios as text and runnable
+    """The light path's hidden-test writer: a fresh read-only session that gets the issue, a
+    read-only checkout of the BASE app (never the builder's) and the profile's start command, port
+    variable, health URL and browser driver. It returns scenarios as text and runnable
     tests; code writes them to the private store, outside the repo. Its log goes to the private
     logs. An invalid answer is asked
     for once more with the error as feedback; if that fails too the run goes on without hidden
@@ -1289,10 +1300,18 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
               "driver": proof.drivers(env.ctx.repo)[0]}  # fmt: skip
     err: str | None = None
     out: dict[str, Any] | None = None
-    with tempfile.TemporaryDirectory(prefix="factory-holdout-") as bare:
+    # the writer reads the app as it was before any builder work: a detached checkout of the base
+    # commit (never the builder's worktree or branch), made here before the build moves on
+    with (
+        hidden.checkout(env.ctx.repo, base_commit(env)) as base,
+        tempfile.TemporaryDirectory(prefix="factory-holdout-") as empty,
+    ):
+        bare = base.resolve() if base else Path(empty)
+        if base:
+            inputs["base"] = str(bare)
         for _ in range(2):
             ask = replace(
-                _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer", Path(bare)),
+                _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer", bare),
                 schema=WRITER_SCHEMA,
                 correction=err,
             )
@@ -1328,7 +1347,7 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
                 fix = env.agent.run(
                     replace(
                         _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer",
-                                    Path(bare)),
+                                    bare),
                         schema=WRITER_SCHEMA,
                         correction="Repair the tests below (a crash is a broken test, never a "
                         "product failure) and answer again in full:\n" + said,

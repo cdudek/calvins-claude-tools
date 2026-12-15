@@ -53,13 +53,14 @@ def sanitize(text: str) -> str:
 
 
 @contextmanager
-def checkout(cwd: Path) -> Iterator[Path | None]:
-    """An isolated checkout of the candidate (the HEAD of `cwd`) for the CLI-surface tests: a
-    temporary detached git worktree, removed after the run. None when git cannot make one."""
+def checkout(cwd: Path, ref: str = "HEAD") -> Iterator[Path | None]:
+    """An isolated checkout of `ref` (the candidate, the HEAD of `cwd`, by default) for the
+    CLI-surface tests and the writer's read of the base app: a temporary detached git worktree,
+    removed after the run. None when git cannot make one."""
     with tempfile.TemporaryDirectory(prefix="factory-candidate-") as tmp:
         wt = Path(tmp) / "candidate"
         git = ["git", "-C", str(cwd)]
-        made = subprocess.run([*git, "worktree", "add", "--detach", str(wt), "HEAD"],
+        made = subprocess.run([*git, "worktree", "add", "--detach", str(wt), ref],
                               capture_output=True)  # fmt: skip
         try:
             yield wt if made.returncode == 0 else None

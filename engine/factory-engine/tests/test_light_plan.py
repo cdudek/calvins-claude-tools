@@ -15,7 +15,7 @@ from factory_engine.context import RunContext
 from factory_engine.events import EventLog
 from factory_engine.ports import Result, StepCall
 from factory_engine.stepkit import native
-from factory_engine.stepkit.fake import FakeTasks
+from factory_engine.stepkit.fake import FakeShell, FakeTasks
 from factory_engine.stepkit.native import NativeRouter
 from factory_engine.tasks import Out
 from tests.test_native import FakeAgent, call, env
@@ -207,3 +207,40 @@ def test_factory_init_writes_the_detected_setup() -> None:
 
     assert "setup: " not in init_text("github")
     assert 'setup: "npm ci"\n' in init_text("github", "npm ci")
+
+
+def _git(repo: Path, *argv: str) -> str:
+    import subprocess
+
+    return subprocess.run(["git", "-C", str(repo), *argv], check=True, capture_output=True,
+                          text=True).stdout.strip()  # fmt: skip
+
+
+def test_the_writer_reads_the_base_commit_never_the_builders_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "a@b.c")
+    _git(repo, "config", "user.name", "a")
+    (repo / "app.py").write_text("ROUTE = '/notes'\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "base")
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "app.py").write_text("ROUTE = '/builder-work'\n")  # a later commit: the builder's
+    _git(repo, "commit", "-qam", "builder")
+    seen: dict[str, str] = {}
+
+    class Reader(Writer):
+        def run(self, call: StepCall) -> Result:
+            seen["base"] = str(call.inputs.get("base"))
+            seen["cwd"] = str(call.cwd)
+            seen["text"] = (Path(seen["base"]) / "app.py").read_text()  # a live checkout
+            return super().run(call)
+
+    e = env(Reader(), FakeTasks(), repo, shell=FakeShell({"git rev-parse": (0, base)}))
+    native.holdout_write(call("holdout_write", issue="Rate limit it", change={"slug": "x"}), e)
+    assert seen["text"] == "ROUTE = '/notes'\n" and seen["cwd"] == seen["base"]
+    assert not Path(seen["base"]).exists()  # removed after the visit
