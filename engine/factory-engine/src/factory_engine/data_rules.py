@@ -46,19 +46,29 @@ from pathlib import PurePosixPath
 from typing import Any
 
 SQL_DIRS = {"migrations", "migrate", "schema", "db", "drizzle", "sql"}
+MIGRATION_DIRS = {"migrations", "migrate", "drizzle"}  # the rest read tables, no migration rules
 TS_DIRS = {"drizzle", "db", "schema", "schemas", "database"}
 FAIL, NOT_CHECKED = "fail", "not-checked"
+# whole words of a snake_case name (`late_fee` yes, `feedback_score` no)
 MONEY = re.compile(
-    r"price|amount|cost|total|balance|fee|salary|revenue|money|payment|charge|tax|discount", re.I
+    r"(?<![a-z0-9])(?:prices?|amounts?|costs?|totals?|balances?|fees?|salary|salaries|revenues?|"
+    r"money|payments?|charges?|tax|taxes|discounts?)(?![a-z0-9])"
 )
 PII = re.compile(
-    r"e_?mail|phone|mobile|first_?name|last_?name|full_?name|birth|dob|address|street|"
-    r"postcode|zip_?code|ssn|iban|passport|ip_?address|tax_?id", re.I
-)  # fmt: skip
+    r"(?<![a-z0-9])(?:e_?mail|phone|mobile|first_?name|last_?name|full_?name|birth\w*|dob|"
+    r"address|street|postcode|zip_?code|ssn|iban|passport|ip_address|tax_id)(?![a-z0-9])"
+)
+NUMERIC = {"int", "integer", "bigint", "smallint", "serial", "bigserial", "boolean", "bool",
+           "float", "real", "numeric", "decimal", "double precision"}  # fmt: skip
+AMBIGUOUS_PII = re.compile(r"(?<![a-z0-9])(?:address|street)(?![a-z0-9])")  # a memory address
 FLOATS = {"float", "float4", "float8", "real", "double", "double precision", "doubleprecision"}
 WAIVER = re.compile(r"(?:--|//|#)\s*data-ok\(([A-Z0-9-]+)\)\s*:\s*(\S.{2,})")
 PII_TAG = re.compile(r"\bpii\s*:\s*\S+", re.I)
-DOWN = re.compile(r"^\s*--\s*(\+goose\s+down|migrate:down|down\b)", re.I | re.M)
+DOWN = re.compile(
+    r"^[ \t]*--[ \t]*(?:\+goose[ \t]+down\b|migrate:down\b|down[ \t]*:?[ \t]*$)", re.I | re.M
+)
+DDL = re.compile(r"^\s*(CREATE|ALTER|DROP|INSERT|UPDATE|DELETE|TRUNCATE|RENAME|COMMENT)\b", re.I)
+PARTIAL = re.compile(r"\bdeleted_at\s+IS\s+NULL\b", re.I)
 
 
 @dataclass(frozen=True)
@@ -86,6 +96,7 @@ class Col:
     pk: bool = False
     unique: bool = False
     id_class: str = ""  # uuid, bigint, int, string: only for a primary key
+    end: int = 0  # the last line of the declaration (a multiline column spans several)
 
 
 @dataclass
@@ -93,6 +104,7 @@ class Fk:
     cols: list[str]
     line: int
     path: str
+    end: int = 0
 
 
 @dataclass
@@ -128,7 +140,9 @@ def kind_of(path: str) -> str:
     if name.endswith(".prisma"):
         return "prisma"
     if name.endswith(".sql") and parts & SQL_DIRS:
-        return "down" if name == "down.sql" or name.endswith(".down.sql") else "sql"
+        if name == "down.sql" or name.endswith(".down.sql"):
+            return "down"
+        return "sql" if parts & MIGRATION_DIRS else "sqlschema"
     if p.suffix in {".ts", ".js", ".mjs"} and parts & TS_DIRS:
         return "drizzle"
     if p.suffix == ".rb" and ("db/migrate" in path or path.endswith("db/schema.rb")):
@@ -262,7 +276,7 @@ _TYPE = re.compile(
 _CONSTRAINT_WORDS = {"constraint", "primary", "foreign", "unique", "check", "exclude", "like"}
 
 
-def _sql_col(text: str, path: str, line: int) -> Col | None:
+def _sql_col(text: str, path: str, line: int, end: int = 0) -> Col | None:
     m = re.match(r'\s*("[^"]+"|`[^`]+`|\w+)\s+(.*)', text, re.S)
     if not m:
         return None
@@ -276,7 +290,7 @@ def _sql_col(text: str, path: str, line: int) -> Col | None:
     return Col(
         _name(m.group(1)), re.sub(r"\s+", " ", typ), not (pk or "NOT NULL" in up), line, path,
         pk=pk, unique=bool(re.search(r"\bUNIQUE\b", up)) and "PRIMARY KEY" not in up,
-        id_class=id_class(typ) if pk else "",
+        id_class=id_class(typ) if pk else "", end=end or line,
     )  # fmt: skip
 
 
@@ -294,7 +308,7 @@ def _add_col(t: Table, c: Col, text: str, path: str) -> None:
     t.cols[c.name] = c
     if m := re.search(r"\bREFERENCES\b", text, re.I):
         _ = m
-        t.fks.append(Fk([c.name], c.line, path))
+        t.fks.append(Fk([c.name], c.line, path, c.end))
     if c.unique:
         t.indexes.append(Index([c.name], True, "", c.line, path))
 
@@ -321,18 +335,20 @@ def read_sql(path: str, text: str, tables: dict[str, Table]) -> None:
             if end < 0:
                 continue
             t = Table(_name(m.group(1)), path, _line(text, base))
-            tables[t.name] = t
+            tables[f"sql:{t.name}"] = t
             for coff, part in _split_top(st[m.end() : end], off + m.end()):
                 ln = _line(text, coff + len(part) - len(part.lstrip()))
+                last = _line(text, coff + len(part.rstrip()) - 1)
                 first = part.strip().split(None, 1)[0].lower().strip('"')
                 if first in _CONSTRAINT_WORDS:
                     _sql_constraint(t, part, path, ln)
-                elif c := _sql_col(part, path, ln):
+                elif c := _sql_col(part, path, ln, last):
                     _add_col(t, c, part, path)
         elif m := _ALTER.match(st):
             _alter(tables, path, text, off + m.start(2), m.group(1), m.group(2))
         elif m := _INDEX.match(st):
-            t = tables.setdefault(_name(m.group(2)), Table(_name(m.group(2)), path, 1, False))
+            n = _name(m.group(2))
+            t = tables.setdefault(f"sql:{n}", Table(n, path, 1, False))
             where = (m.group(4) or "").strip()
             t.indexes.append(
                 Index(_cols(m.group(3)), bool(m.group(1)), where, _line(text, base), path)
@@ -340,15 +356,16 @@ def read_sql(path: str, text: str, tables: dict[str, Table]) -> None:
 
 
 def _alter(tables: dict[str, Table], path: str, text: str, off: int, name: str, body: str) -> None:
-    t = tables.setdefault(_name(name), Table(_name(name), path, 1, False))
+    t = tables.setdefault(f"sql:{_name(name)}", Table(_name(name), path, 1, False))
     for aoff, act in _split_top(body, off):
         ln = _line(text, aoff + len(act) - len(act.lstrip()))
+        last = _line(text, aoff + len(act.rstrip()) - 1)
         a = act.strip()
         if m := re.match(r"ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(.*)", a, re.I | re.S):
             rest = m.group(1)
             if re.match(r"(CONSTRAINT|PRIMARY|FOREIGN|UNIQUE|CHECK)\b", rest, re.I):
                 _sql_constraint(t, rest, path, ln)
-            elif c := _sql_col(rest, path, ln):
+            elif c := _sql_col(rest, path, ln, last):
                 _add_col(t, c, rest, path)
         elif m := re.match(r"ALTER\s+COLUMN\s+(\S+)\s+SET\s+NOT\s+NULL", a, re.I):
             if (c := t.cols.get(_name(m.group(1)))) is not None:
@@ -365,8 +382,12 @@ def read_prisma(path: str, text: str, tables: dict[str, Table]) -> None:
     for m in re.finditer(r"^model\s+(\w+)\s*\{", text, re.M):
         end = text.find("\n}", m.end())
         body = text[m.end() : end if end >= 0 else len(text)]
-        t = Table(snake(m.group(1)), path, _line(text, m.start()), stack="prisma")
-        tables[t.name] = t
+        mapped = re.search(r"@@map\(\s*\"(\w+)\"", body)
+        t = Table(
+            mapped.group(1).lower() if mapped else snake(m.group(1)),
+            path, _line(text, m.start()), stack="prisma",
+        )  # fmt: skip
+        tables[f"prisma:{t.name}"] = t
         base = _line(text, m.end())
         for i, raw in enumerate(body.split("\n")[1:], start=base + 1):
             code = raw.split("//")[0].strip()
@@ -419,21 +440,31 @@ def read_drizzle(path: str, text: str, tables: dict[str, Table]) -> None:
         if close < 0:
             continue
         t = Table(m.group(1).lower(), path, _line(text, m.start()), stack="drizzle")
-        tables[t.name] = t
+        tables[f"drizzle:{t.name}"] = t
         for off, ent in _split_top(text[open_at + 1 : close], open_at + 1):
             _drizzle_col(t, text, off, ent, path)
         tail_end = _balanced(text, text.find("(", m.start()))
         tail = text[close : tail_end if tail_end > 0 else len(text)]
-        for im in re.finditer(
-            r"(uniqueIndex|unique|index)\([^)]*\)\s*\.on\(([^)]*)\)([^,}]*)", tail
-        ):
+        for im in re.finditer(r"(uniqueIndex|unique|index)\([^)]*\)\s*\.on\(([^)]*)\)", tail):
             cols = [snake(x) for x in re.findall(r"\.(\w+)", im.group(2))]
             t.indexes.append(
-                Index(cols, im.group(1) != "index", "where" if ".where(" in im.group(3) else "",
+                Index(cols, im.group(1) != "index", _drizzle_where(tail, im.end()),
                       _line(text, close + im.start()), path)
             )  # fmt: skip
         if pk := re.search(r"primaryKey\(\s*\{\s*columns:\s*\[([^\]]*)\]", tail):
             t.pk = [snake(x) for x in re.findall(r"\.(\w+)", pk.group(1))]
+
+
+def _drizzle_where(tail: str, at: int) -> str:
+    """The predicate of `.where(...)` right after an index, as SQL text; "" when not partial."""
+    m = re.match(r"\s*\.where\(", tail[at:])
+    if not m:
+        return ""
+    open_at = at + m.end() - 1
+    inner = tail[open_at + 1 : max(_balanced(tail, open_at), open_at + 1)]
+    inner = re.sub(r"isNull\(\s*\w+\.(\w+)\s*\)", r"\1 IS NULL", inner)
+    inner = re.sub(r"\$\{\s*\w+\.(\w+)\s*\}", r"\1", inner)
+    return snake(inner)
 
 
 def _drizzle_col(t: Table, text: str, off: int, ent: str, path: str) -> None:
@@ -442,15 +473,16 @@ def _drizzle_col(t: Table, text: str, off: int, ent: str, path: str) -> None:
         return
     key, typ, rest = km.group(1), km.group(2), ent[km.end(2) :]
     line = _line(text, off + (km.start(1)))
+    last = _line(text, off + len(ent.rstrip()) - 1)
     named = re.match(r"\(\s*[\"'](\w+)[\"']", rest)
     name = snake(named.group(1) if named else key)
     pk = ".primaryKey(" in rest
     c = Col(name, typ.lower() + (" tz" if "withTimezone: true" in rest else ""),
             not (pk or ".notNull(" in rest), line, path, pk=pk, unique=".unique(" in rest,
-            id_class=id_class(typ) if pk else "")  # fmt: skip
+            id_class=id_class(typ) if pk else "", end=last)  # fmt: skip
     t.cols[name] = c
     if ".references(" in rest:
-        t.fks.append(Fk([name], line, path))
+        t.fks.append(Fk([name], line, path, last))
     if c.unique:
         t.indexes.append(Index([name], True, "", line, path))
 
@@ -465,11 +497,11 @@ class _Ctx:
         self.soft = bool(config.get("soft_delete"))
         self.out: list[Finding] = []
 
-    def touched(self, path: str, line: int) -> bool:
+    def touched(self, path: str, line: int, end: int = 0) -> bool:
         if path not in self.changed:
             return False
         lines = self.changed[path]
-        return lines is None or line in lines
+        return lines is None or any(n in lines for n in range(line, max(end, line) + 1))
 
     def waived(self, rule: str, path: str, line: int, anywhere: bool = False) -> bool:
         rows = self.files.get(path, "").split("\n")
@@ -481,9 +513,10 @@ class _Ctx:
         return any(PII_TAG.search(ln) for ln in rows[max(0, line - 2) : line])
 
     def add(
-        self, rule: str, path: str, line: int, msg: str, fix: str, anywhere: bool = False
-    ) -> None:
-        if self.touched(path, line) and not self.waived(rule, path, line, anywhere):
+        self, rule: str, path: str, line: int, msg: str, fix: str, anywhere: bool = False,
+        end: int = 0,
+    ) -> None:  # fmt: skip
+        if self.touched(path, line, end) and not self.waived(rule, path, line, anywhere):
             self.out.append(Finding(rule, path, line, msg, fix))
 
 
@@ -522,25 +555,36 @@ def _rules_table(ctx: _Ctx, t: Table, tables: dict[str, Table], canon: str) -> N
 def _rules_cols(ctx: _Ctx, t: Table, tables: dict[str, Table]) -> None:
     for c in t.cols.values():
         where = f"{t.name}.{c.name}"
-        if c.nullable and not c.pk and not (ctx.soft and c.name == "deleted_at"):
+        if (
+            c.nullable
+            and not c.pk
+            and c.name not in t.pk_cols()
+            and not (ctx.soft and c.name == "deleted_at")
+        ):
             ctx.add("DATA-NOT-NULL", c.path, c.line, f"{where} is nullable",
-                    "make it NOT NULL, or write `data-ok(DATA-NOT-NULL): <reason>` beside it")  # fmt: skip
+                    "make it NOT NULL, or write `data-ok(DATA-NOT-NULL): <reason>` beside it",
+                    end=c.end)  # fmt: skip
         base = c.type.removesuffix(" tz").split("(")[0].strip()
         if base in FLOATS and MONEY.search(c.name):
             ctx.add("DATA-MONEY", c.path, c.line, f"{where} stores money as {base}",
-                    "use numeric(p, s) or integer minor units")  # fmt: skip
+                    "use numeric(p, s) or integer minor units", end=c.end)  # fmt: skip
         if (
-            PII.search(c.name)
+            _pii_name(c.name, base)
             and not ctx.tagged(c.path, c.line)
             and not _sql_pii_comment(ctx, t, c)
         ):
             ctx.add("DATA-PII", c.path, c.line, f"{where} looks like personal data and is untagged",
-                    "add a `pii: <kind>` comment on the column")  # fmt: skip
+                    "add a `pii: <kind>` comment on the column", end=c.end)  # fmt: skip
     for fk in t.fks:
         if not _indexed(t, fk.cols):
             ctx.add("DATA-FK-INDEX", fk.path, fk.line,
                     f"foreign key {t.name}({', '.join(fk.cols)}) has no index",
-                    f"create an index on {t.name} ({', '.join(fk.cols)})")  # fmt: skip
+                    f"create an index on {t.name} ({', '.join(fk.cols)})", end=fk.end)  # fmt: skip
+
+
+def _pii_name(name: str, base: str) -> bool:
+    m = PII.search(name)
+    return m is not None and not (base in NUMERIC and AMBIGUOUS_PII.fullmatch(m.group(0)))
 
 
 def _sql_pii_comment(ctx: _Ctx, t: Table, c: Col) -> bool:
@@ -588,58 +632,72 @@ def _rules_soft(ctx: _Ctx, t: Table) -> None:
         ctx.add("DATA-SOFT-DELETE", t.path, t.line, f"table {t.name} has no deleted_at",
                 "add deleted_at timestamptz null")  # fmt: skip
     for i in t.indexes:
-        if i.unique and "deleted_at" not in i.partial.lower() and i.partial != "where":
+        if i.unique and not PARTIAL.search(i.partial):
             ctx.add("DATA-SOFT-DELETE", i.path, i.line,
                     f"unique {t.name}({', '.join(i.cols)}) is not partial on deleted_at",
                     "create a unique index ... WHERE deleted_at IS NULL")  # fmt: skip
 
 
+def _split_down(text: str) -> tuple[str, str]:
+    """The forward part of a migration and its written rollback (after the first down marker)."""
+    m = DOWN.search(text)
+    return (text[: m.start()], text[m.end() :]) if m else (text, "")
+
+
+_ALTER_TABLE = re.compile(r"^ALTER\s+TABLE\b", re.I)
+_DESTRUCTIVE = re.compile(
+    r"\bDROP\s+(?!CONSTRAINT\b|DEFAULT\b|NOT\s+NULL\b|IDENTITY\b|EXPRESSION\b)"
+    r"|\bRENAME\b|\bALTER\s+(?:COLUMN\s+)?\S+\s+(?:SET\s+DATA\s+)?TYPE\b",
+    re.I,
+)
+
+
+def _set_targets(up: str) -> set[str]:
+    m = re.match(r"UPDATE\s+.*?\bSET\s+(.*?)(?:\bFROM\b|\bWHERE\b|$)", up, re.I | re.S)
+    if not m:
+        return set()
+    return {_name(part.split("=")[0].strip().split(".")[-1]) for _, part in _split_top(m.group(1))}
+
+
+def _guarded(up: str) -> bool:
+    """An UPDATE is safe to replay when its WHERE tests a column the SET assigns."""
+    w = re.search(r"\bWHERE\b(.*)$", up, re.I | re.S)
+    if not w:
+        return False
+    targets = _set_targets(up)
+    for g in re.finditer(
+        r"([\w.\"]+)\s*(?:IS\s+NULL|IS\s+DISTINCT\s+FROM|<>|!=)", w.group(1), re.I
+    ):
+        if _name(g.group(1).split(".")[-1]) in targets:
+            return True
+    return False
+
+
 def _rules_sql_file(ctx: _Ctx, path: str, text: str, tree: set[str]) -> None:
-    clean = _clean_sql(text)
-    stmts = _statements(clean)
-    if not DOWN.search(text) and not _has_down(path, tree):
-        ctx.add(
-            "DATA-ROLLBACK",
-            path,
-            1,
-            "migration has no written rollback",
-            "add a `-- down` section or a sibling .down.sql",
-            anywhere=True,
-        )
+    fwd, down = _split_down(text)
+    stmts = _statements(_clean_sql(fwd))
+    written = bool(_statements(_clean_sql(down))) or _has_down(path, tree)
+    if any(DDL.match(st) for _, st in stmts) and not written:
+        ctx.add("DATA-ROLLBACK", path, 1, "migration has no written rollback",
+                "add a `-- down` section with its statements, or a sibling .down.sql",
+                anywhere=True)  # fmt: skip
     for off, st in stmts:
         ln = _line(text, off + (len(st) - len(st.lstrip())))
         s = " ".join(st.split())
         up = s.upper()
         if ctx.config.get("has_users") and (
-            re.match(r"DROP\s+(TABLE|COLUMN)", up)
-            or re.search(
-                r"\bDROP\s+COLUMN\b|\bRENAME\b|ALTER\s+COLUMN\s+\S+\s+(SET\s+DATA\s+)?TYPE", up
-            )
+            re.match(r"DROP\s+TABLE\b", up) or (_ALTER_TABLE.match(up) and _DESTRUCTIVE.search(up))
         ):
             ctx.add("DATA-EXPAND-CONTRACT", path, ln, "a drop or rename in one step",
                     "expand now, contract in a later migration; waive with the contract's reason")  # fmt: skip
-        if re.match(r"UPDATE\b", up) and not re.search(
-            r"\bWHERE\b.*(IS NULL|IS DISTINCT FROM|<>|!=)", up
-        ):
-            ctx.add(
-                "DATA-BACKFILL",
-                path,
-                ln,
-                "UPDATE is not safe to run twice",
-                "guard it: WHERE col IS NULL (or IS DISTINCT FROM)",
-                anywhere=True,
-            )
+        if re.match(r"UPDATE\b", up) and not _guarded(s):
+            ctx.add("DATA-BACKFILL", path, ln, "UPDATE is not safe to run twice",
+                    "guard it with a column it sets: WHERE col IS NULL (or IS DISTINCT FROM)")  # fmt: skip
         if re.match(r"INSERT\b", up) and not re.search(
             r"ON\s+CONFLICT|NOT\s+EXISTS|ON\s+DUPLICATE", up
         ):
-            ctx.add(
-                "DATA-BACKFILL",
-                path,
-                ln,
-                "INSERT is not safe to run twice",
-                "add ON CONFLICT DO NOTHING or WHERE NOT EXISTS",
-                anywhere=True,
-            )
+            ctx.add("DATA-BACKFILL", path, ln, "INSERT is not safe to run twice",
+                    "add ON CONFLICT DO NOTHING or WHERE NOT EXISTS")  # fmt: skip
 
 
 def _has_down(path: str, tree: set[str]) -> bool:
@@ -664,26 +722,34 @@ def check(
     unread: list[tuple[str, str]] = []
     for path in sorted(files):
         k = kind_of(path)
-        if reader := {"sql": read_sql, "prisma": read_prisma, "drizzle": read_drizzle}.get(k):
+        if k in ("sql", "sqlschema"):  # a migration's rollback section is not part of the schema
+            read_sql(path, _split_down(files[path])[0], tables)
+        elif reader := {"prisma": read_prisma, "drizzle": read_drizzle}.get(k):
             reader(path, files[path], tables)
         if k == "sql" and path in changed:
             _rules_sql_file(ctx, path, files[path], tree or set(files))
     for path in changed:
         if (k := kind_of(path)).startswith("not-checked:"):
             unread.append((path, f"{k.split(':')[1]} migrations are not read by the data pack"))
+    for t in tables.values():  # a table-level key makes its columns the key
+        for n in t.pk:
+            if c := t.cols.get(n):
+                c.pk, c.id_class = True, c.id_class or id_class(c.type)
     canon = next((cls for t in tables.values() for cls in [_pk_class(t)] if cls), "")
     for t in tables.values():
-        if t.path not in changed:
-            continue
-        if t.created:  # `ctx.add` keeps only what sits on a line the diff added
+        if t.created and t.path in changed:  # `ctx.add` keeps what sits on an added line
             _rules_table(ctx, t, tables, canon)
-        else:  # a table the diff only alters: its columns and keys still count
+        else:  # columns and keys another file's migration added to this table still count
             _rules_cols(ctx, t, tables)
             _rules_soft(ctx, t)
     out = sorted(ctx.out, key=lambda f: (f.path, f.line, f.rule))
     out += [Finding("DATA-STACK", p, 0, msg, kind=NOT_CHECKED) for p, msg in unread]
     first = next(iter(changed), "")
-    if changed and not cfg.get("has_users") and any(kind_of(p) == "sql" for p in changed):
+    if (
+        changed
+        and not cfg.get("has_users")
+        and any(kind_of(p) in ("sql", "sqlschema") for p in changed)
+    ):
         out.append(Finding("DATA-EXPAND-CONTRACT", first, 0,
                            "not checked: set `data: {has_users: true}` in .factory/factory.yaml",
                            kind=NOT_CHECKED))  # fmt: skip

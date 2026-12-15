@@ -20,7 +20,7 @@ from factory_engine.stepkit.kit import Kit
 if TYPE_CHECKING:
     from factory_engine.stepkit.checks import Outcome
 
-READ = {"sql", "prisma", "drizzle"}
+READ = {"sql", "sqlschema", "prisma", "drizzle"}
 _HUNK = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", re.M)
 
 
@@ -60,8 +60,14 @@ def _added(kit: Kit, base: str, candidate: str, paths: list[str]) -> dict[str, s
     return out
 
 
-def _squawk(kit: Kit, texts: dict[str, str]) -> list[rules.Finding]:
-    """Squawk on the changed SQL, only when the repo has a `.squawk.toml`; never installed."""
+_GCC = re.compile(r"^(.+?):(\d+):\d+:\s*(\w+):\s*(.*)$", re.M)
+
+
+def _squawk(
+    kit: Kit, texts: dict[str, str], marked: dict[str, set[int] | None]
+) -> list[rules.Finding]:
+    """Squawk on the changed SQL, only when the repo has a `.squawk.toml`; never installed.
+    Only what it reports on an added line blocks: an old diagnostic is not this change's."""
     if not texts:
         return []
     with tempfile.TemporaryDirectory(prefix="factory-squawk-") as tmp:
@@ -71,15 +77,30 @@ def _squawk(kit: Kit, texts: dict[str, str]) -> list[rules.Finding]:
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_text(text)
             files[str(f)] = path
-        code, text = kit.shell.run(["squawk", *files], kit.cwd)
+        code, text = kit.shell.run(["squawk", "--reporter", "gcc", *files], kit.cwd)
     if code == 127:
         return [rules.Finding("DATA-SQUAWK", "", 0, "squawk is configured but not installed",
                               kind=rules.NOT_CHECKED)]  # fmt: skip
     if code == 0:
         return []
-    shown = text.replace(tmp, "")[-800:].strip()
-    return [rules.Finding("DATA-SQUAWK", next(iter(files.values())), 1, f"squawk: {shown}",
-                          "fix what squawk reports")]  # fmt: skip
+    out = []
+    for m in _GCC.finditer(text):
+        path, line = files.get(m.group(1), ""), int(m.group(2))
+        added = marked.get(path)
+        if path and (added is None or line in added):
+            out.append(rules.Finding("DATA-SQUAWK", path, line, f"squawk: {m.group(4)}",
+                                     "fix what squawk reports"))  # fmt: skip
+    if not out and not _GCC.search(text):  # unparseable output: say so, never pass silently
+        out.append(
+            rules.Finding(
+                "DATA-SQUAWK",
+                "",
+                0,
+                "squawk failed with output the pack could not read: " + text.strip()[-300:],
+                kind=rules.NOT_CHECKED,
+            )
+        )
+    return out
 
 
 def findings(kit: Kit, candidate: str, base: str, changed: list[str] | None) -> list[rules.Finding]:
@@ -96,9 +117,13 @@ def findings(kit: Kit, candidate: str, base: str, changed: list[str] | None) -> 
     }
     files = {p: t for p, t in files.items() if t}
     marked = _added(kit, base, candidate, [p for p in mine if p in files])
+    # a stack the pack does not read is still listed, as not checked
+    marked |= {p: None for p in mine if rules.kind_of(p).startswith("not-checked:")}
     out = rules.check(files, marked, config(kit.cwd), tree)
     if ".squawk.toml" in tree:
-        out += _squawk(kit, {p: files[p] for p in marked if rules.kind_of(p) == "sql"})
+        out += _squawk(
+            kit, {p: files[p] for p in marked if rules.kind_of(p) == "sql" and p in files}, marked
+        )
     gem = _show(kit, candidate, "Gemfile") if "Gemfile" in tree else ""
     if "strong_migrations" in gem and any(rules.kind_of(p).endswith("Rails") for p in mine):
         out.append(rules.Finding("DATA-STACK", "Gemfile", 0,
