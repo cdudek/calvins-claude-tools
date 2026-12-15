@@ -39,7 +39,7 @@ from factory_engine.profiles import (
 )
 from factory_engine.record import RunRecord, undetailed_ids, undetailed_reason
 from factory_engine.scrub import scrubbed
-from factory_engine.stepkit import app, hidden, proof, standards
+from factory_engine.stepkit import app, hidden, proof, shots, standards
 from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.adr import write_index
 from factory_engine.stepkit.app import free_port
@@ -317,7 +317,11 @@ def _session_visit(
         brief["acceptance"] = light.acceptance(str(env.plan.get("issueText") or ""))
         brief["nextRequirement"] = next_requirement(wt)
     said = _builder_visit(call, env, m, wt, "build-tasks/prompt.md", brief)
-    said = checked_visit(call, env, m, wt, "build-tasks/prompt.md", brief, said)
+    latest = {
+        str(r.get("req")): r.get("result") for r in tasks.records() if r.get("t") == "evidence"
+    }  # the last word per requirement: a later FAIL wins
+    proved = {req for req, result in latest.items() if result == "PASS"}
+    said = checked_visit(call, env, m, wt, "build-tasks/prompt.md", brief, said, proved)
     if said.unavailable:
         return "unavailable", said.unavailable
     if env.plan.get("light") and (problem := adopt_change(env, tasks, m, wt)):
@@ -471,15 +475,44 @@ def unfit_evidence(env: NativeEnv, wt: Path, said: Result) -> dict[str, str]:
     if not (notes.requirements and rows and visits and said.log_name in visits):
         return {}
     runs = [r for v in visits.values() for r in v]
-    writer = proof.writer_states(env.ctx.repo, slug)
-    styles = proof.evidence_dir(env.ctx.repo, slug)
-    gaps = proof.check(notes, rows, runs, wt, proof.drivers(env.ctx.repo), visits,
-                       writer=writer, styles=styles).gaps()  # fmt: skip
+    gaps = proof.check(notes, rows, runs, wt, proof.drivers(env.ctx.repo), visits).gaps()
     return {
         str(r["req"]): gaps[str(r["req"])]
         for r in rows
         if gaps.get(str(r["req"])) and gaps[str(r["req"])] != proof.BOARDS_BY_VISION
     }
+
+
+def proved_reqs(records: list[dict[str, Any]]) -> set[str]:
+    """The requirements whose last recorded evidence is a PASS (a later FAIL supersedes it)."""
+    latest = {str(r.get("req")): r.get("result") for r in records if r.get("t") == "evidence"}
+    return {req for req, result in latest.items() if result == "PASS"}
+
+
+def unproven(env: NativeEnv, wt: Path, said: Result, proved: set[str]) -> list[str]:
+    """The requirements of change.md with no PASS row in this visit and none recorded by an
+    earlier pass (`proved`): without one the final check opens a whole proof round for it."""
+    need = ("req", "command", "observed")
+    have = {str(r["req"]) for r in _rows(said) if isinstance(r, dict)
+            and str(r.get("result", "")).upper() == "PASS"
+            and all(str(r.get(k) or "").strip() for k in need)}  # fmt: skip
+    return [r for r in change_notes(env.plan, wt).requirements if r not in have | proved]
+
+
+UNFIT_ASK = (
+    "Your evidence for these requirements does not fit, so the final check cannot credit it:\n"
+    "{lines}\nRun each proof command again as ONE Bash call (never chained with `&&` or `;`), "
+    "copy a contiguous excerpt of its output exactly into `observed` (never `...`), and answer "
+    "again with the corrected `evidence` rows only: a row that was fine stays recorded."
+)
+LACKING_ASK = (
+    "You gave no PASS evidence for: {reqs}. Prove each now, in this session, and answer with "
+    "those `evidence` rows only. {data}."
+)
+DATA_PROOF = (
+    "A requirement the live app cannot seed or drive (a data or unit-level one): run its own test "
+    "file alone in ONE Bash call and quote its PASS line as `observed`"
+)
 
 
 def checked_visit(
@@ -490,28 +523,27 @@ def checked_visit(
     prompt: str,
     brief: dict[str, Any],
     said: Result,
+    proved: set[str] | None = None,
 ) -> Result:
-    """Bad proof goes back before the pass is accepted: when a PASS row does not fit, the still-open
-    session gets the reasons once, so the builder re-runs the command and copies the output while
-    it is warm (a proof round later costs a whole session). What it re-answers replaces those rows;
-    every other row, and the proof round as the fallback, stay as they are."""
+    """Bad or missing proof goes back before the pass is accepted: when a PASS row does not fit, or
+    (with `proved`, the requirements an earlier pass already proved) a requirement has none, the
+    still-open session gets the reasons once, so the builder runs the command and copies the
+    output while it is warm (a proof round later costs a whole cold session). What it re-answers
+    replaces those rows; every other row, and the proof round as the fallback, stay as they are."""
     if said.output is None or said.unavailable:
         return said
     said = replace(said, output={**said.output, "evidence": _rows(said)}) if _rows(said) else said
     bad = unfit_evidence(env, wt, said)
-    if not bad or not said.session:
+    lacking = [] if proved is None else [r for r in unproven(env, wt, said, proved) if r not in bad]
+    if not (bad or lacking) or not said.session:
         return said
-    lines = [f"- {req}: {why}" for req, why in bad.items()]
-    ask = (
-        "Your evidence for these requirements does not fit, so the final check cannot credit it:\n"
-        + "\n".join(lines)
-        + "\nRun each proof command again as ONE Bash call (never chained with `&&` or `;`), copy a"
-        " contiguous excerpt of its output exactly into `observed` (never `...`), and answer again"
-        " with the corrected `evidence` rows only: a row that was fine stays recorded."
-    )
+    lines = "\n".join(f"- {req}: {why}" for req, why in bad.items())
+    asks = [UNFIT_ASK.format(lines=lines)] * bool(bad)
+    if lacking:
+        asks.append(LACKING_ASK.format(reqs=", ".join(lacking), data=DATA_PROOF))
     again = _builder_visit(
         call, env, m, wt, prompt, {k: v for k, v in brief.items() if k != "refused"},
-        said.session, ask,
+        said.session, "\n".join(asks),
     )  # fmt: skip
     if again.unavailable or again.output is None:
         return again if again.unavailable else said
@@ -1386,8 +1418,12 @@ def _writer_error(
             return f"state {state['name']}: covers {', '.join(bad)}, which the issue lacks"
         if issue is not None and "from" in state and not issue_quote(issue, state["from"]):
             return f"state {state['name']}: `from` is not a quote of the issue"
-        if state.get("observedOnly") is True or state.get("mainActionUnavailable", "").strip():
-            continue  # no action out of it, or the issue says why the main action is not possible
+        if (
+            state.get("observedOnly") is True
+            or state.get("mainActionUnavailable", "").strip()
+            or design_step.transient(str(state["name"]))
+        ):
+            continue  # no action out of it, the issue says why not, or it ends too fast to hold
         if not main:
             return "mainAction: name the action the feature exists for (the issue's main action)"
         if state["name"] not in taken:
@@ -1396,35 +1432,6 @@ def _writer_error(
                 "add one, or mark the state mainActionUnavailable with the issue's reason"
             )
     return None
-
-
-def writer_state_names(
-    out: dict[str, Any], tests: list[dict[str, Any]], issue: str = ""
-) -> list[dict[str, Any]]:
-    """The writer's states as names only, for the proof check: `{name, kind, covers, from}`, where
-    `covers` is the acceptance ids the state names itself plus those of the tests whose transition
-    starts in it, and `from` the issue's own text the writer's quote matches (else empty)."""
-    names = []
-    for s in out.get("states") or []:
-        d = {"name": s} if isinstance(s, str) else s
-        kind = (
-            "observed"
-            if d.get("observedOnly") is True
-            else ("unavailable" if str(d.get("mainActionUnavailable") or "").strip() else "action")
-        )
-        name = str(d["name"]).strip().lower()
-        covers = sorted(
-            {
-                c
-                for t in tests
-                if str(t.get("transition", {}).get("from", "")).strip().lower() == name
-                for c in t.get("covers") or []
-            }
-            | set(d.get("covers") or [])
-        )
-        names.append({"name": name, "kind": kind, "covers": covers,
-                      "from": issue_quote(issue, str(d.get("from") or ""))})  # fmt: skip
-    return names
 
 
 def base_commit(env: NativeEnv) -> str:
@@ -1484,6 +1491,48 @@ def design_state_err(out: dict[str, Any] | None, wanted: list[dict[str, str]]) -
     return f"no executable test shows the design state(s): {', '.join(gone)}" if gone else None
 
 
+def missing_only(gaps: list[str]) -> str:
+    """The second ask for design states no test names: only those, merged into the first answer."""
+    return (
+        f"no executable test shows the design state(s): {', '.join(gaps)}\n"
+        "Answer with ONLY the tests (and one scenario) for these states; never repeat a test you "
+        "already wrote. Code adds them to your first answer."
+    )
+
+
+def merge_answers(first: dict[str, Any], more: dict[str, Any]) -> dict[str, Any] | None:
+    """`first` plus the tests, scenarios and states of the top-up `more` that it lacks (by
+    requirement text and state name, case ignored); None when `more` is not a writer answer."""
+    if not all(isinstance(more.get(k), list) for k in ("scenarios", "tests")):
+        return None
+    mixed = [*more["scenarios"], *more["tests"], *(more.get("states") or []),
+             *(more.get("issueStates") or [])]  # fmt: skip
+    if not all(isinstance(x, dict | str) for x in mixed) or any(
+        isinstance(x, str) for x in [*more["scenarios"], *more["tests"]]
+    ):
+        return None  # a null or a bare string where an object belongs: the first answer stands
+
+    def wording(t: dict[str, Any]) -> str:
+        return " ".join(str(t.get("requirement") or "").lower().split())
+
+    def named(x: Any) -> str:
+        return str(x if isinstance(x, str) else x.get("name", "")).strip().lower()
+
+    have = {wording(t) for t in first["tests"]}
+    out = {
+        **first,
+        "scenarios": [*first["scenarios"], *more["scenarios"]],
+        "tests": [*first["tests"], *(t for t in more["tests"] if wording(t) not in have)],
+    }
+    for key in ("states", "issueStates"):
+        got = {named(x) for x in first.get(key) or []}
+        out[key] = [
+            *(first.get(key) or []),
+            *(x for x in more.get(key) or [] if named(x) not in got),
+        ]
+    return out
+
+
 def salvage(out: dict[str, Any] | None, valid: set[str], issue: str) -> dict[str, Any] | None:
     """What of a refused writer answer still stands: the tests that are each usable (code, a
     requirement, known `covers`, a check that can fail) with no state claims, so one bad test or
@@ -1534,21 +1583,34 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
         if base:
             inputs["base"] = str(bare)
         if wanted:
-            inputs["designStates"] = wanted
+            inputs["designStates"] = [
+                {**w, "shot": shots.name(w["screen"], w["state"])} for w in wanted
+            ]
         correction: str | None = None
         best: dict[str, Any] | None = None  # the last answer that passed the writer's own check
         gaps: list[str] = []
         valid = {a["id"] for a in ac}
         for _ in range(2):
-            ask = replace(
-                _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer", bare),
-                schema=WRITER_SCHEMA,
-                correction=correction,
-            )
+            ask = _fresh_log(
+                env,
+                replace(
+                    _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer", bare),
+                    schema=WRITER_SCHEMA,
+                    correction=correction,
+                ),
+            )  # each attempt its own log
             res = env.agent.run(ask)
             if res.unavailable:
                 return stopped(res)
             out = res.output
+            if best is not None:  # the top-up: only what was missing, merged into the answer
+                merged = merge_answers(best, out) if out is not None else None
+                if (
+                    merged is not None
+                    and _writer_error(merged, valid, str(inputs["issue"])) is None
+                ):
+                    best, gaps = merged, design_gaps(merged, wanted)
+                break
             err = (
                 _writer_error(out, valid, str(inputs["issue"] or ""))
                 if res.output is not None
@@ -1559,7 +1621,7 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
                 best, gaps = out, design_gaps(out, wanted)
                 if not gaps:
                     break
-                correction = design_state_err(out, wanted)  # asked once more, never refused
+                correction = missing_only(gaps)  # asked once more, never refused
         if best is not None:  # a later refusal never throws away an answer that passed
             out, err = best, None
         elif (kept := salvage(out, valid, str(inputs["issue"] or ""))) is not None:
@@ -1590,12 +1652,15 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
                         "tests as they are if that observation is the feature being absent."
                     )
                 fix = env.agent.run(
-                    replace(
-                        _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer",
-                                    bare),
-                        schema=WRITER_SCHEMA,
-                        correction="Repair the tests below (a crash is a broken test, never a "
-                        "product failure) and answer again in full:\n" + said,
+                    _fresh_log(
+                        env,
+                        replace(
+                            _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer",
+                                        bare),
+                            schema=WRITER_SCHEMA,
+                            correction="Repair the tests below (a crash is a broken test, never a "
+                            "product failure) and answer again in full:\n" + said,
+                        ),
                     )
                 )  # fmt: skip
                 valid = {a["id"] for a in ac}
@@ -1720,14 +1785,11 @@ def holdout_rewrite(call: StepCall, env: NativeEnv) -> Result:
 def _write_store(
     env: NativeEnv, slug: str, issue: str, out: dict[str, Any]
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """The writer's answer into the private store (scenarios, runnable tests, state names)."""
+    """The writer's answer into the private store (scenarios and runnable tests)."""
     out = with_issue_states(out, issue)
     texts = [str(x.get("text") or "").strip() for x in out["scenarios"]]
     tests = [t for t in out["tests"] if t["code"].strip() and t["requirement"].strip()]
     light.write_hidden(holdouts.store_dir(env.ctx.repo, slug), [t for t in texts if t], tests)
-    holdouts.states_file(env.ctx.repo, slug).write_text(
-        json.dumps(writer_state_names(out, tests, issue))
-    )
     return out, tests
 
 

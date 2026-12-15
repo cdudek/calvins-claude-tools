@@ -22,6 +22,18 @@ FILES = {"data": "data-model.md", "ux": "ux.md"}  # architecture is the repo's o
 ADR_PATH = re.compile(r"docs/adr/\d{4}-[a-z0-9-]+\.md")  # the only place a design may add an ADR
 _MERMAID = re.compile(r"```mermaid\s*\n\s*erDiagram\b", re.I)
 _MIGRATION_WORDS = ("expand", "backfill", "contract", "rollback")
+TRANSIENT = re.compile(
+    r"(?:loading|submitting|saving|sending|busy|spinner)(?: (?:state|indicator|spinner))?"
+)  # the whole label, nothing else: "load error" is an error state, "pending" a business one
+_PATH = re.compile(r"`[^`]*`")
+
+
+def transient(name: str) -> bool:
+    """A state that is over before a test can hold it (loading, submitting): never testable. Only
+    a label that is nothing but such a word counts (a qualifier such as "(failed)" makes it
+    another state); an error, empty or business state never."""
+    label = " ".join(re.findall(r"[a-z()]+", _PATH.sub(" ", name).lower()))
+    return bool(TRANSIENT.fullmatch(label))
 
 
 def section(text: str, name: str) -> str:
@@ -48,7 +60,8 @@ def ux_states(text: str) -> list[dict[str, Any]]:
         if row.get("state"):
             ids = re.findall(r"\b(?:req|ac)-\d+\b", row.get("covers", ""))
             shown = row.get("shown when", "").lower()
-            none = row.get("copy", "").lower().startswith("none") or shown.startswith("not shown")
+            none = (row.get("copy", "").lower().startswith("none") or shown.startswith("not shown")
+                    or transient(row["state"]))  # fmt: skip
             out.append({"screen": row.get("screen", ""), "state": row["state"], "covers": ids,
                         "testable": not none})  # fmt: skip
     return out
@@ -68,7 +81,7 @@ def add_states(notes: Any, text: str) -> None:
     `Covers` cell names a requirement id, or an acceptance id the requirement's `ac:` lists."""
     named: dict[str, list[str]] = {}
     for s in ux_states(text):
-        for i in s["covers"]:
+        for i in s["covers"] if s["testable"] else []:  # a state with nothing to show has no proof
             named.setdefault(i, []).append(str(s["state"]))
     for req in notes.requirements:
         if notes.kind(req) != "ui-flow":

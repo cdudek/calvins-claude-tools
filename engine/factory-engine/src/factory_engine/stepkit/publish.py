@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import ci_paths, integrate, light
-from factory_engine.stepkit import adr, baseline, proof, receipts
+from factory_engine.stepkit import adr, baseline, proof, receipts, shots
 from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.app import repo_config
 from factory_engine.stepkit.findings import advice, findings_of
@@ -320,7 +320,12 @@ def publish_gallery(
     `https://github.com/<owner>/<repo>/blob/<sha>/<file>?raw=true`. The video Proof rows are
     appended to `proof_out` when given."""
     items = gallery_items(recs)
-    files: dict[str, Path] = {}
+    taken = proof.evidence_dir(kit.cwd, slug) / "shots" / shots.key(code)  # code made (shots.py)
+    seen = {str(i["state"]).lower() for i in items}
+    items += [{"screen": "", "state": p.stem, "board": None, "app": str(p)}
+              for p in sorted(taken.glob("*.png")) if p.stem.lower() not in seen]  # fmt: skip
+    states_png = shots.sheet_of(taken)
+    files: dict[str, Path] = {"contact-sheet.png": states_png} if states_png.is_file() else {}
     vids = video_items(kit, recs) if proof_out is not None else []
     sheets = Path(tempfile.mkdtemp())
     for n, v in enumerate(vids, 1):
@@ -393,6 +398,8 @@ def publish_gallery(
     rows = gallery_lines(items, url, failed, baseline.gallery_deviations(recs)) if shown else []
     if proof_out is not None:
         proof_out += video_lines(vids, url, GALLERY_MAX - "\n".join(rows).count("!["))
+        if "contact-sheet.png" in files:
+            proof_out.append(f"- **UI states:** ![contact sheet]({url('contact-sheet.png')})")
     return rows
 
 

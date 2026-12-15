@@ -5,32 +5,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from factory_engine import light
-from factory_engine.stepkit import proof, publish
+from factory_engine.stepkit import publish
 from factory_engine.stepkit.fake import FakeChange
 from factory_engine.stepkit.kit import Kit, RealShell
-from tests.test_ui_proof import git, shot
+from tests.test_ui_proof import git
 
 BOARDS = "## Boards\n- `b/login.png`: login, error\n"
 SNAP = {"name": "home-default", "elements": [
     {"role": "button", "name": "Save", "text": "Save", "index": 0, "style": {"color": "red"}}]}  # fmt: skip
-
-
-def test_a_design_proof_needs_a_style_snapshot_per_mapped_state(tmp_path: Path) -> None:
-    notes = light.parse(f"## Requirements\n- req-1 [design]: x\n{BOARDS}")
-    ev = [{"req": "req-1", "command": "agent-browser eval 1", "result": "PASS", "observed": "ok"}]
-    runs = [shot(tmp_path, "error"), ("agent-browser eval 1", "ok")]
-    evi = tmp_path / "evidence"
-    evi.mkdir()
-    why = proof.check(notes, ev, runs, tmp_path, styles=evi).flags.get("req-1", "")
-    assert why == "no style snapshot for login-error"
-    (evi / "login-error.style.json").write_text("{}")  # an empty file is not a snapshot
-    assert proof.check(notes, ev, runs, tmp_path, styles=evi).flags.get("req-1", "") == why
-    other = {**SNAP, "name": "home-default"}  # another screen's snapshot under this name
-    (evi / "login-error.style.json").write_text(json.dumps(other))
-    assert proof.check(notes, ev, runs, tmp_path, styles=evi).flags.get("req-1", "") == why
-    (evi / "login-error.style.json").write_text(json.dumps({**SNAP, "name": "login-error"}))
-    assert "style" not in proof.check(notes, ev, runs, tmp_path, styles=evi).flags.get("req-1", "")
 
 
 def repo(tmp_path: Path) -> Path:

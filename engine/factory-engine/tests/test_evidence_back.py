@@ -94,3 +94,77 @@ def test_both_builder_prompts_say_how_to_record_evidence_and_run_each_check_once
         for rule in ("never chained", "contiguous excerpt", "never restate an earlier pass",
                      "INCONCLUSIVE", "Never run the same check twice"):  # fmt: skip
             assert rule in text, (name, rule)
+
+
+def test_a_requirement_with_no_pass_row_goes_back_to_the_open_session(tmp_path: Path) -> None:
+    """The data requirement the app cannot seed: asked while the builder is warm, so no cold
+    proof round ends `unchanged` later."""
+    unit = [row("req-2", "1 passed", "pytest tests/test_x.py")]
+    e, wt, said = world(
+        tmp_path,
+        lambda ctx: Redoer(ctx, [("pytest tests/test_x.py", "1 passed")], {"evidence": unit}),
+    )
+    said.output["evidence"] = [row("req-1", '{"ok":1}')]  # type: ignore[index]
+    out = native.checked_visit(
+        CALL, e, {"id": "M1"}, wt, "build-tasks/prompt.md", BRIEF, said, proved=set()
+    )
+    [asked] = e.agent.calls  # type: ignore[attr-defined]
+    assert asked.session == "s1" and "req-2" in (asked.feedback or "")
+    assert "own test file alone" in (asked.feedback or "")
+    assert out.output is not None
+    assert {r["req"] for r in out.output["evidence"]} == {"req-1", "req-2"}
+
+
+def test_a_requirement_an_earlier_pass_proved_is_not_asked_again(tmp_path: Path) -> None:
+    e, wt, said = world(tmp_path, lambda ctx: Redoer(ctx, [], {}))
+    said.output["evidence"] = [row("req-1", '{"ok":1}')]  # type: ignore[index]
+    native.checked_visit(
+        CALL, e, {"id": "M1"}, wt, "build-tasks/prompt.md", BRIEF, said, proved={"req-2"}
+    )
+    assert e.agent.calls == []  # type: ignore[attr-defined]
+
+
+def test_the_build_prompt_proves_an_undrivable_data_requirement_by_its_own_test() -> None:
+    from factory_engine.loader import SHIPPED
+
+    text = (SHIPPED / "steps" / "build-tasks" / "prompt.md").read_text()
+    assert "its own test file alone in ONE Bash call" in text
+
+
+def test_a_pass_row_missing_its_observed_text_does_not_count_as_proof(tmp_path: Path) -> None:
+    e, wt, said = world(tmp_path, lambda ctx: Redoer(ctx, [], {"evidence": [row("req-2", "x")]}))
+    said.output["evidence"] = [row("req-1", '{"ok":1}'), {**row("req-2", ""), "observed": ""}]  # type: ignore[index]
+    native.checked_visit(
+        CALL, e, {"id": "M1"}, wt, "build-tasks/prompt.md", BRIEF, said, proved=set()
+    )
+    [asked] = e.agent.calls  # type: ignore[attr-defined]
+    assert "req-2" in (asked.feedback or "")
+
+
+def test_the_data_proof_the_prompt_asks_for_is_one_the_gate_accepts(tmp_path: Path) -> None:
+    from factory_engine import light
+    from factory_engine.stepkit import proof
+
+    notes = light.parse("## Requirements\n- req-1 [data]: x\n")
+    cmd = "uv run pytest tests/test_store.py -q"
+    ev = {"req": "req-1", "command": cmd, "observed": "1 passed", "result": "PASS"}
+    seen = proof.check(notes, [ev], [(cmd, "1 passed in 0.1s")], tmp_path)
+    assert seen.fits["req-1"].ok
+
+
+def test_a_ui_pass_with_no_driver_read_is_refused(tmp_path: Path) -> None:
+    from factory_engine import light
+    from factory_engine.stepkit import proof
+
+    notes = light.parse("## Requirements\n- req-1 [ui-flow]: x\n")
+    runs = [("factory doctor --port 1", "DOCTOR OK abc123def456\n"), ("git status", "clean tree")]
+    ev = {"req": "req-1", "command": "git status", "observed": "clean tree", "result": "PASS"}
+    seen = proof.check(notes, [ev], runs, tmp_path)
+    assert not seen.fits["req-1"].ok and "driver" in seen.fits["req-1"].why
+
+
+def test_an_earlier_pass_superseded_by_a_fail_is_not_proved() -> None:
+    recs = [{"t": "evidence", "req": "req-1", "result": "PASS"},
+            {"t": "evidence", "req": "req-1", "result": "FAIL"},
+            {"t": "evidence", "req": "req-2", "result": "PASS"}]  # fmt: skip
+    assert native.proved_reqs(recs) == {"req-2"}

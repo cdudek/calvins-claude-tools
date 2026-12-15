@@ -17,6 +17,7 @@ from factory_engine import (
     cli_plan,
     cli_style,
     cli_verify,
+    sleepguard,
 )
 from factory_engine.config import load_roles, stations_off
 from factory_engine.context import RunContext
@@ -138,6 +139,8 @@ def main(argv: list[str] | None = None) -> int:
     cli_evidence.add_parsers(sub)
     cli_style.add_parsers(sub)
     args = ap.parse_args(argv)
+    if sleepguard.wanted(args.cmd, bool(getattr(args, "then_go", False))):
+        sleepguard.hold()  # a sleeping laptop freezes the whole run
 
     try:
         if args.cmd == "style":

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -28,11 +29,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from factory_engine.stepkit import app, proof, verify
+from factory_engine.stepkit import app, proof, shots, verify
+from factory_engine.stepkit.app import repo_config
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
 from factory_engine.stepkit.simple import status_eval
 
-TIMEOUT = 120  # seconds per test
+TIMEOUT = 120  # seconds per test (plus shots.ALLOWANCE when it may take captures)
 NO_CHECKOUT = "no isolated checkout of the candidate"
 TIMED_OUT = f"no answer within {TIMEOUT} s"
 OBSERVED = re.compile(r"^FACTORY-OBSERVED:[ \t]*(.+)$", re.M)
@@ -121,7 +123,8 @@ def run_one(file: Path, env: dict[str, str], candidate: Path | None = None) -> d
             p = subprocess.run(
                 [sys.executable, str(file)], cwd=candidate if cli else scratch,
                 env={**os.environ, **env, "FACTORY_SCRATCH": scratch, "TMPDIR": scratch},
-                capture_output=True, text=True, timeout=TIMEOUT, stdin=subprocess.DEVNULL,
+                capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                timeout=TIMEOUT + (shots.ALLOWANCE if "FACTORY_SHOT" in env else 0),
             )  # fmt: skip
         except subprocess.TimeoutExpired as e:
             tail = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else ""
@@ -197,9 +200,14 @@ def _drive(todo: list[Path], env: dict[str, str], cwd: Path) -> list[dict[str, A
         return [run_one(f, env, candidate) for f in todo]
 
 
-def environment(running: dict[str, Any], ins: dict[str, Any], cwd: Path) -> dict[str, str]:
-    """What a test is told: the app's base URL and port, and the browser driver of the repo."""
+def environment(
+    running: dict[str, Any], ins: dict[str, Any], cwd: Path, shot_dir: Path | None = None
+) -> dict[str, str]:
+    """What a test is told: the app's base URL and port, the browser driver of the repo and (at
+    release) the command that photographs the state it observes."""
     env = {"FACTORY_DRIVER": proof.drivers(cwd)[0]}
+    if shot_dir is not None:
+        env["FACTORY_SHOT"] = shots.command(cwd, shot_dir, env["FACTORY_DRIVER"])
     if "app" in running:
         got = running["app"]
         parts = urlsplit(got["url"])
@@ -256,8 +264,11 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ins = inputs(doc)
     files = kit.change.hidden_tests()
     if not files:
-        return result(output={"status": "none", "ran": 0, "tests": [], "failed": [], "errors": []},
-                      log="no runnable hidden test in the store")  # fmt: skip
+        return result(
+            output={"status": "none", "ran": 0, "tests": [], "failed": [], "errors": [],
+                    "flagged": _uncaptured(kit, ins)},
+            log="no runnable hidden test in the store",
+        )  # fmt: skip
     prev: dict[str, Any] = ins["previous"] if isinstance(ins.get("previous"), dict) else {}
     failed_before = {str(f.get("id")) for f in prev.get("failed") or []}
     # after a fix: only the failed tests run again; an errored test is dropped from the gate for
@@ -304,8 +315,9 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                 }
             ]
         else:
-            env = environment(running, ins, kit.cwd)
-            rows = _drive(todo, env, kit.cwd)
+            slug = str((ins.get("change") or {}).get("slug") or "")
+            shot_dir = _shot_dir(kit, slug, code, prev, todo, files) if "app" in running else None
+            rows = _drive(todo, environment(running, ins, kit.cwd, shot_dir), kit.cwd)
             past = kit.change.setup_passed() | {
                 str(t["id"]) for t in prev.get("tests") or [] if t.get("result") in ("PASS", "FAIL")
             }
@@ -381,6 +393,7 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         if tests
         else "none"
     )  # unfixed: the line stops, the run parks
+    flagged += _captured(kit, ins, files, code) if status == "passed" else []
     out = {
         "status": status, "tests": tests, "failed": failed, "errors": errors,
         "ran": len(tests), "seconds": seconds, "note": note, "feedback": feedback(failed),
@@ -396,6 +409,58 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     )  # fmt: skip
     log = stop or feedback(failed) or note or f"{len(tests)} hidden test(s) PASS in {seconds} s"
     return result(output=out, log=log)
+
+
+def _uncaptured(kit: Kit, ins: dict[str, Any]) -> list[str]:
+    """With no hidden test nothing is photographed: a change with designed states, or a repo that
+    opted into the UI baseline, says so in the PR instead of passing silently."""
+    slug = str((ins.get("change") or {}).get("slug") or "")
+    owed = shots.wanted(kit.cwd, slug, []) if slug else []
+    ui = repo_config(kit.cwd).get("ui")
+    if not (owed or (isinstance(ui, dict) and ui.get("baseline"))):
+        return []
+    return [f"UI captures: no runnable hidden test, so {', '.join(owed) or 'the screens'} "
+            "were not photographed"]  # fmt: skip
+
+
+def _shot_dir(
+    kit: Kit, slug: str, code: str | None, prev: dict[str, Any], todo: list[Path], files: list[Path]
+) -> Path | None:
+    """This candidate's screenshot folder; None when it cannot be made (the tests still run, the
+    PR flags the missing captures). A partial re-run carries the earlier candidate's pictures of
+    the tests it does not run again, as it carries their results."""
+    try:
+        folder = shots.folder(kit.cwd, slug, code) if slug else None
+        old = (
+            shots.folder(kit.cwd, slug, str(prev.get("sha") or ""))
+            if folder and prev.get("sha")
+            else None
+        )
+        if folder and old and old != folder and len(todo) < len(files):
+            for f in old.glob("*"):
+                if not (folder / f.name).exists():
+                    shutil.copy(f, folder / f.name)
+    except OSError:
+        return None
+    return folder
+
+
+def _captured(kit: Kit, ins: dict[str, Any], files: list[Path], code: str | None) -> list[str]:
+    """After the tests pass: the contact sheet of the states they photographed, and the PR flags
+    for the designed states with no screenshot (never a block)."""
+    slug = str((ins.get("change") or {}).get("slug") or "")
+    browser = [f.stem for f in files if (m := SURFACE.search(f.read_text())) and m[1] == "browser"]
+    if not (slug and (owed := shots.wanted(kit.cwd, slug, browser))):
+        return []
+    try:
+        folder = shots.folder(kit.cwd, slug, code)
+    except OSError:
+        return [f"UI states {', '.join(owed)}: the capture folder is unusable"]
+    shots.sheet(kit.shell, folder)
+    evidence = folder.parent.parent  # the style snapshots the UI baseline reads
+    for f in folder.glob("*.style.json"):
+        shutil.copy(f, evidence / f.name)
+    return shots.flags(folder, owed)
 
 
 def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:

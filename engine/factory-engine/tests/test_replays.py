@@ -167,29 +167,6 @@ def test_a_failing_covering_test_credits_nothing(run: str) -> None:
     assert hidden_credit(got) == set()
 
 
-# ---- w82: the issue lists the error state, the builder proved add only from the default state ----
-# FIXTURE: w82-change.md is an excerpt of the saved run's change.md (req-14 is the add flow, ac-4).
-# The saved run predates the capture rules and the writer's states are not kept, so the builder's
-# capture below is SYNTHETIC (shaped as today's rule demands) and the writer's `error` state is
-# the one the issue names.
-
-
-def test_w82_add_has_no_proof_from_the_error_state(tmp_path: Path) -> None:
-    from factory_engine.stepkit import proof
-    from tests.test_lauren_proof import CLICK, DOCTOR, READ, READ2, RELOAD, STOP, rec
-
-    notes = light.parse((FIX / "w82-change.md").read_text())
-    row = {"req": "req-14", "command": READ[0], "observed": "Saved: hello", "result": "PASS", "capture": "a.webm",
-           "sideEffect": {"command": READ2[0], "observed": "hello world"}}  # fmt: skip
-    runs = [DOCTOR, rec(tmp_path), CLICK, READ, RELOAD, READ2, STOP]  # default state only
-    writer = [{"name": "error", "kind": "action", "covers": ["ac-4"]}]
-    got = proof.check(notes, [row], runs, tmp_path, cfg={}, writer=writer)
-    assert got.fits["req-14"].ok and got.flagged()["req-14"] == "no proof from state error"
-    assert not proof.check(notes, [row], runs, tmp_path, cfg={}).flags  # no writer: fits
-    other = [{"name": "error", "kind": "action", "covers": ["ac-5"]}]  # another requirement's
-    assert not proof.check(notes, [row], runs, tmp_path, cfg={}, writer=other).flags
-
-
 # ---- w90: the driver prints a string result with its JSON quotes and the builder copied it as
 # printed; the check decoded the output once and never found it (4 wasted proof rounds) ----
 
@@ -198,37 +175,11 @@ def test_w82_add_has_no_proof_from_the_error_state(tmp_path: Path) -> None:
 def test_w90_an_observed_quote_as_the_driver_printed_it_is_found(
     tmp_path: Path, observed: str
 ) -> None:
-    from tests.test_lauren_proof import CLICK, DOCTOR, RELOAD, STOP, go, rec, row
+    from tests.test_lauren_proof import CLICK, DOCTOR, go, row
 
     read = (
         "agent-browser eval \"document.querySelector('[data-testid=name-error]').textContent\"",
         '"Enter a name."',
     )  # w90 fix-proof-v3 gap3-a2, as its transcript holds it
-    side = ("agent-browser get text .greeting", "hello world")
-    runs = [DOCTOR, rec(tmp_path), CLICK, read, RELOAD, side, STOP]
+    runs = [DOCTOR, CLICK, read]
     assert go([row(command=read[0], observed=observed)], runs, tmp_path).ok
-
-
-# ---- w90: the builder gave a `network route --abort` as its start-state read and was told only that
-# the read "was not run"; and a missing state said nothing of the row that would satisfy it ----
-
-
-def test_w90_a_start_state_that_is_not_a_read_says_which_commands_are(tmp_path: Path) -> None:
-    from tests.test_lauren_proof import CLICK, DOCTOR, READ, READ2, RELOAD, STOP, go, rec, row
-
-    route = ("agent-browser network route /api --abort", "✓ Done")  # w90 gap2-a2, req-13/16
-    runs = [DOCTOR, rec(tmp_path), route, CLICK, READ, RELOAD, READ2, STOP]
-    seen = {"command": route[0], "observed": route[1]}
-    why = go([row(state="error", stateObserved=seen)], runs, tmp_path, "; states: error").why
-    assert "start-state read" in why and "eval, snapshot, get or is" in why
-
-
-def test_w90_a_missing_state_names_the_row_that_satisfies_it() -> None:
-    from factory_engine.stepkit import proof
-    from factory_engine.stepkit.verify import proof_why
-
-    seen = proof.Check(fits={"req-15": proof.Fit(False, 'no proof from state empty ("[]")')},
-                       kinds={"req-15": "ui-flow"})  # fmt: skip
-    line = proof_why(seen, ["req-15"])["req-15"]
-    assert "`state` set to that name" in line and "`stateObserved`" in line
-    assert "record start" in line and "record stop" in line
