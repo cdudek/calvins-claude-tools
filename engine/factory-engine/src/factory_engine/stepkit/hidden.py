@@ -198,10 +198,20 @@ def environment(running: dict[str, Any], ins: dict[str, Any], cwd: Path) -> dict
     return env
 
 
-def refutation(fix: dict[str, Any]) -> str:
-    """What the fix builder said against a failure, in its own words: each refuted finding with its
-    reason, and the commands it ran with what they printed. Never the test."""
-    lines = [f"- {r['finding']}: {r['reason']}" for r in fix.get("refuted") or []]
+def named(failure: dict[str, Any], fix: dict[str, Any]) -> list[dict[str, Any]]:
+    """The refutations whose finding line names this failure's requirement (the builder's finding
+    is the line it was told: `feedback`, which quotes the requirement)."""
+    req = " ".join(str(failure.get("requirement") or "").lower().split())
+    return [
+        r for r in fix.get("refuted") or []
+        if req and req in " ".join(str(r.get("finding") or "").lower().split())
+    ]  # fmt: skip
+
+
+def refutation(fix: dict[str, Any], failure: dict[str, Any]) -> str:
+    """What the fix builder said against this failure, in its own words: each refuted finding that
+    names it with its reason, and the commands it ran with what they printed. Never the test."""
+    lines = [f"- {r['finding']}: {r['reason']}" for r in named(failure, fix)]
     lines += [f"- ran `{e['command']}`, saw: {e['observed']}" for e in fix.get("evidence") or []]
     return "\n".join(lines)[:1500]
 
@@ -255,8 +265,13 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     # then counts as no progress, as any round without a newly passing test does).
     fix: dict[str, Any] = ins["fix"] if isinstance(ins.get("fix"), dict) else {}
     disputed = {str(i) for i in prev.get("disputed") or []}
-    due = [f for f in prev.get("failed") or [] if str(f["id"]) not in disputed]
-    dispute = just == "failed" and same and bool(fix.get("refuted")) and bool(due)
+    # only a test whose public finding a refutation names, and only with evidence (a command and
+    # what it printed): a bare claim, or a claim about another test, disputes nothing
+    due = (
+        [f for f in prev.get("failed") or [] if str(f["id"]) not in disputed and named(f, fix)]
+        if fix.get("evidence") else []
+    )  # fmt: skip
+    dispute = just == "failed" and same and bool(due)
     # a head that changed only docs and copy since the tests passed keeps those results
     docs = (
         bool(code) and prev.get("status") == "passed" and bool(prev.get("sha"))
@@ -316,7 +331,7 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     )
     broken = [e["id"] for e in errors if e.get("setup") and e["id"] not in repaired]
     pending_out = (  # for the writer: tests broken by setup, or failures the builder refuted
-        [{"id": f["id"], "observed": f["observed"], "refutation": refutation(fix)} for f in due]
+        [{"id": f["id"], "observed": f["observed"], "refutation": refutation(fix, f)} for f in due]
         if dispute and not broken
         else [{"id": i} for i in broken]
     )

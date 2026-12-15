@@ -353,3 +353,21 @@ def test_a_builders_evidence_rows_become_commands_and_what_they_printed() -> Non
                         {"req": "r", "command": "", "observed": "x"}, "junk"]}  # fmt: skip
     assert native._commands(out) == [{"command": "c1", "observed": "o1"}]
     assert native._commands(None) == []
+
+
+def test_only_a_failure_the_refutation_names_and_evidences_is_disputed(tmp_path: Path) -> None:
+    files = store(tmp_path, FAILING, FAILING)
+    first = step(tmp_path, files)
+    assert [f["id"] for f in first["failed"]] == ["test-1", "test-2"]
+    kit = Kit(change=FakeChange(tests=files, code="c1"), cwd=tmp_path, shell=FakeShell())
+
+    def visit(fix: dict[str, Any]) -> dict[str, Any]:
+        doc = {"inputs": {"milestone": {"id": "M1"}, "change": {"slug": "x"}, "start": "none: no app",
+                          "previous": first, "fix": fix}}  # fmt: skip
+        return hidden.run(doc, kit)["output"]  # type: ignore[no-any-return]
+
+    one = visit(REFUTED)  # names requirement 2 only
+    assert one["status"] == "dispute" and [p["id"] for p in one["pending"]] == ["test-2"]
+    assert one["disputed"] == ["test-2"] and "requirement 1" not in one["pending"][0]["refutation"]
+    bare = visit({"refuted": REFUTED["refuted"], "evidence": []})  # a claim without evidence
+    assert bare["status"] == "failed" and bare["stalled"] == 1 and bare["disputed"] == []
