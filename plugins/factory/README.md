@@ -20,7 +20,7 @@ The plugin's version lives in its manifest and the engine's in `engine/factory-e
 uv tool install "<path or git url>#subdirectory=engine/factory-engine"
 ```
 
-2. **`factory init`** in the project writes `.factory/factory.yaml` (the tracker block, Linear by default with a `team:` placeholder, the roles block, `engine: 2.0.x`) and prints the fix for each missing prerequisite, such as `LINEAR_API_KEY`. It never falls back to another tracker.
+2. **`factory init`** in the project writes `.factory/factory.yaml` (the tracker block, Linear by default with a `team:` placeholder, the roles block, `engine: 2.x`) and prints the fix for each missing prerequisite, such as `LINEAR_API_KEY`. It never falls back to another tracker.
 3. **`/factory:run <slug> [intent]`** takes a change to an approved, committed plan and ends with `factory go changes/<slug> --approved <sha>`. From a ticket it starts with `factory plan --issue <file or url> --slug <slug>`; from a hand-written change folder it goes straight to the plan check and the approval. GO re-checks the plan, freezes the flow and step digests into the run record, writes one issue plus one child per milestone to the tracker, labels the issue `factory:ready` and prints the run command. A rerun creates nothing twice.
 4. **`factory run <issue>`** starts the headless run. GO never starts it.
 5. **Continue** with `/factory:run <slug>`: it reads `factory status`, asks the open questions as dialogs, records them with `factory answer ITEM=OPTION --rev <digest>` and goes on with `factory resume <issue>`.

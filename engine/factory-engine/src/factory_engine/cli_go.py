@@ -358,7 +358,7 @@ _TOOLS = {  # tracker type -> (cli, fix)
 def init_text(tracker_type: str, setup: str | None = None) -> str:
     return (
         "# Factory 2.0 settings, written by `factory init`.\n"
-        "engine: 2.0.x\n"
+        "engine: 2.x\n"
         f"tracker:\n{_TRACKER_BLOCKS[tracker_type]}"
         "roles:\n"
         "  builder:\n    kind: claude\n"
