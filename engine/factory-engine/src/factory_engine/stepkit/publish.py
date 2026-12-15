@@ -22,6 +22,7 @@ from typing import Any
 
 from factory_engine import ci_paths, integrate, light
 from factory_engine.stepkit import adr, baseline, proof, receipts
+from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.app import repo_config
 from factory_engine.stepkit.findings import advice, findings_of
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
@@ -550,7 +551,12 @@ def release_body(
         + videos
         + [f"- **Hidden checks:** {n}" for n in [ins.get("holdoutNote")] if n]
         + [final_check_line(kit, ins, code)],
-        record=[*chosen, *decided_lines(kit.cwd, slug), *adr_lines(kit.cwd, adrs if base else [])]
+        record=[
+            *chosen,
+            *design_step.decisions(kit.cwd, slug),
+            *decided_lines(kit.cwd, slug),
+            *adr_lines(kit.cwd, adrs if base else []),
+        ]
         or None,
     )
 

@@ -41,6 +41,7 @@ from factory_engine.portset import PortSet
 from factory_engine.profiles import architecture_file
 from factory_engine.record import RunRecord
 from factory_engine.schema import SchemaError, StepDef
+from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.app import repo_config
 from factory_engine.store import GitRefStore, MemoryStore
 from factory_engine.validator import validate_file
@@ -137,29 +138,38 @@ def run_plan(
     made = _git(repo, "worktree", "add", "-q", "-b", f"plan/{slug}", str(path), base_sha)
     if made.returncode != 0:
         raise PlanError(f"cannot create the checkout {path}: {made.stderr.strip()}")
+    plan: dict[str, Any] = {"issueText": issue, "slug": slug, "base": base, "tier": tier}
+    if work is not None:  # code decides the type and the design documents, never the agent
+        plan |= {"workType": work.type, "designParts": list(work.design),
+                 "designTool": design_tool}  # fmt: skip
+    try:
+        return run_flow_in(repo, slug, path, "plan", plan, defs, agent), path
+    except BaseException:
+        _drop_checkout(repo, slug)
+        raise
+
+
+def run_flow_in(
+    repo: Path, slug: str, path: Path, flow: str, plan: dict[str, Any],
+    defs: dict[str, StepDef], agent: AgentPort | None = None,
+) -> RunRecord:  # fmt: skip
+    """Run a shipped flow with the checkout `path` as its worktree; the record stays in memory."""
     ctx = RunContext(
         repo=repo, run_id=f"plan-{slug}", roles=load_roles(repo), worktree=path,
         step_dirs=(repo / ".factory" / "steps", SHIPPED / "steps"),
         holdouts=holdouts.store_dir(repo, slug),
     )  # fmt: skip
     try:
-        flow_path = resolve_flow_path("plan")
+        flow_path = resolve_flow_path(flow)
         if problems := validate_file(flow_path, defs):
-            raise PlanError("the plan flow is invalid:\n" + "\n".join(str(p) for p in problems))
-        plan: dict[str, Any] = {"issueText": issue, "slug": slug, "base": base, "tier": tier}
-        if work is not None:  # code decides the type and the design documents, never the agent
-            plan |= {"workType": work.type, "designParts": list(work.design),
-                     "designTool": design_tool}  # fmt: skip
+            raise PlanError(f"the {flow} flow is invalid:\n" + "\n".join(str(p) for p in problems))
         ports = PortSet.real(ctx, plan, defs)
         if agent is not None:
             ports = replace(ports, agent=agent)
         ex = Executor(load_merged(flow_path)[0], defs, MemoryStore(), ports,
                       EventLog(ctx.runs / "events.jsonl"), run_id=ctx.run_id)  # fmt: skip
         ex.start(plan)
-        return ex.run(), path
-    except BaseException:
-        _drop_checkout(repo, slug)
-        raise
+        return ex.run()
     finally:  # the spans and the private logs stay (what ran, how long); the rest goes
         for kept in ctx.runs.glob("*"):
             if kept.name in ("events.jsonl", "private-logs"):
@@ -184,11 +194,16 @@ def plan_light(
     why: str,
     defs: dict[str, StepDef],
     out: Callable[[str], None],
-    kind: str = "feature",
+    work: worktype.WorkType,
+    tool: str = "builtin",
+    agent: AgentPort | None = None,
 ) -> int:
     """The light path: no planner. Code commits the stub change folder on `plan/<slug>` and goes
     straight to GO; the builder's first act is change.md, the hidden checks come from a fresh
-    session beside the build (the `change` flow's `holdouts` step)."""
+    session beside the build (the `change` flow's `holdouts` step). A change that touches a schema,
+    the architecture or a new screen gets its design decided first by the `design` flow and
+    committed into the folder: the PR shows its decisions, the PR with proof is the approval."""
+    kind = work.type
     if question := light.clarify(issue, kind):  # the seam: nothing is made before it asks
         out(f"plan {slug}: one question before the build:\n- {question}")
         out("answer it in the issue and run `factory plan` again")
@@ -205,8 +220,19 @@ def plan_light(
         docs = light.stub_documents(slug, issue, base_branch(repo, base), tier, profile, kind)
         for name, text in docs.items():
             (folder / name).write_text(text)
+        touched: list[str] = []
+        if work.design:
+            plan = {
+                "issueText": issue, "slug": slug, "base": base_branch(repo, base),
+                "workType": kind, "designParts": list(work.design), "designTool": tool,
+            }  # fmt: skip
+            rec = run_flow_in(repo, slug, path, "design", plan, defs, agent)
+            if rec.status != "done":
+                raise PlanError(f"the design step ended {rec.status}: {rec.reason}")
+            designed = dict((rec.data.get("design") or {}).get("output") or {})
+            touched = design_step.write_design(path, slug, designed)
         ident = ["-c", f"user.name={FACTORY_NAME}", "-c", f"user.email={FACTORY_EMAIL}"]
-        _git(path, "add", "--", f"changes/{slug}")
+        _git(path, "add", "-A", "--", f"changes/{slug}", *touched)
         done = subprocess.run(
             ["git", *ident, "-C", str(path), "commit", "-q", "-m", f"plan({slug}): light path"],
             capture_output=True, text=True,
@@ -216,6 +242,8 @@ def plan_light(
     except BaseException:
         _drop_checkout(repo, slug)
         raise
+    if work.design:
+        out(f"design: {', '.join(work.design)} ({tool}), decided and recorded in changes/{slug}/")
     out(f"plan {slug}: {kind}, light path ({why}): no planner")
     out(f"the builder writes changes/{slug}/change.md")
     return _then_go(repo, path, slug, _git(path, "rev-parse", "HEAD").stdout.strip(), defs,
@@ -305,20 +333,24 @@ def plan_issue(
         start = time.time()
         tier, why = light.intake(issue, load_risk(repo))
         work = worktype.classify(issue, work_type)
-        if work.path == "heavy" and tier != "high":  # the template or a design raises it
+        if work.path == "heavy" and tier != "high":  # the template (project, migration) raises it
             tier, why = "high", work.why
         EventLog(RunContext(repo=repo, run_id=f"plan-{slug}").runs / "events.jsonl").span(
             step="intake", visit=1, start=start, end=time.time(), outcome=tier, note=why
         )
-        if tier != "high":
-            return plan_light(repo, slug, issue, base_sha, base, tier, why, defs, out, work.type)
         tool = "builtin"
         if work.design:
             tool, note = worktype.tool_for(
                 load_design(repo), work, os.environ if env is None else env,
                 home or Path.home(), repo,
             )  # fmt: skip
-            out(f"design: {', '.join(work.design)} ({tool}){'; ' + note if note else ''}")
+            if tier == "high":
+                out(f"design: {', '.join(work.design)} ({tool}){'; ' + note if note else ''}")
+            elif note:
+                out(f"design: {note}")
+        if tier != "high":
+            return plan_light(repo, slug, issue, base_sha, base, tier, why, defs, out, work, tool,
+                              agent)  # fmt: skip
         rec, path = run_plan(
             repo, slug, issue, base_sha, defs, agent, base_branch(repo, base), tier, work, tool
         )

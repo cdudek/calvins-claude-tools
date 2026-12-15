@@ -19,12 +19,14 @@ from factory_engine.trackers import FakeTracker
 from tests.test_plan import SLUG, FakeAgent, branches, defs, git, good, home, issue, plan, repo  # noqa: F401
 
 ERD = "## Data model\n```mermaid\nerDiagram\n  USER ||--o{ SEARCH : saves\n```\n"
-MIG = "## Migration plan\n1. Expand: add the table. Rollback: drop it.\n"
+DEC = "## Decision\nChose a new table over a JSON column because it can be listed.\n\n"
+MIG = DEC + "## Migration plan\n1. Expand: add the table. Rollback: drop it.\n"
 UX = (
     "## States\n| Screen | State | Shown when | Copy | Covers |\n|---|---|---|---|---|\n"
     "| Search | empty | no saved search | No saved searches yet | req-1 |\n"
     "| Search | loaded | there are some | Your searches | req-1 |\n\n"
-    "## Screen spec\nA sidebar list. Button: Save search.\n"
+    "## Screen spec\nA sidebar list. Button: Save search.\n\n"
+    "## Decision\nChose a sidebar over a page because the list stays beside the results.\n"
 )
 
 
@@ -75,9 +77,17 @@ def test_fenced_code_names_nothing() -> None:
     assert worktype.classify(issue).type == "feature" and worktype.design_needs(issue) == ()
 
 
-def test_schema_and_ui_without_a_design_route_to_the_heavy_path() -> None:
+def test_a_design_need_never_raises_the_path() -> None:
     wt = worktype.classify("# Saved searches\n\nAdd a new table and a new sidebar screen.\n")
-    assert wt.path == "heavy" and wt.design == ("data", "ux") and "heavy path" in wt.why
+    assert wt.path == "light" and wt.design == ("data", "ux")
+
+
+def test_only_changing_existing_data_is_a_migration() -> None:
+    for text in ("Rename the owner column.", "Drop the old table.", "Backfill the slugs.",
+                 "Migrate the existing data to UUIDs."):  # fmt: skip
+        assert worktype.classify(f"# Cleanup\n\n{text}\n").type == "migration", text
+    new = worktype.classify("# Saved searches\n\nAdd a new table for saved searches.\n")
+    assert new.type == "feature" and new.design == ("data",)
 
 
 def test_a_ui_change_that_brings_its_design_needs_no_ux_design() -> None:
@@ -163,6 +173,12 @@ DESIGN_ISSUE = (
 )
 
 
+HEAVY_DESIGN_ISSUE = (
+    "# Saved searches\n\nStore searches in a new table, per auth user. "
+    "Add a sidebar screen that lists them.\n"
+)
+
+
 def designed_plan() -> dict[str, Any]:
     out = good()
     out["scenarios"] = [{
@@ -178,7 +194,7 @@ def issue_file(tmp_path: Path, text: str) -> str:
     return str(f)
 
 
-def test_a_design_triggering_issue_writes_the_design_into_the_change_folder(
+def test_a_heavy_plan_writes_the_design_into_the_change_folder(
     repo: Path, home: Path, tmp_path: Path, defs: Any
 ) -> None:
     arch = "# Architecture\n\nSaved searches live in their own table.\n"
@@ -186,7 +202,7 @@ def test_a_design_triggering_issue_writes_the_design_into_the_change_folder(
         {"documents": {"data": ERD + MIG, "ux": UX, "architecture": arch}, "adrs": []},
         designed_plan(),
     )
-    code, lines = plan(repo, issue_file(tmp_path, DESIGN_ISSUE), defs, agent)
+    code, lines = plan(repo, issue_file(tmp_path, HEAVY_DESIGN_ISSUE), defs, agent)
     assert code == 0, lines
     assert [c.inputs.get("parts") for c in agent.calls] == [["data", "ux"], None]
     assert agent.calls[1].inputs["design"]["documents"]["ux"] == UX
@@ -209,35 +225,33 @@ def test_a_plan_whose_scenarios_skip_a_design_state_is_refused(
 ) -> None:
     thin = good()  # its scenario never names a state
     agent = FakeAgent({"documents": {"data": ERD + MIG, "ux": UX}}, thin, thin)
-    code, _ = plan(repo, issue_file(tmp_path, DESIGN_ISSUE), defs, agent)
+    code, _ = plan(repo, issue_file(tmp_path, HEAVY_DESIGN_ISSUE), defs, agent)
     assert code == 1 and branches(repo) == []
 
 
 def test_a_design_that_fails_its_structure_check_is_asked_once_more(
-    repo: Path, home: Path, tmp_path: Path, defs: Any
+    repo: Path, home: Path, tmp_path: Path, defs: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(cli_go, "open_tracker", lambda _r: FakeTracker())
     agent = FakeAgent(
         {"documents": {"data": "no erd", "ux": UX}},
         {"documents": {"data": ERD + MIG, "ux": UX}},
-        designed_plan(),
     )
     code, _ = plan(repo, issue_file(tmp_path, DESIGN_ISSUE), defs, agent)
-    assert code == 0 and len(agent.calls) == 3
+    assert code == 0 and len(agent.calls) == 2
 
 
 def test_a_missing_impeccable_is_said_in_the_log_and_builtin_runs(
-    repo: Path, home: Path, tmp_path: Path, defs: Any
+    repo: Path, home: Path, tmp_path: Path, defs: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(cli_go, "open_tracker", lambda _r: FakeTracker())
     (repo / ".factory").mkdir()
     (repo / ".factory" / "factory.yaml").write_text("design: {tool: impeccable}\n")
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "cfg")
-    agent = FakeAgent({"documents": {"data": ERD + MIG, "ux": UX}}, designed_plan())
+    agent = FakeAgent({"documents": {"data": ERD + MIG, "ux": UX}})
     _, lines = plan(repo, issue_file(tmp_path, DESIGN_ISSUE), defs, agent, home=tmp_path / "x")
-    assert (
-        "design: data, ux (builtin); design tool impeccable is not installed: using builtin"
-        in lines
-    )
+    assert "design: design tool impeccable is not installed: using builtin" in lines
     assert agent.calls[0].inputs["tool"] == "builtin"
 
 
@@ -247,6 +261,62 @@ def test_a_heavy_issue_with_no_design_need_skips_the_design_step(
     agent = FakeAgent(good())  # heavy through a high-tier word, no schema or UI
     code, _ = plan(repo, issue, defs, agent)
     assert code == 0 and len(agent.calls) == 1 and "parts" not in agent.calls[0].inputs
+
+
+# ---- the light path decides its design and records it ----
+
+
+def test_a_light_change_decides_its_design_before_the_build_and_needs_no_approval(
+    repo: Path, home: Path, tmp_path: Path, defs: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tracker = FakeTracker()
+    monkeypatch.setattr(cli_go, "open_tracker", lambda _r: tracker)
+    agent = FakeAgent({"documents": {"data": ERD + MIG, "ux": UX}, "adrs": []})
+    code, lines = plan(repo, issue_file(tmp_path, DESIGN_ISSUE), defs, agent)
+    assert code == 0, lines
+    assert len(agent.calls) == 1 and agent.calls[0].inputs["parts"] == ["data", "ux"]
+    assert tracker.get("1").state == "ready"  # straight to GO: the PR is the approval
+    rec = GitRefStore(repo, SLUG).load()
+    assert rec is not None and rec.plan["light"] is True and rec.plan["plannedTier"] == "normal"
+    files = git(repo, "ls-tree", "--name-only", f"plan/{SLUG}", f"changes/{SLUG}/").split()
+    assert f"changes/{SLUG}/data-model.md" in files and f"changes/{SLUG}/ux.md" in files
+    assert design.decisions(repo / ".factory" / "plans" / SLUG, SLUG) == [
+        "- **Design decision (data model):** Chose a new table over a JSON column because it can "
+        "be listed.",
+        "- **Design decision (screens):** Chose a sidebar over a page because the list stays "
+        "beside the results.",
+    ]
+
+
+def test_a_design_that_never_passes_its_check_stops_the_plan_and_leaves_nothing(
+    repo: Path, home: Path, tmp_path: Path, defs: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli_go, "open_tracker", lambda _r: FakeTracker())
+    bad = {"documents": {"data": "no erd", "ux": UX}}
+    code, _ = plan(repo, issue_file(tmp_path, DESIGN_ISSUE), defs, FakeAgent(bad, bad))
+    assert code == 1 and branches(repo) == []
+
+
+def test_every_design_names_its_decision_and_an_architecture_change_needs_an_adr() -> None:
+    no_dec = design.errors({"ux": UX.split("## Decision")[0]}, ["ux"], "")
+    assert no_dec == ["ux: add a `## Decision` section: chose X over Y because Z"]
+    assert design.decision_errs("## Decision\nChose a over b.\n", "ux") == [
+        "ux: the Decision must say because"
+    ]
+    assert design.errors({"architecture": "# A"}, ["architecture"], "") == [
+        "architecture: write the decision as an ADR (chose X over Y because Z)"
+    ]
+
+
+def test_the_hidden_test_writer_must_cover_every_design_state() -> None:
+    from factory_engine.stepkit import native
+
+    out = {"tests": [{"requirement": "the page is empty"}], "scenarios": [{"text": "x"}]}
+    assert native.design_state_err(out, ["empty", "loaded"]) == (
+        "no test or scenario shows the design state(s): loaded"
+    )
+    assert native.design_state_err(out, ["empty"]) is None
+    assert native.design_state_err(out, []) is None
 
 
 # ---- light templates ----

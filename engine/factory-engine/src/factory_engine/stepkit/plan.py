@@ -24,7 +24,6 @@ from typing import Any
 from factory_engine import holdouts
 from factory_engine.context import FACTORY_EMAIL, FACTORY_NAME
 from factory_engine.plancheck import NO_SETUP, Repo, check_plan, read_plan_block
-from factory_engine.profiles import architecture_file
 from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit import standards
 from factory_engine.stepkit.adr import adr_file_problems, write_index
@@ -208,8 +207,7 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         return _refused([f"documents.{k} is empty: write the whole file" for k in empty])
     designed = dict(inputs(doc).get("design") or {})  # the design step's documents, checked already
     adrs = {str(a.get("path")): str(a.get("text") or "")
-            for a in [*(out.get("adrs") or []), *(designed.get("adrs") or [])]
-            if isinstance(a, dict)}  # fmt: skip
+            for a in out.get("adrs") or [] if isinstance(a, dict)}  # fmt: skip
     if bad := [e for p, t in adrs.items() for e in adr_errs(p, t)]:
         return _refused(bad)
 
@@ -221,12 +219,7 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     for key, name in FILES.items():
         if str(docs.get(key) or "").strip():
             (folder / name).write_text(str(docs[key]).rstrip() + "\n")
-    for key, name in design_step.FILES.items():  # the design: the change folder, nowhere else
-        if text := str((designed.get("documents") or {}).get(key) or "").strip():
-            (folder / name).write_text(text + "\n")
-    if arch := str((designed.get("documents") or {}).get("architecture") or "").strip():
-        where = architecture_file(lambda *a: _git(cwd, *a).stdout, "HEAD") or "ARCHITECTURE.md"
-        (cwd / where).write_text(arch + "\n")
+    touched = design_step.write_design(cwd, slug, designed)  # the design's own files first
     if decisions:
         (folder / DECISIONS).write_text(
             "# Decisions\n\n" + "\n".join(f"- {d}" for d in decisions) + "\n"
@@ -236,7 +229,7 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         (cwd / rel).write_text(text.rstrip() + "\n")
     if adrs:
         write_index(cwd)  # docs/adr/README.md, regenerated in the same commit
-    touched = [*(["docs/adr"] if adrs else []), *([where] if arch else [])]
+    touched += ["docs/adr"] * (bool(adrs) and "docs/adr" not in touched)
     _git(cwd, "add", "-A", "--", f"changes/{slug}", *touched)
     made = _git(cwd, "commit", "-q", "-m", f"plan({slug}): derived from the issue")
     if made.returncode != 0:
