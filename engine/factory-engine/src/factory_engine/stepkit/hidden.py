@@ -218,11 +218,22 @@ def named(failure: dict[str, Any], fix: dict[str, Any]) -> list[dict[str, Any]]:
     ]  # fmt: skip
 
 
+def proof_of(failure: dict[str, Any], fix: dict[str, Any]) -> list[dict[str, Any]]:
+    """The live evidence for this failure's refutation: the rows of the requirement the refutation
+    binds (`req`) that the builder actually drove (a PASS or FAIL row, never INCONCLUSIVE)."""
+    reqs = {str(r["req"]) for r in named(failure, fix) if r.get("req")}
+    return [
+        e for e in fix.get("evidence") or []
+        if str(e.get("req")) in reqs and str(e.get("result", "")).upper() in ("PASS", "FAIL")
+    ]  # fmt: skip
+
+
 def refutation(fix: dict[str, Any], failure: dict[str, Any]) -> str:
     """What the fix builder said against this failure, in its own words: each refuted finding that
-    names it with its reason, and the commands it ran with what they printed. Never the test."""
+    names it with its reason, and the commands it ran for it with what they printed. Never the
+    test."""
     lines = [f"- {r['finding']}: {r['reason']}" for r in named(failure, fix)]
-    lines += [f"- ran `{e['command']}`, saw: {e['observed']}" for e in fix.get("evidence") or []]
+    lines += [f"- ran `{e['command']}`, saw: {e['observed']}" for e in proof_of(failure, fix)]
     return "\n".join(lines)[:1500]
 
 
@@ -329,7 +340,8 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     # refutation names, and only with evidence (a command and what it printed): a bare claim, or
     # a claim about another test, disputes nothing.
     due = (
-        [f for f in failed if str(f["id"]) in failed_before - disputed and named(f, fix)]
+        [f for f in failed if str(f["id"]) in (failed_before & stems) - disputed
+         and named(f, fix) and proof_of(f, fix)]
         if fix.get("evidence") else []
     )  # fmt: skip
     dispute = just == "failed" and bool(due)
@@ -341,10 +353,12 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     note = "; ".join(flagged)
     history = list(prev.get("history") or [])
     stalled = int(prev.get("stalled") or 0)
-    if prev.get("failed") and just != "repair" and not dispute:  # a fix round ran: progress is...
+    if prev.get("failed") and just != "repair":  # a fix round ran: progress is...
         gained = len(failed_before & {r["id"] for r in rows if r["result"] == "PASS"})
-        stalled = 0 if gained else stalled + 1
-        history.append({"round": len(history) + 1, "failing": len(failed), "progress": gained})
+        if gained or not dispute:  # a dispute round with no fixed test is no stall yet
+            stalled = 0 if gained else stalled + 1
+            row = {"round": len(history) + 1, "failing": len(failed), "progress": gained}
+            history.append(row)
     repaired = {str(i) for i in prev.get("repaired") or []} | (
         {str(t["id"]) for t in prev.get("pending") or []} if just == "repair" else set()
     )
