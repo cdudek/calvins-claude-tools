@@ -104,7 +104,7 @@ def driver_denied(cmd: str) -> bool:
     if DRIVER_ENV.search(cmd):
         return True
     for p in sub_commands(cmd) or [cmd]:
-        if "agent-browser" in p and (DRIVER_OPTS.search(p)):
+        if "agent-browser" in p and (DRIVER_OPTS.search(p) or "upload" in p.split()):
             return True
     return False
 # the plan check's production patterns
