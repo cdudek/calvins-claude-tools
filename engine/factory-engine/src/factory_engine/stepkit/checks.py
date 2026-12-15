@@ -24,6 +24,7 @@ from typing import Any
 
 import yaml
 
+from factory_engine.stepkit import data
 from factory_engine.stepkit.kit import Kit
 
 DEFAULT = "scripts/ci-local --cheap"
@@ -57,6 +58,7 @@ class Outcome:
     uncovered: list[str] = field(default_factory=list)  # changed code no check that ran covers
     unchecked: bool = False  # no check ran for a change that touches code
     opted_out: str = ""  # `checks: []` and a `checks_reason`: unchecked on purpose, with why
+    data: list[str] = field(default_factory=list)  # the data rule pack's findings, each one line
 
     @property
     def blocks(self) -> bool:
@@ -65,7 +67,7 @@ class Outcome:
 
     @property
     def status(self) -> str:
-        return "unchecked" if self.unchecked else "pass" if self.ok else "fail"
+        return "fail" if not self.ok else "unchecked" if self.unchecked else "pass"
 
     def header(self) -> str:
         """The receipt's first lines: what ran, what was skipped, what no check covers."""
@@ -75,6 +77,8 @@ class Outcome:
         for name, items in (("ran", self.commands), ("skipped", self.skipped),
                             ("uncovered", self.uncovered)):  # fmt: skip
             out.append(f"{name}: {', '.join(items) if items else '-'}")
+        if self.data:
+            out.append(f"data-rules: {len(self.data)} line(s) below")
         return "\n".join(out)
 
 
@@ -123,6 +127,16 @@ def _passed_before(kit: Kit, candidate: str, commands: list[str], setup: str) ->
 
 
 def run_checks(kit: Kit, candidate: str, base: str = "", setup: str = "") -> Outcome:
+    """The repo's checks, then the data rule pack: a broken data rule fails the candidate here."""
+    out = _run_checks(kit, candidate, base, setup)
+    changed = None
+    if base:
+        rc, names = kit.shell.run(["git", "diff", "--name-only", f"{base}...{candidate}"], kit.cwd)
+        changed = [ln.strip() for ln in names.splitlines() if ln.strip()] if rc == 0 else None
+    return data.apply(kit, candidate, base, out, changed)
+
+
+def _run_checks(kit: Kit, candidate: str, base: str = "", setup: str = "") -> Outcome:
     checks = configured(kit.cwd)
     changed: list[str] | None = None  # None: the diff is unknown, which counts as touching code
     if base:
