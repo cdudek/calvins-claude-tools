@@ -64,6 +64,12 @@ def results_file(repo: Path, slug: str) -> Path:
     return store_dir(repo, slug).parent / f"{slug}.results.jsonl"
 
 
+def setup_file(repo: Path, slug: str) -> Path:
+    """The tests that got past their setup on the base commit (ids), beside the results: a later
+    SETUP failure of such a test is a product regression, not a broken test."""
+    return store_dir(repo, slug).parent / f"{slug}.setup.json"
+
+
 def states_file(repo: Path, slug: str) -> Path:
     """The state names the writer listed (names and the acceptance ids their tests cover, no test,
     no code), for the proof check. Beside the store like the results, outside the digest."""

@@ -632,7 +632,8 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
             )
         return Result(
             output={"status": "done" if retry else "exhausted", "kind": kind, "attempt": n,
-                    "task": task, **ledger},
+                    "task": task, **ledger,
+                    **({"evidence": _commands(said.output)} if retry else {})},
             log=f"{note}{kind}: the fix changed nothing; "
             f"{'no progress this round' if retry else 'stopped'}. {head}{why}",
         )  # fmt: skip
@@ -771,6 +772,14 @@ def explicit_files(text: str) -> list[str]:
         if p and not p.startswith("/") and ".." not in p.split("/")
         if not re.search(r"[*?\[\]\s]", p)
     ]
+
+
+def _commands(out: dict[str, Any] | None) -> list[dict[str, str]]:
+    """The commands a builder ran and what they printed (its evidence rows), for a hidden-test
+    dispute: the writer judges the refutation by them."""
+    rows = [e for e in (out or {}).get("evidence") or [] if isinstance(e, dict)]
+    return [{"command": str(e["command"]), "observed": str(e["observed"])[:300]}
+            for e in rows if e.get("command") and e.get("observed")][:5]  # fmt: skip
 
 
 def _ledger(out: dict[str, Any] | None) -> dict[str, Any]:
@@ -1271,10 +1280,23 @@ def writer_state_names(
     return names
 
 
+def base_commit(env: NativeEnv) -> str:
+    """The commit the change starts from: the parent of the approved plan commit, so no plan file
+    and no builder work. Never a branch lookup and never the caller's HEAD: empty when the
+    approved commit is unknown or has no parent (the writer then has no base to read)."""
+    approved = str((env.plan.get("change") or {}).get("approved") or "")
+    if not approved:
+        return ""
+    code, out = env.shell.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"{approved}^{{commit}}^"], env.ctx.repo
+    )
+    return out.strip() if code == 0 else ""
+
+
 def holdout_write(call: StepCall, env: NativeEnv) -> Result:
-    """The light path's hidden-test writer: a fresh read-only session that gets the issue alone
-    (an empty checkout, never the builder's) and the profile's start command, port variable,
-    health URL and browser driver (never the code). It returns scenarios as text and runnable
+    """The light path's hidden-test writer: a fresh read-only session that gets the issue, a
+    read-only checkout of the BASE app (never the builder's) and the profile's start command, port
+    variable, health URL and browser driver. It returns scenarios as text and runnable
     tests; code writes them to the private store, outside the repo. Its log goes to the private
     logs. An invalid answer is asked
     for once more with the error as feedback; if that fails too the run goes on without hidden
@@ -1289,10 +1311,18 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
               "driver": proof.drivers(env.ctx.repo)[0]}  # fmt: skip
     err: str | None = None
     out: dict[str, Any] | None = None
-    with tempfile.TemporaryDirectory(prefix="factory-holdout-") as bare:
+    # the writer reads the app as it was before any builder work: a detached checkout of the base
+    # commit (never the builder's worktree or branch), made here before the build moves on
+    with (
+        hidden.snapshot(env.ctx.repo, base_commit(env)) as base,
+        tempfile.TemporaryDirectory(prefix="factory-holdout-") as empty,
+    ):
+        bare = base.resolve() if base else Path(empty)
+        if base:
+            inputs["base"] = str(bare)
         for _ in range(2):
             ask = replace(
-                _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer", Path(bare)),
+                _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer", bare),
                 schema=WRITER_SCHEMA,
                 correction=err,
             )
@@ -1309,7 +1339,7 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
                 break
         if err is None and out is not None:
             out, tests = _write_store(env, slug, str(inputs["issue"] or ""), out)
-            crashes, same = _base_crashes(env, slug, start, health)
+            crashes, same, past = _base_crashes(env, slug, start, health)
             if crashes or same:
                 # a test that crashes on the base commit is broken: one repair turn with the crash
                 # output (the writer's own test), then what still crashes is dropped. Tests that
@@ -1328,7 +1358,7 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
                 fix = env.agent.run(
                     replace(
                         _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer",
-                                    Path(bare)),
+                                    bare),
                         schema=WRITER_SCHEMA,
                         correction="Repair the tests below (a crash is a broken test, never a "
                         "product failure) and answer again in full:\n" + said,
@@ -1341,18 +1371,113 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
                     and _writer_error(fix.output, valid, str(inputs["issue"] or "")) is None
                 ):
                     out, tests = _write_store(env, slug, str(inputs["issue"] or ""), fix.output)
-                    crashes = _base_crashes(env, slug, start, health)[0]
+                    crashes, _, past = _base_crashes(env, slug, start, health)
                 if crashes:
-                    keep = [t for n, t in enumerate(tests, 1) if f"test-{n}" not in crashes]
+                    left = [n for n in range(1, len(tests) + 1) if f"test-{n}" not in crashes]
+                    keep = [tests[n - 1] for n in left]
                     out, tests = _write_store(
                         env, slug, str(inputs["issue"] or ""), {**out, "tests": keep}
                     )
+                    renumbered = {f"test-{n}": f"test-{k}" for k, n in enumerate(left, 1)}
+                    past = {renumbered[i] for i in past if i in renumbered}
+            # the tests that got past their setup on the base: a later SETUP of one is a regression
+            holdouts.setup_file(env.ctx.repo, slug).write_text(json.dumps(sorted(past)))
     if err is not None or out is None:
         why = f"hidden checks: writer failed ({(err or 'no output').splitlines()[0][:200]})"
         return Result(output={"written": 0, "failure": why}, outcome="refused", log=why)
     n = sum(1 for x in out["scenarios"] if str(x.get("text") or "").strip())
     return Result(output={"written": len(tests)}, outcome="written",
                   log=f"{n} scenario(s), {len(tests)} runnable test(s) written")  # fmt: skip
+
+
+def holdout_rewrite(call: StepCall, env: NativeEnv) -> Result:
+    """A second writer turn in the release flow (`repair` a test that ended in FACTORY-SETUP,
+    `dispute` a failure the fix builder refuted). The writer answers in full and tags each test
+    with the `id` it was given; a replacement is taken by that id only, so no other test changes
+    (its code, requirement and covers stay as they are), whatever the order of the answer. A test
+    handed back unchanged is confirmed. An answer code refuses, a missing or repeated id, or an
+    unavailable writer, changes nothing."""
+    ins = call.inputs
+    slug = str((ins.get("change") or {}).get("slug") or "")
+    issue = str(ins.get("issue") or "")
+    asked = {str(t["id"]): t for t in ins.get("tests") or [] if isinstance(t, dict) and t.get("id")}
+    store = holdouts.store_dir(env.ctx.repo, slug)
+    files = {f.stem: f for f in holdouts.tests(store)}
+    before = {i: f.read_text() for i, f in files.items()}
+    private: dict[str, str] = {}
+    results = holdouts.results_file(env.ctx.repo, slug)
+    for line in results.read_text().splitlines() if results.is_file() else []:
+        rec = json.loads(line)
+        if rec.get("output"):
+            private[str(rec.get("check"))] = str(rec["output"])
+    start, health = app.named(
+        str(ins.get("start") or ""), str(ins.get("health") or ""), env.ctx.repo
+    )
+    ac = light.acceptance(issue)
+    said = {"issue": issue, "acceptance": ac, "slug": slug, "start": start or "none",
+            "health": health or "none", "driver": proof.drivers(env.ctx.repo)[0]}  # fmt: skip
+    repair = ins.get("kind") == "repair"
+    parts = []
+    for i, f in files.items():
+        t = asked.get(i)
+        if t is None:
+            continue
+        why = (
+            "ended in FACTORY-SETUP: it failed making its data or finding its page, so the test "
+            "is broken, not the product"
+            if repair
+            else f"failed (observed: {t.get('observed')}); the fix builder says that failure is "
+            f"wrong and gave this evidence:\n{t.get('refutation')}"
+        )
+        parts.append(f"- test `{i}` {why}.\nIts code:\n{f.read_text()}\nIts output:\n"
+                     f"{private.get(i, '(none)')}")  # fmt: skip
+    task = (
+        "Repair the tests below and answer again in full, in any order.\n" if repair else
+        "Decide each disputed test below from the builder's evidence and answer again in full, "
+        "in any order. When the test is wrong, rewrite it; when the builder's evidence does not "
+        "show the test is wrong, return it exactly as it is.\n"
+    ) + "\n".join(parts)  # fmt: skip
+    task += (
+        "\nEvery test of your answer carries `id`: the id of the test it replaces, as named above "
+        "(for a test you did not get back, the id of the stored test it belongs to, "
+        f"one of {', '.join(sorted(files))})."
+    )
+    schema = json.loads(json.dumps(WRITER_SCHEMA))
+    schema["properties"]["tests"]["items"]["properties"]["id"] = {"type": "string"}
+    with (
+        hidden.snapshot(env.ctx.repo, base_commit(env)) as base,
+        tempfile.TemporaryDirectory(prefix="factory-holdout-") as empty,
+    ):
+        bare = base.resolve() if base else Path(empty)
+        if base:
+            said["base"] = str(bare)
+        res = env.agent.run(
+            replace(
+                _agent_call(call, "holdout-write/prompt.md", said, "holdout-writer", bare),
+                schema=schema,
+                correction=task,
+            )
+        )
+    if res.unavailable:
+        return stopped(res)
+    out = res.output
+    got = [t for t in (out or {}).get("tests") or [] if str(t.get("id") or "") in asked]
+    ids = [str(t["id"]) for t in got]
+    ok = (
+        out is not None
+        and _writer_error(out, {a["id"] for a in ac}, issue) is None
+        and sorted(ids) == sorted(asked)  # every asked id once
+        and all(t["code"].strip() and t["requirement"].strip() for t in got)
+    )
+    if ok:
+        for t in got:
+            files[str(t["id"])].write_text(light.render_test(t))
+    rewritten = [i for i in asked if i in files and files[i].read_text() != before[i]]
+    return Result(
+        output={"rewritten": rewritten, "confirmed": [i for i in asked if i not in rewritten]},
+        outcome="done",
+        log=f"{len(rewritten)} test(s) rewritten, {len(asked) - len(rewritten)} confirmed",
+    )
 
 
 def _write_store(
@@ -1371,15 +1496,16 @@ def _write_store(
 
 def _base_crashes(
     env: NativeEnv, slug: str, start: str, health: str
-) -> tuple[dict[str, str], dict[str, str]]:
-    """Each stored test that crashes against the base commit's app, with its output, and the tests
-    that fail there with one identical observation. shortcut: the base is the repo checkout the
-    plan runs in; an app that cannot start there checks nothing here and the same check runs again
-    at the first hidden-test run."""
+) -> tuple[dict[str, str], dict[str, str], set[str]]:
+    """Each stored test that crashes against the base commit's app, with its output; the tests
+    that fail there with one identical observation; and the tests that got past their setup.
+    shortcut: the base is the repo checkout the plan runs in; an app that cannot start there
+    checks nothing here and the same check runs again at the first hidden-test run."""
     files = holdouts.tests(holdouts.store_dir(env.ctx.repo, slug))
     ins = {"start": start, "health": health, "change": {"slug": slug}, "milestone": {"id": "base"}}
     same: dict[str, str] = {}
-    return hidden.broken_at_base(files, ins, env.ctx.repo, same), same
+    past: set[str] = set()
+    return hidden.broken_at_base(files, ins, env.ctx.repo, same, past), same, past
 
 
 def run_flow(call: StepCall, env: NativeEnv) -> Result:
@@ -1526,4 +1652,5 @@ NATIVE: dict[str, Callable[[StepCall, NativeEnv], Result]] = {
     "security_review": security_review,
     "run_flow": run_flow,
     "holdout_write": holdout_write,
+    "holdout_rewrite": holdout_rewrite,
 }

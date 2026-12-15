@@ -15,7 +15,7 @@ from factory_engine.context import RunContext
 from factory_engine.events import EventLog
 from factory_engine.ports import Result, StepCall
 from factory_engine.stepkit import native
-from factory_engine.stepkit.fake import FakeTasks
+from factory_engine.stepkit.fake import FakeShell, FakeTasks
 from factory_engine.stepkit.native import NativeRouter
 from factory_engine.tasks import Out
 from tests.test_native import FakeAgent, call, env
@@ -207,3 +207,101 @@ def test_factory_init_writes_the_detected_setup() -> None:
 
     assert "setup: " not in init_text("github")
     assert 'setup: "npm ci"\n' in init_text("github", "npm ci")
+
+
+def _git(repo: Path, *argv: str) -> str:
+    import subprocess
+
+    return subprocess.run(["git", "-C", str(repo), *argv], check=True, capture_output=True,
+                          text=True).stdout.strip()  # fmt: skip
+
+
+def test_the_writer_reads_the_base_commit_never_the_builders_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "a@b.c")
+    _git(repo, "config", "user.name", "a")
+    (repo / "app.py").write_text("ROUTE = '/notes'\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "base")
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "app.py").write_text("ROUTE = '/builder-work'\n")  # a later commit: the builder's
+    _git(repo, "commit", "-qam", "builder")
+    seen: dict[str, str] = {}
+
+    class Reader(Writer):
+        def run(self, call: StepCall) -> Result:
+            seen["base"] = str(call.inputs.get("base"))
+            seen["cwd"] = str(call.cwd)
+            seen["text"] = (Path(seen["base"]) / "app.py").read_text()  # a live snapshot
+            seen["git"] = str((Path(seen["base"]) / ".git").exists())
+            return super().run(call)
+
+    e = env(Reader(), FakeTasks(), repo, shell=FakeShell({"git rev-parse": (0, base)}),
+            plan={"change": {"slug": "x", "approved": "plancommit"}})  # fmt: skip
+    native.holdout_write(call("holdout_write", issue="Rate limit it", change={"slug": "x"}), e)
+    assert seen["text"] == "ROUTE = '/notes'\n" and seen["cwd"] == seen["base"]
+    assert not Path(seen["base"]).exists()  # removed after the visit
+    assert seen["git"] == "False"  # a source snapshot: no refs or objects shared with builders
+
+    # no resolvable parent of the approved commit: never the caller's HEAD, the old empty folder
+    nobase = {}
+
+    class Blind(Writer):
+        def run(self, call: StepCall) -> Result:
+            nobase["has"] = "base" in call.inputs
+            return super().run(call)
+
+    for shell, plan in ((FakeShell({"git rev-parse": (1, "")}), {"change": {"approved": "x"}}),
+                        (FakeShell({"git rev-parse": (0, base)}), {})):  # fmt: skip
+        e = env(Blind(), FakeTasks(), repo, shell=shell, plan=plan)
+        native.holdout_write(call("holdout_write", issue="i", change={"slug": "x"}), e)
+        assert nobase["has"] is False
+
+
+def test_a_second_writer_turn_replaces_only_the_tests_in_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    store = holdouts.store_dir(tmp_path, "x")
+    two = [{"requirement": f"r{n}", "surface": "http", "covers": ["ac-1"], "code": f"# old {n}\n"}
+           for n in (1, 2)]  # fmt: skip
+    light.write_hidden(store, ["s"], two)
+
+    class Again(FakeAgent):
+        def run(self, call: StepCall) -> Result:
+            self.calls.append(call)
+            # reversed, and test-1 is changed too: only the asked id may be taken
+            new = [{**t, "id": f"test-{n}", "requirement": "other", "code": f"# new {n}\n"}
+                   for n, t in reversed(list(enumerate(two, 1)))]  # fmt: skip
+            out = {"scenarios": [{"text": "s"}], "statesNone": "none", "tests": new}
+            return Result(output=out)
+
+    agent = Again()
+    asked = {"kind": "repair", "issue": "Rate limit it", "change": {"slug": "x"},
+             "tests": [{"id": "test-2"}]}  # fmt: skip
+    res = native.holdout_rewrite(
+        call("holdout_rewrite", **asked), env(agent, FakeTasks(), tmp_path)
+    )
+    assert res.output == {"rewritten": ["test-2"], "confirmed": []}
+    texts = [f.read_text() for f in holdouts.tests(store)]
+    assert texts[0] == light.render_test(two[0])  # code, requirement and covers untouched
+    assert "# new 2" in texts[1] and "# requirement: other" in texts[1]
+    again = {**asked, "tests": [{"id": "test-1"}, {"id": "test-2"}]}  # an id the answer repeats
+
+    class Dup(Again):
+        def run(self, call: StepCall) -> Result:
+            res = super().run(call)
+            assert res.output is not None
+            res.output["tests"][1]["id"] = "test-2"
+            return res
+
+    res = native.holdout_rewrite(
+        call("holdout_rewrite", **again), env(Dup(), FakeTasks(), tmp_path)
+    )
+    assert res.output == {"rewritten": [], "confirmed": ["test-1", "test-2"]}  # nothing taken
+    assert "broken, not the product" in str(agent.calls[0].correction)

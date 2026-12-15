@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from factory_engine.config import DEFAULT_ROLES, Role
+from factory_engine.config import BUILDER_ROLES, DEFAULT_ROLES, Role
 from factory_engine.ports import StepCall
 
 ROLE_VAR, TOKEN_VAR = "FACTORY_ROLE", "FACTORY_TOKEN"
@@ -82,6 +82,13 @@ class RunContext:
         env["AGENT_BROWSER_SESSION"] = re.sub(r"[^A-Za-z0-9_-]", "-", session)
         self.sockets.mkdir(mode=0o700, exist_ok=True)
         env["AGENT_BROWSER_SOCKET_DIR"] = str(self.sockets)
+        if call.role in BUILDER_ROLES:
+            # The builder's Bash always runs inside the OS sandbox (no command is exempt). Chrome's
+            # own sandbox cannot start inside another one ("Daemon process exited during
+            # startup"), and the OS sandbox still confines the browser, so the builder's browser
+            # runs without Chrome's own.
+            args = [a for a in env.get("AGENT_BROWSER_ARGS", "").split(",") if a]
+            env["AGENT_BROWSER_ARGS"] = ",".join([*args, *({"--no-sandbox"} - set(args))])
         if call.role == VERIFIER and call.phase == "run":
             env[ROLE_VAR], env[TOKEN_VAR] = VERIFIER, self.token
         return env

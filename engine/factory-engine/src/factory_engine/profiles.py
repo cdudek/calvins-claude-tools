@@ -245,8 +245,9 @@ def sandbox_wall(
     }
     if live:  # a builder proves its change in the running app: listen on and reach localhost
         wall["network"]["allowLocalBinding"] = True
-        # a browser cannot launch inside the OS sandbox; the PreToolUse guard still sees the call
-        wall["excludedCommands"] = ["agent-browser *"]
+        # No `excludedCommands` for agent-browser: the OS sandbox always applies, a compound
+        # command was sandboxed anyway, and an exempt browser would run with both sandboxes off.
+        # The browser runs without Chrome's own sandbox instead (AGENT_BROWSER_ARGS, context.py).
     return wall
 
 

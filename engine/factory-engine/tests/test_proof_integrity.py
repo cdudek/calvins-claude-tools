@@ -358,7 +358,9 @@ def test_tests_failing_alike_on_the_base_get_one_repair_turn_and_are_never_dropp
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
 
-    def alike(files: Any, ins: Any, cwd: Any, same: dict[str, str]) -> dict[str, str]:
+    def alike(
+        files: Any, ins: Any, cwd: Any, same: dict[str, str], past: set[str]
+    ) -> dict[str, str]:
         same.update({"test-1": "HTTP 404", "test-2": "HTTP 404"})  # a new endpoint: absent
         return {}
 

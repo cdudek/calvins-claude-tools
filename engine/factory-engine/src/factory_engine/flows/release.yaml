@@ -67,11 +67,24 @@ steps:
     maxVisits: 30              # the first run, each fix round's re-run, and each base merge; the stall rule ends the loop
     onExhausted: park
     with: { change: plan.change, milestone: plan.milestone, start: plan.start, health: plan.health,
-            previous: steps.hidden-tests.output }   # none on the first visit; after a fix only the failed tests run again
+            previous: steps.hidden-tests.output, fix: steps.fix-hidden.output,
+            rewrite: steps.dispute-hidden.output }   # none on the first visit; after a fix only the failed tests run again
     # failed: a fix turn, then suites and the failed tests again, until they pass; unfixed: two fix
     # rounds in a row with no newly passing test, stop the line and park;
     # writer-error: a test could not run, never a product failure: dropped from the gate, flagged in the PR
-    next: { passed: reviews, none: reviews, writer-error: reviews, failed: fix-hidden, unfixed: park, invalid: park }
+    next: { passed: reviews, none: reviews, writer-error: reviews, failed: fix-hidden, unfixed: park, repair: repair-hidden, dispute: dispute-hidden, invalid: park }
+  - id: repair-hidden
+    uses: holdout-rewrite      # a test that ended in FACTORY-SETUP is broken: the writer gets it back once with its output, then it runs again
+    agent: holdout-writer
+    with: { kind: repair, issue: plan.issueText, change: plan.change, start: plan.start, health: plan.health,
+            tests: steps.hidden-tests.output.pending }
+    next: { done: hidden-tests, invalid: park }
+  - id: dispute-hidden
+    uses: holdout-rewrite      # the fix builder refuted a failure with live evidence and changed nothing: the writer rewrites the test or confirms it, once per test
+    agent: holdout-writer
+    with: { kind: dispute, issue: plan.issueText, change: plan.change, start: plan.start, health: plan.health,
+            tests: steps.hidden-tests.output.pending }
+    next: { done: hidden-tests, invalid: park }
   - id: fix-hidden
     uses: builder-fix          # the builder session gets the failed requirement and a public observation, never the test
     agent: builder

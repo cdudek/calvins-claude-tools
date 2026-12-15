@@ -261,3 +261,135 @@ def test_a_flagged_hidden_test_is_a_sampling_line_and_no_veto() -> None:
     assert not publish.vetoed({"hiddenFlagged": [line]})
     body = publish.pr_body("x", flagged=[line])
     assert f"- **Flagged for sampling:** {line}" in body and "## Before merge" not in body
+
+
+# ---- FACTORY-SETUP: a broken test, never a product failure ----
+
+SETUP_400 = "print('FACTORY-SETUP: POST /items answered 400')\nraise SystemExit(1)\n"
+SETUP_NOPAGE = "print('FACTORY-SETUP: the form was not found on any page')\nraise SystemExit(1)\n"
+
+
+def test_a_setup_line_is_a_writer_error_never_a_failure_and_asks_for_one_repair(
+    tmp_path: Path,
+) -> None:
+    files = store(tmp_path, PASSING, SETUP_400, FAILING)
+    out = step(tmp_path, files)
+    assert [f["id"] for f in out["failed"]] == ["test-3"]  # the SETUP test is not a failure
+    assert out["errors"][0]["id"] == "test-2" and out["errors"][0]["setup"] is True
+    assert "test-2" not in out["feedback"] and "400" not in out["feedback"]  # never the builder's
+    assert out["status"] == "repair" and out["pending"] == [{"id": "test-2"}]
+    files[1].write_text(SETUP_400)  # the writer's turn left it broken
+    again = step(tmp_path, files, previous=out)
+    assert again["status"] == "failed" and again["repaired"] == ["test-2"]  # flagged, no 2nd turn
+    assert again["flagged"] and again["pending"] == [] and again["history"] == []
+    only = step(tmp_path, store(tmp_path, PASSING, SETUP_400), previous=again)
+    assert only["status"] == "writer-error"  # still SETUP: flagged for sampling, never a park
+
+
+def test_a_repaired_setup_test_runs_again_and_counts_as_no_fix_round(tmp_path: Path) -> None:
+    files = store(tmp_path, SETUP_400, FAILING)
+    first = step(tmp_path, files)
+    assert first["status"] == "repair"
+    files[0].write_text(PASSING)  # the writer's repair
+    back = step(tmp_path, files, previous=first)
+    assert {t["id"]: t["result"] for t in back["tests"]} == {"test-1": "PASS", "test-2": "FAIL"}
+    assert back["status"] == "failed" and back["stalled"] == 0 and back["history"] == []
+
+
+def test_at_base_only_a_setup_that_made_data_goes_back_to_the_writer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factory_engine.stepkit import app
+
+    monkeypatch.setattr(app, "begin", lambda ins, cwd: {"app": {"url": "http://x/", "port": 1}})
+    monkeypatch.setattr(app, "end", lambda ins, cwd: None)
+    files = store(
+        tmp_path,
+        SETUP_400,
+        SETUP_NOPAGE,
+        "print('FACTORY-SETUP: GET /new answered 404')\nraise SystemExit(1)\n",
+    )
+    assert list(hidden.broken_at_base(files, {"start": "x"}, tmp_path)) == ["test-1"]
+
+
+# ---- dispute: a refuted failure is not a stall ----
+
+REFUTED = {"refuted": [{"finding": "requirement 2", "reason": "the page shows it"}],
+           "evidence": [{"command": "agent-browser eval x", "observed": "shown"}]}  # fmt: skip
+
+
+def test_a_fix_round_that_refutes_with_no_commit_goes_to_the_writer_once_not_a_stall(
+    tmp_path: Path,
+) -> None:
+    files = store(tmp_path, PASSING, FAILING)
+    first = step(tmp_path, files)
+    kit = Kit(change=FakeChange(tests=files, code="c1"), cwd=tmp_path, shell=FakeShell())
+
+    def visit(prev: Any, **more: Any) -> dict[str, Any]:
+        doc = {"inputs": {"milestone": {"id": "M1"}, "change": {"slug": "x"}, "start": "none: no app",
+                          "previous": prev, **more}}  # fmt: skip
+        return hidden.run(doc, kit)["output"]  # type: ignore[no-any-return]
+
+    asked = visit(first, fix=REFUTED)  # the same code, the builder refuted
+    assert asked["status"] == "dispute" and asked["stalled"] == 0 and asked["history"] == []
+    [item] = asked["pending"]
+    assert item["id"] == "test-2" and "the page shows it" in item["refutation"]
+    assert "agent-browser eval x" in item["refutation"] and "print(" not in item["refutation"]
+    assert asked["disputed"] == ["test-2"] and "requirement 2" in asked["feedback"]
+    confirmed = visit(asked, rewrite={"rewritten": [], "confirmed": ["test-2"]})
+    assert confirmed["status"] == "failed" and confirmed["stalled"] == 1  # counts as today
+    again = visit(confirmed, fix=REFUTED)  # a second refutation: no second dispute
+    assert again["status"] == "unfixed" and again["stalled"] == 2
+    files[1].write_text(PASSING)  # a rewrite that now passes is progress
+    fresh = visit(asked, rewrite={"rewritten": ["test-2"], "confirmed": []})
+    assert fresh["status"] == "passed" and fresh["stalled"] == 0
+    assert fresh["history"] == [{"round": 1, "failing": 0, "progress": 1}]
+
+
+def test_a_builders_evidence_rows_become_commands_and_what_they_printed() -> None:
+    from factory_engine.stepkit import native
+
+    out = {"evidence": [{"req": "r", "command": "c1", "observed": "o1", "result": "PASS"},
+                        {"req": "r", "command": "", "observed": "x"}, "junk"]}  # fmt: skip
+    assert native._commands(out) == [{"command": "c1", "observed": "o1"}]
+    assert native._commands(None) == []
+
+
+def test_only_a_failure_the_refutation_names_and_evidences_is_disputed(tmp_path: Path) -> None:
+    files = store(tmp_path, FAILING, FAILING)
+    first = step(tmp_path, files)
+    assert [f["id"] for f in first["failed"]] == ["test-1", "test-2"]
+    kit = Kit(change=FakeChange(tests=files, code="c1"), cwd=tmp_path, shell=FakeShell())
+
+    def visit(fix: dict[str, Any]) -> dict[str, Any]:
+        doc = {"inputs": {"milestone": {"id": "M1"}, "change": {"slug": "x"}, "start": "none: no app",
+                          "previous": first, "fix": fix}}  # fmt: skip
+        return hidden.run(doc, kit)["output"]  # type: ignore[no-any-return]
+
+    one = visit(REFUTED)  # names requirement 2 only
+    assert one["status"] == "dispute" and [p["id"] for p in one["pending"]] == ["test-2"]
+    assert one["disputed"] == ["test-2"] and "requirement 1" not in one["pending"][0]["refutation"]
+    bare = visit({"refuted": REFUTED["refuted"], "evidence": []})  # a claim without evidence
+    assert bare["status"] == "failed" and bare["stalled"] == 1 and bare["disputed"] == []
+
+
+def test_a_setup_failure_of_a_test_that_got_past_setup_before_is_a_product_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factory_engine.stepkit import app
+
+    monkeypatch.setattr(app, "begin", lambda ins, cwd: {"app": {"url": "http://x/", "port": 1}})
+    monkeypatch.setattr(app, "end", lambda ins, cwd: None)
+    files = store(tmp_path, FAILING, SETUP_400, SETUP_400)
+    past: set[str] = set()
+    hidden.broken_at_base(files, {"start": "x"}, tmp_path, None, past)
+    assert past == {"test-1"}  # only the test that reached its assertion at base
+    kit = Kit(change=FakeChange(tests=files, code="c1"), cwd=tmp_path, shell=FakeShell())
+    kit.change.past = {"test-2"}  # type: ignore[attr-defined]  # test-2 created its data at base
+    doc = {"inputs": {"milestone": {"id": "M1"}, "change": {"slug": "x"}, "start": "none: no app"}}
+    out = hidden.run(doc, kit)["output"]
+    by = {f["id"]: f["observed"] for f in out["failed"]}
+    assert "test-2" in by and "400" in by["test-2"]  # a regression, told to the builder
+    assert "requirement 2" in out["feedback"]
+    assert [e["id"] for e in out["errors"]] == ["test-3"]  # the other is a broken test: repair
+    assert out["pending"] == [{"id": "test-3"}] and out["status"] == "repair"

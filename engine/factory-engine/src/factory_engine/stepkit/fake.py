@@ -26,6 +26,7 @@ class FakeChange:
         self.scenarios = scenarios or []
         self.hidden: list[dict[str, Any]] = []
         self.tests = tests or []
+        self.past: set[str] = set()  # tests that got past their setup on the base commit
 
     def hidden_tests(self) -> list[Path]:
         return self.tests
@@ -38,6 +39,9 @@ class FakeChange:
 
     def hidden_results(self) -> list[dict[str, Any]]:
         return self.hidden
+
+    def setup_passed(self) -> set[str]:
+        return self.past
 
     def records(self) -> list[dict[str, Any]]:
         return self.recs

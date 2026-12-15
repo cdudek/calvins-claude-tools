@@ -36,6 +36,17 @@ TIMEOUT = 120  # seconds per test
 NO_CHECKOUT = "no isolated checkout of the candidate"
 TIMED_OUT = f"no answer within {TIMEOUT} s"
 OBSERVED = re.compile(r"^FACTORY-OBSERVED:[ \t]*(.+)$", re.M)
+# A test whose LAST line is `FACTORY-SETUP: <what>` failed while making its data, finding its page
+# or reading a setup response: the test is broken, the product is not at fault. It is a writer
+# error (never a failure, never sent to the builder). At the base run it goes back to the writer
+# only when it failed making data (a 4xx other than 404/405 on a call to something that exists
+# there): a page or control that is "not found" is what a new feature looks like before the build.
+# At release it goes back to the writer once (the `repair` outcome); one that still ends in SETUP
+# is flagged for sampling, never a park. Except a test that got past its setup on the base commit
+# or earlier in this run: its SETUP now is the product breaking (a create that worked and now
+# answers 500), so it is a FAIL sent to the builder like any observation.
+SETUP = re.compile(r"^FACTORY-SETUP:[ \t]*(.+)$")
+STATUS_4XX = re.compile(r"\b4\d\d\b")
 REQUIREMENT = re.compile(r"^# requirement:[ \t]*(.+)$", re.M)
 COVERS = re.compile(r"^# covers:[ \t]*(.+)$", re.M)
 SURFACE = re.compile(r"^# surface:[ \t]*(\w+)$", re.M)
@@ -53,19 +64,38 @@ def sanitize(text: str) -> str:
 
 
 @contextmanager
-def checkout(cwd: Path) -> Iterator[Path | None]:
-    """An isolated checkout of the candidate (the HEAD of `cwd`) for the CLI-surface tests: a
-    temporary detached git worktree, removed after the run. None when git cannot make one."""
+def checkout(cwd: Path, ref: str = "HEAD") -> Iterator[Path | None]:
+    """An isolated checkout of `ref` (the candidate, the HEAD of `cwd`, by default) for the
+    CLI-surface tests and the writer's read of the base app: a temporary detached git worktree,
+    removed after the run. None when git cannot make one."""
     with tempfile.TemporaryDirectory(prefix="factory-candidate-") as tmp:
         wt = Path(tmp) / "candidate"
         git = ["git", "-C", str(cwd)]
-        made = subprocess.run([*git, "worktree", "add", "--detach", str(wt), "HEAD"],
+        made = subprocess.run([*git, "worktree", "add", "--detach", str(wt), ref],
                               capture_output=True)  # fmt: skip
         try:
             yield wt if made.returncode == 0 else None
         finally:
             subprocess.run([*git, "worktree", "remove", "--force", str(wt)], capture_output=True)
             subprocess.run([*git, "worktree", "prune"], capture_output=True)
+
+
+@contextmanager
+def snapshot(cwd: Path, ref: str) -> Iterator[Path | None]:
+    """The files of commit `ref` in a temporary folder with no git metadata (`git archive`): the
+    writer reads the base app there and shares no ref or object with a builder's checkout. None
+    when `ref` is empty or git cannot archive it."""
+    with tempfile.TemporaryDirectory(prefix="factory-base-") as tmp:
+        dest = Path(tmp) / "app"
+        dest.mkdir()
+        ok = False
+        if ref:
+            pack = subprocess.run(["git", "-C", str(cwd), "archive", ref], capture_output=True)
+            ok = pack.returncode == 0 and (
+                subprocess.run(["tar", "-x", "-C", str(dest)], input=pack.stdout,
+                               capture_output=True).returncode == 0
+            )  # fmt: skip
+        yield dest if ok else None
 
 
 def run_one(file: Path, env: dict[str, str], candidate: Path | None = None) -> dict[str, Any]:
@@ -101,6 +131,10 @@ def run_one(file: Path, env: dict[str, str], candidate: Path | None = None) -> d
     row["seconds"] = round(time.monotonic() - start, 1)
     if p.returncode == 0:
         return {**row, "result": "PASS"}
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    if lines and (setup := SETUP.match(lines[-1])):
+        why = f"setup: {sanitize(setup.group(1))}"
+        return {**row, "result": "ERROR", "setup": True, "why": why, "output": out[-OUTPUT_KEPT:]}
     if seen := OBSERVED.findall(out):
         return {
             **row,
@@ -114,7 +148,11 @@ def run_one(file: Path, env: dict[str, str], candidate: Path | None = None) -> d
 
 
 def broken_at_base(
-    files: list[Path], ins: dict[str, Any], cwd: Path, same: dict[str, str] | None = None
+    files: list[Path],
+    ins: dict[str, Any],
+    cwd: Path,
+    same: dict[str, str] | None = None,
+    past: set[str] | None = None,
 ) -> dict[str, str]:
     """Tests that crash against the base commit's app (the feature is absent: a correct test exits
     1 with a `FACTORY-OBSERVED:` line, or 0 for behaviour that exists). A crash, no observation or
@@ -122,7 +160,8 @@ def broken_at_base(
     start checks nothing (the same tests are checked again at the first hidden-test run). `same`,
     when given, is filled with the tests that fail with one identical observation as two or more:
     advisory only (a wrong shared entry point looks like that, and so does a new endpoint), never
-    a reason to drop a test."""
+    a reason to drop a test. `past`, when given, is filled with the ids that got past their setup
+    (they reached an assertion): a later SETUP failure of one is a regression, not a broken test."""
     running = app.begin(ins, cwd)
     try:
         if "appError" in running:
@@ -132,6 +171,9 @@ def broken_at_base(
         rows = _drive(files, environment(running, ins, cwd), cwd)
     finally:
         app.end(ins, cwd)
+    if past is not None:  # a PASS or a real FAIL got through its setup; a timeout shows nothing
+        got = ("PASS", "FAIL")
+        past.update(r["id"] for r in rows if r["result"] in got and r.get("observed") != TIMED_OUT)
     if same is not None:
         seen = [r["observed"] for r in rows if r["result"] == "FAIL" and r["observed"] != TIMED_OUT]
         same.update({r["id"]: r["observed"] for r in rows
@@ -139,7 +181,14 @@ def broken_at_base(
                      and r["observed"] != TIMED_OUT})  # fmt: skip
     return {r["id"]: (r.get("output") or r.get("why") or r["observed"])[-OUTPUT_KEPT:]
             for r in rows if r.get("observed") == TIMED_OUT
-            or (r["result"] == "ERROR" and r["why"] != NO_CHECKOUT)}  # fmt: skip
+            or (r["result"] == "ERROR" and r["why"] != NO_CHECKOUT
+                and (not r.get("setup") or data_setup(r["why"])))}  # fmt: skip
+
+
+def data_setup(why: str) -> bool:
+    """A SETUP line that names a refused request (a 4xx other than 404/405): the test failed making
+    its data. 404 and 405 are what an endpoint the change adds looks like before the build."""
+    return any(c not in ("404", "405") for c in STATUS_4XX.findall(why))
 
 
 def _drive(todo: list[Path], env: dict[str, str], cwd: Path) -> list[dict[str, Any]]:
@@ -157,6 +206,24 @@ def environment(running: dict[str, Any], ins: dict[str, Any], cwd: Path) -> dict
         env |= {"FACTORY_APP_URL": f"{parts.scheme}://{parts.netloc}",
                 "FACTORY_APP_PORT": str(got["port"]), "FACTORY_APP_HEALTH": got["url"]}  # fmt: skip
     return env
+
+
+def named(failure: dict[str, Any], fix: dict[str, Any]) -> list[dict[str, Any]]:
+    """The refutations whose finding line names this failure's requirement (the builder's finding
+    is the line it was told: `feedback`, which quotes the requirement)."""
+    req = " ".join(str(failure.get("requirement") or "").lower().split())
+    return [
+        r for r in fix.get("refuted") or []
+        if req and req in " ".join(str(r.get("finding") or "").lower().split())
+    ]  # fmt: skip
+
+
+def refutation(fix: dict[str, Any], failure: dict[str, Any]) -> str:
+    """What the fix builder said against this failure, in its own words: each refuted finding that
+    names it with its reason, and the commands it ran with what they printed. Never the test."""
+    lines = [f"- {r['finding']}: {r['reason']}" for r in named(failure, fix)]
+    lines += [f"- ran `{e['command']}`, saw: {e['observed']}" for e in fix.get("evidence") or []]
+    return "\n".join(lines)[:1500]
 
 
 def one_line(error: dict[str, Any]) -> str:
@@ -188,10 +255,33 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if again - {f.stem for f in files}:  # the app itself failed to start: everything runs again
         again = set()
     todo = [f for f in files if f.stem in again] if again else files
+    just = prev.get("status")
+    if just == "repair":  # the writer repaired the tests that ended in SETUP: only they run again
+        pending = {str(t["id"]) for t in prev.get("pending") or []}
+        todo = [f for f in files if f.stem in pending]
+    elif just == "dispute":  # the writer's answer to the builder's refutation: only rewrites run
+        rewrite: dict[str, Any] = ins["rewrite"] if isinstance(ins.get("rewrite"), dict) else {}
+        todo = [f for f in files if f.stem in {str(i) for i in rewrite.get("rewritten") or []}]
     code = kit.change.code_sha("HEAD", kit.cwd)
     # a fix round that left the code as it was cannot change a result: the same failing tests on
     # the same code are not run again (no app start), the round counts as no progress
-    same = bool(code) and prev.get("sha") == code and bool(failed_before) and "app" not in again
+    same = (
+        bool(code) and prev.get("sha") == code and bool(failed_before) and "app" not in again
+        and just not in ("repair", "dispute")
+    )  # fmt: skip
+    # Dispute (once per test per run): a fix round that left the code as it was, whose builder
+    # refuted the failure with live evidence, is no stall. The test, its output and the builder's
+    # refutation go to the writer, who rewrites the test (it runs again) or confirms it (the round
+    # then counts as no progress, as any round without a newly passing test does).
+    fix: dict[str, Any] = ins["fix"] if isinstance(ins.get("fix"), dict) else {}
+    disputed = {str(i) for i in prev.get("disputed") or []}
+    # only a test whose public finding a refutation names, and only with evidence (a command and
+    # what it printed): a bare claim, or a claim about another test, disputes nothing
+    due = (
+        [f for f in prev.get("failed") or [] if str(f["id"]) not in disputed and named(f, fix)]
+        if fix.get("evidence") else []
+    )  # fmt: skip
+    dispute = just == "failed" and same and bool(due)
     # a head that changed only docs and copy since the tests passed keeps those results
     docs = (
         bool(code) and prev.get("status") == "passed" and bool(prev.get("sha"))
@@ -200,7 +290,7 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     todo = [] if same or docs else todo
     ms = str(milestone_of(doc).get("id") or "")
     start = time.monotonic()
-    running = {} if same or docs else app.begin(ins, kit.cwd)
+    running = {} if same or docs or not todo else app.begin(ins, kit.cwd)
     try:
         rows: list[dict[str, Any]]
         if "appError" in running:  # the candidate does not start: a product failure, public text
@@ -216,6 +306,15 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         else:
             env = environment(running, ins, kit.cwd)
             rows = _drive(todo, env, kit.cwd)
+            past = kit.change.setup_passed() | {
+                str(t["id"]) for t in prev.get("tests") or [] if t.get("result") in ("PASS", "FAIL")
+            }
+            rows = [
+                {**{k: v for k, v in r.items() if k not in ("setup", "why")},
+                 "result": "FAIL", "observed": r["why"]}
+                if r.get("setup") and r["id"] in past else r
+                for r in rows
+            ]  # fmt: skip
     finally:
         app.end(ins, kit.cwd)
     for r in rows:  # private: the failing output stays here, beside the store
@@ -235,18 +334,32 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     failed += [{k: r[k] for k in ("id", "requirement", "observed")} for r in rows
                if r["result"] == "FAIL"]  # fmt: skip
     errors = [e for e in prev.get("errors") or [] if str(e.get("id")) in kept]
-    errors += [{"id": r["id"], "why": r["why"]} for r in rows if r["result"] == "ERROR"]
+    errors += [{"id": r["id"], "why": r["why"], **({"setup": True} if r.get("setup") else {})}
+               for r in rows if r["result"] == "ERROR"]  # fmt: skip
     seconds = round(float(prev.get("seconds") or 0) + time.monotonic() - start, 1)
     flagged = [one_line(e) for e in errors]
     note = "; ".join(flagged)
     history = list(prev.get("history") or [])
     stalled = int(prev.get("stalled") or 0)
-    if prev.get("failed"):  # a fix round ran: progress is only a FAIL that now passes
+    if prev.get("failed") and just != "repair" and not dispute:  # a fix round ran: progress is...
         gained = len(failed_before & {r["id"] for r in rows if r["result"] == "PASS"})
         stalled = 0 if gained else stalled + 1
         history.append({"round": len(history) + 1, "failing": len(failed), "progress": gained})
+    repaired = {str(i) for i in prev.get("repaired") or []} | (
+        {str(t["id"]) for t in prev.get("pending") or []} if just == "repair" else set()
+    )
+    broken = [e["id"] for e in errors if e.get("setup") and e["id"] not in repaired]
+    pending_out = (  # for the writer: tests broken by setup, or failures the builder refuted
+        [{"id": f["id"], "observed": f["observed"], "refutation": refutation(fix, f)} for f in due]
+        if dispute and not broken
+        else [{"id": i} for i in broken]
+    )
     status = (
-        ("unfixed" if stalled >= STALL_LIMIT else "failed")
+        "repair"
+        if broken
+        else "dispute"
+        if dispute
+        else ("unfixed" if stalled >= STALL_LIMIT else "failed")
         if failed
         else "writer-error"
         if errors
@@ -258,6 +371,9 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         "status": status, "tests": tests, "failed": failed, "errors": errors,
         "ran": len(tests), "seconds": seconds, "note": note, "feedback": feedback(failed),
         "history": history, "stalled": stalled, "sha": code, "flagged": flagged,
+        "pending": pending_out,
+        "disputed": sorted(disputed | ({str(f["id"]) for f in due} if dispute else set())),
+        "repaired": sorted(repaired),
     }  # fmt: skip
     stop = (  # one line: a park reason shows its first line, and it names the requirements
         f"stop the line: no progress in {stalled} consecutive fix rounds; still failing: "
@@ -269,4 +385,8 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
 
 def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
-    return status_eval(doc, ("passed", "failed", "unfixed", "writer-error", "none"), "writer-error")
+    return status_eval(
+        doc,
+        ("passed", "failed", "unfixed", "writer-error", "none", "repair", "dispute"),
+        "writer-error",
+    )
