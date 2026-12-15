@@ -511,7 +511,10 @@ LACKING_ASK = (
 )
 DATA_PROOF = (
     "A requirement the live app cannot seed or drive (a data or unit-level one): run its own test "
-    "file alone in ONE Bash call and quote its PASS line as `observed`"
+    "file alone in ONE Bash call with the per-test reporter "
+    "(`vitest run <file> --reporter=verbose`, `pytest -v <file>`) "
+    "and quote the line naming the requirement (or the test) that shows it passed as `observed`: "
+    "that row is PASS; a FAILED or SKIPPED line is never PASS"
 )
 
 
