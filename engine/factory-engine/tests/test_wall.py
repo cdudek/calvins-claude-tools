@@ -125,3 +125,19 @@ def test_a_builder_may_write_its_recordings_into_the_evidence_folder(tmp_path: P
         record_ref=None, deny_read=[Path("/h/store")], evidence=ev,
     )  # fmt: skip
     assert str(ev.resolve()) in prof["sandbox"]["filesystem"]["allowWrite"]
+
+
+def test_a_builders_browser_starts_inside_the_os_sandbox_and_a_verifiers_keeps_its_own(
+    tmp_path: Path,
+) -> None:
+    # a compound command (`agent-browser open x && sleep 1`) is not an excluded command, so its
+    # daemon runs in the OS sandbox, where Chrome's own sandbox cannot start (w142)
+    ctx = RunContext(
+        repo=tmp_path, run_id="r1", roles={"builder": Role(), "verifier": Role()}, worktree=tmp_path
+    )
+    build = StepCall("build", "run", "x.md", 1, 1, {}, role="builder")
+    assert ctx.child_env({}, build)["AGENT_BROWSER_ARGS"] == "--no-sandbox"
+    kept = ctx.child_env({"AGENT_BROWSER_ARGS": "--lang=de,--no-sandbox"}, build)
+    assert kept["AGENT_BROWSER_ARGS"] == "--lang=de,--no-sandbox"  # added once, theirs kept
+    check = StepCall("verify", "run", "x.md", 1, 1, {}, role="verifier")
+    assert "AGENT_BROWSER_ARGS" not in ctx.child_env({}, check)  # not sandboxed: no need
