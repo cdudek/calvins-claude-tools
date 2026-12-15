@@ -1387,16 +1387,18 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
 
 def holdout_rewrite(call: StepCall, env: NativeEnv) -> Result:
     """A second writer turn in the release flow (`repair` a test that ended in FACTORY-SETUP,
-    `dispute` a failure the fix builder refuted). The writer answers in full, the same number of
-    tests in the same order; only the tests in question are replaced, and one it hands back
-    unchanged is confirmed. An answer code refuses, or an unavailable writer, changes nothing."""
+    `dispute` a failure the fix builder refuted). The writer answers in full and tags each test
+    with the `id` it was given; a replacement is taken by that id only, so no other test changes
+    (its code, requirement and covers stay as they are), whatever the order of the answer. A test
+    handed back unchanged is confirmed. An answer code refuses, a missing or repeated id, or an
+    unavailable writer, changes nothing."""
     ins = call.inputs
     slug = str((ins.get("change") or {}).get("slug") or "")
     issue = str(ins.get("issue") or "")
     asked = {str(t["id"]): t for t in ins.get("tests") or [] if isinstance(t, dict) and t.get("id")}
     store = holdouts.store_dir(env.ctx.repo, slug)
-    files = holdouts.tests(store)
-    before = {f.stem: f.read_text() for f in files}
+    files = {f.stem: f for f in holdouts.tests(store)}
+    before = {i: f.read_text() for i, f in files.items()}
     private: dict[str, str] = {}
     results = holdouts.results_file(env.ctx.repo, slug)
     for line in results.read_text().splitlines() if results.is_file() else []:
@@ -1411,8 +1413,8 @@ def holdout_rewrite(call: StepCall, env: NativeEnv) -> Result:
             "health": health or "none", "driver": proof.drivers(env.ctx.repo)[0]}  # fmt: skip
     repair = ins.get("kind") == "repair"
     parts = []
-    for n, f in enumerate(files, 1):
-        t = asked.get(f.stem)
+    for i, f in files.items():
+        t = asked.get(i)
         if t is None:
             continue
         why = (
@@ -1422,15 +1424,21 @@ def holdout_rewrite(call: StepCall, env: NativeEnv) -> Result:
             else f"failed (observed: {t.get('observed')}); the fix builder says that failure is "
             f"wrong and gave this evidence:\n{t.get('refutation')}"
         )
-        parts.append(f"- test {n} (`{f.stem}`) {why}.\nIts code:\n{f.read_text()}\nIts output:\n"
-                     f"{private.get(f.stem, '(none)')}")  # fmt: skip
+        parts.append(f"- test `{i}` {why}.\nIts code:\n{f.read_text()}\nIts output:\n"
+                     f"{private.get(i, '(none)')}")  # fmt: skip
     task = (
-        "Repair the tests below and answer again in full, the same number of tests in the same "
-        "order:\n" if repair else
+        "Repair the tests below and answer again in full, in any order.\n" if repair else
         "Decide each disputed test below from the builder's evidence and answer again in full, "
-        "the same number of tests in the same order. When the test is wrong, rewrite it; when the "
-        "builder's evidence does not show the test is wrong, return it exactly as it is.\n"
+        "in any order. When the test is wrong, rewrite it; when the builder's evidence does not "
+        "show the test is wrong, return it exactly as it is.\n"
     ) + "\n".join(parts)  # fmt: skip
+    task += (
+        "\nEvery test of your answer carries `id`: the id of the test it replaces, as named above "
+        "(for a test you did not get back, the id of the stored test it belongs to, "
+        f"one of {', '.join(sorted(files))})."
+    )
+    schema = json.loads(json.dumps(WRITER_SCHEMA))
+    schema["properties"]["tests"]["items"]["properties"]["id"] = {"type": "string"}
     with (
         hidden.snapshot(env.ctx.repo, base_commit(env)) as base,
         tempfile.TemporaryDirectory(prefix="factory-holdout-") as empty,
@@ -1441,26 +1449,25 @@ def holdout_rewrite(call: StepCall, env: NativeEnv) -> Result:
         res = env.agent.run(
             replace(
                 _agent_call(call, "holdout-write/prompt.md", said, "holdout-writer", bare),
-                schema=WRITER_SCHEMA,
+                schema=schema,
                 correction=task,
             )
         )
     if res.unavailable:
         return stopped(res)
     out = res.output
+    got = [t for t in (out or {}).get("tests") or [] if str(t.get("id") or "") in asked]
+    ids = [str(t["id"]) for t in got]
     ok = (
         out is not None
         and _writer_error(out, {a["id"] for a in ac}, issue) is None
-        and len([t for t in out["tests"] if t["code"].strip() and t["requirement"].strip()])
-        == len(files)
+        and sorted(ids) == sorted(asked)  # every asked id once
+        and all(t["code"].strip() and t["requirement"].strip() for t in got)
     )
-    if ok and out is not None:
-        _write_store(env, slug, issue, out)
-        for f in holdouts.tests(store):  # only the tests in question change
-            if f.stem not in asked:
-                f.write_text(before[f.stem])
-    after = {f.stem: f.read_text() for f in holdouts.tests(store)}
-    rewritten = [i for i in asked if after.get(i) != before.get(i)]
+    if ok:
+        for t in got:
+            files[str(t["id"])].write_text(light.render_test(t))
+    rewritten = [i for i in asked if i in files and files[i].read_text() != before[i]]
     return Result(
         output={"rewritten": rewritten, "confirmed": [i for i in asked if i not in rewritten]},
         outcome="done",

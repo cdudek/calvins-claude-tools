@@ -330,10 +330,15 @@ def write_hidden(dest: Path, texts: list[str], tests: list[dict[str, Any]]) -> P
     for n, text in enumerate(texts, 1):
         (dest / f"scenario-{n}.md").write_text(f"milestone: {MILESTONE}\ncovers: \n\n{text}\n")
     for n, t in enumerate(tests, 1):
-        said = " ".join(t["requirement"].split())
-        covers = ", ".join(t.get("covers") or [])
-        (dest / "tests" / f"test-{n}.py").write_text(
-            f"# requirement: {said}\n# surface: {t['surface']}\n# covers: {covers}\n"
-            f"{t['code'].rstrip()}\n"
-        )
+        (dest / "tests" / f"test-{n}.py").write_text(render_test(t))
     return dest
+
+
+def render_test(t: dict[str, Any]) -> str:
+    """One runnable test's file: its header lines, then the code."""
+    said = " ".join(t["requirement"].split())
+    covers = ", ".join(t.get("covers") or [])
+    return (
+        f"# requirement: {said}\n# surface: {t['surface']}\n# covers: {covers}\n"
+        f"{t['code'].rstrip()}\n"
+    )

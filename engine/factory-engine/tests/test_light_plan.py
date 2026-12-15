@@ -275,7 +275,9 @@ def test_a_second_writer_turn_replaces_only_the_tests_in_question(
     class Again(FakeAgent):
         def run(self, call: StepCall) -> Result:
             self.calls.append(call)
-            new = [{**t, "code": f"# new {n}\n"} for n, t in enumerate(two, 1)]  # rewrites both
+            # reversed, and test-1 is changed too: only the asked id may be taken
+            new = [{**t, "id": f"test-{n}", "requirement": "other", "code": f"# new {n}\n"}
+                   for n, t in reversed(list(enumerate(two, 1)))]  # fmt: skip
             out = {"scenarios": [{"text": "s"}], "statesNone": "none", "tests": new}
             return Result(output=out)
 
@@ -287,5 +289,19 @@ def test_a_second_writer_turn_replaces_only_the_tests_in_question(
     )
     assert res.output == {"rewritten": ["test-2"], "confirmed": []}
     texts = [f.read_text() for f in holdouts.tests(store)]
-    assert "# old 1" in texts[0] and "# new 2" in texts[1]  # test-1 was not in question
+    assert texts[0] == light.render_test(two[0])  # code, requirement and covers untouched
+    assert "# new 2" in texts[1] and "# requirement: other" in texts[1]
+    again = {**asked, "tests": [{"id": "test-1"}, {"id": "test-2"}]}  # an id the answer repeats
+
+    class Dup(Again):
+        def run(self, call: StepCall) -> Result:
+            res = super().run(call)
+            assert res.output is not None
+            res.output["tests"][1]["id"] = "test-2"
+            return res
+
+    res = native.holdout_rewrite(
+        call("holdout_rewrite", **again), env(Dup(), FakeTasks(), tmp_path)
+    )
+    assert res.output == {"rewritten": [], "confirmed": ["test-1", "test-2"]}  # nothing taken
     assert "broken, not the product" in str(agent.calls[0].correction)
