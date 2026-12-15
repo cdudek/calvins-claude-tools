@@ -19,7 +19,6 @@ from factory_engine.stepkit.readiness import (
     missing_config,
     plan_block,
     plan_problem,
-    reuse,
     run_preflight,
 )
 
@@ -55,10 +54,9 @@ def preflight_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         text = "\n".join(pre.failures)
         return result(output={"status": "failed", "code": 1, "note": text}, log=text)
     approved = str(change.get("approved") or "")
-    setup = effective_setup(setup, kit.cwd)
-    ready = reuse(kit, change, setup, start, health) or check_readiness(
-        kit, approved, setup, start, health, milestones
-    )  # L7: the toolchain works in a fresh checkout of the approved commit (or was proved early)
+    ready = check_readiness(  # L7: the toolchain works in a fresh checkout of the approved commit
+        kit, approved, effective_setup(setup, kit.cwd), start, health, milestones
+    )
     text = "\n".join(ready.failures or ready.notes)
     status = "passed" if ready.ok else "failed"
     return result(

@@ -164,50 +164,6 @@ def check_readiness(
     return res
 
 
-# ---- readiness proved early: the plan runs it beside the design step ----
-
-
-def _marker(kit: Kit, slug: str) -> Path | None:
-    """Where the early result is kept: inside the repo's git dir, so no checkout sees it."""
-    rc, out = kit.shell.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                            kit.cwd)  # fmt: skip
-    return Path(out.strip()) / f"factory-ready-{slug}.json" if rc == 0 and out.strip() else None
-
-
-def remember(kit: Kit, slug: str, base: str, setup: str, start: str, health: str,
-             res: Readiness) -> None:  # fmt: skip
-    """Keep a passing readiness of commit `base` (the plan runs it while the design step writes
-    documents). A failing one is never kept: preflight runs it again and says why."""
-    if (file := _marker(kit, slug)) and res.ok:
-        file.write_text(json.dumps({"base": base, "setup": setup, "start": start, "health": health,
-                                    "notes": res.notes}))  # fmt: skip
-
-
-def reuse(
-    kit: Kit, change: dict[str, Any], setup: str, start: str, health: str
-) -> Readiness | None:
-    """The early result when it still holds: same setup, start and health, and the approved commit
-    differs from the one proved only by files that are not code (the design's documents)."""
-    file = _marker(kit, str(change.get("slug") or ""))
-    try:
-        kept = json.loads(file.read_text()) if file and file.is_file() else {}
-    except ValueError:
-        return None
-    if not kept or (kept.get("setup"), kept.get("start"), kept.get("health")) != (
-        setup,
-        start,
-        health,
-    ):
-        return None
-    rc, out = kit.shell.run(["git", "diff", "--name-only", str(kept.get("base")),
-                             str(change.get("approved"))], kit.cwd)  # fmt: skip
-    if rc != 0 or any(checks.is_code(p) for p in out.split()):
-        return None
-    return Readiness(
-        notes=[*kept.get("notes", []), f"proved on {str(kept['base'])[:12]} while the design ran"]
-    )
-
-
 # ---- the approved plan and its preflight commands ----
 
 

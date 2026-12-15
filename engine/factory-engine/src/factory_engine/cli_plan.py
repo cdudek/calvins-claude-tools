@@ -23,7 +23,6 @@ import re
 import shutil
 import subprocess
 import sys
-import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import replace
@@ -44,8 +43,6 @@ from factory_engine.record import RunRecord
 from factory_engine.schema import SchemaError, StepDef
 from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.app import repo_config
-from factory_engine.stepkit.kit import Kit
-from factory_engine.stepkit.readiness import check_readiness, effective_setup, remember
 from factory_engine.store import GitRefStore, MemoryStore
 from factory_engine.validator import validate_file
 
@@ -187,27 +184,6 @@ def _output(rec: RunRecord) -> dict[str, Any]:
     return dict((rec.data.get("plan") or {}).get("output") or {})
 
 
-def _ready_while_designing(
-    repo: Path, slug: str, base_sha: str, profile: dict[str, Any]
-) -> threading.Thread:
-    """Prove the toolchain on the base commit while the design step runs (about 90 s against
-    about 12 s of readiness): the build's preflight reuses a passing result when the plan commit
-    adds nothing but documents. A failing or crashed check is simply run again there."""
-    setup, start, health = (str(profile.get(k) or "") for k in ("setup", "start", "health"))
-    kit = Kit(change=None, cwd=repo)  # type: ignore[arg-type]
-
-    def prove() -> None:
-        try:
-            res = check_readiness(kit, base_sha, effective_setup(setup, repo), start, health)
-            remember(kit, slug, base_sha, effective_setup(setup, repo), start, health, res)
-        except Exception:  # noqa: BLE001 - an early check never fails the plan
-            pass
-
-    thread = threading.Thread(target=prove, daemon=True)
-    thread.start()
-    return thread
-
-
 def plan_light(
     repo: Path,
     slug: str,
@@ -245,7 +221,6 @@ def plan_light(
         for name, text in docs.items():
             (folder / name).write_text(text)
         touched: list[str] = []
-        ready = _ready_while_designing(repo, slug, base_sha, profile) if work.design else None
         if work.design:
             plan = {
                 "issueText": issue, "slug": slug, "base": base_branch(repo, base),
@@ -256,8 +231,6 @@ def plan_light(
                 raise PlanError(f"the design step ended {rec.status}: {rec.reason}")
             designed = dict((rec.data.get("design") or {}).get("output") or {})
             touched = design_step.write_design(path, slug, designed)
-            if ready is not None:
-                ready.join()
         ident = ["-c", f"user.name={FACTORY_NAME}", "-c", f"user.email={FACTORY_EMAIL}"]
         _git(path, "add", "-A", "--", f"changes/{slug}", *touched)
         done = subprocess.run(
