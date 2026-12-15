@@ -248,6 +248,32 @@ def test_resume_runs_the_step_again_when_the_eval_has_no_routable_outcome(
     assert rec.visits["suites"] == 2
 
 
+def test_resume_after_retry_runs_a_step_again_when_its_eval_repeats_the_stop(
+    defs: dict[str, StepDef],
+) -> None:
+    ports = ScriptedPorts(
+        {
+            "build": ["none", "done"],
+            "suites": ["passed"], "gate": ["passed"], "verify": ["passed"], "ship": ["local"],
+        }
+    )  # fmt: skip
+    d = copy.deepcopy(defs)
+    d["build-tasks"].eval = "eval-build"  # the eval replays the stored `none`, which routes to park
+    store = MemoryStore()
+    ex = Executor(load_flow(M1 / "flows" / "milestone.yaml"), d, store, ports.ports)
+    ex.start(plan())
+    assert ex.run().status == "park"
+
+    def retry(r: RunRecord) -> None:  # what questions.apply_answers does for a `retry` answer
+        r.status, r.reason = "running", ""
+
+    store.update(retry)
+    rec = ex.run(resume=True)
+    assert rec.status == "done"
+    assert len([c for c in ports.agent_calls() if c.step == "build"]) == 2
+    assert rec.visits["build"] == 2
+
+
 def test_with_values_are_resolved_from_the_run_record(defs: dict[str, StepDef]) -> None:
     script = {
         "build": ["done"],

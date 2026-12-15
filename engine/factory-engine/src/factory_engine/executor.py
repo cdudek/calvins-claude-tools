@@ -584,6 +584,8 @@ class Executor:
         o = ev.outcome
         if ev.retry or o is None or o not in step.next or (sd.outcomes and o not in sd.outcomes):
             return None
+        if step.next[o] in (BLOCKED, PARK):  # replaying a stop would repeat it: run the step again
+            return None
 
         def route(r: RunRecord) -> None:
             r.outcomes[sid] = o
