@@ -131,3 +131,11 @@ def test_plan_validation_ignores_states_the_design_marks_not_testable() -> None:
     assert (
         plan.state_errs(UX_ROWS, [{"text": "the inbox shows the empty state"}]) == []
     )  # loading row is testable=False by name too
+
+
+def test_the_writer_is_told_an_empty_state_needs_a_scope_it_owns() -> None:
+    from factory_engine.loader import SHIPPED
+
+    text = (SHIPPED / "steps" / "holdout-write" / "prompt.md").read_text()
+    assert "never depends on the whole app being empty" in text
+    assert "a scope it owns" in text and "before it writes anything of its own" in text
