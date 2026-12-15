@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import tempfile
 import threading
 from collections.abc import Callable
@@ -1323,6 +1324,32 @@ def base_commit(env: NativeEnv) -> str:
     return out.strip() if code == 0 else ""
 
 
+def design_states(env: NativeEnv, change: dict[str, Any]) -> list[str]:
+    """The UX state names of the change's `ux.md` at its approved commit (a light change whose
+    design was decided before the build); [] when it has none."""
+    slug, sha = str(change.get("slug") or ""), str(change.get("approved") or "")
+    if not (slug and sha):
+        return []
+    done = subprocess.run(
+        ["git", "-C", str(env.ctx.repo), "show", f"{sha}:changes/{slug}/ux.md"],
+        capture_output=True, text=True,
+    )  # fmt: skip
+    rows = design_step.ux_states(done.stdout) if done.returncode == 0 else []
+    return list(dict.fromkeys(str(r["state"]) for r in rows))
+
+
+def design_state_err(out: dict[str, Any] | None, wanted: list[str]) -> str | None:
+    """Every design state is named by a test's requirement or a scenario of the writer."""
+    if not wanted or out is None:
+        return None
+    said = " ".join(
+        [*(str(t.get("requirement") or "") for t in out.get("tests") or []),
+         *(str(x.get("text") or "") for x in out.get("scenarios") or [])]
+    ).lower()  # fmt: skip
+    gone = [w for w in wanted if w.lower() not in said]
+    return f"no test or scenario shows the design state(s): {', '.join(gone)}" if gone else None
+
+
 def holdout_write(call: StepCall, env: NativeEnv) -> Result:
     """The light path's hidden-test writer: a fresh read-only session that gets the issue, a
     read-only checkout of the BASE app (never the builder's) and the profile's start command, port
@@ -1336,6 +1363,7 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
         str(call.inputs.get("start") or ""), str(call.inputs.get("health") or ""), env.ctx.repo
     )
     ac = light.acceptance(str(call.inputs.get("issue") or ""))
+    wanted = design_states(env, call.inputs.get("change") or {})  # the design's UX states
     inputs = {"issue": call.inputs.get("issue"), "acceptance": ac, "slug": slug,
               "start": start or "none", "health": health or "none",
               "driver": proof.drivers(env.ctx.repo)[0]}  # fmt: skip
@@ -1350,6 +1378,8 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
         bare = base.resolve() if base else Path(empty)
         if base:
             inputs["base"] = str(bare)
+        if wanted:
+            inputs["designStates"] = wanted
         for _ in range(2):
             ask = replace(
                 _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer", bare),
@@ -1361,7 +1391,10 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
                 return stopped(res)
             out = res.output
             err = (
-                _writer_error(out, {a["id"] for a in ac}, str(inputs["issue"] or ""))
+                (
+                    _writer_error(out, {a["id"] for a in ac}, str(inputs["issue"] or ""))
+                    or design_state_err(out, wanted)
+                )
                 if res.output is not None
                 else (res.log or "no output")[:200]
             )

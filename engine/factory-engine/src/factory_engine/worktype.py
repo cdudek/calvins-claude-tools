@@ -9,8 +9,9 @@ plan's `kind`, the auto-merge veto and the design step already exist; this only 
 * project: heavy path (grill, design, plan, one approval, goal loop).
 * migration: heavy path, expand/contract, backfill, rollback; the PR is never auto-merged.
 
-A change that touches a schema, the architecture or a UI with no design of its own is routed to
-the heavy path whatever its type, so its design is approved together with its plan.
+A change that touches a schema, the architecture or a new screen gets a design step whatever its
+type: the factory decides it, records each decision (chose / over / because) in the change folder
+and the PR, and the PR with proof stays the approval. It never raises a change to the heavy path.
 """
 
 from __future__ import annotations
@@ -29,7 +30,15 @@ TEMPLATES: dict[str, tuple[str, bool]] = {
     "project": ("heavy", False),
     "migration": ("heavy", True),
 }
-_MIGRATION = re.compile(r"\b(migrat\w*|backfill\w*|expand[/ -]+contract)\b", re.I)
+# changing or moving data that already exists: a backfill, expand/contract, or a rename/drop/move
+# of a column, table or its rows (a plain "add a table" is not one)
+_MIGRATION = re.compile(
+    r"\b(backfill\w*|expand[/ -]+contract|data migration|"
+    r"migrate\s+(?:(?:the|all|existing|old)\s+)*(?:data|rows|records|users|entries)|"
+    r"(?:rename|drop|remove|delete|move|convert|split|merge)\w*\b[^.\n]{0,30}?"
+    r"\b(?:columns?|tables?|fields?|data|rows|records))\b",
+    re.I,
+)
 _PROJECT = re.compile(r"\b(milestones?|project|epic|roadmap|multi-?phase)\b", re.I)
 # the title only: "show an error state" in a feature's body must not make it a bug
 _BUG = re.compile(
@@ -111,8 +120,8 @@ def classify(issue: str, override: str | None = None) -> WorkType:
         kind, why = "feature", "nothing names a defect, a migration or a project"
     path, veto = TEMPLATES[kind]
     parts = design_needs(issue)
-    if parts and path == "light":
-        path, why = "heavy", f"{why}; it touches {', '.join(parts)} with no design: heavy path"
+    if parts:  # decided and recorded by the factory; the path stays the template's
+        why = f"{why}; design needed: {', '.join(parts)}"
     return WorkType(kind, path, why, parts, veto)
 
 

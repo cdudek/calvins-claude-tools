@@ -383,13 +383,20 @@ def test_an_issue_naming_a_high_tier_kind_parks_for_approval(tmp_path: Path) -> 
     (tmp_path / "issue.md").write_text("# Add a billing migration\n\nMove invoices.\n")
     defs = load_stepdefs(SHIPPED / "steps")
     lines: list[str] = []
-    planner = FakeAgent(good())
+    data = (  # the issue names a migration: the design step runs first, then the planner
+        "## Data model\n```mermaid\nerDiagram\n  INVOICE ||--o{ LINE : has\n```\n"
+        "## Decision\nChose a new table over a JSON column because it can be queried.\n"
+        "## Migration plan\n1. Add the table. Rollback: drop it.\n"
+    )
+    planner = FakeAgent({"documents": {"data": data}}, good())
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("HOME", str(tmp_path / "home"))
         code = cli_plan.plan_issue(
             repo, str(tmp_path / "issue.md"), HEAVY, defs, agent=planner, out=lines.append
         )
-    assert code == 0 and len(planner.calls) == 1, lines
+    assert code == 0 and len(planner.calls) == 2, lines
+    assert planner.calls[0].inputs["parts"] == ["data"]  # the design, decided before the plan
+    assert planner.calls[1].inputs["design"]["documents"]["data"] == data
     assert any(ln.startswith("approve it by running") for ln in lines)
     assert GitRefStore(repo, HEAVY).load() is None  # nothing went GO: a person approves
 

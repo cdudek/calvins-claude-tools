@@ -10,8 +10,12 @@ builder's proof). The `plan` step writes the files into the change folder, in th
 from __future__ import annotations
 
 import re
+import subprocess
+from pathlib import Path
 from typing import Any
 
+from factory_engine.profiles import architecture_file
+from factory_engine.stepkit.adr import write_index
 from factory_engine.stepkit.kit import Kit, inputs
 
 FILES = {"data": "data-model.md", "ux": "ux.md"}  # architecture is the repo's own ARCHITECTURE.md
@@ -55,6 +59,56 @@ def states_by_req(text: str) -> dict[str, list[str]]:
     return out
 
 
+def decision_errs(text: str, name: str) -> list[str]:
+    """The design records its own decision: a `## Decision` that says what it chose, over what and
+    because of what (the PR shows it)."""
+    body = section(text, "Decision").lower()
+    gone = [w for w in ("chose", "over", "because") if w not in body]
+    if not body:
+        return [f"{name}: add a `## Decision` section: chose X over Y because Z"]
+    return [f"{name}: the Decision must say {', '.join(gone)}"] * bool(gone)
+
+
+def decisions(cwd: Path, slug: str) -> list[str]:
+    """The Decision sections of the change folder's design documents, one line each, for the PR."""
+    out = []
+    for key, label in (("data", "data model"), ("ux", "screens")):
+        f = cwd / "changes" / slug / FILES[key]
+        if f.is_file() and (text := " ".join(section(f.read_text(), "Decision").split())):
+            out.append(f"- **Design decision ({label}):** {text}")
+    return out
+
+
+def write_design(cwd: Path, slug: str, out: dict[str, Any]) -> list[str]:
+    """Write the design's documents: the change folder's data-model.md and ux.md, the whole
+    ARCHITECTURE.md where the repo keeps it, the ADRs and their index. Returns the paths outside
+    the change folder to `git add` (nothing else in the repo is touched)."""
+    docs = dict(out.get("documents") or {})
+    folder = cwd / "changes" / slug
+    folder.mkdir(parents=True, exist_ok=True)
+    for key, name in FILES.items():
+        if text := str(docs.get(key) or "").strip():
+            (folder / name).write_text(text + "\n")
+    touched: list[str] = []
+    if arch := str(docs.get("architecture") or "").strip():
+        where = architecture_file(
+            lambda *a: (
+                subprocess.run(["git", "-C", str(cwd), *a], capture_output=True, text=True).stdout
+            ),
+            "HEAD",
+        )
+        (cwd / (where or "ARCHITECTURE.md")).write_text(arch + "\n")
+        touched.append(where or "ARCHITECTURE.md")
+    adrs = [a for a in out.get("adrs") or [] if isinstance(a, dict)]
+    for a in adrs:
+        (cwd / str(a["path"])).parent.mkdir(parents=True, exist_ok=True)
+        (cwd / str(a["path"])).write_text(str(a["text"]).rstrip() + "\n")
+    if adrs:
+        write_index(cwd)
+        touched.append("docs/adr")
+    return touched
+
+
 def data_errs(text: str, work_type: str) -> list[str]:
     errs = []
     if not _MERMAID.search(text):
@@ -80,13 +134,21 @@ def ux_errs(text: str) -> list[str]:
     return errs
 
 
-def errors(docs: dict[str, Any], parts: list[str], work_type: str) -> list[str]:
+def errors(
+    docs: dict[str, Any], parts: list[str], work_type: str, adrs: list[Any] | None = None
+) -> list[str]:
     errs = [f"documents.{p} is empty: write the whole file" for p in parts
             if not str(docs.get(p) or "").strip()]  # fmt: skip
+    if (
+        "architecture" in parts and not adrs
+    ):  # the ADR is where an architecture decision is recorded
+        errs.append("architecture: write the decision as an ADR (chose X over Y because Z)")
     if "data" in parts and docs.get("data"):
         errs += data_errs(str(docs["data"]), work_type)
+        errs += decision_errs(str(docs["data"]), "data")
     if "ux" in parts and docs.get("ux"):
         errs += ux_errs(str(docs["ux"]))
+        errs += decision_errs(str(docs["ux"]), "ux")
     return errs
 
 
@@ -97,6 +159,7 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         dict(out.get("documents") or {}),
         list(ins.get("parts") or []),
         str(ins.get("workType") or ""),
+        list(out.get("adrs") or []),
     )
     if errs:
         return {"outcome": "refused", "retry": True, "log": "\n".join(errs)}
