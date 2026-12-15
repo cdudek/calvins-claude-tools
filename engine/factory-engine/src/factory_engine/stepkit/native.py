@@ -1339,7 +1339,7 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
                 break
         if err is None and out is not None:
             out, tests = _write_store(env, slug, str(inputs["issue"] or ""), out)
-            crashes, same = _base_crashes(env, slug, start, health)
+            crashes, same, past = _base_crashes(env, slug, start, health)
             if crashes or same:
                 # a test that crashes on the base commit is broken: one repair turn with the crash
                 # output (the writer's own test), then what still crashes is dropped. Tests that
@@ -1371,12 +1371,17 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
                     and _writer_error(fix.output, valid, str(inputs["issue"] or "")) is None
                 ):
                     out, tests = _write_store(env, slug, str(inputs["issue"] or ""), fix.output)
-                    crashes = _base_crashes(env, slug, start, health)[0]
+                    crashes, _, past = _base_crashes(env, slug, start, health)
                 if crashes:
-                    keep = [t for n, t in enumerate(tests, 1) if f"test-{n}" not in crashes]
+                    left = [n for n in range(1, len(tests) + 1) if f"test-{n}" not in crashes]
+                    keep = [tests[n - 1] for n in left]
                     out, tests = _write_store(
                         env, slug, str(inputs["issue"] or ""), {**out, "tests": keep}
                     )
+                    renumbered = {f"test-{n}": f"test-{k}" for k, n in enumerate(left, 1)}
+                    past = {renumbered[i] for i in past if i in renumbered}
+            # the tests that got past their setup on the base: a later SETUP of one is a regression
+            holdouts.setup_file(env.ctx.repo, slug).write_text(json.dumps(sorted(past)))
     if err is not None or out is None:
         why = f"hidden checks: writer failed ({(err or 'no output').splitlines()[0][:200]})"
         return Result(output={"written": 0, "failure": why}, outcome="refused", log=why)
@@ -1491,15 +1496,16 @@ def _write_store(
 
 def _base_crashes(
     env: NativeEnv, slug: str, start: str, health: str
-) -> tuple[dict[str, str], dict[str, str]]:
-    """Each stored test that crashes against the base commit's app, with its output, and the tests
-    that fail there with one identical observation. shortcut: the base is the repo checkout the
-    plan runs in; an app that cannot start there checks nothing here and the same check runs again
-    at the first hidden-test run."""
+) -> tuple[dict[str, str], dict[str, str], set[str]]:
+    """Each stored test that crashes against the base commit's app, with its output; the tests
+    that fail there with one identical observation; and the tests that got past their setup.
+    shortcut: the base is the repo checkout the plan runs in; an app that cannot start there
+    checks nothing here and the same check runs again at the first hidden-test run."""
     files = holdouts.tests(holdouts.store_dir(env.ctx.repo, slug))
     ins = {"start": start, "health": health, "change": {"slug": slug}, "milestone": {"id": "base"}}
     same: dict[str, str] = {}
-    return hidden.broken_at_base(files, ins, env.ctx.repo, same), same
+    past: set[str] = set()
+    return hidden.broken_at_base(files, ins, env.ctx.repo, same, past), same, past
 
 
 def run_flow(call: StepCall, env: NativeEnv) -> Result:

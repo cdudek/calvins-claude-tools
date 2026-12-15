@@ -42,7 +42,9 @@ OBSERVED = re.compile(r"^FACTORY-OBSERVED:[ \t]*(.+)$", re.M)
 # only when it failed making data (a 4xx other than 404/405 on a call to something that exists
 # there): a page or control that is "not found" is what a new feature looks like before the build.
 # At release it goes back to the writer once (the `repair` outcome); one that still ends in SETUP
-# is flagged for sampling, never a park.
+# is flagged for sampling, never a park. Except a test that got past its setup on the base commit
+# or earlier in this run: its SETUP now is the product breaking (a create that worked and now
+# answers 500), so it is a FAIL sent to the builder like any observation.
 SETUP = re.compile(r"^FACTORY-SETUP:[ \t]*(.+)$")
 STATUS_4XX = re.compile(r"\b4\d\d\b")
 REQUIREMENT = re.compile(r"^# requirement:[ \t]*(.+)$", re.M)
@@ -146,7 +148,11 @@ def run_one(file: Path, env: dict[str, str], candidate: Path | None = None) -> d
 
 
 def broken_at_base(
-    files: list[Path], ins: dict[str, Any], cwd: Path, same: dict[str, str] | None = None
+    files: list[Path],
+    ins: dict[str, Any],
+    cwd: Path,
+    same: dict[str, str] | None = None,
+    past: set[str] | None = None,
 ) -> dict[str, str]:
     """Tests that crash against the base commit's app (the feature is absent: a correct test exits
     1 with a `FACTORY-OBSERVED:` line, or 0 for behaviour that exists). A crash, no observation or
@@ -154,7 +160,8 @@ def broken_at_base(
     start checks nothing (the same tests are checked again at the first hidden-test run). `same`,
     when given, is filled with the tests that fail with one identical observation as two or more:
     advisory only (a wrong shared entry point looks like that, and so does a new endpoint), never
-    a reason to drop a test."""
+    a reason to drop a test. `past`, when given, is filled with the ids that got past their setup
+    (they reached an assertion): a later SETUP failure of one is a regression, not a broken test."""
     running = app.begin(ins, cwd)
     try:
         if "appError" in running:
@@ -164,6 +171,9 @@ def broken_at_base(
         rows = _drive(files, environment(running, ins, cwd), cwd)
     finally:
         app.end(ins, cwd)
+    if past is not None:  # a PASS or a real FAIL got through its setup; a timeout shows nothing
+        got = ("PASS", "FAIL")
+        past.update(r["id"] for r in rows if r["result"] in got and r.get("observed") != TIMED_OUT)
     if same is not None:
         seen = [r["observed"] for r in rows if r["result"] == "FAIL" and r["observed"] != TIMED_OUT]
         same.update({r["id"]: r["observed"] for r in rows
@@ -296,6 +306,15 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         else:
             env = environment(running, ins, kit.cwd)
             rows = _drive(todo, env, kit.cwd)
+            past = kit.change.setup_passed() | {
+                str(t["id"]) for t in prev.get("tests") or [] if t.get("result") in ("PASS", "FAIL")
+            }
+            rows = [
+                {**{k: v for k, v in r.items() if k not in ("setup", "why")},
+                 "result": "FAIL", "observed": r["why"]}
+                if r.get("setup") and r["id"] in past else r
+                for r in rows
+            ]  # fmt: skip
     finally:
         app.end(ins, kit.cwd)
     for r in rows:  # private: the failing output stays here, beside the store

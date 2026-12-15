@@ -38,6 +38,8 @@ class ChangePort(Protocol):
 
     def hidden_results(self) -> list[dict[str, Any]]: ...
 
+    def setup_passed(self) -> set[str]: ...
+
 
 @dataclass
 class Change:
@@ -91,6 +93,11 @@ class Change:
         file.parent.mkdir(parents=True, exist_ok=True)
         with file.open("a") as out:
             out.write(json.dumps(rec) + "\n")
+
+    def setup_passed(self) -> set[str]:
+        """Ids of the hidden tests that got past their setup on the base commit."""
+        file = holdouts.setup_file(self.repo, self.slug)
+        return {str(i) for i in json.loads(file.read_text())} if file.is_file() else set()
 
     def hidden_results(self) -> list[dict[str, Any]]:
         file = holdouts.results_file(self.repo, self.slug)

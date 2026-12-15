@@ -371,3 +371,25 @@ def test_only_a_failure_the_refutation_names_and_evidences_is_disputed(tmp_path:
     assert one["disputed"] == ["test-2"] and "requirement 1" not in one["pending"][0]["refutation"]
     bare = visit({"refuted": REFUTED["refuted"], "evidence": []})  # a claim without evidence
     assert bare["status"] == "failed" and bare["stalled"] == 1 and bare["disputed"] == []
+
+
+def test_a_setup_failure_of_a_test_that_got_past_setup_before_is_a_product_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factory_engine.stepkit import app
+
+    monkeypatch.setattr(app, "begin", lambda ins, cwd: {"app": {"url": "http://x/", "port": 1}})
+    monkeypatch.setattr(app, "end", lambda ins, cwd: None)
+    files = store(tmp_path, FAILING, SETUP_400, SETUP_400)
+    past: set[str] = set()
+    hidden.broken_at_base(files, {"start": "x"}, tmp_path, None, past)
+    assert past == {"test-1"}  # only the test that reached its assertion at base
+    kit = Kit(change=FakeChange(tests=files, code="c1"), cwd=tmp_path, shell=FakeShell())
+    kit.change.past = {"test-2"}  # type: ignore[attr-defined]  # test-2 created its data at base
+    doc = {"inputs": {"milestone": {"id": "M1"}, "change": {"slug": "x"}, "start": "none: no app"}}
+    out = hidden.run(doc, kit)["output"]
+    by = {f["id"]: f["observed"] for f in out["failed"]}
+    assert "test-2" in by and "400" in by["test-2"]  # a regression, told to the builder
+    assert "requirement 2" in out["feedback"]
+    assert [e["id"] for e in out["errors"]] == ["test-3"]  # the other is a broken test: repair
+    assert out["pending"] == [{"id": "test-3"}] and out["status"] == "repair"
