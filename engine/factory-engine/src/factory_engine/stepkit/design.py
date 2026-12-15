@@ -25,13 +25,14 @@ _MIGRATION_WORDS = ("expand", "backfill", "contract", "rollback")
 TRANSIENT = re.compile(
     r"(?:loading|submitting|saving|sending|busy|spinner)(?: (?:state|indicator|spinner))?"
 )  # the whole label, nothing else: "load error" is an error state, "pending" a business one
-_QUALIFIER = re.compile(r"`[^`]*`|\([^)]*\)")
+_PATH = re.compile(r"`[^`]*`")
 
 
 def transient(name: str) -> bool:
     """A state that is over before a test can hold it (loading, submitting): never testable. Only
-    a label that is nothing but such a word counts; an error, empty or business state never."""
-    label = " ".join(re.findall(r"[a-z]+", _QUALIFIER.sub(" ", name).lower()))
+    a label that is nothing but such a word counts (a qualifier such as "(failed)" makes it
+    another state); an error, empty or business state never."""
+    label = " ".join(re.findall(r"[a-z()]+", _PATH.sub(" ", name).lower()))
     return bool(TRANSIENT.fullmatch(label))
 
 

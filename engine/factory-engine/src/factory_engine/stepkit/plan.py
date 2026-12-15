@@ -151,7 +151,7 @@ def state_errs(ux: str | None, scenarios: Any) -> list[str]:
     """Every state of the design's UX table is in some scenario's text: the hidden checks cover
     the states the owner approved."""
     texts = " ".join(str(s.get("text") or "") for s in scenarios if isinstance(s, dict)).lower()
-    names = dict.fromkeys(str(r["state"]) for r in design_step.ux_states(ux or ""))
+    names = dict.fromkeys(str(r["state"]) for r in design_step.ux_states(ux or "") if r["testable"])
     return [f"no scenario shows the design state `{n}`: write one that does" for n in names
             if n.lower() not in texts]  # fmt: skip
 

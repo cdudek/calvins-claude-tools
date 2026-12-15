@@ -117,3 +117,17 @@ def test_a_malformed_top_up_falls_back_to_the_first_answer(
     e, c = writer_env(tmp_path, agent, monkeypatch)
     res = native.holdout_write(c, e)
     assert res.outcome == "written" and res.output["written"] == 4
+
+
+def test_a_qualifier_makes_a_transient_word_another_state() -> None:
+    assert not design.transient("saving (failed)") and not design.transient("loading (error)")
+
+
+def test_plan_validation_ignores_states_the_design_marks_not_testable() -> None:
+    from factory_engine.stepkit import plan
+
+    ux = UX_ROWS.replace('"Loading..."', "none (not testable)")
+    assert plan.state_errs(ux, [{"text": "the inbox shows the empty state"}]) == []
+    assert (
+        plan.state_errs(UX_ROWS, [{"text": "the inbox shows the empty state"}]) == []
+    )  # loading row is testable=False by name too
