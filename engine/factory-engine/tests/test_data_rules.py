@@ -301,3 +301,83 @@ def test_kind_of_reads_each_stack_by_path() -> None:
     assert dr.kind_of("drizzle/schema.ts") == "drizzle"
     assert dr.kind_of("src/utils.ts") == ""
     assert dr.kind_of("db/migrate/1_x.rb").startswith("not-checked")
+
+
+# --- wired into the checks the gate already runs ------------------------------------------------
+
+from pathlib import Path  # noqa: E402
+
+from factory_engine.stepkit import checks  # noqa: E402
+from factory_engine.stepkit.fake import FakeChange  # noqa: E402
+from factory_engine.stepkit.kit import Kit  # noqa: E402
+
+from .test_stepkit import SHA  # noqa: E402
+
+
+class TreeShell:
+    """A git that answers from a dict: the candidate's tree and one diff."""
+
+    def __init__(self, tree: dict[str, str], diff: str = "") -> None:
+        self.tree, self.diff = tree, diff
+
+    def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
+        if argv[:3] == ["git", "diff", "--name-only"]:
+            return 0, "".join(f"{p}\n" for p in self.tree)
+        if argv[:2] == ["git", "diff"]:
+            return 0, self.diff
+        if argv[:2] == ["git", "ls-tree"]:
+            return 0, "".join(f"{p}\n" for p in self.tree)
+        if argv[:2] == ["git", "show"]:
+            path = argv[2].split(":", 1)[1]
+            return (0, self.tree[path]) if path in self.tree else (128, "")
+        return 0, ""
+
+
+def _kit(tmp: Path, tree: dict[str, str], diff: str = "") -> Kit:
+    return Kit(change=FakeChange(), cwd=tmp, shell=TreeShell(tree, diff), now=lambda: 1.0)
+
+
+def test_a_broken_data_rule_fails_the_checks_outcome(tmp_path: Path) -> None:
+    (tmp_path / ".factory").mkdir()
+    (tmp_path / ".factory" / "factory.yaml").write_text(
+        "checks: []\nchecks_reason: only data here\n"
+    )
+    bad = _kit(tmp_path, {M: "-- down\n" + table("  note text,")})
+    out = checks.run_checks(bad, SHA, "base")
+    assert not out.ok and out.status == "fail"
+    assert any(ln.startswith("DATA-NOT-NULL db/migrations/001_users.sql:4 ") for ln in out.data)
+    assert "DATA-NOT-NULL" in out.transcript and "data-rules:" in out.header()
+
+
+def test_a_clean_schema_or_no_schema_leaves_the_outcome_alone(tmp_path: Path) -> None:
+    clean = checks.run_checks(_kit(tmp_path, {M: GOOD}), SHA, "base")
+    assert clean.ok and not [x for x in clean.data if not x.startswith("NOT CHECKED")]
+    plain = checks.run_checks(_kit(tmp_path, {"src/app.py": "x = 1\n"}), SHA, "base")
+    assert plain.ok and plain.data == [] and "data-rules" not in plain.header()
+
+
+def test_config_turns_soft_delete_and_has_users_on(tmp_path: Path) -> None:
+    (tmp_path / ".factory").mkdir()
+    (tmp_path / ".factory" / "factory.yaml").write_text(
+        "checks: []\nchecks_reason: x\ndata: {soft_delete: true, has_users: true}\n"
+    )
+    drop = "-- down\nALTER TABLE t DROP COLUMN old;\n"
+    out = checks.run_checks(_kit(tmp_path, {M: drop}), SHA, "base")
+    assert not out.ok and any(x.startswith("DATA-EXPAND-CONTRACT") for x in out.data)
+
+
+def test_only_added_lines_of_a_modified_file_are_judged_through_the_diff(tmp_path: Path) -> None:
+    body = "-- down\n" + table("  old text,\n  note text,")
+    diff = f"diff --git a/{M} b/{M}\n--- a/{M}\n+++ b/{M}\n@@ -0,0 +5,1 @@\n+  note text,\n"
+    out = checks.run_checks(_kit(tmp_path, {M: body}, diff), SHA, "base")
+    msgs = [x for x in out.data if x.startswith("DATA-NOT-NULL")]
+    assert len(msgs) == 1 and "t.note" in msgs[0]  # `old` was there before: not this change's
+
+
+def test_squawk_runs_only_when_the_repo_has_it(tmp_path: Path) -> None:
+    from factory_engine.stepkit import data
+
+    shell = TreeShell({M: GOOD, ".squawk.toml": ""})
+    k = Kit(change=FakeChange(), cwd=tmp_path, shell=shell, now=lambda: 1.0)
+    # no squawk binary in the fake: the shell answers 0 for anything else, so nothing is added
+    assert [f for f in data.findings(k, SHA, "", [M]) if f.rule == "DATA-SQUAWK"] == []
