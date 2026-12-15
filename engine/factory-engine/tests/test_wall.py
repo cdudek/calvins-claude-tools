@@ -156,3 +156,10 @@ def test_inherited_agent_browser_variables_never_reach_a_step(tmp_path: Path) ->
     assert {k for k in env if k.startswith("AGENT_BROWSER_")} == {
         "AGENT_BROWSER_SESSION", "AGENT_BROWSER_SOCKET_DIR",
     }  # fmt: skip
+
+
+def test_a_parent_browser_args_no_sandbox_gives_a_builder_no_flag(tmp_path: Path) -> None:
+    ctx = RunContext(repo=tmp_path, run_id="r1", roles={"builder": Role()}, worktree=tmp_path)
+    call = StepCall("build", "run", "x.md", 1, 1, {}, role="builder")
+    env = ctx.child_env({"AGENT_BROWSER_ARGS": "--no-sandbox"}, call)
+    assert "AGENT_BROWSER_ARGS" not in env and "--no-sandbox" not in " ".join(env.values())
