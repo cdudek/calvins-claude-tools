@@ -280,3 +280,21 @@ def test_the_guard_module_is_standard_library_only() -> None:
 def test_the_guard_stays_silent_on_a_bypass_flag() -> None:
     # the profile's deny list blocks it (test_profiles); the guard does not decide it
     assert guard(bash("codex exec --dangerously-bypass-approvals-and-sandbox"), {}, {}) is None
+
+
+def test_agent_browser_with_a_file_url_is_denied_in_any_spelling(tmp_path: Path) -> None:
+    for cmd in (
+        "agent-browser open file:///etc/hosts",
+        "agent-browser --session s1 open FILE:///etc/hosts",
+        "agent-browser open file%3A///etc/hosts",
+        "cd app && npx agent-browser goto 'File:///x'",
+    ):
+        r = go({"tool_name": "Bash", "tool_input": {"command": cmd}}, tmp_path=tmp_path)
+        assert r and "file: URL" in r["hookSpecificOutput"]["permissionDecisionReason"], cmd
+        assert "NEXT:" in r["hookSpecificOutput"]["permissionDecisionReason"]
+    for ok in (
+        "agent-browser open http://127.0.0.1:3000/",
+        "agent-browser open 'data:text/html,<p>hi</p>'",
+        "cat file:notes.txt",
+    ):
+        assert go({"tool_name": "Bash", "tool_input": {"command": ok}}, tmp_path=tmp_path) is None

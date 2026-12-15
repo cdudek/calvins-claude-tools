@@ -15,6 +15,8 @@ starts has this hook, so every call it sees is part of a factory run.
 3. A Bash command that matches a production pattern is denied (PROD_PATTERNS plus the plan's
    `production.patterns` from the run record): a production act is an owner action.
 4. An Agent/Task call with run_in_background is denied.
+5. A Bash command that runs agent-browser with a `file:` URL (any case, also `file%3A`) is denied:
+   the browser driver runs outside the OS sandbox and could read any file the wall hides.
 
 Every deny message ends with a `NEXT:` line. Unreadable JSON passes (nothing can be decided); a
 crash or a non-object input is denied when the text names a holdout.
@@ -72,6 +74,12 @@ SERIAL = re.compile(
     r"(?<![\w-])(?:--no-file-parallelism|--fileParallelism(?:=|\s+)false|--runInBand"
     r"|--(?:maxWorkers|workers)(?:=|\s+)1|-p\s*1|-j\s*1)(?![\w-])"
 )
+FILE_URL_DENY = out(
+    "factory runs never open a file: URL in the browser driver: serve the page over http(s) "
+    "from the running app instead",
+    "FIX run the app, then open its http://127.0.0.1:<port>/ URL with agent-browser",
+)
+FILE_URL = re.compile(r"file(?::|%3a)", re.I)
 # the plan check's production patterns
 PROD_PATTERNS = [
     r"--prod(?:uction)?\b", r"\bgcloud\s+run\s+deploy\b", r"\bterraform\s+apply\b",
@@ -193,6 +201,8 @@ def guard(
         cmd = str(ti.get("command") or "")
         if SERIAL.search(cmd):
             return SERIAL_DENY
+        if any("agent-browser" in p and FILE_URL.search(p) for p in sub_commands(cmd) or [cmd]):
+            return FILE_URL_DENY
         plan = record.get("plan")
         patterns = (
             (plan.get("production") or {}).get("patterns", []) if isinstance(plan, dict) else []
