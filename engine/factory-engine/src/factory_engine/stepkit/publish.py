@@ -541,7 +541,11 @@ def release_body(
         sample=sample,
         head=head,
         gallery=gallery,
-        flagged=[*flagged_lines(kit.change.records()), *(ins.get("hiddenFlagged") or [])],
+        flagged=[
+            *flagged_lines(kit.change.records()),
+            *(ins.get("hiddenFlagged") or []),
+            *(ins.get("holdoutFlagged") or []),
+        ],
         proof=proof_lines(
             kit.change.records(),
             list(ins.get("requirements") or []),
