@@ -83,11 +83,10 @@ class RunContext:
         self.sockets.mkdir(mode=0o700, exist_ok=True)
         env["AGENT_BROWSER_SOCKET_DIR"] = str(self.sockets)
         if call.role in BUILDER_ROLES:
-            # The builder's Bash runs inside the OS sandbox unless the command is exactly one
-            # `agent-browser ...` (`excludedCommands` matches a whole command line: a `&&`, a pipe
-            # or a `sleep` in it puts the daemon in the sandbox). Chrome's own sandbox cannot start
-            # inside another one ("Daemon process exited during startup"); the OS sandbox still
-            # confines the browser, so the builder's browser runs without its own.
+            # The builder's Bash always runs inside the OS sandbox (no command is exempt). Chrome's
+            # own sandbox cannot start inside another one ("Daemon process exited during
+            # startup"), and the OS sandbox still confines the browser, so the builder's browser
+            # runs without Chrome's own.
             args = [a for a in env.get("AGENT_BROWSER_ARGS", "").split(",") if a]
             env["AGENT_BROWSER_ARGS"] = ",".join([*args, *({"--no-sandbox"} - set(args))])
         if call.role == VERIFIER and call.phase == "run":

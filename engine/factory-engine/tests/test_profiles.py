@@ -138,7 +138,7 @@ def test_only_a_builder_with_the_app_to_run_gets_localhost_and_the_browser_outsi
     wall = [Path("/h/store")]
     b = profile("builder", deny_read=wall)
     assert b["sandbox"]["network"]["allowLocalBinding"] is True
-    assert b["sandbox"]["excludedCommands"] == ["agent-browser *"]
+    assert "excludedCommands" not in b["sandbox"]  # the OS sandbox always applies
     assert {"Bash(agent-browser *)", "Bash(curl *)"} <= set(b["permissions"]["allow"])
     assert "Bash(factory style *)" in b["permissions"]["allow"]  # every segment of the style pipe
     for role in ("hardener", "builder"):

@@ -130,8 +130,8 @@ def test_a_builder_may_write_its_recordings_into_the_evidence_folder(tmp_path: P
 def test_a_builders_browser_starts_inside_the_os_sandbox_and_a_verifiers_keeps_its_own(
     tmp_path: Path,
 ) -> None:
-    # a compound command (`agent-browser open x && sleep 1`) is not an excluded command, so its
-    # daemon runs in the OS sandbox, where Chrome's own sandbox cannot start (w142)
+    # the builder's browser always runs in the OS sandbox, where Chrome's own sandbox cannot
+    # start (w142)
     ctx = RunContext(
         repo=tmp_path, run_id="r1", roles={"builder": Role(), "verifier": Role()}, worktree=tmp_path
     )
