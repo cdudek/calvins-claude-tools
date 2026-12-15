@@ -48,3 +48,9 @@ def test_a_ui_flow_row_read_by_curl_is_refused(tmp_path: Path) -> None:
     cmd = "curl -s http://127.0.0.1:3001/guestbook"
     row = {"req": "req-1", "command": cmd, "observed": "Topics", "result": "PASS"}
     assert not proof.check(notes, [row], [DOCTOR, (cmd, "Topics")], tmp_path).fits["req-1"].ok
+
+
+def test_the_resumed_ask_for_a_data_row_names_the_per_test_reporter() -> None:
+    from factory_engine.stepkit import native
+
+    assert "--reporter=verbose" in native.DATA_PROOF and "PASS" in native.DATA_PROOF
