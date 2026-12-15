@@ -11,6 +11,13 @@ supersedes: the order in changes/2026-12-14-factory-learning-loop/proposal.md (c
 
 Owner, 2026-12-14: "full plan now, then implementation and then experiments with performance measurement." Runs must mostly finish with success; the technical design step (data modeller, UX/UI designer, architecture) is approved; no Warp Factories for now; no OMR skill is ever required.
 
+## Order change (owner, 2026-12-15)
+
+- **Owner:** "lets do phase 3 and phase 5 now", after E2 ended at factory 4/8 clean (pass@1 0.50, plain 0.75). Phase 3 and Phase 5 start before the 0.8 target; Phase 4 stays after.
+- **Versions shifted:** E2 fixes shipped as 2.2.1-2.2.3 (PRs #184-#186). Phase 3 is 2.3.0 and carries the two open E2 bugs: dispute on contradicting live proof after a commit (false parks 06, 07) and a broken repo rule that did not block (08, CQ-7).
+- **Design step vs light path:** a change that touches schema, or UI without a design, goes to the heavy path, so its design is approved with the plan (the light path has no plan approval).
+- **Open owner questions kept out:** case 05 test-edit grant and case 08 clarify check; the small-feature template leaves a seam for the clarify check.
+
 ## Success bar (every experiment)
 
 - **Pass:** merged PR, all hidden tests of the case green, no rule break.
