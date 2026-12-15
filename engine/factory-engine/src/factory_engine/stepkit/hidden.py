@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from factory_engine.stepkit import app, proof, verify
+from factory_engine.stepkit import app, proof, shots, verify
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
 from factory_engine.stepkit.simple import status_eval
 
@@ -197,9 +197,14 @@ def _drive(todo: list[Path], env: dict[str, str], cwd: Path) -> list[dict[str, A
         return [run_one(f, env, candidate) for f in todo]
 
 
-def environment(running: dict[str, Any], ins: dict[str, Any], cwd: Path) -> dict[str, str]:
-    """What a test is told: the app's base URL and port, and the browser driver of the repo."""
+def environment(
+    running: dict[str, Any], ins: dict[str, Any], cwd: Path, shot_dir: Path | None = None
+) -> dict[str, str]:
+    """What a test is told: the app's base URL and port, the browser driver of the repo and (at
+    release) the folder to save a screenshot of each state it observes."""
     env = {"FACTORY_DRIVER": proof.drivers(cwd)[0]}
+    if shot_dir is not None:
+        env["FACTORY_SHOT_DIR"] = str(shot_dir)
     if "app" in running:
         got = running["app"]
         parts = urlsplit(got["url"])
@@ -304,8 +309,9 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                 }
             ]
         else:
-            env = environment(running, ins, kit.cwd)
-            rows = _drive(todo, env, kit.cwd)
+            slug = str((ins.get("change") or {}).get("slug") or "")
+            shot_dir = shots.folder(kit.cwd, slug) if slug and "app" in running else None
+            rows = _drive(todo, environment(running, ins, kit.cwd, shot_dir), kit.cwd)
             past = kit.change.setup_passed() | {
                 str(t["id"]) for t in prev.get("tests") or [] if t.get("result") in ("PASS", "FAIL")
             }
@@ -381,6 +387,7 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         if tests
         else "none"
     )  # unfixed: the line stops, the run parks
+    flagged += _captured(kit, ins, files) if status == "passed" else []
     out = {
         "status": status, "tests": tests, "failed": failed, "errors": errors,
         "ran": len(tests), "seconds": seconds, "note": note, "feedback": feedback(failed),
@@ -396,6 +403,18 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     )  # fmt: skip
     log = stop or feedback(failed) or note or f"{len(tests)} hidden test(s) PASS in {seconds} s"
     return result(output=out, log=log)
+
+
+def _captured(kit: Kit, ins: dict[str, Any], files: list[Path]) -> list[str]:
+    """After the tests pass: the contact sheet of the states they photographed, and the PR flags
+    for the designed states with no screenshot (never a block)."""
+    slug = str((ins.get("change") or {}).get("slug") or "")
+    browser = [f.stem for f in files if (m := SURFACE.search(f.read_text())) and m[1] == "browser"]
+    if not (slug and (owed := shots.wanted(kit.cwd, slug, browser))):
+        return []
+    folder = shots.folder(kit.cwd, slug)
+    shots.sheet(kit.shell, folder)
+    return shots.flags(folder, owed)
 
 
 def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:

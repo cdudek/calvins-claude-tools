@@ -262,23 +262,12 @@ def proof_check(
         design_step.add_states(notes, ux.read_text())
     visits = proof.builder_visits(kit.cwd, slug)
     runs = None if visits is None else [r for v in visits.values() for r in v]
-    seen = proof.check(notes, evidence, runs, kit.cwd, proof.drivers(kit.cwd), visits,
-                       writer=proof.writer_states(kit.cwd, slug),
-                       styles=proof.evidence_dir(kit.cwd, slug))  # fmt: skip
+    seen = proof.check(notes, evidence, runs, kit.cwd, proof.drivers(kit.cwd), visits)
     if seen.boards or seen.shots or any(k != "other" for k in notes.kinds.values()):
         kit.change.add({"t": "proof", "kinds": notes.kinds, "boards": seen.boards,
                         "shots": seen.shots, "gaps": seen.gaps(),
                         "flags": seen.flagged()})  # fmt: skip
     return seen
-
-
-# what a builder does about a `no proof from state X` gap: the row shape the check reads
-STATE_ROW = (
-    " (what satisfies it: one `evidence` row with `state` set to that name, from a recording"
-    " that holds `record start <file>`, the state set and read once as `stateObserved` (a driver"
-    " eval, snapshot, get or is), the trigger, the end-state read as `command`, a side-effect"
-    " read, `record stop`)"
-)
 
 
 def proof_why(seen: proof.Check | None, ids: list[str]) -> dict[str, str]:
@@ -288,7 +277,6 @@ def proof_why(seen: proof.Check | None, ids: list[str]) -> dict[str, str]:
     return {
         r: f"{r} ({seen.kinds.get(r, 'other') if seen else 'other'}): "
         + (gaps.get(r) or "no builder proof of the candidate's code, and no hidden test covers it")
-        + (STATE_ROW if "no proof from state" in (gaps.get(r) or "") else "")
         for r in ids
     }
 

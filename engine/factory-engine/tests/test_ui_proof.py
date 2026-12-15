@@ -82,28 +82,15 @@ def check(kind: str, runs: list[tuple[str, str]], tmp: Path, **extra: Any) -> pr
     return strict(seen, "req-1")
 
 
-def test_ui_flow_needs_a_doctor_line_a_capture_and_a_proof_per_state(tmp_path: Path) -> None:
+def test_ui_flow_needs_a_doctor_line_and_one_end_state_read(tmp_path: Path) -> None:
     # the old rule (any `doctor` command, one screenshot per state) is gone: see test_lauren_proof
-    (tmp_path / "a.webm").write_bytes(b"v")
     doctor = ("factory doctor --port 1", "DOCTOR OK abc123def456\n")
-    runs = [doctor, ("agent-browser record start a.webm", "ok"),
-            ("agent-browser get text .state", "state shown"),
-            ("agent-browser network route http://x/api --abort", "ok"), ("agent-browser click @e1", "ok"),
-            ("agent-browser eval 1", "done"), ("agent-browser reload", "ok"),
-            ("agent-browser get text p", "saved"), ("agent-browser record stop", "ok")]  # fmt: skip
-    se = {"command": "agent-browser get text p", "observed": "saved"}
-    so = {"command": "agent-browser get text .state", "observed": "state shown"}
-    ev = {"req": "req-1", "command": "agent-browser eval 1", "observed": "done", "result": "PASS",
-          "capture": "a.webm", "sideEffect": se, "stateObserved": so}  # fmt: skip
+    runs = [doctor, ("agent-browser click @e1", "ok"), ("agent-browser eval 1", "done")]
+    ev = {"req": "req-1", "command": "agent-browser eval 1", "observed": "done", "result": "PASS"}
     notes = light.parse("## Requirements\n- req-1 [ui-flow; states: empty, error]: x\n")
-    why = strict(
-        proof.check(notes, [{**ev, "state": "empty"}], runs, tmp_path, cfg={}), "req-1"
-    ).why
-    assert why == "no proof from state error"
-    both = [{**ev, "state": "empty"}, {**ev, "state": "error"}]
-    assert strict(proof.check(notes, both, runs, tmp_path, cfg={}), "req-1").ok
+    assert strict(proof.check(notes, [ev], runs, tmp_path), "req-1").ok  # no state rows asked
     old = [("agent-browser doctor", "ok"), *runs[1:]]
-    assert not strict(proof.check(notes, both, old, tmp_path, cfg={}), "req-1").ok
+    assert not strict(proof.check(notes, [ev], old, tmp_path), "req-1").ok
 
 
 def test_bugfix_needs_the_repro_failing_then_a_fix_commit_then_passing(tmp_path: Path) -> None:

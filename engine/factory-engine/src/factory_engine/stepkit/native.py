@@ -39,7 +39,7 @@ from factory_engine.profiles import (
 )
 from factory_engine.record import RunRecord, undetailed_ids, undetailed_reason
 from factory_engine.scrub import scrubbed
-from factory_engine.stepkit import app, hidden, proof, standards
+from factory_engine.stepkit import app, hidden, proof, shots, standards
 from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.adr import write_index
 from factory_engine.stepkit.app import free_port
@@ -473,10 +473,7 @@ def unfit_evidence(env: NativeEnv, wt: Path, said: Result) -> dict[str, str]:
     if not (notes.requirements and rows and visits and said.log_name in visits):
         return {}
     runs = [r for v in visits.values() for r in v]
-    writer = proof.writer_states(env.ctx.repo, slug)
-    styles = proof.evidence_dir(env.ctx.repo, slug)
-    gaps = proof.check(notes, rows, runs, wt, proof.drivers(env.ctx.repo), visits,
-                       writer=writer, styles=styles).gaps()  # fmt: skip
+    gaps = proof.check(notes, rows, runs, wt, proof.drivers(env.ctx.repo), visits).gaps()
     return {
         str(r["req"]): gaps[str(r["req"])]
         for r in rows
@@ -1427,35 +1424,6 @@ def _writer_error(
     return None
 
 
-def writer_state_names(
-    out: dict[str, Any], tests: list[dict[str, Any]], issue: str = ""
-) -> list[dict[str, Any]]:
-    """The writer's states as names only, for the proof check: `{name, kind, covers, from}`, where
-    `covers` is the acceptance ids the state names itself plus those of the tests whose transition
-    starts in it, and `from` the issue's own text the writer's quote matches (else empty)."""
-    names = []
-    for s in out.get("states") or []:
-        d = {"name": s} if isinstance(s, str) else s
-        kind = (
-            "observed"
-            if d.get("observedOnly") is True
-            else ("unavailable" if str(d.get("mainActionUnavailable") or "").strip() else "action")
-        )
-        name = str(d["name"]).strip().lower()
-        covers = sorted(
-            {
-                c
-                for t in tests
-                if str(t.get("transition", {}).get("from", "")).strip().lower() == name
-                for c in t.get("covers") or []
-            }
-            | set(d.get("covers") or [])
-        )
-        names.append({"name": name, "kind": kind, "covers": covers,
-                      "from": issue_quote(issue, str(d.get("from") or ""))})  # fmt: skip
-    return names
-
-
 def base_commit(env: NativeEnv) -> str:
     """The commit the change starts from: the parent of the approved plan commit, so no plan file
     and no builder work. Never a branch lookup and never the caller's HEAD: empty when the
@@ -1599,7 +1567,9 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
         if base:
             inputs["base"] = str(bare)
         if wanted:
-            inputs["designStates"] = wanted
+            inputs["designStates"] = [
+                {**w, "shot": shots.name(w["screen"], w["state"])} for w in wanted
+            ]
         correction: str | None = None
         best: dict[str, Any] | None = None  # the last answer that passed the writer's own check
         gaps: list[str] = []
@@ -1799,14 +1769,11 @@ def holdout_rewrite(call: StepCall, env: NativeEnv) -> Result:
 def _write_store(
     env: NativeEnv, slug: str, issue: str, out: dict[str, Any]
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """The writer's answer into the private store (scenarios, runnable tests, state names)."""
+    """The writer's answer into the private store (scenarios and runnable tests)."""
     out = with_issue_states(out, issue)
     texts = [str(x.get("text") or "").strip() for x in out["scenarios"]]
     tests = [t for t in out["tests"] if t["code"].strip() and t["requirement"].strip()]
     light.write_hidden(holdouts.store_dir(env.ctx.repo, slug), [t for t in texts if t], tests)
-    holdouts.states_file(env.ctx.repo, slug).write_text(
-        json.dumps(writer_state_names(out, tests, issue))
-    )
     return out, tests
 
 
