@@ -180,6 +180,14 @@ def environment(running: dict[str, Any], ins: dict[str, Any], cwd: Path) -> dict
     return env
 
 
+def refutation(fix: dict[str, Any]) -> str:
+    """What the fix builder said against a failure, in its own words: each refuted finding with its
+    reason, and the commands it ran with what they printed. Never the test."""
+    lines = [f"- {r['finding']}: {r['reason']}" for r in fix.get("refuted") or []]
+    lines += [f"- ran `{e['command']}`, saw: {e['observed']}" for e in fix.get("evidence") or []]
+    return "\n".join(lines)[:1500]
+
+
 def one_line(error: dict[str, Any]) -> str:
     """A PR line for a hidden test that could not run: the id and one line of why."""
     return f"hidden test {error['id']} could not run: {' '.join(str(error['why']).split())[:160]}"
@@ -213,13 +221,24 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if just == "repair":  # the writer repaired the tests that ended in SETUP: only they run again
         pending = {str(t["id"]) for t in prev.get("pending") or []}
         todo = [f for f in files if f.stem in pending]
+    elif just == "dispute":  # the writer's answer to the builder's refutation: only rewrites run
+        rewrite: dict[str, Any] = ins["rewrite"] if isinstance(ins.get("rewrite"), dict) else {}
+        todo = [f for f in files if f.stem in {str(i) for i in rewrite.get("rewritten") or []}]
     code = kit.change.code_sha("HEAD", kit.cwd)
     # a fix round that left the code as it was cannot change a result: the same failing tests on
     # the same code are not run again (no app start), the round counts as no progress
     same = (
         bool(code) and prev.get("sha") == code and bool(failed_before) and "app" not in again
-        and just != "repair"
+        and just not in ("repair", "dispute")
     )  # fmt: skip
+    # Dispute (once per test per run): a fix round that left the code as it was, whose builder
+    # refuted the failure with live evidence, is no stall. The test, its output and the builder's
+    # refutation go to the writer, who rewrites the test (it runs again) or confirms it (the round
+    # then counts as no progress, as any round without a newly passing test does).
+    fix: dict[str, Any] = ins["fix"] if isinstance(ins.get("fix"), dict) else {}
+    disputed = {str(i) for i in prev.get("disputed") or []}
+    due = [f for f in prev.get("failed") or [] if str(f["id"]) not in disputed]
+    dispute = just == "failed" and same and bool(fix.get("refuted")) and bool(due)
     # a head that changed only docs and copy since the tests passed keeps those results
     docs = (
         bool(code) and prev.get("status") == "passed" and bool(prev.get("sha"))
@@ -270,7 +289,7 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     note = "; ".join(flagged)
     history = list(prev.get("history") or [])
     stalled = int(prev.get("stalled") or 0)
-    if prev.get("failed") and just != "repair":  # a fix round ran: progress is only a FAIL now PASS
+    if prev.get("failed") and just != "repair" and not dispute:  # a fix round ran: progress is...
         gained = len(failed_before & {r["id"] for r in rows if r["result"] == "PASS"})
         stalled = 0 if gained else stalled + 1
         history.append({"round": len(history) + 1, "failing": len(failed), "progress": gained})
@@ -278,9 +297,16 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         {str(t["id"]) for t in prev.get("pending") or []} if just == "repair" else set()
     )
     broken = [e["id"] for e in errors if e.get("setup") and e["id"] not in repaired]
+    pending_out = (  # for the writer: tests broken by setup, or failures the builder refuted
+        [{"id": f["id"], "observed": f["observed"], "refutation": refutation(fix)} for f in due]
+        if dispute and not broken
+        else [{"id": i} for i in broken]
+    )
     status = (
         "repair"
         if broken
+        else "dispute"
+        if dispute
         else ("unfixed" if stalled >= STALL_LIMIT else "failed")
         if failed
         else "writer-error"
@@ -293,7 +319,9 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         "status": status, "tests": tests, "failed": failed, "errors": errors,
         "ran": len(tests), "seconds": seconds, "note": note, "feedback": feedback(failed),
         "history": history, "stalled": stalled, "sha": code, "flagged": flagged,
-        "pending": [{"id": i} for i in broken], "repaired": sorted(repaired),
+        "pending": pending_out,
+        "disputed": sorted(disputed | ({str(f["id"]) for f in due} if dispute else set())),
+        "repaired": sorted(repaired),
     }  # fmt: skip
     stop = (  # one line: a park reason shows its first line, and it names the requirements
         f"stop the line: no progress in {stalled} consecutive fix rounds; still failing: "
@@ -306,5 +334,7 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
 def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     return status_eval(
-        doc, ("passed", "failed", "unfixed", "writer-error", "none", "repair"), "writer-error"
+        doc,
+        ("passed", "failed", "unfixed", "writer-error", "none", "repair", "dispute"),
+        "writer-error",
     )

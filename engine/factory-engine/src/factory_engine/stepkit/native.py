@@ -632,7 +632,8 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
             )
         return Result(
             output={"status": "done" if retry else "exhausted", "kind": kind, "attempt": n,
-                    "task": task, **ledger},
+                    "task": task, **ledger,
+                    **({"evidence": _commands(said.output)} if retry else {})},
             log=f"{note}{kind}: the fix changed nothing; "
             f"{'no progress this round' if retry else 'stopped'}. {head}{why}",
         )  # fmt: skip
@@ -771,6 +772,14 @@ def explicit_files(text: str) -> list[str]:
         if p and not p.startswith("/") and ".." not in p.split("/")
         if not re.search(r"[*?\[\]\s]", p)
     ]
+
+
+def _commands(out: dict[str, Any] | None) -> list[dict[str, str]]:
+    """The commands a builder ran and what they printed (its evidence rows), for a hidden-test
+    dispute: the writer judges the refutation by them."""
+    rows = [e for e in (out or {}).get("evidence") or [] if isinstance(e, dict)]
+    return [{"command": str(e["command"]), "observed": str(e["observed"])[:300]}
+            for e in rows if e.get("command") and e.get("observed")][:5]  # fmt: skip
 
 
 def _ledger(out: dict[str, Any] | None) -> dict[str, Any]:

@@ -310,3 +310,46 @@ def test_at_base_only_a_setup_that_made_data_goes_back_to_the_writer(
         "print('FACTORY-SETUP: GET /new answered 404')\nraise SystemExit(1)\n",
     )
     assert list(hidden.broken_at_base(files, {"start": "x"}, tmp_path)) == ["test-1"]
+
+
+# ---- dispute: a refuted failure is not a stall ----
+
+REFUTED = {"refuted": [{"finding": "requirement 2", "reason": "the page shows it"}],
+           "evidence": [{"command": "agent-browser eval x", "observed": "shown"}]}  # fmt: skip
+
+
+def test_a_fix_round_that_refutes_with_no_commit_goes_to_the_writer_once_not_a_stall(
+    tmp_path: Path,
+) -> None:
+    files = store(tmp_path, PASSING, FAILING)
+    first = step(tmp_path, files)
+    kit = Kit(change=FakeChange(tests=files, code="c1"), cwd=tmp_path, shell=FakeShell())
+
+    def visit(prev: Any, **more: Any) -> dict[str, Any]:
+        doc = {"inputs": {"milestone": {"id": "M1"}, "change": {"slug": "x"}, "start": "none: no app",
+                          "previous": prev, **more}}  # fmt: skip
+        return hidden.run(doc, kit)["output"]  # type: ignore[no-any-return]
+
+    asked = visit(first, fix=REFUTED)  # the same code, the builder refuted
+    assert asked["status"] == "dispute" and asked["stalled"] == 0 and asked["history"] == []
+    [item] = asked["pending"]
+    assert item["id"] == "test-2" and "the page shows it" in item["refutation"]
+    assert "agent-browser eval x" in item["refutation"] and "print(" not in item["refutation"]
+    assert asked["disputed"] == ["test-2"] and "requirement 2" in asked["feedback"]
+    confirmed = visit(asked, rewrite={"rewritten": [], "confirmed": ["test-2"]})
+    assert confirmed["status"] == "failed" and confirmed["stalled"] == 1  # counts as today
+    again = visit(confirmed, fix=REFUTED)  # a second refutation: no second dispute
+    assert again["status"] == "unfixed" and again["stalled"] == 2
+    files[1].write_text(PASSING)  # a rewrite that now passes is progress
+    fresh = visit(asked, rewrite={"rewritten": ["test-2"], "confirmed": []})
+    assert fresh["status"] == "passed" and fresh["stalled"] == 0
+    assert fresh["history"] == [{"round": 1, "failing": 0, "progress": 1}]
+
+
+def test_a_builders_evidence_rows_become_commands_and_what_they_printed() -> None:
+    from factory_engine.stepkit import native
+
+    out = {"evidence": [{"req": "r", "command": "c1", "observed": "o1", "result": "PASS"},
+                        {"req": "r", "command": "", "observed": "x"}, "junk"]}  # fmt: skip
+    assert native._commands(out) == [{"command": "c1", "observed": "o1"}]
+    assert native._commands(None) == []

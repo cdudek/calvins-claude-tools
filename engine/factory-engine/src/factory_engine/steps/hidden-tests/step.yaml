@@ -11,8 +11,12 @@ inputs:
   start: { required: false }   # the plan's start command and health URL: code launches the app
   health: { required: false }
   # repair: tests ended in FACTORY-SETUP (broken tests): the writer gets one turn (`pending`), then they run again
+  # dispute: a fix round with no new commit whose builder refuted the failure is no stall; the writer
+  # gets the test, its output and the refutation once per test (`disputed`), then rewritten tests run again
+  fix: { required: false }       # the last fix-hidden output: refuted, evidence
+  rewrite: { required: false }   # the dispute step's output: {rewritten, confirmed}
   previous: { required: false }  # the last output of this step: after a fix only the failed tests run again
-outcomes: [passed, failed, unfixed, writer-error, none, repair]  # unfixed: still failing after the fix turn
+outcomes: [passed, failed, unfixed, writer-error, none, repair, dispute]  # unfixed: still failing after the fix turn
 run: { script: run.py }
 eval: eval.py
 output:
@@ -28,5 +32,6 @@ output:
     flagged: { type: array }   # "hidden test <id> could not run: <why>": PR "Flagged for sampling" lines
     feedback: { type: string } # what the builder is told about a failure
     pending: { type: array }   # [{id}]: the tests the writer gets back (repair)
+    disputed: { type: array }  # ids that already had their one dispute
     repaired: { type: array }  # ids that already had their one writer turn
     sha: { type: [string, 'null'] }  # the code the tests ran on: a fix that left it unchanged runs nothing again
