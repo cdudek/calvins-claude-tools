@@ -791,7 +791,8 @@ def _commands(out: dict[str, Any] | None) -> list[dict[str, str]]:
     """The commands a builder ran and what they printed (its evidence rows), for a hidden-test
     dispute: the writer judges the refutation by them."""
     rows = [e for e in (out or {}).get("evidence") or [] if isinstance(e, dict)]
-    return [{"command": str(e["command"]), "observed": str(e["observed"])[:300]}
+    return [{"req": str(e.get("req") or ""), "command": str(e["command"]),
+             "observed": str(e["observed"])[:300], "result": str(e.get("result") or "")}
             for e in rows if e.get("command") and e.get("observed")][:5]  # fmt: skip
 
 
@@ -800,7 +801,11 @@ def _ledger(out: dict[str, Any] | None) -> dict[str, Any]:
     departures from the spec (`decisions`). The next review judges these, not the diff."""
     out = out or {}
     refuted = [
-        {"finding": str(r["finding"]), "reason": str(r["reason"])}
+        {
+            "finding": str(r["finding"]),
+            "reason": str(r["reason"]),
+            **({"req": str(r["req"])} if r.get("req") else {}),
+        }
         for r in out.get("refuted") or []
         if isinstance(r, dict) and r.get("finding") and r.get("reason")
     ]
@@ -813,16 +818,12 @@ def _round_said(first: dict[str, Any] | None, last: dict[str, Any] | None) -> di
     proof): the last answer, plus the refutations, decisions and evidence rows of the earlier one,
     so a later visit that says nothing never erases a refutation with evidence."""
     last = dict(last or {})
-    for key, ident in (("refuted", "finding"), ("evidence", "command"), ("decisions", None)):
-        rows = [*((first or {}).get(key) or []), *(last.get(key) or [])]
-        seen: set[str] = set()
-        kept = []
-        for r in rows:
-            k = str(r.get(ident) if ident and isinstance(r, dict) else r)
-            if k not in seen:
-                seen.add(k)
-                kept.append(r)
-        last[key] = kept
+    keys = (("refuted", ("finding",)), ("evidence", ("req", "command")), ("decisions", ()))
+    for key, ident in keys:
+        by: dict[str, Any] = {}  # the later visit's row replaces an earlier one of the same key
+        for r in [*((first or {}).get(key) or []), *(last.get(key) or [])]:
+            by[str([r.get(i) for i in ident] if ident and isinstance(r, dict) else r)] = r
+        last[key] = list(by.values())
     return last
 
 

@@ -314,8 +314,9 @@ def test_at_base_only_a_setup_that_made_data_goes_back_to_the_writer(
 
 # ---- dispute: a refuted failure is not a stall ----
 
-REFUTED = {"refuted": [{"finding": "requirement 2", "reason": "the page shows it"}],
-           "evidence": [{"command": "agent-browser eval x", "observed": "shown"}]}  # fmt: skip
+REFUTED = {"refuted": [{"finding": "requirement 2", "reason": "the page shows it", "req": "req-1"}],
+           "evidence": [{"req": "req-1", "command": "agent-browser eval x", "observed": "shown",
+                         "result": "PASS"}]}  # fmt: skip
 
 
 def test_a_fix_round_that_refutes_with_no_commit_goes_to_the_writer_once_not_a_stall(
@@ -373,7 +374,9 @@ def test_a_builders_evidence_rows_become_commands_and_what_they_printed() -> Non
 
     out = {"evidence": [{"req": "r", "command": "c1", "observed": "o1", "result": "PASS"},
                         {"req": "r", "command": "", "observed": "x"}, "junk"]}  # fmt: skip
-    assert native._commands(out) == [{"command": "c1", "observed": "o1"}]
+    assert native._commands(out) == [
+        {"req": "r", "command": "c1", "observed": "o1", "result": "PASS"}
+    ]
     assert native._commands(None) == []
 
 
@@ -415,3 +418,56 @@ def test_a_setup_failure_of_a_test_that_got_past_setup_before_is_a_product_failu
     assert "requirement 2" in out["feedback"]
     assert [e["id"] for e in out["errors"]] == ["test-3"]  # the other is a broken test: repair
     assert out["pending"] == [{"id": "test-3"}] and out["status"] == "repair"
+
+
+def _visit(tmp_path: Path, files: list[Path], prev: Any, code: str, **more: Any) -> dict[str, Any]:
+    kit = Kit(change=FakeChange(tests=files, code=code), cwd=tmp_path, shell=FakeShell())
+    doc = {"inputs": {"milestone": {"id": "M1"}, "change": {"slug": "x"}, "start": "none: no app",
+                      "previous": prev, **more}}  # fmt: skip
+    return hidden.run(doc, kit)["output"]  # type: ignore[no-any-return]
+
+
+def test_the_synthetic_app_failure_is_never_disputed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factory_engine.stepkit import app
+
+    monkeypatch.setattr(app, "begin", lambda ins, cwd: {"appError": "no answer"})
+    monkeypatch.setattr(app, "end", lambda ins, cwd: None)
+    files = store(tmp_path, PASSING)
+    app_fail = {"id": "app", "requirement": "the app starts on the candidate and answers its health "
+                "URL", "observed": "no answer"}  # fmt: skip
+    prev = {"status": "failed", "failed": [app_fail], "tests": [], "sha": "c1", "disputed": []}
+    fix = {"refuted": [{"finding": app_fail["requirement"], "reason": "it starts", "req": "req-1"}],
+           "evidence": [{"req": "req-1", "command": "curl /", "observed": "ok", "result": "PASS"}]}  # fmt: skip
+    out = _visit(tmp_path, files, prev, "c2", fix=fix)
+    assert out["status"] != "dispute" and out["disputed"] == []
+
+
+def test_evidence_of_another_requirement_does_not_dispute_a_failure(tmp_path: Path) -> None:
+    files = store(tmp_path, PASSING, FAILING)
+    first = step(tmp_path, files)
+    other = {"refuted": REFUTED["refuted"],
+             "evidence": [{"req": "req-9", "command": "curl /health", "observed": "ok",
+                           "result": "PASS"}]}  # fmt: skip
+    assert _visit(tmp_path, files, first, "c2", fix=other)["status"] == "failed"
+    undriven = {"refuted": REFUTED["refuted"],
+                "evidence": [{**REFUTED["evidence"][0], "result": "INCONCLUSIVE"}]}  # fmt: skip
+    assert _visit(tmp_path, files, first, "c2", fix=undriven)["status"] == "failed"
+    unbound = {"refuted": [{"finding": "requirement 2", "reason": "x"}],
+               "evidence": REFUTED["evidence"]}  # fmt: skip
+    assert _visit(tmp_path, files, first, "c2", fix=unbound)["status"] == "failed"
+    assert _visit(tmp_path, files, first, "c2", fix=REFUTED)["status"] == "dispute"
+
+
+def test_a_test_fixed_in_a_dispute_round_is_progress(tmp_path: Path) -> None:
+    files = store(tmp_path, FAILING, FAILING)  # test-1 and test-2 fail
+    first = step(tmp_path, files)
+    stalled = _visit(tmp_path, files, first, "c2")  # one round without progress
+    assert stalled["stalled"] == 1
+    files[0].write_text(PASSING)  # the commit fixes test-1; the builder disputes test-2
+    asked = _visit(tmp_path, files, stalled, "c3", fix=REFUTED)
+    assert asked["status"] == "dispute" and asked["stalled"] == 0
+    assert asked["history"][-1]["progress"] == 1
+    done = _visit(tmp_path, files, asked, "c3", rewrite={"rewritten": [], "confirmed": ["test-2"]})
+    assert done["status"] == "failed" and done["stalled"] == 1  # not unfixed
