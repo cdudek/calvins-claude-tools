@@ -1598,7 +1598,8 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
                       log=f"{why}\nrefusal: {err or 'no output'}")  # fmt: skip
     n = sum(1 for x in out["scenarios"] if str(x.get("text") or "").strip())
     note = "".join(f"\n{f}" for f in flagged)
-    return Result(output={"written": len(tests), **({"flagged": flagged} if flagged else {})}, outcome="written",
+    wrote: dict[str, Any] = {"written": len(tests), **({"flagged": flagged} if flagged else {})}
+    return Result(output=wrote, outcome="written",
                   log=f"{n} scenario(s), {len(tests)} runnable test(s) written{note}")  # fmt: skip
 
 
