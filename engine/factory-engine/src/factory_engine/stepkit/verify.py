@@ -16,6 +16,7 @@ from typing import Any
 from factory_engine import ci_paths
 from factory_engine import light as light_path
 from factory_engine.stepkit import app, baseline, checks, proof, receipts, report
+from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.findings import format_finding, is_blocking
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of
 
@@ -256,6 +257,9 @@ def proof_check(
     if not slug or not file.is_file():
         return None
     notes = light_path.parse(file.read_text())
+    ux = kit.cwd / "changes" / slug / "ux.md"  # the approved design's states are owed too
+    if ux.is_file():
+        design_step.add_states(notes, ux.read_text())
     visits = proof.builder_visits(kit.cwd, slug)
     runs = None if visits is None else [r for v in visits.values() for r in v]
     seen = proof.check(notes, evidence, runs, kit.cwd, proof.drivers(kit.cwd), visits,

@@ -100,6 +100,8 @@ def engine_plan(
     for key, name in (("tier", "plannedTier"), ("light", "light"), ("issue", "issueText")):
         if key in block:
             plan[name] = block[key]
+    if block.get("kind") in ("bug", "feature"):  # the bug template's test-first gate reads it
+        plan["kind"] = block["kind"]
     if block.get("workType") in worktype.TYPES:  # the template's veto: a migration is never armed
         plan["workType"] = block["workType"]
         plan["noAutoMerge"] = worktype.TEMPLATES[block["workType"]][1]

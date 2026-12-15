@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -31,7 +32,11 @@ from factory_engine import holdouts, light, risk
 from factory_engine.config import TIERS, load_risk, names_requirement
 from factory_engine.context import RunContext, call_name
 from factory_engine.ports import AgentPort, Result, StepCall
-from factory_engine.profiles import ARCHITECTURE_EDITS, is_architecture_path
+from factory_engine.profiles import (
+    ARCHITECTURE_EDITS,
+    ARCHITECTURE_NAMES,
+    is_architecture_path,
+)
 from factory_engine.record import RunRecord, undetailed_ids, undetailed_reason
 from factory_engine.scrub import scrubbed
 from factory_engine.stepkit import app, hidden, proof, standards
@@ -317,6 +322,11 @@ def _session_visit(
         return "unavailable", said.unavailable
     if env.plan.get("light") and (problem := adopt_change(env, tasks, m, wt)):
         return "failed", problem
+    said, gap = bug_gate(call, env, m, wt, "build-tasks/prompt.md", brief, said)
+    if said.unavailable:
+        return "unavailable", said.unavailable
+    if gap:
+        return "failed", gap
     sha = task_head(env, wt)
     fin = tasks.finish_session([t["id"] for t in todo])
     word = "accepted" if fin.ok else "owner" if fin.kind == "owner" else "failed"
@@ -326,6 +336,29 @@ def _session_visit(
     if not fin.dirty:  # uncommitted work is not what HEAD (and the release) holds
         text += record_evidence(tasks, said.output, m["id"], SESSION, sha, said.log_name)
     return word, text
+
+
+TEST_FILE = re.compile(
+    r"(^|/)(tests?|__tests__|specs?)/|(^|/)test_[^/]*$|[._-](test|spec)\.[A-Za-z]+$"
+)
+
+
+def bug_gate(
+    call: StepCall, env: NativeEnv, m: dict[str, Any], wt: Path, prompt: str,
+    brief: dict[str, Any], said: Result,
+) -> tuple[Result, str]:  # fmt: skip
+    """A bug's fix goes back once when its regression test passes on the base; the gap that is
+    left after that is returned for the caller to fail the visit with."""
+    gap = bug_gap(env, wt, m)
+    if not gap or not said.session:
+        return said, gap
+    again = _builder_visit(
+        call, env, m, wt, prompt, {k: v for k, v in brief.items() if k != "refused"},
+        said.session, gap,
+    )  # fmt: skip
+    if again.unavailable or again.output is None:
+        return (again if again.unavailable else said), gap
+    return again, bug_gap(env, wt, m)
 
 
 def evidence_dir(env: NativeEnv) -> str:
@@ -345,10 +378,7 @@ def change_notes(plan: dict[str, Any], root: Path) -> light.ChangeNotes:
     notes.flag_cmd = str(proof.proof_config(root).get("flag") or "")  # a listed flag needs it
     ux = root / "changes" / slug / "ux.md"  # the approved design's states join the proof's
     if ux.is_file():
-        for req, names in design_step.states_by_req(ux.read_text()).items():
-            if notes.kind(req) == "ui-flow":
-                have = notes.states.setdefault(req, [])
-                have += [n for n in names if n not in have]
+        design_step.add_states(notes, ux.read_text())
     return notes
 
 
@@ -533,6 +563,11 @@ def _task_visit(
     said = checked_visit(call, env, m, wt, "build-tasks/prompt.md", brief, said)
     if said.unavailable:  # no finish: the task stays open for the resumed run
         return "unavailable", said.unavailable
+    said, gap = bug_gate(call, env, m, wt, "build-tasks/prompt.md", brief, said)
+    if said.unavailable:
+        return "unavailable", said.unavailable
+    if gap:
+        return "failed", gap
     sha = task_head(env, wt)
     fin = tasks.finish(task["id"])
     word = "accepted" if fin.ok else "owner" if fin.kind == "owner" else "failed"
@@ -1016,6 +1051,8 @@ def light_milestones(
     keeps them too: the run parks on it as before."""
     if not milestones or undetailed_ids(milestones):
         return milestones
+    if env.plan.get("workType") == "migration":  # expand, backfill and contract keep their gates
+        return milestones
     if risk.plan_tier(milestones, protected or [], load_risk(env.ctx.repo), env.ctx.repo) == "high":
         return milestones
     return [risk.collapse(milestones)]
@@ -1043,6 +1080,84 @@ def ensure_worktree(env: NativeEnv, slug: str, name: str, ref: str) -> Path:
 
 
 ZERO = "0" * 40
+IDENT = ["-c", "user.name=factory", "-c", "user.email=factory@localhost"]
+
+
+def carry_design(env: NativeEnv, wt: Path, slug: str, approved: str) -> None:
+    """The design documents the plan commit added (data-model.md, ux.md, the ADRs and a changed
+    ARCHITECTURE.md) must be in every milestone's checkout, whatever it was cut from: a milestone
+    cut from the base would otherwise lack them, and so would the release PR. Only those files are
+    carried, once, in one commit; the stub plan and the rest of the folder stay behind."""
+    git = env.shell.run
+    code, parent = git(["git", "rev-parse", f"{approved}^"], wt) if approved else (1, "")
+    if code != 0:
+        return
+    parent = parent.strip()
+    code, out = git(["git", "diff", "--name-only", "--diff-filter=AM", parent, approved], wt)
+    if code != 0:
+        return
+    own = {f"changes/{slug}/{n}" for n in design_step.FILES.values()}
+    carry = []
+    for f in out.splitlines():
+        if f in own or design_step.ADR_PATH.fullmatch(f):
+            fresh = git(["git", "cat-file", "-e", f"HEAD:{f}"], wt)[0] != 0
+        elif f.lower() in ARCHITECTURE_NAMES:  # changed by the plan: carried unless moved since
+            fresh = (
+                git(["git", "rev-parse", f"HEAD:{f}"], wt)[1]
+                == git(["git", "rev-parse", f"{parent}:{f}"], wt)[1]
+            )
+        else:
+            continue
+        if fresh:
+            carry.append(f)
+    if not carry:
+        return
+    git(["git", "checkout", approved, "--", *carry], wt)
+    git(["git", *IDENT, "commit", "-q", "-m", f"factory: carry the design of {slug}", "--", *carry],
+        wt)  # fmt: skip
+
+
+def bug_gap(env: NativeEnv, wt: Path, m: dict[str, Any]) -> str:
+    """The bug template's test-first rule, by code: the regression test the fix added must FAIL on
+    the base. The new test files are copied onto a detached checkout of the merge base and the
+    change's check runs there; a pass means the test reproduces nothing. "" when it is not a bug,
+    the test fails on the base, or the base cannot be run (no setup, no check: nothing to prove)."""
+    if not (env.plan.get("workType") == "bug" or env.plan.get("kind") == "bug"):
+        return ""
+    git = env.shell.run
+    base = str((env.plan.get("shipping") or {}).get("base") or "main")
+    code, fork = git(["git", "merge-base", "HEAD", base], wt)
+    if code != 0:
+        return ""
+    fork = fork.strip()
+    code, out = git(["git", "diff", "--name-only", "--diff-filter=AM", fork, "HEAD"], wt)
+    tests = [f for f in out.splitlines() if TEST_FILE.search(f)]
+    if code == 0 and not tests:
+        return "a bug needs a regression test: add one that fails before the fix and passes after"
+    check = change_notes(env.plan, wt).check or next(
+        (str(t["check"]) for t in m.get("tasks") or [] if t.get("check")), ""
+    )
+    if code != 0 or not check or check.startswith("none"):
+        return ""
+    tmp = Path(tempfile.mkdtemp(prefix="factory-bugbase-"))
+    box = tmp / "base"
+    try:
+        if git(["git", "worktree", "add", "--detach", str(box), fork], wt)[0] != 0:
+            return ""
+        for f in tests:
+            (box / f).parent.mkdir(parents=True, exist_ok=True)
+            (box / f).write_text((wt / f).read_text())
+        setup = str(env.plan.get("setup") or "")
+        if setup and not setup.startswith("none") and git(["bash", "-lc", setup], box)[0] != 0:
+            return ""
+        passed = git(["bash", "-lc", check], box)[0] == 0
+    finally:
+        git(["git", "worktree", "remove", "--force", str(box)], wt)
+        shutil.rmtree(tmp, ignore_errors=True)
+    if passed:
+        return ("the new test passes on the base commit, so it does not reproduce the bug: write "
+                f"one that fails there ({', '.join(tests)})")  # fmt: skip
+    return ""
 
 
 def cut_ref(env: NativeEnv, slug: str, ship: dict[str, Any], approved: str) -> str:
@@ -1325,9 +1440,9 @@ def base_commit(env: NativeEnv) -> str:
     return out.strip() if code == 0 else ""
 
 
-def design_states(env: NativeEnv, change: dict[str, Any]) -> list[str]:
-    """The UX state names of the change's `ux.md` at its approved commit (a light change whose
-    design was decided before the build); [] when it has none."""
+def design_states(env: NativeEnv, change: dict[str, Any]) -> list[dict[str, str]]:
+    """The UX states of the change's `ux.md` at its approved commit, one per screen and state (a
+    light change whose design was decided before the build); [] when it has none."""
     slug, sha = str(change.get("slug") or ""), str(change.get("approved") or "")
     if not (slug and sha):
         return []
@@ -1336,19 +1451,23 @@ def design_states(env: NativeEnv, change: dict[str, Any]) -> list[str]:
         capture_output=True, text=True,
     )  # fmt: skip
     rows = design_step.ux_states(done.stdout) if done.returncode == 0 else []
-    return list(dict.fromkeys(str(r["state"]) for r in rows))
+    pairs = dict.fromkeys((str(r["screen"]), str(r["state"])) for r in rows)
+    return [{"screen": sc, "state": st} for sc, st in pairs]
 
 
-def design_state_err(out: dict[str, Any] | None, wanted: list[str]) -> str | None:
-    """Every design state is named by a test's requirement or a scenario of the writer."""
+def design_state_err(out: dict[str, Any] | None, wanted: list[dict[str, str]]) -> str | None:
+    """Every design state of every screen is named by an executable test's requirement (a
+    scenario is prose and never counts): the test's text holds the state and, when the table
+    names one, the screen."""
     if not wanted or out is None:
         return None
-    said = " ".join(
-        [*(str(t.get("requirement") or "") for t in out.get("tests") or []),
-         *(str(x.get("text") or "") for x in out.get("scenarios") or [])]
-    ).lower()  # fmt: skip
-    gone = [w for w in wanted if w.lower() not in said]
-    return f"no test or scenario shows the design state(s): {', '.join(gone)}" if gone else None
+    said = [str(t.get("requirement") or "").lower() for t in out.get("tests") or []]
+    gone = [
+        f"{w['screen']} / {w['state']}" if w["screen"] else w["state"]
+        for w in wanted
+        if not any(w["state"].lower() in t and w["screen"].lower() in t for t in said)
+    ]
+    return f"no executable test shows the design state(s): {', '.join(gone)}" if gone else None
 
 
 def holdout_write(call: StepCall, env: NativeEnv) -> Result:
@@ -1652,6 +1771,7 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
             ]:
                 m = pending.pop(mid)
                 wt = ensure_worktree(env, slug, mid, cut_ref(env, slug, ship, approved))
+                carry_design(env, wt, slug, approved)
                 mplan = {**plan, "milestone": m, "baseMoved": base_moved(env, ship, approved)}
                 running[ex.submit(env.subflow, "milestone", mplan, mid, wt)] = mid
             blocked = [

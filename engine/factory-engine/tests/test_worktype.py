@@ -52,7 +52,7 @@ def test_an_edit_to_an_existing_page_is_no_new_ui() -> None:
     [
         ("# Fix the order of entries\n\nThe oldest show first.\n", "bug", "light"),
         ("# Short links\n\nShow an error message when the name is empty.\n", "feature", "light"),
-        ("# Reply support project\n\nPhase one.\n", "project", "heavy"),
+        ("# Project: reply support\n\nPhase one.\n", "project", "heavy"),
         ("# Rename the owner field\n\nBackfill old rows, then contract.\n", "migration", "heavy"),
     ],
 )
@@ -312,10 +312,11 @@ def test_the_hidden_test_writer_must_cover_every_design_state() -> None:
     from factory_engine.stepkit import native
 
     out = {"tests": [{"requirement": "the page is empty"}], "scenarios": [{"text": "x"}]}
-    assert native.design_state_err(out, ["empty", "loaded"]) == (
-        "no test or scenario shows the design state(s): loaded"
+    both = [{"screen": "", "state": "empty"}, {"screen": "", "state": "loaded"}]
+    assert native.design_state_err(out, both) == (
+        "no executable test shows the design state(s): loaded"
     )
-    assert native.design_state_err(out, ["empty"]) is None
+    assert native.design_state_err(out, both[:1]) is None
     assert native.design_state_err(out, []) is None
 
 
