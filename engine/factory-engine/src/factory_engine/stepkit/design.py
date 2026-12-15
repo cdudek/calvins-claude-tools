@@ -23,13 +23,16 @@ ADR_PATH = re.compile(r"docs/adr/\d{4}-[a-z0-9-]+\.md")  # the only place a desi
 _MERMAID = re.compile(r"```mermaid\s*\n\s*erDiagram\b", re.I)
 _MIGRATION_WORDS = ("expand", "backfill", "contract", "rollback")
 TRANSIENT = re.compile(
-    r"\b(?:load(?:ing)?|submitting|saving|sending|in[- ]progress|pending|busy|spinner)\b", re.I
-)
+    r"(?:loading|submitting|saving|sending|busy|spinner)(?: (?:state|indicator|spinner))?"
+)  # the whole label, nothing else: "load error" is an error state, "pending" a business one
+_QUALIFIER = re.compile(r"`[^`]*`|\([^)]*\)")
 
 
 def transient(name: str) -> bool:
-    """A state that is over before a test can hold it (loading, submitting): never testable."""
-    return bool(TRANSIENT.search(name))
+    """A state that is over before a test can hold it (loading, submitting): never testable. Only
+    a label that is nothing but such a word counts; an error, empty or business state never."""
+    label = " ".join(re.findall(r"[a-z]+", _QUALIFIER.sub(" ", name).lower()))
+    return bool(TRANSIENT.fullmatch(label))
 
 
 def section(text: str, name: str) -> str:

@@ -61,15 +61,22 @@ def test_every_writer_attempt_has_its_own_log(
     assert [x.inputs.get("attempt") for x in agent.calls] == [None, 2]
 
 
-@pytest.mark.parametrize("name", ["loading", "Submitting", "saving", "in progress"])
+@pytest.mark.parametrize(
+    "name", ["loading", "Submitting", "saving", "loading spinner", "sending state"]
+)
 def test_a_transient_state_is_never_required_coverage(name: str) -> None:
     assert design.transient(name)
     out = {**writer_answer(REAL_REQS), "mainAction": "submit", "states": [name]}
     assert native._writer_error(out, {"ac-1"}, None) is None  # no main-action test needed
 
 
+@pytest.mark.parametrize("name", ["load error", "error (load)", "sending failed", "empty",
+                                  "pending", "in progress", "saving failed"])  # fmt: skip
+def test_an_error_empty_or_business_state_is_never_transient(name: str) -> None:
+    assert not design.transient(name)
+
+
 def test_an_error_or_empty_state_still_needs_its_main_action_test() -> None:
-    assert not design.transient("empty") and not design.transient("error")
     out = {**writer_answer(REAL_REQS), "mainAction": "submit", "states": ["error"]}
     assert "no test takes the main action" in (native._writer_error(out, {"ac-1"}, None) or "")
 
