@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from factory_engine.config import BUILDER_ROLES, DEFAULT_ROLES, Role
+from factory_engine.config import DEFAULT_ROLES, Role
 from factory_engine.ports import StepCall
 
 ROLE_VAR, TOKEN_VAR = "FACTORY_ROLE", "FACTORY_TOKEN"
@@ -73,7 +73,13 @@ class RunContext:
     def child_env(self, scrubbed: Mapping[str, str], call: StepCall) -> dict[str, str]:
         """The identity variables are removed from every child and set again for the verifier
         only: a parent environment that happens to carry them never reaches a builder."""
-        env = {k: v for k, v in scrubbed.items() if k not in (ROLE_VAR, TOKEN_VAR)}
+        # an inherited AGENT_BROWSER_* (executable, extensions, config, --no-sandbox args) never
+        # reaches the unsandboxed driver; the engine sets its two below
+        env = {
+            k: v
+            for k, v in scrubbed.items()
+            if k not in (ROLE_VAR, TOKEN_VAR) and not k.startswith("AGENT_BROWSER_")
+        }
         for who in ("AUTHOR", "COMMITTER"):  # metrics tells a human commit by this identity
             env[f"GIT_{who}_NAME"], env[f"GIT_{who}_EMAIL"] = FACTORY_NAME, FACTORY_EMAIL
         env["PYTHONDONTWRITEBYTECODE"] = "1"  # a __pycache__ left in a checkout makes it dirty
@@ -82,13 +88,6 @@ class RunContext:
         env["AGENT_BROWSER_SESSION"] = re.sub(r"[^A-Za-z0-9_-]", "-", session)
         self.sockets.mkdir(mode=0o700, exist_ok=True)
         env["AGENT_BROWSER_SOCKET_DIR"] = str(self.sockets)
-        if call.role in BUILDER_ROLES:
-            # The builder's Bash always runs inside the OS sandbox (no command is exempt). Chrome's
-            # own sandbox cannot start inside another one ("Daemon process exited during
-            # startup"), and the OS sandbox still confines the browser, so the builder's browser
-            # runs without Chrome's own.
-            args = [a for a in env.get("AGENT_BROWSER_ARGS", "").split(",") if a]
-            env["AGENT_BROWSER_ARGS"] = ",".join([*args, *({"--no-sandbox"} - set(args))])
         if call.role == VERIFIER and call.phase == "run":
             env[ROLE_VAR], env[TOKEN_VAR] = VERIFIER, self.token
         return env

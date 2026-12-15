@@ -280,3 +280,47 @@ def test_the_guard_module_is_standard_library_only() -> None:
 def test_the_guard_stays_silent_on_a_bypass_flag() -> None:
     # the profile's deny list blocks it (test_profiles); the guard does not decide it
     assert guard(bash("codex exec --dangerously-bypass-approvals-and-sandbox"), {}, {}) is None
+
+
+def test_agent_browser_with_a_file_url_is_denied_in_any_spelling(tmp_path: Path) -> None:
+    for cmd in (
+        "agent-browser open file:///etc/hosts",
+        "agent-browser --session s1 open FILE:///etc/hosts",
+        "agent-browser open file%3A///etc/hosts",
+        "cd app && npx agent-browser goto 'File:///x'",
+    ):
+        r = go({"tool_name": "Bash", "tool_input": {"command": cmd}}, tmp_path=tmp_path)
+        assert r and "file: URL" in r["hookSpecificOutput"]["permissionDecisionReason"], cmd
+        assert "NEXT:" in r["hookSpecificOutput"]["permissionDecisionReason"]
+    for ok in (
+        "agent-browser open http://127.0.0.1:3000/",
+        "agent-browser open 'data:text/html,<p>hi</p>'",
+        "cat file:notes.txt",
+        'agent-browser fill @e1 "Profile: updated"',
+    ):
+        assert go({"tool_name": "Bash", "tool_input": {"command": ok}}, tmp_path=tmp_path) is None
+
+
+def test_agent_browser_upload_is_denied_for_every_role(tmp_path: Path) -> None:
+    cmd = "agent-browser upload @e3 /Users/me/.ssh/id_rsa"
+    for env in ({}, {"FACTORY_ROLE": "verifier", "FACTORY_TOKEN": "t"}):
+        r = go({"tool_name": "Bash", "tool_input": {"command": cmd}}, tmp_path=tmp_path, env=env)
+        assert r and "NEXT:" in r["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+def test_agent_browser_options_and_env_that_launch_code_are_denied(tmp_path: Path) -> None:
+    for cmd in (
+        "agent-browser --executable-path ./evil open http://127.0.0.1:3000/",
+        "agent-browser --extension ./ext open http://127.0.0.1:3000/",
+        "agent-browser --config ./c.json open http://127.0.0.1:3000/",
+        "agent-browser --profile ./p open http://127.0.0.1:3000/",
+        "agent-browser --args=--no-sandbox open http://127.0.0.1:3000/",
+        "agent-browser --init-script ./x.js open http://127.0.0.1:3000/",
+        "AGENT_BROWSER_EXECUTABLE_PATH=./evil agent-browser open http://127.0.0.1:3000/",
+        "env AGENT_BROWSER_ARGS=--no-sandbox agent-browser open http://127.0.0.1:3000/",
+        "export AGENT_BROWSER_EXTENSIONS=./e; agent-browser open http://127.0.0.1:3000/",
+    ):
+        r = go({"tool_name": "Bash", "tool_input": {"command": cmd}}, tmp_path=tmp_path)
+        assert r and "NEXT:" in r["hookSpecificOutput"]["permissionDecisionReason"], cmd
+    ok = "agent-browser --session s1 screenshot out.png"
+    assert go({"tool_name": "Bash", "tool_input": {"command": ok}}, tmp_path=tmp_path) is None

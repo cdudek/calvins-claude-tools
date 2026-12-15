@@ -127,17 +127,39 @@ def test_a_builder_may_write_its_recordings_into_the_evidence_folder(tmp_path: P
     assert str(ev.resolve()) in prof["sandbox"]["filesystem"]["allowWrite"]
 
 
-def test_a_builders_browser_starts_inside_the_os_sandbox_and_a_verifiers_keeps_its_own(
+def test_no_role_gets_browser_args_added_the_builders_browser_keeps_chromes_own_sandbox(
     tmp_path: Path,
 ) -> None:
-    # the builder's browser always runs in the OS sandbox, where Chrome's own sandbox cannot
-    # start (w142)
+    # the driver is exempt from the OS sandbox, so Chrome's own sandbox starts and stays on
     ctx = RunContext(
         repo=tmp_path, run_id="r1", roles={"builder": Role(), "verifier": Role()}, worktree=tmp_path
     )
     build = StepCall("build", "run", "x.md", 1, 1, {}, role="builder")
-    assert ctx.child_env({}, build)["AGENT_BROWSER_ARGS"] == "--no-sandbox"
-    kept = ctx.child_env({"AGENT_BROWSER_ARGS": "--lang=de,--no-sandbox"}, build)
-    assert kept["AGENT_BROWSER_ARGS"] == "--lang=de,--no-sandbox"  # added once, theirs kept
+    assert "AGENT_BROWSER_ARGS" not in ctx.child_env({}, build)
     check = StepCall("verify", "run", "x.md", 1, 1, {}, role="verifier")
     assert "AGENT_BROWSER_ARGS" not in ctx.child_env({}, check)  # not sandboxed: no need
+
+
+def test_inherited_agent_browser_variables_never_reach_a_step(tmp_path: Path) -> None:
+    ctx = RunContext(repo=tmp_path, run_id="r1", roles={"builder": Role()}, worktree=tmp_path)
+    call = StepCall("build", "run", "x.md", 1, 1, {}, role="builder")
+    env = ctx.child_env(
+        {
+            "AGENT_BROWSER_EXECUTABLE_PATH": "/x/evil",
+            "AGENT_BROWSER_EXTENSIONS": "/x/ext",
+            "AGENT_BROWSER_CONFIG": "/x/c.json",
+            "AGENT_BROWSER_PROFILE": "/x/p",
+        },
+        call,
+    )
+    # only the two the engine sets itself survive
+    assert {k for k in env if k.startswith("AGENT_BROWSER_")} == {
+        "AGENT_BROWSER_SESSION", "AGENT_BROWSER_SOCKET_DIR",
+    }  # fmt: skip
+
+
+def test_a_parent_browser_args_no_sandbox_gives_a_builder_no_flag(tmp_path: Path) -> None:
+    ctx = RunContext(repo=tmp_path, run_id="r1", roles={"builder": Role()}, worktree=tmp_path)
+    call = StepCall("build", "run", "x.md", 1, 1, {}, role="builder")
+    env = ctx.child_env({"AGENT_BROWSER_ARGS": "--no-sandbox"}, call)
+    assert "AGENT_BROWSER_ARGS" not in env and "--no-sandbox" not in " ".join(env.values())
