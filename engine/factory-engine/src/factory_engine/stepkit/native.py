@@ -479,7 +479,8 @@ def checked_visit(
         return again if again.unavailable else said
     redone = {proof.row_key(r) for r in _rows(again) if isinstance(r, dict)}
     kept = [r for r in _rows(said) if not (isinstance(r, dict) and proof.row_key(r) in redone)]
-    return replace(again, output={**again.output, "evidence": [*kept, *_rows(again)]})
+    merged = _round_said(said.output, again.output)
+    return replace(again, output={**merged, "evidence": [*kept, *_rows(again)]})
 
 
 OUTSIDE = re.compile(r"INTEGRITY FAIL outside [^:\n]+: (.+)")
@@ -597,6 +598,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         return stopped(said)
     sha = task_head(env, wt)
     fin = tasks.finish(task)
+    earlier = said.output
     if fin.kind == "refused" and not fin.spent:  # a fix is never re-dispatched: one more pass
         first = outside_files(fin.text)
         if not fin.dirty:  # kept, as in a session
@@ -614,7 +616,8 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
                 output={"status": "exhausted", "kind": kind, "attempt": n, "task": task},
                 log=f"{note}{kind}: refused twice for the same files: {', '.join(sorted(same))}",
             )
-    ledger = _ledger(said.output)
+    round_out = _round_said(earlier, said.output)  # both visits of the round, for the ledger
+    ledger = _ledger(round_out)
     seen = record_evidence(tasks, said.output, ms, task, sha, said.log_name) if fin.ok else ""
     if fin.kind == "nochange" and kind != "conflict":
         # a fix that changed nothing cannot fix anything: verifying the same commit again would
@@ -633,7 +636,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         return Result(
             output={"status": "done" if retry else "exhausted", "kind": kind, "attempt": n,
                     "task": task, **ledger,
-                    **({"evidence": _commands(said.output)} if retry else {})},
+                    **({"evidence": _commands(round_out)} if retry else {})},
             log=f"{note}{kind}: the fix changed nothing; "
             f"{'no progress this round' if retry else 'stopped'}. {head}{why}",
         )  # fmt: skip
@@ -646,6 +649,8 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
             # a proof round that landed code: the reviews of the new code run again
             **({"changed": True} if kind == "proof" and fin.ok else {}),
             **ledger,
+            # a hidden-test round that committed may still refute: the writer judges its evidence
+            **({"evidence": _commands(round_out)} if kind == "hidden" else {}),
         },
         log=note + fin.text[-1500:] + seen,
     )
@@ -793,6 +798,24 @@ def _ledger(out: dict[str, Any] | None) -> dict[str, Any]:
     ]
     decisions = [str(d) for d in out.get("decisions") or [] if isinstance(d, str) and d.strip()]
     return {"refuted": refuted, "decisions": decisions}
+
+
+def _round_said(first: dict[str, Any] | None, last: dict[str, Any] | None) -> dict[str, Any]:
+    """The round's answer when one fix round had two builder visits (a refusal retry, a re-asked
+    proof): the last answer, plus the refutations, decisions and evidence rows of the earlier one,
+    so a later visit that says nothing never erases a refutation with evidence."""
+    last = dict(last or {})
+    for key, ident in (("refuted", "finding"), ("evidence", "command"), ("decisions", None)):
+        rows = [*((first or {}).get(key) or []), *(last.get(key) or [])]
+        seen: set[str] = set()
+        kept = []
+        for r in rows:
+            k = str(r.get(ident) if ident and isinstance(r, dict) else r)
+            if k not in seen:
+                seen.add(k)
+                kept.append(r)
+        last[key] = kept
+    return last
 
 
 def resolve_merge(call: StepCall, env: NativeEnv, cwd: Path, m: dict[str, Any], log: Any) -> Result:
