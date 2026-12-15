@@ -293,6 +293,21 @@ def load_cadence(repo: Path) -> str:
     return str(value)
 
 
+DESIGN_TOOLS = ("builtin", "impeccable", "claude-design")
+
+
+def load_design(repo: Path) -> str:
+    """`design: {tool: ...}` in factory.yaml; `builtin` when the key is absent."""
+    doc = _factory_yaml(repo)
+    raw = doc.get("design") if isinstance(doc, dict) else None
+    tool = raw.get("tool", "builtin") if isinstance(raw, dict) else "builtin"
+    if raw is not None and not isinstance(raw, dict):
+        raise SchemaError("`design` must be a mapping: `design: {tool: builtin}`")
+    if tool not in DESIGN_TOOLS:
+        raise SchemaError(f"`design.tool` must be one of {list(DESIGN_TOOLS)}, not {tool!r}")
+    return str(tool)
+
+
 def load_risk(repo: Path) -> dict[str, Any]:
     return parse_risk(_factory_yaml(repo))
 

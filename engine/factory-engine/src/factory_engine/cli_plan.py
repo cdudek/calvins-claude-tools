@@ -29,8 +29,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from factory_engine import cli_go, holdouts, light
-from factory_engine.config import load_risk, load_roles
+from factory_engine import cli_go, holdouts, light, worktype
+from factory_engine.config import load_design, load_risk, load_roles
 from factory_engine.context import FACTORY_EMAIL, FACTORY_NAME, RunContext
 from factory_engine.events import EventLog
 from factory_engine.executor import Executor
@@ -41,11 +41,12 @@ from factory_engine.portset import PortSet
 from factory_engine.profiles import architecture_file
 from factory_engine.record import RunRecord
 from factory_engine.schema import SchemaError, StepDef
+from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.app import repo_config
 from factory_engine.store import GitRefStore, MemoryStore
 from factory_engine.validator import validate_file
 
-COMMANDS = ("plan",)
+COMMANDS = ("plan", "worktype")
 EVAL_ENV = "FACTORY_EVAL_AUTO_APPROVE"
 APPROVED_BY_HARNESS = "approved by the eval harness"
 APPROVED_BY_TIER = "approved by tier (light): the PR is the approval, owner decision 2026-12-13"
@@ -130,32 +131,45 @@ def _drop_checkout(repo: Path, slug: str) -> None:
 def run_plan(
     repo: Path, slug: str, issue: str, base_sha: str, defs: dict[str, StepDef],
     agent: AgentPort | None = None, base: str = "", tier: str = "high",
+    work: worktype.WorkType | None = None, design_tool: str = "builtin",
 ) -> tuple[RunRecord, Path]:  # fmt: skip
     """Run the plan flow in a new checkout of `plan/<slug>`; the record stays in memory."""
     path = checkout_path(repo, slug)
     made = _git(repo, "worktree", "add", "-q", "-b", f"plan/{slug}", str(path), base_sha)
     if made.returncode != 0:
         raise PlanError(f"cannot create the checkout {path}: {made.stderr.strip()}")
+    plan: dict[str, Any] = {"issueText": issue, "slug": slug, "base": base, "tier": tier}
+    if work is not None:  # code decides the type and the design documents, never the agent
+        plan |= {"workType": work.type, "designParts": list(work.design),
+                 "designTool": design_tool}  # fmt: skip
+    try:
+        return run_flow_in(repo, slug, path, "plan", plan, defs, agent), path
+    except BaseException:
+        _drop_checkout(repo, slug)
+        raise
+
+
+def run_flow_in(
+    repo: Path, slug: str, path: Path, flow: str, plan: dict[str, Any],
+    defs: dict[str, StepDef], agent: AgentPort | None = None,
+) -> RunRecord:  # fmt: skip
+    """Run a shipped flow with the checkout `path` as its worktree; the record stays in memory."""
     ctx = RunContext(
         repo=repo, run_id=f"plan-{slug}", roles=load_roles(repo), worktree=path,
         step_dirs=(repo / ".factory" / "steps", SHIPPED / "steps"),
         holdouts=holdouts.store_dir(repo, slug),
     )  # fmt: skip
     try:
-        flow_path = resolve_flow_path("plan")
+        flow_path = resolve_flow_path(flow)
         if problems := validate_file(flow_path, defs):
-            raise PlanError("the plan flow is invalid:\n" + "\n".join(str(p) for p in problems))
-        plan = {"issueText": issue, "slug": slug, "base": base, "tier": tier}
+            raise PlanError(f"the {flow} flow is invalid:\n" + "\n".join(str(p) for p in problems))
         ports = PortSet.real(ctx, plan, defs)
         if agent is not None:
             ports = replace(ports, agent=agent)
         ex = Executor(load_merged(flow_path)[0], defs, MemoryStore(), ports,
                       EventLog(ctx.runs / "events.jsonl"), run_id=ctx.run_id)  # fmt: skip
         ex.start(plan)
-        return ex.run(), path
-    except BaseException:
-        _drop_checkout(repo, slug)
-        raise
+        return ex.run()
     finally:  # the spans and the private logs stay (what ran, how long); the rest goes
         for kept in ctx.runs.glob("*"):
             if kept.name in ("events.jsonl", "private-logs"):
@@ -180,10 +194,20 @@ def plan_light(
     why: str,
     defs: dict[str, StepDef],
     out: Callable[[str], None],
+    work: worktype.WorkType,
+    tool: str = "builtin",
+    agent: AgentPort | None = None,
 ) -> int:
     """The light path: no planner. Code commits the stub change folder on `plan/<slug>` and goes
     straight to GO; the builder's first act is change.md, the hidden checks come from a fresh
-    session beside the build (the `change` flow's `holdouts` step)."""
+    session beside the build (the `change` flow's `holdouts` step). A change that touches a schema,
+    the architecture or a new screen gets its design decided first by the `design` flow and
+    committed into the folder: the PR shows its decisions, the PR with proof is the approval."""
+    kind = work.type
+    if question := light.clarify(issue, kind):  # the seam: nothing is made before it asks
+        out(f"plan {slug}: one question before the build:\n- {question}")
+        out("answer it in the issue and run `factory plan` again")
+        return QUESTIONS_EXIT
     path = checkout_path(repo, slug)
     made = _git(repo, "worktree", "add", "-q", "-b", f"plan/{slug}", str(path), base_sha)
     if made.returncode != 0:
@@ -193,11 +217,22 @@ def plan_light(
         folder.mkdir(parents=True)
         profile = repo_config(repo)
         profile = {**profile, "setup": profile.get("setup") or light.detect_setup(repo)}
-        docs = light.stub_documents(slug, issue, base_branch(repo, base), tier, profile)
+        docs = light.stub_documents(slug, issue, base_branch(repo, base), tier, profile, kind)
         for name, text in docs.items():
             (folder / name).write_text(text)
+        touched: list[str] = []
+        if work.design:
+            plan = {
+                "issueText": issue, "slug": slug, "base": base_branch(repo, base),
+                "workType": kind, "designParts": list(work.design), "designTool": tool,
+            }  # fmt: skip
+            rec = run_flow_in(repo, slug, path, "design", plan, defs, agent)
+            if rec.status != "done":
+                raise PlanError(f"the design step ended {rec.status}: {rec.reason}")
+            designed = dict((rec.data.get("design") or {}).get("output") or {})
+            touched = design_step.write_design(path, slug, designed)
         ident = ["-c", f"user.name={FACTORY_NAME}", "-c", f"user.email={FACTORY_EMAIL}"]
-        _git(path, "add", "--", f"changes/{slug}")
+        _git(path, "add", "-A", "--", f"changes/{slug}", *touched)
         done = subprocess.run(
             ["git", *ident, "-C", str(path), "commit", "-q", "-m", f"plan({slug}): light path"],
             capture_output=True, text=True,
@@ -207,7 +242,10 @@ def plan_light(
     except BaseException:
         _drop_checkout(repo, slug)
         raise
-    out(f"plan {slug}: light path ({why}): no planner; the builder writes changes/{slug}/change.md")
+    if work.design:
+        out(f"design: {', '.join(work.design)} ({tool}), decided and recorded in changes/{slug}/")
+    out(f"plan {slug}: {kind}, light path ({why}): no planner")
+    out(f"the builder writes changes/{slug}/change.md")
     return _then_go(repo, path, slug, _git(path, "rev-parse", "HEAD").stdout.strip(), defs,
                     APPROVED_BY_TIER)  # fmt: skip
 
@@ -271,6 +309,16 @@ def _then_go(
     return code
 
 
+def route(issue: str, repo: Path, work_type: str | None) -> tuple[str, str, worktype.WorkType]:
+    """(tier, why, work) of an issue: intake's risk rules, then the work-type template; the one
+    decision `factory plan` acts on and `factory worktype` previews."""
+    tier, why = light.intake(issue, load_risk(repo))
+    work = worktype.classify(issue, work_type)
+    if work.path == "heavy" and tier != "high":  # the template (project, migration) raises it
+        tier, why = "high", work.why
+    return tier, why, work
+
+
 def plan_issue(
     repo: Path,
     issue_ref: str,
@@ -282,6 +330,8 @@ def plan_issue(
     env: Mapping[str, str] | None = None,
     agent: AgentPort | None = None,
     out: Callable[[str], None] = print,
+    work_type: str | None = None,
+    home: Path | None = None,
 ) -> int:
     if then_go and (os.environ if env is None else env).get(EVAL_ENV) != "1":
         print(f"factory plan: --then-go is for the eval harness only and needs {EVAL_ENV}=1: "
@@ -291,14 +341,25 @@ def plan_issue(
         issue = read_issue(issue_ref)
         base_sha = preflight(repo, slug, base)
         start = time.time()
-        tier, why = light.intake(issue, load_risk(repo))
+        tier, why, work = route(issue, repo, work_type)
         EventLog(RunContext(repo=repo, run_id=f"plan-{slug}").runs / "events.jsonl").span(
             step="intake", visit=1, start=start, end=time.time(), outcome=tier, note=why
         )
+        tool = "builtin"
+        if work.design:
+            tool, note = worktype.tool_for(
+                load_design(repo), work, os.environ if env is None else env,
+                home or Path.home(), repo,
+            )  # fmt: skip
+            if tier == "high":
+                out(f"design: {', '.join(work.design)} ({tool}){'; ' + note if note else ''}")
+            elif note:
+                out(f"design: {note}")
         if tier != "high":
-            return plan_light(repo, slug, issue, base_sha, base, tier, why, defs, out)
+            return plan_light(repo, slug, issue, base_sha, base, tier, why, defs, out, work, tool,
+                              agent)  # fmt: skip
         rec, path = run_plan(
-            repo, slug, issue, base_sha, defs, agent, base_branch(repo, base), tier
+            repo, slug, issue, base_sha, defs, agent, base_branch(repo, base), tier, work, tool
         )
     except (PlanError, SchemaError) as e:
         print(f"factory plan: {e}", file=sys.stderr)
@@ -306,22 +367,44 @@ def plan_issue(
     if rec.status != "done":
         return _stopped(repo, slug, rec, out)
     sha = _git(path, "rev-parse", "HEAD").stdout.strip()
-    out(f"intake: tier {tier} ({why})")
+    out(f"intake: {work.type}, tier {tier} ({why})")
     for line in summary(repo, slug, sha, rec, path):
         out(line)
     return _then_go(repo, path, slug, sha, defs) if then_go else 0
 
 
 def add_parsers(sub: Any) -> None:
+    w = sub.add_parser("worktype", help="show the work type, path and design parts of an issue")
+    w.add_argument("--issue", required=True, help="a file with the issue, or a GitHub issue URL")
+    w.add_argument("--repo", default=".")
+    w.add_argument("--type", choices=worktype.TYPES, dest="work_type")
     p = sub.add_parser("plan", help="plan from an issue: write and check changes/<slug>, stop")
     p.add_argument("--issue", required=True, help="a file with the issue, or a GitHub issue URL")
     p.add_argument("--slug", required=True, help="the change folder's name: lowercase-words")
     p.add_argument("--repo", default=".")
     p.add_argument("--base", default="HEAD", help="the commit the plan branch starts from")
+    p.add_argument("--type", choices=worktype.TYPES, dest="work_type",
+                   help="the work type; by default code reads it from the issue")  # fmt: skip
     p.add_argument("--then-go", action="store_true",
                    help=f"EVAL ONLY: run GO on the plan; refused unless {EVAL_ENV}=1")  # fmt: skip
 
 
+def show_worktype(repo: Path, issue_ref: str, override: str | None) -> int:
+    """`factory worktype`: what `factory plan` would decide for this issue, and nothing else."""
+    try:
+        tier, why, wt = route(read_issue(issue_ref), repo, override)
+        tool, note = worktype.tool_for(load_design(repo), wt, os.environ, Path.home(), repo)
+    except (PlanError, SchemaError, ValueError) as e:
+        print(f"factory worktype: {e}", file=sys.stderr)
+        return 1
+    print(f"type: {wt.type}\npath: {'heavy' if tier == 'high' else wt.path} ({why})")
+    print(f"design: {', '.join(wt.design) or 'none'} ({tool}{'; ' + note if note else ''})")
+    print(f"auto-merge: {'never' if wt.no_auto_merge else 'by the repo rules'}")
+    return 0
+
+
 def dispatch(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
+    if args.cmd == "worktype":
+        return show_worktype(Path(args.repo).resolve(), args.issue, args.work_type)
     return plan_issue(Path(args.repo).resolve(), args.issue, args.slug, defs, base=args.base,
-                      then_go=args.then_go)  # fmt: skip
+                      then_go=args.then_go, work_type=args.work_type)  # fmt: skip

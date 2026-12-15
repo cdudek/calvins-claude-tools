@@ -279,6 +279,8 @@ steps:
       plannedTier: plan.plannedTier   # the final candidate's own tier may not exceed it
       protected: plan.protected
       cadence: plan.cadence   # named in the PR body
+      noAutoMerge: plan.noAutoMerge   # a migration: the owner merges it, named in the PR
+      holdoutFlagged: plan.holdoutFlagged   # named in the PR as Flagged for sampling, no veto
       holdoutNote: plan.holdoutNote   # the hidden-check writer failed: no auto-merge, named in the PR
       hiddenFlagged: steps.hidden-tests.output.flagged   # a hidden test could not run (writer error): flagged for sampling, no veto
       hiddenRun: steps.hidden-tests.output   # the code-run final check: tests and seconds, a Proof line

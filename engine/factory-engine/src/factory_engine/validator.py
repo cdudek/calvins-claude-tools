@@ -49,6 +49,7 @@ DEFAULT_PLAN_SCHEMA: dict[str, str] = {
     "off": "list",
     "cadence": "str",  # lean | full: how often the milestone verifier runs
     "full": "bool",
+    "holdoutFlagged": "list",  # the release: what the hidden-check writer left uncovered
     "holdoutNote": "str",  # the release: the hidden-check writer failed twice
     "openItems": "list",  # the release: what the milestones left open
     "protected": "list",
@@ -56,6 +57,11 @@ DEFAULT_PLAN_SCHEMA: dict[str, str] = {
     "issueText": "str",  # the plan flow: the issue as filed
     "slug": "str",
     "fuzzMinutes": "int",  # the fuzz flow: the time budget of the agent's drive
+    "kind": "str",  # bug | feature: the plan's own size word
+    "workType": "str",  # bug | feature | project | migration, set by code at intake
+    "designParts": "list",  # the plan flow: the design documents the issue calls for
+    "designTool": "str",  # the plan flow: builtin | impeccable | claude-design
+    "noAutoMerge": "bool",  # the release: a migration is never armed for auto-merge
     "tier": "str",  # the plan flow: the tier intake recorded
     "base": "str",  # the plan flow: the branch the plan ships against
     "risky": "bool",  # the release: any milestone it ships is risky or has guards

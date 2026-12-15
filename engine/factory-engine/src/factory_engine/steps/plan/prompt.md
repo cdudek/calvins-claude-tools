@@ -11,7 +11,9 @@ Input: `issue` (the issue as filed), `slug` (the change folder is `changes/<slug
 ## How to work
 1. Read the issue, then the `standards` documents that bear on it, then the specs (`specs/`) and the code the issue touches. Look for each file, symbol and test before you claim it exists or is missing.
 2. Size the change. A bug or a small feature is one milestone with one task and `"kind": "bug"` or `"kind": "feature"` in the plan block, and no design note. Anything larger gets a design note and milestones in layer order.
-3. Write the four documents below, then the scenarios.
+3. When `design` is in your input, a designer already wrote the data model (`data-model.md`), the UX states and screens (`ux.md`) and, when it changed, `ARCHITECTURE.md`; code puts them in the change folder with your documents. Read them in `design` and follow them: tasks cover the migration steps in their order, a screen's tasks build its states, and `design.md`'s data section points at `data-model.md` instead of repeating it. Never contradict them.
+4. `workType` tells you the shape: `project` is milestones in layer order; `migration` is expand, backfill and contract as separate milestones, each with its rollback in Recovery.
+5. Write the four documents below, then the scenarios.
 
 ## The documents
 Plain words a person without code can approve. A requirement id, an outcome id or an ADR id in prose follows an explainer of two to eight words: "saved searches keep their filters (req-4)". Bare ids are fine in the plan's json block, in headings and in list items that define them.
@@ -77,7 +79,7 @@ One behaviour per requirement, one EARS sentence each (`The system shall`, `When
 - `check` is a real command from the repo's own docs, never an invented one, never one that ends in `|| true`.
 
 ## The scenarios
-These are the hidden end-to-end tests the finished change is judged on. The builder never sees them, so write each as a user story with steps and an observable end state, and no hint about how it is built. Every requirement needs at least one; a bug or small feature needs one in all. Each is `{"milestone": "M<n>", "covers": ["req-<n>"], "text": "<the story>"}`: `milestone` is the first milestone that can run it, `covers` the requirements it proves. Where the change shows data to a role, cover every place that role can see it, and the rejection as well as the success.
+These are the hidden end-to-end tests the finished change is judged on. The builder never sees them, so write each as a user story with steps and an observable end state, and no hint about how it is built. Every requirement needs at least one; when `design` has a UX state table, every state in it needs a scenario that names the state (its `State` cell, in words); a bug or small feature needs one in all. Each is `{"milestone": "M<n>", "covers": ["req-<n>"], "text": "<the story>"}`: `milestone` is the first milestone that can run it, `covers` the requirements it proves. Where the change shows data to a role, cover every place that role can see it, and the rejection as well as the success.
 
 ## Typed answer
 When the plan lists `adrs`, return each as `{"path": "docs/adr/NNNN-<slug>.md", "text": "<the whole file>"}` in `adrs` (status `proposed`); code writes them with the plan and regenerates the index.

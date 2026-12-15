@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
 import tempfile
 import threading
 from collections.abc import Callable
@@ -30,10 +32,15 @@ from factory_engine import holdouts, light, risk
 from factory_engine.config import TIERS, load_risk, names_requirement
 from factory_engine.context import RunContext, call_name
 from factory_engine.ports import AgentPort, Result, StepCall
-from factory_engine.profiles import ARCHITECTURE_EDITS, is_architecture_path
+from factory_engine.profiles import (
+    ARCHITECTURE_EDITS,
+    ARCHITECTURE_NAMES,
+    is_architecture_path,
+)
 from factory_engine.record import RunRecord, undetailed_ids, undetailed_reason
 from factory_engine.scrub import scrubbed
 from factory_engine.stepkit import app, hidden, proof, standards
+from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.adr import write_index
 from factory_engine.stepkit.app import free_port
 from factory_engine.stepkit.checks import configured, spec_ids
@@ -315,6 +322,11 @@ def _session_visit(
         return "unavailable", said.unavailable
     if env.plan.get("light") and (problem := adopt_change(env, tasks, m, wt)):
         return "failed", problem
+    said, gap = bug_gate(call, env, m, wt, "build-tasks/prompt.md", brief, said)
+    if said.unavailable:
+        return "unavailable", said.unavailable
+    if gap:
+        return "failed", gap
     sha = task_head(env, wt)
     fin = tasks.finish_session([t["id"] for t in todo])
     word = "accepted" if fin.ok else "owner" if fin.kind == "owner" else "failed"
@@ -324,6 +336,29 @@ def _session_visit(
     if not fin.dirty:  # uncommitted work is not what HEAD (and the release) holds
         text += record_evidence(tasks, said.output, m["id"], SESSION, sha, said.log_name)
     return word, text
+
+
+TEST_FILE = re.compile(
+    r"(^|/)(tests?|__tests__|specs?)/|(^|/)test_[^/]*$|[._-](test|spec)\.[A-Za-z]+$"
+)
+
+
+def bug_gate(
+    call: StepCall, env: NativeEnv, m: dict[str, Any], wt: Path, prompt: str,
+    brief: dict[str, Any], said: Result,
+) -> tuple[Result, str]:  # fmt: skip
+    """A bug's fix goes back once when its regression test passes on the base; the gap that is
+    left after that is returned for the caller to fail the visit with."""
+    gap = bug_gap(env, wt, m)
+    if not gap or not said.session:
+        return said, gap
+    again = _builder_visit(
+        call, env, m, wt, prompt, {k: v for k, v in brief.items() if k != "refused"},
+        said.session, gap,
+    )  # fmt: skip
+    if again.unavailable or again.output is None:
+        return (again if again.unavailable else said), gap
+    return again, bug_gap(env, wt, m)
 
 
 def evidence_dir(env: NativeEnv) -> str:
@@ -341,6 +376,9 @@ def change_notes(plan: dict[str, Any], root: Path) -> light.ChangeNotes:
     file = root / "changes" / slug / "change.md"
     notes = light.parse(file.read_text()) if file.is_file() else light.ChangeNotes()
     notes.flag_cmd = str(proof.proof_config(root).get("flag") or "")  # a listed flag needs it
+    ux = root / "changes" / slug / "ux.md"  # the approved design's states join the proof's
+    if ux.is_file():
+        design_step.add_states(notes, ux.read_text())
     return notes
 
 
@@ -479,7 +517,8 @@ def checked_visit(
         return again if again.unavailable else said
     redone = {proof.row_key(r) for r in _rows(again) if isinstance(r, dict)}
     kept = [r for r in _rows(said) if not (isinstance(r, dict) and proof.row_key(r) in redone)]
-    return replace(again, output={**again.output, "evidence": [*kept, *_rows(again)]})
+    merged = _round_said(said.output, again.output)
+    return replace(again, output={**merged, "evidence": [*kept, *_rows(again)]})
 
 
 OUTSIDE = re.compile(r"INTEGRITY FAIL outside [^:\n]+: (.+)")
@@ -524,6 +563,11 @@ def _task_visit(
     said = checked_visit(call, env, m, wt, "build-tasks/prompt.md", brief, said)
     if said.unavailable:  # no finish: the task stays open for the resumed run
         return "unavailable", said.unavailable
+    said, gap = bug_gate(call, env, m, wt, "build-tasks/prompt.md", brief, said)
+    if said.unavailable:
+        return "unavailable", said.unavailable
+    if gap:
+        return "failed", gap
     sha = task_head(env, wt)
     fin = tasks.finish(task["id"])
     word = "accepted" if fin.ok else "owner" if fin.kind == "owner" else "failed"
@@ -597,6 +641,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         return stopped(said)
     sha = task_head(env, wt)
     fin = tasks.finish(task)
+    earlier = said.output
     if fin.kind == "refused" and not fin.spent:  # a fix is never re-dispatched: one more pass
         first = outside_files(fin.text)
         if not fin.dirty:  # kept, as in a session
@@ -614,7 +659,8 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
                 output={"status": "exhausted", "kind": kind, "attempt": n, "task": task},
                 log=f"{note}{kind}: refused twice for the same files: {', '.join(sorted(same))}",
             )
-    ledger = _ledger(said.output)
+    round_out = _round_said(earlier, said.output)  # both visits of the round, for the ledger
+    ledger = _ledger(round_out)
     seen = record_evidence(tasks, said.output, ms, task, sha, said.log_name) if fin.ok else ""
     if fin.kind == "nochange" and kind != "conflict":
         # a fix that changed nothing cannot fix anything: verifying the same commit again would
@@ -633,7 +679,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         return Result(
             output={"status": "done" if retry else "exhausted", "kind": kind, "attempt": n,
                     "task": task, **ledger,
-                    **({"evidence": _commands(said.output)} if retry else {})},
+                    **({"evidence": _commands(round_out)} if retry else {})},
             log=f"{note}{kind}: the fix changed nothing; "
             f"{'no progress this round' if retry else 'stopped'}. {head}{why}",
         )  # fmt: skip
@@ -646,6 +692,8 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
             # a proof round that landed code: the reviews of the new code run again
             **({"changed": True} if kind == "proof" and fin.ok else {}),
             **ledger,
+            # a hidden-test round that committed may still refute: the writer judges its evidence
+            **({"evidence": _commands(round_out)} if kind == "hidden" else {}),
         },
         log=note + fin.text[-1500:] + seen,
     )
@@ -778,7 +826,8 @@ def _commands(out: dict[str, Any] | None) -> list[dict[str, str]]:
     """The commands a builder ran and what they printed (its evidence rows), for a hidden-test
     dispute: the writer judges the refutation by them."""
     rows = [e for e in (out or {}).get("evidence") or [] if isinstance(e, dict)]
-    return [{"command": str(e["command"]), "observed": str(e["observed"])[:300]}
+    return [{"req": str(e.get("req") or ""), "command": str(e["command"]),
+             "observed": str(e["observed"])[:300], "result": str(e.get("result") or "")}
             for e in rows if e.get("command") and e.get("observed")][:5]  # fmt: skip
 
 
@@ -787,12 +836,30 @@ def _ledger(out: dict[str, Any] | None) -> dict[str, Any]:
     departures from the spec (`decisions`). The next review judges these, not the diff."""
     out = out or {}
     refuted = [
-        {"finding": str(r["finding"]), "reason": str(r["reason"])}
+        {
+            "finding": str(r["finding"]),
+            "reason": str(r["reason"]),
+            **({"req": str(r["req"])} if r.get("req") else {}),
+        }
         for r in out.get("refuted") or []
         if isinstance(r, dict) and r.get("finding") and r.get("reason")
     ]
     decisions = [str(d) for d in out.get("decisions") or [] if isinstance(d, str) and d.strip()]
     return {"refuted": refuted, "decisions": decisions}
+
+
+def _round_said(first: dict[str, Any] | None, last: dict[str, Any] | None) -> dict[str, Any]:
+    """The round's answer when one fix round had two builder visits (a refusal retry, a re-asked
+    proof): the last answer, plus the refutations, decisions and evidence rows of the earlier one,
+    so a later visit that says nothing never erases a refutation with evidence."""
+    last = dict(last or {})
+    keys = (("refuted", ("finding",)), ("evidence", ("req", "command")), ("decisions", ()))
+    for key, ident in keys:
+        by: dict[str, Any] = {}  # the later visit's row replaces an earlier one of the same key
+        for r in [*((first or {}).get(key) or []), *(last.get(key) or [])]:
+            by[str([r.get(i) for i in ident] if ident and isinstance(r, dict) else r)] = r
+        last[key] = list(by.values())
+    return last
 
 
 def resolve_merge(call: StepCall, env: NativeEnv, cwd: Path, m: dict[str, Any], log: Any) -> Result:
@@ -984,6 +1051,8 @@ def light_milestones(
     keeps them too: the run parks on it as before."""
     if not milestones or undetailed_ids(milestones):
         return milestones
+    if env.plan.get("workType") == "migration":  # expand, backfill and contract keep their gates
+        return milestones
     if risk.plan_tier(milestones, protected or [], load_risk(env.ctx.repo), env.ctx.repo) == "high":
         return milestones
     return [risk.collapse(milestones)]
@@ -1011,6 +1080,84 @@ def ensure_worktree(env: NativeEnv, slug: str, name: str, ref: str) -> Path:
 
 
 ZERO = "0" * 40
+IDENT = ["-c", "user.name=factory", "-c", "user.email=factory@localhost"]
+
+
+def carry_design(env: NativeEnv, wt: Path, slug: str, approved: str) -> None:
+    """The design documents the plan commit added (data-model.md, ux.md, the ADRs and a changed
+    ARCHITECTURE.md) must be in every milestone's checkout, whatever it was cut from: a milestone
+    cut from the base would otherwise lack them, and so would the release PR. Only those files are
+    carried, once, in one commit; the stub plan and the rest of the folder stay behind."""
+    git = env.shell.run
+    code, parent = git(["git", "rev-parse", f"{approved}^"], wt) if approved else (1, "")
+    if code != 0:
+        return
+    parent = parent.strip()
+    code, out = git(["git", "diff", "--name-only", "--diff-filter=AM", parent, approved], wt)
+    if code != 0:
+        return
+    own = {f"changes/{slug}/{n}" for n in design_step.FILES.values()}
+    carry = []
+    for f in out.splitlines():
+        if f in own or design_step.ADR_PATH.fullmatch(f):
+            fresh = git(["git", "cat-file", "-e", f"HEAD:{f}"], wt)[0] != 0
+        elif f.lower() in ARCHITECTURE_NAMES:  # changed by the plan: carried unless moved since
+            fresh = (
+                git(["git", "rev-parse", f"HEAD:{f}"], wt)[1]
+                == git(["git", "rev-parse", f"{parent}:{f}"], wt)[1]
+            )
+        else:
+            continue
+        if fresh:
+            carry.append(f)
+    if not carry:
+        return
+    git(["git", "checkout", approved, "--", *carry], wt)
+    git(["git", *IDENT, "commit", "-q", "-m", f"factory: carry the design of {slug}", "--", *carry],
+        wt)  # fmt: skip
+
+
+def bug_gap(env: NativeEnv, wt: Path, m: dict[str, Any]) -> str:
+    """The bug template's test-first rule, by code: the regression test the fix added must FAIL on
+    the base. The new test files are copied onto a detached checkout of the merge base and the
+    change's check runs there; a pass means the test reproduces nothing. "" when it is not a bug,
+    the test fails on the base, or the base cannot be run (no setup, no check: nothing to prove)."""
+    if not (env.plan.get("workType") == "bug" or env.plan.get("kind") == "bug"):
+        return ""
+    git = env.shell.run
+    base = str((env.plan.get("shipping") or {}).get("base") or "main")
+    code, fork = git(["git", "merge-base", "HEAD", base], wt)
+    if code != 0:
+        return ""
+    fork = fork.strip()
+    code, out = git(["git", "diff", "--name-only", "--diff-filter=AM", fork, "HEAD"], wt)
+    tests = [f for f in out.splitlines() if TEST_FILE.search(f)]
+    if code == 0 and not tests:
+        return "a bug needs a regression test: add one that fails before the fix and passes after"
+    check = change_notes(env.plan, wt).check or next(
+        (str(t["check"]) for t in m.get("tasks") or [] if t.get("check")), ""
+    )
+    if code != 0 or not check or check.startswith("none"):
+        return ""
+    tmp = Path(tempfile.mkdtemp(prefix="factory-bugbase-"))
+    box = tmp / "base"
+    try:
+        if git(["git", "worktree", "add", "--detach", str(box), fork], wt)[0] != 0:
+            return ""
+        for f in tests:
+            (box / f).parent.mkdir(parents=True, exist_ok=True)
+            (box / f).write_text((wt / f).read_text())
+        setup = str(env.plan.get("setup") or "")
+        if setup and not setup.startswith("none") and git(["bash", "-lc", setup], box)[0] != 0:
+            return ""
+        passed = git(["bash", "-lc", check], box)[0] == 0
+    finally:
+        git(["git", "worktree", "remove", "--force", str(box)], wt)
+        shutil.rmtree(tmp, ignore_errors=True)
+    if passed:
+        return ("the new test passes on the base commit, so it does not reproduce the bug: write "
+                f"one that fails there ({', '.join(tests)})")  # fmt: skip
+    return ""
 
 
 def cut_ref(env: NativeEnv, slug: str, ship: dict[str, Any], approved: str) -> str:
@@ -1293,6 +1440,70 @@ def base_commit(env: NativeEnv) -> str:
     return out.strip() if code == 0 else ""
 
 
+def design_states(env: NativeEnv, change: dict[str, Any]) -> list[dict[str, str]]:
+    """The testable UX states of the change's `ux.md` at its approved commit, one per screen and
+    state (a state the table says is not shown has nothing to test); [] when it has none."""
+    slug, sha = str(change.get("slug") or ""), str(change.get("approved") or "")
+    if not (slug and sha):
+        return []
+    done = subprocess.run(
+        ["git", "-C", str(env.ctx.repo), "show", f"{sha}:changes/{slug}/ux.md"],
+        capture_output=True, text=True,
+    )  # fmt: skip
+    rows = design_step.ux_states(done.stdout) if done.returncode == 0 else []
+    pairs = dict.fromkeys((str(r["screen"]), str(r["state"])) for r in rows if r["testable"])
+    return [{"screen": sc, "state": st} for sc, st in pairs]
+
+
+def _label_words(label: str) -> list[str]:
+    """The words of a screen or state label without its path (`/guestbook`) and qualifier
+    ("(form)"): the table's cells are labels for people, a test's requirement is a sentence."""
+    bare = re.sub(r"\([^)]*\)", " ", re.sub(r"`[^`]*`", " ", label))
+    return re.findall(r"[a-z0-9]+", bare.lower())
+
+
+def design_gaps(out: dict[str, Any] | None, wanted: list[dict[str, str]]) -> list[str]:
+    """The design states no executable test names (a scenario is prose and never counts): a
+    state is covered when one test's requirement holds every word of the screen's name and of the
+    state's name."""
+    if not wanted or out is None:
+        return []
+    said = [
+        set(re.findall(r"[a-z0-9]+", str(t.get("requirement") or "").lower()))
+        for t in out.get("tests") or []
+    ]
+    return [
+        f"{w['screen']} / {w['state']}" if w["screen"] else w["state"]
+        for w in wanted
+        if not any({*_label_words(w["screen"]), *_label_words(w["state"])} <= t for t in said)
+    ]
+
+
+def design_state_err(out: dict[str, Any] | None, wanted: list[dict[str, str]]) -> str | None:
+    gone = design_gaps(out, wanted)
+    return f"no executable test shows the design state(s): {', '.join(gone)}" if gone else None
+
+
+def salvage(out: dict[str, Any] | None, valid: set[str], issue: str) -> dict[str, Any] | None:
+    """What of a refused writer answer still stands: the tests that are each usable (code, a
+    requirement, known `covers`, a check that can fail) with no state claims, so one bad test or
+    state does not cost every hidden test. None when no test is left or the rest still fails."""
+    if out is None or not isinstance(out.get("tests"), list):
+        return None
+    kept = [
+        t for t in out["tests"]
+        if isinstance(t, dict) and str(t.get("code") or "").strip()
+        and str(t.get("requirement") or "").strip()
+        and all(c in valid for c in t.get("covers") or [])
+        and not light.disabled_checks(str(t["code"]))
+    ]  # fmt: skip
+    if not kept:
+        return None
+    cut = {**out, "tests": kept, "states": [], "issueStates": [],
+           "statesNone": "states dropped: the writer's answer was refused"}  # fmt: skip
+    return cut if _writer_error(cut, valid, issue) is None else None
+
+
 def holdout_write(call: StepCall, env: NativeEnv) -> Result:
     """The light path's hidden-test writer: a fresh read-only session that gets the issue, a
     read-only checkout of the BASE app (never the builder's) and the profile's start command, port
@@ -1306,11 +1517,13 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
         str(call.inputs.get("start") or ""), str(call.inputs.get("health") or ""), env.ctx.repo
     )
     ac = light.acceptance(str(call.inputs.get("issue") or ""))
+    wanted = design_states(env, call.inputs.get("change") or {})  # the design's UX states
     inputs = {"issue": call.inputs.get("issue"), "acceptance": ac, "slug": slug,
               "start": start or "none", "health": health or "none",
               "driver": proof.drivers(env.ctx.repo)[0]}  # fmt: skip
     err: str | None = None
     out: dict[str, Any] | None = None
+    flagged: list[str] = []  # what the writer left uncovered or lost: named in the PR, no veto
     # the writer reads the app as it was before any builder work: a detached checkout of the base
     # commit (never the builder's worktree or branch), made here before the build moves on
     with (
@@ -1320,23 +1533,44 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
         bare = base.resolve() if base else Path(empty)
         if base:
             inputs["base"] = str(bare)
+        if wanted:
+            inputs["designStates"] = wanted
+        correction: str | None = None
+        best: dict[str, Any] | None = None  # the last answer that passed the writer's own check
+        gaps: list[str] = []
+        valid = {a["id"] for a in ac}
         for _ in range(2):
             ask = replace(
                 _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer", bare),
                 schema=WRITER_SCHEMA,
-                correction=err,
+                correction=correction,
             )
             res = env.agent.run(ask)
             if res.unavailable:
                 return stopped(res)
             out = res.output
             err = (
-                _writer_error(out, {a["id"] for a in ac}, str(inputs["issue"] or ""))
+                _writer_error(out, valid, str(inputs["issue"] or ""))
                 if res.output is not None
                 else (res.log or "no output")[:200]
             )
+            correction = err
             if err is None:
-                break
+                best, gaps = out, design_gaps(out, wanted)
+                if not gaps:
+                    break
+                correction = design_state_err(out, wanted)  # asked once more, never refused
+        if best is not None:  # a later refusal never throws away an answer that passed
+            out, err = best, None
+        elif (kept := salvage(out, valid, str(inputs["issue"] or ""))) is not None:
+            have = len((out or {}).get("tests") or [])
+            flagged.append(
+                f"hidden checks: the writer's answer was refused ({err}); "
+                f"kept {len(kept['tests'])} of {have} tests"
+            )
+            out, err = kept, None
+        flagged += [f"hidden checks: no executable test shows the design state {g}" for g in gaps
+                    if best is not None]  # fmt: skip
         if err is None and out is not None:
             out, tests = _write_store(env, slug, str(inputs["issue"] or ""), out)
             crashes, same, past = _base_crashes(env, slug, start, health)
@@ -1384,10 +1618,13 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
             holdouts.setup_file(env.ctx.repo, slug).write_text(json.dumps(sorted(past)))
     if err is not None or out is None:
         why = f"hidden checks: writer failed ({(err or 'no output').splitlines()[0][:200]})"
-        return Result(output={"written": 0, "failure": why}, outcome="refused", log=why)
+        return Result(output={"written": 0, "failure": why}, outcome="refused",
+                      log=f"{why}\nrefusal: {err or 'no output'}")  # fmt: skip
     n = sum(1 for x in out["scenarios"] if str(x.get("text") or "").strip())
-    return Result(output={"written": len(tests)}, outcome="written",
-                  log=f"{n} scenario(s), {len(tests)} runnable test(s) written")  # fmt: skip
+    note = "".join(f"\n{f}" for f in flagged)
+    wrote: dict[str, Any] = {"written": len(tests), **({"flagged": flagged} if flagged else {})}
+    return Result(output=wrote, outcome="written",
+                  log=f"{n} scenario(s), {len(tests)} runnable test(s) written{note}")  # fmt: skip
 
 
 def holdout_rewrite(call: StepCall, env: NativeEnv) -> Result:
@@ -1559,6 +1796,7 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
                 "tiers": carried,
                 "openItems": left,
                 "holdoutNote": note,
+                "holdoutFlagged": list(call.inputs.get("holdoutFlagged") or []),
             },
             "release",
             wt,
@@ -1588,6 +1826,7 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
             ]:
                 m = pending.pop(mid)
                 wt = ensure_worktree(env, slug, mid, cut_ref(env, slug, ship, approved))
+                carry_design(env, wt, slug, approved)
                 mplan = {**plan, "milestone": m, "baseMoved": base_moved(env, ship, approved)}
                 running[ex.submit(env.subflow, "milestone", mplan, mid, wt)] = mid
             blocked = [

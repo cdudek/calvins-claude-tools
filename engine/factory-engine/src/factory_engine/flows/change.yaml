@@ -23,5 +23,5 @@ steps:
     next: { done: release, partial: release, none: park, parked: park, blocked: blocked }
   - id: release
     uses: run-flow
-    with: { flow: release, change: plan.change, tiers: steps.milestones.output.tiers, items: steps.milestones.output.openItems, holdoutNote: steps.holdouts.output.failure, runs: steps.milestones.output.runs }
+    with: { flow: release, change: plan.change, tiers: steps.milestones.output.tiers, items: steps.milestones.output.openItems, holdoutNote: steps.holdouts.output.failure, holdoutFlagged: steps.holdouts.output.flagged, runs: steps.milestones.output.runs }
     next: { done: done, partial: done, none: park, parked: park, blocked: blocked }

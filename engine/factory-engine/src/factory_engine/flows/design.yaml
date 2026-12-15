@@ -1,0 +1,18 @@
+# The technical design of a light change, decided by the factory and recorded: runs before the
+# build, writes nothing itself (`factory plan` commits its documents into the change folder and the
+# PR shows each one's Decision). No approval: the PR with its proof is the approval.
+version: 1
+entry: design
+steps:
+  - id: design
+    uses: design
+    agent: planner
+    with:
+      issue: plan.issueText
+      slug: plan.slug
+      parts: plan.designParts
+      tool: plan.designTool
+      workType: plan.workType
+      base: plan.base
+      commands: ["git diff *", "git log *", "git show *", "git rev-parse *", "git grep *", "git ls-files *"]
+    next: { designed: done, refused: blocked, invalid: blocked }

@@ -1,6 +1,6 @@
 [project]
 name = "factory-engine"
-version = "2.2.3"
+version = "2.3.0"
 description = "Factory 2.0 executor: flows are YAML, a program picks the next step."
 requires-python = ">=3.12"
 dependencies = [
@@ -27,6 +27,7 @@ select = ["E", "F", "I", "UP", "B"]
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["E501"]  # docstring tables and fixture strings
 "src/factory_engine/plancheck.py" = ["E501"]  # one refusal message per line, read as text
+"src/factory_engine/data_rules.py" = ["E501"]  # one rule message and fix hint per line
 
 [tool.mypy]
 python_version = "3.12"

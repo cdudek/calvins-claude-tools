@@ -1,0 +1,33 @@
+# The technical design of a change that touches a schema, the architecture or a UI with no design
+# of its own (planning only, heavy path: the owner approves it with the plan, nobody reviews it).
+# One read-only visit returns the documents as text; code checks their structure and passes them on
+# to the `plan` step, which writes them into the change folder in the one plan commit.
+inputs:
+  issue: { required: true }  # the issue as filed
+  slug: { required: true }
+  parts: { required: true }  # what the issue touches: data, architecture, ux
+  tool: { required: false }  # builtin | impeccable | claude-design, resolved by code
+  workType: { required: false }  # bug | feature | project | migration
+  base: { required: false }
+  commands: { required: false }  # read-only commands the designer may run
+outcomes: [designed, refused]
+maxIterations: 2  # a document that fails its structure check is asked once more
+run: { prompt: prompt.md }
+eval: eval.py
+output:
+  required: [documents]
+  properties:
+    documents:
+      type: object
+      properties:
+        data: { type: string }  # data-model.md: ERD as Mermaid and the migration plan
+        ux: { type: string }  # ux.md: the state table and the screen spec with copy
+        architecture: { type: string }  # the whole ARCHITECTURE.md, changed by this change
+    adrs:
+      type: array
+      items:
+        type: object
+        required: [path, text]
+        properties:
+          path: { type: string }
+          text: { type: string }

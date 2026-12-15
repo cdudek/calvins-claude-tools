@@ -22,6 +22,7 @@ from typing import Any
 
 from factory_engine import ci_paths, integrate, light
 from factory_engine.stepkit import adr, baseline, proof, receipts
+from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.app import repo_config
 from factory_engine.stepkit.findings import advice, findings_of
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
@@ -521,6 +522,7 @@ def release_body(
         ins.get("cadence"),
         [
             *(ins.get("openItems") or []),
+            *(["migration: the owner merges it, never auto-merged"] * bool(ins.get("noAutoMerge"))),
             *(ins.get("unverified") or []),
             *(f"unproven: {u['reason']}" for u in ins.get("unproven") or []),
             *(f"loosens a gate, the owner countersigns: {x}" for x in ins.get("loosened") or []),
@@ -539,7 +541,11 @@ def release_body(
         sample=sample,
         head=head,
         gallery=gallery,
-        flagged=[*flagged_lines(kit.change.records()), *(ins.get("hiddenFlagged") or [])],
+        flagged=[
+            *flagged_lines(kit.change.records()),
+            *(ins.get("hiddenFlagged") or []),
+            *(ins.get("holdoutFlagged") or []),
+        ],
         proof=proof_lines(
             kit.change.records(),
             list(ins.get("requirements") or []),
@@ -549,7 +555,12 @@ def release_body(
         + videos
         + [f"- **Hidden checks:** {n}" for n in [ins.get("holdoutNote")] if n]
         + [final_check_line(kit, ins, code)],
-        record=[*chosen, *decided_lines(kit.cwd, slug), *adr_lines(kit.cwd, adrs if base else [])]
+        record=[
+            *chosen,
+            *design_step.decisions(kit.cwd, slug),
+            *decided_lines(kit.cwd, slug),
+            *adr_lines(kit.cwd, adrs if base else []),
+        ]
         or None,
     )
 
@@ -947,7 +958,8 @@ def vetoed(ins: dict[str, Any]) -> bool:
     stayed inconclusive, a requirement stayed unproven after
     its proof rounds, triage left a blocking finding open, or the diff loosens a gate."""
     return bool(
-        ins.get("loosened")
+        ins.get("noAutoMerge")
+        or ins.get("loosened")
         or ins.get("uiUnasked")
         or ins.get("uiBaseline")
         or ins.get("holdoutNote")

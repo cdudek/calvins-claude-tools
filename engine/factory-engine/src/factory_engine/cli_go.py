@@ -21,7 +21,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from factory_engine import light
+from factory_engine import light, worktype
 from factory_engine.config import load_cadence, stations_off
 from factory_engine.loader import apply_off, load_merged, resolve_flow_path
 from factory_engine.plancheck import check_plan, setup_command
@@ -100,6 +100,11 @@ def engine_plan(
     for key, name in (("tier", "plannedTier"), ("light", "light"), ("issue", "issueText")):
         if key in block:
             plan[name] = block[key]
+    if block.get("kind") in ("bug", "feature"):  # the bug template's test-first gate reads it
+        plan["kind"] = block["kind"]
+    if block.get("workType") in worktype.TYPES:  # the template's veto: a migration is never armed
+        plan["workType"] = block["workType"]
+        plan["noAutoMerge"] = worktype.TEMPLATES[block["workType"]][1]
     return plan
 
 
@@ -358,7 +363,7 @@ _TOOLS = {  # tracker type -> (cli, fix)
 def init_text(tracker_type: str, setup: str | None = None) -> str:
     return (
         "# Factory 2.0 settings, written by `factory init`.\n"
-        "engine: 2.0.x\n"
+        "engine: 2.x\n"
         f"tracker:\n{_TRACKER_BLOCKS[tracker_type]}"
         "roles:\n"
         "  builder:\n    kind: claude\n"

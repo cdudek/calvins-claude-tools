@@ -218,11 +218,22 @@ def named(failure: dict[str, Any], fix: dict[str, Any]) -> list[dict[str, Any]]:
     ]  # fmt: skip
 
 
+def proof_of(failure: dict[str, Any], fix: dict[str, Any]) -> list[dict[str, Any]]:
+    """The live evidence for this failure's refutation: the rows of the requirement the refutation
+    binds (`req`) that the builder actually drove (a PASS or FAIL row, never INCONCLUSIVE)."""
+    reqs = {str(r["req"]) for r in named(failure, fix) if r.get("req")}
+    return [
+        e for e in fix.get("evidence") or []
+        if str(e.get("req")) in reqs and str(e.get("result", "")).upper() in ("PASS", "FAIL")
+    ]  # fmt: skip
+
+
 def refutation(fix: dict[str, Any], failure: dict[str, Any]) -> str:
     """What the fix builder said against this failure, in its own words: each refuted finding that
-    names it with its reason, and the commands it ran with what they printed. Never the test."""
+    names it with its reason, and the commands it ran for it with what they printed. Never the
+    test."""
     lines = [f"- {r['finding']}: {r['reason']}" for r in named(failure, fix)]
-    lines += [f"- ran `{e['command']}`, saw: {e['observed']}" for e in fix.get("evidence") or []]
+    lines += [f"- ran `{e['command']}`, saw: {e['observed']}" for e in proof_of(failure, fix)]
     return "\n".join(lines)[:1500]
 
 
@@ -269,19 +280,8 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         bool(code) and prev.get("sha") == code and bool(failed_before) and "app" not in again
         and just not in ("repair", "dispute")
     )  # fmt: skip
-    # Dispute (once per test per run): a fix round that left the code as it was, whose builder
-    # refuted the failure with live evidence, is no stall. The test, its output and the builder's
-    # refutation go to the writer, who rewrites the test (it runs again) or confirms it (the round
-    # then counts as no progress, as any round without a newly passing test does).
     fix: dict[str, Any] = ins["fix"] if isinstance(ins.get("fix"), dict) else {}
     disputed = {str(i) for i in prev.get("disputed") or []}
-    # only a test whose public finding a refutation names, and only with evidence (a command and
-    # what it printed): a bare claim, or a claim about another test, disputes nothing
-    due = (
-        [f for f in prev.get("failed") or [] if str(f["id"]) not in disputed and named(f, fix)]
-        if fix.get("evidence") else []
-    )  # fmt: skip
-    dispute = just == "failed" and same and bool(due)
     # a head that changed only docs and copy since the tests passed keeps those results
     docs = (
         bool(code) and prev.get("status") == "passed" and bool(prev.get("sha"))
@@ -333,6 +333,18 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     failed = [f for f in prev.get("failed") or [] if str(f.get("id")) in kept]
     failed += [{k: r[k] for k in ("id", "requirement", "observed")} for r in rows
                if r["result"] == "FAIL"]  # fmt: skip
+    # Dispute (once per test per run): a test that still fails after a fix round whose builder
+    # refuted it with live evidence, whether or not that round committed, is no stall. The test,
+    # its (new) output and the refutation go to the writer, who rewrites the test (it runs again)
+    # or confirms it (the round then counts as no progress). Only a test whose public finding a
+    # refutation names, and only with evidence (a command and what it printed): a bare claim, or
+    # a claim about another test, disputes nothing.
+    due = (
+        [f for f in failed if str(f["id"]) in (failed_before & stems) - disputed
+         and named(f, fix) and proof_of(f, fix)]
+        if fix.get("evidence") else []
+    )  # fmt: skip
+    dispute = just == "failed" and bool(due)
     errors = [e for e in prev.get("errors") or [] if str(e.get("id")) in kept]
     errors += [{"id": r["id"], "why": r["why"], **({"setup": True} if r.get("setup") else {})}
                for r in rows if r["result"] == "ERROR"]  # fmt: skip
@@ -341,10 +353,12 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     note = "; ".join(flagged)
     history = list(prev.get("history") or [])
     stalled = int(prev.get("stalled") or 0)
-    if prev.get("failed") and just != "repair" and not dispute:  # a fix round ran: progress is...
+    if prev.get("failed") and just != "repair":  # a fix round ran: progress is...
         gained = len(failed_before & {r["id"] for r in rows if r["result"] == "PASS"})
-        stalled = 0 if gained else stalled + 1
-        history.append({"round": len(history) + 1, "failing": len(failed), "progress": gained})
+        if gained or not dispute:  # a dispute round with no fixed test is no stall yet
+            stalled = 0 if gained else stalled + 1
+            row = {"round": len(history) + 1, "failing": len(failed), "progress": gained}
+            history.append(row)
     repaired = {str(i) for i in prev.get("repaired") or []} | (
         {str(t["id"]) for t in prev.get("pending") or []} if just == "repair" else set()
     )

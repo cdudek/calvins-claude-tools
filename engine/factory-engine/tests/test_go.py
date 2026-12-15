@@ -307,8 +307,8 @@ def test_init_prints_the_fix_for_each_missing_prerequisite(tmp_path: Path) -> No
     assert "set tracker.team" in text and "export LINEAR_API_KEY=" in text
     assert "install Claude Code" in text and "note: `codex` is not installed" in text
     assert (
-        "(engine 2.0.x)" not in text
-        and "engine: 2.0.x" in (tmp_path / ".factory" / "factory.yaml").read_text()
+        "(engine 2.x)" not in text
+        and "engine: 2.x" in (tmp_path / ".factory" / "factory.yaml").read_text()
     )
 
 

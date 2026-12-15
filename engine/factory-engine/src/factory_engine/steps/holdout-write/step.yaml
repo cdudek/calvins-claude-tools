@@ -14,4 +14,5 @@ output:
   required: [written]
   properties:
     written: { type: integer }
+    flagged: { type: array, items: { type: string } }  # design states no test names, tests dropped: the PR flags them
     failure: { type: string }  # the writer failed twice: the run goes on without hidden checks
