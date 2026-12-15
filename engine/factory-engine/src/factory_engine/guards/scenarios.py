@@ -18,6 +18,10 @@ starts has this hook, so every call it sees is part of a factory run.
 5. A Bash command that runs agent-browser with a `file:` URL (any case, also `file%3A`) is denied:
    the browser driver runs outside the OS sandbox and could read any file the wall hides.
 
+   The same call is denied when it passes an option that launches other code or loads files
+   (--executable-path, --extension, --config, --profile, --args ...), is set up by an
+   AGENT_BROWSER_* variable, or runs `upload` (see DRIVER_OPTS).
+
 Every deny message ends with a `NEXT:` line. Unreadable JSON passes (nothing can be decided); a
 crash or a non-object input is denied when the text names a holdout.
 
@@ -80,6 +84,29 @@ FILE_URL_DENY = out(
     "FIX run the app, then open its http://127.0.0.1:<port>/ URL with agent-browser",
 )
 FILE_URL = re.compile(r"(?<![a-z0-9])file(?::|%3a)", re.I)  # a scheme, not "Profile:"
+DRIVER_DENY = out(
+    "factory runs never pass the browser driver an option, an AGENT_BROWSER_* variable or an "
+    "upload that launches other code, loads files or sends local files to a page",
+    "FIX run agent-browser with its plain commands (open, snapshot, click, fill, screenshot)",
+)
+# options (agent-browser --help) that pick the executable, load code or files, reuse a profile or
+# state, or change how Chrome starts (--args can switch its sandbox off)
+DRIVER_OPTS = re.compile(
+    r"(?<![\w-])--(?:executable-path|extension|init-script|config|profile|args|state|engine"
+    r"|allow-file-access|ca-cert|cdp|auto-connect|provider|action-policy|download-path"
+    r"|session-name|restore)(?![\w-])"
+)
+DRIVER_ENV = re.compile(r"(?<![\w])AGENT_BROWSER_\w+\s*=")
+
+
+def driver_denied(cmd: str) -> bool:
+    """agent-browser runs outside the OS sandbox, so its code and file inputs are closed."""
+    if DRIVER_ENV.search(cmd):
+        return True
+    for p in sub_commands(cmd) or [cmd]:
+        if "agent-browser" in p and (DRIVER_OPTS.search(p)):
+            return True
+    return False
 # the plan check's production patterns
 PROD_PATTERNS = [
     r"--prod(?:uction)?\b", r"\bgcloud\s+run\s+deploy\b", r"\bterraform\s+apply\b",
@@ -203,6 +230,8 @@ def guard(
             return SERIAL_DENY
         if any("agent-browser" in p and FILE_URL.search(p) for p in sub_commands(cmd) or [cmd]):
             return FILE_URL_DENY
+        if driver_denied(cmd):
+            return DRIVER_DENY
         plan = record.get("plan")
         patterns = (
             (plan.get("production") or {}).get("patterns", []) if isinstance(plan, dict) else []

@@ -299,3 +299,21 @@ def test_agent_browser_with_a_file_url_is_denied_in_any_spelling(tmp_path: Path)
         'agent-browser fill @e1 "Profile: updated"',
     ):
         assert go({"tool_name": "Bash", "tool_input": {"command": ok}}, tmp_path=tmp_path) is None
+
+
+def test_agent_browser_options_and_env_that_launch_code_are_denied(tmp_path: Path) -> None:
+    for cmd in (
+        "agent-browser --executable-path ./evil open http://127.0.0.1:3000/",
+        "agent-browser --extension ./ext open http://127.0.0.1:3000/",
+        "agent-browser --config ./c.json open http://127.0.0.1:3000/",
+        "agent-browser --profile ./p open http://127.0.0.1:3000/",
+        "agent-browser --args=--no-sandbox open http://127.0.0.1:3000/",
+        "agent-browser --init-script ./x.js open http://127.0.0.1:3000/",
+        "AGENT_BROWSER_EXECUTABLE_PATH=./evil agent-browser open http://127.0.0.1:3000/",
+        "env AGENT_BROWSER_ARGS=--no-sandbox agent-browser open http://127.0.0.1:3000/",
+        "export AGENT_BROWSER_EXTENSIONS=./e; agent-browser open http://127.0.0.1:3000/",
+    ):
+        r = go({"tool_name": "Bash", "tool_input": {"command": cmd}}, tmp_path=tmp_path)
+        assert r and "NEXT:" in r["hookSpecificOutput"]["permissionDecisionReason"], cmd
+    ok = "agent-browser --session s1 screenshot out.png"
+    assert go({"tool_name": "Bash", "tool_input": {"command": ok}}, tmp_path=tmp_path) is None
