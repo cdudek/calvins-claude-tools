@@ -138,3 +138,21 @@ def test_no_role_gets_browser_args_added_the_builders_browser_keeps_chromes_own_
     assert "AGENT_BROWSER_ARGS" not in ctx.child_env({}, build)
     check = StepCall("verify", "run", "x.md", 1, 1, {}, role="verifier")
     assert "AGENT_BROWSER_ARGS" not in ctx.child_env({}, check)  # not sandboxed: no need
+
+
+def test_inherited_agent_browser_variables_never_reach_a_step(tmp_path: Path) -> None:
+    ctx = RunContext(repo=tmp_path, run_id="r1", roles={"builder": Role()}, worktree=tmp_path)
+    call = StepCall("build", "run", "x.md", 1, 1, {}, role="builder")
+    env = ctx.child_env(
+        {
+            "AGENT_BROWSER_EXECUTABLE_PATH": "/x/evil",
+            "AGENT_BROWSER_EXTENSIONS": "/x/ext",
+            "AGENT_BROWSER_CONFIG": "/x/c.json",
+            "AGENT_BROWSER_PROFILE": "/x/p",
+        },
+        call,
+    )
+    # only the two the engine sets itself survive
+    assert {k for k in env if k.startswith("AGENT_BROWSER_")} == {
+        "AGENT_BROWSER_SESSION", "AGENT_BROWSER_SOCKET_DIR",
+    }  # fmt: skip

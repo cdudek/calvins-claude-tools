@@ -73,7 +73,13 @@ class RunContext:
     def child_env(self, scrubbed: Mapping[str, str], call: StepCall) -> dict[str, str]:
         """The identity variables are removed from every child and set again for the verifier
         only: a parent environment that happens to carry them never reaches a builder."""
-        env = {k: v for k, v in scrubbed.items() if k not in (ROLE_VAR, TOKEN_VAR)}
+        # an inherited AGENT_BROWSER_* (executable, extensions, config, --no-sandbox args) never
+        # reaches the unsandboxed driver; the engine sets its two below
+        env = {
+            k: v
+            for k, v in scrubbed.items()
+            if k not in (ROLE_VAR, TOKEN_VAR) and not k.startswith("AGENT_BROWSER_")
+        }
         for who in ("AUTHOR", "COMMITTER"):  # metrics tells a human commit by this identity
             env[f"GIT_{who}_NAME"], env[f"GIT_{who}_EMAIL"] = FACTORY_NAME, FACTORY_EMAIL
         env["PYTHONDONTWRITEBYTECODE"] = "1"  # a __pycache__ left in a checkout makes it dirty
