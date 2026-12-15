@@ -47,7 +47,10 @@ def ux_states(text: str) -> list[dict[str, Any]]:
         row = dict(zip(head, cells(ln), strict=False))
         if row.get("state"):
             ids = re.findall(r"\b(?:req|ac)-\d+\b", row.get("covers", ""))
-            out.append({"screen": row.get("screen", ""), "state": row["state"], "covers": ids})
+            shown = row.get("shown when", "").lower()
+            none = row.get("copy", "").lower().startswith("none") or shown.startswith("not shown")
+            out.append({"screen": row.get("screen", ""), "state": row["state"], "covers": ids,
+                        "testable": not none})  # fmt: skip
     return out
 
 

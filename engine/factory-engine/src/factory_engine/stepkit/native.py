@@ -1417,8 +1417,8 @@ def base_commit(env: NativeEnv) -> str:
 
 
 def design_states(env: NativeEnv, change: dict[str, Any]) -> list[dict[str, str]]:
-    """The UX states of the change's `ux.md` at its approved commit, one per screen and state (a
-    light change whose design was decided before the build); [] when it has none."""
+    """The testable UX states of the change's `ux.md` at its approved commit, one per screen and
+    state (a state the table says is not shown has nothing to test); [] when it has none."""
     slug, sha = str(change.get("slug") or ""), str(change.get("approved") or "")
     if not (slug and sha):
         return []
@@ -1427,23 +1427,57 @@ def design_states(env: NativeEnv, change: dict[str, Any]) -> list[dict[str, str]
         capture_output=True, text=True,
     )  # fmt: skip
     rows = design_step.ux_states(done.stdout) if done.returncode == 0 else []
-    pairs = dict.fromkeys((str(r["screen"]), str(r["state"])) for r in rows)
+    pairs = dict.fromkeys((str(r["screen"]), str(r["state"])) for r in rows if r["testable"])
     return [{"screen": sc, "state": st} for sc, st in pairs]
 
 
-def design_state_err(out: dict[str, Any] | None, wanted: list[dict[str, str]]) -> str | None:
-    """Every design state of every screen is named by an executable test's requirement (a
-    scenario is prose and never counts): the test's text holds the state and, when the table
-    names one, the screen."""
+def _label_words(label: str) -> list[str]:
+    """The words of a screen or state label without its path (`/guestbook`) and qualifier
+    ("(form)"): the table's cells are labels for people, a test's requirement is a sentence."""
+    bare = re.sub(r"\([^)]*\)", " ", re.sub(r"`[^`]*`", " ", label))
+    return re.findall(r"[a-z0-9]+", bare.lower())
+
+
+def design_gaps(out: dict[str, Any] | None, wanted: list[dict[str, str]]) -> list[str]:
+    """The design states no executable test names (a scenario is prose and never counts): a
+    state is covered when one test's requirement holds every word of the screen's name and of the
+    state's name."""
     if not wanted or out is None:
-        return None
-    said = [str(t.get("requirement") or "").lower() for t in out.get("tests") or []]
-    gone = [
+        return []
+    said = [
+        set(re.findall(r"[a-z0-9]+", str(t.get("requirement") or "").lower()))
+        for t in out.get("tests") or []
+    ]
+    return [
         f"{w['screen']} / {w['state']}" if w["screen"] else w["state"]
         for w in wanted
-        if not any(w["state"].lower() in t and w["screen"].lower() in t for t in said)
+        if not any({*_label_words(w["screen"]), *_label_words(w["state"])} <= t for t in said)
     ]
+
+
+def design_state_err(out: dict[str, Any] | None, wanted: list[dict[str, str]]) -> str | None:
+    gone = design_gaps(out, wanted)
     return f"no executable test shows the design state(s): {', '.join(gone)}" if gone else None
+
+
+def salvage(out: dict[str, Any] | None, valid: set[str], issue: str) -> dict[str, Any] | None:
+    """What of a refused writer answer still stands: the tests that are each usable (code, a
+    requirement, known `covers`, a check that can fail) with no state claims, so one bad test or
+    state does not cost every hidden test. None when no test is left or the rest still fails."""
+    if out is None or not isinstance(out.get("tests"), list):
+        return None
+    kept = [
+        t for t in out["tests"]
+        if isinstance(t, dict) and str(t.get("code") or "").strip()
+        and str(t.get("requirement") or "").strip()
+        and all(c in valid for c in t.get("covers") or [])
+        and not light.disabled_checks(str(t["code"]))
+    ]  # fmt: skip
+    if not kept:
+        return None
+    cut = {**out, "tests": kept, "states": [], "issueStates": [],
+           "statesNone": "states dropped: the writer's answer was refused"}  # fmt: skip
+    return cut if _writer_error(cut, valid, issue) is None else None
 
 
 def holdout_write(call: StepCall, env: NativeEnv) -> Result:
@@ -1465,6 +1499,7 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
               "driver": proof.drivers(env.ctx.repo)[0]}  # fmt: skip
     err: str | None = None
     out: dict[str, Any] | None = None
+    flagged: list[str] = []  # what the writer left uncovered or lost: named in the PR, no veto
     # the writer reads the app as it was before any builder work: a detached checkout of the base
     # commit (never the builder's worktree or branch), made here before the build moves on
     with (
@@ -1476,26 +1511,42 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
             inputs["base"] = str(bare)
         if wanted:
             inputs["designStates"] = wanted
+        correction: str | None = None
+        best: dict[str, Any] | None = None  # the last answer that passed the writer's own check
+        gaps: list[str] = []
+        valid = {a["id"] for a in ac}
         for _ in range(2):
             ask = replace(
                 _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer", bare),
                 schema=WRITER_SCHEMA,
-                correction=err,
+                correction=correction,
             )
             res = env.agent.run(ask)
             if res.unavailable:
                 return stopped(res)
             out = res.output
             err = (
-                (
-                    _writer_error(out, {a["id"] for a in ac}, str(inputs["issue"] or ""))
-                    or design_state_err(out, wanted)
-                )
+                _writer_error(out, valid, str(inputs["issue"] or ""))
                 if res.output is not None
                 else (res.log or "no output")[:200]
             )
+            correction = err
             if err is None:
-                break
+                best, gaps = out, design_gaps(out, wanted)
+                if not gaps:
+                    break
+                correction = design_state_err(out, wanted)  # asked once more, never refused
+        if best is not None:  # a later refusal never throws away an answer that passed
+            out, err = best, None
+        elif (kept := salvage(out, valid, str(inputs["issue"] or ""))) is not None:
+            have = len((out or {}).get("tests") or [])
+            flagged.append(
+                f"hidden checks: the writer's answer was refused ({err}); "
+                f"kept {len(kept['tests'])} of {have} tests"
+            )
+            out, err = kept, None
+        flagged += [f"hidden checks: no executable test shows the design state {g}" for g in gaps
+                    if best is not None]  # fmt: skip
         if err is None and out is not None:
             out, tests = _write_store(env, slug, str(inputs["issue"] or ""), out)
             crashes, same, past = _base_crashes(env, slug, start, health)
@@ -1543,10 +1594,12 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
             holdouts.setup_file(env.ctx.repo, slug).write_text(json.dumps(sorted(past)))
     if err is not None or out is None:
         why = f"hidden checks: writer failed ({(err or 'no output').splitlines()[0][:200]})"
-        return Result(output={"written": 0, "failure": why}, outcome="refused", log=why)
+        return Result(output={"written": 0, "failure": why}, outcome="refused",
+                      log=f"{why}\nrefusal: {err or 'no output'}")  # fmt: skip
     n = sum(1 for x in out["scenarios"] if str(x.get("text") or "").strip())
-    return Result(output={"written": len(tests)}, outcome="written",
-                  log=f"{n} scenario(s), {len(tests)} runnable test(s) written")  # fmt: skip
+    note = "".join(f"\n{f}" for f in flagged)
+    return Result(output={"written": len(tests), **({"flagged": flagged} if flagged else {})}, outcome="written",
+                  log=f"{n} scenario(s), {len(tests)} runnable test(s) written{note}")  # fmt: skip
 
 
 def holdout_rewrite(call: StepCall, env: NativeEnv) -> Result:
@@ -1718,6 +1771,7 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
                 "tiers": carried,
                 "openItems": left,
                 "holdoutNote": note,
+                "holdoutFlagged": list(call.inputs.get("holdoutFlagged") or []),
             },
             "release",
             wt,

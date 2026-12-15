@@ -14,6 +14,7 @@ inputs:
   protected: { required: false }
   scope: { required: false }
   noAutoMerge: { required: false }  # the work type's veto (a migration): never armed for auto-merge, a Before merge line
+  holdoutFlagged: { required: false }  # the hidden-check writer's uncovered design states or dropped tests: Flagged for sampling lines, no veto
   holdoutNote: { required: false }  # the hidden-check writer failed twice: a Proof line, and the PR is never auto-merged
   unverified: { required: false }  # the final check stayed unverified after its re-check: a Before merge line, never auto-merged
   unproven: { required: false }  # the light path: requirements the proof rounds could not prove, each a Before merge line, never auto-merged

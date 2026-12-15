@@ -163,11 +163,9 @@ def test_a_scenario_never_satisfies_a_design_state_and_each_screen_is_separate()
         "tests": [{"requirement": "the inbox shows the empty state"}],
         "scenarios": [{"text": "the sent list is empty"}],
     }
-    assert native.design_state_err(out, wanted) == (
-        "no executable test shows the design state(s): Sent / empty"
-    )
+    assert native.design_gaps(out, wanted) == ["Sent / empty"]
     out["tests"].append({"requirement": "Sent: when nothing was sent it is empty"})
-    assert native.design_state_err(out, wanted) is None
+    assert native.design_gaps(out, wanted) == []
 
 
 # 8. a bug's regression test must fail on the base
@@ -240,3 +238,135 @@ def test_the_preview_applies_the_risk_rules_like_plan(
     issue.write_text("# Fix billing rounding\n\nInvoices round wrongly.\n")
     assert cli_plan.show_worktype(tmp_path, str(issue), None) == 0
     assert "path: heavy" in capsys.readouterr().out
+
+
+# E3: the writer's design-state check refused real output and left the release with no tests
+
+REAL_UX = """## States
+
+| Screen | State | Shown when | Copy | Covers |
+|---|---|---|---|---|
+| Guestbook `/guestbook` | default | at least one entry exists | Form with a "Topic" group. | ac-1 |
+| Guestbook `/guestbook` | empty | no entries at all | "No entries yet." | ac-5 |
+| Guestbook `/guestbook` | loading | not shown: rendered on the server | none | ac-1 |
+| Guestbook `/guestbook` | error (form) | the API answers `topic_invalid` | "Choose one of the topics." | ac-4 |
+| Topic page `/guestbook/topics/<topic>` | unknown topic | not one of the four | "No such topic". | ac-7 |
+"""
+REAL_REQS = [  # the requirements of the writer's real answer (E3 run w167), unchanged
+    "The API accepts an optional topic, defaults to general, refuses anything else with 400 "
+    "topic_invalid, and entries show their topic in the list, on the entry page, under Your "
+    "entries and on the guestbook.",
+    "A topic page lists only that topic's entries newest first, the guestbook links to each "
+    "topic, and an unknown topic page says there is no such topic and links back to the guestbook.",
+    "An empty topic page (thanks) shows no entry cards but says something; after an entry is "
+    "submitted with that topic the page lists it.",
+    "The guestbook form has a Topic choice with General, Question, Thanks and Idea, General "
+    "selected by default, and the chosen topic is stored for the new entry.",
+]
+ISSUE = (
+    "# Topics\n\n- A topic choice on the form\n- Topic pages\n- An empty topic page\n- Unknown\n"
+)
+
+
+def writer_answer(reqs: list[str], covers: list[str] | None = None) -> dict[str, Any]:
+    return {
+        "scenarios": [{"text": "A topic story."}],
+        "statesNone": "the issue names no state",
+        "tests": [
+            {"requirement": r, "surface": "http", "covers": covers or ["ac-1"],
+             "code": "raise SystemExit(0)"}
+            for r in reqs
+        ],
+    }  # fmt: skip
+
+
+class Scripted:
+    def __init__(self, *answers: dict[str, Any]) -> None:
+        self.answers, self.calls = list(answers), []
+
+    def run(self, call: Any) -> Any:
+        from factory_engine.ports import Result
+
+        self.calls.append(call)
+        return Result(output=self.answers.pop(0) if len(self.answers) > 1 else self.answers[0])
+
+
+def writer_env(tmp_path: Path, agent: Scripted, monkeypatch: pytest.MonkeyPatch) -> Any:
+    from factory_engine.stepkit.fake import FakeTasks
+    from tests.test_native import call, env
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo = make_repo(tmp_path)
+    (repo / "changes" / "x").mkdir(parents=True)
+    (repo / "changes" / "x" / "ux.md").write_text(REAL_UX)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "plan")
+    sha = git(repo, "rev-parse", "HEAD")
+    e = env(agent, FakeTasks(), repo, shell=RealShell())
+    return e, call("holdout_write", issue=ISSUE, change={"slug": "x", "approved": sha})
+
+
+def test_real_writer_output_is_not_refused_for_design_states_it_does_not_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = Scripted(writer_answer(REAL_REQS))
+    e, c = writer_env(tmp_path, agent, monkeypatch)
+    res = native.holdout_write(c, e)
+    assert res.outcome == "written" and res.output["written"] == 4  # tests kept, never zero
+    assert len(agent.calls) == 2  # asked once more with the exact gap
+    assert "no executable test shows the design state(s)" in agent.calls[1].correction
+    flagged = res.output["flagged"]
+    assert (
+        "hidden checks: no executable test shows the design state Guestbook `/guestbook` / empty"
+        in flagged
+    )
+    # a state the table says is not shown has nothing to test; a qualifier is no part of the name
+    assert not any("loading" in f for f in flagged)
+    assert not any("unknown topic" in f for f in flagged)  # a test names it: covered
+
+
+def test_a_writer_that_names_the_states_has_nothing_flagged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reqs = [
+        *REAL_REQS,
+        "On the guestbook page the default state shows the Topic form.",
+        "On the guestbook page the empty state says there are no entries.",
+        "On the guestbook page the form error shows the topic message.",
+        "On the topic page the unknown topic state says there is no such topic.",
+    ]
+    agent = Scripted(writer_answer(reqs))
+    e, c = writer_env(tmp_path, agent, monkeypatch)
+    res = native.holdout_write(c, e)
+    assert (
+        res.outcome == "written" and res.output.get("flagged", []) == [] and len(agent.calls) == 1
+    )
+
+
+def test_a_refused_answer_keeps_the_tests_that_pass_and_flags_the_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bad = writer_answer(REAL_REQS)
+    bad["tests"][0]["covers"] = ["ac-99"]  # one test names an id the issue lacks
+    agent = Scripted(bad)
+    e, c = writer_env(tmp_path, agent, monkeypatch)
+    res = native.holdout_write(c, e)
+    assert res.outcome == "written" and res.output["written"] == 3
+    assert any("refused" in f and "kept 3 of 4" in f for f in res.output["flagged"])
+    assert "ac-99" in agent.calls[1].correction  # the retry got the exact reason
+
+
+def test_a_writer_with_nothing_usable_is_refused_with_its_full_reason_in_the_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = Scripted(writer_answer(REAL_REQS, covers=["ac-99"]))
+    e, c = writer_env(tmp_path, agent, monkeypatch)
+    res = native.holdout_write(c, e)
+    assert res.outcome == "refused" and "ac-99" in res.log and "refusal:" in res.log
+
+
+def test_the_flagged_gaps_reach_the_pr_without_a_veto() -> None:
+    from factory_engine.stepkit import publish
+
+    ins = {"holdoutFlagged": ["hidden checks: no executable test shows the design state X"]}
+    assert not publish.vetoed(ins)

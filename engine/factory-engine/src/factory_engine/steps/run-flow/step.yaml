@@ -7,6 +7,7 @@ inputs:
   items: { required: false }  # the milestones' open items (the release PR lists them)
   rules: { required: false }  # the `rules` step output: merged into the tasks of every child run
   holdoutNote: { required: false }  # the hidden-check writer failed twice: the release PR says so
+  holdoutFlagged: { required: false }  # what the hidden-check writer left uncovered: named in the PR, no veto
   runs: { required: false }  # how each milestone ended: the release ships only the done ones
 outcomes: [done, partial, none, parked, blocked]
 run: { native: run_flow }
