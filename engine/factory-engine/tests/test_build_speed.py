@@ -29,7 +29,7 @@ def test_a_data_requirement_is_proved_with_a_per_test_reporter_and_a_pass_row() 
 
 def test_the_prompt_says_one_read_may_serve_several_requirements_and_not_to_probe_first() -> None:
     assert "give each of those rows that same `command`" in PROMPT
-    assert "never probe with `curl` first" in PROMPT
+    assert "a `curl` may check the app is up" in PROMPT
 
 
 def test_two_ui_flow_rows_may_share_one_driver_read(tmp_path: Path) -> None:
