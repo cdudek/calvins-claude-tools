@@ -75,10 +75,32 @@ def test_the_contact_sheet_tiles_every_screenshot_beside_the_folder(tmp_path: Pa
     assert shots.sheet(RealShell(), tmp_path / "nothing") is None
 
 
-def test_tests_are_told_where_to_save_a_screenshot_at_release_only(tmp_path: Path) -> None:
+def test_tests_get_the_shot_command_at_release_only(tmp_path: Path) -> None:
     running = {"app": {"url": "http://127.0.0.1:41234/", "port": 41234}}
-    assert hidden.environment(running, {}, tmp_path, tmp_path / "s")["FACTORY_SHOT_DIR"]
-    assert "FACTORY_SHOT_DIR" not in hidden.environment(running, {}, tmp_path)  # the base run
+    env = hidden.environment(running, {}, tmp_path, tmp_path / "s")
+    assert "factory_engine.stepkit.shots" in env["FACTORY_SHOT"]
+    assert env["FACTORY_SHOT"].count("agent-browser") == 1
+    assert "FACTORY_SHOT" not in hidden.environment(running, {}, tmp_path)  # the base run
+
+
+def test_a_capture_never_raises_whatever_the_driver_does(tmp_path: Path) -> None:
+    folder = shots.folder(tmp_path, "x")
+    said = shots.capture("guestbook-empty", tmp_path, folder, "no-such-driver-xyz")
+    assert "screenshot failed" in said and "style failed" in said
+    assert shots.main(["a", "--cwd", str(tmp_path), "--dir", str(folder), "--driver", "nope"]) == 0
+    assert not (folder / "guestbook-empty.png").exists()  # a gap, which the PR flags
+
+
+def test_a_capture_saves_the_screenshot_and_the_style_snapshot(tmp_path: Path) -> None:
+    driver = tmp_path / "fakedriver"
+    driver.write_text(
+        '#!/bin/sh\nif [ "$1" = screenshot ]; then echo png > "$2"; else echo \'[]\'; fi\n'
+    )
+    driver.chmod(0o755)
+    folder = shots.folder(tmp_path, "x")
+    said = shots.capture("guestbook-empty", tmp_path, folder, str(driver))
+    assert (folder / "guestbook-empty.png").is_file() and "style failed" not in said
+    assert (folder.parent / "guestbook-empty.style.json").is_file()
 
 
 def release_step(tmp_path: Path, *, shot: bool) -> dict[str, Any]:
@@ -160,6 +182,8 @@ def test_the_builder_prompts_ask_for_no_recording_contact_sheet_or_style_snapsho
                      "stateObserved", "sideEffect"):  # fmt: skip
             assert gone not in text, (name, gone)
         assert "Never record video" in text and "one end-state read" in text
+    hold = (SHIPPED / "steps" / "holdout-write" / "prompt.md").read_text()
+    assert "except Exception" in hold and "timeout=60" in hold  # a screenshot never fails a test
 
 
 def test_a_ui_flow_row_with_no_recording_is_never_sent_back(tmp_path: Path) -> None:

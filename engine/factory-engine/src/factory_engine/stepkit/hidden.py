@@ -201,10 +201,10 @@ def environment(
     running: dict[str, Any], ins: dict[str, Any], cwd: Path, shot_dir: Path | None = None
 ) -> dict[str, str]:
     """What a test is told: the app's base URL and port, the browser driver of the repo and (at
-    release) the folder to save a screenshot of each state it observes."""
+    release) the command that photographs the state it observes."""
     env = {"FACTORY_DRIVER": proof.drivers(cwd)[0]}
     if shot_dir is not None:
-        env["FACTORY_SHOT_DIR"] = str(shot_dir)
+        env["FACTORY_SHOT"] = shots.command(cwd, shot_dir, env["FACTORY_DRIVER"])
     if "app" in running:
         got = running["app"]
         parts = urlsplit(got["url"])

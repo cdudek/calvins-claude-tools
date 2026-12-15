@@ -91,3 +91,42 @@ def test_preflight_skips_its_own_readiness_when_the_early_one_holds(
     kit = Kit(change=FakeChange(), cwd=tmp_path)
     out = simple.preflight_run({"inputs": {"change": {"slug": "x", "approved": "a"}}}, kit)
     assert out["output"]["status"] == "passed" and out["output"]["note"] == "early"
+
+
+def test_the_early_readiness_key_is_the_one_the_plans_own_preflight_computes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Through the real stub plan and `preflight_run`: the key matches, so nothing runs twice."""
+    from factory_engine import light
+    from factory_engine.stepkit import simple
+    from factory_engine.stepkit.app import repo_config
+
+    r, base = repo_at(tmp_path)
+    (r / ".factory").mkdir()
+    (r / ".factory" / "factory.yaml").write_text(
+        "setup: echo installed\nchecks:\n  - command: 'true'\nstart: none\nhealth: none\n"
+    )
+    git(r, "add", "-A")
+    git(r, "commit", "-qm", "profile")
+    base = git(r, "rev-parse", "HEAD")
+    profile = repo_config(r)
+    profile = {**profile, "setup": profile.get("setup") or light.detect_setup(r)}
+    cli_plan._ready_while_designing(r, "x", base, profile).join()
+    git(r, "checkout", "-q", "-b", "plan/x")
+    docs = light.stub_documents("x", "issue", "main", "normal", profile, "feature")
+    (r / "changes" / "x").mkdir(parents=True)
+    for name, text in docs.items():
+        (r / "changes" / "x" / name).write_text(text)
+    (r / "changes" / "x" / "ux.md").write_text("## States\n")  # the design's document
+    git(r, "add", "-A")
+    git(r, "commit", "-qm", "plan")
+    change = {"slug": "x", "approved": git(r, "rev-parse", "HEAD"), "planPath": "changes/x/plan.md"}
+
+    def boom(*a: object, **k: object) -> None:
+        raise AssertionError("readiness ran again")
+
+    monkeypatch.setattr(simple, "check_readiness", boom)
+    kit = Kit(change=None, cwd=r, shell=RealShell())  # type: ignore[arg-type]
+    out = simple.preflight_run({"inputs": {"change": change}}, kit)
+    assert out["output"]["status"] == "passed", out
+    assert "while the design ran" in out["output"]["note"]
