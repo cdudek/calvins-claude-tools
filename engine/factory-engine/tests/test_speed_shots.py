@@ -4,8 +4,10 @@ PR publishes them. A gap only flags the PR."""
 
 from __future__ import annotations
 
+import json
 import shutil
 import struct
+import subprocess
 import zlib
 from pathlib import Path
 from typing import Any
@@ -45,8 +47,22 @@ def _png() -> bytes:
 PNG = _png()
 
 
-def test_a_state_is_named_by_its_screen_and_state_without_path_or_qualifier() -> None:
-    assert shots.name("Guestbook `/guestbook`", "error (form)") == "guestbook-error"
+CODE = "c0de"  # FakeChange's candidate
+
+
+def put(folder: Path, name: str, style: bool = True) -> None:
+    """A captured state: its screenshot and its style snapshot."""
+    (folder / f"{name}.png").write_bytes(PNG)
+    if style:
+        (folder / f"{name}.style.json").write_text(
+            json.dumps({"name": name, "sha": "x", "elements": [{"index": 0}], "findings": []})
+        )
+
+
+def test_a_state_is_named_by_screen_and_state_and_a_qualifier_tells_states_apart() -> None:
+    assert shots.name("Guestbook `/guestbook`", "empty") == "guestbook-empty"
+    assert shots.name("Guestbook `/guestbook`", "error (load)") == "guestbook-error-load"
+    assert shots.name("Guestbook", "error (load)") != shots.name("Guestbook", "error (save)")
     assert shots.name("", "Empty list") == "empty-list"
 
 
@@ -54,24 +70,32 @@ def test_the_designed_testable_states_are_owed_else_one_per_browser_test(tmp_pat
     assert shots.wanted(tmp_path, "x", ["test-2"]) == ["test-2"]  # no design
     (tmp_path / "changes" / "x").mkdir(parents=True)
     (tmp_path / "changes" / "x" / "ux.md").write_text(UX)
-    assert shots.wanted(tmp_path, "x", ["test-2"]) == ["guestbook-empty", "guestbook-error"]
+    assert shots.wanted(tmp_path, "x", ["test-2"]) == ["guestbook-empty", "guestbook-error-form"]
 
 
-def test_a_missing_screenshot_is_a_flag_never_more(tmp_path: Path) -> None:
-    (tmp_path / "guestbook-empty.png").write_bytes(PNG)
-    owed = ["guestbook-empty", "guestbook-error"]
-    assert shots.missing(tmp_path, owed) == ["guestbook-error"]
-    assert shots.flags(tmp_path, owed) == ["UI state guestbook-error: no screenshot was captured"]
+def test_a_missing_screenshot_or_style_snapshot_is_a_flag_never_more(tmp_path: Path) -> None:
+    put(tmp_path, "guestbook-empty")
+    put(tmp_path, "guestbook-error", style=False)  # the picture saved, the style read failed
+    owed = ["guestbook-empty", "guestbook-error", "guestbook-gone"]
+    assert shots.missing(tmp_path, owed) == ["guestbook-gone"]
+    assert shots.flags(tmp_path, owed) == [
+        "UI state guestbook-gone: no screenshot was captured",
+        "UI state guestbook-error: no style snapshot was captured",
+        "UI state guestbook-gone: no style snapshot was captured",
+    ]
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg builds the sheet")
-def test_the_contact_sheet_tiles_every_screenshot_beside_the_folder(tmp_path: Path) -> None:
-    folder = tmp_path / "shots"
+def test_the_contact_sheet_holds_every_screenshot_beside_the_folder(tmp_path: Path) -> None:
+    folder = tmp_path / "abc"
     folder.mkdir()
-    for n in ("a", "b"):
-        (folder / f"{n}.png").write_bytes(PNG)
-    assert shots.sheet(RealShell(), folder) == tmp_path / shots.SHEET
-    assert (tmp_path / shots.SHEET).is_file()
+    for n in range(10):  # more than one 3x3 sheet holds
+        (folder / f"s{n}.png").write_bytes(PNG)
+    out = shots.sheet(RealShell(), folder)
+    assert out == tmp_path / "abc-contact-sheet.png" and out.is_file()
+    size = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=height",
+                           "-of", "csv=p=0", str(out)], capture_output=True, text=True)  # fmt: skip
+    assert size.stdout.strip() == "960"  # four rows of 240
     assert shots.sheet(RealShell(), tmp_path / "nothing") is None
 
 
@@ -84,7 +108,7 @@ def test_tests_get_the_shot_command_at_release_only(tmp_path: Path) -> None:
 
 
 def test_a_capture_never_raises_whatever_the_driver_does(tmp_path: Path) -> None:
-    folder = shots.folder(tmp_path, "x")
+    folder = shots.folder(tmp_path, "x", CODE)
     said = shots.capture("guestbook-empty", tmp_path, folder, "no-such-driver-xyz")
     assert "screenshot failed" in said and "style failed" in said
     assert shots.main(["a", "--cwd", str(tmp_path), "--dir", str(folder), "--driver", "nope"]) == 0
@@ -97,18 +121,15 @@ def test_a_capture_saves_the_screenshot_and_the_style_snapshot(tmp_path: Path) -
         '#!/bin/sh\nif [ "$1" = screenshot ]; then echo png > "$2"; else echo \'[]\'; fi\n'
     )
     driver.chmod(0o755)
-    folder = shots.folder(tmp_path, "x")
+    folder = shots.folder(tmp_path, "x", CODE)
     said = shots.capture("guestbook-empty", tmp_path, folder, str(driver))
     assert (folder / "guestbook-empty.png").is_file() and "style failed" not in said
-    assert (folder.parent / "guestbook-empty.style.json").is_file()
+    assert (folder / "guestbook-empty.style.json").is_file()
 
 
-def release_step(tmp_path: Path, *, shot: bool) -> dict[str, Any]:
-    (tmp_path / "changes" / "x").mkdir(parents=True)
-    (tmp_path / "changes" / "x" / "ux.md").write_text(UX)
-    folder = shots.folder(tmp_path, "x")
-    if shot:
-        (folder / "guestbook-empty.png").write_bytes(PNG)
+def release_step(tmp_path: Path, ux: str = UX, **put_) -> dict[str, Any]:
+    (tmp_path / "changes" / "x").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "changes" / "x" / "ux.md").write_text(ux)
     dest = tmp_path / "store"
     light.write_hidden(dest, ["s"], [{"requirement": "r", "surface": "http",
                                       "code": "import sys\nsys.exit(0)\n"}])  # fmt: skip
@@ -117,26 +138,53 @@ def release_step(tmp_path: Path, *, shot: bool) -> dict[str, Any]:
     return hidden.run(doc, k)["output"]  # type: ignore[no-any-return]
 
 
-def test_passing_tests_flag_a_designed_state_with_no_screenshot_and_still_pass(
-    tmp_path: Path,
-) -> None:
-    out = release_step(tmp_path, shot=True)
-    assert out["status"] == "passed"  # a capture gap never blocks
-    assert out["flagged"] == ["UI state guestbook-error: no screenshot was captured"]
-
-
-def test_nothing_is_flagged_when_every_designed_state_has_its_screenshot(tmp_path: Path) -> None:
+def test_passing_tests_flag_what_was_not_captured_and_still_pass(tmp_path: Path) -> None:
     (tmp_path / "changes" / "x").mkdir(parents=True)
-    ux = "\n".join(ln for ln in UX.splitlines() if "error" not in ln)
-    (tmp_path / "changes" / "x" / "ux.md").write_text(ux + "\n")
-    (shots.folder(tmp_path, "x") / "guestbook-empty.png").write_bytes(PNG)
-    dest = tmp_path / "store"
-    light.write_hidden(dest, ["s"], [{"requirement": "r", "surface": "http",
-                                      "code": "import sys\nsys.exit(0)\n"}])  # fmt: skip
-    k = Kit(change=FakeChange(tests=holdouts.tests(dest)), cwd=tmp_path, shell=FakeShell())
-    doc = {"inputs": {"milestone": {"id": "M1"}, "change": {"slug": "x"}, "start": "none: no app"}}
-    out = hidden.run(doc, k)["output"]
+    put(shots.folder(tmp_path, "x", CODE), "guestbook-empty")
+    out = release_step(tmp_path)
+    assert out["status"] == "passed"  # a capture gap never blocks
+    assert out["flagged"] == [
+        "UI state guestbook-error-form: no screenshot was captured",
+        "UI state guestbook-error-form: no style snapshot was captured",
+    ]
+
+
+def test_a_picture_of_an_older_candidate_never_counts(tmp_path: Path) -> None:
+    (tmp_path / "changes" / "x").mkdir(parents=True)
+    old = shots.folder(tmp_path, "x", "older")
+    put(old, "guestbook-empty")
+    put(old, "guestbook-error-form")
+    out = release_step(tmp_path)  # this candidate has no folder of its own yet
+    assert len(out["flagged"]) == 4
+
+
+def test_nothing_is_flagged_when_every_designed_state_is_captured(tmp_path: Path) -> None:
+    (tmp_path / "changes" / "x").mkdir(parents=True)
+    folder = shots.folder(tmp_path, "x", CODE)
+    put(folder, "guestbook-empty")
+    put(folder, "guestbook-error-form")
+    out = release_step(tmp_path)
     assert out["status"] == "passed" and out["flagged"] == []
+    assert (folder.parent.parent / "guestbook-empty.style.json").is_file()  # for the baseline
+
+
+def test_an_unusable_capture_folder_never_stops_the_tests(tmp_path: Path) -> None:
+    (tmp_path / "changes" / "x" / "evidence").mkdir(parents=True)
+    (tmp_path / "changes" / "x" / "evidence" / "shots").write_text("a file, not a folder")
+    out = release_step(tmp_path)
+    assert out["status"] == "passed" and "unusable" in out["flagged"][0]
+
+
+def test_no_hidden_test_but_designed_states_is_flagged_not_silent(tmp_path: Path) -> None:
+    (tmp_path / "changes" / "x").mkdir(parents=True)
+    (tmp_path / "changes" / "x" / "ux.md").write_text(UX)
+    k = Kit(change=FakeChange(tests=[]), cwd=tmp_path, shell=FakeShell())
+    out = hidden.run({"inputs": {"milestone": {"id": "M1"}, "change": {"slug": "x"}}}, k)["output"]
+    assert out["status"] == "none" and "not photographed" in out["flagged"][0]
+
+
+def test_a_test_gets_extra_time_for_its_captures() -> None:
+    assert shots.ALLOWANCE >= 2 * 2 * shots.TIMEOUT  # two driver calls, a few states
 
 
 def test_the_pr_publishes_the_screenshots_and_the_contact_sheet(tmp_path: Path) -> None:
@@ -144,32 +192,21 @@ def test_the_pr_publishes_the_screenshots_and_the_contact_sheet(tmp_path: Path) 
     git(tmp_path, "init", "-q", "--bare", str(origin))
     git(tmp_path, "init", "-q", "-b", "main", str(repo))
     git(repo, "remote", "add", "origin", str(origin))
-    git(
-        repo,
-        "-c",
-        "user.name=t",
-        "-c",
-        "user.email=t@t",
-        "commit",
-        "-q",
-        "--allow-empty",
-        "-m",
-        "i",
-    )
-    folder = shots.folder(repo, "x")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty",
+        "-m", "i")  # fmt: skip
+    folder = shots.folder(repo, "x", CODE)
     (folder / "guestbook-empty.png").write_bytes(PNG)
-    (folder.parent / shots.SHEET).write_bytes(PNG)
+    shots.sheet_of(folder).write_bytes(PNG)
     k = kit(FakeChange(), None, repo)
     k.shell = _GhLess(RealShell())
     proof: list[str] = []
-    rows = publish.publish_gallery(k, "x", [], "c0de", proof)
+    rows = publish.publish_gallery(k, "x", [], CODE, proof)
     sha = git(origin, "rev-parse", "factory/evidence/x").strip()
     assert sorted(git(origin, "ls-tree", "--name-only", sha).split()) == [
         "01-app-guestbook-empty.png", "contact-sheet.png"]  # fmt: skip
     assert "guestbook-empty" in rows[2] and "![app](" in rows[2]
-    assert proof == [
-        f"- **UI states:** ![contact sheet](https://github.com/o/r/blob/{sha}/contact-sheet.png?raw=true)"
-    ]
+    url = f"https://github.com/o/r/blob/{sha}/contact-sheet.png?raw=true"
+    assert proof == [f"- **UI states:** ![contact sheet]({url})"]
 
 
 # ---- the builder side: no recording, no style snapshot, no resume for a missing capture ----
@@ -183,7 +220,8 @@ def test_the_builder_prompts_ask_for_no_recording_contact_sheet_or_style_snapsho
             assert gone not in text, (name, gone)
         assert "Never record video" in text and "one end-state read" in text
     hold = (SHIPPED / "steps" / "holdout-write" / "prompt.md").read_text()
-    assert "except Exception" in hold and "timeout=60" in hold  # a screenshot never fails a test
+    assert "except Exception" in hold and "timeout=45" in hold  # a screenshot never fails a test
+    assert "BEFORE the action that leaves it" in hold  # the state it names, not the end page
 
 
 def test_a_ui_flow_row_with_no_recording_is_never_sent_back(tmp_path: Path) -> None:
@@ -206,3 +244,24 @@ def test_a_ui_flow_row_with_no_recording_is_never_sent_back(tmp_path: Path) -> N
     said = replace(said, output={"evidence": [ev]})
     out = native.checked_visit(CALL, e, {"id": "M1"}, wt, "build-tasks/prompt.md", BRIEF, said)
     assert e.agent.calls == [] and out.output is not None  # type: ignore[attr-defined]
+
+
+def test_a_partial_rerun_carries_the_pictures_of_the_tests_it_does_not_run(
+    tmp_path: Path,
+) -> None:
+    old = shots.folder(tmp_path, "x", "older")
+    put(old, "guestbook-empty")
+    k = Kit(change=FakeChange(), cwd=tmp_path, shell=FakeShell())
+    files = [tmp_path / "a.py", tmp_path / "b.py"]
+    new = hidden._shot_dir(k, "x", CODE, {"sha": "older"}, files[:1], files)
+    assert new is not None and (new / "guestbook-empty.png").is_file()
+    full = hidden._shot_dir(k, "x", "newest", {"sha": "older"}, files, files)  # a full run
+    assert full is not None and not (full / "guestbook-empty.png").exists()
+
+
+def test_a_repo_with_a_ui_baseline_and_no_hidden_test_is_flagged(tmp_path: Path) -> None:
+    (tmp_path / ".factory").mkdir()
+    (tmp_path / ".factory" / "factory.yaml").write_text("ui:\n  baseline: [home]\n")
+    k = Kit(change=FakeChange(tests=[]), cwd=tmp_path, shell=FakeShell())
+    out = hidden.run({"inputs": {"milestone": {"id": "M1"}, "change": {"slug": "x"}}}, k)["output"]
+    assert "not photographed" in out["flagged"][0]

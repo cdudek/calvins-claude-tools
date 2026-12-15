@@ -320,11 +320,11 @@ def publish_gallery(
     `https://github.com/<owner>/<repo>/blob/<sha>/<file>?raw=true`. The video Proof rows are
     appended to `proof_out` when given."""
     items = gallery_items(recs)
-    taken = proof.evidence_dir(kit.cwd, slug) / "shots"  # the screenshots code made (stepkit/shots)
+    taken = proof.evidence_dir(kit.cwd, slug) / "shots" / shots.key(code)  # code made (shots.py)
     seen = {str(i["state"]).lower() for i in items}
     items += [{"screen": "", "state": p.stem, "board": None, "app": str(p)}
               for p in sorted(taken.glob("*.png")) if p.stem.lower() not in seen]  # fmt: skip
-    states_png = taken.parent / shots.SHEET
+    states_png = shots.sheet_of(taken)
     files: dict[str, Path] = {"contact-sheet.png": states_png} if states_png.is_file() else {}
     vids = video_items(kit, recs) if proof_out is not None else []
     sheets = Path(tempfile.mkdtemp())

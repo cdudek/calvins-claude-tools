@@ -25,22 +25,26 @@ from factory_engine.stepkit import design, proof, style
 from factory_engine.stepkit.kit import Shell, write_evidence
 
 SHEET = "contact-sheet.png"
-_LABEL_NOISE = re.compile(r"`[^`]*`|\([^)]*\)")  # a path and a qualifier are no part of a name
+_PATH = re.compile(r"`[^`]*`")  # a path is no part of a name; a qualifier is: it tells states apart
 
 
 def name(screen: str, state: str) -> str:
-    """The file stem of a design state's screenshot: `Guestbook `/guestbook`` + `empty (list)`
-    is `guestbook-empty`."""
-    words = re.findall(r"[a-z0-9]+", _LABEL_NOISE.sub(" ", f"{screen} {state}").lower())
+    """The file stem of a design state's screenshot: `Guestbook `/guestbook`` + `error (load)`
+    is `guestbook-error-load`, never the same as `error (save)`."""
+    words = re.findall(r"[a-z0-9]+", _PATH.sub(" ", f"{screen} {state}").lower())
     return "-".join(words)
 
 
-def folder(cwd: Path, slug: str) -> Path:
-    """The change's screenshot folder, inside its evidence folder (git-excluded like every
-    report); created."""
+def key(code: str | None) -> str:
+    return (code or "nocode")[:12]
+
+
+def folder(cwd: Path, slug: str, code: str | None) -> Path:
+    """The screenshot folder of one candidate (a picture of an older candidate never counts),
+    inside the change's evidence folder (git-excluded like every report); created."""
     write_evidence(cwd, f"changes/{slug}/evidence/.keep", "")
-    out = proof.evidence_dir(cwd, slug) / "shots"
-    out.mkdir(exist_ok=True)
+    out = proof.evidence_dir(cwd, slug) / "shots" / key(code)
+    out.mkdir(parents=True, exist_ok=True)
     return out
 
 
@@ -56,25 +60,37 @@ def missing(shots: Path, owed: list[str]) -> list[str]:
     return [n for n in owed if not (shots / f"{n}.png").is_file()]
 
 
+def sheet_of(shots: Path) -> Path:
+    """Where the contact sheet of a candidate's folder lives: beside it, never inside."""
+    return shots.parent / f"{shots.name}-{SHEET}"
+
+
 def sheet(shell: Shell, shots: Path) -> Path | None:
-    """One image of every screenshot (3 per row), made with ffmpeg; None when there is nothing to
-    show or ffmpeg is absent or fails (the PR still lists the screenshots)."""
-    if not any(shots.glob("*.png")):
+    """One image of every screenshot (3 per row, as many rows as there are), made with ffmpeg;
+    None when there is nothing to show or ffmpeg is absent or fails (the PR still lists the
+    screenshots)."""
+    n = len(list(shots.glob("*.png")))
+    if not n:
         return None
-    out = shots.parent / SHEET  # beside the folder, so the glob below never reads it
+    out = sheet_of(shots)
     tile = ("scale=320:240:force_original_aspect_ratio=decrease,"
-            "pad=320:240:(ow-iw)/2:(oh-ih)/2,tile=3x3")  # fmt: skip
+            f"pad=320:240:(ow-iw)/2:(oh-ih)/2,tile=3x{-(-n // 3)}")  # fmt: skip
     rc, _ = shell.run(["ffmpeg", "-v", "error", "-y", "-pattern_type", "glob", "-i",
                        str(shots / "*.png"), "-vf", tile, "-frames:v", "1", str(out)])  # fmt: skip
     return out if rc == 0 and out.is_file() else None
 
 
 def flags(shots: Path, owed: list[str]) -> list[str]:
-    """The PR's "Flagged for sampling" lines for what was not captured."""
-    return [f"UI state {n}: no screenshot was captured" for n in missing(shots, owed)]
+    """The PR's "Flagged for sampling" lines for what was not captured: the screenshot, and the
+    style snapshot the UI baseline reads."""
+    out = [f"UI state {n}: no screenshot was captured" for n in missing(shots, owed)]
+    return out + [
+        f"UI state {n}: no style snapshot was captured" for n in style.missing(shots, owed)
+    ]
 
 
-TIMEOUT = 30  # seconds per driver call
+TIMEOUT = 15  # seconds per driver call: a capture takes 30 s at most
+ALLOWANCE = 60  # seconds a test may spend on captures beyond its own deadline
 
 
 def command(cwd: Path, folder: Path, driver: str) -> str:
@@ -97,7 +113,7 @@ def capture(name: str, cwd: Path, folder: Path, driver: str) -> str:
     except (OSError, subprocess.SubprocessError) as e:
         done.append(f"screenshot failed: {e}")
     try:
-        done.append(style.snapshot(cwd, 0, name, folder.parent, drivers=(driver,)))
+        done.append(style.snapshot(cwd, 0, name, folder, drivers=(driver,)))
     except Exception as e:  # noqa: BLE001 - a capture never fails the test that asked for it
         done.append(f"style failed: {e}")
     return f"{name}: " + "; ".join(done)
