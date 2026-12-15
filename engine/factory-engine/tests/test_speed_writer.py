@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from factory_engine.ports import Result, StepCall
-from factory_engine.stepkit import native
+from factory_engine.stepkit import design, native
 from tests.test_worktype_review import REAL_REQS, Scripted, writer_answer, writer_env
 
 EMPTY_REQ = "On the guestbook page the empty state says there are no entries."
@@ -63,12 +63,40 @@ def test_every_writer_attempt_has_its_own_log(
 
 @pytest.mark.parametrize("name", ["loading", "Submitting", "saving", "in progress"])
 def test_a_transient_state_is_never_required_coverage(name: str) -> None:
-    assert native.transient(name)
+    assert design.transient(name)
     out = {**writer_answer(REAL_REQS), "mainAction": "submit", "states": [name]}
     assert native._writer_error(out, {"ac-1"}, None) is None  # no main-action test needed
 
 
 def test_an_error_or_empty_state_still_needs_its_main_action_test() -> None:
-    assert not native.transient("empty") and not native.transient("error")
+    assert not design.transient("empty") and not design.transient("error")
     out = {**writer_answer(REAL_REQS), "mainAction": "submit", "states": ["error"]}
     assert "no test takes the main action" in (native._writer_error(out, {"ac-1"}, None) or "")
+
+
+UX_ROWS = """## States
+
+| Screen | State | Shown when | Copy | Covers |
+|---|---|---|---|---|
+| Inbox | loading | the request is pending | "Loading..." | ac-1 |
+| Inbox | empty | no mail | "Nothing here" | ac-1 |
+"""
+
+
+def test_a_transient_design_state_is_not_testable_and_has_no_proof_state() -> None:
+    from types import SimpleNamespace
+
+    rows = design.ux_states(UX_ROWS)
+    assert {r["state"]: r["testable"] for r in rows} == {"loading": False, "empty": True}
+    notes = SimpleNamespace(requirements=["req-1"], kind=lambda r: "ui-flow", states={},
+                            acs={"req-1": ["ac-1"]})  # fmt: skip
+    design.add_states(notes, UX_ROWS)
+    assert notes.states == {"req-1": ["empty"]}
+
+
+def test_the_design_prompt_limits_states_and_marks_transient_ones() -> None:
+    from factory_engine.loader import SHIPPED
+
+    text = (SHIPPED / "steps" / "design" / "prompt.md").read_text()
+    assert "empty and error state each NEW screen needs" in text.replace("default, ", "")
+    assert "not testable" in text

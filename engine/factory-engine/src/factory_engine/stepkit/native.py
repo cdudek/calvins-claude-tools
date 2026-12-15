@@ -1307,9 +1307,6 @@ WRITER_SCHEMA: dict[str, Any] = {
 STATE_NAME = re.compile(
     r"(?=.{1,32}$)[\w-]+(?: [\w-]+)*"
 )  # words and hyphens; spaces as in change.md
-TRANSIENT = re.compile(
-    r"\b(?:load(?:ing)?|submitting|saving|sending|in[- ]progress|pending|busy|spinner)\b", re.I
-)
 
 
 def issue_quote(issue: str, quote: str) -> str:
@@ -1392,7 +1389,7 @@ def _writer_error(
         if (
             state.get("observedOnly") is True
             or state.get("mainActionUnavailable", "").strip()
-            or transient(str(state["name"]))
+            or design_step.transient(str(state["name"]))
         ):
             continue  # no action out of it, the issue says why not, or it ends too fast to hold
         if not main:
@@ -1447,12 +1444,6 @@ def base_commit(env: NativeEnv) -> str:
     return out.strip() if code == 0 else ""
 
 
-def transient(name: str) -> bool:
-    """A state that is over before a test can hold it (loading, submitting): never required
-    coverage."""
-    return bool(TRANSIENT.search(name))
-
-
 def design_states(env: NativeEnv, change: dict[str, Any]) -> list[dict[str, str]]:
     """The testable UX states of the change's `ux.md` at its approved commit, one per screen and
     state (a state the table says is not shown has nothing to test); [] when it has none."""
@@ -1464,11 +1455,7 @@ def design_states(env: NativeEnv, change: dict[str, Any]) -> list[dict[str, str]
         capture_output=True, text=True,
     )  # fmt: skip
     rows = design_step.ux_states(done.stdout) if done.returncode == 0 else []
-    pairs = dict.fromkeys(
-        (str(r["screen"]), str(r["state"]))
-        for r in rows
-        if r["testable"] and not transient(str(r["state"]))
-    )
+    pairs = dict.fromkeys((str(r["screen"]), str(r["state"])) for r in rows if r["testable"])
     return [{"screen": sc, "state": st} for sc, st in pairs]
 
 
