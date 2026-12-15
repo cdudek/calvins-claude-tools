@@ -124,14 +124,21 @@ def detect_setup(repo: Path) -> str | None:
     return next((cmd for name, cmd in _LOCKFILES if (repo / name).is_file()), None)
 
 
+def clarify(issue: str, work_type: str) -> str | None:
+    """The seam for a future "clarify" check (owner has not decided it): it runs on the light path
+    before the build and may return ONE question, which parks the plan. It asks nothing today."""
+    return None
+
+
 def stub_plan(
-    slug: str, base: str, tier: str, issue: str, profile: Mapping[str, Any]
-) -> dict[str, Any]:
+    slug: str, base: str, tier: str, issue: str, profile: Mapping[str, Any],
+    kind: str = "feature",
+) -> dict[str, Any]:  # fmt: skip
     """The block the stub plan.md carries: the tier intake recorded, the issue as filed, one
     milestone with one task; the builder's change.md replaces its requirement ids, files and
     check."""
     block: dict[str, Any] = {
-        "change": slug, "base": base, "kind": "feature", "requirements": ["req-1"],
+        "change": slug, "base": base, "kind": kind, "workType": kind, "requirements": ["req-1"],
         "light": True, "tier": tier, "issue": issue,
         "milestones": [{
             "id": MILESTONE, "layer": "rest", "covers": ["req-1"],
@@ -145,11 +152,11 @@ def stub_plan(
 
 
 def stub_documents(
-    slug: str, issue: str, base: str, tier: str, profile: Mapping[str, Any]
+    slug: str, issue: str, base: str, tier: str, profile: Mapping[str, Any], kind: str = "feature"
 ) -> dict[str, str]:
     """The files of the stub change folder, by name. Written by code from the issue alone."""
     title = title_of(issue)
-    block = json.dumps(stub_plan(slug, base, tier, issue, profile), indent=2)
+    block = json.dumps(stub_plan(slug, base, tier, issue, profile, kind), indent=2)
     return {
         "intent.md": f"---\nstatus: draft\nauthor: factory\n---\n\n# Intent: {slug}\n\n"
         f"## Problem\n{title}\n\n## Outcome\n- outcome-1: {title}\n\n"

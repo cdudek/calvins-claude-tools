@@ -521,6 +521,7 @@ def release_body(
         ins.get("cadence"),
         [
             *(ins.get("openItems") or []),
+            *(["migration: the owner merges it, never auto-merged"] * bool(ins.get("noAutoMerge"))),
             *(ins.get("unverified") or []),
             *(f"unproven: {u['reason']}" for u in ins.get("unproven") or []),
             *(f"loosens a gate, the owner countersigns: {x}" for x in ins.get("loosened") or []),
@@ -947,7 +948,8 @@ def vetoed(ins: dict[str, Any]) -> bool:
     stayed inconclusive, a requirement stayed unproven after
     its proof rounds, triage left a blocking finding open, or the diff loosens a gate."""
     return bool(
-        ins.get("loosened")
+        ins.get("noAutoMerge")
+        or ins.get("loosened")
         or ins.get("uiUnasked")
         or ins.get("uiBaseline")
         or ins.get("holdoutNote")

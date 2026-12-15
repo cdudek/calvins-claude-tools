@@ -21,7 +21,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from factory_engine import light
+from factory_engine import light, worktype
 from factory_engine.config import load_cadence, stations_off
 from factory_engine.loader import apply_off, load_merged, resolve_flow_path
 from factory_engine.plancheck import check_plan, setup_command
@@ -100,6 +100,9 @@ def engine_plan(
     for key, name in (("tier", "plannedTier"), ("light", "light"), ("issue", "issueText")):
         if key in block:
             plan[name] = block[key]
+    if block.get("workType") in worktype.TYPES:  # the template's veto: a migration is never armed
+        plan["workType"] = block["workType"]
+        plan["noAutoMerge"] = worktype.TEMPLATES[block["workType"]][1]
     return plan
 
 

@@ -2,8 +2,23 @@
 # `factory plan` runs it: `ready` means the folder passed the plan checks, `questions` parks the
 # run with what the agent may not decide.
 version: 1
-entry: plan
+entry: design
 steps:
+  # the technical design: only when the issue touches a schema, the architecture or a UI with no
+  # design of its own (code decides, `plan.designParts`); the owner approves it with the plan
+  - id: design
+    uses: design
+    agent: planner
+    skipUnless: plan.designParts
+    with:
+      issue: plan.issueText
+      slug: plan.slug
+      parts: plan.designParts
+      tool: plan.designTool
+      workType: plan.workType
+      base: plan.base
+      commands: ["git diff *", "git log *", "git show *", "git rev-parse *", "git grep *", "git ls-files *"]
+    next: { designed: plan, skipped: plan, refused: blocked, invalid: blocked }
   - id: plan
     uses: plan
     agent: planner
@@ -12,5 +27,7 @@ steps:
       slug: plan.slug
       base: plan.base   # set by code from the branch `factory plan` runs on, never by the agent
       tier: plan.tier   # intake's tier, set by code into the plan's block
+      workType: plan.workType   # intake's work type, set by code into the plan's block
+      design: steps.design.output   # the design documents; none when the design step was skipped
       commands: ["git diff *", "git log *", "git show *", "git rev-parse *", "git grep *", "git ls-files *"]
     next: { ready: done, questions: park, refused: blocked, invalid: blocked }

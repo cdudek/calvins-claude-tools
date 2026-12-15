@@ -24,6 +24,8 @@ from typing import Any
 from factory_engine import holdouts
 from factory_engine.context import FACTORY_EMAIL, FACTORY_NAME
 from factory_engine.plancheck import NO_SETUP, Repo, check_plan, read_plan_block
+from factory_engine.profiles import architecture_file
+from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit import standards
 from factory_engine.stepkit.adr import adr_file_problems, write_index
 from factory_engine.stepkit.kit import Kit, inputs
@@ -70,11 +72,11 @@ def _refused(errs: list[str]) -> dict[str, Any]:
     return {"outcome": "refused", "retry": True, "log": "\n".join(errs)}
 
 
-def with_base(plan_text: str, base: str, tier: str = "") -> str:
+def with_base(plan_text: str, base: str, tier: str = "", work_type: str = "") -> str:
     """The plan with its json block's `base` set to the branch the command ran on (the agent
     cannot know which branch holds the app, code does) and the tier intake recorded."""
     found = BLOCK.search(plan_text)
-    if not (base or tier) or found is None:
+    if not (base or tier or work_type) or found is None:
         return plan_text
     try:
         block = json.loads(found.group(1))
@@ -84,6 +86,8 @@ def with_base(plan_text: str, base: str, tier: str = "") -> str:
         block["base"] = base
     if tier:
         block["tier"] = tier
+    if work_type:  # set by code: a migration is never auto-merged (`noAutoMerge` at GO)
+        block["workType"] = work_type
     return plan_text[: found.start(1)] + json.dumps(block, indent=2) + plan_text[found.end(1) :]
 
 
@@ -144,6 +148,15 @@ def scenario_errs(scenarios: Any, block: dict[str, Any]) -> list[str]:
                    for r in sorted(reqs - covered)]  # fmt: skip
 
 
+def state_errs(ux: str | None, scenarios: Any) -> list[str]:
+    """Every state of the design's UX table is in some scenario's text: the hidden checks cover
+    the states the owner approved."""
+    texts = " ".join(str(s.get("text") or "") for s in scenarios if isinstance(s, dict)).lower()
+    names = dict.fromkeys(str(r["state"]) for r in design_step.ux_states(ux or ""))
+    return [f"no scenario shows the design state `{n}`: write one that does" for n in names
+            if n.lower() not in texts]  # fmt: skip
+
+
 def check(cwd: Path, slug: str, sha: str, out: dict[str, Any]) -> tuple[list[str], list[str]]:
     """(errors, notes) of the committed folder: plancheck first, then what only a plan from an
     issue needs."""
@@ -157,6 +170,7 @@ def check(cwd: Path, slug: str, sha: str, out: dict[str, Any]) -> tuple[list[str
     repo = Repo(cwd, sha)
     block = read_plan_block(repo.show(rel) or "")
     errs = scenario_errs(out.get("scenarios"), block)
+    errs += state_errs(repo.show(f"changes/{slug}/ux.md"), out.get("scenarios") or [])
     if "setup" not in block:
         errs.append(f"PLAN FAIL {NO_SETUP}")
     return errs, [n for n in res.notes if n != NO_SETUP]
@@ -188,11 +202,14 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             str(docs["plan"]),
             str(inputs(doc).get("base") or ""),
             str(inputs(doc).get("tier") or ""),
+            str(inputs(doc).get("workType") or ""),
         )
     if empty := [k for k in REQUIRED if not str(docs.get(k) or "").strip()]:
         return _refused([f"documents.{k} is empty: write the whole file" for k in empty])
+    designed = dict(inputs(doc).get("design") or {})  # the design step's documents, checked already
     adrs = {str(a.get("path")): str(a.get("text") or "")
-            for a in out.get("adrs") or [] if isinstance(a, dict)}  # fmt: skip
+            for a in [*(out.get("adrs") or []), *(designed.get("adrs") or [])]
+            if isinstance(a, dict)}  # fmt: skip
     if bad := [e for p, t in adrs.items() for e in adr_errs(p, t)]:
         return _refused(bad)
 
@@ -204,6 +221,12 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     for key, name in FILES.items():
         if str(docs.get(key) or "").strip():
             (folder / name).write_text(str(docs[key]).rstrip() + "\n")
+    for key, name in design_step.FILES.items():  # the design: the change folder, nowhere else
+        if text := str((designed.get("documents") or {}).get(key) or "").strip():
+            (folder / name).write_text(text + "\n")
+    if arch := str((designed.get("documents") or {}).get("architecture") or "").strip():
+        where = architecture_file(lambda *a: _git(cwd, *a).stdout, "HEAD") or "ARCHITECTURE.md"
+        (cwd / where).write_text(arch + "\n")
     if decisions:
         (folder / DECISIONS).write_text(
             "# Decisions\n\n" + "\n".join(f"- {d}" for d in decisions) + "\n"
@@ -213,7 +236,8 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         (cwd / rel).write_text(text.rstrip() + "\n")
     if adrs:
         write_index(cwd)  # docs/adr/README.md, regenerated in the same commit
-    _git(cwd, "add", "-A", "--", f"changes/{slug}", *(["docs/adr"] if adrs else []))
+    touched = [*(["docs/adr"] if adrs else []), *([where] if arch else [])]
+    _git(cwd, "add", "-A", "--", f"changes/{slug}", *touched)
     made = _git(cwd, "commit", "-q", "-m", f"plan({slug}): derived from the issue")
     if made.returncode != 0:
         return _refused([f"cannot commit the change folder: {made.stderr.strip()}"])

@@ -34,6 +34,7 @@ from factory_engine.profiles import ARCHITECTURE_EDITS, is_architecture_path
 from factory_engine.record import RunRecord, undetailed_ids, undetailed_reason
 from factory_engine.scrub import scrubbed
 from factory_engine.stepkit import app, hidden, proof, standards
+from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.adr import write_index
 from factory_engine.stepkit.app import free_port
 from factory_engine.stepkit.checks import configured, spec_ids
@@ -341,6 +342,12 @@ def change_notes(plan: dict[str, Any], root: Path) -> light.ChangeNotes:
     file = root / "changes" / slug / "change.md"
     notes = light.parse(file.read_text()) if file.is_file() else light.ChangeNotes()
     notes.flag_cmd = str(proof.proof_config(root).get("flag") or "")  # a listed flag needs it
+    ux = root / "changes" / slug / "ux.md"  # the approved design's states join the proof's
+    if ux.is_file():
+        for req, names in design_step.states_by_req(ux.read_text()).items():
+            if notes.kind(req) == "ui-flow":
+                have = notes.states.setdefault(req, [])
+                have += [n for n in names if n not in have]
     return notes
 
 
