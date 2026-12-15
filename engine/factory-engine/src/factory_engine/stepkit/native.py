@@ -1307,6 +1307,9 @@ WRITER_SCHEMA: dict[str, Any] = {
 STATE_NAME = re.compile(
     r"(?=.{1,32}$)[\w-]+(?: [\w-]+)*"
 )  # words and hyphens; spaces as in change.md
+TRANSIENT = re.compile(
+    r"\b(?:load(?:ing)?|submitting|saving|sending|in[- ]progress|pending|busy|spinner)\b", re.I
+)
 
 
 def issue_quote(issue: str, quote: str) -> str:
@@ -1386,8 +1389,12 @@ def _writer_error(
             return f"state {state['name']}: covers {', '.join(bad)}, which the issue lacks"
         if issue is not None and "from" in state and not issue_quote(issue, state["from"]):
             return f"state {state['name']}: `from` is not a quote of the issue"
-        if state.get("observedOnly") is True or state.get("mainActionUnavailable", "").strip():
-            continue  # no action out of it, or the issue says why the main action is not possible
+        if (
+            state.get("observedOnly") is True
+            or state.get("mainActionUnavailable", "").strip()
+            or transient(str(state["name"]))
+        ):
+            continue  # no action out of it, the issue says why not, or it ends too fast to hold
         if not main:
             return "mainAction: name the action the feature exists for (the issue's main action)"
         if state["name"] not in taken:
@@ -1440,6 +1447,12 @@ def base_commit(env: NativeEnv) -> str:
     return out.strip() if code == 0 else ""
 
 
+def transient(name: str) -> bool:
+    """A state that is over before a test can hold it (loading, submitting): never required
+    coverage."""
+    return bool(TRANSIENT.search(name))
+
+
 def design_states(env: NativeEnv, change: dict[str, Any]) -> list[dict[str, str]]:
     """The testable UX states of the change's `ux.md` at its approved commit, one per screen and
     state (a state the table says is not shown has nothing to test); [] when it has none."""
@@ -1451,7 +1464,11 @@ def design_states(env: NativeEnv, change: dict[str, Any]) -> list[dict[str, str]
         capture_output=True, text=True,
     )  # fmt: skip
     rows = design_step.ux_states(done.stdout) if done.returncode == 0 else []
-    pairs = dict.fromkeys((str(r["screen"]), str(r["state"])) for r in rows if r["testable"])
+    pairs = dict.fromkeys(
+        (str(r["screen"]), str(r["state"]))
+        for r in rows
+        if r["testable"] and not transient(str(r["state"]))
+    )
     return [{"screen": sc, "state": st} for sc, st in pairs]
 
 
@@ -1482,6 +1499,42 @@ def design_gaps(out: dict[str, Any] | None, wanted: list[dict[str, str]]) -> lis
 def design_state_err(out: dict[str, Any] | None, wanted: list[dict[str, str]]) -> str | None:
     gone = design_gaps(out, wanted)
     return f"no executable test shows the design state(s): {', '.join(gone)}" if gone else None
+
+
+def missing_only(gaps: list[str]) -> str:
+    """The second ask for design states no test names: only those, merged into the first answer."""
+    return (
+        f"no executable test shows the design state(s): {', '.join(gaps)}\n"
+        "Answer with ONLY the tests (and one scenario) for these states; never repeat a test you "
+        "already wrote. Code adds them to your first answer."
+    )
+
+
+def merge_answers(first: dict[str, Any], more: dict[str, Any]) -> dict[str, Any] | None:
+    """`first` plus the tests, scenarios and states of the top-up `more` that it lacks (by
+    requirement text and state name, case ignored); None when `more` is not a writer answer."""
+    if not all(isinstance(more.get(k), list) for k in ("scenarios", "tests")):
+        return None
+
+    def wording(t: dict[str, Any]) -> str:
+        return " ".join(str(t.get("requirement") or "").lower().split())
+
+    def named(x: Any) -> str:
+        return str(x if isinstance(x, str) else x.get("name", "")).strip().lower()
+
+    have = {wording(t) for t in first["tests"]}
+    out = {
+        **first,
+        "scenarios": [*first["scenarios"], *more["scenarios"]],
+        "tests": [*first["tests"], *(t for t in more["tests"] if wording(t) not in have)],
+    }
+    for key in ("states", "issueStates"):
+        got = {named(x) for x in first.get(key) or []}
+        out[key] = [
+            *(first.get(key) or []),
+            *(x for x in more.get(key) or [] if named(x) not in got),
+        ]
+    return out
 
 
 def salvage(out: dict[str, Any] | None, valid: set[str], issue: str) -> dict[str, Any] | None:
@@ -1540,15 +1593,26 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
         gaps: list[str] = []
         valid = {a["id"] for a in ac}
         for _ in range(2):
-            ask = replace(
-                _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer", bare),
-                schema=WRITER_SCHEMA,
-                correction=correction,
-            )
+            ask = _fresh_log(
+                env,
+                replace(
+                    _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer", bare),
+                    schema=WRITER_SCHEMA,
+                    correction=correction,
+                ),
+            )  # each attempt its own log
             res = env.agent.run(ask)
             if res.unavailable:
                 return stopped(res)
             out = res.output
+            if best is not None:  # the top-up: only what was missing, merged into the answer
+                merged = merge_answers(best, out) if out is not None else None
+                if (
+                    merged is not None
+                    and _writer_error(merged, valid, str(inputs["issue"])) is None
+                ):
+                    best, gaps = merged, design_gaps(merged, wanted)
+                break
             err = (
                 _writer_error(out, valid, str(inputs["issue"] or ""))
                 if res.output is not None
@@ -1559,7 +1623,7 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
                 best, gaps = out, design_gaps(out, wanted)
                 if not gaps:
                     break
-                correction = design_state_err(out, wanted)  # asked once more, never refused
+                correction = missing_only(gaps)  # asked once more, never refused
         if best is not None:  # a later refusal never throws away an answer that passed
             out, err = best, None
         elif (kept := salvage(out, valid, str(inputs["issue"] or ""))) is not None:
@@ -1590,12 +1654,15 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
                         "tests as they are if that observation is the feature being absent."
                     )
                 fix = env.agent.run(
-                    replace(
-                        _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer",
-                                    bare),
-                        schema=WRITER_SCHEMA,
-                        correction="Repair the tests below (a crash is a broken test, never a "
-                        "product failure) and answer again in full:\n" + said,
+                    _fresh_log(
+                        env,
+                        replace(
+                            _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer",
+                                        bare),
+                            schema=WRITER_SCHEMA,
+                            correction="Repair the tests below (a crash is a broken test, never a "
+                            "product failure) and answer again in full:\n" + said,
+                        ),
                     )
                 )  # fmt: skip
                 valid = {a["id"] for a in ac}
