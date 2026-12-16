@@ -1506,3 +1506,9 @@ def test_ux_a_row_sent_for_recheck_never_vanishes_and_the_output_keeps_every_row
         "carried from the previous visit: carried" in c["evidence"]
         for c in third["output"]["checks"]
     )
+
+
+def test_real_shell_timeout_allows_a_long_gate() -> None:
+    from factory_engine.stepkit import kit
+
+    assert kit.TIMEOUT >= 1800
