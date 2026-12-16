@@ -296,6 +296,7 @@ steps:
       holdoutFlagged: plan.holdoutFlagged   # named in the PR as Flagged for sampling, no veto
       holdoutNote: plan.holdoutNote   # the hidden-check writer failed: no auto-merge, named in the PR
       hiddenFlagged: steps.hidden-tests.output.flagged   # a hidden test could not run (writer error): flagged for sampling, no veto
+      uiCheck: steps.ui-check.output   # per-state UI measurements: what still fails is an open item, new states' axe is flagged
       hiddenRun: steps.hidden-tests.output   # the code-run final check: tests and seconds, a Proof line
       openItems: plan.openItems   # what the milestones left open, listed for the owner
       triageItems: steps.triage.output.items   # the open items triage left, a blocking finding among them vetoes auto-merge

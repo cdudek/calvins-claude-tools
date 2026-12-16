@@ -133,3 +133,17 @@ def test_a_ui_check_still_failing_after_its_one_fix_turn_goes_on_to_the_reviews(
     rec, path = run("release", {"harden": ["clean"], **out})
     assert rec.status == "done", rec.reason
     assert "release-pr" in path and path.count("fix-ui") == 1
+
+
+def test_the_pr_shows_a_row_per_state_with_axe_overflow_and_exceptions() -> None:
+    from factory_engine.stepkit import publish
+
+    rows = publish.ui_lines({
+        "a": ui(axe=[rule("label", 3), rule("image-alt", 1)], overflow={"1280": False, "360": True},
+                exceptions=["Error: x"]),
+        "b": {"axe": None, "overflow": {}, "exceptions": None},
+    })  # fmt: skip
+    assert rows[2:] == ["| a | 2 (4) | 360 px | 1 |", "| b | ? | ? | ? |"]
+    assert publish.ui_lines({}) == []
+    body = publish.pr_body("x", ui=rows)
+    assert "\n## UI states\n| State |" in body

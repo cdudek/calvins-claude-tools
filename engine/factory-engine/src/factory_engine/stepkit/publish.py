@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import ci_paths, integrate, light
-from factory_engine.stepkit import adr, baseline, proof, receipts, shots
+from factory_engine.stepkit import adr, baseline, proof, receipts, shots, uimeasure
 from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.app import repo_config
 from factory_engine.stepkit.findings import advice, findings_of
@@ -403,6 +403,22 @@ def publish_gallery(
     return rows
 
 
+def ui_lines(states: dict[str, dict[str, Any]]) -> list[str]:
+    """The `## UI states` table: per captured state the axe violations (rules, elements),
+    the widths that overflow and the uncaught exceptions; `?` where a measurement was not made."""
+    if not states:
+        return []
+    rows = ["| State | Axe violations | Overflow | Exceptions |", "|---|---|---|---|"]
+    for name, d in sorted(states.items()):
+        axe = d.get("axe")
+        over = [f"{w} px" for w, bad in (d.get("overflow") or {}).items() if bad]
+        raised = d.get("exceptions")
+        found = "?" if axe is None else f"{len(axe)} ({sum(v.get('nodes', 0) for v in axe)})"
+        width = ", ".join(over) or ("none" if d.get("overflow") else "?")
+        rows.append(f"| {name} | {found} | {width} | {'?' if raised is None else len(raised)} |")
+    return rows
+
+
 def undo_lines(milestones: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
     """(the undo section, the decision-record lines) from each milestone's `decision4` level, its
     `recovery` steps and its `decision` (what was chosen): only what the plan states."""
@@ -442,7 +458,7 @@ def pr_body(
     cadence: Any = None, items: Any = None, advised: Any = None, *,
     what: Any = None, why: Any = None, proof: Any = None, ci: Any = None,
     undo: Any = None, record: Any = None, sample: bool = False, head: str = "",
-    gallery: Any = None, flagged: Any = None,
+    gallery: Any = None, flagged: Any = None, ui: Any = None,
 ) -> str:  # fmt: skip
     """The PR body, the proof surface: What, Why, Proof, Before merge (only when something is
     open), how hard it is to undo, the Decision record. H2 sections, every bullet a bold label."""
@@ -472,6 +488,8 @@ def pr_body(
     out += ["", "## Proof", *proof_rows]
     if gallery:
         out += ["", "## Gallery", *gallery]
+    if ui:
+        out += ["", "## UI states", *ui]
     if items or advised:
         out += ["", "## Before merge", *[f"- **Open item:** {i}" for i in items or []]]
         out += [f"- **Advice (not blocking):** {a.removeprefix('- ')}" for a in advised or []]
@@ -514,6 +532,8 @@ def release_body(
     what, why = what_why(kit.cwd, slug)
     videos: list[str] = []
     gallery = publish_gallery(kit, slug, kit.change.records(), code, videos)
+    ui = ui_lines(uimeasure.load(proof.evidence_dir(kit.cwd, slug) / "shots" / shots.key(code)))
+    check: dict[str, Any] = ins["uiCheck"] if isinstance(ins.get("uiCheck"), dict) else {}
     ms = list(ins.get("milestones") or [])
     undo, chosen = undo_lines(ms)
     base = pr_base(kit, ins)
@@ -529,6 +549,7 @@ def release_body(
         ins.get("cadence"),
         [
             *(ins.get("openItems") or []),
+            *(f"UI check still fails: {f}" for f in check.get("failures") or []),
             *(["migration: the owner merges it, never auto-merged"] * bool(ins.get("noAutoMerge"))),
             *(ins.get("unverified") or []),
             *(f"unproven: {u['reason']}" for u in ins.get("unproven") or []),
@@ -548,8 +569,10 @@ def release_body(
         sample=sample,
         head=head,
         gallery=gallery,
+        ui=ui,
         flagged=[
             *flagged_lines(kit.change.records()),
+            *(check.get("flagged") or []),
             *(ins.get("hiddenFlagged") or []),
             *(ins.get("holdoutFlagged") or []),
         ],
