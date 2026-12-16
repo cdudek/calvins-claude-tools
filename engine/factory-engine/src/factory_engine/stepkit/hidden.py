@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from factory_engine.stepkit import app, proof, shots, uicheck, uimeasure, verify
+from factory_engine.stepkit import app, proof, shots, uicheck, uimeasure, uireplay, verify
 from factory_engine.stepkit.app import repo_config
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
 from factory_engine.stepkit.simple import status_eval
@@ -192,7 +192,7 @@ def broken_at_base(
     tests a rewrite changed) keeps the other tests' measurements and merges its verdicts."""
     if shot_dir is not None and fresh:
         for old in [*shot_dir.glob("*.ui.json"), shot_dir / uicheck.MANIFEST,
-                    shot_dir / uimeasure.LEDGER]:  # fmt: skip
+                    shot_dir / uimeasure.LEDGER, shot_dir / uireplay.MOBILE]:  # fmt: skip
             old.unlink(missing_ok=True)  # a measurement of an earlier base run is never this run's
     running = app.begin(ins, cwd)
     verdicts: dict[str, str] = {}
@@ -204,6 +204,9 @@ def broken_at_base(
             files = [f for f in files if "# surface: cli" in f.read_text()]
         sha = _head(cwd)
         rows = _drive(files, environment(running, ins, cwd, shot_dir, ui_only=True, sha=sha), cwd)
+        if shot_dir is not None and "app" in running:  # the same paths, loaded fresh at 360 px
+            uireplay.replay(cwd, shot_dir, uireplay.origin(running["app"]["url"]),
+                            proof.drivers(cwd)[0], sha)  # fmt: skip
         verdicts = {r["id"]: "ok" if r["result"] in ("PASS", "FAIL")
                     and r.get("observed") != TIMED_OUT else "unavailable"
                     for r in rows}  # fmt: skip

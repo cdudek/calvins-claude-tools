@@ -2,14 +2,16 @@
 has open is measured and `<name>.ui.json` is written beside the screenshot:
 
     {"name", "width", "height", "axe": [{"id", "impact", "nodes"}] | None,
-     "overflow": {"<width>": bool}, "exceptions": [str] | None}
+     "overflow": {"<width>": bool}, "exceptions": [str] | None, "url": "/path?query" | None}
 
 `axe` is the WCAG 2.x A/AA violations of the engine-shipped axe-core (`vendor/axe-core/`, injected
 through the driver's `eval`; an app repo gets nothing); `overflow` is `scrollWidth > innerWidth` at
 the current width only (the page is never resized); `exceptions` are
 the uncaught exceptions and unhandled rejections the page raised since the last capture
 (`console.error` and warnings are never counted: hydration noise). A measurement that could not be
-made is None / absent, never a failure. Nothing here decides; `uicheck.py` does, afterwards.
+made is None / absent, never a failure. `url` is the page's path and query (the run-specific origin
+and port are never recorded): `uireplay.py` loads each distinct one fresh at 360 px.
+Nothing here decides; `uicheck.py` does, afterwards.
 """
 
 from __future__ import annotations
@@ -36,10 +38,11 @@ _RUN = (
     "['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']}}); return JSON.stringify(r.violations.map("
     "v => ({id: v.id, impact: v.impact, nodes: v.nodes.length}))); })()"
 )
+OVER = "Math.max(d.scrollWidth, b ? b.scrollWidth : 0) > innerWidth + 1"  # also the 360 px replay
 _SIZE = (
     "(() => { const d = document.documentElement, b = document.body;"
     " return JSON.stringify({width: innerWidth, height: innerHeight,"
-    " over: Math.max(d.scrollWidth, b ? b.scrollWidth : 0) > innerWidth + 1}); })()"
+    f" path: location.pathname + location.search, over: {OVER}}}); }})()"
 )
 
 
@@ -132,10 +135,12 @@ def measure(d: Driver) -> dict[str, Any]:
     exceptions. The page is only read, never resized: a capture inside a hidden test must not
     change the state the test goes on in."""
     out: dict[str, Any] = {"width": None, "height": None, "axe": None, "overflow": {},
-                           "exceptions": None}  # fmt: skip
+                           "exceptions": None, "url": None}  # fmt: skip
     size = d.eval(_SIZE)
     if isinstance(size, dict):
+        path = size.get("path")
         out |= {"width": size.get("width"), "height": size.get("height")}
+        out["url"] = path if isinstance(path, str) and path.startswith("/") else None
         out["overflow"][str(size.get("width"))] = bool(size.get("over"))
     if d.eval(axe_script()) == {"ready": True}:
         found = d.eval(_RUN)

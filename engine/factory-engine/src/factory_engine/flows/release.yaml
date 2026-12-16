@@ -94,7 +94,7 @@ steps:
     next: { done: suites, exhausted: park }
   - id: ui-check
     uses: ui-check             # code, no agent (2.4.0): the states the tests photographed, measured (axe, overflow, uncaught exceptions), ratcheted against the base's own measurements
-    with: { change: plan.change, milestone: plan.milestone }   # every distinct candidate is judged (a review fix or a base merge makes a new one); only the builder's fix turn below is capped
+    with: { change: plan.change, milestone: plan.milestone, start: plan.start, health: plan.health }   # the 360 px replay starts the app; every distinct candidate is judged (a review fix or a base merge makes a new one); only the builder's fix turn below is capped
     next: { clean: reviews, failed: fix-ui, invalid: reviews }
   - id: fix-ui
     uses: builder-fix          # one fix turn: the lines name the state and what got worse, never a test

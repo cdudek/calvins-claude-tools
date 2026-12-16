@@ -9,6 +9,11 @@ same states while the hidden tests were checked on it (`uicheck.base_dir`).
   violations are reported, never blocking), and only when the base run COMPLETED (`base.json`: the
   app started and every test got a verdict): then the base shows the state is absent. When the base
   could not be measured, a state it lacks is flagged for sampling and never blocks.
+- 360 px: each distinct page path the captures recorded is loaded fresh at 360x800 (`uireplay.py`)
+  on the candidate and, during the base run, on the base. Same ratchet per path: it fails only on
+  overflow or an uncaught exception the base does not have for that path; a path the base lacks (a
+  404 or a redirect there, or never opened) fails on overflow or an exception when the base run
+  completed, else is flagged. Unmeasurable (no driver, budget spent) decides nothing: sampling.
 - A measurement that could not be made (None, or a width not measured on one side) decides nothing
   and is flagged for sampling.
 - Only measurements stamped with the commit being checked count: a picture of an older candidate
@@ -25,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import holdouts
-from factory_engine.stepkit import proof, shots, uimeasure
+from factory_engine.stepkit import app, proof, shots, uimeasure, uireplay
 from factory_engine.stepkit.kit import Kit, inputs, result
 from factory_engine.stepkit.simple import status_eval
 
@@ -129,6 +134,78 @@ def judge(
     return failures, reported
 
 
+def judge_mobile(
+    candidate: dict[str, dict[str, Any]],
+    base: dict[str, dict[str, Any]],
+    states: dict[str, list[str]],
+    base_complete: bool = True,
+) -> tuple[list[str], list[str]]:
+    """(failures, reported) for the 360 px fresh loads: `candidate` and `base` by page path,
+    `states` the state names behind each path (it is every path that should have been measured)."""
+    failures: list[str] = []
+    reported: list[str] = []
+    for path, names in sorted(states.items()):
+        now = candidate.get(path) or {}
+        over, raised = now.get("overflow"), now.get("exceptions")
+        label = f"UI page {path} (states {', '.join(sorted(names))})"
+        if over is None and raised is None:
+            why = now.get("skipped") or "the driver gave no measurement"
+            reported.append(f"{label}: not measured at 360 px ({why}); flagged for sampling")
+            continue
+        old = base.get(path)
+        news = [str(e) for e in raised or []]
+        if old is None or old.get("absent"):
+            found = ["horizontal overflow at 360 px on a fresh load"] * bool(over) + [
+                f"uncaught exception on load: {e}" for e in news
+            ]
+            if not base_complete:
+                reported += [
+                    f"{label}: the base was not measured, so it is not known whether this page "
+                    f"is new; flagged for sampling ({f})"
+                    for f in found
+                ]
+            else:
+                failures += [f"{label}: {f}" for f in found]
+            continue
+        if over:
+            if old.get("overflow") is False:
+                failures.append(f"{label}: new horizontal overflow at 360 px on a fresh load")
+            elif old.get("overflow") is None:
+                reported.append(f"{label}: overflows at 360 px, the base was not measured there; "
+                                "flagged for sampling")  # fmt: skip
+        if old.get("exceptions") is not None:
+            seen = {str(e) for e in old["exceptions"]}
+            failures += [f"{label}: new uncaught exception on load: {e}" for e in news
+                         if e not in seen]  # fmt: skip
+    return failures, reported
+
+
+def mobile_states(now: dict[str, dict[str, Any]]) -> dict[str, list[str]]:
+    """Page path -> the state names captured on it."""
+    out: dict[str, list[str]] = {}
+    for name, d in now.items():
+        if isinstance(d.get("url"), str) and d["url"].startswith("/"):
+            out.setdefault(d["url"], []).append(name)
+    return out
+
+
+def replay_candidate(
+    ins: dict[str, Any], kit: Kit, folder: Path, sha: str
+) -> dict[str, dict[str, Any]]:
+    """The 360 px fresh loads of this candidate: its app is started (as the hidden tests do), every
+    path is loaded in a session of its own, the app is stopped. {} when the repo has no app or it
+    does not start (the paths are then flagged, never blocking)."""
+    running = app.begin(ins, kit.cwd)
+    try:
+        if "app" not in running:
+            return {}
+        return uireplay.replay(
+            kit.cwd, folder, uireplay.origin(running["app"]["url"]), proof.drivers(kit.cwd)[0], sha
+        )
+    finally:
+        app.end(ins, kit.cwd)
+
+
 def run_check(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ins = inputs(doc)
     slug = str((ins.get("change") or {}).get("slug") or "")
@@ -146,6 +223,11 @@ def run_check(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     man = base_manifest(base_dir(kit.cwd, slug))
     complete = man.get("completed") is True
     failures, reported = judge(now, base, complete)
+    pages = mobile_states(now)
+    if pages:
+        seen = replay_candidate(ins, kit, root / here, str(code or ""))
+        more = judge_mobile(seen, uireplay.load(base_dir(kit.cwd, slug)), pages, complete)
+        failures, reported = failures + more[0], reported + more[1]
     earlier = {
         n for f in root.glob("*") if f.is_dir() and f.name != here for n in uimeasure.load(f)
     }
@@ -163,6 +245,7 @@ def run_check(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         "status": "failed" if failures else "clean",
         "states": len(now),
         "baseStates": len(base),
+        "pages": len(pages),
         "baseSha": man.get("sha"),
         "baseComplete": complete,
         "failures": failures,

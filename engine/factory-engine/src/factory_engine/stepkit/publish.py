@@ -21,7 +21,16 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import ci_paths, integrate, light
-from factory_engine.stepkit import adr, baseline, proof, receipts, shots, statechart, uimeasure
+from factory_engine.stepkit import (
+    adr,
+    baseline,
+    proof,
+    receipts,
+    shots,
+    statechart,
+    uimeasure,
+    uireplay,
+)
 from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.app import repo_config
 from factory_engine.stepkit.findings import advice, findings_of
@@ -403,12 +412,17 @@ def publish_gallery(
     return rows
 
 
-def ui_lines(states: dict[str, dict[str, Any]]) -> list[str]:
+def ui_lines(
+    states: dict[str, dict[str, Any]], mobile: dict[str, dict[str, Any]] | None = None
+) -> list[str]:
     """The `## UI states` table: per captured state the axe violations (rules, elements),
-    the widths that overflow and the uncaught exceptions; `?` where a measurement was not made."""
+    the widths that overflow, the uncaught exceptions and the fresh load of its page path at
+    360 px (`mobile`, by path: one measurement for every state on that path); `?` where a
+    measurement was not made."""
     if not states:
         return []
-    rows = ["| State | Axe violations | Overflow | Exceptions |", "|---|---|---|---|"]
+    rows = ["| State | Axe violations | Overflow | Exceptions | 360 px (fresh load) |",
+            "|---|---|---|---|---|"]  # fmt: skip
     for name, d in sorted(states.items()):
         d = uimeasure.sanitize(d)
         axe = d.get("axe")
@@ -416,7 +430,11 @@ def ui_lines(states: dict[str, dict[str, Any]]) -> list[str]:
         raised = d.get("exceptions")
         found = "?" if axe is None else f"{len(axe)} ({sum(v['nodes'] for v in axe)})"
         width = ", ".join(over) or ("none" if d.get("overflow") else "?")
-        rows.append(f"| {name} | {found} | {width} | {'?' if raised is None else len(raised)} |")
+        fresh = (mobile or {}).get(str(d.get("url") or ""), {}).get("overflow")
+        phone = "?" if fresh is None else "overflow" if fresh else "none"
+        rows.append(
+            f"| {name} | {found} | {width} | {'?' if raised is None else len(raised)} | {phone} |"
+        )
     return rows
 
 
@@ -534,8 +552,10 @@ def release_body(
     videos: list[str] = []
     gallery = publish_gallery(kit, slug, kit.change.records(), code, videos)
     stamped = str(code or "")  # only what was measured or judged on this very commit is shown
-    seen = uimeasure.load(proof.evidence_dir(kit.cwd, slug) / "shots" / shots.key(code))
-    ui = ui_lines({n: d for n, d in seen.items() if str(d.get("sha") or "") == stamped})
+    folder = proof.evidence_dir(kit.cwd, slug) / "shots" / shots.key(code)
+    seen = uimeasure.load(folder)
+    ui = ui_lines({n: d for n, d in seen.items() if str(d.get("sha") or "") == stamped},
+                  uireplay.load(folder, stamped))  # fmt: skip
     chart, chart_flags = statechart.section(kit.change.hidden_tests())
     given: dict[str, Any] = ins["uiCheck"] if isinstance(ins.get("uiCheck"), dict) else {}
     check = given if str(given.get("sha") or "") == stamped else {}
