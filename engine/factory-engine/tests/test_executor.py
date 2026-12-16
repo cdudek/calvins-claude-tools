@@ -690,7 +690,7 @@ def test_polls_of_a_live_job_after_a_fix_are_not_stall_repeats(defs: dict[str, S
     assert rec.status == "done", rec.reason
 
 
-def test_a_stalled_park_reopens_on_resume_and_other_parks_do_not() -> None:
+def test_a_stalled_park_reopens_on_resume_and_one_with_its_own_question_does_not() -> None:
     flow, defs = _ping_pong()
     store = MemoryStore()
     ex = Executor(flow, defs, store, ScriptedPorts({"a": _again(20, item=True),
@@ -700,8 +700,26 @@ def test_a_stalled_park_reopens_on_resume_and_other_parks_do_not() -> None:
     again = Executor(flow, defs, store, ScriptedPorts({"a": ["ok"], "b": ["go"]}).ports)
     assert again.run().status == "park"  # no resume: still parked
     assert again.run(resume=True).status == "done"
-    store.update(lambda r: (setattr(r, "status", "park"), setattr(r, "reason", "owner hold")))
+    q = {"id": "stop-1", "status": "open", "options": []}
+    store.update(lambda r: (setattr(r, "status", "park"), r.questions.append(q)))
     assert again.run(resume=True).status == "park"
+
+
+def test_a_fix_that_parked_exhausted_hands_back_to_its_check_on_resume() -> None:
+    # heapthat google-mcp M1: fix-suites exhausted on an environment failure, the owner fixed
+    # the environment, and every retry returned at once because the child stayed parked
+    flow, defs = custom(
+        {"chk": {"outcomes": ["passed", "failed"]}, "fix": {"outcomes": ["done", "exhausted"]}},
+        [{"id": "chk", "uses": "chk", "next": {"passed": "done", "failed": "fix"}},
+         {"id": "fix", "uses": "fix", "next": {"done": "chk", "exhausted": "park"}}],
+    )  # fmt: skip
+    store = MemoryStore()
+    ex = Executor(flow, defs, store, ScriptedPorts({"chk": ["failed"], "fix": ["exhausted"]}).ports)
+    ex.start({})
+    assert ex.run().status == "park" and store.load().current == "fix"
+    again = Executor(flow, defs, store, ScriptedPorts({"chk": ["passed"]}).ports)
+    rec = again.run(resume=True)
+    assert rec.status == "done", rec.reason
 
 
 def test_an_unavailable_agent_blocks_the_run_at_once_with_its_reason(

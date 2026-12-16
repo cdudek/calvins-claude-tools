@@ -24,8 +24,9 @@ Rules the plan left open, decided here:
 * A visit that ends `pending` with a live detached job is a poll: it is not counted as a visit
   (so a poll never spends a maxVisits budget) nor as a stall repeat, its span carries `poll`, and
   `walk` leaves it out.
-* A run parked by the stall rule reopens on `run(resume=True)`: a child milestone has no question
-  of its own, so the owner's retry on the parent is its answer. Other parks stay parked.
+* A parked run with no open question of its own reopens on `run(resume=True)`: a child milestone
+  cannot ask, so the owner's retry on the parent is its answer. A fix step that parked exhausted
+  hands back to the one step that sent the run to it, so the check runs again.
 * The loop guard blocks when the third visit in a row of the same step with the same input digest
   would start. A pending detached job recorded for that step with a future deadline exempts it.
 * A step with no `run` (a stub) is dispatched through the script port, named after its definition.
@@ -63,6 +64,7 @@ import jsonschema
 
 from factory_engine.events import EventLog
 from factory_engine.ports import PendingJob, Ports, Result, StepCall
+from factory_engine.questions import OPEN
 from factory_engine.record import RunRecord
 from factory_engine.refs import evaluate, is_ref, parse_predicate, resolve
 from factory_engine.schema import (
@@ -86,7 +88,7 @@ from factory_engine.stepkit.findings import open_items
 from factory_engine.store import MemoryStore, Store, StoreError
 
 STALL_VISITS = 4  # plan key `stallVisits` overrides
-STALLED = "stalled:"  # a stall park's reason: a resume reopens it
+STALLED = "stalled:"  # a stall park's reason
 _GROUP_DEF = StepDef(name="parallel")  # a group's `done` is routed like a step with no outcomes
 
 
@@ -200,10 +202,10 @@ class Executor:
             raise StoreError("no run record: call start() first")
         if rec.status == DONE or (rec.status in (BLOCKED, PARK) and not resume):
             return rec
-        if rec.status == PARK and not rec.reason.startswith(STALLED):
-            return rec  # only a stall park reopens: the owner's retry is its answer
+        if rec.status == PARK and any(q.get("status") == OPEN for q in rec.questions):
+            return rec  # it waits on its own question
         if rec.status in (BLOCKED, PARK):
-            rec = self.store.update(_reopen)
+            rec = self.store.update(self._reopen)
         if why := self._frozen_changed(rec):
             return self._block(why)
         check_resume = resume
@@ -665,6 +667,17 @@ class Executor:
             else:
                 r.sent.pop(target, None)
 
+    def _reopen(self, r: RunRecord) -> None:
+        """The owner's retry: a fix step that spent its budget gives way to the one step that
+        sent the run to it, so that check runs again (the owner may have fixed the cause)."""
+        cur = r.current or ""
+        senders = [
+            s.id for s in self.steps.values()
+            if s.id != cur and cur in (s.next or {}).values() and r.visits.get(s.id, 0)
+        ]  # fmt: skip
+        back = r.outcomes.get(cur) == EXHAUSTED and len(senders) == 1
+        _reopen_at(r, senders[0] if back else None)
+
     def _stall(self, r: RunRecord, sid: str) -> None:
         """After a recorded visit: count it when nothing moved, park the run at the limit."""
         sig = digest([r.outcomes, _candidates(r)])
@@ -731,8 +744,10 @@ def _candidates(r: RunRecord) -> dict[str, Any]:
     return out
 
 
-def _reopen(r: RunRecord) -> None:
+def _reopen_at(r: RunRecord, sid: str | None) -> None:
     r.status, r.reason = "running", ""
+    if sid:
+        r.current = sid
 
 
 def _schema_error(schema: dict[str, Any] | None, output: dict[str, Any] | None) -> str | None:
