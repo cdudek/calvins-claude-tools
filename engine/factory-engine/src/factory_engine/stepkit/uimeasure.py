@@ -251,3 +251,17 @@ def load(folder: Path) -> dict[str, dict[str, Any]]:
         if isinstance(doc, dict):
             out[str(doc.get("name") or f.name.removesuffix(".ui.json"))] = sanitize(doc)
     return out
+
+
+def carried(root: Path, here: str, now: Any) -> dict[str, dict[str, Any]]:
+    """The measurements of states `now` (this candidate's names) does not have: kept from an
+    earlier candidate (another folder of `root`, or an older stamp in `here`'s own), the latest
+    folder winning. Each carries `carried`, the short commit it was measured on. They are shown,
+    never judged: a carried measurement never blocks."""
+    out: dict[str, dict[str, Any]] = {}
+    dirs = [d for d in root.glob("*") if d.is_dir()] if root.is_dir() else []
+    for folder in sorted(dirs, key=lambda d: d.stat().st_mtime):
+        for name, doc in load(folder).items():
+            if name not in now:
+                out[name] = {**doc, "carried": str(doc.get("sha") or folder.name)[:7]}
+    return out

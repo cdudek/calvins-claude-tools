@@ -268,13 +268,13 @@ def run_check(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         replay_base(ins, kit, base_dir(kit.cwd, slug), man, left)
         more = judge_mobile(seen, uireplay.load(base_dir(kit.cwd, slug)), pages, complete)
         failures, reported = failures + more[0], reported + more[1]
-    earlier = {
-        n for f in root.glob("*") if f.is_dir() and f.name != here for n in uimeasure.load(f)
-    }
-    reported += [
-        f"UI state {n}: measured on an earlier commit, not on this one; flagged for sampling"
-        for n in sorted((earlier | set(found)) - set(now))
-    ]
+    earlier = sorted(uimeasure.carried(root, here, now))
+    if earlier:  # one line: a partial rerun leaves many states on the earlier commit
+        many = len(earlier) != 1
+        reported.append(
+            f"{len(earlier)} UI state{'s were' if many else ' was'} measured on an earlier commit "
+            f"(partial rerun): {', '.join(earlier)}"
+        )
     reported += [
         f"UI state {n}: not measured ({d.get('skipped') or 'the driver gave no measurement'}); "
         "flagged for sampling"

@@ -425,6 +425,7 @@ def ui_lines(
             "|---|---|---|---|---|"]  # fmt: skip
     for name, d in sorted(states.items()):
         d = uimeasure.sanitize(d)
+        name = f"{name} (from {d['carried']})" if d.get("carried") else name
         axe = d.get("axe")
         over = [f"{w} px" for w, bad in (d.get("overflow") or {}).items() if bad]
         raised = d.get("exceptions")
@@ -554,7 +555,8 @@ def release_body(
     stamped = str(code or "")  # only what was measured or judged on this very commit is shown
     folder = proof.evidence_dir(kit.cwd, slug) / "shots" / shots.key(code)
     seen = uimeasure.load(folder)
-    ui = ui_lines({n: d for n, d in seen.items() if str(d.get("sha") or "") == stamped},
+    now = {n: d for n, d in seen.items() if str(d.get("sha") or "") == stamped}
+    ui = ui_lines({**uimeasure.carried(folder.parent, shots.key(code), now), **now},
                   uireplay.load(folder, stamped))  # fmt: skip
     chart, chart_flags = statechart.section(kit.change.hidden_tests())
     given: dict[str, Any] = ins["uiCheck"] if isinstance(ins.get("uiCheck"), dict) else {}

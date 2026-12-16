@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from factory_engine.stepkit import hidden, proof, shots, uicheck
+from factory_engine.stepkit import hidden, proof, shots, uicheck, uimeasure
 from factory_engine.stepkit.fake import FakeChange
 from factory_engine.stepkit.kit import Kit
 from tests.test_flows import SHIPPED_OK, run
@@ -193,9 +193,8 @@ def test_only_measurements_of_this_commit_decide_and_older_ones_are_flagged(
     out = uicheck.run_check({"inputs": {"change": {"slug": "x"}}}, kit_at(tmp_path))["output"]
     assert out["status"] == "clean" and out["states"] == 1 and out["sha"] == "c0de"
     assert out["baseSha"] == "b4se" and out["baseComplete"] is True
-    assert sorted(out["flagged"]) == [
-        "UI state gone: measured on an earlier commit, not on this one; flagged for sampling",
-        "UI state old: measured on an earlier commit, not on this one; flagged for sampling",
+    assert out["flagged"] == [  # one line, however many states were carried
+        "2 UI states were measured on an earlier commit (partial rerun): gone, old"
     ]
 
 
@@ -258,3 +257,26 @@ def test_ui_check_is_run_for_every_candidate_and_only_its_fix_turn_is_capped() -
     flow = load_flow(SHIPPED / "flows" / "release.yaml")
     steps = {s.id: s for s in flow.steps}
     assert steps["ui-check"].max_visits is None and steps["fix-ui"].max_visits == 1
+
+
+def test_the_pr_table_lists_carried_states_with_their_commit_and_they_never_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factory_engine.stepkit import publish
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    root = proof.evidence_dir(tmp_path, "x") / "shots"
+    put(root / shots.key("c0de"), "new", stamped("c0de"))
+    put(root / shots.key("0lderc0de99"), "kept", stamped("0lderc0de99", overflow={"1280": True}))
+    put(root / shots.key("c0de"), "again", stamped("0lderc0de99"))  # stamped by an older commit
+    here = uimeasure.load(root / shots.key("c0de"))
+    carried = uimeasure.carried(root, shots.key("c0de"), {"new"})
+    assert sorted(carried) == ["again", "kept"] and carried["kept"]["carried"] == "0lderc0"
+    rows = publish.ui_lines({"new": here["new"], **carried})
+    assert [r.split(" | ")[0] for r in rows[2:]] == [
+        "| again (from 0lderc0)",
+        "| kept (from 0lderc0)",
+        "| new",
+    ]
+    out = uicheck.run_check({"inputs": {"change": {"slug": "x"}}}, kit_at(tmp_path))["output"]
+    assert out["status"] == "clean" and out["states"] == 1  # a carried measurement never blocks

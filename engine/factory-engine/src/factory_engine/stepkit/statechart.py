@@ -97,8 +97,9 @@ def analyze(
     explicit: str = "",
 ) -> dict[str, Any]:
     """`default`, the states with `noExit` (no tested transition leaves them for another state,
-    a terminal state excepted) and the `unreachable` ones (no path of tested transitions from the
-    default). A declared state with no edge at all is a state too."""
+    a terminal state excepted) and the `unreachable` ones (no tested transition leads in from the
+    default or from a state a test enters directly). A declared state with no edge at all is a
+    state too."""
     names: dict[str, str] = {}
     for a, _, b in edges:
         names.setdefault(_key(a), a)
@@ -107,7 +108,9 @@ def analyze(
     for n in [*nondefault, *([default] if default else [])]:
         names.setdefault(_key(n), n)
     out_of = {_key(a) for a, _, b in edges if _key(a) != _key(b)}
+    # a state a test starts from is entered by that test (a URL, seeded data): it is reachable
     seen = {_key(default)} if default else set()
+    seen |= {_key(a) for a, _, _ in edges}
     todo = list(seen)
     while todo:
         here = todo.pop()

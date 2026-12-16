@@ -84,10 +84,14 @@ def sheet(shell: Shell, shots: Path) -> Path | None:
 def flags(shots: Path, owed: list[str]) -> list[str]:
     """The PR's "Flagged for sampling" lines for what was not captured: the screenshot, and the
     style snapshot the UI baseline reads."""
-    out = [f"UI state {n}: no screenshot was captured" for n in missing(shots, owed)]
-    return out + [
-        f"UI state {n}: no style snapshot was captured" for n in style.missing(shots, owed)
-    ]
+    out = []
+    for what, names in (("screenshot", missing(shots, owed)),
+                        ("style snapshot", style.missing(shots, owed))):  # fmt: skip
+        if names:  # one line for all the states
+            many = len(names) != 1
+            out.append(f"{len(names)} UI state{'s have' if many else ' has'} no {what}: "
+                       f"{', '.join(names)}")  # fmt: skip
+    return out
 
 
 TIMEOUT = 15  # seconds per driver call; the test cuts a whole capture off at 45 s

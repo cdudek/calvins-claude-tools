@@ -43,11 +43,11 @@ def test_the_chart_and_the_hints_come_from_the_stored_transitions(tmp_path: Path
     assert lines[:2] == ["```mermaid", "stateDiagram-v2"] and lines[-1] == "```"
     assert '    state "empty" as s1' in lines and "    [*] --> s1" in lines
     assert "    s1 --> s2: save" in lines
+    # error and orphan are the `from` of a test: that test puts the app there (a URL, data), so a
+    # state entered that way is reachable; only a declared state no test starts from is not
     assert flags == [
         "state chart: detail has no tested way out",
-        "state chart: error is unreachable from the default state",
-        "state chart: orphan is unreachable from the default state",
-        "state chart: done is unreachable from the default state",  # declared, no tested way in
+        "state chart: done is unreachable from the default state",  # declared, no test starts there
     ]
 
 
