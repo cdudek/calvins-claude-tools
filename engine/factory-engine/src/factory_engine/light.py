@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine.config import TIERS
+from factory_engine.stepkit import statechart
 
 # Kinds the owner names as high-tier beside the path categories of risk.py's rules.
 KIND_WORDS = frozenset({
@@ -347,5 +348,5 @@ def render_test(t: dict[str, Any]) -> str:
     covers = ", ".join(t.get("covers") or [])
     return (
         f"# requirement: {said}\n# surface: {t['surface']}\n# covers: {covers}\n"
-        f"{t['code'].rstrip()}\n"
+        f"{statechart.header(t)}{t['code'].rstrip()}\n"
     )

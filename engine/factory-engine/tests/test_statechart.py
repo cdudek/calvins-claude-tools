@@ -1,0 +1,69 @@
+"""req-9: the state chart from the hidden tests' transitions, and the sampling hints."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from factory_engine import light
+from factory_engine.stepkit import publish, statechart
+from factory_engine.stepkit.fake import FakeChange
+from factory_engine.stepkit.kit import Kit
+
+TR = lambda a, b, c: {"transition": {"from": a, "action": b, "to": c}}  # noqa: E731
+
+
+def make(tmp_path: Path, answer: dict, tests: list[dict]) -> list[Path]:  # type: ignore[type-arg]
+    dest = tmp_path / "store"
+    base = {"requirement": "r", "surface": "browser", "covers": ["ac-1"], "code": "pass"}
+    light.write_hidden(dest, ["s"], [{**base, **t} for t in tests])
+    statechart.write_states(dest / "tests", answer)
+    return sorted((dest / "tests").glob("test-*.py"))
+
+
+def test_a_test_file_carries_its_transition_and_nothing_else_changes() -> None:
+    t = {"requirement": "r", "surface": "http", "covers": [], "code": "x = 1"}
+    assert "transition" not in light.render_test(t)
+    got = light.render_test({**t, **TR("empty", "add | item", "list")})
+    assert "# transition: empty | add / item | list\nx = 1" in got
+    assert light.render_test({**t, "transition": {"from": "a"}}) == light.render_test(t)
+
+
+def test_the_chart_and_the_hints_come_from_the_stored_transitions(tmp_path: Path) -> None:
+    files = make(
+        tmp_path,
+        {"states": ["error", {"name": "done", "observedOnly": True}, "orphan"]},
+        [
+            TR("empty", "save", "list"),
+            TR("list", "open", "detail"),
+            TR("error", "retry", "list"),
+            TR("orphan", "leave", "empty"),
+        ],  # fmt: skip
+    )
+    lines, flags = statechart.section(files)
+    assert lines[:2] == ["```mermaid", "stateDiagram-v2"] and lines[-1] == "```"
+    assert '    state "empty" as s1' in lines and "    [*] --> s1" in lines
+    assert "    s1 --> s2: save" in lines
+    assert flags == [
+        "state chart: detail has no tested way out",
+        "state chart: error is unreachable from the default state",
+        "state chart: orphan is unreachable from the default state",
+    ]
+
+
+def test_a_terminal_state_needs_no_way_out_and_no_transition_means_no_chart(tmp_path: Path) -> None:
+    files = make(tmp_path, {"states": [{"name": "saved", "observedOnly": True}]},
+                 [TR("empty", "save", "saved")])  # fmt: skip
+    assert statechart.section(files)[1] == []
+    assert statechart.section(make(tmp_path / "b", {}, [{}])) == ([], [])
+
+
+def test_the_pr_body_puts_the_chart_under_ui_states_and_the_flags_never_set_the_sample_label(
+    tmp_path: Path,
+) -> None:
+    files = make(tmp_path, {}, [TR("empty", "save", "list")])
+    lines, flags = statechart.section(files)
+    kit = Kit(cwd=tmp_path, shell=None, change=FakeChange(tests=files))  # type: ignore[arg-type]
+    assert statechart.section(kit.change.hidden_tests()) == (lines, flags)
+    body = publish.pr_body("x", ui=lines, flagged=flags)
+    assert "## UI states\n```mermaid" in body
+    assert "- **Flagged for sampling:** state chart: list has no tested way out" in body

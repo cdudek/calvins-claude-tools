@@ -39,7 +39,7 @@ from factory_engine.profiles import (
 )
 from factory_engine.record import RunRecord, undetailed_ids, undetailed_reason
 from factory_engine.scrub import scrubbed
-from factory_engine.stepkit import app, hidden, proof, shots, standards, uicheck
+from factory_engine.stepkit import app, hidden, proof, shots, standards, statechart, uicheck
 from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.adr import write_index
 from factory_engine.stepkit.app import free_port
@@ -1841,7 +1841,10 @@ def _write_store(
     out = with_issue_states(out, issue)
     texts = [str(x.get("text") or "").strip() for x in out["scenarios"]]
     tests = [t for t in out["tests"] if t["code"].strip() and t["requirement"].strip()]
-    light.write_hidden(holdouts.store_dir(env.ctx.repo, slug), [t for t in texts if t], tests)
+    store = light.write_hidden(
+        holdouts.store_dir(env.ctx.repo, slug), [t for t in texts if t], tests
+    )
+    statechart.write_states(store / "tests", out)
     return out, tests
 
 

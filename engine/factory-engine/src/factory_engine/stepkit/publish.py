@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import ci_paths, integrate, light
-from factory_engine.stepkit import adr, baseline, proof, receipts, shots, uimeasure
+from factory_engine.stepkit import adr, baseline, proof, receipts, shots, statechart, uimeasure
 from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.app import repo_config
 from factory_engine.stepkit.findings import advice, findings_of
@@ -533,6 +533,7 @@ def release_body(
     videos: list[str] = []
     gallery = publish_gallery(kit, slug, kit.change.records(), code, videos)
     ui = ui_lines(uimeasure.load(proof.evidence_dir(kit.cwd, slug) / "shots" / shots.key(code)))
+    chart, chart_flags = statechart.section(kit.change.hidden_tests())
     check: dict[str, Any] = ins["uiCheck"] if isinstance(ins.get("uiCheck"), dict) else {}
     ms = list(ins.get("milestones") or [])
     undo, chosen = undo_lines(ms)
@@ -569,10 +570,11 @@ def release_body(
         sample=sample,
         head=head,
         gallery=gallery,
-        ui=ui,
+        ui=[*ui, *(["", *chart] if ui and chart else chart)],
         flagged=[
             *flagged_lines(kit.change.records()),
             *(check.get("flagged") or []),
+            *chart_flags,
             *(ins.get("hiddenFlagged") or []),
             *(ins.get("holdoutFlagged") or []),
         ],
