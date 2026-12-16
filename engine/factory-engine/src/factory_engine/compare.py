@@ -149,3 +149,22 @@ def diagnostics(text: str, root: object = None) -> Counter[str]:
 def excess(cand: Counter[str], base: Counter[str]) -> dict[str, int]:
     """The identities (with how many extra) the candidate has beyond the base: empty when cand is a sub-multiset of base."""
     return {k: n - base.get(k, 0) for k, n in cand.items() if n > base.get(k, 0)}
+
+
+ERROR_WORDS = re.compile(r"error|fail|missing|cannot|ELIFECYCLE", re.I)
+VOLATILE = re.compile(r"\b[0-9a-f]{8,}\b|__\S+__|\d+")
+
+
+def error_lines(text: str, root: object = None) -> list[str]:
+    """The distinct error lines of output no parser can read, normalised so two checkouts compare
+    equal: stack frames dropped, every word holding a `/` (a path or a route) dropped, hashes,
+    chunk names and numbers (line, column, counts) replaced by `N`."""
+    if root:
+        text = text.replace(str(root).rstrip("/") + "/", "")
+    out: set[str] = set()
+    for ln in text.splitlines():
+        s = ln.strip(" \t>|^")
+        if s.startswith("at ") or not ERROR_WORDS.search(s):
+            continue
+        out.add(VOLATILE.sub("N", " ".join(w for w in s.split() if "/" not in w)))
+    return sorted(out - {""})[:200]

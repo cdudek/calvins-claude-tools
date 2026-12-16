@@ -15,7 +15,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from factory_engine import cli_go, ui
+from factory_engine import cli_go, ledger, ui
 from factory_engine.config import load_roles
 from factory_engine.context import RunContext
 from factory_engine.events import EventLog
@@ -131,6 +131,14 @@ def default_holdouts(repo: Path, rec: RunRecord, given: Path | None) -> Path | N
     return store if slug and store.is_dir() else None
 
 
+def mark_resume(ex: Executor, repo: Path, rec: RunRecord, why: str) -> None:
+    """The owner steps in: an event for the metrics, and a ledger record the gate reads, so a
+    failure it cached before now runs again (the owner may have fixed the environment)."""
+    ex.events.mark("owner.resume", at=time.time(), step=rec.current, why=why)
+    if slug := str((rec.plan.get("change") or {}).get("slug") or ""):
+        ledger.add(repo, slug, {"t": "resume", "why": why})
+
+
 def cmd_run_issue(
     repo: Path,
     ident: str,
@@ -198,7 +206,7 @@ def cmd_run_issue(
         except TrackerError as e:
             print(f"note: could not label the issue running ({e})", file=sys.stderr)
     if started:
-        ex.events.mark("owner.resume", at=time.time(), step=rec.current, why="factory run again")
+        mark_resume(ex, repo, rec, "factory run again")
     try:
         rec = ex.run(resume=True)
     finally:
@@ -282,7 +290,7 @@ def cmd_resume(
             tracker.set_state(issue, "running")
         except TrackerError as e:
             print(f"note: could not label the issue running ({e})", file=sys.stderr)
-    ex.events.mark("owner.resume", at=time.time(), step=rec.current, why="factory resume")
+    mark_resume(ex, repo, rec, "factory resume")
     rec = ex.run(resume=True)
     print(f"{run_id}: {rec.status}" + (f": {rec.reason}" if rec.status != "done" else ""))
     return 0 if rec.status == "done" else 1

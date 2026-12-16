@@ -506,11 +506,17 @@ def drop_baseline(g: Gate) -> None:
 # ---- checkpoints ----
 
 
-def flaky_count(recs: list[dict[str, Any]], ms: str, name: str) -> int:
+def resumed(recs: list[dict[str, Any]]) -> int:
+    """The ledger number of the owner's latest resume of this run (0: none)."""
+    return max((int(r.get("n", 0)) for r in recs if r.get("t") == "resume"), default=0)
+
+
+def flaky_count(recs: list[dict[str, Any]], ms: str, name: str, since: int = 0) -> int:
+    """The flaky reruns of a suite; with `since`, only those after that ledger number."""
     return sum(
         1 for r in recs
         if r.get("t") == "attempt" and r.get("kind") == "flaky" and r.get("M") == ms
-        and r.get("name") == name
+        and r.get("name") == name and int(r.get("n", 0)) > since
     )  # fmt: skip
 
 
@@ -518,11 +524,15 @@ def find_checkpoint(
     recs: list[dict[str, Any]], key: tuple[str, str, str | None, str, int]
 ) -> dict[str, Any] | None:
     """The recorded result of this command at this code, never one that failed for the
-    environment: that is not a result of the code and runs again."""
+    environment: that is not a result of the code and runs again. A FAIL or TIMEOUT recorded
+    before the owner's latest resume is not kept either: the owner may have fixed the
+    environment, so it runs again. A PASS stays."""
+    since = resumed(recs)
     return next(
         (
             r for r in reversed(recs)
             if r.get("t") == "checkpoint" and not r.get("env")
+            and (r.get("result") == "PASS" or int(r.get("n", 0)) > since)
             and (r.get("suite"), r.get("side"), r.get("codeSha"), r.get("inputHash"),
                  r.get("nonce")) == key
         ),
@@ -543,7 +553,11 @@ def checkpoint(
     nonce = flaky_count(recs, g.mid, name)
     if rec := find_checkpoint(recs, (name, side, code, inputs, nonce)):
         return rec
-    jobdir = g.jobs_dir / ledger.digest(name, side, code, inputs, nonce)[:16]
+    since = resumed(recs)  # a run after a resume gets its own job: the old output is not read
+    jobdir = (
+        g.jobs_dir
+        / ledger.digest(*(name, side, code, inputs, nonce), *([since] if since else []))[:16]
+    )
     state_, res, text = job_state(jobdir)
     if state_ in ("none", "lost"):
         launch_job(
@@ -568,6 +582,7 @@ def checkpoint(
         "t": "checkpoint", "suite": name, "side": side, "codeSha": code, "inputHash": inputs,
         "nonce": nonce, "result": result, "ids": ids,
         "partial": result == "FAIL" and compare.partial(text),
+        "errs": compare.error_lines(text, wt) if result == "FAIL" else [],
         "tail": "\n".join(text.splitlines()[-40:])[-6000:], **({"env": True} if env else {}),
     }  # fmt: skip
     return g.kit.change.add(rec)
@@ -586,6 +601,10 @@ def judge(cand: dict[str, Any], base: dict[str, Any]) -> tuple[str, str]:
         return "inconclusive", "the output is a partial failure list (a fail-fast run)"
     if any(k.startswith(("goname:", "heading:")) for k in cand["ids"]):
         return "inconclusive", "a test failure came with no location or message"
+    if not cand["ids"] and not base["ids"]:
+        errs = set(cand.get("errs") or [])
+        if errs and errs <= set(base.get("errs") or []):
+            return "pre", "no test names could be read; the base fails with the same errors"
     if not cand["ids"] or not base["ids"]:
         return "inconclusive", "no failing test names could be read from the output"
     ex = compare.excess(Counter(cand["ids"]), Counter(base["ids"]))
@@ -731,7 +750,7 @@ def evaluate(g: Gate) -> GateResult:
             res.fail("tests", f"{name}: the {note} checkout lacks what the plan's setup installs")
             res.lines += tail
         elif verdict == "inconclusive":
-            n = flaky_count(g.records(), g.mid, name) + 1
+            n = flaky_count(g.records(), g.mid, name, resumed(g.records())) + 1
             if n > FLAKY_RERUNS:
                 res.fail("tests", f"{name}: {note}")
                 res.items.append({"kind": "suite", "reason": f"{name}: {note}"})

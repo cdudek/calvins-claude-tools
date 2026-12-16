@@ -419,6 +419,59 @@ def test_judge_orders_its_verdicts() -> None:
     assert gate_run.judge({"result": "FAIL", "ids": {"goname:T": 1}}, red)[0] == "inconclusive"
 
 
+# ---- the same non-test failure on the base is pre-existing; a resume reruns cached failures ----
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def build_ckpt(side: str, root: str) -> dict[str, Any]:
+    text = (FIXTURES / f"next-build-{side}.txt").read_text()
+    from factory_engine import compare
+
+    return {"result": "FAIL", "ids": dict(compare.diagnostics(text, root)),
+            "errs": compare.error_lines(text, root)}  # fmt: skip
+
+
+def test_the_same_build_error_on_both_checkouts_is_pre_existing() -> None:
+    cand, base = build_ckpt("candidate", "/work/c"), build_ckpt("base", "/work/b")
+    assert cand["ids"] == {} and base["ids"] == {} and cand["errs"]
+    assert gate_run.judge(cand, base)[0] == "pre"
+    assert gate_run.judge(base, cand)[0] == "pre"
+
+
+def test_a_candidate_error_line_the_base_lacks_stays_inconclusive() -> None:
+    cand, base = build_ckpt("candidate", "/work/c"), build_ckpt("base", "/work/b")
+    cand["errs"] = [*cand["errs"], "Error: Module not found: Can't resolve 'left-pad'"]
+    assert gate_run.judge(cand, base)[0] == "inconclusive"
+    assert gate_run.judge({**cand, "errs": []}, base)[0] == "inconclusive"  # nothing to compare
+
+
+def test_a_resume_drops_cached_failures_but_keeps_passes() -> None:
+    key = ("build", "candidate", "sha", "inputs", 0)
+    fail = {"t": "checkpoint", "suite": "build", "side": "candidate", "codeSha": "sha",
+            "inputHash": "inputs", "nonce": 0, "result": "FAIL", "n": 1}  # fmt: skip
+    ok = {**fail, "result": "PASS", "n": 2}
+    resume = {"t": "resume", "n": 3}
+    assert gate_run.find_checkpoint([fail], key) == fail
+    assert gate_run.find_checkpoint([fail, resume], key) is None
+    assert gate_run.find_checkpoint([fail, ok, resume], key) == ok
+    assert gate_run.find_checkpoint([fail, resume, {**fail, "n": 4}], key)["n"] == 4
+    flaky = {"t": "attempt", "kind": "flaky", "M": "M1", "name": "build", "n": 2}
+    assert gate_run.flaky_count([flaky, resume], "M1", "build") == 1  # the nonce keeps it
+    assert gate_run.flaky_count([flaky, resume], "M1", "build", gate_run.resumed([resume])) == 0
+
+
+def test_a_failed_suite_runs_again_after_a_resume(tmp_path: Path) -> None:
+    f = Fixture(tmp_path, [suite("test -e fixed || exit 1")])
+    f.commit("b.txt")
+    first = f.drive(max_polls=20)
+    assert first.code == 1  # red on both sides, nothing readable: inconclusive, then failed
+    (f.repo / "fixed").write_text("")  # the owner fixes the environment
+    f.leg.add({"t": "resume", "why": "factory resume"})
+    res = f.drive(max_polls=20)
+    assert res.code == 0 and "GATE tests OK unit" in res.lines
+
+
 # ---- the python tier, on real pytest (S/test_e2e_tiers.py, the gate's half) ----
 
 PY = {
