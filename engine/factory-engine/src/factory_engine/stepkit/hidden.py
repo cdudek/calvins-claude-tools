@@ -156,6 +156,8 @@ def broken_at_base(
     cwd: Path,
     same: dict[str, str] | None = None,
     past: set[str] | None = None,
+    shot_dir: Path | None = None,
+    failed: set[str] | None = None,
 ) -> dict[str, str]:
     """Tests that crash against the base commit's app (the feature is absent: a correct test exits
     1 with a `FACTORY-OBSERVED:` line, or 0 for behaviour that exists). A crash, no observation or
@@ -164,16 +166,25 @@ def broken_at_base(
     when given, is filled with the tests that fail with one identical observation as two or more:
     advisory only (a wrong shared entry point looks like that, and so does a new endpoint), never
     a reason to drop a test. `past`, when given, is filled with the ids that got past their setup
-    (they reached an assertion): a later SETUP failure of one is a regression, not a broken test."""
+    (they reached an assertion): a later SETUP failure of one is a regression, not a broken test.
+    `shot_dir`, when given, is where the tests' `FACTORY_SHOT` calls write their `.ui.json`
+    measurement of the base app (the ratchet `uicheck` reads); `failed`, when given, is filled
+    with the ids that FAIL on the base with an observation (the feature is absent: the test can
+    fail)."""
+    if shot_dir is not None:
+        for old in shot_dir.glob("*.ui.json"):
+            old.unlink()  # a measurement of an earlier base run is never this run's
     running = app.begin(ins, cwd)
     try:
         if "appError" in running:
             return {}
         if not running:  # a repo with no app: only a CLI test has anything to run against
             files = [f for f in files if "# surface: cli" in f.read_text()]
-        rows = _drive(files, environment(running, ins, cwd), cwd)
+        rows = _drive(files, environment(running, ins, cwd, shot_dir, ui_only=True), cwd)
     finally:
         app.end(ins, cwd)
+    if failed is not None:
+        failed.update(r["id"] for r in rows if r["result"] == "FAIL" and r["observed"] != TIMED_OUT)
     if past is not None:  # a PASS or a real FAIL got through its setup; a timeout shows nothing
         got = ("PASS", "FAIL")
         past.update(r["id"] for r in rows if r["result"] in got and r.get("observed") != TIMED_OUT)
@@ -201,13 +212,15 @@ def _drive(todo: list[Path], env: dict[str, str], cwd: Path) -> list[dict[str, A
 
 
 def environment(
-    running: dict[str, Any], ins: dict[str, Any], cwd: Path, shot_dir: Path | None = None
-) -> dict[str, str]:
+    running: dict[str, Any], ins: dict[str, Any], cwd: Path, shot_dir: Path | None = None,
+    ui_only: bool = False,
+) -> dict[str, str]:  # fmt: skip
     """What a test is told: the app's base URL and port, the browser driver of the repo and (at
-    release) the command that photographs the state it observes."""
+    release) the command that photographs the state it observes; on the base (`ui_only`) the
+    command only measures it."""
     env = {"FACTORY_DRIVER": proof.drivers(cwd)[0]}
     if shot_dir is not None:
-        env["FACTORY_SHOT"] = shots.command(cwd, shot_dir, env["FACTORY_DRIVER"])
+        env["FACTORY_SHOT"] = shots.command(cwd, shot_dir, env["FACTORY_DRIVER"], ui_only)
     if "app" in running:
         got = running["app"]
         parts = urlsplit(got["url"])

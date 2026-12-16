@@ -72,7 +72,7 @@ steps:
     # failed: a fix turn, then suites and the failed tests again, until they pass; unfixed: two fix
     # rounds in a row with no newly passing test, stop the line and park;
     # writer-error: a test could not run, never a product failure: dropped from the gate, flagged in the PR
-    next: { passed: reviews, none: reviews, writer-error: reviews, failed: fix-hidden, unfixed: park, repair: repair-hidden, dispute: dispute-hidden, invalid: park }
+    next: { passed: ui-check, none: reviews, writer-error: ui-check, failed: fix-hidden, unfixed: park, repair: repair-hidden, dispute: dispute-hidden, invalid: park }
   - id: repair-hidden
     uses: holdout-rewrite      # a test that ended in FACTORY-SETUP is broken: the writer gets it back once with its output, then it runs again
     agent: holdout-writer
@@ -92,6 +92,19 @@ steps:
     onExhausted: park
     with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: hidden, log: steps.hidden-tests.output.feedback }
     next: { done: suites, exhausted: park }
+  - id: ui-check
+    uses: ui-check             # code, no agent (2.4.0): the states the tests photographed, measured (axe, overflow, uncaught exceptions), ratcheted against the base's own measurements
+    maxVisits: 2               # the first check and the one after the builder's fix turn
+    onExhausted: reviews       # what is still wrong goes to the PR, never a park
+    with: { change: plan.change, milestone: plan.milestone }
+    next: { clean: reviews, failed: fix-ui, invalid: reviews }
+  - id: fix-ui
+    uses: builder-fix          # one fix turn: the lines name the state and what got worse, never a test
+    agent: builder
+    maxVisits: 1
+    onExhausted: reviews
+    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: ui, log: steps.ui-check.output.feedback }
+    next: { done: suites, exhausted: reviews }
   - id: reviews
     parallel: [security, final-verify, standards, architecture-check]   # read-only, same candidate: they run at the same time
     next: { done: gate }

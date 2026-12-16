@@ -1,0 +1,22 @@
+# Per-state UI robustness, decided by code after the hidden tests pass (factory 2.4.0): reads the
+# `<name>.ui.json` files the captures wrote (axe violations, horizontal overflow, uncaught
+# exceptions) and ratchets them against the base commit's own measurements of the same states. A
+# state the base has fails only on what got worse; a new state only on overflow or an uncaught
+# exception (axe is reported, never blocking). `failed` sends the builder one fix turn with the
+# public lines, then the run goes on and the PR names what is left.
+inputs:
+  milestone: { required: true }
+  change: { required: true }
+outcomes: [clean, failed]
+run: { script: run.py }
+eval: eval.py
+output:
+  required: [status]
+  properties:
+    status: { type: string }
+    states: { type: integer }
+    baseStates: { type: integer }
+    failures: { type: array }   # public lines: "UI state <name>: <what>"
+    flagged: { type: array }    # axe violations of new states: PR "Flagged for sampling" lines
+    feedback: { type: string }  # what the builder is told
+    sha: { type: [string, 'null'] }

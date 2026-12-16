@@ -39,7 +39,7 @@ from factory_engine.profiles import (
 )
 from factory_engine.record import RunRecord, undetailed_ids, undetailed_reason
 from factory_engine.scrub import scrubbed
-from factory_engine.stepkit import app, hidden, proof, shots, standards
+from factory_engine.stepkit import app, hidden, proof, shots, standards, uicheck
 from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.adr import write_index
 from factory_engine.stepkit.app import free_port
@@ -58,7 +58,7 @@ KIND_MAP = {  # flow kind -> attempt kind (its budgets: builder 3, ux 3, gap 5)
     "builder": "builder", "suites": "builder", "gate": "builder", "bug": "builder",
     "tests": "builder", "ux": "ux", "gap": "gap",
     "conflict": "conflict", "release_fix": "release_fix", "standards": "builder",
-    "review": "builder", "hidden": "hidden", "proof": "proof",
+    "review": "builder", "hidden": "hidden", "proof": "proof", "ui": "builder",
 }  # fmt: skip
 # The command that found the failure writes an `attempt` record itself: verify (gap),
 # release-merge (a red check). builder-fix reads those, never adds one. A `bug` is not here:
@@ -652,7 +652,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     files, note = round_files(m, ins.get("milestones"), log, cwd, env.plan.get("milestones"), built)
     if env.plan.get("light"):
         note = ""  # one milestone is the whole change: "no other milestone" hid the real reason
-        if kind in ("hidden", "proof"):
+        if kind in ("hidden", "proof", "ui"):
             files = sorted({*files, "*"})  # a missing piece is a new file
     if kind != "conflict":
         tasks.grant("gap", files, f"{kind}: {what}", task)
@@ -1638,7 +1638,7 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
                     if best is not None]  # fmt: skip
         if err is None and out is not None:
             out, tests = _write_store(env, slug, str(inputs["issue"] or ""), out)
-            crashes, same, past = _base_crashes(env, slug, start, health)
+            crashes, same, past, failed = _base_crashes(env, slug, start, health)
             if crashes or same:
                 # a test that crashes on the base commit is broken: one repair turn with the crash
                 # output (the writer's own test), then what still crashes is dropped. Tests that
@@ -1673,7 +1673,7 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
                     and _writer_error(fix.output, valid, str(inputs["issue"] or "")) is None
                 ):
                     out, tests = _write_store(env, slug, str(inputs["issue"] or ""), fix.output)
-                    crashes, _, past = _base_crashes(env, slug, start, health)
+                    crashes, _, past, failed = _base_crashes(env, slug, start, health)
                 if crashes:
                     left = [n for n in range(1, len(tests) + 1) if f"test-{n}" not in crashes]
                     keep = [tests[n - 1] for n in left]
@@ -1798,16 +1798,27 @@ def _write_store(
 
 def _base_crashes(
     env: NativeEnv, slug: str, start: str, health: str
-) -> tuple[dict[str, str], dict[str, str], set[str]]:
+) -> tuple[dict[str, str], dict[str, str], set[str], set[str]]:
     """Each stored test that crashes against the base commit's app, with its output; the tests
-    that fail there with one identical observation; and the tests that got past their setup.
+    that fail there with one identical observation; the tests that got past their setup; and the
+    tests that really fail there (the feature is absent). The same run measures the base's UI at
+    each state the tests photograph (`uicheck.base_dir`, the ratchet of `ui-check`).
     shortcut: the base is the repo checkout the plan runs in; an app that cannot start there
     checks nothing here and the same check runs again at the first hidden-test run."""
     files = holdouts.tests(holdouts.store_dir(env.ctx.repo, slug))
     ins = {"start": start, "health": health, "change": {"slug": slug}, "milestone": {"id": "base"}}
     same: dict[str, str] = {}
     past: set[str] = set()
-    return hidden.broken_at_base(files, ins, env.ctx.repo, same, past), same, past
+    failed: set[str] = set()
+    shot_dir: Path | None = None
+    if slug:
+        try:
+            shot_dir = uicheck.base_dir(env.ctx.repo, slug)
+            shot_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            shot_dir = None
+    crashes = hidden.broken_at_base(files, ins, env.ctx.repo, same, past, shot_dir, failed)
+    return crashes, same, past, failed
 
 
 def run_flow(call: StepCall, env: NativeEnv) -> Result:
