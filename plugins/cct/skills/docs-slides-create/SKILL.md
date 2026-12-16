@@ -24,15 +24,21 @@ gets HTTP 403 from YouTube.
 ## Run
 
 ```bash
-uv run <skill-dir>/scripts/extract_slides.py "<youtube-url or video file>" --out <folder>
+uv run <skill-dir>/scripts/extract_slides.py "<youtube-url or video file>"
 ```
 
-Default folder: `slides-out`; pass `--out` per video. `--lang deu` or `eng+deu` for
-German slides. It writes `slides.pdf` (one page per slide state, with an OCR text layer),
-`slides.md` (per page the timestamp linked to that moment, the image and its text),
-`manifest.json` (the timestamps) and `slides/` (the images at source resolution, up to 1080p).
-A 12-minute talk takes about a minute. Then `open <folder>/slides.pdf` and tell the user the
-page count.
+It writes one folder, `~/Downloads/<yyyy-mm-dd>-youtube-<title>/` (today's date, the video
+title as a slug; a local file gives `-video-<file name>`). Inside:
+
+- **`<same name>.pdf`:** one page per slide state, with an OCR text layer.
+- **`slides.md`:** per page the timestamp linked to that moment, the image and its text.
+- **`manifest.json`:** the timestamps, scored by the eval.
+- **`slides/`:** the images at source resolution, up to 1080p.
+
+`--out <dir>` puts the folder elsewhere. `--pdf-only` writes just the named PDF, and the images
+are deleted with the rest of the temp files. The downloaded video is always temporary unless
+`--keep-video`. `--lang deu` or `eng+deu` for German slides. A 12-minute talk takes about a
+minute. Then `open` the PDF and tell the user the path and the page count.
 
 ## How it decides what a page is
 
