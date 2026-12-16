@@ -199,6 +199,34 @@ def broken_at_base(
                 and (not r.get("setup") or data_setup(r["why"])))}  # fmt: skip
 
 
+KEEPS = re.compile(
+    r"\b(still|keeps?|unchanged|existing|remains?|no longer|does not change|never)\b", re.I
+)  # an acceptance item about what must stay as it is: a test that passes on the base proves it
+
+
+def base_failing(
+    acceptance: list[dict[str, str]], tests: list[dict[str, Any]], failed: set[str]
+) -> dict[str, int]:
+    """Per acceptance id, how many of the tests covering it fail on the base app (`failed` holds
+    ids named `test-N`, N the 1-based position in `tests`). An id no test covers is absent."""
+    out: dict[str, int] = {}
+    for a in acceptance:
+        cover = [f"test-{n}" for n, t in enumerate(tests, 1) if a["id"] in (t.get("covers") or [])]
+        if cover:
+            out[a["id"]] = sum(1 for c in cover if c in failed)
+    return out
+
+
+def vacuous(
+    acceptance: list[dict[str, str]], tests: list[dict[str, Any]], failed: set[str]
+) -> list[dict[str, str]]:
+    """The acceptance items for new behaviour whose covering tests ALL pass on the unchanged
+    app: no test can fail for them, so none proves the change. An item that says what must stay
+    (`KEEPS`) is not new behaviour."""
+    got = base_failing(acceptance, tests, failed)
+    return [a for a in acceptance if got.get(a["id"]) == 0 and not KEEPS.search(a["text"])]
+
+
 def data_setup(why: str) -> bool:
     """A SETUP line that names a refused request (a 4xx other than 404/405): the test failed making
     its data. 404 and 405 are what an endpoint the change adds looks like before the build."""

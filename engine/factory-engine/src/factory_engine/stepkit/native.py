@@ -1682,6 +1682,53 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
                     )
                     renumbered = {f"test-{n}": f"test-{k}" for k, n in enumerate(left, 1)}
                     past = {renumbered[i] for i in past if i in renumbered}
+                    failed = {renumbered[i] for i in failed if i in renumbered}
+            # a requirement for new behaviour that no test fails on for the base proves nothing:
+            # the writer rewrites once, then what is left is flagged for sampling (never a block).
+            # An app that did not start on the base shows no failing and no passing test: skip.
+            unproven = hidden.vacuous(ac, tests, failed) if failed or past else []
+            if unproven:
+                lines = "\n".join(f"- {a['id']}: {a['text']}" for a in unproven)
+                again = env.agent.run(
+                    _fresh_log(
+                        env,
+                        replace(
+                            _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer",
+                                        bare),
+                            schema=WRITER_SCHEMA,
+                            correction="Every test you wrote for the requirements below passes on "
+                            "the unchanged app, so none of them can fail until the change exists. "
+                            "Rewrite the tests that cover them so each one fails on the unchanged "
+                            "app (it observes the behaviour the issue adds) and passes once the "
+                            "change is built, and answer again in full:\n" + lines,
+                        ),
+                    )
+                )  # fmt: skip
+                if (
+                    not again.unavailable
+                    and again.output is not None
+                    and _writer_error(again.output, valid, str(inputs["issue"] or "")) is None
+                ):
+                    out, tests = _write_store(env, slug, str(inputs["issue"] or ""), again.output)
+                    crashes, _, past, failed = _base_crashes(env, slug, start, health)
+                    if crashes:  # a rewrite that crashes on the base is dropped like any such test
+                        keep = [t for n, t in enumerate(tests, 1) if f"test-{n}" not in crashes]
+                        keep_ids = {
+                            n for n in range(1, len(tests) + 1) if f"test-{n}" not in crashes
+                        }
+                        out, tests = _write_store(
+                            env, slug, str(inputs["issue"] or ""), {**out, "tests": keep}
+                        )
+                        order = {
+                            f"test-{n}": f"test-{k}" for k, n in enumerate(sorted(keep_ids), 1)
+                        }
+                        past = {order[i] for i in past if i in order}
+                        failed = {order[i] for i in failed if i in order}
+                flagged += [
+                    f"hidden checks: no test for {a['id']} fails on the unchanged app, so none "
+                    "shows the change is what makes it pass"
+                    for a in hidden.vacuous(ac, tests, failed)
+                ]
             # the tests that got past their setup on the base: a later SETUP of one is a regression
             holdouts.setup_file(env.ctx.repo, slug).write_text(json.dumps(sorted(past)))
     if err is not None or out is None:
@@ -1691,6 +1738,8 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
     n = sum(1 for x in out["scenarios"] if str(x.get("text") or "").strip())
     note = "".join(f"\n{f}" for f in flagged)
     wrote: dict[str, Any] = {"written": len(tests), **({"flagged": flagged} if flagged else {})}
+    if (failed or past) and (got := hidden.base_failing(ac, tests, failed)):  # per requirement
+        wrote["baseFailing"] = got
     return Result(output=wrote, outcome="written",
                   log=f"{n} scenario(s), {len(tests)} runnable test(s) written{note}")  # fmt: skip
 
