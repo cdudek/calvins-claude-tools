@@ -204,11 +204,14 @@ class Executor:
             return rec
         if rec.status == PARK and any(q.get("status") == OPEN for q in rec.questions):
             return rec  # it waits on its own question
+        handed = False
         if rec.status in (BLOCKED, PARK):
+            was = rec.current
             rec = self.store.update(self._reopen)
+            handed = rec.current != was
         if why := self._frozen_changed(rec):
             return self._block(why)
-        check_resume = resume
+        check_resume = resume and not handed  # a handed-back check runs, its old result is stale
         while rec.status == "running":
             step = self.steps.get(rec.current or "")
             if step is None:

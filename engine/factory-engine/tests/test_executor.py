@@ -709,15 +709,17 @@ def test_a_fix_that_parked_exhausted_hands_back_to_its_check_on_resume() -> None
     # heapthat google-mcp M1: fix-suites exhausted on an environment failure, the owner fixed
     # the environment, and every retry returned at once because the child stayed parked
     flow, defs = custom(
-        {"chk": {"outcomes": ["passed", "failed"]}, "fix": {"outcomes": ["done", "exhausted"]}},
+        {"chk": {"outcomes": ["passed", "failed"], "eval": "e"},
+         "fix": {"outcomes": ["done", "exhausted"]}},
         [{"id": "chk", "uses": "chk", "next": {"passed": "done", "failed": "fix"}},
          {"id": "fix", "uses": "fix", "next": {"done": "chk", "exhausted": "park"}}],
     )  # fmt: skip
     store = MemoryStore()
-    ex = Executor(flow, defs, store, ScriptedPorts({"chk": ["failed"], "fix": ["exhausted"]}).ports)
+    ports = ScriptedPorts({"chk": ["failed", "passed"], "fix": ["exhausted"]}).ports
+    ex = Executor(flow, defs, store, ports)
     ex.start({})
     assert ex.run().status == "park" and store.load().current == "fix"
-    again = Executor(flow, defs, store, ScriptedPorts({"chk": ["passed"]}).ports)
+    again = Executor(flow, defs, store, ports)  # its eval would replay the old `failed`
     rec = again.run(resume=True)
     assert rec.status == "done", rec.reason
 
