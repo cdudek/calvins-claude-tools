@@ -2,11 +2,11 @@
 has open is measured and `<name>.ui.json` is written beside the screenshot:
 
     {"name", "width", "height", "axe": [{"id", "impact", "nodes"}] | None,
-     "overflow": {"<width>": bool}, "exceptions": [str] | None, "restored": bool}
+     "overflow": {"<width>": bool}, "exceptions": [str] | None}
 
 `axe` is the WCAG 2.x A/AA violations of the engine-shipped axe-core (`vendor/axe-core/`, injected
 through the driver's `eval`; an app repo gets nothing); `overflow` is `scrollWidth > innerWidth` at
-the current width and, when the driver can resize and restore, at 360 and 768 px; `exceptions` are
+the current width only (the page is never resized); `exceptions` are
 the uncaught exceptions and unhandled rejections the page raised since the last capture
 (`console.error` and warnings are never counted: hydration noise). A measurement that could not be
 made is None / absent, never a failure. Nothing here decides; `uicheck.py` does, afterwards.
@@ -23,7 +23,6 @@ from typing import Any
 from factory_engine.stepkit import style
 
 AXE = Path(__file__).parent / "vendor" / "axe-core" / "axe.min.js"
-WIDTHS = (360, 768)  # measured besides the page's own width
 BUDGET = 12  # seconds for all of one state's measurements; a call gets what is left (max 15)
 CALL = 15
 
@@ -70,9 +69,6 @@ class Driver:
         except ValueError:
             return None
 
-    def ok(self, *args: str) -> bool:
-        return self._run(*args) is not None
-
     def errors(self) -> list[str] | None:
         """The page errors since the last call (read, then cleared)."""
         out = self._run("errors", "--json")
@@ -95,10 +91,11 @@ def exceptions_of(raw: Any) -> list[str]:
 
 
 def measure(d: Driver) -> dict[str, Any]:
-    """Measure the open page: axe, overflow at the current width (and at WIDTHS when the viewport
-    can be resized and put back), and the page's uncaught exceptions."""
+    """Measure the open page at its current width: axe, overflow and the page's uncaught
+    exceptions. The page is only read, never resized: a capture inside a hidden test must not
+    change the state the test goes on in."""
     out: dict[str, Any] = {"width": None, "height": None, "axe": None, "overflow": {},
-                           "exceptions": None, "restored": True}  # fmt: skip
+                           "exceptions": None}  # fmt: skip
     size = d.eval(_SIZE)
     if isinstance(size, dict):
         out |= {"width": size.get("width"), "height": size.get("height")}
@@ -107,21 +104,6 @@ def measure(d: Driver) -> dict[str, Any]:
         found = d.eval(_RUN)
         out["axe"] = found if isinstance(found, list) else None
     out["exceptions"] = d.errors()
-    w0, h0 = out["width"], out["height"]
-    if isinstance(w0, int) and isinstance(h0, int):
-        # the resize is the last thing done, and always put back (a test goes on in this page)
-        resized = False
-        for w in (w for w in WIDTHS if w != w0):
-            if not d.ok("set", "viewport", str(w), str(h0)):
-                break
-            resized = True
-            at = d.eval(_SIZE)
-            if isinstance(at, dict) and at.get("width") == w:
-                out["overflow"][str(w)] = bool(at.get("over"))
-        if resized:
-            d.end = max(d.end, time.monotonic() + CALL)  # the restore gets a fresh call's time
-            at = d.eval(_SIZE) if d.ok("set", "viewport", str(w0), str(h0)) else None
-            out["restored"] = isinstance(at, dict) and at.get("width") == w0
     return out
 
 

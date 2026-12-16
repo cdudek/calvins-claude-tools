@@ -31,8 +31,8 @@ elif a[:1] == ["errors"] and "--json" in a:
 elif a[:2] == ["errors", "--clear"]:
     st["errors"] = []; save()
 elif a[:2] == ["set", "viewport"]:
-    if st.get("no_resize"): sys.exit(1)
-    st["width"] = int(a[2]); save()
+    st.setdefault("resized", []).append(int(a[2])); save()
+    st["width"] = int(a[2])
 elif a[:1] == ["screenshot"]:
     open(a[1], "wb").write(b"png")
 else:
@@ -59,25 +59,25 @@ def test_axe_ships_inside_the_engine() -> None:
     assert "if (!window.axe)" in uimeasure.axe_script()
 
 
-def test_a_state_is_measured_and_the_viewport_put_back(tmp_path: Path) -> None:
+def test_a_state_is_measured_at_its_own_width_and_the_page_is_never_resized(tmp_path: Path) -> None:
     drv = driver(tmp_path, axe=[{"id": "image-alt", "impact": "critical", "nodes": 2}],
                  errors=[{"text": "TypeError: x is not a function\n  at app.js:1"}])  # fmt: skip
     line = uimeasure.snapshot(tmp_path, "s", tmp_path, drv)
     doc = read(tmp_path, "s")
     assert doc["axe"] == [{"id": "image-alt", "impact": "critical", "nodes": 2}]
-    assert doc["overflow"] == {"1280": False, "360": True, "768": True}  # the page is 1000 px wide
+    assert doc["overflow"] == {"1280": False}  # the page is 1000 px wide: no overflow at 1280
     assert doc["exceptions"] == ["TypeError: x is not a function"]
-    assert doc["restored"] is True and doc["width"] == 1280
-    assert json.loads((tmp_path / "state.json").read_text())["width"] == 1280
-    assert json.loads((tmp_path / "state.json").read_text())["errors"] == []  # read once
-    assert line == "ui: axe 2, overflow 360,768, exceptions 1"
+    assert doc["width"] == 1280 and "restored" not in doc
+    st = json.loads((tmp_path / "state.json").read_text())
+    assert "resized" not in st  # a capture inside a hidden test never changes the page
+    assert st["errors"] == []  # read once
+    assert line == "ui: axe 2, overflow none, exceptions 1"
 
 
-def test_a_driver_that_cannot_resize_is_measured_at_its_own_width(tmp_path: Path) -> None:
-    drv = driver(tmp_path, no_resize=True, min=2000)
-    uimeasure.snapshot(tmp_path, "s", tmp_path, drv)
-    doc = read(tmp_path, "s")
-    assert doc["overflow"] == {"1280": True} and doc["restored"] is True
+def test_overflow_is_the_current_width_only(tmp_path: Path) -> None:
+    uimeasure.snapshot(tmp_path, "s", tmp_path, driver(tmp_path, min=2000))
+    assert read(tmp_path, "s")["overflow"] == {"1280": True}
+    assert "resized" not in json.loads((tmp_path / "state.json").read_text())
 
 
 def test_no_driver_leaves_unknowns_and_never_raises(tmp_path: Path) -> None:
