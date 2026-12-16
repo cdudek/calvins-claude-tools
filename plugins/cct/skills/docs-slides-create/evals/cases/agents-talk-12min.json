@@ -1,0 +1,203 @@
+{
+ "name": "AI coding agents talk, 12-minute highlight cut (slides, speaker cam, notes panel, chapter cards)",
+ "url": "https://www.youtube.com/watch?v=tAzJhv4HNhk",
+ "min_recall": 0.95,
+ "max_pages_ratio": 1.5,
+ "crop": [
+  0,
+  2,
+  1838
+ ],
+ "truth": [
+  {
+   "t": 19.97,
+   "fit": 3.2,
+   "shot": "Screenshot2026-12-16at2.54.32pm.png"
+  },
+  {
+   "t": 23.53,
+   "fit": 4.46,
+   "shot": "Screenshot2026-12-16at2.54.41pm.png"
+  },
+  {
+   "t": 35.17,
+   "fit": 7.02,
+   "shot": "Screenshot2026-12-16at2.54.49pm.png"
+  },
+  {
+   "t": 61.67,
+   "fit": 3.4,
+   "shot": "Screenshot2026-12-16at2.54.59pm.png"
+  },
+  {
+   "t": 67.53,
+   "fit": 4.2,
+   "shot": "Screenshot2026-12-16at2.55.04pm.png"
+  },
+  {
+   "t": 79.3,
+   "fit": 4.37,
+   "shot": "Screenshot2026-12-16at2.55.07pm.png"
+  },
+  {
+   "t": 99.43,
+   "fit": 4.25,
+   "shot": "Screenshot2026-12-16at2.55.52pm.png"
+  },
+  {
+   "t": 106.47,
+   "fit": 4.5,
+   "shot": "Screenshot2026-12-16at2.56.22pm.png"
+  },
+  {
+   "t": 122.03,
+   "fit": 4.29,
+   "shot": "Screenshot2026-12-16at2.56.26pm.png"
+  },
+  {
+   "t": 124.17,
+   "fit": 4.3,
+   "shot": "Screenshot2026-12-16at2.56.46pm.png"
+  },
+  {
+   "t": 133.6,
+   "fit": 5.47,
+   "shot": "Screenshot2026-12-16at2.56.52pm.png"
+  },
+  {
+   "t": 139.03,
+   "fit": 3.52,
+   "shot": "Screenshot2026-12-16at2.56.57pm.png"
+  },
+  {
+   "t": 151.67,
+   "fit": 6.16,
+   "shot": "Screenshot2026-12-16at2.57.01pm.png"
+  },
+  {
+   "t": 173.23,
+   "fit": 5.72,
+   "shot": "Screenshot2026-12-16at2.57.11pm.png"
+  },
+  {
+   "t": 183.9,
+   "fit": 4.39,
+   "shot": "Screenshot2026-12-16at2.57.16pm.png"
+  },
+  {
+   "t": 206.4,
+   "fit": 4.2,
+   "shot": "Screenshot2026-12-16at2.57.22pm.png"
+  },
+  {
+   "t": 246.67,
+   "fit": 3.86,
+   "shot": "Screenshot2026-12-16at2.57.28pm.png"
+  },
+  {
+   "t": 272.1,
+   "fit": 21.95,
+   "shot": "Screenshot2026-12-16at2.57.42pm.png"
+  },
+  {
+   "t": 288.67,
+   "fit": 3.11,
+   "shot": "Screenshot2026-12-16at2.57.50pm.png"
+  },
+  {
+   "t": 335.4,
+   "fit": 3.98,
+   "shot": "Screenshot2026-12-16at2.58.11pm.png"
+  },
+  {
+   "t": 350.9,
+   "fit": 3.67,
+   "shot": "Screenshot2026-12-16at2.58.16pm.png"
+  },
+  {
+   "t": 368.3,
+   "fit": 4.34,
+   "shot": "Screenshot2026-12-16at2.58.31pm.png"
+  },
+  {
+   "t": 417.8,
+   "fit": 3.43,
+   "shot": "Screenshot2026-12-16at2.58.40pm.png"
+  },
+  {
+   "t": 430.37,
+   "fit": 4.08,
+   "shot": "Screenshot2026-12-16at2.58.44pm.png"
+  },
+  {
+   "t": 453.5,
+   "fit": 4.98,
+   "shot": "Screenshot2026-12-16at2.58.50pm.png"
+  },
+  {
+   "t": 466.03,
+   "fit": 4.05,
+   "shot": "Screenshot2026-12-16at2.58.59pm.png"
+  },
+  {
+   "t": 474.3,
+   "fit": 3.94,
+   "shot": "Screenshot2026-12-16at2.59.18pm.png"
+  },
+  {
+   "t": 482.97,
+   "fit": 3.32,
+   "shot": "Screenshot2026-12-16at2.59.35pm.png"
+  },
+  {
+   "t": 493.53,
+   "fit": 3.82,
+   "shot": "Screenshot2026-12-16at2.59.42pm.png"
+  },
+  {
+   "t": 512.23,
+   "fit": 5.05,
+   "shot": "Screenshot2026-12-16at2.59.48pm.png"
+  },
+  {
+   "t": 535.0,
+   "fit": 5.52,
+   "shot": "Screenshot2026-12-16at2.59.57pm.png"
+  },
+  {
+   "t": 545.17,
+   "fit": 3.29,
+   "shot": "Screenshot2026-12-16at3.00.04pm.png"
+  },
+  {
+   "t": 576.87,
+   "fit": 3.12,
+   "shot": "Screenshot2026-12-16at3.00.10pm.png"
+  },
+  {
+   "t": 593.23,
+   "fit": 4.49,
+   "shot": "Screenshot2026-12-16at3.00.18pm.png"
+  },
+  {
+   "t": 614.57,
+   "fit": 4.0,
+   "shot": "Screenshot2026-12-16at3.00.29pm.png"
+  },
+  {
+   "t": 626.3,
+   "fit": 6.04,
+   "shot": "Screenshot2026-12-16at3.00.35pm.png"
+  },
+  {
+   "t": 650.27,
+   "fit": 4.75,
+   "shot": "Screenshot2026-12-16at3.00.52pm.png"
+  },
+  {
+   "t": 670.07,
+   "fit": 4.84,
+   "shot": "Screenshot2026-12-16at3.01.05pm.png"
+  }
+ ]
+}
