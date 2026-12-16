@@ -1,0 +1,75 @@
+> app@0.1.0 build /work/2026-12-15-google-mcp-M1
+> next build
+
+▲ Next.js 16.5.1 (Turbopack)
+✓ Running next.config.ts took 63ms
+- Experiments (use with caution):
+  · serverActions
+
+  Creating an optimized production build ...
+✓ Compiled successfully in 1012ms
+  Running TypeScript ...
+  Finished TypeScript in 2.8s ...
+  Collecting page data using 13 workers ...
+Error: Failed to collect configuration for /_not-found
+    at ignore-listed frames {
+  [cause]: Error: Missing required env: NEXT_PUBLIC_APP_URL
+      at get appUrl (src/lib/env.ts:31:11)
+      at module evaluation (src/app/layout.tsx:34:29)
+      at module evaluation (.next/server/chunks/ssr/[root-of-the-server]__1yz1f34424xpa._.js:35:3954)
+    29 |   if (explicit) return explicit.replace(/\/$/, "");
+    30 |   if (process.env.NODE_ENV === "production") {
+  > 31 |     throw new Error("Missing required env: NEXT_PUBLIC_APP_URL");
+       |           ^
+    32 |   }
+    33 |   return "http://localhost:3000";
+    34 | }
+}
+Error: Failed to collect configuration for /.well-known/oauth-protected-resource
+    at ignore-listed frames {
+  [cause]: Error: Missing required env: NEXT_PUBLIC_APP_URL
+      at get appUrl (src/lib/env.ts:31:11)
+      at m (src/lib/mcp/oauth.ts:24:14)
+      at module evaluation (src/app/.well-known/oauth-protected-resource/route.ts:9:67)
+    29 |   if (explicit) return explicit.replace(/\/$/, "");
+    30 |   if (process.env.NODE_ENV === "production") {
+  > 31 |     throw new Error("Missing required env: NEXT_PUBLIC_APP_URL");
+       |           ^
+    32 |   }
+    33 |   return "http://localhost:3000";
+    34 | }
+}
+Error: Failed to collect configuration for /api/auth/[...nextauth]
+    at ignore-listed frames {
+  [cause]: Error: Missing required env: NEXT_PUBLIC_APP_URL
+      at get appUrl (src/lib/env.ts:31:11)
+      at <unknown> (src/lib/auth/index.ts:6:55)
+    29 |   if (explicit) return explicit.replace(/\/$/, "");
+    30 |   if (process.env.NODE_ENV === "production") {
+  > 31 |     throw new Error("Missing required env: NEXT_PUBLIC_APP_URL");
+       |           ^
+    32 |   }
+    33 |   return "http://localhost:3000";
+    34 | }
+}
+Error: Failed to collect configuration for /api/extension/status
+    at ignore-listed frames {
+  [cause]: Error: Missing required env: NEXT_PUBLIC_APP_URL
+      at get appUrl (src/lib/env.ts:31:11)
+      at <unknown> (src/lib/auth/index.ts:6:55)
+    29 |   if (explicit) return explicit.replace(/\/$/, "");
+    30 |   if (process.env.NODE_ENV === "production") {
+  > 31 |     throw new Error("Missing required env: NEXT_PUBLIC_APP_URL");
+       |           ^
+    32 |   }
+    33 |   return "http://localhost:3000";
+    34 | }
+}
+
+> Build error occurred
+Error: Failed to collect page data for /_not-found
+    at /work/2026-12-15-google-mcp-M1/node_modules/.pnpm/pkg/...
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+  type: 'Error'
+}
+ ELIFECYCLE  Command failed with exit code 1.
