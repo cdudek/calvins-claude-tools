@@ -39,7 +39,7 @@ from factory_engine.profiles import (
 )
 from factory_engine.record import RunRecord, undetailed_ids, undetailed_reason
 from factory_engine.scrub import scrubbed
-from factory_engine.stepkit import app, hidden, proof, shots, standards
+from factory_engine.stepkit import app, hidden, proof, shots, standards, statechart, uicheck
 from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.adr import write_index
 from factory_engine.stepkit.app import free_port
@@ -58,7 +58,7 @@ KIND_MAP = {  # flow kind -> attempt kind (its budgets: builder 3, ux 3, gap 5)
     "builder": "builder", "suites": "builder", "gate": "builder", "bug": "builder",
     "tests": "builder", "ux": "ux", "gap": "gap",
     "conflict": "conflict", "release_fix": "release_fix", "standards": "builder",
-    "review": "builder", "hidden": "hidden", "proof": "proof",
+    "review": "builder", "hidden": "hidden", "proof": "proof", "ui": "builder",
 }  # fmt: skip
 # The command that found the failure writes an `attempt` record itself: verify (gap),
 # release-merge (a red check). builder-fix reads those, never adds one. A `bug` is not here:
@@ -652,7 +652,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     files, note = round_files(m, ins.get("milestones"), log, cwd, env.plan.get("milestones"), built)
     if env.plan.get("light"):
         note = ""  # one milestone is the whole change: "no other milestone" hid the real reason
-        if kind in ("hidden", "proof"):
+        if kind in ("hidden", "proof", "ui"):
             files = sorted({*files, "*"})  # a missing piece is a new file
     if kind != "conflict":
         tasks.grant("gap", files, f"{kind}: {what}", task)
@@ -1276,6 +1276,13 @@ def planned_tier(
     return light.higher(recorded, computed)
 
 
+INTERACTIONS = {  # kind -> the words a sentence stating that guarantee holds (None: any sentence)
+    "clear-error": None, "retry": None, "cancel": None, "reload": None,
+    "double-submit": re.compile(
+        r"\b(twice|double|duplicates?|repeated(ly)?|more than once|once|again|idempoten\w*|"
+        r"rapid(ly)?|quick(ly)?)\b", re.I),
+}  # fmt: skip
+
 WRITER_SCHEMA: dict[str, Any] = {
     "type": "object",
     "required": ["scenarios", "tests"],
@@ -1289,6 +1296,8 @@ WRITER_SCHEMA: dict[str, Any] = {
             },
         },
         "mainAction": {"type": "string"},  # the action the feature exists for
+        "newBehaviour": {"type": "array", "items": {"type": "string"}},  # ac ids the change adds
+        "defaultState": {"type": "string"},  # the state the screen starts in (the chart's entry)
         "issueStates": {  # every state the issue names, each with its quote: unioned into `states`
             "type": "array",
             "items": {
@@ -1298,7 +1307,7 @@ WRITER_SCHEMA: dict[str, Any] = {
             },
         },
         "statesNone": {"type": "string"},  # why the issue names no state, quoted from the issue
-        "states": {  # a name, or {name, observedOnly | mainActionUnavailable: <why>}
+        "states": {  # a name, or {name, observedOnly | mainActionUnavailable | terminal}
             "type": "array",
             "items": {
                 "anyOf": [
@@ -1309,6 +1318,7 @@ WRITER_SCHEMA: dict[str, Any] = {
                         "properties": {
                             "name": {"type": "string"},
                             "observedOnly": {"type": "boolean"},
+                            "terminal": {"type": "boolean"},
                             "mainActionUnavailable": {"type": "string"},
                             "from": {"type": "string"},  # a short quote from the issue
                             "covers": {"type": "array", "items": {"type": "string"}},
@@ -1330,6 +1340,14 @@ WRITER_SCHEMA: dict[str, Any] = {
                         "properties": {k: {"type": "string"} for k in ("from", "action", "to")},
                     },
                     "covers": {"type": "array", "items": {"type": "string"}},
+                    "interaction": {  # only where the issue states that guarantee: its sentence
+                        "type": "object",
+                        "required": ["kind", "quote"],
+                        "properties": {
+                            "kind": {"enum": list(INTERACTIONS)},
+                            "quote": {"type": "string"},
+                        },
+                    },
                     "surface": {"enum": ["http", "browser", "cli"]},
                     "code": {"type": "string"},
                 },
@@ -1350,6 +1368,43 @@ def issue_quote(issue: str, quote: str) -> str:
     flat, q = " ".join(issue.split()), " ".join(quote.strip(" \"'").split())
     at = flat.lower().find(q.lower()) if q else -1
     return flat[at : at + len(q)][:200] if at >= 0 else ""
+
+
+def _bare(text: str) -> str:
+    """A line or sentence for comparing: no list marker, case, spacing or end punctuation."""
+    text = re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?", "", text)
+    return " ".join(text.lower().split()).strip(" \"'`.!?")
+
+
+def issue_sentence(issue: str, quote: str) -> str:
+    """The whole line or sentence of `issue` that `quote` is (marker, case and spacing ignored),
+    else "": a fragment of a sentence does not state anything."""
+    want = _bare(quote)
+    parts = [p for line in issue.splitlines() for p in [line, *re.split(r"(?<=[.!?])\s+", line)]]
+    return next((p.strip() for p in parts if want and _bare(p) == want), "")
+
+
+def without_unstated_interactions(out: dict[str, Any], issue: str) -> dict[str, Any]:
+    """`out` without the tests that claim an interaction guarantee (double submit, retry, ...) the
+    issue does not state in the sentence they quote; a line per dropped test in
+    `droppedInteractions`. A test with no `interaction` is not touched."""
+    kept, dropped = [], list(out.get("droppedInteractions") or [])
+    for t in out["tests"]:
+        got = t.get("interaction")
+        if not isinstance(got, dict):
+            kept.append(t)
+            continue
+        sentence = issue_sentence(issue, str(got.get("quote") or ""))
+        words = INTERACTIONS.get(str(got.get("kind")))
+        if sentence and (words is None or words.search(sentence)):
+            kept.append(t)
+        else:
+            said = " ".join(str(t["requirement"]).split())[:80]
+            dropped.append(
+                f'hidden checks: the {got.get("kind")} test "{said}" was dropped: the issue '
+                "does not state that guarantee in the sentence it quotes"
+            )
+    return {**out, "tests": kept, **({"droppedInteractions": dropped} if dropped else {})}
 
 
 def with_issue_states(output: dict[str, Any], issue: str | None) -> dict[str, Any]:
@@ -1395,6 +1450,10 @@ def _writer_error(
             return f"test-{n}: covers {', '.join(bad)}, which the issue's acceptance ids lack"
         if found := light.disabled_checks(t["code"]):
             return f"test-{n}: {found[0][1]} at line {found[0][0]}: write a check that can fail"
+    if valid is not None and (
+        bad := [c for c in output.get("newBehaviour") or [] if c not in valid]
+    ):
+        return f"newBehaviour: {', '.join(bad)}, which the issue's acceptance ids lack"
     output = with_issue_states(output, issue)
     main = str(output.get("mainAction") or "").strip().lower()
     taken = {
@@ -1638,7 +1697,7 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
                     if best is not None]  # fmt: skip
         if err is None and out is not None:
             out, tests = _write_store(env, slug, str(inputs["issue"] or ""), out)
-            crashes, same, past = _base_crashes(env, slug, start, health)
+            crashes, same, past, failed = _base_crashes(env, slug, start, health)
             if crashes or same:
                 # a test that crashes on the base commit is broken: one repair turn with the crash
                 # output (the writer's own test), then what still crashes is dropped. Tests that
@@ -1673,26 +1732,136 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
                     and _writer_error(fix.output, valid, str(inputs["issue"] or "")) is None
                 ):
                     out, tests = _write_store(env, slug, str(inputs["issue"] or ""), fix.output)
-                    crashes, _, past = _base_crashes(env, slug, start, health)
+                    crashes, _, past, failed = _base_crashes(env, slug, start, health)
                 if crashes:
                     left = [n for n in range(1, len(tests) + 1) if f"test-{n}" not in crashes]
                     keep = [tests[n - 1] for n in left]
                     out, tests = _write_store(
                         env, slug, str(inputs["issue"] or ""), {**out, "tests": keep}
                     )
-                    renumbered = {f"test-{n}": f"test-{k}" for k, n in enumerate(left, 1)}
-                    past = {renumbered[i] for i in past if i in renumbered}
+                    # the tests are numbered again: measure the base again under the new ids, so
+                    # its states are named as the candidate's will be
+                    _, _, past, failed = _base_crashes(env, slug, start, health)
+            # what the base run says about each requirement: a requirement the writer calls new
+            # whose every test passes on the unchanged app proves nothing, so the writer gets just
+            # those tests back once (a replacement is taken by id, every other test stays and only
+            # the changed ones run on the base again); what is still unproven, uncovered or
+            # unchecked is flagged for sampling (never a block). An app that did not start on the
+            # base shows no failing and no passing test: skip.
+            new = {str(i) for i in (out or {}).get("newBehaviour") or []}
+            verdict = hidden.base_gaps(ac, tests, failed, past, new) if failed or past else None
+            if verdict and verdict["rewrite"]:
+                tests, past, failed = _rewrite_vacuous(
+                    call,
+                    env,
+                    (inputs, bare, valid),
+                    verdict["rewrite"],
+                    tests,
+                    past,
+                    failed,
+                    (start, health),
+                )
+                verdict = hidden.base_gaps(ac, tests, failed, past, new)
+            if verdict:
+                flagged += [
+                    f"hidden checks: no test for {a['id']} fails on the unchanged app, so none "
+                    "shows the change is what makes it pass"
+                    for a in verdict["rewrite"]
+                ]
+                flagged += [f"hidden checks: {i}: {why}" for i, why in verdict["sample"].items()]
             # the tests that got past their setup on the base: a later SETUP of one is a regression
             holdouts.setup_file(env.ctx.repo, slug).write_text(json.dumps(sorted(past)))
     if err is not None or out is None:
         why = f"hidden checks: writer failed ({(err or 'no output').splitlines()[0][:200]})"
         return Result(output={"written": 0, "failure": why}, outcome="refused",
                       log=f"{why}\nrefusal: {err or 'no output'}")  # fmt: skip
+    flagged += out.get("droppedInteractions") or []
     n = sum(1 for x in out["scenarios"] if str(x.get("text") or "").strip())
     note = "".join(f"\n{f}" for f in flagged)
     wrote: dict[str, Any] = {"written": len(tests), **({"flagged": flagged} if flagged else {})}
+    if (failed or past) and (got := hidden.base_failing(ac, tests, failed)):  # per requirement
+        wrote["baseFailing"] = got
     return Result(output=wrote, outcome="written",
                   log=f"{n} scenario(s), {len(tests)} runnable test(s) written{note}")  # fmt: skip
+
+
+def _rewrite_vacuous(
+    call: StepCall,
+    env: NativeEnv,
+    said: tuple[dict[str, Any], Path, set[str]],
+    vacuous: list[dict[str, str]],
+    tests: list[dict[str, Any]],
+    past: set[str],
+    failed: set[str],
+    app_cmd: tuple[str, str],
+) -> tuple[list[dict[str, Any]], set[str], set[str]]:
+    """One writer turn for the requirements whose every test passes on the unchanged app: it gets
+    only those tests (id, requirement, code), answers only replacements carrying `id`, and each
+    valid one replaces its test alone (the transition and interaction label stay unless replaced).
+    Only the changed tests run on the base again; one that crashes, errors or still reaches no
+    failing check is put back as it was. Every other test, and its base result, is untouched."""
+    inputs, bare, valid = said
+    slug = str(inputs["slug"])
+    store = holdouts.store_dir(env.ctx.repo, slug) / "tests"
+    ids = sorted(
+        {
+            f"test-{n}"
+            for n, t in enumerate(tests, 1)
+            for a in vacuous
+            if a["id"] in (t.get("covers") or [])
+        },
+        key=lambda i: int(i.split("-")[1]),
+    )
+    before = {i: (store / f"{i}.py").read_text() for i in ids}
+    wants = "\n".join(f"- {a['id']}: {a['text']}" for a in vacuous)
+    parts = "\n".join(f"- test `{i}`, its code:\n{before[i]}" for i in ids)
+    schema = json.loads(json.dumps(WRITER_SCHEMA))
+    schema["required"] = ["tests"]
+    schema["properties"]["tests"]["items"]["properties"]["id"] = {"type": "string"}
+    res = env.agent.run(
+        _fresh_log(
+            env,
+            replace(
+                _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer", bare),
+                schema=schema,
+                correction="Every test below passes on the unchanged app, so none of them can "
+                "fail until the change exists, and they are the only tests for these "
+                f"requirements:\n{wants}\nRewrite them so each one fails on the unchanged app "
+                "(it observes the behaviour the issue adds) and passes once the change is built. "
+                "Answer with ONLY the replacements, each carrying `id`, the id of the test it "
+                f"replaces; no other test and no scenario.\n{parts}",
+            ),
+        )
+    )
+    got = {
+        str(t["id"]): t
+        for t in (res.output or {}).get("tests") or []
+        if not res.unavailable and str(t.get("id") or "") in before
+        and str(t.get("code") or "").strip() and str(t.get("requirement") or "").strip()
+        and all(c in valid for c in t.get("covers") or [])
+        and not light.disabled_checks(str(t["code"]))
+    }  # fmt: skip
+    if not got:
+        return tests, past, failed
+    old = dict(zip(ids, (tests[int(i.split("-")[1]) - 1] for i in ids), strict=True))
+    for i, t in got.items():
+        merged = {**old[i], **{k: v for k, v in t.items() if k != "id"}}
+        tests[int(i.split("-")[1]) - 1] = merged
+        (store / f"{i}.py").write_text(light.render_test(merged))
+    start, health = app_cmd
+    crashes, _, now_past, now_failed = _base_crashes(env, slug, start, health, set(got))
+    back = [i for i in got if i in crashes or i not in now_failed]  # no check that can fail
+    for i in back:  # as it was, and its base result as it was
+        tests[int(i.split("-")[1]) - 1] = old[i]
+        (store / f"{i}.py").write_text(before[i])
+    if back:
+        _base_crashes(env, slug, start, health, set(back))  # its measurements are the original's
+    keep = set(got) - set(back)
+    return (
+        tests,
+        (past - set(got)) | (now_past & keep) | (past & set(back)),
+        (failed - set(got)) | (now_failed & keep) | (failed & set(back)),
+    )
 
 
 def holdout_rewrite(call: StepCall, env: NativeEnv) -> Result:
@@ -1789,25 +1958,41 @@ def _write_store(
     env: NativeEnv, slug: str, issue: str, out: dict[str, Any]
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """The writer's answer into the private store (scenarios and runnable tests)."""
-    out = with_issue_states(out, issue)
+    out = without_unstated_interactions(with_issue_states(out, issue), issue)
     texts = [str(x.get("text") or "").strip() for x in out["scenarios"]]
     tests = [t for t in out["tests"] if t["code"].strip() and t["requirement"].strip()]
-    light.write_hidden(holdouts.store_dir(env.ctx.repo, slug), [t for t in texts if t], tests)
+    store = light.write_hidden(
+        holdouts.store_dir(env.ctx.repo, slug), [t for t in texts if t], tests
+    )
+    statechart.write_states(store / "tests", out)
     return out, tests
 
 
 def _base_crashes(
-    env: NativeEnv, slug: str, start: str, health: str
-) -> tuple[dict[str, str], dict[str, str], set[str]]:
+    env: NativeEnv, slug: str, start: str, health: str, only: set[str] | None = None
+) -> tuple[dict[str, str], dict[str, str], set[str], set[str]]:
     """Each stored test that crashes against the base commit's app, with its output; the tests
-    that fail there with one identical observation; and the tests that got past their setup.
+    that fail there with one identical observation; the tests that got past their setup; and the
+    tests that really fail there (the feature is absent). The same run measures the base's UI at
+    each state the tests photograph (`uicheck.base_dir`, the ratchet of `ui-check`).
     shortcut: the base is the repo checkout the plan runs in; an app that cannot start there
     checks nothing here and the same check runs again at the first hidden-test run."""
     files = holdouts.tests(holdouts.store_dir(env.ctx.repo, slug))
+    files = [f for f in files if only is None or f.stem in only]  # a partial run: those tests alone
     ins = {"start": start, "health": health, "change": {"slug": slug}, "milestone": {"id": "base"}}
     same: dict[str, str] = {}
     past: set[str] = set()
-    return hidden.broken_at_base(files, ins, env.ctx.repo, same, past), same, past
+    failed: set[str] = set()
+    shot_dir: Path | None = None
+    if slug:
+        try:
+            shot_dir = uicheck.base_dir(env.ctx.repo, slug)
+            shot_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            shot_dir = None
+    more = {} if only is None else {"fresh": False}  # the other tests' measurements stay
+    crashes = hidden.broken_at_base(files, ins, env.ctx.repo, same, past, shot_dir, failed, **more)
+    return crashes, same, past, failed
 
 
 def run_flow(call: StepCall, env: NativeEnv) -> Result:

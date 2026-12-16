@@ -79,9 +79,8 @@ def test_a_missing_screenshot_or_style_snapshot_is_a_flag_never_more(tmp_path: P
     owed = ["guestbook-empty", "guestbook-error", "guestbook-gone"]
     assert shots.missing(tmp_path, owed) == ["guestbook-gone"]
     assert shots.flags(tmp_path, owed) == [
-        "UI state guestbook-gone: no screenshot was captured",
-        "UI state guestbook-error: no style snapshot was captured",
-        "UI state guestbook-gone: no style snapshot was captured",
+        "1 UI state has no screenshot: guestbook-gone",
+        "2 UI states have no style snapshot: guestbook-error, guestbook-gone",
     ]
 
 
@@ -144,8 +143,8 @@ def test_passing_tests_flag_what_was_not_captured_and_still_pass(tmp_path: Path)
     out = release_step(tmp_path)
     assert out["status"] == "passed"  # a capture gap never blocks
     assert out["flagged"] == [
-        "UI state guestbook-error-form: no screenshot was captured",
-        "UI state guestbook-error-form: no style snapshot was captured",
+        "1 UI state has no screenshot: guestbook-error-form",
+        "1 UI state has no style snapshot: guestbook-error-form",
     ]
 
 
@@ -155,7 +154,7 @@ def test_a_picture_of_an_older_candidate_never_counts(tmp_path: Path) -> None:
     put(old, "guestbook-empty")
     put(old, "guestbook-error-form")
     out = release_step(tmp_path)  # this candidate has no folder of its own yet
-    assert len(out["flagged"]) == 4
+    assert len(out["flagged"]) == 2
 
 
 def test_nothing_is_flagged_when_every_designed_state_is_captured(tmp_path: Path) -> None:

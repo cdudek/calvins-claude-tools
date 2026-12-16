@@ -1,0 +1,301 @@
+"""ui-check: the code decision on the per-state measurements (`uimeasure.py`), after the hidden
+tests pass (factory 2.4.0). A ratchet against the base: the base commit's app was measured at the
+same states while the hidden tests were checked on it (`uicheck.base_dir`).
+
+- A state the base also has fails only on what the candidate made worse: a width that overflows
+  where the base did not, an axe rule the base did not break, an uncaught exception the base did
+  not raise. More elements of a rule the base already broke are reported, never blocking.
+- A state the base lacks fails only on horizontal overflow or an uncaught exception (its axe
+  violations are reported, never blocking), and only when the base run COMPLETED (`base.json`: the
+  app started and every test got a verdict): then the base shows the state is absent. When the base
+  could not be measured, a state it lacks is flagged for sampling and never blocks.
+- 360 px: each distinct page path the captures recorded is loaded fresh at 360x800 (`uireplay.py`)
+  on the candidate and, during the base run, on the base. Same ratchet per path: it fails only on
+  overflow or an uncaught exception the base does not have for that path; a path the base lacks (a
+  404 or a redirect there, or never opened) fails on overflow or an exception when the base run
+  completed, else is flagged. The pages no base test opened are loaded on the base app too, by
+  ui-check (`replay_base`). Unmeasurable (no driver, budget spent) decides nothing: sampling.
+- A measurement that could not be made (None, or a width not measured on one side) decides nothing
+  and is flagged for sampling.
+- Only measurements stamped with the commit being checked count: a picture of an older candidate
+  is never this candidate's verdict.
+
+A failure is a failed check: the builder gets one fix turn with the public lines below, then the
+run goes on and the PR names what is left. Code decides; no agent scores.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from factory_engine import holdouts
+from factory_engine.stepkit import app, proof, shots, uimeasure, uireplay
+from factory_engine.stepkit.kit import Kit, inputs, result
+from factory_engine.stepkit.simple import status_eval
+
+
+def base_dir(cwd: Path, slug: str) -> Path:
+    """Where the base commit's measurements live: beside the change's private store, never in the
+    repo (the base run happens while the hidden tests are written)."""
+    return holdouts.store_dir(cwd, slug).with_name(f"{slug}-ui-base")
+
+
+MANIFEST = "base.json"
+
+
+def base_manifest(folder: Path) -> dict[str, Any]:
+    """What the base run says about itself: `sha`, `completed`, `tests` (id -> ok | unavailable);
+    {} when it left none (the base was not measured)."""
+    try:
+        doc = json.loads((folder / MANIFEST).read_text())
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def write_manifest(folder: Path, sha: str, started: bool, tests: dict[str, str]) -> None:
+    """`completed` only when the app started and every test of the base run gave a verdict (a
+    pass, or a failure with an observation): a test that errored or timed out may have been on its
+    way to a state the base has."""
+    done = started and all(v == "ok" for v in tests.values())
+    (folder / MANIFEST).write_text(json.dumps(
+        {"sha": sha, "started": started, "completed": done, "tests": tests}))  # fmt: skip
+
+
+def _nodes(axe: Any) -> dict[str, int]:
+    return {v["id"]: v["nodes"] for v in uimeasure.clean_axe(axe) or []}
+
+
+def judge(
+    candidate: dict[str, dict[str, Any]],
+    base: dict[str, dict[str, Any]],
+    base_complete: bool = True,
+) -> tuple[list[str], list[str]]:
+    """(failures, reported): public lines naming the state and what is wrong, and what is only
+    for sampling (the axe violations of new states, an uncomparable base)."""
+    failures: list[str] = []
+    reported: list[str] = []
+    for name, now in sorted(candidate.items()):
+        old = base.get(name)
+        now = uimeasure.sanitize(now)
+        over = {w: bad for w, bad in (now.get("overflow") or {}).items() if bad}
+        raised = [str(e) for e in now.get("exceptions") or []]
+        axe = _nodes(now.get("axe"))
+        if old is None and not base_complete:
+            found = (
+                [f"overflow at {w} px" for w in over]
+                + [f"{len(raised)} uncaught exception"] * bool(raised)
+                + [f"{sum(axe.values())} accessibility violations"] * bool(axe)
+            )
+            if found:
+                reported.append(
+                    f"UI state {name}: the base was not measured, so it is not known whether this "
+                    f"state is new; flagged for sampling ({', '.join(found)})"
+                )
+            continue
+        if old is None:
+            failures += [f"UI state {name}: horizontal overflow at {w} px" for w in over]
+            failures += [f"UI state {name}: uncaught exception: {e}" for e in raised]
+            if axe:
+                reported.append(
+                    f"UI state {name}: {sum(axe.values())} accessibility violations "
+                    f"({', '.join(sorted(axe))}); a new state, not blocking"
+                )
+            continue
+        now, old = uimeasure.sanitize(now), uimeasure.sanitize(old)
+        before = old.get("overflow") or {}
+        failures += [
+            f"UI state {name}: new horizontal overflow at {w} px"
+            for w in over
+            if w in before and not before[w]
+        ]
+        if old.get("exceptions") is not None:
+            seen = {str(e) for e in old["exceptions"]}
+            failures += [
+                f"UI state {name}: new uncaught exception: {e}" for e in raised if e not in seen
+            ]
+        if old.get("axe") is not None:
+            was = _nodes(old["axe"])
+            failures += [
+                f"UI state {name}: new accessibility violation {rule} "
+                f"({n} elements, the base had 0)"
+                for rule, n in sorted(axe.items())
+                if rule not in was
+            ]
+            # more elements of a rule the base already broke: repeated rows or other fixture
+            # counts, the same nodes cannot be matched, so it is reported, never blocking
+            reported += [
+                f"UI state {name}: accessibility rule {rule} on {n} elements, the base had "
+                f"{was[rule]}; not blocking"
+                for rule, n in sorted(axe.items())
+                if rule in was and n > was[rule]
+            ]
+    return failures, reported
+
+
+def judge_mobile(
+    candidate: dict[str, dict[str, Any]],
+    base: dict[str, dict[str, Any]],
+    states: dict[str, list[str]],
+    base_complete: bool = True,
+) -> tuple[list[str], list[str]]:
+    """(failures, reported) for the 360 px fresh loads: `candidate` and `base` by page path,
+    `states` the state names behind each path (it is every path that should have been measured)."""
+    failures: list[str] = []
+    reported: list[str] = []
+    for path, names in sorted(states.items()):
+        now = candidate.get(path) or {}
+        over, raised = now.get("overflow"), now.get("exceptions")
+        label = f"UI page {path} (states {', '.join(sorted(names))})"
+        if over is None and raised is None:
+            why = now.get("skipped") or "the driver gave no measurement"
+            reported.append(f"{label}: not measured at 360 px ({why}); flagged for sampling")
+            continue
+        old = base.get(path)
+        news = [str(e) for e in raised or []]
+        if old is None or old.get("absent"):
+            found = ["horizontal overflow at 360 px on a fresh load"] * bool(over) + [
+                f"uncaught exception on load: {e}" for e in news
+            ]
+            if not base_complete:
+                reported += [
+                    f"{label}: the base was not measured, so it is not known whether this page "
+                    f"is new; flagged for sampling ({f})"
+                    for f in found
+                ]
+            else:
+                failures += [f"{label}: {f}" for f in found]
+            continue
+        if over:
+            if old.get("overflow") is False:
+                failures.append(f"{label}: new horizontal overflow at 360 px on a fresh load")
+            elif old.get("overflow") is None:
+                reported.append(f"{label}: overflows at 360 px, the base was not measured there; "
+                                "flagged for sampling")  # fmt: skip
+        if old.get("exceptions") is not None:
+            seen = {str(e) for e in old["exceptions"]}
+            failures += [f"{label}: new uncaught exception on load: {e}" for e in news
+                         if e not in seen]  # fmt: skip
+    return failures, reported
+
+
+def mobile_states(now: dict[str, dict[str, Any]]) -> dict[str, list[str]]:
+    """Page path -> the state names captured on it."""
+    out: dict[str, list[str]] = {}
+    for name, d in now.items():
+        if isinstance(d.get("url"), str) and d["url"].startswith("/"):
+            out.setdefault(d["url"], []).append(name)
+    return out
+
+
+def replay_candidate(
+    ins: dict[str, Any], kit: Kit, folder: Path, sha: str
+) -> dict[str, dict[str, Any]]:
+    """The 360 px fresh loads of this candidate: its app is started (as the hidden tests do), every
+    path is loaded in a session of its own, the app is stopped. {} when the repo has no app or it
+    does not start (the paths are then flagged, never blocking)."""
+    running = app.begin(ins, kit.cwd)
+    try:
+        if "app" not in running:
+            return {}
+        return uireplay.replay(
+            kit.cwd, folder, uireplay.origin(running["app"]["url"]), proof.drivers(kit.cwd)[0], sha
+        )
+    finally:
+        app.end(ins, kit.cwd)
+
+
+def base_root(cwd: Path, sha: str) -> Path | None:
+    """The main checkout of the repo `cwd` belongs to, when it is still at the base commit `sha`
+    (the one the base run started the app in); None otherwise."""
+
+    def git(*args: str) -> str:
+        done = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+        return done.stdout.strip() if done.returncode == 0 else ""
+
+    common = git("rev-parse", "--path-format=absolute", "--git-common-dir")
+    root = Path(common).parent if common else None
+    if root is None or not sha:
+        return None
+    head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True,
+                          text=True)  # fmt: skip
+    return root if head.stdout.strip() == sha else None
+
+
+def replay_base(
+    ins: dict[str, Any], kit: Kit, folder: Path, man: dict[str, Any], missing: list[str]
+) -> None:
+    """Load the candidate's pages the base run never opened on the BASE app too (started as the
+    base run starts it, in the main checkout): a page the base has, overflow included, is then not
+    new. Only when the base run started its app and the checkout is still at that commit."""
+    root = base_root(kit.cwd, str(man.get("sha") or ""))
+    if not (missing and man.get("started") and root):
+        return
+    base_ins = {**ins, "milestone": {"id": "base"}}
+    running = app.begin(base_ins, root)
+    try:
+        if "app" in running:
+            uireplay.replay(root, folder, uireplay.origin(running["app"]["url"]),
+                            proof.drivers(root)[0], str(man["sha"]), missing)  # fmt: skip
+    finally:
+        app.end(base_ins, root)
+
+
+def run_check(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    ins = inputs(doc)
+    slug = str((ins.get("change") or {}).get("slug") or "")
+    if not slug:
+        return result(
+            output={"status": "clean", "states": 0, "failures": [], "flagged": []},
+            log="no change folder",
+        )
+    code = kit.change.code_sha("HEAD", kit.cwd)
+    root = proof.evidence_dir(kit.cwd, slug) / "shots"
+    here = shots.key(code)
+    found = uimeasure.load(root / here)
+    now = {n: d for n, d in found.items() if str(d.get("sha") or "") == str(code or "")}
+    base = uimeasure.load(base_dir(kit.cwd, slug))
+    man = base_manifest(base_dir(kit.cwd, slug))
+    complete = man.get("completed") is True
+    failures, reported = judge(now, base, complete)
+    pages = mobile_states(now)
+    if pages:
+        seen = replay_candidate(ins, kit, root / here, str(code or ""))
+        left = [p for p in pages if p not in uireplay.load(base_dir(kit.cwd, slug))]
+        replay_base(ins, kit, base_dir(kit.cwd, slug), man, left)
+        more = judge_mobile(seen, uireplay.load(base_dir(kit.cwd, slug)), pages, complete)
+        failures, reported = failures + more[0], reported + more[1]
+    earlier = sorted(uimeasure.carried(root, here, now))
+    if earlier:  # one line: a partial rerun leaves many states on the earlier commit
+        many = len(earlier) != 1
+        reported.append(
+            f"{len(earlier)} UI state{'s were' if many else ' was'} measured on an earlier commit "
+            f"(partial rerun): {', '.join(earlier)}"
+        )
+    reported += [
+        f"UI state {n}: not measured ({d.get('skipped') or 'the driver gave no measurement'}); "
+        "flagged for sampling"
+        for n, d in sorted(now.items())
+        if d["axe"] is None and d["exceptions"] is None and not d["overflow"]
+    ]
+    out = {
+        "status": "failed" if failures else "clean",
+        "states": len(now),
+        "baseStates": len(base),
+        "pages": len(pages),
+        "baseSha": man.get("sha"),
+        "baseComplete": complete,
+        "failures": failures,
+        "flagged": reported,
+        "sha": code,
+        "feedback": "\n".join(f"- {f}" for f in failures),
+        "note": "; ".join(failures),
+    }
+    return result(output=out, log=out["note"] or f"{len(now)} UI state(s) hold against the base")
+
+
+def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    return status_eval(doc, ("clean", "failed"), "clean")

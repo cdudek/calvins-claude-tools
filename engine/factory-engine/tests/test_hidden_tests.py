@@ -471,3 +471,34 @@ def test_a_test_fixed_in_a_dispute_round_is_progress(tmp_path: Path) -> None:
     assert asked["history"][-1]["progress"] == 1
     done = _visit(tmp_path, files, asked, "c3", rewrite={"rewritten": [], "confirmed": ["test-2"]})
     assert done["status"] == "failed" and done["stalled"] == 1  # not unfixed
+
+
+def test_capture_time_is_not_the_products_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hidden, "TIMEOUT", 2)
+    slow = (
+        "import json, os, time\n"
+        "open(os.environ['FACTORY_SCRATCH'] + '/.shot-state.json', 'w').write("
+        "json.dumps({'seconds': 2.5}))\ntime.sleep(3)\n"
+    )  # a test that spent 2.5 of its 3 seconds in captures
+    stuck = "import time\ntime.sleep(30)\n"
+    files = store(tmp_path, slow, stuck)
+    env = {"FACTORY_SHOT": "x"}
+    first, second = (hidden.run_one(f, env) for f in files)
+    assert first["result"] == "PASS"
+    assert second["result"] == "FAIL" and second["observed"] == hidden.TIMED_OUT
+
+
+def test_a_test_the_captures_held_past_their_allowance_is_a_writer_error_not_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hidden, "TIMEOUT", 5)
+    monkeypatch.setattr(hidden.shots, "ALLOWANCE", 1)
+    held = (
+        "import json, os, time\n"
+        "open(os.environ['FACTORY_SCRATCH'] + '/.shot-state.json', 'w').write("
+        "json.dumps({'seconds': 100}))\ntime.sleep(30)\n"
+    )
+    row = hidden.run_one(store(tmp_path, held)[0], {"FACTORY_SHOT": "x"})
+    assert row["result"] == "ERROR" and "captures" in row["why"]

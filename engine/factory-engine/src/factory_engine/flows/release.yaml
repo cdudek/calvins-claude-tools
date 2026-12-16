@@ -72,7 +72,7 @@ steps:
     # failed: a fix turn, then suites and the failed tests again, until they pass; unfixed: two fix
     # rounds in a row with no newly passing test, stop the line and park;
     # writer-error: a test could not run, never a product failure: dropped from the gate, flagged in the PR
-    next: { passed: reviews, none: reviews, writer-error: reviews, failed: fix-hidden, unfixed: park, repair: repair-hidden, dispute: dispute-hidden, invalid: park }
+    next: { passed: ui-check, none: reviews, writer-error: ui-check, failed: fix-hidden, unfixed: park, repair: repair-hidden, dispute: dispute-hidden, invalid: park }
   - id: repair-hidden
     uses: holdout-rewrite      # a test that ended in FACTORY-SETUP is broken: the writer gets it back once with its output, then it runs again
     agent: holdout-writer
@@ -92,6 +92,17 @@ steps:
     onExhausted: park
     with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: hidden, log: steps.hidden-tests.output.feedback }
     next: { done: suites, exhausted: park }
+  - id: ui-check
+    uses: ui-check             # code, no agent (2.4.0): the states the tests photographed, measured (axe, overflow, uncaught exceptions), ratcheted against the base's own measurements
+    with: { change: plan.change, milestone: plan.milestone, start: plan.start, health: plan.health }   # the 360 px replay starts the app; every distinct candidate is judged (a review fix or a base merge makes a new one); only the builder's fix turn below is capped
+    next: { clean: reviews, failed: fix-ui, invalid: reviews }
+  - id: fix-ui
+    uses: builder-fix          # one fix turn: the lines name the state and what got worse, never a test
+    agent: builder
+    maxVisits: 1
+    onExhausted: reviews
+    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: ui, log: steps.ui-check.output.feedback }
+    next: { done: suites, exhausted: reviews }
   - id: reviews
     parallel: [security, final-verify, standards, architecture-check]   # read-only, same candidate: they run at the same time
     next: { done: gate }
@@ -283,6 +294,7 @@ steps:
       holdoutFlagged: plan.holdoutFlagged   # named in the PR as Flagged for sampling, no veto
       holdoutNote: plan.holdoutNote   # the hidden-check writer failed: no auto-merge, named in the PR
       hiddenFlagged: steps.hidden-tests.output.flagged   # a hidden test could not run (writer error): flagged for sampling, no veto
+      uiCheck: steps.ui-check.output   # per-state UI measurements: what still fails is an open item, new states' axe is flagged
       hiddenRun: steps.hidden-tests.output   # the code-run final check: tests and seconds, a Proof line
       openItems: plan.openItems   # what the milestones left open, listed for the owner
       triageItems: steps.triage.output.items   # the open items triage left, a blocking finding among them vetoes auto-merge

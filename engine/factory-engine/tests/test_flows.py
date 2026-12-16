@@ -86,6 +86,15 @@ def run(name: str, outcomes: dict[str, list[Any]], **plan: Any) -> tuple[RunReco
             (e if isinstance(e, str) else e.get("outcome")) == "passed"
             for e in outcomes.get("suites", [])
         )
+    if (
+        "ui-check" in uses and "ui-check" not in outcomes
+    ):  # the UI measurements hold: every hidden pass
+        got = script.get("hidden-tests", [])
+        n = sum(
+            (e if isinstance(e, str) else e.get("outcome")) in ("passed", "writer-error")
+            for e in got
+        )
+        script["ui-check"] = [{"outcome": "clean", "output": {"status": "clean"}}] * n
     ports = (TriagePorts if "triage" in uses and "triage" not in outcomes else ScriptedPorts)(
         script
     ).ports
@@ -306,7 +315,7 @@ SHIPPED_OK = {"suites": ["passed"], "gate": ["passed"], "final-verify": ["passed
 def test_release_runs_every_station_once_in_the_1x_order() -> None:
     rec, path = run("release", {"harden": ["clean"], **SHIPPED_OK})
     assert rec.status == "done"
-    assert path == ["risk", "harden", "suites", "hidden-tests", "security(skipped)", "final-verify", "standards",
+    assert path == ["risk", "harden", "suites", "hidden-tests", "ui-check", "security(skipped)", "final-verify", "standards",
                     "architecture-check", "gate", "triage", "score", "delta", "ship", "sync", "release-pr"]  # fmt: skip
 
 
@@ -319,8 +328,8 @@ def test_a_failing_hidden_test_gets_one_fix_turn_then_the_suites_and_the_tests_a
            "fix-hidden": ["done"]}  # fmt: skip
     rec, path = run("release", {"harden": ["clean"], **out})
     assert rec.status == "done", rec.reason
-    assert path[:8] == ["risk", "harden", "suites", "hidden-tests", "fix-hidden", "suites",
-                        "hidden-tests", "security(skipped)"]  # fmt: skip
+    assert path[:9] == ["risk", "harden", "suites", "hidden-tests", "fix-hidden", "suites",
+                        "hidden-tests", "ui-check", "security(skipped)"]  # fmt: skip
     assert "final-verify" in path and "release-pr" in path
 
 
@@ -407,8 +416,8 @@ def test_every_review_runs_once_then_one_fix_round_fixes_them_all_together() -> 
     # pass 2 re-runs what failed (security, standards) and final-verify; the architecture check
     # passed, so it keeps its verdict
     # (the group records what it skips first, then what ran)
-    assert path[at : at + 11] == [
-        "fix-all", "fix-architecture(skipped)", "suites", "hidden-tests",
+    assert path[at : at + 12] == [
+        "fix-all", "fix-architecture(skipped)", "suites", "hidden-tests", "ui-check",
         "architecture-check(skipped)", "security", "final-verify", "standards", "gate", "triage",
         "score",
     ]  # fmt: skip
@@ -480,8 +489,8 @@ def test_an_architecture_document_that_lacks_a_new_item_runs_the_architecture_fi
     assert rec.status == "done", rec.reason
     at = path.index("fix-all(skipped)")  # no code finding: fix-all never runs
     assert path[at - 3 : at] == ["architecture-check", "gate", "triage"]
-    assert path[at : at + 12] == ["fix-all(skipped)", "fix-architecture-only", "suites",
-                                  "hidden-tests", "security(skipped)", "standards(skipped)", "final-verify",
+    assert path[at : at + 13] == ["fix-all(skipped)", "fix-architecture-only", "suites",
+                                  "hidden-tests", "ui-check", "security(skipped)", "standards(skipped)", "final-verify",
                                   "architecture-check", "gate", "triage", "score", "delta"]  # fmt: skip
     assert rec.items == []
 
@@ -623,7 +632,7 @@ def test_release_ship_hold_pushes_nothing_and_ci_red_goes_back_through_the_suite
     assert rec.status == "done" and path.count("release-pr") == 3 and "fix-ci" in path
 
 
-AGAIN = ["suites", "hidden-tests", "security(skipped)", "standards(skipped)", "architecture-check(skipped)",
+AGAIN = ["suites", "hidden-tests", "ui-check", "security(skipped)", "standards(skipped)", "architecture-check(skipped)",
          "final-verify", "gate", "triage", "score", "delta", "ship", "sync"]  # fmt: skip
 TWICE = {k: v * 2 for k, v in SHIPPED_OK.items() if k not in ("sync", "release-pr")}
 
@@ -732,9 +741,16 @@ def test_the_release_runs_security_when_a_released_milestone_is_risky_not_only_t
     _, path = run(
         "release", {"harden": ["clean"], **SHIPPED_OK, "security": ["passed"]}, risky=True
     )
-    assert path[1:6] == ["harden", "suites", "hidden-tests", "security", "final-verify"]
+    assert path[1:7] == ["harden", "suites", "hidden-tests", "ui-check", "security", "final-verify"]
     _, path = run("release", {"harden": ["clean"], **SHIPPED_OK}, risky=False)
-    assert path[1:6] == ["harden", "suites", "hidden-tests", "security(skipped)", "final-verify"]
+    assert path[1:7] == [
+        "harden",
+        "suites",
+        "hidden-tests",
+        "ui-check",
+        "security(skipped)",
+        "final-verify",
+    ]
 
 
 # ---- change and bench ----
@@ -817,7 +833,7 @@ def test_the_second_pass_runs_again_only_the_review_that_failed_and_the_final_ve
     rec, path = run("release", out, milestone=risky)
     assert rec.status == "done", rec.reason
     second = path[path.index("fix-all") :]
-    assert second[:10] == ["fix-all", "fix-architecture(skipped)", "suites", "hidden-tests",
+    assert second[:11] == ["fix-all", "fix-architecture(skipped)", "suites", "hidden-tests", "ui-check",
                            "security(skipped)", "architecture-check(skipped)", "final-verify",
                            "standards", "gate", "triage"]  # fmt: skip
 
@@ -853,7 +869,7 @@ def test_the_release_runs_its_four_reviews_as_one_group_after_the_suites() -> No
     ]  # fmt: skip
     assert steps["reviews"].next == {"done": "gate"}
     assert steps["suites"].next["passed"] == "hidden-tests"  # code runs the hidden tests first
-    assert steps["hidden-tests"].next["passed"] == "reviews"
+    assert steps["hidden-tests"].next["passed"] == "ui-check"
     assert steps["gate"].next["passed"] == "triage"
     routed = {t for s in flow.steps if s.id != "reviews" for t in s.next.values()}
     assert not {"security", "final-verify", "standards", "architecture-check"} & routed
