@@ -248,6 +248,8 @@ def test_attempt_counts_one_failure_per_kind_and_is_spent_past_the_retries(w: Wo
     assert not fourth.ok and fourth.spent and fourth.n == 4
     assert w.t.attempt("ux").n == 1  # another kind counts on its own
     assert not w.t.attempt("nonsense").ok
+    ledger.add(w.main, SLUG, {"t": "resume", "why": "factory resume"})  # the owner took it up
+    assert w.t.attempt("builder").n == 1  # a fresh set of retries after the resume
 
 
 def test_runnable_leaves_out_settled_tasks_unmet_needs_and_held_ones(w: World) -> None:

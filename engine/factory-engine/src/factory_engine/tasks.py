@@ -630,16 +630,18 @@ class Tasks:
 
     # -- attempt
     def attempt(self, kind: str, what: str = "", task: str | None = None) -> Out:
-        """Count one failed pass of this kind; `spent` once the kind's retries are used up."""
+        """Count one failed pass of this kind; `spent` once the kind's retries are used up. The
+        owner's resume (`factory resume`, `factory run` again) grants a fresh set of retries."""
         kind = kind.replace("-", "_")
         if kind not in RETRIES:
             return Out(False, f"kind must be one of {', '.join(sorted(RETRIES))}")
         fields = {k: v for k, v in {"M": self.ms, "T": task}.items() if v}
 
         def build(recs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            start = 1 + max((i for i, r in enumerate(recs) if r.get("t") == "resume"), default=-1)
             n = sum(
                 1
-                for r in recs
+                for r in recs[start:]
                 if r.get("t") == "attempt"
                 and r.get("kind") == kind
                 and all(r.get(k) == v for k, v in fields.items())
