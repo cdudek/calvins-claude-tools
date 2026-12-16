@@ -7,6 +7,8 @@
 inputs:
   milestone: { required: true }
   change: { required: true }
+  start: { required: false }   # the plan's start command and health URL: the 360 px replay starts the app
+  health: { required: false }
 outcomes: [clean, failed]
 run: { script: run.py }
 eval: eval.py
@@ -16,7 +18,8 @@ output:
     status: { type: string }
     states: { type: integer }
     baseStates: { type: integer }
-    failures: { type: array }   # public lines: "UI state <name>: <what>"
+    pages: { type: integer }    # distinct page paths loaded fresh at 360 px
+    failures: { type: array }   # public lines: "UI state <name>: <what>" or "UI page <path> (states ...): <what>"
     flagged: { type: array }    # axe violations of new states: PR "Flagged for sampling" lines
     feedback: { type: string }  # what the builder is told
     sha: { type: [string, 'null'] }
