@@ -9,7 +9,8 @@ same states while the hidden tests were checked on it (`uicheck.base_dir`).
   violations are reported, never blocking), and only when the base run COMPLETED (`base.json`: the
   app started and every test got a verdict): then the base shows the state is absent. When the base
   could not be measured, a state it lacks is flagged for sampling and never blocks.
-- 360 px: each distinct page path the captures recorded is loaded fresh at 360x800 (`uireplay.py`)
+- 360 and 768 px: each distinct page path the captures recorded is loaded fresh at 360x800 and
+  768x800 (`uireplay.py`)
   on the candidate and, during the base run, on the base. Same ratchet per path: it fails only on
   overflow or an uncaught exception the base does not have for that path; a path the base lacks (a
   404 or a redirect there, or never opened) fails on overflow or an exception when the base run
@@ -142,22 +143,24 @@ def judge_mobile(
     states: dict[str, list[str]],
     base_complete: bool = True,
 ) -> tuple[list[str], list[str]]:
-    """(failures, reported) for the 360 px fresh loads: `candidate` and `base` by page path,
+    """(failures, reported) for the 360 and 768 px fresh loads: `candidate` and `base` by page path,
     `states` the state names behind each path (it is every path that should have been measured)."""
     failures: list[str] = []
     reported: list[str] = []
+    both = "/".join(map(str, uireplay.WIDTHS)) + " px"
     for path, names in sorted(states.items()):
         now = candidate.get(path) or {}
-        over, raised = now.get("overflow"), now.get("exceptions")
+        over, raised = uireplay.widths(now), now.get("exceptions")
         label = f"UI page {path} (states {', '.join(sorted(names))})"
-        if over is None and raised is None:
+        if not uireplay.measured(now) and raised is None:
             why = now.get("skipped") or "the driver gave no measurement"
-            reported.append(f"{label}: not measured at 360 px ({why}); flagged for sampling")
+            reported.append(f"{label}: not measured at {both} ({why}); flagged for sampling")
             continue
         old = base.get(path)
         news = [str(e) for e in raised or []]
+        bad = [w for w, v in over.items() if v]
         if old is None or old.get("absent"):
-            found = ["horizontal overflow at 360 px on a fresh load"] * bool(over) + [
+            found = [f"horizontal overflow at {w} px on a fresh load" for w in bad] + [
                 f"uncaught exception on load: {e}" for e in news
             ]
             if not base_complete:
@@ -169,11 +172,12 @@ def judge_mobile(
             else:
                 failures += [f"{label}: {f}" for f in found]
             continue
-        if over:
-            if old.get("overflow") is False:
-                failures.append(f"{label}: new horizontal overflow at 360 px on a fresh load")
-            elif old.get("overflow") is None:
-                reported.append(f"{label}: overflows at 360 px, the base was not measured there; "
+        was = uireplay.widths(old)
+        for w in bad:
+            if was.get(w) is False:
+                failures.append(f"{label}: new horizontal overflow at {w} px on a fresh load")
+            elif was.get(w) is None:
+                reported.append(f"{label}: overflows at {w} px, the base was not measured there; "
                                 "flagged for sampling")  # fmt: skip
         if old.get("exceptions") is not None:
             seen = {str(e) for e in old["exceptions"]}
@@ -194,9 +198,9 @@ def mobile_states(now: dict[str, dict[str, Any]]) -> dict[str, list[str]]:
 def replay_candidate(
     ins: dict[str, Any], kit: Kit, folder: Path, sha: str
 ) -> dict[str, dict[str, Any]]:
-    """The 360 px fresh loads of this candidate: its app is started (as the hidden tests do), every
-    path is loaded in a session of its own, the app is stopped. {} when the repo has no app or it
-    does not start (the paths are then flagged, never blocking)."""
+    """The 360 and 768 px fresh loads of this candidate: its app is started (as the hidden tests
+    do), every path is loaded in a session of its own, the app is stopped. {} when the repo has no
+    app or it does not start (the paths are then flagged, never blocking)."""
     running = app.begin(ins, kit.cwd)
     try:
         if "app" not in running:

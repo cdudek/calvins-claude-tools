@@ -90,24 +90,26 @@ def test_a_capture_records_the_page_path_never_the_origin(tmp_path: Path) -> Non
     assert json.loads((tmp_path / "s.ui.json").read_text())["url"] == "/guestbook?topic=a"
 
 
-def test_every_distinct_path_is_loaded_fresh_at_360_and_closed(tmp_path: Path) -> None:
+def test_every_distinct_path_is_loaded_fresh_at_360_and_768_and_closed(tmp_path: Path) -> None:
     drv = driver(tmp_path, **{"/a": {"min": 500, "status": 200}, "/b": {"min": 300, "status": 200}})
     folder = tmp_path / "shots"
     put(folder, "one", "/a")
     put(folder, "two", "/a")  # the same path as another state: measured once
     put(folder, "three", "/b")
     got = uireplay.replay(tmp_path, folder, "http://127.0.0.1:9", drv, "c0de")
-    assert got["/a"]["overflow"] is True and got["/b"]["overflow"] is False
+    assert got["/a"]["overflow"] == {"360": True, "768": False}  # /a needs 500 px
+    assert got["/b"]["overflow"] == {"360": False, "768": False}
     assert sorted(got) == ["/a", "/b"]
     log = calls(tmp_path)
     assert "live" not in {c[0] for c in log}  # the live session is never touched
     for path in ("/a", "/b"):
         mine = [c for c in log if c[1:] == ["open", f"http://127.0.0.1:9{path}"]]
-        assert len(mine) == 1  # once per path
-        session = [c for c in log if c[0] == mine[0][0]]
-        assert [c[1] for c in session][:2] == ["set", "open"]  # the viewport before the page
-        assert session[0][1:] == ["set", "viewport", "360", "800"]
-        assert session[-1][1] == "close"
+        assert len(mine) == 2  # once per path and width, each in a session of its own
+        for c, width in zip(mine, ("360", "768"), strict=True):
+            session = [x for x in log if x[0] == c[0]]
+            assert [x[1] for x in session][:2] == ["set", "open"]  # the viewport before the page
+            assert session[0][1:] == ["set", "viewport", width, "800"]
+            assert session[-1][1] == "close"
     assert json.loads((folder / "mobile.json").read_text())["sha"] == "c0de"
 
 
@@ -136,16 +138,12 @@ def test_a_spent_budget_leaves_a_path_unmeasured_and_a_missing_driver_too(tmp_pa
     put(folder, "s", "/a")
     (folder / uimeasure.LEDGER).write_text(str(uimeasure.TOTAL))
     got = uireplay.replay(tmp_path, folder, "http://x:1", drv, "s")
-    assert got["/a"]["overflow"] is None and got["/a"]["skipped"] == "measurement budget spent"
+    assert not uireplay.measured(got["/a"]) and got["/a"]["skipped"] == "measurement budget spent"
     assert not calls(tmp_path)  # no browser was opened
     (folder / uimeasure.LEDGER).unlink()
     (folder / uireplay.MOBILE).unlink()
-    assert (
-        uireplay.replay(tmp_path, folder, "http://x:1", "/nonexistent-driver", "s")["/a"][
-            "overflow"
-        ]
-        is None
-    )
+    got = uireplay.replay(tmp_path, folder, "http://x:1", "/nonexistent-driver", "s")
+    assert got["/a"]["overflow"] == {"360": None, "768": None}
 
 
 def test_a_replay_of_another_commit_is_never_this_commits(tmp_path: Path) -> None:
@@ -158,9 +156,10 @@ def test_a_replay_of_another_commit_is_never_this_commits(tmp_path: Path) -> Non
 
 
 def measured(
-    over: bool | None, absent: bool = False, exc: list[str] | None = None
+    over: bool | None, absent: bool = False, exc: list[str] | None = None, tablet: bool | None = False
 ) -> dict[str, Any]:
-    return {"overflow": over, "exceptions": [] if exc is None and over is not None else exc,
+    return {"overflow": {"360": over, "768": tablet if over is not None else None},
+            "exceptions": [] if exc is None and over is not None else exc,
             "absent": absent}  # fmt: skip
 
 
@@ -197,13 +196,13 @@ def test_a_path_the_base_lacks_is_a_new_screen_and_fails_on_overflow() -> None:
 
 def test_an_unmeasurable_path_is_flagged_and_never_blocks() -> None:
     skipped = {
-        "overflow": None,
+        "overflow": {"360": None, "768": None},
         "exceptions": None,
         "absent": False,
         "skipped": "measurement budget spent",
     }
     assert uicheck.judge_mobile({"/a": skipped}, {}, {"/a": ["s"]}) == (
-        [], ["UI page /a (states s): not measured at 360 px (measurement budget spent); "
+        [], ["UI page /a (states s): not measured at 360/768 px (measurement budget spent); "
              "flagged for sampling"])  # fmt: skip
     failures, reported = uicheck.judge_mobile({}, {}, {"/a": ["s"]})  # the app never started
     assert not failures and "the driver gave no measurement" in reported[0]
@@ -239,7 +238,7 @@ def test_the_step_replays_the_candidate_and_ratchets_against_the_base(
         "UI page /a (states s): new horizontal overflow at 360 px on a fresh load",
         "UI page /n (states n): horizontal overflow at 360 px on a fresh load",
     ]
-    assert uireplay.load(cand, "c0de")["/a"]["overflow"] is True  # for the PR table
+    assert uireplay.load(cand, "c0de")["/a"]["overflow"]["360"] is True  # for the PR table
 
 
 def test_a_candidate_that_has_no_app_flags_its_pages_and_never_blocks(
@@ -283,17 +282,19 @@ def test_the_base_run_replays_the_paths_its_own_captures_recorded(
     hidden.broken_at_base(store(tmp_path, PASSING), {"start": "x"}, tmp_path, shot_dir=shot)
     seen = uireplay.load(shot)
     assert sorted(seen) == ["/a", "/gone"]  # the earlier base run's paths are gone
-    assert seen["/a"]["overflow"] is True and seen["/gone"]["absent"] is True
+    assert seen["/a"]["overflow"]["360"] is True and seen["/gone"]["absent"] is True
 
 
-def test_the_pr_table_has_a_360_px_fresh_load_column() -> None:
-    mobile = {"/a": measured(True), "/b": measured(False)}
+def test_the_pr_table_has_a_360_768_px_fresh_load_column() -> None:
+    mobile = {"/a": measured(True), "/b": measured(False), "/d": measured(False, tablet=True)}
     rows = publish.ui_lines({"s": {"url": "/a", "axe": [], "overflow": {"1280": False}, "exceptions": []},
                              "t": {"url": "/b", "axe": [], "overflow": {"1280": False}, "exceptions": []},
-                             "u": {"url": "/c", "axe": [], "overflow": {"1280": False}, "exceptions": []}},
+                             "u": {"url": "/c", "axe": [], "overflow": {"1280": False}, "exceptions": []},
+                             "v": {"url": "/d", "axe": [], "overflow": {"1280": False}, "exceptions": []}},
                             mobile)  # fmt: skip
-    assert rows[0] == "| State | Axe violations | Overflow | Exceptions | 360 px (fresh load) |"
-    assert [r.rsplit("|", 2)[1].strip() for r in rows[2:]] == ["overflow", "none", "?"]
+    assert rows[0] == "| State | Axe violations | Overflow | Exceptions | 360 / 768 px (fresh load) |"
+    assert [r.rsplit("|", 2)[1].strip() for r in rows[2:]] == [
+        "overflow 360 px", "none", "?", "overflow 768 px"]  # fmt: skip
 
 
 def _base_with_a(
@@ -335,7 +336,7 @@ def test_a_page_the_base_has_but_no_base_test_opened_is_not_new(
     )  # the base app, in the main checkout
     base = uireplay.load(uicheck.base_dir(tmp_path, "x"))
     assert (
-        base["/n"]["overflow"] is True and base["/a"]["overflow"] is False
+        base["/n"]["overflow"]["360"] is True and base["/a"]["overflow"]["360"] is False
     )  # /a not measured twice
 
 
@@ -382,3 +383,30 @@ def test_the_base_checkout_is_the_main_one_and_only_while_it_is_at_the_base_comm
         uicheck.base_root(tmp_path / "wt", "0" * 40) is None
         and uicheck.base_root(tmp_path, sha) is None
     )
+
+
+def test_a_2_4_0_mobile_file_reads_as_the_360_px_and_768_is_not_known_there(tmp_path: Path) -> None:
+    (tmp_path / "mobile.json").write_text(json.dumps({"sha": "s", "paths": {
+        "/a": {"overflow": False, "exceptions": [], "absent": False},
+        "/b": {"overflow": None, "exceptions": None, "absent": False}}}))  # fmt: skip
+    got = uireplay.load(tmp_path, "s")
+    assert got["/a"]["overflow"] == {"360": False} and uireplay.measured(got["/a"])
+    assert not uireplay.measured(got["/b"])
+    now = measured(True, tablet=True)
+    failures, reported = uicheck.judge_mobile({"/a": now}, got, {"/a": ["s"]})
+    assert failures == ["UI page /a (states s): new horizontal overflow at 360 px on a fresh load"]
+    assert "overflows at 768 px, the base was not measured there" in reported[0]
+
+
+def test_the_768_px_ratchet_is_per_width() -> None:
+    pages = {"/a": ["s"]}
+    judge = uicheck.judge_mobile
+    got = judge({"/a": measured(False, tablet=True)}, {"/a": measured(False)}, pages)
+    assert got[0] == ["UI page /a (states s): new horizontal overflow at 768 px on a fresh load"]
+    assert judge({"/a": measured(False, tablet=True)}, {"/a": measured(False, tablet=True)},
+                 pages) == ([], [])  # fmt: skip
+    new = judge({"/n": measured(True, tablet=True)}, {}, {"/n": ["x"]})[0]
+    assert [f.split(": ")[1] for f in new] == [
+        "horizontal overflow at 360 px on a fresh load",
+        "horizontal overflow at 768 px on a fresh load",
+    ]

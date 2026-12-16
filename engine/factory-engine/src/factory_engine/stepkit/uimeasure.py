@@ -10,7 +10,7 @@ the current width only (the page is never resized); `exceptions` are
 the uncaught exceptions and unhandled rejections the page raised since the last capture
 (`console.error` and warnings are never counted: hydration noise). A measurement that could not be
 made is None / absent, never a failure. `url` is the page's path and query (the run-specific origin
-and port are never recorded): `uireplay.py` loads each distinct one fresh at 360 px.
+and port are never recorded): `uireplay.py` loads each distinct one fresh at 360 and 768 px.
 Nothing here decides; `uicheck.py` does, afterwards.
 """
 
@@ -29,7 +29,7 @@ from factory_engine.stepkit import style
 AXE = Path(__file__).parent / "vendor" / "axe-core" / "axe.min.js"
 BUDGET = 12  # seconds for all of one state's measurements; a call gets what is left (max 15)
 CALL = 15
-TOTAL = 60  # seconds of measurement for all captures of one run (a candidate's folder, the base's)
+TOTAL = 120  # seconds of measurement for all captures of one run (a candidate's folder, the base's)
 LEDGER = ".ui-budget"  # in the run's folder: seconds spent so far, shared by every capture process
 CLOCK = ".shot-state.json"  # in a test's scratch folder: its captures' visits and seconds
 
@@ -38,7 +38,7 @@ _RUN = (
     "['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']}}); return JSON.stringify(r.violations.map("
     "v => ({id: v.id, impact: v.impact, nodes: v.nodes.length}))); })()"
 )
-OVER = "Math.max(d.scrollWidth, b ? b.scrollWidth : 0) > innerWidth + 1"  # also the 360 px replay
+OVER = "Math.max(d.scrollWidth, b ? b.scrollWidth : 0) > innerWidth + 1"
 _SIZE = (
     "(() => { const d = document.documentElement, b = document.body;"
     " return JSON.stringify({width: innerWidth, height: innerHeight,"

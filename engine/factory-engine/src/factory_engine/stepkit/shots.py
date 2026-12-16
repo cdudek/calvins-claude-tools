@@ -114,7 +114,7 @@ def capture(
     """Screenshot, style snapshot and `<name>.ui.json` (axe, overflow, uncaught exceptions) of the
     page the driver has open, as `<name>`. Never raises: a missing driver, a hang or a bad page
     leaves no file, and the PR flags the gap. The measurement is the last step: at most 12 s
-    (`uimeasure.BUDGET`) a state and 60 s (`uimeasure.TOTAL`) a run."""
+    (`uimeasure.BUDGET`) a state and `uimeasure.TOTAL` seconds a run."""
     done = []
     if ui_only:
         return f"{name}: " + uimeasure.snapshot(cwd, name, folder, driver, sha)
