@@ -22,7 +22,10 @@ Rules the plan left open, decided here:
   a resume. A visit that ends `exhausted` (a fix step's spent budget) and routes on, not to a
   terminal exit, records exactly those as items, under the review visit that sent it there.
 * A visit that ends `pending` with a live detached job is a poll: it is not counted as a visit
-  (so a poll never spends a maxVisits budget), its span carries `poll`, and `walk` leaves it out.
+  (so a poll never spends a maxVisits budget) nor as a stall repeat, its span carries `poll`, and
+  `walk` leaves it out.
+* A run parked by the stall rule reopens on `run(resume=True)`: a child milestone has no question
+  of its own, so the owner's retry on the parent is its answer. Other parks stay parked.
 * The loop guard blocks when the third visit in a row of the same step with the same input digest
   would start. A pending detached job recorded for that step with a future deadline exempts it.
 * A step with no `run` (a stub) is dispatched through the script port, named after its definition.
@@ -83,6 +86,7 @@ from factory_engine.stepkit.findings import open_items
 from factory_engine.store import MemoryStore, Store, StoreError
 
 STALL_VISITS = 4  # plan key `stallVisits` overrides
+STALLED = "stalled:"  # a stall park's reason: a resume reopens it
 _GROUP_DEF = StepDef(name="parallel")  # a group's `done` is routed like a step with no outcomes
 
 
@@ -194,9 +198,11 @@ class Executor:
         rec = self.store.load()
         if rec is None:
             raise StoreError("no run record: call start() first")
-        if rec.status in (DONE, PARK) or (rec.status == BLOCKED and not resume):
+        if rec.status == DONE or (rec.status in (BLOCKED, PARK) and not resume):
             return rec
-        if rec.status == BLOCKED:
+        if rec.status == PARK and not rec.reason.startswith(STALLED):
+            return rec  # only a stall park reopens: the owner's retry is its answer
+        if rec.status in (BLOCKED, PARK):
             rec = self.store.update(_reopen)
         if why := self._frozen_changed(rec):
             return self._block(why)
@@ -381,7 +387,8 @@ class Executor:
             self._go(r, step, sd, target or BLOCKED, why or f"`{sid}` -> {outcome}{said}", group)
             if group is None:
                 r.inflight = None
-                self._stall(r, sid)
+                if not (outcome == "pending" and v.pending):  # a poll is the same visit
+                    self._stall(r, sid)
 
         return self._finish(
             record, step, visit, now, outcome, end=end, model=v.model, tokens=v.tokens,
@@ -676,7 +683,7 @@ class Executor:
             titles += [str(i.get("title") or i.get("reason") or i) for i in s["items"]]
         r.status, r.current = PARK, sid
         r.reason = (
-            f"stalled: {len(seen)} repeat visits changed no commit and no outcome ("
+            f"{STALLED} {len(seen)} repeat visits changed no commit and no outcome ("
             + "; ".join(seen)
             + "). Open items: "
             + "; ".join(titles[:8])
