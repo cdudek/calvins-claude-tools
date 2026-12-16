@@ -4,10 +4,13 @@ Both run a one-step flow in a worktree the command makes under `.factory/runs/<i
 owner's checkout is never touched. `verify-setup` commits the skill folder (and only it) on a
 branch and opens one PR (`--no-pr` stops at the commit). `fuzz` files each accepted regression as
 an issue in the configured tracker and fixes nothing. See stepkit/verify_skill for what code checks.
+`fuzz --ui` adds Bombadil (stepkit/uifuzz); both sources feed one fingerprinted report
+(stepkit/sandcastle): NEW, PRE-EXISTING and FIXED, and only NEW items file an issue.
 """
 
 from __future__ import annotations
 
+import json
 import shutil
 import sys
 import time
@@ -25,10 +28,12 @@ from factory_engine.ports import AgentPort
 from factory_engine.portset import PortSet
 from factory_engine.profiles import VERIFY_SKILL
 from factory_engine.record import RunRecord
+from factory_engine.stepkit import sandcastle, uifuzz
 from factory_engine.stepkit import verify_skill as vs
+from factory_engine.stepkit.bombadil import Bombadil, BombadilError, ensure
 from factory_engine.stepkit.kit import RealShell, Shell
 from factory_engine.store import MemoryStore
-from factory_engine.trackers import Tracker, TrackerError
+from factory_engine.trackers import Tracker
 from factory_engine.validator import validate_file
 
 COMMANDS = ("verify-setup", "fuzz", "verify-issue")
@@ -48,7 +53,9 @@ def add_parsers(sub: Any) -> None:
     f = sub.add_parser("fuzz", help="drive a release build like a user, file the regressions")
     f.add_argument("--repo", default=".")
     f.add_argument("--ref", default="HEAD", help="the release build (a tag, branch or sha)")
-    f.add_argument("--minutes", type=int, default=DEFAULT_MINUTES, help="the agent's time budget")
+    f.add_argument("--minutes", type=int, default=DEFAULT_MINUTES, help="the time budget")
+    f.add_argument("--ui", action="store_true", help="also fuzz the production UI with Bombadil")
+    f.add_argument("--base", help="a ref to fuzz too: a bug found there is PRE-EXISTING, not NEW")
 
 
 def dispatch(args: Any) -> int:
@@ -62,7 +69,7 @@ def dispatch(args: Any) -> int:
         return 2 if tracker is None else verify_issue(repo, args.issue, tracker, repo_host(repo))
     if args.cmd == "verify-setup":
         return cmd_verify_setup(repo, pr=not args.no_pr, force=args.force)
-    return cmd_fuzz(repo, args.ref, args.minutes)
+    return cmd_fuzz(repo, args.ref, args.minutes, ui=args.ui, base=args.base)
 
 
 def run_flow(
@@ -167,14 +174,43 @@ def issue_body(r: dict[str, Any], ref: str, sha: str) -> str:
     )
 
 
+def ui_issue_body(i: dict[str, Any], ref: str, sha: str) -> str:
+    return (
+        f"## What\n\n- **Property:** `{i['property']}` ({i['severity']})\n"
+        f"- **Page:** {i['path']}\n- **Release build:** {ref} ({sha[:12]})\n"
+        f"- **Found by:** `factory fuzz --ui` (Bombadil on the production build); "
+        f"seen {i['count']}x, nothing was fixed\n\n"
+        f"## Detail\n\n- **Condition:** `{' '.join(str(i.get('condition')).split())}`\n"
+        f"- **Values:** {i.get('detail') or '-'}\n"
+        f"- **Trace:** {i.get('trace') or '-'}, action {i.get('first_seen_action_index')}\n"
+    )
+
+
+def _agent_findings(rows: list[dict[str, Any]], ref: str, sha: str) -> list[dict[str, Any]]:
+    """The accepted regressions of the fuzzing agent as sandcastle findings (medium severity)."""
+    return [{"property": f"agent:{r.get('feature')}", "path": "", "condition": str(r.get("title")),
+             "detail": "", "title": f"{r.get('feature')}: {r.get('title')}", "source": "agent",
+             "severity": "medium", "body": issue_body(r, ref, sha)} for r in rows]  # fmt: skip
+
+
 def cmd_fuzz(
     repo: Path, ref: str = "HEAD", minutes: int = DEFAULT_MINUTES, agent: AgentPort | None = None,
-    tracker: Tracker | None = None, shell: Shell | None = None,
+    tracker: Tracker | None = None, shell: Shell | None = None, ui: bool = False,
+    base: str | None = None, bomb: Bombadil | None = None,
 ) -> int:  # fmt: skip
+    """Drive a release build: the agent (when the repo has a verify skill) and, with `ui`,
+    Bombadil on the production UI. Findings share one fingerprint, bucket and dedupe path."""
     shell = shell or RealShell()
-    if not (repo / VERIFY_SKILL / "SKILL.md").is_file():
+    skill = (repo / VERIFY_SKILL / "SKILL.md").is_file()
+    if not skill and not ui:
         print("fuzz: the repo has no verify skill: run `factory verify-setup` first")
         return 1
+    if ui and bomb is None:
+        try:
+            bomb = Bombadil(ensure())
+        except BombadilError as e:
+            print(f"fuzz: {e}", file=sys.stderr)
+            return 2
     run_id = f"fuzz-{int(time.time())}"
     runs = repo / ".factory" / "runs" / run_id
     wt = runs / "wt"
@@ -182,48 +218,105 @@ def cmd_fuzz(
         print(f"fuzz: could not check out {ref}: {why}", file=sys.stderr)
         return 2
     done = False
+    out: dict[str, Any] = {}
+    res, base_res = None, None
+    folder = repo / ".factory" / "fuzz"
     try:
         sha = _sha(shell, wt)
-        plan = {"fuzzMinutes": minutes}
-        rec = run_flow(repo, "fuzz", plan, run_id, wt, agent, minutes * 60 + 600.0, "fuzzer")
-        if rec.status != "done":
-            print(f"fuzz {rec.status}: {rec.reason}")
-            return 1
+        stamp = f"{datetime.now(UTC):%Y-%m-%d}-{sha[:7]}"
+        if skill:
+            plan = {"fuzzMinutes": minutes}
+            rec = run_flow(repo, "fuzz", plan, run_id, wt, agent, minutes * 60 + 600.0, "fuzzer")
+            if rec.status != "done":
+                print(f"fuzz {rec.status}: {rec.reason}")
+                return 1
+            out = dict((rec.data.get("fuzz") or {}).get("output") or {})
+        if ui and bomb:
+            res = uifuzz.run(repo, wt, minutes, folder / stamp, bomb)
+            if base:
+                base_res = _fuzz_base(repo, shell, base, minutes, folder / f"{stamp}-base", bomb)
         done = True
-        out = dict((rec.data.get("fuzz") or {}).get("output") or {})
     finally:
         _leave(shell, repo, wt, runs, done)
     rows = [r for r in out.get("regressions") or [] if isinstance(r, dict)]
     taken = [r for r in rows if r.get("accepted")]
-    folder = repo / ".factory" / "fuzz"
-    folder.mkdir(parents=True, exist_ok=True)
-    report = folder / f"{datetime.now(UTC):%Y-%m-%d}-{sha[:7]}.md"
-    report.write_text(
-        f"# Fuzz {ref} ({sha[:12]})\n\nCoverage: {out.get('coverage')}, build {out.get('build')}, "
-        f"unreachable: {', '.join(out.get('unreachable') or []) or 'none'}\n\n"
-        f"{out.get('report', '')}\n\n## Accepted ({len(taken)})\n"
+    items = sandcastle.group(_agent_findings(taken, ref, sha) + (res.findings if res else []))
+    sources = {"agent"} if skill else set()
+    if res and (res.status == "clean" or (res.status == "findings" and not res.notes)):
+        sources.add("ui")
+    history = sandcastle.load(folder)
+    base_set = None
+    if base_res is not None and base_res.status != "invalid":
+        base_set = {i["fingerprint"] for i in sandcastle.group(base_res.findings)}
+    day = f"{datetime.now(UTC):%Y-%m-%d}"
+    buckets = sandcastle.update(history, items, sha, day, sources, base_set)
+    notes = (res.notes if res else []) + (
+        [f"base {base}: " + "; ".join(base_res.notes)] if base_res and base_res.notes else []
+    )
+    head = {"ref": ref, "sha": sha, "minutes": minutes, "urls": res.urls if res else [],
+            "base": base if base_res is not None else ""}  # fmt: skip
+    extra = (
+        (f"{out.get('report', '')}\n\n" if out.get("report") else "")
+        + f"## Accepted ({len(taken)})\n"
         + "".join(f"- {r.get('feature')}: {r.get('title')}\n" for r in taken)
         + f"\n## Not filed ({len(rows) - len(taken)})\n"
         + "".join(f"- {r.get('title')} ({r.get('why')})\n" for r in rows if not r.get("accepted"))
+    ) if skill else ""  # fmt: skip
+    folder.mkdir(parents=True, exist_ok=True)
+    report = folder / f"{stamp}.md"
+    report.write_text(sandcastle.report(head, buckets, notes, extra))
+    print(
+        f"fuzz: {len(buckets['new'])} NEW, {len(buckets['pre-existing'])} PRE-EXISTING, "
+        f"{len(buckets['fixed'])} FIXED; {len(rows) - len(taken)} agent finding(s) not filed"
     )
-    print(f"fuzz: {len(taken)} regression(s) accepted, {len(rows) - len(taken)} not filed")
     print(f"wrote {report.relative_to(repo)}")
-    if not taken:
-        return 0
+    for n in notes:
+        print(f"fuzz: invalid: {n}", file=sys.stderr)
+    code = 1 if res and res.status == "invalid" else 0
+    if sources:
+        (folder / sandcastle.FILE).write_text(json.dumps({"findings": history}, indent=1))
+    if not buckets["new"]:
+        return code
     if tracker is None:
         from factory_engine.cli_go import open_tracker
 
         tracker = open_tracker(repo)
     if tracker is None:
-        print("fuzz: no tracker to file in; the report holds the regressions", file=sys.stderr)
+        print("fuzz: no tracker to file in; the report holds the findings", file=sys.stderr)
         return 2
-    for r in taken:
-        try:
-            title = f"fuzz {sha[:7]}: {r.get('feature')}: {r.get('title')}"
-            issue = tracker.create(title, issue_body(r, ref, sha))
-            tracker.set_state(issue, "ready")  # like `sample miss`: watch and plan pick it up
-            print(f"filed {issue}: {r.get('title')}")
-        except TrackerError as e:
-            print(f"fuzz: could not file `{r.get('title')}`: {e}", file=sys.stderr)
-            return 2
-    return 0
+    new = buckets["new"]
+    filed, problems = sandcastle.file_issues(tracker, history, new, _body(ref, sha), _title(sha))
+    (folder / sandcastle.FILE).write_text(json.dumps({"findings": history}, indent=1))
+    for line in filed:
+        print(line)
+    for p in problems:
+        print(f"fuzz: {p}", file=sys.stderr)
+    return 2 if problems else code
+
+
+def _title(sha: str) -> Any:
+    def title(i: dict[str, Any]) -> str:
+        return f"fuzz {sha[:7]}: {i['title']}"
+
+    return title
+
+
+def _body(ref: str, sha: str) -> Any:
+    def body(i: dict[str, Any]) -> str:
+        text = i.get("body") or ui_issue_body(i, ref, sha)
+        return f"{text}\n{sandcastle.LINE} {i['fingerprint']}\n"
+
+    return body
+
+
+def _fuzz_base(
+    repo: Path, shell: Shell, base: str, minutes: int, out: Path, bomb: Bombadil
+) -> uifuzz.UiResult:
+    """The same UI fuzz on `base`: what it finds there is not new in the release."""
+    runs = repo / ".factory" / "runs" / f"fuzz-base-{int(time.time())}"
+    if why := vs.add_worktree(shell, repo, runs / "wt", None, base):
+        return uifuzz.UiResult("invalid", notes=[f"could not check out {base}: {why}"])
+    try:
+        return uifuzz.run(repo, runs / "wt", minutes, out, bomb)
+    finally:
+        _leave(shell, repo, runs / "wt", runs, True)

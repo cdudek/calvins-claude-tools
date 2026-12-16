@@ -635,7 +635,7 @@ def test_fuzz_files_each_accepted_regression_and_fixes_nothing(repo: Path) -> No
     (row,) = issues.values()
     assert "saving twice loses the note" in row.title and "agent-browser eval count" in row.body
     assert row.state == "ready"  # the build path (`factory watch`) only picks up ready issues
-    report = next((repo / ".factory" / "fuzz").iterdir()).read_text()
+    report = next((repo / ".factory" / "fuzz").glob("*.md")).read_text()
     assert "Not filed (1)" in report and "never ran" in report
     assert (
         git(repo, "rev-parse", "HEAD") == head
