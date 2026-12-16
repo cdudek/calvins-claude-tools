@@ -33,9 +33,10 @@ from factory_engine.cli_go import (
 )
 from factory_engine.config import load_cadence, stations_off
 from factory_engine.executor import add_item
+from factory_engine.loader import load_merged
 from factory_engine.questions import surfacer
 from factory_engine.record import READY, RunRecord, undetailed_ids, undetailed_reason
-from factory_engine.schema import PARK, SchemaError, StepDef
+from factory_engine.schema import BLOCKED, PARK, SchemaError, StepDef
 from factory_engine.stepkit import receipts
 from factory_engine.store import GitRefStore
 from factory_engine.trackers import Tracker, TrackerError
@@ -72,6 +73,24 @@ def revise(r: RunRecord, plan: dict[str, Any], frozen: dict[str, Any]) -> None:
     """The record of a run parked on undetailed milestones, back to ready on the revised plan."""
     r.plan, r.frozen = plan, frozen
     r.status, r.reason, r.current, r.recent, r.stall = READY, "", None, [], {}
+
+
+def stuck_at_entry(r: RunRecord, flow_paths: list[Path]) -> bool:
+    """A run blocked or parked at its flow's entry step with nothing done past it: the run
+    `preflight` refused (a broken approved commit). A revision may replace its approval."""
+    path = next((p for p in flow_paths if p.stem == r.flow), None)
+    entry = load_merged(path)[0].entry if path else None
+    return (
+        r.status in (BLOCKED, PARK)
+        and entry is not None
+        and r.current == entry
+        and {*r.visits, *r.outcomes} <= {entry}
+    )
+
+
+def reset_to_ready(r: RunRecord, plan: dict[str, Any], frozen: dict[str, Any]) -> None:
+    revise(r, plan, frozen)
+    r.visits, r.outcomes, r.rejections, r.data = {}, {}, {}, {}  # the entry step runs afresh
 
 
 def park_undetailed(r: RunRecord, todo: list[str]) -> None:
@@ -114,11 +133,20 @@ def _adopt(
         raise GoError(f"{plan_rel} is not in commit {sha}: adopt needs the approved commit")
     store = GitRefStore(repo, slug)
     existing = store.load()
-    # a run parked on undetailed milestones is adopted again with the revision that details them
-    if existing is not None and not (
-        existing.status == PARK and undetailed_ids(existing.plan.get("milestones") or [])
-    ):
+    flow_paths = _validate_flows(repo, defs)
+    # a run parked on undetailed milestones is adopted again with the revision that details them;
+    # so is one that stopped at its entry step, where nothing was built under the old approval
+    again = existing is not None and (
+        (existing.status == PARK and undetailed_ids(existing.plan.get("milestones") or []))
+        or stuck_at_entry(existing, flow_paths)
+    )
+    if existing is not None and not again:
         raise GoError(f"{slug} already has a run record: nothing to adopt")
+    if existing is not None:
+        old = str(existing.plan.get("change", {}).get("approved", ""))
+        if old and _git(repo, "merge-base", "--is-ancestor", old, sha).returncode != 0:
+            raise GoError(f"{sha[:12]} does not build on the approved {old[:12]}: a revision "
+                          "is a child of the approval it replaces")  # fmt: skip
     recs = ledger.read(repo, slug)
     if not recs:
         raise GoError(
@@ -132,7 +160,6 @@ def _adopt(
         if not dry_run:
             raise
         refused = str(e)  # a dry run still reports what the ledger holds
-    flow_paths = _validate_flows(repo, defs)
     off = stations_off(repo)
     _check_off(flow_paths, defs, off)
     plan = engine_plan(
@@ -162,6 +189,13 @@ def _adopt(
             out(f"adopt would stop: {refused}")
             out("a plan revision the owner approves fixes it; adopt runs again with the new SHA")
             return 1
+        if existing is not None:
+            kids = len(existing.issue.get("children", {}))
+            out(f"would replace the run record {slug} ({'parked' if parks else 'ready'}), reuse "
+                f"issue {existing.issue.get('id')} and its {kids} milestone issue(s), close "
+                f"{len(done)} done milestone issue(s) ({', '.join(done) or 'none'}) and add "
+                "the open items not yet recorded")  # fmt: skip
+            return 0
         out(
             f"would write the run record {slug} ({'parked' if parks else 'ready'}), create 1 issue "
             f"and {len(states)} "
@@ -185,18 +219,17 @@ def _adopt(
             )  # fmt: skip
         )
     else:
-        rec = store.update(lambda r: revise(r, plan, frozen))
+        rec = store.update(lambda r: reset_to_ready(r, plan, frozen))
     pid, children = write_issues(store, rec, tracker, plan_rel, sha, slug, _intent(repo / rel))
     for mid in done:
         if not tracker.get(children[mid]).closed:
             tracker.close(children[mid], "Adopted: the 1.x run had already merged this milestone.")
 
     def record_items(r: RunRecord) -> None:
-        for it in items:
+        for it in items:  # add_item skips what the run already holds (a re-adopt)
             add_item(r, it)
 
-    if existing is None:
-        store.update(record_items)
+    store.update(record_items)
     if tracker.get(pid).state is None or existing is not None:  # last: never half-written
         tracker.set_state(pid, "ready")
     if parks:
