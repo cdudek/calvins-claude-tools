@@ -29,12 +29,17 @@ The engine's commands: `factory init | go | adopt | plan | run | status | answer
 
 ## Runtime verification
 
-The runtime verification layer, per repo: a verify skill the agents drive the real app with, a feature map of short files (one per feature), a daily upkeep and a fuzz pass per release. The default driver for web is the `agent-browser` CLI; a CLI or service repo gets tmux or HTTP driving in the skill instead.
+The runtime verification layer, per repo: a verify skill the agents drive the real app with, a feature map of short files (one per feature), a daily upkeep and a fuzz pass per release (agent, and with `--ui` Bombadil). The default driver for web is the `agent-browser` CLI; a CLI or service repo gets tmux or HTTP driving in the skill instead.
 
 - **`factory verify-setup [--no-pr] [--force]`** (also `factory init --verify-setup`): an Opus agent writes `.claude/skills/verify/SKILL.md` (launch, doctor, drive, evidence, cleanup, isolation) and `references/features/` (an index plus the top 3 to 5 features: Sub-features, How to get to it, Driving it, Gotchas). **The handover gate is code:** the skill and every feature file must have their sections, and the agent's own transcript must show launch, doctor, one feature driven and cleanup, in that order, with the evidence still on disk afterwards. It runs in a worktree, commits only the skill folder on a branch and opens one PR (`--no-pr` stops at the commit). The evidence is kept in `.factory/verify-evidence/`.
 - **Builders and the final check use it:** the builder, the verifier and the UX verifier open only the feature file(s) of what the change touches, and the builder updates that file when its task lists it.
 - **`factory sweep`** also runs `maintain-verify` (skipped when the repo has no verify skill): one read-only reader per feature in parallel, then one live drive over every feature. Outcome `clean`, `changed` (one PR, one commit, only `.claude/skills/verify/`) or `blocked` (the reason, printed and written to the sweep report). A feature broken in the app is a product gap, listed and never papered over in the docs.
 - **`factory fuzz [--ref <release>] [--minutes 10]`:** one agent drives the release build through the feature map like a user for the time budget. Code accepts a regression only when its repro command is in the agent's own transcript with the failing line; each accepted one becomes an issue in the configured tracker (`.factory/fuzz/<date>-<sha>.md` holds the full report). Nothing is fixed automatically.
+- **`factory fuzz --ui [--base <ref>]`:** [Bombadil](https://github.com/antithesishq/bombadil) (property-based UI testing, pinned v0.8.1) drives the **production** build like a user, headless, once per start URL within `--minutes`. The engine downloads the release binary into `~/.factory/cache/bombadil/0.8.1/` on first use and checks its sha256 on every use; no npm and no spec file in your repo. The vendored spec is Bombadil's defaults (HTTP error codes, uncaught exceptions, unhandled rejections, default actions) plus `noHorizontalOverflow`; `noConsoleErrors` is left out (dev and hydration warnings are noise). **Code decides from `bombadil trace --json`:** violations in the trace count even when the exit code was 0; exit 1, a run that did not stop, a missing trace, or exit 2 with no violation is `invalid`, never `clean` (exit code 1 on the command, no history change). It never runs per PR and never gates a merge.
+  - **Start URLs and app:** `ui.fuzz.paths` in `.factory/factory.yaml`, else the pages the latest runs recorded (`<name>.ui.json` states, minus pages found absent), else `/`; at most 8. The app starts in production mode when `package.json` has `build` and `start` (dependencies are installed first when the checkout has no `node_modules`), else with the plan's `start` and `health`. One optional block overrides it: `ui: { fuzz: { paths: [/, /pricing], start: "node server.js", build: "make build" } }`.
+  - **Sandcastle report:** findings are fingerprinted (property, page path without query, message with digits, hex ids, timestamps and the origin removed), so one bug seen 40 times is one item with a count. `.factory/fuzz/findings.json` keeps the history; the report `.factory/fuzz/<date>-<sha>.md` has the ref, sha, minutes and URLs, counts per bucket and severity, then one item per bug: **NEW** first, then **PRE-EXISTING**, then **FIXED** (seen before, not now), worst first (uncaught exception and HTTP 5xx high, unhandled rejection and 4xx medium, overflow low). With `--base <ref>` a bug the base ref also has is PRE-EXISTING, not NEW. Traces stay in `.factory/fuzz/<date>-<sha>/run-N.bin` (`bombadil trace <file>` replays them).
+  - **Issues:** only NEW items file an issue, with a `fuzz-fingerprint: <id>` line in the body; an item whose issue is still open is never filed again. The fuzzing agent's findings go through the same path, so a weekly run does not file the same regression twice.
+  - **An app property** (kept only if it fails on a planted bug): add a `.ts` spec of your own beside the generic one and pass it to `bombadil browser test`; the engine itself only ships the generic one.
 
 **Scheduling the daily upkeep.** No scheduler is installed. Run `factory sweep --repo <path>` once a day from whatever you use, for example cron:
 
@@ -62,6 +67,12 @@ orca automations create --name "factory weekly" --trigger weekly --day 5 --time 
 `--day 5` is Friday (Sunday is 0), `--time` is the host's local time, and the 7-day grace window runs a missed Friday at the next start. Check it with `orca automations list` and try it with `orca automations run <automation-id>`; `orca automations runs --id <automation-id>` is the history.
 
 Orca keeps the run history of the automation, so the line `weekly: nothing new since <date>` in it is the normal quiet week.
+
+**Scheduling the UI fuzz.** No CI workflow and no per-PR run: a weekly Orca automation on the main branch, created the same way as the weekly pass:
+
+```
+orca automations create --name "factory fuzz" --trigger weekly --day 5 --time 07:00 --missed-run-grace-minutes 10080 --provider claude --workspace <worktree-selector> --prompt "Run factory fuzz --ui --ref main --base <last release tag> --minutes 10 and reply with the report path and any filed issue links."
+```
 
 ## Adopting a run from an earlier major
 
