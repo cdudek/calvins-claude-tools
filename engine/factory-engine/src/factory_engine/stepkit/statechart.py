@@ -2,8 +2,10 @@
 as a Mermaid `stateDiagram-v2` for the PR, and two sampling hints: states with no tested way out
 and states unreachable from the default state. Hints only: they never block.
 
-Each stored test carries `# transition: <from> | <action> | <to>` (`light.render_test`); the
-writer's non-default and terminal states sit in `tests/states.json` beside them.
+Each stored test carries `# transition: <from> | <action> | <to>` (`light.render_test`); only a
+test that also covers an acceptance item draws an edge (the chart never asks for a test of its
+own). The writer's default, non-default and terminal states sit in `tests/states.json` beside
+them; `terminal` only keeps the chart from flagging a state, it exempts no test.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from typing import Any
 TRANSITION = re.compile(
     r"^# transition:[ \t]*(.+?)[ \t]*\|[ \t]*(.+?)[ \t]*\|[ \t]*(.+?)[ \t]*$", re.M
 )
+COVERS = re.compile(r"^# covers:[ \t]*(\S.*)$", re.M)
 STATES_FILE = "states.json"
 
 
@@ -29,8 +32,8 @@ def header(t: dict[str, Any]) -> str:
 
 
 def states_doc(out: dict[str, Any]) -> dict[str, list[str]]:
-    """From the writer's answer: the non-default states and the ones nothing leaves (observed
-    only, or the issue says the main action cannot be taken)."""
+    """From the writer's answer: its default state, the non-default states and the ones nothing
+    leaves (observed only, or the issue says the main action cannot be taken)."""
     nondefault: list[str] = []
     terminal: list[str] = []
     for s in out.get("states") or []:
@@ -42,7 +45,8 @@ def states_doc(out: dict[str, Any]) -> dict[str, list[str]]:
             s.get("observedOnly") or s.get("terminal") or s.get("mainActionUnavailable")
         ):
             terminal.append(name)
-    return {"nonDefault": nondefault, "terminal": terminal}
+    first = str(out.get("defaultState") or "").strip()
+    return {"nonDefault": nondefault, "terminal": terminal, "default": [first] if first else []}
 
 
 def write_states(tests_dir: Path, out: dict[str, Any]) -> None:
@@ -54,12 +58,12 @@ def read(files: list[Path]) -> tuple[list[tuple[str, str, str]], dict[str, list[
     found: list[tuple[str, str, str]] = []
     for f in files:
         try:
-            m = TRANSITION.search(f.read_text())
+            text = f.read_text()
         except OSError:
             continue
-        if m:
+        if (m := TRANSITION.search(text)) and COVERS.search(text):
             found.append((m[1], m[2], m[3]))
-    doc: dict[str, list[str]] = {"nonDefault": [], "terminal": []}
+    doc: dict[str, list[str]] = {"nonDefault": [], "terminal": [], "default": []}
     if files:
         try:
             raw = json.loads((files[0].parent / STATES_FILE).read_text())
@@ -73,23 +77,36 @@ def _key(name: str) -> str:
     return " ".join(name.lower().split())
 
 
-def default_of(edges: list[tuple[str, str, str]], nondefault: list[str]) -> str | None:
-    """The default state: the first `from` the writer did not list as non-default."""
+def default_of(
+    edges: list[tuple[str, str, str]], nondefault: list[str], explicit: str = ""
+) -> str | None:
+    """The default state: the writer's own, else a `from` that no test leads into (the entry),
+    else the first `from` the writer did not list as non-default."""
+    if explicit:
+        return explicit
     skip = {_key(n) for n in nondefault}
-    return next((a for a, _, _ in edges if _key(a) not in skip), None)
+    into = {_key(b) for _, _, b in edges}
+    froms = [a for a, _, _ in edges if _key(a) not in skip]
+    return next((a for a in froms if _key(a) not in into), froms[0] if froms else None)
 
 
 def analyze(
-    edges: list[tuple[str, str, str]], nondefault: list[str], terminal: list[str]
+    edges: list[tuple[str, str, str]],
+    nondefault: list[str],
+    terminal: list[str],
+    explicit: str = "",
 ) -> dict[str, Any]:
-    """`default`, the states with `noExit` (no tested transition leaves them, a terminal state
-    excepted) and the `unreachable` ones (no path of tested transitions from the default)."""
+    """`default`, the states with `noExit` (no tested transition leaves them for another state,
+    a terminal state excepted) and the `unreachable` ones (no path of tested transitions from the
+    default). A declared state with no edge at all is a state too."""
     names: dict[str, str] = {}
     for a, _, b in edges:
         names.setdefault(_key(a), a)
         names.setdefault(_key(b), b)
-    default = default_of(edges, nondefault)
-    out_of = {_key(a) for a, _, _ in edges}
+    default = default_of(edges, nondefault, explicit)
+    for n in [*nondefault, *([default] if default else [])]:
+        names.setdefault(_key(n), n)
+    out_of = {_key(a) for a, _, b in edges if _key(a) != _key(b)}
     seen = {_key(default)} if default else set()
     todo = list(seen)
     while todo:
@@ -110,8 +127,11 @@ def analyze(
     }
 
 
-def mermaid(edges: list[tuple[str, str, str]], default: str | None) -> list[str]:
-    """A `stateDiagram-v2` block (fenced), one arrow per tested transition."""
+def mermaid(
+    edges: list[tuple[str, str, str]], default: str | None, declared: list[str] | None = None
+) -> list[str]:
+    """A `stateDiagram-v2` block (fenced), one arrow per tested transition; the default and the
+    writer's declared states are nodes even with no arrow."""
     ids: dict[str, str] = {}
 
     def node(name: str) -> str:
@@ -119,7 +139,11 @@ def mermaid(edges: list[tuple[str, str, str]], default: str | None) -> list[str]
 
     body = [
         f'    state "{n}" as {node(n)}'
-        for n in dict.fromkeys(x for a, _, b in edges for x in (a, b))
+        for n in dict.fromkeys(
+            [x for a, _, b in edges for x in (a, b)]
+            + ([default] if default else [])
+            + (declared or [])
+        )
     ]
     if default:
         body.append(f"    [*] --> {node(default)}")
@@ -133,7 +157,7 @@ def section(files: list[Path]) -> tuple[list[str], list[str]]:
     edges, doc = read(files)
     if not edges:
         return [], []
-    got = analyze(edges, doc["nonDefault"], doc["terminal"])
+    got = analyze(edges, doc["nonDefault"], doc["terminal"], (doc["default"] or [""])[0])
     flags = [f"state chart: {n} has no tested way out" for n in got["noExit"]]
     flags += [f"state chart: {n} is unreachable from the default state" for n in got["unreachable"]]
-    return mermaid(edges, got["default"]), flags
+    return mermaid(edges, got["default"], doc["nonDefault"]), flags

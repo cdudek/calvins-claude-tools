@@ -1296,6 +1296,7 @@ WRITER_SCHEMA: dict[str, Any] = {
             },
         },
         "mainAction": {"type": "string"},  # the action the feature exists for
+        "defaultState": {"type": "string"},  # the state the screen starts in (the chart's entry)
         "issueStates": {  # every state the issue names, each with its quote: unioned into `states`
             "type": "array",
             "items": {
@@ -1305,7 +1306,7 @@ WRITER_SCHEMA: dict[str, Any] = {
             },
         },
         "statesNone": {"type": "string"},  # why the issue names no state, quoted from the issue
-        "states": {  # a name, or {name, observedOnly | terminal | mainActionUnavailable: <why>}
+        "states": {  # a name, or {name, observedOnly | mainActionUnavailable | terminal}
             "type": "array",
             "items": {
                 "anyOf": [
@@ -1476,7 +1477,6 @@ def _writer_error(
             return f"state {state['name']}: `from` is not a quote of the issue"
         if (
             state.get("observedOnly") is True
-            or state.get("terminal") is True
             or state.get("mainActionUnavailable", "").strip()
             or design_step.transient(str(state["name"]))
         ):

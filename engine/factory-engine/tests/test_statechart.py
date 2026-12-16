@@ -47,6 +47,7 @@ def test_the_chart_and_the_hints_come_from_the_stored_transitions(tmp_path: Path
         "state chart: detail has no tested way out",
         "state chart: error is unreachable from the default state",
         "state chart: orphan is unreachable from the default state",
+        "state chart: done is unreachable from the default state",  # declared, no tested way in
     ]
 
 
@@ -55,6 +56,37 @@ def test_a_terminal_state_needs_no_way_out_and_no_transition_means_no_chart(tmp_
                  [TR("empty", "save", "saved")])  # fmt: skip
     assert statechart.section(files)[1] == []
     assert statechart.section(make(tmp_path / "b", {}, [{}])) == ([], [])
+
+
+def test_the_default_is_the_writers_and_a_declared_state_without_edges_is_flagged(
+    tmp_path: Path,
+) -> None:
+    edges = [TR("list", "open", "detail"), TR("detail", "back", "list"), TR("home", "go", "list")]
+    files = make(tmp_path, {"states": ["error"], "defaultState": "home"}, edges)
+    lines, flags = statechart.section(files)
+    assert "    [*] --> s3" in lines  # home, not whichever `from` the tests list first
+    assert flags == ["state chart: error has no tested way out",
+                     "state chart: error is unreachable from the default state"]  # fmt: skip
+    # no explicit default: the state nothing leads into, not the first test's `from`
+    guess = statechart.analyze([("list", "open", "detail"), ("home", "go", "list")], [], [])
+    assert guess["default"] == "home"
+
+
+def test_an_action_that_leads_back_to_the_same_state_is_no_way_out(tmp_path: Path) -> None:
+    files = make(tmp_path, {}, [TR("empty", "save", "list"), TR("error", "retry", "error"),
+                                TR("empty", "fail", "error")])  # fmt: skip
+    assert statechart.section(files)[1] == [
+        "state chart: list has no tested way out",
+        "state chart: error has no tested way out",
+    ]
+
+
+def test_only_a_test_an_acceptance_item_justifies_draws_an_edge(tmp_path: Path) -> None:
+    files = make(
+        tmp_path, {}, [TR("empty", "save", "list"), {**TR("list", "open", "detail"), "covers": []}]
+    )
+    lines, flags = statechart.section(files)
+    assert "detail" not in "\n".join(lines) and flags == ["state chart: list has no tested way out"]
 
 
 def test_an_end_state_the_writer_marks_terminal_is_not_flagged(tmp_path: Path) -> None:

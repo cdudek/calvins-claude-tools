@@ -54,8 +54,14 @@ def test_a_terminal_state_names_its_acceptance_ids() -> None:
     )
 
 
-def test_an_end_state_marked_terminal_needs_no_main_action_test() -> None:
+def test_terminal_is_a_chart_note_and_never_exempts_a_required_test() -> None:
     out = answer(states=[{"name": "saved", "terminal": True}])
+    out["mainAction"] = "save"
+    assert (
+        "state saved: no test takes the main action"
+        in str(native._writer_error(out, {"ac-1"}, ISSUE))
+    )  # an issue that says "retry" keeps its retry test: marking the failed save terminal skips nothing
+    out["tests"][0]["transition"] = {"from": "saved", "action": "save", "to": "list"}
     assert native._writer_error(out, {"ac-1"}, ISSUE) is None
 
 
