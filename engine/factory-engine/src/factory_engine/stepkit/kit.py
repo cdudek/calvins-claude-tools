@@ -15,6 +15,10 @@ if TYPE_CHECKING:
     from factory_engine.tasks import TasksPort
 
 
+# Setup and the project's checks run through here; a cheap gate can take many minutes.
+TIMEOUT = 3600
+
+
 class Shell(Protocol):
     def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]: ...
 
@@ -22,7 +26,7 @@ class Shell(Protocol):
 class RealShell:
     def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
         try:
-            p = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=300)
+            p = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT)
         except (OSError, subprocess.SubprocessError) as e:
             return 127, str(e)
         return p.returncode, p.stdout + p.stderr
