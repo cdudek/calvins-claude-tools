@@ -246,8 +246,8 @@ def _book_base(
 
 
 KEEPS = re.compile(
-    r"\b(still|keeps?|unchanged|existing|remains?|no longer|does not change|never)\b", re.I
-)  # an acceptance item about what must stay as it is: a test that passes on the base proves it
+    r"\b(still|keeps?|unchanged|remains?|no longer|does not change|never)\b", re.I
+)  # a hint only: an item worded as what must stay; never decides a rewrite
 
 
 def base_failing(
@@ -263,14 +263,41 @@ def base_failing(
     return out
 
 
-def vacuous(
-    acceptance: list[dict[str, str]], tests: list[dict[str, Any]], failed: set[str]
-) -> list[dict[str, str]]:
-    """The acceptance items for new behaviour whose covering tests ALL pass on the unchanged
-    app: no test can fail for them, so none proves the change. An item that says what must stay
-    (`KEEPS`) is not new behaviour."""
-    got = base_failing(acceptance, tests, failed)
-    return [a for a in acceptance if got.get(a["id"]) == 0 and not KEEPS.search(a["text"])]
+def base_gaps(
+    acceptance: list[dict[str, str]],
+    tests: list[dict[str, Any]],
+    failed: set[str],
+    past: set[str],
+    new: set[str],
+) -> dict[str, Any]:
+    """What the base run says about each acceptance item. `past` holds the tests that reached an
+    assertion there (a pass or a failure with an observation), `failed` those that failed, `new`
+    the items the writer says add behaviour. `rewrite`: items it says are new whose covering tests
+    ALL pass on the unchanged app, so none can show the change. `sample`: item -> why, for an item
+    no test covers, one a covering test could not check (an error, a timeout, never run) and one
+    that passes everywhere and is not said to be new (and does not read as one to keep: a hint
+    only, never a rewrite)."""
+    rewrite: list[dict[str, str]] = []
+    sample: dict[str, str] = {}
+    for a in acceptance:
+        cover = [f"test-{n}" for n, t in enumerate(tests, 1) if a["id"] in (t.get("covers") or [])]
+        if not cover:
+            sample[a["id"]] = "no test covers it"
+        elif any(c in failed for c in cover):
+            continue
+        elif not all(c in past for c in cover):
+            sample[a["id"]] = (
+                "a test that covers it could not be checked on the unchanged app "
+                "(it did not reach an assertion)"
+            )
+        elif a["id"] in new:
+            rewrite.append(a)
+        elif not KEEPS.search(a["text"]):
+            sample[a["id"]] = (
+                "every test for it passes on the unchanged app; it may be new behaviour with no "
+                "check that shows the change"
+            )
+    return {"rewrite": rewrite, "sample": sample}
 
 
 def data_setup(why: str) -> bool:

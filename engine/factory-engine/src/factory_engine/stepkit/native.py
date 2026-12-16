@@ -1296,6 +1296,7 @@ WRITER_SCHEMA: dict[str, Any] = {
             },
         },
         "mainAction": {"type": "string"},  # the action the feature exists for
+        "newBehaviour": {"type": "array", "items": {"type": "string"}},  # ac ids the change adds
         "defaultState": {"type": "string"},  # the state the screen starts in (the chart's entry)
         "issueStates": {  # every state the issue names, each with its quote: unioned into `states`
             "type": "array",
@@ -1449,6 +1450,10 @@ def _writer_error(
             return f"test-{n}: covers {', '.join(bad)}, which the issue's acceptance ids lack"
         if found := light.disabled_checks(t["code"]):
             return f"test-{n}: {found[0][1]} at line {found[0][0]}: write a check that can fail"
+    if valid is not None and (
+        bad := [c for c in output.get("newBehaviour") or [] if c not in valid]
+    ):
+        return f"newBehaviour: {', '.join(bad)}, which the issue's acceptance ids lack"
     output = with_issue_states(output, issue)
     main = str(output.get("mainAction") or "").strip().lower()
     taken = {
@@ -1737,52 +1742,33 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
                     # the tests are numbered again: measure the base again under the new ids, so
                     # its states are named as the candidate's will be
                     _, _, past, failed = _base_crashes(env, slug, start, health)
-            # a requirement for new behaviour that no test fails on for the base proves nothing:
-            # the writer rewrites once, then what is left is flagged for sampling (never a block).
-            # An app that did not start on the base shows no failing and no passing test: skip.
-            unproven = hidden.vacuous(ac, tests, failed) if failed or past else []
-            if unproven:
-                lines = "\n".join(f"- {a['id']}: {a['text']}" for a in unproven)
-                again = env.agent.run(
-                    _fresh_log(
-                        env,
-                        replace(
-                            _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer",
-                                        bare),
-                            schema=WRITER_SCHEMA,
-                            correction="Every test you wrote for the requirements below passes on "
-                            "the unchanged app, so none of them can fail until the change exists. "
-                            "Rewrite the tests that cover them so each one fails on the unchanged "
-                            "app (it observes the behaviour the issue adds) and passes once the "
-                            "change is built, and answer again in full:\n" + lines,
-                        ),
-                    )
-                )  # fmt: skip
-                if (
-                    not again.unavailable
-                    and again.output is not None
-                    and _writer_error(again.output, valid, str(inputs["issue"] or "")) is None
-                ):
-                    out, tests = _write_store(env, slug, str(inputs["issue"] or ""), again.output)
-                    crashes, _, past, failed = _base_crashes(env, slug, start, health)
-                    if crashes:  # a rewrite that crashes on the base is dropped like any such test
-                        keep = [t for n, t in enumerate(tests, 1) if f"test-{n}" not in crashes]
-                        keep_ids = {
-                            n for n in range(1, len(tests) + 1) if f"test-{n}" not in crashes
-                        }
-                        out, tests = _write_store(
-                            env, slug, str(inputs["issue"] or ""), {**out, "tests": keep}
-                        )
-                        order = {
-                            f"test-{n}": f"test-{k}" for k, n in enumerate(sorted(keep_ids), 1)
-                        }
-                        past = {order[i] for i in past if i in order}
-                        failed = {order[i] for i in failed if i in order}
+            # what the base run says about each requirement: a requirement the writer calls new
+            # whose every test passes on the unchanged app proves nothing, so the writer gets just
+            # those tests back once (a replacement is taken by id, every other test stays and only
+            # the changed ones run on the base again); what is still unproven, uncovered or
+            # unchecked is flagged for sampling (never a block). An app that did not start on the
+            # base shows no failing and no passing test: skip.
+            new = {str(i) for i in (out or {}).get("newBehaviour") or []}
+            verdict = hidden.base_gaps(ac, tests, failed, past, new) if failed or past else None
+            if verdict and verdict["rewrite"]:
+                tests, past, failed = _rewrite_vacuous(
+                    call,
+                    env,
+                    (inputs, bare, valid),
+                    verdict["rewrite"],
+                    tests,
+                    past,
+                    failed,
+                    (start, health),
+                )
+                verdict = hidden.base_gaps(ac, tests, failed, past, new)
+            if verdict:
                 flagged += [
                     f"hidden checks: no test for {a['id']} fails on the unchanged app, so none "
                     "shows the change is what makes it pass"
-                    for a in hidden.vacuous(ac, tests, failed)
+                    for a in verdict["rewrite"]
                 ]
+                flagged += [f"hidden checks: {i}: {why}" for i, why in verdict["sample"].items()]
             # the tests that got past their setup on the base: a later SETUP of one is a regression
             holdouts.setup_file(env.ctx.repo, slug).write_text(json.dumps(sorted(past)))
     if err is not None or out is None:
@@ -1797,6 +1783,85 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
         wrote["baseFailing"] = got
     return Result(output=wrote, outcome="written",
                   log=f"{n} scenario(s), {len(tests)} runnable test(s) written{note}")  # fmt: skip
+
+
+def _rewrite_vacuous(
+    call: StepCall,
+    env: NativeEnv,
+    said: tuple[dict[str, Any], Path, set[str]],
+    vacuous: list[dict[str, str]],
+    tests: list[dict[str, Any]],
+    past: set[str],
+    failed: set[str],
+    app_cmd: tuple[str, str],
+) -> tuple[list[dict[str, Any]], set[str], set[str]]:
+    """One writer turn for the requirements whose every test passes on the unchanged app: it gets
+    only those tests (id, requirement, code), answers only replacements carrying `id`, and each
+    valid one replaces its test alone (the transition and interaction label stay unless replaced).
+    Only the changed tests run on the base again; one that crashes, errors or still reaches no
+    failing check is put back as it was. Every other test, and its base result, is untouched."""
+    inputs, bare, valid = said
+    slug = str(inputs["slug"])
+    store = holdouts.store_dir(env.ctx.repo, slug) / "tests"
+    ids = sorted(
+        {
+            f"test-{n}"
+            for n, t in enumerate(tests, 1)
+            for a in vacuous
+            if a["id"] in (t.get("covers") or [])
+        },
+        key=lambda i: int(i.split("-")[1]),
+    )
+    before = {i: (store / f"{i}.py").read_text() for i in ids}
+    wants = "\n".join(f"- {a['id']}: {a['text']}" for a in vacuous)
+    parts = "\n".join(f"- test `{i}`, its code:\n{before[i]}" for i in ids)
+    schema = json.loads(json.dumps(WRITER_SCHEMA))
+    schema["required"] = ["tests"]
+    schema["properties"]["tests"]["items"]["properties"]["id"] = {"type": "string"}
+    res = env.agent.run(
+        _fresh_log(
+            env,
+            replace(
+                _agent_call(call, "holdout-write/prompt.md", inputs, "holdout-writer", bare),
+                schema=schema,
+                correction="Every test below passes on the unchanged app, so none of them can "
+                "fail until the change exists, and they are the only tests for these "
+                f"requirements:\n{wants}\nRewrite them so each one fails on the unchanged app "
+                "(it observes the behaviour the issue adds) and passes once the change is built. "
+                "Answer with ONLY the replacements, each carrying `id`, the id of the test it "
+                f"replaces; no other test and no scenario.\n{parts}",
+            ),
+        )
+    )
+    got = {
+        str(t["id"]): t
+        for t in (res.output or {}).get("tests") or []
+        if not res.unavailable and str(t.get("id") or "") in before
+        and str(t.get("code") or "").strip() and str(t.get("requirement") or "").strip()
+        and all(c in valid for c in t.get("covers") or [])
+        and not light.disabled_checks(str(t["code"]))
+    }  # fmt: skip
+    if not got:
+        return tests, past, failed
+    old = dict(zip(ids, (tests[int(i.split("-")[1]) - 1] for i in ids), strict=True))
+    for i, t in got.items():
+        merged = {**old[i], **{k: v for k, v in t.items() if k != "id"}}
+        tests[int(i.split("-")[1]) - 1] = merged
+        (store / f"{i}.py").write_text(light.render_test(merged))
+    start, health = app_cmd
+    crashes, _, now_past, now_failed = _base_crashes(env, slug, start, health, set(got))
+    back = [i for i in got if i in crashes or i not in now_failed]  # no check that can fail
+    for i in back:  # as it was, and its base result as it was
+        tests[int(i.split("-")[1]) - 1] = old[i]
+        (store / f"{i}.py").write_text(before[i])
+    if back:
+        _base_crashes(env, slug, start, health, set(back))  # its measurements are the original's
+    keep = set(got) - set(back)
+    return (
+        tests,
+        (past - set(got)) | (now_past & keep) | (past & set(back)),
+        (failed - set(got)) | (now_failed & keep) | (failed & set(back)),
+    )
 
 
 def holdout_rewrite(call: StepCall, env: NativeEnv) -> Result:
@@ -1904,7 +1969,7 @@ def _write_store(
 
 
 def _base_crashes(
-    env: NativeEnv, slug: str, start: str, health: str
+    env: NativeEnv, slug: str, start: str, health: str, only: set[str] | None = None
 ) -> tuple[dict[str, str], dict[str, str], set[str], set[str]]:
     """Each stored test that crashes against the base commit's app, with its output; the tests
     that fail there with one identical observation; the tests that got past their setup; and the
@@ -1913,6 +1978,7 @@ def _base_crashes(
     shortcut: the base is the repo checkout the plan runs in; an app that cannot start there
     checks nothing here and the same check runs again at the first hidden-test run."""
     files = holdouts.tests(holdouts.store_dir(env.ctx.repo, slug))
+    files = [f for f in files if only is None or f.stem in only]  # a partial run: those tests alone
     ins = {"start": start, "health": health, "change": {"slug": slug}, "milestone": {"id": "base"}}
     same: dict[str, str] = {}
     past: set[str] = set()
@@ -1924,7 +1990,8 @@ def _base_crashes(
             shot_dir.mkdir(parents=True, exist_ok=True)
         except OSError:
             shot_dir = None
-    crashes = hidden.broken_at_base(files, ins, env.ctx.repo, same, past, shot_dir, failed)
+    more = {} if only is None else {"fresh": False}  # the other tests' measurements stay
+    crashes = hidden.broken_at_base(files, ins, env.ctx.repo, same, past, shot_dir, failed, **more)
     return crashes, same, past, failed
 
 
