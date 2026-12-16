@@ -1,0 +1,113 @@
+"""req-4: `<name>.ui.json` at every FACTORY_SHOT: axe, overflow, uncaught exceptions. A capture
+never raises and never counts console errors."""
+
+from __future__ import annotations
+
+import json
+import stat
+import sys
+from pathlib import Path
+
+from factory_engine.stepkit import shots, uimeasure
+
+# a driver that answers like agent-browser: `eval --stdin` by what the script asks for, `errors`,
+# `set viewport`; its state (the viewport, the page's wideness) lives in a json file
+DRIVER = r"""#!{py}
+import json, sys
+st = json.load(open("{state}"))
+a = sys.argv[1:]
+def save(): json.dump(st, open("{state}", "w"))
+if a[:2] == ["eval", "--stdin"]:
+    js = sys.stdin.read()
+    if js.startswith("if (!window.axe)"):
+        print(json.dumps(json.dumps({{"ready": True}})))
+    elif "axe.run" in js:
+        print(json.dumps(json.dumps(st["axe"])))
+    else:
+        w = st["width"]
+        print(json.dumps(json.dumps({{"width": w, "height": 800, "over": w < st["min"]}})))
+elif a[:1] == ["errors"] and "--json" in a:
+    print(json.dumps({{"success": True, "data": {{"errors": st["errors"]}}}}))
+elif a[:2] == ["errors", "--clear"]:
+    st["errors"] = []; save()
+elif a[:2] == ["set", "viewport"]:
+    if st.get("no_resize"): sys.exit(1)
+    st["width"] = int(a[2]); save()
+elif a[:1] == ["screenshot"]:
+    open(a[1], "wb").write(b"png")
+else:
+    sys.exit(2)
+"""
+
+
+def driver(tmp: Path, **state: object) -> str:
+    st = {"width": 1280, "min": 1000, "axe": [], "errors": [], **state}
+    (tmp / "state.json").write_text(json.dumps(st))
+    f = tmp / "drv"
+    f.write_text(DRIVER.format(py=sys.executable, state=tmp / "state.json"))
+    f.chmod(f.stat().st_mode | stat.S_IEXEC)
+    return str(f)
+
+
+def read(tmp: Path, name: str) -> dict:
+    return json.loads((tmp / f"{name}.ui.json").read_text())
+
+
+def test_axe_ships_inside_the_engine() -> None:
+    assert uimeasure.AXE.is_file() and uimeasure.AXE.stat().st_size > 100_000
+    assert (uimeasure.AXE.parent / "LICENSE").is_file()
+    assert "if (!window.axe)" in uimeasure.axe_script()
+
+
+def test_a_state_is_measured_and_the_viewport_put_back(tmp_path: Path) -> None:
+    drv = driver(tmp_path, axe=[{"id": "image-alt", "impact": "critical", "nodes": 2}],
+                 errors=[{"text": "TypeError: x is not a function\n  at app.js:1"}])  # fmt: skip
+    line = uimeasure.snapshot(tmp_path, "s", tmp_path, drv)
+    doc = read(tmp_path, "s")
+    assert doc["axe"] == [{"id": "image-alt", "impact": "critical", "nodes": 2}]
+    assert doc["overflow"] == {"1280": False, "360": True, "768": True}  # the page is 1000 px wide
+    assert doc["exceptions"] == ["TypeError: x is not a function"]
+    assert doc["restored"] is True and doc["width"] == 1280
+    assert json.loads((tmp_path / "state.json").read_text())["width"] == 1280
+    assert json.loads((tmp_path / "state.json").read_text())["errors"] == []  # read once
+    assert line == "ui: axe 2, overflow 360,768, exceptions 1"
+
+
+def test_a_driver_that_cannot_resize_is_measured_at_its_own_width(tmp_path: Path) -> None:
+    drv = driver(tmp_path, no_resize=True, min=2000)
+    uimeasure.snapshot(tmp_path, "s", tmp_path, drv)
+    doc = read(tmp_path, "s")
+    assert doc["overflow"] == {"1280": True} and doc["restored"] is True
+
+
+def test_no_driver_leaves_unknowns_and_never_raises(tmp_path: Path) -> None:
+    line = uimeasure.snapshot(tmp_path, "s", tmp_path, str(tmp_path / "missing"))
+    doc = read(tmp_path, "s")
+    assert doc["axe"] is None and doc["exceptions"] is None and doc["overflow"] == {}
+    assert line == "ui: axe ?, overflow none, exceptions ?"
+
+
+def test_exceptions_are_distinct_first_lines() -> None:
+    raw = [{"text": "Error: a\n at x"}, {"text": "Error: a\n at y"}, {"text": ""}, "Error: b"]
+    assert uimeasure.exceptions_of(raw) == ["Error: a", "Error: b"]
+    assert uimeasure.exceptions_of("nope") == []
+
+
+def test_capture_writes_the_ui_file_and_ui_only_skips_the_pictures(tmp_path: Path) -> None:
+    drv = driver(tmp_path)
+    out = shots.capture("one", tmp_path, tmp_path, drv)
+    assert "screenshot" in out and "ui: axe 0" in out
+    assert (tmp_path / "one.png").is_file() and (tmp_path / "one.ui.json").is_file()
+    shots.capture("two", tmp_path, tmp_path, drv, ui_only=True)
+    assert (tmp_path / "two.ui.json").is_file() and not (tmp_path / "two.png").exists()
+    assert shots.command(tmp_path, tmp_path, "d", ui_only=True).endswith("--ui-only")
+    assert "--ui-only" not in shots.command(tmp_path, tmp_path, "d")
+    assert shots.main(["--cwd", str(tmp_path), "--dir", str(tmp_path), "--driver", drv,
+                       "--ui-only", "three"]) == 0  # fmt: skip
+    assert set(uimeasure.load(tmp_path)) == {"one", "two", "three"}
+
+
+def test_load_skips_what_it_cannot_read(tmp_path: Path) -> None:
+    (tmp_path / "bad.ui.json").write_text("{")
+    (tmp_path / "ok.ui.json").write_text(json.dumps({"name": "ok", "axe": []}))
+    assert list(uimeasure.load(tmp_path)) == ["ok"]
