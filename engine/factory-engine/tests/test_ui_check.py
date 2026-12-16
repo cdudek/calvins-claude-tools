@@ -34,11 +34,12 @@ def test_a_state_the_base_has_fails_only_on_what_got_worse() -> None:
     worse = {"s": ui(axe=[rule("image-alt", 2), rule("label", 1)],
                      overflow={"1280": True, "360": True}, exceptions=["Error: old", "Error: new"])}  # fmt: skip
     failures, reported = uicheck.judge(worse, base)
-    assert reported == []
+    assert reported == [  # more elements of a rule the base had: repeated rows, report only
+        "UI state s: accessibility rule image-alt on 2 elements, the base had 1; not blocking"
+    ]
     assert failures == [
         "UI state s: new horizontal overflow at 1280 px",
         "UI state s: new uncaught exception: Error: new",
-        "UI state s: new accessibility violation image-alt (2 elements, the base had 1)",
         "UI state s: new accessibility violation label (1 elements, the base had 0)",
     ]
 
@@ -147,3 +148,12 @@ def test_the_pr_shows_a_row_per_state_with_axe_overflow_and_exceptions() -> None
     assert publish.ui_lines({}) == []
     body = publish.pr_body("x", ui=rows)
     assert "\n## UI states\n| State |" in body
+
+
+def test_a_malformed_measurement_is_unusable_not_an_error() -> None:
+    from factory_engine.stepkit import publish
+
+    rows = publish.ui_lines({"a": {"axe": [{"nodes": 1}, "x"], "overflow": {"1": 1},
+                                   "exceptions": "boom"}})  # fmt: skip
+    assert rows[2] == "| a | ? | ? | ? |"
+    assert uicheck.judge({"a": {"axe": [{"nodes": 1}, "x"], "overflow": [], "exceptions": 3}}, {}) == ([], [])

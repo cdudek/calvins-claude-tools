@@ -15,6 +15,7 @@ made is None / absent, never a failure. Nothing here decides; `uicheck.py` does,
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -80,14 +81,46 @@ class Driver:
         return exceptions_of(raw)
 
 
+_ORIGIN = re.compile(r"https?://(?:127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0)(?::\d+)?")
+
+
 def exceptions_of(raw: Any) -> list[str]:
-    """The distinct first lines (160 characters at most) of the driver's page-error entries."""
+    """The distinct first lines (160 characters at most) of the driver's page-error entries, the
+    app's own run-specific origin (its random port) written as `<app>`."""
     seen: dict[str, None] = {}
     for e in raw if isinstance(raw, list) else []:
         text = str(e.get("text") if isinstance(e, dict) else e).strip()
         if text:
-            seen[" ".join(text.splitlines()[0].split())[:160]] = None
+            line = _ORIGIN.sub("<app>", " ".join(text.splitlines()[0].split()))
+            seen[line[:160]] = None
     return list(seen)
+
+
+def clean_axe(found: Any) -> list[dict[str, Any]] | None:
+    """The axe violations when every entry has a rule id and a whole node count, else None."""
+    if not isinstance(found, list):
+        return None
+    out = []
+    for v in found:
+        n = v.get("nodes") if isinstance(v, dict) else None
+        if not (isinstance(v, dict) and isinstance(v.get("id"), str) and v["id"]
+                and isinstance(n, int) and not isinstance(n, bool) and n >= 0):  # fmt: skip
+            return None
+        out.append({"id": v["id"], "impact": v.get("impact"), "nodes": n})
+    return out
+
+
+def sanitize(doc: dict[str, Any]) -> dict[str, Any]:
+    """A measurement with every field of a usable shape: what is not (a wrong type, a bad axe
+    entry) becomes unmeasured (None, or no overflow), never an error for whoever reads it."""
+    over, raised = doc.get("overflow"), doc.get("exceptions")
+    return {
+        **doc,
+        "axe": clean_axe(doc.get("axe")),
+        "overflow": over if isinstance(over, dict) and all(
+            isinstance(b, bool) for b in over.values()) else {},
+        "exceptions": [str(e) for e in raised] if isinstance(raised, list) else None,
+    }  # fmt: skip
 
 
 def measure(d: Driver) -> dict[str, Any]:
@@ -102,7 +135,7 @@ def measure(d: Driver) -> dict[str, Any]:
         out["overflow"][str(size.get("width"))] = bool(size.get("over"))
     if d.eval(axe_script()) == {"ready": True}:
         found = d.eval(_RUN)
-        out["axe"] = found if isinstance(found, list) else None
+        out["axe"] = clean_axe(found)
     out["exceptions"] = d.errors()
     return out
 
@@ -116,12 +149,12 @@ def snapshot(cwd: Path, name: str, folder: Path, driver: str) -> str:
     try:
         data = measure(Driver(driver.split(), cwd))
         write(folder, name, data)
+        axe = "?" if data["axe"] is None else sum(v["nodes"] for v in data["axe"])
+        over = [w for w, bad in data["overflow"].items() if bad]
+        raised = "?" if data["exceptions"] is None else len(data["exceptions"])
+        return f"ui: axe {axe}, overflow {','.join(over) or 'none'}, exceptions {raised}"
     except Exception as e:  # noqa: BLE001 - a capture never fails the test that asked for it
         return f"ui failed: {e}"
-    axe = "?" if data["axe"] is None else sum(v["nodes"] for v in data["axe"])
-    over = [w for w, bad in data["overflow"].items() if bad]
-    raised = "?" if data["exceptions"] is None else len(data["exceptions"])
-    return f"ui: axe {axe}, overflow {','.join(over) or 'none'}, exceptions {raised}"
 
 
 def load(folder: Path) -> dict[str, dict[str, Any]]:
@@ -133,5 +166,5 @@ def load(folder: Path) -> dict[str, dict[str, Any]]:
         except (OSError, ValueError):
             continue
         if isinstance(doc, dict):
-            out[str(doc.get("name") or f.name.removesuffix(".ui.json"))] = doc
+            out[str(doc.get("name") or f.name.removesuffix(".ui.json"))] = sanitize(doc)
     return out

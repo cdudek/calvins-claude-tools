@@ -3,8 +3,8 @@ tests pass (factory 2.4.0). A ratchet against the base: the base commit's app wa
 same states while the hidden tests were checked on it (`uicheck.base_dir`).
 
 - A state the base also has fails only on what the candidate made worse: a width that overflows
-  where the base did not, an axe rule with more elements than on the base, an uncaught exception
-  the base did not raise.
+  where the base did not, an axe rule the base did not break, an uncaught exception the base did
+  not raise. More elements of a rule the base already broke are reported, never blocking.
 - A state the base lacks (new screens, or no base measurement at all) fails only on horizontal
   overflow or an uncaught exception. Its axe violations are reported, never blocking.
 - A measurement that could not be made (None, or a width not measured on one side) decides nothing.
@@ -31,7 +31,7 @@ def base_dir(cwd: Path, slug: str) -> Path:
 
 
 def _nodes(axe: Any) -> dict[str, int]:
-    return {str(v.get("id")): int(v.get("nodes") or 0) for v in axe or [] if isinstance(v, dict)}
+    return {v["id"]: v["nodes"] for v in uimeasure.clean_axe(axe) or []}
 
 
 def judge(
@@ -43,6 +43,7 @@ def judge(
     reported: list[str] = []
     for name, now in sorted(candidate.items()):
         old = base.get(name)
+        now = uimeasure.sanitize(now)
         over = {w: bad for w, bad in (now.get("overflow") or {}).items() if bad}
         raised = [str(e) for e in now.get("exceptions") or []]
         axe = _nodes(now.get("axe"))
@@ -55,6 +56,7 @@ def judge(
                     f"({', '.join(sorted(axe))}); a new state, not blocking"
                 )
             continue
+        now, old = uimeasure.sanitize(now), uimeasure.sanitize(old)
         before = old.get("overflow") or {}
         failures += [
             f"UI state {name}: new horizontal overflow at {w} px"
@@ -70,9 +72,17 @@ def judge(
             was = _nodes(old["axe"])
             failures += [
                 f"UI state {name}: new accessibility violation {rule} "
-                f"({n} elements, the base had {was.get(rule, 0)})"
+                f"({n} elements, the base had 0)"
                 for rule, n in sorted(axe.items())
-                if n > was.get(rule, 0)
+                if rule not in was
+            ]
+            # more elements of a rule the base already broke: repeated rows or other fixture
+            # counts, the same nodes cannot be matched, so it is reported, never blocking
+            reported += [
+                f"UI state {name}: accessibility rule {rule} on {n} elements, the base had "
+                f"{was[rule]}; not blocking"
+                for rule, n in sorted(axe.items())
+                if rule in was and n > was[rule]
             ]
     return failures, reported
 

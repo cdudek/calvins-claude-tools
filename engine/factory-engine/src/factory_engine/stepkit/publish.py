@@ -410,10 +410,11 @@ def ui_lines(states: dict[str, dict[str, Any]]) -> list[str]:
         return []
     rows = ["| State | Axe violations | Overflow | Exceptions |", "|---|---|---|---|"]
     for name, d in sorted(states.items()):
+        d = uimeasure.sanitize(d)
         axe = d.get("axe")
         over = [f"{w} px" for w, bad in (d.get("overflow") or {}).items() if bad]
         raised = d.get("exceptions")
-        found = "?" if axe is None else f"{len(axe)} ({sum(v.get('nodes', 0) for v in axe)})"
+        found = "?" if axe is None else f"{len(axe)} ({sum(v['nodes'] for v in axe)})"
         width = ", ".join(over) or ("none" if d.get("overflow") else "?")
         rows.append(f"| {name} | {found} | {width} | {'?' if raised is None else len(raised)} |")
     return rows

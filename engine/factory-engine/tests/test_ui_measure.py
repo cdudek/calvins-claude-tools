@@ -111,3 +111,27 @@ def test_load_skips_what_it_cannot_read(tmp_path: Path) -> None:
     (tmp_path / "bad.ui.json").write_text("{")
     (tmp_path / "ok.ui.json").write_text(json.dumps({"name": "ok", "axe": []}))
     assert list(uimeasure.load(tmp_path)) == ["ok"]
+
+
+def test_a_malformed_axe_answer_is_unmeasured_and_never_raises(tmp_path: Path) -> None:
+    drv = driver(tmp_path, axe=[{"impact": "x"}, "oops", {"id": "a", "nodes": "many"}])
+    line = uimeasure.snapshot(tmp_path, "s", tmp_path, drv)
+    assert read(tmp_path, "s")["axe"] is None and line.startswith("ui: axe ?")
+
+
+def test_load_renders_a_malformed_sidecar_as_unmeasured(tmp_path: Path) -> None:
+    (tmp_path / "a.ui.json").write_text(json.dumps(
+        {"name": "a", "axe": [{"nodes": 1}, 5], "overflow": [1], "exceptions": "x"}))  # fmt: skip
+    (tmp_path / "b.ui.json").write_text(json.dumps({"name": "b", "axe": [{"id": "r", "nodes": 2}]}))
+    got = uimeasure.load(tmp_path)
+    assert got["a"]["axe"] is None and got["a"]["overflow"] == {} and got["a"]["exceptions"] is None
+    assert got["b"]["axe"] == [{"id": "r", "impact": None, "nodes": 2}]
+
+
+def test_the_apps_run_specific_origin_is_not_part_of_an_exception() -> None:
+    a = uimeasure.exceptions_of(["TypeError: failed to fetch http://127.0.0.1:41234/api/x"])
+    b = uimeasure.exceptions_of(["TypeError: failed to fetch http://127.0.0.1:50002/api/x"])
+    assert a == b == ["TypeError: failed to fetch <app>/api/x"]
+    assert uimeasure.exceptions_of(["Error at https://cdn.example.com/x"]) == [
+        "Error at https://cdn.example.com/x"
+    ]
