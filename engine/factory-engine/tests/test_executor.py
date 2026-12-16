@@ -674,6 +674,36 @@ def test_a_poll_of_a_live_job_is_marked_and_never_counts_as_a_visit(
     assert [bool(e.get("poll")) for e in suites] == [True, True, True, False]
 
 
+def test_polls_of_a_live_job_after_a_fix_are_not_stall_repeats(defs: dict[str, StepDef]) -> None:
+    # heapthat google-mcp M1: four polls of the rerun build parked the milestone as stalled
+    job = {"id": "job-1", "deadline": 5000.0}
+    red = {"outcome": "failed", "items": [{"reason": "build: red"}]}
+    script: dict[str, list[Any]] = {
+        "build": ["done"], "repair": ["done"],
+        "suites": [red, *[{"outcome": "pending", "pending": job}] * 6, "passed"],
+        "gate": ["passed"], "verify": ["passed"], "ship": ["local"],
+    }  # fmt: skip
+    flow = load_flow(M1 / "flows" / "milestone.yaml")
+    ex = Executor(flow, defs, MemoryStore(), ScriptedPorts(script).ports, clock=lambda: 1000.0)
+    ex.start(plan())
+    rec = ex.run()
+    assert rec.status == "done", rec.reason
+
+
+def test_a_stalled_park_reopens_on_resume_and_other_parks_do_not() -> None:
+    flow, defs = _ping_pong()
+    store = MemoryStore()
+    ex = Executor(flow, defs, store, ScriptedPorts({"a": _again(20, item=True),
+                                                    "b": ["go"] * 20}).ports)  # fmt: skip
+    ex.start({"stallVisits": 3})
+    assert ex.run().status == "park"
+    again = Executor(flow, defs, store, ScriptedPorts({"a": ["ok"], "b": ["go"]}).ports)
+    assert again.run().status == "park"  # no resume: still parked
+    assert again.run(resume=True).status == "done"
+    store.update(lambda r: (setattr(r, "status", "park"), setattr(r, "reason", "owner hold")))
+    assert again.run(resume=True).status == "park"
+
+
 def test_an_unavailable_agent_blocks_the_run_at_once_with_its_reason(
     defs: dict[str, StepDef],
 ) -> None:
