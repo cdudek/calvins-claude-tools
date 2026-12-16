@@ -139,3 +139,85 @@ def test_adopt_parks_at_once_when_the_detailed_milestones_are_done_and_resumes_o
     rec = GitRefStore(repo, SLUG).load()
     assert rec is not None and rec.status == "ready" and rec.plan["change"]["approved"] == sha2
     assert t.get("1").state == "ready" and len(t.children("1")) == 3
+
+
+def _blocked_at_preflight(repo: Path, defs, t: FakeTracker) -> str:  # type: ignore[no-untyped-def]
+    """Adopted onto 2.x, then `preflight` refused the approved commit: blocked, nothing built."""
+    ledger.add(repo, SLUG, {"t": "open", "id": "security-1", "kind": "security", "what": "csrf"})
+    old = git(repo, "rev-parse", "HEAD")
+    assert adopt.adopt(repo, SLUG, old, tracker=t, defs=defs, out=lambda _: None) == 0
+
+    def block(r) -> None:  # type: ignore[no-untyped-def]
+        r.status, r.current, r.reason = "blocked", "preflight", "readiness failed"
+        r.visits, r.outcomes, r.data = {"preflight": 1}, {"preflight": "failed"}, {"preflight": {}}
+
+    GitRefStore(repo, SLUG).update(block)
+    return old
+
+
+def _child_commit(repo: Path) -> str:
+    (repo / "fix.txt").write_text("the revision")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "plan revision")
+    return git(repo, "rev-parse", "HEAD")
+
+
+def test_readopt_a_run_blocked_at_preflight_on_a_descendant_reuses_the_issues(
+    repo: Path,
+    defs,
+) -> None:  # type: ignore[no-untyped-def]
+    t = FakeTracker()
+    _blocked_at_preflight(repo, defs, t)
+    new = _child_commit(repo)
+    assert adopt.adopt(repo, SLUG, new, tracker=t, defs=defs, out=lambda _: None) == 0
+    rec = GitRefStore(repo, SLUG).load()
+    assert rec is not None and rec.status == "ready" and rec.current is None
+    assert rec.plan["change"]["approved"] == new
+    assert rec.visits == {} and rec.outcomes == {} and rec.data == {} and rec.reason == ""
+    assert rec.frozen["flows"] and rec.issue == {"id": "1", "children": {"M1": "2", "M2": "3"}}
+    assert t.children("1") == ["2", "3"] and t.get("1").state == "ready"  # nothing created twice
+    assert len(rec.items) == 1  # the open item is kept, not doubled
+
+
+def test_readopt_is_refused_once_the_run_got_past_preflight(repo: Path, defs, capsys) -> None:  # type: ignore[no-untyped-def]
+    t = FakeTracker()
+    _blocked_at_preflight(repo, defs, t)
+
+    def moved_on(r) -> None:  # type: ignore[no-untyped-def]
+        r.visits, r.outcomes = {"preflight": 1, "build-tasks": 1}, {"preflight": "ok"}
+
+    GitRefStore(repo, SLUG).update(moved_on)
+    assert adopt.adopt(repo, SLUG, _child_commit(repo), tracker=t, defs=defs) == 1
+    assert "already has a run record" in capsys.readouterr().err
+
+
+def test_readopt_is_refused_for_a_sha_that_does_not_build_on_the_approval(
+    repo: Path,
+    defs,
+    capsys,
+) -> None:  # type: ignore[no-untyped-def]
+    t = FakeTracker()
+    _blocked_at_preflight(repo, defs, t)
+    git(
+        repo, "checkout", "-q", "--orphan", "unrelated"
+    )  # same plan, but not a child of the approval
+    git(repo, "commit", "-qm", "unrelated history")
+    other = git(repo, "rev-parse", "HEAD")
+    assert adopt.adopt(repo, SLUG, other, tracker=t, defs=defs) == 1
+    assert "does not build on the approved" in capsys.readouterr().err
+    assert GitRefStore(repo, SLUG).load().status == "blocked"  # type: ignore[union-attr]
+
+
+def test_readopt_dry_run_writes_nothing(repo: Path, defs) -> None:  # type: ignore[no-untyped-def]
+    t = FakeTracker()
+    _blocked_at_preflight(repo, defs, t)
+    new = _child_commit(repo)
+    before = GitRefStore(repo, SLUG).load()
+    refs = git(repo, "for-each-ref", "refs/factory")
+    lines: list[str] = []
+    assert (
+        adopt.adopt(repo, SLUG, new, tracker=None, defs=defs, dry_run=True, out=lines.append) == 0
+    )
+    assert git(repo, "for-each-ref", "refs/factory") == refs
+    assert GitRefStore(repo, SLUG).load() == before
+    assert any("would replace the run record" in ln and "reuse issue 1" in ln for ln in lines)

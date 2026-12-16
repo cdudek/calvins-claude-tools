@@ -47,7 +47,7 @@ or a scheduled GitHub Actions workflow (`on: schedule` with a cron expression) t
 
 ## Adopting a run from an earlier major
 
-`factory adopt <slug> --approved <sha> [--dry-run]` takes a run an earlier version left in flight (the approved plan and the ledger at `refs/factory/<slug>/ledger`) onto the engine: it runs the plan check at the approved commit, writes the run record and the issues, closes the issue of every milestone already merged, and records each open ledger item for `factory answer`. Unbuilt tasks get the `rules` step. `--dry-run` writes nothing.
+`factory adopt <slug> --approved <sha> [--dry-run]` takes a run an earlier version left in flight (the approved plan and the ledger at `refs/factory/<slug>/ledger`) onto the engine: it runs the plan check at the approved commit, writes the run record and the issues, closes the issue of every milestone already merged, and records each open ledger item for `factory answer`. Unbuilt tasks get the `rules` step. `--dry-run` writes nothing. A run blocked or parked at its first step (`preflight` refused the approved commit) with nothing built is adopted again with a plan revision: the new SHA must be a descendant of the old approval, the run record is replaced, and the issues and open items are kept.
 
 ## Plan keys
 
