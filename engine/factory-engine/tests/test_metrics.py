@@ -215,20 +215,26 @@ def test_miss_rate_counts_reverts_fix_forwards_and_misses_over_merged_light_prs(
         pr(5, "heavy", "no marker"),
         pr(6, "old", LIGHT, OLD),
         pr(7, 'Revert "add a"'),  # reverted
-        pr(8, "fix b", "Closes #20"),  # fix-forward: from a `factory miss` issue
+        pr(8, "fix b", "Closes #20"),  # the fix of a `factory miss` issue: the same miss, once
         pr(9, "fix c", "Fixes #21"),  # fix-forward: the issue links merged light PR #3
         pr(10, "unrelated", "Closes #22"),
+        pr(11, "fix c again", "Fixes #21", merged=False),  # not merged: not a fix-forward yet
     ]
-    issues = [{"number": 20, "title": "Add a check: x", "body": ""},
+    issues = [{"number": 20, "title": "Add a check: x", "body": "- **PR:** /pull/2"},
               {"number": 21, "title": "c is broken", "body": "after /pull/3"},
-              {"number": 22, "title": "other", "body": "nothing"}]  # fmt: skip
+              {"number": 22, "title": "other", "body": "nothing"},
+              {"number": 23, "title": "fuzz abc1234: home: x", "body": "/pull/1",
+               "createdAt": RECENT},
+              {"number": 24, "title": "fuzz 0ld0000: home: y", "body": "", "createdAt": OLD}]  # fmt: skip
     log = tmp_path / ".factory" / "sample"
     log.mkdir(parents=True)
     (log / "log.jsonl").write_text(json.dumps({"t": "miss", "at": "2027-01-16T00:00:00Z"}) + "\n")
     got = metrics.miss_rate(tmp_path, MissGh(prs, issues), NOW)  # type: ignore[arg-type]
-    assert got == {"merged": 4, "reverted": 1, "fixForward": 2, "misses": 1, "rate": 1.0,
-                   "flag": True}  # fmt: skip
-    assert "ABOVE 2%" in "\\n".join(metrics._miss_lines(got))
+    # 1 revert + 1 fix-forward (PR 9) + 1 logged miss (its issue and PR 8 are that one miss)
+    assert got == {"merged": 4, "reverted": 1, "fixForward": 1, "misses": 1, "fuzz": 1,
+                   "rate": 0.75, "flag": True}  # fmt: skip
+    lines = "\\n".join(metrics._miss_lines(got))
+    assert "ABOVE 2%" in lines and "fuzz findings filed (30 days, not in the rate): 1" in lines
 
 
 def test_miss_rate_is_under_the_line_when_nothing_missed_and_unknown_without_gh(

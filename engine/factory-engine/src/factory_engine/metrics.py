@@ -492,7 +492,8 @@ def _miss_lines(m: dict[str, Any] | None) -> list[str]:
     flag = f", ABOVE {MISS_LIMIT:.0%}" if m["flag"] else ""
     return [
         f"miss rate (30 days): {m['rate']:.1%} = ({m['reverted']} reverted + {m['fixForward']} "
-        f"fix-forward + {m['misses']} misses) / {m['merged']} merged light PRs{flag}"
+        f"fix-forward + {m['misses']} misses) / {m['merged']} merged light PRs{flag}",
+        f"fuzz findings filed (30 days, not in the rate): {m['fuzz']}",
     ]
 
 
@@ -552,31 +553,36 @@ LIGHT_MARK = "**Final check:** code-run"  # the release PR body of a light run s
 
 def miss_rate(repo: Path, shell: Shell, now: float | None = None) -> dict[str, Any]:
     """Of the light PRs merged in the last 30 days: (reverted + fix-forward PRs + `factory miss`
-    findings) / merged. A fix-forward PR names (`#N`, `/issues/N`) a `factory miss` or `factory
-    fuzz` issue, or an issue that links a merged light PR. `rate` is None without `gh` or without
-    a merged light PR: unknown, never 0."""
+    findings) / merged, each miss counted once. A `factory miss` is counted from the sample log; the
+    "Add a check:" issue it files and the PR that fixes it are the same miss, so that issue never
+    makes a PR count again. A fix-forward is a MERGED PR naming (`#N`, `/issues/N`) an issue that
+    links a merged light PR. `fuzz` issues (weekly `factory fuzz`) are not light-PR misses: they are
+    counted on their own (`fuzz`). `rate` is None without `gh` or without a merged light PR:
+    unknown, never 0."""
     cutoff = datetime.fromtimestamp((now or time.time()) - MISS_DAYS * 86400, UTC)
     day = cutoff.strftime("%Y-%m-%dT%H:%M:%SZ")
     prs = _json(shell, ["gh", "pr", "list", "--state", "all", "--limit", "200", "--json",
                         "number,title,body,createdAt,mergedAt"])  # fmt: skip
     issues = _json(shell, ["gh", "issue", "list", "--state", "all", "--limit", "200", "--json",
-                           "number,title,body"])  # fmt: skip
+                           "number,title,body,createdAt"])  # fmt: skip
     if prs is None or issues is None:
         return {"merged": None, "reverted": None, "fixForward": None, "misses": None,
-                "rate": None, "flag": None}  # fmt: skip
+                "fuzz": None, "rate": None, "flag": None}  # fmt: skip
     light = [p for p in prs if (p.get("mergedAt") or "") >= day and LIGHT_MARK in (p["body"] or "")]
     titles = {f'Revert "{p["title"]}"' for p in light}
     reverted = sum(1 for p in prs if p.get("mergedAt") and p["title"] in titles)
     refs = [f"#{p['number']}" for p in light] + [f"/pull/{p['number']}" for p in light]
+    plain = [i for i in issues if not i["title"].startswith(("Add a check:", "fuzz "))]
     source = {
-        i["number"] for i in issues
-        if i["title"].startswith(("Add a check:", "fuzz ")) or any(
-            re.search(rf"{re.escape(r)}\b", i["body"] or "") for r in refs)
+        i["number"] for i in plain
+        if any(re.search(rf"{re.escape(r)}\b", i["body"] or "") for r in refs)
     }  # fmt: skip
+    fuzz = sum(1 for i in issues if i["title"].startswith("fuzz ")
+               and (i.get("createdAt") or day) >= day)  # fmt: skip
     mentions = [re.compile(rf"(?:#|/issues/){n}\b") for n in source]
     forward = sum(
         1 for p in prs
-        if p["createdAt"] >= day and p["title"] not in titles
+        if p["createdAt"] >= day and p.get("mergedAt") and p["title"] not in titles
         and any(m.search(p["body"] or "") for m in mentions)
     )  # fmt: skip
     log = repo / ".factory" / "sample" / "log.jsonl"
@@ -584,7 +590,8 @@ def miss_rate(repo: Path, shell: Shell, now: float | None = None) -> dict[str, A
     found = sum(1 for r in recs if r.get("t") == "miss" and r.get("at", "") >= day)
     rate = round((reverted + forward + found) / len(light), 3) if light else None
     return {"merged": len(light), "reverted": reverted, "fixForward": forward, "misses": found,
-            "rate": rate, "flag": None if rate is None else rate > MISS_LIMIT}  # fmt: skip
+            "fuzz": fuzz, "rate": rate,
+            "flag": None if rate is None else rate > MISS_LIMIT}  # fmt: skip
 
 
 def since_epoch(text: str) -> float:
