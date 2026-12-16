@@ -3,15 +3,17 @@
 # requires-python = ">=3.10"
 # dependencies = ["numpy>=1.26", "pillow>=10"]
 # ///
-# Usage: uv run extract_slides.py <youtube-url | video file> [--out DIR] [--lang eng]
+# Usage: uv run extract_slides.py <youtube-url | video file> [--out DIR] [--lang eng] [--pdf-only]
 # Pulls every distinct visual state of a talk video (slides, each build step, each new
 # overlay line, chapter cards) into a searchable PDF. No LLM: frame differencing on a
 # block grid, with the always-moving regions (a speaker cam) masked out, then tesseract.
-# Writes into DIR:
-#   slides.pdf      one page per state, OCR text layer
+# Writes the folder DIR/<yyyy-mm-dd>-youtube-<title>/ (DIR defaults to ~/Downloads), holding:
+#   <same name>.pdf one page per state, OCR text layer
 #   slides.md       per page: timestamp link, image, OCR text
-#   manifest.json   the timestamps, read by evals/run_eval.py
+#   manifest.json   the timestamps, read by evals/run_eval.py --manifest
 #   slides/         the page images at source resolution
+# With --pdf-only just DIR/<name>.pdf; the images then stay in a temp folder and are deleted.
+# The downloaded video is always temporary unless --keep-video.
 # Needs ffmpeg, tesseract and uv. yt-dlp runs through uvx so it is always current
 # (an old yt-dlp gets HTTP 403 from YouTube).
 import argparse
@@ -20,6 +22,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -221,12 +225,25 @@ def stamp(seconds: float) -> str:
     return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
 
 
+def slug(text: str) -> str:
+    """'Building AI Agents: Lauren Tan!' -> 'building-ai-agents-lauren-tan'; whole words, <= 80 chars."""
+    ascii_ = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    kept = ""
+    for word in "".join(c if c.isalnum() else " " for c in ascii_.lower()).split():
+        if len(kept) + len(word) + 1 > 80:
+            break
+        kept = f"{kept}-{word}" if kept else word
+    return kept or ascii_.lower()[:80].strip() or "video"
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Extract every visual state of a talk into a PDF.")
     ap.add_argument("source", help="YouTube URL or a local video file")
-    ap.add_argument("--out", default="slides-out")
+    ap.add_argument("--out", default="~/Downloads", help="where the output folder goes")
     ap.add_argument("--lang", default="eng", help="tesseract language(s), e.g. eng+deu")
-    ap.add_argument("--keep-video", action="store_true", help="copy the downloaded video into --out")
+    ap.add_argument("--pdf-only", action="store_true",
+                    help="write just the PDF; images, slides.md and manifest.json are discarded")
+    ap.add_argument("--keep-video", action="store_true", help="copy the downloaded video next to the PDF")
     a = ap.parse_args()
 
     for tool in ("ffmpeg", "tesseract", "uvx"):
@@ -234,15 +251,19 @@ def main() -> None:
             sys.exit(f"missing {tool}: brew install {'uv' if tool == 'uvx' else tool}")
 
     out = Path(a.out).expanduser()
-    (out / "slides").mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(a.source).expanduser()
         if src.is_file():
             video, title, link = src, src.stem, ""
         else:
             video, title, link = download(a.source, Path(tmp))
-            if a.keep_video:
-                shutil.copy(video, out / video.name)
+        name = f"{date.today():%Y-%m-%d}-{'youtube' if link else 'video'}-{slug(title)}"
+        full = not a.pdf_only
+        work = out / name if full else Path(tmp) / "work"
+        pdf = work / f"{name}.pdf" if full else out / f"{name}.pdf"
+        (work / "slides").mkdir(parents=True, exist_ok=True)
+        if a.keep_video and link:
+            shutil.copy(video, pdf.with_suffix(video.suffix))
         mask = volatile_mask(video)
         region = slide_region(video, mask)
         times = states(video, mask, region)
@@ -250,29 +271,31 @@ def main() -> None:
             sys.exit("no stable frames found")
         images = []
         for n, t in enumerate(times, 1):
-            dest = out / "slides" / f"{n:03d}-{stamp(t).replace(':', '-')}.jpg"
+            dest = work / "slides" / f"{n:03d}-{stamp(t).replace(':', '-')}.jpg"
             run(["ffmpeg", "-loglevel", "error", "-y", "-ss", f"{t:.3f}", "-i", str(video),
                  "-frames:v", "1", "-q:v", "2", str(dest)])
             images.append(dest)
 
-    listing = out / "slides" / "list.txt"
-    listing.write_text("\n".join(str(p.resolve()) for p in images) + "\n")
-    run(["tesseract", str(listing), str(out / "slides"), "-l", a.lang, "txt", "pdf"])
-    listing.unlink()
-    texts = (out / "slides.txt").read_text().split("\f")
-    (out / "slides.txt").unlink()
-
-    md = [f"# {title}", ""] + ([f"**Source:** {link}", ""] if link else [])
-    sep = "&" if "?" in link else "?"
-    for n, (t, img) in enumerate(zip(times, images, strict=True), 1):
-        at = f"[{stamp(t)}]({link}{sep}t={int(t)}s)" if link else stamp(t)
-        text = texts[n - 1].strip() if n <= len(texts) else ""
-        md += [f"## {n} · {at}", "", f"![]({img.relative_to(out)})", "", text, ""]
-    (out / "slides.md").write_text("\n".join(md))
-    (out / "manifest.json").write_text(json.dumps(
-        {"title": title, "source": link or str(a.source), "masked_cells": int(mask.sum()),
-         "slide_cells": int(region.sum()), "times": [round(t, 2) for t in times]}, indent=1))
-    print(f"{len(times)} pages -> {out / 'slides.pdf'}")
+        listing = work / "list.txt"
+        listing.write_text("\n".join(str(p.resolve()) for p in images) + "\n")
+        run(["tesseract", str(listing), str(work / "ocr"), "-l", a.lang, "txt", "pdf"])
+        out.mkdir(parents=True, exist_ok=True)
+        shutil.move(work / "ocr.pdf", pdf)
+        if full:
+            texts = (work / "ocr.txt").read_text().split("\f")
+            md = [f"# {title}", ""] + ([f"**Source:** {link}", ""] if link else [])
+            sep = "&" if "?" in link else "?"
+            for n, (t, img) in enumerate(zip(times, images, strict=True), 1):
+                at = f"[{stamp(t)}]({link}{sep}t={int(t)}s)" if link else stamp(t)
+                text = texts[n - 1].strip() if n <= len(texts) else ""
+                md += [f"## {n} · {at}", "", f"![]({img.relative_to(work)})", "", text, ""]
+            (work / "slides.md").write_text("\n".join(md))
+            (work / "manifest.json").write_text(json.dumps(
+                {"title": title, "source": link or str(a.source), "masked_cells": int(mask.sum()),
+                 "slide_cells": int(region.sum()), "times": [round(t, 2) for t in times]}, indent=1))
+            listing.unlink()
+            (work / "ocr.txt").unlink()
+    print(f"{len(times)} pages -> {pdf}")
 
 
 if __name__ == "__main__":
