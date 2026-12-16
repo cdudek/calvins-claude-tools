@@ -38,7 +38,9 @@ def run_write(
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     runs = iter(base_runs)
 
-    def fake(files: Any, ins: Any, cwd: Any, same: Any, past: Any, shot: Any, failed: Any) -> dict:  # type: ignore[type-arg]
+    def fake(
+        files: Any, ins: Any, cwd: Any, same: Any, past: Any, shot: Any, failed: Any, **kw: Any
+    ) -> dict:  # type: ignore[type-arg]
         failed.update(next(runs))
         past.update({"test-1"})
         return {}

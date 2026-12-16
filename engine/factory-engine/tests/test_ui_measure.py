@@ -8,6 +8,8 @@ import stat
 import sys
 from pathlib import Path
 
+import pytest
+
 from factory_engine.stepkit import shots, uimeasure
 
 # a driver that answers like agent-browser: `eval --stdin` by what the script asks for, `errors`,
@@ -135,3 +137,56 @@ def test_the_apps_run_specific_origin_is_not_part_of_an_exception() -> None:
     assert uimeasure.exceptions_of(["Error at https://cdn.example.com/x"]) == [
         "Error at https://cdn.example.com/x"
     ]
+
+
+def test_every_sidecar_names_the_commit_that_produced_it(tmp_path: Path) -> None:
+    shots.capture("s", tmp_path, tmp_path, driver(tmp_path), sha="abc123")
+    assert read(tmp_path, "s")["sha"] == "abc123"
+    assert "--sha abc123" in shots.command(tmp_path, tmp_path, "d", sha="abc123")
+
+
+def test_a_second_visit_of_one_name_in_a_test_keeps_the_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setenv("FACTORY_SCRATCH", str(scratch))
+    drv = driver(tmp_path, axe=[{"id": "label", "impact": "x", "nodes": 1}])
+    uimeasure.snapshot(tmp_path, "test-1", tmp_path, drv)
+    (tmp_path / "state.json").write_text(json.dumps({"width": 1280, "min": 1000, "axe": [],
+                                                      "errors": []}))  # fmt: skip
+    uimeasure.snapshot(tmp_path, "test-1", tmp_path, drv)
+    assert read(tmp_path, "test-1")["axe"][0]["id"] == "label"  # the first state is kept
+    assert read(tmp_path, "test-1~2")["axe"] == []
+    monkeypatch.setenv("FACTORY_SCRATCH", str(tmp_path / "other"))  # the next test starts at 1
+    (tmp_path / "other").mkdir()
+    uimeasure.snapshot(tmp_path, "test-1", tmp_path, drv)
+    assert not (tmp_path / "test-1~3.ui.json").exists()
+
+
+def test_one_budget_covers_every_capture_of_a_run_and_the_rest_are_unmeasured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(uimeasure, "TOTAL", 0.5)
+    (tmp_path / ".ui-budget").write_text("0.6")
+    line = uimeasure.snapshot(tmp_path, "s", tmp_path, driver(tmp_path))
+    doc = read(tmp_path, "s")
+    assert doc["axe"] is None and doc["exceptions"] is None and doc["overflow"] == {}
+    assert "budget" in doc["skipped"] and "skipped" in line
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    uimeasure.snapshot(tmp_path, "t", fresh, driver(tmp_path))
+    assert float((fresh / ".ui-budget").read_text()) > 0  # what a measurement took is booked
+
+
+def test_capture_time_is_booked_for_the_test_that_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setenv("FACTORY_SCRATCH", str(scratch))
+    assert shots.main(["--cwd", str(tmp_path), "--dir", str(tmp_path), "--driver",
+                       driver(tmp_path), "x"]) == 0  # fmt: skip
+    assert (
+        uimeasure.captured_seconds(scratch) > 0 and uimeasure.captured_seconds(tmp_path / "no") == 0
+    )

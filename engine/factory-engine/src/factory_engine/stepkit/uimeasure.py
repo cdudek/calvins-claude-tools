@@ -15,6 +15,7 @@ made is None / absent, never a failure. Nothing here decides; `uicheck.py` does,
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import time
@@ -26,6 +27,9 @@ from factory_engine.stepkit import style
 AXE = Path(__file__).parent / "vendor" / "axe-core" / "axe.min.js"
 BUDGET = 12  # seconds for all of one state's measurements; a call gets what is left (max 15)
 CALL = 15
+TOTAL = 60  # seconds of measurement for all captures of one run (a candidate's folder, the base's)
+LEDGER = ".ui-budget"  # in the run's folder: seconds spent so far, shared by every capture process
+CLOCK = ".shot-state.json"  # in a test's scratch folder: its captures' visits and seconds
 
 _RUN = (
     "(async () => { const r = await axe.run({runOnly: {type: 'tag', values: "
@@ -144,11 +148,85 @@ def write(folder: Path, name: str, data: dict[str, Any]) -> None:
     (folder / f"{name}.ui.json").write_text(json.dumps({"name": name, **data}, indent=1))
 
 
-def snapshot(cwd: Path, name: str, folder: Path, driver: str) -> str:
-    """Write `<folder>/<name>.ui.json`; returns the one summary line. Never raises."""
+def _spent(ledger: Path) -> float:
     try:
-        data = measure(Driver(driver.split(), cwd))
-        write(folder, name, data)
+        return float(ledger.read_text())
+    except (OSError, ValueError):
+        return 0.0
+
+
+def _book(ledger: Path, seconds: float) -> None:
+    try:
+        ledger.write_text(str(round(_spent(ledger) + seconds, 2)))
+    except OSError:
+        pass
+
+
+def _clock() -> Path | None:
+    scratch = os.environ.get("FACTORY_SCRATCH")
+    return Path(scratch) / CLOCK if scratch else None
+
+
+def _doc(path: Path) -> dict[str, Any]:
+    try:
+        doc = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def _save(path: Path, doc: dict[str, Any]) -> None:
+    try:
+        path.write_text(json.dumps(doc))
+    except OSError:
+        pass
+
+
+def captured_seconds(scratch: Path) -> float:
+    """The seconds a test's captures took (its scratch folder's clock); 0 when there is none."""
+    try:
+        return float(_doc(scratch / CLOCK).get("seconds") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def visit(name: str) -> str:
+    """The key of this capture: `name` for the first one of a test, `name~2` for the next (a state
+    seen twice in one test keeps both); counted in the test's scratch folder."""
+    if (path := _clock()) is None:
+        return name
+    doc = _doc(path)
+    n = int(doc.setdefault("visits", {}).get(name, 0)) + 1
+    doc["visits"][name] = n
+    _save(path, doc)
+    return name if n == 1 else f"{name}~{n}"
+
+
+def book_time(seconds: float) -> None:
+    """Add a capture's seconds to the clock of the test that asked for it (see `hidden.run_one`)."""
+    if (path := _clock()) is not None:
+        doc = _doc(path)
+        doc["seconds"] = round(float(doc.get("seconds") or 0) + seconds, 2)
+        _save(path, doc)
+
+
+def snapshot(cwd: Path, name: str, folder: Path, driver: str, sha: str = "") -> str:
+    """Write `<folder>/<name>.ui.json` (stamped with the commit `sha`); returns the one summary
+    line. The folder's ledger holds the seconds this run has spent measuring: once `TOTAL` is
+    used the state is written as not measured. Never raises."""
+    try:
+        start = time.monotonic()
+        ledger = folder / LEDGER
+        left = TOTAL - _spent(ledger)
+        if left > 0:
+            data = measure(Driver(driver.split(), cwd, min(BUDGET, left)))
+        else:
+            data = {"width": None, "height": None, "axe": None, "overflow": {},
+                    "exceptions": None, "skipped": "measurement budget spent"}  # fmt: skip
+        write(folder, visit(name), {**data, "sha": sha})
+        _book(ledger, time.monotonic() - start)
+        if left <= 0:
+            return "ui: skipped, measurement budget spent"
         axe = "?" if data["axe"] is None else sum(v["nodes"] for v in data["axe"])
         over = [w for w, bad in data["overflow"].items() if bad]
         raised = "?" if data["exceptions"] is None else len(data["exceptions"])

@@ -1682,9 +1682,9 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
                     out, tests = _write_store(
                         env, slug, str(inputs["issue"] or ""), {**out, "tests": keep}
                     )
-                    renumbered = {f"test-{n}": f"test-{k}" for k, n in enumerate(left, 1)}
-                    past = {renumbered[i] for i in past if i in renumbered}
-                    failed = {renumbered[i] for i in failed if i in renumbered}
+                    # the tests are numbered again: measure the base again under the new ids, so
+                    # its states are named as the candidate's will be
+                    _, _, past, failed = _base_crashes(env, slug, start, health)
             # a requirement for new behaviour that no test fails on for the base proves nothing:
             # the writer rewrites once, then what is left is flagged for sampling (never a block).
             # An app that did not start on the base shows no failing and no passing test: skip.

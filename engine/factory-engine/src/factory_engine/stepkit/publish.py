@@ -533,9 +533,14 @@ def release_body(
     what, why = what_why(kit.cwd, slug)
     videos: list[str] = []
     gallery = publish_gallery(kit, slug, kit.change.records(), code, videos)
-    ui = ui_lines(uimeasure.load(proof.evidence_dir(kit.cwd, slug) / "shots" / shots.key(code)))
+    stamped = str(code or "")  # only what was measured or judged on this very commit is shown
+    seen = uimeasure.load(proof.evidence_dir(kit.cwd, slug) / "shots" / shots.key(code))
+    ui = ui_lines({n: d for n, d in seen.items() if str(d.get("sha") or "") == stamped})
     chart, chart_flags = statechart.section(kit.change.hidden_tests())
-    check: dict[str, Any] = ins["uiCheck"] if isinstance(ins.get("uiCheck"), dict) else {}
+    given: dict[str, Any] = ins["uiCheck"] if isinstance(ins.get("uiCheck"), dict) else {}
+    check = given if str(given.get("sha") or "") == stamped else {}
+    stale = ["UI check: its last verdict is for another commit, so none holds for this one"
+             ] * bool(given and not check)  # fmt: skip
     ms = list(ins.get("milestones") or [])
     undo, chosen = undo_lines(ms)
     base = pr_base(kit, ins)
@@ -575,6 +580,7 @@ def release_body(
         flagged=[
             *flagged_lines(kit.change.records()),
             *(check.get("flagged") or []),
+            *stale,
             *chart_flags,
             *(ins.get("hiddenFlagged") or []),
             *(ins.get("holdoutFlagged") or []),

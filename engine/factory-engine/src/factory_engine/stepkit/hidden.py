@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from factory_engine.stepkit import app, proof, shots, verify
+from factory_engine.stepkit import app, proof, shots, uicheck, uimeasure, verify
 from factory_engine.stepkit.app import repo_config
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
 from factory_engine.stepkit.simple import status_eval
@@ -119,17 +119,33 @@ def run_one(file: Path, env: dict[str, str], candidate: Path | None = None) -> d
         return {**row, "result": "ERROR", "why": NO_CHECKOUT}
     start = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="factory-hidden-") as scratch:
-        try:
-            p = subprocess.run(
-                [sys.executable, str(file)], cwd=candidate if cli else scratch,
-                env={**os.environ, **env, "FACTORY_SCRATCH": scratch, "TMPDIR": scratch},
-                capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                timeout=TIMEOUT + (shots.ALLOWANCE if "FACTORY_SHOT" in env else 0),
-            )  # fmt: skip
-        except subprocess.TimeoutExpired as e:
-            tail = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else ""
-            return {**row, "result": "FAIL", "observed": TIMED_OUT,
-                    "output": tail[-OUTPUT_KEPT:], "seconds": TIMEOUT}  # fmt: skip
+        proc = subprocess.Popen(
+            [sys.executable, str(file)], cwd=candidate if cli else scratch,
+            env={**os.environ, **env, "FACTORY_SCRATCH": scratch, "TMPDIR": scratch},
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL,
+        )  # fmt: skip
+        killed = ""
+        while True:
+            try:
+                out, err = proc.communicate(timeout=0.5)
+                break
+            except subprocess.TimeoutExpired:
+                used = time.monotonic() - start
+                # the test's own time: what its captures took is not the product's
+                if used - uimeasure.captured_seconds(Path(scratch)) > TIMEOUT:
+                    killed = "timeout"
+                elif "FACTORY_SHOT" in env and used > TIMEOUT + shots.ALLOWANCE:
+                    killed = "held"
+                if killed:
+                    proc.kill()
+                    out, err = proc.communicate()
+                    break
+    if killed == "held":
+        return {**row, "result": "ERROR", "why": "its captures held the test past their allowance"}
+    if killed:
+        return {**row, "result": "FAIL", "observed": TIMED_OUT,
+                "output": (out or "")[-OUTPUT_KEPT:], "seconds": TIMEOUT}  # fmt: skip
+    p = subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
     out = p.stdout + p.stderr
     row["seconds"] = round(time.monotonic() - start, 1)
     if p.returncode == 0:
@@ -158,6 +174,7 @@ def broken_at_base(
     past: set[str] | None = None,
     shot_dir: Path | None = None,
     failed: set[str] | None = None,
+    fresh: bool = True,
 ) -> dict[str, str]:
     """Tests that crash against the base commit's app (the feature is absent: a correct test exits
     1 with a `FACTORY-OBSERVED:` line, or 0 for behaviour that exists). A crash, no observation or
@@ -170,17 +187,27 @@ def broken_at_base(
     `shot_dir`, when given, is where the tests' `FACTORY_SHOT` calls write their `.ui.json`
     measurement of the base app (the ratchet `uicheck` reads); `failed`, when given, is filled
     with the ids that FAIL on the base with an observation (the feature is absent: the test can
-    fail)."""
-    if shot_dir is not None:
-        for old in shot_dir.glob("*.ui.json"):
-            old.unlink()  # a measurement of an earlier base run is never this run's
+    fail). The folder also gets `base.json` (`uicheck.write_manifest`): the commit measured and
+    whether every test got a verdict. A `fresh` run starts the folder over; a partial one (the
+    tests a rewrite changed) keeps the other tests' measurements and merges its verdicts."""
+    if shot_dir is not None and fresh:
+        for old in [*shot_dir.glob("*.ui.json"), shot_dir / uicheck.MANIFEST,
+                    shot_dir / uimeasure.LEDGER]:  # fmt: skip
+            old.unlink(missing_ok=True)  # a measurement of an earlier base run is never this run's
     running = app.begin(ins, cwd)
+    verdicts: dict[str, str] = {}
     try:
         if "appError" in running:
+            _book_base(shot_dir, cwd, False, {}, fresh)
             return {}
         if not running:  # a repo with no app: only a CLI test has anything to run against
             files = [f for f in files if "# surface: cli" in f.read_text()]
-        rows = _drive(files, environment(running, ins, cwd, shot_dir, ui_only=True), cwd)
+        sha = _head(cwd)
+        rows = _drive(files, environment(running, ins, cwd, shot_dir, ui_only=True, sha=sha), cwd)
+        verdicts = {r["id"]: "ok" if r["result"] in ("PASS", "FAIL")
+                    and r.get("observed") != TIMED_OUT else "unavailable"
+                    for r in rows}  # fmt: skip
+        _book_base(shot_dir, cwd, bool(running), verdicts, fresh)
     finally:
         app.end(ins, cwd)
     if failed is not None:
@@ -197,6 +224,25 @@ def broken_at_base(
             for r in rows if r.get("observed") == TIMED_OUT
             or (r["result"] == "ERROR" and r["why"] != NO_CHECKOUT
                 and (not r.get("setup") or data_setup(r["why"])))}  # fmt: skip
+
+
+def _head(cwd: Path) -> str:
+    done = subprocess.run(
+        ["git", "-C", str(cwd), "rev-parse", "HEAD"], capture_output=True, text=True
+    )
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def _book_base(
+    shot_dir: Path | None, cwd: Path, started: bool, verdicts: dict[str, str], fresh: bool
+) -> None:
+    if shot_dir is None:
+        return
+    old = {} if fresh else uicheck.base_manifest(shot_dir).get("tests") or {}
+    try:
+        uicheck.write_manifest(shot_dir, _head(cwd), started, {**old, **verdicts})
+    except OSError:
+        pass
 
 
 KEEPS = re.compile(
@@ -241,14 +287,14 @@ def _drive(todo: list[Path], env: dict[str, str], cwd: Path) -> list[dict[str, A
 
 def environment(
     running: dict[str, Any], ins: dict[str, Any], cwd: Path, shot_dir: Path | None = None,
-    ui_only: bool = False,
+    ui_only: bool = False, sha: str = "",
 ) -> dict[str, str]:  # fmt: skip
     """What a test is told: the app's base URL and port, the browser driver of the repo and (at
     release) the command that photographs the state it observes; on the base (`ui_only`) the
     command only measures it."""
     env = {"FACTORY_DRIVER": proof.drivers(cwd)[0]}
     if shot_dir is not None:
-        env["FACTORY_SHOT"] = shots.command(cwd, shot_dir, env["FACTORY_DRIVER"], ui_only)
+        env["FACTORY_SHOT"] = shots.command(cwd, shot_dir, env["FACTORY_DRIVER"], ui_only, sha)
     if "app" in running:
         got = running["app"]
         parts = urlsplit(got["url"])
@@ -358,7 +404,9 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         else:
             slug = str((ins.get("change") or {}).get("slug") or "")
             shot_dir = _shot_dir(kit, slug, code, prev, todo, files) if "app" in running else None
-            rows = _drive(todo, environment(running, ins, kit.cwd, shot_dir), kit.cwd)
+            rows = _drive(
+                todo, environment(running, ins, kit.cwd, shot_dir, sha=code or ""), kit.cwd
+            )
             past = kit.change.setup_passed() | {
                 str(t["id"]) for t in prev.get("tests") or [] if t.get("result") in ("PASS", "FAIL")
             }
@@ -469,7 +517,8 @@ def _shot_dir(
 ) -> Path | None:
     """This candidate's screenshot folder; None when it cannot be made (the tests still run, the
     PR flags the missing captures). A partial re-run carries the earlier candidate's pictures of
-    the tests it does not run again, as it carries their results."""
+    the tests it does not run again, as it carries their results; their UI measurements stay with
+    the commit that made them (`ui-check` flags the states the new commit did not measure)."""
     try:
         folder = shots.folder(kit.cwd, slug, code) if slug else None
         old = (
@@ -478,8 +527,8 @@ def _shot_dir(
             else None
         )
         if folder and old and old != folder and len(todo) < len(files):
-            for f in old.glob("*"):
-                if not (folder / f.name).exists():
+            for f in old.glob("*"):  # pictures only: a measurement is never carried across commits
+                if not f.name.endswith(".ui.json") and not (folder / f.name).exists():
                     shutil.copy(f, folder / f.name)
     except OSError:
         return None

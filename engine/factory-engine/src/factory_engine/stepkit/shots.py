@@ -19,6 +19,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from factory_engine.stepkit import design, proof, style, uimeasure
@@ -93,22 +94,26 @@ TIMEOUT = 15  # seconds per driver call; the test cuts a whole capture off at 45
 ALLOWANCE = 60  # seconds a test may spend on captures beyond its own deadline
 
 
-def command(cwd: Path, folder: Path, driver: str, ui_only: bool = False) -> str:
+def command(cwd: Path, folder: Path, driver: str, ui_only: bool = False, sha: str = "") -> str:
     """The `FACTORY_SHOT` a test runs, with its name as the last word. `ui_only` (the run on the
-    base) takes the robustness measurement alone: no screenshot, no style snapshot."""
+    base) takes the robustness measurement alone: no screenshot, no style snapshot. `sha` is the
+    commit the app runs, stamped into every measurement."""
     argv = [sys.executable, "-m", "factory_engine.stepkit.shots", "--cwd", str(cwd),
-            "--dir", str(folder), "--driver", driver, *(["--ui-only"] * ui_only)]  # fmt: skip
+            "--dir", str(folder), "--driver", driver, *(["--ui-only"] * ui_only),
+            *(["--sha", sha] * bool(sha))]  # fmt: skip
     return shlex.join(argv)
 
 
-def capture(name: str, cwd: Path, folder: Path, driver: str, ui_only: bool = False) -> str:
+def capture(
+    name: str, cwd: Path, folder: Path, driver: str, ui_only: bool = False, sha: str = ""
+) -> str:
     """Screenshot, style snapshot and `<name>.ui.json` (axe, overflow, uncaught exceptions) of the
     page the driver has open, as `<name>`. Never raises: a missing driver, a hang or a bad page
-    leaves no file, and the PR flags the gap. The measurement is the last step and gets its own
-    12 s (`uimeasure.BUDGET`) inside the test's ALLOWANCE."""
+    leaves no file, and the PR flags the gap. The measurement is the last step: at most 12 s
+    (`uimeasure.BUDGET`) a state and 60 s (`uimeasure.TOTAL`) a run."""
     done = []
     if ui_only:
-        return f"{name}: " + uimeasure.snapshot(cwd, name, folder, driver)
+        return f"{name}: " + uimeasure.snapshot(cwd, name, folder, driver, sha)
     try:
         shot = subprocess.run([*driver.split(), "screenshot", str(folder / f"{name}.png")],
                               capture_output=True, text=True, timeout=TIMEOUT, cwd=cwd)  # fmt: skip
@@ -121,7 +126,7 @@ def capture(name: str, cwd: Path, folder: Path, driver: str, ui_only: bool = Fal
         done.append(style.snapshot(cwd, 0, name, folder, drivers=(driver,)))
     except Exception as e:  # noqa: BLE001 - a capture never fails the test that asked for it
         done.append(f"style failed: {e}")
-    done.append(uimeasure.snapshot(cwd, name, folder, driver))
+    done.append(uimeasure.snapshot(cwd, name, folder, driver, sha))
     return f"{name}: " + "; ".join(done)
 
 
@@ -132,8 +137,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dir", required=True)
     ap.add_argument("--driver", required=True)
     ap.add_argument("--ui-only", action="store_true")
+    ap.add_argument("--sha", default="")
     a = ap.parse_args(argv)
-    print(capture(a.name, Path(a.cwd), Path(a.dir), a.driver, a.ui_only))
+    start = time.monotonic()
+    print(capture(a.name, Path(a.cwd), Path(a.dir), a.driver, a.ui_only, a.sha))
+    uimeasure.book_time(time.monotonic() - start)  # the test's own clock does not run for this
     return 0  # always: the screenshot is for review, never a verdict
 
 

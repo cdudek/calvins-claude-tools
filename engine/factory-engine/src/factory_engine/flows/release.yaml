@@ -94,9 +94,7 @@ steps:
     next: { done: suites, exhausted: park }
   - id: ui-check
     uses: ui-check             # code, no agent (2.4.0): the states the tests photographed, measured (axe, overflow, uncaught exceptions), ratcheted against the base's own measurements
-    maxVisits: 2               # the first check and the one after the builder's fix turn
-    onExhausted: reviews       # what is still wrong goes to the PR, never a park
-    with: { change: plan.change, milestone: plan.milestone }
+    with: { change: plan.change, milestone: plan.milestone }   # every distinct candidate is judged (a review fix or a base merge makes a new one); only the builder's fix turn below is capped
     next: { clean: reviews, failed: fix-ui, invalid: reviews }
   - id: fix-ui
     uses: builder-fix          # one fix turn: the lines name the state and what got worse, never a test

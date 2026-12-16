@@ -64,6 +64,16 @@ def test_what_could_not_be_measured_decides_nothing() -> None:
     assert uicheck.judge({"s": {"axe": None, "overflow": {}, "exceptions": None}}, {}) == ([], [])
 
 
+def test_a_base_that_cannot_be_compared_flags_instead_of_failing() -> None:
+    now = {"n": ui(overflow={"360": True}, exceptions=["TypeError: x"], axe=[rule("label", 1)])}
+    failures, flagged = uicheck.judge(now, {}, base_complete=False)
+    assert failures == []
+    assert flagged == ["UI state n: the base was not measured, so it is not known whether this "
+                       "state is new; flagged for sampling (overflow at 360 px, 1 uncaught "
+                       "exception, 1 accessibility violations)"]  # fmt: skip
+    assert uicheck.judge(now, {}, base_complete=True)[0] != []  # a base that ran: the state is new
+
+
 def kit_at(tmp_path: Path) -> Kit:
     return Kit(cwd=tmp_path, shell=None, change=FakeChange(code="c0de"))  # type: ignore[arg-type]
 
@@ -79,8 +89,13 @@ def test_the_step_reads_the_candidate_and_the_base_folders(
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     ev = proof.evidence_dir(tmp_path, "x")
     put(uicheck.base_dir(tmp_path, "x"), "s", ui())
-    put(ev / "shots" / shots.key("c0de"), "s", ui(overflow={"360": True, "1280": False}))
-    put(ev / "shots" / shots.key("c0de"), "n", ui(axe=[rule("label", 1)]))
+    uicheck.write_manifest(uicheck.base_dir(tmp_path, "x"), "b4se", True, {"test-1": "ok"})
+    put(
+        ev / "shots" / shots.key("c0de"),
+        "s",
+        {**ui(overflow={"360": True, "1280": False}), "sha": "c0de"},
+    )
+    put(ev / "shots" / shots.key("c0de"), "n", {**ui(axe=[rule("label", 1)]), "sha": "c0de"})
     doc = {"inputs": {"change": {"slug": "x"}}}
     out = uicheck.run_check(doc, kit_at(tmp_path))["output"]
     assert out["status"] == "failed" and out["states"] == 2 and out["baseStates"] == 1
@@ -156,4 +171,90 @@ def test_a_malformed_measurement_is_unusable_not_an_error() -> None:
     rows = publish.ui_lines({"a": {"axe": [{"nodes": 1}, "x"], "overflow": {"1": 1},
                                    "exceptions": "boom"}})  # fmt: skip
     assert rows[2] == "| a | ? | ? | ? |"
-    assert uicheck.judge({"a": {"axe": [{"nodes": 1}, "x"], "overflow": [], "exceptions": 3}}, {}) == ([], [])
+    assert uicheck.judge(
+        {"a": {"axe": [{"nodes": 1}, "x"], "overflow": [], "exceptions": 3}}, {}
+    ) == ([], [])
+
+
+def stamped(sha: str = "c0de", **kw: Any) -> dict[str, Any]:
+    return {**ui(**kw), "sha": sha}
+
+
+def test_only_measurements_of_this_commit_decide_and_older_ones_are_flagged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    ev = proof.evidence_dir(tmp_path, "x") / "shots"
+    put(uicheck.base_dir(tmp_path, "x"), "s", ui())
+    uicheck.write_manifest(uicheck.base_dir(tmp_path, "x"), "b4se", True, {"test-1": "ok"})
+    put(ev / shots.key("c0de"), "s", stamped("c0de"))
+    put(ev / shots.key("c0de"), "old", stamped("0lder", exceptions=["Error: carried"]))
+    put(ev / shots.key("0lder"), "gone", stamped("0lder"))
+    out = uicheck.run_check({"inputs": {"change": {"slug": "x"}}}, kit_at(tmp_path))["output"]
+    assert out["status"] == "clean" and out["states"] == 1 and out["sha"] == "c0de"
+    assert out["baseSha"] == "b4se" and out["baseComplete"] is True
+    assert sorted(out["flagged"]) == [
+        "UI state gone: measured on an earlier commit, not on this one; flagged for sampling",
+        "UI state old: measured on an earlier commit, not on this one; flagged for sampling",
+    ]
+
+
+def test_an_unmeasured_state_is_flagged_not_clean(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    ev = proof.evidence_dir(tmp_path, "x") / "shots" / shots.key("c0de")
+    put(ev, "s", {"sha": "c0de", "axe": None, "overflow": {}, "exceptions": None,
+                  "skipped": "measurement budget spent"})  # fmt: skip
+    out = uicheck.run_check({"inputs": {"change": {"slug": "x"}}}, kit_at(tmp_path))["output"]
+    assert out["status"] == "clean"
+    assert out["flagged"] == [
+        "UI state s: not measured (measurement budget spent); flagged for sampling"
+    ]
+
+
+def test_the_base_run_leaves_a_manifest_and_stamps_what_it_measured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factory_engine.stepkit import app
+
+    monkeypatch.setattr(app, "begin", lambda ins, cwd: {"app": {"url": "http://x/", "port": 1}})
+    monkeypatch.setattr(app, "end", lambda ins, cwd: None)
+    shot = tmp_path / "base"
+    shot.mkdir()
+    hidden.broken_at_base(
+        store(tmp_path, FAILING, PASSING), {"start": "x"}, tmp_path, shot_dir=shot
+    )
+    man = uicheck.base_manifest(shot)
+    assert man["completed"] is True and man["tests"] == {"test-1": "ok", "test-2": "ok"}
+    broken = store(tmp_path / "b", FAILING, "import time\nraise SystemExit(3)\n")
+    hidden.broken_at_base(broken, {"start": "x"}, tmp_path, shot_dir=shot)  # fresh: replaced
+    man = uicheck.base_manifest(shot)
+    assert man["completed"] is False and man["tests"]["test-2"] == "unavailable"
+    monkeypatch.setattr(app, "begin", lambda ins, cwd: {"appError": "no start"})
+    hidden.broken_at_base(broken, {"start": "x"}, tmp_path, shot_dir=shot)
+    assert uicheck.base_manifest(shot)["completed"] is False and not list(shot.glob("*.ui.json"))
+
+
+def test_a_partial_rerun_keeps_the_other_tests_base_measurements(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factory_engine.stepkit import app
+
+    monkeypatch.setattr(app, "begin", lambda ins, cwd: {"app": {"url": "http://x/", "port": 1}})
+    monkeypatch.setattr(app, "end", lambda ins, cwd: None)
+    shot = tmp_path / "base"
+    put(shot, "keep", ui())
+    uicheck.write_manifest(shot, "b4se", True, {"test-1": "ok"})
+    hidden.broken_at_base(store(tmp_path, PASSING), {"start": "x"}, tmp_path, shot_dir=shot,
+                          fresh=False)  # fmt: skip
+    assert (shot / "keep.ui.json").is_file()
+    assert uicheck.base_manifest(shot)["tests"] == {"test-1": "ok"}
+
+
+def test_ui_check_is_run_for_every_candidate_and_only_its_fix_turn_is_capped() -> None:
+    from factory_engine.loader import SHIPPED, load_flow
+
+    flow = load_flow(SHIPPED / "flows" / "release.yaml")
+    steps = {s.id: s for s in flow.steps}
+    assert steps["ui-check"].max_visits is None and steps["fix-ui"].max_visits == 1
