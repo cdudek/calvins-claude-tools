@@ -356,7 +356,8 @@ def test_a_test_broken_on_the_base_gets_one_repair_turn_and_is_dropped_before_th
 ) -> None:
     w = walks["writer-error"]
     assert (w.rec.status, w.code) == ("done", 0), (w.rec.reason, w.agent.calls)
-    assert w.agent.calls.count("holdout-writer") == 2  # the answer, then one repair turn
+    # the answer, one repair turn, one rewrite (the kept test passes on the base: it proves nothing new)
+    assert w.agent.calls.count("holdout-writer") == 3
     body = w.gh("gh.body")
     assert "## Before merge" not in body and "hidden test test-1:** PASS" in body
     assert "test-2" not in body and "pr merge" in w.gh("gh.log")  # dropped, not parked
