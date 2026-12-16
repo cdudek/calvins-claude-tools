@@ -57,6 +57,14 @@ def test_a_terminal_state_needs_no_way_out_and_no_transition_means_no_chart(tmp_
     assert statechart.section(make(tmp_path / "b", {}, [{}])) == ([], [])
 
 
+def test_an_end_state_the_writer_marks_terminal_is_not_flagged(tmp_path: Path) -> None:
+    edges = [TR("list", "sign", "saved"), TR("list", "open", "detail")]
+    marked = make(tmp_path / "a", {"states": [{"name": "saved", "terminal": True}]}, edges)
+    assert statechart.section(marked)[1] == ["state chart: detail has no tested way out"]
+    plain = make(tmp_path / "b", {"states": ["saved"]}, edges)  # not marked: still a hint
+    assert "state chart: saved has no tested way out" in statechart.section(plain)[1]
+
+
 def test_the_pr_body_puts_the_chart_under_ui_states_and_the_flags_never_set_the_sample_label(
     tmp_path: Path,
 ) -> None:

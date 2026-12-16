@@ -54,6 +54,11 @@ def test_a_terminal_state_names_its_acceptance_ids() -> None:
     )
 
 
+def test_an_end_state_marked_terminal_needs_no_main_action_test() -> None:
+    out = answer(states=[{"name": "saved", "terminal": True}])
+    assert native._writer_error(out, {"ac-1"}, ISSUE) is None
+
+
 HELLO = (
     "The page shows exactly one of: loading (`role=status`), empty (`role=status`), the list, "
     "or an error (`role=alert`, with a button that loads the list again)."

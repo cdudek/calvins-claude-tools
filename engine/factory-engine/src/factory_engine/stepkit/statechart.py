@@ -38,7 +38,9 @@ def states_doc(out: dict[str, Any]) -> dict[str, list[str]]:
         if not name:
             continue
         nondefault.append(name)
-        if isinstance(s, dict) and (s.get("observedOnly") or s.get("mainActionUnavailable")):
+        if isinstance(s, dict) and (
+            s.get("observedOnly") or s.get("terminal") or s.get("mainActionUnavailable")
+        ):
             terminal.append(name)
     return {"nonDefault": nondefault, "terminal": terminal}
 

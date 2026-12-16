@@ -1298,7 +1298,7 @@ WRITER_SCHEMA: dict[str, Any] = {
             },
         },
         "statesNone": {"type": "string"},  # why the issue names no state, quoted from the issue
-        "states": {  # a name, or {name, observedOnly | mainActionUnavailable: <why>}
+        "states": {  # a name, or {name, observedOnly | terminal | mainActionUnavailable: <why>}
             "type": "array",
             "items": {
                 "anyOf": [
@@ -1309,6 +1309,7 @@ WRITER_SCHEMA: dict[str, Any] = {
                         "properties": {
                             "name": {"type": "string"},
                             "observedOnly": {"type": "boolean"},
+                            "terminal": {"type": "boolean"},
                             "mainActionUnavailable": {"type": "string"},
                             "from": {"type": "string"},  # a short quote from the issue
                             "covers": {"type": "array", "items": {"type": "string"}},
@@ -1423,6 +1424,7 @@ def _writer_error(
             return f"state {state['name']}: `from` is not a quote of the issue"
         if (
             state.get("observedOnly") is True
+            or state.get("terminal") is True
             or state.get("mainActionUnavailable", "").strip()
             or design_step.transient(str(state["name"]))
         ):

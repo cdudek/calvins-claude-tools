@@ -89,7 +89,7 @@ def flags(shots: Path, owed: list[str]) -> list[str]:
     ]
 
 
-TIMEOUT = 15  # seconds per driver call: a capture takes 45 s at most (the measurement 12 s)
+TIMEOUT = 15  # seconds per driver call; the test cuts a whole capture off at 45 s
 ALLOWANCE = 60  # seconds a test may spend on captures beyond its own deadline
 
 
