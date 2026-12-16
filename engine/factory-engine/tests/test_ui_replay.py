@@ -294,3 +294,91 @@ def test_the_pr_table_has_a_360_px_fresh_load_column() -> None:
                             mobile)  # fmt: skip
     assert rows[0] == "| State | Axe violations | Overflow | Exceptions | 360 px (fresh load) |"
     assert [r.rsplit("|", 2)[1].strip() for r in rows[2:]] == ["overflow", "none", "?"]
+
+
+def _base_with_a(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **site: dict[str, Any]
+) -> list[Any]:
+    from factory_engine.stepkit import app
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(proof, "drivers", lambda cwd: (driver(tmp_path, **site),))
+    where: list[Any] = []
+    monkeypatch.setattr(app, "begin", lambda ins, cwd: where.append(("begin", cwd, ins.get("milestone", {}).get("id")))
+                        or {"app": {"url": "http://127.0.0.1:7/health", "port": 7}})  # fmt: skip
+    monkeypatch.setattr(app, "end", lambda ins, cwd: where.append(("end", cwd)))
+    base_root = tmp_path / "main"
+    base_root.mkdir()
+    monkeypatch.setattr(uicheck, "base_root", lambda cwd, sha: base_root if sha == "b4se" else None)
+    cand = proof.evidence_dir(tmp_path, "x") / "shots" / shots.key("c0de")
+    put(cand, "s", "/a", sha="c0de")
+    put(cand, "n", "/n", sha="c0de")  # no base test opened /n
+    base = uicheck.base_dir(tmp_path, "x")
+    put(base, "s", "/a")
+    (base / uireplay.MOBILE).write_text(
+        json.dumps({"sha": "b4se", "paths": {"/a": measured(False)}})
+    )
+    uicheck.write_manifest(base, "b4se", True, {"test-1": "ok"})
+    return where
+
+
+def test_a_page_the_base_has_but_no_base_test_opened_is_not_new(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    where = _base_with_a(tmp_path, monkeypatch, **{"/a": {"min": 0, "status": 200},
+                                                   "/n": {"min": 500, "status": 200}})  # fmt: skip
+    out = uicheck.run_check({"inputs": {"change": {"slug": "x"}}}, kit_at(tmp_path))["output"]
+    assert out["status"] == "clean" and out["failures"] == []  # the base overflows there too
+    assert [w[0] for w in where] == ["begin", "end", "begin", "end"]
+    assert (
+        where[2][1] == tmp_path / "main" and where[2][2] == "base"
+    )  # the base app, in the main checkout
+    base = uireplay.load(uicheck.base_dir(tmp_path, "x"))
+    assert (
+        base["/n"]["overflow"] is True and base["/a"]["overflow"] is False
+    )  # /a not measured twice
+
+
+def test_a_page_the_base_answers_404_for_is_still_new(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the same fake app answers both runs: /n is a 404 there, so the base does not have it
+    _base_with_a(tmp_path, monkeypatch, **{"/a": {"min": 0, "status": 200},
+                                           "/n": {"min": 500, "status": 404}})  # fmt: skip
+    out = uicheck.run_check({"inputs": {"change": {"slug": "x"}}}, kit_at(tmp_path))["output"]
+    assert uireplay.load(uicheck.base_dir(tmp_path, "x"))["/n"]["absent"] is True
+    assert out["failures"] == [
+        "UI page /n (states n): horizontal overflow at 360 px on a fresh load"
+    ]
+
+
+def test_the_base_app_is_not_started_when_every_page_was_measured_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    where = _base_with_a(tmp_path, monkeypatch, **{"/a": {"min": 0, "status": 200}})
+    base = uicheck.base_dir(tmp_path, "x")
+    (base / "mobile.json").write_text(json.dumps({"sha": "b4se", "paths": {
+        "/a": measured(False), "/n": measured(False)}}))  # fmt: skip
+    uicheck.run_check({"inputs": {"change": {"slug": "x"}}}, kit_at(tmp_path))
+    assert [w[0] for w in where] == ["begin", "end"]  # the candidate's alone
+
+
+def test_the_base_checkout_is_the_main_one_and_only_while_it_is_at_the_base_commit(
+    tmp_path: Path,
+) -> None:
+    import subprocess
+
+    def git(*a: str, cwd: Path = tmp_path / "main") -> str:
+        return subprocess.run(["git", "-C", str(cwd), *a], capture_output=True, text=True,
+                              check=True).stdout.strip()  # fmt: skip
+
+    (tmp_path / "main").mkdir()
+    git("init", "-q")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base")
+    sha = git("rev-parse", "HEAD")
+    git("worktree", "add", "-q", str(tmp_path / "wt"))
+    assert uicheck.base_root(tmp_path / "wt", sha) == (tmp_path / "main").resolve()
+    assert (
+        uicheck.base_root(tmp_path / "wt", "0" * 40) is None
+        and uicheck.base_root(tmp_path, sha) is None
+    )

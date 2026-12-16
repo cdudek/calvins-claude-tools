@@ -13,7 +13,8 @@ same states while the hidden tests were checked on it (`uicheck.base_dir`).
   on the candidate and, during the base run, on the base. Same ratchet per path: it fails only on
   overflow or an uncaught exception the base does not have for that path; a path the base lacks (a
   404 or a redirect there, or never opened) fails on overflow or an exception when the base run
-  completed, else is flagged. Unmeasurable (no driver, budget spent) decides nothing: sampling.
+  completed, else is flagged. The pages no base test opened are loaded on the base app too, by
+  ui-check (`replay_base`). Unmeasurable (no driver, budget spent) decides nothing: sampling.
 - A measurement that could not be made (None, or a width not measured on one side) decides nothing
   and is flagged for sampling.
 - Only measurements stamped with the commit being checked count: a picture of an older candidate
@@ -26,6 +27,7 @@ run goes on and the PR names what is left. Code decides; no agent scores.
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -206,6 +208,42 @@ def replay_candidate(
         app.end(ins, kit.cwd)
 
 
+def base_root(cwd: Path, sha: str) -> Path | None:
+    """The main checkout of the repo `cwd` belongs to, when it is still at the base commit `sha`
+    (the one the base run started the app in); None otherwise."""
+
+    def git(*args: str) -> str:
+        done = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+        return done.stdout.strip() if done.returncode == 0 else ""
+
+    common = git("rev-parse", "--path-format=absolute", "--git-common-dir")
+    root = Path(common).parent if common else None
+    if root is None or not sha:
+        return None
+    head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True,
+                          text=True)  # fmt: skip
+    return root if head.stdout.strip() == sha else None
+
+
+def replay_base(
+    ins: dict[str, Any], kit: Kit, folder: Path, man: dict[str, Any], missing: list[str]
+) -> None:
+    """Load the candidate's pages the base run never opened on the BASE app too (started as the
+    base run starts it, in the main checkout): a page the base has, overflow included, is then not
+    new. Only when the base run started its app and the checkout is still at that commit."""
+    root = base_root(kit.cwd, str(man.get("sha") or ""))
+    if not (missing and man.get("started") and root):
+        return
+    base_ins = {**ins, "milestone": {"id": "base"}}
+    running = app.begin(base_ins, root)
+    try:
+        if "app" in running:
+            uireplay.replay(root, folder, uireplay.origin(running["app"]["url"]),
+                            proof.drivers(root)[0], str(man["sha"]), missing)  # fmt: skip
+    finally:
+        app.end(base_ins, root)
+
+
 def run_check(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ins = inputs(doc)
     slug = str((ins.get("change") or {}).get("slug") or "")
@@ -226,6 +264,8 @@ def run_check(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     pages = mobile_states(now)
     if pages:
         seen = replay_candidate(ins, kit, root / here, str(code or ""))
+        left = [p for p in pages if p not in uireplay.load(base_dir(kit.cwd, slug))]
+        replay_base(ins, kit, base_dir(kit.cwd, slug), man, left)
         more = judge_mobile(seen, uireplay.load(base_dir(kit.cwd, slug)), pages, complete)
         failures, reported = failures + more[0], reported + more[1]
     earlier = {
