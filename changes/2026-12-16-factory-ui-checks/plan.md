@@ -38,6 +38,14 @@ Owner go: 2026-12-16 ("can we fucking do it"), after the video review in the pri
 ### M4: State chart in the PR
 - [ ] req-9: code builds a Mermaid state chart from the hidden tests' `transition {from, action, to}` and puts it in the PR beside the contact sheet. States with no tested way out, or unreachable from the default state, are listed under "Flagged for sampling". Never a block.
 
+## Review decisions (Codex overfitting check, 2026-12-16)
+
+- **req-4 is current width only.** A capture never resizes the page: crossing a breakpoint closed an open drawer the test then clicked in. The 360/768 widths are dropped; the sidecar records the width measured.
+- **req-7 needs the issue's own sentence.** An interaction test (double submit, retry, cancel, clear error, reload) is written only when the issue states that guarantee; the writer quotes the whole sentence and code drops a test whose quote is not in the issue.
+- **Measurements belong to a commit.** Each `.ui.json` carries its sha; ui-check judges every distinct candidate (only the builder's fix turn is capped at one) and the PR shows a verdict only when its sha is the PR head. A missing or incomplete base (`base.json`) flags states for sampling and never blocks.
+- **req-8 is targeted.** The writer says which items add behaviour (`newBehaviour`); only those with all tests passing on the base get their tests (and only those) rewritten, merged by id; the rest is flagged for sampling.
+- **req-9 never asks for tests.** Edges come from tests that cover an acceptance item; `terminal` exempts no test.
+
 ## Proof
 - Each M2-M4 check fails on its planted bug (M1 req-3) and passes on `ref.patch`.
 - Engine unit tests for every new function; `python3 -m unittest discover -s tests && scripts/run-plugin-tests.sh` green.
