@@ -1276,6 +1276,13 @@ def planned_tier(
     return light.higher(recorded, computed)
 
 
+INTERACTIONS = {  # kind -> the words a sentence stating that guarantee holds (None: any sentence)
+    "clear-error": None, "retry": None, "cancel": None, "reload": None,
+    "double-submit": re.compile(
+        r"\b(twice|double|duplicates?|repeated(ly)?|more than once|once|again|idempoten\w*|"
+        r"rapid(ly)?|quick(ly)?)\b", re.I),
+}  # fmt: skip
+
 WRITER_SCHEMA: dict[str, Any] = {
     "type": "object",
     "required": ["scenarios", "tests"],
@@ -1331,6 +1338,14 @@ WRITER_SCHEMA: dict[str, Any] = {
                         "properties": {k: {"type": "string"} for k in ("from", "action", "to")},
                     },
                     "covers": {"type": "array", "items": {"type": "string"}},
+                    "interaction": {  # only where the issue states that guarantee: its sentence
+                        "type": "object",
+                        "required": ["kind", "quote"],
+                        "properties": {
+                            "kind": {"enum": list(INTERACTIONS)},
+                            "quote": {"type": "string"},
+                        },
+                    },
                     "surface": {"enum": ["http", "browser", "cli"]},
                     "code": {"type": "string"},
                 },
@@ -1351,6 +1366,43 @@ def issue_quote(issue: str, quote: str) -> str:
     flat, q = " ".join(issue.split()), " ".join(quote.strip(" \"'").split())
     at = flat.lower().find(q.lower()) if q else -1
     return flat[at : at + len(q)][:200] if at >= 0 else ""
+
+
+def _bare(text: str) -> str:
+    """A line or sentence for comparing: no list marker, case, spacing or end punctuation."""
+    text = re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?", "", text)
+    return " ".join(text.lower().split()).strip(" \"'`.!?")
+
+
+def issue_sentence(issue: str, quote: str) -> str:
+    """The whole line or sentence of `issue` that `quote` is (marker, case and spacing ignored),
+    else "": a fragment of a sentence does not state anything."""
+    want = _bare(quote)
+    parts = [p for line in issue.splitlines() for p in [line, *re.split(r"(?<=[.!?])\s+", line)]]
+    return next((p.strip() for p in parts if want and _bare(p) == want), "")
+
+
+def without_unstated_interactions(out: dict[str, Any], issue: str) -> dict[str, Any]:
+    """`out` without the tests that claim an interaction guarantee (double submit, retry, ...) the
+    issue does not state in the sentence they quote; a line per dropped test in
+    `droppedInteractions`. A test with no `interaction` is not touched."""
+    kept, dropped = [], list(out.get("droppedInteractions") or [])
+    for t in out["tests"]:
+        got = t.get("interaction")
+        if not isinstance(got, dict):
+            kept.append(t)
+            continue
+        sentence = issue_sentence(issue, str(got.get("quote") or ""))
+        words = INTERACTIONS.get(str(got.get("kind")))
+        if sentence and (words is None or words.search(sentence)):
+            kept.append(t)
+        else:
+            said = " ".join(str(t["requirement"]).split())[:80]
+            dropped.append(
+                f'hidden checks: the {got.get("kind")} test "{said}" was dropped: the issue '
+                "does not state that guarantee in the sentence it quotes"
+            )
+    return {**out, "tests": kept, **({"droppedInteractions": dropped} if dropped else {})}
 
 
 def with_issue_states(output: dict[str, Any], issue: str | None) -> dict[str, Any]:
@@ -1737,6 +1789,7 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
         why = f"hidden checks: writer failed ({(err or 'no output').splitlines()[0][:200]})"
         return Result(output={"written": 0, "failure": why}, outcome="refused",
                       log=f"{why}\nrefusal: {err or 'no output'}")  # fmt: skip
+    flagged += out.get("droppedInteractions") or []
     n = sum(1 for x in out["scenarios"] if str(x.get("text") or "").strip())
     note = "".join(f"\n{f}" for f in flagged)
     wrote: dict[str, Any] = {"written": len(tests), **({"flagged": flagged} if flagged else {})}
@@ -1840,7 +1893,7 @@ def _write_store(
     env: NativeEnv, slug: str, issue: str, out: dict[str, Any]
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """The writer's answer into the private store (scenarios and runnable tests)."""
-    out = with_issue_states(out, issue)
+    out = without_unstated_interactions(with_issue_states(out, issue), issue)
     texts = [str(x.get("text") or "").strip() for x in out["scenarios"]]
     tests = [t for t in out["tests"] if t["code"].strip() and t["requirement"].strip()]
     store = light.write_hidden(
