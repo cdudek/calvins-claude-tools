@@ -10,6 +10,7 @@ from pathlib import Path
 import yaml
 
 from factory_engine import (
+    calibrate,
     cli_doctor,
     cli_evidence,
     cli_go,
@@ -138,6 +139,7 @@ def main(argv: list[str] | None = None) -> int:
     cli_doctor.add_parsers(sub)
     cli_evidence.add_parsers(sub)
     cli_style.add_parsers(sub)
+    calibrate.add_parsers(sub)
     args = ap.parse_args(argv)
     if sleepguard.wanted(args.cmd, bool(getattr(args, "then_go", False))):
         sleepguard.hold()  # a sleeping laptop freezes the whole run
@@ -147,6 +149,8 @@ def main(argv: list[str] | None = None) -> int:
             return cli_style.run(args.port, args.name, args.out, Path(args.cwd), args.script)
         if args.cmd == "evidence-prune":
             return cli_evidence.run(args)
+        if args.cmd == "calibrate":
+            return calibrate.cmd(args)
         if args.cmd == "doctor":
             return cli_doctor.run(args.port, Path(args.cwd))
         if args.cmd in cli_verify.COMMANDS:
