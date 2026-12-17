@@ -26,7 +26,7 @@ class Setup(Exception):
 
 
 def driver(*args: str, timeout: float = 30) -> str:
-    """Run the browser driver (`FACTORY_DRIVER`) with `args`; its stdout, "" when it printed none."""
+    """Run the browser driver (`FACTORY_DRIVER`) with `args`; its stdout."""
     cmd = shlex.split(os.environ.get("FACTORY_DRIVER", "")) + list(args)
     if not cmd[: len(cmd) - len(args)]:
         raise Setup("no browser driver is configured")
