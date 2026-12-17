@@ -502,3 +502,17 @@ def test_a_test_the_captures_held_past_their_allowance_is_a_writer_error_not_a_f
     )
     row = hidden.run_one(store(tmp_path, held)[0], {"FACTORY_SHOT": "x"})
     assert row["result"] == "ERROR" and "captures" in row["why"]
+
+
+def test_a_failing_hidden_test_gets_one_rerun_and_a_pass_is_recorded_as_flaky(
+    tmp_path: Path,
+) -> None:
+    mark = tmp_path / "ran-once"
+    flaky = (
+        f"import os, sys\nif os.path.exists({str(mark)!r}):\n    sys.exit(0)\n"
+        f"open({str(mark)!r}, 'w').close()\n" + FAILING
+    )
+    out = step(tmp_path, store(tmp_path, flaky, FAILING))
+    assert [t["result"] for t in out["tests"]] == ["PASS", "FAIL"]  # FAILING fails both times
+    assert out["flaky"] == ["test-1"] and any("test-1" in f and "flaky" in f for f in out["flagged"])
+    assert [f["id"] for f in out["failed"]] == ["test-2"]

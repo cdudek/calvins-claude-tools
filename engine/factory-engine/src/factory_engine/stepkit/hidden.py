@@ -312,7 +312,15 @@ def data_setup(why: str) -> bool:
 def _drive(todo: list[Path], env: dict[str, str], cwd: Path) -> list[dict[str, Any]]:
     cli = any((m := SURFACE.search(f.read_text())) and m.group(1) == "cli" for f in todo)
     with checkout(cwd) if cli else nullcontext(None) as candidate:
-        return [run_one(f, env, candidate) for f in todo]
+        rows = [run_one(f, env, candidate) for f in todo]
+        for n, (f, r) in enumerate(zip(todo, rows, strict=True)):
+            # one rerun, like a suite's: only a test that fails twice is a FAIL; a pass is kept
+            # on the row as `flaky`, never silent. A timeout is a hang, not a flake: no rerun.
+            if r["result"] == "FAIL" and r["observed"] != TIMED_OUT:
+                again = run_one(f, env, candidate)
+                if again["result"] == "PASS":
+                    rows[n] = {**again, "flaky": True}
+        return rows
 
 
 def environment(
@@ -480,7 +488,9 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     errors += [{"id": r["id"], "why": r["why"], **({"setup": True} if r.get("setup") else {})}
                for r in rows if r["result"] == "ERROR"]  # fmt: skip
     seconds = round(float(prev.get("seconds") or 0) + time.monotonic() - start, 1)
+    flaky = [r["id"] for r in rows if r.get("flaky")]
     flagged = [one_line(e) for e in errors]
+    flagged += [f"hidden test {i} failed once and passed on the rerun (flaky)" for i in flaky]
     note = "; ".join(flagged)
     history = list(prev.get("history") or [])
     stalled = int(prev.get("stalled") or 0)
@@ -517,7 +527,7 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         "status": status, "tests": tests, "failed": failed, "errors": errors,
         "ran": len(tests), "seconds": seconds, "note": note, "feedback": feedback(failed),
         "history": history, "stalled": stalled, "sha": code, "flagged": flagged,
-        "pending": pending_out,
+        "pending": pending_out, "flaky": flaky,
         "disputed": sorted(disputed | ({str(f["id"]) for f in due} if dispute else set())),
         "repaired": sorted(repaired),
     }  # fmt: skip
