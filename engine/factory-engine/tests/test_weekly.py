@@ -243,3 +243,32 @@ def test_screen_command_from_factory_yaml_is_printed_and_never_run(repo: Path) -
     assert "screen (run it by hand): make screen" in out
     assert "make screen" in (repo / "docs/factory-learning/weekly/2027-01-15.md").read_text()
     assert not any("make screen" in a for argv, _ in shell.calls for a in argv)
+
+
+class SetupFailShell(FakeShell):
+    """git fails for one setup step: the miss checkout or the overlay of the check files."""
+
+    def __init__(self, fail: str, **kw: Any) -> None:
+        super().__init__(**kw)
+        self.fail = fail
+
+    def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
+        if self.fail == "checkout" and argv[:4] == ["git", "worktree", "add", "--detach"] \
+                and argv[-1] == "abc123":  # fmt: skip
+            return 128, "unknown revision"
+        if self.fail == "overlay" and argv[:2] == ["git", "checkout"]:
+            return 1, "pathspec did not match"
+        return super().run(argv, cwd)
+
+
+@pytest.mark.parametrize("fail", ["checkout", "overlay"])
+def test_setup_failure_on_the_miss_is_an_error_never_a_pass(repo: Path, fail: str) -> None:
+    put_run(repo, "r1", NOW - 3600, steps=1)
+    log_check(repo, "2027-01-14T08:00:00Z")
+    t = FakeTracker()
+    t.create("Add a check: w", "b")
+    t.close("1")
+    rc, out = run_weekly(repo, t, SetupFailShell(fail))
+    assert "closure 1: FAIL" in out
+    assert "closure 1: pass" not in out
+    assert "could not" in (repo / "docs/factory-learning/weekly/2027-01-15.md").read_text()

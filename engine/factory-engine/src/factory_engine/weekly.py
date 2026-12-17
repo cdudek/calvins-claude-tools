@@ -104,13 +104,17 @@ def _merge_commit(shell: Shell, repo: Path, pr: Any) -> str | None:
 
 def _in_worktree(
     shell: Shell, repo: Path, name: str, rev: str, overlay: list[str], base: str, cmd: str
-) -> tuple[int, str]:
+) -> tuple[int | None, str]:
+    """(exit code, output) of `cmd` at `rev`; the code is None when the check could not be set up
+    (checkout or overlay failed), so it never reads as a verdict."""
     wt = Path(tempfile.mkdtemp(prefix="factory-weekly-")) / name
     try:
         if shell.run(["git", "worktree", "add", "--detach", str(wt), rev], repo)[0] != 0:
-            return 127, f"could not check out {rev}"
+            return None, f"could not check out {rev}"
         if overlay:  # the check does not exist on the miss commit yet: bring it over from main
-            shell.run(["git", "checkout", base, "--", *overlay], wt)
+            rc, text = shell.run(["git", "checkout", base, "--", *overlay], wt)
+            if rc != 0:
+                return None, f"could not apply the check files at {rev}: {text[-200:]}"
         return shell.run(["sh", "-c", cmd], wt)
     finally:
         shell.run(["git", "worktree", "remove", "--force", str(wt)], repo)
@@ -161,11 +165,12 @@ def closing_pr(shell: Shell, repo: Path, issue: str) -> dict[str, Any] | None:
 
 
 def _prove(repo: Path, shell: Shell, base: str, sha: str, files: list[str], cmd: str) -> tuple[
-    bool, int, str, int, str
+    bool, int | None, str, int | None, str
 ]:  # fmt: skip
     rc_miss, text_miss = _in_worktree(shell, repo, "wt-miss", sha, files, base, cmd)
     rc_main, text_main = _in_worktree(shell, repo, "wt-main", base, [], base, cmd)
-    return rc_miss != 0 and rc_main == 0, rc_miss, text_miss, rc_main, text_main
+    ran = rc_miss is not None and rc_main is not None  # both revisions must have run the check
+    return ran and rc_miss != 0 and rc_main == 0, rc_miss, text_miss, rc_main, text_main
 
 
 def _candidates(repo: Path, last: float, tracker: Tracker | None, state: dict[str, Any]) -> Any:
@@ -214,6 +219,10 @@ def closures(
             out.append({"issue": issue, "ok": False, "why": why})
             continue
         ok, rc_miss, text_miss, rc_main, text_main = _prove(repo, shell, base, sha, files, cmd)
+        if rc_miss is None or rc_main is None:  # setup error: no verdict, the issue is untouched
+            err = text_miss if rc_miss is None else text_main
+            out.append({"issue": issue, "ok": False, "why": f"could not run the check: {err}"})
+            continue
         if not ok and tracker is not None:
             why = (
                 f"closure check failed: on the miss commit it {'failed' if rc_miss else 'passed'}"
