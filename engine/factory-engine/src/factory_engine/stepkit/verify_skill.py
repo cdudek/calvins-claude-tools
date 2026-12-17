@@ -598,7 +598,11 @@ def fuzz_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         str(r.get("feature")) for r in out.get("features") or []
         if isinstance(r, dict) and r.get("verdict") == "unreachable"
     ]  # fmt: skip
-    taken = [r for r in rows if r["accepted"]] if coverage != "unusable" else []
+    if coverage == "unusable":  # nothing is filed from it, and a reproduced one is still shown
+        for r in rows:
+            if r["accepted"]:
+                r["accepted"], r["why"] = False, f"unusable drive: {gap}"
+    taken = [r for r in rows if r["accepted"]]
     items = [
         {"reason": f"fuzz: not filed ({r['why']}): {r.get('title', '?')}"}
         for r in rows

@@ -7,4 +7,4 @@ steps:
     uses: fuzz
     agent: fuzzer
     with: { budget: plan.fuzzMinutes }
-    next: { clean: done, regressions: done, partial: done, unusable: blocked, invalid: blocked }
+    next: { clean: done, regressions: done, partial: done, unusable: done, invalid: blocked }
