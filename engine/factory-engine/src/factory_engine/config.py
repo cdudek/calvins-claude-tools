@@ -37,7 +37,13 @@ DEFAULT_ROLES = {
     # owner 2026-12-13: no fast mode (it needs extra usage on the account); Sonnet builds
     "builder": Role(model="sonnet"),
     "planner": Role(model="opus", effort="high"),  # `factory plan`: an issue to a change folder
-    "verifier": Role(max_turns=30),  # the final check is told to stop here
+    # owner 2026-12-13: Opus verifies and reviews; Sonnet builds
+    "verifier": Role(model="opus", max_turns=30),  # the final check is told to stop here
+    "standards-reviewer": Role(model="opus"),
+    "architecture-reviewer": Role(model="opus"),
+    "ux-verifier": Role(model="opus"),
+    "hardener": Role(model="opus"),
+    "run-scorer": Role(model="opus"),
     "holdout-writer": Role(model="sonnet"),  # the light path's hidden checks, from the issue alone
     # runtime verification: the setup writes the skill once (Opus), the rest reads, drives, fuzzes
     "verify-setup": Role(model="opus", effort="high"),
