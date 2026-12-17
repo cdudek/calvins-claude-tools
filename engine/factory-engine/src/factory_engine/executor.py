@@ -62,6 +62,7 @@ from typing import Any
 
 import jsonschema
 
+from factory_engine import retro
 from factory_engine.events import EventLog
 from factory_engine.ports import PendingJob, Ports, Result, StepCall
 from factory_engine.questions import OPEN
@@ -194,6 +195,7 @@ class Executor:
             raise
         end = {DONE: DONE, BLOCKED: BLOCKED, PARK: BLOCKED}.get(rec.status, rec.status)
         self.events.mark("run.end", run=self.run_id, at=self.clock(), outcome=end)
+        rec = self.store.update(lambda r: setattr(r, "retro", retro.build(r, self.clock())))
         return self.after_run(rec) if self.after_run else rec
 
     def _loop(self, resume: bool) -> RunRecord:

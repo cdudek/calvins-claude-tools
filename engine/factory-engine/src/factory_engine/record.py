@@ -84,6 +84,7 @@ class RunRecord:
     lease: dict[str, Any] = field(default_factory=dict)  # {pid, host} of the process running it
     started: float = 0.0  # epoch seconds at GO
     off: list[str] = field(default_factory=list)  # stations switched off for this run (L2)
+    retro: dict[str, Any] = field(default_factory=dict)  # written by code when the run ends
     engine: str = field(default_factory=engine_revision)  # package version + engine source SHA
 
     def to_json(self) -> str:
