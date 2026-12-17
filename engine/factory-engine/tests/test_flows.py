@@ -5,6 +5,7 @@ valid output so only the outcome decides the route."""
 
 from __future__ import annotations
 
+from collections import deque
 from pathlib import Path
 from typing import Any, cast
 
@@ -873,3 +874,32 @@ def test_the_release_runs_its_four_reviews_as_one_group_after_the_suites() -> No
     assert steps["gate"].next["passed"] == "triage"
     routed = {t for s in flow.steps if s.id != "reviews" for t in s.next.values()}
     assert not {"security", "final-verify", "standards", "architecture-check"} & routed
+
+
+def test_a_retry_on_a_parked_milestone_takes_the_moved_tip_before_any_check() -> None:
+    from factory_engine.events import EventLog
+    from factory_engine.executor import Executor
+    from factory_engine.store import MemoryStore
+
+    flow = load_merged(SHIPPED / "flows" / "milestone.yaml")[0]
+    script: dict[str, list[Any]] = {
+        "risk": [tiered()], "build": ["done"], "suites": ["failed"], "fix-suites": ["exhausted"],
+    }  # fmt: skip
+    ports = ScriptedPorts(script)
+    store = MemoryStore()
+    ex = Executor(flow, DEFS, store, ports.ports, EventLog())
+    ex.start({**PLAN})
+    assert ex.run().status == "park"
+    assert "refresh" not in store.load().visits  # type: ignore[union-attr]
+
+    def retry(r: RunRecord) -> None:  # what questions.apply_answers does for a `retry` answer
+        r.status, r.reason, r.reopened = "running", "", True
+
+    store.update(retry)
+    more = {"refresh": ["clean"], "suites": ["passed"], "gate": ["passed"], "ship": ["local"],
+            "verify": [{"outcome": "passed", "output": VALID["verifier"]}]}  # fmt: skip
+    for sid, entries in more.items():
+        ports.queues.setdefault(sid, deque()).extend(entries)
+    rec = ex.run(resume=True)
+    assert rec.status == "done" and rec.visits["refresh"] == 1
+    assert rec.visits["suites"] == 2  # the check ran again, after the refresh

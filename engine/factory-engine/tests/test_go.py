@@ -340,3 +340,41 @@ def test_go_freezes_the_flow_the_run_loads_with_its_stations_off() -> None:
     frozen = cli_go.freeze([path], defs, off)
     assert frozen["flows"]["release"] == flow_digest(apply_off(load_merged(path)[0], defs, off))
     assert frozen["flows"]["release"] != cli_go.freeze([path], defs)["flows"]["release"]
+
+
+def _go_record(repo: Path, defs):  # type: ignore[no-untyped-def]
+    run_go(repo, FakeTracker(), defs)
+    store = GitRefStore(repo, SLUG)
+    return store, store.load()
+
+
+def test_a_changed_shipped_step_or_flow_is_refrozen_not_refused(repo: Path, defs) -> None:  # type: ignore[no-untyped-def]
+    from factory_engine.events import EventLog
+
+    store, rec = _go_record(repo, defs)
+    assert rec is not None
+    store.update(lambda r: r.frozen["steps"].update({"holdout-write": "old"}))
+    store.update(lambda r: r.frozen["flows"].update({"release": "old"}))
+    rec = store.load()
+    assert rec is not None
+    assert cli_go.frozen_changes(repo, rec, defs) == []
+    log = repo / "events.jsonl"
+    rec = cli_go.refreeze_shipped(repo, store, rec, defs, EventLog(log))
+    assert rec.frozen["steps"]["holdout-write"] != "old" and rec.frozen["flows"]["release"] != "old"
+    events = [json.loads(ln) for ln in log.read_text().splitlines()]
+    assert len(events) == 1 and events[0]["type"] == "engine.refreeze"
+    assert events[0]["changes"]["step:holdout-write"][0] == "old"
+    assert events[0]["changes"]["flow:release"][0] == "old"
+    assert cli_go.refreeze_shipped(repo, store, rec, defs, EventLog(log)) is rec  # nothing left
+
+
+def test_a_repo_flow_override_that_changed_is_still_refused(repo: Path, defs) -> None:  # type: ignore[no-untyped-def]
+    flows = repo / ".factory" / "flows"
+    flows.mkdir(parents=True)
+    (flows / "extra.yaml").write_text((SHIPPED / "flows" / "change.yaml").read_text())
+    run_go(repo, FakeTracker(), defs)
+    store = GitRefStore(repo, SLUG)
+    store.update(lambda r: r.frozen["flows"].update({"extra": "old"}))
+    rec = store.load()
+    assert rec is not None
+    assert any("flow `extra`" in c for c in cli_go.frozen_changes(repo, rec, defs))
