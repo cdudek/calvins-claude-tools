@@ -287,3 +287,13 @@ def test_a_record_written_by_a_newer_engine_is_still_read() -> None:
     assert not hasattr(again, "fromTheFuture")
     with pytest.raises(TypeError):  # the required keys are still required
         RunRecord.from_json(json.dumps({"flow": "change", "extra": 1}))
+
+
+def test_a_builder_that_delivers_every_time_is_not_reported_as_catching_nothing() -> None:
+    proceed = {"build": "done", "standards": "clean", "dropper": "dropped"}
+    spans = [span(s, o, n) for n in range(3) for s, o in
+             (("build", "done"), ("standards", "clean"), ("dropper", "dropped"))]  # fmt: skip
+    rows = {r["step"]: r for r in metrics.step_yield(spans, proceed, last=3)}
+    assert rows["build"]["caughtNothing"] is False  # `done` is delivery, not a no-finding verdict
+    assert rows["dropper"]["caughtNothing"] is False
+    assert rows["standards"]["caughtNothing"] is True  # an evaluator's explicit `clean`

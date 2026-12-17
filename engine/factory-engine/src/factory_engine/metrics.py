@@ -68,6 +68,7 @@ def _usage(events: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 LAST_RUNS = 10  # the window of recent visits a step is judged on
+NO_FINDING = {"clean", "passed", "current", "holds"}  # an evaluator's explicit "nothing found"
 BLOCKING = {None, "blocked", "refused", "exhausted", "environment"}  # a stop, not a verdict
 
 
@@ -95,7 +96,9 @@ def step_yield(
 ) -> list[dict[str, Any]]:
     """Per step: visits, seconds and tokens over all spans, and over its last `last` visits how
     many stopped (`blocked`) and whether every one only answered its proceed outcome
-    (`caughtNothing`: it cost that much and changed nothing). A step with fewer than `last`
+    (`caughtNothing`: it cost that much and changed nothing). Only an evaluator or check step whose
+    proceed outcome is an explicit no-finding one (`NO_FINDING`) is judged: a builder answering
+    `done` delivered something. A step with fewer than `last`
     visits is never flagged: there is no verdict yet."""
     rows = []
     waits = waits or {}
@@ -114,7 +117,7 @@ def step_yield(
             "heavyWaitSeconds": waits.get(step, 0.0),
             "firstTurnMedian": _median([e.get("firstTurn") for e in mine]),
             "blocked": sum(1 for e in window if e.get("outcome") in BLOCKING),
-            "caughtNothing": ok is not None and len(window) >= last
+            "caughtNothing": ok in NO_FINDING and len(window) >= last
             and all(e.get("outcome") == ok for e in window),
         })  # fmt: skip
     return rows
