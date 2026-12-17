@@ -56,10 +56,25 @@ def recorded_target(cwd: Path, ms: str) -> str | None:
 # ---- update ----
 
 
+def advance_local(kit: Kit, ship: dict[str, Any], slug: str) -> bool:
+    """Fast-forward the local integration ref to the moved base when it holds nothing of its own
+    (an ancestor of the base), so a fix that landed on the base reaches the milestones. True when
+    it moved; a ref with its own commits is left for sync-base."""
+    local = _rev(kit, local_ref(slug))
+    if not (ship.get("integration") and local):
+        return False
+    kit.shell.run(["git", "fetch", "-q", "--", "origin"], kit.cwd)
+    base = _rev(kit, f"refs/remotes/origin/{ship.get('base') or 'main'}")
+    if not base or base == local or not _is_ancestor(kit, local, base):
+        return False
+    return kit.shell.run(["git", "update-ref", local_ref(slug), base, local], kit.cwd)[0] == 0
+
+
 def update(kit: Kit, ship: dict[str, Any], slug: str, plan: str) -> tuple[bool, str]:
     """Merge the integration tip into the checked-out milestone branch. A conflict that only
     touches the run's own files (`.factory/**`, the plan's progress log) is settled here; any
     other conflict stays in progress for a builder (sync-base does the same), never aborted."""
+    advance_local(kit, ship, slug)
     tip = tip_ref(kit, ship, slug)
     if tip.startswith("refs/remotes/"):  # `target --resume` fetches too: merge what it will record
         kit.shell.run(["git", "fetch", "-q", "--", "origin"], kit.cwd)

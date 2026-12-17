@@ -149,6 +149,16 @@ def test_builder_fix_charges_the_budget_then_reports_exhausted(tmp_path: Path) -
     assert tasks.calls[0][1][0] == "builder"  # a failing suite is charged here, as the builder kind
 
 
+def test_an_owner_retry_gives_the_next_fix_a_fresh_budget(tmp_path: Path) -> None:
+    spent = [{"t": "attempt", "kind": "gap", "M": "M1"}] * 6  # exhausted before the retry
+    tasks = FakeTasks(recs=[*spent, {"t": "retry", "M": "M1"}])
+    agent = FakeAgent()
+    res = native.builder_fix(
+        call("x", milestone=MS, kind="gap", log="req-1 fails"), env(agent, tasks, tmp_path)
+    )
+    assert res.log != "gap: budget spent" and len(agent.calls) == 1  # a builder turn ran
+
+
 def test_every_bug_round_is_charged_so_the_loop_parks_when_the_budget_is_spent(
     tmp_path: Path,
 ) -> None:

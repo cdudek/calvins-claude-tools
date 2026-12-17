@@ -277,6 +277,8 @@ def triage_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
 
 def refresh_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    if inputs(doc).get("retry"):  # the owner's retry: the next fix gets a fresh budget
+        kit.tasks(doc).add({"t": "retry", "M": milestone_of(doc).get("id")})
     code, head = kit.shell.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], kit.cwd)
     if code == 0 and head.strip():  # a merge left in progress counts as a conflict (sous sync)
         return result(

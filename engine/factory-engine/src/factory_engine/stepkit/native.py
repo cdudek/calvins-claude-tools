@@ -49,7 +49,7 @@ from factory_engine.stepkit.kit import Shell, write_evidence
 from factory_engine.stepkit.plan import next_requirement
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
 from factory_engine.stepkit.simple import only_evidence
-from factory_engine.tasks import RETRIES, SESSION, Tasks, TasksPort
+from factory_engine.tasks import RETRIES, SESSION, Tasks, TasksPort, since_retry
 
 PARALLEL = 3  # builder visits at a time
 MAX_ROUNDS = 20
@@ -645,7 +645,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     n = 0
     if kind in CHARGED_BY_FINDER:  # the failing command (verify, review, release-merge) charged it
         n = sum(
-            1 for r in tasks.records()
+            1 for r in since_retry(tasks.records(), ms)
             if r.get("t") == "attempt" and r.get("kind") == attempt and r.get("M") == ms
         )  # fmt: skip
         spent = n > RETRY_LIMIT[attempt]
