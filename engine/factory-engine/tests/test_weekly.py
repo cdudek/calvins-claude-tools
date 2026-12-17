@@ -272,3 +272,20 @@ def test_setup_failure_on_the_miss_is_an_error_never_a_pass(repo: Path, fail: st
     assert "closure 1: FAIL" in out
     assert "closure 1: pass" not in out
     assert "could not" in (repo / "docs/factory-learning/weekly/2027-01-15.md").read_text()
+
+
+def test_failed_or_unavailable_closure_stays_eligible_next_week(repo: Path) -> None:
+    put_run(repo, "r1", NOW - 3600, steps=1)
+    log_check(repo, "2027-01-14T08:00:00Z")
+    t = FakeTracker()
+    t.create("Add a check: w", "b")
+    t.close("1")
+    run_weekly(repo, t, SetupFailShell("checkout"))
+    state = json.loads((repo / ".factory/weekly/state.json").read_text())
+    assert "1" not in state["proved"]
+    put_run(repo, "r2", NOW + 3600, steps=1)
+    t.close("1")
+    (repo / ".factory" / "factory.yaml").write_text(yaml.safe_dump({"check": "make check"}))
+    rc, out = run_weekly(repo, t, FakeShell(prs=[fix_pr()]), now=NOW + 7200)
+    assert "closure 1: pass" in out
+    assert "1" in json.loads((repo / ".factory/weekly/state.json").read_text())["proved"]

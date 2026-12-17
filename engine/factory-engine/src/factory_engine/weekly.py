@@ -213,7 +213,6 @@ def closures(
         sha = _merge_commit(shell, repo, pr) if pr is not None else None
         if sha is None and closing is not None:  # no sampled PR: the parent of the fix is the miss
             sha = f"{(closing.get('mergeCommit') or {}).get('oid', '')}^"
-        state["proved"].append(issue)
         if not cmd or not sha or sha == "^":
             why = "no shared check command" if not cmd else "no miss commit found"
             out.append({"issue": issue, "ok": False, "why": why})
@@ -234,6 +233,8 @@ def closures(
                 tracker.set_state(issue, "ready")
             except TrackerError:
                 pass
+        if ok:  # only a proof stays proved: a failed or unavailable check is tried again
+            state["proved"].append(issue)
         out.append({"issue": issue, "ok": ok})
     return out
 
