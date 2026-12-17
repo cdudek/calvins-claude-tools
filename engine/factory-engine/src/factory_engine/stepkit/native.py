@@ -101,6 +101,7 @@ class Metered:
         self.agent = agent
         self.model: str | None = None
         self.tokens = self.turns = 0
+        self.first_turn: int | None = None  # the first visit's: later ones resume its session
         self.cost = 0.0
         self.lock = threading.Lock()
 
@@ -110,6 +111,7 @@ class Metered:
             self.model = self.model or res.model
             self.tokens += res.tokens or 0
             self.turns += res.turns or 0
+            self.first_turn = self.first_turn or res.first_turn
             self.cost += res.cost or 0.0
         return res
 
@@ -127,6 +129,7 @@ class NativeRouter:
         res.model = res.model or meter.model
         res.tokens = res.tokens or meter.tokens or None
         res.turns = res.turns or meter.turns or None
+        res.first_turn = res.first_turn or meter.first_turn
         res.cost = res.cost or meter.cost or None
         return res
 

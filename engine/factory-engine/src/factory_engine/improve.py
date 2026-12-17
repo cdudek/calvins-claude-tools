@@ -23,7 +23,6 @@ from factory_engine import ledger, metrics
 from factory_engine.agents.port import AgentRouter
 from factory_engine.config import Role, load_roles
 from factory_engine.context import RunContext
-from factory_engine.integrity import TEST
 from factory_engine.ports import AgentPort, StepCall
 from factory_engine.questions import ANSWERED, ITEM
 from factory_engine.record import RunRecord
@@ -48,6 +47,13 @@ CHECK_PATHS = (
     "eslint.config.*", "**/eslint.config.*", ".eslintrc*", "**/.eslintrc*", "biome.json*",
     "**/biome.json*", "ruff.toml", "**/ruff.toml", ".ruff.toml", "**/.ruff.toml",
 )  # fmt: skip
+TEST_PATHS = (
+    "tests/**", "**/tests/**", "test/**", "**/test/**", "__tests__/**", "**/__tests__/**",
+    "e2e/**", "**/e2e/**", "test_*.py", "**/test_*.py", "*.test.*", "**/*.test.*",
+    "*.spec.*", "**/*.spec.*", "*_test.*", "**/*_test.*",
+)  # fmt: skip
+# One list: what the agent may edit and what the post-edit validation accepts.
+EDITABLE = (*ALLOWED, *CHECK_PATHS, *TEST_PATHS)
 SEVERITY = {"blocker": 5, "critical": 5, "major": 3, "important": 3, "minor": 1, "nit": 1}
 BAD_OUTCOMES = {
     "exhausted": 4,
@@ -302,14 +308,14 @@ def write_report(repo: Path, patterns: list[Pattern], date: str) -> list[dict[st
 
 
 def is_check_path(path: str) -> bool:
-    return any(fnmatchcase(path, g) for g in CHECK_PATHS) or bool(TEST.search(path))
+    return any(fnmatchcase(path, g) for g in (*CHECK_PATHS, *TEST_PATHS))
 
 
 def path_ok(path: str) -> bool:
     return (
         not path.startswith("/")
         and ".." not in path.split("/")
-        and (any(fnmatchcase(path, g) for g in ALLOWED) or is_check_path(path))
+        and any(fnmatchcase(path, g) for g in EDITABLE)
     )
 
 
@@ -398,7 +404,7 @@ def _propose_repo(
     wt = work / "wt"
     try:
         res = agent.run(
-            _call(p, n, "builder", wt, {"editOnly": list(ALLOWED), "allowed": list(ALLOWED)})
+            _call(p, n, "builder", wt, {"editOnly": list(EDITABLE), "allowed": list(EDITABLE)})
         )
         _git(shell, wt, "add", "-A")
         _, names = _git(shell, wt, "diff", "--cached", "--name-only")

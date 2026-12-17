@@ -104,13 +104,17 @@ def _merge_commit(shell: Shell, repo: Path, pr: Any) -> str | None:
 
 def _in_worktree(
     shell: Shell, repo: Path, name: str, rev: str, overlay: list[str], base: str, cmd: str
-) -> tuple[int, str]:
+) -> tuple[int | None, str]:
+    """(exit code, output) of `cmd` at `rev`; the code is None when the check could not be set up
+    (checkout or overlay failed), so it never reads as a verdict."""
     wt = Path(tempfile.mkdtemp(prefix="factory-weekly-")) / name
     try:
         if shell.run(["git", "worktree", "add", "--detach", str(wt), rev], repo)[0] != 0:
-            return 127, f"could not check out {rev}"
+            return None, f"could not check out {rev}"
         if overlay:  # the check does not exist on the miss commit yet: bring it over from main
-            shell.run(["git", "checkout", base, "--", *overlay], wt)
+            rc, text = shell.run(["git", "checkout", base, "--", *overlay], wt)
+            if rc != 0:
+                return None, f"could not apply the check files at {rev}: {text[-200:]}"
         return shell.run(["sh", "-c", cmd], wt)
     finally:
         shell.run(["git", "worktree", "remove", "--force", str(wt)], repo)
@@ -161,11 +165,12 @@ def closing_pr(shell: Shell, repo: Path, issue: str) -> dict[str, Any] | None:
 
 
 def _prove(repo: Path, shell: Shell, base: str, sha: str, files: list[str], cmd: str) -> tuple[
-    bool, int, str, int, str
+    bool, int | None, str, int | None, str
 ]:  # fmt: skip
     rc_miss, text_miss = _in_worktree(shell, repo, "wt-miss", sha, files, base, cmd)
     rc_main, text_main = _in_worktree(shell, repo, "wt-main", base, [], base, cmd)
-    return rc_miss != 0 and rc_main == 0, rc_miss, text_miss, rc_main, text_main
+    ran = rc_miss is not None and rc_main is not None  # both revisions must have run the check
+    return ran and rc_miss != 0 and rc_main == 0, rc_miss, text_miss, rc_main, text_main
 
 
 def _candidates(repo: Path, last: float, tracker: Tracker | None, state: dict[str, Any]) -> Any:
@@ -176,7 +181,10 @@ def _candidates(repo: Path, last: float, tracker: Tracker | None, state: dict[st
     for c in (r for r in recs if r.get("t") == "check" and _epoch(r["at"]) > last):
         seen.add(c["issue"])
         yield c["issue"], c, next((m.get("pr") for m in recs if m.get("issue") == c["issue"]), None)
-    misses = {m["issue"]: m.get("pr") for m in recs if m.get("t") == "miss" and m.get("issue")}
+    misses = {  # a standards-review `could-be-a-check` issue closes like a miss, with no sampled PR
+        m["issue"]: m.get("pr") for m in recs if m.get("t") in ("miss", "could-be-a-check")
+        and m.get("issue")
+    }  # fmt: skip
     for issue in [*misses, *state["filed"].values()]:
         if issue in seen or issue in state["proved"] or tracker is None:
             continue
@@ -186,6 +194,17 @@ def _candidates(repo: Path, last: float, tracker: Tracker | None, state: dict[st
                 yield issue, None, misses.get(issue)
         except TrackerError:
             continue
+
+
+def _outstanding(
+    repo: Path, last: float, shell: Shell, tracker: Tracker | None, state: dict[str, Any]
+) -> bool:
+    """A closed issue whose closure is not proved yet and that can be (an explicit check, or a
+    merged PR naming it): the tracker moved, though no run or log line did."""
+    return any(
+        override is not None or closing_pr(shell, repo, issue) is not None
+        for issue, override, _ in _candidates(repo, last, tracker, state)
+    )
 
 
 def closures(
@@ -208,12 +227,15 @@ def closures(
         sha = _merge_commit(shell, repo, pr) if pr is not None else None
         if sha is None and closing is not None:  # no sampled PR: the parent of the fix is the miss
             sha = f"{(closing.get('mergeCommit') or {}).get('oid', '')}^"
-        state["proved"].append(issue)
         if not cmd or not sha or sha == "^":
             why = "no shared check command" if not cmd else "no miss commit found"
             out.append({"issue": issue, "ok": False, "why": why})
             continue
         ok, rc_miss, text_miss, rc_main, text_main = _prove(repo, shell, base, sha, files, cmd)
+        if rc_miss is None or rc_main is None:  # setup error: no verdict, the issue is untouched
+            err = text_miss if rc_miss is None else text_main
+            out.append({"issue": issue, "ok": False, "why": f"could not run the check: {err}"})
+            continue
         if not ok and tracker is not None:
             why = (
                 f"closure check failed: on the miss commit it {'failed' if rc_miss else 'passed'}"
@@ -225,6 +247,8 @@ def closures(
                 tracker.set_state(issue, "ready")
             except TrackerError:
                 pass
+        if ok:  # only a proof stays proved: a failed or unavailable check is tried again
+            state["proved"].append(issue)
         out.append({"issue": issue, "ok": ok})
     return out
 
@@ -269,7 +293,11 @@ def cmd_weekly(
     state = _load(repo)
     last = float(state["last"])
     since = datetime.fromtimestamp(last, UTC).strftime("%Y-%m-%d") if last else "never"
-    if not _new_data(repo, last):
+    if tracker is None:
+        from factory_engine.cli_go import open_tracker
+
+        tracker = open_tracker(repo)
+    if not _new_data(repo, last) and not _outstanding(repo, last, shell, tracker, state):
         out(f"weekly: nothing new since {since}")
         return 0
     if sweep_fn is None:
@@ -282,10 +310,6 @@ def cmd_weekly(
     sweep_rc = sweep_fn(repo)
     data = metrics.collect(repo, last or None, shell)
     rows = improve.write_report(repo, improve.collect(repo, last or None, shell, now), date)
-    if tracker is None:
-        from factory_engine.cli_go import open_tracker
-
-        tracker = open_tracker(repo)
     if tracker is None:
         out("weekly: no tracker to file in; the report holds the patterns")
     proofs = closures(repo, last, shell, tracker, state)  # before filing: a refiled pattern

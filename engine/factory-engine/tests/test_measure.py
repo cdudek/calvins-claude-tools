@@ -287,3 +287,77 @@ def test_a_record_written_by_a_newer_engine_is_still_read() -> None:
     assert not hasattr(again, "fromTheFuture")
     with pytest.raises(TypeError):  # the required keys are still required
         RunRecord.from_json(json.dumps({"flow": "change", "extra": 1}))
+
+
+def test_a_builder_that_delivers_every_time_is_not_reported_as_catching_nothing() -> None:
+    proceed = {"build": "done", "standards": "clean", "dropper": "dropped"}
+    spans = [span(s, o, n) for n in range(3) for s, o in
+             (("build", "done"), ("standards", "clean"), ("dropper", "dropped"))]  # fmt: skip
+    rows = {r["step"]: r for r in metrics.step_yield(spans, proceed, last=3)}
+    assert rows["build"]["caughtNothing"] is False  # `done` is delivery, not a no-finding verdict
+    assert rows["dropper"]["caughtNothing"] is False
+    assert rows["standards"]["caughtNothing"] is True  # an evaluator's explicit `clean`
+
+
+def test_the_native_meter_keeps_the_first_turn_of_the_underlying_visits() -> None:
+    from factory_engine.ports import Result, StepCall
+    from factory_engine.stepkit import native
+
+    class Agent:
+        def __init__(self) -> None:
+            self.reads = iter([9000, 12000])
+
+        def run(self, call: StepCall) -> Result:
+            return Result(output={}, tokens=5, first_turn=next(self.reads))
+
+    def step(call: StepCall, env: native.NativeEnv) -> Result:
+        env.agent.run(call)
+        env.agent.run(call)
+        return Result(output={"x": 1})
+
+    native.NATIVE["_probe"] = step
+    try:
+        env = native.NativeEnv(ctx=None, agent=Agent(), plan={}, shell=None)  # type: ignore[arg-type]
+        call = StepCall(step="s", phase="run", name="_probe", visit=1, iteration=1, inputs={})
+        res = native.NativeRouter(env).run(call)
+    finally:
+        del native.NATIVE["_probe"]
+    assert res.first_turn == 9000 and res.tokens == 10  # the first visit's context cost
+
+
+def test_heavy_waits_are_read_from_the_main_checkout_journal_of_a_linked_worktree(
+    repo: Path,  # noqa: F811
+) -> None:
+    import subprocess
+
+    state = repo / ".factory" / "state"
+    state.mkdir(parents=True)
+    job = {"kind": "job", "change": "chg", "heavy": True, "enqueue": START, "start": START + 30}
+    (state / "timings.jsonl").write_text(json.dumps(job) + "\n")
+    wt = repo.parent / "linked"
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(wt)],
+                   capture_output=True, check=True)  # fmt: skip
+    assert metrics.heavy_waits(wt, "chg") == {"unknown": 30.0}
+    assert metrics.heavy_waits(repo, "chg") == {"unknown": 30.0}
+
+
+def test_the_timing_journal_is_read_once_per_collection(
+    repo: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    GitRefStore(repo, "chg2").init(RunRecord(run_id="chg2", flow="change", status="done",
+                                             started=START))  # fmt: skip
+    reads: list[Path] = []
+    real = Path.read_text
+
+    def spy(self: Path, *a: object, **k: object) -> str:
+        if self.name == "timings.jsonl":
+            reads.append(self)
+        return real(self, *a, **k)  # type: ignore[arg-type]
+
+    state = repo / ".factory" / "state"
+    state.mkdir(parents=True)
+    (state / "timings.jsonl").write_text("")
+    monkeypatch.setattr(Path, "read_text", spy)
+    metrics.collect(repo, shell=FakeGh(pr_view()))
+    assert len(reads) == 1

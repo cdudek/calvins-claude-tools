@@ -243,3 +243,71 @@ def test_screen_command_from_factory_yaml_is_printed_and_never_run(repo: Path) -
     assert "screen (run it by hand): make screen" in out
     assert "make screen" in (repo / "docs/factory-learning/weekly/2027-01-15.md").read_text()
     assert not any("make screen" in a for argv, _ in shell.calls for a in argv)
+
+
+class SetupFailShell(FakeShell):
+    """git fails for one setup step: the miss checkout or the overlay of the check files."""
+
+    def __init__(self, fail: str, **kw: Any) -> None:
+        super().__init__(**kw)
+        self.fail = fail
+
+    def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
+        if self.fail == "checkout" and argv[:4] == ["git", "worktree", "add", "--detach"] \
+                and argv[-1] == "abc123":  # fmt: skip
+            return 128, "unknown revision"
+        if self.fail == "overlay" and argv[:2] == ["git", "checkout"]:
+            return 1, "pathspec did not match"
+        return super().run(argv, cwd)
+
+
+@pytest.mark.parametrize("fail", ["checkout", "overlay"])
+def test_setup_failure_on_the_miss_is_an_error_never_a_pass(repo: Path, fail: str) -> None:
+    put_run(repo, "r1", NOW - 3600, steps=1)
+    log_check(repo, "2027-01-14T08:00:00Z")
+    t = FakeTracker()
+    t.create("Add a check: w", "b")
+    t.close("1")
+    rc, out = run_weekly(repo, t, SetupFailShell(fail))
+    assert "closure 1: FAIL" in out
+    assert "closure 1: pass" not in out
+    assert "could not" in (repo / "docs/factory-learning/weekly/2027-01-15.md").read_text()
+
+
+def test_failed_or_unavailable_closure_stays_eligible_next_week(repo: Path) -> None:
+    put_run(repo, "r1", NOW - 3600, steps=1)
+    log_check(repo, "2027-01-14T08:00:00Z")
+    t = FakeTracker()
+    t.create("Add a check: w", "b")
+    t.close("1")
+    run_weekly(repo, t, SetupFailShell("checkout"))
+    state = json.loads((repo / ".factory/weekly/state.json").read_text())
+    assert "1" not in state["proved"]
+    put_run(repo, "r2", NOW + 3600, steps=1)
+    t.close("1")
+    (repo / ".factory" / "factory.yaml").write_text(yaml.safe_dump({"check": "make check"}))
+    rc, out = run_weekly(repo, t, FakeShell(prs=[fix_pr()]), now=NOW + 7200)
+    assert "closure 1: pass" in out
+    assert "1" in json.loads((repo / ".factory/weekly/state.json").read_text())["proved"]
+
+
+def test_a_closure_is_proved_even_when_only_the_tracker_changed(repo: Path) -> None:
+    t = closed_miss(repo)
+    shell = FakeShell(prs=[fix_pr()])
+    t._rows["1"].closed = False  # the issue is open in the first week
+    run_weekly(repo, t, shell)
+    t.close("1")  # the check merged: no new run, no new log line, only the tracker moved
+    rc, out = run_weekly(repo, t, shell, now=NOW + 7200)
+    assert "closure 1: pass" in out
+
+
+def test_could_be_a_check_issues_are_closure_candidates(repo: Path) -> None:
+    put_run(repo, "r1", NOW - 3600, steps=1)
+    sample._log(repo, {"t": "could-be-a-check", "standard": "s", "issue": "1", "level": "lint"})
+    (repo / ".factory").mkdir(exist_ok=True)
+    (repo / ".factory" / "factory.yaml").write_text(yaml.safe_dump({"check": "make check"}))
+    t = FakeTracker()
+    t.create("Add a check: s", "b")
+    t.close("1")
+    rc, out = run_weekly(repo, t, FakeShell(prs=[fix_pr()]))
+    assert "closure 1: pass" in out

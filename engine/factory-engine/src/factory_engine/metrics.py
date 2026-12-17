@@ -45,6 +45,12 @@ def _raw_events(repo: Path, run_id: str) -> list[dict[str, Any]]:
     return out
 
 
+def _events(repo: Path, root: str, family: list[tuple[str, RunRecord]]) -> list[dict[str, Any]]:
+    """Every event of one change: its runs, and its planning stream (`plan-<root>`, which has no
+    run record of its own), once."""
+    return [e for i in [f"plan-{root}", *(i for i, _ in family)] for e in _raw_events(repo, i)]
+
+
 def _sum_into(table: dict[str, dict[str, float]], key: str, e: dict[str, Any]) -> None:
     row = table.setdefault(key, {"cost": 0.0, "tokens": 0})
     row["cost"] += e.get("cost", 0.0)
@@ -68,6 +74,7 @@ def _usage(events: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 LAST_RUNS = 10  # the window of recent visits a step is judged on
+NO_FINDING = {"clean", "passed", "current", "holds"}  # an evaluator's explicit "nothing found"
 BLOCKING = {None, "blocked", "refused", "exhausted", "environment"}  # a stop, not a verdict
 
 
@@ -95,7 +102,9 @@ def step_yield(
 ) -> list[dict[str, Any]]:
     """Per step: visits, seconds and tokens over all spans, and over its last `last` visits how
     many stopped (`blocked`) and whether every one only answered its proceed outcome
-    (`caughtNothing`: it cost that much and changed nothing). A step with fewer than `last`
+    (`caughtNothing`: it cost that much and changed nothing). Only an evaluator or check step whose
+    proceed outcome is an explicit no-finding one (`NO_FINDING`) is judged: a builder answering
+    `done` delivered something. A step with fewer than `last`
     visits is never flagged: there is no verdict yet."""
     rows = []
     waits = waits or {}
@@ -114,23 +123,34 @@ def step_yield(
             "heavyWaitSeconds": waits.get(step, 0.0),
             "firstTurnMedian": _median([e.get("firstTurn") for e in mine]),
             "blocked": sum(1 for e in window if e.get("outcome") in BLOCKING),
-            "caughtNothing": ok is not None and len(window) >= last
+            "caughtNothing": ok in NO_FINDING and len(window) >= last
             and all(e.get("outcome") == ok for e in window),
         })  # fmt: skip
     return rows
 
 
-def heavy_waits(repo: Path, root: str) -> dict[str, float]:
-    """Seconds this change's suites queued behind the machine-wide heavy lock (job enqueued to job
-    started: the worker starts its clock only after it holds the lock), by the step that launched
-    the job; a line without a step id counts under "unknown"."""
-    path = repo / ".factory" / "state" / "timings.jsonl"
-    out: dict[str, float] = {}
+def timings(repo: Path) -> list[dict[str, Any]]:
+    """The gate's timing journal, read once. It lives under the MAIN checkout (where the gate jobs
+    write it), also when `repo` is one of its linked worktrees."""
+    path = sample.shared_root(repo) / ".factory" / "state" / "timings.jsonl"
+    out: list[dict[str, Any]] = []
     for text in path.read_text().splitlines() if path.is_file() else []:
         try:
-            t = json.loads(text)
+            out.append(json.loads(text))
         except ValueError:
             continue
+    return out
+
+
+def heavy_waits(
+    repo: Path, root: str, journal: list[dict[str, Any]] | None = None
+) -> dict[str, float]:
+    """Seconds this change's suites queued behind the machine-wide heavy lock (job enqueued to job
+    started: the worker starts its clock only after it holds the lock), by the step that launched
+    the job; a line without a step id counts under "unknown". `journal` is `timings(repo)`, passed
+    when many changes are measured."""
+    out: dict[str, float] = {}
+    for t in timings(repo) if journal is None else journal:
         if t.get("kind") == "job" and t.get("heavy") and t.get("change") == root \
                 and t.get("enqueue") is not None and t.get("start") is not None:  # fmt: skip
             step = str(t.get("step") or "unknown")
@@ -325,11 +345,15 @@ def _answers(family: list[tuple[str, RunRecord]]) -> list[dict[str, str]]:
 
 
 def run_metrics(
-    shell: Shell, repo: Path, runs: list[tuple[str, RunRecord]], root: str
+    shell: Shell,
+    repo: Path,
+    runs: list[tuple[str, RunRecord]],
+    root: str,
+    journal: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     family = _family(runs, root)
     rec = next(r for i, r in family if i == root)
-    events = [e for i, _ in family for e in _raw_events(repo, i)]
+    events = _events(repo, root, family)
     use = _usage(events)
     ends = _ends(events)
     interventions = _answers(family)
@@ -357,7 +381,7 @@ def run_metrics(
         "engine": rec.engine,
         "off": rec.off,
         "wallSeconds": round(max(ends) - rec.started, 1) if ends else None,
-        "heavyWaitSeconds": round(sum(heavy_waits(repo, root).values()), 1),
+        "heavyWaitSeconds": round(sum(heavy_waits(repo, root, journal).values()), 1),
         **use,
         "fixRounds": sum(n for _, r in family for s, n in r.visits.items() if s.startswith("fix")),
         "openItems": len(items),
@@ -432,14 +456,14 @@ def collect(
     shell = shell or RealShell()
     runs = list_runs(repo)
     roots = [i for i, r in runs if "/" not in i and (since is None or r.started >= since)]
-    rows = [run_metrics(shell, repo, runs, root) for root in roots]
+    journal = timings(repo)
+    rows = [run_metrics(shell, repo, runs, root, journal) for root in roots]
     spans = [
-        e for r in roots for i, _ in _family(runs, r) for e in _raw_events(repo, i)
-        if "end" in e and "step" in e
-    ]  # fmt: skip
+        e for r in roots for e in _events(repo, r, _family(runs, r)) if "end" in e and "step" in e
+    ]
     waits: dict[str, float] = {}
     for r in roots:
-        for step, secs in heavy_waits(repo, r).items():
+        for step, secs in heavy_waits(repo, r, journal).items():
             waits[step] = waits.get(step, 0.0) + secs
     steps = step_yield(spans, proceed_map(), last, waits)
     return {"runs": rows, "totals": totals(rows), "steps": steps}

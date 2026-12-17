@@ -188,7 +188,7 @@ def test_repo_proposal_is_a_draft_pr_on_its_own_branch(repo: Path) -> None:
     assert "r1, r2" in body and "**Score:**" in body and "src/mod/a.ts:4" in body
     assert git(repo, "ls-remote", "--heads", "origin", "factory-improve/2027-01-01-1")
     assert agent.calls[0].role == "builder" and agent.calls[0].inputs["editOnly"] == list(
-        improve.ALLOWED
+        improve.EDITABLE
     )
     assert "worktree" not in git(repo, "worktree", "list").replace("factory-improve", "")
 
@@ -297,3 +297,17 @@ def test_lint_config_and_test_paths_are_allowed_code_is_not() -> None:
     assert improve.path_ok("eslint.config.mjs") and improve.path_ok("tests/test_rule.py")
     assert improve.path_ok("ruff.toml") and improve.path_ok("web/biome.json")
     assert not improve.path_ok("src/app.ts") and not improve.path_ok("package.json")
+
+
+def test_the_agent_may_edit_every_path_the_post_edit_validation_accepts(repo: Path) -> None:
+    from fnmatch import fnmatchcase
+
+    agent = FakeAgent({"AGENTS.md": "# rules\n"}, ["r1"])
+    improve.propose(repo, rows_of(repo), 1, "2027-01-01", agent, FakeGh())
+    edit_only = agent.calls[0].inputs["editOnly"]
+    accepted = ["AGENTS.md", "docs/x.md", "tests/test_orders.py", "pkg/tests/a.py",
+                "src/test_orders.py", "web/orders.test.ts", "ruff.toml", "web/biome.json",
+                "e2e/a.spec.ts", "pkg/orders_test.go"]  # fmt: skip
+    assert all(improve.path_ok(p) for p in accepted)
+    assert all(any(fnmatchcase(p, g) for g in edit_only) for p in accepted)
+    assert not any(fnmatchcase("src/app.ts", g) for g in edit_only)
