@@ -536,3 +536,48 @@ def test_a_carried_pass_is_run_again_at_the_new_sha_before_the_result_is_passed(
     out = step(tmp_path, files, previous=first, code="c2")
     assert out["status"] == "failed"
     assert [f["id"] for f in out["failed"]] == ["test-1"]
+
+
+# ---- engine-owned driver helpers (`factory_test`), on the tests' import path ----
+
+HELPER_HEAD = "import factory_test as ft\n"
+
+
+def driver(tmp_path: Path, reply: str) -> dict[str, str]:
+    """A fake browser driver CLI that prints `reply` (the JSON string `eval` would print)."""
+    script = tmp_path / "fake-driver"
+    script.write_text(f"#!/bin/sh\necho '{reply}'\n")
+    script.chmod(0o755)
+    return {"FACTORY_DRIVER": str(script)}
+
+
+def helper_test(body: str) -> str:
+    return (
+        HELPER_HEAD + "with ft.run_test():\n" + "".join(f"    {ln}\n" for ln in body.splitlines())
+    )
+
+
+NESTED = '"{\\"n\\": 3}"'  # what `eval` prints: a JSON string holding JSON
+
+
+def test_a_test_written_against_the_helpers_reports_pass_fail_and_setup(tmp_path: Path) -> None:
+    env = driver(tmp_path, NESTED)
+    passing = helper_test("s = ft.read('x')\nft.check(s['n'] == 3, 'wrong count')")
+    waiting = helper_test("ft.wait_for('x', lambda s: s['n'] == 3, timeout=2)")
+    failing = helper_test("s = ft.read('x')\nft.check(s['n'] == 4, 'the count differs')")
+    never = helper_test("ft.wait_for('x', lambda s: s['n'] == 9, timeout=1, every=0.2)")
+    setup = helper_test("ft.setup('the page was not found')")
+    files = store(tmp_path, passing, waiting, failing, never, setup, PASSING)
+    rows = [hidden.run_one(f, env) for f in files]
+    assert [r["result"] for r in rows] == ["PASS", "PASS", "FAIL", "FAIL", "ERROR", "PASS"]
+    assert rows[2]["observed"] == "the count differs"
+    assert "n" in rows[3]["observed"]  # the last thing seen is reported
+    assert rows[4]["setup"] is True and "not found" in rows[4]["why"]  # SETUP, not a FAIL
+
+
+def test_a_driver_that_prints_no_json_fails_with_the_unreadable_page_observation(
+    tmp_path: Path,
+) -> None:
+    env = driver(tmp_path, "loading")
+    row = hidden.run_one(store(tmp_path, helper_test("ft.read('x')"))[0], env)
+    assert row["result"] == "FAIL" and "could not be read" in row["observed"]

@@ -34,6 +34,7 @@ from factory_engine.stepkit.app import repo_config
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
 from factory_engine.stepkit.simple import status_eval
 
+HELPERS = Path(__file__).parent / "hidden_helpers"  # `import factory_test` in a hidden test
 TIMEOUT = 120  # seconds per test (plus shots.ALLOWANCE when it may take captures)
 NO_CHECKOUT = "no isolated checkout of the candidate"
 TIMED_OUT = f"no answer within {TIMEOUT} s"
@@ -121,7 +122,8 @@ def run_one(file: Path, env: dict[str, str], candidate: Path | None = None) -> d
     with tempfile.TemporaryDirectory(prefix="factory-hidden-") as scratch:
         proc = subprocess.Popen(
             [sys.executable, str(file)], cwd=candidate if cli else scratch,
-            env={**os.environ, **env, "FACTORY_SCRATCH": scratch, "TMPDIR": scratch},
+            env={**os.environ, **env, "FACTORY_SCRATCH": scratch, "TMPDIR": scratch,
+                 "PYTHONPATH": os.pathsep.join([str(HELPERS), os.environ.get("PYTHONPATH", "")])},
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL,
         )  # fmt: skip
         killed = ""
