@@ -135,9 +135,9 @@ def grant_files(
 def granted_blocks(recs: list[dict[str, Any]], ms: str) -> dict[str, str]:
     """Test file -> the one block its `test` grant names."""
     return {
-        f: r["block"]
+        f: r.get("block") or ""
         for r in recs
-        if r.get("t") == "grant" and r.get("kind") == "test" and r.get("M") == ms and r.get("block")
+        if r.get("t") == "grant" and r.get("kind") == "test" and r.get("M") == ms
         for f in r.get("files") or []
     }
 
@@ -179,9 +179,16 @@ def test_edit_grant(
     file.unlink(missing_ok=True)  # read once: it can never ride into a commit later
     ask = ask if isinstance(ask, dict) else {}
     test, quote, block = ask.get("test"), ask.get("quote"), ask.get("block")
-    if not isinstance(test, str) or not isinstance(quote, str) or not isinstance(block, str):
-        why = "test edit request: name one test file (`test`), an issue `quote`, the test `block`"
-        return None, why, ""
+    if not isinstance(test, str) or not isinstance(quote, str):
+        return (
+            None,
+            "test edit request: name one test file (`test`), an issue `quote`, a `block`",
+            "",
+        )
+    ext = test.rsplit(".", 1)[-1]
+    parsed = ext == "py" or ext in integrity.JS_EXT  # else no block can be told apart: owner sample
+    if parsed and not isinstance(block, str):
+        return None, "test edit request: name the one test `block` the issue changes", ""
     sentence = issue_sentence(issue, quote)
     if not sentence:
         return None, "test edit refused: the quote is not a sentence of the issue", ""
@@ -189,11 +196,14 @@ def test_edit_grant(
         return None, f"test edit refused: {test} is not an existing test file", ""
     if any(f != test for f in grant_files(recs, ms, "test")):
         return None, "test edit refused: this milestone already edits another test (one only)", ""
+    if not parsed:
+        return test, sentence, ""
     old = _out(wt, "show", f"{base}:{test}") or ""
-    if (n := integrity._blocks(old, test.endswith(".py"))[" ".join(block.split())]) != 1:
+    block = " ".join(str(block).split())
+    if (n := integrity._blocks(old, test.endswith(".py"))[block]) != 1:
         why = f"{test} has {n} test blocks named {block!r}, so no one block is the one to edit"
         return None, f"{AMBIGUOUS}{why}", ""
-    return test, sentence, " ".join(block.split())
+    return test, sentence, block
 
 
 def ms_merged(recs: list[dict[str, Any]], ms: str) -> bool:
@@ -731,8 +741,11 @@ class Tasks:
         self, kind: str, files: list[str], why: str, task: str | None, block: str
     ) -> dict[str, Any]:
         rec: dict[str, Any] = {"t": "grant", "kind": kind, "M": self.ms, "files": files, "why": why}
-        if block:
+        if (
+            kind == "test"
+        ):  # no block: a stack the add-only check cannot read, for the owner's sample
             rec["block"] = block
+            rec["unchecked"] = not block
         if task:
             rec["T"], rec["round"] = task, int(m[2] or 1) if (m := ROUND.fullmatch(task)) else 0
         return rec

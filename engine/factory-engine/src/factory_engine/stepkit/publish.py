@@ -739,7 +739,8 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         ins = {**ins, "loosened": loosenings(diff) if rc == 0 else []}
     if test_edit_granted(kit.change.records()):  # the edit merges itself only on green hidden tests
         rows = [r for r in kit.change.hidden_results() if r.get("codeSha") == code]
-        if not rows or any(r.get("result") != "PASS" for r in rows):
+        unchecked = any(r.get("unchecked") for r in kit.change.records() if r.get("t") == "grant")
+        if unchecked or not rows or any(r.get("result") != "PASS" for r in rows):
             ins = {**ins, "noAutoMerge": True}
     if vetoed(ins):  # a reused PR may already be armed: an unreadable lookup is not "no PR"
         old = open_pr(kit, branch, base)

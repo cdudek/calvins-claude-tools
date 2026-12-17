@@ -171,3 +171,50 @@ def test_two_parallel_tasks_cannot_both_be_granted_a_test(tmp_path: Path, monkey
     assert not fin.ok and "another test" in fin.text
     files = [r["files"] for r in ledger.read(world.main, SLUG) if r.get("kind") == "test"]
     assert files == [["src/alpha.test.ts"]]
+
+
+# ---- P2: a granted test of a stack the add-only check cannot parse is flagged, not refused ----
+
+
+def test_a_granted_test_the_check_cannot_parse_passes_integrity_only_through_the_grant(
+    tmp_path: Path,
+) -> None:
+    from factory_engine.integrity import Scope, check
+    from tests.test_integrity import git as g
+    from tests.test_integrity import write
+
+    g(tmp_path, "init", "-q", "-b", "main")
+    write(tmp_path, {"test/note_test.rb": "it 'a' do\n  expect(1).to eq(1)\nend\n"})
+    g(tmp_path, "add", ".")
+    g(tmp_path, "commit", "-qm", "base")
+    g(tmp_path, "checkout", "-qb", "task")
+    write(tmp_path, {"test/note_test.rb": "it 'a' do\n  expect(2).to eq(2)\nend\n"})
+    g(tmp_path, "add", ".")
+    g(tmp_path, "commit", "-qm", "edit")
+    allow = ["test/note_test.rb"]
+    assert not check(tmp_path, "main", Scope(files=[], allow_test_edits=allow)).ok
+    res = check(tmp_path, "main", Scope(files=[], allow_test_edits=allow, granted={allow[0]: ""}))
+    assert res.ok, res.text
+
+
+def test_a_grant_for_an_unparseable_test_needs_no_block_and_blocks_auto_merge(
+    tmp_path: Path,
+) -> None:
+    from factory_engine import tasks
+    from tests.test_integrity import git as g
+    from tests.test_integrity import write
+    from tests.test_ownership_grants import ask
+
+    g(tmp_path, "init", "-q", "-b", "main")
+    write(tmp_path, {"test/note_test.rb": "it 'a' do\nend\n"})
+    g(tmp_path, "add", ".")
+    g(tmp_path, "commit", "-qm", "base")
+    ask(tmp_path, "test/note_test.rb", "Notes are archived.", None)
+    got = tasks.test_edit_grant(tmp_path, "Notes are archived.", "main", [], "M1")
+    assert got[0] == "test/note_test.rb" and got[2] == ""
+    unchecked = {**GRANT, "files": ["test/note_test.rb"], "block": "", "unchecked": True}
+    leg = FakeChange(recs=[*full_release_ledger(), unchecked], holdout="d1")
+    leg.hidden = [row("PASS")]  # green hidden tests do not lift this veto
+    sh = Gh(view=ARMED, checks=[])
+    publish.release_pr_run(release_doc(ci=CI), kit(leg, sh))
+    assert pos(sh, "gh", "pr", "merge", "7", "--disable-auto") < pos(sh, "git", "push")

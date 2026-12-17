@@ -348,10 +348,10 @@ def check(repo: Path, base: str, scope: Scope) -> Result:
         if not new and path not in allow:
             bad("fix", f"existing test changed or deleted: {path}")
     for path in sorted(allow & changed.keys()):
-        for why in _add_only(repo, mb, path, scope.test_changes):
+        for why in _add_only(repo, mb, path, scope.test_changes, path in scope.granted):
             bad("fix", f"add-only gate: {why}")
         was, now = _show(repo, mb, path), _show(repo, "HEAD", path)
-        if path in scope.granted and was is not None and now is not None:
+        if scope.granted.get(path) and was is not None and now is not None:
             for why in _granted_edit(was, now, path, scope.granted[path]):
                 bad("fix", f"granted test edit: {why}")
     added = _added(repo, base, scan)
@@ -470,7 +470,9 @@ def _baseline(
         bad("owner", f"declared baseline got worse: {path} {why}")
 
 
-def _add_only(repo: Path, mb: str, path: str, changes: list[dict[str, Any]]) -> list[str]:
+def _add_only(
+    repo: Path, mb: str, path: str, changes: list[dict[str, Any]], granted: bool = False
+) -> list[str]:
     """An existing test file the task may edit may only grow: block counts never drop."""
     old, new = _show(repo, mb, path), _show(repo, "HEAD", path)
     if old is None or new == old:
@@ -494,8 +496,8 @@ def _add_only(repo: Path, mb: str, path: str, changes: list[dict[str, Any]]) -> 
             )
         except ValueError:
             return [f"{path}: a JSON fixture may only gain keys and list items"]
-    if not py and ext not in JS_EXT:
-        return [f"{path}: unsupported file type, cannot verify"]
+    if not py and ext not in JS_EXT:  # a grant lets it through; publish never auto-merges it
+        return [] if granted else [f"{path}: unsupported file type, cannot verify"]
     ob, nb = _blocks(old, py), _blocks(new, py)
     ren = {
         " ".join(e["block"].split()): " ".join(e["to"].split())
