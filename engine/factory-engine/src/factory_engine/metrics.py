@@ -88,14 +88,18 @@ def proceed_map() -> dict[str, str | None]:
 
 
 def step_yield(
-    spans: list[dict[str, Any]], proceed: dict[str, str | None], last: int = LAST_RUNS
+    spans: list[dict[str, Any]],
+    proceed: dict[str, str | None],
+    last: int = LAST_RUNS,
+    waits: dict[str, float] | None = None,
 ) -> list[dict[str, Any]]:
     """Per step: visits, seconds and tokens over all spans, and over its last `last` visits how
     many stopped (`blocked`) and whether every one only answered its proceed outcome
     (`caughtNothing`: it cost that much and changed nothing). A step with fewer than `last`
     visits is never flagged: there is no verdict yet."""
     rows = []
-    for step in sorted({e["step"] for e in spans}):
+    waits = waits or {}
+    for step in sorted({e["step"] for e in spans} | set(waits)):
         mine = sorted((e for e in spans if e["step"] == step), key=lambda e: e["start"])
         quiet = ("pending", "skipped")  # a poll of a live job or a skipped step is no visit
         visits = [e for e in mine if not e.get("poll") and e.get("outcome") not in quiet]
@@ -107,6 +111,7 @@ def step_yield(
             "seconds": round(sum(e["seconds"] if "seconds" in e else e["end"] - e["start"]
                                  for e in mine), 1),
             "tokens": int(sum(e.get("tokens", 0) for e in mine)),
+            "heavyWaitSeconds": waits.get(step, 0.0),
             "firstTurnMedian": _median([e.get("firstTurn") for e in mine]),
             "blocked": sum(1 for e in window if e.get("outcome") in BLOCKING),
             "caughtNothing": ok is not None and len(window) >= last
@@ -115,11 +120,12 @@ def step_yield(
     return rows
 
 
-def heavy_wait(repo: Path, root: str) -> float:
-    """Seconds this change's suites queued behind the machine-wide heavy lock (job enqueued to
-    job started: the worker starts its clock only after it holds the lock)."""
+def heavy_waits(repo: Path, root: str) -> dict[str, float]:
+    """Seconds this change's suites queued behind the machine-wide heavy lock (job enqueued to job
+    started: the worker starts its clock only after it holds the lock), by the step that launched
+    the job; a line without a step id counts under "unknown"."""
     path = repo / ".factory" / "state" / "timings.jsonl"
-    total = 0.0
+    out: dict[str, float] = {}
     for text in path.read_text().splitlines() if path.is_file() else []:
         try:
             t = json.loads(text)
@@ -127,8 +133,9 @@ def heavy_wait(repo: Path, root: str) -> float:
             continue
         if t.get("kind") == "job" and t.get("heavy") and t.get("change") == root \
                 and t.get("enqueue") is not None and t.get("start") is not None:  # fmt: skip
-            total += max(0.0, t["start"] - t["enqueue"])
-    return round(total, 1)
+            step = str(t.get("step") or "unknown")
+            out[step] = out.get(step, 0.0) + max(0.0, t["start"] - t["enqueue"])
+    return {k: round(v, 1) for k, v in out.items()}
 
 
 def _ends(events: list[dict[str, Any]]) -> list[float]:
@@ -350,7 +357,7 @@ def run_metrics(
         "engine": rec.engine,
         "off": rec.off,
         "wallSeconds": round(max(ends) - rec.started, 1) if ends else None,
-        "heavyWaitSeconds": heavy_wait(repo, root),
+        "heavyWaitSeconds": round(sum(heavy_waits(repo, root).values()), 1),
         **use,
         "fixRounds": sum(n for _, r in family for s, n in r.visits.items() if s.startswith("fix")),
         "openItems": len(items),
@@ -430,7 +437,12 @@ def collect(
         e for r in roots for i, _ in _family(runs, r) for e in _raw_events(repo, i)
         if "end" in e and "step" in e
     ]  # fmt: skip
-    return {"runs": rows, "totals": totals(rows), "steps": step_yield(spans, proceed_map(), last)}
+    waits: dict[str, float] = {}
+    for r in roots:
+        for step, secs in heavy_waits(repo, r).items():
+            waits[step] = waits.get(step, 0.0) + secs
+    steps = step_yield(spans, proceed_map(), last, waits)
+    return {"runs": rows, "totals": totals(rows), "steps": steps}
 
 
 def _dur(secs: float | None) -> str:
@@ -463,11 +475,11 @@ def _miss_lines(m: dict[str, Any] | None) -> list[str]:
 def _step_lines(steps: list[dict[str, Any]]) -> list[str]:
     if not steps:
         return []
-    out = ["", "step                      visits  time    tokens   stopped  flag"]
+    out = ["", "step                      visits  time    tokens   stopped  lock-wait  flag"]
     for s in steps:
         flag = "caught nothing" if s["caughtNothing"] else "blocked" if s["blocked"] else ""
         out.append(f"{s['step']:<25} {s['visits']:>6}  {_dur(s['seconds']):<6} {s['tokens']:>8} "
-                   f"{s['blocked']:>8}  {flag}")  # fmt: skip
+                   f"{s['blocked']:>8}  {_dur(s['heavyWaitSeconds']):>9}  {flag}")  # fmt: skip
     return out
 
 
