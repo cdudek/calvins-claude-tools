@@ -38,7 +38,8 @@ from factory_engine.scrub import scrub_env
 from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.kit import Kit, milestone_of
 from factory_engine.stepkit.receipts import outcome as task_outcome
-from factory_engine.tasks import milestone_scope
+from factory_engine.tasks import milestone_scope, repin
+from factory_engine.tasks import revision as task_revision
 
 TEST_TIMEOUT = 900  # one suite, whatever the call's own deadline
 FLAKY_RERUNS = 1  # an inconclusive comparison gets one fresh run of both sides, then an item
@@ -410,6 +411,9 @@ def tip_ref(g: Gate) -> str:
     local = f"refs/factory/{g.slug}/integration"
     if g.plan.get("integration") and _out(g.top, "rev-parse", "--verify", "--quiet", local):
         return local
+    cut = f"refs/factory/{g.slug}/cut"  # a run without integration: native.cut_ref
+    if not g.plan.get("integration") and _out(g.top, "rev-parse", "--verify", "--quiet", cut):
+        return cut
     return f"refs/remotes/origin/{g.plan.get('integration') or g.plan.get('base') or 'main'}"
 
 
@@ -424,6 +428,17 @@ def target_ok(g: Gate, sha: str | None) -> bool:
         _git(g.top, "merge-base", "--is-ancestor", sha, ref).returncode == 0
         for ref in (tip, "HEAD")
     )
+
+
+def repin_to_cut(g: Gate, st: dict[str, Any]) -> str:
+    """Measure against the cut when the recorded target is a stale base, and record it."""
+    target = str(st.get("target") or "")
+    new = repin(g.top, g.slug, g.plan.get("integration"), target)
+    if new != target:
+        st["target"] = new
+        path = g.top / ".factory" / "state" / f"{g.mid}.json"
+        path.write_text(json.dumps(st, indent=1) + "\n")
+    return new
 
 
 def task_name(g: Gate, task: str) -> str:
@@ -459,16 +474,7 @@ def checked_commits(g: Gate, target: str) -> list[str]:
 
 
 def revision(g: Gate) -> str:
-    """The newest `decide` revision that descends from the approved commit and is under HEAD."""
-    for r in reversed(g.records()):
-        sha = r.get("revisionSha") if r.get("t") == "decide" else None
-        if (
-            sha
-            and _git(g.top, "merge-base", "--is-ancestor", g.approved, sha).returncode == 0
-            and _git(g.top, "merge-base", "--is-ancestor", sha, "HEAD").returncode == 0
-        ):
-            return str(sha)
-    return g.approved
+    return task_revision(g.top, g.records(), g.approved)
 
 
 # ---- baseline worktree ----
@@ -710,7 +716,7 @@ def evaluate(g: Gate) -> GateResult:
     a suite still running is `pending`, and a poll costs nothing (checkpoints)."""
     res = GateResult()
     st = state(g)
-    target = str(st.get("target") or "")
+    target = repin_to_cut(g, st)
     if not target_ok(g, target):
         res.fail(
             "target",

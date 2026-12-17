@@ -66,7 +66,7 @@ def receipt_problems(doc: dict[str, Any], kit: Kit) -> list[str]:
     suites = ins.get("suites") or {}
     problems = []
     if suites.get("sha") != sha or suites.get("pending") or suites.get("code") not in (0, 1):
-        problems.append(f"the suites evidence is not for the candidate code {sha}")
+        problems.append(f"{receipts.STALE_SUITES} {sha}")
     if receipts.needs_security(list(ins.get("milestones") or [])):  # the release only
         rows = [
             r
@@ -90,7 +90,10 @@ def receipt_problems(doc: dict[str, Any], kit: Kit) -> list[str]:
 def receipt_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     problems = receipt_problems(doc, kit)
     if problems:
-        return result(output={"code": None, "problems": problems}, log="; ".join(problems))
+        out: dict[str, Any] = {"code": None, "problems": problems}
+        if any(p.startswith(receipts.STALE_SUITES) for p in problems):
+            out["reopenAt"] = "suites"  # only a fresh suites run on this code can answer it
+        return result(output=out, log="; ".join(problems))
     g = gate_run.Gate.from_doc(doc, kit)
     r = gate_run.evaluate(g)  # the suites are checkpointed: this reads, it does not run
     if r.code == 0:

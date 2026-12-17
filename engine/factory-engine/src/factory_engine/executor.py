@@ -26,7 +26,9 @@ Rules the plan left open, decided here:
   `walk` leaves it out.
 * A parked run with no open question of its own reopens on `run(resume=True)`: a child milestone
   cannot ask, so the owner's retry on the parent is its answer. A fix step that parked exhausted
-  hands back to the one step that sent the run to it, so the check runs again.
+  hands back to the one step that sent the run to it, so the check runs again. A parked step
+  whose last output carries `"reopenAt": "<step id>"` (a step of this flow) reopens there
+  instead: release-pr sets it to `suites` when the gate receipt for the current code is missing.
 * The loop guard blocks when the third visit in a row of the same step with the same input digest
   would start. A pending detached job recorded for that step with a future deadline exempts it.
 * A step with no `run` (a stub) is dispatched through the script port, named after its definition.
@@ -691,7 +693,18 @@ class Executor:
             if s.id != cur and cur in (s.next or {}).values() and r.visits.get(s.id, 0)
         ]  # fmt: skip
         back = r.outcomes.get(cur) == EXHAUSTED and len(senders) == 1
-        _reopen_at(r, senders[0] if back else None)
+        hint = None
+        for sid in (cur, *(senders if len(senders) == 1 else ())):
+            out = (r.data.get(sid) or {}).get("output")  # its own output, else its sender's
+            hint = out.get("reopenAt") if isinstance(out, dict) else None
+            if hint in self.steps:
+                break
+        if hint in self.steps:  # the output names where the retry starts; that step runs again
+            _reopen_at(r, hint)
+            r.data.setdefault(hint, {})["unavailable"] = "reopened"  # no reuse
+        else:
+            _reopen_at(r, senders[0] if back else None)
+        r.recent = []  # the owner's retry is a new decision, as in questions.apply_answers
         if (target := self._refresh_first(r, None)) is not None:  # a fix on the base reaches it
             r.current, self._retrying = target, True
 

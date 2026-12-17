@@ -88,7 +88,8 @@ class CommandPort:
                 argv, stdin=json.dumps(doc), cwd=self.ctx.cwd,
                 env=self.ctx.child_env(env, call) | self.holdouts_env(),
                 log_path=self.ctx.log_path(call),
-                idle=role.idle_timeout, deadline=role.deadline,
+                idle=role.deadline,  # a script prints once, at the end: only its deadline applies
+                deadline=role.deadline,
             )  # fmt: skip
         if res.timeout or res.error or res.code is None:
             return Result(log=res.error or f"killed after the {res.timeout} timeout")

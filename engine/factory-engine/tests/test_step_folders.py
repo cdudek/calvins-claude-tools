@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from factory_engine.agents.scripts import CommandPort
+from factory_engine.config import Role
 from factory_engine.context import RunContext
 from factory_engine.loader import SHIPPED, load_stepdefs
 from factory_engine.ports import StepCall
@@ -99,6 +100,16 @@ def test_a_prepare_skip_survives_the_script_port(tmp_path: Path) -> None:
     prep = port.run(StepCall("verify", "prepare", DEFS["verifier"].prepare or "", 1, 0, ins))
     assert prep.output and prep.output.get("skip") is True
     assert prep.output.get("output") == {} and "lean cadence" in prep.log
+
+
+def test_a_silent_script_is_not_killed_by_the_idle_timeout(tmp_path: Path) -> None:
+    (tmp_path / "slow.py").write_text('import time\ntime.sleep(0.5)\nprint(\'{"status": "ok"}\')\n')
+    role = Role(idle_timeout=0.2, deadline=5)
+    ctx = RunContext(repo=tmp_path, run_id="r", step_dirs=(tmp_path,), roles={"slow": role})
+    res = CommandPort(ctx, "script").run(
+        StepCall("slow.py", "run", "slow.py", 1, 1, {}, role="slow")
+    )
+    assert res.output == {"status": "ok"}
 
 
 def test_dry_run_lists_every_shipped_flow_including_native_and_agent_steps(tmp_path: Path) -> None:

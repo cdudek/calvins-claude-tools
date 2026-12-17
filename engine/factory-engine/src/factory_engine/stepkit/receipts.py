@@ -17,6 +17,9 @@ Records = list[dict[str, Any]]
 SETTLED = ("accepted", "nochange", "dropped")
 KEPT = ("accepted", "nochange")
 
+# the gate's stale-evidence problem: only a fresh suites run answers it
+STALE_SUITES = "the suites evidence is not for the candidate code"
+
 
 def latest(recs: Records, t: str, **match: Any) -> dict[str, Any] | None:
     for r in reversed(recs):
@@ -31,6 +34,22 @@ def outcome(recs: Records, ms: str, task: str) -> str | None:
         if r.get("t") in SETTLED and r.get("M") == ms and r.get("T") == task:
             last = str(r["t"])
     return last
+
+
+def milestone_states(
+    milestones: list[dict[str, Any]], recs: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Per milestone: its settled and unbuilt tasks, and whether the ledger holds its merge."""
+    out = []
+    for m in milestones:
+        tasks = [str(t["id"]) for t in m.get("tasks", [])]
+        settled = [t for t in tasks if outcome(recs, m["id"], t) in SETTLED]
+        merged = latest(recs, "merged", M=m["id"]) is not None
+        out.append({
+            "id": m["id"], "settled": settled, "unbuilt": [t for t in tasks if t not in settled],
+            "merged": merged, "done": bool(tasks) and len(settled) == len(tasks) and merged,
+        })  # fmt: skip
+    return out
 
 
 def kept_requirements(recs: Records, m: dict[str, Any]) -> list[str]:

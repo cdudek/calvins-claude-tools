@@ -65,6 +65,7 @@ JS_EXT = ("js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts")
 class Violation:
     kind: str  # "fix": the builder repairs it; "owner": only the owner approves it
     why: str
+    path: str = ""  # the file an owner violation is about: what `owner_ok` must name
 
     def __str__(self) -> str:
         return self.why
@@ -240,8 +241,8 @@ def check(repo: Path, base: str, scope: Scope) -> Result:
     """The diff `base...HEAD` of `repo` against `scope`."""
     out = Result()
 
-    def bad(kind: str, why: str) -> None:
-        out.violations.append(Violation(kind, why))
+    def bad(kind: str, why: str, path: str = "") -> None:
+        out.violations.append(Violation(kind, why, path))
 
     for ref in (base, "HEAD"):
         if _git(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode:
@@ -309,10 +310,15 @@ def check(repo: Path, base: str, scope: Scope) -> Result:
         if path in approved or _engine_write(repo, mb, path, scope):
             continue
         if path in scope.baselines:
-            _baseline(repo, mb, path, status, scope.baselines, changed, bad)
+            approved_by_owner = path in scope.owner_ok
+            _baseline(
+                repo, mb, path, status, scope.baselines, changed,
+                (lambda *_: None) if approved_by_owner else bad,
+            )  # fmt: skip
             continue
         if fnmatchcase(path, ".fitness/*") or fnmatchcase(path, "*baseline*.json"):
-            bad("owner", f"baseline changed: {path}")
+            if path not in scope.owner_ok:
+                bad("owner", f"baseline changed: {path}", path)
             continue
         if any(fnmatchcase(path, g) for g in scope.protected) or any(
             fnmatchcase(path, g) for g in PROTECTED
@@ -321,13 +327,13 @@ def check(repo: Path, base: str, scope: Scope) -> Result:
             # a path the plan itself marks protected never is
             own = path in scope.files and not any(fnmatchcase(path, g) for g in scope.protected)
             if not own and path not in scope.owner_ok:
-                bad("owner", f"protected path changed: {path}")
+                bad("owner", f"protected path changed: {path}", path)
             continue
         if path.rsplit("/", 1)[-1] == "package.json":
             old = _scripts(repo, mb, path)
             changed_scripts = old is not None and old != _scripts(repo, "HEAD", path)
             if changed_scripts and path not in scope.owner_ok:
-                bad("owner", f"protected path changed: the scripts of {path}")
+                bad("owner", f"protected path changed: the scripts of {path}", path)
             outside(status, path)
             if not status.startswith("D"):
                 scan.append(path)
@@ -455,7 +461,7 @@ def _baseline(
                 return
     direction = declared[path]
     if status.startswith("D"):
-        bad("owner", f"declared baseline deleted: {path}")
+        bad("owner", f"declared baseline deleted: {path}", path)
         return
     old, new = _show(repo, mb, path), _show(repo, "HEAD", path)
     try:
@@ -467,7 +473,7 @@ def _baseline(
     except ValueError:
         why = "is not valid JSON"
     if why:
-        bad("owner", f"declared baseline got worse: {path} {why}")
+        bad("owner", f"declared baseline got worse: {path} {why}", path)
 
 
 def _add_only(

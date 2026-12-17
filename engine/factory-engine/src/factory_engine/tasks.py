@@ -260,6 +260,34 @@ def milestone_scope(
     )
 
 
+def repin(repo: Path, slug: str, integration: Any, target: str) -> str:
+    """A target recorded before the run's merge cut existed is the bare base. While the cut
+    descends from it and HEAD descends from the cut, the cut is the target to measure against.
+    The gate and the fix step share this, so they agree on when the base moved."""
+    cut = _out(repo, "rev-parse", "--verify", "--quiet", f"refs/factory/{slug}/cut")
+    if integration or not cut or cut == target:
+        return target
+    if all(
+        _git(repo, "merge-base", "--is-ancestor", a, b).returncode == 0
+        for a, b in ((target, cut), (cut, "HEAD"))
+    ):
+        return cut
+    return target
+
+
+def revision(repo: Path, recs: list[dict[str, Any]], approved: str) -> str:
+    """The newest `decide` revision that descends from the approved commit and is under HEAD."""
+    for r in reversed(recs):
+        sha = r.get("revisionSha") if r.get("t") == "decide" else None
+        if (
+            sha
+            and _git(repo, "merge-base", "--is-ancestor", approved, sha).returncode == 0
+            and _git(repo, "merge-base", "--is-ancestor", sha, "HEAD").returncode == 0
+        ):
+            return str(sha)
+    return approved
+
+
 def nearby_tests(wt: Path, changed: list[str]) -> list[str]:
     """Test files for the changed files, for stacks with no related-tests tool: the changed tests
     themselves plus every tracked test whose name contains a changed source file's stem.
@@ -355,6 +383,10 @@ class TasksPort(Protocol):
 
     def drop(self, task: str) -> Out: ...
 
+    def target_moved(self) -> bool: ...
+
+    def integrity_now(self) -> integrity.Result: ...
+
 
 class Tasks:
     """The task commands of one milestone, run in `cwd` (the milestone or release checkout)."""
@@ -437,10 +469,14 @@ class Tasks:
 
     def tip_ref(self) -> str:
         """What milestones are cut from and merged into: the local integration ref when there is an
-        integration branch and the ref exists, else origin's target."""
+        integration branch and the ref exists, else origin's target. A run without integration whose
+        approved commit carries code has a merge cut of base and approved: that is its tip."""
         local = f"refs/factory/{self.slug}/integration"
         if self.integration and _out(self.repo, "rev-parse", "--verify", "--quiet", local):
             return local
+        cut = f"refs/factory/{self.slug}/cut"
+        if not self.integration and _out(self.repo, "rev-parse", "--verify", "--quiet", cut):
+            return cut
         return f"refs/remotes/origin/{self.integration or self.base}"
 
     def target_ok(self, sha: str | None) -> bool:
@@ -529,6 +565,21 @@ class Tasks:
             self.setup_current(st)
             self.save(st)
         return Out(True, sha)
+
+    def target_moved(self) -> bool:
+        """The recorded target is stale: the gate re-pins it and records the new one."""
+        target = str(self.state().get("target") or "")
+        return bool(target) and repin(self.repo, self.slug, self.integration, target) != target
+
+    def integrity_now(self) -> integrity.Result:
+        """The gate's integrity check over the milestone's scope, run again here."""
+        target = str(self.state().get("target") or "")
+        if not target:
+            return integrity.Result()
+        recs = self.records()
+        approved = revision(self.repo, recs, self.approved)
+        scope = milestone_scope(self.plan, self.m, recs, target, approved, self.slug)
+        return integrity.check(self.repo, target, scope)
 
     # -- runnable
     def holding(self, recs: list[dict[str, Any]], task: str) -> dict[str, Any] | None:

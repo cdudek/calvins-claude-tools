@@ -132,6 +132,19 @@ def test_receipt_needs_suites_and_security_on_the_candidate_sha(
     assert "suites evidence" in other["problems"][0]
 
 
+def test_a_receipt_failure_for_stale_suites_evidence_says_to_reopen_at_the_suites(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gate_run.Gate, "from_doc", lambda d, k: _FakeGate())
+    monkeypatch.setattr(gate_run, "evaluate", lambda g: gate_run.GateResult())
+    monkeypatch.setattr(gate_run, "record_gate", lambda g: {})
+    suites = {"sha": "old", "code": 0, "pending": False}
+    out = gate.receipt_run(doc(suites=suites), kit(FakeChange(), plan_shell()))["output"]
+    assert out["reopenAt"] == "suites" and "suites evidence" in out["problems"][0]
+    fine = gate.receipt_run(doc(suites={**suites, "sha": "c0de"}), kit(FakeChange(), plan_shell()))
+    assert "reopenAt" not in fine["output"]
+
+
 # ---- the typed report (A1-6) ----
 
 
@@ -794,6 +807,19 @@ def test_release_pr_refuses_without_receipts_before_pushing() -> None:
     out = publish.release_pr_run(release_doc(), kit(leg, sh))["output"]
     assert out["status"] == "refused" and any(m.startswith("gate") for m in out["missing"])
     assert not any(c[:2] == ["git", "push"] for c in sh.calls)  # only the scope check read git
+
+
+def test_release_pr_refusal_for_a_missing_gate_receipt_says_where_to_reopen() -> None:
+    gateless = [r for r in full_release_ledger() if r["t"] != "gate"]
+    out = publish.release_pr_run(
+        release_doc(), kit(FakeChange(recs=gateless, holdout="d1"), FakeShell())
+    )
+    assert out["output"]["status"] == "refused" and out["output"]["reopenAt"] == "suites"
+    unverified = [r for r in full_release_ledger() if r["t"] != "verify"]
+    out = publish.release_pr_run(
+        release_doc(), kit(FakeChange(recs=unverified, holdout="d1"), FakeShell())
+    )
+    assert out["output"]["status"] == "refused" and "reopenAt" not in out["output"]
 
 
 def full_release_ledger() -> list[dict[str, Any]]:

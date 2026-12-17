@@ -35,7 +35,7 @@ from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.app import repo_config
 from factory_engine.stepkit.findings import advice, findings_of
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
-from factory_engine.stepkit.risk import pr_base, scope_problem
+from factory_engine.stepkit.risk import approved_tier, parent_record, pr_base, scope_stop
 from factory_engine.stepkit.simple import status_eval
 
 # ---- gh: one place that retries a transient failure ----
@@ -587,6 +587,10 @@ def release_body(
             *(ins.get("openItems") or []),
             *(f"UI check still fails: {f}" for f in check.get("failures") or []),
             *(["migration: the owner merges it, never auto-merged"] * bool(ins.get("noAutoMerge"))),
+            *(
+                ["high tier: the owner reviews and merges it, never auto-merged"]
+                * (ins.get("plannedTier") == "high")
+            ),  # fmt: skip
             *(ins.get("unverified") or []),
             *(f"unproven: {u['reason']}" for u in ins.get("unproven") or []),
             *(f"loosens a gate, the owner countersigns: {x}" for x in ins.get("loosened") or []),
@@ -680,8 +684,12 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             output={"status": "held", "why": "spend is none: a push would start paid CI"},
             log="spend none",
         )
-    if why := scope_problem(kit, ins):  # the final candidate left the approved scope: ask the owner
-        return result(output={"status": "refused", "why": why}, log=why)
+    parent = parent_record(kit, str(doc.get("run") or ""))
+    why, items = scope_stop(kit, ins, parent)
+    if why:  # the final candidate left the approved scope: ask the owner
+        return result(output={"status": "refused", "why": why}, items=items or None, log=why)
+    if tier := approved_tier(parent):  # the owner's recorded tier stands for a plan with none
+        ins = {**ins, "plannedTier": ins.get("plannedTier") or tier}
     code = kit.change.code_sha("HEAD", kit.cwd) or ""
     only = milestone_of(doc) if ins.get("scope") == "milestone" else None
     holdout = kit.change.holdout_digest()
@@ -700,7 +708,10 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             [str(u.get("id")) for u in ins.get("unproven") or []],
         )
     if missing:
-        return result(output={"status": "refused", "missing": missing}, log="; ".join(missing))
+        out: dict[str, Any] = {"status": "refused", "missing": missing}
+        if any(m.startswith("gate: no gate receipt") for m in missing):
+            out["reopenAt"] = "suites"  # a fix after the gate: the owner's retry re-runs the gate
+        return result(output=out, log="; ".join(missing))
     # 1.x release-merge accepts only the integration branch's PR when the plan has one
     branch = ship.get("integration") or ship.get("releaseBranch") or f"release/{leg['slug']}"
     base = ship.get("base") or "main"
@@ -1033,7 +1044,8 @@ def vetoed(ins: dict[str, Any]) -> bool:
     stayed inconclusive, a requirement stayed unproven after
     its proof rounds, triage left a blocking finding open, or the diff loosens a gate."""
     return bool(
-        ins.get("noAutoMerge")
+        ins.get("plannedTier") == "high"  # the owner reviews and merges a high-tier release
+        or ins.get("noAutoMerge")
         or ins.get("loosened")
         or ins.get("uiUnasked")
         or ins.get("uiBaseline")
