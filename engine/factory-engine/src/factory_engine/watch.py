@@ -20,6 +20,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from factory_engine.intake import Host, check_intake
 from factory_engine.trackers import Tracker
 
 
@@ -49,8 +50,12 @@ def watch(
     interval: float = 30.0,
     sleep: Callable[[float], None] = time.sleep,
     lock: Path | None = None,
+    host: Host | None = None,
+    verify_only: Callable[[str], object] | None = None,
 ) -> list[str]:
-    """Returns the ids it started. `run_issue` runs one issue to the end of its run."""
+    """Returns the ids it started. `run_issue` runs one issue to the end of its run. With a
+    `host`, each issue first passes the duplicate-work gate: a stop is skipped, a merged fix goes
+    to `verify_only` instead of a build."""
     tried: set[str] = set()
     started: list[str] = []
     while True:
@@ -66,5 +71,13 @@ def watch(
             # another watcher may have run it while this one waited for the lock
             if tracker.get(issue).state != "ready":
                 continue
+            if host is not None:
+                gate = check_intake(tracker, issue, host)
+                if gate.outcome == "stop":
+                    continue
+                if gate.outcome == "verify-only":
+                    if verify_only is not None:
+                        verify_only(issue)
+                    continue
             run_issue(issue)
         started.append(issue)

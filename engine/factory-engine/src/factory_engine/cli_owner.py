@@ -21,6 +21,7 @@ from factory_engine.context import RunContext
 from factory_engine.events import EventLog
 from factory_engine.executor import Executor
 from factory_engine.holdouts import sweep
+from factory_engine.intake import gh_host
 from factory_engine.loader import SHIPPED, apply_off, load_merged, resolve_flow_path
 from factory_engine.ports import AgentPort, Ports
 from factory_engine.portset import PortSet, bind_token, dry_run
@@ -336,10 +337,18 @@ def cmd_watch(repo: Path, tracker: Tracker, follow: bool, interval: float) -> in
             [sys.executable, "-m", "factory_engine.cli", "run", issue, "--repo", str(repo)]
         ).returncode
 
+    def verify_only(issue: str) -> None:  # a merged PR fixed it: say so, build nothing
+        tracker.comment(issue, "intake: a merged PR already fixed this; verify it, do not rebuild")
+        print(f"watch: {issue}: a merged fix exists; verify-only")
+
     try:
-        started = watch(tracker, go, follow=follow, interval=interval)
+        started = watch(tracker, go, follow=follow, interval=interval, host=gh_host(),
+                        verify_only=verify_only)  # fmt: skip
     except KeyboardInterrupt:
         return 0
+    except TrackerError as e:
+        print(f"watch: {e}", file=sys.stderr)
+        return 2
     print(f"watch: {len(started)} issue(s) run" + (": " + ", ".join(started) if started else ""))
     return 0
 

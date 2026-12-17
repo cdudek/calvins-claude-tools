@@ -28,6 +28,7 @@ class _Row:
     closed: bool = False
     parent: str | None = None
     blocked_by: list[str] = field(default_factory=list)
+    assignee: str | None = None
     comments: list[Comment] = field(default_factory=list)
 
 
@@ -65,6 +66,12 @@ class FakeTracker(Tracker):
         if row.closed or row.state in ("blocked", "parked", "done"):
             raise ClaimError(f"{issue_id} cannot be claimed (state {row.state})")
         row.state = "running"
+
+    def assign(self, issue_id: str, who: str) -> None:
+        self._row(issue_id).assignee = who
+
+    def claimed(self, issue_id: str) -> bool:
+        return self._row(issue_id).assignee is not None or super().claimed(issue_id)
 
     def set_state(self, issue_id: str, state: State) -> None:
         self._row(issue_id).state = state
