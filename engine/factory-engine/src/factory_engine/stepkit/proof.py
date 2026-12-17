@@ -8,6 +8,7 @@ PASS by default. Nothing here is stack-specific: the driver commands are a confi
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,15 +38,14 @@ _PERF = re.compile(
 )
 _UNIT = r"ms|µs|us|ns|s|sec|req/s|rps|ops/s|fps|MB|KB|GB"
 _MEASURE = re.compile(rf"(\d[\d,]*(?:\.\d+)?)\s*({_UNIT})(?![\w/])", re.I)
-_RATES = frozenset({"req/s", "rps", "ops/s", "fps"})
-_HIGHER = re.compile(r"\b(throughput|more|increase\w*|higher|raise\w*|gain)\b", re.I)
+_RATES = frozenset({"req/s", "ops/s", "fps"})
 _URL = re.compile(
     r"https?://[^/\s'\"]+(/[^\s'\"?#]*)?|(?<=\s)(/[\w./-]+)|\b[\w.-]+:\d+(/[^\s'\"?#]*)"
 )
 _TABLE = re.compile(r"\b(?:INTO|UPDATE|FROM)\s+[`\"]?(\w+)", re.I)
 _PAYLOAD = re.compile(
-    r"(?:--data(?:-raw|-binary|-urlencode)?|-d)\s+(['\"])(.*?)\1|VALUES\s*\((.*?)\)"
-    r"|echo\s+(['\"]?)(.*?)\4\s*>",
+    r"(?:--data(?:-raw|-binary|-urlencode)?|-d)\s+(?:(['\"])(.*?)\1|([^\s'\"@]\S*))"
+    r"|VALUES\s*\((.*?)\)|echo\s+(['\"]?)(.*?)\5\s*>",
     re.I | re.S,
 )
 
@@ -190,55 +190,157 @@ def _objects(cmd: str) -> set[str]:
     return {o for o in out if o}
 
 
+def _leaves(node: Any) -> list[str]:
+    if isinstance(node, dict):
+        return [x for v in node.values() for x in _leaves(v)]
+    if isinstance(node, list):
+        return [x for v in node for x in _leaves(v)]
+    return [] if node is None else [str(node)]
+
+
 def _values(cmd: str) -> set[str]:
-    """The words a write stores (a --data body, VALUES list or echoed text), lower-case."""
+    """What a write stores (a --data body, VALUES list or echoed text), lower-case. A JSON body or
+    a `k=v&k=v` form gives its values only: a read may select one field without printing its
+    name."""
     m = _PAYLOAD.search(cmd)
-    text = next((g for g in (m.group(2), m.group(3), m.group(5)) if g), "") if m else ""
-    return {w.lower() for w in re.findall(r"[\w.@-]+", text)}
+    text = next((g for g in (m.group(2), m.group(3), m.group(4), m.group(6)) if g), "") if m else ""
+    try:
+        parts = _leaves(json.loads(text))
+    except ValueError:
+        parts = re.findall(r"(?:^|&)[\w.-]+=([^&]*)", text) or [text]
+    return {w.lower() for p in parts for w in re.findall(r"[\w.@-]+", p)}
 
 
-def _data(runs: Runs) -> str:
-    """A write, then a read of the same object whose output holds the written value."""
+_BAD_STATUS = re.compile(r"(?:HTTP/[\d.]+\s+|status\W+|code\W+)[45]\d\d\b|\A\s*[45]\d\d\s*\Z", re.I)
+_ROUND_TRIP = re.compile(r"round[\s_-]?trip", re.I)
+
+
+def _succeeded(out: str) -> bool:
+    return not (_failing(out) or _BAD_STATUS.search(out))
+
+
+def _data(runs: Runs) -> tuple[str, str]:
+    """(why not, flag): a write that succeeded, then a read that succeeded of the same object
+    showing what was written. A write whose value cannot be read off the command (`-d @file`) is
+    flagged for the owner's sample, never passed; a passing round-trip test run also proves it."""
+    if any(_TEST_RUN.search(c) and _ROUND_TRIP.search(c + o) and _succeeded(o) for c, o in runs):
+        return "", ""
     writes = [i for i, (c, _) in enumerate(runs) if _WRITE.search(c)]
     reads = [i for i, (c, _) in enumerate(runs) if _READ.search(c)]
     if not any(r > w for w in writes for r in reads):
-        return "no write followed by a read-back"
-    for w in writes:
+        return "no write followed by a read-back", ""
+    ok = [w for w in writes if _succeeded(runs[w][1])]
+    if not ok:
+        return "the write failed (a non-2xx status or an error), so nothing was stored", ""
+    unread = False
+    for w in ok:
         objs, vals = _objects(runs[w][0]), _values(runs[w][0])
-        for r in (r for r in reads if r > w):
+        for r in (r for r in reads if r > w and _succeeded(runs[r][1])):
             cmd, out = runs[r][0].lower(), runs[r][1].lower()
-            if (not objs or any(o in cmd for o in objs)) and all(v in out for v in vals):
-                return ""
-    return "no read-back of the object the write changed shows the value it wrote"
+            if not (not objs or any(o in cmd for o in objs)):
+                continue
+            if vals and all(v in out for v in vals):
+                return "", ""
+            unread = unread or not vals
+    if unread:
+        return "", "the stored value could not be read off the write command: sample the round trip"
+    return "no read-back of the object the write changed shows the value it wrote", ""
 
 
-def _measure(out: str) -> tuple[float, str] | None:
-    m = _MEASURE.search(out)
-    return (float(m[1].replace(",", "")), m[2].lower()) if m else None
+_CD = re.compile(r"^\s*cd\s+(\S+)\s*&&\s*")
+_REV_MOVES = re.compile(
+    r"\bgit\s+(?:-C\s+\S+\s+)?(?:checkout|switch|stash|worktree|reset|cherry-pick|merge|rebase|"
+    r"commit|apply|am|pull)\b"
+)
+_SHA = re.compile(r"\b[0-9a-f]{40}\b")
+_DECL = re.compile(r"\b(metric|unit|direction)\s*[:=]\s*([^\s,;]+)", re.I)
+_BARE = re.compile(r"(?<![\w.])(\d[\d,]*(?:\.\d+)?)(?![\w.])")
+# unit -> (family, size in the family's base unit): only units of one family compare
+_SCALE: dict[str, tuple[str, float]] = {
+    "s": ("time", 1.0), "sec": ("time", 1.0), "ms": ("time", 1e-3), "us": ("time", 1e-6),
+    "\u00b5s": ("time", 1e-6), "ns": ("time", 1e-9),
+    "kb": ("size", 1e3), "mb": ("size", 1e6), "gb": ("size", 1e9),
+    "rps": ("req/s", 1.0), "req/s": ("req/s", 1.0), "ops/s": ("ops/s", 1.0), "fps": ("fps", 1.0),
+}  # fmt: skip
 
 
-def _perf(runs: Runs, claim: str) -> str:
-    """Before and after of one workload, in one unit, moving the way the claim says."""
-    by: dict[str, Runs] = {}
+def _measure(out: str, unit: str = "", metric: str = "") -> tuple[float, str] | None:
+    """The number (and its unit) of a run's output: the line of the declared `metric` when there is
+    one; a bare number takes the declared `unit`."""
+    lines = [ln for ln in out.splitlines() if metric.lower() in ln.lower()] if metric else [out]
+    for text in lines:
+        if m := _MEASURE.search(text):
+            return float(m[1].replace(",", "")), m[2].lower()
+        if unit and (b := _BARE.search(text)):
+            return float(b[1].replace(",", "")), unit.lower()
+    return None
+
+
+def _revisions(runs: Runs) -> list[tuple[str, int, str]]:
+    """Per run, the revision it ran on: its `cd <dir> &&`, how many revision-moving git commands
+    came before it, and the last `git rev-parse` sha printed."""
+    moves, sha, out = 0, "", []
     for c, o in runs:
+        out.append((m[1] if (m := _CD.match(c)) else "", moves, sha))
+        moves += bool(_REV_MOVES.search(c))
+        if "rev-parse" in c and (found := _SHA.search(o)):
+            sha = found[0]
+    return out
+
+
+def _perf(runs: Runs, claim: str) -> tuple[str, str]:
+    """(why not, flag) for the before and after of one workload on two revisions, in one unit
+    family, moving the way the check declares (`direction: lower|higher`, `unit:`, `metric:` in
+    the claim, a command or its output) or its unit implies. A bare number with no declared unit
+    or direction cannot be judged: flagged for the owner's sample, never refused or passed."""
+    decl = {
+        k.lower(): v.lower()
+        for k, v in _DECL.findall("\n".join([claim, *(c + "\n" + o for c, o in runs)]))
+    }
+    revs = _revisions(runs)
+    by: dict[str, list[int]] = {}
+    for i, (c, o) in enumerate(runs):
         if _PERF.search(c) and o.strip():
-            by.setdefault(" ".join(c.split()), []).append((c, o))
+            by.setdefault(" ".join(_CD.sub("", c).split()), []).append(i)
     pairs = [v for v in by.values() if len(v) >= 2]
     if not pairs:
-        return "fewer than two measurements of the same workload command (before and after)"
-    why = "no measured number with a unit in the before and after output"
+        # one command whose output carries both measurements (hyperfine with two commands, a
+        # compare tool): it cannot be bound to revisions from the transcript, so it is sampled
+        if any(len(_MEASURE.findall(runs[v[0]][1])) >= 2 for v in by.values()):
+            return "", "one benchmark command measured both sides: sample it, it is not judged"
+        return "fewer than two measurements of the same workload command (before and after)", ""
+    why, flag, hard = "no measured number with a unit in the before and after output", "", False
     for v in pairs:
-        a, b = _measure(v[0][1]), _measure(v[-1][1])
+        i, j = v[0], v[-1]
+        if revs[i] == revs[j]:
+            why = (
+                "both measurements ran on the same revision: measure the base, move to the "
+                "candidate (checkout, stash, worktree or `cd` into it), then measure again"
+            )
+            hard = True
+            continue
+        a = _measure(runs[i][1], decl.get("unit", ""), decl.get("metric", ""))
+        b = _measure(runs[j][1], decl.get("unit", ""), decl.get("metric", ""))
         if not a or not b:
+            if _BARE.search(runs[i][1]) and _BARE.search(runs[j][1]):
+                flag = "the benchmark printed bare numbers: declare `unit:` and `direction:`"
             continue
-        if a[1] != b[1]:
-            why = f"before is in {a[1]}, after in {b[1]}: not the same unit"
+        (fa, sa), (fb, sb) = _SCALE.get(a[1], (a[1], 1.0)), _SCALE.get(b[1], (b[1], 1.0))
+        if fa != fb:
+            why, hard = f"before is in {a[1]}, after in {b[1]}: not the same unit", True
             continue
-        higher = a[1] in _RATES or bool(_HIGHER.search(claim))
-        if (b[0] > a[0]) if higher else (b[0] < a[0]):
-            return ""
-        why = f"{a[0]:g} to {b[0]:g} {a[1]} is not an improvement the claim needs"
-    return why
+        direction = decl.get("direction") or (
+            "higher" if fa in _RATES else "lower" if fa in ("time", "size") else ""
+        )
+        if direction not in ("lower", "higher"):
+            flag = f"no declared direction for {a[1]}: declare `direction: lower|higher`"
+            continue
+        x, y = a[0] * sa, b[0] * sb
+        if (y > x) if direction == "higher" else (y < x):
+            return "", ""
+        why = f"{a[0]:g} to {b[0]:g} {a[1]} does not move {direction}, the way the check needs"
+        hard = True
+    return ("", flag) if flag and not hard else (why, "")
 
 
 def _fit(kind: str, req: str, evidence: dict[str, Any], notes: ChangeNotes, runs: Runs,
@@ -261,9 +363,9 @@ def _fit(kind: str, req: str, evidence: dict[str, Any], notes: ChangeNotes, runs
     if kind == "bugfix":
         return _bugfix(runs, command), ""
     if kind == "data":  # a write then a read back, or the requirement's own passing test run
-        return ("" if shown and _TEST_RUN.search(command) else _data(runs)), ""
+        return ("", "") if shown and _TEST_RUN.search(command) else _data(runs)
     if kind == "perf":
-        return _perf(runs, notes.requirements.get(req, "")), ""
+        return _perf(runs, notes.requirements.get(req, ""))
     states = notes.states.get(req, [])
     missing = [s for s in states if not find_shot(cwd, runs, "", s)]
     if kind == "design":

@@ -150,7 +150,8 @@ def flagged_lines(recs: list[dict[str, Any]]) -> list[str]:
     """What the builders' captures lack, from the latest `proof` record: advisory, never a block
     (owner call 2026-12-14). The PR names it and carries the sample label."""
     last: dict[str, Any] = next((r for r in reversed(recs) if r.get("t") == "proof"), {})
-    return [f"{req}: {why}" for req, why in (last.get("flags") or {}).items()]
+    sampled_by_code = [str(r["why"]) for r in recs if r.get("t") == "sample" and r.get("why")]
+    return [f"{req}: {why}" for req, why in (last.get("flags") or {}).items()] + sampled_by_code
 
 
 def section(text: str, heading: str) -> str:
