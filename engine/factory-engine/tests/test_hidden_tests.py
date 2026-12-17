@@ -602,3 +602,16 @@ def test_a_docs_only_head_never_stamps_a_pass_for_a_test_that_did_not_run_on_it(
     docs = FakeShell({"git diff": (0, "docs/app.js\n")})  # looks docs-only to the engine
     out = step(tmp_path, files, previous=first, code="c2", shell=docs)
     assert out["status"] == "failed" and [f["id"] for f in out["failed"]] == ["test-1"]
+
+
+def test_a_writer_error_does_not_hide_the_regression_a_carried_pass_would_show(
+    tmp_path: Path,
+) -> None:
+    files = store(tmp_path, PASSING, FAILING)
+    first = step(tmp_path, files)  # c1: test-1 passes, test-2 fails
+    files[0].write_text("# requirement: requirement 1\n" + FAILING)  # the fix broke test-1 ...
+    files[1].write_text(
+        "# requirement: requirement 2\nraise RuntimeError('broken')\n"
+    )  # ... test-2 errors
+    out = step(tmp_path, files, previous=first, code="c2")
+    assert out["status"] == "failed" and [f["id"] for f in out["failed"]] == ["test-1"]

@@ -442,8 +442,9 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             env = environment(running, ins, kit.cwd, shot_dir, sha=code or "")
             rows = _drive(todo, env, kit.cwd)
             # the last failure cleared: a pass carried from another sha is run here before it can
-            # count for this one (fix rounds stay fast: only the failed tests run until then)
-            if todo and code and not any(r["result"] in ("FAIL", "ERROR") for r in rows):
+            # count for this one (fix rounds stay fast: only the failed tests run until then). A
+            # writer error does not hold it back: that outcome can still advance to review
+            if todo and code and not any(r["result"] == "FAIL" for r in rows):
                 done = {r["id"] for r in rows}
                 old = {
                     str(t["id"]) for t in prev.get("tests") or []
