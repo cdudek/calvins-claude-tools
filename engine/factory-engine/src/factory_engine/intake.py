@@ -12,9 +12,10 @@ import re
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
-from factory_engine.trackers import Tracker, TrackerError
+from factory_engine.trackers import Tracker, TrackerError, load_tracker_config
 from factory_engine.trackers._cli import Runner, SubprocessRunner
 
 FAILED_MARK = "intake: verification failed"  # `factory verify-issue` writes it
@@ -106,6 +107,13 @@ def gh_host(run: Runner | None = None, repo: str | None = None) -> Host:
         ]
 
     return prs
+
+
+def repo_host(repo: Path) -> Host:
+    """`gh_host` for the repository a command was pointed at: `gh` runs in that checkout and,
+    when `.factory/factory.yaml` names a GitHub repo, asks about that one."""
+    cfg = load_tracker_config(repo)
+    return gh_host(SubprocessRunner(cwd=str(repo)), cfg.repo if cfg.type == "github" else None)
 
 
 _URL = re.compile(r"https://[^/\s]+/([^/\s]+/[^/\s]+)/issues/(\d+)")

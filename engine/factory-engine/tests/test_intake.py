@@ -182,3 +182,25 @@ def test_a_host_that_cannot_answer_never_stops_work(capsys: pytest.CaptureFixtur
 
     assert check_intake(t, "1", broken).outcome == "proceed"
     assert "PR lookup for 1 failed" in capsys.readouterr().err
+
+
+def test_the_host_is_bound_to_the_selected_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    from factory_engine.intake import repo_host
+    from factory_engine.trackers import _cli
+
+    (tmp_path / ".factory").mkdir()
+    (tmp_path / ".factory" / "factory.yaml").write_text("tracker:\n  type: github\n  repo: o/b\n")
+    seen: list[tuple[list[str], object]] = []
+
+    def fake(argv: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        seen.append((argv, kw.get("cwd")))
+        return subprocess.CompletedProcess(argv, 0, "[]", "")
+
+    monkeypatch.setattr(_cli.subprocess, "run", fake)
+    repo_host(tmp_path)("5")
+    ((argv, cwd),) = seen
+    assert cwd == str(tmp_path) and argv[argv.index("-R") + 1] == "o/b"

@@ -23,7 +23,7 @@ from factory_engine.context import RunContext
 from factory_engine.events import EventLog
 from factory_engine.executor import Executor
 from factory_engine.holdouts import sweep
-from factory_engine.intake import gh_host
+from factory_engine.intake import repo_host
 from factory_engine.loader import SHIPPED, apply_off, load_merged, resolve_flow_path
 from factory_engine.ports import AgentPort, Ports
 from factory_engine.portset import PortSet, bind_token, dry_run
@@ -368,7 +368,7 @@ def cmd_watch(repo: Path, tracker: Tracker, follow: bool, interval: float) -> in
             [sys.executable, "-m", "factory_engine.cli", "run", issue, "--repo", str(repo)]
         ).returncode
 
-    host = gh_host()
+    host = repo_host(repo)
 
     def verify_only(issue: str) -> None:  # a merged PR fixed it: check it, build nothing
         from factory_engine.cli_verify_issue import verify_issue

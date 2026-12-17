@@ -56,10 +56,10 @@ def dispatch(args: Any) -> int:
     if args.cmd == "verify-issue":
         from factory_engine.cli_go import open_tracker
         from factory_engine.cli_verify_issue import verify_issue
-        from factory_engine.intake import gh_host
+        from factory_engine.intake import repo_host
 
         tracker = open_tracker(repo)
-        return 2 if tracker is None else verify_issue(repo, args.issue, tracker, gh_host())
+        return 2 if tracker is None else verify_issue(repo, args.issue, tracker, repo_host(repo))
     if args.cmd == "verify-setup":
         return cmd_verify_setup(repo, pr=not args.no_pr, force=args.force)
     return cmd_fuzz(repo, args.ref, args.minutes)
