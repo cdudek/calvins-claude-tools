@@ -107,6 +107,7 @@ def step_yield(
             "seconds": round(sum(e["seconds"] if "seconds" in e else e["end"] - e["start"]
                                  for e in mine), 1),
             "tokens": int(sum(e.get("tokens", 0) for e in mine)),
+            "firstTurnMedian": _median([e.get("firstTurn") for e in mine]),
             "blocked": sum(1 for e in window if e.get("outcome") in BLOCKING),
             "caughtNothing": ok is not None and len(window) >= last
             and all(e.get("outcome") == ok for e in window),

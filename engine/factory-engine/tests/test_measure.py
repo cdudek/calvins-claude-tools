@@ -125,3 +125,91 @@ def test_collect_lists_steps_with_seconds_tokens_and_the_heavy_lock_wait(repo: P
     assert steps["standards"]["seconds"] == 600
     assert data["runs"][0]["heavyWaitSeconds"] == 45  # only this change's heavy jobs
     assert "heavy-lock wait: 45s" in metrics.render(data)
+
+
+# ---- P5: first-turn context per headless span ----
+
+
+def test_the_first_turn_input_is_read_from_the_stream() -> None:
+    import json
+
+    from factory_engine.agents.parse import parse_claude_stream, parse_codex_stream
+
+    lines = [
+        {"type": "system", "subtype": "init", "session_id": "s", "model": "m"},
+        {
+            "type": "assistant",
+            "message": {
+                "content": [{"type": "text", "text": "a"}],
+                "usage": {
+                    "input_tokens": 3,
+                    "cache_creation_input_tokens": 9000,
+                    "cache_read_input_tokens": 500,
+                    "output_tokens": 4,
+                },
+            },
+        },
+        {
+            "type": "assistant",
+            "message": {
+                "content": [{"type": "text", "text": "b"}],
+                "usage": {"input_tokens": 1, "cache_read_input_tokens": 9600, "output_tokens": 4},
+            },
+        },
+        {"type": "result", "subtype": "success", "result": "x", "usage": {"input_tokens": 4}},
+    ]
+    run = parse_claude_stream("\n".join(json.dumps(x) for x in lines))
+    assert run.first_turn == 3 + 9000 + 500  # the later turn's re-read context is not counted
+    codex = [
+        {"type": "turn.completed", "usage": {"input_tokens": 70, "output_tokens": 1}},
+        {"type": "turn.completed", "usage": {"input_tokens": 90, "output_tokens": 1}},
+    ]
+    assert parse_codex_stream("\n".join(json.dumps(x) for x in codex)).first_turn == 70
+    assert parse_claude_stream("{}").first_turn is None
+
+
+def test_a_span_records_first_turn_and_metrics_reports_it_per_step() -> None:
+    from factory_engine.ports import Result
+
+    assert Result(first_turn=123).first_turn == 123
+    rows = {
+        r["step"]: r
+        for r in metrics.step_yield(
+            [
+                {**span("build", "done", 1), "firstTurn": 9000},
+                {**span("build", "done", 2), "firstTurn": 11000},
+                span("gate", "passed", 3),
+            ],
+            {},
+        )
+    }
+    assert rows["build"]["firstTurnMedian"] == 10000 and rows["gate"]["firstTurnMedian"] is None
+
+
+def test_the_executor_writes_first_turn_into_the_span() -> None:
+    from factory_engine.events import EventLog
+    from factory_engine.executor import Executor
+    from factory_engine.loader import load_flow, load_stepdefs
+    from factory_engine.store import MemoryStore
+    from tests.test_executor import M1, ScriptedPorts, plan
+
+    script = {
+        "build": [
+            {"outcome": "done", "first_turn": 8000},
+        ],
+        "suites": ["passed"],
+        "gate": ["passed"],
+        "verify": ["passed"],
+        "ship": ["local"],
+    }
+    events = EventLog()
+    ex = Executor(
+        load_flow(M1 / "flows" / "milestone.yaml"),
+        load_stepdefs(M1 / "steps"),
+        MemoryStore(),
+        ScriptedPorts(script).ports,
+        events,
+    )
+    ex.start(plan())
+    ex.run()
+    assert events.events[0]["firstTurn"] == 8000

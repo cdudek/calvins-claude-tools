@@ -115,6 +115,7 @@ class _Visit:
     tokens: int | None = None
     cost: float | None = None
     turns: int | None = None
+    first_turn: int | None = None  # the first iteration's: later ones resume a session
     iterations: int = 0
     unavailable: str = ""
 
@@ -132,6 +133,7 @@ class _Visit:
             self.cost = (self.cost or 0.0) + res.cost
         if res.turns is not None:
             self.turns = (self.turns or 0) + res.turns
+        self.first_turn = self.first_turn or res.first_turn
 
 
 class Executor:
@@ -394,7 +396,8 @@ class Executor:
 
         return self._finish(
             record, step, visit, now, outcome, end=end, model=v.model, tokens=v.tokens,
-            cost=v.cost, turns=v.turns, poll=True if outcome == "pending" and v.pending else None,
+            cost=v.cost, turns=v.turns, firstTurn=v.first_turn,
+            poll=True if outcome == "pending" and v.pending else None,
         )  # fmt: skip
 
     def _enter_group(self, rec: RunRecord, g: FlowStep) -> RunRecord:
