@@ -1,8 +1,9 @@
 """`factory watch` (D9): off by default, runs only when called.
 
 Picks up open `factory:ready` issues with no open blocker (the tracker's `list_ready`), one at a
-time, and exits when there are none unless `--follow`. An issue that was picked once is not picked
-again by this process, so a run that ends without changing the label cannot spin.
+time, and exits when there are none unless `--follow`. An issue this process ran is not run
+again, so a run that ends without changing the label cannot spin; one it skipped (an open PR, a
+claim, a verify-only pass) is asked again after the polling interval.
 
 "One at a time" is a flock on `watch.lock`, a sibling of the 1.x heavy lock, held for the whole
 run. It is deliberately not the heavy lock itself: the run is a child process whose suites steps
@@ -20,6 +21,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from factory_engine.intake import Host, check_intake
 from factory_engine.trackers import Tracker
 
 
@@ -49,22 +51,42 @@ def watch(
     interval: float = 30.0,
     sleep: Callable[[float], None] = time.sleep,
     lock: Path | None = None,
+    host: Host | None = None,
+    verify_only: Callable[[str], object] | None = None,
 ) -> list[str]:
-    """Returns the ids it started. `run_issue` runs one issue to the end of its run."""
-    tried: set[str] = set()
+    """Returns the ids it started. `run_issue` runs one issue to the end of its run; a nonzero
+    return (the child's exit code) is not a start. With a
+    `host`, each issue first passes the duplicate-work gate: a stop is skipped, a merged fix goes
+    to `verify_only` instead of a build."""
+    ran: set[str] = set()  # dispatched by this process: never again, so a run that ends with the
+    # label unchanged cannot spin
+    deferred: set[str] = set()  # gated, claimed or put back: asked again after one interval
     started: list[str] = []
     while True:
-        ready = [i for i in tracker.list_ready() if i.id not in tried]
+        ready = [i for i in tracker.list_ready() if i.id not in ran | deferred]
         if not ready:
             if not follow:
                 return started
             sleep(interval)
+            deferred.clear()
             continue
         issue = ready[0].id
-        tried.add(issue)
         with watch_lock(lock):
             # another watcher may have run it while this one waited for the lock
             if tracker.get(issue).state != "ready":
+                deferred.add(issue)
                 continue
-            run_issue(issue)
+            if host is not None:
+                gate = check_intake(tracker, issue, host)
+                if gate.outcome == "stop":
+                    deferred.add(issue)
+                    continue
+                if gate.outcome == "verify-only":
+                    if verify_only is not None:
+                        verify_only(issue)
+                    deferred.add(issue)  # a failed check puts it back to ready: not at once
+                    continue
+            ran.add(issue)
+            if run_issue(issue) not in (None, 0):  # a child that failed started nothing
+                continue
         started.append(issue)

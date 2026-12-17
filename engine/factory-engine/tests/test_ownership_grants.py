@@ -174,3 +174,77 @@ def test_a_shrinking_refusal_is_progress_and_paths_keep_their_spaces(tmp_path: P
         call("x", milestone=FIX_MS, kind="bug", log="x"), env(FakeAgent(), tasks, tmp_path)
     )
     assert res.output is not None and res.output["status"] == "failed"
+
+
+# ---- E: one existing test may change when the issue's own sentence requires it ----
+
+ISSUE = "Notes are archived.\n- Deleting a note now archives it instead of removing it.\n"
+
+
+def ask(wt: Path, test: Any, quote: str, block: Any = "test_delete") -> None:
+    import json
+
+    req = {"test": test, "quote": quote, "block": block}
+    (wt / ".factory-test-edit.json").write_text(json.dumps(req))
+
+
+def grant(proj: Path) -> tuple[str | None, str]:
+    from factory_engine import tasks
+
+    path, why, _ = tasks.test_edit_grant(proj, ISSUE, "main", [], "M1")
+    return path, why
+
+
+def test_e_a_real_quote_and_one_existing_test_is_granted(proj: Path) -> None:
+    commit(proj, {"tests/test_notes.py": "def test_delete():\n    pass\n"})
+    git(proj, "checkout", "-q", "main")
+    git(proj, "merge", "-q", "task")
+    git(proj, "checkout", "-qb", "task2")
+    ask(proj, "tests/test_notes.py", "Deleting a note now archives it instead of removing it.")
+    path, why = grant(proj)
+    assert path == "tests/test_notes.py" and "archives" in why
+
+
+@pytest.mark.parametrize(
+    ("test", "quote", "word"),
+    [
+        ("tests/test_notes.py", "Deleting a note is fast.", "issue"),  # not in the issue
+        ("tests/test_missing.py", "Notes are archived.", "exist"),  # not an existing test
+        ("src/notes.py", "Notes are archived.", "test"),  # not a test file
+        (["tests/a.py", "tests/b.py"], "Notes are archived.", "one"),  # a second file
+    ],
+)
+def test_e_a_bad_request_is_refused(proj: Path, test: Any, quote: str, word: str) -> None:
+    commit(proj, {"tests/test_notes.py": "def test_delete():\n    pass\n"})
+    ask(proj, test, quote)
+    path, why = grant(proj)
+    assert path is None and word in why
+
+
+def test_e_the_grant_lets_integrity_accept_only_that_test() -> None:
+    from factory_engine import tasks
+
+    recs = [{"t": "grant", "kind": "test", "M": "M1", "files": ["tests/test_notes.py"]}]
+    scope = tasks.milestone_scope({}, {"id": "M1", "tasks": []}, recs, None)
+    assert scope.allow_test_edits == ["tests/test_notes.py"]
+
+
+def test_e_a_test_grant_flags_the_pr_for_sampling() -> None:
+    from factory_engine.stepkit import publish
+
+    assert not publish.test_edit_granted([])
+    assert publish.test_edit_granted([{"t": "grant", "kind": "test", "M": "M1", "files": ["t.py"]}])
+
+
+def test_e_the_request_file_is_never_committed_and_is_deleted_once_read(proj: Path) -> None:
+    from factory_engine import tasks
+
+    tasks.exclude_request(proj)  # what `Tasks.start` does for every task worktree
+    ask(proj, "tests/test_notes.py", "Notes are archived.")
+    write(proj, {"src/mod/x.ts": "export {}\n"})
+    git(proj, "add", "-A")  # the builder's own commit, a later `git add -A`
+    git(proj, "commit", "-qm", "builder commit")
+    assert ".factory-test-edit.json" not in git(proj, "show", "--name-only", "--format=", "HEAD")
+    assert (proj / ".factory-test-edit.json").exists()
+    grant(proj)
+    assert not (proj / ".factory-test-edit.json").exists()  # read once, then gone

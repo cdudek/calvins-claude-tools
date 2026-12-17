@@ -122,3 +122,28 @@ class GitRefStore:
                 return rec
             time.sleep(random.uniform(0, 0.02 * (attempt + 1)))
         raise StoreError("could not win the compare-and-swap on the run record")
+
+
+def _ref_git(repo: Path, *args: str, input: str | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], input=input, capture_output=True, text=True
+    )
+
+
+def read_intake(repo: Path, slug: str) -> float | None:
+    """When the owner's request was first taken (epoch seconds), or None if it never was."""
+    p = _ref_git(repo, "cat-file", "blob", f"refs/factory/{slug}/intake")
+    try:
+        return float(p.stdout) if p.returncode == 0 else None
+    except ValueError:
+        return None
+
+
+def stamp_intake(repo: Path, slug: str, at: float) -> float:
+    """Record the intake time once: a ref that only ever moves from nothing, so a re-plan, a
+    retry or a resume reads the first stamp. Returns the stamp that stands."""
+    ref = f"refs/factory/{slug}/intake"
+    blob = _ref_git(repo, "hash-object", "-w", "--stdin", input=repr(at)).stdout.strip()
+    if blob:
+        _ref_git(repo, "update-ref", ref, blob, ZERO)  # fails when the ref exists: kept
+    return read_intake(repo, slug) or at

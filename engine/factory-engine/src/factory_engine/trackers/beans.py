@@ -234,6 +234,9 @@ class BeansTracker(Tracker):
             lambda bean: ([*self._state_flags(bean, "done"), "--status", "completed"], None),
         )
 
+    def reopen(self, issue_id: str) -> None:
+        self._edit(issue_id, lambda bean: (["--status", "todo"], None))
+
     def _create(self, title: str, body: str, *extra: str) -> str:
         made = self._beans("create", "--json", "--body", "-", *extra, "--", title, stdin=body)
         return str(made["bean"]["id"])

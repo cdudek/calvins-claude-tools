@@ -124,6 +124,12 @@ def test_set_state_releases_the_bead_unless_running_or_done() -> None:
     assert "--status" not in bd.lines()[3]
 
 
+def test_reopen_sets_the_bead_open() -> None:
+    bd = FakeBd(("show t-1 --json", out([bead(status="closed")])), ("update t-1", out("")))
+    BeadsTracker(bd).reopen("t-1")
+    assert bd.lines()[-1] == "bd update t-1 --status open"
+
+
 def test_comments_and_bodies_use_stdin_and_bd_authors() -> None:
     rows = [
         {"author": "b", "text": "two", "created_at": "2026-01-02T00:00:00Z"},

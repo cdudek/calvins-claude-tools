@@ -140,11 +140,18 @@ def sampled(slug: str, release: Any) -> bool:
     return light and int(hashlib.sha256(slug.encode()).hexdigest(), 16) % 5 == 0
 
 
+def test_edit_granted(recs: list[dict[str, Any]]) -> bool:
+    """Code granted a builder one existing test to edit (the issue's own sentence changes it):
+    the PR carries the sample label, and merges itself only on green hidden tests."""
+    return any(r.get("t") == "grant" and r.get("kind") == "test" for r in recs)
+
+
 def flagged_lines(recs: list[dict[str, Any]]) -> list[str]:
     """What the builders' captures lack, from the latest `proof` record: advisory, never a block
     (owner call 2026-12-14). The PR names it and carries the sample label."""
     last: dict[str, Any] = next((r for r in reversed(recs) if r.get("t") == "proof"), {})
-    return [f"{req}: {why}" for req, why in (last.get("flags") or {}).items()]
+    sampled_by_code = [str(r["why"]) for r in recs if r.get("t") == "sample" and r.get("why")]
+    return [f"{req}: {why}" for req, why in (last.get("flags") or {}).items()] + sampled_by_code
 
 
 def section(text: str, heading: str) -> str:
@@ -731,6 +738,11 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if ref:  # a loosened gate opens the PR for the owner: no auto-merge, each one listed
         rc, diff = kit.shell.run(["git", "diff", "-U0", "--no-renames", f"{ref}...HEAD"], kit.cwd)
         ins = {**ins, "loosened": loosenings(diff) if rc == 0 else []}
+    if test_edit_granted(kit.change.records()):  # the edit merges itself only on green hidden tests
+        rows = [r for r in kit.change.hidden_results() if r.get("codeSha") == code]
+        unchecked = any(r.get("unchecked") for r in kit.change.records() if r.get("t") == "grant")
+        if unchecked or not rows or any(r.get("result") != "PASS" for r in rows):
+            ins = {**ins, "noAutoMerge": True}
     if vetoed(ins):  # a reused PR may already be armed: an unreadable lookup is not "no PR"
         old = open_pr(kit, branch, base)
         why = (
@@ -747,7 +759,9 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         return result(output={"status": "refused", "why": "push failed"}, log=out[-600:])
     number = open_pr(kit, branch, base) or ""
     sample = sampled(leg["slug"], ins.get("release")) or bool(
-        flagged_lines(kit.change.records()) or ins.get("hiddenFlagged")
+        flagged_lines(kit.change.records())
+        or ins.get("hiddenFlagged")
+        or test_edit_granted(kit.change.records())
     )
     ci = ci_paths.current(kit.shell, kit.cwd, ins.get("ci"))
     body = release_body(kit, ins, leg["slug"], code, sample, src_head, ci)

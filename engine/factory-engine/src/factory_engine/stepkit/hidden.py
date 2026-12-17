@@ -23,17 +23,18 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from factory_engine.stepkit import app, proof, shots, uicheck, uimeasure, uireplay, verify
+from factory_engine.stepkit import app, proof, shots, uicheck, uimeasure, uireplay
 from factory_engine.stepkit.app import repo_config
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
 from factory_engine.stepkit.simple import status_eval
 
+HELPERS = Path(__file__).parent / "hidden_helpers"  # `import factory_test` in a hidden test
 TIMEOUT = 120  # seconds per test (plus shots.ALLOWANCE when it may take captures)
 NO_CHECKOUT = "no isolated checkout of the candidate"
 TIMED_OUT = f"no answer within {TIMEOUT} s"
@@ -100,7 +101,9 @@ def snapshot(cwd: Path, ref: str) -> Iterator[Path | None]:
         yield dest if ok else None
 
 
-def run_one(file: Path, env: dict[str, str], candidate: Path | None = None) -> dict[str, Any]:
+def run_one(
+    file: Path, env: dict[str, str], candidate: Path | None = None, fresh_home: bool = False
+) -> dict[str, Any]:  # fmt: skip
     """One test: `PASS`, `FAIL` (with its public observation) or `ERROR` (a writer error). A CLI
     test runs in `candidate`, the isolated checkout; every test gets its own scratch folder
     (`FACTORY_SCRATCH`, also `TMPDIR`), which is its cwd unless it is a CLI test."""
@@ -121,7 +124,9 @@ def run_one(file: Path, env: dict[str, str], candidate: Path | None = None) -> d
     with tempfile.TemporaryDirectory(prefix="factory-hidden-") as scratch:
         proc = subprocess.Popen(
             [sys.executable, str(file)], cwd=candidate if cli else scratch,
-            env={**os.environ, **env, "FACTORY_SCRATCH": scratch, "TMPDIR": scratch},
+            env={**os.environ, **env, "FACTORY_SCRATCH": scratch, "TMPDIR": scratch,
+                 **({"HOME": scratch} if cli and fresh_home else {}),  # fresh home: retries only
+                 "PYTHONPATH": os.pathsep.join([str(HELPERS), os.environ.get("PYTHONPATH", "")])},
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL,
         )  # fmt: skip
         killed = ""
@@ -203,7 +208,17 @@ def broken_at_base(
         if not running:  # a repo with no app: only a CLI test has anything to run against
             files = [f for f in files if "# surface: cli" in f.read_text()]
         sha = _head(cwd)
-        rows = _drive(files, environment(running, ins, cwd, shot_dir, ui_only=True, sha=sha), cwd)
+
+        def restart() -> dict[str, str] | None:  # a fresh app for a retry
+            got = app.begin(ins, cwd)
+            return (
+                environment(got, ins, cwd, shot_dir, ui_only=True, sha=sha)
+                if "app" in got
+                else None
+            )
+
+        rows = _drive(files, environment(running, ins, cwd, shot_dir, ui_only=True, sha=sha), cwd,
+                      restart)  # fmt: skip
         if shot_dir is not None and "app" in running:  # the same paths, loaded fresh at 360 px
             uireplay.replay(cwd, shot_dir, uireplay.origin(running["app"]["url"]),
                             proof.drivers(cwd)[0], sha)  # fmt: skip
@@ -309,10 +324,33 @@ def data_setup(why: str) -> bool:
     return any(c not in ("404", "405") for c in STATUS_4XX.findall(why))
 
 
-def _drive(todo: list[Path], env: dict[str, str], cwd: Path) -> list[dict[str, Any]]:
+def _drive(
+    todo: list[Path], env: dict[str, str], cwd: Path,
+    restart: Callable[[], dict[str, str] | None] | None = None,
+) -> list[dict[str, Any]]:  # fmt: skip
+    """Run the tests; a failing one gets one rerun on FRESH state (a new checkout of the candidate,
+    a new scratch folder and, for a CLI test, HOME, a restarted app: `restart` returns the new
+    environment, None when the app did not come back). A pass on state the runner could not
+    renew is not trusted
+    (a first launch that leaves its data behind passes the second time): the row stays a FAIL,
+    marked `flaky_suspect`."""
     cli = any((m := SURFACE.search(f.read_text())) and m.group(1) == "cli" for f in todo)
     with checkout(cwd) if cli else nullcontext(None) as candidate:
-        return [run_one(f, env, candidate) for f in todo]
+        rows = [run_one(f, env, candidate) for f in todo]
+        for n, (f, r) in enumerate(zip(todo, rows, strict=True)):
+            # one rerun, like a suite's: only a test that fails twice is a FAIL; a pass is kept
+            # on the row as `flaky`, never silent. A timeout is a hang, not a flake: no rerun.
+            if r["result"] == "FAIL" and r["observed"] != TIMED_OUT:
+                renewed = (restart() if restart else None) if "FACTORY_APP_URL" in env else env
+                with checkout(cwd) if cli else nullcontext(None) as fresh:
+                    again = run_one(f, env if renewed is None else renewed, fresh, fresh_home=True)
+                if again["result"] == "PASS":
+                    rows[n] = (
+                        {**again, "flaky": True}
+                        if renewed is not None
+                        else {**r, "flaky_suspect": True}
+                    )
+        return rows
 
 
 def environment(
@@ -410,15 +448,10 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     )  # fmt: skip
     fix: dict[str, Any] = ins["fix"] if isinstance(ins.get("fix"), dict) else {}
     disputed = {str(i) for i in prev.get("disputed") or []}
-    # a head that changed only docs and copy since the tests passed keeps those results
-    docs = (
-        bool(code) and prev.get("status") == "passed" and bool(prev.get("sha"))
-        and prev["sha"] != code and verify.docs_only_between(kit, str(prev["sha"]), str(code))
-    )  # fmt: skip
-    todo = [] if same or docs else todo
+    todo = [] if same else todo
     ms = str(milestone_of(doc).get("id") or "")
     start = time.monotonic()
-    running = {} if same or docs or not todo else app.begin(ins, kit.cwd)
+    running = {} if same or not todo else app.begin(ins, kit.cwd)
     try:
         rows: list[dict[str, Any]]
         if "appError" in running:  # the candidate does not start: a product failure, public text
@@ -434,9 +467,27 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         else:
             slug = str((ins.get("change") or {}).get("slug") or "")
             shot_dir = _shot_dir(kit, slug, code, prev, todo, files) if "app" in running else None
-            rows = _drive(
-                todo, environment(running, ins, kit.cwd, shot_dir, sha=code or ""), kit.cwd
-            )
+            env = environment(running, ins, kit.cwd, shot_dir, sha=code or "")
+
+            def restart() -> dict[str, str] | None:  # a fresh app for a retry
+                got = app.begin(ins, kit.cwd)
+                return (
+                    environment(got, ins, kit.cwd, shot_dir, sha=code or "")
+                    if "app" in got
+                    else None
+                )
+
+            rows = _drive(todo, env, kit.cwd, restart)
+            # the last failure cleared: a pass carried from another sha is run here before it can
+            # count for this one (fix rounds stay fast: only the failed tests run until then). A
+            # writer error does not hold it back: that outcome can still advance to review
+            if todo and code and not any(r["result"] == "FAIL" for r in rows):
+                done = {r["id"] for r in rows}
+                old = {
+                    str(t["id"]) for t in prev.get("tests") or []
+                    if t.get("result") == "PASS" and t.get("sha", prev.get("sha")) != code
+                } - done  # fmt: skip
+                rows += _drive([f for f in files if f.stem in old], env, kit.cwd, restart)
             past = kit.change.setup_passed() | {
                 str(t["id"]) for t in prev.get("tests") or [] if t.get("result") in ("PASS", "FAIL")
             }
@@ -452,15 +503,15 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         if r["id"] != "app":
             rec = {"M": ms, "check": r["id"], "codeSha": code, "result": r["result"]}
             kit.change.add_hidden({**rec, "output": r.get("output", "")})
-    for t in prev.get("tests") or [] if docs else []:  # the release PR counts rows at this head
-        kit.change.add_hidden({"M": ms, "check": t["id"], "codeSha": code, "result": t["result"]})
-    keys = ("id", "requirement", "covers", "result")  # an ERROR row stays until it passes or fails
+    keys = ("id", "requirement", "covers", "result", "sha")  # an ERROR row stays until it ...
     # a test that did not run keeps its last result (an app that cannot start ran none of them)
     ran = {r["id"] for r in rows}
     stems = {f.stem for f in files}
     kept = {str(t.get("id")) for t in prev.get("tests") or []} & stems - ran
     carried = [t for t in prev.get("tests") or [] if str(t.get("id")) in kept]
-    tests = [*carried, *({k: r[k] for k in keys} for r in rows)]
+    # `sha`: the code a result was run on; a carried row keeps the sha it really ran on
+    carried = [{**t, "sha": t.get("sha", prev.get("sha"))} for t in carried]
+    tests = [*carried, *({k: r[k] for k in keys if k != "sha"} | {"sha": code} for r in rows)]
     failed = [f for f in prev.get("failed") or [] if str(f.get("id")) in kept]
     failed += [{k: r[k] for k in ("id", "requirement", "observed")} for r in rows
                if r["result"] == "FAIL"]  # fmt: skip
@@ -480,7 +531,19 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     errors += [{"id": r["id"], "why": r["why"], **({"setup": True} if r.get("setup") else {})}
                for r in rows if r["result"] == "ERROR"]  # fmt: skip
     seconds = round(float(prev.get("seconds") or 0) + time.monotonic() - start, 1)
+    flaky = [r["id"] for r in rows if r.get("flaky")]
+    # every flake of this change, by test id and the sha it was seen on: a later round's clean
+    # pass does not make the owner forget it
+    flakes = list(prev.get("flakes") or [])
+    flakes += [{"id": i, "sha": code} for i in flaky if {"id": i, "sha": code} not in flakes]
     flagged = [one_line(e) for e in errors]
+    flagged += [
+        f"hidden test {f['id']} failed once and passed on the rerun at {f['sha']} (flaky)"
+        for f in flakes
+    ]
+    flagged += [f"hidden test {r['id']} failed once and passed on a rerun with "
+                "no fresh state (flaky-suspect): kept as a failure" for r in rows
+                if r.get("flaky_suspect")]  # fmt: skip
     note = "; ".join(flagged)
     history = list(prev.get("history") or [])
     stalled = int(prev.get("stalled") or 0)
@@ -517,7 +580,7 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         "status": status, "tests": tests, "failed": failed, "errors": errors,
         "ran": len(tests), "seconds": seconds, "note": note, "feedback": feedback(failed),
         "history": history, "stalled": stalled, "sha": code, "flagged": flagged,
-        "pending": pending_out,
+        "pending": pending_out, "flaky": flaky, "flakes": flakes,
         "disputed": sorted(disputed | ({str(f["id"]) for f in due} if dispute else set())),
         "repaired": sorted(repaired),
     }  # fmt: skip

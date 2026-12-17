@@ -100,6 +100,8 @@ class Scope:
     others: list[str] = field(default_factory=list)
     allow_test_edits: list[str] = field(default_factory=list)
     test_changes: list[dict[str, Any]] = field(default_factory=list)
+    # a one-test grant (file -> the one block the issue's sentence changes): the edit stays in it
+    granted: dict[str, str] = field(default_factory=dict)
     protected: list[str] = field(default_factory=list)  # the plan's extra protected globs
     owner_ok: list[str] = field(default_factory=list)  # protected paths the owner approved
     baselines: dict[str, str] = field(default_factory=dict)  # path -> lower|higher-is-better
@@ -172,6 +174,36 @@ def _file_dirs(files: list[str]) -> list[str]:
 def _blocks(text: str, py: bool) -> Counter[str]:
     names = PY_BLOCK.findall(text) if py else [m[1] for m in JS_BLOCK.findall(text)]
     return Counter(" ".join(n.split()) for n in names)
+
+
+ASSERTS = re.compile(r"\b(?:assert\w*|expect|should|raises)\b")
+
+
+def _asserts(text: str, py: bool) -> dict[str, Counter[str]]:
+    """Per test block (the text up to the next block), its assertion lines."""
+    found = list((PY_BLOCK if py else JS_BLOCK).finditer(text))
+    out: dict[str, Counter[str]] = {}
+    for i, m in enumerate(found):
+        end = found[i + 1].start() if i + 1 < len(found) else len(text)
+        lines = (" ".join(ln.split()) for ln in text[m.start() : end].splitlines())
+        name = " ".join(m.group(1 if py else 2).split())
+        out.setdefault(name, Counter()).update(ln for ln in lines if ASSERTS.search(ln))
+    return out
+
+
+def _granted_edit(old: str, new: str, path: str, block: str) -> list[str]:
+    """A granted test edit stays inside its one block: no other block loses an assertion, and the
+    named block gains at least as many assertions as it loses."""
+    py = path.endswith(".py")
+    ob, nb = _asserts(old, py), _asserts(new, py)
+    errs = []
+    for name, was in ob.items():
+        lost = was - nb.get(name, Counter())
+        if name != block and lost:
+            errs.append(f"{path}: block {name}: not the granted block, an assertion was removed")
+        elif name == block and lost.total() > (nb.get(name, Counter()) - was).total():
+            errs.append(f"{path}: block {name}: an assertion went without one of the new behaviour")
+    return errs
 
 
 def _worse(old: Any, new: Any, lower: bool, at: str = "") -> str | None:
@@ -316,8 +348,12 @@ def check(repo: Path, base: str, scope: Scope) -> Result:
         if not new and path not in allow:
             bad("fix", f"existing test changed or deleted: {path}")
     for path in sorted(allow & changed.keys()):
-        for why in _add_only(repo, mb, path, scope.test_changes):
+        for why in _add_only(repo, mb, path, scope.test_changes, path in scope.granted):
             bad("fix", f"add-only gate: {why}")
+        was, now = _show(repo, mb, path), _show(repo, "HEAD", path)
+        if scope.granted.get(path) and was is not None and now is not None:
+            for why in _granted_edit(was, now, path, scope.granted[path]):
+                bad("fix", f"granted test edit: {why}")
     added = _added(repo, base, scan)
     for pat in SKIPS:
         if pat in added:
@@ -434,7 +470,9 @@ def _baseline(
         bad("owner", f"declared baseline got worse: {path} {why}")
 
 
-def _add_only(repo: Path, mb: str, path: str, changes: list[dict[str, Any]]) -> list[str]:
+def _add_only(
+    repo: Path, mb: str, path: str, changes: list[dict[str, Any]], granted: bool = False
+) -> list[str]:
     """An existing test file the task may edit may only grow: block counts never drop."""
     old, new = _show(repo, mb, path), _show(repo, "HEAD", path)
     if old is None or new == old:
@@ -458,8 +496,8 @@ def _add_only(repo: Path, mb: str, path: str, changes: list[dict[str, Any]]) -> 
             )
         except ValueError:
             return [f"{path}: a JSON fixture may only gain keys and list items"]
-    if not py and ext not in JS_EXT:
-        return [f"{path}: unsupported file type, cannot verify"]
+    if not py and ext not in JS_EXT:  # a grant lets it through; publish never auto-merges it
+        return [] if granted else [f"{path}: unsupported file type, cannot verify"]
     ob, nb = _blocks(old, py), _blocks(new, py)
     ren = {
         " ".join(e["block"].split()): " ".join(e["to"].split())

@@ -124,11 +124,13 @@ def test_data_needs_a_write_then_a_read_back(tmp_path: Path) -> None:
 
 
 def test_perf_needs_two_measurements(tmp_path: Path) -> None:
-    one, two = (
+    one, mid, two = (
         ("agent-browser vitals --json", "lcp 3.1s"),
+        ("git checkout base", ""),
         ("agent-browser vitals --json", "lcp 1.2s"),
     )
-    assert check("perf", [one, two], tmp_path).ok and not check("perf", [one, one], tmp_path).ok
+    assert check("perf", [one, mid, two], tmp_path).ok
+    assert not check("perf", [one, mid, one], tmp_path).ok
 
 
 def test_design_needs_every_board_mapped_and_a_screenshot_per_mapped_state(tmp_path: Path) -> None:

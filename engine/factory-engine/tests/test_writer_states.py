@@ -107,6 +107,7 @@ def test_the_writer_is_told_a_driver_read_that_does_not_decode_is_retried_then_a
     from factory_engine.loader import SHIPPED
 
     hold = (SHIPPED / "steps" / "holdout-write" / "prompt.md").read_text()
-    assert "tolerate that, never crash" in hold and "retry the read" in hold
-    assert "FACTORY-OBSERVED: the page state could not be read" in hold
+    helpers = (SHIPPED / "stepkit" / "hidden_helpers" / "factory_test.py").read_text()
+    assert "import factory_test as ft" in hold and "decodes the nested JSON with retries" in hold
+    assert "the page state could not be read" in helpers  # the helper owns the failure protocol
     assert "raise, never print" not in hold

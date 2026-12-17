@@ -22,6 +22,7 @@ class AgentRun:
     tokens: int | None = None
     cost: float | None = None
     turns: int | None = None
+    first_turn: int | None = None  # input tokens of the first model turn: the context a step loads
     error: str | None = None  # the CLI reported a failure
 
 
@@ -66,6 +67,13 @@ def parse_claude_stream(stdout: str) -> AgentRun:
             run.session = e.get("session_id") or run.session
             run.model = e.get("model") or run.model
         elif kind == "assistant":
+            u = (e.get("message") or {}).get("usage")
+            if run.first_turn is None and isinstance(u, dict):
+                run.first_turn = sum(
+                    _int(u.get(k))
+                    for k in ("input_tokens", "cache_creation_input_tokens",
+                              "cache_read_input_tokens")
+                ) or None  # fmt: skip
             blocks = (e.get("message") or {}).get("content")
             if isinstance(blocks, list):
                 texts = [b.get("text", "") for b in blocks if b.get("type") == "text"]
@@ -112,6 +120,7 @@ def parse_codex_stream(stdout: str) -> AgentRun:
             u = e.get("usage") or {}
             tokens += _int(u.get("input_tokens")) + _int(u.get("output_tokens"))
             turns += 1
+            run.first_turn = run.first_turn or _int(u.get("input_tokens")) or None
         elif kind in ("error", "turn.failed"):
             msg = e.get("message") or (e.get("error") or {}).get("message") or kind
             run.error = f"codex reported: {str(msg)[:300]}"

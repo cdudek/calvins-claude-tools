@@ -71,7 +71,7 @@ def test_other_kinds_are_unchanged(tmp_path: Path) -> None:
     assert fit("api", [("curl /x", "ok")]) and fit("cli", [("curl /x", "ok")])
     assert not fit("api", [("curl /x", "")])
     assert fit("data", [("curl -X POST /i -d a=1", "201"), ("curl /i", "a=1")])
-    assert fit("perf", [(f"{AB} vitals", "1s"), (f"{AB} vitals", "2s")])
+    assert fit("perf", [(f"{AB} vitals", "2s"), ("git checkout b", ""), (f"{AB} vitals", "1s")])
     red, green = ("pytest t", "1 failed"), ("pytest t", "1 passed")
     assert fit("bugfix", [red, ("git commit -m f", "x"), green], command="pytest t")
 

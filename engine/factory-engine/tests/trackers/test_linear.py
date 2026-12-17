@@ -249,6 +249,26 @@ def test_close_moves_to_the_completed_state_with_the_done_label() -> None:
     }
 
 
+def test_reopen_moves_to_the_first_unstarted_state_and_keeps_the_labels() -> None:
+    t, script = tracker(
+        ok(issue=node("ENG-1", ("bug",), state="completed")),
+        ok(
+            team={
+                "states": {
+                    "nodes": [
+                        {"id": "s-done", "type": "completed", "position": 2},
+                        {"id": "s-late", "type": "unstarted", "position": 4},
+                        {"id": "s-todo", "type": "unstarted", "position": 1},
+                    ]
+                }
+            }
+        ),
+        ok(issueUpdate={"success": True}),
+    )
+    t.reopen("ENG-1")
+    assert script.variables(2) == {"id": "uuid-ENG-1", "input": {"stateId": "s-todo"}}
+
+
 def test_list_ready_filters_by_team_label_and_open_state_then_drops_blocked() -> None:
     t, script = tracker(
         ok(teams={"nodes": [{"id": "team-uuid"}]}),
