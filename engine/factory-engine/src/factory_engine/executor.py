@@ -63,6 +63,7 @@ from typing import Any
 import jsonschema
 
 from factory_engine.events import EventLog
+from factory_engine.loader import SHIPPED, load_stepdefs
 from factory_engine.ports import PendingJob, Ports, Result, StepCall
 from factory_engine.questions import OPEN
 from factory_engine.record import RunRecord
@@ -209,6 +210,7 @@ class Executor:
             rec = self.store.update(self._reopen)
         elif rec.reopened:  # the owner's retry already set the run going
             rec = self.store.update(self._retried)
+        rec = self._refreeze_shipped(rec)
         if why := self._frozen_changed(rec):
             return self._block(why)
         check_resume = resume and not self._refreshing
@@ -733,6 +735,32 @@ class Executor:
     def _used_defs(self) -> list[str]:
         return sorted({s.uses for s in self.flow.steps if s.uses in self.defs})
 
+    def _refreeze_shipped(self, rec: RunRecord) -> RunRecord:
+        """An engine upgrade reaches this run too (milestone records carry their own freeze):
+        re-freeze the engine-shipped flow and step digests that moved, with one event. A repo
+        or `--steps` override that moved stays frozen and `_frozen_changed` blocks it."""
+        frozen, changes = rec.frozen, {}
+        flow_now = flow_digest(self.flow)
+        if frozen.get("flow") not in (None, flow_now) and _under_shipped(self.flow.source):
+            changes["flow"] = [frozen["flow"], flow_now]
+        shipped = load_stepdefs(SHIPPED / "steps")
+        for name, dg in frozen.get("steps", {}).items():
+            now = stepdef_digest(self.defs[name]) if name in self.defs else None
+            if now and now != dg and name in shipped and stepdef_digest(shipped[name]) == now:
+                changes[f"step:{name}"] = [dg, now]
+        if not changes:
+            return rec
+
+        def m(r: RunRecord) -> None:
+            for key, (_, new) in changes.items():
+                if key == "flow":
+                    r.frozen["flow"] = new
+                else:
+                    r.frozen["steps"][key.removeprefix("step:")] = new
+
+        self.events.mark("engine.refreeze", run=self.run_id, changes=changes)
+        return self.store.update(m)
+
     def _frozen_changed(self, rec: RunRecord) -> str:
         frozen = rec.frozen
         if frozen.get("flow") != flow_digest(self.flow):
@@ -741,6 +769,14 @@ class Executor:
             if name not in self.defs or stepdef_digest(self.defs[name]) != dg:
                 return f"step definition `{name}` changed since GO"
         return ""
+
+
+def _under_shipped(source: str) -> bool:
+    """The flow file is the engine's own (no repo override supplied it)."""
+    try:
+        return Path(source).resolve().is_relative_to(SHIPPED.resolve())
+    except (OSError, ValueError):
+        return False
 
 
 def add_item(r: RunRecord, item: dict[str, Any]) -> None:
