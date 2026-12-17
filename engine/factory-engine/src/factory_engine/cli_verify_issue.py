@@ -80,6 +80,8 @@ def verify_issue(
         tracker.comment(
             issue_id, f"{FAILED_MARK} at {sha[:12]} ({pr.url}); still failing:\n{lines}"
         )
+        if issue.closed:  # a merged fix closed it; a failed check must put it back in play
+            tracker.reopen(issue_id)
         tracker.set_state(issue_id, "ready")
         print(f"verify-issue: {issue_id} still fails; set ready")
         return 1

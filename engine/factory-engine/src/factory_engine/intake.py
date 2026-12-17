@@ -52,6 +52,16 @@ def decide(*, prs: Sequence[PullRequest], claimed: bool, closed: bool) -> Intake
     return Intake("proceed")
 
 
+def without_failed(prs: Sequence[PullRequest], bodies: Sequence[str]) -> list[PullRequest]:
+    """Drop the merged PRs a `FAILED_MARK` comment already names (by link or merge commit):
+    those were verified and still fail. A newer merge is checked again; an open PR stays."""
+    failed = [b for b in bodies if b.startswith(FAILED_MARK)]
+    return [
+        p for p in prs
+        if p.state == "open" or not any(p.url in b or (p.sha and p.sha[:12] in b) for b in failed)
+    ]  # fmt: skip
+
+
 def check_intake(tracker: Tracker, issue_id: str, host: Host) -> Intake:
     issue = tracker.get(issue_id)
     try:
@@ -63,8 +73,7 @@ def check_intake(tracker: Tracker, issue_id: str, host: Host) -> Intake:
             file=sys.stderr,
         )
         prs = []
-    if any(c.body.startswith(FAILED_MARK) for c in tracker.comments(issue_id)):
-        prs = [p for p in prs if p.state == "open"]  # verified once and still failing: build it
+    prs = without_failed(prs, [c.body for c in tracker.comments(issue_id)])
     return decide(
         prs=prs,
         claimed=tracker.claimed(issue_id),
@@ -109,12 +118,14 @@ def check_issue_url(ref: str, run: Runner | None = None) -> Intake:
         return Intake("proceed")
     run = run or SubprocessRunner()
     repo, num = m.groups()
-    res = run(["gh", "issue", "view", ref, "--json", "state,assignees,labels"], None)
+    res = run(["gh", "issue", "view", ref, "--json", "state,assignees,labels,comments"], None)
     if res.code != 0:
         raise TrackerError(f"gh issue view failed: {res.stderr.strip()[:200]}")
     d = json.loads(res.stdout)
     return decide(
-        prs=gh_host(run, repo)(num),
+        prs=without_failed(
+            gh_host(run, repo)(num), [str(c.get("body") or "") for c in d.get("comments") or []]
+        ),
         claimed=bool(d["assignees"]) or any(x["name"] == "factory:running" for x in d["labels"]),
         closed=d["state"].upper() == "CLOSED",
     )
