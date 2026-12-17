@@ -1152,6 +1152,14 @@ def carry_design(env: NativeEnv, wt: Path, slug: str, approved: str) -> None:
         wt)  # fmt: skip
 
 
+# a base run that died before any assertion: not a reproduction of the bug
+WRONG_REASON = re.compile(
+    r"ModuleNotFoundError|ImportError|SyntaxError|Cannot find module|ERROR collecting"
+    r"|errors? during collection|command not found|no tests ran|SetupError|NameError",
+    re.I,
+)
+
+
 def bug_gap(env: NativeEnv, wt: Path, m: dict[str, Any]) -> str:
     """The bug template's test-first rule, by code: the regression test the fix added must FAIL on
     the base. The new test files are copied onto a detached checkout of the merge base and the
@@ -1185,10 +1193,14 @@ def bug_gap(env: NativeEnv, wt: Path, m: dict[str, Any]) -> str:
         setup = str(env.plan.get("setup") or "")
         if setup and not setup.startswith("none") and git(["bash", "-lc", setup], box)[0] != 0:
             return ""
-        passed = git(["bash", "-lc", check], box)[0] == 0
+        runs = [git(["bash", "-lc", check], box) for _ in range(2)]  # twice: one flake proves nothing
     finally:
         git(["git", "worktree", "remove", "--force", str(box)], wt)
         shutil.rmtree(tmp, ignore_errors=True)
+    passed = any(c == 0 for c, _ in runs)
+    if not passed and any(WRONG_REASON.search(o) for _, o in runs):
+        return ("the new test fails on the base for the wrong reason (an import, collection or "
+                f"setup error, not an assertion): make it reach its assertion ({', '.join(tests)})")
     if passed:
         return ("the new test passes on the base commit, so it does not reproduce the bug: write "
                 f"one that fails there ({', '.join(tests)})")  # fmt: skip

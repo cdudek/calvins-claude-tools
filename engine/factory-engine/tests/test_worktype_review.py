@@ -370,3 +370,11 @@ def test_the_flagged_gaps_reach_the_pr_without_a_veto() -> None:
 
     ins = {"holdoutFlagged": ["hidden checks: no executable test shows the design state X"]}
     assert not publish.vetoed(ins)
+
+
+def test_a_bug_test_that_errors_on_the_base_for_a_setup_reason_is_a_gap(tmp_path: Path) -> None:
+    repo, env = bug_repo(tmp_path, expect=2)
+    (repo / "tests" / "test_bug.py").write_text("import not_a_real_module\n")
+    git(repo, "commit", "-qam", "import error")
+    m = {"tasks": [{"id": "T1", "check": "python3 tests/test_bug.py"}]}
+    assert "wrong reason" in native.bug_gap(env, repo, m)
