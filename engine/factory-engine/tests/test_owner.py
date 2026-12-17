@@ -103,7 +103,7 @@ def test_a_blocked_run_posts_one_question_with_ids_and_digest(
     assert tracker.get("1").state == "blocked"
 
 
-def test_a_parked_run_names_no_recommendation_and_labels_the_issue(
+def test_a_parked_run_recommends_a_retry_and_labels_the_issue(
     repo: Path, tracker: FakeTracker
 ) -> None:
     store = GitRefStore(repo, "r2")
@@ -111,9 +111,32 @@ def test_a_parked_run_names_no_recommendation_and_labels_the_issue(
     store.update(lambda r: r.issue.update(id="1"))
     surfacer(store, tracker)(store.load())  # type: ignore[arg-type]
     (c,) = tracker.comments("1")
-    assert "(recommended)" not in c.body and "none; an explicit answer is needed" in c.body
+    assert "**a (recommended):** Take it up again" in c.body
     assert "/answer" not in c.body  # no comment answers without an owner-checked tracker
     assert tracker.get("1").state == "parked"
+
+
+def test_a_park_after_a_refuted_fix_carries_the_diagnosis_and_recommends_parking(
+    repo: Path, tracker: FakeTracker
+) -> None:
+    store = GitRefStore(repo, "r3")
+    store.init(RunRecord(run_id="r3", flow="f", status="park", reason="`fix-bug` used its 2 visits",
+                         current="fix-bug"))  # fmt: skip
+    store.update(lambda r: r.issue.update(id="1"))
+    store.update(lambda r: r.data.update({"fix-bug": {
+        "log": "bug: the fix changed nothing; stopped.",
+        "output": {"status": "exhausted", "commits": [], "refuted": [
+            {"finding": "pnpm check:schema fails", "reason": "the script is broken on main. Not in my files."}
+        ]},
+    }}))  # fmt: skip
+    surfacer(store, tracker)(store.load())  # type: ignore[arg-type]
+    (c,) = tracker.comments("1")
+    assert (
+        "pnpm check:schema fails" in c.body
+        and "the script is broken on main; Not in my files" in c.body
+    )
+    assert "**b (recommended):** Keep it parked. Reason: a retry would repeat" in c.body
+    assert "(recommended):** Take it up again" not in c.body
 
 
 def test_an_open_item_asks_too_but_not_on_a_finished_run(repo: Path, tracker: FakeTracker) -> None:
