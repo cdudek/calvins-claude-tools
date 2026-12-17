@@ -67,3 +67,35 @@ def test_a_throughput_claim_needs_the_number_to_rise() -> None:
     assert _fit("perf", up, "raise throughput") == ""
     down = [("benchmark x", "1200 req/s"), SWITCH, ("benchmark x", "900 req/s")]
     assert _fit("perf", down, "raise throughput")
+
+
+def _fit2(runs: list[tuple[str, str]], claim: str) -> tuple[str, str]:
+    notes = ChangeNotes(requirements={"req-1": claim}, kinds={"req-1": "perf"})
+    ev: dict[str, Any] = {"command": runs[-1][0], "observed": ""}
+    return proof._fit("perf", "req-1", ev, notes, runs, Path("."), runs)
+
+
+def test_compatible_units_are_normalised() -> None:
+    runs = [("hyperfine ./b", "mean 1.2 s"), SWITCH, ("hyperfine ./b", "mean 800 ms")]
+    assert _fit("perf", runs) == ""
+    worse = [("hyperfine ./b", "mean 800 ms"), SWITCH, ("hyperfine ./b", "mean 1.2 s")]
+    assert _fit("perf", worse)
+
+
+def test_a_loose_word_in_the_claim_does_not_flip_the_direction() -> None:
+    runs = [("hyperfine ./b", "mean 100 ms"), SWITCH, ("hyperfine ./b", "mean 150 ms")]
+    assert _fit("perf", runs, "avoid higher latency")
+
+
+def test_the_check_declares_its_direction_and_unit() -> None:
+    runs = [("benchmark x", "score 10 ms"), SWITCH, ("benchmark x", "score 12 ms")]
+    assert _fit("perf", runs, "direction: higher") == ""
+    bare = [("benchmark x", "120"), SWITCH, ("benchmark x", "100")]
+    assert _fit2(bare, "unit: ms, direction: lower") == ("", "")
+    assert _fit2(bare[::-1], "unit: ms, direction: lower")[0]
+
+
+def test_a_bare_number_without_a_declaration_is_flagged_not_judged() -> None:
+    bare = [("benchmark x", "120"), SWITCH, ("benchmark x", "100")]
+    why, flag = _fit2(bare, "faster")
+    assert why == "" and flag
