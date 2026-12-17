@@ -45,6 +45,23 @@ The runtime verification layer, per repo: a verify skill the agents drive the re
 
 or a scheduled GitHub Actions workflow (`on: schedule` with a cron expression) that checks the repo out, authenticates the agent and runs `factory sweep`. Run `factory fuzz --ref <tag>` from the release pipeline after the build is tagged.
 
+## The weekly learning pass
+
+Every finished run writes a retro record into its run record (outcome, failure-mode label, seconds, fix rounds, parks), by code. There is no daily job: one pass per week, on Fridays, and only when something is new.
+
+- **`factory weekly [--repo]`:** stops with `weekly: nothing new since <date>` when no run, sampled miss or recorded check is newer than the last report. Otherwise it runs `prune --apply`, the sweep (with the verify upkeep), `metrics` and `improve`, files the top 5 patterns as tracker issues (a pattern whose issue is still open is not filed again), proves each recorded check, writes `docs/factory-learning/weekly/<date>.md` and files one issue that points at it. It never edits code; the issues it files go through `factory plan --issue` like any change.
+- **`factory check-added <issue> "<command>" [--file <path>]...`:** run it when the PR that closes an `Add a check` issue lands. The next `factory weekly` runs the command on the commit that had the miss (with the `--file` paths brought over from main), which must fail, and on main, which must pass. A wrong side comments the output on the issue and sets it `ready` again; only a proven closure counts as learned.
+- **Hello screen:** `factory weekly` prints the command for it and does not run it (3 factory runs and 1 plain-agent run on the hello case, compared with the last report).
+
+**Scheduling it as an Orca automation.** Use an Orca automation, not cron, launchd or a CI schedule. In the repo's Orca workspace create one automation with these settings (the exact fields are in the `orca-cli` skill's automation commands):
+
+- **Trigger:** weekly, Fridays at 08:00 local time; a missed run goes at the next start.
+- **Workspace:** the repo checkout that holds `.factory/`, with the `factory` command and the tracker credentials available in its shell.
+- **Command:** `factory weekly --repo .`
+- **Then:** post the report path (`docs/factory-learning/weekly/<date>.md`) and the report issue link to the channel the owner reads; commit the report on a branch and open its PR like any change.
+
+Orca keeps the run history of the automation, so the line `weekly: nothing new since <date>` in it is the normal quiet week.
+
 ## Adopting a run from an earlier major
 
 `factory adopt <slug> --approved <sha> [--dry-run]` takes a run an earlier version left in flight (the approved plan and the ledger at `refs/factory/<slug>/ledger`) onto the engine: it runs the plan check at the approved commit, writes the run record and the issues, closes the issue of every milestone already merged, and records each open ledger item for `factory answer`. Unbuilt tasks get the `rules` step. `--dry-run` writes nothing. A run blocked or parked at its first step (`preflight` refused the approved commit) with nothing built is adopted again with a plan revision: the new SHA must be a descendant of the old approval, the run record is replaced, and the issues and open items are kept.
