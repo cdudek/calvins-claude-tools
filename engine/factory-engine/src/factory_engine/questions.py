@@ -339,7 +339,7 @@ def apply_answers(store: Store) -> RunRecord:
             q["applied"] = True
             action = next(o["action"] for o in q["options"] if o["key"] == q["answer"])
             if action == "retry" and r.status in (BLOCKED, PARK):
-                r.status, r.reason, r.recent = "running", "", []
+                r.status, r.reason, r.recent, r.reopened = "running", "", [], True
             elif action == "park" and r.status != DONE:
                 r.status, r.reason = PARK, f"parked by the owner ({q['id']})"
             elif action == "block" and r.status != DONE:
