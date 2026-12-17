@@ -177,7 +177,7 @@ def file_could_be_checks(repo: Path, report: str, tracker: Tracker) -> list[str]
                     "",
                     "## Suggested level",
                     f"- **Level:** {level} ({why}; override it if you know better)",
-                    f"- **Ladder:** {' < '.join(LEVELS)}; take the cheapest level that can catch it",
+                    f"- **Ladder:** {' < '.join(LEVELS)}; the cheapest level that can catch it",
                 ]
             ),
         )
