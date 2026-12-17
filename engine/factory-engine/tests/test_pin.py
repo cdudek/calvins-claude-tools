@@ -38,7 +38,15 @@ def test_an_unreadable_pin_is_refused(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "argv",
-    [["go", "changes/x"], ["run", "7"], ["resume", "7"], ["watch"], ["verify-setup"], ["fuzz"]],
+    [
+        ["go", "changes/x"],
+        ["run", "7"],
+        ["resume", "7"],
+        ["watch"],
+        ["verify-setup"],
+        ["fuzz"],
+        ["verify-issue", "7"],
+    ],
 )
 def test_every_repo_entry_point_refuses_a_foreign_major(
     tmp_path: Path, argv: list[str], capsys: pytest.CaptureFixture[str]

@@ -344,6 +344,8 @@ def plan_issue(
         gate = check_issue_url(issue_ref)
         if gate.outcome != "proceed":
             out(f"intake: {gate.outcome}: {gate.reason}")
+            if gate.outcome == "verify-only":
+                out("check it without building: factory verify-issue <tracker issue id>")
             return 0 if gate.outcome == "verify-only" else 1
         base_sha = preflight(repo, slug, base)
         start = time.time()

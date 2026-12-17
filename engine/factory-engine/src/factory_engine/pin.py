@@ -11,7 +11,7 @@ from pathlib import Path
 import yaml
 
 # the commands that run or set up a repo's work; `init` writes the pin, so it is not here
-PINNED = ("go", "run", "resume", "watch", "verify-setup", "fuzz")
+PINNED = ("go", "run", "resume", "watch", "verify-setup", "fuzz", "verify-issue")
 
 
 def check_pin(repo: Path, running: str | None = None) -> str | None:

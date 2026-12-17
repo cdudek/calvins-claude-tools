@@ -16,6 +16,7 @@ from typing import Literal
 from factory_engine.trackers import Tracker, TrackerError
 from factory_engine.trackers._cli import Runner, SubprocessRunner
 
+FAILED_MARK = "intake: verification failed"  # `factory verify-issue` writes it
 Outcome = Literal["proceed", "stop", "verify-only"]
 
 
@@ -23,6 +24,7 @@ Outcome = Literal["proceed", "stop", "verify-only"]
 class PullRequest:
     url: str
     state: Literal["open", "merged"]
+    sha: str = ""  # the merge commit of a merged PR
 
 
 @dataclass(frozen=True)
@@ -51,8 +53,11 @@ def decide(*, prs: Sequence[PullRequest], claimed: bool, closed: bool) -> Intake
 
 def check_intake(tracker: Tracker, issue_id: str, host: Host) -> Intake:
     issue = tracker.get(issue_id)
+    prs = host(issue_id)
+    if any(c.body.startswith(FAILED_MARK) for c in tracker.comments(issue_id)):
+        prs = [p for p in prs if p.state == "open"]  # verified once and still failing: build it
     return decide(
-        prs=host(issue_id),
+        prs=prs,
         claimed=tracker.claimed(issue_id),
         closed=issue.closed or issue.state == "done",
     )
@@ -64,7 +69,7 @@ def gh_host(run: Runner | None = None, repo: str | None = None) -> Host:
 
     def prs(ref: str) -> list[PullRequest]:
         argv = ["gh", "pr", "list", "--state", "all", "--search", ref, "--limit", "100",
-                "--json", "url,state,title,body"]  # fmt: skip
+                "--json", "url,state,title,body,mergeCommit"]  # fmt: skip
         if repo:
             argv += ["-R", repo]
         res = run(argv, None)
@@ -73,7 +78,11 @@ def gh_host(run: Runner | None = None, repo: str | None = None) -> Host:
         # a bare number only counts as `#N`; a tracker key such as ENG-12 counts as written
         named = re.compile(rf"{'#' if ref.isdigit() else r'(?<![\w-])'}{re.escape(ref)}(?![\w-])")
         return [
-            PullRequest(d["url"], "merged" if d["state"] == "MERGED" else "open")
+            PullRequest(
+                d["url"],
+                "merged" if d["state"] == "MERGED" else "open",
+                (d.get("mergeCommit") or {}).get("oid", ""),
+            )
             for d in json.loads(res.stdout)
             if d["state"] in ("OPEN", "MERGED") and named.search(f"{d['title']}\n{d['body']}")
         ]

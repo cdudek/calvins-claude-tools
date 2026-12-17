@@ -337,12 +337,15 @@ def cmd_watch(repo: Path, tracker: Tracker, follow: bool, interval: float) -> in
             [sys.executable, "-m", "factory_engine.cli", "run", issue, "--repo", str(repo)]
         ).returncode
 
-    def verify_only(issue: str) -> None:  # a merged PR fixed it: say so, build nothing
-        tracker.comment(issue, "intake: a merged PR already fixed this; verify it, do not rebuild")
-        print(f"watch: {issue}: a merged fix exists; verify-only")
+    host = gh_host()
+
+    def verify_only(issue: str) -> None:  # a merged PR fixed it: check it, build nothing
+        from factory_engine.cli_verify_issue import verify_issue
+
+        verify_issue(repo, issue, tracker, host)
 
     try:
-        started = watch(tracker, go, follow=follow, interval=interval, host=gh_host(),
+        started = watch(tracker, go, follow=follow, interval=interval, host=host,
                         verify_only=verify_only)  # fmt: skip
     except KeyboardInterrupt:
         return 0
