@@ -1133,3 +1133,100 @@ def test_run_flow_does_not_rebuild_a_milestone_the_ledger_holds_merged(tmp_path:
     e = env(FakeAgent(), FakeTasks(), tmp_path, plan={"milestones": ms}, subflow=sub)
     res = native.run_flow(call("run_flow", flow="milestone"), e)
     assert ran == ["M2"] and res.outcome == "done"
+
+
+# ---- adopted 1.x runs: the cut with the approved code, branches 1.x left behind ----
+
+
+def _commit(repo: Path, files: dict[str, str], msg: str) -> str:
+    for rel, text in files.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", msg)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _adopted(tmp_path: Path, approved_files: dict[str, str]) -> tuple[NativeEnv, str, str]:
+    """main moved on after the approved commit was cut from the first one."""
+    from factory_engine.stepkit.kit import RealShell
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    first = _commit(repo, {"a.txt": "1"}, "first")
+    _git(repo, "checkout", "-q", "-b", "plan/x")
+    approved = _commit(repo, approved_files, "approved")
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, {"b.txt": "2"}, "main moved")
+    e = NativeEnv(
+        ctx=RunContext(repo=repo, run_id="r", worktree=repo),
+        agent=FakeAgent(),
+        plan={},
+        shell=RealShell(),
+    )
+    assert first
+    return e, approved, repo.name
+
+
+def test_an_approved_commit_with_code_is_merged_into_the_cut(tmp_path: Path) -> None:
+    e, approved, _ = _adopted(tmp_path, {"scripts/run.sh": "x", "changes/x/plan.md": "p"})
+    cut = native.cut_ref(e, "x", {"base": "main"}, approved)
+    repo = e.ctx.repo
+    assert cut != _git(repo, "rev-parse", "main")
+    parents = _git(repo, "rev-list", "--parents", "-n1", cut).split()[1:]
+    assert parents == [_git(repo, "rev-parse", "main"), approved]
+    assert _git(repo, "show", f"{cut}:scripts/run.sh") == "x"
+    assert _git(repo, "show", f"{cut}:b.txt") == "2"
+
+
+def test_an_approved_commit_with_only_its_folder_cuts_from_the_base(tmp_path: Path) -> None:
+    e, approved, _ = _adopted(tmp_path, {"changes/x/plan.md": "p", "docs/adr/1.md": "a"})
+    assert native.cut_ref(e, "x", {"base": "main"}, approved) == "main"
+
+
+def test_a_conflicting_approved_commit_names_the_files(tmp_path: Path) -> None:
+    e, approved, _ = _adopted(tmp_path, {"b.txt": "other"})
+    with pytest.raises(RuntimeError, match="b.txt"):
+        native.cut_ref(e, "x", {"base": "main"}, approved)
+
+
+def _left(e: NativeEnv, branch: str) -> None:
+    _git(e.ctx.repo, "branch", branch, "HEAD~1")  # an ancestor of main's tip
+
+
+def test_an_existing_branch_behind_the_cut_is_fast_forwarded(tmp_path: Path) -> None:
+    e, _, _ = _adopted(tmp_path, {"c.txt": "c"})
+    _left(e, "milestone/x-M2b")
+    wt = native.ensure_worktree(e, "x", "M2b", "main")
+    assert wt == e.ctx.repo / ".worktrees" / "x-M2b"
+    assert _git(wt, "rev-parse", "HEAD") == _git(e.ctx.repo, "rev-parse", "main")
+
+
+def test_an_existing_branch_keeps_its_own_commits_and_gains_the_cut(tmp_path: Path) -> None:
+    e, _, _ = _adopted(tmp_path, {"c.txt": "c"})
+    _left(e, "milestone/x-M5")
+    _git(e.ctx.repo, "worktree", "add", "-q", str(tmp_path / "w"), "milestone/x-M5")
+    mine = _commit(tmp_path / "w", {"t10.txt": "done"}, "factory-merge: x-M5-T10")
+    _git(e.ctx.repo, "worktree", "remove", "--force", str(tmp_path / "w"))
+    wt = native.ensure_worktree(e, "x", "M5", "main")
+    assert _git(wt, "merge-base", "--is-ancestor", mine, "HEAD") == ""
+    assert (wt / "t10.txt").exists() and (wt / "b.txt").exists()
+
+
+def test_an_existing_branch_checked_out_elsewhere_is_reused_there(tmp_path: Path) -> None:
+    e, _, _ = _adopted(tmp_path, {"c.txt": "c"})
+    _left(e, "milestone/x-M5")
+    old = e.ctx.repo / ".worktrees" / "milestone-x-M5"
+    _git(e.ctx.repo, "worktree", "add", "-q", str(old), "milestone/x-M5")
+    wt = native.ensure_worktree(e, "x", "M5", "main")
+    assert wt.resolve() == old.resolve()
+    assert (wt / "b.txt").exists()
+    (old / "dirty.txt").write_text("x")
+    _git(e.ctx.repo, "branch", "milestone/x-M6", "HEAD~1")
+    _git(
+        e.ctx.repo, "worktree", "add", "-q", str(e.ctx.repo / ".worktrees" / "d"), "milestone/x-M6"
+    )
+    (e.ctx.repo / ".worktrees" / "d" / "dirty.txt").write_text("x")
+    with pytest.raises(RuntimeError, match="uncommitted"):
+        native.ensure_worktree(e, "x", "M6", "main")

@@ -52,7 +52,7 @@ from factory_engine.stepkit import (
 from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.adr import write_index
 from factory_engine.stepkit.app import free_port
-from factory_engine.stepkit.checks import configured, spec_ids
+from factory_engine.stepkit.checks import NOT_CODE, configured, spec_ids
 from factory_engine.stepkit.findings import blocks, finding_files, findings_of
 from factory_engine.stepkit.kit import Shell, write_evidence
 from factory_engine.stepkit.plan import next_requirement
@@ -1102,24 +1102,67 @@ def light_milestones(
     return [risk.collapse(milestones)]
 
 
+def worktree_of(env: NativeEnv, branch: str) -> Path | None:
+    """The checkout that has `branch` checked out (1.x named them `milestone-<slug>-<id>`)."""
+    code, out = env.shell.run(["git", "worktree", "list", "--porcelain"], env.ctx.repo)
+    path: str | None = None
+    for line in out.splitlines() if code == 0 else []:
+        if line.startswith("worktree "):
+            path = line[9:]
+        elif line == f"branch refs/heads/{branch}" and path:
+            return Path(path)
+    return None
+
+
+def _bring_to(env: NativeEnv, wt: Path, branch: str, start: str) -> None:
+    """Move an existing milestone branch to the cut without losing its own work: fast-forward,
+    nothing when it already holds the cut, else merge the cut in. Never a reset."""
+    run = env.shell.run
+    tip = run(["git", "-C", str(wt), "rev-parse", "HEAD"], env.ctx.repo)[1].strip()
+    if tip == start or run(["git", "merge-base", "--is-ancestor", start, tip], wt)[0] == 0:
+        return
+    ff = run(["git", "merge-base", "--is-ancestor", tip, start], wt)[0] == 0
+    argv = ["git", *IDENT, "merge", *(["--ff-only"] if ff else ["--no-edit"]), start]
+    code, out = run(argv, wt)
+    if code != 0:
+        files = run(["git", "diff", "--name-only", "--diff-filter=U"], wt)[1].split()
+        run(["git", "merge", "--abort"], wt)
+        raise RuntimeError(
+            f"{branch} cannot take the cut {start[:12]}: {', '.join(files) or out.strip()[-300:]}"
+        )
+
+
 def ensure_worktree(env: NativeEnv, slug: str, name: str, ref: str) -> Path:
     path = env.ctx.repo / ".worktrees" / f"{slug}-{name}"
-    if not path.exists():
-        branch = f"milestone/{slug}-{name}" if name != "release" else f"release/{slug}"
-        # a commit, never a branch name: for a branch only origin has, git ignores `-b` and checks
-        # out a new local copy of that branch, so the milestone would merge into the base itself
-        start = ref
-        for r in (ref, f"origin/{ref}"):
-            argv = ["git", "rev-parse", "--verify", "--quiet", f"{r}^{{commit}}"]
-            code, sha = env.shell.run(argv, env.ctx.repo)
-            if code == 0 and sha.strip():
-                start = sha.strip()
-                break
-        code, out = env.shell.run(
-            ["git", "worktree", "add", "-b", branch, str(path), start], env.ctx.repo
-        )
-        if code != 0:  # a missing ref or a taken branch: say so, never run steps in no checkout
+    if path.exists():
+        return path
+    branch = f"milestone/{slug}-{name}" if name != "release" else f"release/{slug}"
+    # a commit, never a branch name: for a branch only origin has, git ignores `-b` and checks
+    # out a new local copy of that branch, so the milestone would merge into the base itself
+    start = ref
+    for r in (ref, f"origin/{ref}"):
+        argv = ["git", "rev-parse", "--verify", "--quiet", f"{r}^{{commit}}"]
+        code, sha = env.shell.run(argv, env.ctx.repo)
+        if code == 0 and sha.strip():
+            start = sha.strip()
+            break
+    run = env.shell.run
+    if run(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], env.ctx.repo)[0]:
+        code, out = run(["git", "worktree", "add", "-b", branch, str(path), start], env.ctx.repo)
+        if code != 0:  # a missing ref: say so, never run steps in no checkout
             raise RuntimeError(f"git worktree add {branch} from {ref} failed: {out.strip()[-300:]}")
+        return path
+    # a branch an earlier run (1.x) left behind: reuse it and its checkout, keep its work
+    held = worktree_of(env, branch)
+    if held:
+        if run(["git", "-C", str(held), "status", "--porcelain"], env.ctx.repo)[1].strip():
+            raise RuntimeError(f"{branch} is checked out at {held} with uncommitted changes")
+        path = held
+    else:
+        code, out = run(["git", "worktree", "add", str(path), branch], env.ctx.repo)
+        if code != 0:
+            raise RuntimeError(f"git worktree add {path} {branch} failed: {out.strip()[-300:]}")
+    _bring_to(env, path, branch, start)
     return path
 
 
@@ -1204,6 +1247,48 @@ def bug_gap(env: NativeEnv, wt: Path, m: dict[str, Any]) -> str:
     return ""
 
 
+def _merged_cut(env: NativeEnv, slug: str, base: str, approved: str) -> str:
+    """A run adopted from 1.x: its approved commit carries code the base lacks (plan revisions
+    changed scripts), so the cut is a merge of base and approved made without a checkout. A normal
+    plan, whose approved commit only adds its change folder and ADRs, cuts from the base."""
+    git, repo = env.shell.run, env.ctx.repo
+    if git(["git", "merge-base", "--is-ancestor", approved, base], repo)[0] == 0:
+        return base
+    fork = git(["git", "merge-base", base, approved], repo)
+    if fork[0] != 0:
+        return base
+    names = git(["git", "diff", "--name-only", fork[1].strip(), approved], repo)[1].split()
+    if not any(
+        not n.startswith((*NOT_CODE, "docs/adr/")) and n != "ARCHITECTURE.md" for n in names
+    ):
+        return base
+    shas = [git(["git", "rev-parse", f"{r}^{{commit}}"], repo)[1].strip() for r in (base, approved)]
+    code, out = git(["git", "merge-tree", "--write-tree", "--name-only", base, approved], repo)
+    if code != 0:
+        lines = out.strip().splitlines()
+        files = sorted({ln for ln in lines[1:] if ln and "CONFLICT" not in ln and " " not in ln})
+        raise RuntimeError(
+            f"{base} and the approved {approved[:12]} conflict in: {', '.join(files) or out[-300:]}"
+        )
+    msg = f"factory: cut {slug} from {base} with the approved plan {approved[:12]}"
+    argv = [
+        "git",
+        *IDENT,
+        "commit-tree",
+        out.splitlines()[0],
+        "-p",
+        shas[0],
+        "-p",
+        shas[1],
+        "-m",
+        msg,
+    ]
+    code, sha = git(argv, repo)
+    if code != 0:
+        raise RuntimeError(f"git commit-tree for the cut failed: {sha.strip()[-300:]}")
+    return sha.strip()
+
+
 def cut_ref(env: NativeEnv, slug: str, ship: dict[str, Any], approved: str) -> str:
     """Where the next milestone is cut from. Without `integration`: base. With it: the local
     integration ref, seeded (as the 1.x preflight did) at the fork point of the
@@ -1212,9 +1297,10 @@ def cut_ref(env: NativeEnv, slug: str, ship: dict[str, Any], approved: str) -> s
     itself, so the first milestone carries the plan."""
     base = str(ship.get("base") or "main")
     integ = ship.get("integration")
+    repo = env.ctx.repo
     if not integ:
-        return base
-    repo, local = env.ctx.repo, f"refs/factory/{slug}/integration"
+        return _merged_cut(env, slug, base, approved) if approved else base
+    local = f"refs/factory/{slug}/integration"
     git = env.shell.run
     if git(["git", "rev-parse", "--verify", "--quiet", local], repo)[0] != 0:
         remote = git(["git", "ls-remote", "--exit-code", "--heads", "origin", str(integ)], repo)
@@ -1259,7 +1345,10 @@ def release_checkout(env: NativeEnv, call: StepCall, slug: str, last: str, ref: 
     The 1.x gate keeps its state there (the milestone's target and its merged tasks), so a fresh
     checkout would see no task merged. Otherwise a new checkout of the candidate with its target
     recorded and the plan's setup run."""
-    own = env.ctx.repo / ".worktrees" / f"{slug}-{last}"
+    own = (
+        worktree_of(env, f"milestone/{slug}-{last}")
+        or env.ctx.repo / ".worktrees" / f"{slug}-{last}"
+    )
     git = env.shell.run
     if last and own.exists():
         head = git(["git", "-C", str(own), "rev-parse", "HEAD"], env.ctx.repo)
