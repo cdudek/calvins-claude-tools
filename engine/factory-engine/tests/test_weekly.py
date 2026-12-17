@@ -95,11 +95,8 @@ def test_new_run_chains_everything_and_files_the_top_five(repo: Path) -> None:
     patterns = [x for x in titles(t) if x.startswith("Weekly pattern:")]
     assert len(patterns) == 5  # six patterns exist, the top five are filed
     assert sum(1 for x in titles(t) if x.startswith("Factory weekly report")) == 1
-    assert weekly.HELLO_SCREEN in out  # the screen command is printed, not run
-    assert weekly.HELLO_SCREEN == (
-        "hello screen (run by hand): bash ~/.factory/eval/wave.sh factory-hello-v4 factory:3 "
-        "baseline:1 --parallel 4 && python3 ~/.factory/eval/passk.py --case hello-v4"
-    )
+    assert not any("screen" in line for line in out)  # no `weekly.screen:` set: nothing printed
+    assert "screen" not in (repo / "docs/factory-learning/weekly/2027-01-15.md").read_text().lower()
     assert any("nothing to prune" in line for line in out)
     # a second pass with no new data stops, and the state remembers
     rc, out = run_weekly(repo, t, now=NOW + 86400)
@@ -233,3 +230,16 @@ def test_closed_weekly_pattern_issue_is_proved_against_its_fix_parent(repo: Path
     assert "closure 1: pass" in out
     assert any(a[:4] == ["git", "worktree", "add", "--detach"] and a[-1] == "fix1^"
                for a, _ in shell.calls)  # fmt: skip
+
+
+def test_screen_command_from_factory_yaml_is_printed_and_never_run(repo: Path) -> None:
+    put_run(repo, "r1", NOW - 3600, steps=1)
+    (repo / ".factory").mkdir(exist_ok=True)
+    (repo / ".factory" / "factory.yaml").write_text(
+        yaml.safe_dump({"weekly": {"screen": "make screen"}})
+    )
+    shell = FakeShell()
+    rc, out = run_weekly(repo, FakeTracker(), shell)
+    assert "screen (run it by hand): make screen" in out
+    assert "make screen" in (repo / "docs/factory-learning/weekly/2027-01-15.md").read_text()
+    assert not any("make screen" in a for argv, _ in shell.calls for a in argv)

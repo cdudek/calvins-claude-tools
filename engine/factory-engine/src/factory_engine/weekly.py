@@ -6,8 +6,9 @@ tracker issues (a pattern whose issue is still open is never filed twice), prove
 every closed "Add a check" or pattern issue (closing PR found via gh, the repo shared check run with
 its test files applied: red on the miss commit, green on main), and
 writes `docs/factory-learning/weekly/<date>.md` plus one tracker issue that points at it. Code
-decides everything here; the only agent work is inside the sweep. The hello screen is not run: its
-command is printed. State (the last report, the issues filed) is `.factory/weekly/state.json`.
+decides everything here; the only agent work is inside the sweep. An optional
+`weekly.screen:` command in factory.yaml is printed, never run. State (the last report, the issues
+filed) is `.factory/weekly/state.json`.
 """
 
 from __future__ import annotations
@@ -30,10 +31,6 @@ from factory_engine.stepkit.kit import RealShell, Shell
 from factory_engine.trackers import Tracker, TrackerError
 
 TOP = 5
-HELLO_SCREEN = (
-    "hello screen (run by hand): bash ~/.factory/eval/wave.sh factory-hello-v4 factory:3 "
-    "baseline:1 --parallel 4 && python3 ~/.factory/eval/passk.py --case hello-v4"
-)
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
 
 
@@ -232,6 +229,17 @@ def closures(
     return out
 
 
+def screen_line(repo: Path) -> str:
+    """`weekly.screen:` in factory.yaml: a command the owner runs by hand, never run here."""
+    try:
+        doc = yaml.safe_load((repo / ".factory" / "factory.yaml").read_text())
+    except (OSError, yaml.YAMLError):
+        return ""
+    cmd = (doc.get("weekly") or {}).get("screen") if isinstance(doc, dict) else None
+    cmd = cmd if isinstance(cmd, str) else ""
+    return f"screen (run it by hand): {cmd.strip()}" if cmd.strip() else ""
+
+
 def report_md(date: str, since: str, parts: dict[str, Any]) -> str:
     cl = parts["closures"]
     proven = [
@@ -246,7 +254,8 @@ def report_md(date: str, since: str, parts: dict[str, Any]) -> str:
         "## Housekeeping", "", *[f"- {x}" for x in parts["prune"]],
         f"- **Sweep:** {parts['sweep']}", "", "## Scorecard", "", "```", parts["metrics"], "```",
         "", "## Patterns", "", *[f"- {x}" for x in parts["filed"] or ["none"]], "",
-        "## Closures", "", *proven, "", "## Hello screen", "", HELLO_SCREEN, "",
+        "## Closures", "", *proven, "",
+        *(["## Screen", "", parts["screen"], ""] if parts["screen"] else []),
     ])  # fmt: skip
 
 
@@ -281,8 +290,14 @@ def cmd_weekly(
         out("weekly: no tracker to file in; the report holds the patterns")
     proofs = closures(repo, last, shell, tracker, state)  # before filing: a refiled pattern
     filed = _file_patterns(tracker, rows, state, out) if tracker else []  # replaces its old id
-    parts = {"prune": pruned, "sweep": "ok" if sweep_rc == 0 else f"failed ({sweep_rc})",
-             "metrics": metrics.render(data), "filed": filed, "closures": proofs}  # fmt: skip
+    parts: dict[str, Any] = {
+        "prune": pruned,
+        "sweep": "ok" if sweep_rc == 0 else f"failed ({sweep_rc})",
+        "metrics": metrics.render(data),
+        "filed": filed,
+        "closures": proofs,
+        "screen": screen_line(repo),
+    }
     path = repo / "docs" / "factory-learning" / "weekly" / f"{date}.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(report_md(date, since, parts))
@@ -304,5 +319,6 @@ def cmd_weekly(
     for c in proofs:
         out(f"closure {c['issue']}: {'pass' if c['ok'] else 'FAIL'}")
     out(f"wrote {rel}")
-    out(HELLO_SCREEN)
+    if parts["screen"]:
+        out(parts["screen"])
     return 0

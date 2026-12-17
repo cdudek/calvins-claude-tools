@@ -51,11 +51,7 @@ Every finished run writes a retro record into its run record (outcome, failure-m
 
 - **`factory weekly [--repo]`:** stops with `weekly: nothing new since <date>` when no run, sampled miss or recorded check is newer than the last report. Otherwise it runs `prune --apply`, the sweep (with the verify upkeep), `metrics` and `improve`, files the top 5 patterns as tracker issues (a pattern whose issue is still open is not filed again), proves each recorded check, writes `docs/factory-learning/weekly/<date>.md` and files one issue that points at it. It never edits code; the issues it files go through `factory plan --issue` like any change.
 - **Closure check, automatic:** each closed `Add a check` or weekly-pattern issue is matched to its merged PR (`gh pr list`: `closingIssuesReferences`, or a PR body that names the issue). The repo's shared check command (`check:` in `.factory/factory.yaml`, else `scripts/ci-local --cheap`, else the newest plan's `tests.suites`) runs with that PR's test and lint-config files applied at the miss commit (must fail) and on main (must pass). A wrong side comments the output on the issue and sets it `ready` again; only a proven closure counts as learned. `factory check-added <issue> "<command>" [--file <path>]...` is an optional override that pins the command for one issue.
-- **Hello screen:** `factory weekly` prints the command and does not run it (3 factory runs and 1 plain-agent run on the hello case, then the pass@k table to compare with the last report):
-
-```
-bash ~/.factory/eval/wave.sh factory-hello-v4 factory:3 baseline:1 --parallel 4 && python3 ~/.factory/eval/passk.py --case hello-v4
-```
+- **Screen (optional):** set `weekly: {screen: "<command>"}` in `.factory/factory.yaml` for a comparison you run by hand each week (for example a fixed case run a few times with the factory and once with a plain agent). `factory weekly` prints that command and writes it into the report; it never runs it. With no `weekly.screen`, nothing about a screen is printed.
 
 **Scheduling it as an Orca automation.** Use an Orca automation, not cron, launchd or a CI schedule. Create it once, from the repo's own worktree (`--workspace` is an existing worktree, so `.factory/weekly/state.json` persists between runs; `orca worktree list` shows the selector):
 
