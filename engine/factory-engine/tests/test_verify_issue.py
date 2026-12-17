@@ -20,8 +20,8 @@ FAIL = "print('FACTORY-OBSERVED: GET /x answered 404')\nraise SystemExit(1)"
 
 def answer(*codes: str) -> dict[str, Any]:
     out = writer_answer(REAL_REQS[: len(codes)])
-    for t, c in zip(out["tests"], codes, strict=True):
-        t["code"] = c
+    for n, (t, c) in enumerate(zip(out["tests"], codes, strict=True), 1):
+        t["code"], t["covers"] = c, [f"ac-{n}"]  # test n covers criterion n unless a test says so
     return out
 
 
@@ -43,6 +43,19 @@ def test_all_pass_comments_the_pr_and_the_sha_and_closes(
     assert verify_issue(repo, i, t, lambda ref: [pr], agent=Scripted(answer(PASS, PASS))) == 0  # type: ignore[arg-type]
     assert t.get(i).closed
     assert t.comments(i)[-1].body == f"verified fixed by {MERGED.url} at {sha[:12]}"
+
+
+def test_an_untested_criterion_blocks_the_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, t, i = setup(tmp_path, monkeypatch)
+    out = answer(PASS, PASS)
+    for x in out["tests"]:
+        x["covers"] = ["ac-1"]  # two passing tests, one criterion: ac-2 was never checked
+    assert verify_issue(repo, i, t, lambda ref: [MERGED], agent=Scripted(out)) == 2  # type: ignore[arg-type]
+    assert t.get(i).state == "ready" and not t.get(i).closed
+    body = t.comments(i)[-1].body
+    assert "ac-2" in body and "ac-1" not in body and "left as it was" in body
 
 
 def test_a_failure_comments_the_requirement_never_the_test_and_sets_ready(
@@ -98,3 +111,43 @@ def test_the_worktree_and_private_store_are_gone_afterwards(
     verify_issue(repo, i, t, lambda ref: [MERGED], agent=Scripted(answer(PASS)))  # type: ignore[arg-type]
     assert not list((repo / ".factory" / "runs").glob("verify-*"))
     assert not list((tmp_path / "home" / ".factory").rglob("test-*.py"))
+
+
+def test_a_failed_fix_reopens_a_closed_issue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, t, i = setup(tmp_path, monkeypatch)
+    t.close(i)
+    assert verify_issue(repo, i, t, lambda ref: [MERGED], agent=Scripted(answer(FAIL))) == 1  # type: ignore[arg-type]
+    assert not t.get(i).closed and t.get(i).state == "ready"
+
+
+def test_a_failed_merge_is_skipped_but_a_new_merge_is_verified_again() -> None:
+    t = FakeTracker()
+    i = t.create("t", "b")
+    t.set_state(i, "ready")
+    t.comment(i, f"{FAILED_MARK} at abc ({MERGED.url}); still failing:\n- x")
+    again = PullRequest("https://github.com/o/r/pull/9", "merged")
+    assert check_intake(t, i, lambda ref: [MERGED]).outcome == "proceed"
+    assert check_intake(t, i, lambda ref: [MERGED, again]).outcome == "verify-only"
+
+
+def test_the_issue_url_gate_shares_the_failed_merge_check() -> None:
+    import json
+
+    from factory_engine.intake import check_issue_url
+    from factory_engine.trackers._cli import RunResult
+
+    view = {
+        "state": "OPEN",
+        "assignees": [],
+        "labels": [],
+        "comments": [{"body": f"{FAILED_MARK} at abc ({MERGED.url}); still failing"}],
+    }
+    pr = {"url": MERGED.url, "state": "MERGED", "title": "Fix #12", "body": ""}
+
+    def run(argv: object, stdin: str | None = None) -> RunResult:
+        return RunResult(0, json.dumps(view if argv[1] == "issue" else [pr]), "")  # type: ignore[index]
+
+    url = "https://github.com/o/r/issues/12"
+    assert check_issue_url(url, run).outcome == "proceed"  # type: ignore[arg-type]

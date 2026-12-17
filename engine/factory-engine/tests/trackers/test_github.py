@@ -218,6 +218,12 @@ def test_close_comments_labels_done_and_closes() -> None:
     ]
 
 
+def test_reopen_reopens_the_closed_issue() -> None:
+    t, gh = tracker(("issue reopen", out("")))
+    t.reopen("7")
+    assert gh.lines() == ["gh issue reopen 7 -R o/r"]
+
+
 def test_list_ready_asks_for_open_ready_issues_and_drops_blocked_ones() -> None:
     t, gh = tracker(
         (

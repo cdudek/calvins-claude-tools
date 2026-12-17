@@ -131,6 +131,15 @@ def test_set_state_writes_under_the_etag_with_tags_and_status() -> None:
     )
 
 
+def test_reopen_sets_the_bean_todo_under_the_etag() -> None:
+    s = Script(
+        ("beans show p-1", out(bean(tags=("factory:done",)))),
+        ("beans update p-1", out({"success": True})),
+    )
+    BeansTracker(s).reopen("p-1")
+    assert s.lines()[1] == "beans update p-1 --status todo --if-match e1 --json"
+
+
 def test_a_lost_race_is_replanned_from_a_fresh_read() -> None:
     s = Script(
         ("beans show p-1", out(bean(tags=("factory:ready",)))),

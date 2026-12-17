@@ -115,6 +115,26 @@ def test_watch_hands_a_merged_fix_to_verify_only(tmp_path: Path) -> None:
     assert (ran, verified) == ([], [a])
 
 
+def test_a_following_watcher_reconsiders_a_deferred_issue_after_the_interval(
+    tmp_path: Path,
+) -> None:
+    t = FakeTracker()
+    a = ready_issue(t)
+    ran: list[str] = []
+    state = {"open": True, "sleeps": 0}
+
+    def sleep(_: float) -> None:
+        state["sleeps"] += 1
+        state["open"] = False  # the open PR was closed unmerged while the watcher slept
+        if state["sleeps"] > 2:
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        watch(t, ran.append, follow=True, sleep=sleep, lock=tmp_path / "h.lock",
+              host=lambda ref: [OPEN] if state["open"] else [])  # fmt: skip
+    assert ran == [a]
+
+
 def _gh(view: dict, prs: list) -> "object":  # noqa: UP037
     def run(argv: Sequence[str], stdin: str | None = None) -> RunResult:
         return RunResult(0, json.dumps(view if argv[1] == "issue" else prs), "")
@@ -162,3 +182,25 @@ def test_a_host_that_cannot_answer_never_stops_work(capsys: pytest.CaptureFixtur
 
     assert check_intake(t, "1", broken).outcome == "proceed"
     assert "PR lookup for 1 failed" in capsys.readouterr().err
+
+
+def test_the_host_is_bound_to_the_selected_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    from factory_engine.intake import repo_host
+    from factory_engine.trackers import _cli
+
+    (tmp_path / ".factory").mkdir()
+    (tmp_path / ".factory" / "factory.yaml").write_text("tracker:\n  type: github\n  repo: o/b\n")
+    seen: list[tuple[list[str], object]] = []
+
+    def fake(argv: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        seen.append((argv, kw.get("cwd")))
+        return subprocess.CompletedProcess(argv, 0, "[]", "")
+
+    monkeypatch.setattr(_cli.subprocess, "run", fake)
+    repo_host(tmp_path)("5")
+    ((argv, cwd),) = seen
+    assert cwd == str(tmp_path) and argv[argv.index("-R") + 1] == "o/b"

@@ -92,6 +92,9 @@ class FakeTracker(Tracker):
         row = self._row(issue_id)
         row.state, row.closed = "done", True
 
+    def reopen(self, issue_id: str) -> None:
+        self._row(issue_id).closed = False
+
     def _new(self, title: str, body: str, parent: str | None, blocked_by: Sequence[str]) -> str:
         for b in blocked_by:
             self._row(b)

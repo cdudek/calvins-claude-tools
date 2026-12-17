@@ -188,6 +188,9 @@ class GitHubTracker(Tracker):
         self.set_state(issue_id, "done")
         self._gh("issue", "close", self._num(issue_id), "-R", self._repo_name())
 
+    def reopen(self, issue_id: str) -> None:
+        self._gh("issue", "reopen", self._num(issue_id), "-R", self._repo_name())
+
     def create(self, title: str, body: str) -> str:
         out = self._gh(
             "issue", "create", "-R", self._repo_name(), "--title", title, "--body-file", "-",

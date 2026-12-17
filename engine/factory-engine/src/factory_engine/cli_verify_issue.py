@@ -13,7 +13,7 @@ import shutil
 import time
 from pathlib import Path
 
-from factory_engine import holdouts
+from factory_engine import holdouts, light
 from factory_engine.cli_verify import run_flow
 from factory_engine.intake import FAILED_MARK, Host, PullRequest
 from factory_engine.ports import AgentPort
@@ -67,6 +67,12 @@ def verify_issue(
         if rec.status != "done" or status not in ("passed", "failed", "unfixed"):
             return _note(tracker, issue_id, f"verification could not run ({status or rec.reason})")
         if status == "passed":
+            seen = {c for t in out.get("tests") or [] if t.get("result") == "PASS"
+                    for c in t.get("covers") or []}  # fmt: skip
+            if untested := [
+                a["id"] for a in light.acceptance(str(plan["issueText"])) if a["id"] not in seen
+            ]:
+                return _note(tracker, issue_id, f"no passing test covers {', '.join(untested)}")
             tracker.close(issue_id, f"verified fixed by {pr.url} at {sha[:12]}")
             print(f"verify-issue: {issue_id} verified fixed by {pr.url}")
             return 0
@@ -74,6 +80,8 @@ def verify_issue(
         tracker.comment(
             issue_id, f"{FAILED_MARK} at {sha[:12]} ({pr.url}); still failing:\n{lines}"
         )
+        if issue.closed:  # a merged fix closed it; a failed check must put it back in play
+            tracker.reopen(issue_id)
         tracker.set_state(issue_id, "ready")
         print(f"verify-issue: {issue_id} still fails; set ready")
         return 1
