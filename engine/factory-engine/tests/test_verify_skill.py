@@ -411,15 +411,85 @@ REG = {
 }  # fmt: skip
 
 
-def fuzz_doc(tmp_path: Path, runs: list[tuple[str, str]], regs: list[dict[str, Any]]) -> Any:
-    put_log(tmp_path, "fuzz", runs)
-    return {
-        "step": "fuzz",
-        "run": "r1",
-        "visit": 1,
-        "iteration": 1,
-        "output": {"regressions": regs},
+DOCTOR = ("./doctor.sh", "DOCTOR OK abc1234")
+DRIVE = ("agent-browser click New", "clicked New; note saved")
+DRIVEN = {"feature": "create-note", "verdict": "verified",
+          "proof": {"command": DRIVE[0], "observed": "clicked New"}}  # fmt: skip
+
+
+def fuzz_doc(
+    tmp_path: Path, runs: list[tuple[str, str]], regs: list[dict[str, Any]], **over: Any
+) -> Any:
+    """A usable, complete drive by default: the doctor line and one driven feature in the run."""
+    put_log(tmp_path, "fuzz", [DOCTOR, DRIVE, *runs])
+    out = {"regressions": regs, "build": "abc1234", "features": [DRIVEN],
+           "checks": ["a saved note survives a reload"], **over}  # fmt: skip
+    return {"step": "fuzz", "run": "r1", "visit": 1, "iteration": 1, "output": out}
+
+
+def _fuzz(
+    tmp_path: Path, regs: list[dict[str, Any]] | None = None, head: str = "", **over: Any
+) -> Any:
+    from factory_engine.stepkit.fake import FakeShell
+
+    shell = FakeShell({"git rev-parse": (0, head)})
+    return vs.fuzz_eval(
+        fuzz_doc(tmp_path, [], regs or [], **over), kit(FakeChange(), shell, tmp_path)
+    )
+
+
+def test_a_complete_clean_drive_is_clean_and_says_what_it_covered(tmp_path: Path) -> None:
+    got = _fuzz(tmp_path, head="abc1234" + "0" * 33)
+    assert got["outcome"] == "clean" and got["output"]["coverage"] == "complete"
+    assert got["output"]["build"] == "abc1234" and got["output"]["unreachable"] == []
+
+
+def test_an_empty_drive_is_unusable_not_clean(tmp_path: Path) -> None:
+    got = _fuzz(tmp_path, features=[])
+    assert got["outcome"] == "unusable" and "drove no feature" in got["log"]
+
+
+def test_a_drive_of_another_build_is_unusable(tmp_path: Path) -> None:
+    got = _fuzz(tmp_path, head="f" * 40)
+    assert got["outcome"] == "unusable" and "not the checkout" in got["log"]
+
+
+def test_a_drive_with_no_doctor_line_for_its_build_is_unusable(tmp_path: Path) -> None:
+    got = _fuzz(tmp_path, build="deadbee")
+    assert got["outcome"] == "unusable" and "DOCTOR OK" in got["log"]
+
+
+def test_a_drive_that_names_no_build_is_unusable(tmp_path: Path) -> None:
+    assert _fuzz(tmp_path, build="")["outcome"] == "unusable"
+
+
+def test_features_left_undriven_make_a_partial_drive(tmp_path: Path) -> None:
+    write_skill(tmp_path, ("create-note", "search"))
+    got = _fuzz(tmp_path)
+    assert got["outcome"] == "partial" and "search: not driven" in got["log"]
+    assert got["output"]["coverage"] == "partial"
+
+
+def test_an_unreachable_feature_is_named_and_the_drive_is_partial(tmp_path: Path) -> None:
+    write_skill(tmp_path, ("create-note", "search"))
+    gone = {
+        "feature": "search",
+        "verdict": "unreachable",
+        "prerequisite": "an index",
+        "route": "seed",
     }
+    got = _fuzz(tmp_path, features=[DRIVEN, gone])
+    assert got["outcome"] == "partial" and got["output"]["unreachable"] == ["search"]
+
+
+def test_no_properties_checked_is_a_partial_drive(tmp_path: Path) -> None:
+    assert _fuzz(tmp_path, checks=[])["outcome"] == "partial"
+
+
+def test_a_regression_on_an_unusable_drive_is_not_taken(tmp_path: Path) -> None:
+    ran = [("agent-browser eval count", "notes: 0")]
+    got = vs.fuzz_eval(fuzz_doc(tmp_path, ran, [REG], features=[]), kit(FakeChange(), tmp=tmp_path))
+    assert got["outcome"] == "unusable"
 
 
 def test_a_regression_is_accepted_only_with_its_repro_in_the_agents_own_run(tmp_path: Path) -> None:
@@ -462,13 +532,33 @@ def test_fuzz_files_each_accepted_regression_and_fixes_nothing(repo: Path) -> No
             wt = wt_of(repo)
             log = wt.parent / "logs" / f"{call_name(call)}-run.log"
             log.parent.mkdir(parents=True, exist_ok=True)
-            log.write_text(transcript([("agent-browser eval count", "notes: 0")]))
+            sha = git(repo, "rev-parse", "HEAD")[:12]
+            log.write_text(
+                transcript(
+                    [
+                        ("./doctor.sh", f"DOCTOR OK {sha}"),
+                        DRIVE,
+                        ("agent-browser eval count", "notes: 0"),
+                    ]
+                )
+            )
             ghost = {
                 **REG,
                 "title": "never ran",
                 "repro": {"command": "curl /x", "observed": "500"},
             }
-            return Result(output={"regressions": [REG, ghost], "report": "drove create-note"})
+            return Result(
+                output={
+                    "regressions": [REG, ghost],
+                    "report": "drove create-note",
+                    "build": git(repo, "rev-parse", "HEAD")[:12],
+                    "features": [
+                        {**DRIVEN, "feature": "create-note"},
+                        {**DRIVEN, "feature": "search"},
+                    ],
+                    "checks": ["a saved note survives a reload"],
+                }
+            )
 
     agent, tracker = Fuzzer(), FakeTracker()
     head = git(repo, "rev-parse", "HEAD")

@@ -189,7 +189,9 @@ def cmd_fuzz(
     folder.mkdir(parents=True, exist_ok=True)
     report = folder / f"{datetime.now(UTC):%Y-%m-%d}-{sha[:7]}.md"
     report.write_text(
-        f"# Fuzz {ref} ({sha[:12]})\n\n{out.get('report', '')}\n\n## Accepted ({len(taken)})\n"
+        f"# Fuzz {ref} ({sha[:12]})\n\nCoverage: {out.get('coverage')}, build {out.get('build')}, "
+        f"unreachable: {', '.join(out.get('unreachable') or []) or 'none'}\n\n"
+        f"{out.get('report', '')}\n\n## Accepted ({len(taken)})\n"
         + "".join(f"- {r.get('feature')}: {r.get('title')}\n" for r in taken)
         + f"\n## Not filed ({len(rows) - len(taken)})\n"
         + "".join(f"- {r.get('title')} ({r.get('why')})\n" for r in rows if not r.get("accepted"))
