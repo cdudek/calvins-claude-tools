@@ -62,7 +62,7 @@ def session_edit(tmp_path: Path) -> tuple[Any, Any]:
         started.path, {"src/a.ts": "a2\n", "src/a.test.ts": "it('a', () => {})\n// archived\n"}, "x"
     )
     (started.path / ".factory-test-edit.json").write_text(
-        json.dumps({"test": "src/a.test.ts", "quote": QUOTE})
+        json.dumps({"test": "src/a.test.ts", "quote": QUOTE, "block": "a"})
     )
     return world, started
 
@@ -73,3 +73,64 @@ def test_the_session_finish_grants_the_one_test_edit(tmp_path: Path) -> None:
     assert fin.ok, fin.text
     grants = [r for r in ledger.read(world.main, SLUG) if r["t"] == "grant"]
     assert [(g["kind"], g["files"]) for g in grants] == [("test", ["src/a.test.ts"])]
+
+
+# ---- P1: the grant is bound to the one test block that conflicts ----
+
+OLD = (
+    "def test_delete():\n    assert delete(1) == 'removed'\n\n"
+    "def test_list():\n    assert items() == [1]\n    assert count() == 1\n"
+)
+
+
+def edited(tmp_path: Path, new: str, block: str | None = "test_delete") -> Any:
+    from factory_engine.integrity import Scope, check
+    from tests.test_integrity import git as g
+    from tests.test_integrity import write
+
+    g(tmp_path, "init", "-q", "-b", "main")
+    write(tmp_path, {"tests/test_notes.py": OLD, "src/n.py": "x\n"})
+    g(tmp_path, "add", ".")
+    g(tmp_path, "commit", "-qm", "base")
+    g(tmp_path, "checkout", "-qb", "task")
+    write(tmp_path, {"tests/test_notes.py": new})
+    g(tmp_path, "add", ".")
+    g(tmp_path, "commit", "-qm", "edit")
+    scope = Scope(
+        files=[], allow_test_edits=["tests/test_notes.py"],
+        granted={"tests/test_notes.py": block} if block else {},
+    )  # fmt: skip
+    return check(tmp_path, "main", scope)
+
+
+def test_the_named_block_may_swap_its_assertion_for_the_new_behaviour(tmp_path: Path) -> None:
+    res = edited(tmp_path, OLD.replace("== 'removed'", "== 'archived'"))
+    assert res.ok, res.text
+
+
+def test_an_assertion_in_an_unrelated_block_may_not_go(tmp_path: Path) -> None:
+    res = edited(tmp_path, OLD.replace("    assert count() == 1\n", ""))
+    assert not res.ok and "test_list" in res.text
+
+
+def test_the_named_block_may_not_just_drop_its_assertion(tmp_path: Path) -> None:
+    res = edited(tmp_path, OLD.replace("    assert delete(1) == 'removed'\n", "    delete(1)\n"))
+    assert not res.ok and "test_delete" in res.text
+
+
+def test_a_request_must_name_one_block_of_the_test(tmp_path: Path) -> None:
+    from factory_engine import tasks
+    from tests.test_ownership_grants import ask
+
+    two = "def test_a():\n    pass\n\ndef test_a():\n    pass\n"
+    from tests.test_integrity import git as g
+    from tests.test_integrity import write
+
+    g(tmp_path, "init", "-q", "-b", "main")
+    write(tmp_path, {"tests/test_notes.py": two})
+    g(tmp_path, "add", ".")
+    g(tmp_path, "commit", "-qm", "base")
+    for block, word in ((None, "`block`"), ("test_a", "ambiguous"), ("test_zzz", "ambiguous")):
+        ask(tmp_path, "tests/test_notes.py", "Notes are archived.", block)
+        path, why, _ = tasks.test_edit_grant(tmp_path, "Notes are archived.", "main", [], "M1")
+        assert path is None and word in why
