@@ -136,6 +136,15 @@ def grant_files(
 TEST_EDIT_REQUEST = ".factory-test-edit.json"
 
 
+def exclude_request(wt: Path) -> None:
+    """Keep the request file out of every `git add` in the worktree (shared info/exclude)."""
+    ex = Path(_out(wt, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude") or "")
+    if ex.name and TEST_EDIT_REQUEST not in (ex.read_text() if ex.is_file() else ""):
+        ex.parent.mkdir(parents=True, exist_ok=True)
+        with ex.open("a") as f:
+            f.write(f"{TEST_EDIT_REQUEST}\n")
+
+
 def test_edit_grant(
     wt: Path, issue: str, base: str, recs: list[dict[str, Any]], ms: str
 ) -> tuple[str | None, str]:
@@ -153,6 +162,7 @@ def test_edit_grant(
         ask = json.loads(file.read_text())
     except ValueError:
         ask = None
+    file.unlink(missing_ok=True)  # read once: it can never ride into a commit later
     test, quote = (ask.get("test"), ask.get("quote")) if isinstance(ask, dict) else (None, None)
     if not isinstance(test, str) or not isinstance(quote, str):
         return None, "test edit request: name exactly one test file (`test`) and an issue `quote`"
@@ -615,6 +625,7 @@ class Tasks:
                     )
                 if not reattach and _out(path, "rev-parse", "HEAD") != head:
                     return Out(False, f"{path} HEAD is not the milestone head {head}")
+                exclude_request(path)
                 if not self.plan.get("setup"):
                     self.cow_ignored(path)
                 fresh = True

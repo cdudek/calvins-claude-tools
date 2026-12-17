@@ -232,3 +232,17 @@ def test_e_a_test_grant_flags_the_pr_for_sampling() -> None:
 
     assert not publish.test_edit_granted([])
     assert publish.test_edit_granted([{"t": "grant", "kind": "test", "M": "M1", "files": ["t.py"]}])
+
+
+def test_e_the_request_file_is_never_committed_and_is_deleted_once_read(proj: Path) -> None:
+    from factory_engine import tasks
+
+    tasks.exclude_request(proj)  # what `Tasks.start` does for every task worktree
+    ask(proj, "tests/test_notes.py", "Notes are archived.")
+    write(proj, {"src/mod/x.ts": "export {}\n"})
+    git(proj, "add", "-A")  # the builder's own commit, a later `git add -A`
+    git(proj, "commit", "-qm", "builder commit")
+    assert ".factory-test-edit.json" not in git(proj, "show", "--name-only", "--format=", "HEAD")
+    assert (proj / ".factory-test-edit.json").exists()
+    grant(proj)
+    assert not (proj / ".factory-test-edit.json").exists()  # read once, then gone
