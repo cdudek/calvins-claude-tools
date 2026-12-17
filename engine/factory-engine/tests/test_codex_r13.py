@@ -114,7 +114,8 @@ def test_a_release_child_blocked_for_quota_blocks_the_parent(tmp_path: Path) -> 
 def test_resume_reruns_the_agent_of_a_visit_that_never_completed(defs: Any) -> None:
     gone = {"output": None, "unavailable": LIMIT}
     ports = ScriptedPorts({"build": ["done"], "suites": [gone, "passed"], "gate": ["passed"],
-                           "verify": ["passed"], "ship": ["local"]})  # fmt: skip
+                           "verify": ["passed"], "ship": ["local"],
+                           "refresh": ["clean"]})  # fmt: skip  # a built milestone takes the tip first
     ex = Executor(load_flow(M1 / "flows" / "milestone.yaml"), with_evals(defs), MemoryStore(),
                   ports.ports)  # fmt: skip
     ex.start(plan())

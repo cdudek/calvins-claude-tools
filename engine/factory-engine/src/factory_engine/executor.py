@@ -158,6 +158,7 @@ class Executor:
         self.clock = clock
         self.after_run = after_run  # D9: ask the owner on the issue when the run stops
         self._refreshing = False  # the owner's retry went to `refresh-from-tip` first
+        self._retrying = False  # ...and its next visit marks the retry in the ledger
         self._saving = threading.Lock()  # a group's members save their progress from threads
 
     # ---- lifecycle ----
@@ -682,6 +683,8 @@ class Executor:
         ]  # fmt: skip
         back = r.outcomes.get(cur) == EXHAUSTED and len(senders) == 1
         _reopen_at(r, senders[0] if back else None)
+        if (target := self._refresh_first(r, None)) is not None:  # a fix on the base reaches it
+            r.current, self._retrying = target, True
 
     def _refresh_first(self, r: RunRecord, target: str | None) -> str | None:
         """A milestone that was built takes the moved base or integration tip first, so a fix that
@@ -730,7 +733,10 @@ class Executor:
         return self.store.update(m)
 
     def _inputs(self, step: FlowStep, rec: RunRecord) -> dict[str, Any]:
-        return {k: resolve(v, rec) if is_ref(v) else v for k, v in step.with_.items()}
+        ins = {k: resolve(v, rec) if is_ref(v) else v for k, v in step.with_.items()}
+        if self._retrying and step.uses == "refresh-from-tip":
+            ins["retry"], self._retrying = True, False  # the step marks the owner's retry
+        return ins
 
     def _used_defs(self) -> list[str]:
         return sorted({s.uses for s in self.flow.steps if s.uses in self.defs})

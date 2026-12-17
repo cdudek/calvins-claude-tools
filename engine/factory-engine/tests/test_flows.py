@@ -903,3 +903,33 @@ def test_a_retry_on_a_parked_milestone_takes_the_moved_tip_before_any_check() ->
     rec = ex.run(resume=True)
     assert rec.status == "done" and rec.visits["refresh"] == 1
     assert rec.visits["suites"] == 2  # the check ran again, after the refresh
+
+
+def test_a_blocked_milestone_resumed_takes_the_moved_tip_before_any_check_and_marks_the_retry() -> (
+    None
+):
+    from factory_engine.events import EventLog
+    from factory_engine.executor import Executor
+    from factory_engine.store import MemoryStore
+
+    flow = load_merged(SHIPPED / "flows" / "milestone.yaml")[0]
+    script: dict[str, list[Any]] = {
+        "risk": [tiered()], "build": ["done"], "suites": ["failed"], "fix-suites": ["exhausted"],
+    }  # fmt: skip
+    ports = ScriptedPorts(script)
+    store = MemoryStore()
+    ex = Executor(flow, DEFS, store, ports.ports, EventLog())
+    ex.start({**PLAN})
+    assert ex.run().status == "park"
+
+    def blocked(r: RunRecord) -> None:  # a child record: BLOCKED, never `reopened` (the parent is)
+        r.status, r.reason = "blocked", "parked"
+
+    store.update(blocked)
+    more = {"refresh": ["clean"], "suites": ["passed"], "gate": ["passed"], "ship": ["local"],
+            "verify": [{"outcome": "passed", "output": VALID["verifier"]}]}  # fmt: skip
+    for sid, entries in more.items():
+        ports.queues.setdefault(sid, deque()).extend(entries)
+    rec = ex.run(resume=True)
+    assert rec.status == "done" and rec.visits["refresh"] == 1
+    assert rec.visits["suites"] == 2  # the check ran again, after the refresh
