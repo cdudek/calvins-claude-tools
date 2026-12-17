@@ -131,6 +131,15 @@ def main(argv: list[str] | None = None) -> int:
     mi.add_argument("--repo", default=".")
     mi.add_argument("--level", choices=("lint", "types", "test", "runtime", "prose"))
     mi.add_argument("--reason", help="level prose: why no check can catch it")
+    ca = sub.add_parser("check-added", help="record the check that closes an `Add a check` issue")
+    ca.add_argument("issue")
+    ca.add_argument("check", help="the command that fails on the miss and passes on main")
+    ca.add_argument("--file", action="append", default=[], help="a file of the check (repeatable)")
+    ca.add_argument("--repo", default=".")
+    wk = sub.add_parser(
+        "weekly", help="Friday pass: prune, upkeep, metrics, top-5 issues, closures"
+    )
+    wk.add_argument("--repo", default=".")
     cli_owner.register(sub)
     cli_go.add_parsers(sub)
     cli_plan.add_parsers(sub)
@@ -169,6 +178,14 @@ def main(argv: list[str] | None = None) -> int:
             except sample.SampleError as e:
                 print(f"factory {args.cmd}: {e}", file=sys.stderr)
                 return 2
+        if args.cmd == "check-added":
+            from factory_engine import sample as _sample
+
+            return _sample.cmd_check(Path(args.repo).resolve(), args.issue, args.check, args.file)
+        if args.cmd == "weekly":
+            from factory_engine.weekly import cmd_weekly
+
+            return cmd_weekly(Path(args.repo).resolve())
         if args.cmd == "prune":
             from factory_engine.prune import prune
 
