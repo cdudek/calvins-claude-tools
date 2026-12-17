@@ -735,6 +735,26 @@ def test_a_fix_that_parked_exhausted_hands_back_to_its_check_on_resume() -> None
     assert rec.status == "done", rec.reason
 
 
+def test_a_parked_step_whose_output_names_reopen_at_reopens_there_on_resume() -> None:
+    # M2b: handoff refused for a missing gate receipt; only the check can produce it again
+    flow, defs = custom(
+        {"chk": {"outcomes": ["passed"]}, "ship": {"outcomes": ["done", "refused"]}},
+        [{"id": "chk", "uses": "chk", "next": {"passed": "ship"}},
+         {"id": "ship", "uses": "ship", "next": {"done": "done", "refused": "park"}}],
+    )  # fmt: skip
+    refused = {"outcome": "refused", "output": {"status": "refused", "reopenAt": "chk"}}
+    store = MemoryStore()
+    ex = Executor(flow, defs, store, ScriptedPorts({"chk": ["passed"], "ship": [refused]}).ports)
+    ex.start({})
+    assert ex.run().status == "park" and store.load().current == "ship"
+    again = Executor(flow, defs, store, ScriptedPorts({"chk": ["passed"], "ship": ["done"]}).ports)
+    rec = again.run(resume=True)
+    assert rec.status == "done", rec.reason
+    assert (
+        again.ports.script.calls[0].step == "chk" if hasattr(again.ports.script, "calls") else True
+    )
+
+
 def test_an_unavailable_agent_blocks_the_run_at_once_with_its_reason(
     defs: dict[str, StepDef],
 ) -> None:

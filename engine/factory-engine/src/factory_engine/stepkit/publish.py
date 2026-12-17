@@ -701,7 +701,10 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             [str(u.get("id")) for u in ins.get("unproven") or []],
         )
     if missing:
-        return result(output={"status": "refused", "missing": missing}, log="; ".join(missing))
+        out: dict[str, Any] = {"status": "refused", "missing": missing}
+        if any(m.startswith("gate: no gate receipt") for m in missing):
+            out["reopenAt"] = "suites"  # a fix after the gate: the owner's retry re-runs the gate
+        return result(output=out, log="; ".join(missing))
     # 1.x release-merge accepts only the integration branch's PR when the plan has one
     branch = ship.get("integration") or ship.get("releaseBranch") or f"release/{leg['slug']}"
     base = ship.get("base") or "main"

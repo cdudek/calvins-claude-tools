@@ -26,7 +26,9 @@ Rules the plan left open, decided here:
   `walk` leaves it out.
 * A parked run with no open question of its own reopens on `run(resume=True)`: a child milestone
   cannot ask, so the owner's retry on the parent is its answer. A fix step that parked exhausted
-  hands back to the one step that sent the run to it, so the check runs again.
+  hands back to the one step that sent the run to it, so the check runs again. A parked step
+  whose last output carries `"reopenAt": "<step id>"` (a step of this flow) reopens there
+  instead: release-pr sets it to `suites` when the gate receipt for the current code is missing.
 * The loop guard blocks when the third visit in a row of the same step with the same input digest
   would start. A pending detached job recorded for that step with a future deadline exempts it.
 * A step with no `run` (a stub) is dispatched through the script port, named after its definition.
@@ -676,7 +678,12 @@ class Executor:
             if s.id != cur and cur in (s.next or {}).values() and r.visits.get(s.id, 0)
         ]  # fmt: skip
         back = r.outcomes.get(cur) == EXHAUSTED and len(senders) == 1
-        _reopen_at(r, senders[0] if back else None)
+        out = (r.data.get(cur) or {}).get("output")
+        hint = out.get("reopenAt") if isinstance(out, dict) else None
+        if hint in self.steps:  # the step's own output names where the retry starts
+            _reopen_at(r, hint)
+        else:
+            _reopen_at(r, senders[0] if back else None)
         r.recent = []  # the owner's retry is a new decision, as in questions.apply_answers
 
     def _stall(self, r: RunRecord, sid: str) -> None:

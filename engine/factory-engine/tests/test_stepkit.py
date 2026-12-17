@@ -796,6 +796,19 @@ def test_release_pr_refuses_without_receipts_before_pushing() -> None:
     assert not any(c[:2] == ["git", "push"] for c in sh.calls)  # only the scope check read git
 
 
+def test_release_pr_refusal_for_a_missing_gate_receipt_says_where_to_reopen() -> None:
+    gateless = [r for r in full_release_ledger() if r["t"] != "gate"]
+    out = publish.release_pr_run(
+        release_doc(), kit(FakeChange(recs=gateless, holdout="d1"), FakeShell())
+    )
+    assert out["output"]["status"] == "refused" and out["output"]["reopenAt"] == "suites"
+    unverified = [r for r in full_release_ledger() if r["t"] != "verify"]
+    out = publish.release_pr_run(
+        release_doc(), kit(FakeChange(recs=unverified, holdout="d1"), FakeShell())
+    )
+    assert out["output"]["status"] == "refused" and "reopenAt" not in out["output"]
+
+
 def full_release_ledger() -> list[dict[str, Any]]:
     return [*full_ledger(), {"t": "merged", "kind": "milestone", "M": "M1"}]
 
