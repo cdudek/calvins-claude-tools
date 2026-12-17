@@ -31,7 +31,7 @@ from factory_engine.store import MemoryStore
 from factory_engine.trackers import Tracker, TrackerError
 from factory_engine.validator import validate_file
 
-COMMANDS = ("verify-setup", "fuzz")
+COMMANDS = ("verify-setup", "fuzz", "verify-issue")
 DEFAULT_MINUTES = 10
 
 
@@ -42,6 +42,9 @@ def add_parsers(sub: Any) -> None:
     v.add_argument("--repo", default=".")
     v.add_argument("--no-pr", action="store_true", help="stop at the commit on a branch")
     v.add_argument("--force", action="store_true", help="write it again over an existing skill")
+    vi = sub.add_parser("verify-issue", help="check an issue a merged PR fixed, without building")
+    vi.add_argument("issue", help="the tracker issue id")
+    vi.add_argument("--repo", default=".")
     f = sub.add_parser("fuzz", help="drive a release build like a user, file the regressions")
     f.add_argument("--repo", default=".")
     f.add_argument("--ref", default="HEAD", help="the release build (a tag, branch or sha)")
@@ -50,6 +53,13 @@ def add_parsers(sub: Any) -> None:
 
 def dispatch(args: Any) -> int:
     repo = Path(args.repo).resolve()
+    if args.cmd == "verify-issue":
+        from factory_engine.cli_go import open_tracker
+        from factory_engine.cli_verify_issue import verify_issue
+        from factory_engine.intake import gh_host
+
+        tracker = open_tracker(repo)
+        return 2 if tracker is None else verify_issue(repo, args.issue, tracker, gh_host())
     if args.cmd == "verify-setup":
         return cmd_verify_setup(repo, pr=not args.no_pr, force=args.force)
     return cmd_fuzz(repo, args.ref, args.minutes)
