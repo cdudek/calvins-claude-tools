@@ -131,7 +131,7 @@ def main(argv: list[str] | None = None) -> int:
     mi.add_argument("--repo", default=".")
     mi.add_argument("--level", choices=("lint", "types", "test", "runtime", "prose"))
     mi.add_argument("--reason", help="level prose: why no check can catch it")
-    ca = sub.add_parser("check-added", help="record the check that closes an `Add a check` issue")
+    ca = sub.add_parser("check-added", help="optional: pin the closure check for an issue")
     ca.add_argument("issue")
     ca.add_argument("check", help="the command that fails on the miss and passes on main")
     ca.add_argument("--file", action="append", default=[], help="a file of the check (repeatable)")

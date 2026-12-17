@@ -2,8 +2,9 @@
 
 It stops with one line when nothing is new since the last report. Otherwise it chains the existing
 commands (prune, the sweep with its verify upkeep, metrics, improve), files the top 5 patterns as
-tracker issues (a pattern whose issue is still open is never filed twice), proves every check
-added since the last report (it must fail on the commit that had the miss and pass on main), and
+tracker issues (a pattern whose issue is still open is never filed twice), proves the closure of
+every closed "Add a check" or pattern issue (closing PR found via gh, the repo shared check run with
+its test files applied: red on the miss commit, green on main), and
 writes `docs/factory-learning/weekly/<date>.md` plus one tracker issue that points at it. Code
 decides everything here; the only agent work is inside the sweep. The hello screen is not run: its
 command is printed. State (the last report, the issues filed) is `.factory/weekly/state.json`.
@@ -12,6 +13,7 @@ command is printed. State (the last report, the issues filed) is `.factory/weekl
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import tempfile
 import time
@@ -19,6 +21,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 from factory_engine import improve, metrics, prune, sample
 from factory_engine.runs import list_runs
@@ -40,9 +44,9 @@ def _state_path(repo: Path) -> Path:
 
 def _load(repo: Path) -> dict[str, Any]:
     try:
-        return dict(json.loads(_state_path(repo).read_text()))
+        return {"proved": [], "filed": {}, **json.loads(_state_path(repo).read_text())}
     except (OSError, ValueError):
-        return {"last": 0.0, "filed": {}}
+        return {"last": 0.0, "filed": {}, "proved": []}
 
 
 def _log(repo: Path) -> list[dict[str, Any]]:
@@ -117,23 +121,103 @@ def _in_worktree(
         shutil.rmtree(wt.parent, ignore_errors=True)
 
 
-def closures(
-    repo: Path, last: float, shell: Shell, tracker: Tracker | None
-) -> list[dict[str, Any]]:
-    """Prove each check added since `last`: red on the miss commit, green on main."""
+TEST_FILE = re.compile(
+    r"(^|/)(tests?|__tests__|spec|specs)/|(^|/)test_[^/]*$|_test\.|\.(test|spec)\.|"
+    r"(^|/)(ruff|\.?eslint|\.?stylelint|biome|\.?prettier|mypy|tsconfig|\.?flake8)[^/]*$|lint"
+)
+
+
+def shared_check(repo: Path) -> str:
+    """The repo's own check command, the one CI and the factory gate run: `check:` in
+    .factory/factory.yaml, else `scripts/ci-local --cheap` (the gate's CI script), else the suites
+    of the newest run's plan (`tests.suites[].cmd`, what the gate runs). "" when none is found."""
+    try:
+        doc = yaml.safe_load((repo / ".factory" / "factory.yaml").read_text())
+    except (OSError, yaml.YAMLError):
+        doc = None
+    if isinstance(doc, dict) and isinstance(doc.get("check"), str) and doc["check"].strip():
+        return str(doc["check"]).strip()
+    if (repo / "scripts" / "ci-local").is_file():
+        return "scripts/ci-local --cheap"
+    for _, rec in reversed(list_runs(repo)):
+        suites = ((rec.plan or {}).get("tests") or {}).get("suites") or []
+        if cmds := [str(x["cmd"]) for x in suites if isinstance(x, dict) and x.get("cmd")]:
+            return " && ".join(cmds)
+    return ""
+
+
+def closing_pr(shell: Shell, repo: Path, issue: str) -> dict[str, Any] | None:
+    """The merged PR that closes `issue`: it says so in closingIssuesReferences or names the issue
+    in its body (`#<id>` or the id itself, as a whole word)."""
+    fields = "number,body,files,mergeCommit,closingIssuesReferences"
+    rc, text = shell.run(["gh", "pr", "list", "--state", "merged", "--limit", "100", "--json",
+                          fields], repo)  # fmt: skip
+    try:
+        prs = json.loads(text) if rc == 0 else []
+    except ValueError:
+        return None
+    named = re.compile(rf"(?<![\w-])#?{re.escape(issue)}(?![\w-])")
+    for pr in prs:
+        refs = {str(r.get("number")) for r in pr.get("closingIssuesReferences") or []}
+        if issue in refs or named.search(pr.get("body") or ""):
+            return dict(pr)
+    return None
+
+
+def _prove(repo: Path, shell: Shell, base: str, sha: str, files: list[str], cmd: str) -> tuple[
+    bool, int, str, int, str
+]:  # fmt: skip
+    rc_miss, text_miss = _in_worktree(shell, repo, "wt-miss", sha, files, base, cmd)
+    rc_main, text_main = _in_worktree(shell, repo, "wt-main", base, [], base, cmd)
+    return rc_miss != 0 and rc_main == 0, rc_miss, text_miss, rc_main, text_main
+
+
+def _candidates(repo: Path, last: float, tracker: Tracker | None, state: dict[str, Any]) -> Any:
+    """(issue, override, miss pr): explicit checks recorded since `last`, then the closed
+    `Add a check` and weekly-pattern issues not proved yet."""
     recs = _log(repo)
-    base = improve._base(shell, repo)
-    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
     for c in (r for r in recs if r.get("t") == "check" and _epoch(r["at"]) > last):
-        miss = next((m for m in recs if m.get("t") == "miss" and m.get("issue") == c["issue"]), {})
-        sha = _merge_commit(shell, repo, miss["pr"]) if "pr" in miss else None
-        if sha is None:
-            out.append({"issue": c["issue"], "ok": False, "why": "no miss commit found"})
+        seen.add(c["issue"])
+        yield c["issue"], c, next((m.get("pr") for m in recs if m.get("issue") == c["issue"]), None)
+    misses = {m["issue"]: m.get("pr") for m in recs if m.get("t") == "miss" and m.get("issue")}
+    for issue in [*misses, *state["filed"].values()]:
+        if issue in seen or issue in state["proved"] or tracker is None:
             continue
-        files = c.get("files") or []
-        rc_miss, text_miss = _in_worktree(shell, repo, "wt-miss", sha, files, base, c["cmd"])
-        rc_main, text_main = _in_worktree(shell, repo, "wt-main", base, [], base, c["cmd"])
-        ok = rc_miss != 0 and rc_main == 0
+        seen.add(issue)
+        try:
+            if tracker.get(issue).closed:
+                yield issue, None, misses.get(issue)
+        except TrackerError:
+            continue
+
+
+def closures(
+    repo: Path, last: float, shell: Shell, tracker: Tracker | None, state: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Prove each new check: red on the commit that had the miss, green on main. The command is the
+    repo's shared check, run with the closing PR's test and lint-config files applied; an explicit
+    `factory check-added` record overrides both."""
+    base = improve._base(shell, repo)
+    shared = shared_check(repo)
+    out: list[dict[str, Any]] = []
+    for issue, override, pr in _candidates(repo, last, tracker, state):
+        closing = None if override else closing_pr(shell, repo, issue)
+        if override is None and closing is None:
+            continue  # closed, but no PR names it: try again next week
+        cmd = override["cmd"] if override else shared
+        files = (override.get("files") or []) if override else [
+            f["path"] for f in closing.get("files") or [] if TEST_FILE.search(f["path"])  # type: ignore[union-attr]
+        ]  # fmt: skip
+        sha = _merge_commit(shell, repo, pr) if pr is not None else None
+        if sha is None and closing is not None:  # no sampled PR: the parent of the fix is the miss
+            sha = f"{(closing.get('mergeCommit') or {}).get('oid', '')}^"
+        state["proved"].append(issue)
+        if not cmd or not sha or sha == "^":
+            why = "no shared check command" if not cmd else "no miss commit found"
+            out.append({"issue": issue, "ok": False, "why": why})
+            continue
+        ok, rc_miss, text_miss, rc_main, text_main = _prove(repo, shell, base, sha, files, cmd)
         if not ok and tracker is not None:
             why = (
                 f"closure check failed: on the miss commit it {'failed' if rc_miss else 'passed'}"
@@ -141,17 +225,21 @@ def closures(
                 f"\n\n```\n{(text_main if rc_main else text_miss)[-800:]}\n```"
             )
             try:
-                tracker.comment(c["issue"], why)
-                tracker.set_state(c["issue"], "ready")
+                tracker.comment(issue, why)
+                tracker.set_state(issue, "ready")
             except TrackerError:
                 pass
-        out.append({"issue": c["issue"], "ok": ok})
+        out.append({"issue": issue, "ok": ok})
     return out
 
 
 def report_md(date: str, since: str, parts: dict[str, Any]) -> str:
     cl = parts["closures"]
-    proven = [f"- {c['issue']}: {'pass' if c['ok'] else 'FAIL'}" for c in cl] or ["- none"]
+    proven = [
+        f"- {c['issue']}: {'pass' if c['ok'] else 'FAIL'}"
+        + (f" ({c['why']})" if c.get("why") else "")
+        for c in cl
+    ] or ["- none"]
     return "\n".join([
         f"# Weekly report {date}", "", f"- **Since:** {since}",
         f"- **Patterns filed:** {len(parts['filed'])}",
@@ -192,8 +280,8 @@ def cmd_weekly(
         tracker = open_tracker(repo)
     if tracker is None:
         out("weekly: no tracker to file in; the report holds the patterns")
-    filed = _file_patterns(tracker, rows, state, out) if tracker else []
-    proofs = closures(repo, last, shell, tracker)
+    proofs = closures(repo, last, shell, tracker, state)  # before filing: a refiled pattern
+    filed = _file_patterns(tracker, rows, state, out) if tracker else []  # replaces its old id
     parts = {"prune": pruned, "sweep": "ok" if sweep_rc == 0 else f"failed ({sweep_rc})",
              "metrics": metrics.render(data), "filed": filed, "closures": proofs}  # fmt: skip
     path = repo / "docs" / "factory-learning" / "weekly" / f"{date}.md"

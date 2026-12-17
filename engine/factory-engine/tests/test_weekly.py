@@ -6,8 +6,10 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
+import yaml
 
 from factory_engine import sample, weekly
 from factory_engine.record import RunRecord
@@ -40,12 +42,16 @@ def put_run(repo: Path, run_id: str, started: float, steps: int = 6) -> None:
 class FakeShell:
     """gh and git answers; the check command passes in the `main` worktree, fails in `miss`."""
 
-    def __init__(self, miss_fails: bool = True, main_passes: bool = True) -> None:
+    def __init__(self, miss_fails: bool = True, main_passes: bool = True,
+                 prs: list[dict[str, Any]] | None = None) -> None:  # fmt: skip
+        self.prs = prs or []
         self.calls: list[tuple[list[str], str]] = []
         self.miss_fails, self.main_passes = miss_fails, main_passes
 
     def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
         self.calls.append((argv, cwd.name if cwd else ""))
+        if argv[:3] == ["gh", "pr", "list"]:
+            return 0, json.dumps(self.prs)
         if argv[:3] == ["gh", "pr", "view"]:
             return 0, json.dumps({"mergeCommit": {"oid": "abc123"}})
         if argv[:2] == ["git", "symbolic-ref"]:
@@ -158,3 +164,68 @@ def test_check_added_records_a_check_for_the_next_weekly(repo: Path) -> None:
         "pytest t.py",
         ["t.py"],
     )
+
+
+def fix_pr(body: str = "Closes #1", refs: list[int] | None = None) -> dict[str, Any]:
+    return {"number": 12, "body": body, "mergeCommit": {"oid": "fix1"},
+            "closingIssuesReferences": [{"number": n} for n in refs or []],
+            "files": [{"path": "tests/test_x.py"}, {"path": "src/a.py"}, {"path": "ruff.toml"}]}  # fmt: skip
+
+
+def closed_miss(repo: Path, check: str | None = "make check") -> FakeTracker:
+    """An `Add a check` issue closed by PR 12; the repo's shared check is `make check`."""
+    put_run(repo, "r1", NOW - 3600, steps=1)
+    sample._log(repo, {"t": "miss", "pr": 7, "level": "test", "what": "w", "issue": "1",
+                       "areas": []})  # fmt: skip
+    if check:
+        (repo / ".factory").mkdir(exist_ok=True)
+        (repo / ".factory" / "factory.yaml").write_text(yaml.safe_dump({"check": check}))
+    t = FakeTracker()
+    t.create("Add a check: w", "b")
+    t.close("1")
+    return t
+
+
+@pytest.mark.parametrize("pr", [fix_pr("Closes #1"), fix_pr("", refs=[1])])
+def test_closure_is_derived_from_the_closing_pr_and_the_shared_check(
+    repo: Path, pr: dict[str, Any]
+) -> None:
+    t, shell = closed_miss(repo), FakeShell(prs=[pr])
+    rc, out = run_weekly(repo, t, shell)
+    assert "closure 1: pass" in out
+    runs = [(a, w) for a, w in shell.calls if a[:2] == ["sh", "-c"]]
+    assert runs == [
+        (["sh", "-c", "make check"], "wt-miss"),
+        (["sh", "-c", "make check"], "wt-main"),
+    ]
+    # only the test and lint-config files of the closing PR are applied at the miss commit
+    assert [a for a, _ in shell.calls if a[:2] == ["git", "checkout"]] == [
+        ["git", "checkout", "origin/main", "--", "tests/test_x.py", "ruff.toml"]
+    ]
+    run_weekly(repo, t, shell, now=NOW + 99)  # proved once: not proved again, and nothing is new
+    assert sum(1 for a, _ in shell.calls if a[:2] == ["sh", "-c"]) == 2
+
+
+def test_closure_without_a_shared_check_command_fails_loudly(repo: Path) -> None:
+    t = closed_miss(repo, check=None)
+    rc, out = run_weekly(repo, t, FakeShell(prs=[fix_pr()]))
+    assert "closure 1: FAIL" in out
+    assert (
+        "no shared check command"
+        in (repo / "docs/factory-learning/weekly/2027-01-15.md").read_text()
+    )
+
+
+def test_closed_weekly_pattern_issue_is_proved_against_its_fix_parent(repo: Path) -> None:
+    put_run(repo, "r1", NOW - 3600, steps=1)
+    (repo / ".factory").mkdir(exist_ok=True)
+    (repo / ".factory" / "factory.yaml").write_text(yaml.safe_dump({"check": "make check"}))
+    t = FakeTracker()
+    run_weekly(repo, t)  # files the pattern as issue 1
+    t.close("1")
+    put_run(repo, "r2", NOW + 3600, steps=1)
+    shell = FakeShell(prs=[fix_pr()])
+    rc, out = run_weekly(repo, t, shell, now=NOW + 7200)
+    assert "closure 1: pass" in out
+    assert any(a[:4] == ["git", "worktree", "add", "--detach"] and a[-1] == "fix1^"
+               for a, _ in shell.calls)  # fmt: skip

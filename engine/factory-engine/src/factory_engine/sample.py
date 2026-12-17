@@ -151,8 +151,8 @@ def cmd_miss(repo: Path, pr: str, what: str, level: str | None, reason: str | No
 
 
 def cmd_check(repo: Path, issue: str, cmd: str, files: list[str]) -> int:
-    """Record the check that closes an `Add a check` issue: `factory weekly` proves it fails on the
-    commit that had the miss (with `files` brought over from main) and passes on main."""
+    """Optional override: `factory weekly` derives the closure check itself (the repo's shared check
+    command, the closing PR's test files); this pins a specific command and files for one issue."""
     _log(repo, {"t": "check", "issue": issue, "cmd": cmd, "files": files})
     print(f"recorded the check for {issue}: factory weekly proves it")
     return 0
