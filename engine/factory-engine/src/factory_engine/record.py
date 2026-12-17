@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import tomllib
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from functools import cache
 from importlib import metadata
 from pathlib import Path
@@ -102,4 +102,6 @@ class RunRecord:
 
     @classmethod
     def from_json(cls, text: str) -> RunRecord:
-        return cls(**{"engine": "", **json.loads(text)})  # a record from before the pin has none
+        known = {f.name for f in fields(cls)}  # a newer engine's extra keys are ignored
+        data = {"engine": "", **{k: v for k, v in json.loads(text).items() if k in known}}
+        return cls(**data)  # a record from before the pin has no engine

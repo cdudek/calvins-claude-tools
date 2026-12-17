@@ -274,3 +274,16 @@ def test_a_run_end_mark_and_the_metrics_row_name_the_engine(repo: Path) -> None:
     ends = [json.loads(x) for x in log.read_text().splitlines() if '"run.end"' in x]
     assert ends and ends[-1]["engine"] == engine_revision()
     assert metrics.collect(repo, shell=FakeGh(None))["runs"][0]["engine"].startswith("2.")
+
+
+# ---- records stay readable across versions ----
+
+
+def test_a_record_written_by_a_newer_engine_is_still_read() -> None:
+    rec = RunRecord(run_id="r", flow="change", intake=5.0)
+    newer = {**json.loads(rec.to_json()), "fromTheFuture": {"x": 1}}
+    again = RunRecord.from_json(json.dumps(newer))
+    assert again.run_id == "r" and again.intake == 5.0
+    assert not hasattr(again, "fromTheFuture")
+    with pytest.raises(TypeError):  # the required keys are still required
+        RunRecord.from_json(json.dumps({"flow": "change", "extra": 1}))
