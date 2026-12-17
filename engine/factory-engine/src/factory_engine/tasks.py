@@ -725,12 +725,17 @@ class Tasks:
         self, kind: str, files: list[str], why: str, task: str | None = None, block: str = ""
     ) -> None:
         """Write what a round may touch into the ledger (never into plan.md)."""
+        self.add(self.grant_rec(kind, files, why, task, block))
+
+    def grant_rec(
+        self, kind: str, files: list[str], why: str, task: str | None, block: str
+    ) -> dict[str, Any]:
         rec: dict[str, Any] = {"t": "grant", "kind": kind, "M": self.ms, "files": files, "why": why}
         if block:
             rec["block"] = block
         if task:
             rec["T"], rec["round"] = task, int(m[2] or 1) if (m := ROUND.fullmatch(task)) else 0
-        self.add(rec)
+        return rec
 
     def next_round(self) -> int:
         return next_round(self.records(), self.ms)
@@ -747,7 +752,7 @@ class Tasks:
                 glob_re(g).fullmatch(f) for g in t.get("paths", []) for f in changed
             ):
                 allow += [e for e in t["edits"] if e not in allow]
-        allow += [f for f in grant_files(recs, self.ms, "test") if f not in allow]
+        allow += [f for f in grant_files(recs, self.ms, "test", task) if f not in allow]
         files = (
             grant_files(recs, self.ms, "gap", task)
             if repair
@@ -889,9 +894,24 @@ class Tasks:
         path, why, block = test_edit_grant(
             wt, str(self.plan.get("issueText") or ""), base, self.records(), self.ms
         )
-        if path and path not in grant_files(self.records(), self.ms, "test"):
-            self.grant("test", [path], why, task, block)
-        elif why and not path:
+        if path:  # checked and written in one ledger step: parallel tasks cannot both be granted
+            taken: list[bool] = []
+
+            def build(recs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+                taken.clear()
+                if any(f != path for f in grant_files(recs, self.ms, "test")):
+                    taken.append(True)
+                    return None
+                if path in grant_files(recs, self.ms, "test", task):
+                    return None
+                return [self.grant_rec("test", [path], why, task, block)]
+
+            ledger.append(self.repo, self.slug, build)
+            if taken:
+                return self.refuse(
+                    task, "test edit refused: this milestone already edits another test (one only)"
+                )
+        elif why:
             if why.startswith(AMBIGUOUS):
                 return Out(False, f"{task} {why}", "owner")
             return self.refuse(task, why)

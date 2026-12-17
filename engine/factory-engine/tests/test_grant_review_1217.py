@@ -134,3 +134,40 @@ def test_a_request_must_name_one_block_of_the_test(tmp_path: Path) -> None:
         ask(tmp_path, "tests/test_notes.py", "Notes are archived.", block)
         path, why, _ = tasks.test_edit_grant(tmp_path, "Notes are archived.", "main", [], "M1")
         assert path is None and word in why
+
+
+# ---- P2: one grant per milestone, and each task's scope holds only its own ----
+
+
+def test_a_task_scope_accepts_only_its_own_test_grant(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    world.t.grant("test", ["src/a.test.ts"], "q", "T1", "a")
+    st = world.t.state()
+    assert world.t.scope("T1", st, []).allow_test_edits == ["src/a.test.ts"]
+    assert world.t.scope("T2", st, []).allow_test_edits == []
+
+
+def test_two_parallel_tasks_cannot_both_be_granted_a_test(tmp_path: Path, monkeypatch: Any) -> None:
+    from factory_engine import tasks
+    from tests.test_light_path import commit
+
+    world = World(tmp_path, issueText=ISSUE)
+    assert world.t.target().ok
+    real = tasks.test_edit_grant
+
+    def racing(*args: Any) -> Any:  # the other task's grant lands after this one was checked
+        got = real(*args)
+        world.t.grant("test", ["src/alpha.test.ts"], "q", "T2", "alpha")
+        return got
+
+    monkeypatch.setattr(tasks, "test_edit_grant", racing)
+    path = world.t.start("T1").path
+    assert path
+    commit(path, {"src/a.ts": "a2\n", "src/a.test.ts": "it('a', () => {})\n// archived\n"}, "x")
+    (path / ".factory-test-edit.json").write_text(
+        json.dumps({"test": "src/a.test.ts", "quote": QUOTE, "block": "a"})
+    )
+    fin = world.t.finish("T1")
+    assert not fin.ok and "another test" in fin.text
+    files = [r["files"] for r in ledger.read(world.main, SLUG) if r.get("kind") == "test"]
+    assert files == [["src/alpha.test.ts"]]
