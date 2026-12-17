@@ -394,17 +394,17 @@ def maintain_run(call: StepCall, env: Any) -> Result:
     if why := add_worktree(shell, cwd, wt, branch):
         return _out("blocked", f"could not make a worktree: {why}")
     try:
-        return _maintain(call, env, cwd, wt, branch, base, feats)
+        return _maintain(call, env, cwd, wt, branch, base)
     finally:
         drop_worktree(shell, cwd, wt)
         if shell.run(["git", "rev-parse", branch], cwd)[1].strip() == start:
             shell.run(["git", "branch", "-D", branch], cwd)  # nothing was committed on it
 
 
-def _maintain(
-    call: StepCall, env: Any, cwd: Path, wt: Path, branch: str, base: str, feats: list[Path]
-) -> Result:
-    scripted, feats = run_scripts(env.shell, wt, feats)  # a passing script costs no model call
+def _maintain(call: StepCall, env: Any, cwd: Path, wt: Path, branch: str, base: str) -> Result:
+    scripted, feats = run_scripts(
+        env.shell, wt, feature_files(wt)
+    )  # the committed files, a passing script costs no model call
     if not feats:
         return _out(
             "clean", f"{len(scripted)} feature(s) driven by their scripts", {"features": scripted}

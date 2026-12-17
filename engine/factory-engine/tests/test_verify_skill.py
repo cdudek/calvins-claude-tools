@@ -726,3 +726,15 @@ def test_all_passing_scripts_launch_no_agent_at_all(repo: Path) -> None:
     agent = Agent(lambda wt: {"features": []})
     sweep.run_sweep(repo, agent)
     assert not [c for c in agent.calls if c.role and c.role.startswith("verify")]
+
+
+def test_a_sweep_runs_the_committed_script_never_one_edited_in_the_owners_checkout(
+    repo: Path,
+) -> None:
+    script(repo, "create-note", "echo note saved")
+    script(repo, "search", "echo the box is gone; exit 3")
+    folder = repo / SKILL / "references" / "features"
+    (folder / "search.drive.sh").write_text("#!/bin/sh\necho edited, uncommitted\n")  # passes
+    agent = Agent(lambda wt: {"features": rows("search")})
+    sweep.run_sweep(repo, agent)
+    assert [f["name"] for c in agent.calls if c.role == "verify-driver" for f in c.inputs["features"]] == ["search"]  # fmt: skip
