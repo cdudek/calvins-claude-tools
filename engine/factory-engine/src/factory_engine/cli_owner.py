@@ -8,9 +8,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -331,8 +333,37 @@ def cmd_ui(repo: Path, ident: str, port: int, serve: bool) -> int:
     return 0
 
 
+def _plan_issue(repo: Path, tracker: Tracker, issue: str) -> int:
+    """An issue GO never set up (a fuzz finding, a hand-filed one) goes through planning and its
+    approval path first; the watcher parks it with a pointer once the plan landed."""
+    slug = f"issue-{re.sub(r'[^a-z0-9]+', '-', issue.lower()).strip('-')}"
+    row = tracker.get(issue)
+    with tempfile.TemporaryDirectory() as tmp:
+        ref = (
+            row.url if re.fullmatch(r"https://[^/\s]+/[^/\s]+/[^/\s]+/issues/\d+", row.url) else ""
+        )
+        if not ref:
+            file = Path(tmp) / "issue.md"
+            file.write_text(f"# {row.title}\n\n{row.body}\n")
+            ref = str(file)
+        code = subprocess.run(
+            [sys.executable, "-m", "factory_engine.cli", "plan", "--issue", ref, "--slug", slug,
+             "--repo", str(repo)]
+        ).returncode  # fmt: skip
+    if code == 0:
+        tracker.block(
+            issue, f"planned as changes/{slug} (branch plan/{slug}): approve it with the "
+            "`factory go` line `factory plan` printed"
+        )  # fmt: skip
+    return code
+
+
 def cmd_watch(repo: Path, tracker: Tracker, follow: bool, interval: float) -> int:
-    def go(issue: str) -> object:  # GO is the owner's gate; the watcher runs what GO set up
+    def go(issue: str) -> int:  # GO is the owner's gate; the watcher runs what GO set up
+        try:
+            find_run(repo, issue)
+        except LookupError:
+            return _plan_issue(repo, tracker, issue)
         return subprocess.run(
             [sys.executable, "-m", "factory_engine.cli", "run", issue, "--repo", str(repo)]
         ).returncode

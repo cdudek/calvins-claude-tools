@@ -54,7 +54,8 @@ def watch(
     host: Host | None = None,
     verify_only: Callable[[str], object] | None = None,
 ) -> list[str]:
-    """Returns the ids it started. `run_issue` runs one issue to the end of its run. With a
+    """Returns the ids it started. `run_issue` runs one issue to the end of its run; a nonzero
+    return (the child's exit code) is not a start. With a
     `host`, each issue first passes the duplicate-work gate: a stop is skipped, a merged fix goes
     to `verify_only` instead of a build."""
     ran: set[str] = set()  # dispatched by this process: never again, so a run that ends with the
@@ -86,5 +87,6 @@ def watch(
                     deferred.add(issue)  # a failed check puts it back to ready: not at once
                     continue
             ran.add(issue)
-            run_issue(issue)
+            if run_issue(issue) not in (None, 0):  # a child that failed started nothing
+                continue
         started.append(issue)
