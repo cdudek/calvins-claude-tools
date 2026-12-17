@@ -31,9 +31,8 @@ from factory_engine.trackers import Tracker, TrackerError
 
 TOP = 5
 HELLO_SCREEN = (
-    "hello screen (run it by hand, not run here): 3 factory runs and 1 plain-agent run on the "
-    "hello case in ~/.factory/eval, compared with the last report on pass rate, time and rule "
-    "breaks"
+    "hello screen (run by hand): bash ~/.factory/eval/wave.sh factory-hello-v4 factory:3 "
+    "baseline:1 --parallel 4 && python3 ~/.factory/eval/passk.py --case hello-v4"
 )
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
 

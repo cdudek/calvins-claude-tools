@@ -95,7 +95,11 @@ def test_new_run_chains_everything_and_files_the_top_five(repo: Path) -> None:
     patterns = [x for x in titles(t) if x.startswith("Weekly pattern:")]
     assert len(patterns) == 5  # six patterns exist, the top five are filed
     assert sum(1 for x in titles(t) if x.startswith("Factory weekly report")) == 1
-    assert any("hello" in line.lower() for line in out)  # the screen command is printed, not run
+    assert weekly.HELLO_SCREEN in out  # the screen command is printed, not run
+    assert weekly.HELLO_SCREEN == (
+        "hello screen (run by hand): bash ~/.factory/eval/wave.sh factory-hello-v4 factory:3 "
+        "baseline:1 --parallel 4 && python3 ~/.factory/eval/passk.py --case hello-v4"
+    )
     assert any("nothing to prune" in line for line in out)
     # a second pass with no new data stops, and the state remembers
     rc, out = run_weekly(repo, t, now=NOW + 86400)

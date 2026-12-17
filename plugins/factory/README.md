@@ -50,15 +50,20 @@ or a scheduled GitHub Actions workflow (`on: schedule` with a cron expression) t
 Every finished run writes a retro record into its run record (outcome, failure-mode label, seconds, fix rounds, parks), by code. There is no daily job: one pass per week, on Fridays, and only when something is new.
 
 - **`factory weekly [--repo]`:** stops with `weekly: nothing new since <date>` when no run, sampled miss or recorded check is newer than the last report. Otherwise it runs `prune --apply`, the sweep (with the verify upkeep), `metrics` and `improve`, files the top 5 patterns as tracker issues (a pattern whose issue is still open is not filed again), proves each recorded check, writes `docs/factory-learning/weekly/<date>.md` and files one issue that points at it. It never edits code; the issues it files go through `factory plan --issue` like any change.
-- **`factory check-added <issue> "<command>" [--file <path>]...`:** run it when the PR that closes an `Add a check` issue lands. The next `factory weekly` runs the command on the commit that had the miss (with the `--file` paths brought over from main), which must fail, and on main, which must pass. A wrong side comments the output on the issue and sets it `ready` again; only a proven closure counts as learned.
-- **Hello screen:** `factory weekly` prints the command for it and does not run it (3 factory runs and 1 plain-agent run on the hello case, compared with the last report).
+- **Closure check, automatic:** each closed `Add a check` or weekly-pattern issue is matched to its merged PR (`gh pr list`: `closingIssuesReferences`, or a PR body that names the issue). The repo's shared check command (`check:` in `.factory/factory.yaml`, else `scripts/ci-local --cheap`, else the newest plan's `tests.suites`) runs with that PR's test and lint-config files applied at the miss commit (must fail) and on main (must pass). A wrong side comments the output on the issue and sets it `ready` again; only a proven closure counts as learned. `factory check-added <issue> "<command>" [--file <path>]...` is an optional override that pins the command for one issue.
+- **Hello screen:** `factory weekly` prints the command and does not run it (3 factory runs and 1 plain-agent run on the hello case, then the pass@k table to compare with the last report):
 
-**Scheduling it as an Orca automation.** Use an Orca automation, not cron, launchd or a CI schedule. In the repo's Orca workspace create one automation with these settings (the exact fields are in the `orca-cli` skill's automation commands):
+```
+bash ~/.factory/eval/wave.sh factory-hello-v4 factory:3 baseline:1 --parallel 4 && python3 ~/.factory/eval/passk.py --case hello-v4
+```
 
-- **Trigger:** weekly, Fridays at 08:00 local time; a missed run goes at the next start.
-- **Workspace:** the repo checkout that holds `.factory/`, with the `factory` command and the tracker credentials available in its shell.
-- **Command:** `factory weekly --repo .`
-- **Then:** post the report path (`docs/factory-learning/weekly/<date>.md`) and the report issue link to the channel the owner reads; commit the report on a branch and open its PR like any change.
+**Scheduling it as an Orca automation.** Use an Orca automation, not cron, launchd or a CI schedule. Create it once, from the repo's own worktree (`--workspace` is an existing worktree, so `.factory/weekly/state.json` persists between runs; `orca worktree list` shows the selector):
+
+```
+orca automations create --name "factory weekly" --trigger weekly --day 5 --time 08:00 --missed-run-grace-minutes 10080 --provider claude --workspace <worktree-selector> --prompt "Run factory weekly --repo . and reply with the report path and the report issue link. If it prints 'nothing new', say so and stop."
+```
+
+`--day 5` is Friday (Sunday is 0), `--time` is the host's local time, and the 7-day grace window runs a missed Friday at the next start. Check it with `orca automations list` and try it with `orca automations run <automation-id>`; `orca automations runs --id <automation-id>` is the history.
 
 Orca keeps the run history of the automation, so the line `weekly: nothing new since <date>` in it is the normal quiet week.
 
