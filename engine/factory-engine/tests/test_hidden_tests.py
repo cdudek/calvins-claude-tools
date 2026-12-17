@@ -581,3 +581,12 @@ def test_a_driver_that_prints_no_json_fails_with_the_unreadable_page_observation
     env = driver(tmp_path, "loading")
     row = hidden.run_one(store(tmp_path, helper_test("ft.read('x')"))[0], env)
     assert row["result"] == "FAIL" and "could not be read" in row["observed"]
+
+
+def test_a_driver_answer_that_is_plain_text_inside_one_json_layer_is_that_text(
+    tmp_path: Path,
+) -> None:
+    env = driver(tmp_path, '"Saved"')  # the valid JSON string "Saved"
+    body = "ft.check(ft.read('x') == 'Saved', 'the text was not read as it is')"
+    row = hidden.run_one(store(tmp_path, helper_test(body))[0], env)
+    assert row["result"] == "PASS", row

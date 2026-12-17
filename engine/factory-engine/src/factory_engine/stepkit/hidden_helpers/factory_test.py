@@ -40,13 +40,16 @@ def driver(*args: str, timeout: float = 30) -> str:
 
 def read(js: str, tries: int = 4, every: float = 0.5) -> Any:
     """`eval js` and decode the answer: the last non-empty stdout line, decoded again while it is
-    still a string. Retries on a page still loading; fails the test when it never decodes."""
+    still JSON text. Retries on a page still loading; fails the test when it never decodes."""
     for n in range(tries):
         lines = [ln for ln in driver("eval", js).splitlines() if ln.strip()]
         try:
             value = json.loads(lines[-1]) if lines else None
             while isinstance(value, str):
-                value = json.loads(value)
+                try:
+                    value = json.loads(value)
+                except ValueError:
+                    break  # plain text after the last JSON layer is the answer
             if value is not None:
                 return value
         except ValueError:
