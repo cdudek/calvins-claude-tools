@@ -404,7 +404,11 @@ def maintain_run(call: StepCall, env: Any) -> Result:
 def _maintain(
     call: StepCall, env: Any, cwd: Path, wt: Path, branch: str, base: str, feats: list[Path]
 ) -> Result:
-    names = [f.stem for f in feats]
+    scripted, feats = run_scripts(env.shell, wt, feats)  # a passing script costs no model call
+    if not feats:
+        return _out(
+            "clean", f"{len(scripted)} feature(s) driven by their scripts", {"features": scripted}
+        )
 
     def read(f: Path) -> Result:
         ins = {"reviewer": slug(f.stem), "feature": f"{FEATURES}/{f.name}", "commands": GIT_READS}
@@ -420,12 +424,7 @@ def _maintain(
     gone = [f.stem for f, r in zip(feats, reads, strict=True) if not isinstance(r.output, dict)]
     if gone:
         return _out("blocked", f"no source report for: {', '.join(gone)}")
-    scripted, feats = run_scripts(env.shell, wt, feats)
-    if not feats:  # every feature's script passed: no agent visit at all
-        return _out(
-            "clean", f"{len(scripted)} feature(s) driven by their scripts", {"features": scripted}
-        )
-    reports = {n: r.output for n, r in zip(names, reads, strict=True)}
+    reports = {f.stem: r.output for f, r in zip(feats, reads, strict=True)}
     ins = {
         "skill": VERIFY_DRAFT,
         "evidenceDir": EVIDENCE,

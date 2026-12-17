@@ -709,3 +709,20 @@ def test_a_script_line_naming_a_missing_file_is_no_script(repo: Path) -> None:
     assert (
         out["status"] == "clean" and len([c for c in agent.calls if c.role == "verify-driver"]) == 1
     )
+
+
+def test_passing_scripts_cost_no_source_reader_and_only_the_rest_are_read(repo: Path) -> None:
+    script(repo, "create-note", "echo note saved")
+    script(repo, "search", "echo the box is gone; exit 3")
+    agent = Agent(lambda wt: {"features": rows("search")})
+    sweep.run_sweep(repo, agent)
+    readers = [c.inputs["reviewer"] for c in agent.calls if c.role == "verify-reader"]
+    assert readers == ["search"]
+
+
+def test_all_passing_scripts_launch_no_agent_at_all(repo: Path) -> None:
+    script(repo, "create-note", "echo note saved")
+    script(repo, "search", "echo found 2")
+    agent = Agent(lambda wt: {"features": []})
+    sweep.run_sweep(repo, agent)
+    assert not [c for c in agent.calls if c.role and c.role.startswith("verify")]
