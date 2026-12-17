@@ -150,6 +150,44 @@ def cmd_miss(repo: Path, pr: str, what: str, level: str | None, reason: str | No
     return 0
 
 
+CAN_BE_CHECK = re.compile(r"^\s*could-be-a-check\s*\|([^|]+)\|(.+)$", re.M | re.I)
+
+
+def file_could_be_checks(repo: Path, report: str, tracker: Tracker) -> list[str]:
+    """File the standards reviewer's `could-be-a-check | <standard> | <rule>` lines as `Add a
+    check:` issues, ready like a miss. One issue per standard (text, case and spacing ignored),
+    remembered in the local log so the next review's repeat files nothing. Returns the issues."""
+    file = _dir(repo) / "log.jsonl"
+    seen = {r.get("standard") for x in file.read_text().splitlines() if (r := json.loads(x))
+            } if file.is_file() else set()  # fmt: skip
+    filed = []
+    for standard, rule in CAN_BE_CHECK.findall(report):
+        key = " ".join(standard.lower().split())
+        if key in seen:
+            continue
+        what, rule = standard.strip(), rule.strip()
+        level, why = suggest(f"{what} {rule}")
+        issue = tracker.create(
+            f"Add a check: {what}",
+            "\n".join(
+                [
+                    "## Standard",
+                    f"- **Documented standard:** {what}",
+                    f"- **Enforced by:** {rule}",
+                    "",
+                    "## Suggested level",
+                    f"- **Level:** {level} ({why}; override it if you know better)",
+                    f"- **Ladder:** {' < '.join(LEVELS)}; take the cheapest level that can catch it",
+                ]
+            ),
+        )
+        tracker.set_state(issue, "ready")
+        _log(repo, {"t": "could-be-a-check", "standard": key, "issue": issue, "level": level})
+        seen.add(key)
+        filed.append(issue)
+    return filed
+
+
 def stats(repo: Path) -> dict[str, Any]:
     """Sampled PRs, misses per level and per changed area, from the local log."""
     file = repo / ".factory" / "sample" / "log.jsonl"

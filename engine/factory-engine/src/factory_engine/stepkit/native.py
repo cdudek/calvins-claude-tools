@@ -1193,7 +1193,8 @@ def bug_gap(env: NativeEnv, wt: Path, m: dict[str, Any]) -> str:
         setup = str(env.plan.get("setup") or "")
         if setup and not setup.startswith("none") and git(["bash", "-lc", setup], box)[0] != 0:
             return ""
-        runs = [git(["bash", "-lc", check], box) for _ in range(2)]  # twice: one flake proves nothing
+        # twice: one flake proves nothing
+        runs = [git(["bash", "-lc", check], box) for _ in range(2)]
     finally:
         git(["git", "worktree", "remove", "--force", str(box)], wt)
         shutil.rmtree(tmp, ignore_errors=True)

@@ -132,7 +132,8 @@ def grant_files(
     return out
 
 
-TEST_EDIT_REQUEST = ".factory-test-edit.json"  # the builder's request, left untracked in its worktree
+# the builder's request, left untracked in its worktree
+TEST_EDIT_REQUEST = ".factory-test-edit.json"
 
 
 def test_edit_grant(

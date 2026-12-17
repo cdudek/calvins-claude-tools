@@ -96,3 +96,26 @@ def test_done_labels_and_metrics(tmp_path: Path) -> None:
     data = {"runs": [], "totals": {}, "sample": s}
     assert "misses per level: runtime 1, types 1" in "\n".join(sample.render(s))
     assert data["sample"] is s and callable(metrics.render)
+
+
+# ---- the standards reviewer's `could-be-a-check` lines ----
+
+REPORT = (
+    "Reviewed.\n"
+    "could-be-a-check | Every handler declares its access | a custom eslint rule\n"
+    "could-be-a-check | no default exports | eslint import/no-default-export\n"
+    "not a line | x | y\n"
+)
+
+
+def test_could_be_a_check_lines_are_filed_once_per_standard(tmp_path: Path) -> None:
+    from factory_engine.trackers import FakeTracker
+
+    tracker = FakeTracker()
+    first = sample.file_could_be_checks(tmp_path, REPORT, tracker)
+    assert len(first) == 2 and len(tracker._rows) == 2  # noqa: SLF001
+    rows = list(tracker._rows.values())  # noqa: SLF001
+    assert rows[0].title == "Add a check: Every handler declares its access"
+    assert all(r.state == "ready" for r in rows) and "custom eslint rule" in rows[0].body
+    again = sample.file_could_be_checks(tmp_path, REPORT.upper().replace("COULD", "could"), tracker)
+    assert again == [] and len(tracker._rows) == 2  # noqa: SLF001  # the same standards: no repeat

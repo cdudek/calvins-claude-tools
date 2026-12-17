@@ -242,3 +242,58 @@ def test_factory_proposal_must_cite_evidence(repo: Path) -> None:
     out = improve.propose(repo, rows, 1, "2027-01-01", FakeAgent({}, ["zzz"]), FakeGh())
     assert "cites none" in out[0]
     assert not (repo / ".factory" / "improve" / "proposals").exists()
+
+
+# ---- a check in the repo's own tooling, accepted only if it catches the evidence ----
+
+RULE = "import sys\nsys.exit(1 if 'BAD' in open('src.txt').read() else 0)\n"
+
+
+def with_check(repo: Path) -> str:
+    """The repo's check command, a bad commit it should catch, and main left clean."""
+    (repo / ".factory").mkdir(exist_ok=True)
+    (repo / ".factory" / "factory.yaml").write_text(
+        "checks:\n  - command: python3 tests/check_rule.py\n"
+    )
+    (repo / "src.txt").write_text("fine\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "check wiring")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "checkout", "-q", "-b", "bad")
+    (repo / "src.txt").write_text("BAD\n")
+    git(repo, "commit", "-qam", "the bad change")
+    bad = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "main")
+    return bad
+
+
+def test_a_check_that_fails_on_the_evidence_and_passes_on_base_is_proposed(repo: Path) -> None:
+    bad = with_check(repo)
+    gh = FakeGh()
+    agent = FakeAgent({"tests/check_rule.py": RULE}, ["r1"], {"badRef": bad})
+    out = improve.propose(repo, rows_of(repo), 1, "2027-01-01", agent, gh)
+    assert out == [f"finding|standards|core STR-6|src/mod/*.ts: draft PR {URL}"]
+
+
+@pytest.mark.parametrize("rule", ["import sys\nsys.exit(0)\n", "import sys\nsys.exit(1)\n"])
+def test_a_check_that_misses_the_evidence_or_fails_on_base_is_dropped(
+    repo: Path, rule: str
+) -> None:
+    bad = with_check(repo)
+    gh = FakeGh()
+    agent = FakeAgent({"tests/check_rule.py": rule}, ["r1"], {"badRef": bad})
+    out = improve.propose(repo, rows_of(repo), 1, "2027-01-01", agent, gh)
+    assert "check rejected" in out[0] and gh.calls == []
+
+
+def test_a_check_with_no_evidence_ref_is_dropped(repo: Path) -> None:
+    with_check(repo)
+    agent = FakeAgent({"tests/check_rule.py": RULE}, ["r1"])
+    out = improve.propose(repo, rows_of(repo), 1, "2027-01-01", agent, FakeGh())
+    assert "check rejected" in out[0] and "badRef" in out[0]
+
+
+def test_lint_config_and_test_paths_are_allowed_code_is_not() -> None:
+    assert improve.path_ok("eslint.config.mjs") and improve.path_ok("tests/test_rule.py")
+    assert improve.path_ok("ruff.toml") and improve.path_ok("web/biome.json")
+    assert not improve.path_ok("src/app.ts") and not improve.path_ok("package.json")
