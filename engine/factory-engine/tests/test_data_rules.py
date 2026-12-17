@@ -105,6 +105,8 @@ def test_3nf_patterns() -> None:
     assert "DATA-3NF" not in rules(sql(table("  owner_id uuid NOT NULL,")))
     why = table("  -- data-ok(DATA-3NF): reporting copy\n  tags text[] NOT NULL,")
     assert "DATA-3NF" not in rules(sql(why))
+    hit = [f for f in dr.check(sql(table("  tags text[] NOT NULL,")), {M: None}, None, {M})]
+    assert any("data-ok(DATA-3NF)" in f.fix for f in hit if f.rule == "DATA-3NF")
 
 
 def test_expand_contract_only_with_users_and_waivable() -> None:
@@ -131,6 +133,23 @@ def test_backfills_must_be_idempotent() -> None:
     assert "DATA-BACKFILL" not in rules(
         sql("INSERT INTO t (id) VALUES (1) ON CONFLICT DO NOTHING;")
     )
+
+
+def test_a_commented_down_block_is_a_rollback_for_drizzle() -> None:
+    d = "drizzle/0007_google.sql"
+    fwd = (
+        'CREATE INDEX IF NOT EXISTS "google_connections_user_idx" ON "google_connections" '
+        'USING btree ("user_id");\n'
+    )
+    tail = (
+        '\n-- down\n-- DROP INDEX IF EXISTS "google_connections_user_idx";\n'
+        '-- DROP TABLE IF EXISTS "google_connections";\n'
+    )
+    assert "DATA-ROLLBACK" not in rules({d: fwd + tail})
+    bare = dr.check({d: fwd + "\n-- down\n"}, {d: None}, None, {d})
+    hit = [f for f in bare if f.rule == "DATA-ROLLBACK"]
+    assert hit and "or a sibling" not in hit[0].fix and "commented" in hit[0].fix
+    assert "DATA-ROLLBACK" in rules({d: fwd + "\n-- down\n-- nothing to undo\n"})
 
 
 def test_a_rollback_is_written_per_migration() -> None:

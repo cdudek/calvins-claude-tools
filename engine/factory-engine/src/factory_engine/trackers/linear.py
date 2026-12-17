@@ -268,6 +268,17 @@ class LinearTracker(Tracker):
             raise TrackerError("the Linear team has no workflow state of type completed")
         self._update(node["id"], stateId=done[0]["id"], labelIds=self._label_ids_with(node, "done"))
 
+    def reopen(self, issue_id: str) -> None:
+        node = self._node(issue_id)
+        states = self._gql(
+            "query($id: String!) { team(id: $id) { states { nodes { id type position } } } }",
+            {"id": node["team"]["id"]},
+        )["team"]["states"]["nodes"]
+        todo = sorted((s for s in states if s["type"] == "unstarted"), key=lambda s: s["position"])
+        if not todo:
+            raise TrackerError("the Linear team has no workflow state of type unstarted")
+        self._update(node["id"], stateId=todo[0]["id"])
+
     def create(self, title: str, body: str) -> str:
         return self._create({"teamId": self._team_uuid(), "title": title, "description": body})
 

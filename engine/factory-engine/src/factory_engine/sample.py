@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import time
 from collections import Counter
 from datetime import UTC, datetime
@@ -34,6 +35,16 @@ PR_FIELDS = "number,title,url,mergedAt,body,labels,files"
 
 class SampleError(Exception):
     pass
+
+
+def shared_root(repo: Path) -> Path:
+    """The repository's main checkout (the git common dir's parent), also when `repo` is one of its
+    disposable worktrees; `repo` itself when git does not say."""
+    p = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True, text=True,
+    )  # fmt: skip
+    return Path(p.stdout.strip()).parent if p.returncode == 0 and p.stdout.strip() else repo
 
 
 def _dir(repo: Path) -> Path:
@@ -147,6 +158,53 @@ def cmd_miss(repo: Path, pr: str, what: str, level: str | None, reason: str | No
     _log(repo, {"t": "miss", "pr": int(pr), "level": level, "what": what, "issue": issue,
                 "areas": areas})  # fmt: skip
     print(f"filed {issue}: Add a check: {what} (level {level})")
+    return 0
+
+
+CAN_BE_CHECK = re.compile(r"^\s*could-be-a-check\s*\|([^|]+)\|(.+)$", re.M | re.I)
+
+
+def file_could_be_checks(repo: Path, report: str, tracker: Tracker) -> list[str]:
+    """File the standards reviewer's `could-be-a-check | <standard> | <rule>` lines as `Add a
+    check:` issues, ready like a miss. One issue per standard (text, case and spacing ignored),
+    remembered in the local log so the next review's repeat files nothing. Returns the issues."""
+    repo = shared_root(repo)  # the log weekly reads, not this checkout's
+    file = _dir(repo) / "log.jsonl"
+    seen = {r.get("standard") for x in file.read_text().splitlines() if (r := json.loads(x))
+            } if file.is_file() else set()  # fmt: skip
+    filed = []
+    for standard, rule in CAN_BE_CHECK.findall(report):
+        key = " ".join(standard.lower().split())
+        if key in seen:
+            continue
+        what, rule = standard.strip(), rule.strip()
+        level, why = suggest(f"{what} {rule}")
+        issue = tracker.create(
+            f"Add a check: {what}",
+            "\n".join(
+                [
+                    "## Standard",
+                    f"- **Documented standard:** {what}",
+                    f"- **Enforced by:** {rule}",
+                    "",
+                    "## Suggested level",
+                    f"- **Level:** {level} ({why}; override it if you know better)",
+                    f"- **Ladder:** {' < '.join(LEVELS)}; the cheapest level that can catch it",
+                ]
+            ),
+        )
+        tracker.set_state(issue, "ready")
+        _log(repo, {"t": "could-be-a-check", "standard": key, "issue": issue, "level": level})
+        seen.add(key)
+        filed.append(issue)
+    return filed
+
+
+def cmd_check(repo: Path, issue: str, cmd: str, files: list[str]) -> int:
+    """Optional override: `factory weekly` derives the closure check itself (the repo's shared check
+    command, the closing PR's test files); this pins a specific command and files for one issue."""
+    _log(repo, {"t": "check", "issue": issue, "cmd": cmd, "files": files})
+    print(f"recorded the check for {issue}: factory weekly proves it")
     return 0
 
 

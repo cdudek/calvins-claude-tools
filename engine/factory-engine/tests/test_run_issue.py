@@ -90,17 +90,19 @@ def test_the_owner_path_from_init_to_done(
     assert status_lines(repo, capsys).strip() == f"{repo.name} · done"
 
 
-def test_run_refuses_a_flow_that_changed_since_go_and_names_it(
+def test_run_refuses_a_repo_flow_that_changed_since_go_and_names_it(
     repo: Path, sdefs: dict[str, StepDef], capsys: pytest.CaptureFixture[str]
 ) -> None:
+    flows = repo / ".factory" / "flows"
+    flows.mkdir(parents=True)
+    (flows / "extra.yaml").write_text((SHIPPED / "flows" / "change.yaml").read_text())
     run_go(repo, FakeTracker(), sdefs)
     store = GitRefStore(repo, SLUG)
-    store.update(lambda r: r.frozen["flows"].update(change="0" * 64))
-    store.update(lambda r: r.frozen["steps"].update({"gate-suites": "0" * 64}))
+    store.update(lambda r: r.frozen["flows"].update(extra="0" * 64))
     ports = ScriptedPorts({})
     assert cmd_run_issue(repo, "1", defs=sdefs, tracker=None, cfg=CFG, ports=ports.ports) == 1
     err = capsys.readouterr().err
-    assert "flow `change` changed since GO" in err and "step `gate-suites` changed" in err
+    assert "flow `extra` changed since GO" in err
     rec = store.load()
     assert rec is not None and rec.status == "ready" and ports.calls == []
 
@@ -181,13 +183,53 @@ def test_watch_runs_the_issue_with_run_not_go(repo: Path, monkeypatch: pytest.Mo
 
     def fake_run(argv: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
         calls.append(argv)
+        if argv[0] == "gh":  # the intake PR lookup: no PR names the issue
+            return subprocess.CompletedProcess(argv, 0, "[]", "")
         t.set_state("1", "running")
         return subprocess.CompletedProcess(argv, 0)
 
     monkeypatch.setattr(cli_owner.subprocess, "run", fake_run)
+    monkeypatch.setattr(cli_owner, "find_run", lambda r, i: ("x", None))  # GO set it up
     monkeypatch.setenv("FACTORY_HEAVY_LOCK", str(repo / "heavy.lock"))
     assert cli_owner.cmd_watch(repo, t, False, 0) == 0
-    assert [a[3:] for a in calls] == [["run", "1", "--repo", str(repo)]]
+    assert [a[3:] for a in calls if a[0] != "gh"] == [["run", "1", "--repo", str(repo)]]
+
+
+def test_watch_plans_an_issue_that_has_no_run_and_parks_it(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    t = FakeTracker()
+    t.create("fuzz abc: search: 404", "- the search answers 200\n")  # filed by fuzz: no GO yet
+    t.set_state("1", "ready")
+    calls: list[list[str]] = []
+
+    def fake_run(argv: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        calls.append(argv)
+        out = "[]" if argv[0] == "gh" else ""
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    monkeypatch.setattr(cli_owner.subprocess, "run", fake_run)
+    monkeypatch.setenv("FACTORY_HEAVY_LOCK", str(repo / "heavy.lock"))
+    assert cli_owner.cmd_watch(repo, t, False, 0) == 0
+    (plan,) = [a for a in calls if "factory_engine.cli" in a]
+    assert plan[3:5] == ["plan", "--issue"] and plan[plan.index("--slug") + 1] == "issue-1"
+    assert t.get("1").state == "blocked" and "changes/issue-1" in t.comments("1")[-1].body
+
+
+def test_watch_counts_only_a_successful_dispatch_as_a_start(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    t = FakeTracker()
+    t.create("one", "")
+    t.set_state("1", "ready")
+    monkeypatch.setattr(
+        cli_owner.subprocess, "run",
+        lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "[]" if argv[0] == "gh" else "", ""),
+    )  # fmt: skip
+    monkeypatch.setattr(cli_owner, "find_run", lambda r, i: ("x", None))
+    monkeypatch.setenv("FACTORY_HEAVY_LOCK", str(repo / "heavy.lock"))
+    assert cli_owner.cmd_watch(repo, t, False, 0) == 0
+    assert "watch: 0 issue(s) run" in capsys.readouterr().out
 
 
 def test_watch_skips_an_issue_another_watcher_already_took(tmp_path: Path) -> None:

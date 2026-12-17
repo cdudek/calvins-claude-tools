@@ -60,7 +60,7 @@ from factory_engine.stepkit.plan import next_requirement
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
 from factory_engine.stepkit.simple import only_evidence
 from factory_engine.store import GitRefStore
-from factory_engine.tasks import RETRIES, SESSION, Tasks, TasksPort
+from factory_engine.tasks import RETRIES, SESSION, Tasks, TasksPort, since_retry
 
 PARALLEL = 3  # builder visits at a time
 MAX_ROUNDS = 20
@@ -113,6 +113,7 @@ class Metered:
         self.agent = agent
         self.model: str | None = None
         self.tokens = self.turns = 0
+        self.first_turn: int | None = None  # the first visit's: later ones resume its session
         self.cost = 0.0
         self.lock = threading.Lock()
 
@@ -122,6 +123,7 @@ class Metered:
             self.model = self.model or res.model
             self.tokens += res.tokens or 0
             self.turns += res.turns or 0
+            self.first_turn = self.first_turn or res.first_turn
             self.cost += res.cost or 0.0
         return res
 
@@ -139,6 +141,7 @@ class NativeRouter:
         res.model = res.model or meter.model
         res.tokens = res.tokens or meter.tokens or None
         res.turns = res.turns or meter.turns or None
+        res.first_turn = res.first_turn or meter.first_turn
         res.cost = res.cost or meter.cost or None
         return res
 
@@ -338,7 +341,7 @@ def _session_visit(
         return "unavailable", said.unavailable
     if env.plan.get("light") and (problem := adopt_change(env, tasks, m, wt)):
         return "failed", problem
-    said, gap = bug_gate(call, env, m, wt, "build-tasks/prompt.md", brief, said)
+    said, gap = bug_gate(call, env, m, wt, "build-tasks/prompt.md", brief, said, tasks)
     if said.unavailable:
         return "unavailable", said.unavailable
     if gap:
@@ -361,12 +364,19 @@ TEST_FILE = re.compile(
 
 def bug_gate(
     call: StepCall, env: NativeEnv, m: dict[str, Any], wt: Path, prompt: str,
-    brief: dict[str, Any], said: Result,
+    brief: dict[str, Any], said: Result, tasks: TasksPort | None = None,
 ) -> tuple[Result, str]:  # fmt: skip
     """A bug's fix goes back once when its regression test passes on the base; the gap that is
-    left after that is returned for the caller to fail the visit with."""
-    gap = bug_gap(env, wt, m)
+    left after that is returned for the caller to fail the visit with. A failure the gate cannot
+    attribute to the new test is recorded for the owner's sample (the PR carries the label)."""
+
+    def note(flag: str) -> None:
+        if flag and tasks is not None:
+            tasks.add({"t": "sample", "why": flag})
+
+    gap, flag = bug_check(env, wt, m)
     if not gap or not said.session:
+        note(flag)
         return said, gap
     again = _builder_visit(
         call, env, m, wt, prompt, {k: v for k, v in brief.items() if k != "refused"},
@@ -374,7 +384,9 @@ def bug_gate(
     )  # fmt: skip
     if again.unavailable or again.output is None:
         return (again if again.unavailable else said), gap
-    return again, bug_gap(env, wt, m)
+    gap, flag = bug_check(env, wt, m)
+    note(flag)
+    return again, gap
 
 
 def evidence_dir(env: NativeEnv) -> str:
@@ -610,7 +622,7 @@ def _task_visit(
     said = checked_visit(call, env, m, wt, "build-tasks/prompt.md", brief, said)
     if said.unavailable:  # no finish: the task stays open for the resumed run
         return "unavailable", said.unavailable
-    said, gap = bug_gate(call, env, m, wt, "build-tasks/prompt.md", brief, said)
+    said, gap = bug_gate(call, env, m, wt, "build-tasks/prompt.md", brief, said, tasks)
     if said.unavailable:
         return "unavailable", said.unavailable
     if gap:
@@ -727,7 +739,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     n = 0
     if kind in CHARGED_BY_FINDER:  # the failing command (verify, review, release-merge) charged it
         n = sum(
-            1 for r in tasks.records()
+            1 for r in since_retry(tasks.records(), ms)
             if r.get("t") == "attempt" and r.get("kind") == attempt and r.get("M") == ms
         )  # fmt: skip
         spent = n > RETRY_LIMIT[attempt]
@@ -1293,47 +1305,103 @@ def carry_design(env: NativeEnv, wt: Path, slug: str, approved: str) -> None:
         wt)  # fmt: skip
 
 
+# a base run that died before any assertion (a build, import or collection error, a missing tool)
+_BUILD_ERROR = re.compile(
+    r"ModuleNotFoundError|ImportError|SyntaxError|Cannot find module|ERROR collecting"
+    r"|errors? during collection|command not found|no tests ran|SetupError|NameError"
+    r"|\[build failed\]|\bundefined: |\berror TS\d+|cannot find package|\bcannot use\b",
+    re.I,
+)
+# a test that ran and failed: its own failure lines, in text, TAP, go test -json or junit
+_FAIL_LINE = re.compile(
+    r"--- FAIL|^\s*FAILED\b|\bnot ok\b|^\s*[\u2715\u2717\u00d7\u25cf] |<failure"
+    r"|\"Action\":\s*\"fail\"",
+    re.I | re.M,
+)
+_ASSERTION = re.compile(
+    r"AssertionError|Assertion failed|^E\s+assert|\bexpected\b.+\b(?:got|but|to)\b"
+    r"|\bgot\b.+\bwant\b",
+    re.I | re.M,
+)
+_TEST_NAME = re.compile(
+    r"def (test_\w+)|func (Test\w+)|\b(?:it|test)\(\s*['\"`]([^'\"`]+)|fn (test_?\w+)"
+)
+
+
+def base_failure(out: str, names: set[str]) -> str:
+    """How a failing base run failed: `named` (a failure line holds one of the new tests' names, or
+    an assertion fired in a run that lists no failures), `wrong` (a build, import or collection
+    error and no failing test or assertion), `unknown` (it failed and nothing says which test)."""
+    lines = [ln for ln in out.splitlines() if _FAIL_LINE.search(ln)]
+    if any(n.lower() in ln.lower() for ln in lines for n in names):
+        return "named"
+    if _ASSERTION.search(out) and not (lines and names):
+        return "named"
+    return "wrong" if _BUILD_ERROR.search(out) else "unknown"
+
+
 def bug_gap(env: NativeEnv, wt: Path, m: dict[str, Any]) -> str:
-    """The bug template's test-first rule, by code: the regression test the fix added must FAIL on
-    the base. The new test files are copied onto a detached checkout of the merge base and the
-    change's check runs there; a pass means the test reproduces nothing. "" when it is not a bug,
-    the test fails on the base, or the base cannot be run (no setup, no check: nothing to prove)."""
+    return bug_check(env, wt, m)[0]
+
+
+def bug_check(env: NativeEnv, wt: Path, m: dict[str, Any]) -> tuple[str, str]:
+    """(gap, flag) of the bug template's test-first rule, by code: the regression test the fix
+    added must FAIL on the base, by its own failure lines. The new test files are copied onto a
+    detached checkout of the merge base and the change's check runs there twice; a pass means the
+    test reproduces nothing, a build or collection error is the wrong reason. Both "" when it is
+    not a bug, the test fails on the base, or the base cannot be run (no setup, no check: nothing
+    to prove). The flag is a failure nothing attributes to the new test: it never blocks, the
+    owner samples it."""
     if not (env.plan.get("workType") == "bug" or env.plan.get("kind") == "bug"):
-        return ""
+        return "", ""
     git = env.shell.run
     base = str((env.plan.get("shipping") or {}).get("base") or "main")
     code, fork = git(["git", "merge-base", "HEAD", base], wt)
     if code != 0:
-        return ""
+        return "", ""
     fork = fork.strip()
     code, out = git(["git", "diff", "--name-only", "--diff-filter=AM", fork, "HEAD"], wt)
     tests = [f for f in out.splitlines() if TEST_FILE.search(f)]
     if code == 0 and not tests:
-        return "a bug needs a regression test: add one that fails before the fix and passes after"
+        return (
+            "a bug needs a regression test: add one that fails before the fix and passes after",
+            "",
+        )
     check = change_notes(env.plan, wt).check or next(
         (str(t["check"]) for t in m.get("tasks") or [] if t.get("check")), ""
     )
     if code != 0 or not check or check.startswith("none"):
-        return ""
+        return "", ""
     tmp = Path(tempfile.mkdtemp(prefix="factory-bugbase-"))
     box = tmp / "base"
     try:
         if git(["git", "worktree", "add", "--detach", str(box), fork], wt)[0] != 0:
-            return ""
+            return "", ""
+        names: set[str] = set()
         for f in tests:
             (box / f).parent.mkdir(parents=True, exist_ok=True)
-            (box / f).write_text((wt / f).read_text())
+            (box / f).write_text(text := (wt / f).read_text())
+            names |= {n for t in _TEST_NAME.findall(text) for n in t if n}
         setup = str(env.plan.get("setup") or "")
         if setup and not setup.startswith("none") and git(["bash", "-lc", setup], box)[0] != 0:
-            return ""
-        passed = git(["bash", "-lc", check], box)[0] == 0
+            return "", ""
+        # twice: one flake proves nothing
+        runs = [git(["bash", "-lc", check], box) for _ in range(2)]
     finally:
         git(["git", "worktree", "remove", "--force", str(box)], wt)
         shutil.rmtree(tmp, ignore_errors=True)
-    if passed:
+    if any(c == 0 for c, _ in runs):
         return ("the new test passes on the base commit, so it does not reproduce the bug: write "
-                f"one that fails there ({', '.join(tests)})")  # fmt: skip
-    return ""
+                f"one that fails there ({', '.join(tests)})"), ""  # fmt: skip
+    how = [base_failure(o, names) for _, o in runs]
+    if "wrong" in how:
+        return (
+            "the new test fails on the base for the wrong reason (a build, import or collection "
+            f"error, not its assertion): make it reach its assertion ({', '.join(tests)})"
+        ), ""
+    if "unknown" in how:
+        return "", "bug gate: the base failed, but no failure line names the new test: sample it"
+    return "", ""
 
 
 def _merged_cut(env: NativeEnv, slug: str, base: str, approved: str) -> str:

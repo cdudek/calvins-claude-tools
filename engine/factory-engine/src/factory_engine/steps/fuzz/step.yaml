@@ -4,12 +4,12 @@
 inputs:
   budget: { required: true }  # minutes
   commands: { required: false }
-outcomes: [clean, regressions]
+outcomes: [clean, regressions, partial, unusable]  # clean: a complete drive of the right build
 run: { prompt: prompt.md }
 eval: eval.py
 maxIterations: 2  # an answer with no `regressions` array is asked once more
 output:
-  required: [regressions]
+  required: [regressions, build, features, checks]
   properties:
     regressions:
       type: array
@@ -26,5 +26,18 @@ output:
             type: object
             required: [command, observed]
             properties: { command: { type: string }, observed: { type: string } }
+    build: { type: string }  # the commit sha the doctor printed (`DOCTOR OK <sha>`)
+    features:  # one row per feature file, as in the verify skill's live pass
+      type: array
+      items:
+        type: object
+        required: [feature, verdict]
+        properties:
+          feature: { type: string }
+          verdict: { enum: [verified, unreachable] }
+          proof: { type: object, properties: { command: { type: string }, observed: { type: string } } }
+          prerequisite: { type: string }
+          route: { type: string }
+    checks: { type: array, items: { type: string } }  # properties exercised
     covered: { type: array, items: { type: string } }
     report: { type: string }

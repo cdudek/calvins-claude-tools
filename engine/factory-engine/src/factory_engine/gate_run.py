@@ -322,6 +322,7 @@ def job_main(jobdir: Path) -> int:
             t["dir"],
             {"kind": "job", "change": t.get("change"), "M": t.get("M"), "digest": t.get("digest"),
              "suite": (spec.get("heavy") or {}).get("suite") or t.get("name"),
+             "step": t.get("step"),
              "heavy": bool(spec.get("heavy")), "enqueue": spec.get("t0"), "start": start,
              "end": time.time(), "rc": rc, "timedOut": timed_out, "stale": stale},
         )  # fmt: skip
@@ -350,6 +351,7 @@ class Gate:
     top: Path  # its toplevel
     root: Path  # the main checkout (holds .worktrees/ and .factory/state/)
     docs_only: bool = False  # ci-paths.json selects no job for the candidate: the suites do not run
+    step: str = ""  # the flow step that runs this gate (the stdin document's `step`): metrics
 
     @classmethod
     def from_doc(cls, doc: dict[str, Any], kit: Kit) -> Gate:
@@ -368,6 +370,7 @@ class Gate:
             kit.cwd, top, Path(common).parent if common else top,
             bool((ci_paths.current(kit.shell, kit.cwd, (doc.get("inputs") or {}).get("ci")) or {})
                  .get("docsOnly")),
+            str(doc.get("step") or ""),
         )  # fmt: skip
 
     @property
@@ -571,7 +574,7 @@ def checkpoint(
             {"repo": str(g.top), "suite": f"{name} {side}"} if heavy else None,
             sha=_out(wt, "rev-parse", "HEAD"),
             timing={"dir": str(g.state_dir), "change": g.slug, "M": g.mid,
-                    "digest": jobdir.name, "name": name},
+                    "digest": jobdir.name, "name": name, "step": g.step},
         )  # fmt: skip
         return None
     if state_ != "done":

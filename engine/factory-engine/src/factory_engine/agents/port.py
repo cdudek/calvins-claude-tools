@@ -237,6 +237,7 @@ def _result(run: AgentRun, code: int, stderr: str) -> Result:
             tokens=run.tokens,
             cost=run.cost,
             turns=run.turns,
+            first_turn=run.first_turn,
             **fields,
         )
 

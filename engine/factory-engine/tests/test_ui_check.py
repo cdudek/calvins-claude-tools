@@ -119,7 +119,7 @@ def test_the_base_run_measures_the_base_and_names_the_tests_that_fail_there(
     monkeypatch.setattr(
         hidden,
         "run_one",
-        lambda f, env, c=None: seen.append(env["FACTORY_SHOT"]) or real(f, env, c),
+        lambda f, env, c=None, **kw: seen.append(env["FACTORY_SHOT"]) or real(f, env, c, **kw),
     )
     shot = tmp_path / "base"
     shot.mkdir()

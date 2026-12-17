@@ -416,3 +416,16 @@ def test_run_flow_collects_each_milestones_tier_and_hands_them_to_the_release(
     e = env(FakeAgent(), FakeTasks(), tmp_path, plan=plan, subflow=sub, shell=FakeShell())
     native.run_flow(call("run_flow", flow="release", tiers=res.output["tiers"]), e)
     assert seen["release"]["M2"]["tier"] == "high"
+
+
+def test_verifier_and_reviewers_default_to_opus_and_low_tier_stays_sonnet(tmp_path: Path) -> None:
+    from factory_engine.config import DEFAULT_ROLES
+
+    for name in ("verifier", "standards-reviewer", "architecture-reviewer", "ux-verifier"):
+        assert DEFAULT_ROLES[name].model == "opus", name
+    assert DEFAULT_ROLES["hardener"].model == DEFAULT_ROLES["run-scorer"].model == "opus"
+    assert DEFAULT_ROLES["verifier"].max_turns == 30
+    assert DEFAULT_ROLES["builder"].model == "sonnet"
+    defaults = {"verifier": DEFAULT_ROLES["verifier"]}
+    assert verifier_model(tmp_path, defaults) == "opus"
+    assert verifier_model(tmp_path, defaults, tier="low") == "sonnet"

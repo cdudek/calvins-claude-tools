@@ -8,9 +8,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -21,6 +23,7 @@ from factory_engine.context import RunContext
 from factory_engine.events import EventLog
 from factory_engine.executor import Executor
 from factory_engine.holdouts import sweep
+from factory_engine.intake import repo_host
 from factory_engine.loader import SHIPPED, apply_off, load_merged, resolve_flow_path
 from factory_engine.ports import AgentPort, Ports
 from factory_engine.portset import PortSet, bind_token, dry_run
@@ -191,6 +194,7 @@ def cmd_run_issue(
         record_ref=f"refs/factory/{run_id}/run",
         off=frozenset(rec.off),
     )
+    cli_go.refreeze_shipped(repo, store, rec, defs, EventLog(ctx.runs / "events.jsonl"))
     after = owner_hook(repo, store, tracker, cfg) if tracker is not None else None
     ex = Executor(
         flow, defs, store, ports or PortSet.real(ctx, rec.plan, defs, agent),
@@ -276,6 +280,7 @@ def cmd_resume(
         record_ref=f"refs/factory/{run_id}/run",
         off=frozenset(rec.off),
     )
+    cli_go.refreeze_shipped(repo, store, rec, defs, EventLog(ctx.runs / "events.jsonl"))
     flow = apply_off(flow or load_merged(resolve_flow_path(rec.flow))[0], defs, ctx.off)
     after = owner_hook(repo, store, tracker, cfg) if tracker is not None else None
     ex = Executor(
@@ -330,16 +335,56 @@ def cmd_ui(repo: Path, ident: str, port: int, serve: bool) -> int:
     return 0
 
 
+def _plan_issue(repo: Path, tracker: Tracker, issue: str) -> int:
+    """An issue GO never set up (a fuzz finding, a hand-filed one) goes through planning and its
+    approval path first; the watcher parks it with a pointer once the plan landed."""
+    slug = f"issue-{re.sub(r'[^a-z0-9]+', '-', issue.lower()).strip('-')}"
+    row = tracker.get(issue)
+    with tempfile.TemporaryDirectory() as tmp:
+        ref = (
+            row.url if re.fullmatch(r"https://[^/\s]+/[^/\s]+/[^/\s]+/issues/\d+", row.url) else ""
+        )
+        if not ref:
+            file = Path(tmp) / "issue.md"
+            file.write_text(f"# {row.title}\n\n{row.body}\n")
+            ref = str(file)
+        code = subprocess.run(
+            [sys.executable, "-m", "factory_engine.cli", "plan", "--issue", ref, "--slug", slug,
+             "--repo", str(repo)]
+        ).returncode  # fmt: skip
+    if code == 0:
+        tracker.block(
+            issue, f"planned as changes/{slug} (branch plan/{slug}): approve it with the "
+            "`factory go` line `factory plan` printed"
+        )  # fmt: skip
+    return code
+
+
 def cmd_watch(repo: Path, tracker: Tracker, follow: bool, interval: float) -> int:
-    def go(issue: str) -> object:  # GO is the owner's gate; the watcher runs what GO set up
+    def go(issue: str) -> int:  # GO is the owner's gate; the watcher runs what GO set up
+        try:
+            find_run(repo, issue)
+        except LookupError:
+            return _plan_issue(repo, tracker, issue)
         return subprocess.run(
             [sys.executable, "-m", "factory_engine.cli", "run", issue, "--repo", str(repo)]
         ).returncode
 
+    host = repo_host(repo)
+
+    def verify_only(issue: str) -> None:  # a merged PR fixed it: check it, build nothing
+        from factory_engine.cli_verify_issue import verify_issue
+
+        verify_issue(repo, issue, tracker, host)
+
     try:
-        started = watch(tracker, go, follow=follow, interval=interval)
+        started = watch(tracker, go, follow=follow, interval=interval, host=host,
+                        verify_only=verify_only)  # fmt: skip
     except KeyboardInterrupt:
         return 0
+    except TrackerError as e:
+        print(f"watch: {e}", file=sys.stderr)
+        return 2
     print(f"watch: {len(started)} issue(s) run" + (": " + ", ".join(started) if started else ""))
     return 0
 

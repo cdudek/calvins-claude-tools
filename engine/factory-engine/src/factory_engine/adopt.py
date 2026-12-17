@@ -38,7 +38,7 @@ from factory_engine.questions import surfacer
 from factory_engine.record import READY, RunRecord, undetailed_ids, undetailed_reason
 from factory_engine.schema import BLOCKED, PARK, SchemaError, StepDef
 from factory_engine.stepkit import receipts
-from factory_engine.store import GitRefStore
+from factory_engine.store import GitRefStore, read_intake
 from factory_engine.trackers import Tracker, TrackerError
 
 # open items that describe the 1.x loop itself (`done` repeated a step; a milestone had no tasks
@@ -201,6 +201,7 @@ def _adopt(
                 status=READY,
                 plan=plan,
                 started=time.time(),
+                intake=read_intake(repo, slug) or 0.0,
                 frozen=frozen,
                 off=sorted(off),
             )  # fmt: skip

@@ -73,6 +73,27 @@ def _question(
     return q
 
 
+def _one_sentence(text: str, n: int) -> str:
+    """`text` on one line, cut at `n` characters, with no sentence break (the context shown to
+    the owner keeps only two sentences, and this must survive them)."""
+    flat = re.sub(r"[.!?]+\s+", "; ", " ".join(text.split())).rstrip(".")
+    return flat if len(flat) <= n else flat[: n - 1].rstrip() + "…"
+
+
+def _builder_diagnosis(r: RunRecord) -> tuple[str, bool]:
+    """What the fix step that gave up said: the failing check and why the builder refuted it.
+    The bool is true when the builder refuted the failure and committed nothing."""
+    out = (r.data.get(r.current or "") or {}).get("output") or {}
+    refuted = [x for x in out.get("refuted") or [] if isinstance(x, dict)]
+    if not refuted:
+        return "", False
+    first = next((ln for ln in str((r.data.get(r.current or "") or {}).get("log", "")).splitlines()
+                  if ln.strip()), "")  # fmt: skip
+    check = _one_sentence(str(refuted[0].get("finding") or first), 110)
+    why = _one_sentence(str(refuted[0].get("reason") or ""), 170)
+    return f"The check `{check}` still fails; the builder says: {why}", not out.get("commits")
+
+
 def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
     step = r.current or "the run"
     if r.status == PARK and UNDETAILED in r.reason and (ids := undetailed_ids(_milestones(r))):
@@ -89,12 +110,23 @@ def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
         ]  # fmt: skip
     else:
         text = f"Take {step} up again?"
+        diagnosis, outside = _builder_diagnosis(r)
+        again, parked = (
+            "a retry would repeat the same result: the builder refuted the failure as not "
+            "fixable in its files",
+            "the check may pass after a fix elsewhere, and a retry costs one check run",
+        )
         options = [
             _option("a", "Take it up again", "retry",
-                    "The step's check runs first, then the run goes on."),
+                    "The step's check runs first, then the run goes on.",
+                    "" if outside else parked),
             _option("b", "Keep it parked", "park",
-                    "Nothing changes; the issue stays parked until you answer again."),
+                    "Nothing changes; the issue stays parked until you answer again.",
+                    again if outside else ""),
         ]  # fmt: skip
+        if diagnosis:
+            reason = f"{diagnosis} ({r.reason})" if r.reason else diagnosis
+            return _question(f"stop-{number}", STOP, step, text, reason, options)
     return _question(f"stop-{number}", STOP, step, text, r.reason, options)
 
 
@@ -353,6 +385,7 @@ def apply_answers(store: Store) -> RunRecord:
             )
             if (action == "retry" or approval) and r.status in (BLOCKED, PARK):
                 r.status, r.reason, r.recent = "running", "", []
+                r.reopened = action == "retry"
             elif action == "park" and r.status != DONE:
                 r.status, r.reason = PARK, f"parked by the owner ({q['id']})"
             elif action == "block" and r.status != DONE:

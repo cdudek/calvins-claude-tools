@@ -64,10 +64,12 @@ from typing import Any
 
 import jsonschema
 
+from factory_engine import retro
 from factory_engine.events import EventLog
+from factory_engine.loader import SHIPPED, load_stepdefs
 from factory_engine.ports import PendingJob, Ports, Result, StepCall
 from factory_engine.questions import OPEN
-from factory_engine.record import RunRecord
+from factory_engine.record import RunRecord, engine_revision
 from factory_engine.refs import evaluate, is_ref, parse_predicate, resolve
 from factory_engine.schema import (
     BLOCKED,
@@ -117,6 +119,7 @@ class _Visit:
     tokens: int | None = None
     cost: float | None = None
     turns: int | None = None
+    first_turn: int | None = None  # the first iteration's: later ones resume a session
     iterations: int = 0
     unavailable: str = ""
 
@@ -134,6 +137,7 @@ class _Visit:
             self.cost = (self.cost or 0.0) + res.cost
         if res.turns is not None:
             self.turns = (self.turns or 0) + res.turns
+        self.first_turn = self.first_turn or res.first_turn
 
 
 class Executor:
@@ -158,6 +162,8 @@ class Executor:
         self.run_id = run_id
         self.clock = clock
         self.after_run = after_run  # D9: ask the owner on the issue when the run stops
+        self._refreshing = False  # the owner's retry went to `refresh-from-tip` first
+        self._retrying = False  # ...and its next visit marks the retry in the ledger
         self._saving = threading.Lock()  # a group's members save their progress from threads
 
     # ---- lifecycle ----
@@ -192,10 +198,15 @@ class Executor:
             rec = self._loop(resume)
         except BaseException as exc:  # the run did not reach a state: say how it ended, re-raise
             how = "interrupted" if isinstance(exc, KeyboardInterrupt) else "crashed"
-            self.events.mark("run.end", run=self.run_id, at=self.clock(), outcome=how)
+            self.events.mark(
+                "run.end", run=self.run_id, at=self.clock(), outcome=how, engine=engine_revision()
+            )
             raise
         end = {DONE: DONE, BLOCKED: BLOCKED, PARK: BLOCKED}.get(rec.status, rec.status)
-        self.events.mark("run.end", run=self.run_id, at=self.clock(), outcome=end)
+        self.events.mark(
+            "run.end", run=self.run_id, at=self.clock(), outcome=end, engine=engine_revision()
+        )
+        rec = self.store.update(lambda r: setattr(r, "retro", retro.build(r, self.clock())))
         return self.after_run(rec) if self.after_run else rec
 
     def _loop(self, resume: bool) -> RunRecord:
@@ -208,9 +219,12 @@ class Executor:
             return rec  # it waits on its own question
         if rec.status in (BLOCKED, PARK):
             rec = self.store.update(self._reopen)
+        elif rec.reopened:  # the owner's retry already set the run going
+            rec = self.store.update(self._retried)
+        rec = self._refreeze_shipped(rec)
         if why := self._frozen_changed(rec):
             return self._block(why)
-        check_resume = resume
+        check_resume = resume and not self._refreshing
         while rec.status == "running":
             step = self.steps.get(rec.current or "")
             if step is None:
@@ -396,7 +410,8 @@ class Executor:
 
         return self._finish(
             record, step, visit, now, outcome, end=end, model=v.model, tokens=v.tokens,
-            cost=v.cost, turns=v.turns, poll=True if outcome == "pending" and v.pending else None,
+            cost=v.cost, turns=v.turns, firstTurn=v.first_turn,
+            poll=True if outcome == "pending" and v.pending else None,
         )  # fmt: skip
 
     def _enter_group(self, rec: RunRecord, g: FlowStep) -> RunRecord:
@@ -690,6 +705,23 @@ class Executor:
         else:
             _reopen_at(r, senders[0] if back else None)
         r.recent = []  # the owner's retry is a new decision, as in questions.apply_answers
+        if (target := self._refresh_first(r, None)) is not None:  # a fix on the base reaches it
+            r.current, self._retrying = target, True
+
+    def _refresh_first(self, r: RunRecord, target: str | None) -> str | None:
+        """A milestone that was built takes the moved base or integration tip first, so a fix that
+        landed there reaches its branch before any check runs again: the step to go to, or None."""
+        refresh = next((s.id for s in self.steps.values() if s.uses == "refresh-from-tip"), None)
+        built = any(r.visits.get(s.id) for s in self.steps.values() if s.uses == "build-tasks")
+        if not (refresh and built) or (target or r.current) == refresh:
+            return None
+        self._refreshing = True  # its stored `clean` must not stand in for a new merge
+        return refresh
+
+    def _retried(self, r: RunRecord) -> None:
+        r.reopened = False
+        if (target := self._refresh_first(r, None)) is not None:
+            r.current = target
 
     def _stall(self, r: RunRecord, sid: str) -> None:
         """After a recorded visit: count it when nothing moved, park the run at the limit."""
@@ -723,10 +755,39 @@ class Executor:
         return self.store.update(m)
 
     def _inputs(self, step: FlowStep, rec: RunRecord) -> dict[str, Any]:
-        return {k: resolve(v, rec) if is_ref(v) else v for k, v in step.with_.items()}
+        ins = {k: resolve(v, rec) if is_ref(v) else v for k, v in step.with_.items()}
+        if self._retrying and step.uses == "refresh-from-tip":
+            ins["retry"], self._retrying = True, False  # the step marks the owner's retry
+        return ins
 
     def _used_defs(self) -> list[str]:
         return sorted({s.uses for s in self.flow.steps if s.uses in self.defs})
+
+    def _refreeze_shipped(self, rec: RunRecord) -> RunRecord:
+        """An engine upgrade reaches this run too (milestone records carry their own freeze):
+        re-freeze the engine-shipped flow and step digests that moved, with one event. A repo
+        or `--steps` override that moved stays frozen and `_frozen_changed` blocks it."""
+        frozen, changes = rec.frozen, {}
+        flow_now = flow_digest(self.flow)
+        if frozen.get("flow") not in (None, flow_now) and _under_shipped(self.flow.source):
+            changes["flow"] = [frozen["flow"], flow_now]
+        shipped = load_stepdefs(SHIPPED / "steps")
+        for name, dg in frozen.get("steps", {}).items():
+            now = stepdef_digest(self.defs[name]) if name in self.defs else None
+            if now and now != dg and name in shipped and stepdef_digest(shipped[name]) == now:
+                changes[f"step:{name}"] = [dg, now]
+        if not changes:
+            return rec
+
+        def m(r: RunRecord) -> None:
+            for key, (_, new) in changes.items():
+                if key == "flow":
+                    r.frozen["flow"] = new
+                else:
+                    r.frozen["steps"][key.removeprefix("step:")] = new
+
+        self.events.mark("engine.refreeze", run=self.run_id, changes=changes)
+        return self.store.update(m)
 
     def _frozen_changed(self, rec: RunRecord) -> str:
         frozen = rec.frozen
@@ -736,6 +797,14 @@ class Executor:
             if name not in self.defs or stepdef_digest(self.defs[name]) != dg:
                 return f"step definition `{name}` changed since GO"
         return ""
+
+
+def _under_shipped(source: str) -> bool:
+    """The flow file is the engine's own (no repo override supplied it)."""
+    try:
+        return Path(source).resolve().is_relative_to(SHIPPED.resolve())
+    except (OSError, ValueError):
+        return False
 
 
 def add_item(r: RunRecord, item: dict[str, Any]) -> None:

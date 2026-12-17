@@ -250,6 +250,16 @@ def test_attempt_counts_one_failure_per_kind_and_is_spent_past_the_retries(w: Wo
     assert not w.t.attempt("nonsense").ok
 
 
+def test_attempts_before_an_owner_retry_do_not_count(w: World) -> None:
+    for _ in range(4):
+        w.t.attempt("builder")
+    assert w.t.attempt("builder").spent
+    w.t.add({"t": "retry", "M": w.t.ms})
+    assert w.t.attempt("builder").n == 1  # a fresh budget; the earlier ones are history
+    w.t.add({"t": "retry", "M": "M9"})  # another milestone's retry changes nothing here
+    assert w.t.attempt("builder").n == 2
+
+
 def test_runnable_leaves_out_settled_tasks_unmet_needs_and_held_ones(w: World) -> None:
     assert w.t.runnable() == ["T1", "T2"]  # T3 needs T1, a task of the same plan, not merged yet
     w.build("T1", {"src/a.ts": "a2\n"})

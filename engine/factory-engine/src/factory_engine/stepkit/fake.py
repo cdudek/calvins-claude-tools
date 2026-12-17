@@ -150,7 +150,9 @@ class FakeTasks:
     def drop(self, task: str) -> Out:
         return self._reply("drop", task)
 
-    def grant(self, kind: str, files: list[str], why: str, task: str | None = None) -> None:
+    def grant(
+        self, kind: str, files: list[str], why: str, task: str | None = None, block: str = ""
+    ) -> None:
         self.grants.append((kind, files, why, task))
 
     def target_moved(self) -> bool:

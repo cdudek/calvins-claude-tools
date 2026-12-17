@@ -19,7 +19,10 @@ Rules (id: what it judges). Findings carry rule, file:line, message and a fix hi
   DATA-BACKFILL      UPDATE needs a WHERE with IS NULL / IS DISTINCT FROM / <>, INSERT needs
                      ON CONFLICT or NOT EXISTS
   DATA-ROLLBACK      a `-- down` section (goose `-- +goose Down`, dbmate `-- migrate:down`) or a
-                     sibling `<name>.down.sql` / `down.sql` per SQL migration
+                     sibling `<name>.down.sql` / `down.sql` per SQL migration. Statements in
+                     `-- ` comment lines after the marker count too: drizzle runs the whole
+                     file, so its down block must be commented (and a sibling .down.sql would
+                     be read as a forward migration there)
   DATA-MONEY         a float type on a column whose name says money
   DATA-PII           a column whose name says personal data carries a `pii: <kind>` tag
   DATA-SOFT-DELETE   `deleted_at` only when `data: {soft_delete: true}`; then every table has it
@@ -607,7 +610,8 @@ def _rules_3nf(ctx: _Ctx, t: Table) -> None:
     for c in t.cols.values():
         if c.type.endswith("[]") or re.search(r"(_list|_csv|_ids)$", c.name):
             ctx.add("DATA-3NF", c.path, c.line, f"{t.name}.{c.name} holds several values (1NF)",
-                    "use a child table")  # fmt: skip
+                    "use a child table, or write `data-ok(DATA-3NF): <reason>` on the line "
+                    "when the list is atomic (an OAuth scope set)")  # fmt: skip
     for n in names:
         if n.endswith("_id") and n != "id":
             stem = n[:-3]
@@ -636,6 +640,12 @@ def _rules_soft(ctx: _Ctx, t: Table) -> None:
             ctx.add("DATA-SOFT-DELETE", i.path, i.line,
                     f"unique {t.name}({', '.join(i.cols)}) is not partial on deleted_at",
                     "create a unique index ... WHERE deleted_at IS NULL")  # fmt: skip
+
+
+def _commented_ddl(down: str) -> bool:
+    """A rollback written as `-- ` comment lines (drizzle runs the whole file): any DDL in it."""
+    body = "\n".join(re.sub(r"^[ \t]*--[ \t]?", "", ln) for ln in down.splitlines())
+    return any(DDL.match(st) for _, st in _statements(_clean_sql(body)))
 
 
 def _split_down(text: str) -> tuple[str, str]:
@@ -676,10 +686,16 @@ def _guarded(up: str) -> bool:
 def _rules_sql_file(ctx: _Ctx, path: str, text: str, tree: set[str]) -> None:
     fwd, down = _split_down(text)
     stmts = _statements(_clean_sql(fwd))
-    written = bool(_statements(_clean_sql(down))) or _has_down(path, tree)
+    written = bool(_statements(_clean_sql(down))) or _commented_ddl(down) or _has_down(path, tree)
     if any(DDL.match(st) for _, st in stmts) and not written:
-        ctx.add("DATA-ROLLBACK", path, 1, "migration has no written rollback",
-                "add a `-- down` section with its statements, or a sibling .down.sql",
+        hint = (
+            "add a commented `-- down` block with its statements (the runner executes the whole "
+            "file, so a sibling .down.sql would run as a forward migration), "
+            "or `data-ok(DATA-ROLLBACK): <reason>`"
+            if "drizzle" in path.lower()
+            else "add a `-- down` section with its statements, or a sibling .down.sql"
+        )
+        ctx.add("DATA-ROLLBACK", path, 1, "migration has no written rollback", hint,
                 anywhere=True)  # fmt: skip
     for off, st in stmts:
         ln = _line(text, off + (len(st) - len(st.lstrip())))

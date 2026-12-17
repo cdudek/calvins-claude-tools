@@ -46,6 +46,7 @@ class Result:
     tokens: int | None = None
     cost: float | None = None
     turns: int | None = None
+    first_turn: int | None = None  # input tokens of the agent's first turn (its context cost)
     # the agent cannot run at all (out of quota, logged out): the run stops with this line
     unavailable: str = ""
     log_name: str = ""  # the log file stem of the agent call that made this result

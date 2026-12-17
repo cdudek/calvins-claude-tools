@@ -179,6 +179,7 @@ def test_the_owners_retry_clears_the_loop_guard(defs: dict[str, StepDef]) -> Non
     script = {
         "build": ["done"], "suites": ["pending"] * 2 + ["passed"],
         "gate": ["passed"], "verify": ["passed"], "ship": ["local"],
+        "refresh": ["clean"],  # a built milestone takes the tip first on a retry
     }  # fmt: skip
     ex = Executor(flow, defs, MemoryStore(), ScriptedPorts(script).ports)
     ex.start(plan())
@@ -787,3 +788,30 @@ def test_an_unavailable_agent_blocks_the_run_at_once_with_its_reason(
     assert "the agent is unavailable (You've hit your 5-hour limit)" in rec.reason
     assert "no route" not in rec.reason
     assert len(ports.agent_calls()) == 1  # no correction, no retry
+
+
+def test_an_engine_upgrade_refreezes_a_milestone_record_instead_of_blocking_it(tmp_path) -> None:
+    from factory_engine.loader import SHIPPED, load_stepdefs
+
+    shipped = load_stepdefs(SHIPPED / "steps")
+    flow = load_flow(SHIPPED / "flows" / "milestone.yaml")
+    log = tmp_path / "events.jsonl"
+    store, events = MemoryStore(), EventLog(log)
+    Executor(flow, shipped, store, ScriptedPorts({}).ports).start(plan())
+    name = next(iter(store.load().frozen["steps"]))
+
+    def older_engine(r: RunRecord) -> None:  # GO ran on an engine whose copies differed
+        r.frozen["flow"] = "old-flow"
+        r.frozen["steps"][name] = "old-step"
+
+    store.update(older_engine)
+    with pytest.raises(LookupError, match="no more outcomes"):  # it got past the freeze
+        Executor(flow, shipped, store, ScriptedPorts({}).ports, events).run()
+    rec = store.load()
+    assert "changed since GO" not in (rec.reason or "")
+    assert rec.frozen["steps"][name] != "old-step" and rec.frozen["flow"] != "old-flow"
+    lines = [json.loads(x) for x in log.read_text().splitlines()]
+    marks = [e for e in lines if e.get("type") == "engine.refreeze"]
+    assert (
+        len(marks) == 1 and f"step:{name}" in marks[0]["changes"] and "flow" in marks[0]["changes"]
+    )
