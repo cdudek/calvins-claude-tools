@@ -208,7 +208,9 @@ def cmd_fuzz(
     for r in taken:
         try:
             title = f"fuzz {sha[:7]}: {r.get('feature')}: {r.get('title')}"
-            print(f"filed {tracker.create(title, issue_body(r, ref, sha))}: {r.get('title')}")
+            issue = tracker.create(title, issue_body(r, ref, sha))
+            tracker.set_state(issue, "ready")  # like `sample miss`: watch and plan pick it up
+            print(f"filed {issue}: {r.get('title')}")
         except TrackerError as e:
             print(f"fuzz: could not file `{r.get('title')}`: {e}", file=sys.stderr)
             return 2
