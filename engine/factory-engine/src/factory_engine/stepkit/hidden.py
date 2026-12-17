@@ -442,9 +442,17 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         else:
             slug = str((ins.get("change") or {}).get("slug") or "")
             shot_dir = _shot_dir(kit, slug, code, prev, todo, files) if "app" in running else None
-            rows = _drive(
-                todo, environment(running, ins, kit.cwd, shot_dir, sha=code or ""), kit.cwd
-            )
+            env = environment(running, ins, kit.cwd, shot_dir, sha=code or "")
+            rows = _drive(todo, env, kit.cwd)
+            # the last failure cleared: a pass carried from another sha is run here before it can
+            # count for this one (fix rounds stay fast: only the failed tests run until then)
+            if todo and code and not any(r["result"] in ("FAIL", "ERROR") for r in rows):
+                done = {r["id"] for r in rows}
+                old = {
+                    str(t["id"]) for t in prev.get("tests") or []
+                    if t.get("result") == "PASS" and t.get("sha", prev.get("sha")) != code
+                } - done  # fmt: skip
+                rows += _drive([f for f in files if f.stem in old], env, kit.cwd)
             past = kit.change.setup_passed() | {
                 str(t["id"]) for t in prev.get("tests") or [] if t.get("result") in ("PASS", "FAIL")
             }
@@ -462,13 +470,15 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             kit.change.add_hidden({**rec, "output": r.get("output", "")})
     for t in prev.get("tests") or [] if docs else []:  # the release PR counts rows at this head
         kit.change.add_hidden({"M": ms, "check": t["id"], "codeSha": code, "result": t["result"]})
-    keys = ("id", "requirement", "covers", "result")  # an ERROR row stays until it passes or fails
+    keys = ("id", "requirement", "covers", "result", "sha")  # an ERROR row stays until it ...
     # a test that did not run keeps its last result (an app that cannot start ran none of them)
     ran = {r["id"] for r in rows}
     stems = {f.stem for f in files}
     kept = {str(t.get("id")) for t in prev.get("tests") or []} & stems - ran
     carried = [t for t in prev.get("tests") or [] if str(t.get("id")) in kept]
-    tests = [*carried, *({k: r[k] for k in keys} for r in rows)]
+    # `sha`: the code a result was run on; a docs-only head re-stamps what it keeps
+    carried = [{**t, "sha": code if docs else t.get("sha", prev.get("sha"))} for t in carried]
+    tests = [*carried, *({k: r[k] for k in keys if k != "sha"} | {"sha": code} for r in rows)]
     failed = [f for f in prev.get("failed") or [] if str(f.get("id")) in kept]
     failed += [{k: r[k] for k in ("id", "requirement", "observed")} for r in rows
                if r["result"] == "FAIL"]  # fmt: skip

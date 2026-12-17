@@ -346,7 +346,9 @@ def light_carry(
         and fresh(str(e.get("sha")))
         and fit(e["req"])
     }
-    tests = [t for t in (hidden or {}).get("tests") or [] if isinstance(t, dict)]
+    # a hidden pass counts only at the sha it ran on (a row with no sha predates the field)
+    tests = [t for t in (hidden or {}).get("tests") or [] if isinstance(t, dict)
+             and t.get("sha", (hidden or {}).get("sha")) == (hidden or {}).get("sha")]  # fmt: skip
     passed = {a for t in tests if t.get("result") == "PASS" for a in t.get("covers") or []}
     refuted = {e["req"] for e in evidence if e.get("result") == "FAIL"}
     carried = [
