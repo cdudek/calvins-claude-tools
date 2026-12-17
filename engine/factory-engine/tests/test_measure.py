@@ -297,3 +297,29 @@ def test_a_builder_that_delivers_every_time_is_not_reported_as_catching_nothing(
     assert rows["build"]["caughtNothing"] is False  # `done` is delivery, not a no-finding verdict
     assert rows["dropper"]["caughtNothing"] is False
     assert rows["standards"]["caughtNothing"] is True  # an evaluator's explicit `clean`
+
+
+def test_the_native_meter_keeps_the_first_turn_of_the_underlying_visits() -> None:
+    from factory_engine.ports import Result, StepCall
+    from factory_engine.stepkit import native
+
+    class Agent:
+        def __init__(self) -> None:
+            self.reads = iter([9000, 12000])
+
+        def run(self, call: StepCall) -> Result:
+            return Result(output={}, tokens=5, first_turn=next(self.reads))
+
+    def step(call: StepCall, env: native.NativeEnv) -> Result:
+        env.agent.run(call)
+        env.agent.run(call)
+        return Result(output={"x": 1})
+
+    native.NATIVE["_probe"] = step
+    try:
+        env = native.NativeEnv(ctx=None, agent=Agent(), plan={}, shell=None)  # type: ignore[arg-type]
+        call = StepCall(step="s", phase="run", name="_probe", visit=1, iteration=1, inputs={})
+        res = native.NativeRouter(env).run(call)
+    finally:
+        del native.NATIVE["_probe"]
+    assert res.first_turn == 9000 and res.tokens == 10  # the first visit's context cost

@@ -45,6 +45,12 @@ def _raw_events(repo: Path, run_id: str) -> list[dict[str, Any]]:
     return out
 
 
+def _events(repo: Path, root: str, family: list[tuple[str, RunRecord]]) -> list[dict[str, Any]]:
+    """Every event of one change: its runs, and its planning stream (`plan-<root>`, which has no
+    run record of its own), once."""
+    return [e for i in [f"plan-{root}", *(i for i, _ in family)] for e in _raw_events(repo, i)]
+
+
 def _sum_into(table: dict[str, dict[str, float]], key: str, e: dict[str, Any]) -> None:
     row = table.setdefault(key, {"cost": 0.0, "tokens": 0})
     row["cost"] += e.get("cost", 0.0)
@@ -332,7 +338,7 @@ def run_metrics(
 ) -> dict[str, Any]:
     family = _family(runs, root)
     rec = next(r for i, r in family if i == root)
-    events = [e for i, _ in family for e in _raw_events(repo, i)]
+    events = _events(repo, root, family)
     use = _usage(events)
     ends = _ends(events)
     interventions = _answers(family)
@@ -437,9 +443,8 @@ def collect(
     roots = [i for i, r in runs if "/" not in i and (since is None or r.started >= since)]
     rows = [run_metrics(shell, repo, runs, root) for root in roots]
     spans = [
-        e for r in roots for i, _ in _family(runs, r) for e in _raw_events(repo, i)
-        if "end" in e and "step" in e
-    ]  # fmt: skip
+        e for r in roots for e in _events(repo, r, _family(runs, r)) if "end" in e and "step" in e
+    ]
     waits: dict[str, float] = {}
     for r in roots:
         for step, secs in heavy_waits(repo, r).items():

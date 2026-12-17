@@ -238,3 +238,18 @@ def test_miss_rate_is_under_the_line_when_nothing_missed_and_unknown_without_gh(
     assert (clean["rate"], clean["flag"]) == (0.0, False)
     off = metrics.miss_rate(tmp_path, MissGh(None, []), NOW)  # type: ignore[arg-type]
     assert off["rate"] is None and "unknown" in metrics._miss_lines(off)[0]
+
+
+def test_the_planning_event_stream_counts_once_for_its_change(repo: Path) -> None:
+    plan = repo / ".factory" / "runs" / f"plan-{ROOT}"
+    plan.mkdir(parents=True)
+    (plan / "events.jsonl").write_text(
+        json.dumps({"step": "plan", "visit": 1, "start": START - 500, "end": START - 100,
+                    "outcome": "ready", "model": "opus", "tokens": 40, "cost": 0.5,
+                    "firstTurn": 6000}) + "\n"
+    )  # fmt: skip
+    data = metrics.collect(repo, shell=FakeGh(pr_view()))
+    row = data["runs"][0]
+    assert row["cost"] == 4.0 and row["tokens"] == 190  # build, standards and the planning calls
+    steps = {s["step"]: s for s in data["steps"]}
+    assert steps["plan"]["visits"] == 1 and steps["plan"]["firstTurnMedian"] == 6000
