@@ -26,7 +26,8 @@ class Role:
     model: str | None = None
     effort: str | None = None
     fast: bool = False  # claude fast mode; only on an opus or fable model
-    idle_timeout: float = 600.0  # seconds without a line of output
+    # seconds without a line of output; above the 600 s a single agent tool call may run silent
+    idle_timeout: float = 900.0
     deadline: float = 3600.0  # seconds in total
     low_model: str | None = None  # the model on a low-risk milestone (L3); verifier default below
     max_turns: int | None = None  # the turn budget the final check is told (the CLI has no flag)
