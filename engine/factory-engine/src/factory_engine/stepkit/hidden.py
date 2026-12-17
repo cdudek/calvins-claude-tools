@@ -23,7 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
@@ -123,6 +123,7 @@ def run_one(file: Path, env: dict[str, str], candidate: Path | None = None) -> d
         proc = subprocess.Popen(
             [sys.executable, str(file)], cwd=candidate if cli else scratch,
             env={**os.environ, **env, "FACTORY_SCRATCH": scratch, "TMPDIR": scratch,
+                 **({"HOME": scratch} if cli else {}),  # a CLI's config lands in a fresh home
                  "PYTHONPATH": os.pathsep.join([str(HELPERS), os.environ.get("PYTHONPATH", "")])},
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL,
         )  # fmt: skip
@@ -205,7 +206,17 @@ def broken_at_base(
         if not running:  # a repo with no app: only a CLI test has anything to run against
             files = [f for f in files if "# surface: cli" in f.read_text()]
         sha = _head(cwd)
-        rows = _drive(files, environment(running, ins, cwd, shot_dir, ui_only=True, sha=sha), cwd)
+
+        def restart() -> dict[str, str] | None:  # a fresh app for a retry
+            got = app.begin(ins, cwd)
+            return (
+                environment(got, ins, cwd, shot_dir, ui_only=True, sha=sha)
+                if "app" in got
+                else None
+            )
+
+        rows = _drive(files, environment(running, ins, cwd, shot_dir, ui_only=True, sha=sha), cwd,
+                      restart)  # fmt: skip
         if shot_dir is not None and "app" in running:  # the same paths, loaded fresh at 360 px
             uireplay.replay(cwd, shot_dir, uireplay.origin(running["app"]["url"]),
                             proof.drivers(cwd)[0], sha)  # fmt: skip
@@ -311,7 +322,15 @@ def data_setup(why: str) -> bool:
     return any(c not in ("404", "405") for c in STATUS_4XX.findall(why))
 
 
-def _drive(todo: list[Path], env: dict[str, str], cwd: Path) -> list[dict[str, Any]]:
+def _drive(
+    todo: list[Path], env: dict[str, str], cwd: Path,
+    restart: Callable[[], dict[str, str] | None] | None = None,
+) -> list[dict[str, Any]]:  # fmt: skip
+    """Run the tests; a failing one gets one rerun on FRESH state (a new checkout of the candidate,
+    a new scratch folder and HOME, a restarted app: `restart` returns the new environment, None
+    when the app did not come back). A pass on state the runner could not renew is not trusted
+    (a first launch that leaves its data behind passes the second time): the row stays a FAIL,
+    marked `flaky_suspect`."""
     cli = any((m := SURFACE.search(f.read_text())) and m.group(1) == "cli" for f in todo)
     with checkout(cwd) if cli else nullcontext(None) as candidate:
         rows = [run_one(f, env, candidate) for f in todo]
@@ -319,9 +338,11 @@ def _drive(todo: list[Path], env: dict[str, str], cwd: Path) -> list[dict[str, A
             # one rerun, like a suite's: only a test that fails twice is a FAIL; a pass is kept
             # on the row as `flaky`, never silent. A timeout is a hang, not a flake: no rerun.
             if r["result"] == "FAIL" and r["observed"] != TIMED_OUT:
-                again = run_one(f, env, candidate)
+                renewed = (restart() if restart else None) if "FACTORY_APP_URL" in env else env
+                with checkout(cwd) if cli else nullcontext(None) as fresh:
+                    again = run_one(f, renewed or env, fresh)
                 if again["result"] == "PASS":
-                    rows[n] = {**again, "flaky": True}
+                    rows[n] = {**again, "flaky": True} if renewed else {**r, "flaky_suspect": True}
         return rows
 
 
@@ -440,7 +461,16 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             slug = str((ins.get("change") or {}).get("slug") or "")
             shot_dir = _shot_dir(kit, slug, code, prev, todo, files) if "app" in running else None
             env = environment(running, ins, kit.cwd, shot_dir, sha=code or "")
-            rows = _drive(todo, env, kit.cwd)
+
+            def restart() -> dict[str, str] | None:  # a fresh app for a retry
+                got = app.begin(ins, kit.cwd)
+                return (
+                    environment(got, ins, kit.cwd, shot_dir, sha=code or "")
+                    if "app" in got
+                    else None
+                )
+
+            rows = _drive(todo, env, kit.cwd, restart)
             # the last failure cleared: a pass carried from another sha is run here before it can
             # count for this one (fix rounds stay fast: only the failed tests run until then). A
             # writer error does not hold it back: that outcome can still advance to review
@@ -450,7 +480,7 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                     str(t["id"]) for t in prev.get("tests") or []
                     if t.get("result") == "PASS" and t.get("sha", prev.get("sha")) != code
                 } - done  # fmt: skip
-                rows += _drive([f for f in files if f.stem in old], env, kit.cwd)
+                rows += _drive([f for f in files if f.stem in old], env, kit.cwd, restart)
             past = kit.change.setup_passed() | {
                 str(t["id"]) for t in prev.get("tests") or [] if t.get("result") in ("PASS", "FAIL")
             }
@@ -497,6 +527,9 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     flaky = [r["id"] for r in rows if r.get("flaky")]
     flagged = [one_line(e) for e in errors]
     flagged += [f"hidden test {i} failed once and passed on the rerun (flaky)" for i in flaky]
+    flagged += [f"hidden test {r['id']} failed once and passed on a rerun with "
+                "no fresh state (flaky-suspect): kept as a failure" for r in rows
+                if r.get("flaky_suspect")]  # fmt: skip
     note = "; ".join(flagged)
     history = list(prev.get("history") or [])
     stalled = int(prev.get("stalled") or 0)

@@ -615,3 +615,53 @@ def test_a_writer_error_does_not_hide_the_regression_a_carried_pass_would_show(
     )  # ... test-2 errors
     out = step(tmp_path, files, previous=first, code="c2")
     assert out["status"] == "failed" and [f["id"] for f in out["failed"]] == ["test-1"]
+
+
+def _git_repo(path: Path) -> None:
+    import subprocess
+
+    for cmd in (["init", "-q"], ["add", "-A"],
+                ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c", "--allow-empty"]):  # fmt: skip
+        subprocess.run(["git", "-C", str(path), *cmd], check=True, capture_output=True)
+
+
+FIRST_USE = (
+    "import os, sys\nmark = {where}\n"
+    "if os.path.exists(mark):\n    sys.exit(0)\nopen(mark, 'w').close()\n" + FAILING
+)
+
+
+@pytest.mark.parametrize(
+    "where", ["os.path.expanduser('~/.cfg')", "os.path.join(os.getcwd(), '.cfg')"]
+)
+def test_a_cli_that_fails_on_first_use_and_leaves_its_config_does_not_pass_the_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    (tmp_path / "home").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "f").write_text("x")
+    _git_repo(repo)
+    files = store(tmp_path, "# surface: cli\n" + FIRST_USE.format(where=where))
+    files[0].write_text("# requirement: r\n# surface: cli\n" + FIRST_USE.format(where=where))
+    rows = hidden._drive(files, {}, repo)
+    assert rows[0]["result"] == "FAIL" and not rows[0].get("flaky"), rows
+
+
+def test_a_retry_against_a_running_app_that_cannot_be_restarted_stays_a_failure(
+    tmp_path: Path,
+) -> None:
+    mark = tmp_path / "ran-once"
+    flaky = (
+        f"import os, sys\nif os.path.exists({str(mark)!r}):\n    sys.exit(0)\n"
+        f"open({str(mark)!r}, 'w').close()\n" + FAILING
+    )
+    files = store(tmp_path, flaky)
+    rows = hidden._drive(files, {"FACTORY_APP_URL": "http://x"}, tmp_path)
+    assert rows[0]["result"] == "FAIL" and rows[0]["flaky_suspect"] is True
+    mark.unlink()
+    fresh = hidden._drive(
+        files, {"FACTORY_APP_URL": "http://x"}, tmp_path, lambda: {"FACTORY_APP_URL": "http://x"}
+    )
+    assert fresh[0]["result"] == "PASS" and fresh[0]["flaky"] is True
