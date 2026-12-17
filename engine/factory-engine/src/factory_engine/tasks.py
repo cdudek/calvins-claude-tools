@@ -842,12 +842,8 @@ class Tasks:
             if why := self.repair_problems(wt):
                 return self.refuse(task, why, "conflict")
         else:
-            path, why = test_edit_grant(wt, str(self.plan.get("issueText") or ""), str(base),
-                                        self.records(), self.ms)  # fmt: skip
-            if path and path not in grant_files(self.records(), self.ms, "test"):
-                self.grant("test", [path], why, task)
-            elif why and not path:
-                return self.refuse(task, why)
+            if refused := self.grant_test_edit(task, wt, str(base)):
+                return refused
             res = self.check_scope(wt, branch, self.scope(task, st, changed))
             if res.owner:  # only the owner approves it: another builder pass changes nothing
                 return Out(False, f"{task} integrity: owner decision needed\n{res.text}", "owner")
@@ -858,6 +854,18 @@ class Tasks:
         if refused := self.hand_back(task, wt, cmds):
             return refused
         return self.merge(task, wt, st)
+
+    def grant_test_edit(self, task: str, wt: Path, base: str) -> Out | None:
+        """The builder's one-test edit request (finish and finish_session alike): recorded as the
+        task's grant, or a refusal for the builder."""
+        path, why = test_edit_grant(
+            wt, str(self.plan.get("issueText") or ""), base, self.records(), self.ms
+        )
+        if path and path not in grant_files(self.records(), self.ms, "test"):
+            self.grant("test", [path], why, task)
+        elif why and not path:
+            return self.refuse(task, why)
+        return None
 
     def check_scope(self, wt: Path, branch: str, scope: integrity.Scope) -> integrity.Result:
         """`integrity.check`, except that when every refusal is a path the app's start recorded as
@@ -1008,6 +1016,8 @@ class Tasks:
                 self.record_empty(t)
             _git(self.repo, "worktree", "remove", "--force", "--", str(wt))
             return Out(True, "no changes (nothing to merge)", "nochange")
+        if refused := self.grant_test_edit(SESSION, wt, base):
+            return refused
         changed = _changed(wt, base, "HEAD")
         res = self.check_scope(wt, branch, self.scope(SESSION, st, changed))
         if res.owner:
