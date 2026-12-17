@@ -10,6 +10,7 @@ from pathlib import Path
 import yaml
 
 from factory_engine import (
+    calibrate,
     cli_doctor,
     cli_evidence,
     cli_go,
@@ -33,6 +34,7 @@ from factory_engine.loader import (
     load_stepdefs,
     resolve_flow_path,
 )
+from factory_engine.pin import PINNED, check_pin
 from factory_engine.portset import PortSet, bind_token, dry_run
 from factory_engine.record import RunRecord
 from factory_engine.schema import SchemaError, StepDef
@@ -106,6 +108,8 @@ def main(argv: list[str] | None = None) -> int:
     m = sub.add_parser("metrics", help="cost, human interventions and the fate of the release PR")
     m.add_argument("--repo", default=".")
     m.add_argument("--since", metavar="DATE", help="only runs that went GO on or after YYYY-MM-DD")
+    m.add_argument("--last", type=int, default=10, metavar="N",
+                   help="judge a step's yield on its last N visits (default 10)")  # fmt: skip
     m.add_argument("--json", action="store_true")
     i = sub.add_parser("improve", help="rank failure patterns across runs; --propose drafts fixes")
     i.add_argument("--repo", default=".")
@@ -131,6 +135,15 @@ def main(argv: list[str] | None = None) -> int:
     mi.add_argument("--repo", default=".")
     mi.add_argument("--level", choices=("lint", "types", "test", "runtime", "prose"))
     mi.add_argument("--reason", help="level prose: why no check can catch it")
+    ca = sub.add_parser("check-added", help="optional: pin the closure check for an issue")
+    ca.add_argument("issue")
+    ca.add_argument("check", help="the command that fails on the miss and passes on main")
+    ca.add_argument("--file", action="append", default=[], help="a file of the check (repeatable)")
+    ca.add_argument("--repo", default=".")
+    wk = sub.add_parser(
+        "weekly", help="Friday pass: prune, upkeep, metrics, top-5 issues, closures"
+    )
+    wk.add_argument("--repo", default=".")
     cli_owner.register(sub)
     cli_go.add_parsers(sub)
     cli_plan.add_parsers(sub)
@@ -138,7 +151,11 @@ def main(argv: list[str] | None = None) -> int:
     cli_doctor.add_parsers(sub)
     cli_evidence.add_parsers(sub)
     cli_style.add_parsers(sub)
+    calibrate.add_parsers(sub)
     args = ap.parse_args(argv)
+    if args.cmd in PINNED and (refusal := check_pin(Path(getattr(args, "repo", ".")).resolve())):
+        print(f"refused: {refusal}", file=sys.stderr)
+        return 2
     if sleepguard.wanted(args.cmd, bool(getattr(args, "then_go", False))):
         sleepguard.hold()  # a sleeping laptop freezes the whole run
 
@@ -147,6 +164,8 @@ def main(argv: list[str] | None = None) -> int:
             return cli_style.run(args.port, args.name, args.out, Path(args.cwd), args.script)
         if args.cmd == "evidence-prune":
             return cli_evidence.run(args)
+        if args.cmd == "calibrate":
+            return calibrate.cmd(args)
         if args.cmd == "doctor":
             return cli_doctor.run(args.port, Path(args.cwd))
         if args.cmd in cli_verify.COMMANDS:
@@ -154,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "metrics":
             from factory_engine.metrics import cmd_metrics
 
-            return cmd_metrics(Path(args.repo).resolve(), args.since, args.json)
+            return cmd_metrics(Path(args.repo).resolve(), args.since, args.json, last=args.last)
         if args.cmd in ("sample", "miss"):
             from factory_engine import sample
 
@@ -169,6 +188,14 @@ def main(argv: list[str] | None = None) -> int:
             except sample.SampleError as e:
                 print(f"factory {args.cmd}: {e}", file=sys.stderr)
                 return 2
+        if args.cmd == "check-added":
+            from factory_engine import sample as _sample
+
+            return _sample.cmd_check(Path(args.repo).resolve(), args.issue, args.check, args.file)
+        if args.cmd == "weekly":
+            from factory_engine.weekly import cmd_weekly
+
+            return cmd_weekly(Path(args.repo).resolve())
         if args.cmd == "prune":
             from factory_engine.prune import prune
 

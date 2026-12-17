@@ -107,6 +107,11 @@ class GitHubTracker(Tracker):
     def get(self, issue_id: str) -> Issue:
         return self._issue(self._view(issue_id))
 
+    def claimed(self, issue_id: str) -> bool:
+        view = self._json("issue", "view", self._num(issue_id), "-R", self._repo_name(),
+                          "--json", "assignees")  # fmt: skip
+        return bool(view["assignees"]) or super().claimed(issue_id)
+
     def children(self, issue_id: str) -> list[str]:
         subs = self._api(issue_id, "/sub_issues?per_page=100")
         return [str(s["number"]) for s in subs]
@@ -182,6 +187,9 @@ class GitHubTracker(Tracker):
             self.comment(issue_id, comment)
         self.set_state(issue_id, "done")
         self._gh("issue", "close", self._num(issue_id), "-R", self._repo_name())
+
+    def reopen(self, issue_id: str) -> None:
+        self._gh("issue", "reopen", self._num(issue_id), "-R", self._repo_name())
 
     def create(self, title: str, body: str) -> str:
         out = self._gh(

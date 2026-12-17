@@ -27,6 +27,7 @@ from factory_engine.ports import AgentPort, StepCall
 from factory_engine.questions import ANSWERED, ITEM
 from factory_engine.record import RunRecord
 from factory_engine.runs import list_runs
+from factory_engine.stepkit.checks import configured
 from factory_engine.stepkit.kit import RealShell, Shell
 
 PROMPT = "improve_prompt.md"
@@ -40,6 +41,19 @@ ALLOWED = (
     "docs/**",
     "specs/standards/**",
 )
+# The repo's own tooling, as an ordinary PR: lint configs and test files. Code accepts such a
+# change only when the repo's check fails on the evidence and passes on base (`check_proves`).
+CHECK_PATHS = (
+    "eslint.config.*", "**/eslint.config.*", ".eslintrc*", "**/.eslintrc*", "biome.json*",
+    "**/biome.json*", "ruff.toml", "**/ruff.toml", ".ruff.toml", "**/.ruff.toml",
+)  # fmt: skip
+TEST_PATHS = (
+    "tests/**", "**/tests/**", "test/**", "**/test/**", "__tests__/**", "**/__tests__/**",
+    "e2e/**", "**/e2e/**", "test_*.py", "**/test_*.py", "*.test.*", "**/*.test.*",
+    "*.spec.*", "**/*.spec.*", "*_test.*", "**/*_test.*",
+)  # fmt: skip
+# One list: what the agent may edit and what the post-edit validation accepts.
+EDITABLE = (*ALLOWED, *CHECK_PATHS, *TEST_PATHS)
 SEVERITY = {"blocker": 5, "critical": 5, "major": 3, "important": 3, "minor": 1, "nit": 1}
 BAD_OUTCOMES = {
     "exhausted": 4,
@@ -60,6 +74,7 @@ OUTPUT = {
         "evidenceRuns": {"type": "array", "items": {"type": "string"}},  # run slugs it relied on
         "proposal": {"type": "string"},  # factory patterns: the proposal, markdown
         "diff": {"type": "string"},  # factory patterns: the suggested unified diff
+        "badRef": {"type": "string"},  # a lint rule or test: the commit or branch of the bad change
     },
 }
 
@@ -292,12 +307,40 @@ def write_report(repo: Path, patterns: list[Pattern], date: str) -> list[dict[st
 # ---- proposals ----
 
 
+def is_check_path(path: str) -> bool:
+    return any(fnmatchcase(path, g) for g in (*CHECK_PATHS, *TEST_PATHS))
+
+
 def path_ok(path: str) -> bool:
     return (
         not path.startswith("/")
         and ".." not in path.split("/")
-        and any(fnmatchcase(path, g) for g in ALLOWED)
+        and any(fnmatchcase(path, g) for g in EDITABLE)
     )
+
+
+def check_proves(shell: Shell, repo: Path, wt: Path, files: list[str], bad: str, base: str) -> str:
+    """ "" when the repo's check command, with the proposal's `files` laid over the tree, FAILS at
+    `bad` (the change the finding came from) and PASSES at `base`; else why not."""
+    cmds = [str(c["command"]) for c in configured(repo)]
+    if not cmds:
+        return "the repo has no check command to run"
+    if not bad:
+        return "the answer names no `badRef`, the change the finding came from"
+    for ref, want_fail in ((bad, True), (base, False)):
+        box = Path(tempfile.mkdtemp(prefix="factory-improve-check-")) / "t"
+        try:
+            if _git(shell, repo, "worktree", "add", "--detach", str(box), ref)[0] != 0:
+                return f"cannot check out {ref}"
+            for f in files:
+                (box / f).parent.mkdir(parents=True, exist_ok=True)
+                (box / f).write_text((wt / f).read_text())
+            failed = shell.run(["bash", "-lc", " && ".join(cmds)], box)[0] != 0
+        finally:
+            _git(shell, repo, "worktree", "remove", "--force", str(box))
+        if failed != want_fail:
+            return f"the check {'passes' if want_fail else 'fails'} at {ref}"
+    return ""
 
 
 def _body(p: dict[str, Any], summary: str) -> str:
@@ -361,7 +404,7 @@ def _propose_repo(
     wt = work / "wt"
     try:
         res = agent.run(
-            _call(p, n, "builder", wt, {"editOnly": list(ALLOWED), "allowed": list(ALLOWED)})
+            _call(p, n, "builder", wt, {"editOnly": list(EDITABLE), "allowed": list(EDITABLE)})
         )
         _git(shell, wt, "add", "-A")
         _, names = _git(shell, wt, "diff", "--cached", "--name-only")
@@ -374,8 +417,13 @@ def _propose_repo(
             return f"{p['key']}: rejected, outside the allowed paths: {', '.join(bad)}"
         if not _cited(res.output, p):
             return f"{p['key']}: rejected, the answer cites none of the pattern's evidence runs"
+        if checks := [c for c in changed if is_check_path(c)]:
+            if why := check_proves(
+                shell, repo, wt, checks, str(res.output.get("badRef") or ""), base
+            ):
+                return f"{p['key']}: check rejected, {why}"
         msg = (
-            f"docs: {p['key']} (factory improve, score {p['score']})\n\n"
+            f"{'chore' if checks else 'docs'}: {p['key']} (factory improve, score {p['score']})\n\n"
             "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
         )
         if _git(shell, wt, "commit", "-m", msg)[0] != 0:

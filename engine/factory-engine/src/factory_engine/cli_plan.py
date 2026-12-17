@@ -34,6 +34,7 @@ from factory_engine.config import load_design, load_risk, load_roles
 from factory_engine.context import FACTORY_EMAIL, FACTORY_NAME, RunContext
 from factory_engine.events import EventLog
 from factory_engine.executor import Executor
+from factory_engine.intake import check_issue_url
 from factory_engine.loader import SHIPPED, load_merged, resolve_flow_path
 from factory_engine.plancheck import check_plan
 from factory_engine.ports import AgentPort
@@ -43,7 +44,8 @@ from factory_engine.record import RunRecord
 from factory_engine.schema import SchemaError, StepDef
 from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.app import repo_config
-from factory_engine.store import GitRefStore, MemoryStore
+from factory_engine.store import GitRefStore, MemoryStore, stamp_intake
+from factory_engine.trackers import TrackerError
 from factory_engine.validator import validate_file
 
 COMMANDS = ("plan", "worktype")
@@ -339,8 +341,15 @@ def plan_issue(
         return 2
     try:
         issue = read_issue(issue_ref)
+        gate = check_issue_url(issue_ref)
+        if gate.outcome != "proceed":
+            out(f"intake: {gate.outcome}: {gate.reason}")
+            if gate.outcome == "verify-only":
+                out("check it without building: factory verify-issue <tracker issue id>")
+            return 0 if gate.outcome == "verify-only" else 1
         base_sha = preflight(repo, slug, base)
         start = time.time()
+        stamp_intake(repo, slug, start)  # the owner's clock starts here, once
         tier, why, work = route(issue, repo, work_type)
         EventLog(RunContext(repo=repo, run_id=f"plan-{slug}").runs / "events.jsonl").span(
             step="intake", visit=1, start=start, end=time.time(), outcome=tier, note=why
@@ -361,7 +370,7 @@ def plan_issue(
         rec, path = run_plan(
             repo, slug, issue, base_sha, defs, agent, base_branch(repo, base), tier, work, tool
         )
-    except (PlanError, SchemaError) as e:
+    except (PlanError, SchemaError, TrackerError) as e:
         print(f"factory plan: {e}", file=sys.stderr)
         return 1
     if rec.status != "done":

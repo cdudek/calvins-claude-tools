@@ -30,9 +30,10 @@ def store(tmp_path: Path, *codes: str) -> list[Path]:
 
 
 def step(
-    tmp_path: Path, files: list[Path], previous: Any = None, code: str = "c1"
-) -> dict[str, Any]:
-    kit = Kit(change=FakeChange(tests=files, code=code), cwd=tmp_path, shell=FakeShell())
+    tmp_path: Path, files: list[Path], previous: Any = None, code: str = "c1",
+    shell: FakeShell | None = None,
+) -> dict[str, Any]:  # fmt: skip
+    kit = Kit(change=FakeChange(tests=files, code=code), cwd=tmp_path, shell=shell or FakeShell())
     doc = {"inputs": {"milestone": {"id": "M1"}, "change": {"slug": "x"}, "start": "none: no app",
                       "previous": previous}}  # fmt: skip
     out = hidden.run(doc, kit)
@@ -71,7 +72,10 @@ def test_after_a_fix_only_the_failed_test_runs_again_and_two_stalled_rounds_stop
     first = step(tmp_path, files)
     files[1].write_text("# requirement: requirement 2\nimport sys\nsys.exit(0)\n")  # the fix landed
     again = step(tmp_path, files, previous=first, code="c2")
-    assert again["status"] == "passed" and again["ran"] == 2  # test-1 carried, test-2 re-run
+    assert again["status"] == "passed" and again["ran"] == 2  # test-2 re-run, test-1 re-checked
+    assert {t["sha"] for t in again["tests"]} == {
+        "c2"
+    }  # no pass is credited to a sha it never ran on
     assert again["history"] == [{"round": 1, "failing": 0, "progress": 1}]
     files[1].write_text(FAILING)
     one = step(tmp_path, files, previous=first, code="c2")  # round 1 gained nothing
@@ -502,3 +506,201 @@ def test_a_test_the_captures_held_past_their_allowance_is_a_writer_error_not_a_f
     )
     row = hidden.run_one(store(tmp_path, held)[0], {"FACTORY_SHOT": "x"})
     assert row["result"] == "ERROR" and "captures" in row["why"]
+
+
+def test_a_failing_hidden_test_gets_one_rerun_and_a_pass_is_recorded_as_flaky(
+    tmp_path: Path,
+) -> None:
+    mark = tmp_path / "ran-once"
+    flaky = (
+        f"import os, sys\nif os.path.exists({str(mark)!r}):\n    sys.exit(0)\n"
+        f"open({str(mark)!r}, 'w').close()\n" + FAILING
+    )
+    out = step(tmp_path, store(tmp_path, flaky, FAILING))
+    assert [t["result"] for t in out["tests"]] == ["PASS", "FAIL"]  # FAILING fails both times
+    assert out["flaky"] == ["test-1"] and any(
+        "test-1" in f and "flaky" in f for f in out["flagged"]
+    )
+    assert [f["id"] for f in out["failed"]] == ["test-2"]
+
+
+def test_a_carried_pass_is_run_again_at_the_new_sha_before_the_result_is_passed(
+    tmp_path: Path,
+) -> None:
+    files = store(tmp_path, PASSING, FAILING)
+    first = step(tmp_path, files)  # c1: test-1 passes, test-2 fails
+    assert first["status"] == "failed"
+    files[0].write_text("# requirement: requirement 1\n" + FAILING)  # the fix broke test-1 ...
+    files[1].write_text(
+        "# requirement: requirement 2\nimport sys\nsys.exit(0)\n"
+    )  # ... and fixed 2
+    out = step(tmp_path, files, previous=first, code="c2")
+    assert out["status"] == "failed"
+    assert [f["id"] for f in out["failed"]] == ["test-1"]
+
+
+# ---- engine-owned driver helpers (`factory_test`), on the tests' import path ----
+
+HELPER_HEAD = "import factory_test as ft\n"
+
+
+def driver(tmp_path: Path, reply: str) -> dict[str, str]:
+    """A fake browser driver CLI that prints `reply` (the JSON string `eval` would print)."""
+    script = tmp_path / "fake-driver"
+    script.write_text(f"#!/bin/sh\necho '{reply}'\n")
+    script.chmod(0o755)
+    return {"FACTORY_DRIVER": str(script)}
+
+
+def helper_test(body: str) -> str:
+    return (
+        HELPER_HEAD + "with ft.run_test():\n" + "".join(f"    {ln}\n" for ln in body.splitlines())
+    )
+
+
+NESTED = '"{\\"n\\": 3}"'  # what `eval` prints: a JSON string holding JSON
+
+
+def test_a_test_written_against_the_helpers_reports_pass_fail_and_setup(tmp_path: Path) -> None:
+    env = driver(tmp_path, NESTED)
+    passing = helper_test("s = ft.read('x')\nft.check(s['n'] == 3, 'wrong count')")
+    waiting = helper_test("ft.wait_for('x', lambda s: s['n'] == 3, timeout=2)")
+    failing = helper_test("s = ft.read('x')\nft.check(s['n'] == 4, 'the count differs')")
+    never = helper_test("ft.wait_for('x', lambda s: s['n'] == 9, timeout=1, every=0.2)")
+    setup = helper_test("ft.setup('the page was not found')")
+    files = store(tmp_path, passing, waiting, failing, never, setup, PASSING)
+    rows = [hidden.run_one(f, env) for f in files]
+    assert [r["result"] for r in rows] == ["PASS", "PASS", "FAIL", "FAIL", "ERROR", "PASS"]
+    assert rows[2]["observed"] == "the count differs"
+    assert "n" in rows[3]["observed"]  # the last thing seen is reported
+    assert rows[4]["setup"] is True and "not found" in rows[4]["why"]  # SETUP, not a FAIL
+
+
+def test_a_driver_that_prints_no_json_fails_with_the_unreadable_page_observation(
+    tmp_path: Path,
+) -> None:
+    env = driver(tmp_path, "loading")
+    row = hidden.run_one(store(tmp_path, helper_test("ft.read('x')"))[0], env)
+    assert row["result"] == "FAIL" and "could not be read" in row["observed"]
+
+
+def test_a_driver_answer_that_is_plain_text_inside_one_json_layer_is_that_text(
+    tmp_path: Path,
+) -> None:
+    env = driver(tmp_path, '"Saved"')  # the valid JSON string "Saved"
+    body = "ft.check(ft.read('x') == 'Saved', 'the text was not read as it is')"
+    row = hidden.run_one(store(tmp_path, helper_test(body))[0], env)
+    assert row["result"] == "PASS", row
+
+
+def test_a_docs_only_head_never_stamps_a_pass_for_a_test_that_did_not_run_on_it(
+    tmp_path: Path,
+) -> None:
+    files = store(tmp_path, PASSING)
+    first = step(tmp_path, files)  # c1: passed
+    files[0].write_text("# requirement: requirement 1\n" + FAILING)  # docs/app.js broke the page
+    docs = FakeShell({"git diff": (0, "docs/app.js\n")})  # looks docs-only to the engine
+    out = step(tmp_path, files, previous=first, code="c2", shell=docs)
+    assert out["status"] == "failed" and [f["id"] for f in out["failed"]] == ["test-1"]
+
+
+def test_a_writer_error_does_not_hide_the_regression_a_carried_pass_would_show(
+    tmp_path: Path,
+) -> None:
+    files = store(tmp_path, PASSING, FAILING)
+    first = step(tmp_path, files)  # c1: test-1 passes, test-2 fails
+    files[0].write_text("# requirement: requirement 1\n" + FAILING)  # the fix broke test-1 ...
+    files[1].write_text(
+        "# requirement: requirement 2\nraise RuntimeError('broken')\n"
+    )  # ... test-2 errors
+    out = step(tmp_path, files, previous=first, code="c2")
+    assert out["status"] == "failed" and [f["id"] for f in out["failed"]] == ["test-1"]
+
+
+def _git_repo(path: Path) -> None:
+    import subprocess
+
+    for cmd in (["init", "-q"], ["add", "-A"],
+                ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c", "--allow-empty"]):  # fmt: skip
+        subprocess.run(["git", "-C", str(path), *cmd], check=True, capture_output=True)
+
+
+FIRST_USE = (
+    "import os, sys\nmark = {where}\n"
+    "if os.path.exists(mark):\n    sys.exit(0)\nopen(mark, 'w').close()\n" + FAILING
+)
+
+
+@pytest.mark.parametrize(
+    "where", ["os.path.expanduser('~/.cfg')", "os.path.join(os.getcwd(), '.cfg')"]
+)
+def test_a_cli_that_fails_on_first_use_and_leaves_its_config_does_not_pass_the_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    (tmp_path / "home").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "f").write_text("x")
+    _git_repo(repo)
+    files = store(tmp_path, "# surface: cli\n" + FIRST_USE.format(where=where))
+    files[0].write_text("# requirement: r\n# surface: cli\n" + FIRST_USE.format(where=where))
+    rows = hidden._drive(files, {}, repo)
+    assert rows[0]["result"] == "FAIL" and not rows[0].get("flaky"), rows
+
+
+def test_a_retry_against_a_running_app_that_cannot_be_restarted_stays_a_failure(
+    tmp_path: Path,
+) -> None:
+    mark = tmp_path / "ran-once"
+    flaky = (
+        f"import os, sys\nif os.path.exists({str(mark)!r}):\n    sys.exit(0)\n"
+        f"open({str(mark)!r}, 'w').close()\n" + FAILING
+    )
+    files = store(tmp_path, flaky)
+    rows = hidden._drive(files, {"FACTORY_APP_URL": "http://x"}, tmp_path)
+    assert rows[0]["result"] == "FAIL" and rows[0]["flaky_suspect"] is True
+    mark.unlink()
+    fresh = hidden._drive(
+        files, {"FACTORY_APP_URL": "http://x"}, tmp_path, lambda: {"FACTORY_APP_URL": "http://x"}
+    )
+    assert fresh[0]["result"] == "PASS" and fresh[0]["flaky"] is True
+
+
+def test_a_flake_seen_in_an_earlier_round_is_still_flagged_on_the_final_candidate(
+    tmp_path: Path,
+) -> None:
+    mark = tmp_path / "ran-once"
+    flaky = (
+        f"import os, sys\nif os.path.exists({str(mark)!r}):\n    sys.exit(0)\n"
+        f"open({str(mark)!r}, 'w').close()\n" + FAILING
+    )
+    files = store(tmp_path, flaky, FAILING)
+    first = step(tmp_path, files)  # test-1 flaked, test-2 fails
+    assert first["flaky"] == ["test-1"]
+    files[1].write_text("# requirement: requirement 2\nimport sys\nsys.exit(0)\n")  # the fix landed
+    last = step(tmp_path, files, previous=first, code="c2")
+    assert last["status"] == "passed" and last["flaky"] == []
+    assert any("test-1" in f and "c1" in f and "flaky" in f for f in last["flagged"])
+
+
+def test_a_cli_test_runs_with_the_normal_home_and_only_its_retry_gets_a_fresh_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "home").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "f").write_text("x")
+    _git_repo(repo)
+    code = (
+        "# requirement: r\n# surface: cli\nimport os, sys\n"
+        f"if os.environ['HOME'] == {str(tmp_path / 'home')!r}:\n    sys.exit(0)\n" + FAILING
+    )
+    files = store(tmp_path, code)
+    files[0].write_text(code)
+    assert hidden._drive(files, {}, repo)[0]["result"] == "PASS"  # first attempt: normal HOME
+    only_retry = code.replace("==", "!=")  # passes only on a HOME that is not the normal one
+    files[0].write_text(only_retry)
+    row = hidden._drive(files, {}, repo)[0]
+    assert row["result"] == "PASS" and row["flaky"] is True  # the retry got a fresh HOME

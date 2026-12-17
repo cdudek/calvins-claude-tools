@@ -31,7 +31,7 @@ from factory_engine.store import MemoryStore
 from factory_engine.trackers import Tracker, TrackerError
 from factory_engine.validator import validate_file
 
-COMMANDS = ("verify-setup", "fuzz")
+COMMANDS = ("verify-setup", "fuzz", "verify-issue")
 DEFAULT_MINUTES = 10
 
 
@@ -42,6 +42,9 @@ def add_parsers(sub: Any) -> None:
     v.add_argument("--repo", default=".")
     v.add_argument("--no-pr", action="store_true", help="stop at the commit on a branch")
     v.add_argument("--force", action="store_true", help="write it again over an existing skill")
+    vi = sub.add_parser("verify-issue", help="check an issue a merged PR fixed, without building")
+    vi.add_argument("issue", help="the tracker issue id")
+    vi.add_argument("--repo", default=".")
     f = sub.add_parser("fuzz", help="drive a release build like a user, file the regressions")
     f.add_argument("--repo", default=".")
     f.add_argument("--ref", default="HEAD", help="the release build (a tag, branch or sha)")
@@ -50,6 +53,13 @@ def add_parsers(sub: Any) -> None:
 
 def dispatch(args: Any) -> int:
     repo = Path(args.repo).resolve()
+    if args.cmd == "verify-issue":
+        from factory_engine.cli_go import open_tracker
+        from factory_engine.cli_verify_issue import verify_issue
+        from factory_engine.intake import repo_host
+
+        tracker = open_tracker(repo)
+        return 2 if tracker is None else verify_issue(repo, args.issue, tracker, repo_host(repo))
     if args.cmd == "verify-setup":
         return cmd_verify_setup(repo, pr=not args.no_pr, force=args.force)
     return cmd_fuzz(repo, args.ref, args.minutes)
@@ -189,7 +199,9 @@ def cmd_fuzz(
     folder.mkdir(parents=True, exist_ok=True)
     report = folder / f"{datetime.now(UTC):%Y-%m-%d}-{sha[:7]}.md"
     report.write_text(
-        f"# Fuzz {ref} ({sha[:12]})\n\n{out.get('report', '')}\n\n## Accepted ({len(taken)})\n"
+        f"# Fuzz {ref} ({sha[:12]})\n\nCoverage: {out.get('coverage')}, build {out.get('build')}, "
+        f"unreachable: {', '.join(out.get('unreachable') or []) or 'none'}\n\n"
+        f"{out.get('report', '')}\n\n## Accepted ({len(taken)})\n"
         + "".join(f"- {r.get('feature')}: {r.get('title')}\n" for r in taken)
         + f"\n## Not filed ({len(rows) - len(taken)})\n"
         + "".join(f"- {r.get('title')} ({r.get('why')})\n" for r in rows if not r.get("accepted"))
@@ -208,7 +220,9 @@ def cmd_fuzz(
     for r in taken:
         try:
             title = f"fuzz {sha[:7]}: {r.get('feature')}: {r.get('title')}"
-            print(f"filed {tracker.create(title, issue_body(r, ref, sha))}: {r.get('title')}")
+            issue = tracker.create(title, issue_body(r, ref, sha))
+            tracker.set_state(issue, "ready")  # like `sample miss`: watch and plan pick it up
+            print(f"filed {issue}: {r.get('title')}")
         except TrackerError as e:
             print(f"fuzz: could not file `{r.get('title')}`: {e}", file=sys.stderr)
             return 2

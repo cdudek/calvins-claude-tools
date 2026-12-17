@@ -17,6 +17,7 @@ Three jobs, all deciding in code what an agent only claims:
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 from concurrent.futures import ThreadPoolExecutor
@@ -339,6 +340,41 @@ def coverage_problems(
     return bad
 
 
+SCRIPT_LINE = re.compile(r"^script:[ \t]*(\S+)[ \t]*$", re.M)
+
+
+def feature_script(f: Path) -> Path | None:
+    """The executable drive script a feature file names (`script: <file>`, relative to the feature
+    file), else `<feature>.drive.sh` beside it; None when there is none or it is not executable."""
+    named = SCRIPT_LINE.search(f.read_text(errors="replace"))
+    path = f.parent / (named.group(1) if named else f"{f.stem}.drive.sh")
+    ok = path.is_file() and os.access(path, os.X_OK) and path.resolve().is_relative_to(f.parent)
+    return path if ok else None
+
+
+def run_scripts(
+    shell: Shell, wt: Path, feats: list[Path]
+) -> tuple[list[dict[str, Any]], list[Path]]:
+    """Run each feature's drive script in `wt`, judged by its exit code and output: a passing one
+    is a `verified` row with the output as its proof; a feature with no script, or a failing one,
+    is returned for the agent driver (its failure is the agent's starting note)."""
+    rows: list[dict[str, Any]] = []
+    todo: list[Path] = []
+    for f in feats:
+        run = feature_script(f)
+        if run is None:
+            todo.append(f)
+            continue
+        code, out = shell.run([str(run)], wt)
+        if code == 0:
+            last = next((ln for ln in reversed(out.splitlines()) if ln.strip()), "")
+            rows.append({"feature": f.stem, "verdict": "verified", "script": run.name,
+                         "proof": {"command": run.name, "observed": last[:200]}})  # fmt: skip
+        else:
+            todo.append(f)
+    return rows, todo
+
+
 def _read_log(env: Any, call: StepCall) -> list[tuple[str, str]] | None:
     p = env.ctx.log_path(call)
     return tool_runs(p.read_text(errors="replace")) if p.is_file() else None
@@ -358,17 +394,21 @@ def maintain_run(call: StepCall, env: Any) -> Result:
     if why := add_worktree(shell, cwd, wt, branch):
         return _out("blocked", f"could not make a worktree: {why}")
     try:
-        return _maintain(call, env, cwd, wt, branch, base, feats)
+        return _maintain(call, env, cwd, wt, branch, base)
     finally:
         drop_worktree(shell, cwd, wt)
         if shell.run(["git", "rev-parse", branch], cwd)[1].strip() == start:
             shell.run(["git", "branch", "-D", branch], cwd)  # nothing was committed on it
 
 
-def _maintain(
-    call: StepCall, env: Any, cwd: Path, wt: Path, branch: str, base: str, feats: list[Path]
-) -> Result:
-    names = [f.stem for f in feats]
+def _maintain(call: StepCall, env: Any, cwd: Path, wt: Path, branch: str, base: str) -> Result:
+    scripted, feats = run_scripts(
+        env.shell, wt, feature_files(wt)
+    )  # the committed files, a passing script costs no model call
+    if not feats:
+        return _out(
+            "clean", f"{len(scripted)} feature(s) driven by their scripts", {"features": scripted}
+        )
 
     def read(f: Path) -> Result:
         ins = {"reviewer": slug(f.stem), "feature": f"{FEATURES}/{f.name}", "commands": GIT_READS}
@@ -384,10 +424,11 @@ def _maintain(
     gone = [f.stem for f, r in zip(feats, reads, strict=True) if not isinstance(r.output, dict)]
     if gone:
         return _out("blocked", f"no source report for: {', '.join(gone)}")
+    reports = {f.stem: r.output for f, r in zip(feats, reads, strict=True)}
     ins = {
         "skill": VERIFY_DRAFT,
         "evidenceDir": EVIDENCE,
-        "features": [{"name": n, "report": r.output} for n, r in zip(names, reads, strict=True)],
+        "features": [{"name": f.stem, "report": reports[f.stem]} for f in feats],
     }
     stage(wt)
     drive = _visit(call, "maintain-verify/prompt.md", ins, "verify-driver", wt, DRIVER_SCHEMA)
@@ -401,6 +442,7 @@ def _maintain(
         return _out("blocked", str(out["blocked"]), out)
     if bad := coverage_problems(feats, out.get("features") or [], _read_log(env, drive)):
         return _out("blocked", "the live pass did not cover every feature: " + "; ".join(bad), out)
+    out = {**out, "features": [*scripted, *(out.get("features") or [])]}
     gaps = [str(g) for g in out.get("productGaps") or []]
     gaps += [
         f"{r['feature']}: {r.get('note', 'broken')}"
@@ -409,7 +451,10 @@ def _maintain(
     ]
     if not changed_paths(env.shell, wt):
         return _out(
-            "clean", f"{len(feats)} feature(s) read and driven, nothing to correct", out, gaps
+            "clean",
+            f"{len(feats) + len(scripted)} feature(s) read and driven, nothing to correct",
+            out,
+            gaps,
         )
     if bad := check_skill(wt):
         return _out(
@@ -458,6 +503,84 @@ def maintain_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 # ---- fuzz ----
 
 
+_DOCTOR_OK = re.compile(r"^DOCTOR OK ([0-9a-f]{4,40})\s*$", re.M)
+
+
+_HEX = re.compile(r"\b[0-9a-f]{7,40}\b")
+
+
+def _identified(build: str, runs: list[tuple[str, str]], skill: str) -> tuple[int, str] | None:
+    """(index, line) of the first run that shows the checked-out build: a `DOCTOR OK <sha>` line, or
+    the output of a repository-defined identity check (the skill's doctor or a `build-id` command,
+    or any command the skill itself spells out; never an echo) that names the sha."""
+    known = " ".join(skill.split())
+    for i, (cmd, out) in enumerate(runs):
+        text = " ".join(cmd.split())
+        own = not re.match(r"(echo|printf)\b", text) and (
+            re.search(r"\b(doctor|build-id)\b", text) or text in known
+        )
+        for line in out.splitlines():
+            shown = [m.group(1) for m in _DOCTOR_OK.finditer(line)]
+            if own:
+                shown += _HEX.findall(line.lower())
+            if any(m.startswith(build) or build.startswith(m) for m in shown):
+                return i, line.strip()
+    return None
+
+
+def drive_coverage(
+    out: dict[str, Any], runs: list[tuple[str, str]] | None, kit: Kit
+) -> tuple[str, str, dict[str, Any]]:
+    """("complete" | "partial" | "unusable", why, record): was the right build driven, and how much
+    of the feature map. Unusable: no build named, not the checkout's, no identity check for it in
+    the driver's own run, or no feature driven. A feature counts when its row's action and a line it
+    printed come after the identity check, in a run no other row and not the identity check uses.
+    Partial: a feature undriven or unreachable, or no property checked. Only a complete drive can
+    be `clean`. The record (identity, driven rows) is kept in the report."""
+    build = str(out.get("build") or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{7,40}", build):
+        return (
+            "unusable",
+            "the report names no build (`build`: the commit sha the doctor printed)",
+            {},
+        )
+    head = kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)[1].strip().lower()
+    if re.fullmatch(r"[0-9a-f]{40}", head) and not head.startswith(build):
+        return "unusable", f"it drove {build}, not the checkout {head[:12]}", {}
+    skill = kit.cwd / VERIFY_SKILL / "SKILL.md"
+    who = _identified(
+        build, runs or [], skill.read_text(errors="replace") if skill.is_file() else ""
+    )
+    if who is None:
+        why = f"no `DOCTOR OK {build}` line (or the repo's doctor / `build-id` output naming it)"
+        return "unusable", f"{why} in the driver's own run", {}
+    at, line = who
+    rows = [r for r in out.get("features") or [] if isinstance(r, dict)]
+    used, driven = {at}, []
+    for r in rows:
+        i = _ran(r.get("proof"), runs or [], at + 1) if r.get("verdict") == "verified" else None
+        if i is not None and i not in used:
+            used.add(i)
+            driven.append({"feature": str(r.get("feature")), "command": r["proof"]["command"],
+                           "observed": r["proof"]["observed"]})  # fmt: skip
+    record = {"identity": {"command": runs[at][0] if runs else "", "observed": line},
+              "driven": driven}  # fmt: skip
+    if not driven:
+        why = "it drove no feature (no `verified` row with its own action after the build check)"
+        return "unusable", why, record
+    names = {d["feature"] for d in driven}
+    bad = coverage_problems(feature_files(kit.cwd), rows, None)
+    bad += [
+        f"{r.get('feature')}: `verified` without its own drive after the build check"
+        for r in rows
+        if r.get("verdict") == "verified" and str(r.get("feature")) not in names
+    ]
+    bad += [f"{r.get('feature')}: unreachable" for r in rows if r.get("verdict") == "unreachable"]
+    if not [c for c in out.get("checks") or [] if str(c).strip()]:
+        bad.append("no property or check named as exercised")
+    return ("partial", "; ".join(bad), record) if bad else ("complete", "", record)
+
+
 def fuzz_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """A regression counts only when its repro command is in the fuzzer's own run with the
     observed line (code marks `accepted`, whatever the agent wrote); the rest is advice."""
@@ -467,15 +590,28 @@ def fuzz_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     for r in rows:
         r["accepted"], r["why"] = prove(r, runs)
     out["regressions"] = rows
+    coverage, gap, record = drive_coverage(out, runs, kit)
+    out.update(record)
+    out["coverage"] = coverage
+    out["unreachable"] = [
+        str(r.get("feature")) for r in out.get("features") or []
+        if isinstance(r, dict) and r.get("verdict") == "unreachable"
+    ]  # fmt: skip
+    if coverage == "unusable":  # nothing is filed from it, and a reproduced one is still shown
+        for r in rows:
+            if r["accepted"]:
+                r["accepted"], r["why"] = False, f"unusable drive: {gap}"
     taken = [r for r in rows if r["accepted"]]
     items = [
         {"reason": f"fuzz: not filed ({r['why']}): {r.get('title', '?')}"}
         for r in rows
         if not r["accepted"]
     ]
+    outcome = "regressions" if taken else {"complete": "clean"}.get(coverage, coverage)
+    log = "\n".join(f"{r.get('feature', '?')}: {r.get('title', '?')}" for r in taken)
     reply: dict[str, Any] = {
-        "outcome": "regressions" if taken else "clean",
-        "log": "\n".join(f"{r.get('feature', '?')}: {r.get('title', '?')}" for r in taken),
+        "outcome": outcome,
+        "log": log if taken or coverage == "complete" else f"{coverage} drive: {gap}",
         "output": out,
     }
     return {**reply, "items": items} if items else reply

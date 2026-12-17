@@ -1,0 +1,15 @@
+# `factory verify-issue`: a merged PR says it fixed the issue; check the behaviour without building.
+# The hidden-test writer reads the issue alone, code runs its tests on the fixed commit and
+# decides (cli_verify_issue). Nothing is built or fixed here.
+version: 1
+entry: write
+steps:
+  - id: write
+    uses: holdout-write
+    agent: holdout-writer
+    with: { issue: plan.issueText, change: plan.change }
+    next: { written: run, refused: blocked, invalid: blocked }
+  - id: run
+    uses: hidden-tests
+    with: { milestone: plan.milestone, change: plan.change }
+    next: { passed: done, failed: done, unfixed: done, writer-error: done, none: done, repair: done, dispute: done, invalid: blocked }

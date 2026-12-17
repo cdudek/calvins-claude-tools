@@ -130,6 +130,14 @@ class Tracker(ABC):
     def _open_with_state(self, state: State) -> list[Issue]:
         """Open issues carrying the state label, ascending by id (numbers as numbers)."""
 
+    def reopen(self, issue_id: str) -> None:
+        """Open a closed issue again. An adapter without a way raises TrackerError."""
+        raise TrackerError(f"this tracker cannot reopen {issue_id}: reopen it by hand")
+
+    def claimed(self, issue_id: str) -> bool:
+        """Someone holds the issue: the `running` state here; adapters add their own signal."""
+        return self.get(issue_id).state == "running"
+
     def list_ready(self) -> list[Issue]:
         """Open `factory:ready` issues with no open blocker, in ascending id order."""
         return [i for i in self._open_with_state("ready") if not self.blockers(i.id)]

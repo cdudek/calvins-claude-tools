@@ -11,6 +11,7 @@ import copy
 import json
 import re
 import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -299,6 +300,21 @@ def standards_prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     return {"output": {"inputs": got}, "log": f"{len(got['standards'])} standards files"}
 
 
+def file_checks(report: str, cwd: Path) -> None:
+    """The reviewer's `could-be-a-check` lines become `Add a check:` issues. Best effort: a repo
+    with no tracker, or a tracker that fails, loses nothing but the filing."""
+    if "could-be-a-check" not in report.lower():
+        return
+    from factory_engine import sample
+    from factory_engine.cli_go import open_tracker
+
+    try:
+        if tracker := open_tracker(cwd):
+            sample.file_could_be_checks(cwd, report, tracker)
+    except Exception as e:  # noqa: BLE001
+        print(f"standards: could not file could-be-a-check lines: {e}", file=sys.stderr)
+
+
 def standards_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     out = doc.get("output") or {}
     fs = findings_of(out)
@@ -308,6 +324,7 @@ def standards_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     out = copy.deepcopy(out)
     fs = findings_of(out) or []
     mark(doc, kit, fs)
+    file_checks(str(out.get("report") or ""), kit.cwd)
     blocking = [f for f in fs if blocks(f)]
     advisory = [{**i, "reason": f"standards: {i['reason']}"} for i in advice(fs)]
     # every blocking finding sits in an agent or architecture file: the architecture fix may edit
