@@ -138,9 +138,25 @@ def _approval_question(item: dict[str, Any]) -> dict[str, Any]:
     )  # fmt: skip
 
 
+def _tier_question(item: dict[str, Any]) -> dict[str, Any]:
+    """A plan with no recorded tier whose diff is high-tier: the owner picks the tier."""
+    options = [
+        _option("a", "Yes, high tier: I merge", "accept",
+                "The run goes on; the release PR waits for your review and never merges itself."),
+        _option("b", "Block the run here", "block",
+                "The run stops with this item as the reason, until you answer again."),
+    ]  # fmt: skip
+    return _question(
+        item["id"], ITEM, item["step"], "Ship this change at high tier?",
+        item.get("reason", ""), options,
+    )  # fmt: skip
+
+
 def item_question(item: dict[str, Any]) -> dict[str, Any]:
     if item.get("kind") == "owner-approval":
         return _approval_question(item)
+    if item.get("kind") == "tier-approval":
+        return _tier_question(item)
     options = [
         _option("a", "Go on with the item noted", "accept",
                 "The run keeps its course and the item stays on record.",
@@ -325,8 +341,15 @@ def apply_answers(store: Store) -> RunRecord:
                 continue
             q["applied"] = True
             action = next(o["action"] for o in q["options"] if o["key"] == q["answer"])
-            approval = action == "accept" and any(
-                i["id"] == q["id"] and i.get("kind") == "owner-approval" for i in r.items
+            tier = next(
+                (i for i in r.items if i["id"] == q["id"] and i.get("kind") == "tier-approval"),
+                None,
+            )
+            if action == "accept" and tier:  # the tier sticks: every milestone and the release
+                r.plan["plannedTier"] = tier.get("tier") or "high"
+            approval = action == "accept" and (
+                tier is not None
+                or any(i["id"] == q["id"] and i.get("kind") == "owner-approval" for i in r.items)
             )
             if (action == "retry" or approval) and r.status in (BLOCKED, PARK):
                 r.status, r.reason, r.recent = "running", "", []
