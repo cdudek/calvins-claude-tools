@@ -5,10 +5,11 @@ major is refused with one line; a minor or patch difference never blocks, least 
 from __future__ import annotations
 
 import re
-from importlib.metadata import version
 from pathlib import Path
 
 import yaml
+
+from factory_engine.record import engine_revision
 
 # the commands that run or set up a repo's work; `init` writes the pin, so it is not here
 PINNED = ("go", "run", "resume", "watch", "verify-setup", "fuzz", "verify-issue", "plan")
@@ -26,7 +27,7 @@ def check_pin(repo: Path, running: str | None = None) -> str | None:
     pin = doc.get("engine") if isinstance(doc, dict) else None
     if pin is None:
         return None
-    running = running or version("factory-engine")
+    running = running or engine_revision().split("+")[0]  # also from source, as CI runs it
     m = re.match(r"(\d+)(?:\.|$)", str(pin))
     if not m:
         return f"{file.name} pins engine `{pin}`: write a major such as `{running.split('.')[0]}.x`"
