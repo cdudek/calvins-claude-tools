@@ -181,16 +181,18 @@ def test_a_shrinking_refusal_is_progress_and_paths_keep_their_spaces(tmp_path: P
 ISSUE = "Notes are archived.\n- Deleting a note now archives it instead of removing it.\n"
 
 
-def ask(wt: Path, test: Any, quote: str) -> None:
+def ask(wt: Path, test: Any, quote: str, block: Any = "test_delete") -> None:
     import json
 
-    (wt / ".factory-test-edit.json").write_text(json.dumps({"test": test, "quote": quote}))
+    req = {"test": test, "quote": quote, "block": block}
+    (wt / ".factory-test-edit.json").write_text(json.dumps(req))
 
 
 def grant(proj: Path) -> tuple[str | None, str]:
     from factory_engine import tasks
 
-    return tasks.test_edit_grant(proj, ISSUE, "main", [], "M1")
+    path, why, _ = tasks.test_edit_grant(proj, ISSUE, "main", [], "M1")
+    return path, why
 
 
 def test_e_a_real_quote_and_one_existing_test_is_granted(proj: Path) -> None:

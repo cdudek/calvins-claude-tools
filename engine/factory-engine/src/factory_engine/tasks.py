@@ -132,8 +132,21 @@ def grant_files(
     return out
 
 
+def granted_blocks(recs: list[dict[str, Any]], ms: str) -> dict[str, str]:
+    """Test file -> the one block its `test` grant names."""
+    return {
+        f: r.get("block") or ""
+        for r in recs
+        if r.get("t") == "grant" and r.get("kind") == "test" and r.get("M") == ms
+        for f in r.get("files") or []
+    }
+
+
 # the builder's request, left untracked in its worktree
 TEST_EDIT_REQUEST = ".factory-test-edit.json"
+
+
+AMBIGUOUS = "test edit ambiguous: "  # the refusal prefix finish parks for the owner
 
 
 def exclude_request(wt: Path) -> None:
@@ -147,15 +160,16 @@ def exclude_request(wt: Path) -> None:
 
 def test_edit_grant(
     wt: Path, issue: str, base: str, recs: list[dict[str, Any]], ms: str
-) -> tuple[str | None, str]:
+) -> tuple[str | None, str, str]:
     """A builder's request to edit ONE existing test because the issue changes what it pins:
-    `{"test": <path>, "quote": <an issue sentence>}` in `TEST_EDIT_REQUEST`. (path, why) when code
-    grants it, (None, refusal) when not, (None, "") with no request. The quote must be a whole line
-    or sentence of the issue; the test must be a test file that exists at `base`; a milestone
-    grants one test only."""
+    `{"test": <path>, "quote": <an issue sentence>, "block": <the one test block that pins it>}`
+    in `TEST_EDIT_REQUEST`. (path, why, block) when code grants it, (None, refusal, "") when not,
+    (None, "", "") with no request. The quote must be a whole line or sentence of the issue; the
+    test must be a test file that exists at `base`; a milestone grants one test only. A block name
+    that is not exactly one block of the file is ambiguous (`AMBIGUOUS`): the owner decides."""
     file = wt / TEST_EDIT_REQUEST
     if not file.is_file():
-        return None, ""
+        return None, "", ""
     from factory_engine.stepkit.native import issue_sentence  # native imports this module
 
     try:
@@ -163,17 +177,33 @@ def test_edit_grant(
     except ValueError:
         ask = None
     file.unlink(missing_ok=True)  # read once: it can never ride into a commit later
-    test, quote = (ask.get("test"), ask.get("quote")) if isinstance(ask, dict) else (None, None)
+    ask = ask if isinstance(ask, dict) else {}
+    test, quote, block = ask.get("test"), ask.get("quote"), ask.get("block")
     if not isinstance(test, str) or not isinstance(quote, str):
-        return None, "test edit request: name exactly one test file (`test`) and an issue `quote`"
+        return (
+            None,
+            "test edit request: name one test file (`test`), an issue `quote`, a `block`",
+            "",
+        )
+    ext = test.rsplit(".", 1)[-1]
+    parsed = ext == "py" or ext in integrity.JS_EXT  # else no block can be told apart: owner sample
+    if parsed and not isinstance(block, str):
+        return None, "test edit request: name the one test `block` the issue changes", ""
     sentence = issue_sentence(issue, quote)
     if not sentence:
-        return None, "test edit refused: the quote is not a sentence of the issue"
+        return None, "test edit refused: the quote is not a sentence of the issue", ""
     if not integrity.TEST.search(test) or _git(wt, "cat-file", "-e", f"{base}:{test}").returncode:
-        return None, f"test edit refused: {test} is not an existing test file"
+        return None, f"test edit refused: {test} is not an existing test file", ""
     if any(f != test for f in grant_files(recs, ms, "test")):
-        return None, "test edit refused: this milestone already edits another test (one only)"
-    return test, sentence
+        return None, "test edit refused: this milestone already edits another test (one only)", ""
+    if not parsed:
+        return test, sentence, ""
+    old = _out(wt, "show", f"{base}:{test}") or ""
+    block = " ".join(str(block).split())
+    if (n := integrity._blocks(old, test.endswith(".py"))[block]) != 1:
+        why = f"{test} has {n} test blocks named {block!r}, so no one block is the one to edit"
+        return None, f"{AMBIGUOUS}{why}", ""
+    return test, sentence, block
 
 
 def ms_merged(recs: list[dict[str, Any]], ms: str) -> bool:
@@ -205,6 +235,7 @@ def milestone_scope(
         grants=[*grant_files(recs, ms, "arch"), *grant_files(recs, ms, "widen")],
         may_touch=list(m.get("mayTouch") or []),
         allow_test_edits=allow,
+        granted=granted_blocks(recs, ms),
         test_changes=[
             e
             for t in tasks
@@ -307,7 +338,9 @@ class TasksPort(Protocol):
 
     def attempt(self, kind: str, what: str = "", task: str | None = None) -> Out: ...
 
-    def grant(self, kind: str, files: list[str], why: str, task: str | None = None) -> None: ...
+    def grant(
+        self, kind: str, files: list[str], why: str, task: str | None = None, block: str = ""
+    ) -> None: ...
 
     def next_round(self) -> int: ...
 
@@ -698,12 +731,24 @@ class Tasks:
         return Out(not spent, f"{kind} failure {n} ({word})", n=n, spent=spent)
 
     # -- grants and rounds
-    def grant(self, kind: str, files: list[str], why: str, task: str | None = None) -> None:
+    def grant(
+        self, kind: str, files: list[str], why: str, task: str | None = None, block: str = ""
+    ) -> None:
         """Write what a round may touch into the ledger (never into plan.md)."""
+        self.add(self.grant_rec(kind, files, why, task, block))
+
+    def grant_rec(
+        self, kind: str, files: list[str], why: str, task: str | None, block: str
+    ) -> dict[str, Any]:
         rec: dict[str, Any] = {"t": "grant", "kind": kind, "M": self.ms, "files": files, "why": why}
+        if (
+            kind == "test"
+        ):  # no block: a stack the add-only check cannot read, for the owner's sample
+            rec["block"] = block
+            rec["unchecked"] = not block
         if task:
             rec["T"], rec["round"] = task, int(m[2] or 1) if (m := ROUND.fullmatch(task)) else 0
-        self.add(rec)
+        return rec
 
     def next_round(self) -> int:
         return next_round(self.records(), self.ms)
@@ -720,7 +765,7 @@ class Tasks:
                 glob_re(g).fullmatch(f) for g in t.get("paths", []) for f in changed
             ):
                 allow += [e for e in t["edits"] if e not in allow]
-        allow += [f for f in grant_files(recs, self.ms, "test") if f not in allow]
+        allow += [f for f in grant_files(recs, self.ms, "test", task) if f not in allow]
         files = (
             grant_files(recs, self.ms, "gap", task)
             if repair
@@ -742,6 +787,7 @@ class Tasks:
             else [],
             may_touch=list(self.m.get("mayTouch") or []) if repair else [],
             allow_test_edits=allow,
+            granted=granted_blocks(recs, self.ms),
             test_changes=[
                 e
                 for t in mine
@@ -842,12 +888,8 @@ class Tasks:
             if why := self.repair_problems(wt):
                 return self.refuse(task, why, "conflict")
         else:
-            path, why = test_edit_grant(wt, str(self.plan.get("issueText") or ""), str(base),
-                                        self.records(), self.ms)  # fmt: skip
-            if path and path not in grant_files(self.records(), self.ms, "test"):
-                self.grant("test", [path], why, task)
-            elif why and not path:
-                return self.refuse(task, why)
+            if refused := self.grant_test_edit(task, wt, str(base)):
+                return refused
             res = self.check_scope(wt, branch, self.scope(task, st, changed))
             if res.owner:  # only the owner approves it: another builder pass changes nothing
                 return Out(False, f"{task} integrity: owner decision needed\n{res.text}", "owner")
@@ -858,6 +900,35 @@ class Tasks:
         if refused := self.hand_back(task, wt, cmds):
             return refused
         return self.merge(task, wt, st)
+
+    def grant_test_edit(self, task: str, wt: Path, base: str) -> Out | None:
+        """The builder's one-test edit request (finish and finish_session alike): recorded as the
+        task's grant, or a refusal for the builder."""
+        path, why, block = test_edit_grant(
+            wt, str(self.plan.get("issueText") or ""), base, self.records(), self.ms
+        )
+        if path:  # checked and written in one ledger step: parallel tasks cannot both be granted
+            taken: list[bool] = []
+
+            def build(recs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+                taken.clear()
+                if any(f != path for f in grant_files(recs, self.ms, "test")):
+                    taken.append(True)
+                    return None
+                if path in grant_files(recs, self.ms, "test", task):
+                    return None
+                return [self.grant_rec("test", [path], why, task, block)]
+
+            ledger.append(self.repo, self.slug, build)
+            if taken:
+                return self.refuse(
+                    task, "test edit refused: this milestone already edits another test (one only)"
+                )
+        elif why:
+            if why.startswith(AMBIGUOUS):
+                return Out(False, f"{task} {why}", "owner")
+            return self.refuse(task, why)
+        return None
 
     def check_scope(self, wt: Path, branch: str, scope: integrity.Scope) -> integrity.Result:
         """`integrity.check`, except that when every refusal is a path the app's start recorded as
@@ -1008,6 +1079,8 @@ class Tasks:
                 self.record_empty(t)
             _git(self.repo, "worktree", "remove", "--force", "--", str(wt))
             return Out(True, "no changes (nothing to merge)", "nochange")
+        if refused := self.grant_test_edit(SESSION, wt, base):
+            return refused
         changed = _changed(wt, base, "HEAD")
         res = self.check_scope(wt, branch, self.scope(SESSION, st, changed))
         if res.owner:
