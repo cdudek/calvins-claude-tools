@@ -525,8 +525,15 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                for r in rows if r["result"] == "ERROR"]  # fmt: skip
     seconds = round(float(prev.get("seconds") or 0) + time.monotonic() - start, 1)
     flaky = [r["id"] for r in rows if r.get("flaky")]
+    # every flake of this change, by test id and the sha it was seen on: a later round's clean
+    # pass does not make the owner forget it
+    flakes = list(prev.get("flakes") or [])
+    flakes += [{"id": i, "sha": code} for i in flaky if {"id": i, "sha": code} not in flakes]
     flagged = [one_line(e) for e in errors]
-    flagged += [f"hidden test {i} failed once and passed on the rerun (flaky)" for i in flaky]
+    flagged += [
+        f"hidden test {f['id']} failed once and passed on the rerun at {f['sha']} (flaky)"
+        for f in flakes
+    ]
     flagged += [f"hidden test {r['id']} failed once and passed on a rerun with "
                 "no fresh state (flaky-suspect): kept as a failure" for r in rows
                 if r.get("flaky_suspect")]  # fmt: skip
@@ -566,7 +573,7 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         "status": status, "tests": tests, "failed": failed, "errors": errors,
         "ran": len(tests), "seconds": seconds, "note": note, "feedback": feedback(failed),
         "history": history, "stalled": stalled, "sha": code, "flagged": flagged,
-        "pending": pending_out, "flaky": flaky,
+        "pending": pending_out, "flaky": flaky, "flakes": flakes,
         "disputed": sorted(disputed | ({str(f["id"]) for f in due} if dispute else set())),
         "repaired": sorted(repaired),
     }  # fmt: skip

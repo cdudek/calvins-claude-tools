@@ -665,3 +665,20 @@ def test_a_retry_against_a_running_app_that_cannot_be_restarted_stays_a_failure(
         files, {"FACTORY_APP_URL": "http://x"}, tmp_path, lambda: {"FACTORY_APP_URL": "http://x"}
     )
     assert fresh[0]["result"] == "PASS" and fresh[0]["flaky"] is True
+
+
+def test_a_flake_seen_in_an_earlier_round_is_still_flagged_on_the_final_candidate(
+    tmp_path: Path,
+) -> None:
+    mark = tmp_path / "ran-once"
+    flaky = (
+        f"import os, sys\nif os.path.exists({str(mark)!r}):\n    sys.exit(0)\n"
+        f"open({str(mark)!r}, 'w').close()\n" + FAILING
+    )
+    files = store(tmp_path, flaky, FAILING)
+    first = step(tmp_path, files)  # test-1 flaked, test-2 fails
+    assert first["flaky"] == ["test-1"]
+    files[1].write_text("# requirement: requirement 2\nimport sys\nsys.exit(0)\n")  # the fix landed
+    last = step(tmp_path, files, previous=first, code="c2")
+    assert last["status"] == "passed" and last["flaky"] == []
+    assert any("test-1" in f and "c1" in f and "flaky" in f for f in last["flagged"])
