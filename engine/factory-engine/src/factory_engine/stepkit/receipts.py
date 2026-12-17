@@ -17,6 +17,9 @@ Records = list[dict[str, Any]]
 SETTLED = ("accepted", "nochange", "dropped")
 KEPT = ("accepted", "nochange")
 
+# the gate's stale-evidence problem: only a fresh suites run answers it
+STALE_SUITES = "the suites evidence is not for the candidate code"
+
 
 def latest(recs: Records, t: str, **match: Any) -> dict[str, Any] | None:
     for r in reversed(recs):

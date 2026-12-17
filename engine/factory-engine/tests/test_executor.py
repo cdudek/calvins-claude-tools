@@ -755,6 +755,28 @@ def test_a_parked_step_whose_output_names_reopen_at_reopens_there_on_resume() ->
     )
 
 
+def test_a_fix_parked_after_its_checks_hint_reopens_at_the_hint_and_runs_it_again() -> None:
+    # M2b: gate failed on stale suites evidence (reopenAt suites), fix-gate then exhausted; the
+    # owner's retry must run suites again, not judge its stored (stale) output through the eval
+    flow, defs = custom(
+        {"suites": {"outcomes": ["passed"]}, "gate": {"outcomes": ["passed", "failed"]},
+         "fix": {"outcomes": ["done", "exhausted"]}},
+        [{"id": "suites", "uses": "suites", "next": {"passed": "gate"}},
+         {"id": "gate", "uses": "gate", "next": {"passed": "done", "failed": "fix"}},
+         {"id": "fix", "uses": "fix", "next": {"done": "suites", "exhausted": "park"}}],
+    )  # fmt: skip
+    failed = {"outcome": "failed", "output": {"reopenAt": "suites"}}
+    store = MemoryStore()
+    first = ScriptedPorts({"suites": ["passed"], "gate": [failed], "fix": ["exhausted"]})
+    ex = Executor(flow, defs, store, first.ports)
+    ex.start({})
+    assert ex.run().status == "park" and store.load().current == "fix"
+    again = ScriptedPorts({"suites": ["passed"], "gate": ["passed"]})
+    rec = Executor(flow, defs, store, again.ports).run(resume=True)
+    assert rec.status == "done", rec.reason
+    assert [c.step for c in again.agent_calls()][:2] == ["suites", "gate"]  # suites ran again
+
+
 def test_an_unavailable_agent_blocks_the_run_at_once_with_its_reason(
     defs: dict[str, StepDef],
 ) -> None:

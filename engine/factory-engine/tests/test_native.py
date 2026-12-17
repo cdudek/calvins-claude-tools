@@ -149,6 +149,16 @@ def test_builder_fix_charges_the_budget_then_reports_exhausted(tmp_path: Path) -
     assert tasks.calls[0][1][0] == "builder"  # a failing suite is charged here, as the builder kind
 
 
+def test_a_gate_failure_that_is_only_stale_suites_evidence_runs_no_builder(tmp_path: Path) -> None:
+    tasks = FakeTasks()
+    agent = FakeAgent()
+    stale = f"{native.receipts.STALE_SUITES} bf2820cf"
+    res = native.builder_fix(call("x", milestone=MS, kind="gate", log=stale),
+                             env(agent, tasks, tmp_path))  # fmt: skip
+    assert res.output is not None and res.output["status"] == "done" and res.output["attempt"] == 0
+    assert agent.calls == [] and not any(c[0] == "attempt" for c in tasks.calls)  # none charged
+
+
 def test_every_bug_round_is_charged_so_the_loop_parks_when_the_budget_is_spent(
     tmp_path: Path,
 ) -> None:

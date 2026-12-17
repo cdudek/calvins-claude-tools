@@ -132,6 +132,19 @@ def test_receipt_needs_suites_and_security_on_the_candidate_sha(
     assert "suites evidence" in other["problems"][0]
 
 
+def test_a_receipt_failure_for_stale_suites_evidence_says_to_reopen_at_the_suites(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gate_run.Gate, "from_doc", lambda d, k: _FakeGate())
+    monkeypatch.setattr(gate_run, "evaluate", lambda g: gate_run.GateResult())
+    monkeypatch.setattr(gate_run, "record_gate", lambda g: {})
+    suites = {"sha": "old", "code": 0, "pending": False}
+    out = gate.receipt_run(doc(suites=suites), kit(FakeChange(), plan_shell()))["output"]
+    assert out["reopenAt"] == "suites" and "suites evidence" in out["problems"][0]
+    fine = gate.receipt_run(doc(suites={**suites, "sha": "c0de"}), kit(FakeChange(), plan_shell()))
+    assert "reopenAt" not in fine["output"]
+
+
 # ---- the typed report (A1-6) ----
 
 

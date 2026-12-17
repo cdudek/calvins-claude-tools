@@ -713,6 +713,10 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         if tasks.target_moved():  # the gate re-pins its base itself: measure again, no builder
             return Result(output={"status": "done", "kind": kind, "attempt": 0, "moved": True},
                           log="the gate's base moved: measure again")  # fmt: skip
+        stale = str(log).startswith(receipts.STALE_SUITES) and "; " not in str(log)
+        if kind == "gate" and stale:  # not a code bug: the suites run again on this code
+            return Result(output={"status": "done", "kind": kind, "attempt": 0, "stale": True},
+                          log="the suites ran on other code: run them again")  # fmt: skip
         stopped_for_owner, owner = owner_stop(env, tasks, ms, kind, str(log))
         if stopped_for_owner:
             return stopped_for_owner

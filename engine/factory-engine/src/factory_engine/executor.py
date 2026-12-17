@@ -678,10 +678,15 @@ class Executor:
             if s.id != cur and cur in (s.next or {}).values() and r.visits.get(s.id, 0)
         ]  # fmt: skip
         back = r.outcomes.get(cur) == EXHAUSTED and len(senders) == 1
-        out = (r.data.get(cur) or {}).get("output")
-        hint = out.get("reopenAt") if isinstance(out, dict) else None
-        if hint in self.steps:  # the step's own output names where the retry starts
+        hint = None
+        for sid in (cur, *(senders if len(senders) == 1 else ())):
+            out = (r.data.get(sid) or {}).get("output")  # its own output, else its sender's
+            hint = out.get("reopenAt") if isinstance(out, dict) else None
+            if hint in self.steps:
+                break
+        if hint in self.steps:  # the output names where the retry starts; that step runs again
             _reopen_at(r, hint)
+            r.data.setdefault(hint, {})["unavailable"] = "reopened"  # no reuse
         else:
             _reopen_at(r, senders[0] if back else None)
         r.recent = []  # the owner's retry is a new decision, as in questions.apply_answers
