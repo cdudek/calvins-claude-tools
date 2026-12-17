@@ -442,11 +442,77 @@ def test_a_complete_clean_drive_is_clean_and_says_what_it_covered(tmp_path: Path
     got = _fuzz(tmp_path, head="abc1234" + "0" * 33)
     assert got["outcome"] == "clean" and got["output"]["coverage"] == "complete"
     assert got["output"]["build"] == "abc1234" and got["output"]["unreachable"] == []
+    assert got["output"]["driven"] == [
+        {"feature": "create-note", "command": DRIVE[0], "observed": "clicked New"}
+    ]
 
 
 def test_an_empty_drive_is_unusable_not_clean(tmp_path: Path) -> None:
     got = _fuzz(tmp_path, features=[])
     assert got["outcome"] == "unusable" and "drove no feature" in got["log"]
+
+
+def test_one_doctor_output_reused_as_every_rows_proof_is_an_empty_drive(tmp_path: Path) -> None:
+    write_skill(tmp_path, ("create-note", "search"))
+    proof = {"command": DOCTOR[0], "observed": DOCTOR[1]}
+    feats = [{**DRIVEN, "feature": n, "proof": proof} for n in ("create-note", "search")]
+    got = _fuzz(tmp_path, features=feats)
+    assert got["outcome"] == "unusable" and "drove no feature" in got["log"]
+
+
+def test_two_rows_sharing_one_run_count_once_and_the_other_is_undriven(tmp_path: Path) -> None:
+    write_skill(tmp_path, ("create-note", "search"))
+    got = _fuzz(tmp_path, features=[DRIVEN, {**DRIVEN, "feature": "search"}])
+    assert got["outcome"] == "partial" and "search" in got["log"]
+    assert [r["feature"] for r in got["output"]["driven"]] == ["create-note"]
+
+
+def test_a_row_proved_before_the_build_was_identified_does_not_count(tmp_path: Path) -> None:
+    put_log(tmp_path, "fuzz", [DRIVE, DOCTOR])
+    out = {"regressions": [], "build": "abc1234", "features": [DRIVEN], "checks": ["a property"]}
+    doc = {"step": "fuzz", "run": "r1", "visit": 1, "iteration": 1, "output": out}
+    got = vs.fuzz_eval(doc, kit(FakeChange(), tmp=tmp_path))
+    assert got["outcome"] == "unusable" and "drove no feature" in got["log"]
+
+
+def test_a_cli_proves_its_build_with_the_repos_own_build_id_command(tmp_path: Path) -> None:
+    put_log(tmp_path, "fuzz", [("./build-id", "notes 0.3.1 (commit abc1234)"), DRIVE])
+    out = {"regressions": [], "build": "abc1234", "features": [DRIVEN], "checks": ["a property"]}
+    doc = {"step": "fuzz", "run": "r1", "visit": 1, "iteration": 1, "output": out}
+    got = vs.fuzz_eval(doc, kit(FakeChange(), tmp=tmp_path))
+    assert got["outcome"] == "clean" and got["output"]["identity"]["command"] == "./build-id"
+
+
+def test_an_echoed_sha_is_not_a_build_identity(tmp_path: Path) -> None:
+    put_log(tmp_path, "fuzz", [("echo build-id abc1234", "build-id abc1234"), DRIVE])
+    out = {"regressions": [], "build": "abc1234", "features": [DRIVEN], "checks": ["a property"]}
+    doc = {"step": "fuzz", "run": "r1", "visit": 1, "iteration": 1, "output": out}
+    assert vs.fuzz_eval(doc, kit(FakeChange(), tmp=tmp_path))["outcome"] == "unusable"
+
+
+def test_a_reproduced_regression_of_an_unusable_drive_is_reported_unfiled_with_the_reason(
+    tmp_path: Path,
+) -> None:
+    ran = [("agent-browser eval count", "notes: 0")]
+    got = vs.fuzz_eval(fuzz_doc(tmp_path, ran, [REG], features=[]), kit(FakeChange(), tmp=tmp_path))
+    (row,) = got["output"]["regressions"]
+    assert not row["accepted"] and "unusable drive" in row["why"]
+    assert "saving twice loses the note" in got["items"][0]["reason"]
+
+
+def test_fuzz_of_an_unusable_drive_writes_the_report_and_files_nothing(repo: Path) -> None:
+    class Fuzzer:
+        def run(self, call: StepCall) -> Result:
+            log = wt_of(repo).parent / "logs" / f"{call_name(call)}-run.log"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text(transcript([("agent-browser eval count", "notes: 0")]))
+            return Result(output={"regressions": [REG], "build": "", "features": [], "checks": []})
+
+    tracker = FakeTracker()
+    assert cmd_fuzz(repo, "HEAD", 3, agent=Fuzzer(), tracker=tracker) == 0  # type: ignore[arg-type]
+    assert not tracker._rows  # noqa: SLF001
+    (report,) = (repo / ".factory" / "fuzz").glob("*.md")
+    assert "saving twice loses the note" in report.read_text()
 
 
 def test_a_drive_of_another_build_is_unusable(tmp_path: Path) -> None:
@@ -643,3 +709,32 @@ def test_a_script_line_naming_a_missing_file_is_no_script(repo: Path) -> None:
     assert (
         out["status"] == "clean" and len([c for c in agent.calls if c.role == "verify-driver"]) == 1
     )
+
+
+def test_passing_scripts_cost_no_source_reader_and_only_the_rest_are_read(repo: Path) -> None:
+    script(repo, "create-note", "echo note saved")
+    script(repo, "search", "echo the box is gone; exit 3")
+    agent = Agent(lambda wt: {"features": rows("search")})
+    sweep.run_sweep(repo, agent)
+    readers = [c.inputs["reviewer"] for c in agent.calls if c.role == "verify-reader"]
+    assert readers == ["search"]
+
+
+def test_all_passing_scripts_launch_no_agent_at_all(repo: Path) -> None:
+    script(repo, "create-note", "echo note saved")
+    script(repo, "search", "echo found 2")
+    agent = Agent(lambda wt: {"features": []})
+    sweep.run_sweep(repo, agent)
+    assert not [c for c in agent.calls if c.role and c.role.startswith("verify")]
+
+
+def test_a_sweep_runs_the_committed_script_never_one_edited_in_the_owners_checkout(
+    repo: Path,
+) -> None:
+    script(repo, "create-note", "echo note saved")
+    script(repo, "search", "echo the box is gone; exit 3")
+    folder = repo / SKILL / "references" / "features"
+    (folder / "search.drive.sh").write_text("#!/bin/sh\necho edited, uncommitted\n")  # passes
+    agent = Agent(lambda wt: {"features": rows("search")})
+    sweep.run_sweep(repo, agent)
+    assert [f["name"] for c in agent.calls if c.role == "verify-driver" for f in c.inputs["features"]] == ["search"]  # fmt: skip

@@ -4,6 +4,7 @@ bad patches (expected fail); code reports TPR/TNR per test and per surface."""
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -104,3 +105,44 @@ def test_the_calibrate_command_prints_json_and_exits_1_on_an_uncalibrated_test(
         argv += ["--bad", str(b)]
     assert main(argv) == 1
     assert json.loads(capsys.readouterr().out)["never_fail"] == ["test-2"]
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def test_calibrate_stops_the_app_it_started_for_every_patch(tmp_path: Path) -> None:
+    root, store, ref, bads = setup(tmp_path)
+    pids = tmp_path / "pids.txt"
+    start = f"echo $$ >> {pids}; exec python3 -m http.server $PORT --bind 127.0.0.1"
+    ins = {"start": start, "health": "http://127.0.0.1:$PORT/"}
+    calibrate.run(root, store, ref, bads, ins=ins)
+    started = [int(p) for p in pids.read_text().split()]
+    assert len(started) == 3  # the reference and both bad patches
+    assert not [p for p in started if alive(p)]
+
+
+def test_calibrate_starts_the_repo_configured_app_when_no_start_is_given(tmp_path: Path) -> None:
+    root, store, ref, bads = setup(tmp_path)
+    marker = tmp_path / "started.txt"
+    (root / ".factory").mkdir()
+    (root / ".factory" / "factory.yaml").write_text(
+        f'start: "echo x >> {marker}; exec python3 -m http.server $PORT --bind 127.0.0.1"\n'
+        'health: "http://127.0.0.1:$PORT/"\n'
+    )
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "config")
+    calibrate.run(root, store, ref, bads)
+    assert len(marker.read_text().split()) == 3
+
+
+def test_calibrate_reports_an_app_that_does_not_start_apart_from_test_results(
+    tmp_path: Path,
+) -> None:
+    root, store, ref, bads = setup(tmp_path)
+    with pytest.raises(RuntimeError, match="app did not start"):
+        calibrate.run(root, store, ref, bads, ins={"start": "exit 3", "health": "http://x/"})

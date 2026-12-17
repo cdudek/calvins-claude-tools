@@ -45,12 +45,16 @@ def _results(
                               capture_output=True, text=True)  # fmt: skip
         if done.returncode:
             raise RuntimeError(f"{patch} does not apply to {base}: {done.stderr.strip()[:200]}")
-        running = app.begin(ins, wt) if ins.get("start") else {}
+        # the hidden-test runner's lifecycle: `end` only acts on an input that names a milestone
+        life = {**ins, "milestone": {"id": "calibrate"}}
+        running = app.begin(life, wt)
         try:
+            if "appError" in running:  # not a test result: the patch's checkout never ran
+                raise RuntimeError(f"app did not start on {patch.name}: {running['appError']}")
             env = hidden.environment(running, ins, wt)
             return {f.stem: hidden.run_one(f, env, wt)["result"] for f in files}
         finally:
-            app.end(ins, wt)
+            app.end(life, wt)
 
 
 def run(
