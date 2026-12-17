@@ -174,6 +174,19 @@ def test_loop_guard_trips_on_the_third_identical_visit(defs: dict[str, StepDef])
     assert len(ports.agent_calls()) == 3  # build + two suites; the third suites never ran
 
 
+def test_the_owners_retry_clears_the_loop_guard(defs: dict[str, StepDef]) -> None:
+    flow = load_flow(M1 / "flows" / "milestone.yaml")
+    script = {
+        "build": ["done"], "suites": ["pending"] * 2 + ["passed"],
+        "gate": ["passed"], "verify": ["passed"], "ship": ["local"],
+    }  # fmt: skip
+    ex = Executor(flow, defs, MemoryStore(), ScriptedPorts(script).ports)
+    ex.start(plan())
+    assert "loop guard" in ex.run().reason
+    rec = ex.run(resume=True)  # the retry is a new decision: the guard starts over
+    assert rec.status == "done" and rec.visits["suites"] == 3
+
+
 def test_loop_guard_does_not_trip_on_a_live_pending_job(defs: dict[str, StepDef]) -> None:
     job = {"id": "job-1", "deadline": 5000.0}
     script: dict[str, list[Any]] = {

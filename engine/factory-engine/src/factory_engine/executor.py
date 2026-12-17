@@ -677,6 +677,7 @@ class Executor:
         ]  # fmt: skip
         back = r.outcomes.get(cur) == EXHAUSTED and len(senders) == 1
         _reopen_at(r, senders[0] if back else None)
+        r.recent = []  # the owner's retry is a new decision, as in questions.apply_answers
 
     def _stall(self, r: RunRecord, sid: str) -> None:
         """After a recorded visit: count it when nothing moved, park the run at the limit."""
