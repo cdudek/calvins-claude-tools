@@ -20,8 +20,8 @@ FAIL = "print('FACTORY-OBSERVED: GET /x answered 404')\nraise SystemExit(1)"
 
 def answer(*codes: str) -> dict[str, Any]:
     out = writer_answer(REAL_REQS[: len(codes)])
-    for t, c in zip(out["tests"], codes, strict=True):
-        t["code"] = c
+    for n, (t, c) in enumerate(zip(out["tests"], codes, strict=True), 1):
+        t["code"], t["covers"] = c, [f"ac-{n}"]  # test n covers criterion n unless a test says so
     return out
 
 
@@ -43,6 +43,19 @@ def test_all_pass_comments_the_pr_and_the_sha_and_closes(
     assert verify_issue(repo, i, t, lambda ref: [pr], agent=Scripted(answer(PASS, PASS))) == 0  # type: ignore[arg-type]
     assert t.get(i).closed
     assert t.comments(i)[-1].body == f"verified fixed by {MERGED.url} at {sha[:12]}"
+
+
+def test_an_untested_criterion_blocks_the_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, t, i = setup(tmp_path, monkeypatch)
+    out = answer(PASS, PASS)
+    for x in out["tests"]:
+        x["covers"] = ["ac-1"]  # two passing tests, one criterion: ac-2 was never checked
+    assert verify_issue(repo, i, t, lambda ref: [MERGED], agent=Scripted(out)) == 2  # type: ignore[arg-type]
+    assert t.get(i).state == "ready" and not t.get(i).closed
+    body = t.comments(i)[-1].body
+    assert "ac-2" in body and "ac-1" not in body and "left as it was" in body
 
 
 def test_a_failure_comments_the_requirement_never_the_test_and_sets_ready(
