@@ -352,10 +352,14 @@ class Tasks:
 
     def tip_ref(self) -> str:
         """What milestones are cut from and merged into: the local integration ref when there is an
-        integration branch and the ref exists, else origin's target."""
+        integration branch and the ref exists, else origin's target. A run without integration whose
+        approved commit carries code has a merge cut of base and approved: that is its tip."""
         local = f"refs/factory/{self.slug}/integration"
         if self.integration and _out(self.repo, "rev-parse", "--verify", "--quiet", local):
             return local
+        cut = f"refs/factory/{self.slug}/cut"
+        if not self.integration and _out(self.repo, "rev-parse", "--verify", "--quiet", cut):
+            return cut
         return f"refs/remotes/origin/{self.integration or self.base}"
 
     def target_ok(self, sha: str | None) -> bool:

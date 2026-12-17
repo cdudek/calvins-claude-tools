@@ -1263,6 +1263,10 @@ def _merged_cut(env: NativeEnv, slug: str, base: str, approved: str) -> str:
     ):
         return base
     shas = [git(["git", "rev-parse", f"{r}^{{commit}}"], repo)[1].strip() for r in (base, approved)]
+    ref = f"refs/factory/{slug}/cut"  # commit-tree embeds the date: reuse while parents hold
+    old = git(["git", "rev-list", "--parents", "-n1", ref], repo)
+    if old[0] == 0 and old[1].split()[1:] == shas:
+        return ref
     code, out = git(["git", "merge-tree", "--write-tree", "--name-only", base, approved], repo)
     if code != 0:
         lines = out.strip().splitlines()
@@ -1286,7 +1290,10 @@ def _merged_cut(env: NativeEnv, slug: str, base: str, approved: str) -> str:
     code, sha = git(argv, repo)
     if code != 0:
         raise RuntimeError(f"git commit-tree for the cut failed: {sha.strip()[-300:]}")
-    return sha.strip()
+    code, msg = git(["git", "update-ref", ref, sha.strip()], repo)
+    if code != 0:
+        raise RuntimeError(f"could not record the cut in {ref}: {msg.strip()[-300:]}")
+    return ref
 
 
 def cut_ref(env: NativeEnv, slug: str, ship: dict[str, Any], approved: str) -> str:

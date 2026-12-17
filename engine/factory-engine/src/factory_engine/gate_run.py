@@ -407,6 +407,9 @@ def tip_ref(g: Gate) -> str:
     local = f"refs/factory/{g.slug}/integration"
     if g.plan.get("integration") and _out(g.top, "rev-parse", "--verify", "--quiet", local):
         return local
+    cut = f"refs/factory/{g.slug}/cut"  # a run without integration: native.cut_ref
+    if not g.plan.get("integration") and _out(g.top, "rev-parse", "--verify", "--quiet", cut):
+        return cut
     return f"refs/remotes/origin/{g.plan.get('integration') or g.plan.get('base') or 'main'}"
 
 
@@ -421,6 +424,24 @@ def target_ok(g: Gate, sha: str | None) -> bool:
         _git(g.top, "merge-base", "--is-ancestor", sha, ref).returncode == 0
         for ref in (tip, "HEAD")
     )
+
+
+def repin_to_cut(g: Gate, st: dict[str, Any]) -> str:
+    """A target recorded before the run's merge cut existed is the bare base. While the cut
+    descends from it and HEAD descends from the cut, measure against the cut and record it."""
+    target = str(st.get("target") or "")
+    cut = _out(g.top, "rev-parse", "--verify", "--quiet", f"refs/factory/{g.slug}/cut")
+    if g.plan.get("integration") or not cut or cut == target:
+        return target
+    if all(
+        _git(g.top, "merge-base", "--is-ancestor", a, b).returncode == 0
+        for a, b in ((target, cut), (cut, "HEAD"))
+    ):
+        st["target"] = cut
+        path = g.top / ".factory" / "state" / f"{g.mid}.json"
+        path.write_text(json.dumps(st, indent=1) + "\n")
+        return cut
+    return target
 
 
 def task_name(g: Gate, task: str) -> str:
@@ -707,7 +728,7 @@ def evaluate(g: Gate) -> GateResult:
     a suite still running is `pending`, and a poll costs nothing (checkpoints)."""
     res = GateResult()
     st = state(g)
-    target = str(st.get("target") or "")
+    target = repin_to_cut(g, st)
     if not target_ok(g, target):
         res.fail(
             "target",
