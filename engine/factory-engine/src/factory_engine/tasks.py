@@ -107,6 +107,13 @@ def items(recs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+def since_retry(recs: list[dict[str, Any]], ms: str) -> list[dict[str, Any]]:
+    """The records after the owner's latest retry of milestone `ms`: attempts before it no longer
+    count, so a retry buys a fresh fix budget."""
+    marks = [i for i, r in enumerate(recs) if r.get("t") == "retry" and r.get("M") == ms]
+    return recs[marks[-1] + 1 :] if marks else recs
+
+
 def next_round(recs: list[dict[str, Any]], ms: str) -> int:
     """The next repair round of a milestone: one past the highest `<M>-gap<n>` the ledger knows
     (`<M>-gap` is round 1), whatever kind of failure made the earlier rounds (defect 37)."""
@@ -639,7 +646,7 @@ class Tasks:
         def build(recs: list[dict[str, Any]]) -> list[dict[str, Any]]:
             n = sum(
                 1
-                for r in recs
+                for r in since_retry(recs, self.ms)
                 if r.get("t") == "attempt"
                 and r.get("kind") == kind
                 and all(r.get(k) == v for k, v in fields.items())

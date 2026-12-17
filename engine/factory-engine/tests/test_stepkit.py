@@ -836,6 +836,16 @@ def test_refresh_reports_a_merge_left_in_progress_as_a_conflict() -> None:
     assert out["output"]["status"] == "conflict" and out["output"]["mergeInProgress"] is True
 
 
+def test_refresh_marks_the_owners_retry_in_the_ledger() -> None:
+    sh = FakeShell({"git rev-parse": (0, "abc1234\n")})
+    k = kit(FakeChange(), sh)
+    k.fake_tasks = tasks = FakeTasks()
+    simple.refresh_run(doc(), k)
+    assert tasks.recs == []
+    simple.refresh_run(doc(retry=True), k)
+    assert tasks.recs == [{"t": "retry", "M": "M1"}]
+
+
 def test_drop_failed_reverts_the_failing_requirements_tasks_and_records_the_item() -> None:
     recs = [accepted("M1", "T1"), accepted("M1", "T2"),
             {"t": "verify", "req": "req-1", "result": "FAIL", "M": "M1"}]  # fmt: skip
