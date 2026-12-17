@@ -28,7 +28,7 @@ from typing import Any
 
 import jsonschema
 
-from factory_engine import holdouts, light, risk
+from factory_engine import holdouts, ledger, light, risk
 from factory_engine.config import TIERS, load_risk, names_requirement
 from factory_engine.context import RunContext, call_name
 from factory_engine.ports import AgentPort, Result, StepCall
@@ -39,7 +39,16 @@ from factory_engine.profiles import (
 )
 from factory_engine.record import RunRecord, undetailed_ids, undetailed_reason
 from factory_engine.scrub import scrubbed
-from factory_engine.stepkit import app, hidden, proof, shots, standards, statechart, uicheck
+from factory_engine.stepkit import (
+    app,
+    hidden,
+    proof,
+    receipts,
+    shots,
+    standards,
+    statechart,
+    uicheck,
+)
 from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.adr import write_index
 from factory_engine.stepkit.app import free_port
@@ -2066,7 +2075,11 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
     items: list[dict[str, Any]] = []
     gone = ""  # a child stopped for an unavailable agent: start no more, stop the run after
     todo = undetailed_ids(milestones)  # the plan's tail: not run, the run parks on them below
-    pending = {m["id"]: m for m in milestones if m["id"] not in todo}
+    # a milestone the ledger holds built and merged (a 1.x run adopted onto the engine) is done
+    for s in receipts.milestone_states(milestones, ledger.read(env.ctx.repo, slug)):
+        if s["done"]:
+            finished[s["id"]] = "done"
+    pending = {m["id"]: m for m in milestones if m["id"] not in todo and m["id"] not in finished}
     with ThreadPoolExecutor(max(1, len(milestones))) as ex:
         while pending or running:
             for mid in [

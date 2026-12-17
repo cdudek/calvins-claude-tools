@@ -1106,3 +1106,30 @@ def test_a_refused_writer_routes_to_the_release_not_to_blocked() -> None:
     flow = load_merged(SHIPPED / "flows" / "change.yaml")[0]
     holdouts = next(s for s in flow.steps if s.id == "holdouts")
     assert holdouts.next["refused"] == "release"
+
+
+def test_run_flow_does_not_rebuild_a_milestone_the_ledger_holds_merged(tmp_path: Path) -> None:
+    """An adopted 1.x run: M1 was built and merged, so only M2 (which needs M1) starts."""
+    import subprocess
+
+    from factory_engine import ledger
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    for rec in (
+        {"t": "accepted", "M": "M1", "T": "T1"},
+        {"t": "merged", "kind": "milestone", "M": "M1", "sha": "abc"},
+    ):
+        ledger.add(tmp_path, "change", rec)
+    ms = [
+        {"id": "M1", "tasks": [{"id": "T1"}]},
+        {"id": "M2", "needs": ["M1"], "tasks": [{"id": "T2"}]},
+    ]
+    ran: list[str] = []
+
+    def sub(flow: str, plan: dict[str, Any], key: str, wt: Path | None) -> RunRecord:
+        ran.append(key)
+        return RunRecord(run_id=key, flow=flow, status="done")
+
+    e = env(FakeAgent(), FakeTasks(), tmp_path, plan={"milestones": ms}, subflow=sub)
+    res = native.run_flow(call("run_flow", flow="milestone"), e)
+    assert ran == ["M2"] and res.outcome == "done"

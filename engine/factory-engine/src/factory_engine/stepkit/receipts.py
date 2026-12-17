@@ -33,6 +33,22 @@ def outcome(recs: Records, ms: str, task: str) -> str | None:
     return last
 
 
+def milestone_states(
+    milestones: list[dict[str, Any]], recs: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Per milestone: its settled and unbuilt tasks, and whether the ledger holds its merge."""
+    out = []
+    for m in milestones:
+        tasks = [str(t["id"]) for t in m.get("tasks", [])]
+        settled = [t for t in tasks if outcome(recs, m["id"], t) in SETTLED]
+        merged = latest(recs, "merged", M=m["id"]) is not None
+        out.append({
+            "id": m["id"], "settled": settled, "unbuilt": [t for t in tasks if t not in settled],
+            "merged": merged, "done": bool(tasks) and len(settled) == len(tasks) and merged,
+        })  # fmt: skip
+    return out
+
+
 def kept_requirements(recs: Records, m: dict[str, Any]) -> list[str]:
     """The requirements of the milestone that still have work behind them: a requirement whose
     covering tasks were all dropped is excused (an open item holds it), see A1-5."""

@@ -46,20 +46,7 @@ from factory_engine.trackers import Tracker, TrackerError
 ONE_X_ONLY = ("stuck", "plan-next")
 
 
-def milestone_states(
-    milestones: list[dict[str, Any]], recs: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    """Per milestone: its settled and unbuilt tasks, and whether the ledger holds its merge."""
-    out = []
-    for m in milestones:
-        tasks = [str(t["id"]) for t in m.get("tasks", [])]
-        settled = [t for t in tasks if receipts.outcome(recs, m["id"], t) in receipts.SETTLED]
-        merged = receipts.latest(recs, "merged", M=m["id"]) is not None
-        out.append({
-            "id": m["id"], "settled": settled, "unbuilt": [t for t in tasks if t not in settled],
-            "merged": merged, "done": bool(tasks) and len(settled) == len(tasks) and merged,
-        })  # fmt: skip
-    return out
+milestone_states = receipts.milestone_states
 
 
 def _item(rec: dict[str, Any]) -> dict[str, Any]:
