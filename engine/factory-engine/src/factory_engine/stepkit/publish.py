@@ -737,6 +737,10 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if ref:  # a loosened gate opens the PR for the owner: no auto-merge, each one listed
         rc, diff = kit.shell.run(["git", "diff", "-U0", "--no-renames", f"{ref}...HEAD"], kit.cwd)
         ins = {**ins, "loosened": loosenings(diff) if rc == 0 else []}
+    if test_edit_granted(kit.change.records()):  # the edit merges itself only on green hidden tests
+        rows = [r for r in kit.change.hidden_results() if r.get("codeSha") == code]
+        if not rows or any(r.get("result") != "PASS" for r in rows):
+            ins = {**ins, "noAutoMerge": True}
     if vetoed(ins):  # a reused PR may already be armed: an unreadable lookup is not "no PR"
         old = open_pr(kit, branch, base)
         why = (
