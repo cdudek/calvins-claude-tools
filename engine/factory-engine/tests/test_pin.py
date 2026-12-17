@@ -46,6 +46,7 @@ def test_an_unreadable_pin_is_refused(tmp_path: Path) -> None:
         ["verify-setup"],
         ["fuzz"],
         ["verify-issue", "7"],
+        ["plan", "--issue", "x.md", "--slug", "s"],
     ],
 )
 def test_every_repo_entry_point_refuses_a_foreign_major(
