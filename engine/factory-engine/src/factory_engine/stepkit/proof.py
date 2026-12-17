@@ -304,6 +304,10 @@ def _perf(runs: Runs, claim: str) -> tuple[str, str]:
             by.setdefault(" ".join(_CD.sub("", c).split()), []).append(i)
     pairs = [v for v in by.values() if len(v) >= 2]
     if not pairs:
+        # one command whose output carries both measurements (hyperfine with two commands, a
+        # compare tool): it cannot be bound to revisions from the transcript, so it is sampled
+        if any(len(_MEASURE.findall(runs[v[0]][1])) >= 2 for v in by.values()):
+            return "", "one benchmark command measured both sides: sample it, it is not judged"
         return "fewer than two measurements of the same workload command (before and after)", ""
     why, flag, hard = "no measured number with a unit in the before and after output", "", False
     for v in pairs:

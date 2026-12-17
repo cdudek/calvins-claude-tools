@@ -143,3 +143,12 @@ def test_a_projection_is_compared_by_value_not_field_name() -> None:
     assert _data(runs) == ("", "")
     wrong = [runs[0], ("curl localhost:3000/users/1/name", "bob")]
     assert _data(wrong)[0]
+
+
+def test_one_command_that_measures_base_and_candidate_is_flagged_not_refused() -> None:
+    out = (
+        "Benchmark 1: ./base\n  Time (mean): 120.3 ms\nBenchmark 2: ./cand\n  Time (mean): 98.1 ms"
+    )
+    why, flag = _fit2([("hyperfine ./base ./cand", out)], "faster")
+    assert why == "" and flag
+    assert _fit2([("hyperfine ./base", "Time (mean): 120 ms")], "faster")[0]
