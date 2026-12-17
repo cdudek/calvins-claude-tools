@@ -442,10 +442,36 @@ def test_a_complete_clean_drive_is_clean_and_says_what_it_covered(tmp_path: Path
     got = _fuzz(tmp_path, head="abc1234" + "0" * 33)
     assert got["outcome"] == "clean" and got["output"]["coverage"] == "complete"
     assert got["output"]["build"] == "abc1234" and got["output"]["unreachable"] == []
+    assert got["output"]["driven"] == [
+        {"feature": "create-note", "command": DRIVE[0], "observed": "clicked New"}
+    ]
 
 
 def test_an_empty_drive_is_unusable_not_clean(tmp_path: Path) -> None:
     got = _fuzz(tmp_path, features=[])
+    assert got["outcome"] == "unusable" and "drove no feature" in got["log"]
+
+
+def test_one_doctor_output_reused_as_every_rows_proof_is_an_empty_drive(tmp_path: Path) -> None:
+    write_skill(tmp_path, ("create-note", "search"))
+    proof = {"command": DOCTOR[0], "observed": DOCTOR[1]}
+    feats = [{**DRIVEN, "feature": n, "proof": proof} for n in ("create-note", "search")]
+    got = _fuzz(tmp_path, features=feats)
+    assert got["outcome"] == "unusable" and "drove no feature" in got["log"]
+
+
+def test_two_rows_sharing_one_run_count_once_and_the_other_is_undriven(tmp_path: Path) -> None:
+    write_skill(tmp_path, ("create-note", "search"))
+    got = _fuzz(tmp_path, features=[DRIVEN, {**DRIVEN, "feature": "search"}])
+    assert got["outcome"] == "partial" and "search" in got["log"]
+    assert [r["feature"] for r in got["output"]["driven"]] == ["create-note"]
+
+
+def test_a_row_proved_before_the_build_was_identified_does_not_count(tmp_path: Path) -> None:
+    put_log(tmp_path, "fuzz", [DRIVE, DOCTOR])
+    out = {"regressions": [], "build": "abc1234", "features": [DRIVEN], "checks": ["a property"]}
+    doc = {"step": "fuzz", "run": "r1", "visit": 1, "iteration": 1, "output": out}
+    got = vs.fuzz_eval(doc, kit(FakeChange(), tmp=tmp_path))
     assert got["outcome"] == "unusable" and "drove no feature" in got["log"]
 
 

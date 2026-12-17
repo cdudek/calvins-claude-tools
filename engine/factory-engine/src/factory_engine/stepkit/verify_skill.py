@@ -507,31 +507,79 @@ def maintain_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 _DOCTOR_OK = re.compile(r"^DOCTOR OK ([0-9a-f]{4,40})\s*$", re.M)
 
 
+_HEX = re.compile(r"\b[0-9a-f]{7,40}\b")
+
+
+def _identified(build: str, runs: list[tuple[str, str]], skill: str) -> tuple[int, str] | None:
+    """(index, line) of the first run that shows the checked-out build: a `DOCTOR OK <sha>` line, or
+    the output of a repository-defined identity check (the skill's doctor or a `build-id` command,
+    or any command the skill itself spells out; never an echo) that names the sha."""
+    known = " ".join(skill.split())
+    for i, (cmd, out) in enumerate(runs):
+        text = " ".join(cmd.split())
+        own = not re.match(r"(echo|printf)\b", text) and (
+            re.search(r"\b(doctor|build-id)\b", text) or text in known
+        )
+        for line in out.splitlines():
+            shown = [m.group(1) for m in _DOCTOR_OK.finditer(line)]
+            if own:
+                shown += _HEX.findall(line.lower())
+            if any(m.startswith(build) or build.startswith(m) for m in shown):
+                return i, line.strip()
+    return None
+
+
 def drive_coverage(
     out: dict[str, Any], runs: list[tuple[str, str]] | None, kit: Kit
-) -> tuple[str, str]:
-    """("complete" | "partial" | "unusable", why): was the right build driven, and how much of the
-    feature map. Unusable: no build named, not the checkout's, no `DOCTOR OK` for it in the
-    driver's own run, or no feature driven. Partial: a feature undriven or unreachable, or no
-    property checked. Only a complete drive can be `clean`."""
+) -> tuple[str, str, dict[str, Any]]:
+    """("complete" | "partial" | "unusable", why, record): was the right build driven, and how much
+    of the feature map. Unusable: no build named, not the checkout's, no identity check for it in
+    the driver's own run, or no feature driven. A feature counts when its row's action and a line it
+    printed come after the identity check, in a run no other row and not the identity check uses.
+    Partial: a feature undriven or unreachable, or no property checked. Only a complete drive can
+    be `clean`. The record (identity, driven rows) is kept in the report."""
     build = str(out.get("build") or "").strip().lower()
     if not re.fullmatch(r"[0-9a-f]{7,40}", build):
-        return "unusable", "the report names no build (`build`: the commit sha the doctor printed)"
+        return (
+            "unusable",
+            "the report names no build (`build`: the commit sha the doctor printed)",
+            {},
+        )
     head = kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)[1].strip().lower()
     if re.fullmatch(r"[0-9a-f]{40}", head) and not head.startswith(build):
-        return "unusable", f"it drove {build}, not the checkout {head[:12]}"
-    if not any(m.startswith(build) or build.startswith(m)
-               for _, o in runs or [] for m in _DOCTOR_OK.findall(o)):  # fmt: skip
-        return "unusable", f"no `DOCTOR OK {build}` line in the driver's own run"
+        return "unusable", f"it drove {build}, not the checkout {head[:12]}", {}
+    skill = kit.cwd / VERIFY_SKILL / "SKILL.md"
+    who = _identified(
+        build, runs or [], skill.read_text(errors="replace") if skill.is_file() else ""
+    )
+    if who is None:
+        why = f"no `DOCTOR OK {build}` line (or the repo's doctor / `build-id` output naming it)"
+        return "unusable", f"{why} in the driver's own run", {}
+    at, line = who
     rows = [r for r in out.get("features") or [] if isinstance(r, dict)]
-    if not any(r.get("verdict") == "verified" and _ran(r.get("proof"), runs or [], 0) is not None
-               for r in rows):  # fmt: skip
-        return "unusable", "it drove no feature (no `verified` row with a drive in its own run)"
-    bad = coverage_problems(feature_files(kit.cwd), rows, runs)
+    used, driven = {at}, []
+    for r in rows:
+        i = _ran(r.get("proof"), runs or [], at + 1) if r.get("verdict") == "verified" else None
+        if i is not None and i not in used:
+            used.add(i)
+            driven.append({"feature": str(r.get("feature")), "command": r["proof"]["command"],
+                           "observed": r["proof"]["observed"]})  # fmt: skip
+    record = {"identity": {"command": runs[at][0] if runs else "", "observed": line},
+              "driven": driven}  # fmt: skip
+    if not driven:
+        why = "it drove no feature (no `verified` row with its own action after the build check)"
+        return "unusable", why, record
+    names = {d["feature"] for d in driven}
+    bad = coverage_problems(feature_files(kit.cwd), rows, None)
+    bad += [
+        f"{r.get('feature')}: `verified` without its own drive after the build check"
+        for r in rows
+        if r.get("verdict") == "verified" and str(r.get("feature")) not in names
+    ]
     bad += [f"{r.get('feature')}: unreachable" for r in rows if r.get("verdict") == "unreachable"]
     if not [c for c in out.get("checks") or [] if str(c).strip()]:
         bad.append("no property or check named as exercised")
-    return ("partial", "; ".join(bad)) if bad else ("complete", "")
+    return ("partial", "; ".join(bad), record) if bad else ("complete", "", record)
 
 
 def fuzz_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
@@ -543,7 +591,8 @@ def fuzz_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     for r in rows:
         r["accepted"], r["why"] = prove(r, runs)
     out["regressions"] = rows
-    coverage, gap = drive_coverage(out, runs, kit)
+    coverage, gap, record = drive_coverage(out, runs, kit)
+    out.update(record)
     out["coverage"] = coverage
     out["unreachable"] = [
         str(r.get("feature")) for r in out.get("features") or []
