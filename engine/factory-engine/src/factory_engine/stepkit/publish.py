@@ -753,7 +753,8 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         return result(output={"status": "refused", "why": "push failed"}, log=out[-600:])
     number = open_pr(kit, branch, base) or ""
     sample = sampled(leg["slug"], ins.get("release")) or bool(
-        flagged_lines(kit.change.records()) or ins.get("hiddenFlagged")
+        flagged_lines(kit.change.records())
+        or ins.get("hiddenFlagged")
         or test_edit_granted(kit.change.records())
     )
     ci = ci_paths.current(kit.shell, kit.cwd, ins.get("ci"))

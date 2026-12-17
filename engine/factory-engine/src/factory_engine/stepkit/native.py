@@ -1200,8 +1200,10 @@ def bug_gap(env: NativeEnv, wt: Path, m: dict[str, Any]) -> str:
         shutil.rmtree(tmp, ignore_errors=True)
     passed = any(c == 0 for c, _ in runs)
     if not passed and any(WRONG_REASON.search(o) for _, o in runs):
-        return ("the new test fails on the base for the wrong reason (an import, collection or "
-                f"setup error, not an assertion): make it reach its assertion ({', '.join(tests)})")
+        return (
+            "the new test fails on the base for the wrong reason (an import, collection or "
+            f"setup error, not an assertion): make it reach its assertion ({', '.join(tests)})"
+        )
     if passed:
         return ("the new test passes on the base commit, so it does not reproduce the bug: write "
                 f"one that fails there ({', '.join(tests)})")  # fmt: skip

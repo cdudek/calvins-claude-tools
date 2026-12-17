@@ -72,7 +72,9 @@ def test_after_a_fix_only_the_failed_test_runs_again_and_two_stalled_rounds_stop
     files[1].write_text("# requirement: requirement 2\nimport sys\nsys.exit(0)\n")  # the fix landed
     again = step(tmp_path, files, previous=first, code="c2")
     assert again["status"] == "passed" and again["ran"] == 2  # test-2 re-run, test-1 re-checked
-    assert {t["sha"] for t in again["tests"]} == {"c2"}  # no pass is credited to a sha it never ran on
+    assert {t["sha"] for t in again["tests"]} == {
+        "c2"
+    }  # no pass is credited to a sha it never ran on
     assert again["history"] == [{"round": 1, "failing": 0, "progress": 1}]
     files[1].write_text(FAILING)
     one = step(tmp_path, files, previous=first, code="c2")  # round 1 gained nothing
@@ -515,7 +517,9 @@ def test_a_failing_hidden_test_gets_one_rerun_and_a_pass_is_recorded_as_flaky(
     )
     out = step(tmp_path, store(tmp_path, flaky, FAILING))
     assert [t["result"] for t in out["tests"]] == ["PASS", "FAIL"]  # FAILING fails both times
-    assert out["flaky"] == ["test-1"] and any("test-1" in f and "flaky" in f for f in out["flagged"])
+    assert out["flaky"] == ["test-1"] and any(
+        "test-1" in f and "flaky" in f for f in out["flagged"]
+    )
     assert [f["id"] for f in out["failed"]] == ["test-2"]
 
 
@@ -526,7 +530,9 @@ def test_a_carried_pass_is_run_again_at_the_new_sha_before_the_result_is_passed(
     first = step(tmp_path, files)  # c1: test-1 passes, test-2 fails
     assert first["status"] == "failed"
     files[0].write_text("# requirement: requirement 1\n" + FAILING)  # the fix broke test-1 ...
-    files[1].write_text("# requirement: requirement 2\nimport sys\nsys.exit(0)\n")  # ... and fixed 2
+    files[1].write_text(
+        "# requirement: requirement 2\nimport sys\nsys.exit(0)\n"
+    )  # ... and fixed 2
     out = step(tmp_path, files, previous=first, code="c2")
     assert out["status"] == "failed"
     assert [f["id"] for f in out["failed"]] == ["test-1"]
