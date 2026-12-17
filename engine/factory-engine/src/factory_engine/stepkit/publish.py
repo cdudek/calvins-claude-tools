@@ -140,6 +140,12 @@ def sampled(slug: str, release: Any) -> bool:
     return light and int(hashlib.sha256(slug.encode()).hexdigest(), 16) % 5 == 0
 
 
+def test_edit_granted(recs: list[dict[str, Any]]) -> bool:
+    """Code granted a builder one existing test to edit (the issue's own sentence changes it):
+    the PR carries the sample label, and merges itself only on green hidden tests."""
+    return any(r.get("t") == "grant" and r.get("kind") == "test" for r in recs)
+
+
 def flagged_lines(recs: list[dict[str, Any]]) -> list[str]:
     """What the builders' captures lack, from the latest `proof` record: advisory, never a block
     (owner call 2026-12-14). The PR names it and carries the sample label."""
@@ -748,6 +754,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     number = open_pr(kit, branch, base) or ""
     sample = sampled(leg["slug"], ins.get("release")) or bool(
         flagged_lines(kit.change.records()) or ins.get("hiddenFlagged")
+        or test_edit_granted(kit.change.records())
     )
     ci = ci_paths.current(kit.shell, kit.cwd, ins.get("ci"))
     body = release_body(kit, ins, leg["slug"], code, sample, src_head, ci)

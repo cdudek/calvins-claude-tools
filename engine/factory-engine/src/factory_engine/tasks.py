@@ -132,6 +132,39 @@ def grant_files(
     return out
 
 
+TEST_EDIT_REQUEST = ".factory-test-edit.json"  # the builder's request, left untracked in its worktree
+
+
+def test_edit_grant(
+    wt: Path, issue: str, base: str, recs: list[dict[str, Any]], ms: str
+) -> tuple[str | None, str]:
+    """A builder's request to edit ONE existing test because the issue changes what it pins:
+    `{"test": <path>, "quote": <an issue sentence>}` in `TEST_EDIT_REQUEST`. (path, why) when code
+    grants it, (None, refusal) when not, (None, "") with no request. The quote must be a whole line
+    or sentence of the issue; the test must be a test file that exists at `base`; a milestone
+    grants one test only."""
+    file = wt / TEST_EDIT_REQUEST
+    if not file.is_file():
+        return None, ""
+    from factory_engine.stepkit.native import issue_sentence  # native imports this module
+
+    try:
+        ask = json.loads(file.read_text())
+    except ValueError:
+        ask = None
+    test, quote = (ask.get("test"), ask.get("quote")) if isinstance(ask, dict) else (None, None)
+    if not isinstance(test, str) or not isinstance(quote, str):
+        return None, "test edit request: name exactly one test file (`test`) and an issue `quote`"
+    sentence = issue_sentence(issue, quote)
+    if not sentence:
+        return None, "test edit refused: the quote is not a sentence of the issue"
+    if not integrity.TEST.search(test) or _git(wt, "cat-file", "-e", f"{base}:{test}").returncode:
+        return None, f"test edit refused: {test} is not an existing test file"
+    if any(f != test for f in grant_files(recs, ms, "test")):
+        return None, "test edit refused: this milestone already edits another test (one only)"
+    return test, sentence
+
+
 def ms_merged(recs: list[dict[str, Any]], ms: str) -> bool:
     """The milestone, or the release, is merged (into the tip, or its PR into base)."""
     return any(
@@ -151,6 +184,7 @@ def milestone_scope(
     tasks = list(m.get("tasks") or [])
     rounds = grant_files(recs, ms, "gap")
     allow = [f for t in tasks for f in t.get("allowTestEdits") or []]
+    allow += grant_files(recs, ms, "test")  # the one test the issue's own sentence changes
     return integrity.Scope(
         files=[*(f for t in tasks for f in t.get("files") or []), *rounds],
         label=f"milestone {ms}",
@@ -674,6 +708,7 @@ class Tasks:
                 glob_re(g).fullmatch(f) for g in t.get("paths", []) for f in changed
             ):
                 allow += [e for e in t["edits"] if e not in allow]
+        allow += [f for f in grant_files(recs, self.ms, "test") if f not in allow]
         files = (
             grant_files(recs, self.ms, "gap", task)
             if repair
@@ -795,6 +830,12 @@ class Tasks:
             if why := self.repair_problems(wt):
                 return self.refuse(task, why, "conflict")
         else:
+            path, why = test_edit_grant(wt, str(self.plan.get("issueText") or ""), str(base),
+                                        self.records(), self.ms)  # fmt: skip
+            if path and path not in grant_files(self.records(), self.ms, "test"):
+                self.grant("test", [path], why, task)
+            elif why and not path:
+                return self.refuse(task, why)
             res = self.check_scope(wt, branch, self.scope(task, st, changed))
             if res.owner:  # only the owner approves it: another builder pass changes nothing
                 return Out(False, f"{task} integrity: owner decision needed\n{res.text}", "owner")
