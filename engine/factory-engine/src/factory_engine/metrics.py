@@ -280,6 +280,7 @@ def run_metrics(
         "run": root,
         "status": rec.status,
         "started": rec.started,
+        "intake": rec.intake or rec.started,
         "off": rec.off,
         "wallSeconds": round(max(ends) - rec.started, 1) if ends else None,
         **use,
@@ -295,10 +296,22 @@ def run_metrics(
         "humanComments": _total(known, "humanComments", len(prs)),
         "commitsAfterHandoff": _total(known, "commitsAfterHandoff", len(prs)),
         "secondsToPr": _first(known, "secondsToPr"),
-        "secondsToMerge": _first(known, "secondsToMerge"),
+        "secondsToMerge": _first(known, "secondsToMerge"),  # from GO, the first merge
+        "ownerSecondsToMerge": _owner_seconds(rec, prs, known),
         "reverted": None if not known or any(p["reverted"] is None for p in known)
         else any(p["reverted"] for p in known),
     }  # fmt: skip
+
+
+def _owner_seconds(
+    rec: RunRecord, prs: list[dict[str, Any]], known: list[dict[str, Any]]
+) -> float | None:
+    """The owner's wait: from intake to the LAST release PR's merge. None while any PR is open,
+    closed unmerged or unreadable. `secondsToMerge` counts from GO, so GO's own offset is added."""
+    if not prs or len(known) < len(prs) or not all(p["merged"] for p in known):
+        return None
+    last = max(p["secondsToMerge"] for p in known if p.get("secondsToMerge") is not None)
+    return float(round(last + rec.started - (rec.intake or rec.started), 1))
 
 
 def _total(prs: list[dict[str, Any]], key: str, wanted: int) -> int | None:
@@ -332,6 +345,7 @@ def totals(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "costPerMergedPr": round(sum(r["cost"] for r in rows) / len(merged), 4) if merged else None,
         "medianSecondsToPr": _median([r["secondsToPr"] for r in rows]),
         "medianSecondsToMerge": _median([r["secondsToMerge"] for r in merged]),
+        "medianOwnerSecondsToMerge": _median([r["ownerSecondsToMerge"] for r in merged]),
         "revertRate": round(sum(1 for r in judged if r["reverted"]) / len(judged), 3)
         if judged else None,
     }  # fmt: skip
@@ -400,6 +414,7 @@ def render(data: dict[str, Any]) -> str:
         f"cost per merged PR: {_opt(t['costPerMergedPr'], '${:.2f}')}",
         f"median GO to release PR: {_dur(t['medianSecondsToPr'])}",
         f"median GO to merge: {_dur(t['medianSecondsToMerge'])}",
+        f"median owner clock (intake to last merge): {_dur(t['medianOwnerSecondsToMerge'])}",
         f"revert rate: {_opt(t['revertRate'])}",
         *_miss_lines(data.get("missRate")),
         *(sample.render(data["sample"]) if "sample" in data else []),
