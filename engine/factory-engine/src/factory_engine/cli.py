@@ -33,6 +33,7 @@ from factory_engine.loader import (
     load_stepdefs,
     resolve_flow_path,
 )
+from factory_engine.pin import PINNED, check_pin
 from factory_engine.portset import PortSet, bind_token, dry_run
 from factory_engine.record import RunRecord
 from factory_engine.schema import SchemaError, StepDef
@@ -139,6 +140,9 @@ def main(argv: list[str] | None = None) -> int:
     cli_evidence.add_parsers(sub)
     cli_style.add_parsers(sub)
     args = ap.parse_args(argv)
+    if args.cmd in PINNED and (refusal := check_pin(Path(getattr(args, "repo", ".")).resolve())):
+        print(f"refused: {refusal}", file=sys.stderr)
+        return 2
     if sleepguard.wanted(args.cmd, bool(getattr(args, "then_go", False))):
         sleepguard.hold()  # a sleeping laptop freezes the whole run
 
