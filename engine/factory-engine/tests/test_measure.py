@@ -323,3 +323,41 @@ def test_the_native_meter_keeps_the_first_turn_of_the_underlying_visits() -> Non
     finally:
         del native.NATIVE["_probe"]
     assert res.first_turn == 9000 and res.tokens == 10  # the first visit's context cost
+
+
+def test_heavy_waits_are_read_from_the_main_checkout_journal_of_a_linked_worktree(
+    repo: Path,  # noqa: F811
+) -> None:
+    import subprocess
+
+    state = repo / ".factory" / "state"
+    state.mkdir(parents=True)
+    job = {"kind": "job", "change": "chg", "heavy": True, "enqueue": START, "start": START + 30}
+    (state / "timings.jsonl").write_text(json.dumps(job) + "\n")
+    wt = repo.parent / "linked"
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(wt)],
+                   capture_output=True, check=True)  # fmt: skip
+    assert metrics.heavy_waits(wt, "chg") == {"unknown": 30.0}
+    assert metrics.heavy_waits(repo, "chg") == {"unknown": 30.0}
+
+
+def test_the_timing_journal_is_read_once_per_collection(
+    repo: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    GitRefStore(repo, "chg2").init(RunRecord(run_id="chg2", flow="change", status="done",
+                                             started=START))  # fmt: skip
+    reads: list[Path] = []
+    real = Path.read_text
+
+    def spy(self: Path, *a: object, **k: object) -> str:
+        if self.name == "timings.jsonl":
+            reads.append(self)
+        return real(self, *a, **k)  # type: ignore[arg-type]
+
+    state = repo / ".factory" / "state"
+    state.mkdir(parents=True)
+    (state / "timings.jsonl").write_text("")
+    monkeypatch.setattr(Path, "read_text", spy)
+    metrics.collect(repo, shell=FakeGh(pr_view()))
+    assert len(reads) == 1
