@@ -682,3 +682,25 @@ def test_a_flake_seen_in_an_earlier_round_is_still_flagged_on_the_final_candidat
     last = step(tmp_path, files, previous=first, code="c2")
     assert last["status"] == "passed" and last["flaky"] == []
     assert any("test-1" in f and "c1" in f and "flaky" in f for f in last["flagged"])
+
+
+def test_a_cli_test_runs_with_the_normal_home_and_only_its_retry_gets_a_fresh_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "home").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "f").write_text("x")
+    _git_repo(repo)
+    code = (
+        "# requirement: r\n# surface: cli\nimport os, sys\n"
+        f"if os.environ['HOME'] == {str(tmp_path / 'home')!r}:\n    sys.exit(0)\n" + FAILING
+    )
+    files = store(tmp_path, code)
+    files[0].write_text(code)
+    assert hidden._drive(files, {}, repo)[0]["result"] == "PASS"  # first attempt: normal HOME
+    only_retry = code.replace("==", "!=")  # passes only on a HOME that is not the normal one
+    files[0].write_text(only_retry)
+    row = hidden._drive(files, {}, repo)[0]
+    assert row["result"] == "PASS" and row["flaky"] is True  # the retry got a fresh HOME

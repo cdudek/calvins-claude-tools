@@ -101,7 +101,9 @@ def snapshot(cwd: Path, ref: str) -> Iterator[Path | None]:
         yield dest if ok else None
 
 
-def run_one(file: Path, env: dict[str, str], candidate: Path | None = None) -> dict[str, Any]:
+def run_one(
+    file: Path, env: dict[str, str], candidate: Path | None = None, fresh_home: bool = False
+) -> dict[str, Any]:  # fmt: skip
     """One test: `PASS`, `FAIL` (with its public observation) or `ERROR` (a writer error). A CLI
     test runs in `candidate`, the isolated checkout; every test gets its own scratch folder
     (`FACTORY_SCRATCH`, also `TMPDIR`), which is its cwd unless it is a CLI test."""
@@ -123,7 +125,7 @@ def run_one(file: Path, env: dict[str, str], candidate: Path | None = None) -> d
         proc = subprocess.Popen(
             [sys.executable, str(file)], cwd=candidate if cli else scratch,
             env={**os.environ, **env, "FACTORY_SCRATCH": scratch, "TMPDIR": scratch,
-                 **({"HOME": scratch} if cli else {}),  # a CLI's config lands in a fresh home
+                 **({"HOME": scratch} if cli and fresh_home else {}),  # fresh home: retries only
                  "PYTHONPATH": os.pathsep.join([str(HELPERS), os.environ.get("PYTHONPATH", "")])},
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL,
         )  # fmt: skip
@@ -327,8 +329,9 @@ def _drive(
     restart: Callable[[], dict[str, str] | None] | None = None,
 ) -> list[dict[str, Any]]:  # fmt: skip
     """Run the tests; a failing one gets one rerun on FRESH state (a new checkout of the candidate,
-    a new scratch folder and HOME, a restarted app: `restart` returns the new environment, None
-    when the app did not come back). A pass on state the runner could not renew is not trusted
+    a new scratch folder and, for a CLI test, HOME, a restarted app: `restart` returns the new
+    environment, None when the app did not come back). A pass on state the runner could not
+    renew is not trusted
     (a first launch that leaves its data behind passes the second time): the row stays a FAIL,
     marked `flaky_suspect`."""
     cli = any((m := SURFACE.search(f.read_text())) and m.group(1) == "cli" for f in todo)
@@ -340,9 +343,13 @@ def _drive(
             if r["result"] == "FAIL" and r["observed"] != TIMED_OUT:
                 renewed = (restart() if restart else None) if "FACTORY_APP_URL" in env else env
                 with checkout(cwd) if cli else nullcontext(None) as fresh:
-                    again = run_one(f, renewed or env, fresh)
+                    again = run_one(f, env if renewed is None else renewed, fresh, fresh_home=True)
                 if again["result"] == "PASS":
-                    rows[n] = {**again, "flaky": True} if renewed else {**r, "flaky_suspect": True}
+                    rows[n] = (
+                        {**again, "flaky": True}
+                        if renewed is not None
+                        else {**r, "flaky_suspect": True}
+                    )
         return rows
 
 
