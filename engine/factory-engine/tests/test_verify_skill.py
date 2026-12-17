@@ -490,3 +490,66 @@ def test_fuzz_files_each_accepted_regression_and_fixes_nothing(repo: Path) -> No
 def test_fuzz_needs_a_verify_skill(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["fuzz", "--repo", str(tmp_path)]) == 1
     assert "factory verify-setup" in capsys.readouterr().out
+
+
+# ---- per-feature drive scripts, run by code; the agent only where a script is missing or fails ----
+
+
+def script(repo: Path, feature: str, body: str, name: str | None = None) -> None:
+    """A feature file naming an executable drive script (`script: <file>` beside it)."""
+    folder = repo / SKILL / "references" / "features"
+    name = name or f"{feature}.drive.sh"
+    (folder / name).write_text(f"#!/bin/sh\n{body}\n")
+    (folder / name).chmod(0o755)
+    md = folder / f"{feature}.md"
+    md.write_text(md.read_text() + f"\nscript: {name}\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", f"script for {feature}")
+
+
+def test_features_whose_scripts_pass_are_never_driven_by_an_agent(repo: Path) -> None:
+    script(repo, "create-note", "echo note saved")
+    script(repo, "search", "echo found 2")
+    agent = Agent(lambda wt: {"features": []})
+    out = sweep.run_sweep(repo, agent).data["maintain-verify"]["output"]
+    assert out["status"] == "clean", out
+    assert not [c for c in agent.calls if c.role == "verify-driver"]
+    assert {r["feature"]: r["verdict"] for r in out["features"]} == {
+        "create-note": "verified",
+        "search": "verified",
+    }
+
+
+def test_a_failing_or_missing_script_falls_back_to_the_agent_for_that_feature_only(
+    repo: Path,
+) -> None:
+    script(repo, "create-note", "echo note saved")
+    script(repo, "search", "echo the box is gone; exit 3")
+    seen: list[Any] = []
+
+    class Spy(Agent):
+        def run(self, call: StepCall) -> Result:
+            if call.role == "verify-driver":
+                seen.append([f["name"] for f in call.inputs["features"]])
+            return super().run(call)
+
+    out = sweep.run_sweep(repo, Spy(lambda wt: {"features": rows("search")}))
+    assert seen == [["search"]]  # create-note's script passed: only search is driven
+    done = out.data["maintain-verify"]["output"]
+    assert done["status"] == "clean" and {r["feature"] for r in done["features"]} == {
+        "create-note",
+        "search",
+    }
+
+
+def test_a_script_line_naming_a_missing_file_is_no_script(repo: Path) -> None:
+    folder = repo / SKILL / "references" / "features"
+    md = folder / "search.md"
+    md.write_text(md.read_text() + "\nscript: nowhere.sh\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "dangling script")
+    agent = Agent(lambda wt: {"features": rows("create-note", "search")})
+    out = sweep.run_sweep(repo, agent).data["maintain-verify"]["output"]
+    assert (
+        out["status"] == "clean" and len([c for c in agent.calls if c.role == "verify-driver"]) == 1
+    )

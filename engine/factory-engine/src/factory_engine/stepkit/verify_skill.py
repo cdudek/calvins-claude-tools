@@ -17,6 +17,7 @@ Three jobs, all deciding in code what an agent only claims:
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 from concurrent.futures import ThreadPoolExecutor
@@ -339,6 +340,41 @@ def coverage_problems(
     return bad
 
 
+SCRIPT_LINE = re.compile(r"^script:[ \t]*(\S+)[ \t]*$", re.M)
+
+
+def feature_script(f: Path) -> Path | None:
+    """The executable drive script a feature file names (`script: <file>`, relative to the feature
+    file), else `<feature>.drive.sh` beside it; None when there is none or it is not executable."""
+    named = SCRIPT_LINE.search(f.read_text(errors="replace"))
+    path = f.parent / (named.group(1) if named else f"{f.stem}.drive.sh")
+    ok = path.is_file() and os.access(path, os.X_OK) and path.resolve().is_relative_to(f.parent)
+    return path if ok else None
+
+
+def run_scripts(
+    shell: Shell, wt: Path, feats: list[Path]
+) -> tuple[list[dict[str, Any]], list[Path]]:
+    """Run each feature's drive script in `wt`, judged by its exit code and output: a passing one
+    is a `verified` row with the output as its proof; a feature with no script, or a failing one,
+    is returned for the agent driver (its failure is the agent's starting note)."""
+    rows: list[dict[str, Any]] = []
+    todo: list[Path] = []
+    for f in feats:
+        run = feature_script(f)
+        if run is None:
+            todo.append(f)
+            continue
+        code, out = shell.run([str(run)], wt)
+        if code == 0:
+            last = next((ln for ln in reversed(out.splitlines()) if ln.strip()), "")
+            rows.append({"feature": f.stem, "verdict": "verified", "script": run.name,
+                         "proof": {"command": run.name, "observed": last[:200]}})  # fmt: skip
+        else:
+            todo.append(f)
+    return rows, todo
+
+
 def _read_log(env: Any, call: StepCall) -> list[tuple[str, str]] | None:
     p = env.ctx.log_path(call)
     return tool_runs(p.read_text(errors="replace")) if p.is_file() else None
@@ -384,10 +420,16 @@ def _maintain(
     gone = [f.stem for f, r in zip(feats, reads, strict=True) if not isinstance(r.output, dict)]
     if gone:
         return _out("blocked", f"no source report for: {', '.join(gone)}")
+    scripted, feats = run_scripts(env.shell, wt, feats)
+    if not feats:  # every feature's script passed: no agent visit at all
+        return _out(
+            "clean", f"{len(scripted)} feature(s) driven by their scripts", {"features": scripted}
+        )
+    reports = {n: r.output for n, r in zip(names, reads, strict=True)}
     ins = {
         "skill": VERIFY_DRAFT,
         "evidenceDir": EVIDENCE,
-        "features": [{"name": n, "report": r.output} for n, r in zip(names, reads, strict=True)],
+        "features": [{"name": f.stem, "report": reports[f.stem]} for f in feats],
     }
     stage(wt)
     drive = _visit(call, "maintain-verify/prompt.md", ins, "verify-driver", wt, DRIVER_SCHEMA)
@@ -401,6 +443,7 @@ def _maintain(
         return _out("blocked", str(out["blocked"]), out)
     if bad := coverage_problems(feats, out.get("features") or [], _read_log(env, drive)):
         return _out("blocked", "the live pass did not cover every feature: " + "; ".join(bad), out)
+    out = {**out, "features": [*scripted, *(out.get("features") or [])]}
     gaps = [str(g) for g in out.get("productGaps") or []]
     gaps += [
         f"{r['feature']}: {r.get('note', 'broken')}"
@@ -409,7 +452,10 @@ def _maintain(
     ]
     if not changed_paths(env.shell, wt):
         return _out(
-            "clean", f"{len(feats)} feature(s) read and driven, nothing to correct", out, gaps
+            "clean",
+            f"{len(feats) + len(scripted)} feature(s) read and driven, nothing to correct",
+            out,
+            gaps,
         )
     if bad := check_skill(wt):
         return _out(
