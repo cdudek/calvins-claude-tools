@@ -133,3 +133,13 @@ def test_a_passing_round_trip_test_run_proves_storage() -> None:
     assert _data(runs) == ("", "")
     red = [(FILE_POST, "201"), ("pytest tests/test_store.py::test_orders_round_trip", "1 failed")]
     assert _data(red)[0]
+
+
+def test_a_projection_is_compared_by_value_not_field_name() -> None:
+    runs = [
+        ("curl -X PUT localhost:3000/users/1 -d 'name=alice'", "200"),
+        ("curl localhost:3000/users/1/name", "alice"),
+    ]
+    assert _data(runs) == ("", "")
+    wrong = [runs[0], ("curl localhost:3000/users/1/name", "bob")]
+    assert _data(wrong)[0]

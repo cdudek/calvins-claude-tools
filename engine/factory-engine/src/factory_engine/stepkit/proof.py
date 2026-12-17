@@ -8,6 +8,7 @@ PASS by default. Nothing here is stack-specific: the driver commands are a confi
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -189,11 +190,25 @@ def _objects(cmd: str) -> set[str]:
     return {o for o in out if o}
 
 
+def _leaves(node: Any) -> list[str]:
+    if isinstance(node, dict):
+        return [x for v in node.values() for x in _leaves(v)]
+    if isinstance(node, list):
+        return [x for v in node for x in _leaves(v)]
+    return [] if node is None else [str(node)]
+
+
 def _values(cmd: str) -> set[str]:
-    """The words a write stores (a --data body, VALUES list or echoed text), lower-case."""
+    """What a write stores (a --data body, VALUES list or echoed text), lower-case. A JSON body or
+    a `k=v&k=v` form gives its values only: a read may select one field without printing its
+    name."""
     m = _PAYLOAD.search(cmd)
     text = next((g for g in (m.group(2), m.group(3), m.group(4), m.group(6)) if g), "") if m else ""
-    return {w.lower() for w in re.findall(r"[\w.@-]+", text)}
+    try:
+        parts = _leaves(json.loads(text))
+    except ValueError:
+        parts = re.findall(r"(?:^|&)[\w.-]+=([^&]*)", text) or [text]
+    return {w.lower() for p in parts for w in re.findall(r"[\w.@-]+", p)}
 
 
 _BAD_STATUS = re.compile(r"(?:HTTP/[\d.]+\s+|status\W+|code\W+)[45]\d\d\b|\A\s*[45]\d\d\s*\Z", re.I)
