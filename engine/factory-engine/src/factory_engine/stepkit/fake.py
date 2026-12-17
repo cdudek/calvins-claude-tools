@@ -6,6 +6,7 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
+from factory_engine import integrity
 from factory_engine.tasks import Out
 
 
@@ -91,6 +92,8 @@ class FakeTasks:
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
         self.grants: list[tuple[str, list[str], str, str | None]] = []
         self.round = 1
+        self.moved = False  # the recorded target is stale
+        self.integrity = integrity.Result()  # what the gate's integrity says now
         self.asked: list[tuple[str, str]] = []  # (checkout, milestone) each time one was made
 
     def _reply(self, cmd: str, *args: Any) -> Out:
@@ -149,6 +152,12 @@ class FakeTasks:
 
     def grant(self, kind: str, files: list[str], why: str, task: str | None = None) -> None:
         self.grants.append((kind, files, why, task))
+
+    def target_moved(self) -> bool:
+        return self.moved
+
+    def integrity_now(self) -> integrity.Result:
+        return self.integrity
 
     def next_round(self) -> int:
         return self.round

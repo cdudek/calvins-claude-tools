@@ -122,7 +122,25 @@ def _undetailed_question(r: RunRecord, number: int, step: str, ids: list[str]) -
                      r.reason, options)  # fmt: skip
 
 
+def _approval_question(item: dict[str, Any]) -> dict[str, Any]:
+    """Protected changes only the owner may approve: the answer names the exact paths."""
+    options = [
+        _option("a", "Approve exactly these", "accept",
+                "The engine records your approval for exactly these paths and the gate runs "
+                "again on resume."),
+        _option("b", "Block the run here", "block",
+                "The run stops with this item as the reason, until you answer again."),
+    ]  # fmt: skip
+    ms = item.get("milestone") or item["step"]
+    return _question(
+        item["id"], ITEM, item["step"], f"Approve the protected changes in {ms}?",
+        item.get("reason", ""), options,
+    )  # fmt: skip
+
+
 def item_question(item: dict[str, Any]) -> dict[str, Any]:
+    if item.get("kind") == "owner-approval":
+        return _approval_question(item)
     options = [
         _option("a", "Go on with the item noted", "accept",
                 "The run keeps its course and the item stays on record.",
@@ -298,7 +316,8 @@ def comment_answers(
 def apply_answers(store: Store) -> RunRecord:
     """Turn each recorded, unapplied answer into its effect on the run, once. `retry` reopens a
     stopped run (and clears the loop guard: the owner chose to go again), `park` parks it,
-    `block` blocks it, `accept` changes nothing."""
+    `block` blocks it, `accept` changes nothing, except on an owner-approval item: it reopens a
+    stopped run like `retry`, so the milestone finds the answer and records the approval."""
 
     def mutate(r: RunRecord) -> None:
         for q in r.questions:
@@ -306,7 +325,10 @@ def apply_answers(store: Store) -> RunRecord:
                 continue
             q["applied"] = True
             action = next(o["action"] for o in q["options"] if o["key"] == q["answer"])
-            if action == "retry" and r.status in (BLOCKED, PARK):
+            approval = action == "accept" and any(
+                i["id"] == q["id"] and i.get("kind") == "owner-approval" for i in r.items
+            )
+            if (action == "retry" or approval) and r.status in (BLOCKED, PARK):
                 r.status, r.reason, r.recent = "running", "", []
             elif action == "park" and r.status != DONE:
                 r.status, r.reason = PARK, f"parked by the owner ({q['id']})"

@@ -38,7 +38,8 @@ from factory_engine.scrub import scrub_env
 from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.kit import Kit, milestone_of
 from factory_engine.stepkit.receipts import outcome as task_outcome
-from factory_engine.tasks import milestone_scope
+from factory_engine.tasks import milestone_scope, repin
+from factory_engine.tasks import revision as task_revision
 
 TEST_TIMEOUT = 900  # one suite, whatever the call's own deadline
 FLAKY_RERUNS = 1  # an inconclusive comparison gets one fresh run of both sides, then an item
@@ -427,21 +428,14 @@ def target_ok(g: Gate, sha: str | None) -> bool:
 
 
 def repin_to_cut(g: Gate, st: dict[str, Any]) -> str:
-    """A target recorded before the run's merge cut existed is the bare base. While the cut
-    descends from it and HEAD descends from the cut, measure against the cut and record it."""
+    """Measure against the cut when the recorded target is a stale base, and record it."""
     target = str(st.get("target") or "")
-    cut = _out(g.top, "rev-parse", "--verify", "--quiet", f"refs/factory/{g.slug}/cut")
-    if g.plan.get("integration") or not cut or cut == target:
-        return target
-    if all(
-        _git(g.top, "merge-base", "--is-ancestor", a, b).returncode == 0
-        for a, b in ((target, cut), (cut, "HEAD"))
-    ):
-        st["target"] = cut
+    new = repin(g.top, g.slug, g.plan.get("integration"), target)
+    if new != target:
+        st["target"] = new
         path = g.top / ".factory" / "state" / f"{g.mid}.json"
         path.write_text(json.dumps(st, indent=1) + "\n")
-        return cut
-    return target
+    return new
 
 
 def task_name(g: Gate, task: str) -> str:
@@ -477,16 +471,7 @@ def checked_commits(g: Gate, target: str) -> list[str]:
 
 
 def revision(g: Gate) -> str:
-    """The newest `decide` revision that descends from the approved commit and is under HEAD."""
-    for r in reversed(g.records()):
-        sha = r.get("revisionSha") if r.get("t") == "decide" else None
-        if (
-            sha
-            and _git(g.top, "merge-base", "--is-ancestor", g.approved, sha).returncode == 0
-            and _git(g.top, "merge-base", "--is-ancestor", sha, "HEAD").returncode == 0
-        ):
-            return str(sha)
-    return g.approved
+    return task_revision(g.top, g.records(), g.approved)
 
 
 # ---- baseline worktree ----

@@ -31,6 +31,7 @@ import jsonschema
 from factory_engine import holdouts, ledger, light, risk
 from factory_engine.config import TIERS, load_risk, names_requirement
 from factory_engine.context import RunContext, call_name
+from factory_engine.integrity import Violation
 from factory_engine.ports import AgentPort, Result, StepCall
 from factory_engine.profiles import (
     ARCHITECTURE_EDITS,
@@ -58,6 +59,7 @@ from factory_engine.stepkit.kit import Shell, write_evidence
 from factory_engine.stepkit.plan import next_requirement
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
 from factory_engine.stepkit.simple import only_evidence
+from factory_engine.store import GitRefStore
 from factory_engine.tasks import RETRIES, SESSION, Tasks, TasksPort
 
 PARALLEL = 3  # builder visits at a time
@@ -89,6 +91,7 @@ class NativeEnv:
     make_tasks: Callable[[Path, dict[str, Any], str, dict[str, Any] | None], TasksPort] | None = (
         None
     )
+    parent_record: Callable[[], RunRecord | None] | None = None  # the run that owns this child
 
     def tasks(self, call: StepCall, ms: str, milestone: dict[str, Any] | None = None) -> TasksPort:
         """The task commands of milestone `ms`, run in the call's checkout."""
@@ -628,6 +631,76 @@ def build_eval_outcome(output: dict[str, Any] | None) -> str:
 # ---- builder-fix ----
 
 
+GATE_FAIL = re.compile(r"^GATE (\w+) FAIL", re.M)
+OWNER_APPROVAL = "owner-approval"  # the item kind a milestone opens for protected changes
+
+
+def owner_answer(env: NativeEnv, ms: str, paths: list[str]) -> str | None:
+    """The id of the parent run's question the owner answered `accept` for exactly these paths of
+    this milestone. A milestone runs as a child `<run>/<M>`; its items bubble up to the parent,
+    which owns the questions, so the child reads the answer from the parent's record."""
+    parent = env.ctx.run_id.rpartition("/")[0]
+    if env.parent_record is None and not parent:
+        return None  # not a child run: nobody above it to ask
+    rec = (env.parent_record or GitRefStore(env.ctx.repo, parent).load)()
+    if rec is None:
+        return None
+    for q in rec.questions:
+        if q.get("kind") != "item" or q.get("status") != "answered":
+            continue
+        accepted = any(o["key"] == q["answer"] and o["action"] == "accept" for o in q["options"])
+        item = next((i for i in rec.items if i["id"] == q["id"]), None)
+        if (
+            accepted
+            and item
+            and item.get("kind") == OWNER_APPROVAL
+            and item.get("milestone") == ms
+            and sorted(item.get("paths") or []) == paths
+        ):
+            return str(q["id"])  # fmt: skip
+    return None
+
+
+def _owner_line(v: Violation) -> str:
+    what = v.why.split(":")[0] + (" (scripts)" if "the scripts of" in v.why else "")
+    return f"{v.path} ({what})"
+
+
+def owner_stop(
+    env: NativeEnv, tasks: TasksPort, ms: str, kind: str, log: str
+) -> tuple[Result | None, list[Violation]]:
+    """A failing gate whose integrity lines the owner alone may approve. Only integrity failed and
+    every violation is the owner's: no builder can fix it, so the milestone either records the
+    owner's accepted answer as a grant, or stops and opens an `owner-approval` item. Mixed with
+    anything a builder can fix, the owner lines are returned for the builder's brief."""
+    if "INTEGRITY FAIL" not in log:
+        return None, []
+    found = tasks.integrity_now().violations
+    owner = [v for v in found if v.kind == "owner"]
+    if not owner:
+        return None, []
+    paths = sorted({v.path for v in owner})
+    only = len(owner) == len(found) and all(v.path for v in owner) and (
+        set(GATE_FAIL.findall(log)) == {"integrity"}
+    )  # fmt: skip
+    if not only:
+        return None, owner
+    if said := owner_answer(env, ms, paths):
+        tasks.grant("owner", paths, f"owner approved: {said}")
+        return Result(
+            output={"status": "done", "kind": kind, "attempt": 0, "approved": said},
+            log=f"{said}: the owner approved {', '.join(paths)}; the gate runs again",
+        ), owner
+    reason = f"{ms} changes files only you may approve: " + "; ".join(
+        _owner_line(v) for v in sorted(owner, key=lambda v: v.path)
+    )
+    return Result(
+        output={"status": "exhausted", "kind": kind, "attempt": 0, "owner": paths},
+        log=f"{reason}. No builder can fix this; the run stops for your approval.",
+        items=[{"kind": OWNER_APPROVAL, "milestone": ms, "paths": paths, "reason": reason}],
+    ), owner
+
+
 def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     ins = call.inputs
     m = dict(ins["milestone"])
@@ -635,6 +708,14 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     kind = str(ins.get("kind", "builder"))
     log = ins.get("log")
     what = (log if isinstance(log, str) else str(log))[:200]
+    owner: list[Violation] = []
+    if kind in ("suites", "gate"):  # before any attempt is charged
+        if tasks.target_moved():  # the gate re-pins its base itself: measure again, no builder
+            return Result(output={"status": "done", "kind": kind, "attempt": 0, "moved": True},
+                          log="the gate's base moved: measure again")  # fmt: skip
+        stopped_for_owner, owner = owner_stop(env, tasks, ms, kind, str(log))
+        if stopped_for_owner:
+            return stopped_for_owner
     if kind == "conflict" and env.shell.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"],
                                             cwd)[0] == 0:  # fmt: skip
         return resolve_merge(call, env, cwd, m, log)
@@ -671,6 +752,10 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
             output={"status": "failed", "kind": kind, "attempt": n}, log=started.text[-500:]
         )
     wt = started.path
+    if owner:  # not the builder's to fix: only the owner may approve these
+        log = f"{log}\n\nOnly the owner may approve these, leave them as they are: " + "; ".join(
+            _owner_line(v) for v in owner
+        )
     brief = {"milestone": m, "task": task, "kind": kind, "log": log, "worktree": str(wt),
              "owned": files, "port": free_port(),
              "namesRequirement": names_requirement(env.ctx.repo),
