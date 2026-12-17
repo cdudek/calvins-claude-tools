@@ -181,7 +181,10 @@ def _candidates(repo: Path, last: float, tracker: Tracker | None, state: dict[st
     for c in (r for r in recs if r.get("t") == "check" and _epoch(r["at"]) > last):
         seen.add(c["issue"])
         yield c["issue"], c, next((m.get("pr") for m in recs if m.get("issue") == c["issue"]), None)
-    misses = {m["issue"]: m.get("pr") for m in recs if m.get("t") == "miss" and m.get("issue")}
+    misses = {  # a standards-review `could-be-a-check` issue closes like a miss, with no sampled PR
+        m["issue"]: m.get("pr") for m in recs if m.get("t") in ("miss", "could-be-a-check")
+        and m.get("issue")
+    }  # fmt: skip
     for issue in [*misses, *state["filed"].values()]:
         if issue in seen or issue in state["proved"] or tracker is None:
             continue
@@ -191,6 +194,17 @@ def _candidates(repo: Path, last: float, tracker: Tracker | None, state: dict[st
                 yield issue, None, misses.get(issue)
         except TrackerError:
             continue
+
+
+def _outstanding(
+    repo: Path, last: float, shell: Shell, tracker: Tracker | None, state: dict[str, Any]
+) -> bool:
+    """A closed issue whose closure is not proved yet and that can be (an explicit check, or a
+    merged PR naming it): the tracker moved, though no run or log line did."""
+    return any(
+        override is not None or closing_pr(shell, repo, issue) is not None
+        for issue, override, _ in _candidates(repo, last, tracker, state)
+    )
 
 
 def closures(
@@ -279,7 +293,11 @@ def cmd_weekly(
     state = _load(repo)
     last = float(state["last"])
     since = datetime.fromtimestamp(last, UTC).strftime("%Y-%m-%d") if last else "never"
-    if not _new_data(repo, last):
+    if tracker is None:
+        from factory_engine.cli_go import open_tracker
+
+        tracker = open_tracker(repo)
+    if not _new_data(repo, last) and not _outstanding(repo, last, shell, tracker, state):
         out(f"weekly: nothing new since {since}")
         return 0
     if sweep_fn is None:
@@ -292,10 +310,6 @@ def cmd_weekly(
     sweep_rc = sweep_fn(repo)
     data = metrics.collect(repo, last or None, shell)
     rows = improve.write_report(repo, improve.collect(repo, last or None, shell, now), date)
-    if tracker is None:
-        from factory_engine.cli_go import open_tracker
-
-        tracker = open_tracker(repo)
     if tracker is None:
         out("weekly: no tracker to file in; the report holds the patterns")
     proofs = closures(repo, last, shell, tracker, state)  # before filing: a refiled pattern

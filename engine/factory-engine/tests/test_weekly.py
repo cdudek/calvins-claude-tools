@@ -289,3 +289,25 @@ def test_failed_or_unavailable_closure_stays_eligible_next_week(repo: Path) -> N
     rc, out = run_weekly(repo, t, FakeShell(prs=[fix_pr()]), now=NOW + 7200)
     assert "closure 1: pass" in out
     assert "1" in json.loads((repo / ".factory/weekly/state.json").read_text())["proved"]
+
+
+def test_a_closure_is_proved_even_when_only_the_tracker_changed(repo: Path) -> None:
+    t = closed_miss(repo)
+    shell = FakeShell(prs=[fix_pr()])
+    t._rows["1"].closed = False  # the issue is open in the first week
+    run_weekly(repo, t, shell)
+    t.close("1")  # the check merged: no new run, no new log line, only the tracker moved
+    rc, out = run_weekly(repo, t, shell, now=NOW + 7200)
+    assert "closure 1: pass" in out
+
+
+def test_could_be_a_check_issues_are_closure_candidates(repo: Path) -> None:
+    put_run(repo, "r1", NOW - 3600, steps=1)
+    sample._log(repo, {"t": "could-be-a-check", "standard": "s", "issue": "1", "level": "lint"})
+    (repo / ".factory").mkdir(exist_ok=True)
+    (repo / ".factory" / "factory.yaml").write_text(yaml.safe_dump({"check": "make check"}))
+    t = FakeTracker()
+    t.create("Add a check: s", "b")
+    t.close("1")
+    rc, out = run_weekly(repo, t, FakeShell(prs=[fix_pr()]))
+    assert "closure 1: pass" in out
