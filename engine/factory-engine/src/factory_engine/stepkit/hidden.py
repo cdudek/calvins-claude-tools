@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from factory_engine.stepkit import app, proof, shots, uicheck, uimeasure, uireplay, verify
+from factory_engine.stepkit import app, proof, shots, uicheck, uimeasure, uireplay
 from factory_engine.stepkit.app import repo_config
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
 from factory_engine.stepkit.simple import status_eval
@@ -420,15 +420,10 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     )  # fmt: skip
     fix: dict[str, Any] = ins["fix"] if isinstance(ins.get("fix"), dict) else {}
     disputed = {str(i) for i in prev.get("disputed") or []}
-    # a head that changed only docs and copy since the tests passed keeps those results
-    docs = (
-        bool(code) and prev.get("status") == "passed" and bool(prev.get("sha"))
-        and prev["sha"] != code and verify.docs_only_between(kit, str(prev["sha"]), str(code))
-    )  # fmt: skip
-    todo = [] if same or docs else todo
+    todo = [] if same else todo
     ms = str(milestone_of(doc).get("id") or "")
     start = time.monotonic()
-    running = {} if same or docs or not todo else app.begin(ins, kit.cwd)
+    running = {} if same or not todo else app.begin(ins, kit.cwd)
     try:
         rows: list[dict[str, Any]]
         if "appError" in running:  # the candidate does not start: a product failure, public text
@@ -470,16 +465,14 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         if r["id"] != "app":
             rec = {"M": ms, "check": r["id"], "codeSha": code, "result": r["result"]}
             kit.change.add_hidden({**rec, "output": r.get("output", "")})
-    for t in prev.get("tests") or [] if docs else []:  # the release PR counts rows at this head
-        kit.change.add_hidden({"M": ms, "check": t["id"], "codeSha": code, "result": t["result"]})
     keys = ("id", "requirement", "covers", "result", "sha")  # an ERROR row stays until it ...
     # a test that did not run keeps its last result (an app that cannot start ran none of them)
     ran = {r["id"] for r in rows}
     stems = {f.stem for f in files}
     kept = {str(t.get("id")) for t in prev.get("tests") or []} & stems - ran
     carried = [t for t in prev.get("tests") or [] if str(t.get("id")) in kept]
-    # `sha`: the code a result was run on; a docs-only head re-stamps what it keeps
-    carried = [{**t, "sha": code if docs else t.get("sha", prev.get("sha"))} for t in carried]
+    # `sha`: the code a result was run on; a carried row keeps the sha it really ran on
+    carried = [{**t, "sha": t.get("sha", prev.get("sha"))} for t in carried]
     tests = [*carried, *({k: r[k] for k in keys if k != "sha"} | {"sha": code} for r in rows)]
     failed = [f for f in prev.get("failed") or [] if str(f.get("id")) in kept]
     failed += [{k: r[k] for k in ("id", "requirement", "observed")} for r in rows

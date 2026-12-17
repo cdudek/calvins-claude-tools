@@ -30,9 +30,10 @@ def store(tmp_path: Path, *codes: str) -> list[Path]:
 
 
 def step(
-    tmp_path: Path, files: list[Path], previous: Any = None, code: str = "c1"
-) -> dict[str, Any]:
-    kit = Kit(change=FakeChange(tests=files, code=code), cwd=tmp_path, shell=FakeShell())
+    tmp_path: Path, files: list[Path], previous: Any = None, code: str = "c1",
+    shell: FakeShell | None = None,
+) -> dict[str, Any]:  # fmt: skip
+    kit = Kit(change=FakeChange(tests=files, code=code), cwd=tmp_path, shell=shell or FakeShell())
     doc = {"inputs": {"milestone": {"id": "M1"}, "change": {"slug": "x"}, "start": "none: no app",
                       "previous": previous}}  # fmt: skip
     out = hidden.run(doc, kit)
@@ -590,3 +591,14 @@ def test_a_driver_answer_that_is_plain_text_inside_one_json_layer_is_that_text(
     body = "ft.check(ft.read('x') == 'Saved', 'the text was not read as it is')"
     row = hidden.run_one(store(tmp_path, helper_test(body))[0], env)
     assert row["result"] == "PASS", row
+
+
+def test_a_docs_only_head_never_stamps_a_pass_for_a_test_that_did_not_run_on_it(
+    tmp_path: Path,
+) -> None:
+    files = store(tmp_path, PASSING)
+    first = step(tmp_path, files)  # c1: passed
+    files[0].write_text("# requirement: requirement 1\n" + FAILING)  # docs/app.js broke the page
+    docs = FakeShell({"git diff": (0, "docs/app.js\n")})  # looks docs-only to the engine
+    out = step(tmp_path, files, previous=first, code="c2", shell=docs)
+    assert out["status"] == "failed" and [f["id"] for f in out["failed"]] == ["test-1"]
