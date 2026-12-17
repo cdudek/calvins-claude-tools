@@ -188,6 +188,14 @@ def file_could_be_checks(repo: Path, report: str, tracker: Tracker) -> list[str]
     return filed
 
 
+def cmd_check(repo: Path, issue: str, cmd: str, files: list[str]) -> int:
+    """Optional override: `factory weekly` derives the closure check itself (the repo's shared check
+    command, the closing PR's test files); this pins a specific command and files for one issue."""
+    _log(repo, {"t": "check", "issue": issue, "cmd": cmd, "files": files})
+    print(f"recorded the check for {issue}: factory weekly proves it")
+    return 0
+
+
 def stats(repo: Path) -> dict[str, Any]:
     """Sampled PRs, misses per level and per changed area, from the local log."""
     file = repo / ".factory" / "sample" / "log.jsonl"
