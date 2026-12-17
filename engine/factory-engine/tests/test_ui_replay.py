@@ -274,7 +274,7 @@ def test_the_base_run_replays_the_paths_its_own_captures_recorded(
     shot.mkdir()
     (shot / uireplay.MOBILE).write_text(json.dumps({"sha": "old", "paths": {"/stale": {}}}))
 
-    def drive(todo: Any, env: Any, cwd: Any) -> list[dict[str, Any]]:
+    def drive(todo: Any, env: Any, cwd: Any, *_: Any) -> list[dict[str, Any]]:
         put(shot, "s", "/a")  # what the base tests' FACTORY_SHOT calls leave
         put(shot, "g", "/gone")
         return []
