@@ -3,8 +3,11 @@ the engine revision on every record."""
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
+
+import pytest
 
 from factory_engine import metrics
 from factory_engine.record import RunRecord
@@ -213,3 +216,61 @@ def test_the_executor_writes_first_turn_into_the_span() -> None:
     ex.start(plan())
     ex.run()
     assert events.events[0]["firstTurn"] == 8000
+
+
+# ---- every run record carries the engine ----
+
+
+def test_the_engine_sha_comes_from_the_install_when_there_is_no_checkout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+    from importlib import metadata
+
+    from factory_engine import record
+
+    monkeypatch.setattr(
+        record.subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(a, 128, "", "not a git repository"),
+    )  # an installed copy: no .git above the package
+    direct = json.dumps(
+        {"url": "https://x/y.git", "vcs_info": {"vcs": "git", "commit_id": "ab" * 20}}
+    )
+
+    class Dist:
+        version = "2.4.1"
+
+        def read_text(self, name: str) -> str | None:
+            return direct if name == "direct_url.json" else None
+
+    monkeypatch.setattr(metadata, "distribution", lambda name: Dist())
+    rev = record.engine_revision.__wrapped__()  # not the cached value of this process
+    assert rev.endswith("+" + "ab" * 6) and rev[0].isdigit()  # 12 chars, like the checkout form
+
+
+def test_a_run_end_mark_and_the_metrics_row_name_the_engine(repo: Path) -> None:  # noqa: F811
+    from factory_engine.events import EventLog
+    from factory_engine.executor import Executor
+    from factory_engine.loader import load_flow, load_stepdefs
+    from factory_engine.record import engine_revision
+    from factory_engine.store import MemoryStore
+    from tests.test_executor import M1, ScriptedPorts, plan
+
+    log = repo / "events.jsonl"
+    script = {
+        "build": ["done"], "suites": ["passed"], "gate": ["passed"], "verify": ["passed"],
+        "ship": ["local"],
+    }  # fmt: skip
+    ex = Executor(
+        load_flow(M1 / "flows" / "milestone.yaml"),
+        load_stepdefs(M1 / "steps"),
+        MemoryStore(),
+        ScriptedPorts(script).ports,
+        EventLog(log),
+    )
+    ex.start(plan())
+    ex.run()
+    ends = [json.loads(x) for x in log.read_text().splitlines() if '"run.end"' in x]
+    assert ends and ends[-1]["engine"] == engine_revision()
+    assert metrics.collect(repo, shell=FakeGh(None))["runs"][0]["engine"].startswith("2.")

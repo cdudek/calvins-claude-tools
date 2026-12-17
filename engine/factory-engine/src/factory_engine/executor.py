@@ -65,7 +65,7 @@ import jsonschema
 from factory_engine.events import EventLog
 from factory_engine.ports import PendingJob, Ports, Result, StepCall
 from factory_engine.questions import OPEN
-from factory_engine.record import RunRecord
+from factory_engine.record import RunRecord, engine_revision
 from factory_engine.refs import evaluate, is_ref, parse_predicate, resolve
 from factory_engine.schema import (
     BLOCKED,
@@ -192,10 +192,14 @@ class Executor:
             rec = self._loop(resume)
         except BaseException as exc:  # the run did not reach a state: say how it ended, re-raise
             how = "interrupted" if isinstance(exc, KeyboardInterrupt) else "crashed"
-            self.events.mark("run.end", run=self.run_id, at=self.clock(), outcome=how)
+            self.events.mark(
+                "run.end", run=self.run_id, at=self.clock(), outcome=how, engine=engine_revision()
+            )
             raise
         end = {DONE: DONE, BLOCKED: BLOCKED, PARK: BLOCKED}.get(rec.status, rec.status)
-        self.events.mark("run.end", run=self.run_id, at=self.clock(), outcome=end)
+        self.events.mark(
+            "run.end", run=self.run_id, at=self.clock(), outcome=end, engine=engine_revision()
+        )
         return self.after_run(rec) if self.after_run else rec
 
     def _loop(self, resume: bool) -> RunRecord:

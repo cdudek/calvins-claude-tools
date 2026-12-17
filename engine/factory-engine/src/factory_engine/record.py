@@ -32,6 +32,16 @@ def undetailed_reason(ids: list[str]) -> str:
     )
 
 
+def _installed_commit() -> str:
+    """The commit a git install recorded (PEP 610 `direct_url.json`), for an engine that runs from
+    an installed copy with no checkout above it; empty when the install says nothing."""
+    try:
+        text = metadata.distribution("factory-engine").read_text("direct_url.json") or ""
+        return str(json.loads(text)["vcs_info"]["commit_id"])[:12]
+    except (metadata.PackageNotFoundError, KeyError, TypeError, ValueError):
+        return ""
+
+
 @cache
 def engine_revision() -> str:
     """The engine that wrote a record: its package version, plus the git SHA of the engine source
@@ -49,7 +59,7 @@ def engine_revision() -> str:
         ["git", "-C", str(Path(__file__).parent), "rev-parse", "--short=12", "HEAD"],
         capture_output=True, text=True,
     )  # fmt: skip
-    sha = git.stdout.strip() if git.returncode == 0 else ""
+    sha = git.stdout.strip() if git.returncode == 0 else _installed_commit()
     return f"{version}+{sha}" if sha else version
 
 

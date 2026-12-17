@@ -347,6 +347,7 @@ def run_metrics(
         "status": rec.status,
         "started": rec.started,
         "intake": rec.intake or rec.started,
+        "engine": rec.engine,
         "off": rec.off,
         "wallSeconds": round(max(ends) - rec.started, 1) if ends else None,
         "heavyWaitSeconds": heavy_wait(repo, root),
