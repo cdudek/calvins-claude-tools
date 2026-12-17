@@ -90,17 +90,19 @@ def test_the_owner_path_from_init_to_done(
     assert status_lines(repo, capsys).strip() == f"{repo.name} · done"
 
 
-def test_run_refuses_a_flow_that_changed_since_go_and_names_it(
+def test_run_refuses_a_repo_flow_that_changed_since_go_and_names_it(
     repo: Path, sdefs: dict[str, StepDef], capsys: pytest.CaptureFixture[str]
 ) -> None:
+    flows = repo / ".factory" / "flows"
+    flows.mkdir(parents=True)
+    (flows / "extra.yaml").write_text((SHIPPED / "flows" / "change.yaml").read_text())
     run_go(repo, FakeTracker(), sdefs)
     store = GitRefStore(repo, SLUG)
-    store.update(lambda r: r.frozen["flows"].update(change="0" * 64))
-    store.update(lambda r: r.frozen["steps"].update({"gate-suites": "0" * 64}))
+    store.update(lambda r: r.frozen["flows"].update(extra="0" * 64))
     ports = ScriptedPorts({})
     assert cmd_run_issue(repo, "1", defs=sdefs, tracker=None, cfg=CFG, ports=ports.ports) == 1
     err = capsys.readouterr().err
-    assert "flow `change` changed since GO" in err and "step `gate-suites` changed" in err
+    assert "flow `extra` changed since GO" in err
     rec = store.load()
     assert rec is not None and rec.status == "ready" and ports.calls == []
 

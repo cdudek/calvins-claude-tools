@@ -159,6 +159,7 @@ class Executor:
         self.run_id = run_id
         self.clock = clock
         self.after_run = after_run  # D9: ask the owner on the issue when the run stops
+        self._refreshing = False  # the owner's retry went to `refresh-from-tip` first
         self._saving = threading.Lock()  # a group's members save their progress from threads
 
     # ---- lifecycle ----
@@ -214,9 +215,11 @@ class Executor:
             return rec  # it waits on its own question
         if rec.status in (BLOCKED, PARK):
             rec = self.store.update(self._reopen)
+        elif rec.reopened:  # the owner's retry already set the run going
+            rec = self.store.update(self._retried)
         if why := self._frozen_changed(rec):
             return self._block(why)
-        check_resume = resume
+        check_resume = resume and not self._refreshing
         while rec.status == "running":
             step = self.steps.get(rec.current or "")
             if step is None:
@@ -686,6 +689,21 @@ class Executor:
         ]  # fmt: skip
         back = r.outcomes.get(cur) == EXHAUSTED and len(senders) == 1
         _reopen_at(r, senders[0] if back else None)
+
+    def _refresh_first(self, r: RunRecord, target: str | None) -> str | None:
+        """A milestone that was built takes the moved base or integration tip first, so a fix that
+        landed there reaches its branch before any check runs again: the step to go to, or None."""
+        refresh = next((s.id for s in self.steps.values() if s.uses == "refresh-from-tip"), None)
+        built = any(r.visits.get(s.id) for s in self.steps.values() if s.uses == "build-tasks")
+        if not (refresh and built) or (target or r.current) == refresh:
+            return None
+        self._refreshing = True  # its stored `clean` must not stand in for a new merge
+        return refresh
+
+    def _retried(self, r: RunRecord) -> None:
+        r.reopened = False
+        if (target := self._refresh_first(r, None)) is not None:
+            r.current = target
 
     def _stall(self, r: RunRecord, sid: str) -> None:
         """After a recorded visit: count it when nothing moved, park the run at the limit."""

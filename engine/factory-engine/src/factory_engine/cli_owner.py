@@ -194,6 +194,7 @@ def cmd_run_issue(
         record_ref=f"refs/factory/{run_id}/run",
         off=frozenset(rec.off),
     )
+    cli_go.refreeze_shipped(repo, store, rec, defs, EventLog(ctx.runs / "events.jsonl"))
     after = owner_hook(repo, store, tracker, cfg) if tracker is not None else None
     ex = Executor(
         flow, defs, store, ports or PortSet.real(ctx, rec.plan, defs, agent),
@@ -279,6 +280,7 @@ def cmd_resume(
         record_ref=f"refs/factory/{run_id}/run",
         off=frozenset(rec.off),
     )
+    cli_go.refreeze_shipped(repo, store, rec, defs, EventLog(ctx.runs / "events.jsonl"))
     flow = apply_off(flow or load_merged(resolve_flow_path(rec.flow))[0], defs, ctx.off)
     after = owner_hook(repo, store, tracker, cfg) if tracker is not None else None
     ex = Executor(

@@ -23,13 +23,14 @@ from typing import Any
 
 from factory_engine import light, worktype
 from factory_engine.config import load_cadence, stations_off
-from factory_engine.loader import apply_off, load_merged, resolve_flow_path
+from factory_engine.events import EventLog
+from factory_engine.loader import SHIPPED, apply_off, load_merged, load_stepdefs, resolve_flow_path
 from factory_engine.plancheck import check_plan, setup_command
 from factory_engine.profiles import architecture_file
 from factory_engine.record import READY, RunRecord
 from factory_engine.schema import SchemaError, StepDef, flow_digest, stepdef_digest
 from factory_engine.stepkit.native import deps_of
-from factory_engine.store import GitRefStore, read_intake
+from factory_engine.store import GitRefStore, Store, read_intake
 from factory_engine.trackers import (
     ConfigError,
     Tracker,
@@ -188,15 +189,58 @@ def flow_paths(repo: Path) -> list[Path]:
     return paths + sorted((repo / ".factory" / "flows").glob("*.yaml"))
 
 
-def frozen_changes(repo: Path, rec: RunRecord, defs: dict[str, StepDef]) -> list[str]:
-    """What differs from the digests GO froze into `rec`, by name (A1-8); empty when nothing."""
+def _drift(repo: Path, rec: RunRecord, defs: dict[str, StepDef]) -> list[tuple[str, str, str, str]]:
+    """(kind, key, name, new digest) for each flow or step whose digest moved since GO."""
     now = freeze(flow_paths(repo), defs, frozenset(rec.off))
     return [
-        f"{kind} `{name}` changed since GO"
+        (kind, key, name, now[key].get(name, ""))
         for kind, key in (("flow", "flows"), ("step", "steps"))
         for name, dg in rec.frozen.get(key, {}).items()
         if now[key].get(name) != dg
     ]
+
+
+def _engine_shipped(repo: Path, kind: str, name: str, defs: dict[str, StepDef]) -> bool:
+    """True when the engine's own copy is what runs: no repo or --steps override of it."""
+    if kind == "flow":
+        return not (repo / ".factory" / "flows" / f"{name}.yaml").exists()
+    shipped = load_stepdefs(SHIPPED / "steps")
+    return name in shipped and stepdef_digest(shipped[name]) == stepdef_digest(defs[name])
+
+
+def frozen_changes(repo: Path, rec: RunRecord, defs: dict[str, StepDef]) -> list[str]:
+    """What a run could tamper with and changed since GO, by name (A1-8): repo flow overrides and
+    repo or `--steps` step overrides. A changed engine-shipped flow or step is not listed: an
+    engine upgrade must reach a live run (`refreeze_shipped`)."""
+    return [
+        f"{kind} `{name}` changed since GO"
+        for kind, _, name, _ in _drift(repo, rec, defs)
+        if not _engine_shipped(repo, kind, name, defs)
+    ]
+
+
+def refreeze_shipped(
+    repo: Path, store: Store, rec: RunRecord, defs: dict[str, StepDef], events: EventLog
+) -> RunRecord:
+    """Re-freeze the digests of engine-shipped flows and steps that moved (an engine upgrade)
+    and record one `engine.refreeze` event; a run with no such drift is returned unchanged."""
+    moved = [
+        (kind, key, name, new)
+        for kind, key, name, new in _drift(repo, rec, defs)
+        if _engine_shipped(repo, kind, name, defs)
+    ]
+    if not moved:
+        return rec
+    changes = {f"{kind}:{name}": [rec.frozen[key][name], new] for kind, key, name, new in moved}
+
+    def mutate(r: RunRecord) -> None:
+        for kind, key, name, new in moved:
+            r.frozen[key][name] = new
+            if kind == "flow" and name == "change":
+                r.frozen["flow"] = new
+
+    events.mark("engine.refreeze", run=rec.run_id, changes=changes)
+    return store.update(mutate)
 
 
 def _validate_flows(repo: Path, defs: dict[str, StepDef]) -> list[Path]:
