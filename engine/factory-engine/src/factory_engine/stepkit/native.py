@@ -1233,22 +1233,32 @@ def _bring_to(env: NativeEnv, wt: Path, branch: str, start: str) -> None:
         )
 
 
-def ensure_worktree(env: NativeEnv, slug: str, name: str, ref: str) -> Path:
+def ensure_worktree(env: NativeEnv, slug: str, name: str, cut: str | Callable[[], str]) -> Path:
+    """The milestone's checkout. `cut` may be a callable: it is evaluated only when the cut is
+    needed, so a resumed milestone never computes (or conflicts on) a cut it does not use."""
     path = env.ctx.repo / ".worktrees" / f"{slug}-{name}"
     if path.exists():
         return path
     branch = f"milestone/{slug}-{name}" if name != "release" else f"release/{slug}"
+    run = env.shell.run
+    missing = run(
+        ["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], env.ctx.repo
+    )[0]
+    # a branch the engine itself cut (its child run has a record, e.g. parked at `handoff` with its
+    # PR open or merged) already holds its cut: merging the cut again would conflict with what it
+    # shipped. Only a branch an earlier 1.x run left behind (no record) is brought to the cut.
+    own = not missing and GitRefStore(env.ctx.repo, f"{slug}/{name}").load() is not None
+    ref = cut if isinstance(cut, str) else "" if own else cut()
     # a commit, never a branch name: for a branch only origin has, git ignores `-b` and checks
     # out a new local copy of that branch, so the milestone would merge into the base itself
     start = ref
-    for r in (ref, f"origin/{ref}"):
+    for r in (ref, f"origin/{ref}") if ref else ():
         argv = ["git", "rev-parse", "--verify", "--quiet", f"{r}^{{commit}}"]
         code, sha = env.shell.run(argv, env.ctx.repo)
         if code == 0 and sha.strip():
             start = sha.strip()
             break
-    run = env.shell.run
-    if run(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], env.ctx.repo)[0]:
+    if missing:
         code, out = run(["git", "worktree", "add", "-b", branch, str(path), start], env.ctx.repo)
         if code != 0:  # a missing ref: say so, never run steps in no checkout
             raise RuntimeError(f"git worktree add {branch} from {ref} failed: {out.strip()[-300:]}")
@@ -1263,7 +1273,8 @@ def ensure_worktree(env: NativeEnv, slug: str, name: str, ref: str) -> Path:
         code, out = run(["git", "worktree", "add", str(path), branch], env.ctx.repo)
         if code != 0:
             raise RuntimeError(f"git worktree add {path} {branch} failed: {out.strip()[-300:]}")
-    _bring_to(env, path, branch, start)
+    if not own:
+        _bring_to(env, path, branch, start)
     return path
 
 
@@ -1404,12 +1415,36 @@ def bug_check(env: NativeEnv, wt: Path, m: dict[str, Any]) -> tuple[str, str]:
     return "", ""
 
 
+def _approved_shipped(env: NativeEnv, slug: str, base: str, approved: str) -> bool:
+    """Has the approved code reached the base through a shipped milestone? A squash merge drops
+    the approved commit from the base's ancestry, so a merge cut would conflict with the shipped
+    milestone's own later edits. The signal is the ledger's `merged` record of a milestone or
+    release PR: its merge commit is in the base and its head contains the approved commit."""
+    git, repo = env.shell.run, env.ctx.repo
+    for r in ledger.read(repo, slug):
+        if r.get("t") != "merged" or r.get("kind") not in ("pr", "release"):
+            continue
+        merge, head = r.get("mergeSha"), r.get("headSha")
+        if (
+            merge
+            and head
+            and all(
+                git(["git", "merge-base", "--is-ancestor", a, b], repo)[0] == 0
+                for a, b in ((merge, base), (approved, head))
+            )
+        ):
+            return True
+    return False
+
+
 def _merged_cut(env: NativeEnv, slug: str, base: str, approved: str) -> str:
     """A run adopted from 1.x: its approved commit carries code the base lacks (plan revisions
     changed scripts), so the cut is a merge of base and approved made without a checkout. A normal
     plan, whose approved commit only adds its change folder and ADRs, cuts from the base."""
     git, repo = env.shell.run, env.ctx.repo
     if git(["git", "merge-base", "--is-ancestor", approved, base], repo)[0] == 0:
+        return base
+    if _approved_shipped(env, slug, base, approved):
         return base
     fork = git(["git", "merge-base", base, approved], repo)
     if fork[0] != 0:
@@ -2341,7 +2376,7 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
                 if not gone and deps[i] <= {k for k, v in finished.items() if v == "done"}
             ]:
                 m = pending.pop(mid)
-                wt = ensure_worktree(env, slug, mid, cut_ref(env, slug, ship, approved))
+                wt = ensure_worktree(env, slug, mid, lambda: cut_ref(env, slug, ship, approved))
                 carry_design(env, wt, slug, approved)
                 mplan = {**plan, "milestone": m, "baseMoved": base_moved(env, ship, approved)}
                 running[ex.submit(env.subflow, "milestone", mplan, mid, wt)] = mid
