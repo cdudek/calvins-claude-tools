@@ -16,9 +16,11 @@ from typing import Any
 
 from factory_engine import ledger, sample
 from factory_engine.context import FACTORY_EMAIL
+from factory_engine.loader import SHIPPED, load_flow, load_stepdefs
 from factory_engine.questions import ANSWERED, ITEM
 from factory_engine.record import RunRecord
 from factory_engine.runs import list_runs
+from factory_engine.schema import SchemaError
 from factory_engine.stepkit.kit import RealShell, Shell
 
 CACHE = "metrics-gh.json"
@@ -63,6 +65,69 @@ def _usage(events: list[dict[str, Any]]) -> dict[str, Any]:
         "byModel": by_model,
         "byStep": by_step,
     }
+
+
+LAST_RUNS = 10  # the window of recent visits a step is judged on
+BLOCKING = {None, "blocked", "refused", "exhausted", "environment"}  # a stop, not a verdict
+
+
+def proceed_map() -> dict[str, str | None]:
+    """Flow step id -> its step's proceed outcome (what a visit that found nothing answers), from
+    the shipped flows. A repo's own flow overrides are not read: their ids are unknown here."""
+    defs = load_stepdefs(SHIPPED / "steps")
+    out: dict[str, str | None] = {}
+    for path in sorted((SHIPPED / "flows").glob("*.yaml")):
+        try:
+            flow = load_flow(path)
+        except (OSError, SchemaError):
+            continue
+        for sid, st in flow.by_id().items():
+            if st.uses in defs:
+                out.setdefault(sid, defs[st.uses].proceed_outcome)
+    return out
+
+
+def step_yield(
+    spans: list[dict[str, Any]], proceed: dict[str, str | None], last: int = LAST_RUNS
+) -> list[dict[str, Any]]:
+    """Per step: visits, seconds and tokens over all spans, and over its last `last` visits how
+    many stopped (`blocked`) and whether every one only answered its proceed outcome
+    (`caughtNothing`: it cost that much and changed nothing). A step with fewer than `last`
+    visits is never flagged: there is no verdict yet."""
+    rows = []
+    for step in sorted({e["step"] for e in spans}):
+        mine = sorted((e for e in spans if e["step"] == step), key=lambda e: e["start"])
+        quiet = ("pending", "skipped")  # a poll of a live job or a skipped step is no visit
+        visits = [e for e in mine if not e.get("poll") and e.get("outcome") not in quiet]
+        window = visits[-last:]
+        ok = proceed.get(step)
+        rows.append({
+            "step": step,
+            "visits": len(visits),
+            "seconds": round(sum(e["seconds"] if "seconds" in e else e["end"] - e["start"]
+                                 for e in mine), 1),
+            "tokens": int(sum(e.get("tokens", 0) for e in mine)),
+            "blocked": sum(1 for e in window if e.get("outcome") in BLOCKING),
+            "caughtNothing": ok is not None and len(window) >= last
+            and all(e.get("outcome") == ok for e in window),
+        })  # fmt: skip
+    return rows
+
+
+def heavy_wait(repo: Path, root: str) -> float:
+    """Seconds this change's suites queued behind the machine-wide heavy lock (job enqueued to
+    job started: the worker starts its clock only after it holds the lock)."""
+    path = repo / ".factory" / "state" / "timings.jsonl"
+    total = 0.0
+    for text in path.read_text().splitlines() if path.is_file() else []:
+        try:
+            t = json.loads(text)
+        except ValueError:
+            continue
+        if t.get("kind") == "job" and t.get("heavy") and t.get("change") == root \
+                and t.get("enqueue") is not None and t.get("start") is not None:  # fmt: skip
+            total += max(0.0, t["start"] - t["enqueue"])
+    return round(total, 1)
 
 
 def _ends(events: list[dict[str, Any]]) -> list[float]:
@@ -283,6 +348,7 @@ def run_metrics(
         "intake": rec.intake or rec.started,
         "off": rec.off,
         "wallSeconds": round(max(ends) - rec.started, 1) if ends else None,
+        "heavyWaitSeconds": heavy_wait(repo, root),
         **use,
         "fixRounds": sum(n for _, r in family for s, n in r.visits.items() if s.startswith("fix")),
         "openItems": len(items),
@@ -351,12 +417,18 @@ def totals(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }  # fmt: skip
 
 
-def collect(repo: Path, since: float | None = None, shell: Shell | None = None) -> dict[str, Any]:
+def collect(
+    repo: Path, since: float | None = None, shell: Shell | None = None, last: int = LAST_RUNS
+) -> dict[str, Any]:
     shell = shell or RealShell()
     runs = list_runs(repo)
     roots = [i for i, r in runs if "/" not in i and (since is None or r.started >= since)]
     rows = [run_metrics(shell, repo, runs, root) for root in roots]
-    return {"runs": rows, "totals": totals(rows)}
+    spans = [
+        e for r in roots for i, _ in _family(runs, r) for e in _raw_events(repo, i)
+        if "end" in e and "step" in e
+    ]  # fmt: skip
+    return {"runs": rows, "totals": totals(rows), "steps": step_yield(spans, proceed_map(), last)}
 
 
 def _dur(secs: float | None) -> str:
@@ -386,6 +458,17 @@ def _miss_lines(m: dict[str, Any] | None) -> list[str]:
     ]
 
 
+def _step_lines(steps: list[dict[str, Any]]) -> list[str]:
+    if not steps:
+        return []
+    out = ["", "step                      visits  time    tokens   stopped  flag"]
+    for s in steps:
+        flag = "caught nothing" if s["caughtNothing"] else "blocked" if s["blocked"] else ""
+        out.append(f"{s['step']:<25} {s['visits']:>6}  {_dur(s['seconds']):<6} {s['tokens']:>8} "
+                   f"{s['blocked']:>8}  {flag}")  # fmt: skip
+    return out
+
+
 def render(data: dict[str, Any]) -> str:
     head = ["run", "status", "wall", "cost", "interv", "fixes", "items", "parks", "pr-cmts",
             "pr-commits", "to-PR", "to-merge", "merged", "reverted"]  # fmt: skip
@@ -402,6 +485,8 @@ def render(data: dict[str, Any]) -> str:
     for r in data["runs"]:
         for x in r["interventions"]:
             lines.append(f"  {r['run']}: {x['kind']}: {x['evidence']}")
+        if r["heavyWaitSeconds"]:
+            lines.append(f"  {r['run']}: heavy-lock wait: {r['heavyWaitSeconds']:.0f}s")
         if r["off"]:
             lines.append(f"  {r['run']}: stations off: {', '.join(r['off'])}")
         if not r["commitsKnown"]:
@@ -416,6 +501,7 @@ def render(data: dict[str, Any]) -> str:
         f"median GO to merge: {_dur(t['medianSecondsToMerge'])}",
         f"median owner clock (intake to last merge): {_dur(t['medianOwnerSecondsToMerge'])}",
         f"revert rate: {_opt(t['revertRate'])}",
+        *_step_lines(data.get("steps") or []),
         *_miss_lines(data.get("missRate")),
         *(sample.render(data["sample"]) if "sample" in data else []),
     ]
@@ -467,8 +553,10 @@ def since_epoch(text: str) -> float:
     return datetime.strptime(text, "%Y-%m-%d").replace(tzinfo=UTC).timestamp()
 
 
-def cmd_metrics(repo: Path, since: str | None, as_json: bool, shell: Shell | None = None) -> int:
-    data = collect(repo, since_epoch(since) if since else None, shell)
+def cmd_metrics(
+    repo: Path, since: str | None, as_json: bool, shell: Shell | None = None, last: int = LAST_RUNS
+) -> int:
+    data = collect(repo, since_epoch(since) if since else None, shell, last)
     data["sample"] = sample.stats(repo)
     data["missRate"] = miss_rate(repo, shell or RealShell())
     print(json.dumps(data, indent=1, sort_keys=True) if as_json else render(data))

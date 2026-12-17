@@ -77,3 +77,51 @@ def test_go_carries_the_intake_stamp_into_the_record_and_keeps_it_on_rerun(tmp_p
     assert test_go.run_go(tmp_path, t, defs)[0] == 0  # a second GO
     rec = GitRefStore(tmp_path, test_go.SLUG).load()
     assert rec is not None and rec.intake == 42.0
+
+
+# ---- P4: per-step cost and yield ----
+
+
+def span(step: str, outcome: str | None, n: int, secs: float = 10, tokens: int = 100) -> dict:  # type: ignore[type-arg]
+    return {"step": step, "visit": 1, "start": float(n), "end": n + secs, "outcome": outcome,
+            "tokens": tokens}  # fmt: skip
+
+
+def test_a_step_that_never_catches_anything_in_its_last_n_runs_is_flagged() -> None:
+    proceed = {"review": "clean", "gate": "passed"}
+    spans = [span("review", "findings", 0)]  # an old catch: outside the last 3
+    spans += [span("review", "clean", n) for n in range(1, 4)]
+    spans += [span("gate", "passed", 1), span("gate", "failed", 2), span("gate", "passed", 3)]
+    rows = {r["step"]: r for r in metrics.step_yield(spans, proceed, last=3)}
+    assert rows["review"]["caughtNothing"] is True and rows["review"]["visits"] == 4
+    assert rows["gate"]["caughtNothing"] is False  # one failure inside the window
+    assert rows["review"]["seconds"] == 40 and rows["review"]["tokens"] == 400
+
+
+def test_too_few_runs_are_not_enough_to_flag_and_a_blocked_step_is_flagged() -> None:
+    proceed = {"review": "clean", "build": "done"}
+    spans = [span("review", "clean", 1), span("build", "done", 1), span("build", None, 2),
+             span("build", "refused", 3)]  # fmt: skip
+    rows = {r["step"]: r for r in metrics.step_yield(spans, proceed, last=10)}
+    assert rows["review"]["caughtNothing"] is False  # 1 run of 10: no verdict yet
+    assert rows["build"]["blocked"] == 2 and rows["build"]["caughtNothing"] is False
+
+
+def test_collect_lists_steps_with_seconds_tokens_and_the_heavy_lock_wait(repo: Path) -> None:  # noqa: F811
+    import json
+
+    state = repo / ".factory" / "state"
+    state.mkdir(parents=True)
+    jobs = [
+        {"kind": "job", "change": "chg", "heavy": True, "enqueue": START, "start": START + 40},
+        {"kind": "job", "change": "chg", "heavy": True, "enqueue": START, "start": START + 5},
+        {"kind": "job", "change": "chg", "heavy": False, "enqueue": START, "start": START + 9},
+        {"kind": "job", "change": "other", "heavy": True, "enqueue": START, "start": START + 99},
+    ]
+    (state / "timings.jsonl").write_text("".join(json.dumps(j) + "\n" for j in jobs))
+    data = metrics.collect(repo, shell=FakeGh(pr_view()))
+    steps = {s["step"]: s for s in data["steps"]}
+    assert steps["build"]["seconds"] == 60 and steps["build"]["tokens"] == 100
+    assert steps["standards"]["seconds"] == 600
+    assert data["runs"][0]["heavyWaitSeconds"] == 45  # only this change's heavy jobs
+    assert "heavy-lock wait: 45s" in metrics.render(data)
