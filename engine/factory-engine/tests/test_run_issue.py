@@ -181,13 +181,15 @@ def test_watch_runs_the_issue_with_run_not_go(repo: Path, monkeypatch: pytest.Mo
 
     def fake_run(argv: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
         calls.append(argv)
+        if argv[0] == "gh":  # the intake PR lookup: no PR names the issue
+            return subprocess.CompletedProcess(argv, 0, "[]", "")
         t.set_state("1", "running")
         return subprocess.CompletedProcess(argv, 0)
 
     monkeypatch.setattr(cli_owner.subprocess, "run", fake_run)
     monkeypatch.setenv("FACTORY_HEAVY_LOCK", str(repo / "heavy.lock"))
     assert cli_owner.cmd_watch(repo, t, False, 0) == 0
-    assert [a[3:] for a in calls] == [["run", "1", "--repo", str(repo)]]
+    assert [a[3:] for a in calls if a[0] != "gh"] == [["run", "1", "--repo", str(repo)]]
 
 
 def test_watch_skips_an_issue_another_watcher_already_took(tmp_path: Path) -> None:

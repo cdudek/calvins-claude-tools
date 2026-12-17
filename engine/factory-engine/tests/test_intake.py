@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from factory_engine.intake import PullRequest, check_intake, gh_host
-from factory_engine.trackers import FakeTracker
+from factory_engine.trackers import FakeTracker, TrackerError
 from factory_engine.trackers._cli import RunResult
 from factory_engine.watch import watch
 
@@ -151,3 +151,14 @@ def test_plan_stops_before_planning_when_the_gate_says_stop(
     lines: list[str] = []
     rc = cli_plan.plan_issue(tmp_path, URL, "slug", {}, out=lines.append)
     assert rc == 1 and lines == ["intake: stop: claimed"]
+
+
+def test_a_host_that_cannot_answer_never_stops_work(capsys: pytest.CaptureFixture[str]) -> None:
+    t = FakeTracker()
+    t.create("one", "")
+
+    def broken(_: str) -> list[PullRequest]:
+        raise TrackerError("gh pr list failed: not logged in")
+
+    assert check_intake(t, "1", broken).outcome == "proceed"
+    assert "PR lookup for 1 failed" in capsys.readouterr().err

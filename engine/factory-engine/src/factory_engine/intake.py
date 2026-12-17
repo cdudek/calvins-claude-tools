@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -53,7 +54,15 @@ def decide(*, prs: Sequence[PullRequest], claimed: bool, closed: bool) -> Intake
 
 def check_intake(tracker: Tracker, issue_id: str, host: Host) -> Intake:
     issue = tracker.get(issue_id)
-    prs = host(issue_id)
+    try:
+        prs = host(issue_id)
+    except (TrackerError, ValueError, TypeError, KeyError) as e:
+        # the PR lookup is a duplicate guard, not a gate: a host that cannot answer never stops work
+        print(
+            f"intake: PR lookup for {issue_id} failed, checking the tracker only: {e}",
+            file=sys.stderr,
+        )
+        prs = []
     if any(c.body.startswith(FAILED_MARK) for c in tracker.comments(issue_id)):
         prs = [p for p in prs if p.state == "open"]  # verified once and still failing: build it
     return decide(
@@ -83,7 +92,7 @@ def gh_host(run: Runner | None = None, repo: str | None = None) -> Host:
                 "merged" if d["state"] == "MERGED" else "open",
                 (d.get("mergeCommit") or {}).get("oid", ""),
             )
-            for d in json.loads(res.stdout)
+            for d in json.loads(res.stdout or "[]")
             if d["state"] in ("OPEN", "MERGED") and named.search(f"{d['title']}\n{d['body']}")
         ]
 
