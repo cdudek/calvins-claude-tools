@@ -65,7 +65,7 @@ import jsonschema
 from factory_engine.events import EventLog
 from factory_engine.ports import PendingJob, Ports, Result, StepCall
 from factory_engine.questions import OPEN
-from factory_engine.record import RunRecord
+from factory_engine.record import RunRecord, engine_revision
 from factory_engine.refs import evaluate, is_ref, parse_predicate, resolve
 from factory_engine.schema import (
     BLOCKED,
@@ -115,6 +115,7 @@ class _Visit:
     tokens: int | None = None
     cost: float | None = None
     turns: int | None = None
+    first_turn: int | None = None  # the first iteration's: later ones resume a session
     iterations: int = 0
     unavailable: str = ""
 
@@ -132,6 +133,7 @@ class _Visit:
             self.cost = (self.cost or 0.0) + res.cost
         if res.turns is not None:
             self.turns = (self.turns or 0) + res.turns
+        self.first_turn = self.first_turn or res.first_turn
 
 
 class Executor:
@@ -190,10 +192,14 @@ class Executor:
             rec = self._loop(resume)
         except BaseException as exc:  # the run did not reach a state: say how it ended, re-raise
             how = "interrupted" if isinstance(exc, KeyboardInterrupt) else "crashed"
-            self.events.mark("run.end", run=self.run_id, at=self.clock(), outcome=how)
+            self.events.mark(
+                "run.end", run=self.run_id, at=self.clock(), outcome=how, engine=engine_revision()
+            )
             raise
         end = {DONE: DONE, BLOCKED: BLOCKED, PARK: BLOCKED}.get(rec.status, rec.status)
-        self.events.mark("run.end", run=self.run_id, at=self.clock(), outcome=end)
+        self.events.mark(
+            "run.end", run=self.run_id, at=self.clock(), outcome=end, engine=engine_revision()
+        )
         return self.after_run(rec) if self.after_run else rec
 
     def _loop(self, resume: bool) -> RunRecord:
@@ -394,7 +400,8 @@ class Executor:
 
         return self._finish(
             record, step, visit, now, outcome, end=end, model=v.model, tokens=v.tokens,
-            cost=v.cost, turns=v.turns, poll=True if outcome == "pending" and v.pending else None,
+            cost=v.cost, turns=v.turns, firstTurn=v.first_turn,
+            poll=True if outcome == "pending" and v.pending else None,
         )  # fmt: skip
 
     def _enter_group(self, rec: RunRecord, g: FlowStep) -> RunRecord:

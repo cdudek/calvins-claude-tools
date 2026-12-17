@@ -43,7 +43,7 @@ from factory_engine.record import RunRecord
 from factory_engine.schema import SchemaError, StepDef
 from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.app import repo_config
-from factory_engine.store import GitRefStore, MemoryStore
+from factory_engine.store import GitRefStore, MemoryStore, stamp_intake
 from factory_engine.validator import validate_file
 
 COMMANDS = ("plan", "worktype")
@@ -341,6 +341,7 @@ def plan_issue(
         issue = read_issue(issue_ref)
         base_sha = preflight(repo, slug, base)
         start = time.time()
+        stamp_intake(repo, slug, start)  # the owner's clock starts here, once
         tier, why, work = route(issue, repo, work_type)
         EventLog(RunContext(repo=repo, run_id=f"plan-{slug}").runs / "events.jsonl").span(
             step="intake", visit=1, start=start, end=time.time(), outcome=tier, note=why

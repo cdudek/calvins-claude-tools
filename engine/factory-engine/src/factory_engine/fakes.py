@@ -16,10 +16,10 @@ class ScriptedPorts:
 
     `script` maps a step id to a list of entries, one per call of the run phase, in order. An
     entry is an outcome name or a mapping with `outcome`, `output`, `log`, `retry`, `session`,
-    `pending` ({id, deadline}), `commits`, `model`, `tokens` and `cost`. The eval phase answers
-    with the outcome of the entry the run phase just consumed; prepare answers with an empty
-    output, so it never skips. A step with no entries left raises, so a walk that goes off
-    script fails loudly.
+    `pending` ({id, deadline}), `commits`, `model`, `tokens`, `first_turn` and `cost`. The eval
+    phase answers with the outcome of the entry the run phase just consumed; prepare answers
+    with an empty output, so it never skips. A step with no entries left raises, so a walk that
+    goes off script fails loudly.
     """
 
     def __init__(self, script: dict[str, list[Any]]) -> None:
@@ -64,6 +64,7 @@ class ScriptedPorts:
             commits=list(e.get("commits", [])),
             model=e.get("model"),
             tokens=e.get("tokens"),
+            first_turn=e.get("first_turn"),
             cost=e.get("cost"),
             pending=PendingJob(pending["id"], float(pending["deadline"])) if pending else None,
             items=list(e.get("items", [])),

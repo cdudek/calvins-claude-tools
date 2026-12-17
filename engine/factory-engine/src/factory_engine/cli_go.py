@@ -29,7 +29,7 @@ from factory_engine.profiles import architecture_file
 from factory_engine.record import READY, RunRecord
 from factory_engine.schema import SchemaError, StepDef, flow_digest, stepdef_digest
 from factory_engine.stepkit.native import deps_of
-from factory_engine.store import GitRefStore
+from factory_engine.store import GitRefStore, read_intake
 from factory_engine.trackers import (
     ConfigError,
     Tracker,
@@ -327,6 +327,7 @@ def _go(
             status=READY,
             plan=plan,
             started=time.time(),
+            intake=read_intake(repo, slug) or 0.0,
             frozen=freeze(flow_paths, defs, off),
             off=sorted(off),
         )  # fmt: skip

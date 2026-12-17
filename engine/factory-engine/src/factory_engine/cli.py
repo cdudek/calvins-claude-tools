@@ -106,6 +106,8 @@ def main(argv: list[str] | None = None) -> int:
     m = sub.add_parser("metrics", help="cost, human interventions and the fate of the release PR")
     m.add_argument("--repo", default=".")
     m.add_argument("--since", metavar="DATE", help="only runs that went GO on or after YYYY-MM-DD")
+    m.add_argument("--last", type=int, default=10, metavar="N",
+                   help="judge a step's yield on its last N visits (default 10)")  # fmt: skip
     m.add_argument("--json", action="store_true")
     i = sub.add_parser("improve", help="rank failure patterns across runs; --propose drafts fixes")
     i.add_argument("--repo", default=".")
@@ -154,7 +156,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "metrics":
             from factory_engine.metrics import cmd_metrics
 
-            return cmd_metrics(Path(args.repo).resolve(), args.since, args.json)
+            return cmd_metrics(Path(args.repo).resolve(), args.since, args.json, last=args.last)
         if args.cmd in ("sample", "miss"):
             from factory_engine import sample
 
