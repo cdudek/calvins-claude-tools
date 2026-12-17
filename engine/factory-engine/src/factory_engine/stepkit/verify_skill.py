@@ -504,6 +504,36 @@ def maintain_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 # ---- fuzz ----
 
 
+_DOCTOR_OK = re.compile(r"^DOCTOR OK ([0-9a-f]{4,40})\s*$", re.M)
+
+
+def drive_coverage(
+    out: dict[str, Any], runs: list[tuple[str, str]] | None, kit: Kit
+) -> tuple[str, str]:
+    """("complete" | "partial" | "unusable", why): was the right build driven, and how much of the
+    feature map. Unusable: no build named, not the checkout's, no `DOCTOR OK` for it in the
+    driver's own run, or no feature driven. Partial: a feature undriven or unreachable, or no
+    property checked. Only a complete drive can be `clean`."""
+    build = str(out.get("build") or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{7,40}", build):
+        return "unusable", "the report names no build (`build`: the commit sha the doctor printed)"
+    head = kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)[1].strip().lower()
+    if re.fullmatch(r"[0-9a-f]{40}", head) and not head.startswith(build):
+        return "unusable", f"it drove {build}, not the checkout {head[:12]}"
+    if not any(m.startswith(build) or build.startswith(m)
+               for _, o in runs or [] for m in _DOCTOR_OK.findall(o)):  # fmt: skip
+        return "unusable", f"no `DOCTOR OK {build}` line in the driver's own run"
+    rows = [r for r in out.get("features") or [] if isinstance(r, dict)]
+    if not any(r.get("verdict") == "verified" and _ran(r.get("proof"), runs or [], 0) is not None
+               for r in rows):  # fmt: skip
+        return "unusable", "it drove no feature (no `verified` row with a drive in its own run)"
+    bad = coverage_problems(feature_files(kit.cwd), rows, runs)
+    bad += [f"{r.get('feature')}: unreachable" for r in rows if r.get("verdict") == "unreachable"]
+    if not [c for c in out.get("checks") or [] if str(c).strip()]:
+        bad.append("no property or check named as exercised")
+    return ("partial", "; ".join(bad)) if bad else ("complete", "")
+
+
 def fuzz_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """A regression counts only when its repro command is in the fuzzer's own run with the
     observed line (code marks `accepted`, whatever the agent wrote); the rest is advice."""
@@ -513,15 +543,23 @@ def fuzz_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     for r in rows:
         r["accepted"], r["why"] = prove(r, runs)
     out["regressions"] = rows
-    taken = [r for r in rows if r["accepted"]]
+    coverage, gap = drive_coverage(out, runs, kit)
+    out["coverage"] = coverage
+    out["unreachable"] = [
+        str(r.get("feature")) for r in out.get("features") or []
+        if isinstance(r, dict) and r.get("verdict") == "unreachable"
+    ]  # fmt: skip
+    taken = [r for r in rows if r["accepted"]] if coverage != "unusable" else []
     items = [
         {"reason": f"fuzz: not filed ({r['why']}): {r.get('title', '?')}"}
         for r in rows
         if not r["accepted"]
     ]
+    outcome = "regressions" if taken else {"complete": "clean"}.get(coverage, coverage)
+    log = "\n".join(f"{r.get('feature', '?')}: {r.get('title', '?')}" for r in taken)
     reply: dict[str, Any] = {
-        "outcome": "regressions" if taken else "clean",
-        "log": "\n".join(f"{r.get('feature', '?')}: {r.get('title', '?')}" for r in taken),
+        "outcome": outcome,
+        "log": log if taken or coverage == "complete" else f"{coverage} drive: {gap}",
         "output": out,
     }
     return {**reply, "items": items} if items else reply

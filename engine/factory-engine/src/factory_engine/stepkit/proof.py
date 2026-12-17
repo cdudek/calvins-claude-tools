@@ -35,6 +35,19 @@ _READ = re.compile(r"\b(GET|SELECT|cat|reload|list|show|read)\b|^curl\b", re.I)
 _PERF = re.compile(
     r"\b(trace|profil\w*|vitals|lighthouse|benchmark|hyperfine|perf)\b|^time\b", re.I
 )
+_UNIT = r"ms|µs|us|ns|s|sec|req/s|rps|ops/s|fps|MB|KB|GB"
+_MEASURE = re.compile(rf"(\d[\d,]*(?:\.\d+)?)\s*({_UNIT})(?![\w/])", re.I)
+_RATES = frozenset({"req/s", "rps", "ops/s", "fps"})
+_HIGHER = re.compile(r"\b(throughput|more|increase\w*|higher|raise\w*|gain)\b", re.I)
+_URL = re.compile(
+    r"https?://[^/\s'\"]+(/[^\s'\"?#]*)?|(?<=\s)(/[\w./-]+)|\b[\w.-]+:\d+(/[^\s'\"?#]*)"
+)
+_TABLE = re.compile(r"\b(?:INTO|UPDATE|FROM)\s+[`\"]?(\w+)", re.I)
+_PAYLOAD = re.compile(
+    r"(?:--data(?:-raw|-binary|-urlencode)?|-d)\s+(['\"])(.*?)\1|VALUES\s*\((.*?)\)"
+    r"|echo\s+(['\"]?)(.*?)\4\s*>",
+    re.I | re.S,
+)
 
 
 @dataclass
@@ -168,11 +181,64 @@ def _bugfix(runs: Runs, command: str) -> str:
     return ""
 
 
+def _objects(cmd: str) -> set[str]:
+    """What a command touches: URL paths, tables, redirect targets (lower-case)."""
+    out = {(m[1] or m[2] or m[3]).strip("/").lower() for m in _URL.finditer(cmd)
+           if m[1] or m[2] or m[3]}  # fmt: skip
+    out |= {m[1].lower() for m in _TABLE.finditer(cmd)}
+    out |= {m[1].strip("'\"").lower() for m in re.finditer(r">>?\s*(\S+)", cmd)}
+    return {o for o in out if o}
+
+
+def _values(cmd: str) -> set[str]:
+    """The words a write stores (a --data body, VALUES list or echoed text), lower-case."""
+    m = _PAYLOAD.search(cmd)
+    text = next((g for g in (m.group(2), m.group(3), m.group(5)) if g), "") if m else ""
+    return {w.lower() for w in re.findall(r"[\w.@-]+", text)}
+
+
 def _data(runs: Runs) -> str:
-    w = next((i for i, (c, _) in enumerate(runs) if _WRITE.search(c)), None)
-    if w is None or not any(_READ.search(c) for c, _ in runs[w + 1 :]):
+    """A write, then a read of the same object whose output holds the written value."""
+    writes = [i for i, (c, _) in enumerate(runs) if _WRITE.search(c)]
+    reads = [i for i, (c, _) in enumerate(runs) if _READ.search(c)]
+    if not any(r > w for w in writes for r in reads):
         return "no write followed by a read-back"
-    return ""
+    for w in writes:
+        objs, vals = _objects(runs[w][0]), _values(runs[w][0])
+        for r in (r for r in reads if r > w):
+            cmd, out = runs[r][0].lower(), runs[r][1].lower()
+            if (not objs or any(o in cmd for o in objs)) and all(v in out for v in vals):
+                return ""
+    return "no read-back of the object the write changed shows the value it wrote"
+
+
+def _measure(out: str) -> tuple[float, str] | None:
+    m = _MEASURE.search(out)
+    return (float(m[1].replace(",", "")), m[2].lower()) if m else None
+
+
+def _perf(runs: Runs, claim: str) -> str:
+    """Before and after of one workload, in one unit, moving the way the claim says."""
+    by: dict[str, Runs] = {}
+    for c, o in runs:
+        if _PERF.search(c) and o.strip():
+            by.setdefault(" ".join(c.split()), []).append((c, o))
+    pairs = [v for v in by.values() if len(v) >= 2]
+    if not pairs:
+        return "fewer than two measurements of the same workload command (before and after)"
+    why = "no measured number with a unit in the before and after output"
+    for v in pairs:
+        a, b = _measure(v[0][1]), _measure(v[-1][1])
+        if not a or not b:
+            continue
+        if a[1] != b[1]:
+            why = f"before is in {a[1]}, after in {b[1]}: not the same unit"
+            continue
+        higher = a[1] in _RATES or bool(_HIGHER.search(claim))
+        if (b[0] > a[0]) if higher else (b[0] < a[0]):
+            return ""
+        why = f"{a[0]:g} to {b[0]:g} {a[1]} is not an improvement the claim needs"
+    return why
 
 
 def _fit(kind: str, req: str, evidence: dict[str, Any], notes: ChangeNotes, runs: Runs,
@@ -197,8 +263,7 @@ def _fit(kind: str, req: str, evidence: dict[str, Any], notes: ChangeNotes, runs
     if kind == "data":  # a write then a read back, or the requirement's own passing test run
         return ("" if shown and _TEST_RUN.search(command) else _data(runs)), ""
     if kind == "perf":
-        runs_ = {o.strip() for c, o in runs if _PERF.search(c) and o.strip()}
-        return ("" if len(runs_) >= 2 else "fewer than two measurements (before and after)"), ""
+        return _perf(runs, notes.requirements.get(req, "")), ""
     states = notes.states.get(req, [])
     missing = [s for s in states if not find_shot(cwd, runs, "", s)]
     if kind == "design":
