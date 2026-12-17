@@ -43,8 +43,8 @@ _URL = re.compile(
 )
 _TABLE = re.compile(r"\b(?:INTO|UPDATE|FROM)\s+[`\"]?(\w+)", re.I)
 _PAYLOAD = re.compile(
-    r"(?:--data(?:-raw|-binary|-urlencode)?|-d)\s+(['\"])(.*?)\1|VALUES\s*\((.*?)\)"
-    r"|echo\s+(['\"]?)(.*?)\4\s*>",
+    r"(?:--data(?:-raw|-binary|-urlencode)?|-d)\s+(?:(['\"])(.*?)\1|([^\s'\"@]\S*))"
+    r"|VALUES\s*\((.*?)\)|echo\s+(['\"]?)(.*?)\5\s*>",
     re.I | re.S,
 )
 
@@ -192,23 +192,44 @@ def _objects(cmd: str) -> set[str]:
 def _values(cmd: str) -> set[str]:
     """The words a write stores (a --data body, VALUES list or echoed text), lower-case."""
     m = _PAYLOAD.search(cmd)
-    text = next((g for g in (m.group(2), m.group(3), m.group(5)) if g), "") if m else ""
+    text = next((g for g in (m.group(2), m.group(3), m.group(4), m.group(6)) if g), "") if m else ""
     return {w.lower() for w in re.findall(r"[\w.@-]+", text)}
 
 
-def _data(runs: Runs) -> str:
-    """A write, then a read of the same object whose output holds the written value."""
+_BAD_STATUS = re.compile(r"(?:HTTP/[\d.]+\s+|status\W+|code\W+)[45]\d\d\b|\A\s*[45]\d\d\s*\Z", re.I)
+_ROUND_TRIP = re.compile(r"round[\s_-]?trip", re.I)
+
+
+def _succeeded(out: str) -> bool:
+    return not (_failing(out) or _BAD_STATUS.search(out))
+
+
+def _data(runs: Runs) -> tuple[str, str]:
+    """(why not, flag): a write that succeeded, then a read that succeeded of the same object
+    showing what was written. A write whose value cannot be read off the command (`-d @file`) is
+    flagged for the owner's sample, never passed; a passing round-trip test run also proves it."""
+    if any(_TEST_RUN.search(c) and _ROUND_TRIP.search(c + o) and _succeeded(o) for c, o in runs):
+        return "", ""
     writes = [i for i, (c, _) in enumerate(runs) if _WRITE.search(c)]
     reads = [i for i, (c, _) in enumerate(runs) if _READ.search(c)]
     if not any(r > w for w in writes for r in reads):
-        return "no write followed by a read-back"
-    for w in writes:
+        return "no write followed by a read-back", ""
+    ok = [w for w in writes if _succeeded(runs[w][1])]
+    if not ok:
+        return "the write failed (a non-2xx status or an error), so nothing was stored", ""
+    unread = False
+    for w in ok:
         objs, vals = _objects(runs[w][0]), _values(runs[w][0])
-        for r in (r for r in reads if r > w):
+        for r in (r for r in reads if r > w and _succeeded(runs[r][1])):
             cmd, out = runs[r][0].lower(), runs[r][1].lower()
-            if (not objs or any(o in cmd for o in objs)) and all(v in out for v in vals):
-                return ""
-    return "no read-back of the object the write changed shows the value it wrote"
+            if not (not objs or any(o in cmd for o in objs)):
+                continue
+            if vals and all(v in out for v in vals):
+                return "", ""
+            unread = unread or not vals
+    if unread:
+        return "", "the stored value could not be read off the write command: sample the round trip"
+    return "no read-back of the object the write changed shows the value it wrote", ""
 
 
 _CD = re.compile(r"^\s*cd\s+(\S+)\s*&&\s*")
@@ -323,7 +344,7 @@ def _fit(kind: str, req: str, evidence: dict[str, Any], notes: ChangeNotes, runs
     if kind == "bugfix":
         return _bugfix(runs, command), ""
     if kind == "data":  # a write then a read back, or the requirement's own passing test run
-        return ("" if shown and _TEST_RUN.search(command) else _data(runs)), ""
+        return ("", "") if shown and _TEST_RUN.search(command) else _data(runs)
     if kind == "perf":
         return _perf(runs, notes.requirements.get(req, ""))
     states = notes.states.get(req, [])

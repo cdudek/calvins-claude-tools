@@ -99,3 +99,37 @@ def test_a_bare_number_without_a_declaration_is_flagged_not_judged() -> None:
     bare = [("benchmark x", "120"), SWITCH, ("benchmark x", "100")]
     why, flag = _fit2(bare, "faster")
     assert why == "" and flag
+
+
+def _data(runs: list[tuple[str, str]]) -> tuple[str, str]:
+    notes = ChangeNotes(requirements={"req-1": "stores it"}, kinds={"req-1": "data"})
+    ev: dict[str, Any] = {"command": runs[-1][0], "observed": ""}
+    return proof._fit("data", "req-1", ev, notes, runs, Path("."), runs)
+
+
+FILE_POST = "curl -X POST localhost:3000/orders -d @payload.json"
+
+
+def test_a_failed_write_never_proves_storage() -> None:
+    runs = [
+        (FILE_POST, "HTTP/1.1 500 Internal Server Error"),
+        ("curl localhost:3000/orders", "404"),
+    ]
+    assert _data(runs)[0]
+    assert _data([(POST, "500"), ("curl localhost:3000/orders", '[{"order": 42}]')])[0]
+
+
+def test_a_write_with_no_identifiable_value_is_flagged_not_passed() -> None:
+    runs = [(FILE_POST, "201 Created"), ("curl localhost:3000/orders", "[]")]
+    why, flag = _data(runs)
+    assert why == "" and flag
+
+
+def test_a_passing_round_trip_test_run_proves_storage() -> None:
+    runs = [
+        (FILE_POST, "201"),
+        ("pytest tests/test_store.py::test_orders_round_trip", "1 passed"),
+    ]
+    assert _data(runs) == ("", "")
+    red = [(FILE_POST, "201"), ("pytest tests/test_store.py::test_orders_round_trip", "1 failed")]
+    assert _data(red)[0]
