@@ -229,6 +229,24 @@ def _worse(old: Any, new: Any, lower: bool, at: str = "") -> str | None:
     return None if old == new else f"{at} changed"
 
 
+def _apply_moves(old: Any, new: Any, moves: dict[str, str], lower: bool) -> tuple[Any, Any]:
+    """A key removed under path A and present under path B, where A to B is a rename in the same
+    diff and B's value is no worse than A's, is the same entry: drop both before comparing."""
+    if not (isinstance(old, dict) and isinstance(new, dict)):
+        return old, new
+    old, new = dict(old), dict(new)
+    by_old = {a: b for b, a in moves.items()}
+    for k in [k for k in old if k not in new]:
+        bare = k.removeprefix("./").lstrip("/")
+        if bare in by_old:
+            t = k[: len(k) - len(bare)] + by_old[bare]
+            if t in new and t not in old and _worse(old[k], new[t], lower) is None:
+                del old[k], new[t]
+    for k in old.keys() & new.keys():
+        old[k], new[k] = _apply_moves(old[k], new[k], moves, lower)
+    return old, new
+
+
 def _kept(old: Any, new: Any) -> bool:  # a JSON fixture may only gain keys and list items
     if isinstance(old, dict):
         return isinstance(new, dict) and all(k in new and _kept(v, new[k]) for k, v in old.items())
@@ -257,6 +275,7 @@ def check(repo: Path, base: str, scope: Scope) -> Result:
         bad("fix", "git diff failed")
         return out
     mb = _git(repo, "merge-base", base, "HEAD").stdout.strip() or base
+    moves = _renames(repo, base)
     rows = [ln.split("\t", 1) for ln in names.stdout.splitlines() if "\t" in ln]
     changed = {p: s for s, p in rows}
     allow = set(scope.allow_test_edits)
@@ -312,7 +331,7 @@ def check(repo: Path, base: str, scope: Scope) -> Result:
         if path in scope.baselines:
             approved_by_owner = path in scope.owner_ok
             _baseline(
-                repo, mb, path, status, scope.baselines, changed,
+                repo, mb, path, status, scope.baselines, changed, moves,
                 (lambda *_: None) if approved_by_owner else bad,
             )  # fmt: skip
             continue
@@ -360,13 +379,13 @@ def check(repo: Path, base: str, scope: Scope) -> Result:
         if scope.granted.get(path) and was is not None and now is not None:
             for why in _granted_edit(was, now, path, scope.granted[path]):
                 bad("fix", f"granted test edit: {why}")
-    added = _added(repo, base, scan)
+    added = _added(repo, base, scan, moves)
     for pat in SKIPS:
         if pat in added:
             bad("fix", f"added line contains {pat}")
     if XIT.search(added):
         bad("fix", "added line contains xit(")
-    sup = _added(repo, base, code)
+    sup = _added(repo, base, code, moves)
     for pat in SUPPRESSIONS:
         if pat in sup:
             bad("fix", f"added lint suppression {pat}")
@@ -425,10 +444,20 @@ def _blob(repo: Path, ref: str, path: str) -> str:
     return _git(repo, "rev-parse", "--verify", "--quiet", f"{ref}:{path}").stdout.strip() or "gone"
 
 
-def _added(repo: Path, base: str, paths: list[str]) -> str:
+def _renames(repo: Path, base: str) -> dict[str, str]:
+    """new path -> old path for every rename git detects in `base...HEAD`."""
+    out = _git(repo, "diff", "--find-renames", "--name-status", f"{base}...HEAD").stdout
+    rows = [ln.split("\t") for ln in out.splitlines() if ln.startswith("R")]
+    return {r[2]: r[1] for r in rows if len(r) == 3}
+
+
+def _added(repo: Path, base: str, paths: list[str], moves: dict[str, str]) -> str:
     if not paths:
         return ""
-    patch = _git(repo, "diff", "-U0", f"{base}...HEAD", "--", *paths).stdout
+    # the pathspec holds a moved file's source too, or git cannot pair the rename and the whole
+    # file reads as added
+    paths = [*paths, *(moves[p] for p in paths if p in moves)]
+    patch = _git(repo, "diff", "--find-renames", "-U0", f"{base}...HEAD", "--", *paths).stdout
     lines = patch.splitlines()
     return "\n".join(ln for ln in lines if ln.startswith("+") and not ln.startswith("+++"))
 
@@ -445,7 +474,7 @@ def _scripts(repo: Path, ref: str, path: str) -> Any:
 
 def _baseline(
     repo: Path, mb: str, path: str, status: str, declared: dict[str, str],
-    changed: dict[str, str], bad: Any,
+    changed: dict[str, str], moves: dict[str, str], bad: Any,
 ) -> None:  # fmt: skip
     """A path-only rename (a declared baseline deleted and a file with the same blob added, or the
     reverse) is fine; else it may change only when no entry gets worse."""
@@ -464,11 +493,12 @@ def _baseline(
         bad("owner", f"declared baseline deleted: {path}", path)
         return
     old, new = _show(repo, mb, path), _show(repo, "HEAD", path)
+    lower = direction == "lower-is-better"
     try:
         why = (
             "was added or deleted"
             if old is None or new is None
-            else _worse(json.loads(old), json.loads(new), direction == "lower-is-better")
+            else _worse(*_apply_moves(json.loads(old), json.loads(new), moves, lower), lower)
         )
     except ValueError:
         why = "is not valid JSON"
