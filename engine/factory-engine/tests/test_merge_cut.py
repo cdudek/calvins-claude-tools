@@ -144,6 +144,46 @@ def test_once_a_milestone_shipped_the_cut_is_the_base(tmp_path: Path) -> None:
     assert w.cut() == "main"
 
 
+def test_a_shipped_run_drops_the_old_cut_and_replaces_a_target_recorded_from_it(
+    tmp_path: Path,
+) -> None:
+    w = World(tmp_path)
+    ship_squashed(w)
+    old_cut = git(w.repo, "rev-parse", f"refs/factory/{SLUG}/cut")
+    git(w.repo, "push", "-q", "origin", "main")
+    assert w.cut() == "main"
+    assert subprocess.run(  # the cut ref is gone
+        ["git", "-C", str(w.repo), "rev-parse", "--verify", "--quiet", f"refs/factory/{SLUG}/cut"],
+        capture_output=True,
+    ).returncode != 0  # fmt: skip
+    t = w.tasks("main")
+    t.save({**t.state(), "target": old_cut})  # recorded from the old tip
+    assert t.tip_ref() == "refs/remotes/origin/main" and not t.target_ok(old_cut)
+    assert t.target().text == git(w.repo, "rev-parse", "origin/main")
+    assert t.state()["target"] == git(w.repo, "rev-parse", "origin/main")
+    started = t.start("T1")
+    assert started.ok and started.path, started.text
+    commit(started.path, {"src/a.ts": "a2\n"}, "T1 work")
+    done = t.finish("T1")
+    assert done.ok and done.kind == "accepted", done.text
+
+
+def test_a_resumed_run_drops_the_shipped_cut_without_cut_ref(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    ship_squashed(w)
+    git(w.repo, "push", "-q", "origin", "main")
+    assert native.drop_shipped_cut(w.env, SLUG, "main", w.approved)
+    assert git(w.repo, "for-each-ref", f"refs/factory/{SLUG}/cut") == ""
+    assert w.tasks("main").tip_ref() == "refs/remotes/origin/main"
+
+
+def test_drop_shipped_cut_keeps_the_cut_before_anything_shipped(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    w.cut()
+    assert not native.drop_shipped_cut(w.env, SLUG, "main", w.approved)
+    assert git(w.repo, "for-each-ref", f"refs/factory/{SLUG}/cut") != ""
+
+
 def test_with_nothing_shipped_the_cut_still_merges(tmp_path: Path) -> None:
     from factory_engine import ledger
 

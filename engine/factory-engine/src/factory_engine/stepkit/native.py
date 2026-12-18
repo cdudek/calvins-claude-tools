@@ -1437,14 +1437,25 @@ def _approved_shipped(env: NativeEnv, slug: str, base: str, approved: str) -> bo
     return False
 
 
+def drop_shipped_cut(env: NativeEnv, slug: str, base: str, approved: str) -> bool:
+    """When the base carries the approved code, delete the run's older merge cut so `tip_ref`
+    falls back to the base too (a stale cut is no ancestor of a milestone cut from the base, so
+    `target_ok` fails). Returns whether the base carries it."""
+    git, repo = env.shell.run, env.ctx.repo
+    if git(["git", "merge-base", "--is-ancestor", approved, base], repo)[
+        0
+    ] != 0 and not _approved_shipped(env, slug, base, approved):
+        return False
+    git(["git", "update-ref", "-d", f"refs/factory/{slug}/cut"], repo)
+    return True
+
+
 def _merged_cut(env: NativeEnv, slug: str, base: str, approved: str) -> str:
     """A run adopted from 1.x: its approved commit carries code the base lacks (plan revisions
     changed scripts), so the cut is a merge of base and approved made without a checkout. A normal
     plan, whose approved commit only adds its change folder and ADRs, cuts from the base."""
     git, repo = env.shell.run, env.ctx.repo
-    if git(["git", "merge-base", "--is-ancestor", approved, base], repo)[0] == 0:
-        return base
-    if _approved_shipped(env, slug, base, approved):
+    if drop_shipped_cut(env, slug, base, approved):
         return base
     fork = git(["git", "merge-base", base, approved], repo)
     if fork[0] != 0:
@@ -2353,6 +2364,8 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
         status = {"done": "done", "park": "parked", "blocked": "blocked"}.get(rec.status, "blocked")
         return Result(output={"runs": {"release": rec.status}}, outcome=status, log=rec.reason,
                       items=child_items("release", rec))  # fmt: skip
+    if approved and not ship.get("integration"):  # a resumed milestone skips cut_ref
+        drop_shipped_cut(env, slug, str(ship.get("base") or "main"), approved)
     deps = deps_of(milestones, ordered=not plan.get("continueOnOpen"))
     finished: dict[str, str] = {}
     why: dict[str, str] = {}  # the stop reason of each milestone that did not finish
