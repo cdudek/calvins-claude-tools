@@ -568,3 +568,53 @@ def test_an_accepted_push_does_not_fetch_or_merge() -> None:
     out, _ = ship_it(sh)
     assert out["output"]["status"] == "handoff"
     assert not any(c[:2] == ["git", "fetch"] or "commit-tree" in c for c in sh.calls)
+
+
+class Revisit(Rejecting):
+    """A second handoff visit: origin's branch is the engine's own merge (OLD) of this candidate."""
+
+    def __init__(self, **kw: Any) -> None:
+        super().__init__(shipped=False, **kw)
+        self.view["headRefOid"] = OLD
+        self.anc = 0  # the candidate is an ancestor of OLD
+        self.same = 0  # and OLD has the candidate's tree
+
+
+def test_a_revisit_reuses_the_engines_own_merge_head_with_no_push_and_no_refusal() -> None:
+    sh = Revisit(checks=[{"name": "ci", "bucket": "pass"}])
+    out, leg = ship_it(sh)
+    assert out["output"]["status"] == "handoff" and out["output"]["verifiedHead"] == OLD
+    assert leg.recs[-1]["headSha"] == OLD
+    assert sh.pushed == [REF]  # the one rejected try; no merge commit, no second push
+    assert not any("commit-tree" in c for c in sh.calls)
+
+
+def test_a_remote_head_with_another_tree_still_goes_through_the_old_logic() -> None:
+    sh = Revisit()
+    sh.same = 1  # OLD differs from the candidate: not a copy of it
+    out, _ = ship_it(sh)
+    assert out["output"]["status"] == "refused" and OLD[:7] in out["output"]["why"]
+
+
+def test_the_engines_merge_head_of_a_merged_pr_counts_as_shipped(tmp_path: Path) -> None:
+    work, _ = shipped_repos(tmp_path)
+    main = git(work, "rev-parse", "origin/main")
+    git(work, "checkout", "-q", "-b", "cand", main)
+    (work / "f.py").write_text("a\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-qm", "candidate")
+    cand = git(work, "rev-parse", "HEAD")
+    merge = git(work, "commit-tree", f"{cand}^{{tree}}", "-p", cand, "-p", main, "-m", "m")
+    git(work, "checkout", "-q", "-b", "other", main)  # the base moved on: it differs from cand
+    (work / "later.py").write_text("later\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-qm", "later")
+
+    class Listed(RealShell):
+        def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
+            if argv[:3] == ["gh", "pr", "list"]:
+                return 0, json.dumps([{"number": 9, "headRefOid": merge}])
+            return super().run(argv, cwd)
+
+    k = real_kit(work, FakeChange(), Listed())
+    assert publish.merged_pr(k, "release", "main", cand, "other") == ("9", merge)

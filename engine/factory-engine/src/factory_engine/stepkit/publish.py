@@ -786,6 +786,12 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
     rc, out = push(src)
     if rc != 0 and re.search(r"non-fast-forward|fetch first", out):
+        held = remote_head(kit, branch)
+        if held and holds_candidate(kit, held, src):
+            # an earlier visit's engine merge (same tree, candidate inside) is the PR head
+            src = src_head = held
+            rc = 0
+    if rc != 0 and re.search(r"non-fast-forward|fetch first", out):
         # an earlier milestone's release PR was squash-merged and left its head on origin
         old, why = shipped_remote(kit, branch, base, ref)
         if old:  # same tree as this candidate: the merge changes no file, the push fast-forwards
@@ -1138,8 +1144,11 @@ def merged_pr(kit: Kit, branch: str, base: str, head: str, ref: str) -> tuple[st
     def ships(r: dict[str, Any]) -> bool:
         if r.get("headRefOid") == head:
             return True
-        anc = ["git", "merge-base", "--is-ancestor", str(r.get("headRefOid")), head]
-        return same and kit.shell.run(anc, kit.cwd)[0] == 0
+        rhead = str(r.get("headRefOid"))
+        anc = ["git", "merge-base", "--is-ancestor", rhead, head]
+        if same and kit.shell.run(anc, kit.cwd)[0] == 0:
+            return True
+        return holds_candidate(kit, rhead, head)  # the engine's own merge of the candidate
 
     hit = [r for r in rows if ships(r)]
     best = max(hit, key=lambda r: r["number"], default=None)
@@ -1150,14 +1159,25 @@ def shipped_remote(kit: Kit, branch: str, base: str, ref: str) -> tuple[str, str
     """(remote head, "") when origin's `branch` adds nothing the base lacks: merging it into the
     base changes no file (so a squash-merged head counts, and so does an old copy of the base
     after the base moved on), or a merged PR from `branch` has that head. ("", why) otherwise."""
-    rc, _ = kit.shell.run(["git", "fetch", "origin", f"refs/heads/{branch}"], kit.cwd)
-    _, sha = kit.shell.run(["git", "rev-parse", "FETCH_HEAD"], kit.cwd)
-    old = sha.strip()
-    if rc != 0 or not old:
+    old = remote_head(kit, branch)
+    if not old:
         return "", ""
     if adds_nothing(kit, ref, old) or merged_pr(kit, branch, base, old, ref)[0]:
         return old, ""
     return "", f"push failed: origin/{branch} at {old[:7]} holds work that has not shipped"
+
+
+def remote_head(kit: Kit, branch: str) -> str:
+    """origin's `branch` head, fetched, or "" when it cannot be read."""
+    rc, _ = kit.shell.run(["git", "fetch", "origin", f"refs/heads/{branch}"], kit.cwd)
+    _, sha = kit.shell.run(["git", "rev-parse", "FETCH_HEAD"], kit.cwd)
+    return sha.strip() if rc == 0 else ""
+
+
+def holds_candidate(kit: Kit, head: str, candidate: str) -> bool:
+    """True when `head` already holds `candidate`: it descends from it and has its very tree."""
+    anc = ["git", "merge-base", "--is-ancestor", candidate, head]
+    return kit.shell.run(anc, kit.cwd)[0] == 0 and tree_empty(kit, candidate, head)
 
 
 def adds_nothing(kit: Kit, ref: str, head: str) -> bool:
