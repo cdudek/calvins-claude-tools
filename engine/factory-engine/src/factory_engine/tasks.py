@@ -997,7 +997,9 @@ class Tasks:
         the task's base in one commit and checks again. Any other refusal stands."""
         res = integrity.check(wt, branch, scope)
         prefix = f"outside {scope.label}: "
-        paths = [v.why[len(prefix) :] for v in res.violations if v.why.startswith(prefix)]
+        paths = [
+            v.why[len(prefix) :].split("\n")[0] for v in res.violations if v.why.startswith(prefix)
+        ]
         if res.ok or len(paths) != len(res.violations):
             return res
         known = recorded_dirt(self.repo, wt)
