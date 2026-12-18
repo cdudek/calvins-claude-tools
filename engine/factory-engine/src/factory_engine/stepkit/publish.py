@@ -93,6 +93,16 @@ PR_FIELDS = (
 MERGEABLE = ("CLEAN", "HAS_HOOKS", "UNSTABLE")  # GitHub's merge states a PR may be handed off in
 
 
+def has_base(kit: Kit, base: str, oid: Any, head: str) -> bool:
+    """The candidate contains the base tip. Only a definite no is False: an unknown base or a
+    failed fetch keeps the old answer, so a red check is never retried on a guess."""
+    if not oid:
+        return True
+    kit.shell.run(["git", "fetch", "-q", "origin", base], kit.cwd)
+    rc, _ = kit.shell.run(["git", "merge-base", "--is-ancestor", str(oid), head], kit.cwd)
+    return rc != 1
+
+
 def _running(info: dict) -> bool:
     """A check run or status on the PR that has not finished yet."""
     return any(
@@ -968,6 +978,13 @@ def release_merge(
         rows = []
     red = [x for x in rows if x.get("bucket") in ("fail", "cancel")]
     wait = [x for x in rows if x.get("bucket") not in ("pass", "skipping", "fail", "cancel")]
+    if red and not has_base(kit, base, info.get("baseRefOid"), candidate):
+        # a repo that does not require up-to-date branches shows BLOCKED, not BEHIND, when the base
+        # moved: the fix may be there (heapthat #307 after #308), so the flow merges it first
+        return result(
+            output={"status": "stale", "pr": number},
+            log=f"required check {red[0].get('name')} is red on PR {number} and {base} moved",
+        )
     if red:
         return result(
             output={"status": "ci-red", "pr": number},
