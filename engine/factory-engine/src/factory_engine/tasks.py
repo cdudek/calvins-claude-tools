@@ -817,7 +817,10 @@ class Tasks:
         plan_task = self.task_plan(task)
         mine = self.m.get("tasks", []) if task == SESSION else [plan_task or {}]
         repair = bool(ROUND.fullmatch(task))
-        allow = [e for t in mine for e in t.get("allowTestEdits") or []]
+        # a repair round fixes the milestone's own work: it may edit what any of its tasks may
+        # (the milestone gate's scope allows the same), still add-only
+        edits_from = self.m.get("tasks", []) if repair else mine
+        allow = [e for t in edits_from for e in t.get("allowTestEdits") or []]
         for t in (self.plan.get("tests") or {}).get("triggers", []):  # approved with the plan
             if t.get("edits") and any(
                 glob_re(g).fullmatch(f) for g in t.get("paths", []) for f in changed

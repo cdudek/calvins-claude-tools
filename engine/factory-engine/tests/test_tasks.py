@@ -422,3 +422,15 @@ def test_hand_back_checks_skip_a_rewrite_the_corrective_commit_dropped(tmp_path:
     world.build("T1", {"src/a.ts": "a2\n", "AGENTS.md": "next dev block\n"})
     assert world.t.finish("T1").ok
     assert (world.main / ".worktrees" / "ran.log").read_text() == "ran src/a.ts\n"
+
+
+def test_a_repair_round_may_edit_a_test_a_milestone_task_was_allowed_to_edit(
+    tmp_path: Path,
+) -> None:
+    tasks = [{**M1["tasks"][0], "allowTestEdits": ["src/a.test.ts"]}, *M1["tasks"][1:]]
+    world = World(tmp_path, milestones=[{**M1, "tasks": tasks}])
+    assert world.t.target().ok
+    world.t.grant("gap", ["src/a.ts"], "lint: spacing in src/a.test.ts", "M1-gap1")
+    world.build("M1-gap1", {"src/a.test.ts": "it('a', () => {})\n\nit('b', () => {})\n"})
+    out = world.t.finish("M1-gap1")
+    assert out.ok, out.text  # T1's add-only grant reaches the round fixing the milestone's work
