@@ -559,6 +559,10 @@ class Tasks:
         )
         if not sha:
             return Out(False, f"cannot resolve {ref}: create the integration branch first")
+        # The tip moved on after the branch was cut: it is no ancestor of HEAD, so target_ok would
+        # refuse every finish. The merge-base is the commit this milestone was cut from.
+        if _git(self.repo, "merge-base", "--is-ancestor", sha, "HEAD").returncode != 0:
+            sha = _out(self.repo, "merge-base", "HEAD", ref) or sha
         with self.lock:
             st = self.state()
             st["target"] = sha

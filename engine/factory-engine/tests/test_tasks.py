@@ -95,6 +95,21 @@ def test_target_records_the_tip_and_runs_setup_once(tmp_path: Path) -> None:
     assert world.t.state()["target"] == out.text
 
 
+def test_target_when_main_moved_past_the_branch_is_the_merge_base(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    base = git(world.main, "rev-parse", "origin/main")
+    (world.main / "other.txt").write_text("unrelated\n")
+    git(world.main, "add", "other.txt")
+    git(world.main, "commit", "-qm", "unrelated")
+    git(world.main, "push", "-q", "origin", "main")  # the tip moves; the milestone stays at base
+    out = world.t.target()
+    assert out.ok and out.text == base != git(world.main, "rev-parse", "origin/main")
+    assert world.t.target_ok(out.text)
+    world.build("T1", {"src/a.ts": "a2\n", "src/a.spec.ts": "it('x', () => {})\n"})
+    done = world.t.finish("T1")
+    assert done.ok and done.kind == "accepted", done.text
+
+
 def test_target_without_the_tip_says_so(tmp_path: Path) -> None:
     world = World(tmp_path)
     git(world.main, "remote", "remove", "origin")
