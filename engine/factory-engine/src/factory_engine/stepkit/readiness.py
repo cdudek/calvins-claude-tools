@@ -32,6 +32,7 @@ from typing import Any
 
 from factory_engine.light import detect_setup
 from factory_engine.scrub import scrub_env
+from factory_engine.settings import settings_file
 from factory_engine.stepkit import app, checks
 from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.kit import Kit
@@ -86,15 +87,18 @@ def missing_config(
     `.factory/factory.yaml`. Checked before any agent runs: a build with no dependencies, no
     check or no app to start would only fail later, and louder."""
     out = []
+    file = settings_file(root)
+    seen = f" (read {file}{'' if file.is_file() else ': not found'})"
     if not effective_setup(setup, root):
         out.append(
             "setup: no install command in the plan or .factory/factory.yaml and no lockfile "
-            'found; set `setup:` (`setup: "true"` when there is nothing to install)'
+            'found; set `setup:` (`setup: "true"` when there is nothing to install)' + seen
         )
     if not first_check(root, milestones) and not checks.opt_out(root):
         out.append(
             "check: no check command in .factory/factory.yaml, no scripts/ci-local and no task "
             "check; set `checks: [{command: ...}]` (`checks: []` with a `checks_reason` opts out)"
+            + seen
         )
     if any(m.get("ui") for m in milestones) and not start.strip().lower().startswith("none:"):
         got_start, got_health = app.named(start, health, root)
@@ -103,7 +107,7 @@ def missing_config(
                 out.append(
                     f"{name}: a UI milestone needs the app running and no {name} is named in the "
                     f"plan or .factory/factory.yaml; set `{name}:` (the plan's `start: none: "
-                    "<reason>` says the repo has no app)"
+                    "<reason>` says the repo has no app)" + seen
                 )
     return out
 

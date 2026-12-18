@@ -13,6 +13,7 @@ from typing import Any
 import yaml
 
 from factory_engine.schema import SchemaError
+from factory_engine.settings import settings_file
 
 KINDS = ("claude", "codex")
 # The only roles whose retry may resume their own session (D7). Everything else starts fresh.
@@ -119,14 +120,14 @@ def check_tests(doc: Any) -> None:
 
 def names_requirement(repo: Path) -> bool:
     """`tests.namesRequirement` in factory.yaml (default false); `check_tests` has validated it."""
-    path = repo / ".factory" / "factory.yaml"
+    path = settings_file(repo)
     doc = yaml.safe_load(path.read_text()) if path.is_file() else None
     tests = doc.get("tests") if isinstance(doc, dict) else None
     return isinstance(tests, dict) and tests.get("namesRequirement") is True
 
 
 def load_roles(repo: Path) -> dict[str, Role]:
-    path = repo / ".factory" / "factory.yaml"
+    path = settings_file(repo)
     if not path.is_file():
         return {}
     try:
@@ -140,7 +141,7 @@ def load_roles(repo: Path) -> dict[str, Role]:
 def score_enabled(repo: Path) -> bool:
     """`score: true` in factory.yaml turns the run-scorer on. Off by default: the score is advice
     for improving the factory itself, and costs an agent visit per run."""
-    path = repo / ".factory" / "factory.yaml"
+    path = settings_file(repo)
     doc = yaml.safe_load(path.read_text()) if path.is_file() else None
     return isinstance(doc, dict) and doc.get("score") is True
 
@@ -149,7 +150,7 @@ def stations_off(repo: Path, env: Mapping[str, str] | None = None) -> frozenset[
     """Stations switched off: `stations: {<step-id>: off}` in factory.yaml plus `FACTORY_OFF=a,b`.
     YAML reads a bare `off` as false, so false and "off" both mean off; true and "on" mean on."""
     env = os.environ if env is None else env
-    path = repo / ".factory" / "factory.yaml"
+    path = settings_file(repo)
     try:
         doc = yaml.safe_load(path.read_text()) if path.is_file() else None
     except yaml.YAMLError as e:
@@ -280,7 +281,7 @@ def parse_risk(doc: Any) -> dict[str, Any]:
 
 
 def _factory_yaml(repo: Path) -> Any:
-    path = repo / ".factory" / "factory.yaml"
+    path = settings_file(repo)
     try:
         return yaml.safe_load(path.read_text()) if path.is_file() else None
     except yaml.YAMLError as e:

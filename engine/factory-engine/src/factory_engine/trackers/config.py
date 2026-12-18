@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from factory_engine.settings import settings_file
+
 from .port import TrackerError
 
 TYPES: Final = ("linear", "github", "beads", "beans")
@@ -110,7 +112,7 @@ def parse_tracker_config(text: str) -> TrackerConfig:
 
 def load_tracker_config(repo_root: Path) -> TrackerConfig:
     """Reads <repo_root>/.factory/factory.yaml; a missing file means the default."""
-    file = repo_root / ".factory" / "factory.yaml"
+    file = settings_file(repo_root)
     if not file.exists():
         return TrackerConfig()
     return parse_tracker_config(file.read_text(encoding="utf-8"))

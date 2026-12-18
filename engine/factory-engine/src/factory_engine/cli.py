@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 import yaml
@@ -38,6 +39,7 @@ from factory_engine.pin import PINNED, check_pin
 from factory_engine.portset import PortSet, bind_token, dry_run
 from factory_engine.record import RunRecord
 from factory_engine.schema import SchemaError, StepDef
+from factory_engine.settings import launched_from
 from factory_engine.store import GitRefStore
 from factory_engine.validator import validate_file
 
@@ -159,6 +161,13 @@ def main(argv: list[str] | None = None) -> int:
     if sleepguard.wanted(args.cmd, bool(getattr(args, "then_go", False))):
         sleepguard.hold()  # a sleeping laptop freezes the whole run
 
+    # the checkout the owner launched from holds the settings, whatever commit the run builds on
+    repo = getattr(args, "repo", None)
+    with launched_from(Path(repo).resolve()) if repo else nullcontext():
+        return _dispatch(args)
+
+
+def _dispatch(args: argparse.Namespace) -> int:
     try:
         if args.cmd == "style":
             return cli_style.run(args.port, args.name, args.out, Path(args.cwd), args.script)
