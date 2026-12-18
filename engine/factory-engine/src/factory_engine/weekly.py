@@ -27,6 +27,7 @@ import yaml
 
 from factory_engine import improve, metrics, prune, sample
 from factory_engine.runs import list_runs
+from factory_engine.settings import settings_file
 from factory_engine.stepkit.kit import RealShell, Shell
 from factory_engine.trackers import Tracker, TrackerError
 
@@ -132,7 +133,7 @@ def shared_check(repo: Path) -> str:
     .factory/factory.yaml, else `scripts/ci-local --cheap` (the gate's CI script), else the suites
     of the newest run's plan (`tests.suites[].cmd`, what the gate runs). "" when none is found."""
     try:
-        doc = yaml.safe_load((repo / ".factory" / "factory.yaml").read_text())
+        doc = yaml.safe_load((settings_file(repo)).read_text())
     except (OSError, yaml.YAMLError):
         doc = None
     if isinstance(doc, dict) and isinstance(doc.get("check"), str) and doc["check"].strip():
@@ -256,7 +257,7 @@ def closures(
 def screen_line(repo: Path) -> str:
     """`weekly.screen:` in factory.yaml: a command the owner runs by hand, never run here."""
     try:
-        doc = yaml.safe_load((repo / ".factory" / "factory.yaml").read_text())
+        doc = yaml.safe_load((settings_file(repo)).read_text())
     except (OSError, yaml.YAMLError):
         return ""
     cmd = (doc.get("weekly") or {}).get("screen") if isinstance(doc, dict) else None

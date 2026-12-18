@@ -31,6 +31,7 @@ import yaml
 from factory_engine import integrity, ledger
 from factory_engine.plancheck import _glob_re as glob_re
 from factory_engine.plancheck import read_plan_block
+from factory_engine.settings import settings_file
 from factory_engine.stepkit.app import is_rewrite, recorded_dirt, restore_recorded_dirt
 from factory_engine.stepkit.checks import spec_ids
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
@@ -637,7 +638,7 @@ class Tasks:
     def proved_by(self, head: str) -> dict[str, str]:
         """{requirement id: command} of each `checks:` entry that `proves` it and applies to this
         change: one with `when:` only when the diff from the approved plan touches that folder."""
-        file = self.repo / ".factory" / "factory.yaml"
+        file = settings_file(self.repo)
         raw = yaml.safe_load(file.read_text()) if file.is_file() else None
         listed = raw.get("checks") if isinstance(raw, dict) else None
         checks = [

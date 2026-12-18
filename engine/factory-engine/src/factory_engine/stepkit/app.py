@@ -28,6 +28,7 @@ from typing import Any
 
 import yaml
 
+from factory_engine.settings import settings_file
 from factory_engine.stepkit.kit import Kit, inputs, write_evidence
 
 HEALTH_TIMEOUT = 60.0
@@ -53,7 +54,7 @@ def failure(piece: str, cmd: str, rc: int, text: str) -> str:
 
 
 def repo_config(root: Path) -> dict[str, Any]:
-    file = root / ".factory" / "factory.yaml"
+    file = settings_file(root)
     raw = yaml.safe_load(file.read_text()) if file.is_file() else None
     return raw if isinstance(raw, dict) else {}
 

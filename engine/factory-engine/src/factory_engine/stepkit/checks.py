@@ -24,6 +24,7 @@ from typing import Any
 
 import yaml
 
+from factory_engine.settings import settings_file
 from factory_engine.stepkit import data
 from factory_engine.stepkit.kit import Kit
 
@@ -83,7 +84,7 @@ class Outcome:
 
 
 def configured(root: Path) -> list[dict[str, Any]]:
-    file = root / ".factory" / "factory.yaml"
+    file = settings_file(root)
     raw = yaml.safe_load(file.read_text()) if file.is_file() else None
     listed = raw.get("checks") if isinstance(raw, dict) else None
     if isinstance(listed, list):
@@ -94,7 +95,7 @@ def configured(root: Path) -> list[dict[str, Any]]:
 def opt_out(root: Path) -> str:
     """The reason in `checks_reason` when the repo wrote `checks: []` on purpose, else "" (an
     absent `checks` key is no opt-out, and neither is an empty list without a reason)."""
-    file = root / ".factory" / "factory.yaml"
+    file = settings_file(root)
     raw = yaml.safe_load(file.read_text()) if file.is_file() else None
     if not isinstance(raw, dict) or raw.get("checks") != []:
         return ""
