@@ -680,7 +680,7 @@ def integrity(g: Gate, st: dict[str, Any], checked: list[str]) -> tuple[bool, li
     if res.ok:
         mark.parent.mkdir(parents=True, exist_ok=True)
         mark.write_text("1")
-    return res.ok, [f"INTEGRITY FAIL {v.why}" for v in res.violations]
+    return res.ok, [ln for v in res.violations for ln in f"INTEGRITY FAIL {v.why}".splitlines()]
 
 
 def rule_test_ok(g: Gate, st: dict[str, Any]) -> tuple[bool, str]:

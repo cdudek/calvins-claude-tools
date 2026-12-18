@@ -74,6 +74,25 @@ def test_a_new_test_far_from_the_tasks_files_is_refused(repo: Path) -> None:
     assert "outside task: elsewhere/x.test.ts" in whys(run(repo))
 
 
+def test_the_outside_refusal_names_where_the_file_may_go(repo: Path) -> None:
+    commit(repo, {"src/b.ts": "export const b = 2\n"})
+    res = run(
+        repo, label="task T7", files=["src/a.ts", "tests/fx/"], allow_test_edits=["test/fx.test.ts"]
+    )
+    first, *rest = whys(res).splitlines()
+    assert first == "outside task T7: src/b.ts"
+    hint = " ".join(rest)
+    assert "T7 may change only: src/a.ts, tests/fx/" in hint
+    assert "add blocks to these tests: test/fx.test.ts" in hint
+
+
+def test_the_outside_hint_list_is_capped(repo: Path) -> None:
+    commit(repo, {"src/b.ts": "export const b = 2\n"})
+    many = [f"tests/t{i}.test.ts" for i in range(45)]
+    hint = whys(run(repo, allow_test_edits=many))
+    assert "t29.test.ts" in hint and "t30.test.ts" not in hint and "…and 15 more" in hint
+
+
 def test_a_task_glob_owns_what_it_matches(repo: Path) -> None:
     commit(repo, {"src/b.ts": "export const b = 2\n"})
     assert run(repo, files=["src/*.ts"]).ok
@@ -308,7 +327,10 @@ def test_outside_the_task_on_a_plain_path_is_the_builders_on_a_protected_one_the
     repo: Path,
 ) -> None:
     commit(repo, {"test/x.test.ts": 'it("n", () => {})\n', ".github/w.yml": "x\n"})
-    kinds = {v.why.rpartition(": ")[2]: v.kind for v in run(repo, files=["src/a.ts"]).violations}
+    kinds = {
+        v.why.splitlines()[0].rpartition(": ")[2]: v.kind
+        for v in run(repo, files=["src/a.ts"]).violations
+    }
     assert kinds == {"test/x.test.ts": "fix", ".github/w.yml": "owner"} or (
         kinds["test/x.test.ts"] == "fix" and kinds[".github/w.yml"] == "owner"
     )

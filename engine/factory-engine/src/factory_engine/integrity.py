@@ -88,6 +88,26 @@ class Result:
         return "\n".join(f"INTEGRITY FAIL {v.why}" for v in self.violations)
 
 
+HINT_CAP = 30
+
+
+def _listed(items: list[str]) -> str:
+    shown = ", ".join(items[:HINT_CAP])
+    return shown + (f", …and {len(items) - HINT_CAP} more" if len(items) > HINT_CAP else "")
+
+
+def _home_hint(scope: Scope) -> str:
+    """The second line of an "outside" refusal: where a new file may go."""
+    text = f"  {scope.label} may change only: {_listed(scope.files) or '(nothing)'}"
+    if not scope.allow_test_edits:
+        return text + ". Ask for the plan to list the new file."
+    text += f"; and add blocks to these tests: {_listed(scope.allow_test_edits)}"
+    return (
+        text + ". Put new test code in one of those test files,"
+        " or ask for the plan to list the new file."
+    )
+
+
 @dataclass
 class Scope:
     """What one check may allow. `files` are the owned paths (exact, `dir/` prefix or glob)."""
@@ -315,7 +335,7 @@ def check(repo: Path, base: str, scope: Scope) -> Result:
                 return
         if test and not is_new(status, path):
             return  # reported below as an existing test change
-        bad("fix", f"outside {scope.label}: {path}")
+        bad("fix", f"outside {scope.label}: {path}\n{_home_hint(scope)}")
 
     approved = set()
     if scope.approved:
