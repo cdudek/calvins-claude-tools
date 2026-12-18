@@ -144,12 +144,22 @@ def stop(pid: int) -> None:
 
 
 def _reap(pid: int, wait: bool = False) -> None:
-    """Collect `pid` when it is our exited child, so it no longer looks alive. `wait` blocks
-    for it: only used once the group is known to be gone, so it returns at once."""
-    try:
-        os.waitpid(pid, 0 if wait else os.WNOHANG)
-    except ChildProcessError:
-        pass
+    """Collect `pid` when it is our exited child, so it no longer looks alive. `wait` allows it a
+    few seconds (the group is known to be gone), then kills it: never a wait without an end."""
+    for _ in range(50 if wait else 1):
+        try:
+            if os.waitpid(pid, os.WNOHANG)[0] or not wait:
+                return
+        except ChildProcessError:
+            return
+        time.sleep(0.1)
+    if wait:
+        try:
+            os.kill(pid, signal.SIGKILL)
+            time.sleep(0.2)
+            os.waitpid(pid, os.WNOHANG)
+        except OSError:
+            pass
 
 
 # ---- one verifier visit ----

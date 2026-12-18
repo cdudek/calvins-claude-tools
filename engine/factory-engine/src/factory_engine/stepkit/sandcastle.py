@@ -16,10 +16,14 @@ its issue id is confirmed, so a failed filing is retried.
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
+import os
 import re
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +32,7 @@ from factory_engine.trackers.port import IssueNotFound
 
 FILE = "findings.json"
 LINE = "fuzz-fingerprint:"
+REPO_LINE = "fuzz-repo:"  # which repository an issue is for (a tracker team holds many)
 SEVERITIES = ("high", "medium", "low")
 _STACK = re.compile(r"(?:\\n|\n)\s*at\s.*$", re.S)  # a stack: file hashes and positions per build
 _STATUS = re.compile(r"responseStatus = ([1-5])\d\d")  # kept as its class: 404 is not 503
@@ -46,6 +51,7 @@ _NOISE = [
 
 
 def normalise(text: str) -> str:
+    text = text.replace('\\"', '"')  # a value shown as JSON has its quotes escaped
     text = _STATUS.sub(
         lambda m: f"responseStatus = class {'abcde'[int(m[1]) - 1]}", _STACK.sub("", text)
     )
@@ -75,12 +81,14 @@ def severity(prop: str, detail: str) -> str:
             "noHorizontalOverflow": "low"}.get(prop, "medium")  # fmt: skip
 
 
-def from_trace(rows: list[dict[str, Any]], trace: str = "") -> list[dict[str, Any]]:
+def from_trace(
+    rows: list[dict[str, Any]], trace: str = "", width: int | None = None
+) -> list[dict[str, Any]]:
     """`bombadil.violations` rows into findings {property, path, condition, first_seen_action_index,
-    trace}, plus `detail`."""
+    trace}, plus `detail` and the viewport `width` the run had."""
     return [{"property": r["property"], "path": r["path"], "condition": r["condition"],
              "detail": r["detail"], "first_seen_action_index": r["index"], "trace": trace,
-             "source": "ui"} for r in rows]  # fmt: skip
+             "source": "ui", **({"width": width} if width else {})} for r in rows]  # fmt: skip
 
 
 def group(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -94,12 +102,16 @@ def group(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
         )
         if fp in items:
             items[fp]["count"] += 1
+            if f.get("width"):
+                items[fp]["widths"] = sorted({*items[fp]["widths"], f["width"]})
             idx, had = f.get("first_seen_action_index"), items[fp]["first_seen_action_index"]
             if isinstance(idx, int) and (not isinstance(had, int) or idx < had):
                 items[fp]["first_seen_action_index"] = idx
                 items[fp]["trace"] = f.get("trace", "")  # the index belongs to this trace
             continue
-        items[fp] = {**f, "fingerprint": fp, "count": 1, "severity": f.get("severity")
+        wide = [f["width"]] if f.get("width") else []
+        items[fp] = {**f, "fingerprint": fp, "count": 1, "widths": wide,
+                     "severity": f.get("severity")
                      or severity(prop, str(f.get("detail") or "")),
                      "title": f.get("title") or f"{prop} on {path or '/'}"}  # fmt: skip
     return list(items.values())
@@ -114,43 +126,59 @@ def load(folder: Path) -> dict[str, dict[str, Any]]:
     return {k: v for k, v in got.items() if isinstance(v, dict)} if isinstance(got, dict) else {}
 
 
+def covers(seen: set[str], item: dict[str, Any]) -> bool:
+    """Did a run that visited `seen` (`<path>@<width>` keys, or an agent's `agent:<feature>`) look
+    where `item` was found: its page at every width it was seen at (any width when it has none)."""
+    key = item.get("path") or item.get("property")
+    widths = item.get("widths") or []
+    if not item.get("path"):
+        return key in seen
+    return all(f"{key}@{w}" in seen for w in widths) if widths else any(
+        k.startswith(f"{key}@") for k in seen)  # fmt: skip
+
+
 def update(
     history: dict[str, dict[str, Any]], items: list[dict[str, Any]], sha: str, date: str,
     sources: set[str], base: set[str] | None = None, covered: dict[str, set[str]] | None = None,
     defer: set[str] = frozenset(),  # type: ignore[assignment]
+    base_covered: dict[str, set[str]] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:  # fmt: skip
     """Fold this run into `history` (in place) and return {"new", "pre-existing", "fixed",
     "deferred"}. NEW: not in the history, fixed before and back, or still `pending` (its issue was
-    never confirmed), and, when `base` (the fingerprints of a run on the base ref) is given, absent
-    there. DEFERRED: a NEW item of a source in `defer` (no valid base run to compare with): not
-    recorded, so it is classified once the comparison exists. FIXED: open in the history, of a
-    source that ran now, not seen, and (when `covered` says which pages or features each source
-    exercised) on a page or feature this run exercised. Entries of a source that did not run (or
-    was invalid) are never touched."""
+    never confirmed), and, when `base` (the fingerprints of a valid run on the base ref) is given,
+    absent there AND on a page the base run looked at (`base_covered`, at every width the item
+    was seen at). DEFERRED: a would-be NEW item of a source in `defer` (no valid base run), or one
+    the base run did not look at: not recorded, so it is classified once the comparison exists.
+    FIXED: open in the history, of a source that ran now, not seen, and (when `covered` says what
+    each source exercised) on a page, at every width, or a feature this run exercised. Entries of
+    a source that did not run (or was invalid) are never touched."""
     seen = {i["fingerprint"] for i in items}
     out: dict[str, list[dict[str, Any]]] = {"new": [], "pre-existing": [], "fixed": [],
                                             "deferred": []}  # fmt: skip
     here = {"sha": sha, "date": date}
     for i in items:
         old = history.get(i["fingerprint"])
+        src = i.get("source", "ui")
         was = bool(old) and old["status"] == "open" and not old.get("pending")
         known = was or (base is not None and i["fingerprint"] in base)
-        if not known and i.get("source", "ui") in defer:
+        unseen = base_covered is not None and not covers(base_covered.get(src, set()), i)
+        if not known and (src in defer or (base is not None and unseen)):
             out["deferred"].append(i)
             continue
         out["pre-existing" if known else "new"].append(i)
+        widths = sorted({*(old or {}).get("widths", []), *i.get("widths", [])})
         history[i["fingerprint"]] = {
             "title": i["title"], "property": i["property"], "path": i["path"],
-            "severity": i["severity"], "source": i.get("source", "ui"), "status": "open",
+            "severity": i["severity"], "source": src, "status": "open", "widths": widths,
             "first_seen": old["first_seen"] if old and "first_seen" in old else here,
             "last_seen": here, "issue": (old or {}).get("issue"), "pending": not known,
+            **({"ready_pending": True} if (old or {}).get("ready_pending") else {}),
         }  # fmt: skip
     for fp, h in history.items():
         src = h.get("source", "ui")
-        key = h.get("path") or h.get("property")
         if fp in seen or h.get("status") != "open" or src not in sources:
             continue
-        if covered is not None and key not in covered.get(src, set()):
+        if covered is not None and not covers(covered.get(src, set()), h):
             continue  # its page or feature was not exercised: it is neither seen nor gone
         h["status"], h["fixed"] = "fixed", here
         out["fixed"].append({"fingerprint": fp, **h})
@@ -206,33 +234,38 @@ def report(
 
 def file_issues(
     tracker: Tracker, history: dict[str, dict[str, Any]], new: list[dict[str, Any]],
-    body: Any, title: Any,
+    body: Any, title: Any, scope: str = "",
 ) -> tuple[list[str], list[str]]:  # fmt: skip
-    """(filed lines, problems): one issue per NEW item, unless an open issue already carries its
-    `fuzz-fingerprint:` line (the one the history names, else one the tracker's search finds). The
-    id is kept in the history and the item stops being pending. A lookup that fails files nothing
-    and the item stays pending for the next run."""
+    """(filed lines, problems): one issue per NEW item, unless an open issue of this repository
+    (`scope`) already carries its `fuzz-fingerprint:` line (the one the history names, else one the
+    tracker's search finds). The id is kept in the history and the item stops being pending. A
+    lookup that fails files nothing and the item stays pending for the next run; an issue made but
+    not set `ready` is kept with `ready_pending`, and the next run sets it."""
     filed, problems = [], []
     for i in new:
         fp = i["fingerprint"]
+        h = history[fp]
         try:
-            have = _existing(tracker, history.get(fp, {}).get("issue"), fp)
+            have = _existing(tracker, h.get("issue"), fp, scope)
             made = have or tracker.create(title(i), body(i))
-            if not have:
-                tracker.set_state(made, "ready")  # the build path (`factory watch`) picks up ready
+            h["issue"] = made
+            if not have or h.get("ready_pending"):
+                h["ready_pending"] = True
+                tracker.set_state(made, "ready")  # the build path (`factory watch`) picks it up
+                h.pop("ready_pending")
         except TrackerError as e:
             problems.append(f"could not file `{i['title']}`: {e}")
             continue
-        history[fp].update({"issue": made, "pending": False})
+        h["pending"] = False
         if not have:
             filed.append(f"filed {made}: {i['title']}")
     return filed, problems
 
 
-def _existing(tracker: Tracker, issue: Any, fp: str) -> str | None:
-    """The id of an open issue that carries the fingerprint line; None when there is none.
-    A failed lookup raises TrackerError (never read as "none")."""
-    line = f"{LINE} {fp}"
+def _existing(tracker: Tracker, issue: Any, fp: str, scope: str = "") -> str | None:
+    """The id of an open issue of this repository that carries the fingerprint line; None when
+    there is none. A failed lookup raises TrackerError (never read as "none")."""
+    line, mine = f"{LINE} {fp}", f"{REPO_LINE} {scope}"
     if issue:
         try:
             got = tracker.get(str(issue))
@@ -241,4 +274,31 @@ def _existing(tracker: Tracker, issue: Any, fp: str) -> str | None:
         else:
             if not got.closed and line in got.body:
                 return str(issue)
-    return next((g.id for g in tracker.find_open(line) if line in g.body and not g.closed), None)
+    found = (g for g in tracker.find_open(line) if line in g.body and not g.closed)
+    return next((g.id for g in found if not scope or mine in g.body), None)
+
+
+class FuzzBusy(Exception):
+    """Another `factory fuzz` of this repository is running."""
+
+
+@contextmanager
+def locked(folder: Path) -> Iterator[None]:
+    """One fuzz per repository at a time (an advisory lock the OS drops when the process ends)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / ".lock").open("w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise FuzzBusy(f"another fuzz is running in {folder}; wait for it to finish") from None
+        yield
+
+
+def save(folder: Path, history: dict[str, dict[str, Any]]) -> None:
+    """Write the history merged with what is on disk (an entry this run never touched is kept),
+    through a temporary file so a reader never sees half of it."""
+    folder.mkdir(parents=True, exist_ok=True)
+    history.update({fp: h for fp, h in load(folder).items() if fp not in history})
+    tmp = folder / f"{FILE}.{os.getpid()}.tmp"
+    tmp.write_text(json.dumps({"findings": history}, indent=1))
+    tmp.replace(folder / FILE)

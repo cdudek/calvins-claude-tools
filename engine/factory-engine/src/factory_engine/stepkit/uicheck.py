@@ -187,8 +187,12 @@ def judge_mobile(
             uireplay.absent(old, w) for w in uireplay.WIDTHS
         ):
             seen = {str(e) for e in old["exceptions"]}
-            failures += [f"{label}: new uncaught exception on load: {e}" for e in news
-                         if e not in seen]  # fmt: skip
+            fresh = [e for e in news if e not in seen]
+            if uireplay.complete(old):
+                failures += [f"{label}: new uncaught exception on load: {e}" for e in fresh]
+            else:  # the base list may come from one width only: not known to be new
+                reported += [f"{label}: uncaught exception on load, the base was not measured at "
+                             f"every width; flagged for sampling: {e}" for e in fresh]  # fmt: skip
     return failures, reported
 
 

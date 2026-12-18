@@ -516,9 +516,9 @@ def test_a_finding_is_fixed_only_where_the_run_looked() -> None:
     a = item("noUncaughtExceptions", "/checkout")
     history: dict[str, dict[str, Any]] = {}
     sandcastle.update(history, [a], "s1", "d", {"ui"})
-    kept = sandcastle.update(history, [], "s2", "d", {"ui"}, covered={"ui": {"/login"}})
+    kept = sandcastle.update(history, [], "s2", "d", {"ui"}, covered={"ui": {"/login@1440"}})
     assert not kept["fixed"] and history[a["fingerprint"]]["status"] == "open"
-    gone = sandcastle.update(history, [], "s3", "d", {"ui"}, covered={"ui": {"/checkout"}})
+    gone = sandcastle.update(history, [], "s3", "d", {"ui"}, covered={"ui": {"/checkout@1440"}})
     assert [i["fingerprint"] for i in gone["fixed"]] == [a["fingerprint"]]
 
 
@@ -672,3 +672,148 @@ def test_the_vendored_spec_keeps_a_run_inside_a_form_and_types_plain_words() -> 
     spec = bombadil.SPEC.read_text()
     assert 'closest("form")' in spec and "export const defaultActions" in spec
     assert "PressKey: { code: 9 }" in spec and 'Regexp: "[a-z]' in spec  # Tab, short plain words
+
+
+# ---- review findings of 2.7.0 (Codex): one test each ----
+
+
+def test_a_base_run_is_trusted_only_for_the_pages_and_widths_it_visited() -> None:
+    f = [{"property": "noUncaughtExceptions", "path": "/checkout", "condition": "c", "detail": "",
+          "source": "ui", "width": 360}]  # fmt: skip
+    (it,) = sandcastle.group(f)
+    base = {"x"}  # not found there
+    deferred = sandcastle.update({}, [it], "s", "d", {"ui"}, base, base_covered={"ui": {"/@360"}})
+    assert [i["fingerprint"] for i in deferred["deferred"]] == [it["fingerprint"]]
+    assert not deferred["new"]
+    for seen in ({"/checkout@1440"}, set()):  # another width, or nothing: still not looked at
+        again = sandcastle.update({}, [it], "s", "d", {"ui"}, base, base_covered={"ui": seen})
+        assert again["deferred"] and not again["new"]
+    looked = sandcastle.update(
+        {}, [it], "s", "d", {"ui"}, base, base_covered={"ui": {"/checkout@360"}}
+    )
+    assert [i["fingerprint"] for i in looked["new"]] == [it["fingerprint"]]
+
+
+def test_the_agent_is_never_new_against_a_base_with_or_without_ui() -> None:
+    from factory_engine import cli_verify
+
+    assert cli_verify._defer(None, None) == set()
+    assert cli_verify._defer("main", None) == {"agent", "ui"}  # the base run failed
+    assert cli_verify._defer("main", set()) == {"agent"}  # `--base` alone: no base agent run
+
+
+def test_a_run_that_stopped_for_lack_of_actions_visits_nothing_and_closes_nothing() -> None:
+    class Idle:
+        def test(self, *a: Any) -> tuple[int, str]:
+            return 1, "Waiting Error: no actions available"
+
+        def trace(self, out: Path) -> list[dict[str, Any]]:
+            return [state(0, "http://x/a")]
+
+    res = uifuzz.UiResult("clean")
+    uifuzz.one(Idle(), "http://x/a", "/a", Path("/nonexistent/t.bin"), 10, res, width=360)  # type: ignore[arg-type]
+    assert res.visited == set() and res.notes == []
+    ok = FakeBomb(**{"/a": (0, [state(0, "http://127.0.0.1:5001/a")])})
+    got = uifuzz.UiResult("clean")
+    uifuzz.one(ok, "http://127.0.0.1:5001/a", "/a", Path("/nonexistent/t.bin"), 10, got, width=360)  # type: ignore[arg-type]
+    assert got.visited == {"/a@360"}
+
+
+def test_a_desktop_visit_never_closes_a_mobile_finding() -> None:
+    f = [{"property": "noHorizontalOverflow", "path": "/checkout", "condition": "c", "detail": "",
+          "source": "ui", "width": 360}]  # fmt: skip
+    (it,) = sandcastle.group(f)
+    history: dict[str, dict[str, Any]] = {}
+    sandcastle.update(history, [it], "s1", "d", {"ui"})
+    kept = sandcastle.update(history, [], "s2", "d", {"ui"}, covered={"ui": {"/checkout@1440"}})
+    assert not kept["fixed"]
+    gone = sandcastle.update(history, [], "s3", "d", {"ui"}, covered={"ui": {"/checkout@360"}})
+    assert len(gone["fixed"]) == 1
+
+
+def test_an_issue_of_another_repository_with_the_same_fingerprint_is_not_adopted() -> None:
+    a = item("noHorizontalOverflow", "/")
+    line = f"{sandcastle.LINE} {a['fingerprint']}"
+    t = FakeTracker()
+    t.create("fuzz: other app", f"x\n{line}\n{sandcastle.REPO_LINE} git@h:org/other.git\n")
+
+    def body(i: dict[str, Any]) -> str:
+        return f"x\n{line}\n{sandcastle.REPO_LINE} git@h:org/mine.git\n"
+
+    h: dict[str, dict[str, Any]] = {a["fingerprint"]: {"issue": None}}
+    filed, _ = sandcastle.file_issues(t, h, [a], body, lambda i: "t", "git@h:org/mine.git")
+    assert len(filed) == 1 and len(t._rows) == 2  # noqa: SLF001 - its own issue, not the other's
+    again, _ = sandcastle.file_issues(t, h, [a], body, lambda i: "t", "git@h:org/mine.git")
+    assert again == []  # and then it finds its own
+
+
+def test_a_second_fuzz_of_the_repository_refuses_and_history_is_merged(app_repo: Path) -> None:
+    folder = app_repo / ".factory" / "fuzz"
+    with sandcastle.locked(folder):
+        assert cmd(app_repo, FakeBomb(**{"/": (0, [])}), FakeTracker()) == 2
+        with pytest.raises(sandcastle.FuzzBusy, match="another fuzz is running"):
+            with sandcastle.locked(folder):
+                pass
+    with sandcastle.locked(folder):  # released with the first run
+        sandcastle.save(folder, {"a": {"status": "open"}})
+        sandcastle.save(folder, {"b": {"status": "open"}})  # a run that never saw "a"
+    assert set(json.loads((folder / "findings.json").read_text())["findings"]) == {"a", "b"}
+
+
+def test_the_spec_types_into_email_number_tel_and_url_fields_too() -> None:
+    spec = bombadil.SPEC.read_text()
+    for kind in ('case "email"', 'case "number"', 'case "tel"', 'case "url"'):
+        assert kind in spec
+
+
+def test_an_exception_echoing_input_has_one_fingerprint_in_bombadils_own_format() -> None:
+    def found(word: str) -> str:
+        msg = f'Uncaught Error: no fruit "{word}"\n    at (http://127.0.0.1:5001/_next/a.js:1:2)'
+        st = state(
+            0, "http://x/a", ("noUncaughtExceptions", "c", [snap("uncaughtExceptions", [msg])])
+        )
+        (it,) = sandcastle.group(sandcastle.from_trace(bombadil.violations([st])))
+        return str(it["fingerprint"])
+
+    assert found("apple") == found("pear")
+
+
+def test_a_set_state_failure_after_create_is_retried_without_a_second_issue() -> None:
+    class Flaky(FakeTracker):
+        down = True
+
+        def set_state(self, issue_id: str, state: Any) -> None:
+            if self.down:
+                raise TrackerError("503")
+            super().set_state(issue_id, state)
+
+    a, t = item("noUncaughtExceptions", "/a"), Flaky()
+    line = f"{sandcastle.LINE} {a['fingerprint']}"
+    h: dict[str, dict[str, Any]] = {a["fingerprint"]: {"issue": None, "pending": True}}
+    _, problems = sandcastle.file_issues(t, h, [a], lambda i: line, lambda i: "t")
+    assert problems and h[a["fingerprint"]]["issue"] == "1" and h[a["fingerprint"]]["pending"]
+    t.down = False
+    sandcastle.file_issues(t, h, [a], lambda i: line, lambda i: "t")
+    assert len(t._rows) == 1 and t.get("1").state == "ready"  # noqa: SLF001
+    assert not h[a["fingerprint"]]["pending"] and "ready_pending" not in h[a["fingerprint"]]
+
+
+def test_a_rerun_of_the_same_day_keeps_the_first_runs_traces(app_repo: Path) -> None:
+    _fuzz_cfg(app_repo, ["/a"])
+    assert cmd(app_repo, FakeBomb(**{"/a": (2, [over_state(1)])}), FakeTracker()) == 0
+    assert cmd(app_repo, FakeBomb(**{"/a": (2, [over_state(1)])}), FakeTracker()) == 0
+    (day,) = [d for d in (app_repo / ".factory" / "fuzz").iterdir() if d.is_dir()]
+    assert len([d for d in day.iterdir() if d.is_dir()]) == 2  # a folder per run
+    hist = next(iter(_history(app_repo).values()))
+    assert hist["widths"] == [360, 1440]
+
+
+def test_stop_never_waits_without_an_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    from factory_engine.stepkit import app
+
+    killed: list[int] = []
+    monkeypatch.setattr(app.os, "waitpid", lambda pid, flags: (0, 0))  # a child that never exits
+    monkeypatch.setattr(app.os, "kill", lambda pid, sig: killed.append(sig))
+    monkeypatch.setattr(app.time, "sleep", lambda s: None)
+    app._reap(4242, wait=True)
+    assert killed == [app.signal.SIGKILL]

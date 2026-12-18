@@ -27,14 +27,31 @@ const inForm = extract((s) => {
   const e = s.document.activeElement;
   return !!e && e !== s.document.body && !!e.closest("form");
 });
-const textField = extract((s) => {
+// What a focused control takes: text and textarea get short words, the typed inputs a value
+// that passes their own check (an email, digits). Null: not something to type into.
+const fieldKind = extract((s) => {
   const e = s.document.activeElement;
-  return e instanceof HTMLTextAreaElement ||
-    (e instanceof HTMLInputElement && ["text", "search", ""].includes(e.type));
+  if (e instanceof HTMLTextAreaElement) return "text";
+  if (!(e instanceof HTMLInputElement)) return null;
+  if (["text", "search", ""].includes(e.type)) return "text";
+  return ["email", "number", "tel", "url"].includes(e.type) ? e.type : null;
 });
-const plainText = actions(() =>
-  textField.current ? [{ TypeText: { text: { Regexp: "[a-z]{2,8}( [a-z]{2,8}){0,2}" } } }] : [],
-);
+const plainText = actions(() => {
+  switch (fieldKind.current) {
+    case "text":
+      return [{ TypeText: { text: { Regexp: "[a-z]{2,8}( [a-z]{2,8}){0,2}" } } }];
+    case "email":
+      return [{ TypeText: { text: "Email" } }];
+    case "number":
+      return [{ TypeText: { text: { Regexp: "[0-9]{1,3}" } } }];
+    case "tel":
+      return [{ TypeText: { text: { Regexp: "[0-9]{7,10}" } } }];
+    case "url":
+      return [{ TypeText: { text: { Regexp: "https://[a-z]{3,8}\\.com" } } }];
+    default:
+      return [];
+  }
+});
 const formKeys = weighted([
   [40, { PressKey: { code: 9 } }],
   [12, { PressKey: { code: 13 } }],

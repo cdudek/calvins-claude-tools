@@ -143,18 +143,27 @@ def replay(
     return all of
     them. The folder's ledger caps the seconds; a path left over is written as skipped."""
     try:
-        done = {p: m for p, m in load(folder, sha).items() if complete(m)}
+        have = load(folder, sha)
+        done = {p: m for p, m in have.items() if complete(m)}
         ledger = folder / uimeasure.LEDGER
         for path in paths_of(folder, extra):
             if path in done:
                 continue
             left = uimeasure.TOTAL - uimeasure._spent(ledger)
+            part = have.get(path)  # what an earlier replay measured of it: kept, never erased
             if left <= 0:
-                done[path] = {"overflow": {str(w): None for w in WIDTHS}, "exceptions": None,
-                              "absent": False, "skipped": "measurement budget spent"}  # fmt: skip
+                blank = {"overflow": {str(w): None for w in WIDTHS}, "exceptions": None,
+                         "absent": False}  # fmt: skip
+                done[path] = {**(part or blank), "skipped": "measurement budget spent"}
                 continue
             start = time.monotonic()
-            done[path] = measure_path(driver, cwd, base, path, min(BUDGET, left))
+            got = measure_path(driver, cwd, base, path, min(BUDGET, left))
+            for w, v in (part or {}).get("overflow", {}).items():
+                if got["overflow"].get(w) is None:
+                    got["overflow"][w] = v
+            if got["exceptions"] is None and part:
+                got["exceptions"] = part.get("exceptions")
+            done[path] = got
             uimeasure._book(ledger, time.monotonic() - start)
         (folder / MOBILE).write_text(json.dumps({"sha": sha, "paths": done}))
         return done

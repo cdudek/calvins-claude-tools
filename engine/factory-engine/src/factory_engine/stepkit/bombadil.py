@@ -209,6 +209,10 @@ def _leaf(node: Any) -> dict[str, Any]:
 
 
 def _first_line(value: Any) -> str:
+    """One line of a snapshot value. A list of strings (the exceptions seen) is shown as the first
+    line of each, unquoted: JSON quoting would escape the quotes of a message that echoes input."""
+    if isinstance(value, list) and value and all(isinstance(v, str) for v in value):
+        return " | ".join(_first_line(v) for v in value)[:300]
     text = value if isinstance(value, str) else json.dumps(value, sort_keys=True)
     return text.strip().splitlines()[0][:300] if text.strip() else ""
 

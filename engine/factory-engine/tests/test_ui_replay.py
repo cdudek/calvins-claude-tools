@@ -463,3 +463,25 @@ def test_an_exception_seen_only_at_768_is_kept(tmp_path: Path) -> None:
     assert uireplay.measure_path(drv, tmp_path, "http://x:1", "/a")["exceptions"] == ["Error: x"]
     state = json.loads((tmp_path / "state.json").read_text())
     assert state["log"]  # both widths were opened, one session each
+
+
+def test_a_legacy_360_only_base_does_not_make_an_old_768_exception_new(tmp_path: Path) -> None:
+    now = {"overflow": {"360": False, "768": False}, "exceptions": ["Error: old at 768"],
+           "absent": False}  # fmt: skip
+    base = {"overflow": {"360": False}, "exceptions": [], "absent": False}  # 2.4.0: 360 only
+    failures, reported = uicheck.judge_mobile({"/a": now}, {"/a": base}, {"/a": ["s"]})
+    assert failures == [] and "not measured at every width" in reported[-1]
+    full = {"overflow": {"360": False, "768": False}, "exceptions": [], "absent": False}
+    assert uicheck.judge_mobile({"/a": now}, {"/a": full}, {"/a": ["s"]})[0] == [
+        "UI page /a (states s): new uncaught exception on load: Error: old at 768"]  # fmt: skip
+
+
+def test_a_retry_with_the_budget_spent_keeps_the_width_that_was_measured(tmp_path: Path) -> None:
+    drv = driver(tmp_path, **{"/a": {"min": 500, "status": 200}})
+    folder = tmp_path / "f"
+    put(folder, "s", "/a")
+    (folder / "mobile.json").write_text(json.dumps({"sha": "c0de", "paths": {"/a": {
+        "overflow": {"360": True, "768": None}, "exceptions": [], "absent": False}}}))  # fmt: skip
+    (folder / uimeasure.LEDGER).write_text(str(uimeasure.TOTAL))
+    got = uireplay.replay(tmp_path, folder, "http://x:1", drv, "c0de")
+    assert got["/a"]["overflow"] == {"360": True, "768": None} and got["/a"]["skipped"]

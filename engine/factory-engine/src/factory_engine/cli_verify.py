@@ -10,7 +10,7 @@ an issue in the configured tracker and fixes nothing. See stepkit/verify_skill f
 
 from __future__ import annotations
 
-import json
+import secrets
 import shutil
 import sys
 import time
@@ -198,6 +198,31 @@ def cmd_fuzz(
     tracker: Tracker | None = None, shell: Shell | None = None, ui: bool = False,
     base: str | None = None, bomb: Bombadil | None = None,
 ) -> int:  # fmt: skip
+    """One fuzz per repository at a time; see `_fuzz`."""
+    try:
+        with sandcastle.locked(repo / ".factory" / "fuzz"):
+            return _fuzz(repo, ref, minutes, agent, tracker, shell, ui, base, bomb)
+    except sandcastle.FuzzBusy as e:
+        print(f"fuzz: {e}", file=sys.stderr)
+        return 2
+
+
+def _defer(base: str | None, base_set: set[str] | None) -> set[str]:
+    """The sources whose findings cannot be called NEW against `base`: the agent never ran there
+    (with or without `--ui`), and the UI fuzz did not give a valid run (`base_set` None)."""
+    return set() if not base else {"agent", *(() if base_set is not None else ("ui",))}
+
+
+def _scope(shell: Shell, repo: Path) -> str:
+    """Which repository this is, the same on every machine: its origin URL, else its folder name."""
+    code, url = shell.run(["git", "config", "--get", "remote.origin.url"], repo)
+    return url.strip() if code == 0 and url.strip() else repo.name
+
+
+def _fuzz(
+    repo: Path, ref: str, minutes: int, agent: AgentPort | None, tracker: Tracker | None,
+    shell: Shell | None, ui: bool, base: str | None, bomb: Bombadil | None,
+) -> int:  # fmt: skip
     """Drive a release build: the agent (when the repo has a verify skill) and, with `ui`,
     Bombadil on the production UI. Findings share one fingerprint, bucket and dedupe path."""
     shell = shell or RealShell()
@@ -211,7 +236,7 @@ def cmd_fuzz(
         except BombadilError as e:
             print(f"fuzz: {e}", file=sys.stderr)
             return 2
-    run_id = f"fuzz-{int(time.time())}"
+    run_id = f"fuzz-{int(time.time())}-{secrets.token_hex(2)}"  # two runs never share a folder
     runs = repo / ".factory" / "runs" / run_id
     wt = runs / "wt"
     if why := vs.add_worktree(shell, repo, wt, None, ref):
@@ -232,9 +257,11 @@ def cmd_fuzz(
                 return 1
             out = dict((rec.data.get("fuzz") or {}).get("output") or {})
         if ui and bomb:
-            res = uifuzz.run(repo, wt, minutes, folder / stamp, bomb)
+            res = uifuzz.run(repo, wt, minutes, folder / stamp / run_id, bomb)  # its own traces
             if base:
-                base_res = _fuzz_base(repo, shell, base, minutes, folder / f"{stamp}-base", bomb)
+                base_res = _fuzz_base(
+                    repo, shell, base, minutes, folder / stamp / f"{run_id}-base", bomb
+                )
         done = True
     finally:
         _leave(shell, repo, wt, runs, done)
@@ -249,14 +276,16 @@ def cmd_fuzz(
         sources.add("ui")
         covered["ui"] = res.visited
     history = sandcastle.load(folder)
-    base_set = None
+    base_set, base_seen = None, None
     if base_res is not None and base_res.status != "invalid":
         base_set = {i["fingerprint"] for i in sandcastle.group(base_res.findings)}
-    # a source is compared with the base only when it ran there and finished: the agent never
-    # does, and a UI run that failed or was cut short gives an incomplete set
-    defer = {s for s in ("agent", "ui") if base and ui and (s == "agent" or base_set is None)}
+        base_seen = {"ui": base_res.visited}
+    # a finding is NEW only against a valid base run that looked where it was found: the agent
+    # never runs on the base, and a UI run that failed gives an incomplete set (all DEFERRED)
+    defer = _defer(base, base_set)
     day = f"{datetime.now(UTC):%Y-%m-%d}"
-    buckets = sandcastle.update(history, items, sha, day, sources, base_set, covered, defer)
+    buckets = sandcastle.update(history, items, sha, day, sources, base_set, covered, defer,
+                                base_seen)  # fmt: skip
     notes = (res.notes if res else []) + (
         [f"base {base}: " + "; ".join(base_res.notes)] if base_res and base_res.notes else []
     )
@@ -282,7 +311,7 @@ def cmd_fuzz(
         print(f"fuzz: invalid: {n}", file=sys.stderr)
     code = 1 if any(r and r.status == "invalid" for r in (res, base_res)) else 0
     if sources:
-        (folder / sandcastle.FILE).write_text(json.dumps({"findings": history}, indent=1))
+        sandcastle.save(folder, history)
     if not buckets["new"]:
         return code
     if tracker is None:
@@ -293,8 +322,10 @@ def cmd_fuzz(
         print("fuzz: no tracker to file in; the report holds the findings", file=sys.stderr)
         return 2
     new = buckets["new"]
-    filed, problems = sandcastle.file_issues(tracker, history, new, _body(ref, sha), _title(sha))
-    (folder / sandcastle.FILE).write_text(json.dumps({"findings": history}, indent=1))
+    scope = _scope(shell, repo)
+    filed, problems = sandcastle.file_issues(tracker, history, new, _body(ref, sha, scope),
+                                             _title(sha), scope)  # fmt: skip
+    sandcastle.save(folder, history)
     for line in filed:
         print(line)
     for p in problems:
@@ -309,10 +340,11 @@ def _title(sha: str) -> Any:
     return title
 
 
-def _body(ref: str, sha: str) -> Any:
+def _body(ref: str, sha: str, scope: str = "") -> Any:
     def body(i: dict[str, Any]) -> str:
         text = i.get("body") or ui_issue_body(i, ref, sha)
-        return f"{text}\n{sandcastle.LINE} {i['fingerprint']}\n"
+        repo_line = f"{sandcastle.REPO_LINE} {scope}\n" if scope else ""
+        return f"{text}\n{sandcastle.LINE} {i['fingerprint']}\n{repo_line}"
 
     return body
 

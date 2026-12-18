@@ -11,7 +11,9 @@ merge gate: it runs on a ref the owner names (weekly, or per release).
 - Verdict: findings come from the trace even when the exit code was 0. Exit 1, a run that did not
   stop, an error record ending the trace, or a missing trace is `invalid` (never `clean`, and it
   wins over `findings`: the violations seen are kept); exit 2 without a violation in the trace is
-  `invalid` too. `visited` is the pages the traces were on: only those can be called FIXED.
+  `invalid` too. `visited` is the `<path>@<width>` the traces were on (a run that stopped for
+  lack of actions adds none): a finding is FIXED only when its page was visited at every width
+  it was seen at.
 """
 
 from __future__ import annotations
@@ -185,11 +187,13 @@ def one(
         res.notes.append(f"{path}: no readable trace (exit {code}): {_tail(text)}")
         return
     rows = violations(states)
-    res.findings += sandcastle.from_trace(rows, trace.name)
-    res.visited |= bombadil.visited(states)
+    res.findings += sandcastle.from_trace(rows, f"{trace.parent.name}/{trace.name}", width)
     ended = bombadil.terminal_error(states)
     if code in (1, 2) and NO_ACTIONS in (ended or text):
-        return  # a page with nothing to click or type into has nothing to fuzz; not an error
+        # a page with nothing to click or type into has nothing to fuzz: not an error, but a run
+        # that stopped there looked at nothing, so it closes nothing either
+        return
+    res.visited |= {f"{p}@{width}" for p in bombadil.visited(states)}
     if ended:
         res.notes.append(f"{path}: the run ended with an error ({ended}): not trusted")
     elif code not in (0, 2):
