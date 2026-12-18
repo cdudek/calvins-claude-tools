@@ -426,3 +426,16 @@ def test_the_base_merged_back_into_a_merged_head_is_still_done() -> None:
     # a head that differs from the base is not shipped by that merge
     out, _ = ship_it(Gh(merged=(0, merged), same=1, anc=0, checks=[]))
     assert out["output"]["pr"] == "7"
+
+
+def test_a_blocked_pr_waits_while_a_required_check_has_not_reported_yet() -> None:
+    # heapthat #307: `ci` runs after `changes`, so `gh pr checks --required` saw none and the
+    # BLOCKED state was read as a missing review
+    running = [{"name": "changes", "status": "IN_PROGRESS"}]
+    view = {"mergeStateStatus": "BLOCKED", "statusCheckRollup": running}
+    out, leg = ship_it(Gh(view=view, checks="no required checks reported on the branch"))
+    assert out["output"]["status"] == "waiting"
+    assert len(leg.recs) == len(full_release_ledger())
+    done = {**view, "statusCheckRollup": [{"name": "changes", "status": "COMPLETED"}]}
+    out, _ = ship_it(Gh(view=done, checks="no required checks reported on the branch"))
+    assert out["output"]["status"] == "refused"
