@@ -439,3 +439,57 @@ def test_a_blocked_pr_waits_while_a_required_check_has_not_reported_yet() -> Non
     done = {**view, "statusCheckRollup": [{"name": "changes", "status": "COMPLETED"}]}
     out, _ = ship_it(Gh(view=done, checks="no required checks reported on the branch"))
     assert out["output"]["status"] == "refused"
+
+
+# ---- release-pr: a release branch left on origin by a shipped milestone ----
+
+OLD, MERGE, REF = "r" * 40, "m" * 40, "refs/factory/x/integration"
+NFF = "! [rejected] HEAD -> release (non-fast-forward)"
+
+
+class Rejecting(Gh):
+    """The first push is rejected as non-fast-forward; origin's branch is at OLD."""
+
+    def __init__(self, shipped: bool, **kw: Any) -> None:
+        super().__init__(view={"headRefOid": MERGE if shipped else SHA}, **kw)
+        self.shipped = shipped
+        self.pushed: list[str] = []
+
+    def run(self, argv: list[str], cwd: Any = None) -> tuple[int, str]:
+        if argv[:2] == ["git", "push"]:
+            self.calls.append(argv)
+            self.pushed.append(argv[-1].split(":")[0])
+            return (1, NFF) if len(self.pushed) == 1 else (0, "")
+        if argv[:3] == ["git", "diff", "--quiet"]:
+            self.calls.append(argv)
+            return (0 if self.shipped and argv[-1] == OLD else 1), ""
+        if argv[:2] == ["git", "rev-parse"] and argv[-1] == "FETCH_HEAD":
+            return 0, OLD
+        if "commit-tree" in argv:
+            self.calls.append(argv)
+            return 0, MERGE + "\n"
+        return super().run(argv, cwd)
+
+
+def test_a_rejected_push_merges_a_remote_head_that_already_shipped() -> None:
+    sh = Rejecting(shipped=True, checks=[{"name": "ci", "bucket": "pass"}])
+    out, _ = ship_it(sh)
+    assert out["output"]["status"] == "handoff" and out["output"]["verifiedHead"] == MERGE
+    assert sh.pushed == [REF, MERGE]
+    tree = next(c for c in sh.calls if "commit-tree" in c)
+    assert tree[tree.index("commit-tree") + 1] == f"{REF}^{{tree}}"  # the candidate's own tree
+    assert ["-p", REF, "-p", OLD] == tree[tree.index("-p") :][:4]
+
+
+def test_a_rejected_push_with_unshipped_remote_work_still_refuses() -> None:
+    sh = Rejecting(shipped=False)
+    out, _ = ship_it(sh)
+    assert out["output"]["status"] == "refused" and OLD[:7] in out["output"]["why"]
+    assert sh.pushed == [REF] and not any("commit-tree" in c for c in sh.calls)
+
+
+def test_an_accepted_push_does_not_fetch_or_merge() -> None:
+    sh = Gh(checks=[{"name": "ci", "bucket": "pass"}])
+    out, _ = ship_it(sh)
+    assert out["output"]["status"] == "handoff"
+    assert not any(c[:2] == ["git", "fetch"] or "commit-tree" in c for c in sh.calls)
