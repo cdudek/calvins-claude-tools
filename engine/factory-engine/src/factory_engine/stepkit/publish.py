@@ -88,9 +88,17 @@ POLL = 240.0
 
 PR_FIELDS = (
     "number,url,state,headRefOid,headRefName,baseRefName,baseRefOid,mergeStateStatus,"
-    "mergeCommit,isDraft,autoMergeRequest"
+    "mergeCommit,isDraft,autoMergeRequest,statusCheckRollup"
 )
 MERGEABLE = ("CLEAN", "HAS_HOOKS", "UNSTABLE")  # GitHub's merge states a PR may be handed off in
+
+
+def _running(info: dict) -> bool:
+    """A check run or status on the PR that has not finished yet."""
+    return any(
+        c.get("status") not in (None, "COMPLETED") or c.get("state") in ("PENDING", "EXPECTED")
+        for c in info.get("statusCheckRollup") or []
+    )
 
 
 def tier_lines(tiers: Any, release: Any) -> list[str]:
@@ -947,6 +955,12 @@ def release_merge(
             output={"status": "waiting", "pr": number},
             pending=waiting,
             log=f"required check {wait[0].get('name')} is pending on PR {number}",
+        )
+    if state == "BLOCKED" and _running(info):  # a required check not yet reported keeps it BLOCKED
+        return result(
+            output={"status": "waiting", "pr": number},
+            pending=waiting,
+            log=f"PR {number} is BLOCKED while its checks still run",
         )
     if state == "BLOCKED":  # green checks but a required review or rule is outstanding: the owner's
         return refused(f"PR {number} is blocked by a required review or rule")
