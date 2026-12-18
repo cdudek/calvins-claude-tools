@@ -127,6 +127,23 @@ def test_build_tasks_reports_partial_and_none_from_the_ledger(tmp_path: Path) ->
     assert res.output is not None and res.output["status"] == "none"
 
 
+def test_a_build_with_open_tasks_says_where_the_retry_starts(tmp_path: Path) -> None:
+    open_ = FakeTasks({"runnable": Out(True, "")})
+    res = native.build_tasks(call("x", milestone=MS), env(FakeAgent(), open_, tmp_path))
+    assert res.output is not None and res.output["reopenAt"] == "build"
+    done = FakeTasks({"runnable": Out(True, "")}, recs=[{"t": "accepted", "M": "M1", "T": "T1"}])
+    ms = {"id": "M1", "tasks": [{"id": "T1"}]}
+    res = native.build_tasks(call("x", milestone=ms), env(FakeAgent(), done, tmp_path))
+    assert res.output is not None and res.output["status"] == "done"
+    assert "reopenAt" not in res.output
+
+
+def test_a_retried_build_marks_the_retry_for_a_fresh_fix_budget(tmp_path: Path) -> None:
+    tasks = FakeTasks({"runnable": Out(True, "")})
+    native.build_tasks(call("x", milestone=MS, retry=True), env(FakeAgent(), tasks, tmp_path))
+    assert {"t": "retry", "M": "M1"} in tasks.recs
+
+
 def test_a_task_that_never_settles_is_not_dispatched_forever(tmp_path: Path) -> None:
     tasks = FakeTasks({"runnable": Out(True, "T1"), "finish": Out(False, "T1 refused", "refused")})
     agent = FakeAgent()

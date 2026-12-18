@@ -198,6 +198,8 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
     m = dict(call.inputs["milestone"])
     tasks = env.tasks(call, m["id"], m)
     plan_tasks = {t["id"]: t for t in m.get("tasks", [])}
+    if call.inputs.get("retry"):  # the owner's retry: the fix steps get a fresh budget
+        tasks.add({"t": "retry", "M": m["id"]})
     if m.get("session"):
         return build_session(call, env, tasks, m)
     tries: dict[str, int] = {}
@@ -261,6 +263,7 @@ def settled(
     kept = [t for t, o in outcomes.items() if o in KEPT]
     done = bool(outcomes) and all(o in SETTLED for o in outcomes.values()) and bool(kept)
     status = "done" if done else "partial" if kept else "none"
+    reopen = {"reopenAt": "build"} if "open" in outcomes.values() else {}  # retry rebuilds
     head = [f"owner decision needed: {t}: {why}" for t, why in owner.items()]
     return Result(
         output={
@@ -269,6 +272,7 @@ def settled(
             "rounds": rounds,
             "owner": owner,
             "milestone": m,
+            **reopen,
         },
         log="\n".join([*head, f"{status}: {outcomes}", *notes]),
     )
