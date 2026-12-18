@@ -243,6 +243,77 @@ def test_a_declared_baseline_renamed_with_the_same_content_is_fine(repo: Path) -
     assert run(repo, files=[], baselines=base).ok
 
 
+# ---- moves: a rename is not a new file, a moved baseline key is not a removed one ----
+
+
+def _on_main(repo: Path, files: dict[str, str | None]) -> None:
+    commit(repo, files)
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "task")
+    git(repo, "checkout", "-qb", "t2")
+
+
+OLD_SH = "set -e\nrun one\nrun two || true\nrun three\nrun four\n"
+
+
+def test_a_moved_file_with_an_unchanged_or_true_passes(repo: Path) -> None:
+    _on_main(repo, {"ops/replay.sh": OLD_SH})
+    git(repo, "mv", "ops/replay.sh", "scripts/replay.sh") if (
+        repo / "scripts"
+    ).mkdir() is None else 0
+    git(repo, "commit", "-qm", "move")
+    assert run(repo, files=["scripts/", "ops/"]).ok
+
+
+def test_a_new_or_true_in_a_moved_file_still_fails(repo: Path) -> None:
+    _on_main(repo, {"ops/replay.sh": OLD_SH})
+    (repo / "scripts").mkdir()
+    git(repo, "mv", "ops/replay.sh", "scripts/replay.sh")
+    commit(repo, {"scripts/replay.sh": OLD_SH + "run five || true\n"})
+    assert "added line contains || true" in whys(run(repo, files=["scripts/", "ops/"]))
+
+
+BL = {"a": {"/ops/h.ts": {"x": 3, "y": 1}, "/ops/g.ts": {"x": 1}}}
+
+
+def _moved_baseline(repo: Path, key_value: dict[str, int]) -> Result:
+    _on_main(repo, {"ops/h.ts": "export const h = 1\n", "bl.json": json.dumps(BL)})
+    (repo / "scripts").mkdir()
+    git(repo, "mv", "ops/h.ts", "scripts/h.ts")
+    moved = {"a": {"/scripts/h.ts": key_value, "/ops/g.ts": {"x": 1}}}
+    commit(repo, {"bl.json": json.dumps(moved)})
+    return run(
+        repo, files=["scripts/", "ops/", "bl.json"], baselines={"bl.json": "lower-is-better"}
+    )
+
+
+def test_a_moved_baseline_key_with_equal_or_lower_counts_passes(repo: Path) -> None:
+    assert _moved_baseline(repo, {"x": 3, "y": 1}).ok
+
+
+def test_a_moved_baseline_key_with_a_raised_count_fails(repo: Path) -> None:
+    res = _moved_baseline(repo, {"x": 4, "y": 1})
+    assert [v.kind for v in res.violations] == ["owner"] and "removed" in whys(res)
+
+
+def test_a_baseline_key_of_a_deleted_file_is_judged_as_before(repo: Path) -> None:
+    _on_main(repo, {"ops/h.ts": "export const h = 1\n", "bl.json": json.dumps(BL)})
+    git(repo, "rm", "-q", "ops/h.ts")
+    commit(repo, {"bl.json": json.dumps({"a": {"/ops/g.ts": {"x": 1}}})})
+    res = run(repo, files=["ops/", "bl.json"], baselines={"bl.json": "lower-is-better"})
+    assert [v.kind for v in res.violations] == ["owner"] and "removed" in whys(res)
+
+
+def test_outside_the_task_on_a_plain_path_is_the_builders_on_a_protected_one_the_owners(
+    repo: Path,
+) -> None:
+    commit(repo, {"test/x.test.ts": 'it("n", () => {})\n', ".github/w.yml": "x\n"})
+    kinds = {v.why.rpartition(": ")[2]: v.kind for v in run(repo, files=["src/a.ts"]).violations}
+    assert kinds == {"test/x.test.ts": "fix", ".github/w.yml": "owner"} or (
+        kinds["test/x.test.ts"] == "fix" and kinds[".github/w.yml"] == "owner"
+    )
+
+
 # ---- repair (gap) rounds ----
 
 

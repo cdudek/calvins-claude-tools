@@ -1,6 +1,6 @@
 [project]
 name = "factory-engine"
-version = "2.6.5"
+version = "2.6.6"
 description = "Factory 2.0 executor: flows are YAML, a program picks the next step."
 requires-python = ">=3.12"
 dependencies = [
