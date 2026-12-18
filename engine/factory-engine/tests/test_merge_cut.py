@@ -119,3 +119,102 @@ def test_a_stale_gate_target_is_repinned_to_the_cut(tmp_path: Path) -> None:
     g: Any = SimpleNamespace(top=t.repo, slug=SLUG, plan=w.plan["shipping"], mid="M1")
     assert gate_run.repin_to_cut(g, gate_run.state(g)) == cut
     assert gate_run.state(g)["target"] == cut
+
+
+def ship_squashed(w: World, mid: str = "M1") -> None:
+    """The first milestone is cut from the merge cut, edits package.json further, and its PR is
+    squash-merged: main gets the approved code plus the edit, but not the approved commit."""
+    from factory_engine import ledger
+
+    cut = w.cut()
+    git(w.repo, "checkout", "-q", "-b", f"milestone/{mid}", cut)
+    head = commit(w.repo, {"package.json": pkg("3", 5)}, "milestone work")
+    git(w.repo, "checkout", "-q", "main")
+    squash = commit(w.repo, {"package.json": pkg("3", 5)}, "squash of the milestone")
+    ledger.add(
+        w.repo, SLUG,
+        {"t": "merged", "kind": "pr", "M": mid, "headSha": head, "mergeSha": squash},
+    )  # fmt: skip
+
+
+def test_once_a_milestone_shipped_the_cut_is_the_base(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    ship_squashed(w)
+    commit(w.repo, {"package.json": pkg("4", 5)}, "a later edit of the shipped file")  # M2b edits
+    assert w.cut() == "main"
+
+
+def test_a_shipped_run_drops_the_old_cut_and_replaces_a_target_recorded_from_it(
+    tmp_path: Path,
+) -> None:
+    w = World(tmp_path)
+    ship_squashed(w)
+    old_cut = git(w.repo, "rev-parse", f"refs/factory/{SLUG}/cut")
+    git(w.repo, "push", "-q", "origin", "main")
+    assert w.cut() == "main"
+    assert subprocess.run(  # the cut ref is gone
+        ["git", "-C", str(w.repo), "rev-parse", "--verify", "--quiet", f"refs/factory/{SLUG}/cut"],
+        capture_output=True,
+    ).returncode != 0  # fmt: skip
+    t = w.tasks("main")
+    t.save({**t.state(), "target": old_cut})  # recorded from the old tip
+    assert t.tip_ref() == "refs/remotes/origin/main" and not t.target_ok(old_cut)
+    assert t.target().text == git(w.repo, "rev-parse", "origin/main")
+    assert t.state()["target"] == git(w.repo, "rev-parse", "origin/main")
+    started = t.start("T1")
+    assert started.ok and started.path, started.text
+    commit(started.path, {"src/a.ts": "a2\n"}, "T1 work")
+    done = t.finish("T1")
+    assert done.ok and done.kind == "accepted", done.text
+
+
+def test_a_resumed_run_drops_the_shipped_cut_without_cut_ref(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    ship_squashed(w)
+    git(w.repo, "push", "-q", "origin", "main")
+    assert native.drop_shipped_cut(w.env, SLUG, "main", w.approved)
+    assert git(w.repo, "for-each-ref", f"refs/factory/{SLUG}/cut") == ""
+    assert w.tasks("main").tip_ref() == "refs/remotes/origin/main"
+
+
+def test_drop_shipped_cut_keeps_the_cut_before_anything_shipped(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    w.cut()
+    assert not native.drop_shipped_cut(w.env, SLUG, "main", w.approved)
+    assert git(w.repo, "for-each-ref", f"refs/factory/{SLUG}/cut") != ""
+
+
+def test_with_nothing_shipped_the_cut_still_merges(tmp_path: Path) -> None:
+    from factory_engine import ledger
+
+    w = World(tmp_path)
+    ledger.add(w.repo, SLUG, {"t": "merged", "kind": "milestone", "M": "M1", "sha": w.approved})
+    assert w.cut() == f"refs/factory/{SLUG}/cut"  # an integration-tip merge is not a shipped PR
+
+
+def test_a_conflict_with_nothing_shipped_still_raises(tmp_path: Path) -> None:
+    import pytest
+
+    w = World(tmp_path)
+    commit(w.repo, {"package.json": pkg("9", 0)}, "main edits the approved line")
+    with pytest.raises(RuntimeError, match="package.json"):
+        w.cut()
+
+
+def test_a_resumed_milestone_branch_is_reused_without_computing_the_cut(tmp_path: Path) -> None:
+    from factory_engine.record import RunRecord
+    from factory_engine.store import GitRefStore
+
+    w = World(tmp_path)
+    commit(w.repo, {"package.json": pkg("9", 0)}, "main edits the approved line")  # a conflict
+    git(w.repo, "branch", f"milestone/{SLUG}-M1", "main")
+    GitRefStore(w.repo, f"{SLUG}/M1").init(
+        RunRecord(run_id=f"{SLUG}/M1", flow="milestone")
+    )  # its child run exists
+
+    def boom() -> str:
+        raise AssertionError("the cut must not be computed for a resumed milestone")
+
+    wt = native.ensure_worktree(w.env, SLUG, "M1", boom)
+    assert git(wt, "rev-parse", "--abbrev-ref", "HEAD") == f"milestone/{SLUG}-M1"
+    assert git(wt, "rev-parse", "HEAD") == git(w.repo, "rev-parse", "main")

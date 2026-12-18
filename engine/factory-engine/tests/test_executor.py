@@ -288,6 +288,56 @@ def test_resume_after_retry_runs_a_step_again_when_its_eval_repeats_the_stop(
     assert rec.visits["build"] == 2
 
 
+def test_the_owners_retry_of_a_build_with_open_tasks_reopens_build_not_refresh(
+    defs: dict[str, StepDef],
+) -> None:
+    # M3: T7 stayed open, build ended `none` and parked; the retry went to refresh-from-tip, whose
+    # `clean` led to suites, and T7 was never rebuilt
+    ports = ScriptedPorts({
+        "build": ["none", "done"], "refresh": ["clean"],
+        "suites": ["passed"], "gate": ["passed"], "verify": ["passed"], "ship": ["local"],
+    })  # fmt: skip
+    store = MemoryStore()
+    ex = Executor(load_flow(M1 / "flows" / "milestone.yaml"), defs, store, ports.ports)
+    ex.start(plan())
+    assert ex.run().status == "park"
+
+    def retry(r: RunRecord) -> None:  # what questions.apply_answers does for a `retry` answer
+        r.status, r.reason, r.reopened = "running", "", True
+
+    store.update(retry)
+    rec = ex.run(resume=True)
+    steps = [c.step for c in ports.agent_calls()]
+    assert rec.status == "done" and steps[:2] == ["build", "build"]
+    assert "refresh" not in steps and rec.visits["build"] == 2
+
+
+def test_a_retry_from_fix_suites_rebuilds_a_build_that_left_a_task_open(
+    defs: dict[str, StepDef],
+) -> None:
+    # live M3: build `none` with T7 open, then suites and fix-suites parked (old engine, no hint)
+    open_t7 = {"outcome": "none", "output": {"status": "none", "tasks": {"T7": "open"}}}
+    ports = ScriptedPorts({
+        "build": ["done"], "suites": ["passed"], "repair": ["done"], "refresh": ["clean"],
+        "gate": ["passed"], "verify": ["passed"], "ship": ["local"],
+    })  # fmt: skip
+    flow = load_flow(M1 / "flows" / "milestone.yaml")
+    store = MemoryStore()
+    ex = Executor(flow, defs, store, ports.ports)
+    ex.start(plan())
+
+    def stuck(r: RunRecord) -> None:
+        r.status, r.current, r.reopened = "running", "repair", True
+        r.data["build"] = {"output": open_t7["output"]}
+        r.visits["build"] = 1  # the stale shape: parked at fix-suites, build left T7 open
+
+    store.update(stuck)
+    rec = ex.run(resume=True)
+    steps = [c.step for c in ports.agent_calls()]
+    assert steps[0] == "build" and "refresh" not in steps and "repair" not in steps
+    assert rec.status == "done", rec.reason
+
+
 def test_with_values_are_resolved_from_the_run_record(defs: dict[str, StepDef]) -> None:
     script = {
         "build": ["done"],

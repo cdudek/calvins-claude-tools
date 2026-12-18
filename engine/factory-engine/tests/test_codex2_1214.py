@@ -71,7 +71,11 @@ def test_a_failed_pr_lookup_before_a_vetoed_push_stops_the_push() -> None:
 
     class Flaky(Gh):
         def run(self, argv: list[str], cwd: Any = None) -> tuple[int, str]:
-            if argv[:3] == ["gh", "pr", "list"] and not any(c[:3] == argv[:3] for c in self.calls):
+            if (
+                argv[:3] == ["gh", "pr", "list"]
+                and "merged" not in argv
+                and not any(c[:3] == argv[:3] and "merged" not in c for c in self.calls)
+            ):
                 self.calls.append(argv)
                 return 1, "HTTP 401: Bad credentials"  # transient errors are retried
             return super().run(argv, cwd)

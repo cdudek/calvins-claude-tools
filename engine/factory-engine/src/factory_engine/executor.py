@@ -699,6 +699,7 @@ class Executor:
             hint = out.get("reopenAt") if isinstance(out, dict) else None
             if hint in self.steps:
                 break
+        hint = self._unbuilt(r) or hint  # tasks still open: the retry rebuilds them first
         if hint in self.steps:  # the output names where the retry starts; that step runs again
             _reopen_at(r, hint)
             r.data.setdefault(hint, {})["unavailable"] = "reopened"  # no reuse
@@ -713,14 +714,32 @@ class Executor:
         """A milestone that was built takes the moved base or integration tip first, so a fix that
         landed there reaches its branch before any check runs again: the step to go to, or None."""
         refresh = next((s.id for s in self.steps.values() if s.uses == "refresh-from-tip"), None)
+        if getattr(self.steps.get(target or r.current or ""), "uses", "") == "build-tasks":
+            self._retrying = True  # build runs `target` again itself and marks the retry
+            return None
         built = any(r.visits.get(s.id) for s in self.steps.values() if s.uses == "build-tasks")
         if not (refresh and built) or (target or r.current) == refresh:
             return None
         self._refreshing = True  # its stored `clean` must not stand in for a new merge
         return refresh
 
+    def _unbuilt(self, r: RunRecord) -> str | None:
+        """The build step whose latest stored output still lists a task `open`: a retry from any
+        later step (a fix that found nothing to fix) must rebuild it, hint or no hint. Read from
+        the stored output, which is the record the run itself keeps of what that visit left."""
+        for s in self.steps.values():
+            out = (r.data.get(s.id) or {}).get("output")
+            tasks = out.get("tasks") if isinstance(out, dict) else None
+            if s.uses == "build-tasks" and isinstance(tasks, dict) and "open" in tasks.values():
+                return s.id
+        return None
+
     def _retried(self, r: RunRecord) -> None:
         r.reopened, r.stall = False, {}
+        if (bid := self._unbuilt(r)) is not None and r.current != bid:
+            _reopen_at(r, bid)
+            r.data.setdefault(bid, {})["unavailable"] = "reopened"  # no reuse
+            r.recent = []
         if (target := self._refresh_first(r, None)) is not None:
             r.current = target
 
@@ -757,7 +776,7 @@ class Executor:
 
     def _inputs(self, step: FlowStep, rec: RunRecord) -> dict[str, Any]:
         ins = {k: resolve(v, rec) if is_ref(v) else v for k, v in step.with_.items()}
-        if self._retrying and step.uses == "refresh-from-tip":
+        if self._retrying and step.uses in ("refresh-from-tip", "build-tasks"):
             ins["retry"], self._retrying = True, False  # the step marks the owner's retry
         return ins
 
