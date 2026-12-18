@@ -754,6 +754,13 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         unchecked = any(r.get("unchecked") for r in kit.change.records() if r.get("t") == "grant")
         if unchecked or not rows or any(r.get("result") != "PASS" for r in rows):
             ins = {**ins, "noAutoMerge": True}
+    done, done_head = merged_pr(kit, branch, base, src_head, ref)  # already merged by the owner
+    if done:  # never push or open a second PR for shipped work; release_merge records the merge
+        if not only:
+            evi = proof.evidence_dir(kit.cwd, leg["slug"])
+            evi.mkdir(parents=True, exist_ok=True)
+            (evi / PR_FILE).write_text(json.dumps({"number": int(done)}))
+        return release_merge(kit, done, branch, base, done_head, leg["slug"], only, ins)
     if vetoed(ins):  # a reused PR may already be armed: an unreadable lookup is not "no PR"
         old = open_pr(kit, branch, base)
         why = (
@@ -781,6 +788,9 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         if rc != 0:
             return result(output={"status": "refused", "why": "gh pr edit failed"}, log=said[-600:])
     if not number:
+        if tree_empty(kit, ref, src_head):  # the same tree as the base: an empty PR helps no one
+            why = f"{branch} has no changes against {base}"
+            return result(output={"status": "refused", "why": why}, log=why)
         rc, made = gh_run(
             kit,
             [
@@ -1079,6 +1089,35 @@ def open_pr(kit: Kit, branch: str, base: str) -> str | None:
     )  # fmt: skip
     found = re.match(r"\s*(\d+)\s", out + "\n")
     return None if rc != 0 else found.group(1) if found else ""
+
+
+def merged_pr(kit: Kit, branch: str, base: str, head: str, ref: str) -> tuple[str, str]:
+    """(number, its head) of the merged PR from `branch` into `base` that shipped `head`, else
+    ("", ""): its head is `head`, or an ancestor of it while `head` differs from `ref` (the base)
+    by nothing, i.e. only the base was merged back in since."""
+    rc, out = gh_run(kit,
+        ["gh", "pr", "list", "--head", branch, "--base", base, "--state", "merged",
+         "--json", "number,headRefOid"],
+        kit.cwd,
+    )  # fmt: skip
+    rows = _json(out) if rc == 0 else None
+    rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+    same = tree_empty(kit, ref, head)
+
+    def ships(r: dict[str, Any]) -> bool:
+        if r.get("headRefOid") == head:
+            return True
+        anc = ["git", "merge-base", "--is-ancestor", str(r.get("headRefOid")), head]
+        return same and kit.shell.run(anc, kit.cwd)[0] == 0
+
+    hit = [r for r in rows if ships(r)]
+    best = max(hit, key=lambda r: r["number"], default=None)
+    return (str(best["number"]), str(best["headRefOid"])) if best else ("", "")
+
+
+def tree_empty(kit: Kit, ref: str, head: str) -> bool:
+    """True when `head` has the very tree of `ref`: nothing to put in a PR."""
+    return bool(ref) and kit.shell.run(["git", "diff", "--quiet", ref, head], kit.cwd)[0] == 0
 
 
 def release_pr_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:

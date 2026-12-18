@@ -71,8 +71,9 @@ class FakeShell:
     def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
         self.calls.append(argv)
         key = " ".join(argv[:2])
-        r = self.replies.get(key, (0, ""))
-        return r
+        if key not in self.replies and (len(argv) == 5 and argv[:3] == ["git", "diff", "--quiet"]):
+            return 1, ""  # a candidate differs from its base unless a test says otherwise
+        return self.replies.get(key, (0, ""))
 
 
 class FakeTasks:

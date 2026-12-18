@@ -224,11 +224,18 @@ class Gh(FakeShell):
         self.checks = [] if checks is None else checks
         self.listed = r.get("listed", (0, "7\n"))
         self.create = r.get("create", (1, "unexpected create"))
+        self.merged = r.get("merged", (0, "[]"))
+        self.same = r.get("same", 1)  # exit of `git diff --quiet base head`: 1 = differs
+        self.anc = r.get("anc", 1)  # exit of `git merge-base --is-ancestor`
 
     def run(self, argv: list[str], cwd: Any = None) -> tuple[int, str]:
         self.calls.append(argv)
         if argv[:3] == ["gh", "pr", "list"]:
-            return self.listed
+            return self.merged if "merged" in argv else self.listed
+        if argv[:3] == ["git", "diff", "--quiet"]:
+            return self.same, ""
+        if argv[:2] == ["git", "merge-base"]:
+            return self.anc, ""
         if argv[:3] == ["gh", "pr", "create"]:
             return self.create
         if argv[:3] == ["gh", "pr", "view"]:
@@ -379,3 +386,43 @@ def test_release_pr_publishes_the_verified_candidate_not_a_stale_integration_ref
     out = publish.release_pr_run(release_doc(), kit(leg, diverged))["output"]
     assert out["status"] == "refused" and "not the verified candidate" in out["why"]
     assert not [c for c in diverged.calls if c[:2] == ["git", "push"]]
+
+
+def test_a_merged_pr_with_the_same_head_is_done_and_opens_no_new_pr() -> None:
+    merged = json.dumps([{"number": 179, "headRefOid": SHA}])
+    view = {"state": "MERGED", "mergeCommit": {"oid": "d" * 40}}
+    sh = Gh(view=view, merged=(0, merged), listed=(0, ""))
+    out, leg = ship_it(sh)
+    assert out["output"]["status"] == "handoff" and out["output"]["merged"] is True
+    rec = leg.recs[-1]
+    assert rec["t"] == "merged" and rec["kind"] == "release" and rec["pr"] == "179"
+    assert rec["mergeSha"] == "d" * 40 and rec["headSha"] == SHA
+    assert not [c for c in sh.calls if c[:3] == ["gh", "pr", "create"] or c[:2] == ["git", "push"]]
+
+
+def test_a_merged_pr_with_an_older_head_does_not_count() -> None:
+    merged = json.dumps([{"number": 179, "headRefOid": "c" * 40}])
+    out, _ = ship_it(Gh(merged=(0, merged), checks=[]))
+    assert out["output"]["pr"] == "7" and out["output"]["status"] == "handoff"
+
+
+def test_nothing_ahead_of_the_base_opens_no_pr() -> None:
+    sh = Gh(listed=(0, ""), same=0)
+    out, _ = ship_it(sh)
+    assert out["output"]["status"] == "refused" and "no changes against" in out["log"]
+    assert not [c for c in sh.calls if c[:3] == ["gh", "pr", "create"]]
+
+
+def test_the_base_merged_back_into_a_merged_head_is_still_done() -> None:
+    old = "e" * 40  # PR 179's merged head; the candidate is a merge of the base into it
+    merged = json.dumps([{"number": 179, "headRefOid": old}])
+    view = {"state": "MERGED", "mergeCommit": {"oid": "d" * 40}, "headRefOid": old}
+    sh = Gh(view=view, merged=(0, merged), listed=(0, ""), same=0, anc=0)
+    out, leg = ship_it(sh)
+    assert out["output"]["status"] == "handoff" and out["output"]["merged"] is True
+    rec = leg.recs[-1]
+    assert rec["t"] == "merged" and rec["pr"] == "179" and rec["headSha"] == old
+    assert not [c for c in sh.calls if c[:3] == ["gh", "pr", "create"] or c[:2] == ["git", "push"]]
+    # a head that differs from the base is not shipped by that merge
+    out, _ = ship_it(Gh(merged=(0, merged), same=1, anc=0, checks=[]))
+    assert out["output"]["pr"] == "7"
