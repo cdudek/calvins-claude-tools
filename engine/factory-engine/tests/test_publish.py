@@ -321,9 +321,21 @@ def test_pending_unreadable_and_unknown_checks_wait_with_a_job() -> None:
 
 
 def test_a_red_required_check_is_ci_red_and_no_handoff() -> None:
-    out, leg = ship_it(Gh(checks=[{"name": "lint", "bucket": "fail"}]))
+    out, leg = ship_it(Gh(checks=[{"name": "lint", "bucket": "fail"}], anc=0))
     assert out["output"]["status"] == "ci-red" and "lint" in out["log"]
     assert not [r for r in leg.recs if r["t"] == "handoff"]
+
+
+def test_a_red_check_on_a_candidate_without_the_base_tip_merges_the_base_first() -> None:
+    # heapthat #307: BLOCKED with a red `ci` after the fix landed on main as #308; a builder
+    # could not fix it inside the change, so the flow merges the base instead
+    out, leg = ship_it(
+        Gh(view={"mergeStateStatus": "BLOCKED"}, checks=[{"name": "ci", "bucket": "fail"}])
+    )
+    assert out["output"]["status"] == "stale" and "main moved" in out["log"]
+    assert not [r for r in leg.recs if r["t"] == "handoff"]
+    unknown, _ = ship_it(Gh(checks=[{"name": "ci", "bucket": "fail"}], anc=128))
+    assert unknown["output"]["status"] == "ci-red"
 
 
 def test_the_pr_is_refused_when_it_is_not_the_candidate_or_not_mergeable() -> None:
