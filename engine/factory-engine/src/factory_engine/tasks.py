@@ -320,10 +320,14 @@ def derive_unit(related: Any) -> str | None:
     return None
 
 
-def hand_back_cmds(tests: Mapping[str, Any], wt: Path, changed: list[str]) -> list[str]:
+def hand_back_cmds(
+    tests: Mapping[str, Any], wt: Path, changed: list[str], planned: set[str] | None = None
+) -> list[str]:
     """What `finish` runs: with a `tests.unit` file runner the task's own changed tests and the
     nearby tests of each changed source, `tests.related` only on sources with none; without one
-    `related` on the changed files; plus every trigger whose glob matches. Each command once."""
+    `related` on the changed files; plus every trigger whose glob matches. Each command once.
+    A trigger that names a file a plan task writes and that is not in the checkout yet waits for
+    that task (nymphes M1: the M13 visual spec blocked the first UI task)."""
 
     def q(fs: list[str]) -> str:
         return " ".join(shlex.quote(f) for f in fs)
@@ -348,7 +352,14 @@ def hand_back_cmds(tests: Mapping[str, Any], wt: Path, changed: list[str]) -> li
         cmds.append(tests["related"].replace("{files}", q(changed)))
     for t in tests.get("triggers", []):
         res = [glob_re(g) for g in t["paths"]]
-        if any(r.fullmatch(f) for r in res for f in changed) and t["run"] not in cmds:
+        unwritten = [
+            w for w in shlex.split(t["run"]) if w in (planned or ()) and not (wt / w).exists()
+        ]
+        if (
+            any(r.fullmatch(f) for r in res for f in changed)
+            and t["run"] not in cmds
+            and not unwritten
+        ):
             cmds.append(t["run"])
     return cmds
 
@@ -830,6 +841,12 @@ class Tasks:
     def next_round(self) -> int:
         return next_round(self.records(), self.ms)
 
+    def planned_files(self) -> set[str]:
+        """Every file a task of the plan writes, in any milestone."""
+        return {
+            f for m in self.milestones for t in m.get("tasks") or [] for f in t.get("files") or []
+        }
+
     # -- finish
     def scope(self, task: str, st: dict[str, Any], changed: list[str]) -> integrity.Scope:
         recs = self.records()
@@ -976,7 +993,7 @@ class Tasks:
             if not res.ok:
                 return self.refuse(task, res.text)
             changed = _changed(wt, str(base), "HEAD")  # a dropped rewrite is no longer in it
-            cmds = hand_back_cmds(self.plan.get("tests") or {}, wt, changed)
+            cmds = hand_back_cmds(self.plan.get("tests") or {}, wt, changed, self.planned_files())
         if refused := self.hand_back(task, wt, cmds):
             return refused
         return self.merge(task, wt, st)
@@ -1170,7 +1187,7 @@ class Tasks:
         if not res.ok:
             return self.refuse(SESSION, res.text)
         changed = _changed(wt, base, "HEAD")  # a dropped app rewrite is no longer in it
-        cmds = hand_back_cmds(self.plan.get("tests") or {}, wt, changed)
+        cmds = hand_back_cmds(self.plan.get("tests") or {}, wt, changed, self.planned_files())
         if refused := self.hand_back(SESSION, wt, cmds):
             return refused
         return self.merge(SESSION, wt, st, order)
