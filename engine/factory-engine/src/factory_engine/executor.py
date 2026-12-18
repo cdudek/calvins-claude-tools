@@ -705,6 +705,8 @@ class Executor:
             r.data.setdefault(hint, {})["unavailable"] = "reopened"  # no reuse
         else:
             _reopen_at(r, senders[0] if back else None)
+            if back:  # its stored verdict predates the owner's fix: the check runs again
+                r.data.setdefault(senders[0], {})["unavailable"] = "reopened"
         r.recent = []  # the owner's retry is a new decision, as in questions.apply_answers
         r.stall = {}  # so is its stall window: repeats before the retry are not counted again
         if (target := self._refresh_first(r, None)) is not None:  # a fix on the base reaches it
