@@ -786,6 +786,26 @@ def test_a_fix_that_parked_exhausted_hands_back_to_its_check_on_resume() -> None
     assert rec.status == "done", rec.reason
 
 
+def test_the_check_a_retry_hands_back_to_runs_again_not_its_stored_verdict() -> None:
+    # heapthat #307: release-pr's stored `ci-red` was re-judged on the retry, so the CI fix on the
+    # base never got looked at and fix-ci spent its budget again
+    flow, defs = custom(
+        {"chk": {"outcomes": ["passed", "failed"], "eval": "chk-eval"},
+         "fix": {"outcomes": ["done", "exhausted"]}},
+        [{"id": "chk", "uses": "chk", "next": {"passed": "done", "failed": "fix"}},
+         {"id": "fix", "uses": "fix", "next": {"done": "chk", "exhausted": "park"}}],
+    )  # fmt: skip
+    store = MemoryStore()
+    ex = Executor(flow, defs, store, ScriptedPorts({"chk": ["failed"], "fix": ["exhausted"]}).ports)
+    ex.start({})
+    assert ex.run().status == "park"
+    ports = ScriptedPorts({"chk": ["passed"]})
+    ports.current["chk"] = {"outcome": "failed"}  # what judging the stored output would say
+    rec = Executor(flow, defs, store, ports.ports).run(resume=True)
+    assert rec.status == "done", rec.reason
+    assert [c.step for c in ports.agent_calls()] == ["chk"]
+
+
 def test_a_parked_step_whose_output_names_reopen_at_reopens_there_on_resume() -> None:
     # M2b: handoff refused for a missing gate receipt; only the check can produce it again
     flow, defs = custom(
