@@ -709,7 +709,7 @@ def test_a_stalled_park_reopens_on_resume_and_one_with_its_own_question_does_not
     store = MemoryStore()
     ex = Executor(flow, defs, store, ScriptedPorts({"a": _again(20, item=True),
                                                     "b": ["go"] * 20}).ports)  # fmt: skip
-    ex.start({"stallVisits": 3})
+    ex.start({"stallVisits": 5})
     assert ex.run().status == "park"
     again = Executor(flow, defs, store, ScriptedPorts({"a": ["ok"], "b": ["go"]}).ports)
     assert again.run().status == "park"  # no resume: still parked
@@ -815,3 +815,23 @@ def test_an_engine_upgrade_refreezes_a_milestone_record_instead_of_blocking_it(t
     assert (
         len(marks) == 1 and f"step:{name}" in marks[0]["changes"] and "flow" in marks[0]["changes"]
     )
+
+
+def test_an_owner_retry_starts_a_fresh_stall_window() -> None:
+    flow, defs = _ping_pong()
+    store = MemoryStore()
+    ex = Executor(
+        flow, defs, store, ScriptedPorts({"a": _again(3, item=True), "b": ["go"] * 3}).ports
+    )
+    ex.start({"stallVisits": 5})
+    with pytest.raises(LookupError):  # the script runs out mid-window: stall repeats are recorded
+        ex.run()
+    assert store.load().stall.get("visits")
+
+    def parked(r: RunRecord) -> None:
+        r.status, r.reason = "park", "the owner looks"
+
+    store.update(parked)
+    script = {"a": [*_again(3, item=True), "ok"], "b": ["go"] * 4}
+    rec = Executor(flow, defs, store, ScriptedPorts(script).ports).run(resume=True)
+    assert rec.status == "done", rec.reason  # three more repeats would have stalled the old window
