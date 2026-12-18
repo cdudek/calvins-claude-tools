@@ -3,7 +3,7 @@ the page (that changed the page under test), so horizontal overflow at a small w
 here instead. Each distinct page path the captures recorded (`url` in `<name>.ui.json`) is loaded
 FRESH at each of `WIDTHS`: a new browser session of the repo driver at WIDTHx800, opened on the
 path, waited for `load`, measured with the same overflow script as `uimeasure`, then closed. The
-exceptions are read in the first (narrowest) session. The live test session is never touched.
+exceptions of every session are kept (their union). The live test session is never touched.
 States reachable only by interaction (the same path as another state) are measured once per path.
 
     <folder>/mobile.json: {"sha", "paths": {"/path": {"overflow": {"360": bool | None, "768": ..},
@@ -66,6 +66,21 @@ def measured(m: dict[str, Any]) -> bool:
     return any(v is not None for v in widths(m).values())
 
 
+def complete(m: dict[str, Any]) -> bool:
+    """Every width of `WIDTHS` has a measurement; a path with only some is measured again."""
+    got = widths(m)
+    return all(got.get(str(w)) is not None for w in WIDTHS)
+
+
+def absent(m: dict[str, Any], width: int | None = None) -> bool:
+    """The path did not exist at `width` (any width when None). A 2.5.0 file with only the
+    one `absent` flag means every width."""
+    per = m.get("absent_at")
+    if isinstance(per, dict):
+        return any(per.values()) if width is None else bool(per.get(str(width)))
+    return bool(m.get("absent"))
+
+
 def _at(driver: str, cwd: Path, base: str, path: str, width: int, budget: float) -> dict[str, Any]:
     """One fresh session at `width`x800 on `base + path`: {"over", "absent", "errors"}, each None
     when the driver gave nothing. The session is closed whatever happened."""
@@ -98,10 +113,13 @@ def measure_path(
 ) -> dict[str, Any]:
     """One fresh session per width on `base + path`; a width the driver gave nothing for is None."""
     seen = {w: _at(driver, cwd, base, path, w, budget) for w in WIDTHS}
+    errors = [r["errors"] for r in seen.values() if r["errors"] is not None]
     return {
         "overflow": {str(w): r["over"] for w, r in seen.items()},
-        "exceptions": seen[WIDTHS[0]]["errors"],
+        # what any width raised (None when no width gave an answer)
+        "exceptions": list(dict.fromkeys(e for r in errors for e in r)) if errors else None,
         "absent": any(r["absent"] for r in seen.values()),
+        "absent_at": {str(w): r["absent"] for w, r in seen.items()},
     }
 
 
@@ -125,7 +143,7 @@ def replay(
     return all of
     them. The folder's ledger caps the seconds; a path left over is written as skipped."""
     try:
-        done = {p: m for p, m in load(folder, sha).items() if measured(m)}
+        done = {p: m for p, m in load(folder, sha).items() if complete(m)}
         ledger = folder / uimeasure.LEDGER
         for path in paths_of(folder, extra):
             if path in done:

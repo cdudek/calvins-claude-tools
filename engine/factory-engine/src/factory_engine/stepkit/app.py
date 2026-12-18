@@ -25,6 +25,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -83,6 +84,8 @@ def launch(
     process group, also what a start script backgrounded before it exited."""
     port = free_port()
     cmd, url = start.replace("$PORT", str(port)), health.replace("$PORT", str(port))
+    if urlsplit(url).scheme not in ("http", "https"):
+        return f"start: the health URL `{url}` is not an http(s) URL"  # before anything is started
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("w") as out:
         proc = subprocess.Popen(
@@ -91,17 +94,22 @@ def launch(
             env={**(os.environ if env is None else env), "PORT": str(port)},
             start_new_session=True,
         )  # fmt: skip
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        if (rc := proc.poll()) is not None:
-            _kill_group(proc.pid)
-            return failure("start", cmd, rc, log.read_text())
-        try:
-            with urllib.request.urlopen(url, timeout=2) as r:  # noqa: S310
-                if r.status < 500:
-                    return App(url, port, proc.pid, log)
-        except OSError:
-            time.sleep(0.2)
+    try:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if (rc := proc.poll()) is not None:
+                _kill_group(proc.pid)
+                return failure("start", cmd, rc, log.read_text())
+            try:
+                with urllib.request.urlopen(url, timeout=2) as r:  # noqa: S310
+                    if r.status < 500:
+                        return App(url, port, proc.pid, log)
+            except OSError:
+                time.sleep(0.2)
+    except BaseException:  # whatever went wrong while waiting, the server is not left running
+        _kill_group(proc.pid)
+        proc.wait()
+        raise
     _kill_group(proc.pid)
     proc.wait()
     return f"start: `{cmd}` did not answer {url} in {timeout:.0f} s: {tail(log.read_text())}"

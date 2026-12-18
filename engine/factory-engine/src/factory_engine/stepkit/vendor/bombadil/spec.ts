@@ -10,8 +10,12 @@ export {
 } from "@antithesishq/bombadil/browser/defaults/properties";
 export { defaultActions } from "@antithesishq/bombadil/browser/defaults";
 
-const overflow = extract(
-  (s) => s.document.documentElement.scrollWidth - s.window.innerWidth,
+// HTML pages only: Bombadil follows links to an RSS feed or a CSV, which the browser shows
+// in its own viewer and which has no layout of ours to judge.
+const overflow = extract((s) =>
+  s.document.contentType === "text/html"
+    ? s.document.documentElement.scrollWidth - s.window.innerWidth
+    : 0,
 );
 
 // No horizontal scroll at the viewport the run uses (1 px of rounding is allowed).

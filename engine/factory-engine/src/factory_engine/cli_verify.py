@@ -242,14 +242,21 @@ def cmd_fuzz(
     taken = [r for r in rows if r.get("accepted")]
     items = sandcastle.group(_agent_findings(taken, ref, sha) + (res.findings if res else []))
     sources = {"agent"} if skill else set()
-    if res and (res.status == "clean" or (res.status == "findings" and not res.notes)):
+    covered = {
+        "agent": {f"agent:{f}" for f in out.get("covered") or []}
+    }  # optional, from the agent
+    if res and res.status != "invalid":
         sources.add("ui")
+        covered["ui"] = res.visited
     history = sandcastle.load(folder)
     base_set = None
     if base_res is not None and base_res.status != "invalid":
         base_set = {i["fingerprint"] for i in sandcastle.group(base_res.findings)}
+    # a source is compared with the base only when it ran there and finished: the agent never
+    # does, and a UI run that failed or was cut short gives an incomplete set
+    defer = {s for s in ("agent", "ui") if base and ui and (s == "agent" or base_set is None)}
     day = f"{datetime.now(UTC):%Y-%m-%d}"
-    buckets = sandcastle.update(history, items, sha, day, sources, base_set)
+    buckets = sandcastle.update(history, items, sha, day, sources, base_set, covered, defer)
     notes = (res.notes if res else []) + (
         [f"base {base}: " + "; ".join(base_res.notes)] if base_res and base_res.notes else []
     )
@@ -267,12 +274,13 @@ def cmd_fuzz(
     report.write_text(sandcastle.report(head, buckets, notes, extra))
     print(
         f"fuzz: {len(buckets['new'])} NEW, {len(buckets['pre-existing'])} PRE-EXISTING, "
-        f"{len(buckets['fixed'])} FIXED; {len(rows) - len(taken)} agent finding(s) not filed"
+        f"{len(buckets['fixed'])} FIXED, {len(buckets['deferred'])} DEFERRED; "
+        f"{len(rows) - len(taken)} agent finding(s) not filed"
     )
     print(f"wrote {report.relative_to(repo)}")
     for n in notes:
         print(f"fuzz: invalid: {n}", file=sys.stderr)
-    code = 1 if res and res.status == "invalid" else 0
+    code = 1 if any(r and r.status == "invalid" for r in (res, base_res)) else 0
     if sources:
         (folder / sandcastle.FILE).write_text(json.dumps({"findings": history}, indent=1))
     if not buckets["new"]:

@@ -130,6 +130,7 @@ class Tracker(ABC):
     def _open_with_state(self, state: State) -> list[Issue]:
         """Open issues carrying the state label, ascending by id (numbers as numbers)."""
 
+<<<<<<< HEAD
     def reopen(self, issue_id: str) -> None:
         """Open a closed issue again. An adapter without a way raises TrackerError."""
         raise TrackerError(f"this tracker cannot reopen {issue_id}: reopen it by hand")
@@ -137,6 +138,12 @@ class Tracker(ABC):
     def claimed(self, issue_id: str) -> bool:
         """Someone holds the issue: the `running` state here; adapters add their own signal."""
         return self.get(issue_id).state == "running"
+=======
+    def find_open(self, text: str) -> list[Issue]:
+        """Open issues whose body holds `text`. A tracker that cannot search says so by
+        returning nothing (shortcut: beads, beans and Linear rely on the id the caller kept)."""
+        return []
+>>>>>>> 2d069145 (fix(factory): Bombadil fuzz review findings: failures never pass, nothing closes unseen, one bug one issue)
 
     def list_ready(self) -> list[Issue]:
         """Open `factory:ready` issues with no open blocker, in ascending id order."""

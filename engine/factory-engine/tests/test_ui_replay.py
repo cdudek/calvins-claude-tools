@@ -156,7 +156,10 @@ def test_a_replay_of_another_commit_is_never_this_commits(tmp_path: Path) -> Non
 
 
 def measured(
-    over: bool | None, absent: bool = False, exc: list[str] | None = None, tablet: bool | None = False
+    over: bool | None,
+    absent: bool = False,
+    exc: list[str] | None = None,
+    tablet: bool | None = False,
 ) -> dict[str, Any]:
     return {"overflow": {"360": over, "768": tablet if over is not None else None},
             "exceptions": [] if exc is None and over is not None else exc,
@@ -292,7 +295,9 @@ def test_the_pr_table_has_a_360_768_px_fresh_load_column() -> None:
                              "u": {"url": "/c", "axe": [], "overflow": {"1280": False}, "exceptions": []},
                              "v": {"url": "/d", "axe": [], "overflow": {"1280": False}, "exceptions": []}},
                             mobile)  # fmt: skip
-    assert rows[0] == "| State | Axe violations | Overflow | Exceptions | 360 / 768 px (fresh load) |"
+    assert (
+        rows[0] == "| State | Axe violations | Overflow | Exceptions | 360 / 768 px (fresh load) |"
+    )
     assert [r.rsplit("|", 2)[1].strip() for r in rows[2:]] == [
         "overflow 360 px", "none", "?", "overflow 768 px"]  # fmt: skip
 
@@ -410,3 +415,51 @@ def test_the_768_px_ratchet_is_per_width() -> None:
         "horizontal overflow at 360 px on a fresh load",
         "horizontal overflow at 768 px on a fresh load",
     ]
+
+
+# ---- review findings of 2.5.0 (Codex) ----
+
+
+def test_a_path_with_one_width_missing_is_not_clean_not_cached_and_shows_a_question_mark(
+    tmp_path: Path,
+) -> None:
+    half = {"overflow": {"360": False, "768": None}, "exceptions": [], "absent": False}
+    assert uicheck.judge_mobile({"/a": half}, {"/a": measured(False)}, {"/a": ["s"]}) == (
+        [], ["UI page /a (states s): not measured at 768 px; flagged for sampling"])  # fmt: skip
+    rows = publish.ui_lines({"s": {"url": "/a", "axe": [], "overflow": {}, "exceptions": []}},
+                            {"/a": half})  # fmt: skip
+    assert rows[2].endswith("| ? at 768 px |")
+    drv = driver(tmp_path, **{"/a": {"min": 500, "status": 200}})
+    folder = tmp_path / "f"
+    put(folder, "s", "/a")
+    (folder / "mobile.json").write_text(
+        json.dumps(
+            {
+                "sha": "c0de",
+                "paths": {"/a": {"overflow": {"360": False}, "exceptions": [], "absent": False}},
+            }
+        )
+    )  # a 2.4.0 file: 360 only
+    got = uireplay.replay(tmp_path, folder, "http://x:1", drv, "c0de")
+    assert got["/a"]["overflow"] == {"360": True, "768": False}  # measured again, both widths
+
+
+def test_a_redirect_at_one_width_does_not_hide_a_new_overflow_at_the_other(tmp_path: Path) -> None:
+    drv = driver(tmp_path, **{"/a": {"min": 0, "status": 200}})
+    put(tmp_path / "f", "s", "/a")
+    base = {"overflow": {"360": None, "768": True}, "exceptions": [], "absent": True,
+            "absent_at": {"360": True, "768": False}}  # fmt: skip
+    now = {"overflow": {"360": False, "768": True}, "exceptions": [], "absent": False}
+    assert uicheck.judge_mobile({"/a": now}, {"/a": base}, {"/a": ["s"]}) == ([], [])
+    new360 = {**now, "overflow": {"360": True, "768": True}}  # a page at 360 the base never had
+    failures, _ = uicheck.judge_mobile({"/a": new360}, {"/a": base}, {"/a": ["s"]})
+    assert failures == ["UI page /a (states s): horizontal overflow at 360 px on a fresh load"]
+    seen = uireplay.measure_path(drv, tmp_path, "http://x:1", "/a")
+    assert seen["absent_at"] == {"360": False, "768": False}  # stored per width
+
+
+def test_an_exception_seen_only_at_768_is_kept(tmp_path: Path) -> None:
+    drv = driver(tmp_path, **{"/a": {"min": 0, "status": 200, "errors": [{"text": "Error: x"}]}})
+    assert uireplay.measure_path(drv, tmp_path, "http://x:1", "/a")["exceptions"] == ["Error: x"]
+    state = json.loads((tmp_path / "state.json").read_text())
+    assert state["log"]  # both widths were opened, one session each

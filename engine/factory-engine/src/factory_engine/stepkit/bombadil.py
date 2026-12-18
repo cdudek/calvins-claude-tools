@@ -12,9 +12,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import platform
+import signal
 import subprocess
 import sys
+import tempfile
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
@@ -38,6 +41,8 @@ ASSETS = {  # (sys.platform, machine) -> (release asset, sha256 of the asset)
     ),
 }
 SPEC = Path(__file__).parent / "vendor" / "bombadil" / "spec.ts"
+WIDTH = 1440  # px, the default viewport (Bombadil itself defaults to 1024)
+MOBILE = 360  # px, the second pass: a 640 px element overflows a phone, not a desktop
 GRACE = 120  # seconds a run may take beyond its own time limit (browser start, shutdown)
 
 
@@ -82,7 +87,9 @@ def ensure(cache: Path | None = None, fetch: Callable[[str, Path], None] = _down
     if binary.is_file() and sha256(binary) == want:
         return binary
     folder.mkdir(parents=True, exist_ok=True)
-    part = folder / f"{name}.part"
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=f"{name}.", suffix=".part")  # ours alone
+    os.close(fd)
+    part = Path(tmp)
     try:
         fetch(URL.format(version=VERSION, asset=name), part)
         if (got := sha256(part)) != want:
@@ -96,19 +103,76 @@ def ensure(cache: Path | None = None, fetch: Callable[[str, Path], None] = _down
     return binary
 
 
+def _tree(pid: int) -> list[int]:
+    """`pid` and every process below it, found by parent pid: a browser Bombadil started in a
+    process group of its own is in the list."""
+    try:
+        ps = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True,
+                            timeout=10).stdout.split()  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return [pid]
+    kids: dict[int, list[int]] = {}
+    for child, parent in zip(ps[::2], ps[1::2], strict=False):
+        kids.setdefault(int(parent), []).append(int(child))
+    out, todo = [], [pid]
+    while todo:
+        out.append(n := todo.pop())
+        todo += kids.get(n, [])
+    return out
+
+
+def _signal(tree: list[int], sig: signal.Signals) -> None:
+    for pid in tree:
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            pass
+    try:
+        os.killpg(tree[0], sig)
+    except OSError:
+        pass
+
+
+def run_group(
+    argv: list[str], timeout: float, capture_output: bool = False, text: bool = False, **kw: Any
+) -> subprocess.CompletedProcess[str]:
+    """`subprocess.run` that owns the command's whole tree: it runs in its own session, and when
+    it does not stop in `timeout` it is interrupted (so Bombadil can close its browser), then
+    every process below it is killed, wherever its process group is."""
+    if capture_output:
+        kw.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    proc = subprocess.Popen(argv, start_new_session=True, text=text, **kw)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        tree = _tree(proc.pid)
+        _signal(tree, signal.SIGINT)
+        try:
+            proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        _signal(tree, signal.SIGKILL)
+        proc.communicate()
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+
+
 class Bombadil:
     """One installed binary: `test` a URL, read the `trace` back."""
 
     def __init__(
-        self, binary: Path, run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
+        self, binary: Path, run: Callable[..., subprocess.CompletedProcess[str]] = run_group
     ) -> None:
         self.binary, self._run = binary, run
 
-    def test(self, url: str, out: Path, seconds: int) -> tuple[int, str]:
+    def test(
+        self, url: str, out: Path, seconds: int, spec: Path = SPEC, width: int = WIDTH
+    ) -> tuple[int, str]:
         """(exit code, the tail of its output). 124 when it did not stop in time, 127 when it
         could not start."""
-        argv = [str(self.binary), "browser", "test", url, str(SPEC), "--headless", "--time-limit",
-                f"{seconds}s", "--output-path", str(out), "--output-path-overwrite"]  # fmt: skip
+        argv = [str(self.binary), "browser", "test", url, str(spec), "--headless", "--time-limit",
+                f"{seconds}s", "--width", str(width), "--output-path", str(out),
+                "--output-path-overwrite"]  # fmt: skip
         try:
             p = self._run(argv, capture_output=True, text=True, timeout=seconds + GRACE)
         except subprocess.TimeoutExpired:
@@ -147,6 +211,21 @@ def _leaf(node: Any) -> dict[str, Any]:
 def _first_line(value: Any) -> str:
     text = value if isinstance(value, str) else json.dumps(value, sort_keys=True)
     return text.strip().splitlines()[0][:300] if text.strip() else ""
+
+
+def terminal_error(states: list[dict[str, Any]]) -> str:
+    """How the run ended when Bombadil wrote an error record (`{"error": {"kind", "message"}}`, no
+    state) as its last line; '' when it did not."""
+    for s in reversed(states):
+        if isinstance(err := s.get("error"), dict):
+            return f"{err.get('kind') or 'error'}: {err.get('message') or ''}".strip()
+    return ""
+
+
+def visited(states: list[dict[str, Any]]) -> set[str]:
+    """The page paths (no origin, no query) the run was on."""
+    return {urlsplit(str(((s.get("metadata") or {}).get("state") or {}).get("url") or "")).path
+            or "/" for s in states if isinstance(s.get("metadata"), dict)}  # fmt: skip
 
 
 def violations(states: list[dict[str, Any]]) -> list[dict[str, Any]]:

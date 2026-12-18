@@ -159,27 +159,33 @@ def judge_mobile(
         old = base.get(path)
         news = [str(e) for e in raised or []]
         bad = [w for w, v in over.items() if v]
-        if old is None or old.get("absent"):
-            found = [f"horizontal overflow at {w} px on a fresh load" for w in bad] + [
-                f"uncaught exception on load: {e}" for e in news
+        for w in (str(w) for w in uireplay.WIDTHS if over.get(str(w)) is None):
+            reported.append(f"{label}: not measured at {w} px; flagged for sampling")
+        # a width where the base had no such page (a 404, a redirect) is a new page there
+        gone = {w: old is None or uireplay.absent(old, int(w)) for w in over}
+        found = [f"horizontal overflow at {w} px on a fresh load" for w in bad if gone[w]]
+        if old is None or all(uireplay.absent(old, w) for w in uireplay.WIDTHS):
+            found += [f"uncaught exception on load: {e}" for e in news]
+        if not base_complete:
+            reported += [
+                f"{label}: the base was not measured, so it is not known whether this page "
+                f"is new; flagged for sampling ({f})"
+                for f in found
             ]
-            if not base_complete:
-                reported += [
-                    f"{label}: the base was not measured, so it is not known whether this page "
-                    f"is new; flagged for sampling ({f})"
-                    for f in found
-                ]
-            else:
-                failures += [f"{label}: {f}" for f in found]
+        else:
+            failures += [f"{label}: {f}" for f in found]
+        if old is None:
             continue
         was = uireplay.widths(old)
-        for w in bad:
+        for w in (w for w in bad if not gone[w]):
             if was.get(w) is False:
                 failures.append(f"{label}: new horizontal overflow at {w} px on a fresh load")
             elif was.get(w) is None:
                 reported.append(f"{label}: overflows at {w} px, the base was not measured there; "
                                 "flagged for sampling")  # fmt: skip
-        if old.get("exceptions") is not None:
+        if old.get("exceptions") is not None and not all(
+            uireplay.absent(old, w) for w in uireplay.WIDTHS
+        ):
             seen = {str(e) for e in old["exceptions"]}
             failures += [f"{label}: new uncaught exception on load: {e}" for e in news
                          if e not in seen]  # fmt: skip

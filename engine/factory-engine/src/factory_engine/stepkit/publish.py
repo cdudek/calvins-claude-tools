@@ -458,8 +458,14 @@ def ui_lines(
         width = ", ".join(over) or ("none" if d.get("overflow") else "?")
         fresh = uireplay.widths((mobile or {}).get(str(d.get("url") or ""), {}))
         wide = [w for w, bad in fresh.items() if bad]
-        phone = "overflow " + ", ".join(wide) + " px" if wide else (
-            "none" if any(v is False for v in fresh.values()) else "?")
+        unknown = [str(w) for w in uireplay.WIDTHS if fresh.get(str(w)) is None]
+        if len(unknown) == len(uireplay.WIDTHS):
+            phone = "?"
+        else:  # what was found, and every width that was not measured (never read as clean)
+            phone = "; ".join(
+                ([f"overflow {', '.join(wide)} px"] if wide else [] if unknown else ["none"])
+                + ([f"? at {', '.join(unknown)} px"] if unknown else [])
+            )
         rows.append(
             f"| {name} | {found} | {width} | {'?' if raised is None else len(raised)} | {phone} |"
         )
