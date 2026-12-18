@@ -705,6 +705,7 @@ class Executor:
         else:
             _reopen_at(r, senders[0] if back else None)
         r.recent = []  # the owner's retry is a new decision, as in questions.apply_answers
+        r.stall = {}  # so is its stall window: repeats before the retry are not counted again
         if (target := self._refresh_first(r, None)) is not None:  # a fix on the base reaches it
             r.current, self._retrying = target, True
 
@@ -719,7 +720,7 @@ class Executor:
         return refresh
 
     def _retried(self, r: RunRecord) -> None:
-        r.reopened = False
+        r.reopened, r.stall = False, {}
         if (target := self._refresh_first(r, None)) is not None:
             r.current = target
 
