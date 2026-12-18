@@ -24,11 +24,11 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 from fnmatch import fnmatch
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import jsonschema
 
-from factory_engine import holdouts, ledger, light, risk
+from factory_engine import holdouts, integrate, ledger, light, risk
 from factory_engine.config import TIERS, load_risk, names_requirement
 from factory_engine.context import RunContext, call_name
 from factory_engine.integrity import Violation
@@ -55,7 +55,7 @@ from factory_engine.stepkit.adr import write_index
 from factory_engine.stepkit.app import free_port
 from factory_engine.stepkit.checks import NOT_CODE, configured, spec_ids
 from factory_engine.stepkit.findings import blocks, finding_files, findings_of
-from factory_engine.stepkit.kit import Shell, write_evidence
+from factory_engine.stepkit.kit import Kit, Shell, write_evidence
 from factory_engine.stepkit.plan import next_requirement
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
 from factory_engine.stepkit.simple import only_evidence
@@ -194,12 +194,35 @@ def child_unavailable(rec: RunRecord) -> str:
 # ---- build-tasks ----
 
 
+def _take_tip(call: StepCall, env: NativeEnv, m: dict[str, Any]) -> Result | None:
+    """The owner's retry skips `refresh-from-tip`, so the moved base must reach the milestone
+    branch here, before `target` records it: the same merge refresh does. A conflict stays in
+    progress and parks the run with the files named; None when the branch has the tip."""
+    change = dict(call.inputs.get("change") or env.plan.get("change") or {})
+    cwd = Path(call.cwd) if call.cwd else env.ctx.cwd
+    kit = Kit(cast(Any, None), cwd, env.shell)  # `integrate.update` needs only the shell and cwd
+    ok, text = integrate.update(
+        kit, dict(env.plan.get("shipping") or {}), str(change.get("slug", "")),
+        str(change.get("planPath", "")),
+    )  # fmt: skip
+    if ok:
+        return None
+    files = kit.shell.run(["git", "diff", "--name-only", "--diff-filter=U"], cwd)[1].split()
+    return Result(
+        output={"status": "none", "tasks": {}, "conflicted": files, "milestone": m},
+        log=f"the base tip conflicts with {m['id']} in {', '.join(files) or 'the merge'}: "
+        f"{text[-600:]}",
+    )
+
+
 def build_tasks(call: StepCall, env: NativeEnv) -> Result:
     m = dict(call.inputs["milestone"])
     tasks = env.tasks(call, m["id"], m)
     plan_tasks = {t["id"]: t for t in m.get("tasks", [])}
     if call.inputs.get("retry"):  # the owner's retry: the fix steps get a fresh budget
         tasks.add({"t": "retry", "M": m["id"]})
+        if (stuck := _take_tip(call, env, m)) is not None:
+            return stuck
     if m.get("session"):
         return build_session(call, env, tasks, m)
     tries: dict[str, int] = {}

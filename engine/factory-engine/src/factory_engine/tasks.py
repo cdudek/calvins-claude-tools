@@ -726,6 +726,20 @@ class Tasks:
                 fresh = True
             else:
                 fresh = False
+        # a worktree or branch from an earlier round sits behind a milestone head that took the base
+        if _git(path, "merge-base", "--is-ancestor", head, "HEAD").returncode:
+            took = _git(
+                path, "-c", "user.name=factory", "-c", "user.email=factory@localhost",
+                "merge", "--no-edit", head,
+            )  # fmt: skip
+            if took.returncode:
+                names = _out(path, "diff", "--name-only", "--diff-filter=U") or ""
+                _git(path, "merge", "--abort")
+                return Out(
+                    False,
+                    f"{task} could not take the milestone head {head[:12]}: conflicts in "
+                    f"{', '.join(names.split()) or 'the merge'}",
+                )
         st = self.state()
         if fresh or task not in st.get("setup", {}):
             if not self.run_setup(path):
