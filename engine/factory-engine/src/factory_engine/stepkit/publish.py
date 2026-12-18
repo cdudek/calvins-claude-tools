@@ -1147,16 +1147,26 @@ def merged_pr(kit: Kit, branch: str, base: str, head: str, ref: str) -> tuple[st
 
 
 def shipped_remote(kit: Kit, branch: str, base: str, ref: str) -> tuple[str, str]:
-    """(remote head, "") when origin's `branch` holds only shipped work: its tree equals the base's
-    or a merged PR from `branch` has that head. (head, why) with an empty head otherwise."""
+    """(remote head, "") when origin's `branch` adds nothing the base lacks: merging it into the
+    base changes no file (so a squash-merged head counts, and so does an old copy of the base
+    after the base moved on), or a merged PR from `branch` has that head. ("", why) otherwise."""
     rc, _ = kit.shell.run(["git", "fetch", "origin", f"refs/heads/{branch}"], kit.cwd)
     _, sha = kit.shell.run(["git", "rev-parse", "FETCH_HEAD"], kit.cwd)
     old = sha.strip()
     if rc != 0 or not old:
         return "", ""
-    if tree_empty(kit, ref, old) or merged_pr(kit, branch, base, old, ref)[0]:
+    if adds_nothing(kit, ref, old) or merged_pr(kit, branch, base, old, ref)[0]:
         return old, ""
     return "", f"push failed: origin/{branch} at {old[:7]} holds work that has not shipped"
+
+
+def adds_nothing(kit: Kit, ref: str, head: str) -> bool:
+    """True when merging `head` into `ref` gives exactly `ref`'s tree. One check covers a head that
+    equals the base, an old copy of the base, and real commits the base already took in by squash.
+    A conflict, an unrelated history or a git older than 2.38 (no --write-tree) reads as "no"."""
+    rc, out = kit.shell.run(["git", "merge-tree", "--write-tree", ref, head], kit.cwd)
+    _, tree = kit.shell.run(["git", "rev-parse", f"{ref}^{{tree}}"], kit.cwd)
+    return rc == 0 and bool(out.strip()) and out.split()[0] == tree.strip()
 
 
 def tree_empty(kit: Kit, ref: str, head: str) -> bool:

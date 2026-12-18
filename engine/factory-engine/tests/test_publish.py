@@ -460,9 +460,9 @@ class Rejecting(Gh):
             self.calls.append(argv)
             self.pushed.append(argv[-1].split(":")[0])
             return (1, NFF) if len(self.pushed) == 1 else (0, "")
-        if argv[:3] == ["git", "diff", "--quiet"]:
+        if argv[:3] == ["git", "merge-tree", "--write-tree"]:
             self.calls.append(argv)
-            return (0 if self.shipped and argv[-1] == OLD else 1), ""
+            return (0, SHA + "\n") if self.shipped and argv[-1] == OLD else (1, "CONFLICT")
         if argv[:2] == ["git", "rev-parse"] and argv[-1] == "FETCH_HEAD":
             return 0, OLD
         if "commit-tree" in argv:
@@ -486,6 +486,81 @@ def test_a_rejected_push_with_unshipped_remote_work_still_refuses() -> None:
     out, _ = ship_it(sh)
     assert out["output"]["status"] == "refused" and OLD[:7] in out["output"]["why"]
     assert sh.pushed == [REF] and not any("commit-tree" in c for c in sh.calls)
+
+
+def shipped_repos(tmp_path: Path) -> tuple[Path, Kit]:
+    """origin with main; a clone `work` to build remote heads in. `branch` is origin's release."""
+    _, work = update_repos(tmp_path)
+    k = real_kit(work, FakeChange(), NoGh())
+    return work, k
+
+
+class NoGh(RealShell):
+    def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
+        return (1, "") if argv[0] == "gh" else super().run(argv, cwd)  # no merged PR on record
+
+
+def release_at(work: Path, sha: str) -> None:
+    git(work, "push", "-qf", "origin", f"{sha}:refs/heads/release")
+
+
+def test_a_remote_equal_to_an_older_base_counts_as_shipped_after_the_base_moves(
+    tmp_path: Path,
+) -> None:
+    # the real case: the remote head is a merge of an old main into a squash-merged release head
+    work, k = shipped_repos(tmp_path)
+    old_main = git(work, "rev-parse", "origin/main")
+    git(work, "checkout", "-q", "-b", "rel", "origin/main")
+    (work / "f.py").write_text("a\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-qm", "work")
+    git(work, "checkout", "-q", "-b", "squashed", old_main)
+    git(work, "commit", "-q", "--allow-empty", "-m", "squash of work")
+    git(work, "merge", "-q", "--no-edit", "-s", "ours", "rel")  # same tree as old_main + work
+    git(work, "checkout", "-q", "--detach", old_main)
+    head = git(work, "commit-tree", f"{old_main}^{{tree}}", "-p", "rel", "-p", old_main, "-m", "m")
+    release_at(work, head)
+    (work / "later.py").write_text("later\n")  # main moves on: its tree differs from the remote's
+    git(work, "add", "-A")
+    git(work, "commit", "-qm", "later")
+    git(work, "update-ref", "refs/heads/newmain", "HEAD")
+    assert publish.shipped_remote(k, "release", "main", "refs/heads/newmain") == (head, "")
+
+
+def test_a_remote_whose_commits_were_squash_merged_counts_as_shipped(tmp_path: Path) -> None:
+    work, k = shipped_repos(tmp_path)
+    fork = git(work, "rev-parse", "origin/main")
+    git(work, "checkout", "-q", "-b", "rel", fork)
+    (work / "f.py").write_text("a\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-qm", "w1")
+    (work / "f.py").write_text("a\nb\n")
+    git(work, "commit", "-qam", "w2")
+    head = git(work, "rev-parse", "HEAD")
+    release_at(work, head)
+    git(work, "checkout", "-q", "-b", "sq", fork)  # main takes the same change as one squash commit
+    (work / "f.py").write_text("a\nb\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-qm", "squash")
+    (work / "later.py").write_text("later\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-qm", "later")
+    assert publish.shipped_remote(k, "release", "main", "refs/heads/sq") == (head, "")
+
+
+def test_a_remote_with_a_genuinely_new_change_still_refuses(tmp_path: Path) -> None:
+    work, k = shipped_repos(tmp_path)
+    git(work, "checkout", "-q", "-b", "rel", "origin/main")
+    (work / "new.py").write_text("unshipped\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-qm", "unshipped")
+    release_at(work, git(work, "rev-parse", "HEAD"))
+    git(work, "checkout", "-q", "-b", "other", "origin/main")
+    (work / "later.py").write_text("later\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-qm", "later")
+    old, why = publish.shipped_remote(k, "release", "main", "refs/heads/other")
+    assert old == "" and "has not shipped" in why
 
 
 def test_an_accepted_push_does_not_fetch_or_merge() -> None:
