@@ -17,7 +17,7 @@ Owner go: 2026-12-16 ("can we fucking do it"), after the video review in the pri
 - **Low footprint in app repos.** Anything injected into the page (axe-core) ships inside the engine.
 - **Light path speed.** At most 3x the plain agent's time; added cost per PR must be seconds, not minutes.
 - **Models never score.** Code decides pass/fail.
-- **Bombadil stays out** of this change: owner order 2026-12-14, pass@1 >= 0.8 before new stations. It comes later as a `factory fuzz --ref` adapter.
+- **Bombadil stays out** of this change (owner order 2026-12-14; the owner removed the pass@1 >= 0.8 gate on 2026-12-16). It comes later as a `factory fuzz --ref` adapter.
 
 ## Milestones
 
