@@ -449,3 +449,84 @@ def test_a_repair_round_may_edit_a_test_a_milestone_task_was_allowed_to_edit(
     world.build("M1-gap1", {"src/a.test.ts": "it('a', () => {})\n\nit('b', () => {})\n"})
     out = world.t.finish("M1-gap1")
     assert out.ok, out.text  # T1's add-only grant reaches the round fixing the milestone's work
+
+
+# ---- an owner's retry takes the moved base before it builds ----
+
+
+class Idle:
+    """An agent that builds nothing and notes what each task worktree holds when it is called."""
+
+    def __init__(self) -> None:
+        self.seen: dict[str, tuple[bool, str]] = {}
+
+    def run(self, call: Any) -> Any:
+        from factory_engine.ports import Result
+
+        if call.cwd:
+            self.seen[Path(call.cwd).name] = (
+                (Path(call.cwd) / "fix.txt").exists(),
+                git(Path(call.cwd), "log", "--format=%s"),
+            )
+        return Result(output={"status": "built"})
+
+
+def retried(w: World, agent: Idle, **inputs: Any) -> Any:
+    from factory_engine.context import RunContext
+    from factory_engine.ports import StepCall
+    from factory_engine.stepkit import native
+    from factory_engine.stepkit.kit import RealShell
+    from factory_engine.stepkit.native import NativeEnv
+
+    ctx = RunContext(repo=w.main, run_id="r", worktree=w.ms)
+    env = NativeEnv(ctx=ctx, agent=agent, plan=w.plan, shell=RealShell())
+    ins = {"milestone": M1, "change": w.plan["change"], **inputs}
+    return native.build_tasks(StepCall("s", "run", "build", 1, 1, ins, cwd=str(w.ms)), env)
+
+
+def main_moves(w: World, name: str = "fix.txt", text: str = "the fix\n") -> str:
+    (w.main / name).write_text(text)
+    git(w.main, "add", name)
+    git(w.main, "commit", "-qm", f"main moves: {name}")
+    git(w.main, "push", "-q", "origin", "main")
+    return git(w.main, "rev-parse", "HEAD")
+
+
+def test_a_retried_build_takes_the_moved_base_and_cuts_task_worktrees_from_it(w: World) -> None:
+    w.t.target()
+    tip = main_moves(w)
+    agent = Idle()
+    retried(w, agent, retry=True)
+    git(w.ms, "merge-base", "--is-ancestor", tip, "HEAD")  # raises when the tip is not in
+    assert w.t.state()["target"] == tip
+    assert agent.seen[w.t.worktree("T1").name][0]  # the worktree T1 was built in had the fix
+
+
+def test_a_task_worktree_from_an_earlier_round_takes_the_new_head(w: World) -> None:
+    w.t.target()
+    old = w.t.start("T1")
+    assert old.ok and old.path and not (old.path / "fix.txt").exists()
+    git(old.path, "commit", "--allow-empty", "-qm", "its own work")
+    main_moves(w)
+    agent = Idle()
+    retried(w, agent, retry=True)
+    had_fix, log = agent.seen[old.path.name]
+    assert had_fix and "its own work" in log  # the builder's commit stays
+
+
+def test_a_retried_build_that_conflicts_parks_and_names_the_files(w: World) -> None:
+    w.t.target()
+    (w.ms / "src/a.ts").write_text("milestone\n")
+    git(w.ms, "commit", "-qam", "milestone edit")
+    main_moves(w, "src/a.ts", "main\n")
+    res = retried(w, Idle(), retry=True)
+    assert res.output["status"] == "none" and res.output["conflicted"] == ["src/a.ts"]
+    assert "src/a.ts" in res.log
+
+
+def test_a_build_that_is_not_a_retry_leaves_the_branch_alone(w: World) -> None:
+    w.t.target()
+    head = git(w.ms, "rev-parse", "HEAD")
+    main_moves(w)
+    retried(w, Idle())
+    assert git(w.ms, "rev-parse", "HEAD") == head
