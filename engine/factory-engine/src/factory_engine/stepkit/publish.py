@@ -780,7 +780,24 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         )
         if why:
             return result(output={"status": "refused", "pr": old or "", "why": why}, log=why)
-    rc, out = kit.shell.run(["git", "push", "origin", f"{src}:refs/heads/{branch}"], kit.cwd)
+
+    def push(head: str) -> tuple[int, str]:
+        return kit.shell.run(["git", "push", "origin", f"{head}:refs/heads/{branch}"], kit.cwd)
+
+    rc, out = push(src)
+    if rc != 0 and re.search(r"non-fast-forward|fetch first", out):
+        # an earlier milestone's release PR was squash-merged and left its head on origin
+        old, why = shipped_remote(kit, branch, base, ref)
+        if old:  # same tree as this candidate: the merge changes no file, the push fast-forwards
+            _, merge = kit.shell.run(
+                ["git", *integrate.IDENT, "commit-tree", f"{src}^{{tree}}", "-p", src, "-p", old,
+                 "-m", f"Merge shipped {branch} ({old[:7]}) into the release head"],
+                kit.cwd,
+            )  # fmt: skip
+            src = src_head = merge.strip()
+            rc, out = push(src)
+        elif why:
+            return result(output={"status": "refused", "why": why}, log=out[-600:])
     if rc != 0:
         return result(output={"status": "refused", "why": "push failed"}, log=out[-600:])
     number = open_pr(kit, branch, base) or ""
@@ -1127,6 +1144,19 @@ def merged_pr(kit: Kit, branch: str, base: str, head: str, ref: str) -> tuple[st
     hit = [r for r in rows if ships(r)]
     best = max(hit, key=lambda r: r["number"], default=None)
     return (str(best["number"]), str(best["headRefOid"])) if best else ("", "")
+
+
+def shipped_remote(kit: Kit, branch: str, base: str, ref: str) -> tuple[str, str]:
+    """(remote head, "") when origin's `branch` holds only shipped work: its tree equals the base's
+    or a merged PR from `branch` has that head. (head, why) with an empty head otherwise."""
+    rc, _ = kit.shell.run(["git", "fetch", "origin", f"refs/heads/{branch}"], kit.cwd)
+    _, sha = kit.shell.run(["git", "rev-parse", "FETCH_HEAD"], kit.cwd)
+    old = sha.strip()
+    if rc != 0 or not old:
+        return "", ""
+    if tree_empty(kit, ref, old) or merged_pr(kit, branch, base, old, ref)[0]:
+        return old, ""
+    return "", f"push failed: origin/{branch} at {old[:7]} holds work that has not shipped"
 
 
 def tree_empty(kit: Kit, ref: str, head: str) -> bool:
