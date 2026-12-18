@@ -666,3 +666,9 @@ def test_start_paths_include_pages_only_mobile_json_recorded(tmp_path: Path) -> 
     assert uifuzz.start_paths(tmp_path, {}, tmp_path / "home") == ["/only-here"]
     eight = [f"/p{n}" for n in range(8)]
     assert uifuzz.start_paths(tmp_path, {"paths": eight}, tmp_path) == eight  # none is lost to `/`
+
+
+def test_the_vendored_spec_keeps_a_run_inside_a_form_and_types_plain_words() -> None:
+    spec = bombadil.SPEC.read_text()
+    assert 'closest("form")' in spec and "export const defaultActions" in spec
+    assert "PressKey: { code: 9 }" in spec and 'Regexp: "[a-z]' in spec  # Tab, short plain words

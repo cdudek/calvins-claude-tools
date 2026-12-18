@@ -185,6 +185,10 @@ class BeadsTracker(Tracker):
             stdin=body,
         )  # fmt: skip
 
+    def find_open(self, text: str) -> list[Issue]:
+        issues = (self._issue(b) for b in self._json("list", "-n", "0", "--json"))
+        return [i for i in issues if not i.closed and text in i.body]
+
     def _open_with_state(self, state: State) -> list[Issue]:
         beads = self._json("list", "--label", label_of(state), "-n", "0", "--json")
         issues = [self._issue(b) for b in beads]

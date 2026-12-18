@@ -341,3 +341,11 @@ def test_network_failure_is_a_tracker_error_without_the_key() -> None:
     with pytest.raises(TrackerError, match="unreachable") as raised:
         t.get("ENG-1")
     assert KEY not in str(raised.value)
+
+
+def test_find_open_filters_by_team_description_and_open_state() -> None:
+    hit = {**node("ENG-4"), "description": "x\nfuzz-fingerprint: ab12"}
+    t, script = tracker(ok(teams={"nodes": [{"id": "team-uuid"}]}), ok(issues={"nodes": [hit]}))
+    assert [i.id for i in t.find_open("fuzz-fingerprint: ab12")] == ["ENG-4"]
+    assert script.variables(1) == {"team": "team-uuid", "text": "fuzz-fingerprint: ab12"}
+    assert "description: { contains: $text }" in script.query(1)

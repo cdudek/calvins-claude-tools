@@ -272,6 +272,11 @@ class BeansTracker(Tracker):
 
         self._edit(issue_id, plan)
 
+    def find_open(self, text: str) -> list[Issue]:
+        beans = self._beans("list", "--no-status", "completed", "--no-status", "scrapped",
+                            "--full", "--json") or []  # fmt: skip
+        return [i for i in (self._issue(b) for b in beans) if text in i.body]
+
     def _open_with_state(self, state: State) -> list[Issue]:
         beans = (
             self._beans(

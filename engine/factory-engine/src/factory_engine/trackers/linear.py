@@ -316,6 +316,16 @@ class LinearTracker(Tracker):
     def set_body(self, issue_id: str, body: str) -> None:
         self._update(self._node(issue_id, "id")["id"], description=body)
 
+    def find_open(self, text: str) -> list[Issue]:
+        data = self._gql(
+            "query($team: ID!, $text: String!) { issues(first: 20, filter: "
+            "{ team: { id: { eq: $team } }, description: { contains: $text }, "
+            f"state: {{ type: {{ nin: {json.dumps(list(CLOSED_TYPES))} }} }} }}) "
+            f"{{ nodes {{ {_ISSUE} }} }} }}",
+            {"team": self._team_uuid(), "text": text},
+        )
+        return [i for i in map(self._issue, data["issues"]["nodes"]) if text in i.body]
+
     def _open_with_state(self, state: State) -> list[Issue]:
         data = self._gql(
             "query($team: ID!, $label: String!) { issues(first: 100, filter: "

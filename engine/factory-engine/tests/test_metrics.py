@@ -248,7 +248,6 @@ def test_miss_rate_is_under_the_line_when_nothing_missed_and_unknown_without_gh(
     assert off["rate"] is None and "unknown" in metrics._miss_lines(off)[0]
 
 
-<<<<<<< HEAD
 def test_the_planning_event_stream_counts_once_for_its_change(repo: Path) -> None:
     plan = repo / ".factory" / "runs" / f"plan-{ROOT}"
     plan.mkdir(parents=True)
@@ -262,7 +261,8 @@ def test_the_planning_event_stream_counts_once_for_its_change(repo: Path) -> Non
     assert row["cost"] == 4.0 and row["tokens"] == 190  # build, standards and the planning calls
     steps = {s["step"]: s for s in data["steps"]}
     assert steps["plan"]["visits"] == 1 and steps["plan"]["firstTurnMedian"] == 6000
-=======
+
+
 def _log(tmp_path: Path, *recs: dict[str, Any]) -> None:
     folder = tmp_path / ".factory" / "sample"
     folder.mkdir(parents=True)
@@ -299,4 +299,3 @@ def test_misses_are_distinct_issues_not_fix_prs_and_fixes_must_merge_in_the_wind
               for n in (20, 21, 22, 23)]  # fmt: skip
     got = metrics.miss_rate(tmp_path, MissGh(prs, issues), NOW)  # type: ignore[arg-type]
     assert got["fixForward"] == 4  # issues 20, 21, 22 and 23, each once
->>>>>>> 2d069145 (fix(factory): Bombadil fuzz review findings: failures never pass, nothing closes unseen, one bug one issue)

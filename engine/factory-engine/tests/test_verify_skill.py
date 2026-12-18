@@ -738,3 +738,24 @@ def test_a_sweep_runs_the_committed_script_never_one_edited_in_the_owners_checko
     agent = Agent(lambda wt: {"features": rows("search")})
     sweep.run_sweep(repo, agent)
     assert [f["name"] for c in agent.calls if c.role == "verify-driver" for f in c.inputs["features"]] == ["search"]  # fmt: skip
+
+
+def test_covered_is_the_features_code_saw_driven_and_it_closes_only_those_findings(
+    tmp_path: Path,
+) -> None:
+    from factory_engine.stepkit import sandcastle
+
+    write_skill(tmp_path, ("create-note", "search"))
+    claimed = ["create-note", "search"]  # the agent claims both; only one has its own drive
+    got = _fuzz(tmp_path, features=[DRIVEN, {**DRIVEN, "feature": "search"}], covered=claimed)
+    assert got["output"]["covered"] == ["create-note"]
+    open_ = {f"agent:{f}": f for f in ("create-note", "search")}
+    history = {
+        fp: {"title": f, "property": fp, "path": "", "severity": "medium", "source": "agent",
+             "status": "open", "first_seen": {}, "last_seen": {}, "issue": "1"}
+        for fp, f in open_.items()
+    }  # fmt: skip
+    covered = {"agent": {f"agent:{f}" for f in got["output"]["covered"]}}
+    fixed = sandcastle.update(history, [], "s", "d", {"agent"}, covered=covered)["fixed"]
+    assert [h["property"] for h in fixed] == ["agent:create-note"]
+    assert history["agent:search"]["status"] == "open"
