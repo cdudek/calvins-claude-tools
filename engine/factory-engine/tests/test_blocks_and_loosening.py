@@ -172,6 +172,7 @@ CLEAN = [
     (".gitignore", ["dist/"], None),
     (".eslintignore", ["# a comment", ""], None),
     ("src/a.py", ["print('exit(1)')"], None),
+    ("src/lib/google/allow-list.ts", ["export const allowed = ['a@b.c'];"], None),  # product code
 ]
 
 

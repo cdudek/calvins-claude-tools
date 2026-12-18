@@ -1040,6 +1040,8 @@ def release_merge(
 DOC_EXT = (".md", ".mdx")
 CONFIG_EXT = (".json", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf")
 ALLOWLIST = re.compile(r"allowlist|allow-list|allow_list|ignore", re.I)
+# a source module named allow-list is product code (heapthat's Google-connect list), not a gate
+CODE_EXT = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".rb", ".go", ".rs", ".java")
 LIMIT_KEY = re.compile(
     r"""^\s*["']?([\w.-]*(?:budget|threshold|max|limit)[\w.-]*)["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?)""",
     re.I,
@@ -1097,7 +1099,7 @@ def loosenings(diff: str) -> list[str]:
             if was is not None and now > was:
                 found.append(f"{at} raised {k.group(1)} from {was:g} to {now:g}")
         stripped = text.strip()
-        if (ALLOWLIST.search(path) and not path.endswith(".gitignore") and stripped
+        if (ALLOWLIST.search(path) and not path.endswith((".gitignore", *CODE_EXT)) and stripped
                 and not stripped.startswith("#")):  # fmt: skip
             found.append(f"{at} added allowlist entry {stripped[:60]}")
     return found
