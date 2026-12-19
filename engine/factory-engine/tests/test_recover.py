@@ -7,6 +7,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from factory_engine import ledger
 from factory_engine.loader import SHIPPED, load_merged
 from factory_engine.ports import StepCall
@@ -104,3 +106,71 @@ def test_a_done_milestone_record_with_an_owed_task_goes_back_to_build(tmp_path: 
     reopen_unbuilt(store, flow, tmp_path, {**plan, "milestone": MS[0]})  # nothing owed: stays done
     done = store.load()
     assert done is not None and done.status == "done"
+
+
+# r3 on 2.9.1: M5 blocks again, its dependent M6 is never started, so its `done` record stayed
+MS6: list[dict[str, Any]] = [
+    *MS,
+    {
+        "id": "M6",
+        "covers": ["req-5"],
+        "tasks": [{"id": "T7", "covers": ["req-5"], "needs": ["T4"]}],
+    },
+]
+LEDGER6: list[dict[str, Any]] = [
+    *LEDGER,
+    {"t": "nochange", "M": "M6", "T": "T7"},
+    {"t": "evidence", "M": "M6", "req": "req-5", "result": "INCONCLUSIVE"},
+    {"t": "merged", "kind": "milestone", "M": "M6", "sha": "b"},
+]
+
+
+def _resumed(tmp_path: Path, status: dict[str, str]) -> tuple[list[str], native.NativeEnv]:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    for rec in LEDGER6:
+        ledger.add(tmp_path, "x", rec)
+    events: list[str] = []
+
+    def sub(flow: str, plan: dict[str, Any], key: str, wt: Path | None) -> RunRecord:
+        events.append(f"run {key}")
+        return RunRecord(run_id=key, flow=flow, status=status.get(key, "done"), reason="r")
+
+    def reopen(plan: dict[str, Any], key: str) -> None:
+        events.append(f"reopen {key}")
+
+    e = env(FakeAgent(), FakeTasks(), tmp_path, plan={"milestones": MS6, "continueOnOpen": True},
+            subflow=sub, reopen=reopen)  # fmt: skip
+    return events, e
+
+
+def test_every_reopened_milestone_goes_back_to_build_before_any_starts(tmp_path: Path) -> None:
+    events, e = _resumed(tmp_path, {"M5": "blocked"})  # M6 needs M5: the loop never starts it
+    res = native.run_flow(StepCall("s", "run", "run_flow", 1, 1, {"flow": "milestone"}), e)
+    assert events[:3] == ["reopen M4", "reopen M5", "reopen M6"], events
+    assert "run M6" not in events and res.outcome == "partial"
+
+
+def test_a_reopened_milestone_takes_the_integration_tip_before_it_builds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events, e = _resumed(tmp_path, {})
+    monkeypatch.setattr(native, "cut_ref", lambda *a: "TIP")
+    monkeypatch.setattr(
+        native, "_bring_to", lambda env_, wt, branch, start: events.append(f"tip {branch} {start}")
+    )
+    native.run_flow(StepCall("s", "run", "run_flow", 1, 1, {"flow": "milestone"}), e)
+    runs = [x for x in events if x.startswith("run") or x.endswith("TIP")]
+    assert runs == [
+        "tip milestone/x-M4 TIP", "run M4", "tip milestone/x-M5 TIP", "run M5",
+        "tip milestone/x-M6 TIP", "run M6",
+    ], runs  # fmt: skip
+
+
+def test_the_release_refuses_while_a_reopen_has_no_later_merge(tmp_path: Path) -> None:
+    events, e = _resumed(tmp_path, {})
+    for r in ({"t": "reopen", "M": "M4", "T": "T1"}, {"t": "reopen", "M": "M5", "T": "T4"},
+              {"t": "merged", "kind": "milestone", "M": "M5", "sha": "c"}):  # fmt: skip
+        ledger.add(tmp_path, "x", r)
+    res = native.run_flow(StepCall("s", "run", "run_flow", 1, 1, {"flow": "release"}), e)
+    assert res.outcome == "parked" and "M4" in res.log and "M5" not in res.log
+    assert events == [] and (res.output or {}).get("reopenAt") == "milestones"

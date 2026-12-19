@@ -53,6 +53,16 @@ def merged(recs: Records, ms: str) -> bool:
     return ok
 
 
+def reopened(recs: Records, milestones: list[dict[str, Any]]) -> list[str]:
+    """The milestones a recovery reopened (`reopen`) that no real merge has closed since: they
+    owe code, wherever their child record says `done`."""
+    return [
+        str(m["id"]) for m in milestones
+        if any(r.get("M") == m["id"] and r.get("t") == "reopen" for r in recs)
+        and not merged(recs, m["id"])
+    ]  # fmt: skip
+
+
 def milestone_states(
     milestones: list[dict[str, Any]], recs: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:

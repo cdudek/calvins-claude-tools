@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 import shlex
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -53,6 +53,7 @@ class PortSet:
         env = NativeEnv(ctx=ctx, agent=agent, plan=plan or {}, shell=RealShell())
         if defs is not None:  # a child builds its own router: its logs go to its own run folder
             env.subflow = make_subflow(ctx, defs, override)
+            env.reopen = make_reopen(ctx)
         return Ports(
             agent=agent,
             script=CommandPort(ctx, "script"),
@@ -87,6 +88,17 @@ def make_subflow(
         return ex.run(resume=True)
 
     return subflow
+
+
+def make_reopen(ctx: RunContext) -> Callable[[dict[str, Any], str], None]:
+    """Sends milestone `key`'s finished child record back to build when tasks are owed."""
+
+    def reopen(plan: dict[str, Any], key: str) -> None:
+        flow = load_merged(resolve_flow_path("milestone"))[0]
+        store = GitRefStore(ctx.repo, f"{ctx.run_id}/{key}")
+        reopen_unbuilt(store, flow, ctx.repo, plan)
+
+    return reopen
 
 
 def refit(rec: RunRecord, store: Store, flow: Flow, plan: dict[str, Any]) -> None:

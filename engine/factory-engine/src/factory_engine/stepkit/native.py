@@ -92,6 +92,8 @@ class NativeEnv:
         None
     )
     parent_record: Callable[[], RunRecord | None] | None = None  # the run that owns this child
+    # sends a milestone's finished child record back to build when tasks are owed (a recovery)
+    reopen: Callable[[dict[str, Any], str], None] | None = None
 
     def tasks(self, call: StepCall, ms: str, milestone: dict[str, Any] | None = None) -> TasksPort:
         """The task commands of milestone `ms`, run in the call's checkout."""
@@ -2416,6 +2418,13 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
     approved = str((plan.get("change") or {}).get("approved") or "")
     milestones = list(plan.get("milestones") or [])
     if flow != "milestone":
+        owed = receipts.reopened(ledger.read(env.ctx.repo, slug), milestones)
+        if owed:  # a recovery reopened them and no merge closed it: reviews would judge old code
+            return Result(
+                output={"runs": {}, "reopenAt": "milestones"}, outcome="parked",
+                log=f"{', '.join(owed)} reopened by a recovery and not merged again: "
+                "the release waits for them",
+            )  # fmt: skip
         runs = call.inputs.get("runs")
         if isinstance(runs, dict) and runs:  # ship only what finished (f5: M2 parked, M1 done)
             done = [m for m in milestones if runs.get(m.get("id")) == "done"]
@@ -2499,6 +2508,13 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
                     "why": "nochange without the builder's done or proof",
                 },
             )
+    # every reopened milestone goes back to build now, so a dependent the loop below never starts
+    # (its prerequisite is blocked) cannot keep a `done` record that owes code
+    owed_ms = receipts.reopened(ledger.read(env.ctx.repo, slug), milestones)
+    if env.reopen:
+        for m in milestones:
+            if m["id"] in owed_ms and m["id"] not in todo:
+                env.reopen({**plan, "milestone": m}, str(m["id"]))
     # a milestone the ledger holds built and merged (a 1.x run adopted onto the engine) is done
     for s in receipts.milestone_states(milestones, ledger.read(env.ctx.repo, slug)):
         if s["done"]:
@@ -2514,6 +2530,14 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
                 m = pending.pop(mid)
                 wt = ensure_worktree(env, slug, mid, lambda: cut_ref(env, slug, ship, approved))
                 carry_design(env, wt, slug, approved)
+                if mid in owed_ms:  # a rebuild starts from what merged since, not its old base
+                    try:
+                        _bring_to(
+                            env, wt, f"milestone/{slug}-{mid}", cut_ref(env, slug, ship, approved)
+                        )
+                    except RuntimeError as e:
+                        finished[mid], why[mid] = "blocked", str(e)
+                        continue
                 mplan = {**plan, "milestone": m, "baseMoved": base_moved(env, ship, approved)}
                 running[ex.submit(env.subflow, "milestone", mplan, mid, wt)] = mid
             blocked = [
