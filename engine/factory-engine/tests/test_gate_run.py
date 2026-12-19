@@ -298,14 +298,31 @@ def test_a_failure_the_base_already_has_is_pre_existing_and_does_not_fail_the_ga
     assert not (f.repo / ".worktrees/x-M1-baseline").exists()  # the baseline goes with the gate
 
 
-def test_a_base_with_no_code_fails_the_red_candidate_without_running_the_base(
-    tmp_path: Path,
-) -> None:
+def test_a_base_with_no_code_runs_its_side_and_compares(tmp_path: Path) -> None:
     f = Fixture(tmp_path, [suite(FLAKY_RED)], ignore_in_tree=False)
     f.commit("NEWBAD")
     res = f.drive()
-    assert res.code == 1 and res.failed == ["tests"]
-    assert {c["side"] for c in f.leg.records() if c["t"] == "checkpoint"} == {"candidate"}
+    assert res.code == 1 and res.failed == ["tests"]  # test_new is new against the empty base
+    assert {c["side"] for c in f.leg.records() if c["t"] == "checkpoint"} == {"candidate", "base"}
+
+
+def test_a_suite_whose_project_does_not_exist_yet_is_pre_existing_on_an_empty_base(
+    tmp_path: Path,
+) -> None:
+    # a greenfield app's crate that a later milestone creates: both sides fail the same way
+    f = Fixture(tmp_path, [suite("echo 'FAILED t.py::test_x - no project'; exit 1")],
+                ignore_in_tree=False)  # fmt: skip
+    f.commit("b.txt")
+    res = f.drive()
+    assert res.code == 0 and "GATE tests PRE-EXISTING unit" in res.lines
+
+
+def test_a_suite_with_no_project_on_either_side_reads_pre_existing(tmp_path: Path) -> None:
+    msg = "ERR_PNPM_NO_IMPORTER_MANIFEST_FOUND  No package.json was found in /home"
+    f = Fixture(tmp_path, [suite(f"echo '{msg}'; exit 1")], ignore_in_tree=False)
+    f.commit("b.txt")
+    res = f.drive()
+    assert res.code == 0 and "GATE tests PRE-EXISTING unit" in res.lines
 
 
 def test_flaky_reruns_after_a_resume_count_by_ledger_position_not_their_own_n() -> None:

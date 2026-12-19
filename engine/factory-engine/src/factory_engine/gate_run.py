@@ -38,13 +38,12 @@ from factory_engine.scrub import scrub_env
 from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.kit import Kit, milestone_of
 from factory_engine.stepkit.receipts import outcome as task_outcome
-from factory_engine.tasks import milestone_scope, repin
+from factory_engine.tasks import NO_PROJECT, milestone_scope, repin
 from factory_engine.tasks import revision as task_revision
 
 TEST_TIMEOUT = 900  # one suite, whatever the call's own deadline
 FLAKY_RERUNS = 1  # an inconclusive comparison gets one fresh run of both sides, then an item
 MERGE_PREFIX = "factory-merge: "
-EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's tree with nothing in it
 # the checkout lacks what the plan's setup installs: not a result of the code
 ENV_FAIL = re.compile(
     r"MODULE_NOT_FOUND|Cannot find module|ModuleNotFoundError|command not found"
@@ -613,6 +612,8 @@ def judge(cand: dict[str, Any], base: dict[str, Any]) -> tuple[str, str]:
         return "inconclusive", "the output is a partial failure list (a fail-fast run)"
     if any(k.startswith(("goname:", "heading:")) for k in cand["ids"]):
         return "inconclusive", "a test failure came with no location or message"
+    if NO_PROJECT.search(cand.get("tail", "")) and NO_PROJECT.search(base.get("tail", "")):
+        return "pre", "the tool found no project on either side: nothing to test yet"
     if not cand["ids"] and not base["ids"]:
         errs = set(cand.get("errs") or [])
         if errs and errs <= set(base.get("errs") or []):
@@ -646,8 +647,6 @@ def check_one(g: Gate, name: str, cmd: str, target: str) -> tuple[str, str, list
         return "fail", why, cand["tail"].splitlines()
     if g.code(bw) is None:
         return "fail", f"the baseline worktree {bw} has no readable HEAD", cand["tail"].splitlines()
-    if g.code(bw) == EMPTY_TREE:  # a greenfield base: nothing there can fail before the change
-        return "fail", "", cand["tail"].splitlines()
     base = checkpoint(g, name, cmd, "base", bw)
     if base is None:
         return "pending", "", []
