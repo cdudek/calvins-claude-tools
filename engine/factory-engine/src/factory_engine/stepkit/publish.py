@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import ci_paths, integrate, light
+from factory_engine.plancheck import _delta_entries
 from factory_engine.stepkit import (
     adr,
     baseline,
@@ -178,13 +179,33 @@ def section(text: str, heading: str) -> str:
     return found.group(1).strip() if found else ""
 
 
-def what_why(cwd: Path, slug: str) -> tuple[list[str], list[str]]:
-    """The change's outcomes and its problem, from changes/<slug>/intent.md (both [] without it)."""
+def what_why(cwd: Path, slug: str, shipped: list[str] | None = None) -> tuple[list[str], list[str]]:
+    """The change's outcomes and its problem, from changes/<slug>/intent.md (both [] without it).
+    With `shipped` (a partial release's requirements), only the outcomes those requirements cite
+    in delta.md."""
     file = cwd / "changes" / slug / "intent.md"
     text = file.read_text() if file.is_file() else ""
-    outcomes = re.findall(r"^[-*]\s*outcome-\d+:\s*(.+)$", section(text, "Outcome"), re.M)
+    outcomes = re.findall(r"^[-*]\s*(outcome-\d+):\s*(.+)$", section(text, "Outcome"), re.M)
+    if shipped is not None:
+        delta = cwd / "changes" / slug / "delta.md"
+        lines = _delta_entries(delta.read_text() if delta.is_file() else "")
+        cited = {o for r in shipped for o in re.findall(r"\[(outcome-\d+)\]", lines.get(r, ""))}
+        outcomes = [(i, o) for i, o in outcomes if i in cited]
     problem = " ".join(section(text, "Problem").split())
-    return [f"- **Outcome:** {o}" for o in outcomes], [f"- **Problem:** {problem}"] * bool(problem)
+    return [f"- **Outcome:** {o}" for _, o in outcomes], [f"- **Problem:** {problem}"] * bool(
+        problem
+    )
+
+
+def withheld_line(ins: dict[str, Any]) -> list[str]:
+    """A partial release says what it leaves out and why (each milestone's own stop)."""
+    left = ins.get("withheldMilestones") or {}
+    why = {"park": "parked", "blocked": "blocked", "skipped": "skipped"}
+    named = ", ".join(f"{m} ({why.get(str(s), str(s))})" for m, s in left.items())
+    return [
+        f"- **Withheld:** {named}: their requirements ({', '.join(ins.get('withheld') or [])}) "
+        "are not in this PR and ship with the run that delivers them"
+    ] * bool(left)
 
 
 def proof_lines(
@@ -582,7 +603,9 @@ def release_body(
     ci: Any = None,
 ) -> str:  # fmt: skip
     """Everything the PR body needs, read from the plan inputs, the ledger and the checkout."""
-    what, why = what_why(kit.cwd, slug)
+    partial = bool(ins.get("withheld"))
+    what, why = what_why(kit.cwd, slug, list(ins.get("requirements") or []) if partial else None)
+    what += withheld_line(ins)
     videos: list[str] = []
     gallery = publish_gallery(kit, slug, kit.change.records(), code, videos)
     stamped = str(code or "")  # only what was measured or judged on this very commit is shown

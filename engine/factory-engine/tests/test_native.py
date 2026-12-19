@@ -483,7 +483,8 @@ def test_a_release_after_a_parked_milestone_ships_only_the_finished_ones(tmp_pat
 
     def sub(flow: str, plan: dict[str, Any], key: str, wt: Path | None) -> RunRecord:
         seen.update(milestone=plan["milestone"]["id"], reqs=plan["requirements"],
-                    ids=[m["id"] for m in plan["milestones"]])  # fmt: skip
+                    ids=[m["id"] for m in plan["milestones"]],
+                    held=plan.get("withheldMilestones"))  # fmt: skip
         return RunRecord(run_id=key, flow=flow, status="done")
 
     plan = {"milestones": [{"id": "M1", "covers": ["req-1"]}, {"id": "M2", "covers": ["req-2"]}],
@@ -492,7 +493,8 @@ def test_a_release_after_a_parked_milestone_ships_only_the_finished_ones(tmp_pat
     runs = {"M1": "done", "M2": "park"}
     res = native.run_flow(call("run_flow", flow="release", runs=runs), e)
     assert res.outcome == "done"
-    assert seen == {"milestone": "M1", "reqs": ["req-1"], "ids": ["M1"]}
+    assert seen["milestone"] == "M1" and seen["reqs"] == ["req-1"] and seen["ids"] == ["M1"]
+    assert seen["held"] == {"M2": "park"}  # the PR body names what is left out, and why
     none = native.run_flow(
         call("run_flow", flow="release", runs={"M1": "park", "M2": "skipped"}), e
     )
