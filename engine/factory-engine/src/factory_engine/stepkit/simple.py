@@ -205,6 +205,24 @@ def proof_round(
     )
 
 
+def owed_rounds(kit: Kit, milestone: dict[str, Any]) -> tuple[int, list[dict[str, Any]]]:
+    """The fix rounds the owner granted this release (`grant` `fix-round`, written when the owner
+    answers "let a builder fix them"), and the findings they cover. Each grant lets one more round
+    run, counted from the round count it was granted at, so a grant is spent by the round that
+    follows it and never by an earlier one: triage allows visits up to the number returned."""
+    port = kit.change if kit else None
+    allow, held = 0, []
+    for r in port.records() if port else []:
+        if (
+            r.get("t") == "grant"
+            and r.get("kind") == "fix-round"
+            and r.get("M") == milestone.get("id")
+        ):
+            allow = max(allow, int(r.get("rounds") or 0)) + 1
+            held += [i for i in r.get("items") or [] if i not in held]
+    return allow, held
+
+
 def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """`recheck` names the reviews the next pass runs again: the ones that failed in this pass,
     and only when a fix round follows. Every other review keeps its verdict (the batch rule)."""
@@ -228,17 +246,24 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if not failing:
         left = [*carried, *([{"reason": out["unverified"][0]}] if unverified else [])]
         return result(output={**out, "status": "done", "items": left, "note": left[-1]["reason"]})
-    if rounds < (2 if requirement else 1) and ins.get("fixed") != "exhausted":
+    allow, covered = owed_rounds(kit, milestone_of(doc))
+    granted = rounds < allow  # the owner's grant outranks a spent budget
+    if granted or (rounds < (2 if requirement else 1) and ins.get("fixed") != "exhausted"):
         arch = "architecture" in failing or ins.get("standards") == "architecture"
         # a standards `architecture` outcome means every blocking finding is in an architecture or
         # agent file: the architecture fixer's, so fix-all gets only the code reviews' sections
         code = [n for n in failing if n != "architecture" and not (
             n == "standards" and ins.get("standards") == "architecture")]  # fmt: skip
         sections = {n: ins.get(n + "Log") or "" for n in code}
+        held_by = [c for c in covered if granted and c.get("review") in RECHECKED]
+        for n in dict.fromkeys(str(c["review"]) for c in held_by if c["review"] not in sections):
+            held = [str(c["reason"]) for c in held_by if c["review"] == n]
+            sections[n] = "\n".join(held)  # the findings the owner granted the round for
+            code.append(n)
         if "verify" in sections:  # never the verifier's own log: it can quote a holdout
             sections["verify"] = verify_feedback(kit, milestone_of(doc))
         log = "\n\n".join(f"## {n}\n{text}".rstrip() for n, text in sections.items())
-        recheck = {n: True for n in failing if n in RECHECKED}
+        recheck = {n: True for n in [*failing, *(c["review"] for c in held_by)] if n in RECHECKED}
         return result(output={**out, "status": "fix", "log": log, "architecture": arch,
                               "code": bool(code),
                               "recheck": recheck,

@@ -41,6 +41,7 @@ from factory_engine.questions import (
     poll_answers,
     post_open,
     record_answer,
+    refresh_fix_offer,
     reopen_defaulted_items,
     surfacer,
 )
@@ -355,6 +356,13 @@ def cmd_resume(
             print(f"refused: {m}", file=sys.stderr)
     if n := reopen_defaulted_items(store):
         print(f"{run_id}: {n} item questions an older engine accepted by default are asked again")
+        if tracker is not None and issue:
+            post_open(store, tracker, comment_answers=by_comment and bool(cfg.owner))
+    if n := refresh_fix_offer(store):
+        print(
+            f"{run_id}: {n} open question(s) about the release's findings now offer "
+            "one more fix round"
+        )
         if tracker is not None and issue:
             post_open(store, tracker, comment_answers=by_comment and bool(cfg.owner))
     rec = apply_answers(store)

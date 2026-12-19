@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from factory_engine.questions import apply_answers, record_answer, surfacer
+from factory_engine.questions import apply_answers, group_question, record_answer, surfacer
 from factory_engine.record import RunRecord
 from factory_engine.store import GitRefStore
 from factory_engine.trackers import FakeTracker
@@ -51,14 +51,21 @@ def test_the_items_of_one_step_are_one_question_with_one_issue(repo: Path) -> No
     assert "src/f21.ts:21" in below  # the rest in the collapsible list
 
 
-def test_the_options_are_real_and_none_is_recommended_without_cause(
+def key(q: dict[str, Any], action: str) -> str:
+    return str(next(o["key"] for o in q["options"] if o["action"] == action))
+
+
+def test_the_options_are_real_and_only_the_release_fix_is_recommended(
     repo: Path,  # noqa: F811
 ) -> None:
     store, t = run(repo, [item(n, "release/security") for n in (1, 2)])
     (q,) = surface(store, t).questions
-    assert [o["action"] for o in q["options"]] == ["accept", "split", "block"]
-    assert [o["key"] for o in q["options"]] == ["a", "b", "c"]
-    assert not any(o["recommended"] for o in q["options"])
+    assert [o["action"] for o in q["options"]] == ["fix-round", "accept", "split", "block"]
+    assert [o["key"] for o in q["options"]] == ["a", "b", "c", "d"]
+    assert [o["recommended"] for o in q["options"]] == [True, False, False, False]
+    plain = group_question("milestones", [item(n, "milestones") for n in (1, 2)], "items-m")
+    assert [o["action"] for o in plain["options"]] == ["accept", "split", "block"]
+    assert not any(o["recommended"] for o in plain["options"])  # no offer outside the release
     assert all(o["leads"] for o in q["options"]) and len(q["text"].split()) <= 15
 
 
@@ -83,7 +90,7 @@ def test_credential_items_stay_one_question_each(repo: Path) -> None:  # noqa: F
 def test_accepting_the_group_changes_nothing_and_goes_on(repo: Path) -> None:  # noqa: F811
     store, t = run(repo, [item(n, "release/security") for n in (1, 2)])
     (q,) = surface(store, t).questions
-    record_answer(store, q["id"], "a", q["digest"])
+    record_answer(store, q["id"], key(q, "accept"), q["digest"])
     rec = apply_answers(store)
     assert rec.status == "running" and len(rec.questions) == 1 and len(rec.items) == 2
 
@@ -91,7 +98,7 @@ def test_accepting_the_group_changes_nothing_and_goes_on(repo: Path) -> None:  #
 def test_review_each_splits_the_group_into_one_question_per_item(repo: Path) -> None:  # noqa: F811
     store, t = run(repo, [item(n, "release/security") for n in (1, 2, 3)])
     (q,) = surface(store, t).questions
-    record_answer(store, q["id"], "b", q["digest"])
+    record_answer(store, q["id"], key(q, "split"), q["digest"])
     rec = apply_answers(store)
     assert [x["id"] for x in rec.questions] == [q["id"], "item-1", "item-2", "item-3"]
     assert {x["status"] for x in rec.questions[1:]} == {"open"}
@@ -104,7 +111,7 @@ def test_review_each_splits_the_group_into_one_question_per_item(repo: Path) -> 
 def test_blocking_the_group_blocks_the_run(repo: Path) -> None:  # noqa: F811
     store, t = run(repo, [item(n, "release/security") for n in (1, 2)])
     (q,) = surface(store, t).questions
-    record_answer(store, q["id"], "c", q["digest"])
+    record_answer(store, q["id"], key(q, "block"), q["digest"])
     rec = apply_answers(store)
     assert rec.status == "blocked" and q["id"] in rec.reason
 

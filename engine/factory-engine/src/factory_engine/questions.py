@@ -119,6 +119,27 @@ def _builder_diagnosis(r: RunRecord) -> tuple[str, bool]:
     return f"The check `{check}` still fails; the builder says: {why}", not out.get("commits")
 
 
+FIX_ROUND = "fix-round"  # the owner's grant: one more fix round for the release's findings
+FIXABLE = ("security", "final-verify", "standards")  # the release reviews a fix round answers
+REVIEW_OF = {"security": "security", "final-verify": "verify", "standards": "standards"}
+
+
+def fixable(step: str) -> bool:
+    """A finding of a release review: one more builder round can fix it."""
+    head, _, tail = step.partition("/")
+    return head == "release" and tail in FIXABLE
+
+
+def _fix_option() -> dict[str, Any]:
+    return _option(
+        "a", "Let a builder fix them (one more round)", FIX_ROUND,
+        "A builder gets the blocking findings once more, then the suites and every review run "
+        "again; what is fixed closes, what still fails is asked again. This costs one more "
+        "builder round.",
+        "the findings are real code defects a builder can fix, and the release waits for them",
+    )  # fmt: skip
+
+
 def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
     step = r.current or "the run"
     if r.status == PARK and UNDETAILED in r.reason and (ids := undetailed_ids(_milestones(r))):
@@ -138,15 +159,17 @@ def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
         return _question(f"stop-{number}", STOP, step, text, r.reason, _keys(options))
     text = f"Take {step} up again?"
     diagnosis, outside = _builder_diagnosis(r)
+    fix = [_fix_option()] if r.current == "release" and "triage" in r.reason else []
     again, parked = (
         "a retry would repeat the same result: the builder refuted the failure as not "
         "fixable in its files",
         "the check may pass after a fix elsewhere, and a retry costs one check run",
     )
     options = [
+        *fix,
         _option("a", "Take it up again", "retry",
                 "The step's check runs first, then the run goes on.",
-                "" if outside else parked),
+                "" if outside or fix else parked),
         *close,
         _option("b", "Keep it parked", "park",
                 "Nothing changes; the issue stays parked until you answer again.",
@@ -210,7 +233,10 @@ def _approval_question(item: dict[str, Any]) -> dict[str, Any]:
     options = [
         _option("a", "Approve exactly these", "accept",
                 "The engine records your approval for exactly these paths and the gate runs "
-                "again on resume."),
+                "again on resume."
+                if not item.get("task")
+                else f"The engine records your approval for exactly these paths and builds "
+                f"{item['task']} again with them approved."),
         _option("b", "Block the run here", "block",
                 "The run stops with this item as the reason, until you answer again."),
     ]  # fmt: skip
@@ -249,6 +275,9 @@ def item_question(item: dict[str, Any]) -> dict[str, Any]:
     ]  # fmt: skip
     from factory_engine.stepkit.plan import OWNER_CATEGORIES
 
+    if fixable(item["step"]) and item.get("kind") not in SPECIAL:
+        options[0].update(recommended=False, why="")  # the round is the one recommended option
+        options = _keys([_fix_option(), *options])
     return _question(
         item["id"], ITEM, item["step"], f"Accept the open item from {item['step']}?",
         item.get("reason", ""), options,
@@ -298,6 +327,8 @@ def group_question(step: str, items: list[dict[str, Any]], qid: str) -> dict[str
         _option("c", "Block the run here", "block",
                 "The run stops with these items as the reason, until you answer again."),
     ]  # fmt: skip
+    if fixable(step):
+        options = _keys([_fix_option(), *options])
     q = _question(qid, ITEM, step, f"Decide the {len(items)} open items from {step}?",
                   "\n".join([summary, *lines[:TOP]]), options, never=True)  # fmt: skip
     q.update(members=[i["id"] for i in items], summary=summary, lines=lines)
@@ -402,6 +433,8 @@ def surfacer(
             if r.status != DONE:  # on a finished run "block the run" would be a dead option
                 r.questions.extend(item_questions(r))  # an item is never decided by default
 
+        settle_fix_rounds(store)
+        rec = store.load() or rec
         if _owed(rec):
             rec = store.update(record)
         if any(q["status"] == ANSWERED and not q["applied"] and q.get("by") == DEFAULT
@@ -978,6 +1011,118 @@ def reopen_defaulted_items(store: Store) -> int:
     return replaced[-1]
 
 
+def grant_fix_round(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
+    """Record the owner's grant of one more fix round for the release, once per park: the grouped
+    questions of one park share it. It lands in the ledger (`grant` `fix-round`, with the round
+    count and the triage visit it was granted at), where triage reads it; no visit counter moves.
+    The items the question covers wait for that triage (`settle_fix_rounds`)."""
+    repo = getattr(store, "repo", None)
+    slug = str((r.plan.get("change") or {}).get("slug") or "")
+    child = GitRefStore(repo, f"{r.run_id}/release").load() if repo is not None else None
+    if child is None or not slug:
+        return
+    qid = q["id"]
+    ms = str((child.plan.get("milestone") or {}).get("id") or "")
+    park = child.visits.get("triage", 0)
+    rounds = max(child.visits.get("fix-all", 0), child.visits.get("fix-architecture-only", 0))
+
+    held = [i for i in r.items if fixable(i["step"]) and not i.get("closed")]
+    covered = [
+        {"review": REVIEW_OF[i["step"].partition("/")[2]], "reason": i["reason"]}
+        for i in held
+        if i.get("reason")
+    ]  # the round answers every open finding of the release, whichever question was answered
+
+    def build(recs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+        if any(x.get("t") == "grant" and x.get("kind") == FIX_ROUND and x.get("M") == ms
+               and x.get("park") == park for x in recs):  # fmt: skip
+            return None
+        return [{"t": "grant", "kind": FIX_ROUND, "M": ms, "park": park, "rounds": rounds,
+                 "why": f"owner answered {qid}", "items": covered}]  # fmt: skip
+
+    ledger.append(repo, slug, build)
+    ids = {i["id"] for i in held}
+    for i in held:
+        i["fixRound"] = park  # open until the triage after the round settles it
+    for o in r.questions:  # the park's other questions are answered by the same round
+        mine = set(o.get("members") or [o["id"]])
+        if o is not q and o["status"] == OPEN and o["kind"] in (ITEM, STOP) and (
+            mine <= ids or o["kind"] == STOP
+        ):  # fmt: skip
+            o.update(status=SUPERSEDED, covers=qid)
+
+
+def settle_fix_rounds(store: Store) -> None:
+    """Once the triage after an owner-granted round has run, each item that round covered is
+    settled: gone from triage's open items it is closed ("Fixed in round N", never asked
+    again); still failing it is covered by no question any more, so it is asked again."""
+    repo = getattr(store, "repo", None)
+    rec = store.load()
+    if repo is None or rec is None or not any(i.get("fixRound") is not None for i in rec.items):
+        return
+    child = GitRefStore(repo, f"{rec.run_id}/release").load()
+    if child is None:
+        return
+    left = {
+        str(i.get("reason"))
+        for i in ((child.data.get("triage") or {}).get("output") or {}).get("items") or []
+    }
+    rounds = max(child.visits.get("fix-all", 0), child.visits.get("fix-architecture-only", 0))
+
+    def settle(r: RunRecord) -> None:
+        for i in r.items:
+            park = i.get("fixRound")
+            if park is None or child.visits.get("triage", 0) <= park:
+                continue
+            i.pop("fixRound")
+            if i.get("reason") in left:  # still failing: no answered question covers it any more
+                for q in r.questions:
+                    if i["id"] in q.get("members", ()):
+                        q["members"] = [m for m in q["members"] if m != i["id"]]
+                    if q["id"] == i["id"]:
+                        q["id"] = f"{q['id']}-round-{rounds}"
+            else:
+                i["closed"] = f"Fixed in round {rounds}"
+
+    store.update(settle)
+
+
+def refresh_fix_offer(store: Store) -> int:
+    """Repair for a run an engine before 2.10.0 left: an open question about the release's
+    findings that does not offer the owner's one more fix round is asked again with it. The old
+    question steps aside (its id gets `-old`, it points at the new one) and the new one keeps
+    the id, so the owner's `factory answer` line is the one they know. Returns how many it
+    replaced; a second call finds none."""
+    replaced: list[int] = []
+
+    def mutate(r: RunRecord) -> None:
+        items = {i["id"]: i for i in r.items}
+        fresh: list[dict[str, Any]] = []
+        for q in r.questions:
+            if q["status"] != OPEN:
+                continue
+            if q["kind"] == STOP:
+                new = stop_question(r, int(q["id"].rpartition("-")[2] or 1))
+            elif q.get("members") and all(m in items for m in q["members"]):
+                new = group_question(q["step"], [items[m] for m in q["members"]], q["id"])
+            elif q["id"] in items and items[q["id"]].get("kind") not in SPECIAL:
+                new = item_question(items[q["id"]])
+            else:
+                continue
+            if new["id"] != q["id"] or new["digest"] == q["digest"]:
+                continue
+            if not any(o["action"] == FIX_ROUND for o in new["options"]):
+                continue
+            new["seen"] = q.get("seen")
+            q.update(id=f"{q['id']}-old", status=SUPERSEDED, replacedBy=new["id"])
+            fresh.append(new)
+        r.questions.extend(fresh)
+        replaced.append(len(fresh))
+
+    store.update(mutate)
+    return replaced[-1]
+
+
 def apply_answers(store: Store) -> RunRecord:
     """Turn each recorded, unapplied answer into its effect on the run, once. `retry` reopens a
     stopped run (and clears the loop guard: the owner chose to go again; a retry the engine took
@@ -1011,15 +1156,21 @@ def apply_answers(store: Store) -> RunRecord:
                 tier is not None
                 or any(i["id"] == q["id"] and i.get("kind") == "owner-approval" for i in r.items)
             )
+            if action == FIX_ROUND and (r.status in (BLOCKED, PARK) or r.reopened):
+                grant_fix_round(store, r, q)  # once per park: a sibling answer of the same batch
             if action in ("accept-open", "ship-done") and r.status in (BLOCKED, PARK):
                 if action == "accept-open":
                     _close_stopped_children(store, r)
                 else:  # the milestones step ships the finished ones and withholds the rest
                     r.plan["shipDone"] = True
                 r.status, r.reason, r.recent, r.reopened = "running", "", [], False
-            elif (action == "retry" or approval) and r.status in (BLOCKED, PARK):
+            elif (action in ("retry", FIX_ROUND) or approval) and r.status in (BLOCKED, PARK):
                 r.status, r.reason = "running", ""
-                r.reopened = action == "retry"  # the next resume honours the step's `reopenAt`
+                r.reopened = action != "accept"  # the next resume honours the step's `reopenAt`
+                held = any(i["id"] == q["id"] and i.get("task") for i in r.items)
+                if approval and held and "milestones" in r.data:  # a held task is rebuilt there
+                    r.current = "milestones"
+                    r.data["milestones"]["unavailable"] = "reopened"  # no reuse of its stop
                 if q.get("by") != DEFAULT or q.get("engine"):  # only a default keeps the guard
                     r.recent = []
             elif action == "park" and r.status != DONE:
