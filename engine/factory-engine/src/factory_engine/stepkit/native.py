@@ -2485,8 +2485,8 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
     done = [k for k, v in finished.items() if v == "done"]
     status = "done" if len(done) == len(milestones) else "partial" if done else "none"
     lines = [f"{m} {finished[m]}: {r}" for m, r in why.items()]
-    if todo:  # never `done` or `partial`: those go on to the release
-        status = "parked"
+    if todo and not (plan.get("shipDone") and done):  # `done` or `partial` go on to the release;
+        status = "parked"  # unless the owner chose to ship what finished (`ship-done`)
         note = undetailed_reason(todo)
         lines = [note, *lines] if len(done) == len(milestones) - len(todo) else [*lines, note]
     open_items = [f"{i['step']}: {i['reason']}" for i in items if i.get("reason")]

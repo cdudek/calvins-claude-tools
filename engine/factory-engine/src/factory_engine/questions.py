@@ -18,13 +18,14 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import subprocess
 import time
 from collections.abc import Callable
 from typing import Any
 
 from factory_engine.record import UNDETAILED, RunRecord, undetailed_ids
 from factory_engine.schema import BLOCKED, DONE, PARK
-from factory_engine.store import Store
+from factory_engine.store import GitRefStore, Store
 from factory_engine.trackers import Tracker, TrackerError
 
 STOP, ITEM = "stop", "item"
@@ -98,6 +99,7 @@ def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
     step = r.current or "the run"
     if r.status == PARK and UNDETAILED in r.reason and (ids := undetailed_ids(_milestones(r))):
         return _undetailed_question(r, number, step, ids)
+    close = _accept_open(r)
     if r.status == BLOCKED:
         text = f"Run {step} again?"
         options = [
@@ -105,29 +107,48 @@ def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
                     "The step's check runs first and the run goes on if it now passes; "
                     "no agent starts unless the check fails.",
                     "the check is cheap and the cause may be fixed by now"),
-            _option("b", "Park the issue", "park",
+            *close,
+            _option("c" if close else "b", "Park the issue", "park",
                     "Nothing runs until you answer again; the issue is labelled parked."),
         ]  # fmt: skip
-    else:
-        text = f"Take {step} up again?"
-        diagnosis, outside = _builder_diagnosis(r)
-        again, parked = (
-            "a retry would repeat the same result: the builder refuted the failure as not "
-            "fixable in its files",
-            "the check may pass after a fix elsewhere, and a retry costs one check run",
-        )
-        options = [
-            _option("a", "Take it up again", "retry",
-                    "The step's check runs first, then the run goes on.",
-                    "" if outside else parked),
-            _option("b", "Keep it parked", "park",
-                    "Nothing changes; the issue stays parked until you answer again.",
-                    again if outside else ""),
-        ]  # fmt: skip
-        if diagnosis:
-            reason = f"{diagnosis} ({r.reason})" if r.reason else diagnosis
-            return _question(f"stop-{number}", STOP, step, text, reason, options)
-    return _question(f"stop-{number}", STOP, step, text, r.reason, options)
+        return _question(f"stop-{number}", STOP, step, text, r.reason, _keys(options))
+    text = f"Take {step} up again?"
+    diagnosis, outside = _builder_diagnosis(r)
+    again, parked = (
+        "a retry would repeat the same result: the builder refuted the failure as not "
+        "fixable in its files",
+        "the check may pass after a fix elsewhere, and a retry costs one check run",
+    )
+    options = [
+        _option("a", "Take it up again", "retry",
+                "The step's check runs first, then the run goes on.",
+                "" if outside else parked),
+        *close,
+        _option("b", "Keep it parked", "park",
+                "Nothing changes; the issue stays parked until you answer again.",
+                again if outside else ""),
+    ]  # fmt: skip
+    reason = f"{diagnosis} ({r.reason})" if diagnosis and r.reason else diagnosis or r.reason
+    return _question(f"stop-{number}", STOP, step, text, reason, _keys(options))
+
+
+def _keys(options: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Letters a, b, c in the order shown."""
+    for key, o in zip("abcd", options, strict=False):
+        o["key"] = key
+    return options
+
+
+def _accept_open(r: RunRecord) -> list[dict[str, Any]]:
+    """The way forward that closes the stopped milestones as open items, offered where the run
+    stopped on its milestones: it goes on with them listed in the release PR."""
+    if r.current != "milestones":
+        return []
+    return [
+        _option("b", "Accept it as an open item and go on", "accept-open",
+                "The stopped milestone closes with its work as it stands and is listed as an "
+                "open item in the release PR; the milestones that need it run next."),
+    ]  # fmt: skip
 
 
 def _milestones(r: RunRecord) -> list[dict[str, Any]]:
@@ -150,6 +171,11 @@ def _undetailed_question(r: RunRecord, number: int, step: str, ids: list[str]) -
                 f"Remove them from changes/{slug}/plan.md; they ship later as their own change. "
                 f"{then}"),
     ]  # fmt: skip
+    ran = ((r.data.get("milestones") or {}).get("output") or {}).get("runs") or {}
+    if "done" in ran.values():
+        options.append(_option("c", "Ship what is done, withhold the rest", "ship-done",
+                               f"The release ships the finished milestones; {span} and their "
+                               "requirements are withheld for a later change."))  # fmt: skip
     return _question(f"stop-{number}", STOP, step, f"Detail {span} before the run goes on?",
                      r.reason, options)  # fmt: skip
 
@@ -361,11 +387,45 @@ def comment_answers(
     return done, refused
 
 
+def _close_stopped_children(store: Store, r: RunRecord) -> None:
+    """Each stopped milestone record `<run>/<M>` of this run becomes `done`, carrying its stop
+    reason as an open item, so the parent's milestones step finds it finished (`child_items`
+    lifts the item into the parent's record). A store without a repository has no children."""
+    repo, ref = getattr(store, "repo", None), getattr(store, "ref", "")
+    if repo is None:
+        return
+    run = ref.removeprefix("refs/factory/").removesuffix("/run")
+    p = subprocess.run(["git", "-C", str(repo), "for-each-ref", "--format=%(refname)",
+                        f"refs/factory/{run}/"], capture_output=True, text=True)  # fmt: skip
+    for ref in p.stdout.split():
+        tail = ref.removeprefix(f"refs/factory/{run}/")
+        key = tail.removesuffix("/run")
+        if key == tail or "/" in key or key == "release":  # the run's own ref, a grandchild
+            continue
+
+        def close(c: RunRecord) -> None:
+            if c.status in (BLOCKED, PARK):
+                why = c.reason or "stopped"
+                c.items.append(
+                    {
+                        "id": f"item-{len(c.items) + 1}",
+                        "step": "owner",
+                        "reason": f"accepted as an open item by the owner: {why}",
+                    }
+                )
+                c.status, c.reason = DONE, ""
+
+        GitRefStore(repo, f"{run}/{key}").update(close)
+
+
 def apply_answers(store: Store) -> RunRecord:
     """Turn each recorded, unapplied answer into its effect on the run, once. `retry` reopens a
     stopped run (and clears the loop guard: the owner chose to go again), `park` parks it,
     `block` blocks it, `accept` changes nothing, except on an owner-approval item: it reopens a
-    stopped run like `retry`, so the milestone finds the answer and records the approval."""
+    stopped run like `retry`, so the milestone finds the answer and records the approval.
+    `accept-open` closes every stopped milestone child as `done` with an open item (the release PR
+    lists it) and goes on; `ship-done` sets `plan.shipDone`, so the milestones step ships the
+    finished milestones and withholds the undetailed rest instead of parking."""
 
     def mutate(r: RunRecord) -> None:
         for q in r.questions:
@@ -383,7 +443,13 @@ def apply_answers(store: Store) -> RunRecord:
                 tier is not None
                 or any(i["id"] == q["id"] and i.get("kind") == "owner-approval" for i in r.items)
             )
-            if (action == "retry" or approval) and r.status in (BLOCKED, PARK):
+            if action in ("accept-open", "ship-done") and r.status in (BLOCKED, PARK):
+                if action == "accept-open":
+                    _close_stopped_children(store, r)
+                else:  # the milestones step ships the finished ones and withholds the rest
+                    r.plan["shipDone"] = True
+                r.status, r.reason, r.recent, r.reopened = "running", "", [], False
+            elif (action == "retry" or approval) and r.status in (BLOCKED, PARK):
                 r.status, r.reason, r.recent = "running", "", []
                 r.reopened = action == "retry"
             elif action == "park" and r.status != DONE:
