@@ -838,24 +838,49 @@ def after_answer(store: Store, tracker: Tracker | None) -> None:
         mirror(store, tracker)
 
 
+MOVED = "No longer asked: the run moved on"
+
+
+def _moved_on(rec: RunRecord, q: dict[str, Any]) -> bool:
+    """A stop question the run has left behind: a later stop exists, so the question can no
+    longer be answered usefully and its issue is only noise."""
+    later = rec.questions[rec.questions.index(q) + 1 :]
+    return q["kind"] == STOP and any(x["kind"] == STOP for x in later)
+
+
 def mirror(store: Store, tracker: Tracker) -> None:
-    """Tell the tracker how each answered question was decided, once."""
+    """Tell the tracker how each answered question was decided, once; and close the issue of a
+    question that no longer waits for anybody (superseded, or a default the run moved past)."""
     rec = store.load()
     issue = str(rec.issue.get("id") or "") if rec else ""
     if rec is None or not issue:
         return
     for q in rec.questions:
-        if q["status"] != ANSWERED or q.get("mirrored"):
+        if q.get("mirrored") or q["status"] not in (ANSWERED, SUPERSEDED):
             continue
-        if q.get("by") == DEFAULT and not q.get("engine") and not q.get("confirmed") \
-                and rec.status != DONE:  # fmt: skip
-            continue  # taken by default: the issue stays open for the owner to change it
-        text = f"Decided: {_label(q)} (by {q.get('by', OWNER)})"
+        extra: dict[str, Any] = {}
+        if q["status"] == SUPERSEDED:
+            if not q.get("posted"):
+                continue
+            text = MOVED
+        elif q.get("by") == DEFAULT and not q.get("engine") and not q.get("confirmed"):
+            if rec.status == DONE:
+                text = f"Decided: {_label(q)} (by {q.get('by', OWNER)})"
+            elif _moved_on(rec, q):
+                text, extra = MOVED, {"confirmed": True}  # no longer watched for a late override
+            else:
+                continue  # taken by default: the issue stays open for the owner to change it
+        else:
+            text = f"Decided: {_label(q)} (by {q.get('by', OWNER)})"
+        where = q.get("issue") or issue
+        if where == issue and text == MOVED:
+            _mark(store, q["id"], mirrored=True, **extra)  # asked as a comment: nothing to close
+            continue
         try:
-            tracker.decided(issue, q.get("issue") or issue, text)
+            tracker.decided(issue, where, text)
         except TrackerError:
             continue  # the record wins; the next surface tries again
-        _mark(store, q["id"], mirrored=True)
+        _mark(store, q["id"], mirrored=True, **extra)
 
 
 def _close_stopped_children(store: Store, r: RunRecord) -> None:
