@@ -66,6 +66,7 @@ COMMANDS = (
     "questions",
     "ui",
     "watch",
+    "top",
 )  # `run <issue>` is routed by cli.py
 COMMENT_TRACKERS = ("github", "linear")  # beans and beads: only the local command counts
 
@@ -90,6 +91,10 @@ def register(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-arg]
     qs = add("questions", "the questions waiting for the owner, with their options")
     qs.add_argument("--all", action="store_true", help="every repository the factory has worked in")
     qs.add_argument("--json", action="store_true", help="one JSON list, shape in the plan")
+    t = add("top", "runs and open questions on one screen, answer from the keyboard")
+    t.add_argument("--all", action="store_true", help="every repository the factory has worked in")
+    t.add_argument("--interval", type=float, default=5.0, help="seconds between refreshes")
+    t.add_argument("--once", action="store_true", help="print one plain frame and exit")
     u = add("ui", "write the run timeline and serve it on 127.0.0.1")
     u.add_argument("issue")
     u.add_argument("--port", type=int, default=0)
@@ -506,6 +511,10 @@ def run(args: argparse.Namespace, load_defs: Callable[[], dict[str, StepDef]]) -
             return cmd_status(repo, args.issue, args.json)
         case "questions":
             return cmd_questions(repo, args.all, args.json)
+        case "top":
+            from factory_engine.top import cmd_top
+
+            return cmd_top(repo, args.all, args.interval, args.once)
         case "ui":
             return cmd_ui(repo, args.issue, args.port, not args.no_serve)
         case "run" if getattr(args, "dry_run", False):  # read-only: no lease, no state, no steps

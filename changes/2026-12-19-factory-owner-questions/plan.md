@@ -66,10 +66,10 @@ Ships as one PR, factory 2.9.0 (minor: new capabilities, no format break).
 - [ ] **M3 Decide and go on**
   - [ ] default decision for safe questions, one per milestone record and reason, loop guard kept, recorded `by: default`
   - [ ] late override: reopen an open milestone with the owner's action, or file a `factory:followup` issue
-- [ ] **M4 Surfaces**
-  - [ ] `factory questions [--all] --json`: open questions across registered repos with full content
-  - [ ] `/factory:answer` skill: one AskUserQuestion dialog per question (options with consequences, recommended first), then `factory answer`
-  - [ ] `factory top`: curses TUI listing runs (repo, run, milestone, step, state, age, cost) and open questions; keys to answer
+- [x] **M4 Surfaces**
+  - [x] `factory questions [--all] --json`: open questions across registered repos with full content
+  - [x] `/factory:answer` skill: one AskUserQuestion dialog per question (options with consequences, recommended first), then `factory answer`
+  - [x] `factory top`: curses TUI listing runs (repo, run, milestone, step, state, age, cost) and open questions; keys to answer
 - [ ] **Ship**: tests per item fail on main first, full suite, 2.9.0 bump in the three places, one PR, auto-merge, install, memory updated
 
 ## Risks
