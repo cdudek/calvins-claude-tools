@@ -656,6 +656,12 @@ def test_the_release_runs_in_the_last_milestone_checkout_when_it_holds_the_candi
         repo / ".worktrees" / "s-M2"
     )
     assert tasks.calls == []  # its own state stays: no new target
+    # the release fixed something in that checkout: a resume keeps it (run 8 lost its doc fix)
+    own = repo / ".worktrees" / "s-M2"
+    _git(own, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty",
+         "-m", "factory: update ARCHITECTURE.md and ADRs")  # fmt: skip
+    assert native.release_checkout(e, c, "s", "M2", "refs/factory/s/integration") == own
+    assert tasks.calls == []
 
 
 # ---- builder-fix on a base merge in progress (defect 63) ----
