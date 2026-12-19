@@ -307,6 +307,14 @@ def test_deciding_a_question_issue_comments_and_closes_it_without_touching_label
     ]
 
 
+def test_a_replaced_or_no_longer_asked_question_issue_gets_its_note_and_closes() -> None:
+    for note in ("Replaced by #74", "No longer asked: the run moved on"):
+        t, gh = tracker(("issue comment 12", out("")), ("issue close 12", out("")))
+        t.decided("7", "12", note)
+        assert gh.calls[0][0] == ["gh", "issue", "comment", "12", "-R", "o/r", "--body-file", "-"]
+        assert note in (gh.calls[0][1] or "") and gh.lines()[-1] == "gh issue close 12 -R o/r"
+
+
 def test_a_question_asked_on_the_run_issue_is_decided_there_without_closing_it() -> None:
     t, gh = tracker(("issue comment 7", out("")))
     t.decided("7", "7", "Decided: Retry (by owner)")
