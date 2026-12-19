@@ -172,3 +172,21 @@ def test_builders_and_verifiers_may_look_a_command_up_but_never_run_any_command(
         allow = profile(role)["permissions"]["allow"]
         assert {"Bash(command -v *)", "Bash(which *)"} <= set(allow), role
         assert "Bash(command *)" not in allow, role
+
+
+def test_a_builder_may_run_the_program_of_every_command_the_plan_makes_it_run() -> None:
+    """r3: the task check ran `cargo test`, the profile allowed only pnpm; the headless builder
+    was refused and returned `blocked`. The first word is granted, whatever the stack."""
+    from factory_engine.profiles import program_rules
+
+    got = program_rules([
+        "pnpm tsc --noEmit && cargo test --test session_edit",
+        "test ! -f package.json || (pnpm install && pnpm exec playwright install chromium)",
+        "RUST_LOG=debug cargo fmt --check | tail -5; scripts/ci-local",
+        "echo $(cargo --version)",
+    ])  # fmt: skip
+    assert {"cargo", "cargo *", "scripts/ci-local", "./scripts/ci-local *"} <= set(got)
+    assert not {"pnpm", "pnpm *", "test", "test *", "tail", "echo"} & set(got)  # already allowed
+    allow = profile("builder", programs=["cargo test && uv run pytest"])["permissions"]["allow"]
+    assert "Bash(cargo *)" in allow and "Bash(cargo)" in allow
+    assert "Bash(cargo *)" not in profile("builder")["permissions"]["allow"]

@@ -93,6 +93,7 @@ class FakeTasks:
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
         self.grants: list[tuple[str, list[str], str, str | None]] = []
         self.round = 1
+        self.said: list[Any] = []  # the builder result each finish was given
         self.moved = False  # the recorded target is stale
         self.integrity = integrity.Result()  # what the gate's integrity says now
         self.asked: list[tuple[str, str]] = []  # (checkout, milestone) each time one was made
@@ -133,13 +134,15 @@ class FakeTasks:
     def start(self, task: str) -> Out:
         return self._reply("start", task)
 
-    def finish(self, task: str) -> Out:
+    def finish(self, task: str, said: Any = None) -> Out:
+        self.said.append(said)
         return self._reply("finish", task)
 
     def session_tasks(self) -> list[str]:
         return [t for t in self._reply("session_tasks").text.split() if t]
 
-    def finish_session(self, order: list[str]) -> Out:
+    def finish_session(self, order: list[str], said: Any = None) -> Out:
+        self.said.append(said)
         return self._reply("finish_session", order)
 
     def attempt(self, kind: str, what: str = "", task: str | None = None) -> Out:

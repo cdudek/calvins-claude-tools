@@ -375,3 +375,20 @@ def test_a_usage_limit_or_logout_marks_the_agent_unavailable() -> None:
     off = "Your organization has disabled Claude subscription access for Claude Code · Use a key"
     assert _result(AgentRun(error=off), 1, "").unavailable.startswith("organization has disabled")
     assert _result(AgentRun(error="claude reported error_max_turns: x"), 1, "").unavailable == ""
+
+
+def test_a_builder_profile_allows_the_programs_of_the_task_check_and_the_plan_setup(
+    env: Env,
+) -> None:
+    task = {"id": "T1", "check": "cargo test --test x && pnpm vitest run", "setup": "uv sync"}
+    ins = {"milestone": {"id": "M1", "tasks": [task]}, "task": task, "setup": "cargo fetch"}
+    allow = plan(env.ctx(), call("builder", inputs=ins), None, "x").profile["permissions"]["allow"]
+    assert "Bash(cargo *)" in allow and "Bash(cargo)" in allow
+    assert "Bash(uv *)" in allow  # already a builder command: no second rule
+    session = {**ins, "task": None, "tasks": [{"id": "T9", "check": "go test ./..."}]}
+    allow = plan(env.ctx(), call("builder", inputs=session), None, "x").profile["permissions"][
+        "allow"
+    ]
+    assert "Bash(go *)" in allow
+    other = plan(env.ctx(), call("verifier", inputs=ins), None, "x").profile["permissions"]["allow"]
+    assert "Bash(cargo *)" not in other  # only a builder runs the plan's commands

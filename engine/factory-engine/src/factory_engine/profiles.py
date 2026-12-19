@@ -10,6 +10,7 @@ No profile holds a holdout path or the verifier token: the guard finds the token
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import sys
 from collections.abc import Callable
@@ -127,6 +128,34 @@ def check_rules(checks: list[str] | tuple[str, ...]) -> list[str]:
     return out
 
 
+SHELL_WORDS = frozenset({"cd", "export", "set", "true", "false", "exit", "if", "then", "fi", "for"})
+SEPARATORS = re.compile(r"&&|\|\||;|\||\n")
+
+
+def program_rules(commands: list[str] | tuple[str, ...]) -> list[str]:
+    """The program each command of the approved plan runs (task check and setup, plan setup):
+    `cargo test --test x && pnpm tsc` gives `Bash(cargo)` and `Bash(cargo *)`, whatever the stack.
+    Every part of a compound command (`&&`, `||`, `;`, `|`) grants its first word (a leading
+    `VAR=value` is skipped); a program a builder already runs and a shell keyword add nothing. A
+    relative script (`scripts/ci`) also gets its `./` form."""
+    out: list[str] = []
+    for c in commands:
+        for part in (p.strip().lstrip("(!").strip() for p in SEPARATORS.split(c)):
+            words = part.split()
+            while words and re.fullmatch(r"[A-Za-z_]\w*=\S*", words[0]):
+                words.pop(0)
+            prog = words[0] if words else ""
+            if (
+                not re.fullmatch(r"[\w.+/-]+", prog)
+                or prog in SHELL_WORDS
+                or prog in BUILDER_COMMANDS
+            ):
+                continue
+            forms = [prog, f"./{prog}"] if "/" in prog and prog[0] not in "./" else [prog]
+            out += [f"{f}{sfx}" for f in forms for sfx in ("", " *")]
+    return list(dict.fromkeys(out))
+
+
 def abs_rule(path: Path) -> str:
     """Claude's absolute path syntax: a leading double slash."""
     return "//" + str(path).lstrip("/")
@@ -154,6 +183,7 @@ def build_profile(
     owned: list[str] | tuple[str, ...] = (),
     read_extra: list[Path] | tuple[Path, ...] = (),
     checks: list[str] | tuple[str, ...] = (),
+    programs: list[str] | tuple[str, ...] = (),
     sockets: Path | None = None,
     evidence: Path | None = None,
 ) -> dict[str, Any]:
@@ -170,6 +200,7 @@ def build_profile(
         allow += [f"Edit({wt}/**)", f"Write({wt}/**)"]
         allow += [f"Bash({c} *)" for c in BUILDER_COMMANDS]
         allow += [f"Bash({c})" for c in check_rules(checks)]
+        allow += [f"Bash({c})" for c in program_rules(programs) if f"Bash({c})" not in allow]
     if builder:
         # Edit(path) covers every file-editing tool; claude ignores Write(path) deny rules.
         # A protected glob that covers a file the approved plan gives this task stays editable

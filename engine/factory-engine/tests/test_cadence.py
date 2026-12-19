@@ -145,3 +145,33 @@ def test_the_pr_body_names_the_cadence() -> None:
 
 def test_the_walk_plan_is_full_for_the_existing_flow_tests() -> None:
     assert PLAN["cadence"] == "full"
+
+
+# ---- nothing built is never done ----
+
+
+def _empty_run() -> list[dict[str, Any]]:
+    return [
+        {"t": "nochange", "M": "M1", "T": "T1"}, {"t": "nochange", "M": "M1", "T": "T2"},
+        {"t": "gate", "M": "M1", "codeSha": "c0de"},
+    ]  # fmt: skip
+
+
+def test_a_milestone_that_built_nothing_is_refused_without_pass_evidence_even_when_lean() -> None:
+    recs = _empty_run()
+    inconclusive = {"t": "evidence", "M": "M1", "req": "req-1", "result": "INCONCLUSIVE"}
+    for seen in (recs, [*recs, inconclusive]):  # INCONCLUSIVE never counts
+        for verify_on in (False, True):
+            missing = receipts.milestone_missing(seen, M1, "c0de", None, verify=verify_on)
+            assert any(m.startswith("proof: M1 built nothing for req-1") for m in missing)
+        assert any(m.startswith("proof:") for m in receipts.release_missing(
+            [*seen, {"t": "merged", "M": "M1"}], [M1], [], "c0de", None, True))  # fmt: skip
+
+
+def test_pass_evidence_for_the_requirement_lets_a_no_change_milestone_through() -> None:
+    proof = [{"t": "evidence", "M": "M1", "req": r, "result": "PASS"} for r in ("req-1", "req-2")]
+    missing = receipts.milestone_missing([*_empty_run(), *proof], M1, "c0de", None, verify=False)
+    assert not [m for m in missing if m.startswith("proof:")]
+    after = {**proof[0], "result": "FAIL"}  # the latest row wins
+    again = receipts.milestone_missing([*_empty_run(), *proof, after], M1, "c0de", None, False)
+    assert any(m.startswith("proof:") for m in again)

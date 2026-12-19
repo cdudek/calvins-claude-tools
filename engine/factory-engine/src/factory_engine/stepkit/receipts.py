@@ -17,6 +17,8 @@ Records = list[dict[str, Any]]
 SETTLED = ("accepted", "nochange", "dropped")
 KEPT = ("accepted", "nochange")
 
+NO_PROOF = "no PASS evidence shows it already holds"
+
 # the gate's stale-evidence problem: only a fresh suites run answers it
 STALE_SUITES = "the suites evidence is not for the candidate code"
 
@@ -31,9 +33,24 @@ def latest(recs: Records, t: str, **match: Any) -> dict[str, Any] | None:
 def outcome(recs: Records, ms: str, task: str) -> str | None:
     last = None
     for r in recs:
-        if r.get("t") in SETTLED and r.get("M") == ms and r.get("T") == task:
-            last = str(r["t"])
+        if r.get("M") == ms and r.get("T") == task:
+            if r.get("t") in SETTLED:
+                last = str(r["t"])
+            elif r.get("t") == "reopen":  # a recovery: the task is owed again
+                last = None
     return last
+
+
+def merged(recs: Records, ms: str) -> bool:
+    """The milestone's merge into the integration tip stands: a recovery that reopened one of its
+    tasks (`reopen`) withdraws the merge until the milestone integrates again."""
+    ok = False
+    for r in recs:
+        if r.get("M") == ms and r.get("t") == "reopen":
+            ok = False
+        elif r.get("M") == ms and r.get("t") == "merged":
+            ok = True
+    return ok
 
 
 def milestone_states(
@@ -44,10 +61,11 @@ def milestone_states(
     for m in milestones:
         tasks = [str(t["id"]) for t in m.get("tasks", [])]
         settled = [t for t in tasks if outcome(recs, m["id"], t) in SETTLED]
-        merged = latest(recs, "merged", M=m["id"]) is not None
+        done_merge = merged(recs, m["id"])
         out.append({
             "id": m["id"], "settled": settled, "unbuilt": [t for t in tasks if t not in settled],
-            "merged": merged, "done": bool(tasks) and len(settled) == len(tasks) and merged,
+            "merged": done_merge,
+            "done": bool(tasks) and len(settled) == len(tasks) and done_merge,
         })  # fmt: skip
     return out
 
@@ -61,6 +79,54 @@ def kept_requirements(recs: Records, m: dict[str, Any]) -> list[str]:
         if not tasks or any(outcome(recs, m["id"], t["id"]) in KEPT for t in tasks):
             kept.append(req)
     return kept
+
+
+def has_pass(recs: Records, ms: str, req: str) -> bool:
+    """Is there PASS evidence for `req` in milestone `ms`: its latest builder evidence row says
+    PASS, or a verifier PASS exists. INCONCLUSIVE and FAIL never count."""
+    if any(r.get("t") == "verify" and r.get("req") == req and r.get("result") == "PASS"
+           and r.get("M") == ms for r in recs):  # fmt: skip
+        return True
+    rows = [
+        r for r in recs if r.get("t") == "evidence" and r.get("M") == ms and r.get("req") == req
+    ]
+    return bool(rows) and rows[-1].get("result") == "PASS"
+
+
+def nothing_built(recs: Records, m: dict[str, Any]) -> list[str]:
+    """The milestone's requirements that nothing was built for (every kept task covering them
+    ended `nochange`) and that have no PASS evidence. Whatever the cadence, a requirement with no
+    code behind it needs proof that it already holds, or the milestone is not done."""
+    ms = m["id"]
+    out = []
+    for req in kept_requirements(recs, m):
+        kept = [
+            outcome(recs, ms, t["id"]) for t in m.get("tasks", []) if req in t.get("covers", [])
+        ]
+        kept = [o for o in kept if o in KEPT]
+        if kept and set(kept) == {"nochange"} and not has_pass(recs, ms, req):
+            out.append(req)
+    return out
+
+
+def stale_nochange(recs: Records, milestones: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """Per milestone, the tasks whose kept outcome is a `nochange` nothing vouches for: the
+    builder never said done (an older engine took a blocked or failed builder's empty pass as
+    done) and a requirement the task covers has no PASS evidence. A run that stopped on such a
+    record reopens exactly these tasks; a real merge, or a `nochange` whose requirements are
+    proved, stays."""
+    out: dict[str, list[str]] = {}
+    for m in milestones:
+        ms = m["id"]
+        for t in m.get("tasks", []):
+            if outcome(recs, ms, t["id"]) != "nochange":
+                continue
+            rec = [r for r in recs if r.get("t") == "nochange" and r.get("M") == ms
+                   and r.get("T") == t["id"]][-1]  # fmt: skip
+            reqs = t.get("covers") or m.get("covers") or []
+            if rec.get("said") != "done" and not all(has_pass(recs, ms, r) for r in reqs):
+                out.setdefault(ms, []).append(str(t["id"]))
+    return out
 
 
 def needs_security(milestones: list[dict[str, Any]]) -> bool:
@@ -111,6 +177,8 @@ def milestone_missing(
     gaps = [r for r in kept_requirements(recs, m) if not verified(recs, r, code, holdout)]
     if verify and gaps:
         missing.append(f"verify: no verifier PASS at code {code} for {', '.join(gaps)}")
+    if empty := nothing_built(recs, m):
+        missing.append(f"proof: {m['id']} built nothing for {', '.join(empty)}: {NO_PROOF}")
     return missing
 
 
@@ -129,11 +197,12 @@ def release_missing(
     for m in milestones:
         outs = [outcome(recs, m["id"], t["id"]) for t in m.get("tasks", [])]
         built = bool(outs) and all(o in SETTLED for o in outs) and any(o in KEPT for o in outs)
-        merged = latest(recs, "merged", M=m["id"]) is not None
-        if not built or (integration and not merged):
+        if not built or (integration and not merged(recs, m["id"])):
             missing.append(
                 f"integrity: {m['id']} is not built" + (" and merged" if integration else "")
             )
+        if empty := nothing_built(recs, m):
+            missing.append(f"proof: {m['id']} built nothing for {', '.join(empty)}: {NO_PROOF}")
     last = milestones[-1]["id"] if milestones else None
     if (
         last
