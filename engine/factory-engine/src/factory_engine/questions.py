@@ -304,6 +304,16 @@ def group_question(step: str, items: list[dict[str, Any]], qid: str) -> dict[str
     return q
 
 
+def _group_id(step: str, taken: set[str]) -> str:
+    base = "items-" + re.sub(r"[^\w]+", "-", step).strip("-")
+    return next(c for c in (base, *(f"{base}-{n}" for n in range(2, 10_000))) if c not in taken)
+
+
+def _group_id(step: str, taken: set[str]) -> str:
+    base = "items-" + re.sub(r"[^\w]+", "-", step).strip("-")
+    return next(c for c in (base, *(f"{base}-{n}" for n in range(2, 10_000))) if c not in taken)
+
+
 def covered(r: RunRecord) -> set[str]:
     """The item ids some question already asks about: its own id, or a group's member."""
     return {q["id"] for q in r.questions} | {m for q in r.questions for m in q.get("members", ())}
@@ -318,11 +328,8 @@ def item_questions(r: RunRecord) -> list[dict[str, Any]]:
     for step in dict.fromkeys(i["step"] for i in new):
         plain = [i for i in new if i["step"] == step and i.get("kind") not in SPECIAL]
         if len(plain) > 1:
-            base = "items-" + re.sub(r"[^\w]+", "-", step).strip("-")
-            qid = next(c for c in (base, *(f"{base}-{n}" for n in range(2, 10_000)))
-                       if c not in taken)  # fmt: skip
-            taken.add(qid)
-            out.append(group_question(step, plain, qid))
+            out.append(group_question(step, plain, _group_id(step, taken)))
+            taken.add(out[-1]["id"])
     grouped = {m for q in out for m in q["members"]}
     return [*out, *(item_question(i) for i in new if i["id"] not in grouped)]
 
@@ -401,15 +408,7 @@ def surfacer(
                and not q.get("engine") for q in rec.questions):  # fmt: skip
             after_answer(store, None)  # the ledger; the tracker hears it with the question
             rec = apply_answers(store)  # decided by default: the run goes on, even unposted
-        for q in _unposted(rec):
-            try:
-                where = tracker.ask(issue, q["text"], render(q, issue, rec.run_id, comment_answers))
-            except TrackerError as e:
-                _mark(store, q["id"], post_error=str(e))
-                continue
-            rec = _mark(store, q["id"], posted=True, issue=where, postedAt=now_iso())
-        mirror(store, tracker)  # an answer whose tracker write failed is told now
-        rec = store.load() or rec
+        rec = post_open(store, tracker, comment_answers=comment_answers) or rec
         if rec.status in (BLOCKED, PARK) and any(
             q["kind"] == STOP and q["status"] == OPEN and q["posted"] for q in rec.questions
         ):
@@ -422,6 +421,25 @@ def surfacer(
         return rec
 
     return surface
+
+
+def post_open(store: Store, tracker: Tracker, *, comment_answers: bool = False) -> RunRecord | None:
+    """Post every question that is not on the tracker yet, then tell the tracker what changed
+    for the others (decided, replaced, no longer asked). A tracker failure leaves the write
+    for the next call."""
+    rec = store.load()
+    issue = str(rec.issue.get("id") or "") if rec else ""
+    if rec is None or not issue:
+        return rec
+    for q in _unposted(rec):
+        try:
+            where = tracker.ask(issue, q["text"], render(q, issue, rec.run_id, comment_answers))
+        except TrackerError as e:
+            _mark(store, q["id"], post_error=str(e))
+            continue
+        _mark(store, q["id"], posted=True, issue=where, postedAt=now_iso())
+    mirror(store, tracker)  # an answer whose tracker write failed is told now
+    return store.load()
 
 
 def _try(write: Callable[..., None], *args: Any) -> None:
@@ -863,6 +881,10 @@ def mirror(store: Store, tracker: Tracker) -> None:
             if not q.get("posted"):
                 continue
             text = MOVED
+            if new := next((x for x in rec.questions if x["id"] == q.get("replacedBy")), None):
+                if not (new.get("posted") and new.get("issue")):
+                    continue  # the pointer waits until the new question has an issue
+                text = f"Replaced by #{new['issue']}"
         elif q.get("by") == DEFAULT and not q.get("engine") and not q.get("confirmed"):
             if rec.status == DONE:
                 text = f"Decided: {_label(q)} (by {q.get('by', OWNER)})"
@@ -873,7 +895,7 @@ def mirror(store: Store, tracker: Tracker) -> None:
         else:
             text = f"Decided: {_label(q)} (by {q.get('by', OWNER)})"
         where = q.get("issue") or issue
-        if where == issue and text == MOVED:
+        if where == issue and (text == MOVED or text.startswith("Replaced by")):
             _mark(store, q["id"], mirrored=True, **extra)  # asked as a comment: nothing to close
             continue
         try:
@@ -912,6 +934,48 @@ def _close_stopped_children(store: Store, r: RunRecord) -> None:
                 c.status, c.reason = DONE, ""
 
         GitRefStore(repo, f"{run}/{key}").update(close)
+
+
+def reopen_defaulted_items(store: Store) -> int:
+    """Repair for a run an engine before 2.9.5 left: its item questions the engine accepted by
+    default (the owner never saw them) are asked again, grouped per step like any other items.
+    Each old question is superseded and points at the one that replaces it, so its issue
+    closes with "Replaced by #<new issue>" once the new one is posted. Nothing is rewound: a
+    default only ever took `accept`, which changes nothing in the run (apply_answers has an
+    effect for it only on an approval item, and those are never defaulted). Returns how many
+    old questions it replaced; a second call finds none."""
+    replaced: list[int] = []
+
+    def mutate(r: RunRecord) -> None:
+        items = {i["id"]: i for i in r.items}
+        if r.status == DONE:  # "block the run" would be a dead option on a finished run
+            return replaced.append(0)
+        old = [
+            q for q in r.questions
+            if q["kind"] == ITEM and q["status"] == ANSWERED and q.get("by") == DEFAULT
+            and not q.get("confirmed") and q["id"] in items
+            and items[q["id"]].get("kind") not in SPECIAL
+            and next(o["action"] for o in q["options"] if o["key"] == q["answer"]) == "accept"
+        ]  # fmt: skip
+        taken = {q["id"] for q in r.questions}
+        fresh: list[dict[str, Any]] = []
+        for step in dict.fromkeys(q["step"] for q in old):
+            mine = [q for q in old if q["step"] == step]
+            if len(mine) > 1:
+                new = group_question(step, [items[q["id"]] for q in mine], _group_id(step, taken))
+                taken.add(new["id"])
+            else:
+                new = item_question(items[mine[0]["id"]])
+            fresh.append(new)
+            for q in mine:
+                q["replacedBy"] = new["id"]
+        for q in old:  # the old question steps aside: its id is the item's, and the new one's too
+            q.update(id=f"{q['id']}-default", status=SUPERSEDED)
+        r.questions.extend(fresh)
+        replaced.append(len(old))
+
+    store.update(mutate)
+    return replaced[-1]
 
 
 def apply_answers(store: Store) -> RunRecord:

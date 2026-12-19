@@ -39,7 +39,9 @@ from factory_engine.questions import (
     comment_answers,
     guard_key,
     poll_answers,
+    post_open,
     record_answer,
+    reopen_defaulted_items,
     surfacer,
 )
 from factory_engine.record import READY, RUNNING, RunRecord, engine_revision
@@ -351,6 +353,10 @@ def cmd_resume(
             print(f"recorded from the issue: {d}")
         for m in refused:
             print(f"refused: {m}", file=sys.stderr)
+    if n := reopen_defaulted_items(store):
+        print(f"{run_id}: {n} item questions an older engine accepted by default are asked again")
+        if tracker is not None and issue:
+            post_open(store, tracker, comment_answers=by_comment and bool(cfg.owner))
     rec = apply_answers(store)
     if rec.status == PARK and (moved := retry_on_new_engine(repo, run_id, store, rec)):
         print(moved)
