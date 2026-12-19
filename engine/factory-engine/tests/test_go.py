@@ -283,6 +283,19 @@ def test_go_without_a_tracker_config_points_at_init(
     assert rc == 2 and "factory init" in capsys.readouterr().err
 
 
+def test_go_refuses_a_repo_with_no_checks_and_names_the_file(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(cli_go, "open_tracker", lambda _repo: FakeTracker())
+    rc = main(["go", f"changes/{SLUG}", "--repo", str(repo)])
+    err = capsys.readouterr().err
+    assert rc == 1 and ".factory/factory.yaml" in err and "checks: [{command:" in err
+    assert GitRefStore(repo, SLUG).load() is None  # nothing written, nothing built
+    (repo / ".factory").mkdir()
+    (repo / ".factory" / "factory.yaml").write_text("checks: [{command: npm test}]\n")
+    assert main(["go", f"changes/{SLUG}", "--repo", str(repo)]) == 0
+
+
 # ---- init ----
 
 

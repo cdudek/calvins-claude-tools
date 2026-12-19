@@ -102,6 +102,18 @@ def opt_out(root: Path) -> str:
     return str(raw.get("checks_reason") or "").strip()
 
 
+def missing(root: Path) -> str:
+    """One line when the repo names no check and did not opt out: the rule `_run_checks` applies
+    to a change that touches code (`unchecked`, which blocks the release), said before any build."""
+    if configured(root) or opt_out(root):
+        return ""
+    return (
+        f"no checks in {settings_file(root)}: the release would park `unchecked`. Add one, "
+        'e.g. `checks: [{command: "npm test"}]`, or write `checks: []` and a `checks_reason` '
+        "to opt out."
+    )
+
+
 def is_code(path: str) -> bool:
     return path != "plan.md" and not path.startswith(NOT_CODE)
 

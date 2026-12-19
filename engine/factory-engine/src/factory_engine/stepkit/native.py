@@ -2390,6 +2390,11 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
                 plan["withheldRequirements"] = sorted(
                     {r for m in milestones for r in m.get("covers") or []} - kept
                 )  # the delta's entries for them wait for the run that delivers them
+                plan["withheldMilestones"] = {  # the release PR names what it leaves out, and why
+                    str(m["id"]): str(runs.get(m["id"]) or "skipped")
+                    for m in milestones
+                    if runs.get(m.get("id")) != "done"
+                }
                 plan["requirements"] = [r for r in plan.get("requirements") or [] if r in kept]
                 plan["milestones"] = milestones = done
         last = milestones[-1] if milestones else {}
@@ -2427,7 +2432,11 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
         if gone := child_unavailable(rec):
             return Result(unavailable=gone, log=rec.reason)
         status = {"done": "done", "park": "parked", "blocked": "blocked"}.get(rec.status, "blocked")
-        return Result(output={"runs": {"release": rec.status}}, outcome=status, log=rec.reason,
+        out: dict[str, Any] = {"runs": {"release": rec.status}}
+        stuck = isinstance(runs, dict) and any(v in ("park", "blocked") for v in runs.values())
+        if status != "done" and stuck:  # the owner's retry takes the parked milestones up again
+            out["reopenAt"] = "milestones"
+        return Result(output=out, outcome=status, log=rec.reason,
                       items=child_items("release", rec))  # fmt: skip
     if approved and not ship.get("integration"):  # a resumed milestone skips cut_ref
         drop_shipped_cut(env, slug, str(ship.get("base") or "main"), approved)

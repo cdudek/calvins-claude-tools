@@ -186,9 +186,10 @@ def plan_block(kit: Kit, change: dict[str, Any]) -> dict[str, Any]:
 
 def plan_problem(kit: Kit, change: dict[str, Any], base: str) -> str:
     """Why the approved plan cannot be used, or ''. The plan must exist at the approved commit and
-    that commit must be reachable from this checkout, the base or the plan branch
-    (`plan/<slug>`, which `factory plan` creates and which is not merged yet). Branch names carry
-    no other meaning: a plan on any branch the run can see is the owner's approved plan."""
+    that commit must be reachable from this checkout, the base, the plan branch (`plan/<slug>`,
+    which `factory plan` creates and which is not merged yet) or any other local or remote-tracking
+    branch. Branch names carry no other meaning: a plan on any branch the run can see is the
+    owner's approved plan."""
     approved, path, slug = (str(change.get(k) or "") for k in ("approved", "planPath", "slug"))
     if kit.shell.run(
         ["git", "rev-parse", "--verify", "--quiet", f"{approved}^{{commit}}"], kit.cwd
@@ -199,6 +200,11 @@ def plan_problem(kit: Kit, change: dict[str, Any], base: str) -> str:
     for ref in ("HEAD", base, f"origin/{base}", f"plan/{slug}"):
         if kit.shell.run(["git", "merge-base", "--is-ancestor", approved, ref], kit.cwd)[0] == 0:
             return ""
+    held = kit.shell.run(
+        ["git", "for-each-ref", "--contains", approved, "refs/heads", "refs/remotes"], kit.cwd
+    )
+    if held[0] == 0 and held[1].strip():  # any local or remote-tracking branch holds it
+        return ""
     return (
         f"approved {approved[:12]} is on no branch this run can reach: not on HEAD, {base} or "
         f"plan/{slug}"

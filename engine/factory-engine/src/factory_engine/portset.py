@@ -79,11 +79,19 @@ def make_subflow(
             flow, defs, store, PortSet.real(child, plan, defs, agent),
             EventLog(child.runs / "events.jsonl"), run_id=child.run_id,
         )  # fmt: skip
-        ex.start(plan)
+        refit(ex.start(plan), store, flow, plan)
         bind_token(store, child)
         return ex.run(resume=True)
 
     return subflow
+
+
+def refit(rec: RunRecord, store: Store, flow: Flow, plan: dict[str, Any]) -> None:
+    """A stopped child kept its plan; a retry that now ships other milestones than it was built
+    for (a release after parked milestones were taken up again) starts it over on the new plan."""
+    ids = [m.get("id") for m in plan.get("milestones") or []]
+    if rec.status != "done" and ids != [m.get("id") for m in rec.plan.get("milestones") or []]:
+        store.update(lambda r: (setattr(r, "plan", plan), setattr(r, "current", flow.entry)))
 
 
 def bind_token(store: Store, ctx: RunContext) -> None:
