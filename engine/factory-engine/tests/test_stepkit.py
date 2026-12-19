@@ -74,6 +74,17 @@ def test_suites_pending_records_a_job_with_a_deadline(monkeypatch: pytest.Monkey
     assert gate.suites_eval(doc(out["output"]), kit(FakeChange())) == {"outcome": "pending"}
 
 
+def test_receipt_pending_is_a_poll_of_a_job_not_a_repeat_visit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gate, "receipt_problems", lambda d, k: [])
+    monkeypatch.setattr(gate_run.Gate, "from_doc", lambda d, k: _FakeGate())
+    monkeypatch.setattr(gate_run, "evaluate", lambda g: gate_run.GateResult(code=3, pending=True))
+    out = gate.receipt_run(doc(), kit(FakeChange()))
+    assert out["pending"]["id"].startswith("gate-M1-")
+    assert gate.receipt_eval(doc(out["output"]), kit(FakeChange())) == {"outcome": "pending"}
+
+
 class _FakeGate:
     top = Path(".")
 
