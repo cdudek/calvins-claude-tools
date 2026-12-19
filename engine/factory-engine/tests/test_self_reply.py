@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from factory_engine.questions import comment_answers
 from factory_engine.trackers import FakeTracker
 from factory_engine.trackers._cli import RunResult
@@ -111,3 +113,39 @@ def test_comments_an_older_engine_wrote_without_the_marker_are_still_skipped(rep
     store, t = _open_on_run_issue(repo)
     for old in ("## Question: Run it again?\n- **a:** Run it again.", "## Follow-up: x"):
         assert not _recorded(store, t, old)
+
+
+# ---- a default retry that cannot change anything is not taken ----
+
+
+def _stops_again(store: Any, t: FakeTracker, reason: str) -> dict[str, Any]:
+    """The run goes on after a default retry, then parks again for another reason."""
+    from factory_engine.questions import surfacer
+
+    store.update(lambda r: setattr(r, "status", "park") or setattr(r, "reason", reason))
+    rec = surfacer(store, t)(store.load())  # type: ignore[arg-type]
+    return rec.questions[-1]
+
+
+@pytest.mark.defaults
+def test_a_default_retry_is_not_taken_twice_when_nothing_changed_between_the_stops(
+    repo: Path,  # noqa: F811
+) -> None:
+    store, t = asked(repo, separate=False)  # stop-1 parked: taken by default, run going again
+    first = store.load().questions[0]
+    assert (first["by"], first["status"]) == ("default", "answered")
+    second = _stops_again(store, t, "`release` -> loop guard: the third visit in a row")
+    assert (second["id"], second["status"], second["answer"]) == ("stop-2", "open", None)
+    assert second["posted"]  # listed for the owner: the issue stays open
+    assert store.load().status == "park"  # it waits
+
+
+@pytest.mark.defaults
+def test_a_default_retry_is_taken_again_once_something_changed(repo: Path) -> None:  # noqa: F811
+    store, t = asked(repo, separate=False)
+    store.update(lambda r: r.plan.update(shipping={"base": "main"}, extra="a plan revision"))
+    second = _stops_again(store, t, "`release` -> loop guard: the third visit in a row")
+    assert (second["id"], second["by"]) == ("stop-2", "default")
+    # one default per stop reason still holds: the same reason again waits for the owner
+    third = _stops_again(store, t, "`release` -> loop guard: the third visit in a row")
+    assert third["status"] == "open"
