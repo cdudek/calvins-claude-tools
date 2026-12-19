@@ -29,6 +29,7 @@ from factory_engine.plancheck import check_plan, setup_command
 from factory_engine.profiles import architecture_file
 from factory_engine.record import READY, RunRecord
 from factory_engine.schema import SchemaError, StepDef, flow_digest, stepdef_digest
+from factory_engine.stepkit import checks
 from factory_engine.stepkit.native import deps_of
 from factory_engine.store import GitRefStore, Store, read_intake
 from factory_engine.trackers import (
@@ -516,6 +517,9 @@ def dispatch(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
         from factory_engine.adopt import adopt
 
         return adopt(repo, args.slug, args.approved, tracker=tracker, defs=defs)
+    if why := checks.missing(repo):  # the release would park `unchecked`: say it before any build
+        print(f"factory go: {why}", file=sys.stderr)
+        return 1
     return go(
         repo,
         args.folder,

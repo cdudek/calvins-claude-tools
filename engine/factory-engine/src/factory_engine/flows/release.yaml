@@ -284,6 +284,8 @@ steps:
       milestones: plan.milestones
       requirements: plan.requirements
       stationsOff: plan.off   # stations switched off at GO, named in the PR body
+      withheld: plan.withheldRequirements   # a partial release: its outcomes are left out of the PR body
+      withheldMilestones: plan.withheldMilestones   # ...and the milestones named with why
       tiers: plan.tiers       # each milestone's risk tier and why, named in the PR body
       release: steps.risk.output   # the release candidate's own tier
       ci: steps.risk.output.ci     # ship or show arms auto-merge, ask never

@@ -172,3 +172,22 @@ def test_a_child_release_run_writes_its_agent_log_where_the_review_reads_it(
     doc = {"step": "build", "visit": 1, "run": "p1/release"}
     kit = Kit(change=FakeChange(), cwd=world["repo"])
     assert review.transcript(doc, kit) is not None
+
+
+def test_a_stopped_release_takes_the_plan_of_a_retry_that_ships_more_milestones() -> None:
+    from factory_engine.portset import refit
+    from factory_engine.record import RunRecord
+    from factory_engine.schema import Flow
+    from factory_engine.store import MemoryStore
+
+    old = {"milestones": [{"id": "M1"}]}
+    new = {"milestones": [{"id": "M1"}, {"id": "M2"}]}
+    store = MemoryStore()
+    rec = store.init(RunRecord(run_id="r/release", flow="release", status="park", plan=old,
+                               current="gate"))  # fmt: skip
+    flow = Flow(version=1, entry="risk", steps=[], source="release.yaml")
+    refit(rec, store, flow, old)  # the same milestones: nothing moves
+    assert (store.load() or rec).current == "gate"
+    refit(rec, store, flow, new)
+    got = store.load()
+    assert got is not None and got.plan == new and got.current == "risk"

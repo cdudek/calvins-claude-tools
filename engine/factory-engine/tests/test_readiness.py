@@ -192,6 +192,13 @@ def test_a_plan_on_the_base_or_on_head_is_usable_too(repo: Path) -> None:
     assert plan_problem(kit_for(repo), change_of(sha), "main") == ""  # an ancestor of HEAD
 
 
+def test_a_plan_on_any_other_branch_is_usable_from_another_checkout(repo: Path) -> None:
+    git(repo, "checkout", "-q", "-b", "2026-12-19-other-r3")  # not plan/x, not the base
+    sha = commit_plan(repo)
+    git(repo, "checkout", "-q", "main")
+    assert plan_problem(kit_for(repo), change_of(sha), "main") == ""
+
+
 def test_a_plan_no_branch_can_reach_is_refused_with_why(repo: Path) -> None:
     git(repo, "checkout", "-q", "--detach")
     sha = commit_plan(repo)  # a commit nothing points at once HEAD moves on

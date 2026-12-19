@@ -630,3 +630,26 @@ def test_the_engines_merge_head_of_a_merged_pr_counts_as_shipped(tmp_path: Path)
 
     k = real_kit(work, FakeChange(), Listed())
     assert publish.merged_pr(k, "release", "main", cand, "other") == ("9", merge)
+
+
+def test_a_partial_release_body_lists_only_the_shipped_outcomes_and_names_the_withheld(
+    tmp_path: Path,
+) -> None:
+    change = tmp_path / "changes" / "s"
+    change.mkdir(parents=True)
+    (change / "intent.md").write_text(
+        "## Problem\nslow\n\n## Outcome\n- outcome-1: connect\n- outcome-2: edit\n- outcome-3: save\n"
+    )
+    (change / "delta.md").write_text(
+        "### ADDED Requirements\n- req-1: shall connect [outcome-1]\n"
+        "- req-2: shall edit [outcome-2]\n- req-3: shall save [outcome-2] [outcome-3]\n"
+    )
+    what, _ = publish.what_why(tmp_path, "s", ["req-1"])
+    assert what == ["- **Outcome:** connect"]
+    assert len(publish.what_why(tmp_path, "s")[0]) == 3  # a full release lists every outcome
+    ins = {"withheld": ["req-2", "req-3"], "withheldMilestones": {"M2": "park", "M3": "skipped"}}
+    assert publish.withheld_line(ins) == [
+        "- **Withheld:** M2 (parked), M3 (skipped): their requirements (req-2, req-3) are not in "
+        "this PR and ship with the run that delivers them"
+    ]
+    assert publish.withheld_line({}) == []

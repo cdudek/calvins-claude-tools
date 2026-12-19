@@ -9,6 +9,8 @@ inputs:
   tiers: { required: false }  # each milestone's risk tier and why: named in the PR body
   release: { required: false }  # the release candidate's own tier
   stationsOff: { required: false }  # stations switched off for this run: named in the PR body
+  withheld: { required: false }  # a partial release: the requirements left out; the PR body lists only the outcomes the shipped ones cite
+  withheldMilestones: { required: false }  # a partial release: milestone id -> park or skipped, named in the PR body
   milestone: { required: false }
   plannedTier: { required: false }  # the release: the tier the plan was approved at; a final diff above it is refused (parks)
   protected: { required: false }
