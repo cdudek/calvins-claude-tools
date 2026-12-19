@@ -79,12 +79,19 @@ Ships as one PR, factory 2.9.0 (minor: new capabilities, no format break).
   - [x] `factory questions [--all] --json`: open questions across registered repos with full content
   - [x] `/factory:answer` skill: one AskUserQuestion dialog per question (options with consequences, recommended first), then `factory answer`
   - [x] `factory top`: curses TUI listing runs (repo, run, milestone, step, state, age, cost) and open questions; keys to answer
-- [ ] **M5 Starting a run (owner 2026-12-19: "Both")**
-  - [ ] approving the plan starts the run: `factory go` runs the run's own preflight as a dry check, then starts `factory run <issue>` detached with a log; a failing preflight stops GO with the reason, before the owner leaves
-  - [ ] a `factory:ready` label on GitHub starts it: one launchd service `factory watch --all --follow --answers` over the registry starts ready issues and resumes answered runs
-  - [ ] `/factory:run` skill: GO ends with "started, log at …", never a command for the owner
-  - [ ] build output the engine copies into a task checkout (`wt step copy-ignored`) is excluded from git status, so a repo without `.gitignore` cannot park a task
+- [x] **M5 Starting a run (owner 2026-12-19: "Both")**
+  - [x] approving the plan starts the run: `factory go` runs the run's own preflight as a dry check, then starts `factory run <issue>` detached with a log; a failing preflight stops GO with the reason, before the owner leaves
+  - [x] a `factory:ready` label on GitHub starts it: one launchd service `factory watch --all --follow --answers` over the registry starts ready issues and resumes answered runs
+  - [x] `/factory:run` skill: GO ends with "started, log at …", never a command for the owner
+  - [x] build output the engine copies into a task checkout (`wt step copy-ignored`) is excluded from git status, so a repo without `.gitignore` cannot park a task
 - [ ] **Ship**: tests per item fail on main first, full suite, 2.9.0 bump in the three places, one PR, auto-merge, install, memory updated
+
+## How the owner uses it
+
+- **Approve:** approving the plan runs `factory go`, which checks the preflight and starts the run by itself (log in `.factory/logs/run-<issue>.log`); `--no-start` opts out.
+- **Label:** put `factory:ready` on an issue and the watcher starts it (an issue GO never set up still waits for its plan approval).
+- **Questions:** answer with `/factory:answer`, a GitHub reply or `factory top`.
+- **Once:** `factory watch --answers --install`, then the printed `launchctl bootstrap` line. The job runs `factory watch --all --follow --answers`.
 
 ## Risks
 
