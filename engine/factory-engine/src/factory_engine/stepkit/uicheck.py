@@ -21,6 +21,12 @@ same states while the hidden tests were checked on it (`uicheck.base_dir`).
 - Only measurements stamped with the commit being checked count: a picture of an older candidate
   is never this candidate's verdict.
 
+- ux.md against the DOM (2.8.0): the quoted strings of a designed state's `Copy` cell must be on
+  the captured page (visible text or an accessible name, case and whitespace ignored); a missing
+  one fails. No ratchet: the spec, not the base, says what the state shows.
+- Token and copy-catalogue findings (`style.py`, 2.8.0): ratcheted like axe. A finding the base
+  snapshot of the same state lacks fails; the ones it already had are only counted.
+
 A failure is a failed check: the builder gets one fix turn with the public lines below, then the
 run goes on and the PR names what is left. Code decides; no agent scores.
 """
@@ -28,12 +34,13 @@ run goes on and the PR names what is left. Code decides; no agent scores.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
 
 from factory_engine import holdouts
-from factory_engine.stepkit import app, proof, shots, uimeasure, uireplay
+from factory_engine.stepkit import app, design, proof, shots, uimeasure, uireplay
 from factory_engine.stepkit.kit import Kit, inputs, result
 from factory_engine.stepkit.simple import status_eval
 
@@ -134,6 +141,70 @@ def judge(
                 for rule, n in sorted(axe.items())
                 if rule in was and n > was[rule]
             ]
+    return failures, reported
+
+
+def _fold(text: str) -> str:
+    return " ".join(text.lower().split())
+
+
+def judge_spec(
+    expected: dict[str, list[str]], now: dict[str, dict[str, Any]]
+) -> tuple[list[str], list[str]]:
+    """(failures, reported) for ux.md's quoted copy: `expected` by state name, `now` the candidate's
+    measurements (a state seen twice keeps `name~2`; any visit may show the copy)."""
+    failures: list[str] = []
+    reported: list[str] = []
+    for name, wanted in sorted(expected.items()):
+        visits = [d for n, d in now.items() if n == name or n.startswith(f"{name}~")]
+        if not visits:
+            continue  # never captured: the PR already flags the missing screenshot
+        pages = [d["text"] for d in visits if isinstance(d.get("text"), str)]
+        if not pages:
+            reported.append(f"UI state {name}: page text not read; ux.md copy not checked, "
+                            "flagged for sampling")  # fmt: skip
+            continue
+        haystack = _fold("\n".join(pages))
+        failures += [f"UI state {name}: ux.md expects {w!r}, not on the page"
+                     for w in wanted if _fold(w) not in haystack]  # fmt: skip
+    return failures, reported
+
+
+def style_findings(folder: Path) -> dict[str, set[str]]:
+    """State name -> the token and catalogue findings of its style snapshot, without the element
+    index: the same finding on a moved element stays the same finding."""
+    out: dict[str, set[str]] = {}
+    for f in sorted(folder.glob("*.style.json")) if folder.is_dir() else []:
+        try:
+            doc = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(doc, dict) and isinstance(doc.get("findings"), list):
+            out[str(doc.get("name") or f.name.removesuffix(".style.json"))] = {
+                re.sub(r"^\[\d+\] ", "", str(x)) for x in doc["findings"]
+            }
+    return out
+
+
+def judge_style(
+    candidate: dict[str, set[str]], base: dict[str, set[str]], base_complete: bool = True
+) -> tuple[list[str], list[str]]:
+    """(failures, reported): a finding the base snapshot of the same state lacks fails; one it had
+    is counted. A state the base has no snapshot of (new, or an unmeasured base) only reports."""
+    failures: list[str] = []
+    reported: list[str] = []
+    for name, now in sorted(candidate.items()):
+        if not now:
+            continue
+        old = base.get(name)
+        if old is None or not base_complete:
+            reported.append(f"UI state {name}: {len(now)} token or copy findings, no base snapshot "
+                            "to compare; flagged for sampling")  # fmt: skip
+            continue
+        failures += [f"UI state {name}: new {f}" for f in sorted(now - old)]
+        if kept := len(now & old):
+            reported.append(f"UI state {name}: {kept} token or copy findings the base already "
+                            "had; not blocking")  # fmt: skip
     return failures, reported
 
 
@@ -275,6 +346,15 @@ def run_check(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     man = base_manifest(base_dir(kit.cwd, slug))
     complete = man.get("completed") is True
     failures, reported = judge(now, base, complete)
+    ux = kit.cwd / "changes" / slug / "ux.md"
+    rows = design.ux_states(ux.read_text()) if ux.is_file() else []
+    expected = {shots.name(str(r["screen"]), str(r["state"])): list(r["copy"])
+                for r in rows if r["testable"] and r["copy"]}  # fmt: skip
+    for more in (
+        judge_spec(expected, now),
+        judge_style(style_findings(root / here), style_findings(base_dir(kit.cwd, slug)), complete),
+    ):
+        failures, reported = failures + more[0], reported + more[1]
     pages = mobile_states(now)
     if pages:
         seen = replay_candidate(ins, kit, root / here, str(code or ""))

@@ -196,7 +196,8 @@ def broken_at_base(
     whether every test got a verdict. A `fresh` run starts the folder over; a partial one (the
     tests a rewrite changed) keeps the other tests' measurements and merges its verdicts."""
     if shot_dir is not None and fresh:
-        for old in [*shot_dir.glob("*.ui.json"), shot_dir / uicheck.MANIFEST,
+        for old in [*shot_dir.glob("*.ui.json"), *shot_dir.glob("*.style.json"),
+                    shot_dir / uicheck.MANIFEST,
                     shot_dir / uimeasure.LEDGER, shot_dir / uireplay.MOBILE]:  # fmt: skip
             old.unlink(missing_ok=True)  # a measurement of an earlier base run is never this run's
     running = app.begin(ins, cwd)

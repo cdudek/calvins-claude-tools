@@ -45,6 +45,16 @@ _SIZE = (
     f" path: location.pathname + location.search, over: {OVER}}}); }})()"
 )
 
+TEXT_CAP = 50_000
+_TEXT = (
+    "(() => { const t = [document.body ? document.body.innerText : ''];"
+    " for (const e of document.querySelectorAll('[aria-label],[alt],[placeholder],[title]'))"
+    " for (const a of ['aria-label', 'alt', 'placeholder', 'title'])"
+    " { const v = e.getAttribute(a); if (v) t.push(v); }"
+    " for (const e of document.querySelectorAll('input,textarea')) if (e.value) t.push(e.value);"
+    f" return JSON.stringify({{text: t.join('\\n').slice(0, {TEXT_CAP})}}); }})()"
+)
+
 
 def axe_script() -> str:
     """The script that makes `axe` exist on the page (once); it answers `{"ready": true}`."""
@@ -127,6 +137,7 @@ def sanitize(doc: dict[str, Any]) -> dict[str, Any]:
         "overflow": over if isinstance(over, dict) and all(
             isinstance(b, bool) for b in over.values()) else {},
         "exceptions": [str(e) for e in raised] if isinstance(raised, list) else None,
+        "text": doc["text"] if isinstance(doc.get("text"), str) else None,
     }  # fmt: skip
 
 
@@ -135,13 +146,16 @@ def measure(d: Driver) -> dict[str, Any]:
     exceptions. The page is only read, never resized: a capture inside a hidden test must not
     change the state the test goes on in."""
     out: dict[str, Any] = {"width": None, "height": None, "axe": None, "overflow": {},
-                           "exceptions": None, "url": None}  # fmt: skip
+                           "exceptions": None, "url": None, "text": None}  # fmt: skip
     size = d.eval(_SIZE)
     if isinstance(size, dict):
         path = size.get("path")
         out |= {"width": size.get("width"), "height": size.get("height")}
         out["url"] = path if isinstance(path, str) and path.startswith("/") else None
         out["overflow"][str(size.get("width"))] = bool(size.get("over"))
+    seen = d.eval(_TEXT)  # what a person can read and what a screen reader announces
+    if isinstance(seen, dict) and isinstance(seen.get("text"), str):
+        out["text"] = seen["text"]
     if d.eval(axe_script()) == {"ready": True}:
         found = d.eval(_RUN)
         out["axe"] = clean_axe(found)
