@@ -1037,8 +1037,12 @@ def grant_fix_round(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
         if any(x.get("t") == "grant" and x.get("kind") == FIX_ROUND and x.get("M") == ms
                and x.get("park") == park for x in recs):  # fmt: skip
             return None
+        why = f"owner answered {qid}"
+        # the `retry` mark buys the builder a fresh attempt budget too: without it the granted
+        # round reaches fix-all and stops at once on the spent review attempts
         return [{"t": "grant", "kind": FIX_ROUND, "M": ms, "park": park, "rounds": rounds,
-                 "why": f"owner answered {qid}", "items": covered}]  # fmt: skip
+                 "why": why, "items": covered},
+                {"t": "retry", "M": ms, "why": why}]  # fmt: skip
 
     ledger.append(repo, slug, build)
     ids = {i["id"] for i in held}

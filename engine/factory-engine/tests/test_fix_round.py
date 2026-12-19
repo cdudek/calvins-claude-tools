@@ -23,6 +23,7 @@ from factory_engine.replies import parse_reply
 from factory_engine.stepkit import simple
 from factory_engine.stepkit.fake import FakeChange
 from factory_engine.store import GitRefStore
+from factory_engine.tasks import since_retry
 from factory_engine.trackers import FakeTracker
 from tests.test_owner_questions import repo  # noqa: F401
 from tests.test_stepkit import kit
@@ -120,6 +121,13 @@ def test_the_answer_records_one_grant_for_the_park_and_resumes_the_release(
     parent, _ = parked_release(repo)
     rec = parent.load()
     assert rec is not None
+    ledger.append(
+        repo,
+        "chg",
+        lambda recs: [  # the release's review attempts are spent
+            {"t": "attempt", "kind": "review", "M": "M13", "what": "spent"} for _ in range(3)
+        ],
+    )
     groups = [q for q in rec.questions if q["id"].startswith("items-")]
     assert [q["id"] for q in groups] == ["items-release-final-verify", "items-release-security"]
     for q in groups:  # a plain "1" on each of the park's grouped questions
@@ -130,6 +138,10 @@ def test_the_answer_records_one_grant_for_the_park_and_resumes_the_release(
     assert after.status == "running" and after.reopened is True
     grants = [r for r in ledger.read(repo, "chg") if r.get("kind") == "fix-round"]
     assert len(grants) == 1 and grants[0]["M"] == "M13" and grants[0]["rounds"] == 1
+    # the grant also resets the builder's attempt budget, or fix-all stops at once as spent
+    recs = ledger.read(repo, "chg")
+    assert any(r.get("t") == "retry" and r.get("M") == "M13" for r in recs)
+    assert not [r for r in since_retry(recs, "M13") if r.get("t") == "attempt"]
     assert {i["id"] for i in after.items if i.get("fixRound") == 1} == {"item-1", "item-2",
                                                                           "item-3", "item-4"}  # fmt: skip
     # a later park gets its own grant
