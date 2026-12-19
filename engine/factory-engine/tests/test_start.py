@@ -145,3 +145,35 @@ def test_watch_all_runs_the_ready_pass_each_round_next_to_the_answers() -> None:
         also=lambda: seen.append("round") or [],
     )  # fmt: skip
     assert seen == ["round", "round"]
+
+
+def test_copied_build_output_never_shows_as_the_tasks_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    from factory_engine import tasks
+
+    git(tmp_path, "init", "-q")
+    (tmp_path / "a.txt").write_text("a")
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "base")  # no .gitignore
+    real = subprocess.run
+
+    def fake_run(argv: list[str], **kw: Any) -> Any:
+        if argv[0] != "wt":
+            return real(argv, **kw)
+        (tmp_path / "node_modules").mkdir()
+        (tmp_path / "node_modules" / "x").write_text("x")  # what copy-ignored leaves behind
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(tasks.shutil, "which", lambda n: "/bin/wt")
+    monkeypatch.setattr(tasks.subprocess, "run", fake_run)
+    t = tasks.Tasks.__new__(tasks.Tasks)
+    t.cow_ignored(tmp_path)
+    t.cow_ignored(tmp_path)  # idempotent
+    assert t.left_by_setup(tmp_path) == []
+    exclude = (tmp_path / ".git" / "info" / "exclude").read_text().splitlines()
+    assert exclude.count("/node_modules") == 1
+    (tmp_path / "work.py").write_text("w")  # the task's own work still shows
+    assert t.left_by_setup(tmp_path) == ["?? work.py"]
