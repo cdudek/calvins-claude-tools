@@ -279,7 +279,7 @@ class LinearTracker(Tracker):
             raise TrackerError("the Linear team has no workflow state of type unstarted")
         self._update(node["id"], stateId=todo[0]["id"])
 
-    def create(self, title: str, body: str) -> str:
+    def create(self, title: str, body: str, labels: Sequence[str] = ()) -> str:
         return self._create({"teamId": self._team_uuid(), "title": title, "description": body})
 
     def create_child(

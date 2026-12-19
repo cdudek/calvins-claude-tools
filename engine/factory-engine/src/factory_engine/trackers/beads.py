@@ -164,7 +164,7 @@ class BeadsTracker(Tracker):
         )
         return str(made["id"])
 
-    def create(self, title: str, body: str) -> str:
+    def create(self, title: str, body: str, labels: Sequence[str] = ()) -> str:
         return self._create(title, body, "--type", "epic")
 
     def create_child(

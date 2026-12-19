@@ -241,7 +241,7 @@ class BeansTracker(Tracker):
         made = self._beans("create", "--json", "--body", "-", *extra, "--", title, stdin=body)
         return str(made["bean"]["id"])
 
-    def create(self, title: str, body: str) -> str:
+    def create(self, title: str, body: str, labels: Sequence[str] = ()) -> str:
         return self._create(title, body, "--type", "epic")
 
     def create_child(

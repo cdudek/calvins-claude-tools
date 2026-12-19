@@ -113,8 +113,9 @@ class Tracker(ABC):
         """State `done`, the issue closed, with an optional last comment."""
 
     @abstractmethod
-    def create(self, title: str, body: str) -> str:
-        """A new open top-level issue with no factory state; returns its id."""
+    def create(self, title: str, body: str, labels: Sequence[str] = ()) -> str:
+        """A new open top-level issue with no factory state; returns its id. `labels` are extra
+        labels for a tracker that has them; the others ignore them."""
 
     @abstractmethod
     def create_child(
@@ -129,6 +130,21 @@ class Tracker(ABC):
     @abstractmethod
     def _open_with_state(self, state: State) -> list[Issue]:
         """Open issues carrying the state label, ascending by id (numbers as numbers)."""
+
+    def ask(self, run_issue: str, title: str, body: str) -> str:
+        """Put a question to the owner; returns the id of the issue that holds it. The default
+        has no room for a second issue: it is a comment on the run issue (and its id)."""
+        self.comment(run_issue, body)
+        return run_issue
+
+    def upsert_status(self, run_issue: str, body: str) -> None:
+        """The run's status text. The default adds a comment; an adapter edits one in place."""
+        self.comment(run_issue, body)
+
+    def decided(self, run_issue: str, question_issue: str, body: str) -> None:
+        """Say how a question was decided and close it where it has an issue of its own. The
+        default comments on the run issue, where `ask` put the question."""
+        self.comment(run_issue, body)
 
     def reopen(self, issue_id: str) -> None:
         """Open a closed issue again. An adapter without a way raises TrackerError."""
