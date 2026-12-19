@@ -1150,6 +1150,10 @@ def apply_answers(store: Store) -> RunRecord:
             elif (action in ("retry", FIX_ROUND) or approval) and r.status in (BLOCKED, PARK):
                 r.status, r.reason = "running", ""
                 r.reopened = action != "accept"  # the next resume honours the step's `reopenAt`
+                held = any(i["id"] == q["id"] and i.get("task") for i in r.items)
+                if approval and held and "milestones" in r.data:  # a held task is rebuilt there
+                    r.current = "milestones"
+                    r.data["milestones"]["unavailable"] = "reopened"  # no reuse of its stop
                 if q.get("by") != DEFAULT or q.get("engine"):  # only a default keeps the guard
                     r.recent = []
             elif action == "park" and r.status != DONE:

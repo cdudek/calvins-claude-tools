@@ -196,3 +196,17 @@ def test_the_owners_approval_of_a_held_task_is_granted_before_its_next_pass(tmp_
     rec.questions[0]["answer"] = "b"  # a block answer grants nothing
     _, again = build(tmp_path, parent_record=lambda: rec)
     assert again.grants == []
+
+
+def test_approving_a_held_task_sends_the_run_back_to_its_milestones_step() -> None:
+    item = {"id": "item-1", "step": "M1/build", "kind": "owner-approval", "milestone": "M1",
+            "task": "T1", "paths": ["package.json"], "reason": "r"}  # fmt: skip
+    rec = RunRecord(run_id="r", flow="change", status="park", current="release", items=[item],
+                    data={"milestones": {"output": {}}})  # fmt: skip
+    rec.questions = [questions.item_question(item)]
+    rec.questions[0].update(status="answered", answer="a")
+    store = MemoryStore()
+    store.init(rec)
+    after = questions.apply_answers(store)
+    assert after.status == "running" and after.current == "milestones"
+    assert after.data["milestones"]["unavailable"] == "reopened"
