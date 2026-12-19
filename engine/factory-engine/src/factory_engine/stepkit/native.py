@@ -60,7 +60,7 @@ from factory_engine.stepkit.plan import next_requirement
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
 from factory_engine.stepkit.simple import only_evidence
 from factory_engine.store import GitRefStore
-from factory_engine.tasks import RETRIES, SESSION, Tasks, TasksPort, deferred, since_retry
+from factory_engine.tasks import RETRIES, SESSION, Out, Tasks, TasksPort, deferred, since_retry
 
 PARALLEL = 3  # builder visits at a time
 MAX_ROUNDS = 20
@@ -246,6 +246,7 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
     tries: dict[str, int] = {}
     notes: list[str] = []  # what start/finish said per task: the only trace of a refusal
     owner: dict[str, str] = {}  # tasks the gate hands to the owner, with the gate's line
+    blocked: dict[str, str] = {}  # tasks whose builder said blocked, with what it said
     refused: dict[str, str] = {}  # what finish said about a task's last pass, for its next one
     outside: dict[str, set[str]] = {}  # the files a task's last pass was refused for
     target = tasks.target()
@@ -284,7 +285,10 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
                 tries[t] = TASK_TRIES
                 fails = [ln for ln in text.splitlines() if " FAIL " in ln]  # the gate's own reason
                 owner[t] = fails[-1] if fails else text.splitlines()[0]
-    return settled(tasks, m, plan_tasks, rounds, owner, notes)
+            if word == "blocked":  # a missing prerequisite: the same base blocks it again
+                tries[t] = TASK_TRIES
+                blocked[t] = text
+    return settled(tasks, m, plan_tasks, rounds, owner, notes, blocked)
 
 
 def settled(
@@ -294,6 +298,7 @@ def settled(
     rounds: int,
     owner: dict[str, str],
     notes: list[str],
+    blocked: dict[str, str] | None = None,
 ) -> Result:
     """The build step's answer from what the ledger says each task came to. `milestone` is what
     every later step of the flow reads: on the light path the builder's change.md gave it its
@@ -306,12 +311,14 @@ def settled(
     status = "done" if done else "partial" if kept else "none"
     reopen = {"reopenAt": "build"} if "open" in outcomes.values() else {}  # retry rebuilds
     head = [f"owner decision needed: {t}: {why}" for t, why in owner.items()]
+    head += [f"blocked, nothing built: {why}" for why in (blocked or {}).values()]
     return Result(
         output={
             "status": status,
             "tasks": outcomes,
             "rounds": rounds,
             "owner": owner,
+            **({"blocked": blocked} if blocked else {}),
             "milestone": m,
             **reopen,
         },
@@ -326,6 +333,7 @@ def build_session(call: StepCall, env: NativeEnv, tasks: TasksPort, m: dict[str,
     plan_tasks = {t["id"]: t for t in m.get("tasks", [])}
     notes: list[str] = []
     owner: dict[str, str] = {}
+    blocked: dict[str, str] = {}
     if not (target := tasks.target()).ok:
         notes.append(f"target: {target.text}")
     refused, rounds = "", 0
@@ -340,11 +348,14 @@ def build_session(call: StepCall, env: NativeEnv, tasks: TasksPort, m: dict[str,
         if word == "accepted":
             break
         refused = text
+        if word == "blocked":  # a missing prerequisite: the same base blocks it again
+            blocked.update({t: text for t in todo[:1]})
+            break
         if word == "owner":  # the owner's call: another builder visit changes nothing
             fails = [ln for ln in text.splitlines() if " FAIL " in ln]
             owner.update({t: fails[-1] if fails else text.splitlines()[0] for t in todo[:1]})
             break
-    return settled(tasks, m, plan_tasks, rounds, owner, notes)
+    return settled(tasks, m, plan_tasks, rounds, owner, notes, blocked)
 
 
 def _session_visit(
@@ -392,8 +403,8 @@ def _session_visit(
     if gap:
         return "failed", gap
     sha = task_head(env, wt)
-    fin = tasks.finish_session([t["id"] for t in todo])
-    word = "accepted" if fin.ok else "owner" if fin.kind == "owner" else "failed"
+    fin = tasks.finish_session([t["id"] for t in todo], said.output or {})
+    word = _word(fin)
     text = fin.text[-1500:]
     # a refused visit's live proof is kept too: the resumed visit may report less (its proof still
     # has to fit its own transcript and the final code to count)
@@ -673,12 +684,17 @@ def _task_visit(
     if gap:
         return "failed", gap
     sha = task_head(env, wt)
-    fin = tasks.finish(task["id"])
-    word = "accepted" if fin.ok else "owner" if fin.kind == "owner" else "failed"
+    fin = tasks.finish(task["id"], said.output or {})
+    word = _word(fin)
     text = fin.text[-1500:]
     if fin.ok:
         text += record_evidence(tasks, said.output, m["id"], task["id"], sha, said.log_name)
     return word, text
+
+
+def _word(fin: Out) -> str:
+    """What a finish came to, for the build loop: accepted | owner | blocked | failed."""
+    return "accepted" if fin.ok else fin.kind if fin.kind in ("owner", "blocked") else "failed"
 
 
 def build_eval_outcome(output: dict[str, Any] | None) -> str:

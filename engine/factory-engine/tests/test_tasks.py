@@ -173,6 +173,40 @@ def test_a_task_that_committed_nothing_is_recorded_as_no_change(w: World) -> Non
     assert [r["t"] for r in ledger.read(w.main, SLUG)] == ["nochange"]
 
 
+def test_a_blocked_builder_with_no_commit_is_a_failed_attempt_not_no_change(w: World) -> None:
+    w.t.start("T2")
+    said = {"status": "blocked", "commits": [], "notes": "needs T1 built and M2 merged first"}
+    out = w.t.finish("T2", said)
+    assert not out.ok and out.kind == "blocked"
+    assert "blocked" in out.text and "needs T1 built and M2 merged first" in out.text
+    recs = ledger.read(w.main, SLUG)
+    assert not [r for r in recs if r["t"] in ("nochange", "accepted")]
+    assert [r["T"] for r in recs if r["t"] == "attempt"] == ["T2"]
+    assert w.t.runnable().count("T2") == 1  # still open: the milestone cannot call it settled
+
+
+def test_a_builder_that_says_done_with_no_commit_is_no_change_when_its_check_passes(
+    tmp_path: Path,
+) -> None:
+    task = {"id": "T2", "files": ["src/b.ts"], "needs": [], "check": "true"}
+    world = World(tmp_path, milestones=[{**M1, "tasks": [task]}])
+    assert world.t.target().ok
+    world.t.start("T2")
+    out = world.t.finish("T2", {"status": "built", "commits": [], "notes": "already there"})
+    assert out.ok and out.kind == "nochange"
+    assert [r.get("said") for r in ledger.read(world.main, SLUG)] == ["done"]
+
+
+def test_a_no_commit_task_whose_check_fails_on_the_base_is_refused(tmp_path: Path) -> None:
+    task = {"id": "T2", "files": ["src/b.ts"], "needs": [], "check": "echo no crate; false"}
+    world = World(tmp_path, milestones=[{**M1, "tasks": [task]}])
+    assert world.t.target().ok
+    world.t.start("T2")
+    out = world.t.finish("T2", {"status": "built", "commits": []})
+    assert not out.ok and out.kind == "refused" and "check fails" in out.text
+    assert not [r for r in ledger.read(world.main, SLUG) if r["t"] == "nochange"]
+
+
 def test_a_task_that_touches_a_sibling_is_refused_with_text_and_charged(w: World) -> None:
     w.build("T1", {"src/a.ts": "a2\n", "src/b.ts": "b2\n"})
     out = w.t.finish("T1")  # defect 33: the builder is told why

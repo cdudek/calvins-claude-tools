@@ -86,8 +86,8 @@ _LOCKS: dict[str, threading.RLock] = {}
 
 @dataclass
 class Out:
-    """One command's answer. `kind` (finish): accepted | nochange | refused | owner | pending;
-    (start): started | merged."""
+    """One command's answer. `kind` (finish): accepted | nochange | blocked | refused | owner |
+    pending; (start): started | merged."""
 
     ok: bool
     text: str = ""
@@ -407,6 +407,9 @@ def deferred(recs: list[dict[str, Any]], ms: str | None = None) -> list[dict[str
     return [r for r in recs if r.get("t") == "deferred" and (ms is None or r.get("M") == ms)]
 
 
+DONE_STATUS = ("built", "done")  # what a builder's own result says when it finished the task
+
+
 class TasksPort(Protocol):
     """What the native steps call: the real `Tasks`, or a fake in the step tests."""
 
@@ -420,11 +423,11 @@ class TasksPort(Protocol):
 
     def start(self, task: str) -> Out: ...
 
-    def finish(self, task: str) -> Out: ...
+    def finish(self, task: str, said: Mapping[str, Any] | None = None) -> Out: ...
 
     def session_tasks(self) -> list[str]: ...
 
-    def finish_session(self, order: list[str]) -> Out: ...
+    def finish_session(self, order: list[str], said: Mapping[str, Any] | None = None) -> Out: ...
 
     def attempt(self, kind: str, what: str = "", task: str | None = None) -> Out: ...
 
@@ -996,9 +999,10 @@ class Tasks:
         if wt.exists() and not self.tracked_dirty(wt, task):
             _git(self.repo, "worktree", "remove", "--force", "--", str(wt))
 
-    def finish(self, task: str) -> Out:
+    def finish(self, task: str, said: Mapping[str, Any] | None = None) -> Out:
         """Integrity, the hand-back tests, then the merge into the milestone branch and the
-        ledger's `accepted`. A refusal comes back as text for the builder (defect 33)."""
+        ledger's `accepted`. A refusal comes back as text for the builder (defect 33). `said` is
+        the builder's own result: an empty task counts as `nochange` only when it says done."""
         if not self.valid(task):
             return Out(False, f"{task} is not a task of {self.ms}", "refused")
         st = self.state()
@@ -1029,7 +1033,9 @@ class Tasks:
                     "refused",
                     dirty=True,
                 )
-            self.record_empty(task)
+            if refused := self.empty_refused(task, wt, said):
+                return refused
+            self.record_empty(task, said is not None)
             _git(self.repo, "worktree", "remove", "--force", "--", str(wt))
             return Out(True, f"{task} no changes (nothing to merge)", "nochange")
         changed = [
@@ -1111,12 +1117,35 @@ class Tasks:
         )  # fmt: skip
         return integrity.check(wt, branch, scope)
 
-    def record_empty(self, task: str) -> None:
+    def empty_refused(self, task: str, wt: Path, said: Mapping[str, Any] | None) -> Out | None:
+        """An empty task is `nochange` only when the builder said it was done and the task's own
+        check passes on the unchanged base. Anything else (blocked, failed, partial, no word) is a
+        failed attempt that carries the builder's notes, never a settled task. None without a
+        builder verdict (not a builder visit)."""
+        if said is None:
+            return None
+        status = str(said.get("status") or "").strip().lower()
+        notes = " ".join(str(said.get("notes") or "").split())[:300]
+        if status not in DONE_STATUS:
+            _git(self.repo, "worktree", "remove", "--force", "--", str(wt))
+            why = f"the builder said {status or 'nothing'} and committed nothing: {notes}"
+            self.attempt("builder", f"{task} blocked: {why}"[:200], task)
+            return Out(False, f"{task} blocked: {why}".rstrip(": "), "blocked")
+        if check := str((self.task_plan(task) or {}).get("check") or ""):
+            p = subprocess.run(
+                ["bash", "-c", check], cwd=wt, env=self.env, capture_output=True, text=True
+            )  # no `no_project` skip: a missing project must not pass an empty task
+            if p.returncode:
+                tail = (p.stdout + p.stderr)[-900:]
+                return self.refuse(task, f"no commit, and the task's check fails: {check}\n{tail}")
+        return None
+
+    def record_empty(self, task: str, said: bool = False) -> None:
         with self.lock:
             st = self.state()
             st["tasks"][task] = {"builder": None, "merged": None, "empty": True}
             self.save(st)
-        self.add({"t": "nochange", "M": self.ms, "T": task})
+        self.add({"t": "nochange", "M": self.ms, "T": task, **({"said": "done"} if said else {})})
 
     def foreign_tests(
         self, task: str, wt: Path, base: str, changed: list[str], text: str
@@ -1267,7 +1296,7 @@ class Tasks:
         ]
         return [] if any(self.holding(recs, t) for t in todo) else todo
 
-    def finish_session(self, order: list[str]) -> Out:
+    def finish_session(self, order: list[str], said: Mapping[str, Any] | None = None) -> Out:
         """Finish the one builder pass over `order` in the session worktree: integrity against the
         union of the tasks' files, the hand-back tests, then the tested HEAD merges into the
         milestone branch as ONE `factory-merge` that accepts every task. A refusal merges nothing
@@ -1286,7 +1315,10 @@ class Tasks:
         base = _out(wt, "merge-base", "HEAD", branch) or ""
         if _out(wt, "rev-parse", "HEAD") == base:
             for t in order:
-                self.record_empty(t)
+                if refused := self.empty_refused(t, wt, said):
+                    return refused
+            for t in order:
+                self.record_empty(t, said is not None)
             _git(self.repo, "worktree", "remove", "--force", "--", str(wt))
             return Out(True, "no changes (nothing to merge)", "nochange")
         if refused := self.grant_test_edit(SESSION, wt, base):

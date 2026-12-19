@@ -104,6 +104,24 @@ def test_a_task_the_gate_hands_to_the_owner_is_not_built_again(tmp_path: Path) -
     assert res.log.startswith("owner decision needed: T1: INTEGRITY FAIL protected path changed")
 
 
+def test_a_blocked_builder_parks_the_task_with_its_reason_and_is_not_retried(
+    tmp_path: Path,
+) -> None:
+    tasks = FakeTasks({"runnable": Out(True, "T1")})
+    tasks.replies["finish"] = Out(
+        False, "T1 blocked: the builder said blocked and committed nothing: needs M2", "blocked"
+    )
+    blocked = {"status": "blocked", "commits": [], "notes": "needs M2"}
+    agent = FakeAgent({"builder": blocked})
+    ms = {"id": "M1", "tasks": [{"id": "T1"}]}
+    res = native.build_tasks(call("x", milestone=ms), env(agent, tasks, tmp_path))
+    assert len(agent.calls) == 1  # the same base blocks it again: no second visit
+    assert tasks.said == [blocked]  # finish judges the builder's own word
+    assert res.output is not None and res.output["status"] == "none"
+    assert res.output["tasks"] == {"T1": "open"} and "needs M2" in res.output["blocked"]["T1"]
+    assert "blocked, nothing built: T1 blocked" in res.log
+
+
 def test_a_refused_pass_goes_back_to_the_builder_with_the_reason(tmp_path: Path) -> None:
     tasks = FakeTasks()
     rounds = ["T1", "T1", ""]
