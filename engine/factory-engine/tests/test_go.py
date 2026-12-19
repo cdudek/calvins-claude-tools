@@ -293,7 +293,7 @@ def test_go_refuses_a_repo_with_no_checks_and_names_the_file(
     assert GitRefStore(repo, SLUG).load() is None  # nothing written, nothing built
     (repo / ".factory").mkdir()
     (repo / ".factory" / "factory.yaml").write_text("checks: [{command: npm test}]\n")
-    assert main(["go", f"changes/{SLUG}", "--repo", str(repo)]) == 0
+    assert main(["go", f"changes/{SLUG}", "--repo", str(repo), "--no-start"]) == 0
 
 
 # ---- init ----
