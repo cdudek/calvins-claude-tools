@@ -163,9 +163,8 @@ steps:
   - id: architecture-check
     uses: architecture-script  # code, no agent: every new dependency and top-level source directory is named in ARCHITECTURE.md
     skipUnless: steps.risk.output.run.architecture-check and (not steps.triage.visits or steps.triage.output.recheck.architecture or steps.fix-proof.output.changed)
-    maxVisits: 2
-    countVisits: rejected
-    onExhausted: open-item
+    # no visit cap: it is code and free, and triage allows one fix turn; a cap let a resume that
+    # re-entered the reviews spend the visit the check after the fix needed (it ended exhausted)
     with: { change: plan.change, milestone: plan.milestone, shipping: plan.shipping }
     next: { current: gate, stale: gate }
   - id: triage
