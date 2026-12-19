@@ -250,3 +250,10 @@ def test_repo_defaults_to_the_working_directory_repository() -> None:
     )
     GitHubTracker(gh).get("7")
     assert gh.lines()[1].startswith("gh issue view 7 -R me/here")
+
+
+def test_find_open_searches_open_issue_bodies_for_the_exact_text() -> None:
+    t, gh = tracker(("issue list", out([{**issue_json(5), "body": "x\nfuzz-fingerprint: ab12"}])))
+    assert [i.id for i in t.find_open("fuzz-fingerprint: ab12")] == ["5"]
+    assert gh.lines()[0].startswith("gh issue list -R o/r --state open")
+    assert '--search "fuzz-fingerprint: ab12" in:body' in gh.lines()[0].replace("'", "")

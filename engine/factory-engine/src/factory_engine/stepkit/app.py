@@ -25,6 +25,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -83,6 +84,8 @@ def launch(
     process group, also what a start script backgrounded before it exited."""
     port = free_port()
     cmd, url = start.replace("$PORT", str(port)), health.replace("$PORT", str(port))
+    if urlsplit(url).scheme not in ("http", "https"):
+        return f"start: the health URL `{url}` is not an http(s) URL"  # before anything is started
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("w") as out:
         proc = subprocess.Popen(
@@ -91,17 +94,22 @@ def launch(
             env={**(os.environ if env is None else env), "PORT": str(port)},
             start_new_session=True,
         )  # fmt: skip
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        if (rc := proc.poll()) is not None:
-            _kill_group(proc.pid)
-            return failure("start", cmd, rc, log.read_text())
-        try:
-            with urllib.request.urlopen(url, timeout=2) as r:  # noqa: S310
-                if r.status < 500:
-                    return App(url, port, proc.pid, log)
-        except OSError:
-            time.sleep(0.2)
+    try:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if (rc := proc.poll()) is not None:
+                _kill_group(proc.pid)
+                return failure("start", cmd, rc, log.read_text())
+            try:
+                with urllib.request.urlopen(url, timeout=2) as r:  # noqa: S310
+                    if r.status < 500:
+                        return App(url, port, proc.pid, log)
+            except OSError:
+                time.sleep(0.2)
+    except BaseException:  # whatever went wrong while waiting, the server is not left running
+        _kill_group(proc.pid)
+        proc.wait()
+        raise
     _kill_group(proc.pid)
     proc.wait()
     return f"start: `{cmd}` did not answer {url} in {timeout:.0f} s: {tail(log.read_text())}"
@@ -122,7 +130,7 @@ def stop(pid: int) -> None:
             return
         os.killpg(pid, signal.SIGTERM)
     except (ProcessLookupError, PermissionError):
-        return _reap(pid)  # macOS: EPERM when the leader already exited and is a zombie
+        return _reap(pid, wait=True)  # macOS: EPERM when the leader already exited (a zombie)
     for sig in (None, signal.SIGKILL):
         try:
             if sig:
@@ -132,15 +140,26 @@ def stop(pid: int) -> None:
                 os.killpg(pid, 0)  # raises once the group is gone (macOS: EPERM for a zombie)
                 time.sleep(0.1)
         except (ProcessLookupError, PermissionError):
-            return _reap(pid)  # it may have exited between the reap and the check
+            return _reap(pid, wait=True)  # exited between the reap and the check: collect it now
 
 
-def _reap(pid: int) -> None:
-    """Collect `pid` when it is our exited child, so it no longer looks alive."""
-    try:
-        os.waitpid(pid, os.WNOHANG)
-    except ChildProcessError:
-        pass
+def _reap(pid: int, wait: bool = False) -> None:
+    """Collect `pid` when it is our exited child, so it no longer looks alive. `wait` allows it a
+    few seconds (the group is known to be gone), then kills it: never a wait without an end."""
+    for _ in range(50 if wait else 1):
+        try:
+            if os.waitpid(pid, os.WNOHANG)[0] or not wait:
+                return
+        except ChildProcessError:
+            return
+        time.sleep(0.1)
+    if wait:
+        try:
+            os.kill(pid, signal.SIGKILL)
+            time.sleep(0.2)
+            os.waitpid(pid, os.WNOHANG)
+        except OSError:
+            pass
 
 
 # ---- one verifier visit ----

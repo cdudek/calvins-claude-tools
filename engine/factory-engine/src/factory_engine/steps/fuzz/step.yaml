@@ -39,5 +39,5 @@ output:
           prerequisite: { type: string }
           route: { type: string }
     checks: { type: array, items: { type: string } }  # properties exercised
-    covered: { type: array, items: { type: string } }
+    covered: { type: array, items: { type: string } }  # ignored: code derives it from `features`
     report: { type: string }

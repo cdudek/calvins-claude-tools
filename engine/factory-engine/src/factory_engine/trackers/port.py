@@ -138,6 +138,11 @@ class Tracker(ABC):
         """Someone holds the issue: the `running` state here; adapters add their own signal."""
         return self.get(issue_id).state == "running"
 
+    def find_open(self, text: str) -> list[Issue]:
+        """Open issues whose body holds `text`. An adapter overrides it with its own search; this
+        default (nothing found) is the fake of a tracker that cannot search."""
+        return []
+
     def list_ready(self) -> list[Issue]:
         """Open `factory:ready` issues with no open blocker, in ascending id order."""
         return [i for i in self._open_with_state("ready") if not self.blockers(i.id)]

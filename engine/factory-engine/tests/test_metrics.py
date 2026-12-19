@@ -215,20 +215,28 @@ def test_miss_rate_counts_reverts_fix_forwards_and_misses_over_merged_light_prs(
         pr(5, "heavy", "no marker"),
         pr(6, "old", LIGHT, OLD),
         pr(7, 'Revert "add a"'),  # reverted
-        pr(8, "fix b", "Closes #20"),  # fix-forward: from a `factory miss` issue
+        pr(8, "fix b", "Closes #20"),  # the fix of a `factory miss` issue: the same miss, once
         pr(9, "fix c", "Fixes #21"),  # fix-forward: the issue links merged light PR #3
         pr(10, "unrelated", "Closes #22"),
+        pr(11, "fix c again", "Fixes #21", merged=False),  # not merged: not a fix-forward yet
     ]
-    issues = [{"number": 20, "title": "Add a check: x", "body": ""},
+    issues = [{"number": 20, "title": "Add a check: x", "body": "- **PR:** /pull/2"},
               {"number": 21, "title": "c is broken", "body": "after /pull/3"},
-              {"number": 22, "title": "other", "body": "nothing"}]  # fmt: skip
+              {"number": 22, "title": "other", "body": "nothing"},
+              {"number": 23, "title": "fuzz abc1234: home: x", "body": "/pull/1",
+               "createdAt": RECENT},
+              {"number": 24, "title": "fuzz 0ld0000: home: y", "body": "", "createdAt": OLD}]  # fmt: skip
     log = tmp_path / ".factory" / "sample"
     log.mkdir(parents=True)
-    (log / "log.jsonl").write_text(json.dumps({"t": "miss", "at": "2027-01-16T00:00:00Z"}) + "\n")
+    (log / "log.jsonl").write_text(
+        json.dumps({"t": "miss", "at": "2027-01-16T00:00:00Z", "pr": 2, "issue": "20"}) + "\n"
+    )
     got = metrics.miss_rate(tmp_path, MissGh(prs, issues), NOW)  # type: ignore[arg-type]
-    assert got == {"merged": 4, "reverted": 1, "fixForward": 2, "misses": 1, "rate": 1.0,
-                   "flag": True}  # fmt: skip
-    assert "ABOVE 2%" in "\\n".join(metrics._miss_lines(got))
+    # 1 revert + 1 fix-forward (PR 9) + 1 logged miss (its issue and PR 8 are that one miss)
+    assert got == {"merged": 4, "reverted": 1, "fixForward": 1, "misses": 1, "fuzz": 1,
+                   "rate": 0.75, "flag": True}  # fmt: skip
+    lines = "\\n".join(metrics._miss_lines(got))
+    assert "ABOVE 2%" in lines and "fuzz findings filed (30 days, not in the rate): 1" in lines
 
 
 def test_miss_rate_is_under_the_line_when_nothing_missed_and_unknown_without_gh(
@@ -253,3 +261,41 @@ def test_the_planning_event_stream_counts_once_for_its_change(repo: Path) -> Non
     assert row["cost"] == 4.0 and row["tokens"] == 190  # build, standards and the planning calls
     steps = {s["step"]: s for s in data["steps"]}
     assert steps["plan"]["visits"] == 1 and steps["plan"]["firstTurnMedian"] == 6000
+
+
+def _log(tmp_path: Path, *recs: dict[str, Any]) -> None:
+    folder = tmp_path / ".factory" / "sample"
+    folder.mkdir(parents=True)
+    (folder / "log.jsonl").write_text("".join(json.dumps(r) + "\n" for r in recs))
+
+
+def test_a_sampled_miss_is_counted_without_the_local_log_and_once_with_it(tmp_path: Path) -> None:
+    prs = [pr(1, "a", LIGHT), pr(2, "fix a", "Closes #20")]
+    issues = [{"number": 20, "title": "Add a check: x", "body": "- **PR:** /pull/1"}]
+    got = metrics.miss_rate(tmp_path, MissGh(prs, issues), NOW)  # type: ignore[arg-type]
+    assert got["misses"] == 1 and got["rate"] == 1.0  # another machine: the issue alone counts
+    _log(tmp_path, {"t": "miss", "at": "2027-01-16T00:00:00Z", "pr": 1, "issue": "20"})
+    again = metrics.miss_rate(tmp_path, MissGh(prs, issues), NOW)  # type: ignore[arg-type]
+    assert again["misses"] == 1  # the log entry and its issue are one miss
+
+
+def test_a_logged_miss_of_a_heavy_pr_is_outside_the_light_cohort(tmp_path: Path) -> None:
+    _log(tmp_path, {"t": "miss", "at": "2027-01-16T00:00:00Z", "pr": 5, "issue": "30"})
+    prs = [pr(1, "a", LIGHT), pr(5, "heavy", "no marker")]
+    got = metrics.miss_rate(tmp_path, MissGh(prs, []), NOW)  # type: ignore[arg-type]
+    assert got["misses"] == 0 and got["rate"] == 0.0
+
+
+def test_misses_are_distinct_issues_not_fix_prs_and_fixes_must_merge_in_the_window(
+    tmp_path: Path,
+) -> None:
+    prs = [
+        pr(1, "a", LIGHT), pr(2, "b", LIGHT),
+        pr(3, "fix", "Fixes #20"), pr(4, "fix again", "Fixes #20"),  # one issue, two fix PRs
+        pr(5, "one fix, two bugs", "Fixes #21 and #22"),
+        {**pr(6, "old fix", "Fixes #23"), "createdAt": OLD},  # opened early, merged in the window
+    ]  # fmt: skip
+    issues = [{"number": n, "title": f"broke {n}", "body": f"after /pull/{1 + n % 2}"}
+              for n in (20, 21, 22, 23)]  # fmt: skip
+    got = metrics.miss_rate(tmp_path, MissGh(prs, issues), NOW)  # type: ignore[arg-type]
+    assert got["fixForward"] == 4  # issues 20, 21, 22 and 23, each once

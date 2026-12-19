@@ -188,3 +188,10 @@ def test_list_ready_asks_bd_by_label_and_drops_closed_and_blocked() -> None:
         ("show t-10 --json", out([bead("t-10", dependencies=blocked)])),
     )
     assert [i.id for i in BeadsTracker(bd).list_ready()] == ["t-9"]
+
+
+def test_find_open_keeps_open_beads_whose_description_holds_the_text() -> None:
+    hit = {**bead("t-2"), "description": "x\nfuzz-fingerprint: ab12\n"}
+    closed = {**bead("t-3", status="closed"), "description": "fuzz-fingerprint: ab12"}
+    bd = FakeBd(("list -n 0 --json", out([bead("t-1"), hit, closed])))
+    assert [i.id for i in BeadsTracker(bd).find_open("fuzz-fingerprint: ab12")] == ["t-2"]

@@ -592,6 +592,8 @@ def fuzz_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     out["regressions"] = rows
     coverage, gap, record = drive_coverage(out, runs, kit)
     out.update(record)
+    # what the drive covered is what code proved was driven, never what the agent claims
+    out["covered"] = [d["feature"] for d in record.get("driven", [])]
     out["coverage"] = coverage
     out["unreachable"] = [
         str(r.get("feature")) for r in out.get("features") or []

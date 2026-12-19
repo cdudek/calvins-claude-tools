@@ -114,6 +114,9 @@ class FakeTracker(Tracker):
     def set_body(self, issue_id: str, body: str) -> None:
         self._row(issue_id).body = body
 
+    def find_open(self, text: str) -> list[Issue]:
+        return [self._issue(r) for r in self._rows.values() if not r.closed and text in r.body]
+
     def _open_with_state(self, state: State) -> list[Issue]:
         rows = [r for r in self._rows.values() if r.state == state and not r.closed]
         return [self._issue(r) for r in sorted(rows, key=lambda r: id_sort_key(r.id))]

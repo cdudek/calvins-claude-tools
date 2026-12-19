@@ -259,3 +259,9 @@ def test_list_ready_filters_by_tag_and_drops_blocked() -> None:
     )
     assert [i.id for i in BeansTracker(s).list_ready()] == ["p-9"]
     assert "--no-status completed --no-status scrapped --full --json" in s.lines()[0]
+
+
+def test_find_open_keeps_open_beans_whose_body_holds_the_text() -> None:
+    s = Script(("beans list", out([bean("p-1"), bean("p-2", body="\nx\nfuzz-fingerprint: ab12")])))
+    assert [i.id for i in BeansTracker(s).find_open("fuzz-fingerprint: ab12")] == ["p-2"]
+    assert "--no-status completed --no-status scrapped" in s.lines()[0]

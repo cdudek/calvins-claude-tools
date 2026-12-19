@@ -442,11 +442,11 @@ def ui_lines(
 ) -> list[str]:
     """The `## UI states` table: per captured state the axe violations (rules, elements),
     the widths that overflow, the uncaught exceptions and the fresh load of its page path at
-    360 px (`mobile`, by path: one measurement for every state on that path); `?` where a
+    360 and 768 px (`mobile`, by path: one measurement for every state on that path); `?` where a
     measurement was not made."""
     if not states:
         return []
-    rows = ["| State | Axe violations | Overflow | Exceptions | 360 px (fresh load) |",
+    rows = ["| State | Axe violations | Overflow | Exceptions | 360 / 768 px (fresh load) |",
             "|---|---|---|---|---|"]  # fmt: skip
     for name, d in sorted(states.items()):
         d = uimeasure.sanitize(d)
@@ -456,8 +456,16 @@ def ui_lines(
         raised = d.get("exceptions")
         found = "?" if axe is None else f"{len(axe)} ({sum(v['nodes'] for v in axe)})"
         width = ", ".join(over) or ("none" if d.get("overflow") else "?")
-        fresh = (mobile or {}).get(str(d.get("url") or ""), {}).get("overflow")
-        phone = "?" if fresh is None else "overflow" if fresh else "none"
+        fresh = uireplay.widths((mobile or {}).get(str(d.get("url") or ""), {}))
+        wide = [w for w, bad in fresh.items() if bad]
+        unknown = [str(w) for w in uireplay.WIDTHS if fresh.get(str(w)) is None]
+        if len(unknown) == len(uireplay.WIDTHS):
+            phone = "?"
+        else:  # what was found, and every width that was not measured (never read as clean)
+            phone = "; ".join(
+                ([f"overflow {', '.join(wide)} px"] if wide else [] if unknown else ["none"])
+                + ([f"? at {', '.join(unknown)} px"] if unknown else [])
+            )
         rows.append(
             f"| {name} | {found} | {width} | {'?' if raised is None else len(raised)} | {phone} |"
         )

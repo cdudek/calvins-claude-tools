@@ -218,6 +218,13 @@ class GitHubTracker(Tracker):
             stdin=body,
         )  # fmt: skip
 
+    def find_open(self, text: str) -> list[Issue]:
+        rows = self._json(
+            "issue", "list", "-R", self._repo_name(), "--state", "open", "--limit", "20",
+            "--search", f'"{text}" in:body', "--json", _FIELDS,
+        )  # fmt: skip
+        return [self._issue(r) for r in rows]
+
     def _open_with_state(self, state: State) -> list[Issue]:
         rows = self._json(
             "issue", "list", "-R", self._repo_name(), "--label", label_of(state),
