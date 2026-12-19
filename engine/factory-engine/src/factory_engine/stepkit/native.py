@@ -60,7 +60,7 @@ from factory_engine.stepkit.plan import next_requirement
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
 from factory_engine.stepkit.simple import only_evidence
 from factory_engine.store import GitRefStore
-from factory_engine.tasks import RETRIES, SESSION, Tasks, TasksPort, since_retry
+from factory_engine.tasks import RETRIES, SESSION, Tasks, TasksPort, deferred, since_retry
 
 PARALLEL = 3  # builder visits at a time
 MAX_ROUNDS = 20
@@ -787,6 +787,9 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         note = ""  # one milestone is the whole change: "no other milestone" hid the real reason
         if kind in ("hidden", "proof", "ui"):
             files = sorted({*files, "*"})  # a missing piece is a new file
+    if kind in ("suites", "gap"):  # tests another task committed, left to these suites
+        left = [r for r in deferred(tasks.records(), None if ins.get("milestones") else ms)]
+        files = sorted({*files, *(f for r in left for f in r.get("files") or [])})
     if kind != "conflict":
         tasks.grant("gap", files, f"{kind}: {what}", task)
     started = tasks.start(task)
@@ -834,6 +837,8 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     round_out = _round_said(earlier, said.output)  # both visits of the round, for the ledger
     ledger = _ledger(round_out)
     seen = record_evidence(tasks, said.output, ms, task, sha, said.log_name) if fin.ok else ""
+    if fin.ok and kind in ("suites", "gap"):
+        note_edited_tests(env, tasks, cwd, task)
     if fin.kind == "nochange" and kind != "conflict":
         # a fix that changed nothing cannot fix anything: verifying the same commit again would
         # only burn another round. Stop here with the failure's first line as the reason.
@@ -869,6 +874,26 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         },
         log=note + fin.text[-1500:] + seen,
     )
+
+
+def note_edited_tests(env: NativeEnv, tasks: TasksPort, cwd: Path, task: str) -> None:
+    """Every deferred test file a repair round changed becomes a `sample` record, which the release
+    PR lists as flagged: the file, whose test it was, and why it was left to the suites."""
+    recs = tasks.records()
+    told = {r.get("why") for r in recs if r.get("t") == "sample"}
+    for r in deferred(recs):
+        for f in r.get("files") or []:
+            code, blob = env.shell.run(["git", "rev-parse", f"HEAD:{f}"], cwd)
+            if code or blob.strip() == (r.get("blobs") or {}).get(f, ""):
+                continue
+            who = (r.get("owners") or {}).get(f) or "another task"
+            why = (
+                f"old test edited: {f} ({who}'s test) by {task}, because {r.get('T')} could not "
+                "pass it: " + str(r.get("why"))
+            )
+            if why not in told:
+                tasks.add({"t": "sample", "why": why})
+                told.add(why)
 
 
 EVIDENCE_RESULTS = ("PASS", "FAIL", "INCONCLUSIVE")
