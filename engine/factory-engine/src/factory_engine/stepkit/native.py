@@ -375,7 +375,8 @@ def _session_visit(
     brief: dict[str, Any] = {"milestone": m, "tasks": todo, "worktree": str(wt),
                              "port": free_port(),
                              "namesRequirement": names_requirement(env.ctx.repo),
-                             "checks": _checks(env), "evidenceDir": evidence_dir(env)}  # fmt: skip
+                             "checks": _checks(env), "setup": env.plan.get("setup"),
+                             "evidenceDir": evidence_dir(env)}  # fmt: skip
     if started.reqs:
         brief["requirements"] = started.reqs
     if call.inputs.get("divergence"):
@@ -666,7 +667,8 @@ def _task_visit(
     wt = started.path
     brief: dict[str, Any] = {"milestone": m, "task": task, "worktree": str(wt), "port": free_port(),
                              "namesRequirement": names_requirement(env.ctx.repo),
-                             "checks": _checks(env), "evidenceDir": evidence_dir(env)}  # fmt: skip
+                             "checks": _checks(env), "setup": env.plan.get("setup"),
+                             "evidenceDir": evidence_dir(env)}  # fmt: skip
     if started.reqs:
         brief["requirements"] = started.reqs
     if call.inputs.get("divergence"):  # what the premise check found false: build to the code
@@ -839,7 +841,8 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     brief = {"milestone": m, "task": task, "kind": kind, "log": log, "worktree": str(wt),
              "owned": files, "port": free_port(),
              "namesRequirement": names_requirement(env.ctx.repo),
-             "checks": _checks(env), "evidenceDir": evidence_dir(env)}  # fmt: skip
+             "checks": _checks(env), "setup": env.plan.get("setup"),
+             "evidenceDir": evidence_dir(env)}  # fmt: skip
     if started.reqs:
         brief["requirements"] = started.reqs
     if env.plan.get("light"):

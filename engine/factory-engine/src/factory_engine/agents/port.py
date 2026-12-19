@@ -138,7 +138,11 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
         edit_only=_strings(inputs.get("editOnly")),
         owned=_owned(inputs) if builder else [],
         read_extra=_references(),
-        checks=[str(c["command"]) for c in configured(ctx.repo)] if builder else [],
+        checks=(
+            [*(str(c["command"]) for c in configured(ctx.repo)), *_plan_commands(inputs)]
+            if builder
+            else []
+        ),
         mount=mount,
         deny_read=wall_paths(ctx),
         sockets=ctx.sockets,
@@ -191,6 +195,24 @@ def _owned(inputs: Mapping[str, Any]) -> list[str]:
     return (
         _strings(task.get("files")) if isinstance(task, Mapping) else _strings(inputs.get("owned"))
     )
+
+
+def _plan_commands(inputs: Mapping[str, Any]) -> list[str]:
+    """The commands the approved plan makes a builder run: the plan's `setup`, and the `check` and
+    `setup` of the task in hand, of the session's tasks and of every task of the milestone (a fix
+    visit runs any of them). A builder that cannot run its own check hands in an unchecked commit
+    (or, headless, a `blocked` it cannot cure)."""
+    milestone = inputs.get("milestone")
+    tasks = [
+        inputs.get("task"),
+        *(inputs.get("tasks") or [] if isinstance(inputs.get("tasks"), list) else []),
+        *(milestone.get("tasks") or [] if isinstance(milestone, Mapping) else []),
+    ]
+    cmds = [inputs.get("setup")]
+    for t in tasks:
+        if isinstance(t, Mapping):
+            cmds += [t.get("check"), t.get("setup")]
+    return [c for c in cmds if isinstance(c, str) and c.strip()]
 
 
 def _strings(v: Any) -> list[str]:

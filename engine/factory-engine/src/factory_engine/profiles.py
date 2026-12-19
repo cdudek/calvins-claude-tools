@@ -10,6 +10,7 @@ No profile holds a holdout path or the verifier token: the guard finds the token
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import sys
 from collections.abc import Callable
@@ -108,23 +109,32 @@ VERIFY_COMMANDS = (*BUILDER_COMMANDS, "mktemp", "pnpm exec")
 NEVER = ("Bash(claude *)", "Bash(codex *)", "Bash(*--dangerously-*)", "Bash(*bypassPermissions*)")
 
 
+SHELL_WORDS = frozenset({"cd", "export", "set", "true", "false", "exit", "if", "then", "fi", "for"})
+SEPARATORS = re.compile(r"&&|\|\||;|\||\n")
+
+
 def check_rules(checks: list[str] | tuple[str, ...]) -> list[str]:
-    """The configured invocation itself, so a builder can run the repo's own gate: `bundle exec
-    rubocop` gives `Bash(bundle exec rubocop)` and `Bash(bundle exec rubocop *)`, never `bundle *`
-    (a relative script also gets its `./` form). A compound check (`a && b`) grants each part; a
-    program a builder already runs adds nothing; shell substitution, pipes, redirects and `;`
-    grant nothing."""
+    """The program each command runs, so a builder can run the repo's own gate and the plan's own
+    checks: `cargo test --test x && pnpm tsc` gives `Bash(cargo)`, `Bash(cargo *)`, `Bash(pnpm)` and
+    `Bash(pnpm *)`, whatever the stack. Every part of a compound command (`&&`, `||`, `;`, `|`)
+    grants its first word (a leading `VAR=value` is skipped); a program a builder already runs and
+    a shell keyword add nothing. A relative script (`scripts/ci`) also gets its `./` form."""
     out: list[str] = []
     for c in checks:
-        if any(ch in c.replace("&&", "") for ch in "&|;<>$`()\n"):
-            continue
-        for part in (p.strip() for p in c.split("&&")):
-            prog = part.split(None, 1)[0] if part else ""
-            if not prog or prog in BUILDER_COMMANDS:
+        for part in (p.strip().lstrip("(!").strip() for p in SEPARATORS.split(c)):
+            words = part.split()
+            while words and re.fullmatch(r"[A-Za-z_]\w*=\S*", words[0]):
+                words.pop(0)
+            prog = words[0] if words else ""
+            if (
+                not re.fullmatch(r"[\w.+/-]+", prog)
+                or prog in SHELL_WORDS
+                or prog in BUILDER_COMMANDS
+            ):
                 continue
-            forms = [part, f"./{part}"] if "/" in prog and prog[0] not in "./" else [part]
+            forms = [prog, f"./{prog}"] if "/" in prog and prog[0] not in "./" else [prog]
             out += [f"{f}{sfx}" for f in forms for sfx in ("", " *")]
-    return out
+    return list(dict.fromkeys(out))
 
 
 def abs_rule(path: Path) -> str:
