@@ -25,12 +25,12 @@ from datetime import UTC, datetime
 from typing import Any
 
 from factory_engine import ledger
-from factory_engine.record import UNDETAILED, RunRecord, undetailed_ids
+from factory_engine.record import UNDETAILED, RunRecord, engine_revision, undetailed_ids
 from factory_engine.replies import ambiguity_reply, parse_reply
 from factory_engine.schema import BLOCKED, DONE, PARK
 from factory_engine.store import GitRefStore, Store
 from factory_engine.trackers import Comment, Tracker, TrackerError
-from factory_engine.trackers.port import now_iso
+from factory_engine.trackers.port import ENGINE_MARK, now_iso
 
 STOP, ITEM = "stop", "item"
 OWNER, DEFAULT = "owner", "default"  # who decided: a human, or the engine on a recommended option
@@ -308,11 +308,13 @@ def surfacer(
             return rec
 
         def record(r: RunRecord) -> None:
+            seen = fingerprint(store, r)
             for q in _stale(r):
                 q["status"] = SUPERSEDED
             stops = [q for q in r.questions if q["kind"] == STOP]
             if r.status in (BLOCKED, PARK) and not any(q["status"] == OPEN for q in stops):
                 r.questions.append(stop_question(r, len(stops) + 1))
+                r.questions[-1]["seen"] = seen
                 take_default(r, r.questions[-1])
             have = {q["id"] for q in r.questions}
             if r.status != DONE:  # on a finished run "block the run" would be a dead option
@@ -471,15 +473,48 @@ def guard_key(r: RunRecord, q: dict[str, Any]) -> str:
     return f"{r.run_id}|{re.sub(r'[0-9a-f]{7,}|(?<![a-z])[0-9]+', '#', reason)}"
 
 
+def fingerprint(store: Store, r: RunRecord) -> str:
+    """What a retry would meet: the engine, the plan, the base and integration tips (as this
+    clone has them) and the owner's answers. Equal at two stops, nothing changed between them."""
+    repo, change = getattr(store, "repo", None), r.plan.get("change") or {}
+    ship = r.plan.get("shipping") or {}
+    base = ship.get("base") or "main"
+    refs = [f"refs/factory/{change.get('slug')}/integration", f"refs/remotes/origin/{base}",
+            f"refs/remotes/origin/{ship.get('integration') or base}"]  # fmt: skip
+    tips = [
+        subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", ref],
+                       capture_output=True, text=True).stdout.strip()
+        if repo is not None else "" for ref in refs
+    ]  # fmt: skip
+    owner = sum(q["status"] == ANSWERED and q.get("by", OWNER) == OWNER for q in r.questions)
+    plan = json.dumps(r.plan, sort_keys=True, default=str)
+    digest = hashlib.sha256(json.dumps([engine_revision(), plan, tips, owner]).encode())
+    return digest.hexdigest()[:12]
+
+
 def take_default(r: RunRecord, q: dict[str, Any]) -> bool:
     """Decide `q` with its recommended option when that is safe and has not been done for this
     stop before; the caller applies it. Never for questions only the owner may decide
     (`never`), with no recommended option, or whose recommended option parks or blocks (that is
-    a wait, not a way forward)."""
+    a wait, not a way forward). A retry is not taken when an earlier stop of this run was
+    already retried by default under the same `seen` fingerprint: it would change nothing, so
+    the question waits for the owner."""
     best = next((o for o in q["options"] if o["recommended"]), None)
     guard = guard_key(r, q)
     owned = q.get("never") or q["reason"].startswith((OWNER_PARK, OWNER_BLOCK))
     if owned or best is None or best["action"] not in ("retry", "accept") or guard in r.defaulted:
+        return False
+    if (
+        best["action"] == "retry"
+        and q.get("seen")
+        and any(
+            p is not q
+            and p["kind"] == STOP
+            and p.get("by") == DEFAULT
+            and p.get("seen") == q["seen"]
+            for p in r.questions
+        )
+    ):
         return False
     r.defaulted.append(guard)
     q["status"], q["answer"], q["by"] = ANSWERED, best["key"], DEFAULT
@@ -487,9 +522,17 @@ def take_default(r: RunRecord, q: dict[str, Any]) -> bool:
 
 
 def _ours(body: str) -> bool:
-    """A comment the engine itself wrote (it may be the owner's own login)."""
-    return body.lstrip().startswith(
-        ("<!-- factory:", "Decided:", "Already decided:", "**Factory status**")
+    """A comment the engine itself wrote (it may be the owner's own login): the engine marker, or
+    the start of one an older engine wrote without it."""
+    return ENGINE_MARK in body or body.lstrip().startswith(
+        (
+            "<!-- factory:",
+            "Decided:",
+            "Already decided:",
+            "**Factory status**",
+            "## Question:",
+            "## Follow-up:",
+        )
     )
 
 
@@ -805,8 +848,9 @@ def apply_answers(store: Store) -> RunRecord:
                 r.status, r.reason, r.recent, r.reopened = "running", "", [], False
             elif (action == "retry" or approval) and r.status in (BLOCKED, PARK):
                 r.status, r.reason = "running", ""
+                r.reopened = action == "retry"  # the next resume honours the step's `reopenAt`
                 if q.get("by") != DEFAULT or q.get("engine"):  # only a default keeps the guard
-                    r.recent, r.reopened = [], action == "retry"
+                    r.recent = []
             elif action == "park" and r.status != DONE:
                 r.status, r.reason = PARK, f"{OWNER_PARK} ({q['id']})"
             elif action == "block" and r.status != DONE:

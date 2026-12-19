@@ -710,21 +710,31 @@ class Executor:
             else:
                 r.sent.pop(target, None)
 
+    def _senders(self, r: RunRecord) -> list[str]:
+        """The visited steps that route to the current one (a fix step's way back is its sender)."""
+        cur = r.current or ""
+        return [
+            s.id for s in self.steps.values()
+            if s.id != cur and cur in (s.next or {}).values() and r.visits.get(s.id, 0)
+        ]  # fmt: skip
+
+    def _hint(self, r: RunRecord, senders: list[str]) -> str | None:
+        """The `reopenAt` of the current step's output, else of its one sender's: where a retry
+        starts. Only a step of this flow counts."""
+        for sid in (r.current or "", *(senders if len(senders) == 1 else ())):
+            out = (r.data.get(sid) or {}).get("output")  # its own output, else its sender's
+            hint = out.get("reopenAt") if isinstance(out, dict) else None
+            if hint in self.steps:
+                return str(hint)
+        return None
+
     def _reopen(self, r: RunRecord) -> None:
         """The owner's retry: a fix step that spent its budget gives way to the one step that
         sent the run to it, so that check runs again (the owner may have fixed the cause)."""
         cur = r.current or ""
-        senders = [
-            s.id for s in self.steps.values()
-            if s.id != cur and cur in (s.next or {}).values() and r.visits.get(s.id, 0)
-        ]  # fmt: skip
+        senders = self._senders(r)
         back = r.outcomes.get(cur) == EXHAUSTED and len(senders) == 1
-        hint = None
-        for sid in (cur, *(senders if len(senders) == 1 else ())):
-            out = (r.data.get(sid) or {}).get("output")  # its own output, else its sender's
-            hint = out.get("reopenAt") if isinstance(out, dict) else None
-            if hint in self.steps:
-                break
+        hint = self._hint(r, senders)
         hint = self._unbuilt(r) or hint  # tasks still open: the retry rebuilds them first
         if hint in self.steps:  # the output names where the retry starts; that step runs again
             _reopen_at(r, hint)
@@ -763,10 +773,13 @@ class Executor:
         return None
 
     def _retried(self, r: RunRecord) -> None:
+        """A retry the answer already set going (the owner's, or the engine's by default): tasks
+        still open rebuild first, else the step's output may name where a retry starts."""
         r.reopened, r.stall = False, {}
-        if (bid := self._unbuilt(r)) is not None and r.current != bid:
-            _reopen_at(r, bid)
-            r.data.setdefault(bid, {})["unavailable"] = "reopened"  # no reuse
+        at = self._unbuilt(r) or self._hint(r, self._senders(r))
+        if at is not None and r.current != at:
+            _reopen_at(r, at)
+            r.data.setdefault(at, {})["unavailable"] = "reopened"  # no reuse
             r.recent = []
         if (target := self._refresh_first(r, None)) is not None:
             r.current = target

@@ -905,3 +905,42 @@ def test_an_owner_retry_starts_a_fresh_stall_window() -> None:
     script = {"a": [*_again(3, item=True), "ok"], "b": ["go"] * 4}
     rec = Executor(flow, defs, store, ScriptedPorts(script).ports).run(resume=True)
     assert rec.status == "done", rec.reason  # three more repeats would have stalled the old window
+
+
+def _parked_release_with_reopen_at() -> tuple[MemoryStore, Any, Any]:
+    # r3 (2.9.2): release parked with {"reopenAt": "milestones"}; the answer, not the stop, set it going
+    flow, defs = custom(
+        {"ms": {"outcomes": ["passed"]}, "release": {"outcomes": ["done", "parked"]}},
+        [{"id": "ms", "uses": "ms", "next": {"passed": "release"}},
+         {"id": "release", "uses": "release", "next": {"done": "done", "parked": "park"}}],
+    )  # fmt: skip
+    parked = {"outcome": "parked", "output": {"reopenAt": "ms"}, "log": "reopened by a recovery"}
+    store = MemoryStore()
+    ports = ScriptedPorts({"ms": ["passed"], "release": [parked]})
+    ex = Executor(flow, defs, store, ports.ports)
+    ex.start({})
+    assert ex.run().status == "park" and store.load().current == "release"
+    return store, flow, defs
+
+
+@pytest.mark.defaults
+@pytest.mark.parametrize("by", ["owner", "default"])
+def test_a_retry_answered_on_a_parked_release_resumes_at_the_step_its_output_names(by: str) -> None:
+    from factory_engine.questions import apply_answers, record_answer, stop_question, take_default
+
+    store, flow, defs = _parked_release_with_reopen_at()
+    store.update(lambda r: r.questions.append(stop_question(r, 1)))
+    q = store.load().questions[0]
+    assert q["options"][0]["action"] == "retry"
+    if by == "default":
+        store.update(lambda r: take_default(r, r.questions[0]))
+    else:
+        record_answer(store, q["id"], q["options"][0]["key"], q["digest"])
+    rec = apply_answers(store)
+    assert (
+        rec.status == "running" and rec.current == "release" and rec.reopened
+    )  # the answer's state
+    again = ScriptedPorts({"ms": ["passed"], "release": ["done"]})
+    rec = Executor(flow, defs, store, again.ports).run(resume=True)
+    assert rec.status == "done", rec.reason
+    assert [c.step for c in again.agent_calls()] == ["ms", "release"]  # the milestones ran first
