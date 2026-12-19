@@ -113,7 +113,18 @@ def test_approval_credential_and_owner_category_items_are_never_defaulted(
     q = item_question(item)
     assert take_default(r, q) is False and q["status"] == "open" and r.defaulted == []
     plain = item_question({"id": "item-2", "step": "ux", "reason": "cap"})
-    assert take_default(r, plain) is True and plain["answer"] == "a"  # a plain item may
+    assert take_default(r, plain) is False and plain["status"] == "open"  # no item is defaulted
+
+
+def test_open_items_of_a_running_run_all_wait_for_the_owner(repo: Path) -> None:  # noqa: F811
+    store, t = stopped(repo)
+    store.update(lambda r: (setattr(r, "status", "running"), setattr(r, "reason", "")))
+    items = [
+        {"id": f"item-{n}", "step": "release/security", "reason": f"finding {n}"} for n in (1, 2)
+    ] + [{"id": "item-3", "step": "release/standards", "reason": "cap"}]
+    store.update(lambda r: r.items.extend(items))
+    rec = surface(store, t)
+    assert {q["status"] for q in rec.questions} == {"open"} and rec.defaulted == []
 
 
 def test_a_stop_with_no_recommended_option_is_never_defaulted() -> None:

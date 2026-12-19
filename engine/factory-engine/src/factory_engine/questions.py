@@ -494,15 +494,18 @@ def fingerprint(store: Store, r: RunRecord) -> str:
 
 def take_default(r: RunRecord, q: dict[str, Any]) -> bool:
     """Decide `q` with its recommended option when that is safe and has not been done for this
-    stop before; the caller applies it. Never for questions only the owner may decide
-    (`never`), with no recommended option, or whose recommended option parks or blocks (that is
-    a wait, not a way forward). A retry is not taken when an earlier stop of this run was
-    already retried by default under the same `seen` fingerprint: it would change nothing, so
-    the question waits for the owner."""
+    stop before; the caller applies it. Only a stop question is ever decided: an item is
+    something a person must judge, so every item question waits for the owner. Never for
+    questions only the owner may decide (`never`), with no recommended option, or whose
+    recommended option parks or blocks (that is a wait, not a way forward). A retry is not
+    taken when an earlier stop of this run was already retried by default under the same
+    `seen` fingerprint: it would change nothing, so the question waits for the owner."""
     best = next((o for o in q["options"] if o["recommended"]), None)
     guard = guard_key(r, q)
     owned = q.get("never") or q["reason"].startswith((OWNER_PARK, OWNER_BLOCK))
-    if owned or best is None or best["action"] not in ("retry", "accept") or guard in r.defaulted:
+    if q["kind"] != STOP or owned or guard in r.defaulted:
+        return False
+    if best is None or best["action"] not in ("retry", "accept"):
         return False
     if (
         best["action"] == "retry"
