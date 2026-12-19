@@ -142,7 +142,8 @@ def code_sha(repo: Path, rev: str) -> str | None:
         return None
     drop = ("changes", "plan.md", "specs", ".factory")
     keep = [ln for ln in p.stdout.splitlines() if ln.split("\t", 1)[-1] not in drop]
-    return _git(repo, "mktree", input="\n".join(keep) + "\n").stdout.strip() or None
+    # an empty tree (a greenfield base) is a tree too: mktree rejects a lone blank line
+    return _git(repo, "mktree", input="".join(f"{ln}\n" for ln in keep)).stdout.strip() or None
 
 
 def digest(*parts: object) -> str:

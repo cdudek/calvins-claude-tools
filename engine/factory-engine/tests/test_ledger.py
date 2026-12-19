@@ -51,6 +51,12 @@ def test_code_sha_leaves_out_the_run_owned_paths(repo: Path) -> None:
     assert ledger.code_sha(repo, "no-such-rev") is None
 
 
+def test_a_base_with_no_code_has_the_empty_tree_as_its_code_sha(tmp_path: Path) -> None:
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "commit", "-q", "--allow-empty", "-m", "Initial commit")
+    assert ledger.code_sha(tmp_path, "HEAD") == "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+
 def test_append_read_and_the_unknown_type_refused(repo: Path) -> None:
     assert ledger.read(repo, "c") == []
     ledger.add(repo, "c", {"t": "accepted", "M": "M1", "T": "T1"})

@@ -186,6 +186,7 @@ class Fixture:
         suites: list[dict[str, str]],
         setup: str = "true",
         files: dict[str, str] | None = None,
+        ignore_in_tree: bool = True,
     ) -> None:
         self.repo = tmp / "repo"
         self.repo.mkdir()
@@ -196,7 +197,11 @@ class Fixture:
         (self.repo / "changes/x/plan.md").write_text(
             "# plan\n\n```json factory\n" + json.dumps(plan) + "\n```\n"
         )
-        (self.repo / ".gitignore").write_text(".factory/\n.worktrees/\n__pycache__/\n")
+        ignore = ".factory/\n.worktrees/\n__pycache__/\n"
+        if ignore_in_tree:
+            (self.repo / ".gitignore").write_text(ignore)
+        else:  # a base with no code at all, a greenfield app's
+            (self.repo / ".git/info/exclude").write_text(ignore)
         for name, text in (files or {}).items():
             (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
             (self.repo / name).write_text(text)
@@ -291,6 +296,14 @@ def test_a_failure_the_base_already_has_is_pre_existing_and_does_not_fail_the_ga
     assert res.code == 0 and "GATE tests PRE-EXISTING unit" in res.lines
     assert {c["side"] for c in f.leg.records() if c["t"] == "checkpoint"} == {"candidate", "base"}
     assert not (f.repo / ".worktrees/x-M1-baseline").exists()  # the baseline goes with the gate
+
+
+def test_a_base_with_no_code_runs_its_side_instead_of_pending_forever(tmp_path: Path) -> None:
+    f = Fixture(tmp_path, [suite(FLAKY_RED)], ignore_in_tree=False)
+    f.commit("NEWBAD")
+    res = f.drive()
+    assert res.code == 1 and res.failed == ["tests"]
+    assert {c["side"] for c in f.leg.records() if c["t"] == "checkpoint"} == {"candidate", "base"}
 
 
 def test_a_new_failure_against_the_base_fails_the_gate_and_names_it(tmp_path: Path) -> None:
