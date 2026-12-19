@@ -44,9 +44,11 @@ from factory_engine.tasks import revision as task_revision
 TEST_TIMEOUT = 900  # one suite, whatever the call's own deadline
 FLAKY_RERUNS = 1  # an inconclusive comparison gets one fresh run of both sides, then an item
 MERGE_PREFIX = "factory-merge: "
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's tree with nothing in it
 # the checkout lacks what the plan's setup installs: not a result of the code
 ENV_FAIL = re.compile(
     r"MODULE_NOT_FOUND|Cannot find module|ModuleNotFoundError|command not found"
+    r"|Command \"[^\"\n]+\" not found"  # pnpm's word for a missing node_modules/.bin
     r"|(?:ENOENT|No such file or directory)[^\n]*node_modules"
     r"|error while loading shared libraries",
     re.I,
@@ -521,11 +523,12 @@ def resumed(recs: list[dict[str, Any]]) -> int:
 
 
 def flaky_count(recs: list[dict[str, Any]], ms: str, name: str, since: int = 0) -> int:
-    """The flaky reruns of a suite; with `since`, only those after that ledger number."""
+    """The flaky reruns of a suite; with `since`, only those after that ledger number. The
+    position counts, not the record's `n`: an attempt keeps its own rerun count in `n`."""
     return sum(
-        1 for r in recs
+        1 for i, r in enumerate(recs, 1)
         if r.get("t") == "attempt" and r.get("kind") == "flaky" and r.get("M") == ms
-        and r.get("name") == name and int(r.get("n", 0)) > since
+        and r.get("name") == name and i > since
     )  # fmt: skip
 
 
@@ -643,6 +646,8 @@ def check_one(g: Gate, name: str, cmd: str, target: str) -> tuple[str, str, list
         return "fail", why, cand["tail"].splitlines()
     if g.code(bw) is None:
         return "fail", f"the baseline worktree {bw} has no readable HEAD", cand["tail"].splitlines()
+    if g.code(bw) == EMPTY_TREE:  # a greenfield base: nothing there can fail before the change
+        return "fail", "", cand["tail"].splitlines()
     base = checkpoint(g, name, cmd, "base", bw)
     if base is None:
         return "pending", "", []

@@ -40,13 +40,14 @@ def suites_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     }
     job = {"id": f"gate-{m['id']}-{(sha or 'head')[:12]}", "deadline": kit.now() + JOB_WINDOW}
     log = "\n".join(r.lines[-40:])
-    return result(output=out, log=log, pending=job if r.pending else None, items=r.items or None)
+    live = r.pending and not set(r.failed) - {"tests"}  # no job outlives a non-suite failure
+    return result(output=out, log=log, pending=job if live else None, items=r.items or None)
 
 
 def suites_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     out = doc.get("output") or {}
-    if out.get("pending"):
-        return {"outcome": "pending"}
+    if out.get("pending") and not set(out.get("failed") or []) - {"tests"}:
+        return {"outcome": "pending"}  # integrity, rule test or target failed: no suite fixes that
     if out.get("environment"):  # a second environment failure: no builder can fix it, park
         return {
             "outcome": "environment",

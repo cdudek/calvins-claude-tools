@@ -92,6 +92,9 @@ def test_suites_eval_routes_every_state_of_the_gate() -> None:
     assert route(code=1, failed=["integrity", "ruletest"]) == "failed"
     assert route(code=1) == "failed"  # a failure that names no part is still a failure
     assert route(code=3, pending=True) == "pending"
+    assert route(code=1, failed=["tests"], pending=True) == "pending"  # the rest still runs
+    # no suite result can fix integrity: waiting on the suites would poll for nothing
+    assert route(code=1, failed=["integrity"], pending=True) == "failed"
     # an environment that stays broken is not a builder's to fix: it gets its own outcome
     assert route(code=1, failed=["tests"], environment=True) == "environment"
 

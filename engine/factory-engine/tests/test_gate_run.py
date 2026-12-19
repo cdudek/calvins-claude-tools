@@ -298,12 +298,26 @@ def test_a_failure_the_base_already_has_is_pre_existing_and_does_not_fail_the_ga
     assert not (f.repo / ".worktrees/x-M1-baseline").exists()  # the baseline goes with the gate
 
 
-def test_a_base_with_no_code_runs_its_side_instead_of_pending_forever(tmp_path: Path) -> None:
+def test_a_base_with_no_code_fails_the_red_candidate_without_running_the_base(
+    tmp_path: Path,
+) -> None:
     f = Fixture(tmp_path, [suite(FLAKY_RED)], ignore_in_tree=False)
     f.commit("NEWBAD")
     res = f.drive()
     assert res.code == 1 and res.failed == ["tests"]
-    assert {c["side"] for c in f.leg.records() if c["t"] == "checkpoint"} == {"candidate", "base"}
+    assert {c["side"] for c in f.leg.records() if c["t"] == "checkpoint"} == {"candidate"}
+
+
+def test_flaky_reruns_after_a_resume_count_by_ledger_position_not_their_own_n() -> None:
+    recs = [{"t": "resume"}] * 47 + [{"t": "resume"}]  # the resume is record 48
+    recs += [{"t": "attempt", "kind": "flaky", "M": "M4", "name": "types", "n": 1}]
+    assert (
+        gate_run.flaky_count(recs, "M4", "types", gate_run.resumed([{"t": "resume", "n": 48}])) == 1
+    )
+
+
+def test_pnpm_missing_binary_is_an_environment_failure() -> None:
+    assert gate_run.ENV_FAIL.search(' ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL  Command "tsc" not found')
 
 
 def test_a_new_failure_against_the_base_fails_the_gate_and_names_it(tmp_path: Path) -> None:
