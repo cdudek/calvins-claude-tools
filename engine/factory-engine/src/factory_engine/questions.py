@@ -121,6 +121,7 @@ def _builder_diagnosis(r: RunRecord) -> tuple[str, bool]:
 
 FIX_ROUND = "fix-round"  # the owner's grant: one more fix round for the release's findings
 FIXABLE = ("security", "final-verify", "standards")  # the release reviews a fix round answers
+REVIEW_OF = {"security": "security", "final-verify": "verify", "standards": "standards"}
 
 
 def fixable(step: str) -> bool:
@@ -1025,18 +1026,30 @@ def grant_fix_round(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
     park = child.visits.get("triage", 0)
     rounds = max(child.visits.get("fix-all", 0), child.visits.get("fix-architecture-only", 0))
 
+    held = [i for i in r.items if fixable(i["step"]) and not i.get("closed")]
+    covered = [
+        {"review": REVIEW_OF[i["step"].partition("/")[2]], "reason": i["reason"]}
+        for i in held
+        if i.get("reason")
+    ]  # the round answers every open finding of the release, whichever question was answered
+
     def build(recs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
         if any(x.get("t") == "grant" and x.get("kind") == FIX_ROUND and x.get("M") == ms
                and x.get("park") == park for x in recs):  # fmt: skip
             return None
         return [{"t": "grant", "kind": FIX_ROUND, "M": ms, "park": park, "rounds": rounds,
-                 "why": f"owner answered {qid}"}]  # fmt: skip
+                 "why": f"owner answered {qid}", "items": covered}]  # fmt: skip
 
     ledger.append(repo, slug, build)
-    covered_ids = set(q.get("members") or [qid])
-    for i in r.items:
-        if i["id"] in covered_ids or (q["kind"] == STOP and fixable(i["step"])):
-            i["fixRound"] = park  # open until the triage after the round settles it
+    ids = {i["id"] for i in held}
+    for i in held:
+        i["fixRound"] = park  # open until the triage after the round settles it
+    for o in r.questions:  # the park's other questions are answered by the same round
+        mine = set(o.get("members") or [o["id"]])
+        if o is not q and o["status"] == OPEN and o["kind"] in (ITEM, STOP) and (
+            mine <= ids or o["kind"] == STOP
+        ):  # fmt: skip
+            o.update(status=SUPERSEDED, covers=qid)
 
 
 def settle_fix_rounds(store: Store) -> None:
