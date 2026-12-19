@@ -2432,7 +2432,11 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
         if gone := child_unavailable(rec):
             return Result(unavailable=gone, log=rec.reason)
         status = {"done": "done", "park": "parked", "blocked": "blocked"}.get(rec.status, "blocked")
-        return Result(output={"runs": {"release": rec.status}}, outcome=status, log=rec.reason,
+        out: dict[str, Any] = {"runs": {"release": rec.status}}
+        stuck = isinstance(runs, dict) and any(v in ("park", "blocked") for v in runs.values())
+        if status != "done" and stuck:  # the owner's retry takes the parked milestones up again
+            out["reopenAt"] = "milestones"
+        return Result(output=out, outcome=status, log=rec.reason,
                       items=child_items("release", rec))  # fmt: skip
     if approved and not ship.get("integration"):  # a resumed milestone skips cut_ref
         drop_shipped_cut(env, slug, str(ship.get("base") or "main"), approved)

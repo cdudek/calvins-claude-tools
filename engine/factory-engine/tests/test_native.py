@@ -1275,3 +1275,27 @@ def test_an_existing_branch_checked_out_elsewhere_is_reused_there(tmp_path: Path
     (e.ctx.repo / ".worktrees" / "d" / "dirty.txt").write_text("x")
     with pytest.raises(RuntimeError, match="uncommitted"):
         native.ensure_worktree(e, "x", "M6", "main")
+
+
+def test_a_stopped_partial_release_sends_the_owners_retry_back_to_the_parked_milestones(
+    tmp_path: Path,
+) -> None:
+    """r2: M1 shipped, M2 and M4 stayed parked through every retry of the release, which only
+    reran the release. A release that stops while a milestone is parked reopens at `milestones`."""
+
+    def sub(flow: str, plan: dict[str, Any], key: str, wt: Path | None) -> RunRecord:
+        return RunRecord(run_id=key, flow=flow, status=sub.status)  # type: ignore[attr-defined]
+
+    plan = {"milestones": [{"id": "M1", "covers": ["req-1"]}, {"id": "M2", "covers": ["req-2"]}],
+            "requirements": ["req-1", "req-2"], "shipping": {"integration": "integ"}}  # fmt: skip
+    e = env(FakeAgent(), FakeTasks(), tmp_path, plan=plan, subflow=sub, shell=FakeShell())
+    runs = {"M1": "done", "M2": "park"}
+    sub.status = "park"  # type: ignore[attr-defined]
+    stopped = native.run_flow(call("run_flow", flow="release", runs=runs), e)
+    assert stopped.output is not None and stopped.output["reopenAt"] == "milestones"
+    sub.status = "done"  # type: ignore[attr-defined]
+    shipped = native.run_flow(call("run_flow", flow="release", runs=runs), e)
+    assert shipped.output is not None and "reopenAt" not in shipped.output
+    sub.status = "park"  # type: ignore[attr-defined]
+    whole = native.run_flow(call("run_flow", flow="release", runs={"M1": "done", "M2": "done"}), e)
+    assert whole.output is not None and "reopenAt" not in whole.output
