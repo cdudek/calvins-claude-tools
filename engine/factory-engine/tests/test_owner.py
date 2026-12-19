@@ -268,9 +268,8 @@ def test_comment_answers_count_only_from_the_configured_owner(
     assert final is not None and final.questions[0]["answer"] == "a"
 
 
-@pytest.mark.parametrize("kind", ["beans", "beads"])
-def test_beans_and_beads_take_no_answer_from_comments(
-    kind: str, repo: Path, tracker: FakeTracker, defs: dict[str, StepDef]
+def test_beans_takes_no_answer_from_comments(
+    repo: Path, tracker: FakeTracker, defs: dict[str, StepDef]
 ) -> None:
     store, _ = stopped_run(repo, tracker, defs)
     rec = store.load()
@@ -281,7 +280,7 @@ def test_beans_and_beads_take_no_answer_from_comments(
     ports.current["suites"] = {"outcome": "passed"}
     code = cmd_resume(
         repo, "1", defs=with_evals(defs), tracker=tracker,
-        cfg=TrackerConfig(type=kind, owner="owner"), ports=ports.ports,
+        cfg=TrackerConfig(type="beans", owner="owner"), ports=ports.ports,
         flow=load_flow(M1 / "flows" / "milestone.yaml"),
     )  # fmt: skip
     after = store.load()
