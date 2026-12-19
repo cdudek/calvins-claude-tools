@@ -1,0 +1,197 @@
+"""The owner grants the release one more fix round: the engine records the grant once per park,
+triage allows the round although its budget is spent, and the question offers it first."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from factory_engine import ledger
+from factory_engine.questions import (
+    apply_answers,
+    group_question,
+    item_question,
+    record_answer,
+    refresh_fix_offer,
+    settle_fix_rounds,
+    stop_question,
+    surfacer,
+    take_default,
+)
+from factory_engine.record import RunRecord
+from factory_engine.replies import parse_reply
+from factory_engine.stepkit import simple
+from factory_engine.stepkit.fake import FakeChange
+from factory_engine.store import GitRefStore
+from factory_engine.trackers import FakeTracker
+from tests.test_owner_questions import repo  # noqa: F401
+from tests.test_stepkit import kit
+
+VERIFY = {"security": "passed", "verify": "gap", "verifyLog": "req-14 fails", "standards": "clean"}
+
+
+def triage(grants: list[dict[str, Any]] | None = None, **ins: Any) -> dict[str, Any]:
+    doc = {"inputs": {"milestone": {"id": "M13"}, **VERIFY, **ins}}
+    return simple.triage_run(doc, kit(FakeChange(grants or [])))["output"]  # type: ignore[no-any-return]
+
+
+def grant(rounds: int, ms: str = "M13", park: int = 1) -> dict[str, Any]:
+    return {"t": "grant", "kind": "fix-round", "M": ms, "rounds": rounds, "park": park}
+
+
+def test_a_spent_round_parks_without_a_grant_and_runs_with_one() -> None:
+    assert triage(rounds=2)["status"] == "park"
+    assert triage(rounds=1, fixed="exhausted")["status"] == "park"  # the r3 case
+    for spent in ({"rounds": 2}, {"rounds": 1, "fixed": "exhausted"}):
+        got = triage(
+            [grant(spent["rounds"])], security="findings", securityLog="blocker x", **spent
+        )
+        assert (
+            got["status"] == "fix"
+            and "## verify" in got["log"]
+            and "## security\nblocker x" in got["log"]
+        )
+
+
+def test_a_grant_is_spent_by_the_round_after_it_and_two_grants_allow_two() -> None:
+    assert triage([grant(2)], rounds=3)["status"] == "park"  # the granted round already ran
+    both = [grant(2), grant(2, park=2)]
+    assert triage(both, rounds=2)["status"] == "fix"
+    assert triage(both, rounds=3)["status"] == "fix"
+    assert triage(both, rounds=4)["status"] == "park"
+    assert triage([grant(2, ms="M2")], rounds=2)["status"] == "park"  # another milestone's
+
+
+def test_findings_that_are_not_requirements_get_the_granted_round_too() -> None:
+    sec = {"security": "findings", "securityLog": "major a.ts:1", "verify": "passed"}
+    assert triage(rounds=1, **sec)["status"] in ("done", "park")  # spent: left open as items
+    assert triage([grant(1)], rounds=1, **sec)["status"] == "fix"
+
+
+# ---- the question ----
+
+
+def release_items() -> list[dict[str, Any]]:
+    return [{"id": f"item-{n}", "step": "release/final-verify", "reason": f"verify: r{n}"}
+            for n in (1, 2)]  # fmt: skip
+
+
+def test_the_grouped_and_stop_questions_offer_the_round_first_and_never_by_default() -> None:
+    q = group_question("release/final-verify", release_items(), "items-release-final-verify")
+    first = q["options"][0]
+    assert (first["key"], first["action"], first["recommended"]) == ("a", "fix-round", True)
+    assert first["label"] == "Let a builder fix them (one more round)"
+    assert q["never"] and parse_reply("1", q["options"]) == "a"  # a plain "1"
+    rec = RunRecord(run_id="r", flow="change", status="park", current="release",
+                    reason="`release` -> parked: `triage` -> park: final-verify still fails")  # fmt: skip
+    stop = stop_question(rec, 10)
+    assert [o["action"] for o in stop["options"]] == ["fix-round", "retry", "park"]
+    assert [o["recommended"] for o in stop["options"]] == [True, False, False]
+    assert not take_default(rec, stop) and stop["status"] == "open"
+    rec.questions = [stop]
+    assert not take_default(rec, stop)
+    plain = RunRecord(run_id="r", flow="change", status="park", current="build", reason="x")
+    assert [o["action"] for o in stop_question(plain, 1)["options"]] == ["retry", "park"]
+
+
+# ---- the answer ----
+
+
+def parked_release(repo: Path) -> tuple[GitRefStore, list[dict[str, Any]]]:  # noqa: F811
+    items = release_items() + [{"id": "item-3", "step": "release/security", "reason": "sec: s"},
+                               {"id": "item-4", "step": "release/security", "reason": "sec: t"}]  # fmt: skip
+    parent = GitRefStore(repo, "r")
+    parent.init(RunRecord(run_id="r", flow="change", status="park", current="release",
+                          reason="`release` -> parked: `triage` -> park: x", issue={"id": "1"},
+                          plan={"change": {"slug": "chg"}}, items=items))  # fmt: skip
+    child = GitRefStore(repo, "r/release")
+    child.init(RunRecord(run_id="r/release", flow="release", status="park", current="triage",
+                         plan={"milestone": {"id": "M13"}},
+                         visits={"triage": 1, "fix-all": 1}))  # fmt: skip
+    t = FakeTracker(author="owner")
+    t.create("run", "b")
+    surfacer(parent, t)(parent.load())  # type: ignore[arg-type]
+    return parent, items
+
+
+def test_the_answer_records_one_grant_for_the_park_and_resumes_the_release(
+    repo: Path,  # noqa: F811
+) -> None:
+    parent, _ = parked_release(repo)
+    rec = parent.load()
+    assert rec is not None
+    groups = [q for q in rec.questions if q["id"].startswith("items-")]
+    assert [q["id"] for q in groups] == ["items-release-final-verify", "items-release-security"]
+    for q in groups:  # a plain "1" on each of the park's grouped questions
+        key = parse_reply("1", q["options"])
+        assert key is not None
+        record_answer(parent, q["id"], key, q["digest"])
+    after = apply_answers(parent)
+    assert after.status == "running" and after.reopened is True
+    grants = [r for r in ledger.read(repo, "chg") if r.get("kind") == "fix-round"]
+    assert len(grants) == 1 and grants[0]["M"] == "M13" and grants[0]["rounds"] == 1
+    assert {i["id"] for i in after.items if i.get("fixRound") == 1} == {"item-1", "item-2",
+                                                                          "item-3", "item-4"}  # fmt: skip
+    # a later park gets its own grant
+    child = GitRefStore(repo, "r/release")
+    child.update(lambda c: c.visits.update({"triage": 2, "fix-all": 2}))
+    parent.update(lambda r: setattr(r, "status", "park"))
+    parent.update(
+        lambda r: r.questions.append(
+            item_question({"id": "item-9", "step": "release/standards", "reason": "std: z"})
+        )
+    )
+    parent.update(lambda r: r.items.append({"id": "item-9", "step": "release/standards",
+                                            "reason": "std: z"}))  # fmt: skip
+    q9 = parent.load().questions[-1]  # type: ignore[union-attr]
+    record_answer(parent, "item-9", "a", q9["digest"])
+    apply_answers(parent)
+    assert [r["rounds"] for r in ledger.read(repo, "chg") if r.get("kind") == "fix-round"] == [1, 2]
+
+
+def test_the_round_settles_items_fixed_closed_and_still_failing_asked_again(
+    repo: Path,  # noqa: F811
+) -> None:
+    parent, _ = parked_release(repo)
+    q = next(x for x in parent.load().questions if x["id"] == "items-release-final-verify")  # type: ignore[union-attr]
+    record_answer(parent, q["id"], "a", q["digest"])
+    apply_answers(parent)
+    GitRefStore(repo, "r/release").update(lambda c: (
+        c.visits.update({"triage": 2, "fix-all": 2}),
+        c.data.update({"triage": {"output": {"items": [{"reason": "verify: r2"}]}}})))  # fmt: skip
+    settle_fix_rounds(parent)
+    rec = parent.load()
+    assert rec is not None
+    by = {i["id"]: i for i in rec.items}
+    assert by["item-1"]["closed"] == "Fixed in round 2" and "fixRound" not in by["item-1"]
+    assert "closed" not in by["item-2"] and "fixRound" not in by["item-2"]
+    assert next(x for x in rec.questions if x["id"] == q["id"])["members"] == ["item-1"]
+    again = surfacer(parent, FakeTracker(author="owner"))(rec)
+    asked = [
+        x
+        for x in again.questions
+        if x["status"] == "open" and "item-2" in (x.get("members") or [x["id"]])
+    ]
+    assert len(asked) == 1  # item-2 is asked again, item-1 is not
+
+
+def test_an_open_question_of_an_older_engine_is_asked_again_with_the_offer(
+    repo: Path,  # noqa: F811
+) -> None:
+    parent, _ = parked_release(repo)
+
+    def old(r: RunRecord) -> None:  # what engine 2.9.5 asked: no fix-round option
+        for q in r.questions:
+            if q["id"].startswith("items-"):
+                q["options"] = [o for o in q["options"] if o["action"] != "fix-round"]
+                for k, o in zip("abc", q["options"], strict=True):
+                    o["key"] = k
+                q["digest"] = "old"
+
+    parent.update(old)
+    assert refresh_fix_offer(parent) == 2 and refresh_fix_offer(parent) == 0
+    rec = parent.load()
+    assert rec is not None
+    live = [q for q in rec.questions if q["status"] == "open" and q["id"].startswith("items-")]
+    assert [q["id"] for q in live] == ["items-release-final-verify", "items-release-security"]
+    assert all(q["options"][0]["action"] == "fix-round" for q in live)

@@ -205,6 +205,23 @@ def proof_round(
     )
 
 
+def owed_rounds(kit: Kit, milestone: dict[str, Any]) -> int:
+    """The fix rounds the owner granted this release (`grant` `fix-round`, written when the owner
+    answers "let a builder fix them"): each lets one more round run, counted from the round
+    count it was granted at, so a grant is spent by the round that follows it and never by an
+    earlier one. The visit count the owner's grant allows triage up to."""
+    port = kit.change if kit else None
+    allow = 0
+    for r in port.records() if port else []:
+        if (
+            r.get("t") == "grant"
+            and r.get("kind") == "fix-round"
+            and r.get("M") == milestone.get("id")
+        ):
+            allow = max(allow, int(r.get("rounds") or 0)) + 1
+    return allow
+
+
 def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """`recheck` names the reviews the next pass runs again: the ones that failed in this pass,
     and only when a fix round follows. Every other review keeps its verdict (the batch rule)."""
@@ -228,7 +245,10 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if not failing:
         left = [*carried, *([{"reason": out["unverified"][0]}] if unverified else [])]
         return result(output={**out, "status": "done", "items": left, "note": left[-1]["reason"]})
-    if rounds < (2 if requirement else 1) and ins.get("fixed") != "exhausted":
+    granted = rounds < owed_rounds(
+        kit, milestone_of(doc)
+    )  # the owner's grant outranks a spent budget
+    if granted or (rounds < (2 if requirement else 1) and ins.get("fixed") != "exhausted"):
         arch = "architecture" in failing or ins.get("standards") == "architecture"
         # a standards `architecture` outcome means every blocking finding is in an architecture or
         # agent file: the architecture fixer's, so fix-all gets only the code reviews' sections

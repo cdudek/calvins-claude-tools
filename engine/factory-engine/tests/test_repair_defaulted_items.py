@@ -34,7 +34,7 @@ def old_run(repo: Path, items: list[dict[str, Any]]) -> tuple[GitRefStore, FakeT
     for i in items:
         q = item_question(i)
         q["issue"] = t.ask("1", q["text"], "old body")
-        q.update(status=ANSWERED, answer="a", by="default", applied=True, posted=True,
+        q.update(status=ANSWERED, answer=next(o["key"] for o in q["options"] if o["action"] == "accept"), by="default", applied=True, posted=True,
                  recorded=True)  # fmt: skip
         store.update(lambda r, q=q: r.questions.append(q))
     return store, t
