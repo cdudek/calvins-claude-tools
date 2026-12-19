@@ -135,7 +135,7 @@ def test_a_park_after_a_refuted_fix_carries_the_diagnosis_and_recommends_parking
         "pnpm check:schema fails" in c.body
         and "the script is broken on main; Not in my files" in c.body
     )
-    assert "**b (recommended):** Keep it parked. Reason: a retry would repeat" in c.body
+    assert "**a (recommended):** Keep it parked. Reason: a retry would repeat" in c.body
     assert "(recommended):** Take it up again" not in c.body
 
 
@@ -311,7 +311,7 @@ def test_resume_applies_the_answer_and_skips_the_agent_when_the_eval_passes(
     assert not [c for c in ports.calls if c.step == "suites" and c.phase == "run"]
     assert final.questions[0]["status"] == "answered" and final.questions[0]["applied"]
     assert final.visits["suites"] == 1
-    assert tracker.get("1").state == "running"
+    assert tracker.get("1").state == "done"  # a finished run no longer says `factory:running`
 
 
 def test_a_parked_answer_keeps_resume_from_running_anything(

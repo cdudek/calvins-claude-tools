@@ -17,7 +17,7 @@ from typing import Any
 from factory_engine import ledger, sample
 from factory_engine.context import FACTORY_EMAIL
 from factory_engine.loader import SHIPPED, load_flow, load_stepdefs
-from factory_engine.questions import ANSWERED, ITEM
+from factory_engine.questions import ANSWERED, ITEM, OWNER
 from factory_engine.record import RunRecord
 from factory_engine.runs import list_runs
 from factory_engine.schema import SchemaError
@@ -340,7 +340,8 @@ def _answers(family: list[tuple[str, RunRecord]]) -> list[dict[str, str]]:
     return [
         {"kind": "item-resolved" if q["kind"] == ITEM else "answer",
          "evidence": f"{i}: {q['id']}={q['answer']} ({q['text']})"}
-        for i, r in family for q in r.questions if q["status"] == ANSWERED
+        for i, r in family for q in r.questions
+        if q["status"] == ANSWERED and q.get("by", OWNER) == OWNER  # a default is no intervention
     ]  # fmt: skip
 
 

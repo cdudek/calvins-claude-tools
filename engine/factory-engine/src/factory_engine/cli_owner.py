@@ -28,7 +28,9 @@ from factory_engine.loader import SHIPPED, apply_off, load_merged, resolve_flow_
 from factory_engine.ports import AgentPort, Ports
 from factory_engine.portset import PortSet, bind_token, dry_run
 from factory_engine.questions import (
+    DEFAULT,
     AnswerError,
+    after_answer,
     apply_answers,
     comment_answers,
     record_answer,
@@ -219,14 +221,16 @@ def cmd_run_issue(
     return 0 if rec.status == "done" else 1
 
 
-def cmd_answer(repo: Path, ident: str, pair: str, rev: str) -> int:
+def cmd_answer(repo: Path, ident: str, pair: str, rev: str, tracker: Tracker | None = None) -> int:
     run_id, _ = find_run(repo, ident)
     qid, _, key = pair.partition("=")
+    store = GitRefStore(repo, run_id)
     try:
-        q = record_answer(GitRefStore(repo, run_id), qid, key, rev)
+        q = record_answer(store, qid, key, rev)
     except AnswerError as e:
         print(f"refused: {e}", file=sys.stderr)
         return 1
+    after_answer(store, tracker)
     chosen = next(o for o in q["options"] if o["key"] == key)
     print(f"recorded {qid}={key} ({chosen['label']}); next: factory resume {ident}")
     return 0
@@ -254,7 +258,7 @@ def retry_on_new_engine(repo: Path, run_id: str, store: Store, rec: RunRecord) -
     if q is None or retry is None or not was or was == now:
         return ""
     try:
-        record_answer(store, q["id"], retry["key"], q["digest"])
+        record_answer(store, q["id"], retry["key"], q["digest"], by=DEFAULT)
     except AnswerError:
         return ""
     return f"{run_id}: engine {was} -> {now}: took {q['id']}={retry['key']} ({retry['label']})"
@@ -288,6 +292,7 @@ def cmd_resume(
     rec = apply_answers(store)
     if rec.status == PARK and (moved := retry_on_new_engine(repo, run_id, store, rec)):
         print(moved)
+        after_answer(store, tracker)
         rec = apply_answers(store)
     holdouts = default_holdouts(repo, rec, holdouts)
     if rec.status == READY:
@@ -424,7 +429,7 @@ def run(args: argparse.Namespace, load_defs: Callable[[], dict[str, StepDef]]) -
     repo = Path(args.repo).resolve()
     match args.cmd:
         case "answer":
-            return cmd_answer(repo, args.issue, args.answer, args.rev)
+            return cmd_answer(repo, args.issue, args.answer, args.rev, tracker_for(repo)[0])
         case "status":
             return cmd_status(repo, args.issue, args.json)
         case "ui":
