@@ -503,11 +503,12 @@ def retried(w: World, agent: Idle, **inputs: Any) -> Any:
     return native.build_tasks(StepCall("s", "run", "build", 1, 1, ins, cwd=str(w.ms)), env)
 
 
-def main_moves(w: World, name: str = "fix.txt", text: str = "the fix\n") -> str:
+def main_moves(w: World, name: str = "fix.txt", text: str = "the fix\n", push: bool = True) -> str:
     (w.main / name).write_text(text)
     git(w.main, "add", name)
     git(w.main, "commit", "-qm", f"main moves: {name}")
-    git(w.main, "push", "-q", "origin", "main")
+    if push:
+        git(w.main, "push", "-q", "origin", "main")
     return git(w.main, "rev-parse", "HEAD")
 
 
@@ -549,3 +550,25 @@ def test_a_build_that_is_not_a_retry_leaves_the_branch_alone(w: World) -> None:
     main_moves(w)
     retried(w, Idle())
     assert git(w.ms, "rev-parse", "HEAD") == head
+
+
+def test_a_retried_build_takes_a_base_fix_origin_does_not_hold_yet(w: World) -> None:
+    w.t.target()
+    done = w.build("T1", {"src/a.ts": "a1\n"})
+    assert w.t.finish("T1").ok and done
+    tip = main_moves(w, push=False)  # the fix sits on the local base, not on origin
+    agent = Idle()
+    retried(w, agent, retry=True)
+    git(w.ms, "merge-base", "--is-ancestor", tip, "HEAD")  # raises when the fix is not in
+    assert agent.seen[w.t.worktree("T2").name][0]  # the open task started from the updated tip
+
+
+def test_a_retried_build_whose_cut_conflicts_parks_and_names_the_files(w: World) -> None:
+    w.t.target()
+    (w.ms / "src/a.ts").write_text("milestone\n")
+    git(w.ms, "commit", "-qam", "milestone edit")
+    main_moves(w, "src/a.ts", "main\n", push=False)
+    head = git(w.ms, "rev-parse", "HEAD")
+    res = retried(w, Idle(), retry=True)
+    assert res.output["status"] == "none" and "src/a.ts" in res.log
+    assert git(w.ms, "rev-parse", "HEAD") == head  # nothing half-merged
