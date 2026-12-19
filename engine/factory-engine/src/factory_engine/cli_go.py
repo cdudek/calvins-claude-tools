@@ -21,7 +21,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from factory_engine import light, worktype
+from factory_engine import light, repos, worktype
 from factory_engine.config import load_cadence, stations_off
 from factory_engine.events import EventLog
 from factory_engine.loader import SHIPPED, apply_off, load_merged, load_stepdefs, resolve_flow_path
@@ -309,6 +309,7 @@ def go(
     approved: str | None = None,
     out: Callable[[str], None] = print,
 ) -> int:
+    repos.add(repo)
     try:
         return _go(repo, folder, tracker, defs, approved, out)
     except (GoError, SchemaError, TrackerError) as e:

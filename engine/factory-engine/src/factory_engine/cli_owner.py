@@ -16,8 +16,9 @@ import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
-from factory_engine import cli_go, ledger, ui
+from factory_engine import cli_go, ledger, repos, ui
 from factory_engine.config import load_roles
 from factory_engine.context import RunContext
 from factory_engine.events import EventLog
@@ -28,7 +29,9 @@ from factory_engine.loader import SHIPPED, apply_off, load_merged, resolve_flow_
 from factory_engine.ports import AgentPort, Ports
 from factory_engine.portset import PortSet, bind_token, dry_run
 from factory_engine.questions import (
+    ANSWERED,
     DEFAULT,
+    OPEN,
     AnswerError,
     after_answer,
     apply_answers,
@@ -37,7 +40,14 @@ from factory_engine.questions import (
     surfacer,
 )
 from factory_engine.record import READY, RUNNING, RunRecord, engine_revision
-from factory_engine.runs import find_run, line, list_runs, open_question, status_json
+from factory_engine.runs import (
+    find_run,
+    line,
+    list_runs,
+    milestone_of,
+    open_question,
+    status_json,
+)
 from factory_engine.schema import PARK, Flow, StepDef
 from factory_engine.store import GitRefStore, Store
 from factory_engine.trackers import (
@@ -49,7 +59,14 @@ from factory_engine.trackers import (
 )
 from factory_engine.watch import watch
 
-COMMANDS = ("answer", "resume", "status", "ui", "watch")  # `run <issue>` is routed by cli.py
+COMMANDS = (
+    "answer",
+    "resume",
+    "status",
+    "questions",
+    "ui",
+    "watch",
+)  # `run <issue>` is routed by cli.py
 COMMENT_TRACKERS = ("github", "linear")  # beans and beads: only the local command counts
 
 
@@ -70,6 +87,9 @@ def register(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-arg]
     s = add("status", "one line per run")
     s.add_argument("issue", nargs="?")
     s.add_argument("--json", action="store_true", help="band, board and stats")
+    qs = add("questions", "the questions waiting for the owner, with their options")
+    qs.add_argument("--all", action="store_true", help="every repository the factory has worked in")
+    qs.add_argument("--json", action="store_true", help="one JSON list, shape in the plan")
     u = add("ui", "write the run timeline and serve it on 127.0.0.1")
     u.add_argument("issue")
     u.add_argument("--port", type=int, default=0)
@@ -159,6 +179,7 @@ def cmd_run_issue(
 ) -> int:
     """`factory run <issue>`: run what `factory go` set up, from its record and nothing else."""
     run_id, rec = find_run(repo, ident)
+    repos.add(repo)
     if rec.status == "done":
         print(f"{run_id}: already done")
         return 0
@@ -354,6 +375,57 @@ def cmd_status(repo: Path, ident: str | None, as_json: bool, now: float | None =
     return 0
 
 
+def _question_rows(repo: Path) -> list[dict[str, Any]]:
+    """Every question of the repo's runs that waits for the owner: open ones, and ones the engine
+    decided by default that no owner has confirmed (`defaulted` says which option it took)."""
+    cfg = load_tracker_config(repo)
+    base = f"https://github.com/{cfg.repo}/issues/" if cfg.type == "github" and cfg.repo else ""
+    rows = []
+    for run_id, rec in list_runs(repo):
+        for q in rec.questions:
+            taken = q["status"] == ANSWERED and q.get("by") == DEFAULT
+            if q["status"] != OPEN and not taken:
+                continue
+            where = str(q.get("issue") or rec.issue.get("id") or "")
+            rows.append({
+                "repo": str(repo.resolve()), "run": run_id,
+                "issue": str(rec.issue["id"]) if rec.issue.get("id") else None,
+                "questionIssue": str(q["issue"]) if q.get("issue") else None,
+                "id": q["id"], "digest": q["digest"], "text": q["text"], "reason": q["reason"],
+                "step": q["step"], "milestone": milestone_of(run_id) or None,
+                "options": [{k: o[k] for k in ("key", "label", "leads", "recommended", "why")}
+                            for o in q["options"]],
+                "defaulted": {"key": q["answer"], "by": DEFAULT} if taken else None,
+                "url": f"{base}{where}" if base and where else None,
+            })  # fmt: skip
+    return rows
+
+
+def cmd_questions(repo: Path, every: bool, as_json: bool) -> int:
+    rows = []
+    for r in repos.read() if every else [repo]:
+        if (r / ".git").exists():
+            rows += _question_rows(r)
+    if as_json:
+        print(json.dumps(rows, indent=1))
+        return 0
+    for row in rows:
+        print(f"{Path(row['repo']).name} {row['run']} {row['id']}: {row['text']}")
+        if row["reason"]:
+            print(f"  why you: {row['reason']}")
+        for o in row["options"]:
+            star = " (recommended)" if o["recommended"] else ""
+            print(f"  {o['key']}{star}: {o['label']}. Leads to: {o['leads']}")
+        cmd = f"factory answer {row['issue'] or row['run']} {row['id']}=<option>"
+        print(f"  answer: {cmd} --rev {row['digest']} --repo {row['repo']}")
+        if row["defaulted"]:
+            print(f"  taken by default: {row['defaulted']['key']}")
+        if row["url"]:
+            print(f"  {row['url']}")
+        print()
+    return 0
+
+
 def cmd_ui(repo: Path, ident: str, port: int, serve: bool) -> int:
     run_id, rec = find_run(repo, ident)
     out = ui.write(repo, run_id, rec)
@@ -432,6 +504,8 @@ def run(args: argparse.Namespace, load_defs: Callable[[], dict[str, StepDef]]) -
             return cmd_answer(repo, args.issue, args.answer, args.rev, tracker_for(repo)[0])
         case "status":
             return cmd_status(repo, args.issue, args.json)
+        case "questions":
+            return cmd_questions(repo, args.all, args.json)
         case "ui":
             return cmd_ui(repo, args.issue, args.port, not args.no_serve)
         case "run" if getattr(args, "dry_run", False):  # read-only: no lease, no state, no steps

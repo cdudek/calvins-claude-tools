@@ -234,3 +234,82 @@ def test_the_status_comment_is_written_once_per_change(repo: Path) -> None:
     t.statuses.clear()
     surfacer(store, t)(store.load())  # type: ignore[arg-type]
     assert t.statuses == {}  # nothing changed: no second write
+
+
+# ---- factory questions ----
+
+
+def test_questions_json_has_the_pinned_shape_and_lists_open_questions_only(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import json
+
+    from factory_engine.cli import main
+
+    store, _ = asked(repo)
+    GitRefStore(repo, "done").init(RunRecord(run_id="done", flow="f", status="done"))
+    assert main(["questions", "--json", "--repo", str(repo)]) == 0
+    (row,) = json.loads(capsys.readouterr().out)
+    q = store.load().questions[0]  # type: ignore[union-attr]
+    assert set(row) == {"repo", "run", "issue", "questionIssue", "id", "digest", "text", "reason",
+                        "step", "milestone", "options", "defaulted", "url"}  # fmt: skip
+    assert (row["run"], row["issue"], row["questionIssue"], row["id"], row["digest"]) == (
+        "r", "1", "2", "stop-1", q["digest"])  # fmt: skip
+    assert row["repo"] == str(repo.resolve()) and row["defaulted"] is None
+    assert set(row["options"][0]) == {"key", "label", "leads", "recommended", "why"}
+    record_answer(store, "stop-1", "a", q["digest"])
+    assert main(["questions", "--json", "--repo", str(repo)]) == 0
+    assert json.loads(capsys.readouterr().out) == []  # answered by the owner: no longer waiting
+
+
+def test_a_defaulted_question_is_listed_with_the_option_the_engine_took(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import json
+
+    from factory_engine.cli import main
+
+    store, _ = asked(repo)
+    q = store.load().questions[0]  # type: ignore[union-attr]
+    record_answer(store, "stop-1", "a", q["digest"], by="default")
+    main(["questions", "--json", "--repo", str(repo)])
+    (row,) = json.loads(capsys.readouterr().out)
+    assert row["defaulted"] == {"key": "a", "by": "default"}
+
+
+def test_all_reads_every_registered_repo_and_the_registry_has_no_duplicates(
+    repo: Path, tmp_path_factory: pytest.TempPathFactory, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import json
+
+    from factory_engine import repos
+    from factory_engine.cli import main
+
+    asked(repo)
+    other = tmp_path_factory.mktemp("other")
+    subprocess.run(["git", "init", "-q", str(other)], check=True)
+    for r in (repo, other, repo):
+        repos.add(r)
+    assert repos.read() == [repo.resolve(), other.resolve()]
+    main(["questions", "--all", "--json", "--repo", str(other)])
+    assert [r["repo"] for r in json.loads(capsys.readouterr().out)] == [str(repo.resolve())]
+    main(["questions", "--all", "--repo", str(other)])  # the text form is a block per question
+    text = capsys.readouterr().out
+    assert "stop-1:" in text and "Leads to:" in text and "factory answer 1 stop-1=<option>" in text
+
+
+def test_factory_go_registers_the_repo(repo: Path) -> None:
+    from factory_engine import cli_go, repos
+
+    cli_go.go(repo, "changes/none", tracker=FakeTracker(), defs={})  # fails fast, still registered
+    assert repos.read() == [repo.resolve()]
+
+
+def test_factory_run_registers_the_repo(repo: Path) -> None:
+    from factory_engine import repos
+    from factory_engine.cli_owner import cmd_run_issue
+    from factory_engine.trackers import TrackerConfig
+
+    GitRefStore(repo, "r").init(RunRecord(run_id="r", flow="f", status="done"))
+    cmd_run_issue(repo, "r", defs={}, tracker=None, cfg=TrackerConfig())
+    assert repos.read() == [repo.resolve()]

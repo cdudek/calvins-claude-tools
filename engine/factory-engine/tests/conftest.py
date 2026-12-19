@@ -13,6 +13,14 @@ from factory_engine.schema import Flow, StepDef
 M1 = Path(__file__).parent / "fixtures" / "m1"  # the M1 stub flow and steps the executor tests walk
 
 
+@pytest.fixture(autouse=True)
+def _repo_registry(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No test writes the owner's real `~/.cache/factory/repos.txt`."""
+    monkeypatch.setenv("FACTORY_REPOS", str(tmp_path_factory.mktemp("registry") / "repos.txt"))
+
+
 @pytest.fixture
 def defs() -> dict[str, StepDef]:
     return load_stepdefs(M1 / "steps")

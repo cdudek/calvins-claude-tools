@@ -31,19 +31,33 @@ Ships as one PR, factory 2.9.0 (minor: new capabilities, no format break).
 - **Status on the run issue**: one comment edited in place (marker `<!-- factory:status -->`) with milestone, step, state, open questions; state label kept true (`factory:done` on finish, fixing the stale `factory:running`).
 - **Ledger**: every decision is recorded with `by: owner|default`; `factory metrics` counts only `by: owner` as an intervention.
 
+- **Built in M1 (technical calls)**: option keys stay letters `a`..`d` (the `--rev` and `/answer` forms keep working); the recommended option is listed first, so it is `a`. `accept-open` is offered where the run stopped on its milestones step and closes every stopped child record `<run>/<M>` as `done` with an item "accepted as an open item by the owner: <reason>" (the release PR lists it, its branch ships as it stands). `ship-done` is offered on the undetailed-milestones question when a milestone finished; it sets `plan.shipDone`, and the milestones step then returns `partial` instead of `parked`, so the release ships the finished milestones and withholds the rest (a milestone that parks while others are done already ships partial, no question needed). GitHub `create` always adds the origin label `factory` (so `go`, milestones, weekly and sample issues all carry it); `ask` adds `factory:question`; `set_state` removes only the five state labels, never `factory:question`. The port adds `ask`, `upsert_status` and `decided` with comment defaults, and `create(..., labels=())` (ignored outside GitHub). The status comment is written only when its text changed (digest in `issue.status` of the run record). A late answer that differs from the decision gets one "Already decided" reply (kept per comment time in `late`); the answer that decided it is not late. `retry_on_new_engine` records `by: default`. The ledger gets a record type `answer` with `by`. `FACTORY_REPOS` moves the registry for tests (autouse in `tests/conftest.py`).
+
 ## Milestones
 
 - [ ] **M0 r3 fixes first** (own patch, 2.8.9): parked milestones retried on a parent retry; release PR body lists only shipped outcomes; missing `checks:` caught at GO/preflight
-- [ ] **M1 Push and record** (engine)
-  - [ ] stop questions with real options per cause, new actions `accept-open` and `ship-done`
-  - [ ] Tracker port: `ask(run_issue, title, body) -> id` (default: comment on the run issue, returns the run issue id), `upsert_status`, `create` with labels; GitHub implements real issues
-  - [ ] `factory` origin label on created issues; `factory:done` on a finished run
-  - [ ] question body with marker, cause in two lines, 2-5 options, recommendation and why, "taken by default" line when defaulted
-  - [ ] question issue id stored on the question; posting retried from the record
-  - [ ] mirror-and-close on every answer path; "already decided" on late answers
-  - [ ] `by` on answers and in the ledger; metrics count owner answers only
-  - [ ] status comment upserted at each surface
-- [ ] **M1.5 Pin the `factory questions --json` shape** (so M4 surfaces build in parallel)
+- [x] **M1 Push and record** (engine; the "taken by default" body line waits for M3, which is what defaults)
+  - [x] stop questions with real options per cause, new actions `accept-open` and `ship-done`
+  - [x] Tracker port: `ask(run_issue, title, body) -> id` (default: comment on the run issue, returns the run issue id), `upsert_status`, `create` with labels; GitHub implements real issues
+  - [x] `factory` origin label on created issues; `factory:done` on a finished run
+  - [x] question body with marker, cause in two lines, 2-5 options, recommendation and why, "taken by default" line when defaulted
+  - [x] question issue id stored on the question; posting retried from the record
+  - [x] mirror-and-close on every answer path; "already decided" on late answers
+  - [x] `by` on answers and in the ledger; metrics count owner answers only
+  - [x] status comment upserted at each surface
+- [x] **M1.5 Pin the `factory questions --json` shape** (so M4 surfaces build in parallel)
+  - `factory questions [--all] [--json] [--repo DIR]` prints the questions waiting for the owner: every `open` question of the repo's runs, plus questions the engine decided by default that no owner answered (`defaulted` set). `--all` reads every repository in `~/.cache/factory/repos.txt` (one absolute path per line; `factory run` and `factory go` append theirs once).
+  - JSON is one list; one object per question, all keys always present:
+    ```json
+    {"repo": "/abs/path", "run": "2026-12-19-x", "issue": "12", "questionIssue": "14",
+     "id": "stop-1", "digest": "ab12cd34ef56", "text": "Take milestones up again?",
+     "reason": "M1 stopped: suites fail", "step": "milestones", "milestone": null,
+     "options": [{"key": "a", "label": "Take it up again", "leads": "The step's check runs first, then the run goes on.",
+                  "recommended": true, "why": "the check may pass after a fix elsewhere"}],
+     "defaulted": null, "url": "https://github.com/o/r/issues/14"}
+    ```
+  - `issue` is the run's tracker issue (null without one); `questionIssue` is the issue that holds the question (null before it was posted; equal to `issue` on trackers that ask by comment); `milestone` is the milestone key for a child run and null for the run itself; `defaulted` is `{"key": "a", "by": "default"}` when the engine took an option, else null; `url` is the question issue's address on GitHub (needs `tracker.repo` in factory.yaml), else null. Answer with `factory answer <issue> <id>=<key> --rev <digest> --repo <repo>`.
+  - The text form is one self-contained block per question: header line, why you, each option with what it leads to, the answer command, the link.
 - [ ] **M2 Listen**
   - [ ] plain-word reply parser with ambiguity reply
   - [ ] answers read from question issues (and the run issue, for old questions)
