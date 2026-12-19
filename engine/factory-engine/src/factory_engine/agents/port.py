@@ -138,11 +138,8 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
         edit_only=_strings(inputs.get("editOnly")),
         owned=_owned(inputs) if builder else [],
         read_extra=_references(),
-        checks=(
-            [*(str(c["command"]) for c in configured(ctx.repo)), *_plan_commands(inputs)]
-            if builder
-            else []
-        ),
+        checks=[str(c["command"]) for c in configured(ctx.repo)] if builder else [],
+        programs=_plan_commands(inputs) if builder else [],
         mount=mount,
         deny_read=wall_paths(ctx),
         sockets=ctx.sockets,
