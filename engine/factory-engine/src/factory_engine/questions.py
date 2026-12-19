@@ -256,6 +256,84 @@ def item_question(item: dict[str, Any]) -> dict[str, Any]:
     )  # fmt: skip
 
 
+SEVERITIES = ("blocker", "critical", "high", "major", "medium", "minor", "low", "info")
+SPECIAL = (
+    "credential",
+    "owner-approval",
+    "tier-approval",
+)  # each asks its own thing: never grouped
+TOP = 5  # findings shown above the fold in a grouped question
+
+
+def _severity(item: dict[str, Any]) -> str:
+    sev = (item.get("finding") or {}).get("severity")
+    if not sev:
+        m = re.match(r"\w+: (\w+) ", str(item.get("reason") or ""))
+        sev = m.group(1) if m else ""
+    return str(sev).lower() if str(sev).lower() in SEVERITIES else "unrated"
+
+
+def _by_severity(items: list[dict[str, Any]]) -> str:
+    counts = [_severity(i) for i in items]
+    order = [*SEVERITIES, "unrated"]
+    return ", ".join(f"{counts.count(s)} {s}" for s in order if s in counts)
+
+
+def _line(item: dict[str, Any]) -> str:
+    return _one_sentence(str(item.get("reason") or (item.get("finding") or {}).get("message")), 140)
+
+
+def group_question(step: str, items: list[dict[str, Any]], qid: str) -> dict[str, Any]:
+    """ONE question for the items one step opened: the step, a count by severity, the worst
+    findings first. The owner can accept them all, take them one by one, or block the run."""
+    rank = {s: n for n, s in enumerate([*SEVERITIES, "unrated"])}
+    ranked = sorted(items, key=lambda i: rank[_severity(i)])  # stable: the step's own order
+    lines = [_line(i) for i in ranked]
+    summary = f"{len(items)} open items from {step}: {_by_severity(items)}."
+    options = [
+        _option("a", "Accept them as open items and go on", "accept",
+                "The run keeps its course and every item stays on record and in the release PR."),
+        _option("b", "Review each one", "split",
+                "Each item becomes its own question; nothing is accepted until you answer it."),
+        _option("c", "Block the run here", "block",
+                "The run stops with these items as the reason, until you answer again."),
+    ]  # fmt: skip
+    q = _question(qid, ITEM, step, f"Decide the {len(items)} open items from {step}?",
+                  "\n".join([summary, *lines[:TOP]]), options, never=True)  # fmt: skip
+    q.update(members=[i["id"] for i in items], summary=summary, lines=lines)
+    return q
+
+
+def _group_id(step: str, taken: set[str]) -> str:
+    base = "items-" + re.sub(r"[^\w]+", "-", step).strip("-")
+    return next(c for c in (base, *(f"{base}-{n}" for n in range(2, 10_000))) if c not in taken)
+
+
+def _group_id(step: str, taken: set[str]) -> str:
+    base = "items-" + re.sub(r"[^\w]+", "-", step).strip("-")
+    return next(c for c in (base, *(f"{base}-{n}" for n in range(2, 10_000))) if c not in taken)
+
+
+def covered(r: RunRecord) -> set[str]:
+    """The item ids some question already asks about: its own id, or a group's member."""
+    return {q["id"] for q in r.questions} | {m for q in r.questions for m in q.get("members", ())}
+
+
+def item_questions(r: RunRecord) -> list[dict[str, Any]]:
+    """The questions the items nobody asked about yet owe: one per step that opened several,
+    one per other item (a lone item, a credential, an approval)."""
+    new = [i for i in r.items if i["id"] not in covered(r)]
+    taken = {q["id"] for q in r.questions}
+    out: list[dict[str, Any]] = []
+    for step in dict.fromkeys(i["step"] for i in new):
+        plain = [i for i in new if i["step"] == step and i.get("kind") not in SPECIAL]
+        if len(plain) > 1:
+            out.append(group_question(step, plain, _group_id(step, taken)))
+            taken.add(out[-1]["id"])
+    grouped = {m for q in out for m in q["members"]}
+    return [*out, *(item_question(i) for i in new if i["id"] not in grouped)]
+
+
 def _context(reason: str) -> str:
     sentences = re.split(r"(?<=[.!?])\s+", reason.strip())
     return " ".join(sentences[:2])[:300]
@@ -270,8 +348,13 @@ def render(q: dict[str, Any], issue: str, run_id: str, comment_answers: bool) ->
     """The question body: marker, ask first, the cause in two sentences, the options (the
     recommended one first) with what each leads to, the recommendation, how to answer."""
     lines = [marker(q, run_id), f"## Question: {q['text']}", ""]
-    if ctx := _context(q.get("reason", "")):
+    if ctx := _context(q.get("summary") or q.get("reason", "")):
         lines += [f"- **Why you:** {ctx}"]
+    if q.get("lines"):
+        lines += ["- **Worst first:**", *(f"  - {ln}" for ln in q["lines"][:TOP])]
+        if rest := q["lines"][TOP:]:
+            lines += ["", "<details>", f"<summary>The other {len(rest)} items</summary>", "",
+                      *(f"- {ln}" for ln in rest), "", "</details>", ""]  # fmt: skip
     for o in q["options"]:
         tag = " (recommended)" if o["recommended"] else ""
         why = f" Reason: {o['why']}." if o["why"] else ""
@@ -316,12 +399,8 @@ def surfacer(
                 r.questions.append(stop_question(r, len(stops) + 1))
                 r.questions[-1]["seen"] = seen
                 take_default(r, r.questions[-1])
-            have = {q["id"] for q in r.questions}
             if r.status != DONE:  # on a finished run "block the run" would be a dead option
-                for i in r.items:
-                    if i["id"] not in have:
-                        r.questions.append(item_question(i))
-                        take_default(r, r.questions[-1])
+                r.questions.extend(item_questions(r))  # an item is never decided by default
 
         if _owed(rec):
             rec = store.update(record)
@@ -329,15 +408,7 @@ def surfacer(
                and not q.get("engine") for q in rec.questions):  # fmt: skip
             after_answer(store, None)  # the ledger; the tracker hears it with the question
             rec = apply_answers(store)  # decided by default: the run goes on, even unposted
-        for q in _unposted(rec):
-            try:
-                where = tracker.ask(issue, q["text"], render(q, issue, rec.run_id, comment_answers))
-            except TrackerError as e:
-                _mark(store, q["id"], post_error=str(e))
-                continue
-            rec = _mark(store, q["id"], posted=True, issue=where, postedAt=now_iso())
-        mirror(store, tracker)  # an answer whose tracker write failed is told now
-        rec = store.load() or rec
+        rec = post_open(store, tracker, comment_answers=comment_answers) or rec
         if rec.status in (BLOCKED, PARK) and any(
             q["kind"] == STOP and q["status"] == OPEN and q["posted"] for q in rec.questions
         ):
@@ -350,6 +421,25 @@ def surfacer(
         return rec
 
     return surface
+
+
+def post_open(store: Store, tracker: Tracker, *, comment_answers: bool = False) -> RunRecord | None:
+    """Post every question that is not on the tracker yet, then tell the tracker what changed
+    for the others (decided, replaced, no longer asked). A tracker failure leaves the write
+    for the next call."""
+    rec = store.load()
+    issue = str(rec.issue.get("id") or "") if rec else ""
+    if rec is None or not issue:
+        return rec
+    for q in _unposted(rec):
+        try:
+            where = tracker.ask(issue, q["text"], render(q, issue, rec.run_id, comment_answers))
+        except TrackerError as e:
+            _mark(store, q["id"], post_error=str(e))
+            continue
+        _mark(store, q["id"], posted=True, issue=where, postedAt=now_iso())
+    mirror(store, tracker)  # an answer whose tracker write failed is told now
+    return store.load()
 
 
 def _try(write: Callable[..., None], *args: Any) -> None:
@@ -401,7 +491,7 @@ def _stale(r: RunRecord) -> list[dict[str, Any]]:
 
 
 def _owed(r: RunRecord) -> bool:
-    have = {q["id"] for q in r.questions}
+    have = covered(r)
     stop_open = any(q["kind"] == STOP and q["status"] == OPEN for q in r.questions)
     return (
         bool(_stale(r))
@@ -494,15 +584,18 @@ def fingerprint(store: Store, r: RunRecord) -> str:
 
 def take_default(r: RunRecord, q: dict[str, Any]) -> bool:
     """Decide `q` with its recommended option when that is safe and has not been done for this
-    stop before; the caller applies it. Never for questions only the owner may decide
-    (`never`), with no recommended option, or whose recommended option parks or blocks (that is
-    a wait, not a way forward). A retry is not taken when an earlier stop of this run was
-    already retried by default under the same `seen` fingerprint: it would change nothing, so
-    the question waits for the owner."""
+    stop before; the caller applies it. Only a stop question is ever decided: an item is
+    something a person must judge, so every item question waits for the owner. Never for
+    questions only the owner may decide (`never`), with no recommended option, or whose
+    recommended option parks or blocks (that is a wait, not a way forward). A retry is not
+    taken when an earlier stop of this run was already retried by default under the same
+    `seen` fingerprint: it would change nothing, so the question waits for the owner."""
     best = next((o for o in q["options"] if o["recommended"]), None)
     guard = guard_key(r, q)
     owned = q.get("never") or q["reason"].startswith((OWNER_PARK, OWNER_BLOCK))
-    if owned or best is None or best["action"] not in ("retry", "accept") or guard in r.defaulted:
+    if q["kind"] != STOP or owned or guard in r.defaulted:
+        return False
+    if best is None or best["action"] not in ("retry", "accept"):
         return False
     if (
         best["action"] == "retry"
@@ -763,24 +856,53 @@ def after_answer(store: Store, tracker: Tracker | None) -> None:
         mirror(store, tracker)
 
 
+MOVED = "No longer asked: the run moved on"
+
+
+def _moved_on(rec: RunRecord, q: dict[str, Any]) -> bool:
+    """A stop question the run has left behind: a later stop exists, so the question can no
+    longer be answered usefully and its issue is only noise."""
+    later = rec.questions[rec.questions.index(q) + 1 :]
+    return q["kind"] == STOP and any(x["kind"] == STOP for x in later)
+
+
 def mirror(store: Store, tracker: Tracker) -> None:
-    """Tell the tracker how each answered question was decided, once."""
+    """Tell the tracker how each answered question was decided, once; and close the issue of a
+    question that no longer waits for anybody (superseded, or a default the run moved past)."""
     rec = store.load()
     issue = str(rec.issue.get("id") or "") if rec else ""
     if rec is None or not issue:
         return
     for q in rec.questions:
-        if q["status"] != ANSWERED or q.get("mirrored"):
+        if q.get("mirrored") or q["status"] not in (ANSWERED, SUPERSEDED):
             continue
-        if q.get("by") == DEFAULT and not q.get("engine") and not q.get("confirmed") \
-                and rec.status != DONE:  # fmt: skip
-            continue  # taken by default: the issue stays open for the owner to change it
-        text = f"Decided: {_label(q)} (by {q.get('by', OWNER)})"
+        extra: dict[str, Any] = {}
+        if q["status"] == SUPERSEDED:
+            if not q.get("posted"):
+                continue
+            text = MOVED
+            if new := next((x for x in rec.questions if x["id"] == q.get("replacedBy")), None):
+                if not (new.get("posted") and new.get("issue")):
+                    continue  # the pointer waits until the new question has an issue
+                text = f"Replaced by #{new['issue']}"
+        elif q.get("by") == DEFAULT and not q.get("engine") and not q.get("confirmed"):
+            if rec.status == DONE:
+                text = f"Decided: {_label(q)} (by {q.get('by', OWNER)})"
+            elif _moved_on(rec, q):
+                text, extra = MOVED, {"confirmed": True}  # no longer watched for a late override
+            else:
+                continue  # taken by default: the issue stays open for the owner to change it
+        else:
+            text = f"Decided: {_label(q)} (by {q.get('by', OWNER)})"
+        where = q.get("issue") or issue
+        if where == issue and (text == MOVED or text.startswith("Replaced by")):
+            _mark(store, q["id"], mirrored=True, **extra)  # asked as a comment: nothing to close
+            continue
         try:
-            tracker.decided(issue, q.get("issue") or issue, text)
+            tracker.decided(issue, where, text)
         except TrackerError:
             continue  # the record wins; the next surface tries again
-        _mark(store, q["id"], mirrored=True)
+        _mark(store, q["id"], mirrored=True, **extra)
 
 
 def _close_stopped_children(store: Store, r: RunRecord) -> None:
@@ -814,22 +936,71 @@ def _close_stopped_children(store: Store, r: RunRecord) -> None:
         GitRefStore(repo, f"{run}/{key}").update(close)
 
 
+def reopen_defaulted_items(store: Store) -> int:
+    """Repair for a run an engine before 2.9.5 left: its item questions the engine accepted by
+    default (the owner never saw them) are asked again, grouped per step like any other items.
+    Each old question is superseded and points at the one that replaces it, so its issue
+    closes with "Replaced by #<new issue>" once the new one is posted. Nothing is rewound: a
+    default only ever took `accept`, which changes nothing in the run (apply_answers has an
+    effect for it only on an approval item, and those are never defaulted). Returns how many
+    old questions it replaced; a second call finds none."""
+    replaced: list[int] = []
+
+    def mutate(r: RunRecord) -> None:
+        items = {i["id"]: i for i in r.items}
+        if r.status == DONE:  # "block the run" would be a dead option on a finished run
+            return replaced.append(0)
+        old = [
+            q for q in r.questions
+            if q["kind"] == ITEM and q["status"] == ANSWERED and q.get("by") == DEFAULT
+            and not q.get("confirmed") and q["id"] in items
+            and items[q["id"]].get("kind") not in SPECIAL
+            and next(o["action"] for o in q["options"] if o["key"] == q["answer"]) == "accept"
+        ]  # fmt: skip
+        taken = {q["id"] for q in r.questions}
+        fresh: list[dict[str, Any]] = []
+        for step in dict.fromkeys(q["step"] for q in old):
+            mine = [q for q in old if q["step"] == step]
+            if len(mine) > 1:
+                new = group_question(step, [items[q["id"]] for q in mine], _group_id(step, taken))
+                taken.add(new["id"])
+            else:
+                new = item_question(items[mine[0]["id"]])
+            fresh.append(new)
+            for q in mine:
+                q["replacedBy"] = new["id"]
+        for q in old:  # the old question steps aside: its id is the item's, and the new one's too
+            q.update(id=f"{q['id']}-default", status=SUPERSEDED)
+        r.questions.extend(fresh)
+        replaced.append(len(old))
+
+    store.update(mutate)
+    return replaced[-1]
+
+
 def apply_answers(store: Store) -> RunRecord:
     """Turn each recorded, unapplied answer into its effect on the run, once. `retry` reopens a
     stopped run (and clears the loop guard: the owner chose to go again; a retry the engine took
     by default keeps it, so the same stop again waits for the owner), `park` parks it,
     `block` blocks it, `accept` changes nothing, except on an owner-approval item: it reopens a
     stopped run like `retry`, so the milestone finds the answer and records the approval.
+    `split` turns a grouped item question into one question per item.
     `accept-open` closes every stopped milestone child as `done` with an open item (the release PR
     lists it) and goes on; `ship-done` sets `plan.shipDone`, so the milestones step ships the
     finished milestones and withholds the undetailed rest instead of parking."""
 
     def mutate(r: RunRecord) -> None:
-        for q in r.questions:
+        for q in list(r.questions):
             if q["status"] != ANSWERED or q["applied"]:
                 continue
             q["applied"] = True
             action = next(o["action"] for o in q["options"] if o["key"] == q["answer"])
+            if action == "split":  # the group's items are asked one by one, none accepted
+                asked = {x["id"] for x in r.questions}
+                r.questions.extend(
+                    item_question(i) for i in r.items
+                    if i["id"] in q.get("members", ()) and i["id"] not in asked
+                )  # fmt: skip
             tier = next(
                 (i for i in r.items if i["id"] == q["id"] and i.get("kind") == "tier-approval"),
                 None,
