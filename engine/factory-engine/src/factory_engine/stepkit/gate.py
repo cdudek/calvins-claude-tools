@@ -99,7 +99,13 @@ def receipt_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     r = gate_run.evaluate(g)  # the suites are checkpointed: this reads, it does not run
     if r.code == 0:
         gate_run.record_gate(g)
-    return result(output={"code": r.code, "problems": []}, log="\n".join(r.lines[-30:]))
+    # a suite still running is a poll of its job, not a repeat visit the loop guard counts
+    m, sha = milestone_of(doc), g.code(g.top)
+    job = {"id": f"gate-{m['id']}-{(sha or 'head')[:12]}", "deadline": kit.now() + JOB_WINDOW}
+    return result(
+        output={"code": r.code, "problems": []}, log="\n".join(r.lines[-30:]),
+        pending=job if r.code == PENDING else None,
+    )  # fmt: skip
 
 
 def receipt_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
