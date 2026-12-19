@@ -34,7 +34,7 @@ from factory_engine.questions import (
     record_answer,
     surfacer,
 )
-from factory_engine.record import READY, RUNNING, RunRecord
+from factory_engine.record import READY, RUNNING, RunRecord, engine_revision
 from factory_engine.runs import find_run, line, list_runs, open_question, status_json
 from factory_engine.schema import PARK, Flow, StepDef
 from factory_engine.store import GitRefStore, Store
@@ -232,6 +232,34 @@ def cmd_answer(repo: Path, ident: str, pair: str, rev: str) -> int:
     return 0
 
 
+def parked_on(repo: Path, run_id: str) -> str:
+    """The engine the run last ended on, from its event log ("" when it never ended)."""
+    last = ""
+    try:
+        with (repo / ".factory" / "runs" / run_id / "events.jsonl").open() as log:
+            for ln in log:
+                if '"run.end"' in ln:
+                    last = str(json.loads(ln).get("engine") or "")
+    except (OSError, ValueError):
+        return ""
+    return last
+
+
+def retry_on_new_engine(repo: Path, run_id: str, store: Store, rec: RunRecord) -> str:
+    """A park the owner has not answered, on an older engine: the new engine is the fix, so its
+    retry option is taken without asking. Once per engine: the retry ends on the new one."""
+    q, now = open_question(rec), engine_revision()
+    was = parked_on(repo, run_id)
+    retry = next((o for o in (q or {}).get("options", []) if o.get("action") == "retry"), None)
+    if q is None or retry is None or not was or was == now:
+        return ""
+    try:
+        record_answer(store, q["id"], retry["key"], q["digest"])
+    except AnswerError:
+        return ""
+    return f"{run_id}: engine {was} -> {now}: took {q['id']}={retry['key']} ({retry['label']})"
+
+
 def cmd_resume(
     repo: Path,
     ident: str,
@@ -258,6 +286,9 @@ def cmd_resume(
         for m in refused:
             print(f"refused: {m}", file=sys.stderr)
     rec = apply_answers(store)
+    if rec.status == PARK and (moved := retry_on_new_engine(repo, run_id, store, rec)):
+        print(moved)
+        rec = apply_answers(store)
     holdouts = default_holdouts(repo, rec, holdouts)
     if rec.status == READY:
         print(f"{run_id}: not started: factory run {ident}")

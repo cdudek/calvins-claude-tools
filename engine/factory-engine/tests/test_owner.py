@@ -26,7 +26,7 @@ from factory_engine.questions import (
     record_answer,
     surfacer,
 )
-from factory_engine.record import RunRecord
+from factory_engine.record import RunRecord, engine_revision
 from factory_engine.runs import find_run, line
 from factory_engine.schema import StepDef
 from factory_engine.store import GitRefStore
@@ -328,6 +328,46 @@ def test_a_parked_answer_keeps_resume_from_running_anything(
     )  # fmt: skip
     assert code == 1 and ports.calls == []
     assert "parked by the owner" in capsys.readouterr().out
+
+
+def parked_on_old_engine(
+    repo: Path, tracker: FakeTracker, defs: dict[str, StepDef], was: str
+) -> GitRefStore:
+    store, _ = stopped_run(repo, tracker, defs)
+    store.update(lambda r: setattr(r, "status", "park"))
+    log = repo / ".factory/runs/r1/events.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text(json.dumps({"type": "run.end", "outcome": "park", "engine": was}) + "\n")
+    return store
+
+
+def test_a_park_on_an_older_engine_is_taken_up_again_without_an_answer(
+    repo: Path, tracker: FakeTracker, defs: dict[str, StepDef], capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = parked_on_old_engine(repo, tracker, defs, "0.0.1")
+    ports = ScriptedPorts({"gate": ["passed"], "verify": ["passed"], "ship": ["local"]})
+    ports.current["suites"] = {"outcome": "passed"}
+    code = cmd_resume(
+        repo, "1", defs=with_evals(defs), tracker=tracker, cfg=TrackerConfig(),
+        ports=ports.ports, flow=load_flow(M1 / "flows" / "milestone.yaml"),
+    )  # fmt: skip
+    final = store.load()
+    assert code == 0 and final is not None and final.status == "done"
+    assert final.questions[0]["answer"] == "a"
+    assert "engine 0.0.1 -> " in capsys.readouterr().out
+
+
+def test_a_park_on_the_same_engine_still_waits_for_the_owner(
+    repo: Path, tracker: FakeTracker, defs: dict[str, StepDef]
+) -> None:
+    store = parked_on_old_engine(repo, tracker, defs, engine_revision())
+    ports = ScriptedPorts({})
+    code = cmd_resume(
+        repo, "1", defs=with_evals(defs), tracker=tracker, cfg=TrackerConfig(),
+        ports=ports.ports, flow=load_flow(M1 / "flows" / "milestone.yaml"),
+    )  # fmt: skip
+    final = store.load()
+    assert code == 1 and ports.calls == [] and final is not None and final.status == "park"
 
 
 # ---- status ----
