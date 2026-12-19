@@ -33,6 +33,9 @@ from .port import (
     state_of,
 )
 
+ORIGIN = "factory"  # on every bead the factory creates, so the owner knows whose it is
+QUESTION = "factory:question"
+
 
 class BeadsTracker(Tracker):
     def __init__(self, run: Runner) -> None:
@@ -100,6 +103,7 @@ class BeadsTracker(Tracker):
     def children(self, issue_id: str) -> list[str]:
         self._show(issue_id)
         kids = self._json("list", "--parent", self._id(issue_id), "--all", "-n", "0", "--json")
+        kids = [b for b in kids if QUESTION not in (b.get("labels") or [])]  # not milestones
         kids.sort(key=lambda b: (b.get("priority", 0), b["created_at"], id_sort_key(b["id"])))
         return [str(b["id"]) for b in kids]
 
@@ -158,26 +162,45 @@ class BeadsTracker(Tracker):
         self._show(issue_id)
         self._bd("update", self._id(issue_id), "--status", "open")
 
-    def _create(self, title: str, body: str, *extra: str) -> str:
+    def _create(self, title: str, body: str, labels: Sequence[str], *extra: str) -> str:
         made = self._json(
-            "create", "--title", title, "--body-file", "-", *extra, "--json", stdin=body
-        )
+            "create", "--title", title, "--body-file", "-", *extra,
+            "--labels", ",".join([ORIGIN, *labels]), "--json", stdin=body,
+        )  # fmt: skip
         return str(made["id"])
 
     def create(self, title: str, body: str, labels: Sequence[str] = ()) -> str:
-        return self._create(title, body, "--type", "epic")
+        return self._create(title, body, labels, "--type", "epic")
 
     def create_child(
         self, parent: str, title: str, body: str, blocked_by: Sequence[str] = ()
     ) -> str:
         for blocker in blocked_by:
             self._show(blocker)
-        new_id = self._create(
-            title, body, "--type", "task", "--parent", self._id(parent), "--no-inherit-labels"
-        )
+        new_id = self._child(parent, title, body, ())
         for blocker in blocked_by:
             self._bd("dep", "add", new_id, "--blocked-by", blocker)
         return new_id
+
+    def _child(self, parent: str, title: str, body: str, labels: Sequence[str]) -> str:
+        return self._create(
+            title, body, labels,
+            "--type", "task", "--parent", self._id(parent), "--no-inherit-labels",
+        )  # fmt: skip
+
+    def ask(self, run_issue: str, title: str, body: str) -> str:
+        """A question is a child bead of the run issue; `children` leaves it out."""
+        return self._child(run_issue, title, f"{body}\n\nRun issue: {run_issue}", [QUESTION])
+
+    def upsert_status(self, run_issue: str, body: str) -> None:
+        """bd cannot edit a comment, so the status lives in the bead's notes field: one note."""
+        self._bd("update", self._id(run_issue), f"--notes={body}")
+
+    def decided(self, run_issue: str, question_issue: str, body: str) -> None:
+        if question_issue == run_issue:  # a question asked as a comment on the run issue
+            return self.comment(run_issue, body)
+        self.comment(question_issue, body)
+        self._bd("close", self._id(question_issue), "--reason", "decided")  # labels stay
 
     def set_body(self, issue_id: str, body: str) -> None:
         self._bd(

@@ -16,7 +16,7 @@ Ships as one PR, factory 2.9.0 (minor: new capabilities, no format break).
 
 ## Decisions taken (technical calls, recorded)
 
-- **One issue per question** on GitHub: title is the question, labels `factory` and `factory:question`, body links the run issue. Linear, beads and beans keep the comment on the run issue (the port default); Linear reads replies there.
+- **One issue per question** on GitHub: title is the question, labels `factory` and `factory:question`, body links the run issue. Beans keeps the comment on the run issue (the port default). *Changed by M6 (owner 2026-12-19: "this should also work for linear, and beads"): Linear and beads ask the same way, as an issue of their own; "Linear keeps the comment on the run issue" no longer holds.*
 - **Hidden marker** in every question body: `<!-- factory:question run=<run> id=<qid> rev=<digest> -->`, so a reply needs no code.
 - **Origin label** `factory` on every issue the factory creates (run issues from `factory go`, milestones, questions, follow-ups).
 - **Answers in plain words**: `a`, `b`, `1`, `2`, `option 2`, or words of one option's label. Ambiguous or unmatched replies get one reply comment listing the options; nothing is guessed. `/answer id=k --rev d` keeps working.
@@ -84,6 +84,12 @@ Ships as one PR, factory 2.9.0 (minor: new capabilities, no format break).
   - [x] a `factory:ready` label on GitHub starts it: one launchd service `factory watch --all --follow --answers` over the registry starts ready issues and resumes answered runs
   - [x] `/factory:run` skill: GO ends with "started, log at …", never a command for the owner
   - [x] build output the engine copies into a task checkout (`wt step copy-ignored`) is excluded from git status, so a repo without `.gitignore` cannot park a task
+- [x] **M6 Linear and beads (owner 2026-12-19: "this should also work for linear, and beads")**
+  - [x] Linear: `create` applies labels (always `factory`, also on milestones); `ask` makes a sub-issue of the run issue labelled `factory` and `factory:question`; `upsert_status` edits one marker comment (`commentUpdate`); `decided` comments, then moves the question to the team's first completed state (labels stay); `comments_since` is one `comments(filter: createdAt)` query for the workspace
+  - [x] beads: `create` and milestones carry `factory` (`--labels`); `ask` makes a child bead labelled `factory` and `factory:question`; `upsert_status` writes one status note into the bead's notes field; `decided` comments, then closes the child bead; `comments_since` keeps the port default (local, free)
+  - [x] one end-to-end test per tracker (fake GraphQL transport, fake `bd`): asked as its own issue, reply "2" recorded as the owner, mirrored, issue closed
+  - Calls: `children()` leaves out question issues on both (a question sub-issue is not a milestone). `COMMENT_TRACKERS` gains `beads`, so replies are read there; beans stays on the defaults (local command only). `bd` has no comment edit, so the status is the notes field (`--notes=`), one note and no history. Linear `close` and bd `close` for a question skip `set_state`, which would strip `factory:question`. Linear reads comments one page deep (250).
+  - **`tracker.owner` values**: Linear is the owner's Linear account email (the adapter reports a comment author as the user's email, else name; the check is case-insensitive). beads is bd's actor, by default `git config user.name` of the machine that writes the reply (or `$BEADS_ACTOR`); a reply typed in another clone needs the same actor name.
 - [ ] **Ship**: tests per item fail on main first, full suite, 2.9.0 bump in the three places, one PR, auto-merge, install, memory updated
 
 ## How the owner uses it

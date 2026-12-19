@@ -72,7 +72,7 @@ COMMANDS = (
     "watch",
     "top",
 )  # `run <issue>` is routed by cli.py
-COMMENT_TRACKERS = ("github", "linear")  # beans and beads: only the local command counts
+COMMENT_TRACKERS = ("github", "linear", "beads")  # beans: only the local command counts
 
 
 def register(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-arg]
