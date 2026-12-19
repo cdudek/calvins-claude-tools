@@ -60,7 +60,8 @@ def test_a_grant_is_spent_by_the_round_after_it_and_two_grants_allow_two() -> No
     assert triage(both, rounds=2)["status"] == "fix"
     assert triage(both, rounds=3)["status"] == "fix"
     assert triage(both, rounds=4)["status"] == "park"
-    assert triage([grant(2, ms="M2")], rounds=2)["status"] == "park"  # another milestone's
+    # the release's milestone id moves as milestones join it: a grant made at M12 still holds
+    assert triage([grant(2, ms="M12")], rounds=2)["status"] == "fix"
 
 
 def test_findings_that_are_not_requirements_get_the_granted_round_too() -> None:

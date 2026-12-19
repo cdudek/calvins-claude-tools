@@ -213,11 +213,9 @@ def owed_rounds(kit: Kit, milestone: dict[str, Any]) -> tuple[int, list[dict[str
     port = kit.change if kit else None
     allow, held = 0, []
     for r in port.records() if port else []:
-        if (
-            r.get("t") == "grant"
-            and r.get("kind") == "fix-round"
-            and r.get("M") == milestone.get("id")
-        ):
+        # only the release is granted fix rounds, and its milestone id moves as milestones join
+        # it (r3: granted at M12, triaged at M13), so the grant follows the release, not the id
+        if r.get("t") == "grant" and r.get("kind") == "fix-round":
             allow = max(allow, int(r.get("rounds") or 0)) + 1
             held += [i for i in r.get("items") or [] if i not in held]
     return allow, held
