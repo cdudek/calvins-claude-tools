@@ -55,7 +55,8 @@ def test_a_safe_question_is_decided_by_default_and_the_run_goes_on(repo: Path) -
     (q,) = rec.questions
     assert (q["status"], q["answer"], q["by"], q["applied"]) == ("answered", "a", "default", True)
     assert rec.status == "running" and rec.reason == ""
-    assert rec.recent == [["build", "d1"]] and rec.reopened is False  # the loop guard stays
+    # the loop guard stays; the resume still reads the step's `reopenAt` like an owner's retry
+    assert rec.recent == [["build", "d1"]] and rec.reopened is True
     body = t.asks[0][1]
     assert "**Taken by default: Take it up again.** Reply with another option to change it." in body
     assert not t.get("2").closed and q["posted"]  # still open for the owner
