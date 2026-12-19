@@ -250,7 +250,9 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if "architecture" in failing:  # a code check, so the builder's one fix turn is its only round
         why = _first_line(ins.get("architectureLog")) or str(ins.get("architecture"))
         note = f"after the builder's fix turn, {why}"
-        return result(output={**out, "status": "park", "note": note})
+        # the owner's retry checks the document again: the stored verdict predates any fix since
+        again = {"reopenAt": "reviews", "recheck": {"architecture": True}}
+        return result(output={**out, "status": "park", "note": note, **again})
     items: list[dict[str, Any]] = []
     for n in failing:
         found = [f for f in findings_of(ins.get(n + "Out")) or [] if blocks(f)]

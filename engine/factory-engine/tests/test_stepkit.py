@@ -1405,6 +1405,11 @@ def test_triage_parks_when_the_architecture_check_still_fails_after_the_builders
     log = "ARCHITECTURE.md does not mention: dependency left-pad (package.json)"
     again = triage(architecture="stale", architectureLog=log, rounds=0, architectureRounds=1)
     assert again["outcome"] == "park" and "left-pad" in again["note"]
+    out = simple.triage_run(
+        doc(architecture="stale", architectureLog=log, rounds=0, architectureRounds=1),
+        kit(FakeChange()),
+    )["output"]
+    assert out["reopenAt"] == "reviews" and out["recheck"] == {"architecture": True}
     assert triage(architecture="stale", architectureLog=log, rounds=1)["outcome"] == "park"
 
 
