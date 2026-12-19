@@ -45,6 +45,7 @@ DEFAULT_PLAN_SCHEMA: dict[str, str] = {
     "stallVisits": "int",
     "baseMoved": "bool",
     "plannedTier": "str",  # the tier intake recorded (a light run) or the plan implies
+    "withheldRequirements": "list",  # a partial release: requirements of milestones not shipped
     "light": "bool",  # the light path: no planner, the builder writes change.md
     "off": "list",
     "cadence": "str",  # lean | full: how often the milestone verifier runs

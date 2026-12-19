@@ -1097,6 +1097,33 @@ def test_delta_apply_needs_fresh_full_coverage_then_patches_specs(tmp_path: Path
     assert _git(tmp_path, "rev-parse", "HEAD") == head
 
 
+def test_delta_apply_writes_only_delivered_entries_and_adds_a_requirement_once(
+    tmp_path: Path,
+) -> None:
+    from factory_engine.stepkit.kit import RealShell
+
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "specs").mkdir()
+    (tmp_path / "specs/a.md").write_text("- req-1: When a, the system shall b\n")  # an earlier run
+    delta_md = (
+        "## specs/a.md\n### ADDED Requirements\n- req-1: When a, the system shall b\n"
+        "- req-2: When c, the system shall d\n"
+    )
+    (tmp_path / "changes/x").mkdir(parents=True)
+    (tmp_path / "changes/x/delta.md").write_text(delta_md)
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "plan")
+    change = {**CHANGE, "approved": _git(tmp_path, "rev-parse", "HEAD")}
+    ms = {"id": "M1", "covers": ["req-1"], "tasks": [{"id": "T1", "covers": ["req-1"]}]}
+    fresh = FakeChange(code="c0de", holdout="d1")
+    fresh.recs = [accepted("M1", "T1"),
+                  {"t": "verify", "req": "req-1", "codeSha": "c0de", "result": "PASS", "digest": "d1"}]  # fmt: skip
+    ins = {"change": change, "milestones": [ms], "requirements": ["req-1"], "withheld": ["req-2"]}
+    out = delta.run({"inputs": ins}, Kit(change=fresh, cwd=tmp_path, shell=RealShell()))["output"]
+    assert out == {"status": "applied", "files": []}, out  # req-1 is there, req-2 waits
+    assert (tmp_path / "specs/a.md").read_text() == "- req-1: When a, the system shall b\n"
+
+
 # ---- sync-base (defect 63), on a real repo with an origin ----
 
 PLAN_MD = "changes/x/plan.md"

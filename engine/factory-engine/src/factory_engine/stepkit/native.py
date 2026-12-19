@@ -2387,6 +2387,9 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
                               log="no milestone finished: nothing to release")  # fmt: skip
             if len(done) < len(milestones):
                 kept = {r for m in done for r in m.get("covers") or []}
+                plan["withheldRequirements"] = sorted(
+                    {r for m in milestones for r in m.get("covers") or []} - kept
+                )  # the delta's entries for them wait for the run that delivers them
                 plan["requirements"] = [r for r in plan.get("requirements") or [] if r in kept]
                 plan["milestones"] = milestones = done
         last = milestones[-1] if milestones else {}
