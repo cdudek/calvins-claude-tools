@@ -8,6 +8,8 @@
   <array>
     <string>__FACTORY__</string>
     <string>watch</string>
+    <string>--all</string>
+    <string>--follow</string>
     <string>--answers</string>
   </array>
   <key>RunAtLoad</key>

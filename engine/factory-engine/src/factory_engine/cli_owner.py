@@ -52,6 +52,7 @@ from factory_engine.runs import (
     status_json,
 )
 from factory_engine.schema import PARK, Flow, StepDef
+from factory_engine.start import start_run
 from factory_engine.store import GitRefStore, Store
 from factory_engine.trackers import (
     Tracker,
@@ -106,6 +107,10 @@ def register(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-arg]
     w.add_argument("--follow", action="store_true", help="keep waiting for new ready issues")
     w.add_argument("--interval", type=float, help="seconds between polls (30; 60 for --answers)")
     w.add_argument("--answers", action="store_true", help="resume stopped runs when replies land")
+    w.add_argument(
+        "--all", action="store_true",
+        help="with --answers: every registered repository, and start its factory:ready issues",
+    )  # fmt: skip
     w.add_argument(
         "--install",
         action="store_true",
@@ -533,6 +538,53 @@ def _plan_issue(repo: Path, tracker: Tracker, issue: str) -> int:
     return code
 
 
+def sweep_ready(
+    repo_list: list[Path],
+    running: dict[tuple[str, str], Any],
+    told: dict[tuple[str, str], str],
+    tracker_of: Callable[[Path], Tracker | None] = lambda r: tracker_for(r)[0],
+    start: Callable[[Path, str], tuple[str, str, Any]] = start_run,
+) -> list[tuple[Path, str]]:
+    """One pass of `watch --all`: each registered repository's ready issues go through the same
+    `watch` logic (duplicate-work gate, merged fix to verify-only), but the run is started detached,
+    so one long run never blocks the loop or another repository. An issue GO never set up is left
+    to the owner's approval; a run still alive or failing preflight is not started again."""
+    out: list[tuple[Path, str]] = []
+    for repo in repo_list:
+        tracker = tracker_of(repo) if (repo / ".git").exists() else None
+        if tracker is None:
+            continue
+
+        def go(issue: str, repo: Path = repo) -> int:
+            key = (str(repo), issue)
+            if (p := running.get(key)) is not None and p.poll() is None:
+                return 1
+            try:
+                find_run(repo, issue)
+            except LookupError:
+                return 1  # not planned and approved yet: the owner's gate
+            state, line, proc = start(repo, issue)
+            if state == "started":
+                running[key] = proc
+                return 0
+            if told.get(key) != line:  # say a refusal once, not every round
+                told[key] = line
+                print(f"watch: {repo.name} {issue}: {line}", flush=True)
+            return 1
+
+        def verify(issue: str, repo: Path = repo, tracker: Tracker = tracker) -> None:
+            from factory_engine.cli_verify_issue import verify_issue
+
+            verify_issue(repo, issue, tracker, repo_host(repo))
+
+        try:
+            got = watch(tracker, go, host=repo_host(repo), verify_only=verify)
+        except TrackerError:
+            continue
+        out += [(repo, i) for i in got]
+    return out
+
+
 def cmd_watch(repo: Path, tracker: Tracker, follow: bool, interval: float) -> int:
     def go(issue: str) -> int:  # GO is the owner's gate; the watcher runs what GO set up
         try:
@@ -612,8 +664,13 @@ def run(args: argparse.Namespace, load_defs: Callable[[], dict[str, StepDef]]) -
             print(f"wrote {plist}\nload it once:\nlaunchctl bootstrap gui/{os.getuid()} {plist}")
             return 0
         case "watch" if args.answers:
+            running: dict[tuple[str, str], Any] = {}
+            told: dict[tuple[str, str], str] = {}
             try:
-                watch_answers(_comment_tracker, registry=repos.read, interval=args.interval or 60.0)
+                watch_answers(
+                    _comment_tracker, registry=repos.read, interval=args.interval or 60.0,
+                    also=(lambda: sweep_ready(repos.read(), running, told)) if args.all else None,
+                )  # fmt: skip
             except KeyboardInterrupt:
                 pass
             return 0

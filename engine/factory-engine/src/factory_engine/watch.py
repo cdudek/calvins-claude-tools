@@ -112,6 +112,8 @@ PLIST = """<?xml version="1.0" encoding="UTF-8"?>
   <array>
     <string>__FACTORY__</string>
     <string>watch</string>
+    <string>--all</string>
+    <string>--follow</string>
     <string>--answers</string>
   </array>
   <key>RunAtLoad</key>
@@ -196,13 +198,17 @@ def watch_answers(
     sleep: Callable[[float], None] = time.sleep,
     spawn: Callable[[Path, str], Any] = start_resume,
     rounds: int | None = None,
+    also: Callable[[], list[tuple[Path, str]]] | None = None,
 ) -> None:
-    """Sweep every `interval` seconds (`rounds` times; forever by default)."""
+    """Sweep every `interval` seconds (`rounds` times; forever by default). `also` is one more
+    pass per round (start the `factory:ready` issues); it must never block on a run."""
     running: dict[tuple[str, str], Any] = {}
     n = 0
     while rounds is None or n < rounds:
         for repo, issue in sweep_answers(registry(), tracker_for, spawn, running):
             print(f"watch: answer on {repo.name} {issue}: resuming", flush=True)
+        for repo, issue in also() if also else []:
+            print(f"watch: ready {repo.name} {issue}: started", flush=True)
         n += 1
         if rounds is None or n < rounds:
             sleep(interval)

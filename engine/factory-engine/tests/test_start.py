@@ -84,3 +84,64 @@ def test_go_takes_no_start() -> None:
     cli_go.add_parsers(p.add_subparsers(dest="cmd"))
     assert p.parse_args(["go", "changes/x", "--no-start"]).no_start is True
     assert p.parse_args(["go", "changes/x"]).no_start is False
+
+
+def test_the_ready_sweep_starts_a_ready_issue_detached_once_and_never_blocks(
+    repo: Path, defs: Any
+) -> None:
+    from factory_engine.cli_owner import sweep_ready
+
+    t = FakeTracker()
+    cli_go.go(repo, f"changes/{SLUG}", tracker=t, defs=defs, out=lambda s: None)
+    calls: list[str] = []
+
+    class Alive:
+        def poll(self) -> None:
+            return None
+
+    def fake(r: Path, issue: str) -> tuple[str, str, Any]:
+        calls.append(issue)
+        return start.STARTED, "started", Alive()
+
+    running: dict[tuple[str, str], Any] = {}
+    got = sweep_ready([repo], running, {}, tracker_of=lambda r: t, start=fake)
+    assert got == [(repo, "1")] and calls == ["1"]
+    assert sweep_ready([repo], running, {}, tracker_of=lambda r: t, start=fake) == []
+    assert calls == ["1"]  # its process is alive: not started twice
+
+
+def test_the_ready_sweep_reports_a_refusal_once(
+    repo: Path, defs: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from factory_engine.cli_owner import sweep_ready
+
+    t = FakeTracker()
+    cli_go.go(repo, f"changes/{SLUG}", tracker=t, defs=defs, out=lambda s: None)
+    refuse = lambda r, i: (start.REFUSED, "not started, preflight fails: x", None)  # noqa: E731
+    told: dict[tuple[str, str], str] = {}
+    for _ in range(2):
+        assert sweep_ready([repo], {}, told, tracker_of=lambda r: t, start=refuse) == []
+    assert capsys.readouterr().out.count("preflight fails") == 1
+
+
+def test_the_launchd_job_runs_the_one_long_command() -> None:
+    from factory_engine.watch import PLIST
+
+    args = [ln.strip() for ln in PLIST.splitlines()]
+    i = args.index("<string>watch</string>")
+    assert args[i : i + 4] == [
+        "<string>watch</string>", "<string>--all</string>",
+        "<string>--follow</string>", "<string>--answers</string>",
+    ]  # fmt: skip
+
+
+def test_watch_all_runs_the_ready_pass_each_round_next_to_the_answers() -> None:
+    from factory_engine.watch import watch_answers
+
+    seen: list[str] = []
+    watch_answers(
+        lambda r: (None, None),  # type: ignore[arg-type, return-value]
+        registry=lambda: [], rounds=2, sleep=lambda s: None,
+        also=lambda: seen.append("round") or [],
+    )  # fmt: skip
+    assert seen == ["round", "round"]
