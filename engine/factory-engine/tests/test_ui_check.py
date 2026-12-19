@@ -280,3 +280,76 @@ def test_the_pr_table_lists_carried_states_with_their_commit_and_they_never_bloc
     ]
     out = uicheck.run_check({"inputs": {"change": {"slug": "x"}}}, kit_at(tmp_path))["output"]
     assert out["status"] == "clean" and out["states"] == 1  # a carried measurement never blocks
+
+
+# 2.8.0: ux.md against the DOM, and token / copy findings ratcheted against the base
+UX = """## States
+| Screen | State | Shown when | Copy | Covers |
+|---|---|---|---|---|
+| `/guestbook` | empty | no entries | "No entries yet" and `Sign the guestbook` | req-1 |
+| `/guestbook` | error (load) | fetch fails | none (not testable) | req-1 |
+| `/guestbook` | filled | has entries | the entries | req-1 |
+"""
+
+
+def test_a_states_quoted_copy_is_what_the_check_looks_for() -> None:
+    from factory_engine.stepkit import design
+
+    rows = design.ux_states(UX)
+    assert rows[0]["copy"] == ["No entries yet", "Sign the guestbook"]
+    assert rows[1]["copy"] == [] and rows[2]["copy"] == []  # prose names nothing to look for
+
+
+def test_ux_copy_missing_from_the_page_fails_whatever_the_base_did() -> None:
+    expected = {"s": ["No entries yet", "Sign the guestbook"]}
+    page = {"s": {"text": "Guestbook\nno  ENTRIES\nyet\nbutton"}}
+    assert uicheck.judge_spec(expected, page) == (
+        ["UI state s: ux.md expects 'Sign the guestbook', not on the page"],
+        [],
+    )
+    page = {"s": {"text": "NO entries yet\nSign   the guestbook"}}
+    assert uicheck.judge_spec(expected, page) == ([], [])
+    twice = {"s": {"text": "x"}, "s~2": {"text": "No entries yet Sign the guestbook"}}
+    assert uicheck.judge_spec(expected, twice) == ([], [])
+    unread = uicheck.judge_spec(expected, {"s": {"text": None}})
+    assert unread[0] == [] and "not checked" in unread[1][0]
+    assert uicheck.judge_spec(expected, {}) == ([], [])  # never captured: the PR flags it already
+
+
+def style_doc(folder: Path, name: str, findings: list[str]) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{name}.style.json").write_text(
+        json.dumps({"name": name, "elements": [], "findings": findings})
+    )
+
+
+def test_only_new_token_and_copy_findings_fail() -> None:
+    old = {"s": {"button 'Go': no token: color rgb(1, 2, 3)"}}
+    now = {"s": {"button 'Go': no token: color rgb(1, 2, 3)", "h1 'Hi': no token: font-size 31px"}}
+    failures, reported = uicheck.judge_style(now, old)
+    assert failures == ["UI state s: new h1 'Hi': no token: font-size 31px"]
+    assert reported == ["UI state s: 1 token or copy findings the base already had; not blocking"]
+    assert uicheck.judge_style(old, old)[0] == []
+    # no base snapshot of the state, or an unmeasured base: reported, never failing
+    assert uicheck.judge_style(now, {})[0] == [] and uicheck.judge_style(now, old, False)[0] == []
+
+
+def test_the_step_fails_on_missing_ux_copy_and_new_style_findings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "changes" / "x").mkdir(parents=True)
+    (tmp_path / "changes" / "x" / "ux.md").write_text(UX)
+    cand = proof.evidence_dir(tmp_path, "x") / "shots" / shots.key("c0de")
+    base = uicheck.base_dir(tmp_path, "x")
+    put(base, "empty", ui())
+    uicheck.write_manifest(base, "b4se", True, {"test-1": "ok"})
+    put(cand, "empty", {**stamped(), "text": "No entries yet"})
+    style_doc(base, "empty", ["[0] a: no token: color rgb(1, 1, 1)"])
+    style_doc(cand, "empty", ["[4] a: no token: color rgb(1, 1, 1)", "[5] b: no token: gap 7px"])
+    out = uicheck.run_check({"inputs": {"change": {"slug": "x"}}}, kit_at(tmp_path))["output"]
+    assert out["status"] == "failed"
+    assert out["failures"] == [
+        "UI state empty: ux.md expects 'Sign the guestbook', not on the page",
+        "UI state empty: new b: no token: gap 7px",
+    ]

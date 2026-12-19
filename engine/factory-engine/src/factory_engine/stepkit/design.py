@@ -26,6 +26,13 @@ TRANSIENT = re.compile(
     r"(?:loading|submitting|saving|sending|busy|spinner)(?: (?:state|indicator|spinner))?"
 )  # the whole label, nothing else: "load error" is an error state, "pending" a business one
 _PATH = re.compile(r"`[^`]*`")
+_QUOTED = re.compile(r'"([^"]+)"|\u201c([^\u201d]+)\u201d|`([^`]+)`')
+
+
+def quoted(cell: str) -> list[str]:
+    """The strings a `Copy` cell puts in quotes ("..." or backticks): the exact copy the state
+    shows. Prose with no quotes names nothing a check could look for."""
+    return [" ".join((a or b or c).split()) for a, b, c in _QUOTED.findall(cell)]
 
 
 def transient(name: str) -> bool:
@@ -43,7 +50,7 @@ def section(text: str, name: str) -> str:
 
 
 def ux_states(text: str) -> list[dict[str, Any]]:
-    """The rows of the `## States` table: [{screen, state, covers: [ids]}]."""
+    """The rows of the `## States` table: [{screen, state, covers, testable, copy}]."""
     rows = [ln for ln in section(text, "States").splitlines() if ln.strip().startswith("|")]
     if len(rows) < 3:
         return []
@@ -63,7 +70,8 @@ def ux_states(text: str) -> list[dict[str, Any]]:
             none = (row.get("copy", "").lower().startswith("none") or shown.startswith("not shown")
                     or transient(row["state"]))  # fmt: skip
             out.append({"screen": row.get("screen", ""), "state": row["state"], "covers": ids,
-                        "testable": not none})  # fmt: skip
+                        "testable": not none,
+                        "copy": [] if none else quoted(row.get("copy", ""))})  # fmt: skip
     return out
 
 

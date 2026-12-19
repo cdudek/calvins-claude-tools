@@ -116,7 +116,11 @@ def capture(
     leaves no file, and the PR flags the gap. The measurement is the last step: at most 12 s
     (`uimeasure.BUDGET`) a state and `uimeasure.TOTAL` seconds a run."""
     done = []
-    if ui_only:
+    if ui_only:  # plus the style snapshot: its token and copy findings are what ui-check ratchets
+        try:
+            style.snapshot(cwd, 0, name, folder, drivers=(driver,))
+        except Exception:  # noqa: BLE001 - a capture never fails the test that asked for it
+            pass
         return f"{name}: " + uimeasure.snapshot(cwd, name, folder, driver, sha)
     try:
         shot = subprocess.run([*driver.split(), "screenshot", str(folder / f"{name}.png")],
