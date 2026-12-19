@@ -256,6 +256,77 @@ def item_question(item: dict[str, Any]) -> dict[str, Any]:
     )  # fmt: skip
 
 
+SEVERITIES = ("blocker", "critical", "high", "major", "medium", "minor", "low", "info")
+SPECIAL = (
+    "credential",
+    "owner-approval",
+    "tier-approval",
+)  # each asks its own thing: never grouped
+TOP = 5  # findings shown above the fold in a grouped question
+
+
+def _severity(item: dict[str, Any]) -> str:
+    sev = (item.get("finding") or {}).get("severity")
+    if not sev:
+        m = re.match(r"\w+: (\w+) ", str(item.get("reason") or ""))
+        sev = m.group(1) if m else ""
+    return str(sev).lower() if str(sev).lower() in SEVERITIES else "unrated"
+
+
+def _by_severity(items: list[dict[str, Any]]) -> str:
+    counts = [_severity(i) for i in items]
+    order = [*SEVERITIES, "unrated"]
+    return ", ".join(f"{counts.count(s)} {s}" for s in order if s in counts)
+
+
+def _line(item: dict[str, Any]) -> str:
+    return _one_sentence(str(item.get("reason") or (item.get("finding") or {}).get("message")), 140)
+
+
+def group_question(step: str, items: list[dict[str, Any]], qid: str) -> dict[str, Any]:
+    """ONE question for the items one step opened: the step, a count by severity, the worst
+    findings first. The owner can accept them all, take them one by one, or block the run."""
+    rank = {s: n for n, s in enumerate([*SEVERITIES, "unrated"])}
+    ranked = sorted(items, key=lambda i: rank[_severity(i)])  # stable: the step's own order
+    lines = [_line(i) for i in ranked]
+    summary = f"{len(items)} open items from {step}: {_by_severity(items)}."
+    options = [
+        _option("a", "Accept them as open items and go on", "accept",
+                "The run keeps its course and every item stays on record and in the release PR."),
+        _option("b", "Review each one", "split",
+                "Each item becomes its own question; nothing is accepted until you answer it."),
+        _option("c", "Block the run here", "block",
+                "The run stops with these items as the reason, until you answer again."),
+    ]  # fmt: skip
+    q = _question(qid, ITEM, step, f"Decide the {len(items)} open items from {step}?",
+                  "\n".join([summary, *lines[:TOP]]), options, never=True)  # fmt: skip
+    q.update(members=[i["id"] for i in items], summary=summary, lines=lines)
+    return q
+
+
+def covered(r: RunRecord) -> set[str]:
+    """The item ids some question already asks about: its own id, or a group's member."""
+    return {q["id"] for q in r.questions} | {m for q in r.questions for m in q.get("members", ())}
+
+
+def item_questions(r: RunRecord) -> list[dict[str, Any]]:
+    """The questions the items nobody asked about yet owe: one per step that opened several,
+    one per other item (a lone item, a credential, an approval)."""
+    new = [i for i in r.items if i["id"] not in covered(r)]
+    taken = {q["id"] for q in r.questions}
+    out: list[dict[str, Any]] = []
+    for step in dict.fromkeys(i["step"] for i in new):
+        plain = [i for i in new if i["step"] == step and i.get("kind") not in SPECIAL]
+        if len(plain) > 1:
+            base = "items-" + re.sub(r"[^\w]+", "-", step).strip("-")
+            qid = next(c for c in (base, *(f"{base}-{n}" for n in range(2, 10_000)))
+                       if c not in taken)  # fmt: skip
+            taken.add(qid)
+            out.append(group_question(step, plain, qid))
+    grouped = {m for q in out for m in q["members"]}
+    return [*out, *(item_question(i) for i in new if i["id"] not in grouped)]
+
+
 def _context(reason: str) -> str:
     sentences = re.split(r"(?<=[.!?])\s+", reason.strip())
     return " ".join(sentences[:2])[:300]
@@ -270,8 +341,13 @@ def render(q: dict[str, Any], issue: str, run_id: str, comment_answers: bool) ->
     """The question body: marker, ask first, the cause in two sentences, the options (the
     recommended one first) with what each leads to, the recommendation, how to answer."""
     lines = [marker(q, run_id), f"## Question: {q['text']}", ""]
-    if ctx := _context(q.get("reason", "")):
+    if ctx := _context(q.get("summary") or q.get("reason", "")):
         lines += [f"- **Why you:** {ctx}"]
+    if q.get("lines"):
+        lines += ["- **Worst first:**", *(f"  - {ln}" for ln in q["lines"][:TOP])]
+        if rest := q["lines"][TOP:]:
+            lines += ["", "<details>", f"<summary>The other {len(rest)} items</summary>", "",
+                      *(f"- {ln}" for ln in rest), "", "</details>", ""]  # fmt: skip
     for o in q["options"]:
         tag = " (recommended)" if o["recommended"] else ""
         why = f" Reason: {o['why']}." if o["why"] else ""
@@ -316,12 +392,8 @@ def surfacer(
                 r.questions.append(stop_question(r, len(stops) + 1))
                 r.questions[-1]["seen"] = seen
                 take_default(r, r.questions[-1])
-            have = {q["id"] for q in r.questions}
             if r.status != DONE:  # on a finished run "block the run" would be a dead option
-                for i in r.items:
-                    if i["id"] not in have:
-                        r.questions.append(item_question(i))
-                        take_default(r, r.questions[-1])
+                r.questions.extend(item_questions(r))  # an item is never decided by default
 
         if _owed(rec):
             rec = store.update(record)
@@ -401,7 +473,7 @@ def _stale(r: RunRecord) -> list[dict[str, Any]]:
 
 
 def _owed(r: RunRecord) -> bool:
-    have = {q["id"] for q in r.questions}
+    have = covered(r)
     stop_open = any(q["kind"] == STOP and q["status"] == OPEN for q in r.questions)
     return (
         bool(_stale(r))
@@ -823,16 +895,23 @@ def apply_answers(store: Store) -> RunRecord:
     by default keeps it, so the same stop again waits for the owner), `park` parks it,
     `block` blocks it, `accept` changes nothing, except on an owner-approval item: it reopens a
     stopped run like `retry`, so the milestone finds the answer and records the approval.
+    `split` turns a grouped item question into one question per item.
     `accept-open` closes every stopped milestone child as `done` with an open item (the release PR
     lists it) and goes on; `ship-done` sets `plan.shipDone`, so the milestones step ships the
     finished milestones and withholds the undetailed rest instead of parking."""
 
     def mutate(r: RunRecord) -> None:
-        for q in r.questions:
+        for q in list(r.questions):
             if q["status"] != ANSWERED or q["applied"]:
                 continue
             q["applied"] = True
             action = next(o["action"] for o in q["options"] if o["key"] == q["answer"])
+            if action == "split":  # the group's items are asked one by one, none accepted
+                asked = {x["id"] for x in r.questions}
+                r.questions.extend(
+                    item_question(i) for i in r.items
+                    if i["id"] in q.get("members", ()) and i["id"] not in asked
+                )  # fmt: skip
             tier = next(
                 (i for i in r.items if i["id"] == q["id"] and i.get("kind") == "tier-approval"),
                 None,
