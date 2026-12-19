@@ -813,8 +813,9 @@ def apply_answers(store: Store) -> RunRecord:
                 r.status, r.reason, r.recent, r.reopened = "running", "", [], False
             elif (action == "retry" or approval) and r.status in (BLOCKED, PARK):
                 r.status, r.reason = "running", ""
+                r.reopened = action == "retry"  # the next resume honours the step's `reopenAt`
                 if q.get("by") != DEFAULT or q.get("engine"):  # only a default keeps the guard
-                    r.recent, r.reopened = [], action == "retry"
+                    r.recent = []
             elif action == "park" and r.status != DONE:
                 r.status, r.reason = PARK, f"{OWNER_PARK} ({q['id']})"
             elif action == "block" and r.status != DONE:
