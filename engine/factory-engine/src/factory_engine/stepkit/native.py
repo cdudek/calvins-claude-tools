@@ -206,13 +206,31 @@ def _take_tip(call: StepCall, env: NativeEnv, m: dict[str, Any]) -> Result | Non
         str(change.get("planPath", "")),
     )  # fmt: skip
     if ok:
-        return None
+        return _take_cut(env, cwd, change, m)
     files = kit.shell.run(["git", "diff", "--name-only", "--diff-filter=U"], cwd)[1].split()
     return Result(
         output={"status": "none", "tasks": {}, "conflicted": files, "milestone": m},
         log=f"the base tip conflicts with {m['id']} in {', '.join(files) or 'the merge'}: "
         f"{text[-600:]}",
     )
+
+
+def _take_cut(
+    env: NativeEnv, cwd: Path, change: dict[str, Any], m: dict[str, Any]
+) -> Result | None:
+    """Origin may not hold the fix yet (it sits on the local base): the branch also takes the
+    cut, as a fresh milestone would be cut from it. A conflict parks with the files named."""
+    ship = dict(env.plan.get("shipping") or {})
+    if ship.get("integration"):  # its tip is the local ref `integrate.update` already merged
+        return None
+    slug = str(change.get("slug", ""))
+    try:
+        cut = cut_ref(env, slug, ship, str(change.get("approved") or ""))
+        _bring_to(env, cwd, f"milestone/{slug}-{m['id']}", cut)
+    except RuntimeError as exc:
+        return Result(output={"status": "none", "tasks": {}, "conflicted": [], "milestone": m},
+                      log=str(exc))  # fmt: skip
+    return None
 
 
 def build_tasks(call: StepCall, env: NativeEnv) -> Result:
