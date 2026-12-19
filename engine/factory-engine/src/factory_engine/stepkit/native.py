@@ -1615,7 +1615,17 @@ def release_checkout(env: NativeEnv, call: StepCall, slug: str, last: str, ref: 
     if last and own.exists():
         head = git(["git", "-C", str(own), "rev-parse", "HEAD"], env.ctx.repo)
         tip = git(["git", "rev-parse", ref], env.ctx.repo)
-        if head[0] == 0 and tip[0] == 0 and head[1].strip() == tip[1].strip():
+        # the release's own fix commits sit on top of the tip: a resume must keep this checkout,
+        # or it starts a fresh one without them (and without the milestone's merged tasks)
+        if (
+            head[0] == 0
+            and tip[0] == 0
+            and git(
+                ["git", "-C", str(own), "merge-base", "--is-ancestor", tip[1].strip(), "HEAD"],
+                env.ctx.repo,
+            )[0]
+            == 0
+        ):
             return own
     wt = ensure_worktree(env, slug, "release", ref)
     if last:
