@@ -30,7 +30,7 @@ from factory_engine.replies import ambiguity_reply, parse_reply
 from factory_engine.schema import BLOCKED, DONE, PARK
 from factory_engine.store import GitRefStore, Store
 from factory_engine.trackers import Comment, Tracker, TrackerError
-from factory_engine.trackers.port import now_iso
+from factory_engine.trackers.port import ENGINE_MARK, now_iso
 
 STOP, ITEM = "stop", "item"
 OWNER, DEFAULT = "owner", "default"  # who decided: a human, or the engine on a recommended option
@@ -487,9 +487,17 @@ def take_default(r: RunRecord, q: dict[str, Any]) -> bool:
 
 
 def _ours(body: str) -> bool:
-    """A comment the engine itself wrote (it may be the owner's own login)."""
-    return body.lstrip().startswith(
-        ("<!-- factory:", "Decided:", "Already decided:", "**Factory status**")
+    """A comment the engine itself wrote (it may be the owner's own login): the engine marker, or
+    the start of one an older engine wrote without it."""
+    return ENGINE_MARK in body or body.lstrip().startswith(
+        (
+            "<!-- factory:",
+            "Decided:",
+            "Already decided:",
+            "**Factory status**",
+            "## Question:",
+            "## Follow-up:",
+        )
     )
 
 

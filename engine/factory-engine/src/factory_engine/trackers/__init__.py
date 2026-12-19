@@ -21,6 +21,7 @@ from .port import (
     State,
     Tracker,
     TrackerError,
+    stamped,
 )
 
 
@@ -34,13 +35,13 @@ def create_tracker(
         case "linear":
             if not config.team:
                 raise ConfigError("tracker.team is required for type linear (the team key)")
-            return LinearTracker(config.team, config.api_key_env, env=env)
+            return stamped(LinearTracker(config.team, config.api_key_env, env=env))
         case "github":
-            return GitHubTracker(SubprocessRunner(), repo=config.repo)
+            return stamped(GitHubTracker(SubprocessRunner(), repo=config.repo))
         case "beads":
-            return BeadsTracker(SubprocessRunner(cwd=cwd))
+            return stamped(BeadsTracker(SubprocessRunner(cwd=cwd)))
         case "beans":
-            return BeansTracker(SubprocessRunner(cwd=cwd), author=config.author)
+            return stamped(BeansTracker(SubprocessRunner(cwd=cwd), author=config.author))
         case other:  # parse_tracker_config rejects this; a hand-built config can still reach it
             raise ConfigError(f"unknown tracker type `{other}`")
 

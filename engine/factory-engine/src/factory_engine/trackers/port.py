@@ -7,17 +7,27 @@ the tracker's own issue id exactly as `Issue.id` carries it (a Linear identifier
 
 from __future__ import annotations
 
+import inspect
 import re
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 State = Literal["ready", "running", "blocked", "parked", "done"]
 
 STATES: Final[tuple[State, ...]] = ("ready", "running", "blocked", "parked", "done")
 LABEL_PREFIX: Final = "factory:"
+
+
+ENGINE_MARK: Final = "<!-- factory:engine -->"  # on every body the engine writes, so no reader
+# of owner replies takes it for one (the engine posts with the owner's own login)
+
+
+def stamp(body: str) -> str:
+    """`body` carrying the engine marker once, at the end (a status comment starts with its own)."""
+    return body if ENGINE_MARK in body else f"{body.rstrip()}\n\n{ENGINE_MARK}"
 
 
 def label_of(state: State) -> str:
@@ -175,3 +185,27 @@ def id_sort_key(issue_id: str) -> list[tuple[int, int, str]]:
     """Natural order: `9` before `10`, `bd-9` before `bd-10`."""
     parts = re.split(r"(\d+)", issue_id)
     return [(0, int(p), "") if p.isdigit() else (1, 0, p) for p in parts if p != ""]
+
+
+# method -> index of the text it writes among its arguments; `close` may carry none
+_WRITES: Final = {"comment": 1, "ask": 2, "upsert_status": 1, "decided": 2, "create": 1,
+                  "create_child": 2, "set_body": 1, "block": 1, "close": 1}  # fmt: skip
+
+
+def stamped[T: Tracker](tracker: T) -> T:
+    """The same tracker, with the engine marker on every comment, question, status and issue body
+    it writes. One choke point for the whole engine: a new writer cannot forget it."""
+    for name, at in _WRITES.items():
+        write = getattr(tracker, name)
+        names = list(inspect.signature(write).parameters)
+
+        def marked(*args: Any, _w: Any = write, _at: int = at, _n: str = names[at],
+                   **kw: Any) -> Any:  # fmt: skip
+            if kw.get(_n) is not None:
+                kw[_n] = stamp(kw[_n])
+            elif len(args) > _at and args[_at] is not None:
+                args = (*args[:_at], stamp(args[_at]), *args[_at + 1 :])
+            return _w(*args, **kw)
+
+        setattr(tracker, name, marked)
+    return tracker
