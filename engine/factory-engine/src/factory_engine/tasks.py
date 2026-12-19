@@ -282,17 +282,25 @@ def milestone_scope(
 
 
 def repin(repo: Path, slug: str, integration: Any, target: str) -> str:
-    """A target recorded before the run's merge cut existed is the bare base. While the cut
-    descends from it and HEAD descends from the cut, the cut is the target to measure against.
-    The gate and the fix step share this, so they agree on when the base moved."""
-    cut = _out(repo, "rev-parse", "--verify", "--quiet", f"refs/factory/{slug}/cut")
-    if integration or not cut or cut == target:
+    """The base the milestone's own work is measured from. A target recorded before the run's merge
+    cut existed is the bare base, and one recorded before the integration tip moved is the old tip:
+    once HEAD took the newer tip (refresh, a retry, a conflict a builder settled), what arrived
+    through that merge is not the milestone's. The merge-base of HEAD and the tip is the newest
+    tip HEAD holds; it is the target while it descends from the recorded one. The gate, the fix
+    step and the integrity check share this, so they agree on when the base moved."""
+    tip = f"refs/factory/{slug}/{'integration' if integration else 'cut'}"
+    sha = _out(repo, "rev-parse", "--verify", "--quiet", f"{tip}^{{commit}}")
+    if not sha or sha == target:
         return target
-    if all(
-        _git(repo, "merge-base", "--is-ancestor", a, b).returncode == 0
-        for a, b in ((target, cut), (cut, "HEAD"))
+    if integration and _git(repo, "merge-base", "--is-ancestor", "HEAD", sha).returncode == 0:
+        return target  # HEAD is itself in the tip: this milestone is integrated, nothing to re-pin
+    held = _out(repo, "merge-base", "HEAD", sha)
+    if (
+        held
+        and held != target
+        and _git(repo, "merge-base", "--is-ancestor", target, held).returncode == 0
     ):
-        return cut
+        return held
     return target
 
 
@@ -638,6 +646,7 @@ class Tasks:
         target = str(self.state().get("target") or "")
         if not target:
             return integrity.Result()
+        target = repin(self.repo, self.slug, self.integration, target)  # as the gate measured it
         recs = self.records()
         approved = revision(self.repo, recs, self.approved)
         scope = milestone_scope(self.plan, self.m, recs, target, approved, self.slug)
