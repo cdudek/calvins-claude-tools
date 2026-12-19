@@ -33,6 +33,15 @@ Ships as one PR, factory 2.9.0 (minor: new capabilities, no format break).
 
 - **Built in M1 (technical calls)**: option keys stay letters `a`..`d` (the `--rev` and `/answer` forms keep working); the recommended option is listed first, so it is `a`. `accept-open` is offered where the run stopped on its milestones step and closes every stopped child record `<run>/<M>` as `done` with an item "accepted as an open item by the owner: <reason>" (the release PR lists it, its branch ships as it stands). `ship-done` is offered on the undetailed-milestones question when a milestone finished; it sets `plan.shipDone`, and the milestones step then returns `partial` instead of `parked`, so the release ships the finished milestones and withholds the rest (a milestone that parks while others are done already ships partial, no question needed). GitHub `create` always adds the origin label `factory` (so `go`, milestones, weekly and sample issues all carry it); `ask` adds `factory:question`; `set_state` removes only the five state labels, never `factory:question`. The port adds `ask`, `upsert_status` and `decided` with comment defaults, and `create(..., labels=())` (ignored outside GitHub). The status comment is written only when its text changed (digest in `issue.status` of the run record). A late answer that differs from the decision gets one "Already decided" reply (kept per comment time in `late`); the answer that decided it is not late. `retry_on_new_engine` records `by: default`. The ledger gets a record type `answer` with `by`. `FACTORY_REPOS` moves the registry for tests (autouse in `tests/conftest.py`).
 
+- **Built in M2 and M3 (technical calls)**:
+  - *Parser* (`replies.py`): a letter or number (`option 2`, `Option B`) first; else words, with filler words and a plural/-ed/-ing ending ignored, must hit exactly one label. Plain words count only on a question's own issue; on the run issue only when exactly one question there is open. The engine's own comments (`<!-- factory:`, `Decided:`, `Already decided:`) are never read as answers, because the owner's login writes them too. An answer is read only from comments at or after the question's `postedAt`.
+  - *Poll*: `Tracker.comments_since(since, issue_ids)`; GitHub makes one `gh api --paginate --slurp .../issues/comments?since=` call per repo and drops edits of older comments. The last poll time is `issue.polled` in the record; a failing tracker leaves it unchanged. The executor listens before each step, at most every 60 s by its own clock, and a tracker error never fails the run.
+  - *Watcher*: it records the answer and starts `factory resume` detached (log `.factory/logs/resume-<issue>.log`) but does not apply it; the resume does. A run whose last resume is still alive is not read at all, so an answer is never recorded without a resume to apply it. The launchd text lives in `watch.py` (`--install` writes it from there) and in `plugins/factory/launchd/`, and a test keeps both equal.
+  - *Default*: taken only when the recommended option is `retry` or `accept`; a recommended `park` is a wait, not a way forward. After the surfacer applies it, `Executor.run` goes on (one default per stop, so it ends). The stop key is the run id plus the reason with numbers and hashes taken out, kept in `RunRecord.defaulted`; `retry_on_new_engine` writes the same key. A default question stays open and the question issue stays open until the owner confirms (same option) or the run is done; then it closes.
+  - *Late override*: a differing owner answer while the run is not done flips the question to the owner's option (`by: owner`, `overrode: <default key>`), which applies again from the next step; done means run status `done`, and then one `factory:followup` issue is filed (GitHub adds the `factory` label itself) and linked on the question issue. A later reply to it gets "Already decided".
+  - *Hardening*: a stop whose reason the owner's own answer wrote (`parked by the owner`, `blocked by the owner`) is never defaulted, so an owner override to park stays parked. A question without `postedAt` (posted before M2) reads from its `at` time. The stop key keeps `M<n>` (only other numbers and hashes are masked), so another milestone's stop gets its own default. The port-default status comment is never read as an answer. `cmd_resume` now takes the run lease like `factory run`, so a watcher resume and a manual one cannot run together; a watcher restarted between recording and the resume applying it leaves the answer recorded until the next resume (known limit).
+  - *Tests*: `tests/conftest.py` turns the default off for every test except those marked `defaults`.
+
 ## Milestones
 
 - [ ] **M0 r3 fixes first** (own patch, 2.8.9): parked milestones retried on a parent retry; release PR body lists only shipped outcomes; missing `checks:` caught at GO/preflight
@@ -58,14 +67,14 @@ Ships as one PR, factory 2.9.0 (minor: new capabilities, no format break).
     ```
   - `issue` is the run's tracker issue (null without one); `questionIssue` is the issue that holds the question (null before it was posted; equal to `issue` on trackers that ask by comment); `milestone` is the milestone key for a child run and null for the run itself; `defaulted` is `{"key": "a", "by": "default"}` when the engine took an option, else null; `url` is the question issue's address on GitHub (needs `tracker.repo` in factory.yaml), else null. Answer with `factory answer <issue> <id>=<key> --rev <digest> --repo <repo>`.
   - The text form is one self-contained block per question: header line, why you, each option with what it leads to, the answer command, the link.
-- [ ] **M2 Listen**
-  - [ ] plain-word reply parser with ambiguity reply
-  - [ ] answers read from question issues (and the run issue, for old questions)
-  - [ ] executor poll at step boundaries, throttled, applying answers to the live run
-  - [ ] repo registry; `factory watch --answers` with detached resume; launchd plist template
-- [ ] **M3 Decide and go on**
-  - [ ] default decision for safe questions, one per milestone record and reason, loop guard kept, recorded `by: default`
-  - [ ] late override: reopen an open milestone with the owner's action, or file a `factory:followup` issue
+- [x] **M2 Listen**
+  - [x] plain-word reply parser with ambiguity reply
+  - [x] answers read from question issues (and the run issue, for old questions)
+  - [x] executor poll at step boundaries, throttled, applying answers to the live run
+  - [x] repo registry; `factory watch --answers` with detached resume; launchd plist template
+- [x] **M3 Decide and go on**
+  - [x] default decision for safe questions, one per milestone record and reason, loop guard kept, recorded `by: default`
+  - [x] late override: reopen an open milestone with the owner's action, or file a `factory:followup` issue
 - [ ] **M4 Surfaces**
   - [ ] `factory questions [--all] --json`: open questions across registered repos with full content
   - [ ] `/factory:answer` skill: one AskUserQuestion dialog per question (options with consequences, recommended first), then `factory answer`

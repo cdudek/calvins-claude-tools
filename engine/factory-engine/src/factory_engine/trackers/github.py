@@ -185,6 +185,22 @@ class GitHubTracker(Tracker):
             for c in rows
         ]
 
+    def comments_since(
+        self, since: str, issue_ids: Sequence[str] = ()
+    ) -> list[tuple[str, Comment]]:
+        """One call for the whole repository, not one per issue; `issue_ids` only filters."""
+        pages = self._json(
+            "api", "--paginate", "--slurp",
+            f"repos/{self._repo_name()}/issues/comments?since={since}&per_page=100",
+        )  # fmt: skip
+        rows = [(str(c["issue_url"]).rsplit("/", 1)[-1], c) for page in pages for c in page]
+        return [
+            (num, Comment(str((c.get("user") or {}).get("login") or "unknown"),
+                          str(c["created_at"]), str(c.get("body") or "")))
+            for num, c in sorted(rows, key=lambda r: r[1]["created_at"])
+            if (not issue_ids or num in issue_ids) and str(c["created_at"]) >= since
+        ]  # fmt: skip
+
     def block(self, issue_id: str, reason: str) -> None:
         self.set_state(issue_id, "blocked")
         self.comment(issue_id, reason)

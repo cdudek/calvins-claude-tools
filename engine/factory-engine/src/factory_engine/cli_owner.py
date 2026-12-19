@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -36,6 +37,8 @@ from factory_engine.questions import (
     after_answer,
     apply_answers,
     comment_answers,
+    guard_key,
+    poll_answers,
     record_answer,
     surfacer,
 )
@@ -57,7 +60,7 @@ from factory_engine.trackers import (
     create_tracker,
     load_tracker_config,
 )
-from factory_engine.watch import watch
+from factory_engine.watch import install_plist, watch, watch_answers
 
 COMMANDS = (
     "answer",
@@ -96,7 +99,13 @@ def register(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-arg]
     u.add_argument("--no-serve", action="store_true", help="only write ui.html")
     w = add("watch", "run every factory:ready issue, one at a time (off unless called)")
     w.add_argument("--follow", action="store_true", help="keep waiting for new ready issues")
-    w.add_argument("--interval", type=float, default=30.0, help="seconds between polls")
+    w.add_argument("--interval", type=float, help="seconds between polls (30; 60 for --answers)")
+    w.add_argument("--answers", action="store_true", help="resume stopped runs when replies land")
+    w.add_argument(
+        "--install",
+        action="store_true",
+        help="with --answers: write the launchd agent and print how to load it",
+    )
 
 
 def tracker_for(repo: Path) -> tuple[Tracker | None, TrackerConfig]:
@@ -128,6 +137,21 @@ def owner_hook(
         return surfacer(store, t, comment_answers=c.type in COMMENT_TRACKERS and bool(c.owner))(rec)
 
     return hook
+
+
+def _comment_tracker(repo: Path) -> tuple[Tracker | None, TrackerConfig]:
+    """The tracker of a registered repo, only where replies in comments count."""
+    tracker, cfg = tracker_for(repo)
+    return (tracker if cfg.type in COMMENT_TRACKERS else None), cfg
+
+
+def listener(
+    store: Store, tracker: Tracker | None, cfg: TrackerConfig
+) -> Callable[[], bool] | None:
+    """What an executor calls between steps to hear the owner's replies on the tracker."""
+    if tracker is None or cfg.type not in COMMENT_TRACKERS or not cfg.owner:
+        return None
+    return lambda: poll_answers(store, tracker, cfg.owner)
 
 
 def _lease_held(rec: RunRecord) -> bool:
@@ -222,6 +246,7 @@ def cmd_run_issue(
     ex = Executor(
         flow, defs, store, ports or PortSet.real(ctx, rec.plan, defs, agent),
         EventLog(ctx.runs / "events.jsonl"), run_id=run_id, after_run=after,
+        listen=listener(store, tracker, cfg),
     )  # fmt: skip
     if ports is None:
         bind_token(store, ctx)
@@ -276,12 +301,18 @@ def retry_on_new_engine(repo: Path, run_id: str, store: Store, rec: RunRecord) -
     q, now = open_question(rec), engine_revision()
     was = parked_on(repo, run_id)
     retry = next((o for o in (q or {}).get("options", []) if o.get("action") == "retry"), None)
-    if q is None or retry is None or not was or was == now:
-        return ""
+    if q is None or retry is None or not was or was == now or guard_key(rec, q) in rec.defaulted:
+        return ""  # a default already went on this stop: one per stop, whichever comes first
     try:
         record_answer(store, q["id"], retry["key"], q["digest"], by=DEFAULT)
     except AnswerError:
         return ""
+
+    def mark(r: RunRecord) -> None:
+        r.defaulted.append(guard_key(r, q))
+        next(x for x in r.questions if x["id"] == q["id"])["engine"] = True
+
+    store.update(mark)
     return f"{run_id}: engine {was} -> {now}: took {q['id']}={retry['key']} ({retry['label']})"
 
 
@@ -327,6 +358,34 @@ def cmd_resume(
     if rec.status == "done":
         print(f"{run_id}: already done")
         return 0
+    if _lease_held(rec):  # a watcher's resume and a manual one never run together
+        print(f"{run_id}: already running (pid {rec.lease.get('pid')})", file=sys.stderr)
+        return 1
+    me = {"pid": os.getpid(), "host": socket.gethostname()}
+    store.update(lambda r: r.lease.update(me))
+    try:
+        return _resume_run(repo, ident, run_id, rec, store, issue, defs, tracker, cfg, ports,
+                           flow, worktree, holdouts, steps)  # fmt: skip
+    finally:
+        store.update(lambda r: r.lease.clear() if r.lease == me else None)
+
+
+def _resume_run(
+    repo: Path,
+    ident: str,
+    run_id: str,
+    rec: RunRecord,
+    store: Store,
+    issue: str,
+    defs: dict[str, StepDef],
+    tracker: Tracker | None,
+    cfg: TrackerConfig,
+    ports: Ports | None,
+    flow: Flow | None,
+    worktree: Path | None,
+    holdouts: Path | None,
+    steps: tuple[Path, ...],
+) -> int:
     ctx = RunContext(
         repo=repo,
         run_id=run_id,
@@ -343,6 +402,7 @@ def cmd_resume(
     ex = Executor(
         flow, defs, store, ports or PortSet.real(ctx, rec.plan, defs),
         EventLog(ctx.runs / "events.jsonl"), run_id=run_id, after_run=after,
+        listen=listener(store, tracker, cfg),
     )  # fmt: skip
     if ports is None:
         bind_token(store, ctx)
@@ -383,7 +443,7 @@ def _question_rows(repo: Path) -> list[dict[str, Any]]:
     rows = []
     for run_id, rec in list_runs(repo):
         for q in rec.questions:
-            taken = q["status"] == ANSWERED and q.get("by") == DEFAULT
+            taken = q["status"] == ANSWERED and q.get("by") == DEFAULT and not q.get("confirmed")
             if q["status"] != OPEN and not taken:
                 continue
             where = str(q.get("issue") or rec.issue.get("id") or "")
@@ -538,9 +598,19 @@ def run(args: argparse.Namespace, load_defs: Callable[[], dict[str, StepDef]]) -
                 holdouts=Path(args.holdouts).resolve() if args.holdouts else None,
                 steps=tuple(Path(d) for d in args.steps),
             )  # fmt: skip
+        case "watch" if args.install:
+            plist = install_plist(Path(shutil.which("factory") or sys.argv[0]).resolve())
+            print(f"wrote {plist}\nload it once:\nlaunchctl bootstrap gui/{os.getuid()} {plist}")
+            return 0
+        case "watch" if args.answers:
+            try:
+                watch_answers(_comment_tracker, registry=repos.read, interval=args.interval or 60.0)
+            except KeyboardInterrupt:
+                pass
+            return 0
         case _:
             tracker, _ = tracker_for(repo)
             if tracker is None:
                 print("watch needs a tracker", file=sys.stderr)
                 return 2
-            return cmd_watch(repo, tracker, args.follow, args.interval)
+            return cmd_watch(repo, tracker, args.follow, args.interval or 30.0)

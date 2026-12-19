@@ -30,6 +30,7 @@ class _Row:
     blocked_by: list[str] = field(default_factory=list)
     assignee: str | None = None
     comments: list[Comment] = field(default_factory=list)
+    labels: tuple[str, ...] = ()
 
 
 class FakeTracker(Tracker):
@@ -49,7 +50,7 @@ class FakeTracker(Tracker):
 
     @staticmethod
     def _issue(row: _Row) -> Issue:
-        labels = (label_of(row.state),) if row.state else ()
+        labels = ((label_of(row.state),) if row.state else ()) + row.labels
         return Issue(row.id, row.title, row.body, state_of(labels), row.closed, labels)
 
     def get(self, issue_id: str) -> Issue:
@@ -99,15 +100,24 @@ class FakeTracker(Tracker):
     def reopen(self, issue_id: str) -> None:
         self._row(issue_id).closed = False
 
-    def _new(self, title: str, body: str, parent: str | None, blocked_by: Sequence[str]) -> str:
+    def _new(
+        self,
+        title: str,
+        body: str,
+        parent: str | None,
+        blocked_by: Sequence[str],
+        labels: Sequence[str] = (),
+    ) -> str:
         for b in blocked_by:
             self._row(b)
         new_id = str(len(self._rows) + 1)
-        self._rows[new_id] = _Row(new_id, title, body, parent=parent, blocked_by=list(blocked_by))
+        self._rows[new_id] = _Row(
+            new_id, title, body, parent=parent, blocked_by=list(blocked_by), labels=tuple(labels)
+        )
         return new_id
 
     def create(self, title: str, body: str, labels: Sequence[str] = ()) -> str:
-        return self._new(title, body, None, ())
+        return self._new(title, body, None, (), labels)
 
     def create_child(
         self, parent: str, title: str, body: str, blocked_by: Sequence[str] = ()

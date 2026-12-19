@@ -69,7 +69,7 @@ from factory_engine.events import EventLog
 from factory_engine.loader import SHIPPED, load_stepdefs
 from factory_engine.ports import PendingJob, Ports, Result, StepCall
 from factory_engine.questions import OPEN
-from factory_engine.record import RunRecord, engine_revision
+from factory_engine.record import RUNNING, RunRecord, engine_revision
 from factory_engine.refs import evaluate, is_ref, parse_predicate, resolve
 from factory_engine.schema import (
     BLOCKED,
@@ -90,7 +90,9 @@ from factory_engine.schema import (
 )
 from factory_engine.stepkit.findings import open_items
 from factory_engine.store import MemoryStore, Store, StoreError
+from factory_engine.trackers import TrackerError
 
+LISTEN_EVERY = 60.0  # seconds between two looks at the tracker for the owner's replies
 STALL_VISITS = 4  # plan key `stallVisits` overrides
 STALLED = "stalled:"  # a stall park's reason
 _GROUP_DEF = StepDef(name="parallel")  # a group's `done` is routed like a step with no outcomes
@@ -152,6 +154,7 @@ class Executor:
         run_id: str = "run",
         clock: Callable[[], float] = time.time,
         after_run: Callable[[RunRecord], RunRecord] | None = None,
+        listen: Callable[[], bool] | None = None,
     ) -> None:
         self.flow = flow
         self.steps = flow.by_id()
@@ -162,6 +165,8 @@ class Executor:
         self.run_id = run_id
         self.clock = clock
         self.after_run = after_run  # D9: ask the owner on the issue when the run stops
+        self.listen = listen  # hears the owner's replies; True when an answer changed the record
+        self._heard = float("-inf")  # when it last listened (the clock above)
         self._refreshing = False  # the owner's retry went to `refresh-from-tip` first
         self._retrying = False  # ...and its next visit marks the retry in the ledger
         self._saving = threading.Lock()  # a group's members save their progress from threads
@@ -188,6 +193,14 @@ class Executor:
         return self.store.init(rec)
 
     def run(self, *, resume: bool = False) -> RunRecord:
+        """`_run`, and again while `after_run` leaves the run going: a question the engine
+        decided by default sent it on (one default per stop, so this ends)."""
+        rec = self._run(resume)
+        while self.after_run and rec.status == RUNNING:
+            rec = self._run(True)
+        return rec
+
+    def _run(self, resume: bool) -> RunRecord:
         """Run to a terminal state (done, blocked or park) and return the record.
 
         With `resume`, a blocked run is reopened and the current step's eval runs first: if it
@@ -226,6 +239,8 @@ class Executor:
             return self._block(why)
         check_resume = resume and not self._refreshing
         while rec.status == "running":
+            if (rec := self._listen(rec)).status != "running":
+                break  # the owner's answer parked or blocked it
             step = self.steps.get(rec.current or "")
             if step is None:
                 return self._block(f"current step `{rec.current}` is not in the flow")
@@ -242,6 +257,17 @@ class Executor:
             check_resume = False
             rec = self._enter(rec, step, sd)
         return rec
+
+    def _listen(self, rec: RunRecord) -> RunRecord:
+        """At a step boundary, at most once a minute: read the owner's replies on the tracker.
+        A tracker that fails never fails the run."""
+        if self.listen is None or (now := self.clock()) - self._heard < LISTEN_EVERY:
+            return rec
+        self._heard = now
+        try:
+            return (self.store.load() or rec) if self.listen() else rec
+        except TrackerError:
+            return rec
 
     # ---- one step ----
 

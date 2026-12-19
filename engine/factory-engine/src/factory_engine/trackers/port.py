@@ -146,6 +146,13 @@ class Tracker(ABC):
         default comments on the run issue, where `ask` put the question."""
         self.comment(run_issue, body)
 
+    def comments_since(
+        self, since: str, issue_ids: Sequence[str] = ()
+    ) -> list[tuple[str, Comment]]:
+        """Comments written at or after `since` (ISO, UTC), as (issue id, comment). The default
+        reads each of `issue_ids`; an adapter with one call for a whole repository overrides it."""
+        return [(i, c) for i in issue_ids for c in self.comments(i) if c.at >= since]
+
     def reopen(self, issue_id: str) -> None:
         """Open a closed issue again. An adapter without a way raises TrackerError."""
         raise TrackerError(f"this tracker cannot reopen {issue_id}: reopen it by hand")
