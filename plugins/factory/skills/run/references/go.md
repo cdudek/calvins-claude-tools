@@ -10,7 +10,7 @@
 4. **`factory validate`** on `change`, `milestone`, `release` and every `.factory/flows/*.yaml`.
 5. **The run record** at `refs/factory/<slug>/run` is created with the engine plan and the digests of the merged flows and of the step definitions they use (`frozen`). An existing record is kept.
 6. **The tracker.** One issue titled with the slug (body: intent, milestone list, approval SHA), then one child per milestone in plan order with its blockers. Every id goes into the run record the moment it exists. Last, the parent gets `factory:ready` (only when it has no factory state, so a rerun never resets a running issue).
-7. **Prints** `GO <slug>: ...` and `factory run <issue>`.
+7. **Dry preflight, then starts the run** (unless `--no-start`): the plan at the approved commit is usable, checks are named, setup/start/health are known and the plan's `preflight` commands pass. A failure prints the reason and exits 1 with nothing started. Otherwise `factory run <issue>` starts detached (log `.factory/logs/run-<issue>.log`); a run that holds its lease is not started again. Prints `GO <slug>: ...` and `started <issue>, log <path>; answer questions with /factory:answer`.
 
 ## Reruns
 A rerun reads the run record: issues already there are not created again, missing children are completed, the recorded approval SHA wins over `HEAD`. A different `--approved` after GO is refused: a new approval means a new change folder. A crash between a tracker create and its record write can leave one stray issue; delete it by hand.

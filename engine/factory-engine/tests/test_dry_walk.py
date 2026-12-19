@@ -294,6 +294,7 @@ def walks(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Walk]:
         mp.setattr(cli_owner, "GitRefStore", in_memory)
         mp.setattr(portset, "GitRefStore", in_memory)
         mp.setattr(cli_go, "open_tracker", lambda repo: TRACKERS[repo])
+        mp.setattr("factory_engine.questions.take_default", lambda r, q: False)  # parks wait
         jobs = {
             "written": Scripted(answer(PASSING, PASSING)),
             "fixed": Scripted(answer(PASSING, NEEDS_LIMIT), buggy=True),

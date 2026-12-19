@@ -146,11 +146,17 @@ def test_blockers_are_open_issues_that_block_this_one() -> None:
 
 
 def test_children_in_creation_order_and_parent() -> None:
+    no_labels = {"labels": {"nodes": []}}
     kids = {
         "children": {
             "nodes": [
-                {"identifier": "ENG-10", "createdAt": "2026-01-02T00:00:00Z"},
-                {"identifier": "ENG-9", "createdAt": "2026-01-01T00:00:00Z"},
+                {"identifier": "ENG-10", "createdAt": "2026-01-02T00:00:00Z", **no_labels},
+                {"identifier": "ENG-9", "createdAt": "2026-01-01T00:00:00Z", **no_labels},
+                {
+                    "identifier": "ENG-11",
+                    "createdAt": "2026-01-03T00:00:00Z",
+                    "labels": {"nodes": [{"name": "factory:question"}]},
+                },  # a question, not a milestone
             ]
         }
     }
@@ -167,18 +173,20 @@ def test_create_child_sets_parent_id_and_blocks_relations() -> None:
         ok(issue={"id": "uuid-parent"}),
         ok(issue={"id": "uuid-blocker"}),
         ok(teams={"nodes": [{"id": "team-uuid"}]}),
+        ok(issueLabels={"nodes": [{"id": "l-factory", "team": None}]}),
         ok(issueCreate={"success": True, "issue": {"identifier": "ENG-12"}}),
         ok(issue={"id": "uuid-child"}),
         ok(issueRelationCreate={"success": True}),
     )
     assert t.create_child("ENG-1", "M2", "body", blocked_by=["ENG-11"]) == "ENG-12"
-    assert script.variables(3)["input"] == {
+    assert script.variables(4)["input"] == {
         "teamId": "team-uuid",
         "title": "M2",
         "description": "body",
+        "labelIds": ["l-factory"],
         "parentId": "uuid-parent",
     }
-    assert script.variables(5)["input"] == {
+    assert script.variables(6)["input"] == {
         "issueId": "uuid-blocker",  # the blocker is the source of a `blocks` relation
         "relatedIssueId": "uuid-child",
         "type": "blocks",

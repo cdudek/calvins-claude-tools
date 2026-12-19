@@ -21,7 +21,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from factory_engine import light, worktype
+from factory_engine import light, repos, worktype
 from factory_engine.config import load_cadence, stations_off
 from factory_engine.events import EventLog
 from factory_engine.loader import SHIPPED, apply_off, load_merged, load_stepdefs, resolve_flow_path
@@ -29,6 +29,7 @@ from factory_engine.plancheck import check_plan, setup_command
 from factory_engine.profiles import architecture_file
 from factory_engine.record import READY, RunRecord
 from factory_engine.schema import SchemaError, StepDef, flow_digest, stepdef_digest
+from factory_engine.start import start_run
 from factory_engine.stepkit import checks
 from factory_engine.stepkit.native import deps_of
 from factory_engine.store import GitRefStore, Store, read_intake
@@ -309,9 +310,11 @@ def go(
     defs: dict[str, StepDef],
     approved: str | None = None,
     out: Callable[[str], None] = print,
+    start: Callable[[Path, str], tuple[str, str, Any]] | None = None,
 ) -> int:
+    repos.add(repo)
     try:
-        return _go(repo, folder, tracker, defs, approved, out)
+        return _go(repo, folder, tracker, defs, approved, out, start)
     except (GoError, SchemaError, TrackerError) as e:
         print(f"factory go: {e}", file=sys.stderr)
         return 1
@@ -324,6 +327,7 @@ def _go(
     defs: dict[str, StepDef],
     approved: str | None,
     out: Callable[[str], None],
+    start: Callable[[Path, str], tuple[str, str, Any]] | None = None,
 ) -> int:
     path = Path(folder)
     rel = path.resolve().relative_to(repo) if path.is_absolute() else path
@@ -386,8 +390,12 @@ def _go(
         f"cadence {plan['cadence']}")  # fmt: skip
     if off:
         out(f"stations off: {', '.join(sorted(off))}")
-    out(f"factory run {pid}")
-    return 0
+    if start is None:
+        out(f"factory run {pid}")
+        return 0
+    state, line, _ = start(repo, pid)
+    out(line)
+    return 1 if state == "refused" else 0
 
 
 # ---- init ----
@@ -463,12 +471,11 @@ def init(
 
 
 def add_parsers(sub: Any) -> None:
-    g = sub.add_parser(
-        "go", help="the GO gate: check, freeze, write the tracker, print the run command"
-    )
+    g = sub.add_parser("go", help="the GO gate: check, freeze, write the tracker, start the run")
     g.add_argument("folder", help="the change folder holding the committed, approved plan.md")
     g.add_argument("--repo", default=".")
     g.add_argument("--approved", help="the approval commit (default: HEAD)")
+    g.add_argument("--no-start", action="store_true", help="do not start the run")
     a = sub.add_parser("adopt", help="take an in-flight 1.x run onto the engine")
     a.add_argument("slug", help="the change's folder name under changes/")
     a.add_argument("--approved", required=True, help="the approval commit of the 1.x run")
@@ -526,4 +533,5 @@ def dispatch(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
         tracker=tracker,
         defs=defs,
         approved=args.approved,
+        start=None if args.no_start else start_run,
     )

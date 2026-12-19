@@ -91,6 +91,7 @@ class RunRecord:
     plan: dict[str, Any] = field(default_factory=dict)
     issue: dict[str, Any] = field(default_factory=dict)  # the tracker issue: {"id": ...}
     questions: list[dict[str, Any]] = field(default_factory=list)  # asked of the owner (D9)
+    defaulted: list[str] = field(default_factory=list)  # stops the engine already took a default on
     lease: dict[str, Any] = field(default_factory=dict)  # {pid, host} of the process running it
     started: float = 0.0  # epoch seconds at GO
     intake: float = 0.0  # epoch seconds when the owner's request was first taken (0: not known)

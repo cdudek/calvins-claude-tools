@@ -18,23 +18,40 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import subprocess
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
+from factory_engine import ledger
 from factory_engine.record import UNDETAILED, RunRecord, undetailed_ids
+from factory_engine.replies import ambiguity_reply, parse_reply
 from factory_engine.schema import BLOCKED, DONE, PARK
-from factory_engine.store import Store
-from factory_engine.trackers import Tracker, TrackerError
+from factory_engine.store import GitRefStore, Store
+from factory_engine.trackers import Comment, Tracker, TrackerError
+from factory_engine.trackers.port import now_iso
 
 STOP, ITEM = "stop", "item"
+OWNER, DEFAULT = "owner", "default"  # who decided: a human, or the engine on a recommended option
 OPEN, ANSWERED, SUPERSEDED = "open", "answered", "superseded"
+OWNER_PARK, OWNER_BLOCK = "parked by the owner", "blocked by the owner"  # reasons the owner's
+# own answer leaves behind: a stop the owner chose is never taken up again by default
 MAX_WORDS = 15
+ISO = "%Y-%m-%dT%H:%M:%SZ"
 _ANSWER = re.compile(r"^/answer\s+([\w.-]+)=(\w+)\s+--rev\s+([0-9a-f]+)\s*$", re.M)
 
 
 class AnswerError(ValueError):
     """The answer was refused; the message says why and names the question."""
+
+
+class AlreadyAnswered(AnswerError):
+    """Somebody answered first (the first valid answer wins); `.qid` names the question."""
+
+    def __init__(self, qid: str, message: str) -> None:
+        super().__init__(message)
+        self.qid = qid
 
 
 def clip_words(text: str, n: int = MAX_WORDS) -> str:
@@ -62,15 +79,23 @@ def _option(key: str, label: str, action: str, leads: str, why: str = "") -> dic
 
 
 def _question(
-    qid: str, kind: str, step: str, text: str, reason: str, options: list[Any]
+    qid: str, kind: str, step: str, text: str, reason: str, options: list[Any], never: bool = False
 ) -> dict[str, Any]:
+    """`never`: only the owner may decide it, so the engine never takes its recommended option."""
     q: dict[str, Any] = {
         "id": qid, "kind": kind, "step": step, "text": clip_words(text), "reason": reason,
         "options": options, "status": OPEN, "answer": None, "applied": False, "posted": False,
-        "at": time.time(),
+        "at": time.time(), "never": never or owner_only(reason),
     }  # fmt: skip
     q["digest"] = digest_of(q)
     return q
+
+
+def owner_only(reason: str) -> bool:
+    """The reason names one of the closed owner categories (money, secret, scope, ...)."""
+    from factory_engine.stepkit.plan import OWNER_CATEGORIES
+
+    return bool(re.search(r"\b(" + "|".join(sorted(OWNER_CATEGORIES)) + r")\b", reason.lower()))
 
 
 def _one_sentence(text: str, n: int) -> str:
@@ -98,6 +123,7 @@ def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
     step = r.current or "the run"
     if r.status == PARK and UNDETAILED in r.reason and (ids := undetailed_ids(_milestones(r))):
         return _undetailed_question(r, number, step, ids)
+    close = _accept_open(r)
     if r.status == BLOCKED:
         text = f"Run {step} again?"
         options = [
@@ -105,29 +131,49 @@ def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
                     "The step's check runs first and the run goes on if it now passes; "
                     "no agent starts unless the check fails.",
                     "the check is cheap and the cause may be fixed by now"),
-            _option("b", "Park the issue", "park",
+            *close,
+            _option("c" if close else "b", "Park the issue", "park",
                     "Nothing runs until you answer again; the issue is labelled parked."),
         ]  # fmt: skip
-    else:
-        text = f"Take {step} up again?"
-        diagnosis, outside = _builder_diagnosis(r)
-        again, parked = (
-            "a retry would repeat the same result: the builder refuted the failure as not "
-            "fixable in its files",
-            "the check may pass after a fix elsewhere, and a retry costs one check run",
-        )
-        options = [
-            _option("a", "Take it up again", "retry",
-                    "The step's check runs first, then the run goes on.",
-                    "" if outside else parked),
-            _option("b", "Keep it parked", "park",
-                    "Nothing changes; the issue stays parked until you answer again.",
-                    again if outside else ""),
-        ]  # fmt: skip
-        if diagnosis:
-            reason = f"{diagnosis} ({r.reason})" if r.reason else diagnosis
-            return _question(f"stop-{number}", STOP, step, text, reason, options)
-    return _question(f"stop-{number}", STOP, step, text, r.reason, options)
+        return _question(f"stop-{number}", STOP, step, text, r.reason, _keys(options))
+    text = f"Take {step} up again?"
+    diagnosis, outside = _builder_diagnosis(r)
+    again, parked = (
+        "a retry would repeat the same result: the builder refuted the failure as not "
+        "fixable in its files",
+        "the check may pass after a fix elsewhere, and a retry costs one check run",
+    )
+    options = [
+        _option("a", "Take it up again", "retry",
+                "The step's check runs first, then the run goes on.",
+                "" if outside else parked),
+        *close,
+        _option("b", "Keep it parked", "park",
+                "Nothing changes; the issue stays parked until you answer again.",
+                again if outside else ""),
+    ]  # fmt: skip
+    reason = f"{diagnosis} ({r.reason})" if diagnosis and r.reason else diagnosis or r.reason
+    return _question(f"stop-{number}", STOP, step, text, reason, _keys(options))
+
+
+def _keys(options: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The recommended option first, then the others; letters a, b, c in the order shown."""
+    options = sorted(options, key=lambda o: not o["recommended"])
+    for key, o in zip("abcd", options, strict=False):
+        o["key"] = key
+    return options
+
+
+def _accept_open(r: RunRecord) -> list[dict[str, Any]]:
+    """The way forward that closes the stopped milestones as open items, offered where the run
+    stopped on its milestones: it goes on with them listed in the release PR."""
+    if r.current != "milestones":
+        return []
+    return [
+        _option("b", "Accept it as an open item and go on", "accept-open",
+                "The stopped milestone closes with its work as it stands and is listed as an "
+                "open item in the release PR; the milestones that need it run next."),
+    ]  # fmt: skip
 
 
 def _milestones(r: RunRecord) -> list[dict[str, Any]]:
@@ -150,8 +196,13 @@ def _undetailed_question(r: RunRecord, number: int, step: str, ids: list[str]) -
                 f"Remove them from changes/{slug}/plan.md; they ship later as their own change. "
                 f"{then}"),
     ]  # fmt: skip
+    ran = ((r.data.get("milestones") or {}).get("output") or {}).get("runs") or {}
+    if "done" in ran.values():
+        options.append(_option("c", "Ship what is done, withhold the rest", "ship-done",
+                               f"The release ships the finished milestones; {span} and their "
+                               "requirements are withheld for a later change."))  # fmt: skip
     return _question(f"stop-{number}", STOP, step, f"Detail {span} before the run goes on?",
-                     r.reason, options)  # fmt: skip
+                     r.reason, options, never=True)  # fmt: skip
 
 
 def _approval_question(item: dict[str, Any]) -> dict[str, Any]:
@@ -166,7 +217,7 @@ def _approval_question(item: dict[str, Any]) -> dict[str, Any]:
     ms = item.get("milestone") or item["step"]
     return _question(
         item["id"], ITEM, item["step"], f"Approve the protected changes in {ms}?",
-        item.get("reason", ""), options,
+        item.get("reason", ""), options, never=True,
     )  # fmt: skip
 
 
@@ -180,7 +231,7 @@ def _tier_question(item: dict[str, Any]) -> dict[str, Any]:
     ]  # fmt: skip
     return _question(
         item["id"], ITEM, item["step"], "Ship this change at high tier?",
-        item.get("reason", ""), options,
+        item.get("reason", ""), options, never=True,
     )  # fmt: skip
 
 
@@ -196,9 +247,12 @@ def item_question(item: dict[str, Any]) -> dict[str, Any]:
         _option("b", "Block the run here", "block",
                 "The run stops with this item as the reason, until you answer again."),
     ]  # fmt: skip
+    from factory_engine.stepkit.plan import OWNER_CATEGORIES
+
     return _question(
         item["id"], ITEM, item["step"], f"Accept the open item from {item['step']}?",
         item.get("reason", ""), options,
+        never=item.get("kind") == "credential" or item.get("category") in OWNER_CATEGORIES,
     )  # fmt: skip
 
 
@@ -207,19 +261,34 @@ def _context(reason: str) -> str:
     return " ".join(sentences[:2])[:300]
 
 
+def marker(q: dict[str, Any], run_id: str) -> str:
+    """The hidden line that ties a reply to its question, so reading it needs no code."""
+    return f"<!-- factory:question run={run_id} id={q['id']} rev={q['digest']} -->"
+
+
 def render(q: dict[str, Any], issue: str, run_id: str, comment_answers: bool) -> str:
-    """The comment on the issue: ask first, two sentences of context, labelled options."""
-    lines = [f"## Question: {q['text']}", ""]
+    """The question body: marker, ask first, the cause in two sentences, the options (the
+    recommended one first) with what each leads to, the recommendation, how to answer."""
+    lines = [marker(q, run_id), f"## Question: {q['text']}", ""]
     if ctx := _context(q.get("reason", "")):
         lines += [f"- **Why you:** {ctx}"]
     for o in q["options"]:
         tag = " (recommended)" if o["recommended"] else ""
         why = f" Reason: {o['why']}." if o["why"] else ""
         lines += [f"- **{o['key']}{tag}:** {o['label']}.{why} Leads to: {o['leads']}"]
-    if not any(o["recommended"] for o in q["options"]):
-        lines += ["- **Recommendation:** none; an explicit answer is needed."]
-    cmd = f"factory answer {issue} {q['id']}=<option> --rev {q['digest']}"
-    lines += ["", f"- **Answer here:** `{cmd}`"]
+    best = next((o for o in q["options"] if o["recommended"]), None)
+    lines += [
+        f"- **Recommendation:** {best['key']}, because {best['why']}."
+        if best
+        else "- **Recommendation:** none; an explicit answer is needed."
+    ]
+    if q.get("by") == DEFAULT:
+        lines += ["", f"**Taken by default: {_label(q)}.** Reply with another option to change it."]
+    lines += [
+        "",
+        "Reply with the option's letter (`a`, `b`, ...), its number (`1`, `2`, ...) or its words.",
+        f"- **From a terminal:** `factory answer {issue} {q['id']}=<option> --rev {q['digest']}`",
+    ]
     if comment_answers:
         lines += [f"- **Or comment:** `/answer {q['id']}=<option> --rev {q['digest']}`"]
     lines += [f"- **Then:** `factory resume {issue}`", "", f"Refs: run {run_id}, step {q['step']}"]
@@ -244,29 +313,78 @@ def surfacer(
             stops = [q for q in r.questions if q["kind"] == STOP]
             if r.status in (BLOCKED, PARK) and not any(q["status"] == OPEN for q in stops):
                 r.questions.append(stop_question(r, len(stops) + 1))
+                take_default(r, r.questions[-1])
             have = {q["id"] for q in r.questions}
             if r.status != DONE:  # on a finished run "block the run" would be a dead option
-                r.questions += [item_question(i) for i in r.items if i["id"] not in have]
+                for i in r.items:
+                    if i["id"] not in have:
+                        r.questions.append(item_question(i))
+                        take_default(r, r.questions[-1])
 
         if _owed(rec):
             rec = store.update(record)
+        if any(q["status"] == ANSWERED and not q["applied"] and q.get("by") == DEFAULT
+               and not q.get("engine") for q in rec.questions):  # fmt: skip
+            after_answer(store, None)  # the ledger; the tracker hears it with the question
+            rec = apply_answers(store)  # decided by default: the run goes on, even unposted
         for q in _unposted(rec):
             try:
-                tracker.comment(issue, render(q, issue, rec.run_id, comment_answers))
+                where = tracker.ask(issue, q["text"], render(q, issue, rec.run_id, comment_answers))
             except TrackerError as e:
                 _mark(store, q["id"], post_error=str(e))
                 continue
-            rec = _mark(store, q["id"], posted=True)
+            rec = _mark(store, q["id"], posted=True, issue=where, postedAt=now_iso())
+        mirror(store, tracker)  # an answer whose tracker write failed is told now
+        rec = store.load() or rec
         if rec.status in (BLOCKED, PARK) and any(
             q["kind"] == STOP and q["status"] == OPEN and q["posted"] for q in rec.questions
         ):
-            try:
-                tracker.set_state(issue, "blocked" if rec.status == BLOCKED else "parked")
-            except TrackerError:
-                pass  # the record wins; the label catches up at the next surface
+            _try(tracker.set_state, issue, "blocked" if rec.status == BLOCKED else "parked")
+        elif rec.status == DONE:
+            _try(tracker.set_state, issue, "done")  # not `running` any more
+        elif rec.status == "running":
+            _try(tracker.set_state, issue, "running")  # a default decision sent it on
+        _status(store, tracker, rec, issue)
         return rec
 
     return surface
+
+
+def _try(write: Callable[..., None], *args: Any) -> None:
+    try:
+        write(*args)
+    except TrackerError:
+        pass  # the record wins; the tracker catches up at the next surface
+
+
+def _status(store: Store, tracker: Tracker, rec: RunRecord, issue: str) -> None:
+    """The one status comment of the run issue (edited in place), written when it changed."""
+    open_q = [q for q in rec.questions if q["status"] == OPEN]
+    ran = ((rec.data.get("milestones") or {}).get("output") or {}).get("runs") or {}
+    lines = [
+        f"**Factory status** for run {rec.run_id}",
+        f"- **State:** {rec.status}" + (f": {_one_line(rec.reason)}" if rec.reason else ""),
+        f"- **Step:** {rec.current or 'none'}",
+    ]
+    if ran:
+        lines += ["- **Milestones:** " + ", ".join(f"{m} {v}" for m, v in ran.items())]
+    for q in open_q:
+        link = f" (#{q['issue']})" if q.get("issue") and q["issue"] != issue else ""
+        lines += [f"- **Asks you:** {q['text']}{link}"]
+    text = "\n".join(lines)
+    digest = hashlib.sha256(text.encode()).hexdigest()[:12]
+    if rec.issue.get("status") == digest:
+        return
+    try:
+        tracker.upsert_status(issue, text)
+    except TrackerError:
+        return
+    store.update(lambda r: r.issue.update(status=digest))
+
+
+def _one_line(text: str, n: int = 160) -> str:
+    flat = " ".join(text.split())
+    return flat if len(flat) <= n else flat[: n - 1] + "…"
 
 
 def _stale(r: RunRecord) -> list[dict[str, Any]]:
@@ -291,7 +409,11 @@ def _owed(r: RunRecord) -> bool:
 
 
 def _unposted(r: RunRecord) -> list[dict[str, Any]]:
-    return [q for q in r.questions if q["status"] == OPEN and not q["posted"]]
+    return [
+        q
+        for q in r.questions
+        if not q["posted"] and (q["status"] == OPEN or q.get("by") == DEFAULT)
+    ]
 
 
 def _mark(store: Store, qid: str, **fields: Any) -> RunRecord:
@@ -305,10 +427,11 @@ def _find(r: RunRecord, qid: str) -> dict[str, Any]:
     raise AnswerError(f"no question `{qid}` in run {r.run_id}")
 
 
-def record_answer(store: Store, qid: str, key: str, rev: str) -> dict[str, Any]:
+def record_answer(store: Store, qid: str, key: str, rev: str, by: str = OWNER) -> dict[str, Any]:
     """Record an answer with a compare-and-swap on the run record (A1-9). Refused when the
     digest is stale (the message names the question as it stands now), the option does not
-    exist, or somebody answered first: the first valid answer wins."""
+    exist, or somebody answered first: the first valid answer wins. `by` says who decided:
+    `owner` (a human) or `default` (the engine took the recommended option)."""
 
     def mutate(r: RunRecord) -> None:
         q = _find(r, qid)
@@ -325,7 +448,9 @@ def record_answer(store: Store, qid: str, key: str, rev: str) -> dict[str, Any]:
                 )
             )
         if q["status"] == ANSWERED:
-            raise AnswerError(f"`{qid}` was already answered with `{q['answer']}`: {q['text']}")
+            raise AlreadyAnswered(
+                qid, f"`{qid}` was already answered with `{q['answer']}`: {q['text']}"
+            )
         if q["digest"] != rev:
             raise AnswerError(
                 f'`{qid}` changed since your digest {rev}: now "{q["text"]}" '
@@ -334,38 +459,327 @@ def record_answer(store: Store, qid: str, key: str, rev: str) -> dict[str, Any]:
             )
         if key not in {o["key"] for o in q["options"]}:
             raise AnswerError(f"`{qid}` has no option `{key}`: {q['text']}")
-        q["status"], q["answer"] = ANSWERED, key
+        q["status"], q["answer"], q["by"] = ANSWERED, key, by
 
     return _find(store.update(mutate), qid)
 
 
+def guard_key(r: RunRecord, q: dict[str, Any]) -> str:
+    """One default per run record and stop reason: the reason with its numbers and hashes taken
+    out (a fix/check cycle changes the step name and the counts, not the cause)."""
+    reason = " ".join(q["reason"].lower().split())
+    return f"{r.run_id}|{re.sub(r'[0-9a-f]{7,}|(?<![a-z])[0-9]+', '#', reason)}"
+
+
+def take_default(r: RunRecord, q: dict[str, Any]) -> bool:
+    """Decide `q` with its recommended option when that is safe and has not been done for this
+    stop before; the caller applies it. Never for questions only the owner may decide
+    (`never`), with no recommended option, or whose recommended option parks or blocks (that is
+    a wait, not a way forward)."""
+    best = next((o for o in q["options"] if o["recommended"]), None)
+    guard = guard_key(r, q)
+    owned = q.get("never") or q["reason"].startswith((OWNER_PARK, OWNER_BLOCK))
+    if owned or best is None or best["action"] not in ("retry", "accept") or guard in r.defaulted:
+        return False
+    r.defaulted.append(guard)
+    q["status"], q["answer"], q["by"] = ANSWERED, best["key"], DEFAULT
+    return True
+
+
+def _ours(body: str) -> bool:
+    """A comment the engine itself wrote (it may be the owner's own login)."""
+    return body.lstrip().startswith(
+        ("<!-- factory:", "Decided:", "Already decided:", "**Factory status**")
+    )
+
+
+def _ckey(c: Comment) -> str:
+    return f"{c.at}|{hashlib.sha256(c.body.encode()).hexdigest()[:8]}"
+
+
 def comment_answers(
-    store: Store, tracker: Tracker, issue: str, owner: str | None
+    store: Store,
+    tracker: Tracker,
+    issue: str,
+    owner: str | None,
+    incoming: dict[str, list[Comment]] | None = None,
 ) -> tuple[list[str], list[str]]:
-    """Answers given as comments `/answer <id>=<option> --rev <digest>` by the configured owner,
-    oldest first. Returns (recorded, refused). Without an `owner:` nothing counts."""
-    if not owner:
+    """The owner's answers in comments, oldest first, on the question issues and the run issue:
+    `/answer <id>=<option> --rev <digest>`, or plain words (`a`, `2`, `option B`, an option's
+    words) on a question's own issue. Returns (recorded, refused). Without an `owner:` nothing
+    counts. `incoming` holds comments already fetched (by issue id); else each issue is read.
+    Never guessed: an unclear reply on a question issue gets one reply listing the options. A
+    reply to a question somebody already decided gets one "Already decided"; one that changes
+    a default takes effect (see `override`)."""
+    rec = store.load()
+    if not owner or rec is None:
         return [], []
     done: list[str] = []
     refused: list[str] = []
-    for c in tracker.comments(issue):
-        if c.author.casefold() != owner.casefold():
-            continue
-        for qid, key, rev in _ANSWER.findall(c.body):
-            try:
-                record_answer(store, qid, key, rev)
-                done.append(f"{qid}={key}")
-            except AnswerError as e:
-                if "already answered" not in str(e):
-                    refused.append(str(e))
+    changed = False
+    where_all = [issue, *dict.fromkeys(str(q["issue"]) for q in rec.questions if q.get("issue"))]
+    for where in dict.fromkeys(where_all):
+        try:
+            rows = incoming.get(where, []) if incoming is not None else tracker.comments(where)
+        except TrackerError:
+            continue  # the next read tries again
+        for c in sorted(rows, key=lambda c: c.at):
+            if c.author.casefold() != owner.casefold() or _ours(c.body):
+                continue
+            if legacy := _ANSWER.findall(c.body):
+                for qid, key, rev in legacy:
+                    try:
+                        record_answer(store, qid, key, rev)
+                        done.append(f"{qid}={key}")
+                    except AlreadyAnswered as e:
+                        late_reply(store, tracker, issue, e.qid, key, c.at)
+                    except AnswerError as e:
+                        refused.append(str(e))
+                continue
+            changed |= _plain_reply(store, tracker, issue, where, c, done, refused)
+    if done or changed:
+        after_answer(store, tracker)
     return done, refused
+
+
+def _plain_reply(
+    store: Store,
+    tracker: Tracker,
+    run_issue: str,
+    where: str,
+    c: Comment,
+    done: list[str],
+    refused: list[str],
+) -> bool:
+    """One comment in plain words; True when it changed a question without a new answer."""
+    rec = store.load()
+    if rec is None:
+        return False
+    mine = [
+        q for q in rec.questions
+        if q.get("posted") and q["status"] != SUPERSEDED
+        and (q.get("issue") or run_issue) == where and c.at >= posted_at(q)
+    ]  # fmt: skip
+    dedicated = where != run_issue  # a question issue of its own: every reply there is an answer
+    mine = mine if dedicated else [q for q in mine if q["status"] == OPEN]
+    if len(mine) != 1:
+        return False  # on the run issue plain words must name one open question to count
+    q = mine[0]
+    key = parse_reply(c.body, q["options"])
+    if key is None:
+        if dedicated and q["status"] == OPEN and _ckey(c) not in q.get("handled", []):
+            try:
+                tracker.comment(where, ambiguity_reply(q["options"]))
+            except TrackerError:
+                return False  # asked again at the next read
+            _mark(store, q["id"], handled=[*q.get("handled", []), _ckey(c)])
+        return False
+    if q["status"] == OPEN:
+        try:
+            record_answer(store, q["id"], key, q["digest"])
+            done.append(f"{q['id']}={key}")
+        except AnswerError as e:
+            refused.append(str(e))
+        return False
+    if q.get("by") == DEFAULT and not q.get("engine") and not q.get("confirmed"):
+        if key == q["answer"]:
+            _mark(store, q["id"], confirmed=True)
+            return True
+        if override(store, tracker, run_issue, q["id"], key):
+            done.append(f"{q['id']}={key}")
+        return True
+    late_reply(store, tracker, run_issue, q["id"], key, c.at)
+    return False
+
+
+def override(store: Store, tracker: Tracker, run_issue: str, qid: str, key: str) -> bool:
+    """The owner chose another option than the default the engine took. While the run is not
+    done the owner's option replaces it and applies from the next step (True: apply it). Once it
+    is done the merged work stays and a `factory:followup` issue carries the owner's choice."""
+    rec = store.load()
+    q = _find(rec, qid) if rec else None
+    if rec is None or q is None:
+        return False
+    if rec.status != DONE:
+
+        def flip(r: RunRecord) -> None:
+            x = _find(r, qid)
+            x.update(overrode=x["answer"], answer=key, by=OWNER, applied=False, recorded=False,
+                     mirrored=False)  # fmt: skip
+
+        store.update(flip)
+        return True
+    chosen = next((o["label"] for o in q["options"] if o["key"] == key), key)
+    body = "\n".join([
+        f"<!-- factory:followup run={rec.run_id} id={qid} -->",
+        f"## Follow-up: {q['text']}", "",
+        f"- **Question:** {q['text']}",
+        f"- **Taken by default:** {_label(q)}",
+        f"- **You chose:** {chosen}",
+        "",
+        "The run finished before you chose, so its merged work stays as it is. "
+        f"Run {rec.run_id}, step {q['step']}.",
+    ])  # fmt: skip
+    try:
+        fid = tracker.create(f"Follow-up: {q['text']}", body, labels=("factory:followup",))
+    except TrackerError:
+        return False  # the next read files it
+    _mark(store, qid, confirmed=True, followup=fid, overrode=key)
+    note = f"The work already merged with the default ({_label(q)}). Follow-up filed: #{fid}"
+    _try(tracker.comment, q.get("issue") or run_issue, note)
+    return False
+
+
+def watched(rec: RunRecord) -> list[str]:
+    """The issues whose comments can still change this run: its open posted questions, and the
+    ones the engine decided that the owner has not confirmed; plus the run issue."""
+    run = str(rec.issue.get("id") or "")
+    live = [q for q in rec.questions if q.get("posted") and (
+        q["status"] == OPEN or (q.get("by") == DEFAULT and not q.get("confirmed")))]  # fmt: skip
+    return [run, *dict.fromkeys(str(q.get("issue") or run) for q in live)] if live and run else []
+
+
+def posted_at(q: dict[str, Any]) -> str:
+    """When a question was posted; one posted before `postedAt` existed counts from when it was
+    asked."""
+    return str(q.get("postedAt") or datetime.fromtimestamp(float(q["at"]), UTC).strftime(ISO))
+
+
+def since_of(rec: RunRecord) -> str:
+    """Where to read replies from: the last poll, else when the first question was posted."""
+    posted = [posted_at(q) for q in rec.questions if q.get("posted")]
+    return str(rec.issue.get("polled") or min(posted, default=""))
+
+
+def poll_answers(
+    store: Store,
+    tracker: Tracker,
+    owner: str | None,
+    *,
+    incoming: list[tuple[str, Comment]] | None = None,
+    apply: bool = True,
+) -> bool:
+    """One look at the tracker for the owner's replies (one `comments_since` call, not one per
+    question). True when an answer was recorded; with `apply` it takes effect on the record now.
+    A tracker that fails changes nothing and the poll time stays, so the next poll reads again."""
+    rec = store.load()
+    ids = watched(rec) if rec else []
+    if not owner or rec is None or not ids:
+        return False
+    started = now_iso()
+    try:
+        rows = incoming if incoming is not None else tracker.comments_since(since_of(rec), ids)
+    except TrackerError:
+        return False
+    by: dict[str, list[Comment]] = {}
+    for where, c in rows:
+        by.setdefault(where, []).append(c)
+    done, _ = comment_answers(store, tracker, ids[0], owner, incoming=by)
+    store.update(lambda r: r.issue.update(polled=started))
+    if done and apply:
+        apply_answers(store)
+    return bool(done)
+
+
+def late_reply(store: Store, tracker: Tracker, issue: str, qid: str, key: str, at: str) -> None:
+    """One reply "Already decided: <option>" per late answer that differs from the decision.
+    The answer that decided the question, read again at every resume, is not late."""
+    rec = store.load()
+    q = next((x for x in rec.questions if x["id"] == qid), None) if rec else None
+    if q is None or key == q["answer"] or at in q.get("late", []):
+        return
+    by = q.get("by", OWNER)
+    try:
+        tracker.comment(q.get("issue") or issue, f"Already decided: {_label(q)} (by {by})")
+    except TrackerError:
+        return  # the next read answers it again
+    _mark(store, qid, late=[*q.get("late", []), at])
+
+
+def _label(q: dict[str, Any]) -> str:
+    return next((o["label"] for o in q["options"] if o["key"] == q["answer"]), str(q["answer"]))
+
+
+def after_answer(store: Store, tracker: Tracker | None) -> None:
+    """What every answer path does once `record_answer` succeeded: write the decision to the
+    ledger and tell the tracker ("Decided: <option> (by owner|default)", the question issue
+    closed). A tracker write that fails stays undone and is retried at the next surface."""
+    rec = store.load()
+    if rec is None:
+        return
+    repo = getattr(store, "repo", None)
+    slug = str((rec.plan.get("change") or {}).get("slug") or "")
+    for q in rec.questions:
+        if q["status"] != ANSWERED or q.get("recorded"):
+            continue
+        if repo is not None and slug:
+            ledger.add(repo, slug, {"t": "answer", "run": rec.run_id, "q": q["id"],
+                                    "key": q["answer"], "by": q.get("by", OWNER)})  # fmt: skip
+        _mark(store, q["id"], recorded=True)
+    if tracker is not None:
+        mirror(store, tracker)
+
+
+def mirror(store: Store, tracker: Tracker) -> None:
+    """Tell the tracker how each answered question was decided, once."""
+    rec = store.load()
+    issue = str(rec.issue.get("id") or "") if rec else ""
+    if rec is None or not issue:
+        return
+    for q in rec.questions:
+        if q["status"] != ANSWERED or q.get("mirrored"):
+            continue
+        if q.get("by") == DEFAULT and not q.get("engine") and not q.get("confirmed") \
+                and rec.status != DONE:  # fmt: skip
+            continue  # taken by default: the issue stays open for the owner to change it
+        text = f"Decided: {_label(q)} (by {q.get('by', OWNER)})"
+        try:
+            tracker.decided(issue, q.get("issue") or issue, text)
+        except TrackerError:
+            continue  # the record wins; the next surface tries again
+        _mark(store, q["id"], mirrored=True)
+
+
+def _close_stopped_children(store: Store, r: RunRecord) -> None:
+    """Each stopped milestone record `<run>/<M>` of this run becomes `done`, carrying its stop
+    reason as an open item, so the parent's milestones step finds it finished (`child_items`
+    lifts the item into the parent's record). A store without a repository has no children."""
+    repo, ref = getattr(store, "repo", None), getattr(store, "ref", "")
+    if repo is None:
+        return
+    run = ref.removeprefix("refs/factory/").removesuffix("/run")
+    p = subprocess.run(["git", "-C", str(repo), "for-each-ref", "--format=%(refname)",
+                        f"refs/factory/{run}/"], capture_output=True, text=True)  # fmt: skip
+    for ref in p.stdout.split():
+        tail = ref.removeprefix(f"refs/factory/{run}/")
+        key = tail.removesuffix("/run")
+        if key == tail or "/" in key or key == "release":  # the run's own ref, a grandchild
+            continue
+
+        def close(c: RunRecord) -> None:
+            if c.status in (BLOCKED, PARK):
+                why = c.reason or "stopped"
+                c.items.append(
+                    {
+                        "id": f"item-{len(c.items) + 1}",
+                        "step": "owner",
+                        "reason": f"accepted as an open item by the owner: {why}",
+                    }
+                )
+                c.status, c.reason = DONE, ""
+
+        GitRefStore(repo, f"{run}/{key}").update(close)
 
 
 def apply_answers(store: Store) -> RunRecord:
     """Turn each recorded, unapplied answer into its effect on the run, once. `retry` reopens a
-    stopped run (and clears the loop guard: the owner chose to go again), `park` parks it,
+    stopped run (and clears the loop guard: the owner chose to go again; a retry the engine took
+    by default keeps it, so the same stop again waits for the owner), `park` parks it,
     `block` blocks it, `accept` changes nothing, except on an owner-approval item: it reopens a
-    stopped run like `retry`, so the milestone finds the answer and records the approval."""
+    stopped run like `retry`, so the milestone finds the answer and records the approval.
+    `accept-open` closes every stopped milestone child as `done` with an open item (the release PR
+    lists it) and goes on; `ship-done` sets `plan.shipDone`, so the milestones step ships the
+    finished milestones and withholds the undetailed rest instead of parking."""
 
     def mutate(r: RunRecord) -> None:
         for q in r.questions:
@@ -383,12 +797,19 @@ def apply_answers(store: Store) -> RunRecord:
                 tier is not None
                 or any(i["id"] == q["id"] and i.get("kind") == "owner-approval" for i in r.items)
             )
-            if (action == "retry" or approval) and r.status in (BLOCKED, PARK):
-                r.status, r.reason, r.recent = "running", "", []
-                r.reopened = action == "retry"
+            if action in ("accept-open", "ship-done") and r.status in (BLOCKED, PARK):
+                if action == "accept-open":
+                    _close_stopped_children(store, r)
+                else:  # the milestones step ships the finished ones and withholds the rest
+                    r.plan["shipDone"] = True
+                r.status, r.reason, r.recent, r.reopened = "running", "", [], False
+            elif (action == "retry" or approval) and r.status in (BLOCKED, PARK):
+                r.status, r.reason = "running", ""
+                if q.get("by") != DEFAULT or q.get("engine"):  # only a default keeps the guard
+                    r.recent, r.reopened = [], action == "retry"
             elif action == "park" and r.status != DONE:
-                r.status, r.reason = PARK, f"parked by the owner ({q['id']})"
+                r.status, r.reason = PARK, f"{OWNER_PARK} ({q['id']})"
             elif action == "block" and r.status != DONE:
-                r.status, r.reason = BLOCKED, f"blocked by the owner on {q['id']}"
+                r.status, r.reason = BLOCKED, f"{OWNER_BLOCK} on {q['id']}"
 
     return store.update(mutate)

@@ -21,7 +21,7 @@ from typing import Any
 
 from ._cli import Runner, fail
 from .port import (
-    LABEL_PREFIX,
+    STATES,
     ClaimError,
     Comment,
     Issue,
@@ -35,6 +35,9 @@ from .port import (
 )
 
 _FIELDS = "number,title,body,state,labels,url"
+ORIGIN = "factory"  # on every issue the factory creates, so the owner knows whose it is
+QUESTION = "factory:question"
+STATUS_MARK = "<!-- factory:status -->"
 
 
 class GitHubTracker(Tracker):
@@ -102,6 +105,11 @@ class GitHubTracker(Tracker):
         assert isinstance(data, dict)
         return data
 
+    def _ensure_label(self, name: str) -> None:
+        if name not in self._labels_made:
+            self._gh("label", "create", name, "--force", "-R", self._repo_name())
+            self._labels_made.add(name)
+
     # port ------------------------------------------------------------------------------
 
     def get(self, issue_id: str) -> Issue:
@@ -137,13 +145,12 @@ class GitHubTracker(Tracker):
     def set_state(self, issue_id: str, state: State) -> None:
         issue = self._view(issue_id)
         target = label_of(state)
-        if target not in self._labels_made:
-            self._gh("label", "create", target, "--force", "-R", self._repo_name())
-            self._labels_made.add(target)
+        self._ensure_label(target)
+        states = {label_of(s) for s in STATES}  # `factory:question` and the like stay
         stale = [
             str(label["name"])
             for label in issue["labels"]
-            if str(label["name"]).startswith(LABEL_PREFIX) and label["name"] != target
+            if str(label["name"]) in states and label["name"] != target
         ]
         args = [
             "issue",
@@ -178,6 +185,22 @@ class GitHubTracker(Tracker):
             for c in rows
         ]
 
+    def comments_since(
+        self, since: str, issue_ids: Sequence[str] = ()
+    ) -> list[tuple[str, Comment]]:
+        """One call for the whole repository, not one per issue; `issue_ids` only filters."""
+        pages = self._json(
+            "api", "--paginate", "--slurp",
+            f"repos/{self._repo_name()}/issues/comments?since={since}&per_page=100",
+        )  # fmt: skip
+        rows = [(str(c["issue_url"]).rsplit("/", 1)[-1], c) for page in pages for c in page]
+        return [
+            (num, Comment(str((c.get("user") or {}).get("login") or "unknown"),
+                          str(c["created_at"]), str(c.get("body") or "")))
+            for num, c in sorted(rows, key=lambda r: r[1]["created_at"])
+            if (not issue_ids or num in issue_ids) and str(c["created_at"]) >= since
+        ]  # fmt: skip
+
     def block(self, issue_id: str, reason: str) -> None:
         self.set_state(issue_id, "blocked")
         self.comment(issue_id, reason)
@@ -191,10 +214,13 @@ class GitHubTracker(Tracker):
     def reopen(self, issue_id: str) -> None:
         self._gh("issue", "reopen", self._num(issue_id), "-R", self._repo_name())
 
-    def create(self, title: str, body: str) -> str:
+    def create(self, title: str, body: str, labels: Sequence[str] = ()) -> str:
+        names = [ORIGIN, *labels]
+        for name in names:
+            self._ensure_label(name)
         out = self._gh(
             "issue", "create", "-R", self._repo_name(), "--title", title, "--body-file", "-",
-            stdin=body,
+            *(a for name in names for a in ("--label", name)), stdin=body,
         )  # fmt: skip
         match = re.search(r"/issues/(\d+)\s*$", out.strip())
         if match is None:
@@ -211,6 +237,28 @@ class GitHubTracker(Tracker):
         for blocker in blocker_ids:
             self._api(new_id, "/dependencies/blocked_by", "-F", f"issue_id={blocker}")
         return new_id
+
+    def ask(self, run_issue: str, title: str, body: str) -> str:
+        """A question is an issue of its own, so the owner sees it in the issue list."""
+        link = f"Run issue: {self._repo_name()}#{self._num(run_issue)}"
+        return self.create(title, f"{body}\n\n{link}", [QUESTION])
+
+    def upsert_status(self, run_issue: str, body: str) -> None:
+        """One comment on the run issue, found by its marker and edited in place."""
+        text = f"{STATUS_MARK}\n{body}"
+        rows = self._api(run_issue, "/comments?per_page=100")
+        found = next((c for c in rows if str(c.get("body") or "").startswith(STATUS_MARK)), None)
+        if found is None:
+            return self.comment(run_issue, text)
+        self._gh("api", "--method", "PATCH",
+                 f"repos/{self._repo_name()}/issues/comments/{found['id']}", "-F", "body=@-",
+                 stdin=text)  # fmt: skip
+
+    def decided(self, run_issue: str, question_issue: str, body: str) -> None:
+        if question_issue == run_issue:  # a question asked as a comment on the run issue
+            return self.comment(run_issue, body)
+        self.comment(question_issue, body)
+        self._gh("issue", "close", self._num(question_issue), "-R", self._repo_name())
 
     def set_body(self, issue_id: str, body: str) -> None:
         self._gh(

@@ -33,6 +33,9 @@ from .port import (
 )
 
 ENDPOINT: Final = "https://api.linear.app/graphql"
+ORIGIN: Final = "factory"  # on every issue the factory creates, so the owner knows whose it is
+QUESTION: Final = "factory:question"
+STATUS_MARK: Final = "<!-- factory:status -->"
 CLOSED_TYPES: Final = ("completed", "canceled")
 
 # One request out, (status, body) back. Tests pass a fake; production uses urllib.
@@ -203,9 +206,11 @@ class LinearTracker(Tracker):
         return self._issue(self._node(issue_id))
 
     def children(self, issue_id: str) -> list[str]:
-        node = self._node(issue_id, "children(first: 250) { nodes { identifier createdAt } }")[
-            "children"
-        ]["nodes"]
+        node = self._node(
+            issue_id,
+            "children(first: 250) { nodes { identifier createdAt labels { nodes { name } } } }",
+        )["children"]["nodes"]
+        node = [n for n in node if QUESTION not in _names(n)]  # a question is not a milestone
         node.sort(key=lambda n: (n["createdAt"], id_sort_key(n["identifier"])))
         return [str(n["identifier"]) for n in node]
 
@@ -255,10 +260,7 @@ class LinearTracker(Tracker):
         self.set_state(issue_id, "blocked")
         self.comment(issue_id, reason)
 
-    def close(self, issue_id: str, comment: str | None = None) -> None:
-        if comment is not None:
-            self.comment(issue_id, comment)
-        node = self._node(issue_id)
+    def _completed_state(self, node: Mapping[str, Any]) -> str:
         states = self._gql(
             "query($id: String!) { team(id: $id) { states { nodes { id type position } } } }",
             {"id": node["team"]["id"]},
@@ -266,7 +268,17 @@ class LinearTracker(Tracker):
         done = sorted((s for s in states if s["type"] == "completed"), key=lambda s: s["position"])
         if not done:
             raise TrackerError("the Linear team has no workflow state of type completed")
-        self._update(node["id"], stateId=done[0]["id"], labelIds=self._label_ids_with(node, "done"))
+        return str(done[0]["id"])
+
+    def close(self, issue_id: str, comment: str | None = None) -> None:
+        if comment is not None:
+            self.comment(issue_id, comment)
+        node = self._node(issue_id)
+        self._update(
+            node["id"],
+            stateId=self._completed_state(node),
+            labelIds=self._label_ids_with(node, "done"),
+        )
 
     def reopen(self, issue_id: str) -> None:
         node = self._node(issue_id)
@@ -279,22 +291,24 @@ class LinearTracker(Tracker):
             raise TrackerError("the Linear team has no workflow state of type unstarted")
         self._update(node["id"], stateId=todo[0]["id"])
 
-    def create(self, title: str, body: str) -> str:
-        return self._create({"teamId": self._team_uuid(), "title": title, "description": body})
+    def create(self, title: str, body: str, labels: Sequence[str] = ()) -> str:
+        return self._create(self._fields(title, body, labels))
+
+    def _fields(self, title: str, body: str, labels: Sequence[str]) -> dict[str, Any]:
+        names = [ORIGIN, *labels]
+        return {
+            "teamId": self._team_uuid(),
+            "title": title,
+            "description": body,
+            "labelIds": [self._label_id(n) for n in names],
+        }
 
     def create_child(
         self, parent: str, title: str, body: str, blocked_by: Sequence[str] = ()
     ) -> str:
         parent_uuid = self._node(parent, "id")["id"]
         blocker_uuids = [self._node(b, "id")["id"] for b in blocked_by]
-        new_id = self._create(
-            {
-                "teamId": self._team_uuid(),
-                "title": title,
-                "description": body,
-                "parentId": parent_uuid,
-            }
-        )
+        new_id = self._create({**self._fields(title, body, ()), "parentId": parent_uuid})
         if blocker_uuids:
             child_uuid = self._node(new_id, "id")["id"]
             for blocker in blocker_uuids:
@@ -304,6 +318,56 @@ class LinearTracker(Tracker):
                     {"input": {"issueId": blocker, "relatedIssueId": child_uuid, "type": "blocks"}},
                 )
         return new_id
+
+    def ask(self, run_issue: str, title: str, body: str) -> str:
+        """A question is a sub-issue of the run issue, so the owner sees it in the issue list."""
+        parent_uuid = self._node(run_issue, "id")["id"]
+        link = f"Run issue: {run_issue}"
+        fields = self._fields(title, f"{body}\n\n{link}", [QUESTION])
+        return self._create({**fields, "parentId": parent_uuid})
+
+    def upsert_status(self, run_issue: str, body: str) -> None:
+        """One comment on the run issue, found by its marker and edited in place."""
+        text = f"{STATUS_MARK}\n{body}"
+        rows = self._node(run_issue, "comments(first: 250) { nodes { id body } }")["comments"][
+            "nodes"
+        ]
+        found = next((r for r in rows if str(r["body"]).startswith(STATUS_MARK)), None)
+        if found is None:
+            return self.comment(run_issue, text)
+        self._mutate(
+            "mutation($id: String!, $input: CommentUpdateInput!) "
+            "{ commentUpdate(id: $id, input: $input) { success } }",
+            {"id": found["id"], "input": {"body": text}},
+        )
+
+    def decided(self, run_issue: str, question_issue: str, body: str) -> None:
+        if question_issue == run_issue:  # a question asked as a comment on the run issue
+            return self.comment(run_issue, body)
+        self.comment(question_issue, body)
+        node = self._node(question_issue)  # the state only: the labels stay as they are
+        self._update(node["id"], stateId=self._completed_state(node))
+
+    def comments_since(
+        self, since: str, issue_ids: Sequence[str] = ()
+    ) -> list[tuple[str, Comment]]:
+        """One query for the whole workspace (read one page deep); `issue_ids` only filters."""
+        nodes = self._gql(
+            "query($since: DateTimeOrDuration!) { comments(first: 250, filter: "
+            "{ createdAt: { gte: $since } }) { nodes { body createdAt "
+            "user { email name } botActor { name } issue { identifier } } } }",
+            {"since": since},
+        )["comments"]["nodes"]
+        rows = [n for n in nodes if n.get("issue") and n["createdAt"] >= since]
+        rows.sort(key=lambda n: n["createdAt"])
+        return [
+            (
+                str(n["issue"]["identifier"]),
+                Comment(_author(n), str(n["createdAt"]), str(n["body"])),
+            )
+            for n in rows
+            if not issue_ids or n["issue"]["identifier"] in issue_ids
+        ]
 
     def _create(self, fields: Mapping[str, Any]) -> str:
         made = self._mutate(
@@ -336,6 +400,10 @@ class LinearTracker(Tracker):
         )
         issues = [self._issue(n) for n in data["issues"]["nodes"]]
         return sorted(issues, key=lambda i: id_sort_key(i.id))
+
+
+def _names(node: Mapping[str, Any]) -> list[str]:
+    return [str(label["name"]) for label in node["labels"]["nodes"]]
 
 
 def _author(node: Mapping[str, Any]) -> str:

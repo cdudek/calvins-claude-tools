@@ -134,12 +134,16 @@ def test_comments_carry_the_login_oldest_first() -> None:
 
 
 def test_create_returns_the_number_from_the_url() -> None:
-    t, gh = tracker(("issue create", out("https://github.com/o/r/issues/42\n")))
-    assert t.create("Title", "Body") == "42"
-    assert gh.calls[0] == (
-        ["gh", "issue", "create", "-R", "o/r", "--title", "Title", "--body-file", "-"],
-        "Body",
+    t, gh = tracker(
+        ("label create", out("")), ("issue create", out("https://github.com/o/r/issues/42\n"))
     )
+    assert t.create("Title", "Body") == "42"
+    assert gh.calls[0][0] == ["gh", "label", "create", "factory", "--force", "-R", "o/r"]
+    assert gh.calls[1] == (
+        ["gh", "issue", "create", "-R", "o/r", "--title", "Title", "--body-file", "-",
+         "--label", "factory"],
+        "Body",
+    )  # fmt: skip
 
 
 def test_create_child_links_the_sub_issue_and_blockers_by_database_id() -> None:
@@ -147,6 +151,7 @@ def test_create_child_links_the_sub_issue_and_blockers_by_database_id() -> None:
     t, gh = tracker(
         ("api repos/o/r/issues/3", out({"id": 3003})),
         ("api repos/o/r/issues/9", out({"id": 9009})),
+        ("label create", out("")),
         ("issue create", out("https://github.com/o/r/issues/9")),
         ("api repos/o/r/issues/1/sub_issues", out(issue_json(9))),
         ("api repos/o/r/issues/9/dependencies/blocked_by", out(issue_json(3))),
@@ -159,7 +164,7 @@ def test_create_child_links_the_sub_issue_and_blockers_by_database_id() -> None:
     )
     # the blocker is resolved before anything is created
     assert lines.index("gh api repos/o/r/issues/3") < lines.index(
-        "gh issue create -R o/r --title M2 --body-file -"
+        "gh issue create -R o/r --title M2 --body-file - --label factory"
     )
 
 
@@ -257,3 +262,63 @@ def test_find_open_searches_open_issue_bodies_for_the_exact_text() -> None:
     assert [i.id for i in t.find_open("fuzz-fingerprint: ab12")] == ["5"]
     assert gh.lines()[0].startswith("gh issue list -R o/r --state open")
     assert '--search "fuzz-fingerprint: ab12" in:body' in gh.lines()[0].replace("'", "")
+
+
+def test_a_question_is_an_issue_labelled_factory_and_question_that_links_the_run_issue() -> None:
+    t, gh = tracker(
+        ("label create", out("")), ("issue create", out("https://github.com/o/r/issues/12\n"))
+    )
+    assert t.ask("7", "Take M1 up again?", "the body") == "12"
+    create = next(c for c in gh.calls if c[0][:3] == ["gh", "issue", "create"])
+    assert create[0][-4:] == ["--label", "factory", "--label", "factory:question"]
+    assert create[1] == "the body\n\nRun issue: o/r#7"
+    assert "gh label create factory:question --force -R o/r" in gh.lines()
+
+
+def test_the_status_comment_is_edited_in_place_when_it_exists() -> None:
+    mark = "<!-- factory:status -->"
+    rows = [{"id": 5, "body": "hi"}, {"id": 6, "body": f"{mark}\nold"}]
+    t, gh = tracker(
+        ("api repos/o/r/issues/7/comments?per_page=100", out(rows)),
+        ("api --method PATCH repos/o/r/issues/comments/6", out({})),
+    )
+    t.upsert_status("7", "new")
+    assert gh.calls[-1] == (
+        ["gh", "api", "--method", "PATCH", "repos/o/r/issues/comments/6", "-F", "body=@-"],
+        f"{mark}\nnew",
+    )
+
+
+def test_the_status_comment_is_created_once_when_none_exists() -> None:
+    t, gh = tracker(
+        ("api repos/o/r/issues/7/comments?per_page=100", out([])),
+        ("issue comment 7", out("")),
+    )
+    t.upsert_status("7", "new")
+    assert gh.calls[-1][1] == "<!-- factory:status -->\nnew"
+
+
+def test_deciding_a_question_issue_comments_and_closes_it_without_touching_labels() -> None:
+    t, gh = tracker(("issue comment 12", out("")), ("issue close 12", out("")))
+    t.decided("7", "12", "Decided: Retry (by owner)")
+    assert gh.lines() == [
+        "gh issue comment 12 -R o/r --body-file -",
+        "gh issue close 12 -R o/r",
+    ]
+
+
+def test_a_question_asked_on_the_run_issue_is_decided_there_without_closing_it() -> None:
+    t, gh = tracker(("issue comment 7", out("")))
+    t.decided("7", "7", "Decided: Retry (by owner)")
+    assert gh.lines() == ["gh issue comment 7 -R o/r --body-file -"]
+
+
+def test_set_state_leaves_the_question_label_alone() -> None:
+    issue = issue_json(12, ("factory", "factory:question", "factory:running"))
+    t, gh = tracker(
+        ("issue view 12", out(issue)),
+        ("label create", out("")),
+        ("issue edit 12", out("")),
+    )
+    t.set_state("12", "blocked")
+    assert gh.lines()[-1].endswith("--add-label factory:blocked --remove-label factory:running")

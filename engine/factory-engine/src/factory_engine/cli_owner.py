@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -16,8 +17,9 @@ import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
-from factory_engine import cli_go, ledger, ui
+from factory_engine import cli_go, ledger, repos, ui
 from factory_engine.config import load_roles
 from factory_engine.context import RunContext
 from factory_engine.events import EventLog
@@ -28,15 +30,29 @@ from factory_engine.loader import SHIPPED, apply_off, load_merged, resolve_flow_
 from factory_engine.ports import AgentPort, Ports
 from factory_engine.portset import PortSet, bind_token, dry_run
 from factory_engine.questions import (
+    ANSWERED,
+    DEFAULT,
+    OPEN,
     AnswerError,
+    after_answer,
     apply_answers,
     comment_answers,
+    guard_key,
+    poll_answers,
     record_answer,
     surfacer,
 )
 from factory_engine.record import READY, RUNNING, RunRecord, engine_revision
-from factory_engine.runs import find_run, line, list_runs, open_question, status_json
+from factory_engine.runs import (
+    find_run,
+    line,
+    list_runs,
+    milestone_of,
+    open_question,
+    status_json,
+)
 from factory_engine.schema import PARK, Flow, StepDef
+from factory_engine.start import start_run
 from factory_engine.store import GitRefStore, Store
 from factory_engine.trackers import (
     Tracker,
@@ -45,10 +61,18 @@ from factory_engine.trackers import (
     create_tracker,
     load_tracker_config,
 )
-from factory_engine.watch import watch
+from factory_engine.watch import install_plist, watch, watch_answers
 
-COMMANDS = ("answer", "resume", "status", "ui", "watch")  # `run <issue>` is routed by cli.py
-COMMENT_TRACKERS = ("github", "linear")  # beans and beads: only the local command counts
+COMMANDS = (
+    "answer",
+    "resume",
+    "status",
+    "questions",
+    "ui",
+    "watch",
+    "top",
+)  # `run <issue>` is routed by cli.py
+COMMENT_TRACKERS = ("github", "linear", "beads")  # beans: only the local command counts
 
 
 def register(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-arg]
@@ -68,13 +92,30 @@ def register(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-arg]
     s = add("status", "one line per run")
     s.add_argument("issue", nargs="?")
     s.add_argument("--json", action="store_true", help="band, board and stats")
+    qs = add("questions", "the questions waiting for the owner, with their options")
+    qs.add_argument("--all", action="store_true", help="every repository the factory has worked in")
+    qs.add_argument("--json", action="store_true", help="one JSON list, shape in the plan")
+    t = add("top", "runs and open questions on one screen, answer from the keyboard")
+    t.add_argument("--all", action="store_true", help="every repository the factory has worked in")
+    t.add_argument("--interval", type=float, default=5.0, help="seconds between refreshes")
+    t.add_argument("--once", action="store_true", help="print one plain frame and exit")
     u = add("ui", "write the run timeline and serve it on 127.0.0.1")
     u.add_argument("issue")
     u.add_argument("--port", type=int, default=0)
     u.add_argument("--no-serve", action="store_true", help="only write ui.html")
     w = add("watch", "run every factory:ready issue, one at a time (off unless called)")
     w.add_argument("--follow", action="store_true", help="keep waiting for new ready issues")
-    w.add_argument("--interval", type=float, default=30.0, help="seconds between polls")
+    w.add_argument("--interval", type=float, help="seconds between polls (30; 60 for --answers)")
+    w.add_argument("--answers", action="store_true", help="resume stopped runs when replies land")
+    w.add_argument(
+        "--all", action="store_true",
+        help="with --answers: every registered repository, and start its factory:ready issues",
+    )  # fmt: skip
+    w.add_argument(
+        "--install",
+        action="store_true",
+        help="with --answers: write the launchd agent and print how to load it",
+    )
 
 
 def tracker_for(repo: Path) -> tuple[Tracker | None, TrackerConfig]:
@@ -106,6 +147,21 @@ def owner_hook(
         return surfacer(store, t, comment_answers=c.type in COMMENT_TRACKERS and bool(c.owner))(rec)
 
     return hook
+
+
+def _comment_tracker(repo: Path) -> tuple[Tracker | None, TrackerConfig]:
+    """The tracker of a registered repo, only where replies in comments count."""
+    tracker, cfg = tracker_for(repo)
+    return (tracker if cfg.type in COMMENT_TRACKERS else None), cfg
+
+
+def listener(
+    store: Store, tracker: Tracker | None, cfg: TrackerConfig
+) -> Callable[[], bool] | None:
+    """What an executor calls between steps to hear the owner's replies on the tracker."""
+    if tracker is None or cfg.type not in COMMENT_TRACKERS or not cfg.owner:
+        return None
+    return lambda: poll_answers(store, tracker, cfg.owner)
 
 
 def _lease_held(rec: RunRecord) -> bool:
@@ -157,6 +213,7 @@ def cmd_run_issue(
 ) -> int:
     """`factory run <issue>`: run what `factory go` set up, from its record and nothing else."""
     run_id, rec = find_run(repo, ident)
+    repos.add(repo)
     if rec.status == "done":
         print(f"{run_id}: already done")
         return 0
@@ -199,6 +256,7 @@ def cmd_run_issue(
     ex = Executor(
         flow, defs, store, ports or PortSet.real(ctx, rec.plan, defs, agent),
         EventLog(ctx.runs / "events.jsonl"), run_id=run_id, after_run=after,
+        listen=listener(store, tracker, cfg),
     )  # fmt: skip
     if ports is None:
         bind_token(store, ctx)
@@ -219,14 +277,16 @@ def cmd_run_issue(
     return 0 if rec.status == "done" else 1
 
 
-def cmd_answer(repo: Path, ident: str, pair: str, rev: str) -> int:
+def cmd_answer(repo: Path, ident: str, pair: str, rev: str, tracker: Tracker | None = None) -> int:
     run_id, _ = find_run(repo, ident)
     qid, _, key = pair.partition("=")
+    store = GitRefStore(repo, run_id)
     try:
-        q = record_answer(GitRefStore(repo, run_id), qid, key, rev)
+        q = record_answer(store, qid, key, rev)
     except AnswerError as e:
         print(f"refused: {e}", file=sys.stderr)
         return 1
+    after_answer(store, tracker)
     chosen = next(o for o in q["options"] if o["key"] == key)
     print(f"recorded {qid}={key} ({chosen['label']}); next: factory resume {ident}")
     return 0
@@ -251,12 +311,18 @@ def retry_on_new_engine(repo: Path, run_id: str, store: Store, rec: RunRecord) -
     q, now = open_question(rec), engine_revision()
     was = parked_on(repo, run_id)
     retry = next((o for o in (q or {}).get("options", []) if o.get("action") == "retry"), None)
-    if q is None or retry is None or not was or was == now:
-        return ""
+    if q is None or retry is None or not was or was == now or guard_key(rec, q) in rec.defaulted:
+        return ""  # a default already went on this stop: one per stop, whichever comes first
     try:
-        record_answer(store, q["id"], retry["key"], q["digest"])
+        record_answer(store, q["id"], retry["key"], q["digest"], by=DEFAULT)
     except AnswerError:
         return ""
+
+    def mark(r: RunRecord) -> None:
+        r.defaulted.append(guard_key(r, q))
+        next(x for x in r.questions if x["id"] == q["id"])["engine"] = True
+
+    store.update(mark)
     return f"{run_id}: engine {was} -> {now}: took {q['id']}={retry['key']} ({retry['label']})"
 
 
@@ -288,6 +354,7 @@ def cmd_resume(
     rec = apply_answers(store)
     if rec.status == PARK and (moved := retry_on_new_engine(repo, run_id, store, rec)):
         print(moved)
+        after_answer(store, tracker)
         rec = apply_answers(store)
     holdouts = default_holdouts(repo, rec, holdouts)
     if rec.status == READY:
@@ -301,6 +368,34 @@ def cmd_resume(
     if rec.status == "done":
         print(f"{run_id}: already done")
         return 0
+    if _lease_held(rec):  # a watcher's resume and a manual one never run together
+        print(f"{run_id}: already running (pid {rec.lease.get('pid')})", file=sys.stderr)
+        return 1
+    me = {"pid": os.getpid(), "host": socket.gethostname()}
+    store.update(lambda r: r.lease.update(me))
+    try:
+        return _resume_run(repo, ident, run_id, rec, store, issue, defs, tracker, cfg, ports,
+                           flow, worktree, holdouts, steps)  # fmt: skip
+    finally:
+        store.update(lambda r: r.lease.clear() if r.lease == me else None)
+
+
+def _resume_run(
+    repo: Path,
+    ident: str,
+    run_id: str,
+    rec: RunRecord,
+    store: Store,
+    issue: str,
+    defs: dict[str, StepDef],
+    tracker: Tracker | None,
+    cfg: TrackerConfig,
+    ports: Ports | None,
+    flow: Flow | None,
+    worktree: Path | None,
+    holdouts: Path | None,
+    steps: tuple[Path, ...],
+) -> int:
     ctx = RunContext(
         repo=repo,
         run_id=run_id,
@@ -317,6 +412,7 @@ def cmd_resume(
     ex = Executor(
         flow, defs, store, ports or PortSet.real(ctx, rec.plan, defs),
         EventLog(ctx.runs / "events.jsonl"), run_id=run_id, after_run=after,
+        listen=listener(store, tracker, cfg),
     )  # fmt: skip
     if ports is None:
         bind_token(store, ctx)
@@ -346,6 +442,57 @@ def cmd_status(repo: Path, ident: str | None, as_json: bool, now: float | None =
         project = repo.resolve().name
         for i, r in runs:
             print(line(project, i, r, now))
+    return 0
+
+
+def _question_rows(repo: Path) -> list[dict[str, Any]]:
+    """Every question of the repo's runs that waits for the owner: open ones, and ones the engine
+    decided by default that no owner has confirmed (`defaulted` says which option it took)."""
+    cfg = load_tracker_config(repo)
+    base = f"https://github.com/{cfg.repo}/issues/" if cfg.type == "github" and cfg.repo else ""
+    rows = []
+    for run_id, rec in list_runs(repo):
+        for q in rec.questions:
+            taken = q["status"] == ANSWERED and q.get("by") == DEFAULT and not q.get("confirmed")
+            if q["status"] != OPEN and not taken:
+                continue
+            where = str(q.get("issue") or rec.issue.get("id") or "")
+            rows.append({
+                "repo": str(repo.resolve()), "run": run_id,
+                "issue": str(rec.issue["id"]) if rec.issue.get("id") else None,
+                "questionIssue": str(q["issue"]) if q.get("issue") else None,
+                "id": q["id"], "digest": q["digest"], "text": q["text"], "reason": q["reason"],
+                "step": q["step"], "milestone": milestone_of(run_id) or None,
+                "options": [{k: o[k] for k in ("key", "label", "leads", "recommended", "why")}
+                            for o in q["options"]],
+                "defaulted": {"key": q["answer"], "by": DEFAULT} if taken else None,
+                "url": f"{base}{where}" if base and where else None,
+            })  # fmt: skip
+    return rows
+
+
+def cmd_questions(repo: Path, every: bool, as_json: bool) -> int:
+    rows = []
+    for r in repos.read() if every else [repo]:
+        if (r / ".git").exists():
+            rows += _question_rows(r)
+    if as_json:
+        print(json.dumps(rows, indent=1))
+        return 0
+    for row in rows:
+        print(f"{Path(row['repo']).name} {row['run']} {row['id']}: {row['text']}")
+        if row["reason"]:
+            print(f"  why you: {row['reason']}")
+        for o in row["options"]:
+            star = " (recommended)" if o["recommended"] else ""
+            print(f"  {o['key']}{star}: {o['label']}. Leads to: {o['leads']}")
+        cmd = f"factory answer {row['issue'] or row['run']} {row['id']}=<option>"
+        print(f"  answer: {cmd} --rev {row['digest']} --repo {row['repo']}")
+        if row["defaulted"]:
+            print(f"  taken by default: {row['defaulted']['key']}")
+        if row["url"]:
+            print(f"  {row['url']}")
+        print()
     return 0
 
 
@@ -391,6 +538,53 @@ def _plan_issue(repo: Path, tracker: Tracker, issue: str) -> int:
     return code
 
 
+def sweep_ready(
+    repo_list: list[Path],
+    running: dict[tuple[str, str], Any],
+    told: dict[tuple[str, str], str],
+    tracker_of: Callable[[Path], Tracker | None] = lambda r: tracker_for(r)[0],
+    start: Callable[[Path, str], tuple[str, str, Any]] = start_run,
+) -> list[tuple[Path, str]]:
+    """One pass of `watch --all`: each registered repository's ready issues go through the same
+    `watch` logic (duplicate-work gate, merged fix to verify-only), but the run is started detached,
+    so one long run never blocks the loop or another repository. An issue GO never set up is left
+    to the owner's approval; a run still alive or failing preflight is not started again."""
+    out: list[tuple[Path, str]] = []
+    for repo in repo_list:
+        tracker = tracker_of(repo) if (repo / ".git").exists() else None
+        if tracker is None:
+            continue
+
+        def go(issue: str, repo: Path = repo) -> int:
+            key = (str(repo), issue)
+            if (p := running.get(key)) is not None and p.poll() is None:
+                return 1
+            try:
+                find_run(repo, issue)
+            except LookupError:
+                return 1  # not planned and approved yet: the owner's gate
+            state, line, proc = start(repo, issue)
+            if state == "started":
+                running[key] = proc
+                return 0
+            if told.get(key) != line:  # say a refusal once, not every round
+                told[key] = line
+                print(f"watch: {repo.name} {issue}: {line}", flush=True)
+            return 1
+
+        def verify(issue: str, repo: Path = repo, tracker: Tracker = tracker) -> None:
+            from factory_engine.cli_verify_issue import verify_issue
+
+            verify_issue(repo, issue, tracker, repo_host(repo))
+
+        try:
+            got = watch(tracker, go, host=repo_host(repo), verify_only=verify)
+        except TrackerError:
+            continue
+        out += [(repo, i) for i in got]
+    return out
+
+
 def cmd_watch(repo: Path, tracker: Tracker, follow: bool, interval: float) -> int:
     def go(issue: str) -> int:  # GO is the owner's gate; the watcher runs what GO set up
         try:
@@ -424,9 +618,15 @@ def run(args: argparse.Namespace, load_defs: Callable[[], dict[str, StepDef]]) -
     repo = Path(args.repo).resolve()
     match args.cmd:
         case "answer":
-            return cmd_answer(repo, args.issue, args.answer, args.rev)
+            return cmd_answer(repo, args.issue, args.answer, args.rev, tracker_for(repo)[0])
         case "status":
             return cmd_status(repo, args.issue, args.json)
+        case "questions":
+            return cmd_questions(repo, args.all, args.json)
+        case "top":
+            from factory_engine.top import cmd_top
+
+            return cmd_top(repo, args.all, args.interval, args.once)
         case "ui":
             return cmd_ui(repo, args.issue, args.port, not args.no_serve)
         case "run" if getattr(args, "dry_run", False):  # read-only: no lease, no state, no steps
@@ -459,9 +659,24 @@ def run(args: argparse.Namespace, load_defs: Callable[[], dict[str, StepDef]]) -
                 holdouts=Path(args.holdouts).resolve() if args.holdouts else None,
                 steps=tuple(Path(d) for d in args.steps),
             )  # fmt: skip
+        case "watch" if args.install:
+            plist = install_plist(Path(shutil.which("factory") or sys.argv[0]).resolve())
+            print(f"wrote {plist}\nload it once:\nlaunchctl bootstrap gui/{os.getuid()} {plist}")
+            return 0
+        case "watch" if args.answers:
+            running: dict[tuple[str, str], Any] = {}
+            told: dict[tuple[str, str], str] = {}
+            try:
+                watch_answers(
+                    _comment_tracker, registry=repos.read, interval=args.interval or 60.0,
+                    also=(lambda: sweep_ready(repos.read(), running, told)) if args.all else None,
+                )  # fmt: skip
+            except KeyboardInterrupt:
+                pass
+            return 0
         case _:
             tracker, _ = tracker_for(repo)
             if tracker is None:
                 print("watch needs a tracker", file=sys.stderr)
                 return 2
-            return cmd_watch(repo, tracker, args.follow, args.interval)
+            return cmd_watch(repo, tracker, args.follow, args.interval or 30.0)

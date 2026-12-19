@@ -831,12 +831,24 @@ class Tasks:
         """A plan without `setup` copies the ignored build output (node_modules) copy-on-write
         when worktrunk is installed. Best effort, never a failure."""
         if shutil.which("wt"):
+            before = set(self.left_by_setup(path))
             try:
                 subprocess.run(
                     ["wt", "step", "copy-ignored"], cwd=path, capture_output=True, timeout=300
                 )
             except (OSError, subprocess.SubprocessError):
                 pass
+            # a repo with no .gitignore shows the copy as untracked: the paths the copy added are
+            # build output, never the task's work, so git is told to ignore them (shared exclude)
+            new = sorted({x[3:].split("/")[0] for x in set(self.left_by_setup(path)) - before})
+            ex = Path(_out(path, "rev-parse", "--path-format=absolute", "--git-path",
+                           "info/exclude") or "")  # fmt: skip
+            have = ex.read_text().splitlines() if ex.is_file() else []
+            add = [f"/{n}" for n in new if f"/{n}" not in have]
+            if ex.name and add:
+                ex.parent.mkdir(parents=True, exist_ok=True)
+                with ex.open("a") as f:
+                    f.write("".join(f"{a}\n" for a in add))
 
     # -- attempt
     def attempt(self, kind: str, what: str = "", task: str | None = None) -> Out:

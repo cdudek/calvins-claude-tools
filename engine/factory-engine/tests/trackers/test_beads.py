@@ -161,7 +161,7 @@ def test_create_child_uses_parent_blocked_by_and_a_safe_title() -> None:
     assert bd.calls[1] == (
         [
             "bd", "create", "--title", "-odd", "--body-file", "-", "--type", "task",
-            "--parent", "t-1", "--no-inherit-labels", "--json",
+            "--parent", "t-1", "--no-inherit-labels", "--labels", "factory", "--json",
         ],
         "body",
     )  # fmt: skip

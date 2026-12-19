@@ -16,13 +16,20 @@ from __future__ import annotations
 
 import fcntl
 import os
+import subprocess
+import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from factory_engine.intake import Host, check_intake
-from factory_engine.trackers import Tracker
+from factory_engine.questions import poll_answers, since_of, watched
+from factory_engine.runs import list_runs
+from factory_engine.schema import BLOCKED, PARK
+from factory_engine.store import GitRefStore
+from factory_engine.trackers import Tracker, TrackerConfig, TrackerError
 
 
 def watch_lock_path() -> Path:
@@ -90,3 +97,118 @@ def watch(
             if run_issue(issue) not in (None, 0):  # a child that failed started nothing
                 continue
         started.append(issue)
+
+
+# ---- `factory watch --answers`: the owner's replies between runs ----
+
+LABEL = "com.factory.watch-answers"
+PLIST = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.factory.watch-answers</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__FACTORY__</string>
+    <string>watch</string>
+    <string>--all</string>
+    <string>--follow</string>
+    <string>--answers</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/factory-watch-answers.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/factory-watch-answers.log</string>
+</dict>
+</plist>
+"""  # the same text lives in plugins/factory/launchd/; a test keeps them equal
+
+
+def install_plist(factory: Path, home: Path | None = None) -> Path:
+    """Write the launchd agent with the absolute `factory` path filled in; nothing is loaded."""
+    home = home or Path.home()
+    out = home / "Library" / "LaunchAgents" / f"{LABEL}.plist"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(PLIST.replace("__FACTORY__", str(factory)).replace("__HOME__", str(home)))
+    return out
+
+
+def start_resume(repo: Path, issue: str) -> subprocess.Popen[bytes]:
+    """`factory resume <issue>` on its own, so it outlives the watcher; its output goes to
+    `.factory/logs/resume-<issue>.log`."""
+    logs = repo / ".factory" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    with (logs / f"resume-{issue}.log").open("ab") as log:
+        return subprocess.Popen(
+            [sys.executable, "-m", "factory_engine.cli", "resume", issue, "--repo", str(repo)],
+            stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+        )  # fmt: skip
+
+
+def sweep_answers(
+    repos: list[Path],
+    tracker_for: Callable[[Path], tuple[Tracker | None, TrackerConfig]],
+    spawn: Callable[[Path, str], Any],
+    running: dict[tuple[str, str], Any],
+) -> list[tuple[Path, str]]:
+    """One pass over the registered repositories: for each stopped run with a question waiting,
+    read the owner's replies (one `comments_since` call per repository), record them, and start
+    `factory resume` for a run an answer landed on. `running` holds the resumes this process
+    started; a run whose resume is still alive is never started twice, and a run whose record
+    says it is running listens for itself. Returns the (repo, issue) pairs it started."""
+    started: list[tuple[Path, str]] = []
+    for repo in repos:
+        if not (repo / ".git").exists():
+            continue
+        tracker, cfg = tracker_for(repo)
+        if tracker is None or not cfg.owner:
+            continue
+        stops = [(i, r) for i, r in list_runs(repo)
+                 if "/" not in i and r.status in (BLOCKED, PARK) and watched(r)]  # fmt: skip
+        if not stops:
+            continue
+        ids = sorted({w for _, r in stops for w in watched(r)})
+        try:
+            rows = tracker.comments_since(min(since_of(r) for _, r in stops), ids)
+        except TrackerError:
+            continue
+        for run_id, rec in stops:
+            key = (str(repo), run_id)
+            if (proc := running.get(key)) is not None and proc.poll() is None:
+                continue  # its last resume is still going: read the reply after it ended
+            if not poll_answers(GitRefStore(repo, run_id), tracker, cfg.owner, incoming=rows,
+                                apply=False):  # fmt: skip
+                continue
+            issue = str(rec.issue.get("id") or run_id)
+            running[key] = spawn(repo, issue)
+            started.append((repo, issue))
+    return started
+
+
+def watch_answers(
+    tracker_for: Callable[[Path], tuple[Tracker | None, TrackerConfig]],
+    *,
+    registry: Callable[[], list[Path]],
+    interval: float = 60.0,
+    sleep: Callable[[float], None] = time.sleep,
+    spawn: Callable[[Path, str], Any] = start_resume,
+    rounds: int | None = None,
+    also: Callable[[], list[tuple[Path, str]]] | None = None,
+) -> None:
+    """Sweep every `interval` seconds (`rounds` times; forever by default). `also` is one more
+    pass per round (start the `factory:ready` issues); it must never block on a run."""
+    running: dict[tuple[str, str], Any] = {}
+    n = 0
+    while rounds is None or n < rounds:
+        for repo, issue in sweep_answers(registry(), tracker_for, spawn, running):
+            print(f"watch: answer on {repo.name} {issue}: resuming", flush=True)
+        for repo, issue in also() if also else []:
+            print(f"watch: ready {repo.name} {issue}: started", flush=True)
+        n += 1
+        if rounds is None or n < rounds:
+            sleep(interval)
