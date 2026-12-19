@@ -140,6 +140,8 @@ def test_the_release_checks_the_document_in_code_and_only_the_sweep_runs_the_age
     assert steps["architecture-check"].uses == "architecture-script"
     assert steps["architecture-check"].agent is None
     assert set(steps["architecture-check"].next) == {"current", "stale"}
+    # free code: no visit cap a resume could spend before the check after the fix (run 8)
+    assert steps["architecture-check"].max_visits is None
     sweep = load_merged(SHIPPED / "flows" / "sweep.yaml")[0].by_id()
     assert sweep["architecture-check"].uses == "architecture-check"
     assert sweep["architecture-check"].agent == "architecture-reviewer"
