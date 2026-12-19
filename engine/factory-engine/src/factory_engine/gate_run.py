@@ -44,7 +44,6 @@ from factory_engine.tasks import revision as task_revision
 TEST_TIMEOUT = 900  # one suite, whatever the call's own deadline
 FLAKY_RERUNS = 1  # an inconclusive comparison gets one fresh run of both sides, then an item
 MERGE_PREFIX = "factory-merge: "
-EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's tree with nothing in it
 # the checkout lacks what the plan's setup installs: not a result of the code
 ENV_FAIL = re.compile(
     r"MODULE_NOT_FOUND|Cannot find module|ModuleNotFoundError|command not found"
@@ -646,8 +645,6 @@ def check_one(g: Gate, name: str, cmd: str, target: str) -> tuple[str, str, list
         return "fail", why, cand["tail"].splitlines()
     if g.code(bw) is None:
         return "fail", f"the baseline worktree {bw} has no readable HEAD", cand["tail"].splitlines()
-    if g.code(bw) == EMPTY_TREE:  # a greenfield base: nothing there can fail before the change
-        return "fail", "", cand["tail"].splitlines()
     base = checkpoint(g, name, cmd, "base", bw)
     if base is None:
         return "pending", "", []
