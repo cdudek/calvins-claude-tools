@@ -106,3 +106,21 @@ def test_the_surfaced_question_lists_every_option_with_what_it_leads_to(repo: Pa
     surfacer(store, t)(store.load())  # type: ignore[arg-type]
     (c,) = t.comments("1")
     assert c.body.count("Leads to:") == 3 and "Accept it as an open item" in c.body
+
+
+def test_run_flow_ships_the_finished_milestones_when_the_owner_chose_ship_done(
+    tmp_path: Path,
+) -> None:
+    from factory_engine.stepkit import native
+    from factory_engine.stepkit.fake import FakeTasks
+    from tests.test_native import FakeAgent, call, env
+
+    ms = [{"id": "M1", "tasks": [{"id": "T1"}]}, {"id": "M2"}]
+
+    def sub(flow: str, plan: dict[str, Any], key: str, wt: Path | None) -> RunRecord:
+        return RunRecord(run_id=key, flow=flow, status="done")
+
+    for ship, outcome in ((False, "parked"), (True, "partial")):
+        e = env(FakeAgent(), FakeTasks(), tmp_path, subflow=sub,
+                plan={"milestones": ms, "shipDone": ship})  # fmt: skip
+        assert native.run_flow(call("run_flow", flow="milestone"), e).outcome == outcome
