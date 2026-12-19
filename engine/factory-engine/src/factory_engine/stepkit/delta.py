@@ -25,6 +25,10 @@ def apply_entries(text: str, entries: list[Any], slug: str) -> tuple[str, list[s
     for section, rid, prior, new, _dest in entries:
         rx = re.compile(LINE.format(id=re.escape(rid)), re.M)
         if section == "ADDED":
+            if m := rx.search(text):  # an earlier release added it: the same text lands once
+                if spec_patch.norm(m.group(0).split(":", 1)[1]) != spec_patch.norm(new):
+                    missing.append(rid)
+                continue
             text = (
                 text.rstrip("\n") + f"\n- {rid}: {new}\n" if text else f"# Spec\n\n- {rid}: {new}\n"
             )
@@ -71,7 +75,8 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     rc, delta = kit.shell.run(["git", "show", delta_ref], kit.cwd)
     if rc != 0:
         return result(output={"status": "conflict", "why": "no delta"}, log=delta[-300:])
-    entries = spec_patch.entries(delta)
+    withheld = set(ins.get("withheld") or [])
+    entries = [e for e in spec_patch.entries(delta) if e[1] not in withheld]
     by_file: dict[str, list[Any]] = {}
     for e in entries:
         by_file.setdefault(e[4] or "", []).append(e)
@@ -89,6 +94,8 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                     "why": f"prior text of {', '.join(missing)} differs in {path}",
                 }
             )
+        if new == old:  # every entry is already there: nothing to write
+            continue
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(new)
         files.append(path)

@@ -3,6 +3,7 @@ inputs:
   change: { required: true }
   milestones: { required: true }
   requirements: { required: true }
+  withheld: { required: false }  # a partial release: these entries wait for their milestones
 outcomes: [applied, withheld, conflict]
 run: { script: run.py }
 eval: eval.py

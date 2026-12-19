@@ -233,7 +233,8 @@ steps:
     next: { scored: delta, skipped: delta, invalid: delta }
   - id: delta
     uses: delta-apply
-    with: { change: plan.change, milestones: plan.milestones, requirements: plan.requirements }
+    with: { change: plan.change, milestones: plan.milestones, requirements: plan.requirements,
+            withheld: plan.withheldRequirements }
     next: { applied: ship, withheld: ship, conflict: park }
   - id: ship
     uses: ship-policy
