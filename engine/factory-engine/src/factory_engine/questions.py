@@ -232,7 +232,10 @@ def _approval_question(item: dict[str, Any]) -> dict[str, Any]:
     options = [
         _option("a", "Approve exactly these", "accept",
                 "The engine records your approval for exactly these paths and the gate runs "
-                "again on resume."),
+                "again on resume."
+                if not item.get("task")
+                else f"The engine records your approval for exactly these paths and builds "
+                f"{item['task']} again with them approved."),
         _option("b", "Block the run here", "block",
                 "The run stops with this item as the reason, until you answer again."),
     ]  # fmt: skip
@@ -272,6 +275,7 @@ def item_question(item: dict[str, Any]) -> dict[str, Any]:
     from factory_engine.stepkit.plan import OWNER_CATEGORIES
 
     if fixable(item["step"]) and item.get("kind") not in SPECIAL:
+        options[0].update(recommended=False, why="")  # the round is the one recommended option
         options = _keys([_fix_option(), *options])
     return _question(
         item["id"], ITEM, item["step"], f"Accept the open item from {item['step']}?",

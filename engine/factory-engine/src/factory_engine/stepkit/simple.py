@@ -255,10 +255,15 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         code = [n for n in failing if n != "architecture" and not (
             n == "standards" and ins.get("standards") == "architecture")]  # fmt: skip
         sections = {n: ins.get(n + "Log") or "" for n in code}
+        held_by = [c for c in carried if granted and c.get("review") in RECHECKED]
+        for n in dict.fromkeys(str(c["review"]) for c in held_by):
+            held = [str(c["reason"]) for c in held_by if c.get("review") == n]
+            sections.setdefault(n, "\n".join(held))  # a skipped review's findings are still open
+            code.append(n)
         if "verify" in sections:  # never the verifier's own log: it can quote a holdout
             sections["verify"] = verify_feedback(kit, milestone_of(doc))
         log = "\n\n".join(f"## {n}\n{text}".rstrip() for n, text in sections.items())
-        recheck = {n: True for n in failing if n in RECHECKED}
+        recheck = {n: True for n in [*failing, *(c["review"] for c in held_by)] if n in RECHECKED}
         return result(output={**out, "status": "fix", "log": log, "architecture": arch,
                               "code": bool(code),
                               "recheck": recheck,

@@ -195,3 +195,13 @@ def test_an_open_question_of_an_older_engine_is_asked_again_with_the_offer(
     live = [q for q in rec.questions if q["status"] == "open" and q["id"].startswith("items-")]
     assert [q["id"] for q in live] == ["items-release-final-verify", "items-release-security"]
     assert all(q["options"][0]["action"] == "fix-round" for q in live)
+
+
+def test_a_granted_round_also_hands_the_builder_the_carried_findings_of_a_skipped_review() -> None:
+    held = {"reason": "security: blocker a.ts:1 export path", "review": "security",
+            "finding": {"severity": "blocker"}}  # fmt: skip
+    prev = {"previous": {"items": [held]}, "security": "skipped"}
+    got = triage([grant(2)], rounds=2, **prev)
+    assert "## security\nsecurity: blocker a.ts:1 export path" in got["log"]
+    assert got["recheck"].get("security") is True  # the fix is checked by the review it answers
+    assert "## security" not in triage(rounds=1, **prev)["log"]  # an ordinary round is as before
