@@ -84,6 +84,17 @@ MANIFESTS = {
 _LOCKS: dict[str, threading.RLock] = {}
 
 
+OWNER_PATHS = (
+    "OWNER PATHS "  # the last line of an `owner` finish: [{path, why}], for the owner item
+)
+
+
+def owner_note(res: integrity.Result) -> str:
+    """The owner violations of a refused pass as one machine line, last in the text so the
+    build step's tail keeps it."""
+    return "\n" + OWNER_PATHS + json.dumps([{"path": v.path, "why": v.why} for v in res.owner])
+
+
 @dataclass
 class Out:
     """One command's answer. `kind` (finish): accepted | nochange | blocked | refused | owner |
@@ -1059,7 +1070,11 @@ class Tasks:
                 return refused
             res = self.check_scope(wt, branch, self.scope(task, st, changed))
             if res.owner:  # only the owner approves it: another builder pass changes nothing
-                return Out(False, f"{task} integrity: owner decision needed\n{res.text}", "owner")
+                return Out(
+                    False,
+                    f"{task} integrity: owner decision needed\n{res.text}{owner_note(res)}",
+                    "owner",
+                )
             if not res.ok:
                 return self.refuse(task, res.text)
             changed = _changed(wt, str(base), "HEAD")  # a dropped rewrite is no longer in it
@@ -1335,7 +1350,9 @@ class Tasks:
         changed = _changed(wt, base, "HEAD")
         res = self.check_scope(wt, branch, self.scope(SESSION, st, changed))
         if res.owner:
-            return Out(False, f"integrity: owner decision needed\n{res.text}", "owner")
+            return Out(
+                False, f"integrity: owner decision needed\n{res.text}{owner_note(res)}", "owner"
+            )
         if not res.ok:
             return self.refuse(SESSION, res.text)
         changed = _changed(wt, base, "HEAD")  # a dropped app rewrite is no longer in it

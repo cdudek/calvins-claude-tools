@@ -60,7 +60,17 @@ from factory_engine.stepkit.plan import next_requirement
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
 from factory_engine.stepkit.simple import only_evidence
 from factory_engine.store import GitRefStore
-from factory_engine.tasks import RETRIES, SESSION, Out, Tasks, TasksPort, deferred, since_retry
+from factory_engine.tasks import (
+    OWNER_PATHS,
+    RETRIES,
+    SESSION,
+    Out,
+    Tasks,
+    TasksPort,
+    deferred,
+    grant_files,
+    since_retry,
+)
 
 PARALLEL = 3  # builder visits at a time
 MAX_ROUNDS = 20
@@ -239,6 +249,7 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
     m = dict(call.inputs["milestone"])
     tasks = env.tasks(call, m["id"], m)
     plan_tasks = {t["id"]: t for t in m.get("tasks", [])}
+    approve_held(env, tasks, m["id"])  # the owner's answer to an earlier hold becomes a grant
     if call.inputs.get("retry"):  # the owner's retry: the fix steps get a fresh budget
         tasks.add({"t": "retry", "M": m["id"]})
         if (stuck := _take_tip(call, env, m)) is not None:
@@ -248,6 +259,7 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
     tries: dict[str, int] = {}
     notes: list[str] = []  # what start/finish said per task: the only trace of a refusal
     owner: dict[str, str] = {}  # tasks the gate hands to the owner, with the gate's line
+    held: dict[str, list[dict[str, str]]] = {}  # and the protected paths each is held for
     blocked: dict[str, str] = {}  # tasks whose builder said blocked, with what it said
     refused: dict[str, str] = {}  # what finish said about a task's last pass, for its next one
     outside: dict[str, set[str]] = {}  # the files a task's last pass was refused for
@@ -287,10 +299,11 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
                 tries[t] = TASK_TRIES
                 fails = [ln for ln in text.splitlines() if " FAIL " in ln]  # the gate's own reason
                 owner[t] = fails[-1] if fails else text.splitlines()[0]
+                held[t] = owner_paths(text)
             if word == "blocked":  # a missing prerequisite: the same base blocks it again
                 tries[t] = TASK_TRIES
                 blocked[t] = text
-    return settled(tasks, m, plan_tasks, rounds, owner, notes, blocked)
+    return settled(tasks, m, plan_tasks, rounds, owner, notes, blocked, held, ms=m["id"])
 
 
 def settled(
@@ -301,6 +314,8 @@ def settled(
     owner: dict[str, str],
     notes: list[str],
     blocked: dict[str, str] | None = None,
+    held: dict[str, list[dict[str, str]]] | None = None,
+    ms: str = "",
 ) -> Result:
     """The build step's answer from what the ledger says each task came to. `milestone` is what
     every later step of the flow reads: on the light path the builder's change.md gave it its
@@ -325,6 +340,7 @@ def settled(
             **reopen,
         },
         log="\n".join([*head, f"{status}: {outcomes}", *notes]),
+        items=[owner_item(ms or m["id"], t, v) for t, v in (held or {}).items() if v],
     )
 
 
@@ -335,7 +351,9 @@ def build_session(call: StepCall, env: NativeEnv, tasks: TasksPort, m: dict[str,
     plan_tasks = {t["id"]: t for t in m.get("tasks", [])}
     notes: list[str] = []
     owner: dict[str, str] = {}
+    held: dict[str, list[dict[str, str]]] = {}
     blocked: dict[str, str] = {}
+    approve_held(env, tasks, m["id"])
     if not (target := tasks.target()).ok:
         notes.append(f"target: {target.text}")
     refused, rounds = "", 0
@@ -356,8 +374,9 @@ def build_session(call: StepCall, env: NativeEnv, tasks: TasksPort, m: dict[str,
         if word == "owner":  # the owner's call: another builder visit changes nothing
             fails = [ln for ln in text.splitlines() if " FAIL " in ln]
             owner.update({t: fails[-1] if fails else text.splitlines()[0] for t in todo[:1]})
+            held.update({t: owner_paths(text) for t in todo[:1]})
             break
-    return settled(tasks, m, plan_tasks, rounds, owner, notes, blocked)
+    return settled(tasks, m, plan_tasks, rounds, owner, notes, blocked, held, ms=m["id"])
 
 
 def _session_visit(
@@ -712,30 +731,71 @@ GATE_FAIL = re.compile(r"^GATE (\w+) FAIL", re.M)
 OWNER_APPROVAL = "owner-approval"  # the item kind a milestone opens for protected changes
 
 
-def owner_answer(env: NativeEnv, ms: str, paths: list[str]) -> str | None:
-    """The id of the parent run's question the owner answered `accept` for exactly these paths of
-    this milestone. A milestone runs as a child `<run>/<M>`; its items bubble up to the parent,
-    which owns the questions, so the child reads the answer from the parent's record."""
+def approved_items(env: NativeEnv, ms: str) -> list[dict[str, Any]]:
+    """The owner-approval items of milestone `ms` whose question the owner answered `accept`
+    (with the question id as `qid`). A milestone runs as a child `<run>/<M>`; its items bubble
+    up to the parent, which owns the questions, so the child reads the answer from the
+    parent's record."""
     parent = env.ctx.run_id.rpartition("/")[0]
     if env.parent_record is None and not parent:
-        return None  # not a child run: nobody above it to ask
+        return []  # not a child run: nobody above it to ask
     rec = (env.parent_record or GitRefStore(env.ctx.repo, parent).load)()
     if rec is None:
-        return None
+        return []
+    out: list[dict[str, Any]] = []
     for q in rec.questions:
         if q.get("kind") != "item" or q.get("status") != "answered":
             continue
         accepted = any(o["key"] == q["answer"] and o["action"] == "accept" for o in q["options"])
         item = next((i for i in rec.items if i["id"] == q["id"]), None)
-        if (
-            accepted
-            and item
-            and item.get("kind") == OWNER_APPROVAL
-            and item.get("milestone") == ms
-            and sorted(item.get("paths") or []) == paths
-        ):
-            return str(q["id"])  # fmt: skip
+        if accepted and item and item.get("kind") == OWNER_APPROVAL and item.get("milestone") == ms:
+            out.append({**item, "qid": q["id"]})
+    return out
+
+
+def owner_answer(env: NativeEnv, ms: str, paths: list[str]) -> str | None:
+    """The id of the parent run's question the owner answered `accept` for exactly these paths of
+    this milestone."""
+    for item in approved_items(env, ms):
+        if sorted(item.get("paths") or []) == paths:
+            return str(item["qid"])
     return None
+
+
+def owner_paths(text: str) -> list[dict[str, str]]:
+    """The protected paths a build pass was held for: the `OWNER PATHS` line `finish` ends with."""
+    for ln in reversed(text.splitlines()):
+        if ln.startswith(OWNER_PATHS):
+            try:
+                return [x for x in json.loads(ln[len(OWNER_PATHS) :]) if x.get("path")]
+            except ValueError:
+                return []
+    return []
+
+
+def owner_item(ms: str, task: str, held: list[dict[str, str]]) -> dict[str, Any]:
+    """The owner-approval item for a task the gate held for protected paths: the exact paths."""
+    paths = sorted({h["path"] for h in held})
+    what = "; ".join(
+        _owner_line(Violation("owner", h["why"], h["path"])) for h in sorted(held, key=_by_path)
+    )
+    reason = f"{ms} task {task} changes files only you may approve: {what}"
+    return {"kind": OWNER_APPROVAL, "milestone": ms, "task": task, "paths": paths,
+            "reason": reason}  # fmt: skip
+
+
+def _by_path(h: dict[str, str]) -> str:
+    return h["path"]
+
+
+def approve_held(env: NativeEnv, tasks: TasksPort, ms: str) -> None:
+    """Record, once, the owner's accepted answer for a held task as an `owner` grant: the task's
+    next build pass is checked with those paths approved."""
+    have = set(grant_files(tasks.records(), ms, "owner"))
+    for item in approved_items(env, ms):
+        if item.get("task") and (new := [p for p in item.get("paths") or [] if p not in have]):
+            tasks.grant("owner", new, f"owner approved: {item['qid']}", str(item["task"]))
+            have |= set(new)
 
 
 def _owner_line(v: Violation) -> str:

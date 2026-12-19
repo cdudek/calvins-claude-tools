@@ -14,6 +14,7 @@ from factory_engine.record import RunRecord
 from factory_engine.stepkit import native
 from factory_engine.stepkit.fake import FakeTasks
 from factory_engine.store import MemoryStore
+from factory_engine.tasks import Out
 from tests.test_merge_cut import World, git
 from tests.test_native import MS, FakeAgent, call, env
 
@@ -132,7 +133,7 @@ def test_owner_lines_mixed_with_fixable_ones_still_go_to_a_builder_with_a_note(
 
 def test_an_owner_approval_item_has_its_own_question_and_accepting_it_reopens_the_run() -> None:
     item = parent_with(None).items[0]
-    q = questions.item_question(item)
+    q = questions.item_question({"id": "item-1", "step": "M1/build", **item})
     assert q["text"] == "Approve the protected changes in M1?"
     assert [(o["key"], o["action"]) for o in q["options"]] == [("a", "accept"), ("b", "block")]
     assert (
@@ -150,3 +151,48 @@ def test_an_owner_approval_item_has_its_own_question_and_accepting_it_reopens_th
     other = MemoryStore()
     other.init(plain)
     assert questions.apply_answers(other).status == "park"
+
+
+# ---- a task the gate holds for protected paths: the owner is asked, and the answer is a grant ----
+
+HELD = (
+    "T1 integrity: owner decision needed\n"
+    "INTEGRITY FAIL protected path changed: the scripts of package.json\n"
+    'OWNER PATHS [{"path": "package.json", "why": '
+    '"protected path changed: the scripts of package.json"}]'
+)
+ONE = {"id": "M1", "tasks": [{"id": "T1"}]}
+
+
+def build(tmp: Path, **kw: Any) -> tuple[Any, FakeTasks]:
+    tasks = FakeTasks({"runnable": Out(True, "T1"), "finish": Out(False, HELD, "owner")})
+    res = native.build_tasks(call("x", milestone=ONE), env(FakeAgent(), tasks, tmp, **kw))
+    return res, tasks
+
+
+def test_a_task_held_for_protected_paths_opens_an_owner_approval_item(tmp_path: Path) -> None:
+    res, tasks = build(tmp_path, parent_record=lambda: None)
+    [item] = res.items
+    assert item["kind"] == "owner-approval" and item["milestone"] == "M1"
+    assert item["task"] == "T1" and item["paths"] == ["package.json"]
+    assert (
+        "task T1" in item["reason"]
+        and "package.json (protected path changed (scripts))" in item["reason"]
+    )
+    q = questions.item_question({"id": "item-1", "step": "M1/build", **item})
+    assert q["text"] == "Approve the protected changes in M1?" and q["never"]
+    assert tasks.grants == []
+
+
+def test_the_owners_approval_of_a_held_task_is_granted_before_its_next_pass(tmp_path: Path) -> None:
+    item = {"id": "item-1", "step": "M1/build", "kind": "owner-approval", "milestone": "M1",
+            "task": "T1", "paths": ["package.json"], "reason": "r"}  # fmt: skip
+    rec = RunRecord(
+        run_id="r", flow="change", items=[item], questions=[questions.item_question(item)]
+    )
+    rec.questions[0].update(status="answered", answer="a")
+    _, tasks = build(tmp_path, parent_record=lambda: rec)
+    assert tasks.grants == [("owner", ["package.json"], "owner approved: item-1", "T1")]
+    rec.questions[0]["answer"] = "b"  # a block answer grants nothing
+    _, again = build(tmp_path, parent_record=lambda: rec)
+    assert again.grants == []
