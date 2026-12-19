@@ -384,6 +384,29 @@ def hand_back_cmds(
     return cmds
 
 
+FAIL_LINE = re.compile(r"FAIL|\u2717|\u00d7|\u276f|\bnot ok\b|Error", re.I)
+PATH_WORD = re.compile(r"[\w@.\-/]+")
+
+
+def failing_tests(text: str, wt: Path) -> tuple[set[str], set[str]]:
+    """(test files, other paths) named on the failing lines of a test run's output; a passing
+    line (`PASS`, a check mark) names nothing. Shortcut: lines are read by their words, so a
+    runner that prints failures without any of them defers nothing; sharpen per runner."""
+    tests: set[str] = set()
+    other: set[str] = set()
+    for ln in text.replace(f"{wt}/", "").splitlines():
+        if not FAIL_LINE.search(ln) or re.match(r"\s*(?:PASS|\u2713|\u2714)", ln):
+            continue
+        for w in PATH_WORD.findall(ln):
+            (tests if TEST_FILE.search(w) else other).add(w.strip(".").removeprefix("./"))
+    return tests, other
+
+
+def deferred(recs: list[dict[str, Any]], ms: str | None = None) -> list[dict[str, Any]]:
+    """The `deferred` records: a task's hand-back failed only in another task's test."""
+    return [r for r in recs if r.get("t") == "deferred" and (ms is None or r.get("M") == ms)]
+
+
 class TasksPort(Protocol):
     """What the native steps call: the real `Tasks`, or a fake in the step tests."""
 
@@ -1014,7 +1037,7 @@ class Tasks:
                 return self.refuse(task, res.text)
             changed = _changed(wt, str(base), "HEAD")  # a dropped rewrite is no longer in it
             cmds = hand_back_cmds(self.plan.get("tests") or {}, wt, changed, self.planned_files())
-        if refused := self.hand_back(task, wt, cmds):
+        if refused := self.hand_back(task, wt, cmds, str(base), changed):
             return refused
         return self.merge(task, wt, st)
 
@@ -1083,8 +1106,51 @@ class Tasks:
             self.save(st)
         self.add({"t": "nochange", "M": self.ms, "T": task})
 
-    def hand_back(self, task: str, wt: Path, cmds: list[str]) -> Out | None:
-        """Run the hand-back commands in `wt`: a refusal for the builder, or None when all pass."""
+    def foreign_tests(
+        self, task: str, wt: Path, base: str, changed: list[str], text: str
+    ) -> list[str]:
+        """The failing test files of `text` when the hand-back failed ONLY in tests another task
+        of this change committed (in `base`, absent from the approved plan, not this task's own
+        files or test edits, not touched by it); [] when anything else failed."""
+        tests, other = failing_tests(text, wt)
+        mine = [*(self.task_plan(task) or {}).get("files", []), *self.allowed(task)]
+        if task == SESSION or not tests or not base or other & set(changed):
+            return []
+        for f in tests:
+            if (
+                f in changed
+                or integrity.in_files(f, mine)
+                or _git(wt, "cat-file", "-e", f"{base}:{f}").returncode
+                or (
+                    self.approved
+                    and not _git(wt, "cat-file", "-e", f"{self.approved}:{f}").returncode
+                )
+            ):
+                return []
+        return sorted(tests)
+
+    def allowed(self, task: str) -> list[str]:
+        return [*(self.task_plan(task) or {}).get("allowTestEdits", []),
+                *grant_files(self.records(), self.ms, "test", task)]  # fmt: skip
+
+    def owner_task(self, path: str) -> str:
+        """The plan task that writes `path` (any milestone), or ''."""
+        return next(
+            (
+                str(t["id"])
+                for m in self.milestones
+                for t in m.get("tasks") or []
+                if integrity.in_files(path, t.get("files") or [])
+            ),
+            "",
+        )
+
+    def hand_back(
+        self, task: str, wt: Path, cmds: list[str], base: str = "", changed: list[str] | None = None
+    ) -> Out | None:
+        """Run the hand-back commands in `wt`: a refusal for the builder, or None when all pass.
+        A run that fails only in tests another task committed is no builder fault: the task
+        merges, the failure is recorded (`deferred`) and the milestone's suites decide."""
         for cmd in cmds:
             try:
                 p = subprocess.run(
@@ -1104,6 +1170,17 @@ class Tasks:
                     f"{task} tests: {cmd}: the environment lacks what setup makes\n{text[-900:]}",
                     "refused",
                 )
+            if files := self.foreign_tests(task, wt, base, changed or [], text):
+                self.add(
+                    {
+                        "t": "deferred", "M": self.ms, "T": task, "files": files,
+                        "owners": {f: self.owner_task(f) for f in files},
+                        "blobs": {f: _out(wt, "rev-parse", f"{base}:{f}") or "" for f in files},
+                        "why": f"`{cmd}` fails only in {', '.join(files)}, committed by another "
+                        "task: left to the milestone's suites",
+                    }
+                )  # fmt: skip
+                continue
             return self.refuse(task, f"tests fail: {cmd}\n{text[-1500:]}")
         return None
 
