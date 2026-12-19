@@ -79,6 +79,9 @@ def minor_fix(kit: Kit, old: str, new: str, listed: list[str]) -> bool:
     return lines <= MINOR_LINES and not any(source(p) for p in added)
 
 
+MISSING_SCENARIOS = "hidden scenarios missing for this change"
+
+
 def head_rev(kit: Kit) -> str:
     code, out = kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)
     return (
@@ -101,12 +104,15 @@ def expected_for(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     else:
         wanted = receipts.kept_requirements(recs, m)
     wanted = list(dict.fromkeys(wanted))
+    digest = kit.change.holdout_digest()
     return {
         "candidate": head_rev(kit),
-        "holdoutDigest": kit.change.holdout_digest(),
+        "holdoutDigest": digest,
         "requirements": [
             {"id": r, "inputHash": kit.change.req_hash(r, covering(milestones, r))} for r in wanted
         ],
+        # no stored scenarios: the verifier does not fail for them, `evaluate` raises one item
+        **({"holdoutsMissing": True} if digest is None and ins.get("scope") == "final" else {}),
     }
 
 
@@ -609,6 +615,8 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     # an Important finding is a follow-up, never a failure: only a failing run blocks
     items = [{"reason": f"verify: {format_finding(f)}", "finding": f}
              for f in chk.findings if is_blocking(f)]  # fmt: skip
+    if exp.get("holdoutsMissing"):
+        items.append({"reason": MISSING_SCENARIOS})
     log = record_verify(kit, m["id"], exp, chk, str(code), report.verdict_of(rep, exp, owed))
     if outcome == "unverified" and (why := unproven(chk.rows, exp, ins.get("scope"))):
         if light(ins) and ins.get("lightPlan"):  # a light plan's builder never supplied proof here
