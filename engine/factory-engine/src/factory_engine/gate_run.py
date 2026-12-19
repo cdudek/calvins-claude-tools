@@ -38,7 +38,7 @@ from factory_engine.scrub import scrub_env
 from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.kit import Kit, milestone_of
 from factory_engine.stepkit.receipts import outcome as task_outcome
-from factory_engine.tasks import milestone_scope, repin
+from factory_engine.tasks import NO_PROJECT, milestone_scope, repin
 from factory_engine.tasks import revision as task_revision
 
 TEST_TIMEOUT = 900  # one suite, whatever the call's own deadline
@@ -612,6 +612,8 @@ def judge(cand: dict[str, Any], base: dict[str, Any]) -> tuple[str, str]:
         return "inconclusive", "the output is a partial failure list (a fail-fast run)"
     if any(k.startswith(("goname:", "heading:")) for k in cand["ids"]):
         return "inconclusive", "a test failure came with no location or message"
+    if NO_PROJECT.search(cand.get("tail", "")) and NO_PROJECT.search(base.get("tail", "")):
+        return "pre", "the tool found no project on either side: nothing to test yet"
     if not cand["ids"] and not base["ids"]:
         errs = set(cand.get("errs") or [])
         if errs and errs <= set(base.get("errs") or []):

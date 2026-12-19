@@ -317,6 +317,14 @@ def test_a_suite_whose_project_does_not_exist_yet_is_pre_existing_on_an_empty_ba
     assert res.code == 0 and "GATE tests PRE-EXISTING unit" in res.lines
 
 
+def test_a_suite_with_no_project_on_either_side_reads_pre_existing(tmp_path: Path) -> None:
+    msg = "ERR_PNPM_NO_IMPORTER_MANIFEST_FOUND  No package.json was found in /home"
+    f = Fixture(tmp_path, [suite(f"echo '{msg}'; exit 1")], ignore_in_tree=False)
+    f.commit("b.txt")
+    res = f.drive()
+    assert res.code == 0 and "GATE tests PRE-EXISTING unit" in res.lines
+
+
 def test_flaky_reruns_after_a_resume_count_by_ledger_position_not_their_own_n() -> None:
     recs = [{"t": "resume"}] * 47 + [{"t": "resume"}]  # the resume is record 48
     recs += [{"t": "attempt", "kind": "flaky", "M": "M4", "name": "types", "n": 1}]

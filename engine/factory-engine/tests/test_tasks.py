@@ -248,6 +248,25 @@ def test_an_environment_failure_is_not_charged(tmp_path: Path) -> None:
     assert [r for r in ledger.read(world.main, SLUG) if r["t"] == "attempt"] == []
 
 
+PNPM_NONE = "ERR_PNPM_NO_IMPORTER_MANIFEST_FOUND  No package.json was found in /home"
+
+
+def test_a_hand_back_where_the_tool_finds_no_project_is_skipped(tmp_path: Path) -> None:
+    # nymphes run 8 M4: data-only milestone cut before the app's package.json existed
+    world = World(tmp_path, tests={"related": f"echo '{PNPM_NONE}'; exit 1"})
+    world.t.target()
+    world.build("T1", {"src/a.ts": "a2\n"})
+    out = world.t.finish("T1")
+    assert out.ok and out.kind == "accepted", out.text
+
+
+def test_no_project_is_judged_by_the_code_when_the_manifest_exists(tmp_path: Path) -> None:
+    world = World(tmp_path, tests={"related": f"echo '{PNPM_NONE}'; exit 1"})
+    world.t.target()
+    world.build("T1", {"src/a.ts": "a2\n", "package.json": "{}\n"})
+    assert world.t.finish("T1").kind == "refused"
+
+
 def test_finish_before_target_asks_for_it(tmp_path: Path) -> None:
     world = World(tmp_path)
     world.build("T1", {"src/a.ts": "a2\n"})

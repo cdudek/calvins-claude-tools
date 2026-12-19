@@ -52,6 +52,26 @@ ENV_FAIL = re.compile(
     r"|(?:ENOENT|No such file or directory)[^\n]*node_modules|error while loading shared libraries",
     re.I,
 )
+# the tool found no project in the checkout (it does not exist there yet): group name = the
+# manifest it would need at the checkout root
+NO_PROJECT = re.compile(
+    r"(?P<package_json>ERR_PNPM_NO_IMPORTER_MANIFEST_FOUND|ENOENT[^\n]*package\.json"
+    r"|No package\.json (?:was )?found|Could not read package\.json)"
+    r"|(?P<Cargo_toml>could not find `Cargo\.toml`)"
+    r"|(?P<go_mod>go\.mod file not found)",
+    re.I,
+)
+
+
+def no_project(text: str, wt: Path) -> bool:
+    """True when `text` says the tool found no project and `wt` really has no manifest at its
+    root (a task that deleted or never added it is judged by the code, not skipped)."""
+    m = NO_PROJECT.search(text)
+    return bool(m) and any(
+        v and not (wt / k.replace("_", ".")).exists() for k, v in m.groupdict().items()
+    )
+
+
 TEST_FILE = re.compile(
     r"(?:\.(?:test|spec)\.[^/]+|(?:^|/)test_[^/]+\.py|_test\.(?:py|go)"
     r"|(?:^|/)(?:tests?|__tests__)/[^/]+)$"
@@ -1075,6 +1095,8 @@ class Tasks:
             except subprocess.TimeoutExpired:
                 code, text = 1, f"timed out after {TIMEOUT} s"
             if code == 0:
+                continue
+            if no_project(text, wt):  # no project in the checkout yet: nothing to test, skipped
                 continue
             if ENV_FAIL.search(text):  # not a result of the code: nothing is charged
                 return Out(
