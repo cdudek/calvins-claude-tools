@@ -629,6 +629,8 @@ def judge(cand: dict[str, Any], base: dict[str, Any]) -> tuple[str, str]:
 def check_one(g: Gate, name: str, cmd: str, target: str) -> tuple[str, str, list[str]]:
     """Run (or read) one command on both sides as needed: (verdict, note, tail lines), the verdict
     one of ok|pre|fail|pending|inconclusive|env. For env the note names the side."""
+    if g.code(g.top) is None:  # no job could ever start: polling it would never end
+        return "fail", f"the candidate checkout {g.top} has no readable HEAD", []
     cand = checkpoint(g, name, cmd, "candidate", g.top)
     if cand is None:
         return "pending", "", []
@@ -639,6 +641,8 @@ def check_one(g: Gate, name: str, cmd: str, target: str) -> tuple[str, str, list
     bw, why = ensure_baseline(g, target)
     if why:
         return "fail", why, cand["tail"].splitlines()
+    if g.code(bw) is None:
+        return "fail", f"the baseline worktree {bw} has no readable HEAD", cand["tail"].splitlines()
     base = checkpoint(g, name, cmd, "base", bw)
     if base is None:
         return "pending", "", []
