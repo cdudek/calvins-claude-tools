@@ -34,7 +34,7 @@ from factory_engine.plancheck import read_plan_block
 from factory_engine.settings import settings_file
 from factory_engine.stepkit.app import is_rewrite, recorded_dirt, restore_recorded_dirt
 from factory_engine.stepkit.checks import spec_ids
-from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
+from factory_engine.stepkit.receipts import KEPT, SETTLED, merged, outcome
 
 MERGE_PREFIX = "factory-merge: "
 SESSION = "all"  # the light path's one builder session builds every task of the milestone here
@@ -236,8 +236,8 @@ def test_edit_grant(
 
 def ms_merged(recs: list[dict[str, Any]], ms: str) -> bool:
     """The milestone, or the release, is merged (into the tip, or its PR into base)."""
-    return any(
-        r.get("t") == "merged" and (r.get("M") == ms or r.get("kind") == "release") for r in recs
+    return merged(recs, ms) or any(
+        r.get("t") == "merged" and r.get("kind") == "release" for r in recs
     )
 
 

@@ -14,6 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from factory_engine import ledger
 from factory_engine.agents.port import AgentRouter, plan
 from factory_engine.agents.scripts import CommandPort, argv_for
 from factory_engine.context import VERIFIER, RunContext, token_hash
@@ -25,7 +26,7 @@ from factory_engine.loader import apply_off, load_merged, resolve_flow_path
 from factory_engine.ports import AgentPort, Ports, StepCall
 from factory_engine.record import RunRecord
 from factory_engine.schema import Flow, StepDef
-from factory_engine.stepkit import app
+from factory_engine.stepkit import app, receipts
 from factory_engine.stepkit.kit import RealShell
 from factory_engine.stepkit.native import NativeEnv, NativeRouter, Subflow
 from factory_engine.store import GitRefStore, Store
@@ -80,6 +81,8 @@ def make_subflow(
             EventLog(child.runs / "events.jsonl"), run_id=child.run_id,
         )  # fmt: skip
         refit(ex.start(plan), store, flow, plan)
+        if flow_name == "milestone":
+            reopen_unbuilt(store, flow, ctx.repo, plan)
         bind_token(store, child)
         return ex.run(resume=True)
 
@@ -92,6 +95,27 @@ def refit(rec: RunRecord, store: Store, flow: Flow, plan: dict[str, Any]) -> Non
     ids = [m.get("id") for m in plan.get("milestones") or []]
     if rec.status != "done" and ids != [m.get("id") for m in rec.plan.get("milestones") or []]:
         store.update(lambda r: (setattr(r, "plan", plan), setattr(r, "current", flow.entry)))
+
+
+def reopen_unbuilt(store: Store, flow: Flow, repo: Path, plan: dict[str, Any]) -> None:
+    """A milestone recorded done whose tasks are no longer all settled (a recovery reopened an
+    empty task nothing vouched for) builds again: its record goes back to the build step, whose
+    stored output must not be reused."""
+    m = plan.get("milestone") or {}
+    slug = str((plan.get("change") or {}).get("slug") or "")
+    recs = ledger.read(repo, slug)
+    owed = [t for t in m.get("tasks") or [] if receipts.outcome(recs, m["id"], t["id"]) is None]
+    build = next((s.id for s in flow.steps if s.uses == "build-tasks"), None)
+    rec = store.load()
+    if not (rec and rec.status == "done" and owed and build):
+        return
+
+    def back(r: RunRecord) -> None:
+        r.status, r.reason, r.current = "running", "", build
+        r.data.setdefault(build, {})["unavailable"] = "reopened"  # no reuse
+        r.recent, r.stall = [], {}
+
+    store.update(back)
 
 
 def bind_token(store: Store, ctx: RunContext) -> None:

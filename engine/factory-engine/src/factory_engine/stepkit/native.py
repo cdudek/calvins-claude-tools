@@ -2487,6 +2487,18 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
     items: list[dict[str, Any]] = []
     gone = ""  # a child stopped for an unavailable agent: start no more, stop the run after
     todo = undetailed_ids(milestones)  # the plan's tail: not run, the run parks on them below
+    for mid, owed in receipts.stale_nochange(ledger.read(env.ctx.repo, slug), milestones).items():
+        for t in owed:  # an empty pass nothing vouched for (the builder was blocked): build it
+            ledger.add(
+                env.ctx.repo,
+                slug,
+                {
+                    "t": "reopen",
+                    "M": mid,
+                    "T": t,
+                    "why": "nochange without the builder's done or proof",
+                },
+            )
     # a milestone the ledger holds built and merged (a 1.x run adopted onto the engine) is done
     for s in receipts.milestone_states(milestones, ledger.read(env.ctx.repo, slug)):
         if s["done"]:
