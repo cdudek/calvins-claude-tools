@@ -221,3 +221,42 @@ def test_readopt_dry_run_writes_nothing(repo: Path, defs) -> None:  # type: igno
     assert git(repo, "for-each-ref", "refs/factory") == refs
     assert GitRefStore(repo, SLUG).load() == before
     assert any("would replace the run record" in ln and "reuse issue 1" in ln for ln in lines)
+
+
+def test_a_shipping_only_revision_reaches_a_run_that_is_past_preflight(repo: Path, defs) -> None:  # type: ignore[no-untyped-def]
+    t = FakeTracker()
+    _blocked_at_preflight(repo, defs, t)
+
+    def moved_on(r) -> None:  # type: ignore[no-untyped-def]
+        r.status, r.visits, r.data = "park", {"build-tasks": 2}, {"build-tasks": {"x": 1}}
+
+    GitRefStore(repo, SLUG).update(moved_on)
+    plan = repo / "changes" / SLUG / "plan.md"
+    text = plan.read_text()
+    assert '"change": "' in text
+    plan.write_text(text.replace('"change": "', '"integration": "integration/x", "change": "', 1))
+    git(repo, "commit", "-qam", "ship through an integration branch")
+    new = git(repo, "rev-parse", "HEAD")
+    assert adopt.adopt(repo, SLUG, new, tracker=t, defs=defs, out=lambda _: None) == 0
+    rec = GitRefStore(repo, SLUG).load()
+    assert rec is not None and rec.status == "ready"
+    assert rec.plan["shipping"]["integration"] == "integration/x"
+    assert rec.visits == {"build-tasks": 2} and rec.data == {
+        "build-tasks": {"x": 1}
+    }  # history kept
+
+
+def test_a_shipping_only_revision_reaches_a_queued_run_with_no_ledger(repo: Path, defs) -> None:  # type: ignore[no-untyped-def]
+    t = FakeTracker()
+    from tests.test_go import run_go
+
+    run_go(repo, t, defs)
+    assert ledger.read(repo, SLUG) == []
+    plan = repo / "changes" / SLUG / "plan.md"
+    text = plan.read_text()
+    plan.write_text(text.replace('"change": "', '"integration": "integration/x", "change": "', 1))
+    git(repo, "commit", "-qam", "ship through an integration branch")
+    new = git(repo, "rev-parse", "HEAD")
+    assert adopt.adopt(repo, SLUG, new, tracker=t, defs=defs, out=lambda _: None) == 0
+    rec = GitRefStore(repo, SLUG).load()
+    assert rec is not None and rec.plan["shipping"]["integration"] == "integration/x"

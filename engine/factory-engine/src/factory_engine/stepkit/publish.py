@@ -806,6 +806,9 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     # 1.x release-merge accepts only the integration branch's PR when the plan has one
     branch = ship.get("integration") or ship.get("releaseBranch") or f"release/{leg['slug']}"
     base = ship_branch(kit.shell, kit.cwd, str(ship.get("base") or "main"))
+    if branch == base:  # never a push to the branch PRs merge into: a protected one refuses it
+        why = f"the release branch {branch} is the base: the engine never pushes to {base}"
+        return result(output={"status": "refused", "why": why}, log=why)
     if not only:  # the snapshots against the approved baseline, then the new baseline joins the PR
         unasked, approve = ui_baseline(kit, leg["slug"], pr_base(kit, ins))
         ins = {**ins, "uiUnasked": unasked, "uiBaseline": approve}
@@ -1028,13 +1031,19 @@ def release_merge(
         return refused(f"PR {number} is a draft")
     note = ""
     state = info.get("mergeStateStatus")
-    if state in ("BEHIND", "DIRTY"):  # base moved after the sync: the flow syncs and verifies again
-        if state == "BEHIND":
-            gh_run(kit, ["gh", "pr", "update-branch", number, "--rebase"], kit.cwd)
-        return result(
-            output={"status": "stale", "pr": number}, log=f"PR {number} is {state} against {base}"
-        )
     waiting = {"id": f"ci-{number}", "deadline": kit.now() + CI_WAIT}
+    if state in ("BEHIND", "DIRTY"):  # base moved after the sync: merge it, verify again
+        if not has_base(kit, base, info.get("baseRefOid"), candidate):
+            return result(
+                output={"status": "stale", "pr": number},
+                log=f"PR {number} is {state} against {base}",
+            )
+        # the candidate already holds the base tip: GitHub has not caught up, a merge adds nothing
+        return result(
+            output={"status": "waiting", "pr": number},
+            pending=waiting,
+            log=f"PR {number} is {state} though the candidate holds {base}: GitHub is catching up",
+        )
     # every check the PR shows, not only the required ones: a repo with no ruleset requires none,
     # and its red CI must still keep the PR from the owner
     rc, text = gh_run(kit, ["gh", "pr", "checks", number, "--json", "name,bucket,link"], kit.cwd)

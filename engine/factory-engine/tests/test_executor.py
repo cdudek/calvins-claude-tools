@@ -162,7 +162,9 @@ def test_drop_task_records_the_drop_and_continues() -> None:
     rec, path = walk(flow, defs, ports.ports)
     assert path == ["chk", "fix", "chk", "fix(exhausted)", "chk"]
     assert rec.status == "done"
-    assert rec.dropped == [{"step": "fix", "visit": 1, "reason": "`fix` used its 1 visit(s)"}]
+    assert rec.dropped == [
+        {"step": "fix", "visit": 1, "reason": "`fix` used its 1 visit(s): fix visit 1"}
+    ]
     assert len(rec.items) == 1
 
 

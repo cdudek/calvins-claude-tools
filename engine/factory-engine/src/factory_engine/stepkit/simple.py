@@ -582,10 +582,11 @@ def sync_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         rc, out = kit.shell.run(["git", *IDENT, "commit", "--no-edit"], kit.cwd)
         if rc == 0:
             return merged(f"merged {base}; {plan} kept both logs")
+    pr = f"PR {ins['pr']}: " if ins.get("pr") else ""  # the log's first line is a park's reason
     return result(
         output={"status": "conflict", "conflicted": conflicted},
-        log=f"merging {base} conflicts in {', '.join(rest) or plan}: resolve it, commit the merge\n"
-        + out[-600:],
+        log=f"{pr}merging {base} conflicts in {', '.join(rest) or plan}: resolve it, commit the "
+        f"merge\n" + out[-600:],
     )
 
 

@@ -1313,6 +1313,18 @@ def test_sync_leaves_any_other_conflict_in_progress_for_a_builder(tmp_path: Path
     assert again["status"] == "conflict" and again["mergeInProgress"] is True
 
 
+def test_sync_names_the_pr_in_the_first_log_line_of_a_conflict(tmp_path: Path) -> None:
+    from factory_engine.stepkit.kit import RealShell
+
+    seed, work = _repos(tmp_path)
+    (seed / "app.py").write_text("x = 3\n")
+    _git(seed, "commit", "-qam", "base change")
+    _git(seed, "push", "-q", "origin", "HEAD:main")
+    ins = {"shipping": SHIP, "change": CHANGE, "pr": "161"}
+    out = simple.sync_run({"inputs": ins}, Kit(change=TreeChange(), cwd=work, shell=RealShell()))
+    assert out["log"].splitlines()[0].startswith("PR 161: merging main conflicts in app.py")
+
+
 def test_union_drops_a_diff3_base_section() -> None:
     text = "a\n<<<<<<< ours\nb\nc\n||||||| base\nb\n=======\nb\nd\n>>>>>>> theirs\ne\n"
     assert simple.union_progress(text) == "a\nb\nc\nd\ne\n"

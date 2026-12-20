@@ -347,7 +347,10 @@ class Executor:
                 return f"`{step.max_visits}` is not set to an integer in the plan"
         used = (rec.rejections if step.count_visits else rec.visits).get(sid, 0)
         if not resuming and limit is not None and used >= limit:
-            why = f"`{sid}` used its {limit} visit(s)"
+            # its last log says what it kept running into (a PR and its conflicting files)
+            why = f"`{sid}` used its {limit} visit(s)" + headline(
+                (rec.data.get(sid) or {}).get("log")
+            )
             last = rec.outcomes.get(sid)
             unreviewed = last not in (None, SKIPPED, sd.proceed_outcome)
             if step.on_exhausted in CONTINUING_EXITS and unreviewed:
