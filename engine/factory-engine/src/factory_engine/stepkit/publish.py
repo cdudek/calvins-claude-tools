@@ -793,6 +793,9 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     # 1.x release-merge accepts only the integration branch's PR when the plan has one
     branch = ship.get("integration") or ship.get("releaseBranch") or f"release/{leg['slug']}"
     base = ship_branch(kit.shell, kit.cwd, str(ship.get("base") or "main"))
+    if branch == base:  # never a push to the branch PRs merge into: a protected one refuses it
+        why = f"the release branch {branch} is the base: the engine never pushes to {base}"
+        return result(output={"status": "refused", "why": why}, log=why)
     if not only:  # the snapshots against the approved baseline, then the new baseline joins the PR
         unasked, approve = ui_baseline(kit, leg["slug"], pr_base(kit, ins))
         ins = {**ins, "uiUnasked": unasked, "uiBaseline": approve}

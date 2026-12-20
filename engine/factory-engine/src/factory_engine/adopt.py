@@ -62,6 +62,17 @@ def revise(r: RunRecord, plan: dict[str, Any], frozen: dict[str, Any]) -> None:
     r.status, r.reason, r.current, r.recent, r.stall = READY, "", None, [], {}
 
 
+def only_shipping_differs(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    """A plan revision that changes how the run ships (integration branch, merge mode) and nothing
+    it builds: the run keeps its history and goes on under the new shipping."""
+    strip = lambda p: {k: v for k, v in p.items() if k not in ("shipping", "change")}  # noqa: E731
+    keep = ("slug", "planPath")
+    same_change = all(
+        (old.get("change") or {}).get(k) == (new.get("change") or {}).get(k) for k in keep
+    )
+    return same_change and strip(old) == strip(new) and old.get("shipping") != new.get("shipping")
+
+
 def stuck_at_entry(r: RunRecord, flow_paths: list[Path]) -> bool:
     """A run blocked or parked at its flow's entry step with nothing done past it: the run
     `preflight` refused (a broken approved commit). A revision may replace its approval."""
@@ -127,8 +138,17 @@ def _adopt(
         (existing.status == PARK and undetailed_ids(existing.plan.get("milestones") or []))
         or stuck_at_entry(existing, flow_paths)
     )
+    reship = False
     if existing is not None and not again:
-        raise GoError(f"{slug} already has a run record: nothing to adopt")
+        revised = engine_plan(
+            read_block(shown.stdout),
+            {"planPath": plan_rel, "approved": sha, "slug": slug},
+            load_cadence(repo),
+        )
+        reship = only_shipping_differs(existing.plan, revised)
+        if not reship:
+            raise GoError(f"{slug} already has a run record: nothing to adopt")
+    again = again or reship
     if existing is not None:
         old = str(existing.plan.get("change", {}).get("approved", ""))
         if old and _git(repo, "merge-base", "--is-ancestor", old, sha).returncode != 0:
@@ -206,6 +226,8 @@ def _adopt(
                 off=sorted(off),
             )  # fmt: skip
         )
+    elif reship:  # history stays: only the plan (its shipping) and the way back to work change
+        rec = store.update(lambda r: revise(r, plan, frozen))
     else:
         rec = store.update(lambda r: reset_to_ready(r, plan, frozen))
     pid, children = write_issues(

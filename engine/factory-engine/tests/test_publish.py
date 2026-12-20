@@ -660,3 +660,10 @@ def test_a_partial_release_body_lists_only_the_shipped_outcomes_and_names_the_wi
         "this PR and ship with the run that delivers them"
     ]
     assert publish.withheld_line({}) == []
+
+
+def test_the_engine_never_pushes_to_the_branch_the_pr_merges_into() -> None:
+    sh = Gh(checks=[])
+    out, _ = ship_it(sh, shipping={**SHIP, "integration": "main"})
+    assert out["output"]["status"] == "refused" and "never pushes" in out["log"]
+    assert not [c for c in sh.calls if c[:2] == ["git", "push"]]
