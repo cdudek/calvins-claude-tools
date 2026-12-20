@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from factory_engine.basetip import cut_ref
 from factory_engine.stepkit.app import restore_recorded_dirt
 from factory_engine.stepkit.kit import Kit
 
@@ -42,7 +43,9 @@ def tip_ref(kit: Kit, ship: dict[str, Any], slug: str) -> str:
     else origin's integration branch (or base)."""
     if ship.get("integration") and _rev(kit, local_ref(slug)):
         return local_ref(slug)
-    return f"refs/remotes/origin/{ship.get('integration') or ship.get('base') or 'main'}"
+    if ship.get("integration"):
+        return f"refs/remotes/origin/{ship['integration']}"
+    return cut_ref(str(ship.get("base") or "main"))
 
 
 def recorded_target(cwd: Path, ms: str) -> str | None:
@@ -64,7 +67,7 @@ def advance_local(kit: Kit, ship: dict[str, Any], slug: str) -> bool:
     if not (ship.get("integration") and local):
         return False
     kit.shell.run(["git", "fetch", "-q", "--", "origin"], kit.cwd)
-    base = _rev(kit, f"refs/remotes/origin/{ship.get('base') or 'main'}")
+    base = _rev(kit, cut_ref(str(ship.get("base") or "main")))
     if not base or base == local or not _is_ancestor(kit, local, base):
         return False
     return kit.shell.run(["git", "update-ref", local_ref(slug), base, local], kit.cwd)[0] == 0
