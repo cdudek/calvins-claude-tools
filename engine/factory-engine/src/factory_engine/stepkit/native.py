@@ -842,6 +842,8 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     ins = call.inputs
     m = dict(ins["milestone"])
     ms, cwd, tasks = m["id"], cwd_of(call, env), env.tasks(call, m["id"], m)
+    if ins.get("retry"):  # the owner's retry of a stopped fix: a fresh attempt budget (r3 release)
+        tasks.add({"t": "retry", "M": ms})
     kind = str(ins.get("kind", "builder"))
     log = ins.get("log")
     what = (log if isinstance(log, str) else str(log))[:200]
