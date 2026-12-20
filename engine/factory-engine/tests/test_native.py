@@ -1359,3 +1359,39 @@ def test_the_fix_brief_points_at_the_boards_the_change_names(tmp_path: Path) -> 
     plan = {"change": {"slug": "chg"}}
     env: Any = SimpleNamespace(plan=plan, ctx=SimpleNamespace(repo=tmp_path))
     assert native.board_paths(env) == ["docs/design/Panel.dc.html"]
+
+
+def test_a_run_with_existing_milestone_checkouts_still_seeds_the_integration_ref(
+    tmp_path: Path,
+) -> None:  # a sha base: the refresh of a resumed milestone merged a branch origin never had
+    from factory_engine.stepkit.kit import RealShell
+
+    origin, repo = tmp_path / "origin", tmp_path / "repo"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    _git(tmp_path, "clone", "-q", str(origin), str(repo))
+    _git(
+        repo,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "s",
+    )
+    _git(repo, "push", "-q", "origin", "main")
+    sha = _git(repo, "rev-parse", "HEAD")
+    plan = {"change": {"slug": "s", "approved": sha}, "milestones": [],
+            "shipping": {"base": sha, "integration": "integration/x"}}  # fmt: skip
+    seen: list[str] = []
+
+    def subflow(*a: Any) -> Any:
+        seen.append(a[0])
+        raise AssertionError("no milestone to run")
+
+    e = NativeEnv(ctx=RunContext(repo=repo, run_id="r", worktree=repo), agent=FakeAgent(),
+                  plan=plan, shell=RealShell(), subflow=subflow)  # fmt: skip
+    native.run_flow(StepCall("milestones", "run", "run_flow", 1, 1, {"flow": "milestone"}), e)
+    assert _git(repo, "rev-parse", "refs/factory/s/integration") == sha

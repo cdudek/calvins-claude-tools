@@ -2672,6 +2672,8 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
                       items=child_items("release", rec))  # fmt: skip
     if approved and not ship.get("integration"):  # a resumed milestone skips cut_ref
         drop_shipped_cut(env, slug, str(ship.get("base") or "main"), approved)
+    if ship.get("integration"):  # a resumed milestone skips cut_ref: seed the ref for its refresh
+        cut_ref(env, slug, ship, approved)
     deps = deps_of(milestones, ordered=not plan.get("continueOnOpen"))
     finished: dict[str, str] = {}
     why: dict[str, str] = {}  # the stop reason of each milestone that did not finish
