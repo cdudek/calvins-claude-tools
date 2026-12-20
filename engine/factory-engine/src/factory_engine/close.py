@@ -100,6 +100,24 @@ def _release(
     return [x for x in lines if x]
 
 
+def _settle(
+    repo: Path, run_id: str, rec: RunRecord, runs: dict[str, RunRecord], dry: bool
+) -> list[str]:
+    """A finished run's milestone left blocked or parked shipped with its open items: its issue is
+    closed, so its record is done too, or `factory status` keeps asking the owner about it."""
+    if rec.status != "done":
+        return []
+    lines = []
+    for mid in rec.issue.get("children") or {}:
+        child = runs.get(f"{run_id}/{mid}")
+        if child is None or child.status not in ("blocked", "park"):
+            continue
+        lines.append(f"milestone {mid} record: {child.status} -> done")
+        if not dry:
+            GitRefStore(repo, f"{run_id}/{mid}").update(lambda r: setattr(r, "status", "done"))
+    return lines
+
+
 def sweep(
     repo: Path, tracker: Tracker, shell: Shell | None = None, dry_run: bool = False
 ) -> list[str]:
@@ -111,7 +129,10 @@ def sweep(
     lines: list[str] = []
     for run_id, rec in all_runs.items():
         issue = str(rec.issue.get("id") or "")
-        if "/" in run_id or not issue or rec.issue.get("released"):
+        if "/" in run_id or not issue:
+            continue
+        if rec.issue.get("released"):  # shipped before this fix existed: settle what it left
+            lines += _settle(repo, run_id, rec, all_runs, dry_run)
             continue
         slug = str((rec.plan.get("change") or {}).get("slug") or run_id)
         try:
@@ -123,6 +144,7 @@ def sweep(
             if info.get("mergedAt"):
                 done = _release(tracker, rec, run_id, all_runs, str(info.get("url") or ""), dry_run)
                 lines += done
+                lines += _settle(repo, run_id, rec, all_runs, dry_run)
                 if not dry_run:
                     GitRefStore(repo, run_id).update(lambda r, n=number: r.issue.update(released=n))
             elif info.get("state") == "CLOSED" and not tracker.get(issue).closed:
