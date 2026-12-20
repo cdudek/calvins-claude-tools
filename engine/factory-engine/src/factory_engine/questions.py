@@ -1287,6 +1287,10 @@ def rescope_fix_rounds(store: Store) -> int:
     def build(recs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
         done.clear()
         out: list[dict[str, Any]] = []
+        # only the newest grants can still act: an older one was spent by its round
+        newest = max(
+            (int(x.get("rounds") or 0) for x in recs if x.get("kind") == FIX_ROUND), default=0
+        )
         for q in rec.questions:
             if q["kind"] != ITEM or q["status"] != ANSWERED or not q.get("applied"):
                 continue
@@ -1305,7 +1309,9 @@ def rescope_fix_rounds(store: Store) -> int:
                 ),
                 None,
             )
-            if grant is None or grant.get("scoped") or any(x.get("narrows") == why for x in recs):
+            if grant is None or grant.get("scoped") or int(grant.get("rounds") or 0) < newest:
+                continue
+            if any(x.get("narrows") == why for x in recs):
                 continue
             held, covered, _ = round_items(rec, q, recs)
             keep = {k: v for k, v in grant.items() if k not in ("n", "ts")}
