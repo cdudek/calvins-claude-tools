@@ -1218,10 +1218,10 @@ def round_items(
         if not reason:
             continue  # nothing of it is public: it stays open
         held.append(i)
-        # an owner finding keeps its id: the verify after the round answers for it by that id
+        # a finding keeps its item id: the builder's report and the verify after the round
+        # answer for it by that id
         covered.setdefault(
-            same_finding(reason),
-            {"review": review, "reason": reason, **({"id": i["id"]} if review == "owner" else {})},
+            same_finding(reason), {"review": review, "reason": reason, "id": i["id"]}
         )
     return held, list(covered.values()), owners
 

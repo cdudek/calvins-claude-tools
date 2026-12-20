@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import integrate
-from factory_engine.stepkit import app, receipts, report
+from factory_engine.stepkit import app, itemreport, receipts, report
 from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.findings import blocks, findings_of, format_finding
 from factory_engine.stepkit.kit import Kit, Shell, inputs, milestone_of, result
@@ -379,7 +379,7 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         log = "\n\n".join(f"## {n}\n{text}".rstrip() for n, text in sections.items())
         recheck = {n: True for n in [*failing, *(c["review"] for c in held_by)] if n in RECHECKED}
         return result(output={**out, "status": "fix", "log": log, "architecture": arch,
-                              "code": bool(code),
+                              "code": bool(code), "todo": round_todo(ins, code, sections, held_by),
                               "recheck": recheck,
                               "note": f"one fix round for: {', '.join(failing) or granted_for}"
                               })  # fmt: skip
@@ -407,6 +407,30 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         return proof_round(ins, out, [i for i in items if isinstance(i.get("finding"), dict)])
     note = f"{len(items)} item(s) left open after the fix round"
     return result(output={**out, "status": "done", "items": items, "note": note})
+
+
+def round_todo(
+    ins: dict[str, Any], code: list[str], sections: dict[str, str], held_by: list[dict[str, Any]]
+) -> list[dict[str, str]]:
+    """The items the fix round must account for, each with an id: the findings the owner granted
+    (their own item ids), then each failing review's blocking findings (`<review>-<n>`), or its
+    whole section when it names none. A finding the grant already lists is listed once."""
+    from factory_engine.questions import same_finding
+
+    todo: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for k, c in enumerate(held_by, 1):
+        text = str(c["reason"]).removeprefix("owner: ")
+        todo.append(itemreport.item(str(c.get("id") or f"{c['review']}-held-{k}"), text))
+        seen.add(same_finding(str(c["reason"])))
+    for n in code:
+        found = [f for f in findings_of(ins.get(n + "Out")) or [] if blocks(f)]
+        mine = [(f"{n}: {format_finding(f)}", format_finding(f)) for f in found]
+        fresh = [(k, t) for k, (r, t) in enumerate(mine, 1) if same_finding(r) not in seen]
+        todo += [itemreport.item(f"{n}-{k}", t) for k, t in fresh]
+        if not found and not any(c["review"] == n for c in held_by) and sections.get(n):
+            todo.append(itemreport.item(n, sections[n]))
+    return todo
 
 
 def triage_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
@@ -680,7 +704,7 @@ def fix_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """A fix visit that ends `failed` (finish refused it) is never `done`: it is `exhausted`, so
     the flow parks or opens an item instead of pretending the fix landed (defect 61)."""
     out = dict(doc.get("output") or {})
-    if out.get("status") == "failed":
+    if out.get("status") == "failed" or out.get("left"):  # a listed item nobody accounted for
         out["status"] = "exhausted"
     return status_eval({"output": out}, ("done", "exhausted"), "exhausted")
 
