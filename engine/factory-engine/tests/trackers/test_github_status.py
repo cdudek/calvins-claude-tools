@@ -196,7 +196,7 @@ def repair_world() -> tuple[GitHubTracker, StubGh, ListShell]:
 
 def test_repair_dry_run_counts_and_writes_nothing() -> None:
     t, gh, shell = repair_world()
-    counts, changed = statuses.repair("o/r", t, shell, dry_run=True)  # type: ignore[arg-type]
+    counts, changed, _ = statuses.repair("o/r", t, shell, dry_run=True)  # type: ignore[arg-type]
     assert dict(counts) == {"in_progress": 2, "done": 1, "todo": 2, "backlog": 1}
     assert changed == 4  # the run, the open milestone, the question, the check
     assert gh.set == []
@@ -255,3 +255,41 @@ def test_repair_keeps_in_review_and_moves_unlabelled_backlog_milestones_to_todo(
     gh = StubGh(stub)
     statuses.repair("o/r", GitHubTracker(gh, repo="o/r"), ListShell(listing))  # type: ignore[arg-type]
     assert [gh.issues[n]["status"] for n in (1, 2, 3)] == ["In review", "Todo", "In progress"]
+
+
+class DepsGh:
+    """Issue 2 (M2) is blocked by issue 1 (M1, merged); records every DELETE."""
+
+    def __init__(self) -> None:
+        self.deleted: list[str] = []
+        self.blocking = [{"number": 2, "state": "open"}]
+
+    def __call__(self, argv: Sequence[str], stdin: str | None = None) -> RunResult:
+        path = next(a for a in argv if a.startswith("repos/"))
+        if "--method" in argv and "DELETE" in argv:
+            self.deleted.append(path)
+            return _ok({})
+        if path.endswith("/dependencies/blocking?per_page=100"):
+            return _ok(self.blocking)
+        return _ok({"id": 1001})
+
+
+def test_unblock_deletes_every_blocked_by_link_that_points_at_the_issue() -> None:
+    gh = DepsGh()
+    assert GitHubTracker(gh, repo="o/r").unblock("1") == ["2"]  # type: ignore[arg-type]
+    assert gh.deleted == ["repos/o/r/issues/2/dependencies/blocked_by/1001"]
+    gh.deleted.clear()
+    gh.blocking = []
+    assert GitHubTracker(gh, repo="o/r").unblock("1") == []  # type: ignore[arg-type]
+    assert gh.deleted == []
+
+
+def test_repair_counts_and_removes_stale_links_of_merged_milestones() -> None:
+    t, gh, shell = repair_world()
+    t.blocking = lambda n: ["9"] if n == "2" else []  # type: ignore[method-assign]
+    freed: list[str] = []
+    t.unblock = lambda n: freed.append(n) or []  # type: ignore[method-assign]
+    assert statuses.repair("o/r", t, shell, dry_run=True)[2] == 1  # type: ignore[arg-type]
+    assert freed == []
+    assert statuses.repair("o/r", t, shell)[2] == 1  # type: ignore[arg-type]
+    assert freed == ["2"]  # the open `done` milestone; the closed one links nothing live

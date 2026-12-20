@@ -246,3 +246,13 @@ def test_rename_numbers_a_runs_questions_one_to_n_like_the_live_posting(tmp_path
     close.rename_issues(tmp_path, w.t)
     assert w.t.get(ids[0]).title == "[Nymphes v1] - [Question] - [R3-Q1] - Take it up?"
     assert w.t.get(ids[1]).title == "[Nymphes v1] - [Question] - [R3-Q2] - Accept it?"
+
+
+def test_a_milestone_merged_into_the_run_stops_blocking_the_ones_after_it(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    w.t._rows[w.kids["M2"]].blocked_by = [w.kids["M1"]]  # M2 waits for M1, as `go` linked them
+    assert w.t.blockers(w.kids["M2"]) == [w.kids["M1"]]
+    close.sweep(tmp_path, w.t, Gh("OPEN", merged=False), dry_run=True)
+    assert w.t.blockers(w.kids["M2"]) == [w.kids["M1"]]  # a dry run changes nothing
+    close.sweep(tmp_path, w.t, Gh("OPEN", merged=False))  # M1 is merged in the ledger
+    assert w.t.blockers(w.kids["M2"]) == []

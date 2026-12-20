@@ -102,6 +102,16 @@ class Tracker(ABC):
     def blockers(self, issue_id: str) -> list[str]:
         """Ids of the blockers that are still open."""
 
+    def blocking(self, issue_id: str) -> list[str]:
+        """Ids of the issues that list this one as an open blocker. A tracker whose blocker
+        links never leave a built milestone showing `blocked` has none to report."""
+        return []
+
+    def unblock(self, issue_id: str) -> list[str]:
+        """Remove the blocker links that point at this issue (it is built and merged into the
+        run, so nothing waits for it any more); the ids of the issues freed from it."""
+        return []
+
     @abstractmethod
     def claim(self, issue_id: str, run: str) -> None:
         """Mark the issue `running` for run id `run`. Idempotent for the same run.
