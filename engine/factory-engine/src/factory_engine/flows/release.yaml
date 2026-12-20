@@ -204,7 +204,7 @@ steps:
     uses: builder-fix
     agent: builder
     skipUnless: steps.triage.output.code   # only architecture findings: the architecture fixer alone
-    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: review, log: steps.triage.output.log }
+    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: review, log: steps.triage.output.log, todo: steps.triage.output.todo }
     # exhausted or skipped: nothing landed, so the architecture fix runs alone; either way triage
     # sees it and fixes no more
     next: { done: fix-architecture, exhausted: fix-architecture-only, skipped: fix-architecture-only }

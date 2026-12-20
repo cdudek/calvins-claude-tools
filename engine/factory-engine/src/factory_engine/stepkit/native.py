@@ -43,6 +43,7 @@ from factory_engine.scrub import scrubbed
 from factory_engine.stepkit import (
     app,
     hidden,
+    itemreport,
     proof,
     receipts,
     shots,
@@ -911,10 +912,19 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         brief["requirements"] = started.reqs
     if env.plan.get("light"):
         brief["issue"] = env.plan.get("issueText")  # the whole change, in the issue's own words
+    todo = _todo(ins) if kind == "review" else []
+    parts = itemreport.groups(todo) or [[]]  # one builder per group, in order, on this branch
+    if todo:
+        brief = {**brief, "items": parts[0], "log": itemreport.text_of(parts[0])}
     said = _builder_visit(call, env, m, wt, "builder-fix/prompt.md", brief)
     said = checked_visit(call, env, m, wt, "builder-fix/prompt.md", brief, said)
     if said.unavailable:
         return stopped(said)
+    undone: dict[str, str] = {}
+    if todo:
+        said, undone, n = cover_items(call, env, m, wt, brief, parts, todo, said, tasks, attempt, n)
+        if said.unavailable:
+            return stopped(said)
     sha = task_head(env, wt)
     fin = tasks.finish(task)
     earlier = said.output
@@ -936,7 +946,19 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
                 log=f"{note}{kind}: refused twice for the same files: {', '.join(sorted(same))}",
             )
     round_out = _round_said(earlier, said.output)  # both visits of the round, for the ledger
+    round_out["refuted"] += itemreport.refutations(todo, round_out)  # judged by the next review
     ledger = _ledger(round_out)
+    gave_up = itemreport.blocked(todo, round_out)
+    unfinished = {
+        **({"left": sorted(undone)} if undone else {}), **({"blocked": gave_up} if gave_up else {})
+    }  # fmt: skip
+    said_left = (
+        f"{kind}: {len(undone)} listed item(s) not done after {n} attempt(s): "
+        + "; ".join(f"{i} ({why})" for i, why in undone.items())
+        + "\n"
+        if undone
+        else ""
+    )
     seen = record_evidence(tasks, said.output, ms, task, sha, said.log_name) if fin.ok else ""
     if fin.ok and kind in ("suites", "gap"):
         note_edited_tests(env, tasks, cwd, task)
@@ -956,25 +978,86 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
             )
         return Result(
             output={"status": "done" if retry else "exhausted", "kind": kind, "attempt": n,
-                    "task": task, **ledger,
+                    "task": task, **ledger, **unfinished,
                     **({"evidence": _commands(round_out)} if retry else {})},
-            log=f"{note}{kind}: the fix changed nothing; "
+            log=f"{note}{said_left}{kind}: the fix changed nothing; "
             f"{'no progress this round' if retry else 'stopped'}. {head}{why}",
         )  # fmt: skip
     return Result(
         output={
-            "status": "done" if fin.ok else "failed",
+            # a listed item nobody accounted for is never done, whatever the builder called itself
+            "status": ("exhausted" if undone else "done") if fin.ok else "failed",
             "kind": kind,
             "attempt": n,
             "task": task,
             # a proof round that landed code: the reviews of the new code run again
             **({"changed": True} if kind == "proof" and fin.ok else {}),
             **ledger,
+            **unfinished,
             # a hidden-test round that committed may still refute: the writer judges its evidence
             **({"evidence": _commands(round_out)} if kind == "hidden" else {}),
         },
-        log=note + fin.text[-1500:] + seen,
+        log=note + said_left + fin.text[-1500:] + seen,
     )
+
+
+def _todo(ins: dict[str, Any]) -> list[dict[str, Any]]:
+    """The items triage listed for this round (each with an id), or none."""
+    raw = ins.get("todo")
+    return [t for t in raw if isinstance(t, dict) and t.get("id")] if isinstance(raw, list) else []
+
+
+def cover_items(
+    call: StepCall,
+    env: NativeEnv,
+    m: dict[str, Any],
+    wt: Path,
+    brief: dict[str, Any],
+    parts: list[list[dict[str, Any]]],
+    todo: list[dict[str, Any]],
+    said: Result,
+    tasks: TasksPort,
+    attempt: str,
+    n: int,
+) -> tuple[Result, dict[str, str], int]:
+    """Every listed item gets an account before the round counts as done. The groups after the
+    first run now, one builder each, in this worktree. Then code compares the report with the
+    list: what is missing or not validly accounted for goes back to a fresh builder, only those
+    items, each retry charged to the step's attempt budget; once it is spent the items still
+    open are returned by id. Returns the merged answer, those items with why, and the attempt."""
+    prompt = "builder-fix/prompt.md"
+
+    def landed(sha: str) -> bool:
+        return (
+            len(sha) >= 7
+            and env.shell.run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], wt)[0] == 0
+        )
+
+    def run(group: list[dict[str, Any]], said: Result, missed: dict[str, str]) -> Result:
+        ask = {**brief, "items": group, "log": itemreport.text_of(group)}
+        if missed:
+            ask["missed"] = {t["id"]: missed[t["id"]] for t in group}
+        more = checked_visit(
+            call, env, m, wt, prompt, ask, _builder_visit(call, env, m, wt, prompt, ask)
+        )
+        if more.unavailable or more.output is None:
+            return more if more.unavailable else said
+        return replace(more, output=itemreport.merge(said.output, more.output))
+
+    for group in parts[1:]:
+        said = run(group, said, {})
+        if said.unavailable:
+            return said, {}, n
+    while left := itemreport.unaccounted(todo, said.output, landed):
+        charged = tasks.attempt(attempt, f"{len(left)} listed item(s) not accounted for")
+        n = charged.n or n
+        if charged.spent:
+            return said, left, n
+        for group in itemreport.groups([t for t in todo if t["id"] in left]):
+            said = run(group, said, left)
+            if said.unavailable:
+                return said, {}, n
+    return said, {}, n
 
 
 def note_edited_tests(env: NativeEnv, tasks: TasksPort, cwd: Path, task: str) -> None:
