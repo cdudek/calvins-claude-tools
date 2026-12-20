@@ -139,7 +139,7 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
         protected=_strings(inputs.get("protected")),
         edit_only=_strings(inputs.get("editOnly")),
         owned=_owned(inputs) if builder else [],
-        read_extra=_references(),
+        read_extra=[*_references(), *_plan_dir(inputs)],
         checks=checks,
         # the programs of every repo check too: a compound check (`a || (cd x && cargo test)`)
         # grants nothing as a whole, so a fix builder was refused `cargo` (r3, round 4)
@@ -187,6 +187,11 @@ def _references() -> list[Path]:
     """The reference notes the step prompts name (scorers.md, review-policy.md, ...): the engine
     ships them, and every role may read them."""
     return [REFERENCES]
+
+
+def _plan_dir(inputs: Mapping[str, Any]) -> list[Path]:
+    """The approved change folder a builder reads (it is outside the task worktree)."""
+    return [Path(str(inputs["planDir"]))] if inputs.get("planDir") else []
 
 
 def _owned(inputs: Mapping[str, Any]) -> list[str]:
