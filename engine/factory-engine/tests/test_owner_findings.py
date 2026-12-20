@@ -80,7 +80,10 @@ def test_filed_findings_are_granted_reach_the_builder_and_supersede_the_stop(
     assert rec.status == "running" and rec.reopened  # the answer reopened the parked run
     assert next(q for q in rec.questions if q["id"] == stop["id"])["status"] == "superseded"
     (g,) = [r for r in ledger.read(repo, "chg") if r.get("kind") == "fix-round"]
-    assert [(c["review"], c["id"]) for c in g["items"]] == [("owner", "item-2"), ("owner", "item-3")]
+    assert [(c["review"], c["id"]) for c in g["items"]] == [
+        ("owner", "item-2"),
+        ("owner", "item-3"),
+    ]
     # triage sends the builder with the findings, although no review failed
     got = triage([g], rounds=1, verify="passed", verifyLog="", security="passed")
     assert got["status"] == "fix" and got["code"]
@@ -107,6 +110,7 @@ def test_a_finding_is_refused_while_the_run_is_running(repo: Path, capsys) -> No
 
 def verify_after(parent: GitRefStore, rows: list[dict[str, Any]]) -> None:
     """The release after the granted round: one more triage visit, a final-verify that answered."""
+
     def mutate(r: RunRecord) -> None:
         r.visits["triage"] = 2
         r.visits["fix-all"] = 2

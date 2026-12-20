@@ -1,6 +1,8 @@
 inputs:
   milestone: { required: true }
   change: { required: false }
+  shipping: { required: false }  # the plan's base: a file it lacks was added by this run
+  boardProblems: { required: false }  # set by prepare: design boards that cannot render
   commands: { required: false }
   start: { required: false }  # the plan's start command and health URL: code launches the app
   health: { required: false }
@@ -23,4 +25,4 @@ output:
           verdict: { enum: [PASS, FAIL, OUT-OF-SCOPE, BLOCKED] }
           evidence: { type: string }
           screen: { type: string }  # the screen the row is about; a re-checked row repeats it
-          file: { type: string }   # FAIL: the repo path the fix goes in
+          file: { type: string }   # FAIL: the repo path the fix goes in; OUT-OF-SCOPE: where the defect lives (a file the base lacks makes it a FAIL)

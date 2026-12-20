@@ -45,6 +45,24 @@ _SIZE = (
     f" path: location.pathname + location.search, over: {OVER}}}); }})()"
 )
 
+# the landmarks and named regions a screen is built from, and its sliders: one that is rendered but
+# has no width or height while it holds content is a collapsed layout (a flex child with no
+# `flex: 1`, a shell that was never mounted), whatever its tests and axe say
+COLLAPSED = (
+    "(() => { const out = [], q = 'main,[role=main],header,[role=banner],nav,[role=navigation],"
+    "[role=region],section[aria-label],section[aria-labelledby],[role=slider],input[type=range]';"
+    " for (const e of document.querySelectorAll(q)) {"
+    " if (e.closest('[hidden],[aria-hidden=true],[inert]') || !e.getClientRects().length) continue;"
+    " const s = getComputedStyle(e); if (s.visibility === 'hidden') continue;"
+    " const r = e.getBoundingClientRect();"
+    " const held = e.childElementCount > 0 || (e.textContent || '').trim() !== ''"
+    " || e.matches('[role=slider],input[type=range]');"
+    " if (held && (r.width < 1 || r.height < 1)) out.push(e.tagName.toLowerCase()"
+    " + (e.getAttribute('aria-label') ? '[' + e.getAttribute('aria-label') + ']' : '')"
+    " + (e.id ? '#' + e.id : '') + ' ' + Math.round(r.width) + 'x' + Math.round(r.height)); }"
+    " return JSON.stringify({collapsed: out.slice(0, 10)}); })()"
+)
+
 TEXT_CAP = 50_000
 _TEXT = (
     "(() => { const t = [document.body ? document.body.innerText : ''];"
@@ -138,7 +156,31 @@ def sanitize(doc: dict[str, Any]) -> dict[str, Any]:
             isinstance(b, bool) for b in over.values()) else {},
         "exceptions": [str(e) for e in raised] if isinstance(raised, list) else None,
         "text": doc["text"] if isinstance(doc.get("text"), str) else None,
+        "collapsed": [str(x) for x in doc["collapsed"]]
+        if isinstance(doc.get("collapsed"), list) else None,
     }  # fmt: skip
+
+
+def collapsed(d: Driver) -> list[str] | None:
+    """The rendered regions of the open page that have no size (None: not measured)."""
+    got = d.eval(COLLAPSED)
+    found = got.get("collapsed") if isinstance(got, dict) else None
+    return [str(x) for x in found] if isinstance(found, list) else None
+
+
+def collapsed_at(driver: str, cwd: Path, url: str, budget: float = 40) -> list[str] | None:
+    """The regions with no size on the page `url` serves, loaded fresh in a session of its own;
+    None when the driver gave nothing (a stopped app, no driver): that decides nothing."""
+    argv = [*driver.split(), "--session", f"factory-ux-{os.getpid()}"]
+    d = Driver(argv, cwd, budget)
+    try:
+        if d._run("set", "viewport", "1280", "800") is None or d._run("open", url) is None:
+            return None
+        d._run("wait", "--load", "load")
+        d._run("wait", "500")  # a single-page app mounts after the load event
+        return collapsed(d)
+    finally:
+        Driver(argv, cwd, 5)._run("close")
 
 
 def measure(d: Driver) -> dict[str, Any]:
@@ -146,7 +188,8 @@ def measure(d: Driver) -> dict[str, Any]:
     exceptions. The page is only read, never resized: a capture inside a hidden test must not
     change the state the test goes on in."""
     out: dict[str, Any] = {"width": None, "height": None, "axe": None, "overflow": {},
-                           "exceptions": None, "url": None, "text": None}  # fmt: skip
+                           "exceptions": None, "url": None, "text": None,
+                           "collapsed": None}  # fmt: skip
     size = d.eval(_SIZE)
     if isinstance(size, dict):
         path = size.get("path")
@@ -156,6 +199,7 @@ def measure(d: Driver) -> dict[str, Any]:
     seen = d.eval(_TEXT)  # what a person can read and what a screen reader announces
     if isinstance(seen, dict) and isinstance(seen.get("text"), str):
         out["text"] = seen["text"]
+    out["collapsed"] = collapsed(d)
     if d.eval(axe_script()) == {"ready": True}:
         found = d.eval(_RUN)
         out["axe"] = clean_axe(found)

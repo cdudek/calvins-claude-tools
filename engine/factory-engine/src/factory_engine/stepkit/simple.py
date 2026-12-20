@@ -371,7 +371,8 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             # builder's to edit (`native.explicit_files`)
             more = [
                 str(c["reason"]).removeprefix("owner: ") if n == "owner" else c["reason"]
-                for c in held_by if c["review"] == n and str(c["reason"]) not in text
+                for c in held_by
+                if c["review"] == n and str(c["reason"]) not in text
             ]
             sections[n] = "\n".join(x for x in (text, *more) if x)
         granted_for = "the findings the owner granted"

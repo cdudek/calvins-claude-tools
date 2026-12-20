@@ -486,7 +486,8 @@ def owner_findings(doc: dict[str, Any], kit: Kit) -> list[dict[str, str]]:
 
     seen = {
         str(x.get("id")): x.get("result")
-        for x in (inputs(doc).get("previous") or {}).get("owner") or [] if isinstance(x, dict)
+        for x in (inputs(doc).get("previous") or {}).get("owner") or []
+        if isinstance(x, dict)
     }
     return [
         {"id": str(c["id"]), "finding": str(c["reason"]).removeprefix("owner: ")}
