@@ -91,6 +91,18 @@ def waived(recs: Records) -> dict[str, str]:
     }  # fmt: skip
 
 
+def shipped(recs: Records) -> dict[str, Any] | None:
+    """The owner's "ship what passes" grant: the release goes on with what passes, the rest is
+    one follow-up change. Its requirements are waived (`waived`), its hidden checks withheld."""
+    return latest(recs, "grant", kind="ship")
+
+
+def followup(recs: Records) -> str:
+    """The issue the follow-up change was filed as; empty until it is filed."""
+    r = latest(recs, "followup")
+    return str(r.get("id") or "") if r else ""
+
+
 OWNER_ASSET = re.compile(r"\bneeds? (?:an? |the )?(?:approved|owner)", re.I)  # an approved icon
 _AT = re.compile(r"([\w./-]+\.\w+):\d+")
 

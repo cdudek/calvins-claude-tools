@@ -125,6 +125,17 @@ REVIEW_OF = {"security": "security", "final-verify": "verify", "standards": "sta
              "ux": "ux"}  # fmt: skip
 WAIVE = "waive"  # the owner ships without requirements only they can prove, for now
 UNPROVEN = re.compile(r"final.verify: ((?:req-\d+(?:, )?)+) UNVERIFIED")
+SHIP = "ship-passing"  # the owner ships what passes; the rest becomes one follow-up change
+ROUNDS = re.compile(r"still fails a requirement after (\d+) fix round")
+
+
+def ship_ok(r: RunRecord) -> bool:
+    """A release stopped for good: its fix rounds stopped converging (at least one ran), or its
+    final check left a requirement unproven. The owner may ship what passes."""
+    if r.current != "release" or r.status not in (BLOCKED, PARK):
+        return False
+    rounds = ROUNDS.search(r.reason)
+    return bool(UNPROVEN.search(r.reason) or (rounds and int(rounds.group(1)) >= 1))
 
 
 def fixable(step: str) -> bool:
@@ -166,6 +177,7 @@ def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
     fix = [_fix_option()] if r.current == "release" and "triage" in r.reason else []
     ids = UNPROVEN.search(r.reason) if r.current == "release" else None
     waive = [_waive_option(ids.group(1).split(", "))] if ids else []
+    ship = [_ship_option()] if ship_ok(r) else []
     again, parked = (
         "a retry would repeat the same result: the builder refuted the failure as not "
         "fixable in its files",
@@ -178,6 +190,7 @@ def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
                 "" if outside or fix else parked),
         *close,
         *waive,
+        *ship,
         _option("b", "Keep it parked", "park",
                 "Nothing changes; the issue stays parked until you answer again.",
                 again if outside else ""),
@@ -198,10 +211,20 @@ def _waive_option(reqs: list[str]) -> dict[str, Any]:
     )  # fmt: skip
 
 
+def _ship_option() -> dict[str, Any]:
+    return _option(
+        "d", "Ship what passes; the rest becomes a follow-up change", SHIP,
+        "The release goes on without what still fails: those requirements are waived and listed "
+        "under Withheld in the release PR, the failing hidden checks are withheld, and the "
+        "open findings stay open. One follow-up issue (`factory:followup`) carries all of it for "
+        "your next planned run. Every other question of this stop closes with it.",
+    )  # fmt: skip
+
+
 def _keys(options: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The recommended option first, then the others; letters a, b, c in the order shown."""
     options = sorted(options, key=lambda o: not o["recommended"])
-    for key, o in zip("abcd", options, strict=False):
+    for key, o in zip("abcdef", options, strict=False):
         o["key"] = key
     return options
 
@@ -280,7 +303,11 @@ def _tier_question(item: dict[str, Any]) -> dict[str, Any]:
     )  # fmt: skip
 
 
-def item_question(item: dict[str, Any]) -> dict[str, Any]:
+def _release_step(step: str) -> bool:
+    return step.partition("/")[0] == "release"
+
+
+def item_question(item: dict[str, Any], ship: bool = False) -> dict[str, Any]:
     if item.get("kind") == "owner-approval":
         return _approval_question(item)
     if item.get("kind") == "tier-approval":
@@ -296,7 +323,8 @@ def item_question(item: dict[str, Any]) -> dict[str, Any]:
 
     if fixable(item["step"]) and item.get("kind") not in SPECIAL:
         options[0].update(recommended=False, why="")  # the round is the one recommended option
-        options = _keys([_fix_option(), *options])
+        extra = [_ship_option()] if ship and _release_step(item["step"]) else []
+        options = _keys([_fix_option(), *options, *extra])
     return _question(
         item["id"], ITEM, item["step"], f"Accept the open item from {item['step']}?",
         item.get("reason", ""), options,
@@ -331,7 +359,9 @@ def _line(item: dict[str, Any]) -> str:
     return _one_sentence(str(item.get("reason") or (item.get("finding") or {}).get("message")), 140)
 
 
-def group_question(step: str, items: list[dict[str, Any]], qid: str) -> dict[str, Any]:
+def group_question(
+    step: str, items: list[dict[str, Any]], qid: str, ship: bool = False
+) -> dict[str, Any]:
     """ONE question for the items one step opened: the step, a count by severity, the worst
     findings first. The owner can accept them all, take them one by one, or block the run."""
     rank = {s: n for n, s in enumerate([*SEVERITIES, "unrated"])}
@@ -347,7 +377,8 @@ def group_question(step: str, items: list[dict[str, Any]], qid: str) -> dict[str
                 "The run stops with these items as the reason, until you answer again."),
     ]  # fmt: skip
     if fixable(step):
-        options = _keys([_fix_option(), *options])
+        extra = [_ship_option()] if ship and _release_step(step) else []
+        options = _keys([_fix_option(), *options, *extra])
     q = _question(qid, ITEM, step, f"Decide the {len(items)} open items from {step}?",
                   "\n".join([summary, *lines[:TOP]]), options, never=True)  # fmt: skip
     q.update(members=[i["id"] for i in items], summary=summary, lines=lines)
@@ -392,14 +423,15 @@ def item_questions(r: RunRecord) -> list[dict[str, Any]]:
             i["closed"] = f"Same finding as {first}"
             new.remove(i)
     taken = {q["id"] for q in r.questions}
+    ship = ship_ok(r)
     out: list[dict[str, Any]] = []
     for step in dict.fromkeys(i["step"] for i in new):
         plain = [i for i in new if i["step"] == step and i.get("kind") not in SPECIAL]
         if len(plain) > 1:
-            out.append(group_question(step, plain, _group_id(step, taken)))
+            out.append(group_question(step, plain, _group_id(step, taken), ship))
             taken.add(out[-1]["id"])
     grouped = {m for q in out for m in q["members"]}
-    return [*out, *(item_question(i) for i in new if i["id"] not in grouped)]
+    return [*out, *(item_question(i, ship) for i in new if i["id"] not in grouped)]
 
 
 def _plain(r: RunRecord, q: dict[str, Any]) -> bool:
@@ -930,7 +962,7 @@ def poll_answers(
     done, _ = comment_answers(store, tracker, ids[0], owner, incoming=by)
     store.update(lambda r: r.issue.update(polled=started))
     if done and apply:
-        apply_answers(store)
+        apply_answers(store, tracker)
     return bool(done)
 
 
@@ -1245,6 +1277,24 @@ def grant_waiver(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
     ledger.append(repo, slug, build)
 
 
+def settle_ship(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
+    """The owner shipped what passes: this answer settles every open question that offers it (one
+    answer for the whole park: the others are superseded, closed on the tracker, and told where
+    the follow-up went), then the grant is recorded (`ship.grant_ship`)."""
+    from factory_engine.ship import grant_ship
+
+    mine = [o for o in r.questions if o is q or (
+        o["status"] == OPEN and o["kind"] in (ITEM, STOP)
+        and any(x["action"] == SHIP for x in o["options"]))]  # fmt: skip
+    for o in mine:
+        o["ships"] = True
+        if o is not q:
+            o.update(status=SUPERSEDED, covers=q["id"])
+    known = {i["id"] for i in r.items}
+    held = {m for o in mine if o["kind"] == ITEM for m in o.get("members") or [o["id"]]}
+    grant_ship(store, r, q, held & known)
+
+
 def settle_fix_rounds(store: Store) -> None:
     """Once the triage after an owner-granted round has run, each item that round covered is
     settled: gone from triage's open items it is closed ("Fixed in round N", never asked
@@ -1283,8 +1333,9 @@ def settle_fix_rounds(store: Store) -> None:
 
 
 def refresh_fix_offer(store: Store) -> int:
-    """Repair for a run an engine before 2.10.0 left: an open question about the release's
-    findings that does not offer the owner's one more fix round is asked again with it. The old
+    """Repair for a run an engine before 2.12.0 left: an open question about the release's
+    findings that does not offer the owner's one more fix round, the waiver or "ship what
+    passes" is asked again with it. The old
     question steps aside (its id gets `-old`, it points at the new one) and the new one keeps
     the id, so the owner's `factory answer` line is the one they know. Returns how many it
     replaced; a second call finds none."""
@@ -1293,20 +1344,21 @@ def refresh_fix_offer(store: Store) -> int:
     def mutate(r: RunRecord) -> None:
         items = {i["id"]: i for i in r.items}
         fresh: list[dict[str, Any]] = []
+        ship = ship_ok(r)
         for q in r.questions:
             if q["status"] != OPEN:
                 continue
             if q["kind"] == STOP:
                 new = stop_question(r, int(q["id"].rpartition("-")[2] or 1))
             elif q.get("members") and all(m in items for m in q["members"]):
-                new = group_question(q["step"], [items[m] for m in q["members"]], q["id"])
+                new = group_question(q["step"], [items[m] for m in q["members"]], q["id"], ship)
             elif q["id"] in items and items[q["id"]].get("kind") not in SPECIAL:
-                new = item_question(items[q["id"]])
+                new = item_question(items[q["id"]], ship)
             else:
                 continue
             if new["id"] != q["id"] or new["digest"] == q["digest"]:
                 continue
-            if not any(o["action"] in (FIX_ROUND, WAIVE) for o in new["options"]):
+            if not any(o["action"] in (FIX_ROUND, WAIVE, SHIP) for o in new["options"]):
                 continue
             new["seen"] = q.get("seen")
             q.update(id=f"{q['id']}-old", status=SUPERSEDED, replacedBy=new["id"])
@@ -1318,7 +1370,7 @@ def refresh_fix_offer(store: Store) -> int:
     return replaced[-1]
 
 
-def apply_answers(store: Store) -> RunRecord:
+def apply_answers(store: Store, tracker: Tracker | None = None) -> RunRecord:
     """Turn each recorded, unapplied answer into its effect on the run, once. `retry` reopens a
     stopped run (and clears the loop guard: the owner chose to go again; a retry the engine took
     by default keeps it, so the same stop again waits for the owner), `park` parks it,
@@ -1330,7 +1382,9 @@ def apply_answers(store: Store) -> RunRecord:
     finished milestones and withholds the undetailed rest instead of parking."""
 
     def waives(q: dict[str, Any]) -> bool:
-        return any(o["key"] == q.get("answer") and o["action"] == WAIVE for o in q["options"])
+        return any(
+            o["key"] == q.get("answer") and o["action"] in (WAIVE, SHIP) for o in q["options"]
+        )
 
     def mutate(r: RunRecord) -> None:
         # a waiver first: the round granted in the same pass leaves out what it holds open
@@ -1361,13 +1415,15 @@ def apply_answers(store: Store) -> RunRecord:
                 grant_fix_round(store, r, q)  # once per park: a sibling answer of the same batch
             if action == WAIVE and (r.status in (BLOCKED, PARK) or r.reopened):
                 grant_waiver(store, r, q)
+            if action == SHIP and (r.status in (BLOCKED, PARK) or r.reopened):
+                settle_ship(store, r, q)
             if action in ("accept-open", "ship-done") and r.status in (BLOCKED, PARK):
                 if action == "accept-open":
                     _close_stopped_children(store, r)
                 else:  # the milestones step ships the finished ones and withholds the rest
                     r.plan["shipDone"] = True
                 r.status, r.reason, r.recent, r.reopened = "running", "", [], False
-            elif (action in ("retry", FIX_ROUND, WAIVE) or approval) and r.status in (
+            elif (action in ("retry", FIX_ROUND, WAIVE, SHIP) or approval) and r.status in (
                 BLOCKED,
                 PARK,
             ):
@@ -1384,4 +1440,10 @@ def apply_answers(store: Store) -> RunRecord:
             elif action == "block" and r.status != DONE:
                 r.status, r.reason = BLOCKED, f"{OWNER_BLOCK} on {q['id']}"
 
-    return store.update(mutate)
+    rec = store.update(mutate)
+    if tracker is not None and rec.issue.get("followupDraft"):
+        from factory_engine.ship import file_followup
+
+        file_followup(store, tracker)  # before the release goes on: its PR links the follow-up
+        rec = store.load() or rec
+    return rec

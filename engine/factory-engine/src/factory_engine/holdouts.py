@@ -64,6 +64,12 @@ def results_file(repo: Path, slug: str) -> Path:
     return store_dir(repo, slug).parent / f"{slug}.results.jsonl"
 
 
+def withheld_file(repo: Path, slug: str) -> Path:
+    """The hidden checks the owner shipped without (`ship what passes`), by id: private like the
+    results, because the shared ledger a builder reads must not say which check fails."""
+    return store_dir(repo, slug).parent / f"{slug}.withheld.json"
+
+
 def setup_file(repo: Path, slug: str) -> Path:
     """The tests that got past their setup on the base commit (ids), beside the results: a later
     SETUP failure of such a test is a product regression, not a broken test."""

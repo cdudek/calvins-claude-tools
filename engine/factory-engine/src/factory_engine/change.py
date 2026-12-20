@@ -40,6 +40,8 @@ class ChangePort(Protocol):
 
     def setup_passed(self) -> set[str]: ...
 
+    def withheld_checks(self) -> set[str]: ...
+
 
 @dataclass
 class Change:
@@ -97,6 +99,11 @@ class Change:
     def setup_passed(self) -> set[str]:
         """Ids of the hidden tests that got past their setup on the base commit."""
         file = holdouts.setup_file(self.repo, self.slug)
+        return {str(i) for i in json.loads(file.read_text())} if file.is_file() else set()
+
+    def withheld_checks(self) -> set[str]:
+        """The hidden checks the owner shipped without; none is asked of a verifier again."""
+        file = holdouts.withheld_file(self.repo, self.slug)
         return {str(i) for i in json.loads(file.read_text())} if file.is_file() else set()
 
     def hidden_results(self) -> list[dict[str, Any]]:
