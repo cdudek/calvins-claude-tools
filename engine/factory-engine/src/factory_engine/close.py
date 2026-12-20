@@ -25,7 +25,7 @@ from typing import Any
 
 from factory_engine import ledger, naming
 from factory_engine.record import RunRecord
-from factory_engine.stepkit.kit import RealShell, Shell
+from factory_engine.stepkit.kit import RealShell, Shell, json_head
 from factory_engine.store import GitRefStore
 from factory_engine.trackers import Tracker, TrackerError
 from factory_engine.trackers.port import Status
@@ -54,7 +54,7 @@ def release_pr(repo: Path, slug: str) -> str:
 def _pr(shell: Shell, repo: Path, number: str) -> dict[str, Any]:
     rc, out = shell.run(["gh", "pr", "view", number, "--json", "state,url,mergedAt"], repo)
     try:
-        data = json.loads(out) if rc == 0 else {}
+        data = json_head(out) if rc == 0 else {}
     except ValueError:
         data = {}
     return data if isinstance(data, dict) else {}
