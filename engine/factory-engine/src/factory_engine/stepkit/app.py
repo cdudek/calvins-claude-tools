@@ -342,6 +342,11 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """The prepare phase of a checker that has no request to build (ux-verifier)."""
     ins = inputs(doc)
     got = begin(ins, kit.cwd)
+    from factory_engine.stepkit import boards
+
+    slug = str((ins.get("change") or {}).get("slug") or "change")
+    if bad := boards.problems(kit.cwd, boards.board_files(kit.cwd, slug)):
+        got["boardProblems"] = bad  # the verifier is told, and code writes the BLOCKED rows itself
     if recheck := ux_split(ins.get("previous"))[0]:  # a later visit: only the failures again
         got["recheck"] = [
             {k: c[k] for k in ("check", "verdict", "evidence", "file", "screen") if k in c}

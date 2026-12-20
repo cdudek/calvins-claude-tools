@@ -12,6 +12,7 @@ inputs:
   setup: { required: false }
   ci: { required: false }  # docsOnly: the repo checks are skipped, the verifier still runs
   hidden: { required: false }  # the light path: the hidden-tests output, its rows are the scenarios and carry the requirements the builder did not prove
+  ownerFindings: { required: false }  # set by prepare: the owner's findings to re-check by id
   previous: { required: false }  # the last final report: what passed there is carried, not re-run
 outcomes: [passed, bug, gap, unverified, unproven, proof]
 mandatory: true
@@ -29,3 +30,4 @@ output:
       items: { properties: { result: { enum: [PASS, FAIL, UNVERIFIED] } } }
     scenarios: { type: array }
     findings: { type: array }
+    owner: { type: array }  # one row per `inputs.ownerFindings`: {id, result: PASS|FAIL, evidence}

@@ -86,7 +86,7 @@ steps:
     maxVisits: 6
     onExhausted: open-item
     with: { <<: *built, commands: plan.uxCommands, start: plan.start, health: plan.health,
-           previous: steps.ux.output }   # none on the first visit
+           shipping: plan.shipping, previous: steps.ux.output }   # none on the first visit
     next: { passed: ship, findings: fix-ux, environment: open-item, invalid: open-item }   # a check that could not run is an item, never a fix
   - id: fix-ux
     uses: builder-fix

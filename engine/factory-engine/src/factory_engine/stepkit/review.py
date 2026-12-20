@@ -19,8 +19,8 @@ from factory_engine import ledger
 from factory_engine.agents.parse import tool_runs
 from factory_engine.config import score_enabled
 from factory_engine.profiles import is_architecture_path
+from factory_engine.stepkit import boards, standards, uimeasure
 from factory_engine.stepkit import findings as findings_mod
-from factory_engine.stepkit import standards
 from factory_engine.stepkit.app import ux_key, ux_split
 from factory_engine.stepkit.findings import (
     NOT_A_REVIEW,
@@ -32,6 +32,7 @@ from factory_engine.stepkit.findings import (
     prove,
 )
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, write_evidence
+from factory_engine.stepkit.risk import pr_base
 from factory_engine.stepkit.verify import head_rev
 
 # the ids of references/scorers.md
@@ -62,6 +63,75 @@ def ux_line(c: dict[str, Any]) -> str:
 
 
 CARRIED = "carried from the previous visit: "
+CODE_CHECKS = ("design-boards", "layout")  # rows code writes itself, fresh on every visit
+
+
+def base_lacks(kit: Kit, ins: dict[str, Any], path: str) -> bool:
+    """True when `path` is not on the plan's base: this change (an earlier milestone of it too)
+    made the file, so a defect in it was never "already so before this change"."""
+    ref = pr_base(kit, ins)
+    if not ref or path in ("", "-") or path.startswith("/") or ".." in path.split("/"):
+        return False
+    return kit.shell.run(["git", "cat-file", "-e", f"{ref}:{path}"], kit.cwd)[0] != 0
+
+
+def guard_scope(
+    checks: list[dict[str, Any]], kit: Kit, ins: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """An OUT-OF-SCOPE row that names a file the plan's base does not have is a FAIL: the verifier
+    judged it against the milestone's own base, which holds every earlier milestone of the run (r3:
+    a Panel with no height and no app shell, in a file the run itself had added, went to the
+    owner as "already so before this change" instead of back to a builder)."""
+    out = []
+    for c in checks:
+        file = str(c.get("file") or "")
+        if c.get("verdict") == "OUT-OF-SCOPE" and base_lacks(kit, ins, file):
+            c = {**c, "verdict": "FAIL",
+                 "evidence": f"this run added {file}, so it is not on the base: "
+                             f"{c.get('evidence', '')}"}  # fmt: skip
+        out.append(c)
+    return out
+
+
+def board_rows(kit: Kit, doc: dict[str, Any], checks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The boards that cannot render, as one BLOCKED row each; a design-fidelity PASS stands on
+    nothing then and is BLOCKED too. Loud: the run lists it, never a quiet pass."""
+    slug = str((inputs(doc).get("change") or {}).get("slug") or "change")
+    bad = boards.problems(kit.cwd, boards.board_files(kit.cwd, slug))
+    if not bad:
+        return checks
+    note = "the design boards cannot render: " + "; ".join(bad)
+    return [
+        *(
+            {**c, "verdict": "BLOCKED", "evidence": f"{note} (was PASS: {c.get('evidence', '')})"}
+            if str(c.get("check", "")).startswith("design-fidelity") and c.get("verdict") == "PASS"
+            else c
+            for c in checks
+        ),
+        {"check": "design-boards", "verdict": "BLOCKED", "evidence": note},
+    ]
+
+
+def layout_rows(
+    kit: Kit, ins: dict[str, Any], checks: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The mounted app at the route a person opens, measured in code: a landmark, named region or
+    slider with no size is a FAIL whatever the verifier's rows say. The app is stopped after."""
+    from factory_engine.stepkit import app, proof
+
+    try:
+        file = app._state(ins, kit.cwd)[1]
+        url = str(json.loads(file.read_text()).get("url") or "")
+    except (OSError, ValueError, AttributeError):
+        return checks
+    try:
+        bad = uimeasure.collapsed_at(proof.drivers(kit.cwd)[0], kit.cwd, url) if url else None
+    finally:
+        app.end(ins, kit.cwd)
+    if not bad:
+        return checks
+    why = f"at {url}, rendered with no size: {'; '.join(bad)}"
+    return [*checks, {"check": "layout", "screen": url, "verdict": "FAIL", "evidence": why}]
 
 
 def ux_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
@@ -72,7 +142,12 @@ def ux_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     checks = (doc.get("output") or {}).get("checks")
     if not isinstance(checks, list) or not checks:
         return {"outcome": "findings", "log": "ux: the output has no checks"}
-    again, carried = ux_split(inputs(doc).get("previous"))
+    ins = inputs(doc)
+    checks = guard_scope([c for c in checks if isinstance(c, dict)], kit, ins)
+    checks = layout_rows(kit, ins, board_rows(kit, doc, checks))
+    again, carried = ux_split(ins.get("previous"))
+    again = [c for c in again if c.get("check") not in CODE_CHECKS]  # code wrote them afresh above
+    carried = [c for c in carried if c.get("check") not in CODE_CHECKS]
     merged = bool(again)
     if merged:  # a later visit: every row sent for re-check comes back, the passes carry
         seen = {ux_key(c) for c in checks if isinstance(c, dict)}

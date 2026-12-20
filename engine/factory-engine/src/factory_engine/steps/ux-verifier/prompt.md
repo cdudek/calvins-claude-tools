@@ -7,13 +7,14 @@ The checklists are at the end of this prompt.
 
 ## Procedure
 1. When `inputs.app` is set the app is already running at `inputs.app.url`, started in the candidate checkout and doctor-checked by code: use that URL and never start another (`inputs.appError` says why code could not start it, then start it yourself). Otherwise start the app on its own port with its own test data.
-2. For each screen: open it with the surface's capture tool at desktop width and at 320 px (extension or Electron: the window sizes the surface supports). Screenshot both. Put each next to its board.
-3. Compare by vision, not pixel diff: every element, structure, hierarchy, spacing rhythm, tokens, copy.
-4. Walk the states: empty, loading, error, partial, full, no permission.
-5. Perform the primary action and check its effect, for example reload and confirm the data survived.
-6. Check navigation (deep link, Back, no dead end or orphan), accessibility (keyboard path, focus order, contrast, names, 320 px reflow) and copy in every locale.
-7. Run each optional check the brief lists, in its own pass. Read the files the brief names for it with Read; a named file that is missing is one finding. Laws of UX: all 30, `pass`, `fail` or `not applicable`, with evidence for each. Interaction guidelines and information architecture: only against the files named. AI slop: when the brief turns on Impeccable, run the detector first with the pinned command in the slop list and paste its output; then the slop list below, on every screen and all new user-facing copy.
-8. Save screenshots in the evidence folder with the capture tool.
+2. Capture the app that real people open: its mounted route, `inputs.app.url` and the screens reached from it by clicking. Never a `/preview`, storybook or component-harness page: a screen that only exists there is a finding. When `inputs.boardProblems` is set, code has found that those design boards cannot render (a script or stylesheet they load is not in the repository, so their `{{placeholders}}` and states show as raw text): do not compare against them and do not report `design-fidelity` as PASS, say that you could not compare. Code reports the boards and measures the mounted page itself (a landmark, named region or slider with no size fails), whatever you answer. Open the board with the surface's capture tool only when it renders; screenshot it beside the app.
+3. For each screen: open it with the surface's capture tool at desktop width and at 320 px (extension or Electron: the window sizes the surface supports). Screenshot both. Put each next to its board.
+4. Compare by vision, not pixel diff: every element, structure, hierarchy, spacing rhythm, tokens, copy.
+5. Walk the states: empty, loading, error, partial, full, no permission.
+6. Perform the primary action and check its effect, for example reload and confirm the data survived.
+7. Check navigation (deep link, Back, no dead end or orphan), accessibility (keyboard path, focus order, contrast, names, 320 px reflow) and copy in every locale.
+8. Run each optional check the brief lists, in its own pass. Read the files the brief names for it with Read; a named file that is missing is one finding. Laws of UX: all 30, `pass`, `fail` or `not applicable`, with evidence for each. Interaction guidelines and information architecture: only against the files named. AI slop: when the brief turns on Impeccable, run the detector first with the pinned command in the slop list and paste its output; then the slop list below, on every screen and all new user-facing copy.
+9. Save screenshots in the evidence folder with the capture tool.
 
 When `inputs.recheck` is present this is a later visit: run only the checks it lists (`check`, `verdict`, `evidence`, `file` from the previous visit), re-capturing whatever they need, and do not repeat the others, which the engine carries. Report a row for every rechecked check, with the same `check` and the same `screen` (or `file`) as the one listed: a row you leave out stays failed. Give each row its `screen` when it is about one screen.
 
@@ -23,7 +24,7 @@ Per screen: `check | verdict | evidence` lines for the always-on checks. Then on
 No overall verdict: code computes it from four verdicts per check.
 - `PASS`: holds, or does not apply here (say why in the evidence).
 - `FAIL`: a defect this change caused or the plan asks to fix. Name the repo file the fix goes in under `file`, also when the milestone does not own it: the fix round gets that file. Every `FAIL` goes back to the builder, at most 3 passes; the coordinator counts them.
-- `OUT-OF-SCOPE`: already so on the base and not asked by the plan. It becomes an item for the owner and never goes to the builder: a fix would grow the change.
+- `OUT-OF-SCOPE`: already so on the plan's base (the commit before this run began, `inputs.shipping.base`), not asked by the plan or by the approved boards. It becomes an item for the owner and never goes to the builder: a fix would grow the change. A defect an earlier milestone of this same change introduced is never OUT-OF-SCOPE: it is a `FAIL`, whichever milestone you are verifying. Name the repo file the defect lives in under `file`, also here; code turns the row into a `FAIL` when the base does not have that file.
 - `BLOCKED`: the check could not run (the app did not start, no capture tool). Quote the error. It becomes an item for the owner, never a fix: the builder cannot fix the environment.
 
 ## Checklist
@@ -140,4 +141,4 @@ Impeccable is a deterministic detector for AI-generated UI tells and design-qual
 - Product copy the owner approved word for word in the design boards is not a finding; note it once.
 
 ## Typed answer (factory 2.0)
-Finish with `<result>{"checks": [{"check": "<name>", "verdict": "PASS|FAIL|OUT-OF-SCOPE|BLOCKED", "evidence": "<one line>", "file": "<repo path, FAIL only>"}]}</result>`: one entry per enabled check, each on its own evidence. A check with defects of two kinds is two entries (for example `accessibility` FAIL and `accessibility` OUT-OF-SCOPE). There is no overall verdict: code sends every `FAIL` to the builder and lists the rest for the owner.
+Finish with `<result>{"checks": [{"check": "<name>", "verdict": "PASS|FAIL|OUT-OF-SCOPE|BLOCKED", "evidence": "<one line>", "file": "<repo path: every FAIL and OUT-OF-SCOPE row>"}]}</result>`: one entry per enabled check, each on its own evidence. A check with defects of two kinds is two entries (for example `accessibility` FAIL and `accessibility` OUT-OF-SCOPE). There is no overall verdict: code sends every `FAIL` to the builder and lists the rest for the owner.

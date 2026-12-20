@@ -16,6 +16,9 @@ same states while the hidden tests were checked on it (`uicheck.base_dir`).
   404 or a redirect there, or never opened) fails on overflow or an exception when the base run
   completed, else is flagged. The pages no base test opened are loaded on the base app too, by
   ui-check (`replay_base`). Unmeasurable (no driver, budget spent) decides nothing: sampling.
+- A landmark, named region or slider that is rendered with content but has no width or height
+  (`uimeasure.COLLAPSED`) fails in any state, base or no base: a screen whose main regions
+  collapsed is not shipped because the tests that photographed it still passed.
 - A measurement that could not be made (None, or a width not measured on one side) decides nothing
   and is flagged for sampling.
 - Only measurements stamped with the commit being checked count: a picture of an older candidate
@@ -92,6 +95,8 @@ def judge(
         over = {w: bad for w, bad in (now.get("overflow") or {}).items() if bad}
         raised = [str(e) for e in now.get("exceptions") or []]
         axe = _nodes(now.get("axe"))
+        # no ratchet: a region with no size is a broken layout whatever the base looked like
+        failures += [f"UI state {name}: {r} renders with no size" for r in now["collapsed"] or []]
         if old is None and not base_complete:
             found = (
                 [f"overflow at {w} px" for w in over]

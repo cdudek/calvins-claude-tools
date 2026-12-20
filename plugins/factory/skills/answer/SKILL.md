@@ -23,6 +23,11 @@ allowed-tools: "Bash(factory *) Bash(nohup factory *) AskUserQuestion"
    `nohup factory resume <issue or run> --repo <repo> > <repo>/.factory/logs/resume-<issue or run>.log 2>&1 &`
 5. Report one line per answer: question, choice, resumed or continues.
 
+## The owner's own findings
+When the owner has findings of their own about a parked run (a design review, a screen they looked at), they are not in the run until they are filed. File them, never by hand:
+`factory finding <issue or run> --repo <repo> --from <findings.md>` where each finding is `## <blocker|major> <file[:line]> <title>` and the lines under it are the body, or one at a time with `--severity`, `--file <file[:line]>` (repeat it for every file the fix touches), `--title` and `--body`.
+Filing is the decision: the findings are recorded on the release, the fix round is granted for them (it supersedes the run's open stop question, which then needs no answer), a builder gets them with the next resume, and the verify after the round re-checks each one. An open question about them is mirrored on the tracker issue. Then resume the run as in step 4. Refused while the run is not waiting on the owner.
+
 ## Guardrails
 - Never show digests, ids or keys as the content the owner reads; they stay in the commands.
 - A refused answer (stale digest, already decided) is reported in plain words; re-read the questions and ask again once.
