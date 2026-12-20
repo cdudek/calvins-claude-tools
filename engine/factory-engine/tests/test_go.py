@@ -101,10 +101,9 @@ def test_go_writes_the_tracker_once_and_records_it(repo: Path, defs) -> None:  #
     t = FakeTracker()
     code, lines = run_go(repo, t, defs)
     assert code == 0
-    assert t.list_ready() == []  # a queued run never reaches `factory watch`
     parent = t.get("1")
-    assert parent.state == "queued" and parent.labels == (  # no start: the watcher must not take it
-        "factory:queued",
+    assert parent.state == "ready" and parent.labels == (
+        "factory:ready",
         "change:search",
         "factory:run",
     )
@@ -398,7 +397,8 @@ def test_a_repo_flow_override_that_changed_is_still_refused(repo: Path, defs) ->
     assert any("flow `extra`" in c for c in cli_go.frozen_changes(repo, rec, defs))
 
 
-def test_go_that_starts_the_run_marks_it_ready(repo: Path, defs) -> None:  # type: ignore[no-untyped-def]
+def test_go_no_start_queues_the_run_and_the_watcher_never_takes_it(repo: Path, defs) -> None:  # type: ignore[no-untyped-def]
     t = FakeTracker()
-    run_go(repo, t, defs, start=lambda r, i: ("started", "started", None))
-    assert t.get("1").state == "ready" and t.list_ready()[0].id == "1"
+    run_go(repo, t, defs, queued=True)
+    assert t.get("1").state == "queued" and t.get("1").labels[0] == "factory:queued"
+    assert t.list_ready() == []
