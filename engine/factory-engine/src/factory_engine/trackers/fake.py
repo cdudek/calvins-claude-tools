@@ -69,6 +69,16 @@ class FakeTracker(Tracker):
     def blockers(self, issue_id: str) -> list[str]:
         return [b for b in self._row(issue_id).blocked_by if not self._row(b).closed]
 
+    def blocking(self, issue_id: str) -> list[str]:
+        return [r.id for r in self._rows.values()
+                if issue_id in r.blocked_by and not r.closed]  # fmt: skip
+
+    def unblock(self, issue_id: str) -> list[str]:
+        freed = self.blocking(issue_id)
+        for i in freed:
+            self._rows[i].blocked_by.remove(issue_id)
+        return freed
+
     def claim(self, issue_id: str, run: str) -> None:
         row = self._row(issue_id)
         if row.closed or row.state in ("blocked", "parked", "done"):

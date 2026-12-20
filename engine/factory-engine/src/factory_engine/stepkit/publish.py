@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import ci_paths, integrate, light, naming, release_type
+from factory_engine.basetip import ship_branch
 from factory_engine.plancheck import _delta_entries
 from factory_engine.ship import numbers as check_numbers
 from factory_engine.stepkit import (
@@ -791,7 +792,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         return result(output=out, log="; ".join(missing))
     # 1.x release-merge accepts only the integration branch's PR when the plan has one
     branch = ship.get("integration") or ship.get("releaseBranch") or f"release/{leg['slug']}"
-    base = ship.get("base") or "main"
+    base = ship_branch(kit.shell, kit.cwd, str(ship.get("base") or "main"))
     if not only:  # the snapshots against the approved baseline, then the new baseline joins the PR
         unasked, approve = ui_baseline(kit, leg["slug"], pr_base(kit, ins))
         ins = {**ins, "uiUnasked": unasked, "uiBaseline": approve}

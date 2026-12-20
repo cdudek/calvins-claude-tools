@@ -136,7 +136,7 @@ class BeadsTracker(Tracker):
     def set_state(self, issue_id: str, state: State) -> None:
         bead = self._show(issue_id)
         flags = self._swap(self._issue(bead).labels, state)
-        if state in ("ready", "blocked", "parked"):
+        if state in ("ready", "queued", "blocked", "parked"):
             flags += ["--status", "open", "--assignee", ""]
         self._bd("update", self._id(issue_id), *flags)
 

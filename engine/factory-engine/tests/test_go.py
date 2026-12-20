@@ -395,3 +395,10 @@ def test_a_repo_flow_override_that_changed_is_still_refused(repo: Path, defs) ->
     rec = store.load()
     assert rec is not None
     assert any("flow `extra`" in c for c in cli_go.frozen_changes(repo, rec, defs))
+
+
+def test_go_no_start_queues_the_run_and_the_watcher_never_takes_it(repo: Path, defs) -> None:  # type: ignore[no-untyped-def]
+    t = FakeTracker()
+    run_go(repo, t, defs, queued=True)
+    assert t.get("1").state == "queued" and t.get("1").labels[0] == "factory:queued"
+    assert t.list_ready() == []

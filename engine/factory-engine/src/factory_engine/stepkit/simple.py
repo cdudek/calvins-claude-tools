@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import integrate
+from factory_engine.basetip import ship_branch
 from factory_engine.stepkit import app, itemreport, receipts, report
 from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.findings import blocks, findings_of, format_finding
@@ -535,7 +536,7 @@ def sync_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     only the gate is re-recorded against the new base. Any other conflict stays in progress for a
     builder (`conflict`)."""
     ins = inputs(doc)
-    base = (ins.get("shipping") or {}).get("base") or "main"
+    base = ship_branch(kit.shell, kit.cwd, (ins.get("shipping") or {}).get("base") or "main")
     plan = str((ins.get("change") or {}).get("planPath") or "")
     code, _ = kit.shell.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], kit.cwd)
     if code == 0:  # a crash or a builder left the merge open: never merge on top of it

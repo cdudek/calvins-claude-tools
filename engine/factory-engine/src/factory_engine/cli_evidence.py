@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine.sample import SAMPLED_LABEL
-from factory_engine.stepkit.kit import Kit, RealShell, Shell
+from factory_engine.stepkit.kit import Kit, RealShell, Shell, json_head
 from factory_engine.stepkit.publish import PR_FILE, gh_run
 
 PREFIX = "factory/evidence/"
@@ -58,7 +58,7 @@ def prune(
                     "--limit", "1"]  # fmt: skip
             rc, out = gh_run(kit, [*argv, "--json", fields], repo)
         try:
-            pr: dict[str, Any] = json.loads(out) if number else json.loads(out)[0]
+            pr: dict[str, Any] = json_head(out) if number else json_head(out)[0]
             if not isinstance(pr, dict):
                 raise ValueError
         except (ValueError, IndexError):
