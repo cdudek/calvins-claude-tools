@@ -19,6 +19,7 @@ from factory_engine import (
     cli_plan,
     cli_style,
     cli_verify,
+    close,
     sleepguard,
 )
 from factory_engine.config import load_roles, stations_off
@@ -152,6 +153,7 @@ def main(argv: list[str] | None = None) -> int:
     cli_verify.add_parsers(sub)
     cli_doctor.add_parsers(sub)
     cli_evidence.add_parsers(sub)
+    close.add_parsers(sub)
     cli_style.add_parsers(sub)
     calibrate.add_parsers(sub)
     args = ap.parse_args(argv)
@@ -173,6 +175,8 @@ def _dispatch(args: argparse.Namespace) -> int:
             return cli_style.run(args.port, args.name, args.out, Path(args.cwd), args.script)
         if args.cmd == "evidence-prune":
             return cli_evidence.run(args)
+        if args.cmd == "close-merged":
+            return close.run(args)
         if args.cmd == "calibrate":
             return calibrate.cmd(args)
         if args.cmd == "doctor":

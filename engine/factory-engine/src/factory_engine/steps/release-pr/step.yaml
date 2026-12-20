@@ -29,6 +29,7 @@ inputs:
   securityOut: { required: false }  # the security review: its unreproduced findings are advice in the PR body
   standardsOut: { required: false }  # the standards review: the same
   cadence: { required: false }  # lean or full: which receipts the milestone owes
+  closes: { required: false }  # issue numbers (the run's and each shipped milestone's): `Closes #N` lines in the PR body
   run: { required: false }  # the risk step's stations table
 outcomes: [handoff, held, waiting, ci-red, stale, refused]
 mandatory: true

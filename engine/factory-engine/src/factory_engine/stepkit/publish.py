@@ -545,7 +545,7 @@ def pr_body(
     cadence: Any = None, items: Any = None, advised: Any = None, *,
     what: Any = None, why: Any = None, proof: Any = None, ci: Any = None,
     undo: Any = None, record: Any = None, sample: bool = False, head: str = "",
-    gallery: Any = None, flagged: Any = None, ui: Any = None,
+    gallery: Any = None, flagged: Any = None, ui: Any = None, closes: Any = None,
 ) -> str:  # fmt: skip
     """The PR body, the proof surface: What, Why, Proof, Before merge (only when something is
     open), how hard it is to undo, the Decision record. H2 sections, every bullet a bold label."""
@@ -580,6 +580,8 @@ def pr_body(
     if items or advised:
         out += ["", "## Before merge", *[f"- **Open item:** {i}" for i in items or []]]
         out += [f"- **Advice (not blocking):** {a.removeprefix('- ')}" for a in advised or []]
+    if closes:  # GitHub closes these when the PR merges into the default branch
+        out += ["", "## Closes", *[f"- **Issue:** Closes #{i}" for i in closes]]
     out += ["", "## How hard is it to undo this PR after merging?", *(undo or [])]
     out += [
         "",
@@ -674,6 +676,7 @@ def release_body(
         sample=sample,
         head=head,
         gallery=gallery,
+        closes=ins.get("closes"),
         ui=[*ui, *(["", *chart] if ui and chart else chart)],
         flagged=[
             *flagged_lines(kit.change.records()),

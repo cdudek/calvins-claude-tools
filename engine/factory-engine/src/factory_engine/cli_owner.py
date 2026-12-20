@@ -683,6 +683,21 @@ def cmd_watch(repo: Path, tracker: Tracker, follow: bool, interval: float) -> in
 
 
 def run(args: argparse.Namespace, load_defs: Callable[[], dict[str, StepDef]]) -> int:
+    """The command, with the close sweep before it and, for a resume, after it (a release that
+    merged since the last visit closes its run and milestone issues)."""
+    from factory_engine.close import sweep_quiet
+
+    repo = Path(args.repo).resolve()
+    visits = args.cmd in ("status", "resume") or (args.cmd == "watch" and not args.install)
+    if visits:
+        sweep_quiet(repo)
+    rc = _run(args, load_defs)
+    if args.cmd == "resume":
+        sweep_quiet(repo)
+    return rc
+
+
+def _run(args: argparse.Namespace, load_defs: Callable[[], dict[str, StepDef]]) -> int:
     repo = Path(args.repo).resolve()
     match args.cmd:
         case "answer":
