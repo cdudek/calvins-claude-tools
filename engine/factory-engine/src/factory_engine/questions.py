@@ -1100,6 +1100,7 @@ OWNER_ASSET = re.compile(
 )  # needs an approved icon
 _AT = re.compile(r"([\w./-]+\.\w+):\d+")
 _HOLDOUT = re.compile(r"scenario|holdout|hidden", re.I)
+_NOTE = re.compile(r"^`[\w-]+` used its \d+ visit")  # the engine's own note, not a finding
 
 
 def public_reason(reason: str) -> str:
@@ -1134,14 +1135,18 @@ def round_items(
     from factory_engine.stepkit.receipts import waived
 
     gone = waived(recs)
-    live = {m for o in r.questions if o["status"] == OPEN or o is q
-            for m in o.get("members") or [o["id"]]}  # fmt: skip
+    live = {
+        m
+        for o in r.questions
+        if o["status"] == OPEN or o is q or (o["status"] == ANSWERED and not o["applied"])
+        for m in o.get("members") or [o["id"]]
+    }
     held: list[dict[str, Any]] = []
     covered: dict[str, dict[str, Any]] = {}
     owners: set[str] = set()
     for i in r.items:
         review = REVIEW_OF.get(i["step"].partition("/")[2]) if fixable(i["step"]) else None
-        if review is None or i.get("closed") or not i.get("reason"):
+        if review is None or i.get("closed") or not i.get("reason") or _NOTE.match(i["reason"]):
             continue
         if review == "ux" and i["id"] not in live:
             continue
@@ -1205,7 +1210,7 @@ def grant_waiver(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
     if repo is None or not slug:
         return
     reqs = list(q.get("waive") or [])
-    why = f"the owner shipped without it for now (answered {q['id']})"
+    why = f"shipped without it for now (owner answered {q['id']})"
 
     def build(recs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
         done = {x for g in recs if g.get("t") == "grant" and g.get("kind") == WAIVE
@@ -1304,8 +1309,12 @@ def apply_answers(store: Store) -> RunRecord:
     lists it) and goes on; `ship-done` sets `plan.shipDone`, so the milestones step ships the
     finished milestones and withholds the undetailed rest instead of parking."""
 
+    def waives(q: dict[str, Any]) -> bool:
+        return any(o["key"] == q.get("answer") and o["action"] == WAIVE for o in q["options"])
+
     def mutate(r: RunRecord) -> None:
-        for q in list(r.questions):
+        # a waiver first: the round granted in the same pass leaves out what it holds open
+        for q in sorted(r.questions, key=lambda x: not waives(x)):
             if q["status"] != ANSWERED or q["applied"]:
                 continue
             q["applied"] = True

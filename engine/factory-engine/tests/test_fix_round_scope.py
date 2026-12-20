@@ -161,10 +161,10 @@ def test_a_failing_final_verify_keeps_its_requirement_line_and_gets_the_findings
     assert "scenario" not in got["log"] and "Cmd-Z failed" in verify
 
 
-def test_a_failing_review_keeps_its_own_log_when_the_grant_covers_it_too() -> None:
+def test_a_failing_review_keeps_its_own_log_first_and_gets_the_granted_findings_after_it() -> None:
     grants = [{**grant(1), "items": COVERED}]
     got = triage(grants, rounds=1, security="findings", securityLog="blocker own log")
-    assert "## security\nblocker own log" in got["log"] and "App.tsx:52" not in got["log"]
+    assert "## security\nblocker own log\nsecurity: major src/app/App.tsx:52 x" in got["log"]
 
 
 def test_ux_items_are_left_open_after_the_round_not_marked_fixed(repo: Path) -> None:  # noqa: F811
@@ -184,3 +184,11 @@ def test_ux_items_are_left_open_after_the_round_not_marked_fixed(repo: Path) -> 
     )
     assert by["item-4"]["closed"] == "Fixed in round 2"  # a release review re-ran: gone is fixed
     assert "fixRound" not in by["item-1"]
+
+
+def test_a_finding_an_older_grant_covered_is_not_handed_to_the_builder_again() -> None:
+    old = {"review": "verify", "reason": "verify: blocker src/old.ts:1 fixed in round 1"}
+    grants = [{**grant(1), "items": [old]}, {**grant(2, park=2), "items": COVERED}]
+    got = triage(grants, rounds=2)
+    assert got["status"] == "fix" and "src/old.ts" not in got["log"]
+    assert "Cmd-Z failed" in got["log"]

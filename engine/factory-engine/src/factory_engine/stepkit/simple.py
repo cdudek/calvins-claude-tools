@@ -213,13 +213,20 @@ def owed_rounds(kit: Kit, milestone: dict[str, Any]) -> tuple[int, list[dict[str
     run, counted from the round count it was granted at, so a grant is spent by the round that
     follows it and never by an earlier one: triage allows visits up to the number returned."""
     port = kit.change if kit else None
-    allow, held = 0, []
+    allow, grants = 0, []
     for r in port.records() if port else []:
         # only the release is granted fix rounds, and its milestone id moves as milestones join
         # it (r3: granted at M12, triaged at M13), so the grant follows the release, not the id
         if r.get("t") == "grant" and r.get("kind") == "fix-round":
             allow = max(allow, int(r.get("rounds") or 0)) + 1
-            held += [i for i in r.get("items") or [] if i not in held]
+            grants.append(r)
+    # the newest grants cover their findings: an older grant was spent by its round, and what it
+    # covered was settled then (handing it to the builder again would repeat a fixed finding)
+    newest = max((int(g.get("rounds") or 0) for g in grants), default=0)
+    held: list[dict[str, Any]] = []
+    for g in grants:
+        if int(g.get("rounds") or 0) == newest:
+            held += [i for i in g.get("items") or [] if i not in held]
     return allow, held
 
 
@@ -261,13 +268,15 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         if "verify" in sections:  # never the verifier's own log: it can quote a holdout
             sections["verify"] = verify_feedback(kit, milestone_of(doc))
         for n in dict.fromkeys(str(c["review"]) for c in held_by):
-            if n in sections and n != "verify":
-                continue  # a failing review's own log already holds its findings
-            held = [str(c["reason"]) for c in held_by if c["review"] == n]
             if n not in sections:
                 code.append(n)
-            # the findings the owner granted the round for (made public at the grant)
-            sections[n] = "\n".join([*([sections[n]] if n in sections else []), *held])
+            # the findings the owner granted the round for (made public at the grant), after the
+            # review's own log when it failed too, each once
+            text = sections.get(n, "")
+            more = [
+                c["reason"] for c in held_by if c["review"] == n and str(c["reason"]) not in text
+            ]
+            sections[n] = "\n".join(x for x in (text, *more) if x)
         log = "\n\n".join(f"## {n}\n{text}".rstrip() for n, text in sections.items())
         recheck = {n: True for n in [*failing, *(c["review"] for c in held_by)] if n in RECHECKED}
         return result(output={**out, "status": "fix", "log": log, "architecture": arch,
