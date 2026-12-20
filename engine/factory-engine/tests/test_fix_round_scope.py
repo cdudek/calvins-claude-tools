@@ -297,11 +297,43 @@ def test_a_review_that_fails_on_more_keeps_its_log_without_the_waived_finding(
 # ---- what a final-verify finding may say, and the carried copy ----
 
 
-def test_a_final_verify_finding_follows_the_house_rule_for_hidden_observations() -> None:
-    raw = "verify: major src/a.ts:1 finding-1: after 'Put in chord 4' the key stays. " + "x" * 300
-    got = public_reason(raw)
-    assert got.startswith("verify: major src/a.ts:1 finding-1: after <value> the key stays.")
-    assert len(got.split("src/a.ts:1 ")[1]) <= 160  # one line, no quoted span, 160 characters
+ITEM_125 = (
+    "verify: major src/screens/panel/Panel.tsx:1 finding-3: the Panel still has no previous/next "
+    "preset (\u2039/\u203a) control, so scenario-3 step 5 fails (owner item-103 from earlier "
+    "rounds). Evidence: every button label on the Panel listed; the only prev/next buttons are "
+    "'Previous pattern'/'Next pattern'."
+)
+ITEM_123 = (
+    "verify: major src/ui/patterns/AppHeader/AppHeader.tsx:21 finding-1: after \u2318S the header "
+    "never shows 'Saved' for 2 s (req-20, ux.md 'Header (all) | saved'); it goes straight to the "
+    "sound name, and only the Panel status line says 'Saved to My library'. Evidence: candidate "
+    "eeb92e55, live :51968, header innerText 'Moth Choir|KEYS|Nymphes \u00b7 CH 1' right after "
+    "Meta+s. (the fix touches src/app/App.tsx, src/screens/panel/Panel.tsx)"
+)
+
+
+def test_only_the_scenario_clause_is_withheld_the_defect_stays_readable() -> None:
+    got = public_reason(ITEM_125)  # r3 item-125: the builder got "<value>/<value>" and no defect
+    assert "no previous/next preset" in got and "scenario" not in got.lower()
+    assert "'Previous pattern'/'Next pattern'" in got and "<value>" not in got
+
+
+def test_a_long_finding_is_never_cut_and_keeps_the_files_its_fix_touches() -> None:
+    got = public_reason(ITEM_123)  # r3 item-123: cut at 160 characters, so App.tsx was lost
+    assert got.endswith("(the fix touches src/app/App.tsx, src/screens/panel/Panel.tsx)")
+    assert "Meta+s." in got and len(got) > 160
+
+
+def test_a_quote_in_a_sentence_that_says_what_is_expected_is_still_masked() -> None:
+    got = public_reason(
+        "verify: major src/a.ts:1 finding-1: the key stays. It should read 'Saved'."
+    )
+    assert "<value>" in got and "Saved" not in got and "the key stays." in got
+
+
+def test_a_final_verify_finding_that_is_all_scenario_has_nothing_public() -> None:
+    raw = "verify: major src/a.ts:1 hidden check 4 expects 'x'. (the fix touches src/b.ts)"
+    assert public_reason(raw) == ""
 
 
 def test_a_copy_that_is_all_scenario_text_hands_over_what_its_original_said(
