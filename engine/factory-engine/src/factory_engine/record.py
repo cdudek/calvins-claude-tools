@@ -63,6 +63,12 @@ def engine_revision() -> str:
     return f"{version}+{sha}" if sha else version
 
 
+def now_utc() -> str:
+    from datetime import UTC, datetime
+
+    return datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
+
+
 @dataclass
 class RunRecord:
     run_id: str
