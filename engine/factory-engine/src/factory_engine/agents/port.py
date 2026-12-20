@@ -128,6 +128,7 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
     path = ctx.runs / folder / f"{name}-profile.json"
     inputs: Mapping[str, Any] = call.inputs
     runs_plan = builder or call.role in PLAN_PROGRAM_VERIFIERS  # the plan's programs and checks
+    checks = [str(c["command"]) for c in configured(ctx.repo)] if runs_plan else []
     profile = build_profile(
         call.role,
         worktree=cwd,
@@ -139,8 +140,10 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
         edit_only=_strings(inputs.get("editOnly")),
         owned=_owned(inputs) if builder else [],
         read_extra=_references(),
-        checks=[str(c["command"]) for c in configured(ctx.repo)] if runs_plan else [],
-        programs=_plan_commands(inputs) if runs_plan else [],
+        checks=checks,
+        # the programs of every repo check too: a compound check (`a || (cd x && cargo test)`)
+        # grants nothing as a whole, so a fix builder was refused `cargo` (r3, round 4)
+        programs=[*_plan_commands(inputs), *checks] if runs_plan else [],
         mount=mount,
         deny_read=wall_paths(ctx),
         sockets=ctx.sockets,
@@ -265,6 +268,7 @@ def _result(run: AgentRun, code: int, stderr: str) -> Result:
             cost=run.cost,
             turns=run.turns,
             first_turn=run.first_turn,
+            denied=run.denied,
             **fields,
         )
 

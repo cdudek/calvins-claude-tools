@@ -209,11 +209,14 @@ def proof_round(
     )
 
 
-def owed_rounds(kit: Kit, milestone: dict[str, Any]) -> tuple[int, list[dict[str, Any]]]:
+def owed_rounds(
+    kit: Kit, milestone: dict[str, Any]
+) -> tuple[int, list[dict[str, Any]], dict[str, str]]:
     """The fix rounds the owner granted this release (`grant` `fix-round`, written when the owner
     answers "let a builder fix them"), and the findings they cover. Each grant lets one more round
     run, counted from the round count it was granted at, so a grant is spent by the round that
-    follows it and never by an earlier one: triage allows visits up to the number returned."""
+    follows it and never by an earlier one: triage allows visits up to the number returned. The
+    third value is what the grant listed but sent to no builder, id -> why (`round_items`)."""
     port = kit.change if kit else None
     allow, grants, extra = 0, [], []
     for r in port.records() if port else []:
@@ -233,10 +236,12 @@ def owed_rounds(kit: Kit, milestone: dict[str, Any]) -> tuple[int, list[dict[str
     # covered was settled then (handing it to the builder again would repeat a fixed finding)
     newest = max((int(g.get("rounds") or 0) for g in grants), default=0)
     held: list[dict[str, Any]] = []
+    left: dict[str, str] = {}
     for g in grants:
         if int(g.get("rounds") or 0) == newest:
             held += [i for i in g.get("items") or [] if i not in held]
-    return allow, held
+            left |= dict(g.get("left") or {})
+    return allow, held, left
 
 
 def ship_stands(kit: Kit, ins: dict[str, Any]) -> dict[str, Any] | None:
@@ -341,7 +346,7 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         out["unverified"] = [f"final check unverified after a re-check: {why}"]
     if ins.get("verify") == "proof" and not failing:
         return proof_round(ins, out)
-    allow, covered = owed_rounds(kit, milestone_of(doc))
+    allow, covered, left_out = owed_rounds(kit, milestone_of(doc))
     granted = rounds < allow  # the owner's grant outranks a spent budget
     # a grant for findings no review "fails" on (final-verify majors, UI/UX items) is a round too
     owed = granted and any(c.get("review") in ASKED for c in covered)
@@ -376,12 +381,17 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             ]
             sections[n] = "\n".join(x for x in (text, *more) if x)
         granted_for = "the findings the owner granted"
+        # every granted item is sent to a builder or said here with why (r3: one went unsaid)
+        sent = {str(c["id"]) for c in held_by if c.get("id")}
+        unsent = {i: why for i, why in left_out.items() if i not in sent} if granted else {}
+        unsaid = "".join(f"; not sent to a builder: {i} ({why})" for i, why in unsent.items())
         log = "\n\n".join(f"## {n}\n{text}".rstrip() for n, text in sections.items())
         recheck = {n: True for n in [*failing, *(c["review"] for c in held_by)] if n in RECHECKED}
         return result(output={**out, "status": "fix", "log": log, "architecture": arch,
                               "code": bool(code), "todo": round_todo(ins, code, sections, held_by),
-                              "recheck": recheck,
-                              "note": f"one fix round for: {', '.join(failing) or granted_for}"
+                              "recheck": recheck, **({"notSent": unsent} if unsent else {}),
+                              "note": f"one fix round for: "
+                              f"{', '.join(failing) or granted_for}{unsaid}"
                               })  # fmt: skip
     if requirement:
         why = _first_line(ins.get("verifyLog")) or str(ins.get("verify"))

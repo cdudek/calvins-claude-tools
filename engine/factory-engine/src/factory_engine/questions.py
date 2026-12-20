@@ -1198,14 +1198,15 @@ def accepted_ids(r: RunRecord) -> set[str]:
 
 def round_items(
     r: RunRecord, q: dict[str, Any], recs: list[dict[str, Any]]
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[str]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[str], dict[str, str]]:
     """The open items a granted round covers, and the findings handed to the builder for them
-    (each once: a finding carried forward is the same finding), and the ids of the items the
-    owner's side holds. An answer on one item question covers that item, on a grouped question
-    that group's items; only a stop question offers the round for the whole release. Left out,
-    so they stay open: an item the owner already accepted or shipped, one the owner's asset or a
-    waived requirement holds, one a later question replaced, and a UI/UX item nobody asks about
-    any more."""
+    (each once: a finding carried forward is the same finding), the ids of the items the owner's
+    side holds, and `left`: each open item of the question that no builder is sent for, with why
+    (the owner may not have to guess it). An answer on one item question covers that item, on a
+    grouped question that group's items; only a stop question offers the round for the whole
+    release. Left out, so they stay open: an item the owner already accepted or shipped, one the
+    owner's asset or a waived requirement holds, one a later question replaced, and a UI/UX item
+    nobody asks about any more. Every open item of the question is in `held` or in `left`."""
     from factory_engine.stepkit.receipts import waived
 
     gone = waived(recs)
@@ -1220,16 +1221,23 @@ def round_items(
     held: list[dict[str, Any]] = []
     covered: dict[str, dict[str, Any]] = {}
     owners: set[str] = set()
+    left: dict[str, str] = {}
     for i in r.items:
         if (scope is not None and i["id"] not in scope) or i["id"] in taken - (scope or set()):
             continue
+        if i.get("closed") or not i.get("reason") or _NOTE.match(i["reason"]):
+            continue  # settled, or the engine's own note: nothing to dispatch
         review = REVIEW_OF.get(i["step"].partition("/")[2]) if fixable(i["step"]) else None
-        if review is None or i.get("closed") or not i.get("reason") or _NOTE.match(i["reason"]):
+        if review is None:
+            if scope is not None:  # a stop question lists the whole release: only say it for one
+                left[i["id"]] = f"{i['step']} is not a step a fix round reaches"
             continue
         if review == "ux" and i["id"] not in live:
+            left[i["id"]] = "a UI/UX item no question asks about any more"
             continue
         if owner_bound(r, i, gone):
             owners.add(i["id"])
+            left[i["id"]] = "held for the owner: it names a waived requirement or needs an asset"
             continue
         reason = i["reason"]
         if review == "verify":  # the newest copy of a carried finding is often all scenario text:
@@ -1238,14 +1246,19 @@ def round_items(
                            and _at(x["reason"]) == _at(i["reason"])
                            and (p := public_reason(x["reason"]))), "")  # fmt: skip
         if not reason:
-            continue  # nothing of it is public: it stays open
+            left[i["id"]] = "nothing of it is public: the builder may not read it"
+            continue
         held.append(i)
         # a finding keeps its item id: the builder's report and the verify after the round
         # answer for it by that id
         covered.setdefault(
             same_finding(reason), {"review": review, "reason": reason, "id": i["id"]}
         )
-    return held, list(covered.values()), owners
+    if scope is not None:  # the check: every granted id is dispatched, settled or said
+        settled = {i["id"] for i in r.items if i.get("closed")} | {i["id"] for i in held}
+        for m in sorted(scope - settled - set(left)):
+            left[m] = "not dispatched: no open finding of that id"
+    return held, list(covered.values()), owners, left
 
 
 def grant_fix_round(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
@@ -1269,7 +1282,7 @@ def grant_fix_round(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
         else 0
     )
 
-    held, covered, owners = round_items(r, q, ledger.read(repo, slug))
+    held, covered, owners, left = round_items(r, q, ledger.read(repo, slug))
 
     def build(recs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
         mine = [x for x in recs if x.get("t") == "grant" and x.get("kind") == FIX_ROUND
@@ -1278,7 +1291,8 @@ def grant_fix_round(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
         if any(x.get("why") == why for x in mine):
             return None
         grant = {"t": "grant", "kind": FIX_ROUND, "M": ms, "park": park, "rounds": rounds,
-                 "why": why, "items": covered, "scoped": True}  # fmt: skip
+                 "why": why, "items": covered, "scoped": True,
+                 **({"left": left} if left else {})}  # fmt: skip
         if mine:  # a sibling answer of the same park: its items join the round, which is one
             return [{**grant, "itemsOnly": True}]
         # the `retry` mark buys the builder a fresh attempt budget too: without it the granted
@@ -1339,7 +1353,7 @@ def rescope_fix_rounds(store: Store) -> int:
                 continue
             if any(x.get("narrows") == why for x in recs):
                 continue
-            held, covered, _ = round_items(rec, q, recs)
+            held, covered, _, _ = round_items(rec, q, recs)
             keep = {k: v for k, v in grant.items() if k not in ("n", "ts")}
             out.append({**keep, "items": covered, "itemsOnly": True, "narrows": why})
             if len(covered) < len(grant.get("items") or []):

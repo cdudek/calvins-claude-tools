@@ -114,6 +114,7 @@ def followup(recs: Records) -> str:
 
 OWNER_ASSET = re.compile(r"\bneeds? (?:an? |the )?(?:approved|owner)", re.I)  # an approved icon
 _AT = re.compile(r"([\w./-]+\.\w+):\d+")
+_REQ = re.compile(r"\breq-\d+\b")
 
 
 def waiver_files(milestones: list[dict[str, Any]], gone: dict[str, str]) -> set[str]:
@@ -127,9 +128,13 @@ def waiver_files(milestones: list[dict[str, Any]], gone: dict[str, str]) -> set[
 def owner_held(reason: str, file: str, gone: dict[str, str], files: set[str]) -> bool:
     """A finding a builder cannot close: it needs an asset only the owner has (an approved icon
     design), or it is about a waived requirement (its text names it, or its file belongs to a task
-    that covers it)."""
+    that covers it). The file says so only when the text names no requirement of its own: a task
+    covers a dozen requirements and lists their files, so a finding on `Connect.tsx` that names
+    `req-63` is about req-63 and not about the waived req-64 the same task covers (r3: it was held
+    for the owner and never reached a builder)."""
     file = file or (m.group(1) if (m := _AT.search(reason)) else "")
-    return bool(OWNER_ASSET.search(reason) or file in files
+    by_file = file in files and not _REQ.search(reason)
+    return bool(OWNER_ASSET.search(reason) or by_file
                 or any(re.search(rf"\b{re.escape(g)}\b", reason) for g in gone))  # fmt: skip
 
 

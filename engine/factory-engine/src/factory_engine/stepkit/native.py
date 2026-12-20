@@ -546,7 +546,7 @@ def _builder_visit(
                         f"The app now runs at {brief['app']['url']}; the earlier URL is gone."
                     )
                 ask = replace(ask, session=session, feedback="\n".join(note) or None)
-            return replace(env.agent.run(ask), log_name=call_name(ask))
+            return withheld(replace(env.agent.run(ask), log_name=call_name(ask)))
         finally:
             app.end(ins, wt)
             if dirtied:
@@ -554,6 +554,21 @@ def _builder_visit(
                 app.restore_app_dirt(
                     wt, dirtied, since, lambda p: any(fnmatch(p, g) for g in listed)
                 )
+
+
+def withheld(said: Result) -> Result:
+    """A builder that says `blocked` after the engine's own permission profile refused it commands
+    is not blocked: the engine withheld what it needed. That is an engine fault, never an answer,
+    so the run stops naming the refused commands (a `blocked` row would otherwise stand as the
+    item's exact reason and the owner be asked to accept it)."""
+    if not (said.denied and itemreport.claims_blocked(said.output)):
+        return said
+    refused = "; ".join(dict.fromkeys(said.denied[:5]))
+    return replace(
+        said,
+        unavailable=f"the permission profile refused the builder commands, so its `blocked` is "
+        f"not an answer, an engine fault: {refused}",
+    )
 
 
 def _rows(said: Result) -> list[Any]:

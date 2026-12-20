@@ -98,3 +98,10 @@ def merge(first: dict[str, Any] | None, last: dict[str, Any] | None) -> dict[str
     rows = {**_rows(first), **_rows(last)}
     commits = [*((first or {}).get("commits") or []), *(last.get("commits") or [])]
     return {**last, "report": list(rows.values()), "commits": list(dict.fromkeys(commits))}
+
+
+def claims_blocked(out: dict[str, Any] | None) -> bool:
+    """The builder's answer says it is blocked: its status, or a report row of any item."""
+    return (out or {}).get("status") == "blocked" or any(
+        r.get("status") == "blocked" for r in _rows(out).values()
+    )
