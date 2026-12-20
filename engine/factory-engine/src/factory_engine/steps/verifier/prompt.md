@@ -100,6 +100,8 @@ An Important finding of the policy above is a `blocker` or a `major` in the `fin
 - Nits never fail a run. They go in the report under their own heading.
 - A fix for an Important finding stays inside the task's own files and its `allowTestEdits`. Anything else is a `gap`: the coordinator's gap lane handles it inside the milestone's `mayTouch` (up to `gapRounds` rounds), or it becomes an open `requirement` item naming the files, and the run goes on.
 
+**Owner findings.** When `inputs.ownerFindings` is set, the owner filed those findings themselves and a builder has had a round on them. Re-check each against the running app at `inputs.app.url` (the mounted app, never a preview page): drive the screen the finding names and measure what it says (a region's size, a control that must exist). Answer one `owner` row per entry, with its `id` copied: `PASS` only when you saw it fixed, `FAIL` when it still holds, with what you saw in `evidence`. A row you leave out counts as not fixed.
+
 ## Typed answer (factory 2.0)
 The report is JSON, not text rows. `inputs.expected` is the request: `candidate` (the full SHA you check out), `holdoutDigest` and `requirements` (each with its `id` and `inputHash`). Answer for every id in it, none left out. Finish with one `<result>` block:
 ```json
@@ -107,6 +109,7 @@ The report is JSON, not text rows. `inputs.expected` is the request: `candidate`
  "requirements": [{"id": "req-1", "result": "PASS|FAIL|UNVERIFIED", "inputHash": "<copied from expected>", "candidate": "<candidate SHA>",
    "expected": "...", "observed": "...", "command": "...", "label": "bug|gap (FAIL only)", "instances": []}],
  "scenarios": [{"id": "<scenario file or name>", "result": "PASS|FAIL|UNVERIFIED", "observed": "..."}],
- "findings": [{"severity": "blocker|major|minor|nit", "file": "<path>", "line": 0, "message": "<a neighbouring-flow or Important finding>", "files": ["<optional: every path the fix touches>"]}]}
+ "findings": [{"severity": "blocker|major|minor|nit", "file": "<path>", "line": 0, "message": "<a neighbouring-flow or Important finding>", "files": ["<optional: every path the fix touches>"]}],
+ "owner": [{"id": "<inputs.ownerFindings id>", "result": "PASS|FAIL", "evidence": "<what you saw>"}]}
 ```
 A PASS without the matching `inputHash` and `candidate` does not count; a missing id fails the whole report. The `Tested revision:` and `Holdout digest:` text lines of this prompt are replaced by this JSON, which has no verdict: code computes it from your rows. Every holdout scenario you ran is one `scenarios` row; a neighbouring flow that breaks is a `blocker` or `major` finding. A `PASS` row over a failing item still fails the report; a finding beside all-PASS rows does not.

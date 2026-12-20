@@ -116,8 +116,9 @@ def _first_line(text: Any) -> str:
 
 PROOF_ROUNDS = 2  # proof rounds per release, however much progress each makes (the 3x time budget)
 RECHECKED = ("security", "standards", "architecture")  # final-verify always runs again
-ASKED = ("verify", "ux")  # findings a granted round also covers: no review fails on them, so the
-# grant itself is what sends the builder (final-verify's majors, a milestone's UI/UX items)
+# findings a granted round also covers: no review fails on them, so the grant itself is what sends
+# the builder (final-verify's majors, a milestone's UI/UX items, the owner's own findings)
+ASKED = ("verify", "ux", "owner")
 
 
 def verify_feedback(kit: Kit, milestone: dict[str, Any]) -> str:
@@ -366,8 +367,11 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             # the findings the owner granted the round for (made public at the grant), after the
             # review's own log when it failed too, each once
             text = sections.get(n, "")
+            # an owner finding's lines start with the severity: the files they name are the
+            # builder's to edit (`native.explicit_files`)
             more = [
-                c["reason"] for c in held_by if c["review"] == n and str(c["reason"]) not in text
+                str(c["reason"]).removeprefix("owner: ") if n == "owner" else c["reason"]
+                for c in held_by if c["review"] == n and str(c["reason"]) not in text
             ]
             sections[n] = "\n".join(x for x in (text, *more) if x)
         granted_for = "the findings the owner granted"

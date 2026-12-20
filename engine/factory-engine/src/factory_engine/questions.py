@@ -120,9 +120,9 @@ def _builder_diagnosis(r: RunRecord) -> tuple[str, bool]:
 
 
 FIX_ROUND = "fix-round"  # the owner's grant: one more fix round for the release's findings
-FIXABLE = ("security", "final-verify", "standards")  # the release reviews a fix round answers
+FIXABLE = ("security", "final-verify", "standards", "owner")  # what a release fix round answers
 REVIEW_OF = {"security": "security", "final-verify": "verify", "standards": "standards",
-             "ux": "ux"}  # fmt: skip
+             "ux": "ux", "owner": "owner"}  # fmt: skip
 WAIVE = "waive"  # the owner ships without requirements only they can prove, for now
 UNPROVEN = re.compile(r"final.verify: ((?:req-\d+(?:, )?)+) UNVERIFIED")
 SHIP = "ship-passing"  # the owner ships what passes; the rest becomes one follow-up change
@@ -1218,7 +1218,11 @@ def round_items(
         if not reason:
             continue  # nothing of it is public: it stays open
         held.append(i)
-        covered.setdefault(same_finding(reason), {"review": review, "reason": reason})
+        # an owner finding keeps its id: the verify after the round answers for it by that id
+        covered.setdefault(
+            same_finding(reason),
+            {"review": review, "reason": reason, **({"id": i["id"]} if review == "owner" else {})},
+        )
     return held, list(covered.values()), owners
 
 
@@ -1333,6 +1337,58 @@ def rescope_fix_rounds(store: Store) -> int:
     return len(done)
 
 
+OWNER_STEP = "release/owner"  # where the findings the owner files themselves are recorded
+
+
+def file_findings(
+    store: Store, found: list[dict[str, Any]], tracker: Tracker | None = None
+) -> list[str]:
+    """The owner's own findings on the release (`factory finding`): each becomes an open item of
+    `release/owner`, asked as the one item or group question the run owes for any such items, and
+    answered at once with the owner's fix round (filing it is the decision). The answer goes the
+    usual way: the grant lands in the ledger, the findings reach `fix-all`'s log, the verify after
+    the round re-checks each by its item id. With a tracker the question is posted first, so the
+    finding's text is on the issue and the decision is mirrored under it. Returns the item ids.
+    Refused unless the run waits for the owner (parked or blocked) or has no release yet."""
+    from factory_engine.stepkit.findings import format_finding
+
+    rec = store.load()
+    if rec is None:
+        raise AnswerError("no run record to file findings on")
+    if not (rec.status in (BLOCKED, PARK) or rec.reopened or no_release(store, rec)):
+        raise AnswerError(
+            f"run {rec.run_id} is {rec.status}: a round granted now would not reach it; "
+            "file the findings once it parks"
+        )
+    ids: list[str] = []
+
+    def add(r: RunRecord) -> None:
+        for f in found:
+            reason = f"owner: {format_finding(f)}"
+            item = next((i for i in r.items if i["step"] == OWNER_STEP
+                         and i.get("reason") == reason and not i.get("closed")), None)  # fmt: skip
+            if item is None:
+                item = {"id": f"item-{len(r.items) + 1}", "step": OWNER_STEP, "reason": reason,
+                        "finding": f}  # fmt: skip
+                r.items.append(item)
+            ids.append(item["id"])
+        r.questions.extend(item_questions(r))
+
+    store.update(add)
+    if tracker is not None:
+        post_open(store, tracker)
+    rec = store.load() or rec
+    for q in [q for q in rec.questions if q["status"] == OPEN and q["kind"] == ITEM
+              and set(q.get("members") or [q["id"]]) & set(ids)]:  # fmt: skip
+        key = next((o["key"] for o in q["options"] if o["action"] == FIX_ROUND), None)
+        if key is None:
+            raise AnswerError(f"`{q['id']}` offers no fix round")
+        record_answer(store, q["id"], key, q["digest"], by=OWNER)
+    after_answer(store, tracker)
+    apply_answers(store, tracker)
+    return ids
+
+
 def no_release(store: Store, r: RunRecord) -> bool:
     repo = getattr(store, "repo", None)
     return repo is not None and GitRefStore(repo, f"{r.run_id}/release").load() is None
@@ -1381,6 +1437,15 @@ def settle_ship(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
     grant_ship(store, r, q, held & known)
 
 
+def _ask_again(r: RunRecord, i: dict[str, Any], rounds: int) -> None:
+    """An item a round did not close is covered by no answered question any more."""
+    for q in r.questions:
+        if i["id"] in q.get("members", ()):
+            q["members"] = [m for m in q["members"] if m != i["id"]]
+        if q["id"] == i["id"]:
+            q["id"] = f"{q['id']}-round-{rounds}"
+
+
 def settle_fix_rounds(store: Store) -> None:
     """Once the triage after an owner-granted round has run, each item that round covered is
     settled: gone from triage's open items it is closed ("Fixed in round N", never asked
@@ -1396,6 +1461,12 @@ def settle_fix_rounds(store: Store) -> None:
         str(i.get("reason"))
         for i in ((child.data.get("triage") or {}).get("output") or {}).get("items") or []
     }
+    # the owner's findings the verify after the round passed, by id: nothing else closes one
+    passed = {
+        str(x.get("id"))
+        for x in ((child.data.get("final-verify") or {}).get("output") or {}).get("owner") or []
+        if isinstance(x, dict) and x.get("result") == "PASS"
+    }
     rounds = max(child.visits.get("fix-all", 0), child.visits.get("fix-architecture-only", 0))
 
     def settle(r: RunRecord) -> None:
@@ -1406,12 +1477,10 @@ def settle_fix_rounds(store: Store) -> None:
             i.pop("fixRound")
             if i["step"].partition("/")[2] == "ux":  # no review looks at it again
                 i["worked"] = f"worked on in round {rounds}, not re-checked"
+            elif i["step"].partition("/")[2] == "owner" and i["id"] not in passed:
+                _ask_again(r, i, rounds)  # not shown fixed: asked again, never closed unchecked
             elif i.get("reason") in left:  # still failing: no answered question covers it any more
-                for q in r.questions:
-                    if i["id"] in q.get("members", ()):
-                        q["members"] = [m for m in q["members"] if m != i["id"]]
-                    if q["id"] == i["id"]:
-                        q["id"] = f"{q['id']}-round-{rounds}"
+                _ask_again(r, i, rounds)
             else:
                 i["closed"] = f"Fixed in round {rounds}"
 

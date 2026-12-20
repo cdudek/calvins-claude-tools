@@ -479,6 +479,22 @@ def withhold(exp: dict[str, Any], rep: Any, gone: set[str]) -> tuple[dict[str, A
     return exp, ({**rep, "scenarios": keep(rep.get("scenarios"))} if isinstance(rep, dict) else rep)
 
 
+def owner_findings(doc: dict[str, Any], kit: Kit) -> list[dict[str, str]]:
+    """The findings the owner filed (`factory finding`) that the granted round covers and an
+    earlier verify has not passed: each is re-checked by the agent, by its item id."""
+    from factory_engine.stepkit.simple import owed_rounds
+
+    seen = {
+        str(x.get("id")): x.get("result")
+        for x in (inputs(doc).get("previous") or {}).get("owner") or [] if isinstance(x, dict)
+    }
+    return [
+        {"id": str(c["id"]), "finding": str(c["reason"]).removeprefix("owner: ")}
+        for c in owed_rounds(kit, milestone_of(doc))[1]
+        if c.get("review") == "owner" and c.get("id") and seen.get(str(c["id"])) != "PASS"
+    ]
+
+
 def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if not receipts.verify_runs(inputs(doc)):  # lean, a low or normal tier: no agent visit
         return {"skip": True, "output": {}, "log": "lean cadence: no agent verify at this tier"}
@@ -524,11 +540,12 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             carry["why"] = proof_why(seen, carry["recheck"])
         exp.update(carry)
         exp, _ = withhold(exp, None, kit.change.withheld_checks())
-    if light(inputs(doc)) and not (seen and seen.boards):
+    owner = owner_findings(doc, kit) if inputs(doc).get("scope") == "final" else []
+    if not owner and light(inputs(doc)) and not (seen and seen.boards):
         n = len(exp["carried"])  # the light path: code ran the hidden tests, no agent final check
         why = f"final check by code: {n} requirement(s) carried from the builders and hidden tests"
         return {"skip": True, "output": carried_report(exp), "log": f"{log}; {why}"}
-    if exp.get("carried") and not exp["recheck"] and not exp["recheckScenarios"]:
+    if not owner and exp.get("carried") and not exp["recheck"] and not exp["recheckScenarios"]:
         n = len(exp["carried"])  # nothing failed before: the checks in evaluate are the proof
         why = f"carried {n} requirement(s) from the builders or the last final verify, no agent"
         return {"skip": True, "output": carried_report(exp), "log": f"{log}; {why}"}
@@ -543,6 +560,7 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                 # what code runs after the visit, and the changed code it does not reach
                 "checks": [str(c["command"]) for c in checks.configured(kit.cwd)],
                 "uncovered": uncovered_paths(kit, base, exp["candidate"]),
+                **({"ownerFindings": owner} if owner else {}),
                 **(
                     {"proof": proof_inputs(seen, proof.evidence_dir(kit.cwd, slug))}
                     if seen and (seen.gaps() or seen.boards)

@@ -40,6 +40,7 @@ from factory_engine.questions import (
     apply_answers,
     comment_answers,
     dedupe_questions,
+    file_findings,
     guard_key,
     poll_answers,
     post_open,
@@ -72,6 +73,7 @@ from factory_engine.watch import install_plist, watch, watch_answers
 
 COMMANDS = (
     "answer",
+    "finding",
     "resume",
     "status",
     "questions",
@@ -92,6 +94,15 @@ def register(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-arg]
     a.add_argument("issue", help="the issue (or run id)")
     a.add_argument("answer", metavar="ITEM=OPTION", help="for example stop-1=a")
     a.add_argument("--rev", required=True, help="the digest printed with the question")
+    f = add("finding", "file findings of your own on a parked run and grant the fix round for them")
+    f.add_argument("issue", help="the issue (or run id)")
+    f.add_argument("--from", dest="source", metavar="FILE.md",
+                   help="markdown: `## <blocker|major> <file[:line]> <title>` each")  # fmt: skip
+    f.add_argument("--severity", help="blocker or major")
+    f.add_argument("--file", action="append", default=[],
+                   help="file[:line]; each further --file is touched by the fix too")  # fmt: skip
+    f.add_argument("--title")
+    f.add_argument("--body", default="")
     r = add("resume", "apply recorded answers, re-run the step's check and go on")
     r.add_argument("issue")
     r.add_argument("--worktree", help="the checkout the steps work in (default: the repo)")
@@ -296,6 +307,37 @@ def cmd_answer(repo: Path, ident: str, pair: str, rev: str, tracker: Tracker | N
     after_answer(store, tracker)
     chosen = next(o for o in q["options"] if o["key"] == key)
     print(f"recorded {qid}={key} ({chosen['label']}); next: factory resume {ident}")
+    return 0
+
+
+def cmd_finding(repo: Path, args: argparse.Namespace, tracker: Tracker | None = None) -> int:
+    """File the owner's own findings on a parked run: the release's fix round covers them (see
+    `questions.file_findings`)."""
+    from factory_engine import owner_findings
+
+    try:
+        if args.source:
+            found = owner_findings.parse(Path(args.source).read_text())
+        elif args.file and args.severity and args.title:
+            first, *more = args.file
+            found = [owner_findings.finding(args.severity, first, args.title, args.body,
+                                            tuple(more))]  # fmt: skip
+        else:
+            print(
+                "refused: give --from FILE.md, or --severity, --file and --title", file=sys.stderr
+            )
+            return 2
+    except (OSError, owner_findings.FindingError) as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 2
+    run_id, _ = find_run(repo, args.issue)
+    try:
+        ids = file_findings(GitRefStore(repo, run_id), found, tracker)
+    except AnswerError as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 1
+    print(f"filed {len(ids)} finding(s) ({', '.join(ids)}) and granted the fix round for them; "
+          f"next: factory resume {args.issue}")  # fmt: skip
     return 0
 
 
@@ -645,6 +687,8 @@ def run(args: argparse.Namespace, load_defs: Callable[[], dict[str, StepDef]]) -
     match args.cmd:
         case "answer":
             return cmd_answer(repo, args.issue, args.answer, args.rev, tracker_for(repo)[0])
+        case "finding":
+            return cmd_finding(repo, args, tracker_for(repo)[0])
         case "status":
             return cmd_status(repo, args.issue, args.json)
         case "questions":
