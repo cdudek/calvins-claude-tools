@@ -67,11 +67,15 @@ def free_port() -> int:
 
 
 def named(start: str, health: str, root: Path) -> tuple[str, str]:
-    """The start command and health URL the plan names, else the repo's `.factory/factory.yaml`;
-    ("", "") when the plan says `none: <reason>` (the repo has no app)."""
+    """The start command and health URL the repo's `.factory/factory.yaml` names when it names both
+    (the owner's proven launch: env, private database), else the plan's, else whichever the
+    profile has; ("", "") when the plan says `none: <reason>` (the repo has no app). A plan's
+    `pnpm dev` is a guess that cannot boot an app that needs env in a fresh checkout."""
     if start.strip().lower().startswith("none:"):
         return "", ""
     cfg = repo_config(root)
+    if cfg.get("start") and cfg.get("health"):
+        return str(cfg["start"]), str(cfg["health"])
     return start or str(cfg.get("start") or ""), health or str(cfg.get("health") or "")
 
 
