@@ -214,13 +214,20 @@ def owed_rounds(kit: Kit, milestone: dict[str, Any]) -> tuple[int, list[dict[str
     run, counted from the round count it was granted at, so a grant is spent by the round that
     follows it and never by an earlier one: triage allows visits up to the number returned."""
     port = kit.change if kit else None
-    allow, grants = 0, []
+    allow, grants, extra = 0, [], []
     for r in port.records() if port else []:
         # only the release is granted fix rounds, and its milestone id moves as milestones join
         # it (r3: granted at M12, triaged at M13), so the grant follows the release, not the id
         if r.get("t") == "grant" and r.get("kind") == "fix-round":
+            if r.get("itemsOnly"):  # a sibling answer's items, or a grant scoped again: no round
+                extra.append(r)
+                continue
             allow = max(allow, int(r.get("rounds") or 0)) + 1
             grants.append(r)
+    scoped = {g["narrows"]: g for g in extra if g.get("narrows")}
+    grants = [scoped.get(g.get("why"), g) for g in grants] + [
+        g for g in extra if not g.get("narrows")
+    ]
     # the newest grants cover their findings: an older grant was spent by its round, and what it
     # covered was settled then (handing it to the builder again would repeat a fixed finding)
     newest = max((int(g.get("rounds") or 0) for g in grants), default=0)
@@ -229,6 +236,21 @@ def owed_rounds(kit: Kit, milestone: dict[str, Any]) -> tuple[int, list[dict[str
         if int(g.get("rounds") or 0) == newest:
             held += [i for i in g.get("items") or [] if i not in held]
     return allow, held
+
+
+def ship_stands(kit: Kit, ins: dict[str, Any]) -> dict[str, Any] | None:
+    """The owner's "ship what passes" grant, unless the owner granted a fix round after it that
+    has not run yet: the later word wins, so a finding that came up after the shipping answer
+    gets its round (the older findings stay shipped: the round covers what its question covers)."""
+    recs = kit.change.records() if kit and kit.change else []
+    grant = receipts.shipped(recs)
+    if grant is None:
+        return None
+    rounds = max(int(ins.get("rounds") or 0), int(ins.get("architectureRounds") or 0))
+    later = recs[max(i for i, r in enumerate(recs) if r is grant) + 1 :]
+    unspent = any(r.get("t") == "grant" and r.get("kind") == "fix-round"
+                  and int(r.get("rounds") or 0) >= rounds for r in later)  # fmt: skip
+    return None if unspent else grant
 
 
 def owner_held_findings(
@@ -307,7 +329,7 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     rounds = max(int(ins.get("rounds") or 0), int(ins.get("architectureRounds") or 0))
     held_open, ins = owner_held_findings(kit, ins, failing)
     out: dict[str, Any] = {"failing": failing, "recheck": {}, "carried": carried}
-    if kit and kit.change and (grant := receipts.shipped(kit.change.records())):
+    if grant := ship_stands(kit, ins):
         return ship_triage(ins, out, failing, [*carried, *held_open], grant.get("findings"))
     unverified = ins.get("verify") == "unverified"  # inconclusive is never a pass
     if unverified and not failing and int(ins.get("verifyVisits") or 0) < 2:
@@ -385,7 +407,7 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 def triage_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     out = doc.get("output") or {}
     # shipped at the owner's word: the findings are already answered, never asked again
-    asked = not (kit and kit.change and receipts.shipped(kit.change.records()))
+    asked = not ship_stands(kit, inputs(doc))
     return {**status_eval(doc, ("clean", "fix", "done", "park", "recheck", "proof"), "park"),
             "items": list(out.get("items") or []) if asked else []}  # fmt: skip
 

@@ -11,6 +11,7 @@ from factory_engine.questions import (
     apply_answers,
     fixable,
     group_question,
+    item_question,
     public_reason,
     record_answer,
     settle_fix_rounds,
@@ -82,16 +83,20 @@ def test_a_final_verify_finding_loses_its_hidden_scenario_sentences() -> None:
     assert public_reason(ITEMS[4]["reason"]) == ""  # nothing public is left: it stays open
 
 
-def test_the_grant_covers_ux_and_verify_items_and_leaves_the_owners_open(
+def stop_answer(parent: GitRefStore) -> RunRecord:
+    """The owner takes the stop question's round (a recommended `a`): the whole release's."""
+    rec = parent.load()
+    assert rec is not None
+    stop = next(q for q in rec.questions if q["kind"] == "stop" and q["status"] == "open")
+    record_answer(parent, stop["id"], "a", stop["digest"])
+    return apply_answers(parent)
+
+
+def test_the_stops_grant_covers_ux_and_verify_items_and_leaves_the_owners_open(
     repo: Path,  # noqa: F811
 ) -> None:
     parent = parked(repo)
-    rec = parent.load()
-    assert rec is not None
-    ux = next(q for q in rec.questions if q["id"] == "items-M13-ux")
-    assert ux["members"] == ["item-1", "item-3"]  # the carried copy is the same finding
-    record_answer(parent, ux["id"], "a", ux["digest"])
-    after = apply_answers(parent)
+    after = stop_answer(parent)
     (g,) = [r for r in ledger.read(repo, "chg") if r.get("kind") == "fix-round"]
     assert [c["review"] for c in g["items"]] == ["ux", "verify", "security"]
     text = " ".join(c["reason"] for c in g["items"])
@@ -105,7 +110,52 @@ def test_the_grant_covers_ux_and_verify_items_and_leaves_the_owners_open(
     assert "Scenario" not in str(g)
     # the park's other grouped questions are answered by the same round, the owner's items stay open
     sec = next(q for q in after.questions if q["id"] == "items-release-security")
-    assert sec["status"] == "superseded" and sec["covers"] == "items-M13-ux"
+    assert sec["status"] == "superseded" and sec["covers"] == next(
+        q["id"] for q in after.questions if q["kind"] == "stop"
+    )
+
+
+def test_a_round_answered_on_a_group_covers_only_that_groups_items(repo: Path) -> None:  # noqa: F811
+    parent = parked(repo)
+    rec = parent.load()
+    assert rec is not None
+    ux = next(q for q in rec.questions if q["id"] == "items-M13-ux")
+    assert ux["members"] == ["item-1", "item-3"]  # the carried copy is the same finding
+    record_answer(parent, ux["id"], "a", ux["digest"])
+    after = apply_answers(parent)
+    (g,) = [r for r in ledger.read(repo, "chg") if r.get("kind") == "fix-round"]
+    assert [c["review"] for c in g["items"]] == ["ux"] and "icon" not in str(g)
+    by = {i["id"]: i for i in after.items}
+    assert {n for n, i in by.items() if i.get("fixRound") == 1} == {"item-1"}
+    sec = next(q for q in after.questions if q["id"] == "items-release-security")
+    assert sec["status"] == "open"  # nobody answered it, the round does not cover it
+
+
+def test_a_round_answered_on_one_item_covers_that_item_only_and_never_an_accepted_one(
+    repo: Path,  # noqa: F811
+) -> None:
+    items = [it(30, "release/final-verify", "verify: major src/ipc/fake/core.ts:257 finding-1: x"),
+             it(31, "release/final-verify", "verify: blocker src-tauri/Cargo.toml:1 finding-2: y"),
+             it(32, "release/security", "security: major src/app/App.tsx:52 old-accepted: z"),
+             it(33, "release/security", "security: major src/app/B.tsx:9 shipped: w")]  # fmt: skip
+    parent = parked(repo, items)
+
+    def earlier(r: RunRecord) -> None:  # the owner shipped what passes before: item-33 was settled
+        r.questions.append({"id": "items-release-security-1", "kind": "item", "status": "answered",
+                            "applied": True, "answer": "a", "members": ["item-32", "item-33"],
+                            "step": "release/security", "ships": True,
+                            "options": [{"key": "a", "action": "ship-passing"}]})  # fmt: skip
+
+    parent.update(earlier)
+    rec = parent.load()
+    assert rec is not None
+    parent.update(lambda r: r.questions.append({**item_question(items[0]), "split": True}))
+    one = next(q for q in parent.load().questions if q["id"] == "item-30")  # type: ignore[union-attr]
+    record_answer(parent, one["id"], "a", one["digest"])
+    after = apply_answers(parent)
+    (g,) = [r for r in ledger.read(repo, "chg") if r.get("kind") == "fix-round"]
+    assert [c["reason"][:40] for c in g["items"]] == [items[0]["reason"][:40]]
+    assert {i["id"] for i in after.items if i.get("fixRound") == 1} == {"item-30"}
 
 
 def test_an_item_the_owner_accepted_earlier_is_not_reopened_by_the_grant(
@@ -169,11 +219,7 @@ def test_a_failing_review_keeps_its_own_log_first_and_gets_the_granted_findings_
 
 def test_ux_items_are_left_open_after_the_round_not_marked_fixed(repo: Path) -> None:  # noqa: F811
     parent = parked(repo)
-    rec = parent.load()
-    assert rec is not None
-    q = next(x for x in rec.questions if x["id"] == "items-M13-ux")
-    record_answer(parent, q["id"], "a", q["digest"])
-    apply_answers(parent)
+    stop_answer(parent)
     GitRefStore(repo, "r/release").update(lambda c: (
         c.visits.update({"triage": 2, "fix-all": 2}),
         c.data.update({"triage": {"output": {"items": []}}})))  # fmt: skip
@@ -307,3 +353,49 @@ def test_an_answer_before_any_release_is_recorded_for_its_first_triage(
     (g,) = [r for r in ledger.read(repo, "chg") if r.get("kind") == "fix-round"]
     assert g["rounds"] == 0 and [c["review"] for c in g["items"]] == ["ux"]
     assert triage([g], rounds=0)["status"] == "fix"  # the release's first triage runs the round
+
+
+# ---- a grant after "ship what passes" (r3, 2.12.2) ----
+
+SHIP = {"t": "grant", "kind": "ship", "reqs": ["req-65"], "q": "stop-19", "findings": ["old"]}
+NEW = {"review": "verify", "reason": "verify: major src/ipc/fake/core.ts:257 finding-1: x"}
+
+
+def shipped_triage(grants: list[dict[str, Any]], rounds: int) -> dict[str, Any]:
+    doc = {"inputs": {"milestone": {"id": "M13"}, **CLEAN, "verify": "gap", "verifyLog": "req-20",
+                      "rounds": rounds}}  # fmt: skip
+    return simple.triage_run(doc, kit(FakeChange([SHIP, *grants])))["output"]  # type: ignore[no-any-return]
+
+
+def test_a_fix_round_granted_after_ship_what_passes_runs_for_what_it_covers() -> None:
+    assert shipped_triage([], 5)["status"] == "done"  # shipped: nothing is sent to a builder
+    got = shipped_triage([{**grant(5), "items": [NEW]}], 5)
+    assert got["status"] == "fix" and "core.ts:257" in got["log"] and "old" not in got["log"]
+    assert shipped_triage([{**grant(5), "items": [NEW]}], 6)["status"] == "done"  # spent: shipped
+
+
+def test_a_wide_grant_an_older_engine_recorded_is_narrowed_to_its_own_question(
+    repo: Path,  # noqa: F811
+) -> None:
+    from factory_engine.questions import rescope_fix_rounds
+
+    items = [it(30, "release/final-verify", "verify: major src/ipc/fake/core.ts:257 finding-1: x"),
+             it(31, "release/security", "security: major src/app/App.tsx:52 lock-offline: old")]  # fmt: skip
+    parent = parked(repo, items)
+    parent.update(lambda r: r.questions.append({**item_question(items[0]), "split": True}))
+    q = next(x for x in parent.load().questions if x["id"] == "item-30")  # type: ignore[union-attr]
+    record_answer(parent, q["id"], "a", q["digest"])  # applied by the older engine, not this one
+    parent.update(lambda r: [x.update(applied=True) for x in r.questions if x["id"] == "item-30"])
+    wide = [
+        {"review": "verify", "reason": items[0]["reason"]},
+        {"review": "security", "reason": items[1]["reason"]},
+    ]  # what 2.12.2 recorded
+    ledger.append(repo, "chg", lambda recs: [
+        {"t": "grant", "kind": "fix-round", "M": "M13", "park": 9, "rounds": 7, "items": wide,
+         "why": "owner answered item-30"}])  # fmt: skip
+    parent.update(lambda r: [i.update(fixRound=9) for i in r.items])
+    assert rescope_fix_rounds(parent) == 1 and rescope_fix_rounds(parent) == 0
+    got = simple.owed_rounds(kit(FakeChange(ledger.read(repo, "chg"))), {"id": "M13"})[1]
+    assert [c["review"] for c in got] == ["verify"]  # the security finding is not in the round
+    by = {i["id"]: i for i in parent.load().items}  # type: ignore[union-attr]
+    assert by["item-30"].get("fixRound") == 9 and "fixRound" not in by["item-31"]

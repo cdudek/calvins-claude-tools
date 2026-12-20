@@ -137,8 +137,14 @@ def test_the_answer_records_one_grant_for_the_park_and_resumes_the_release(
         record_answer(parent, q["id"], key, q["digest"])
     after = apply_answers(parent)
     assert after.status == "running" and after.reopened is True
-    grants = [r for r in ledger.read(repo, "chg") if r.get("kind") == "fix-round"]
+    every = [r for r in ledger.read(repo, "chg") if r.get("kind") == "fix-round"]
+    grants = [r for r in every if not r.get("itemsOnly")]  # the second answer only adds its items
     assert len(grants) == 1 and grants[0]["M"] == "M13" and grants[0]["rounds"] == 1
+    assert (
+        len(every) == 2
+        and every[1]["itemsOnly"]
+        and every[1]["why"] == "owner answered items-release-security"
+    )
     # the grant also resets the builder's attempt budget, or fix-all stops at once as spent
     recs = ledger.read(repo, "chg")
     assert any(r.get("t") == "retry" and r.get("M") == "M13" for r in recs)
@@ -159,7 +165,9 @@ def test_the_answer_records_one_grant_for_the_park_and_resumes_the_release(
     q9 = parent.load().questions[-1]  # type: ignore[union-attr]
     record_answer(parent, "item-9", "a", q9["digest"])
     apply_answers(parent)
-    assert [r["rounds"] for r in ledger.read(repo, "chg") if r.get("kind") == "fix-round"] == [1, 2]
+    rounds = [r["rounds"] for r in ledger.read(repo, "chg")
+              if r.get("kind") == "fix-round" and not r.get("itemsOnly")]  # fmt: skip
+    assert rounds == [1, 2]
 
 
 def test_the_round_settles_items_fixed_closed_and_still_failing_asked_again(
