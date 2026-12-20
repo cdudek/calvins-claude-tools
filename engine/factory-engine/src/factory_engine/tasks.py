@@ -29,6 +29,7 @@ from typing import Any, Protocol
 import yaml
 
 from factory_engine import integrity, ledger
+from factory_engine.basetip import cut_ref
 from factory_engine.plancheck import _glob_re as glob_re
 from factory_engine.plancheck import read_plan_block
 from factory_engine.settings import settings_file
@@ -554,7 +555,7 @@ class Tasks:
         cut = f"refs/factory/{self.slug}/cut"
         if not self.integration and _out(self.repo, "rev-parse", "--verify", "--quiet", cut):
             return cut
-        return f"refs/remotes/origin/{self.integration or self.base}"
+        return f"refs/remotes/origin/{self.integration}" if self.integration else cut_ref(self.base)
 
     def target_ok(self, sha: str | None) -> bool:
         """The recorded target is a commit of the integration tip the checkout descends from."""
