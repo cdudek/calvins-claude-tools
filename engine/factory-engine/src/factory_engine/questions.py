@@ -24,7 +24,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from factory_engine import ledger, naming
+from factory_engine import ledger, naming, progress
 from factory_engine.record import UNDETAILED, RunRecord, engine_revision, undetailed_ids
 from factory_engine.replies import ambiguity_reply, parse_reply
 from factory_engine.schema import BLOCKED, DONE, PARK
@@ -608,28 +608,8 @@ def _try(write: Callable[..., None], *args: Any) -> None:
 
 
 def _status(store: Store, tracker: Tracker, rec: RunRecord, issue: str) -> None:
-    """The one status comment of the run issue (edited in place), written when it changed."""
-    open_q = [q for q in rec.questions if q["status"] == OPEN]
-    ran = ((rec.data.get("milestones") or {}).get("output") or {}).get("runs") or {}
-    lines = [
-        f"**Factory status** for run {rec.run_id}",
-        f"- **State:** {rec.status}" + (f": {_one_line(rec.reason)}" if rec.reason else ""),
-        f"- **Step:** {rec.current or 'none'}",
-    ]
-    if ran:
-        lines += ["- **Milestones:** " + ", ".join(f"{m} {v}" for m, v in ran.items())]
-    for q in open_q:
-        link = f" (#{q['issue']})" if q.get("issue") and q["issue"] != issue else ""
-        lines += [f"- **Asks you:** {q['text']}{link}"]
-    text = "\n".join(lines)
-    digest = hashlib.sha256(text.encode()).hexdigest()[:12]
-    if rec.issue.get("status") == digest:
-        return
-    try:
-        tracker.upsert_status(issue, text)
-    except TrackerError:
-        return
-    store.update(lambda r: r.issue.update(status=digest))
+    """The run's status comment, its milestones' comments and the timeline (`progress.py`)."""
+    progress.refresh(store, tracker, rec, issue)
 
 
 def _one_line(text: str, n: int = 160) -> str:
@@ -1065,6 +1045,8 @@ def mirror(store: Store, tracker: Tracker) -> None:
             continue
         try:
             tracker.decided(issue, where, text)
+            if q["status"] == SUPERSEDED:  # closed as replaced, not as answered
+                tracker.set_status(where, "not_planned")
         except TrackerError:
             continue  # the record wins; the next surface tries again
         _mark(store, q["id"], mirrored=True, **extra)

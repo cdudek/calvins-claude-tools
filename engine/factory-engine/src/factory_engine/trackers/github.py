@@ -20,6 +20,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from ._cli import Runner, fail
+from .github_status import ISSUE_QUERY, SET_MUTATION, STATE_STATUS, STATUSES_QUERY
 from .port import (
     STATES,
     ClaimError,
@@ -27,6 +28,7 @@ from .port import (
     Issue,
     IssueNotFound,
     State,
+    Status,
     Tracker,
     TrackerError,
     id_sort_key,
@@ -37,6 +39,7 @@ from .port import (
 _FIELDS = "number,title,body,state,labels,url"
 ORIGIN = "factory"  # on every issue the factory creates, so the owner knows whose it is
 QUESTION = "factory:question"
+FOLLOWUP = "factory:followup"
 STATUS_MARK = "<!-- factory:status -->"
 
 
@@ -45,6 +48,7 @@ class GitHubTracker(Tracker):
         self._run = run
         self._repo = repo
         self._labels_made: set[str] = set()
+        self._status_ids: dict[str, str] | None = None  # lower-case status name -> id, per repo
 
     # plumbing --------------------------------------------------------------------------
 
@@ -65,7 +69,7 @@ class GitHubTracker(Tracker):
         except ValueError:
             raise TrackerError(f"gh {' '.join(args[:2])} printed no JSON") from None
 
-    def _repo_name(self) -> str:
+    def repo_name(self) -> str:
         if self._repo is None:
             data = self._json("repo", "view", "--json", "nameWithOwner")
             self._repo = str(data["nameWithOwner"])
@@ -78,7 +82,7 @@ class GitHubTracker(Tracker):
         return issue_id
 
     def _api(self, issue_id: str, tail: str, *fields: str) -> Any:
-        path = f"repos/{self._repo_name()}/issues/{self._num(issue_id)}{tail}"
+        path = f"repos/{self.repo_name()}/issues/{self._num(issue_id)}{tail}"
         method = ["--method", "POST"] if fields else []
         return self._json("api", path, *method, *fields)
 
@@ -100,7 +104,7 @@ class GitHubTracker(Tracker):
 
     def _view(self, issue_id: str) -> dict[str, Any]:
         data = self._json(
-            "issue", "view", self._num(issue_id), "-R", self._repo_name(), "--json", _FIELDS
+            "issue", "view", self._num(issue_id), "-R", self.repo_name(), "--json", _FIELDS
         )
         assert isinstance(data, dict)
         return data
@@ -108,8 +112,63 @@ class GitHubTracker(Tracker):
     def _ensure_label(self, name: str, description: str = "") -> None:
         if name not in self._labels_made:
             extra = ["--description", description] if description else []
-            self._gh("label", "create", name, "--force", "-R", self._repo_name(), *extra)
+            self._gh("label", "create", name, "--force", "-R", self.repo_name(), *extra)
             self._labels_made.add(name)
+
+    # statuses --------------------------------------------------------------------------
+
+    def _graphql(self, query: str, **variables: str | int) -> Any:
+        owner, name = self.repo_name().split("/", 1)
+        args = [
+            "api",
+            "graphql",
+            "-f",
+            f"query={query}",
+            "-f",
+            f"owner={owner}",
+            "-f",
+            f"name={name}",
+        ]
+        for key, value in variables.items():
+            args += ["-F" if isinstance(value, int) else "-f", f"{key}={value}"]
+        reply = self._json(*args)
+        if reply.get("errors") or reply.get("data") is None:
+            raise TrackerError("gh api graphql answered with errors")
+        return reply["data"]
+
+    def _ids(self) -> dict[str, str]:
+        """The repository's status ids by lower-case name; empty when it has none (preview gone,
+        GHE) or the API fails, and then no status is ever set."""
+        if self._status_ids is None:
+            try:
+                nodes = self._graphql(STATUSES_QUERY)["repository"]["planningStatuses"]["nodes"]
+                self._status_ids = {str(n["name"]).lower(): str(n["id"]) for n in nodes}
+            except (TrackerError, KeyError, TypeError):
+                self._status_ids = {}
+        return self._status_ids
+
+    def status_of(self, issue_id: str) -> str | None:
+        """The name of the issue's status, None when it has none or the API has no statuses."""
+        try:
+            return self._issue_status(issue_id)[1]
+        except (TrackerError, KeyError, TypeError):
+            return None
+
+    def _issue_status(self, issue_id: str) -> tuple[str, str | None]:
+        node = self._graphql(ISSUE_QUERY, number=int(self._num(issue_id)))["repository"]["issue"]
+        return str(node["id"]), (node["status"] or {}).get("name")
+
+    def set_status(self, issue_id: str, status: Status, unless: Sequence[Status] = ()) -> None:
+        try:
+            wanted = status.replace("_", " ")
+            if (sid := self._ids().get(wanted)) is None:
+                return
+            node, now = self._issue_status(issue_id)
+            if (now or "").lower() in (wanted, *(u.replace("_", " ") for u in unless)):
+                return
+            self._graphql(SET_MUTATION, issue=node, status=sid)
+        except (TrackerError, KeyError, TypeError, ValueError):
+            return  # a status is a view of the labels: it never fails a run
 
     # port ------------------------------------------------------------------------------
 
@@ -117,7 +176,7 @@ class GitHubTracker(Tracker):
         return self._issue(self._view(issue_id))
 
     def claimed(self, issue_id: str) -> bool:
-        view = self._json("issue", "view", self._num(issue_id), "-R", self._repo_name(),
+        view = self._json("issue", "view", self._num(issue_id), "-R", self.repo_name(),
                           "--json", "assignees")  # fmt: skip
         return bool(view["assignees"]) or super().claimed(issue_id)
 
@@ -144,6 +203,16 @@ class GitHubTracker(Tracker):
             self.set_state(issue_id, "running")
 
     def set_state(self, issue_id: str, state: State) -> None:
+        closed = self._swap_label(issue_id, state)
+        if closed:
+            return self.set_status(issue_id, "done")
+        # `done` on an open issue: merged into the run, not released. A release PR that is
+        # open already shows In review, and a surface that re-marks `done` must not undo it.
+        keep: tuple[Status, ...] = ("in_review",) if state == "done" else ()
+        self.set_status(issue_id, STATE_STATUS[state], unless=keep)
+
+    def _swap_label(self, issue_id: str, state: State) -> bool:
+        """Put the state label on; True when the issue is closed."""
         issue = self._view(issue_id)
         target = label_of(state)
         self._ensure_label(target)
@@ -158,23 +227,24 @@ class GitHubTracker(Tracker):
             "edit",
             self._num(issue_id),
             "-R",
-            self._repo_name(),
+            self.repo_name(),
             "--add-label",
             target,
         ]
         if stale:
             args += ["--remove-label", ",".join(stale)]
         self._gh(*args)
+        return str(issue["state"]).upper() == "CLOSED"
 
     def comment(self, issue_id: str, body: str) -> None:
         self._gh(
-            "issue", "comment", self._num(issue_id), "-R", self._repo_name(), "--body-file", "-",
+            "issue", "comment", self._num(issue_id), "-R", self.repo_name(), "--body-file", "-",
             stdin=body,
         )  # fmt: skip
 
     def comments(self, issue_id: str) -> list[Comment]:
         data = self._json(
-            "issue", "view", self._num(issue_id), "-R", self._repo_name(), "--json", "comments"
+            "issue", "view", self._num(issue_id), "-R", self.repo_name(), "--json", "comments"
         )
         rows = sorted(data["comments"], key=lambda c: c["createdAt"])
         return [
@@ -192,7 +262,7 @@ class GitHubTracker(Tracker):
         """One call for the whole repository, not one per issue; `issue_ids` only filters."""
         pages = self._json(
             "api", "--paginate", "--slurp",
-            f"repos/{self._repo_name()}/issues/comments?since={since}&per_page=100",
+            f"repos/{self.repo_name()}/issues/comments?since={since}&per_page=100",
         )  # fmt: skip
         rows = [(str(c["issue_url"]).rsplit("/", 1)[-1], c) for page in pages for c in page]
         return [
@@ -209,30 +279,35 @@ class GitHubTracker(Tracker):
     def close(self, issue_id: str, comment: str | None = None) -> None:
         if comment is not None:
             self.comment(issue_id, comment)
-        self.set_state(issue_id, "done")
-        self._gh("issue", "close", self._num(issue_id), "-R", self._repo_name())
+        self._swap_label(issue_id, "done")
+        self._gh("issue", "close", self._num(issue_id), "-R", self.repo_name())
+        self.set_status(issue_id, "done")
 
     def set_title(self, issue_id: str, title: str) -> None:
-        self._gh("issue", "edit", self._num(issue_id), "-R", self._repo_name(), "--title", title)
+        self._gh("issue", "edit", self._num(issue_id), "-R", self.repo_name(), "--title", title)
 
     def add_label(self, issue_id: str, name: str, description: str = "") -> None:
         self._ensure_label(name, description)
-        self._gh("issue", "edit", self._num(issue_id), "-R", self._repo_name(), "--add-label", name)
+        self._gh("issue", "edit", self._num(issue_id), "-R", self.repo_name(), "--add-label", name)
 
     def reopen(self, issue_id: str) -> None:
-        self._gh("issue", "reopen", self._num(issue_id), "-R", self._repo_name())
+        self._gh("issue", "reopen", self._num(issue_id), "-R", self.repo_name())
 
     def create(self, title: str, body: str, labels: Sequence[str] = ()) -> str:
         names = [ORIGIN, *labels]
         for name in names:
             self._ensure_label(name)
         out = self._gh(
-            "issue", "create", "-R", self._repo_name(), "--title", title, "--body-file", "-",
+            "issue", "create", "-R", self.repo_name(), "--title", title, "--body-file", "-",
             *(a for name in names for a in ("--label", name)), stdin=body,
         )  # fmt: skip
         match = re.search(r"/issues/(\d+)\s*$", out.strip())
         if match is None:
             raise TrackerError("gh issue create printed no issue url")
+        if QUESTION in names:  # it needs the owner
+            self.set_status(match.group(1), "todo")
+        elif FOLLOWUP in names:
+            self.set_status(match.group(1), "backlog")
         return match.group(1)
 
     def create_child(
@@ -248,7 +323,7 @@ class GitHubTracker(Tracker):
 
     def ask(self, run_issue: str, title: str, body: str) -> str:
         """A question is an issue of its own, so the owner sees it in the issue list."""
-        link = f"Run issue: {self._repo_name()}#{self._num(run_issue)}"
+        link = f"Run issue: {self.repo_name()}#{self._num(run_issue)}"
         return self.create(title, f"{body}\n\n{link}", [QUESTION])
 
     def upsert_status(self, run_issue: str, body: str) -> None:
@@ -259,31 +334,32 @@ class GitHubTracker(Tracker):
         if found is None:
             return self.comment(run_issue, text)
         self._gh("api", "--method", "PATCH",
-                 f"repos/{self._repo_name()}/issues/comments/{found['id']}", "-F", "body=@-",
+                 f"repos/{self.repo_name()}/issues/comments/{found['id']}", "-F", "body=@-",
                  stdin=text)  # fmt: skip
 
     def decided(self, run_issue: str, question_issue: str, body: str) -> None:
         if question_issue == run_issue:  # a question asked as a comment on the run issue
             return self.comment(run_issue, body)
         self.comment(question_issue, body)
-        self._gh("issue", "close", self._num(question_issue), "-R", self._repo_name())
+        self._gh("issue", "close", self._num(question_issue), "-R", self.repo_name())
+        self.set_status(question_issue, "done")
 
     def set_body(self, issue_id: str, body: str) -> None:
         self._gh(
-            "issue", "edit", self._num(issue_id), "-R", self._repo_name(), "--body-file", "-",
+            "issue", "edit", self._num(issue_id), "-R", self.repo_name(), "--body-file", "-",
             stdin=body,
         )  # fmt: skip
 
     def find_open(self, text: str) -> list[Issue]:
         rows = self._json(
-            "issue", "list", "-R", self._repo_name(), "--state", "open", "--limit", "20",
+            "issue", "list", "-R", self.repo_name(), "--state", "open", "--limit", "20",
             "--search", f'"{text}" in:body', "--json", _FIELDS,
         )  # fmt: skip
         return [self._issue(r) for r in rows]
 
     def _open_with_state(self, state: State) -> list[Issue]:
         rows = self._json(
-            "issue", "list", "-R", self._repo_name(), "--label", label_of(state),
+            "issue", "list", "-R", self.repo_name(), "--label", label_of(state),
             "--state", "open", "--limit", "200", "--json", _FIELDS,
         )  # fmt: skip
         return sorted((self._issue(r) for r in rows), key=lambda i: id_sort_key(i.id))

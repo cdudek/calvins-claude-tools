@@ -230,7 +230,8 @@ def test_a_default_decision_is_no_human_intervention(repo: Path) -> None:
 def test_the_status_comment_is_written_once_per_change(repo: Path) -> None:
     store, t = asked(repo)
     text = t.statuses["1"]
-    assert "**State:** park" in text and "**Asks you:**" in text and "(#2)" in text
+    assert "**Now:** Waiting for you: 1 question (#2)" in text
+    assert "<details><summary>Raw state</summary>" in text and "- State: park" in text
     t.statuses.clear()
     surfacer(store, t)(store.load())  # type: ignore[arg-type]
     assert t.statuses == {}  # nothing changed: no second write

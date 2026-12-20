@@ -11,6 +11,7 @@ from .port import (
     Issue,
     IssueNotFound,
     State,
+    Status,
     Tracker,
     id_sort_key,
     label_of,
@@ -39,6 +40,7 @@ class FakeTracker(Tracker):
         self._author = author
         self.asks: list[tuple[str, str]] = []  # (title, body) of each question put as an issue
         self.statuses: dict[str, str] = {}  # run issue -> its latest status text
+        self.status_set: dict[str, str] = {}  # issue -> the last status `set_status` was given
         self.decisions: list[tuple[str, str]] = []  # (question issue, body)
         self.label_descriptions: dict[str, str] = {}  # label -> the description it was made with
         self.separate_questions = False  # True: `ask` makes an issue of its own, as GitHub does
@@ -97,6 +99,10 @@ class FakeTracker(Tracker):
             self.comment(issue_id, comment)
         row = self._row(issue_id)
         row.state, row.closed = "done", True
+
+    def set_status(self, issue_id: str, status: Status, unless: Sequence[Status] = ()) -> None:
+        if self.status_set.get(issue_id) not in unless:
+            self.status_set[issue_id] = status
 
     def reopen(self, issue_id: str) -> None:
         self._row(issue_id).closed = False

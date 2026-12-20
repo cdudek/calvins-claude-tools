@@ -65,6 +65,8 @@ def test_a_later_visit_replaces_the_open_questions_of_its_step(repo: Path) -> No
     assert closed == sorted(
         [f"Replaced by #{issue['items-release-security-2']}", f"Replaced by #{issue['item-5']}"]
     )
+    for q in old:  # a replaced question is Not planned, not Done
+        assert t.status_set[q["issue"]] == "not_planned"
 
 
 def test_a_step_the_owner_split_is_not_folded_into_a_newer_group(repo: Path) -> None:  # noqa: F811

@@ -28,8 +28,8 @@ class FakeGh:
                 return reply() if callable(reply) else reply
         raise AssertionError(f"unexpected call: {line}")
 
-    def lines(self) -> list[str]:
-        return [" ".join(argv) for argv, _ in self.calls]
+    def lines(self) -> list[str]:  # the status lookups are tested in test_github_status
+        return [" ".join(a) for a, _ in self.calls if a[:3] != ["gh", "api", "graphql"]]
 
 
 def out(data: Any) -> RunResult:
@@ -52,7 +52,7 @@ def issue_json(
 def tracker(
     *routes: tuple[str, RunResult | Callable[[], RunResult]],
 ) -> tuple[GitHubTracker, FakeGh]:
-    gh = FakeGh(*routes)
+    gh = FakeGh(*routes, ("api graphql", RunResult(1, "", "no planningStatuses")))
     return GitHubTracker(gh, repo="o/r"), gh
 
 

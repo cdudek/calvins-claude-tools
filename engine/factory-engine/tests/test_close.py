@@ -99,6 +99,19 @@ def test_unmerged_release_pr_leaves_the_run_open_and_parked(tmp_path: Path) -> N
     assert not w.t.get(w.kids["M1"]).closed
 
 
+def test_open_release_pr_shows_in_review_and_a_dropped_one_goes_back_in_progress(
+    tmp_path: Path,
+) -> None:
+    w = World(tmp_path)
+    ids = (w.run, *w.kids.values())
+    close.sweep(tmp_path, w.t, Gh("OPEN", merged=False), dry_run=True)
+    assert w.t.status_set == {}
+    close.sweep(tmp_path, w.t, Gh("OPEN", merged=False))
+    assert {i: w.t.status_set[i] for i in ids} == dict.fromkeys(ids, "in_review")
+    close.sweep(tmp_path, w.t, Gh("CLOSED", merged=False))
+    assert {i: w.t.status_set[i] for i in ids} == dict.fromkeys(ids, "in_progress")
+
+
 def test_unfinished_milestone_stays_open_when_the_run_did_not_finish(tmp_path: Path) -> None:
     w = World(tmp_path, child_status="park")
     GitRefStore(tmp_path, SLUG).update(lambda r: setattr(r, "status", "park"))
