@@ -721,7 +721,7 @@ def smoke_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
 
 def build_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
-    return status_eval(doc, ("done", "partial", "none"), "none")
+    return status_eval(doc, ("done", "partial", "none", "waiting"), "none")
 
 
 def fix_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:

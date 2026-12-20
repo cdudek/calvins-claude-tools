@@ -20,6 +20,11 @@ KEPT = ("accepted", "nochange")
 
 NO_PROOF = "no PASS evidence shows it already holds"
 
+# a milestone that cannot start until the owner merges an earlier milestone's PR (per-milestone-PR
+# mode): the park reason names the PR, and `questions` and `close` key on this text
+WAITING_FOR_MERGE = "waiting for your merge of"
+PR_URL = re.compile(r"https://\S+/pull/\d+")
+
 # the gate's stale-evidence problem: only a fresh suites run answers it
 STALE_SUITES = "the suites evidence is not for the candidate code"
 

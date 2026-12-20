@@ -21,8 +21,8 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from factory_engine import light, naming, repos, worktype
-from factory_engine.config import load_cadence, stations_off
+from factory_engine import ci_bootstrap, light, naming, repos, worktype
+from factory_engine.config import load_auto_merge, load_cadence, stations_off
 from factory_engine.events import EventLog
 from factory_engine.loader import SHIPPED, apply_off, load_merged, load_stepdefs, resolve_flow_path
 from factory_engine.plancheck import check_plan, setup_command
@@ -31,6 +31,7 @@ from factory_engine.record import READY, RunRecord
 from factory_engine.schema import SchemaError, StepDef, flow_digest, stepdef_digest
 from factory_engine.start import start_run
 from factory_engine.stepkit import checks
+from factory_engine.stepkit.kit import Shell
 from factory_engine.stepkit.native import deps_of
 from factory_engine.store import GitRefStore, Store, read_intake
 from factory_engine.trackers import (
@@ -69,7 +70,7 @@ def read_block(plan_text: str) -> dict[str, Any]:
 
 
 def engine_plan(
-    block: Mapping[str, Any], change: dict[str, str], cadence: str = "lean"
+    block: Mapping[str, Any], change: dict[str, str], cadence: str = "lean", auto_merge: bool = True
 ) -> dict[str, Any]:
     """The plan dict the 2.0 steps read (what `plan.<key>` in the flows refers to)."""
     milestones = [
@@ -81,6 +82,7 @@ def engine_plan(
     plan: dict[str, Any] = {
         "change": change,
         "cadence": cadence,  # recorded: the release PR names it
+        "autoMerge": auto_merge,  # a milestone PR is armed once CI is green; the release PR never
         "full": cadence == "full",
         "milestones": milestones,
         "requirements": list(block.get("requirements", [])),
@@ -393,7 +395,10 @@ def _go(
     off = stations_off(repo) if existing is None else frozenset(existing.off)
     _check_off(flow_paths, defs, off)
     plan = engine_plan(
-        block, {"planPath": plan_rel, "approved": sha, "slug": slug}, load_cadence(repo)
+        block,
+        {"planPath": plan_rel, "approved": sha, "slug": slug},
+        load_cadence(repo),
+        load_auto_merge(repo),
     )
     rec = store.init(
         RunRecord(
@@ -458,6 +463,7 @@ def init(
     env: Mapping[str, str] | None = None,
     which: Callable[[str], str | None] = shutil.which,
     out: Callable[[str], None] = print,
+    shell: Shell | None = None,
 ) -> int:
     """Writes `.factory/factory.yaml` unless it exists, then lists what is still missing."""
     env = os.environ if env is None else env
@@ -468,6 +474,7 @@ def init(
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(init_text(tracker_type, light.detect_setup(repo)))
         out(f"wrote {file.relative_to(repo)}")
+    ci_bootstrap.ensure(repo, shell=shell, out=out)
     cfg = load_tracker_config(repo)
     fixes: list[str] = []
     if cfg.type == "linear":
@@ -551,6 +558,7 @@ def dispatch(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
         from factory_engine.adopt import adopt
 
         return adopt(repo, args.slug, args.approved, tracker=tracker, defs=defs)
+    ci_bootstrap.ensure(repo)  # CI and a protected default branch: reported, never a refusal
     if why := checks.missing(repo):  # the release would park `unchecked`: say it before any build
         print(f"factory go: {why}", file=sys.stderr)
         return 1
