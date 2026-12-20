@@ -145,7 +145,7 @@ def release_line(rec: RunRecord, release: RunRecord | None, was: int | None, pr:
 def run_comment(
     rec: RunRecord, kids: Mapping[str, RunRecord | None], release: RunRecord | None,
     titles: Mapping[str, str], open_q: Sequence[Mapping[str, Any]], run_issue: str,
-    was: int | None, updated: str, raw: str, pr: str = "",
+    was: int | None, updated: str, raw: str, pr: str = "", merging: Mapping[str, str] | None = None,
 ) -> str:  # fmt: skip
     built = sum(1 for c in kids.values() if c is not None and c.status == "done")
     lines = [
@@ -157,7 +157,11 @@ def run_comment(
         f"- {built} of {len(kids)} milestones built",
     ]
     for m, c in kids.items():
-        lines.append(f"  - {mark(c)} {m}" + (f": {titles[m]}" if titles.get(m) else ""))
+        lines.append(
+            f"  - {mark(c)} {m}"
+            + (f": {titles[m]}" if titles.get(m) else "")
+            + (f" (PR #{merging[m]} merging when CI is green)" if m in (merging or {}) else "")
+        )
     lines += [f"- {release_line(rec, release, was, pr)}", ""]
     asks = [f"- {q['text']}{_link(q, run_issue)}" for q in open_q]
     lines += ["**Needs you**", *(asks or ["- nothing"]), "", f"**Updated:** {updated}", ""]
@@ -256,7 +260,13 @@ def refresh(store: Store, tracker: Tracker, rec: RunRecord, issue: str) -> None:
         [f"- State: {rec.status}" + (f": {' '.join(rec.reason.split())}" if rec.reason else ""),
          f"- Step: {rec.current or 'none'}"]
     )  # fmt: skip
-    body = run_comment(rec, kids, release, titles, open_q, issue, was, "{when}", raw, pr)
+    # a milestone PR the factory armed: it merges itself, so it is not something the owner waits on
+    open_ms = {str(r["M"]): str(r.get("pr")) for r in records
+               if r.get("t") == "handoff" and not r.get("final") and r.get("M")}  # fmt: skip
+    for r in merged:
+        open_ms.pop(str(r["M"]), None)
+    merging = open_ms if rec.plan.get("autoMerge", True) else {}
+    body = run_comment(rec, kids, release, titles, open_q, issue, was, "{when}", raw, pr, merging)
     digest = hashlib.sha256(body.encode()).hexdigest()[:12]
     first = "posted" not in rec.issue  # a run that predates timeline comments: no flood
     posted: list[str] = list(rec.issue.get("posted") or [])

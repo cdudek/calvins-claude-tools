@@ -301,6 +301,16 @@ def load_cadence(repo: Path) -> str:
     return str(value)
 
 
+def load_auto_merge(repo: Path) -> bool:
+    """`autoMerge:` in factory.yaml, true by default: every PR the factory opens except a release
+    PR is armed for auto-merge once its CI is green. `false` leaves them all to the owner."""
+    doc = _factory_yaml(repo)
+    value = doc.get("autoMerge", True) if isinstance(doc, dict) else True
+    if not isinstance(value, bool):
+        raise SchemaError(f"`autoMerge` must be true or false, not {value!r}")
+    return value
+
+
 DESIGN_TOOLS = ("builtin", "impeccable", "claude-design")
 
 
