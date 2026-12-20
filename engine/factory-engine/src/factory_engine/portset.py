@@ -107,6 +107,11 @@ def refit(rec: RunRecord, store: Store, flow: Flow, plan: dict[str, Any]) -> Non
     ids = [m.get("id") for m in plan.get("milestones") or []]
     if rec.status != "done" and ids != [m.get("id") for m in rec.plan.get("milestones") or []]:
         store.update(lambda r: (setattr(r, "plan", plan), setattr(r, "current", flow.entry)))
+    elif rec.status != "done" and rec.plan.get("shipping") != plan.get("shipping"):
+        # the owner revised how the run ships: the child goes on under the new shipping, and a
+        # stopped one is routed through `ship` again (its PR step ran under the old route)
+        again = "ship" if any(s.id == "ship" for s in flow.steps) else rec.current
+        store.update(lambda r: (setattr(r, "plan", plan), setattr(r, "current", again)))
 
 
 def reopen_unbuilt(store: Store, flow: Flow, repo: Path, plan: dict[str, Any]) -> None:

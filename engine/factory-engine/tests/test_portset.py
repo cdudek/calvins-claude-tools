@@ -191,3 +191,21 @@ def test_a_stopped_release_takes_the_plan_of_a_retry_that_ships_more_milestones(
     refit(rec, store, flow, new)
     got = store.load()
     assert got is not None and got.plan == new and got.current == "risk"
+
+
+def test_a_stopped_milestone_goes_through_ship_again_when_the_shipping_was_revised() -> None:
+    from factory_engine.portset import refit
+    from factory_engine.record import RunRecord
+    from factory_engine.schema import Flow, FlowStep
+    from factory_engine.store import MemoryStore
+
+    old = {"milestones": [{"id": "M1"}], "shipping": {"base": "main"}}
+    new = {"milestones": [{"id": "M1"}], "shipping": {"base": "main", "integration": "integ/x"}}
+    store = MemoryStore()
+    rec = store.init(RunRecord(run_id="r/M1", flow="milestone", status="park", plan=old,
+                               current="handoff"))  # fmt: skip
+    flow = Flow(version=1, entry="build", steps=[FlowStep(id="ship", uses="ship-policy", next={})],
+                source="milestone.yaml")  # fmt: skip
+    refit(rec, store, flow, new)
+    got = store.load()
+    assert got is not None and got.plan == new and got.current == "ship"
