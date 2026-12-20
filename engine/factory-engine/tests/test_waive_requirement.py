@@ -178,3 +178,67 @@ def test_the_waiver_states_the_cause_and_the_engine_does_not_retry_over_the_choi
     apply_answers(store)
     (why,) = receipts.waived(ledger.read(repo, "chg")).values()
     assert why.startswith("build-signed.sh stops at preflight") and "owner answered stop-1" in why
+
+
+# ---- the release PR refused: no verifier PASS (r3, req-63) ----
+
+NO_PASS = (
+    "`release` -> parked: `release-pr` -> refused: verify: no verifier PASS at the release "
+    "candidate for req-63"
+)
+
+
+def refused(reason: str = NO_PASS) -> RunRecord:
+    rec = parked()
+    rec.reason = reason
+    return rec
+
+
+def test_a_release_pr_refusal_for_a_missing_pass_offers_the_waiver_naming_the_requirements() -> (
+    None
+):
+    q = stop_question(refused(), 3)
+    waive = next(o for o in q["options"] if o["action"] == "waive")
+    assert waive["label"] == "Ship without req-63 for now (listed as open)"
+    assert "Withheld" in waive["leads"] and q["waive"] == ["req-63"]
+    assert "ship-passing" in [o["action"] for o in q["options"]]  # scenarios + follow-up
+    assert not any(
+        o["recommended"] and o["action"] in ("waive", "ship-passing") for o in q["options"]
+    )
+    two = refused(NO_PASS + ", req-64; gate: x")
+    assert stop_question(two, 4)["waive"] == ["req-63", "req-64"]
+    gate = refused("`release` -> parked: `release-pr` -> refused: gate: no gate receipt for M1")
+    assert "waive" not in [o["action"] for o in stop_question(gate, 5)["options"]]
+
+
+def test_the_waiver_answer_lets_release_pr_pass_and_is_never_taken_by_default(
+    repo: Path,  # noqa: F811
+) -> None:
+    """Replay on a scratch clone: refusal -> owner waives -> the same receipts check passes."""
+    ms = {"id": "M13", "covers": ["req-62", "req-63"],
+          "tasks": [{"id": "T1", "covers": ["req-62", "req-63"]}]}  # fmt: skip
+    built = [accepted("M13", "T1"), {"t": "gate", "M": "M13", "codeSha": "c0de"},
+             {"t": "verify", "req": "req-62", "codeSha": "c0de", "result": "PASS", "digest": "d"}]  # fmt: skip
+    ask = ["req-62", "req-63"]
+    store = GitRefStore(repo, "r")
+    store.init(refused())
+    t = FakeTracker(author="owner")
+    t.create("run", "b")
+    surfacer(store, t)(store.load())  # type: ignore[arg-type]
+    rec = store.load()
+    assert rec is not None
+    q = next(x for x in rec.questions if x["kind"] == "stop" and x["status"] == "open")
+    assert not take_default(rec, q) or q["answer"] not in {
+        o["key"] for o in q["options"] if o["action"] in ("waive", "ship-passing")
+    }
+    assert receipts.release_missing(built, [ms], ask, "c0de", "d", False) == [
+        "verify: no verifier PASS at the release candidate for req-63"
+    ]
+    key = next(o["key"] for o in q["options"] if o["action"] == "waive")
+    record_answer(store, q["id"], key, q["digest"])
+    after = apply_answers(store)
+    assert after.status == "running" and after.reopened is True
+    recs = ledger.read(repo, "chg")
+    (why,) = receipts.waived(recs).values()
+    assert why.startswith("no verifier PASS at the release candidate") and "stop-1" in why
+    assert receipts.release_missing([*built, *recs], [ms], ask, "c0de", "d", False) == []
