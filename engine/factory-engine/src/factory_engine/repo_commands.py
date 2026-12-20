@@ -56,6 +56,10 @@ def package_scripts(repo: Path) -> dict[str, str]:
     return {str(k): str(v) for k, v in scripts.items()} if isinstance(scripts, dict) else {}
 
 
+def has_lockfile(repo: Path) -> bool:
+    return any((repo / lock).is_file() for lock, _ in _LOCKS)
+
+
 def package_manager(repo: Path) -> str | None:
     """pnpm, yarn, bun or npm for a repo with a package.json, by its lockfile (else the
     `packageManager` field, else npm)."""
