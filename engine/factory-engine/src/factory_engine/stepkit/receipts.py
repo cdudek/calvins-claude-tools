@@ -106,6 +106,64 @@ def shipped(recs: Records) -> dict[str, Any] | None:
     return latest(recs, "grant", kind="ship")
 
 
+def owner_ids(recs: Records, extra: Collection[str] = ()) -> list[str]:
+    """The owner's own findings (`factory finding`) the ledger knows: the ones filed, and the ones
+    a fix-round grant lists; `extra` are the open items of the run record, which also holds one no
+    grant reached (r3: item-108)."""
+    ids = {str(r["id"]) for r in recs if r.get("t") == "owner-finding" and r.get("id")}
+    for r in recs:
+        if r.get("t") == "grant" and r.get("kind") == "fix-round":
+            ids |= {str(i["id"]) for i in r.get("items") or [] if i.get("review") == "owner"
+                    and i.get("id")}  # fmt: skip
+    return sorted(ids | set(extra), key=_num)
+
+
+def _num(item: str) -> tuple[int, str]:
+    tail = item.rpartition("-")[2]
+    return (int(tail) if tail.isdigit() else 0, item)
+
+
+def owner_passed(recs: Records) -> set[str]:
+    """The owner findings whose latest check by id (`owner-check`, written from the verifier's
+    `owner` rows) is a PASS. Nothing else closes one."""
+    last = {
+        str(r["id"]): r.get("result") for r in recs if r.get("t") == "owner-check" and r.get("id")
+    }
+    return {i for i, v in last.items() if v == "PASS"}
+
+
+def owner_settled(recs: Records) -> set[str]:
+    """The owner findings that need no PASS: proven, or the owner accepted, waived or shipped
+    without them (an `accept` or `waive` grant naming them, the ship grant, an accepted answer)."""
+    out = owner_passed(recs)
+    for r in recs:
+        if r.get("t") == "grant" and r.get("kind") in ("accept", "waive", "ship"):
+            # a ship grant's `items` is a count; the ids it settles are its `owner` list
+            ids = r.get("owner") if r.get("kind") == "ship" else r.get("items")
+            out |= {str(i) for i in ids or []} if isinstance(ids, list) else set()
+        if r.get("t") == "answer" and r.get("act") in ("accept", "ship-passing"):
+            out |= {str(i) for i in r.get("members") or []}
+    return out
+
+
+def owner_open(
+    recs: Records, extra: Collection[str] = (), settled: Collection[str] = ()
+) -> list[str]:
+    """The owner findings nobody proved fixed and nobody accepted, waived or shipped."""
+    done = owner_settled(recs) | set(settled)
+    return [i for i in owner_ids(recs, extra) if i not in done]
+
+
+_OWNER_OF = re.compile(r"\bowner items?[ -]?(\d+(?:\s*(?:/|,|&|and)\s*(?:item-)?\d+)*)", re.I)
+
+
+def owner_refs(reason: str, known: Collection[str]) -> list[str]:
+    """The owner findings a final-verify finding says it repeats ("owner item-100/102"): only
+    ids the run knows, so a stray number links nothing."""
+    ids = [f"item-{n}" for m in _OWNER_OF.finditer(reason) for n in re.findall(r"\d+", m.group(1))]
+    return [i for i in dict.fromkeys(ids) if i in known]
+
+
 def followup(recs: Records) -> str:
     """The issue the follow-up change was filed as; empty until it is filed."""
     r = latest(recs, "followup")
@@ -262,9 +320,12 @@ def release_missing(
     holdout: str | None,
     integration: bool,
     unproven: Collection[str] = (),
+    owner: Collection[str] = (),
+    owner_done: Collection[str] = (),
 ) -> list[str]:
     """The receipts of the whole run at the release candidate's code SHA. `unproven` names
-    requirements the light path's proof rounds could not prove: the PR lists them."""
+    requirements the light path's proof rounds could not prove: the PR lists them. `owner` are the
+    owner findings the run record holds, `owner_done` the ones it settled (accepted, fixed)."""
     missing: list[str] = []
     for m in milestones:
         outs = [outcome(recs, m["id"], t["id"]) for t in m.get("tasks", [])]
@@ -292,4 +353,8 @@ def release_missing(
     gaps = [r for r in requirements if r not in excused and not verified(recs, r, code, holdout)]
     if gaps:
         missing.append(f"verify: no verifier PASS at the release candidate for {', '.join(gaps)}")
+    if open_ := owner_open(
+        recs, owner, owner_done
+    ):  # a finding the owner filed ships fixed or said
+        missing.append(f"verify: no verifier PASS for owner finding(s) {', '.join(open_)}")
     return missing

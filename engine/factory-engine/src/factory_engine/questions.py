@@ -128,6 +128,10 @@ UNPROVEN = re.compile(r"final.verify: ((?:req-\d+(?:, )?)+) UNVERIFIED")
 NO_PASS = re.compile(  # release-pr refused: no verifier PASS for these at the release candidate
     r"verify: no verifier PASS at the release candidate for ((?:req-\d+(?:, )?)+)"
 )
+OWNER_NO_PASS = re.compile(  # release-pr refused: nothing shows these owner findings fixed
+    r"verify: no verifier PASS for owner finding\(s\) ((?:item-\d+(?:, )?)+)"
+)
+ACCEPT_OWNER = "accept-owner"  # the owner goes on with the findings listed as open
 SHIP = "ship-passing"  # the owner ships what passes; the rest becomes one follow-up change
 ROUNDS = re.compile(r"still fails a requirement after (\d+) fix round")
 
@@ -141,6 +145,7 @@ def ship_ok(r: RunRecord) -> bool:
     return bool(
         UNPROVEN.search(r.reason)
         or NO_PASS.search(r.reason)
+        or OWNER_NO_PASS.search(r.reason)
         or (rounds and int(rounds.group(1)) >= 1)
     )
 
@@ -181,10 +186,12 @@ def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
         return _question(f"stop-{number}", STOP, step, text, r.reason, _keys(options))
     text = f"Take {step} up again?"
     diagnosis, outside = _builder_diagnosis(r)
-    fix = [_fix_option()] if r.current == "release" and "triage" in r.reason else []
-    pending = UNPROVEN.search(r.reason) or NO_PASS.search(r.reason)
-    ids = pending if r.current == "release" else None
-    waive = [_waive_option(ids.group(1).split(", "))] if ids else []
+    owed = OWNER_NO_PASS.search(r.reason) if r.current == "release" else None
+    fix = [_fix_option()] if r.current == "release" and ("triage" in r.reason or owed) else []
+    ids = [x for p in (UNPROVEN, NO_PASS, OWNER_NO_PASS) if r.current == "release"
+           and (m := p.search(r.reason)) for x in m.group(1).split(", ")]  # fmt: skip
+    waive = [_waive_option(ids)] if ids else []
+    accept = [_accept_owner_option(owed.group(1).split(", "))] if owed else []
     ship = [_ship_option()] if ship_ok(r) else []
     again, parked = (
         "a retry would repeat the same result: the builder refuted the failure as not "
@@ -197,6 +204,7 @@ def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
                 "The step's check runs first, then the run goes on.",
                 "" if outside or fix else parked),
         *close,
+        *accept,
         *waive,
         *ship,
         _option("b", "Keep it parked", "park",
@@ -206,7 +214,9 @@ def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
     reason = f"{diagnosis} ({r.reason})" if diagnosis and r.reason else diagnosis or r.reason
     q = _question(f"stop-{number}", STOP, step, text, reason, _keys(options))
     if ids:
-        q["waive"] = ids.group(1).split(", ")
+        q["waive"] = ids
+    if owed:
+        q["owner"] = owed.group(1).split(", ")
     return q
 
 
@@ -217,6 +227,14 @@ def _waive_option(reqs: list[str]) -> dict[str, Any]:
         "entries stay out of the release, and the release PR lists them under Withheld with "
         "your reason. They ship later, in their own change. To withhold their failing hidden "
         "scenarios too and get one follow-up issue, choose the ship option instead.",
+    )  # fmt: skip
+
+
+def _accept_owner_option(items: list[str]) -> dict[str, Any]:
+    return _option(
+        "e", f"Go on with {', '.join(items)} as open items", ACCEPT_OWNER,
+        "The release goes on without a verifier PASS for them: you accept them as they are, and "
+        "the release PR lists them as open. Nothing is fixed or checked.",
     )  # fmt: skip
 
 
@@ -1003,8 +1021,10 @@ def after_answer(store: Store, tracker: Tracker | None) -> None:
         if q["status"] != ANSWERED or q.get("recorded"):
             continue
         if repo is not None and slug:
+            act = next((o["action"] for o in q["options"] if o["key"] == q["answer"]), "")
             ledger.add(repo, slug, {"t": "answer", "run": rec.run_id, "q": q["id"],
-                                    "key": q["answer"], "by": q.get("by", OWNER)})  # fmt: skip
+                                    "key": q["answer"], "by": q.get("by", OWNER), "act": act,
+                                    "members": list(q.get("members") or [])})  # fmt: skip
         _mark(store, q["id"], recorded=True)
     if tracker is not None:
         mirror(store, tracker)
@@ -1244,7 +1264,8 @@ def round_items(
         if review == "ux" and i["id"] not in live:
             left[i["id"]] = "a UI/UX item no question asks about any more"
             continue
-        if owner_bound(r, i, gone):
+        # the owner's own finding is never the owner's to close: they filed it to be fixed
+        if review != "owner" and owner_bound(r, i, gone):
             owners.add(i["id"])
             left[i["id"]] = "held for the owner: it names a waived requirement or needs an asset"
             continue
@@ -1263,6 +1284,15 @@ def round_items(
         covered.setdefault(
             same_finding(reason), {"review": review, "reason": reason, "id": i["id"]}
         )
+    for i in list(held):  # a final-verify finding that repeats an owner finding settles with it
+        for o in r.items:
+            if o["id"] in (i.get("of") or ()) and o not in held and not o.get("closed") \
+                    and o["id"] not in taken and o.get("reason"):  # fmt: skip
+                held.append(o)
+                covered.setdefault(
+                    same_finding(o["reason"]),
+                    {"review": "owner", "reason": o["reason"], "id": o["id"]},
+                )
     if scope is not None:  # the check: every granted id is dispatched, settled or said
         settled = {i["id"] for i in r.items if i.get("closed")} | {i["id"] for i in held}
         for m in sorted(scope - settled - set(left)):
@@ -1420,6 +1450,7 @@ def file_findings(
         r.questions.extend(item_questions(r))
 
     store.update(add)
+    note_owner_findings(store, ids)
     if tracker is not None:
         post_open(store, tracker)
     rec = store.load() or rec
@@ -1434,6 +1465,27 @@ def file_findings(
     return ids
 
 
+def note_owner_findings(store: Store, ids: list[str]) -> None:
+    """Write each owner finding to the ledger once (`owner-finding`): the release's receipts
+    owe a verify PASS for each by id, whatever a later grant lists."""
+    repo = getattr(store, "repo", None)
+    rec = store.load()
+    slug = str(((rec.plan if rec else {}).get("change") or {}).get("slug") or "")
+    if repo is None or rec is None or not slug:
+        return
+    mine = {i["id"]: str(i.get("reason") or "").removeprefix("owner: ")
+            for i in rec.items if i["id"] in ids}  # fmt: skip
+
+    def build(recs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+        have = {x.get("id") for x in recs if x.get("t") == "owner-finding"}
+        new = [
+            {"t": "owner-finding", "id": i, "finding": f} for i, f in mine.items() if i not in have
+        ]
+        return new or None
+
+    ledger.append(repo, slug, build)
+
+
 def no_release(store: Store, r: RunRecord) -> bool:
     repo = getattr(store, "repo", None)
     return repo is not None and GitRefStore(repo, f"{r.run_id}/release").load() is None
@@ -1444,10 +1496,13 @@ def grant_waiver(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
     ships without for now. final-verify, the delta and the receipts read it there; the release
     PR lists them under Withheld with the reason."""
     repo = getattr(store, "repo", None)
+    from factory_engine.stepkit import receipts
+
     slug = str((r.plan.get("change") or {}).get("slug") or "")
     if repo is None or not slug:
         return
-    reqs = list(q.get("waive") or [])
+    reqs = [x for x in q.get("waive") or [] if not x.startswith("item-")]
+    items = [x for x in q.get("waive") or [] if x.startswith("item-")]  # owner findings
     cause = m.group(1) if (m := re.search(r"UNVERIFIED at \w+: (.+)", q.get("reason", ""))) else ""
     if not cause and NO_PASS.search(q.get("reason", "")):
         cause = "no verifier PASS at the release candidate"
@@ -1457,13 +1512,38 @@ def grant_waiver(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
         done = {x for g in recs if g.get("t") == "grant" and g.get("kind") == WAIVE
                 for x in g.get("reqs") or []}  # fmt: skip
         left = [x for x in reqs if x not in done]
+        gone = receipts.owner_settled(recs)
+        owner = [x for x in items if x not in gone]
         return (
-            [{"t": "grant", "kind": WAIVE, "reqs": left, "why": why, "by": q.get("by", OWNER)}]
-            if left
+            [
+                {
+                    "t": "grant",
+                    "kind": WAIVE,
+                    "reqs": left,
+                    "why": why,
+                    "by": q.get("by", OWNER),
+                    **({"items": owner} if owner else {}),
+                }
+            ]
+            if left or owner
             else None
         )
 
     ledger.append(repo, slug, build)
+
+
+def grant_owner_accept(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
+    """Record that the owner goes on with the owner findings the release refused for (`grant`
+    `accept`, naming the ids): the receipts take them as said, the release PR lists them open."""
+    repo = getattr(store, "repo", None)
+    slug = str((r.plan.get("change") or {}).get("slug") or "")
+    if repo is None or not slug:
+        return
+    ids = list(q.get("owner") or [])
+    why = f"accepted as open items (owner answered {q['id']})"
+    ledger.append(repo, slug, lambda recs: [{"t": "grant", "kind": "accept", "items": ids,
+                                              "why": why, "by": q.get("by", OWNER)}]
+                  if ids else None)  # fmt: skip
 
 
 def settle_ship(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
@@ -1508,13 +1588,25 @@ def settle_fix_rounds(store: Store) -> None:
         str(i.get("reason"))
         for i in ((child.data.get("triage") or {}).get("output") or {}).get("items") or []
     }
-    # the owner's findings the verify after the round passed, by id: nothing else closes one
-    passed = {
+    # the owner's findings a verify passed, by id: nothing else closes one. The ledger holds every
+    # visit's rows; the last visit's output is the one an older engine kept only here
+    from factory_engine.stepkit import receipts
+
+    slug = str((rec.plan.get("change") or {}).get("slug") or "")
+    last = {
         str(x.get("id"))
         for x in ((child.data.get("final-verify") or {}).get("output") or {}).get("owner") or []
         if isinstance(x, dict) and x.get("result") == "PASS"
     }
+    passed = last | receipts.owner_passed(ledger.read(repo, slug) if slug else [])
+    if slug and last:  # keep the pass where the receipts read it
+        ledger.append(repo, slug, lambda recs: [
+            {"t": "owner-check", "id": i, "result": "PASS", "M": "", "codeSha": ""}
+            for i in sorted(last - receipts.owner_passed(recs))] or None)  # fmt: skip
     rounds = max(child.visits.get("fix-all", 0), child.visits.get("fix-architecture-only", 0))
+    # a final-verify finding that repeats an owner finding ("owner item-N") settles with it
+    fixed = {i["id"] for i in rec.items if str(i.get("closed") or "").startswith("Fixed")}
+    again = {o for i in rec.items if i.get("of") and i.get("reason") in left for o in i["of"]}
 
     def settle(r: RunRecord) -> None:
         for i in r.items:
@@ -1524,8 +1616,12 @@ def settle_fix_rounds(store: Store) -> None:
             i.pop("fixRound")
             if i["step"].partition("/")[2] == "ux":  # no review looks at it again
                 i["worked"] = f"worked on in round {rounds}, not re-checked"
-            elif i["step"].partition("/")[2] == "owner" and i["id"] not in passed:
+            elif i["step"].partition("/")[2] == "owner" and (
+                i["id"] not in passed or i["id"] in again
+            ):
                 _ask_again(r, i, rounds)  # not shown fixed: asked again, never closed unchecked
+            elif any(o not in passed and o not in fixed for o in i.get("of") or ()):
+                _ask_again(r, i, rounds)  # its owner finding is not shown fixed yet
             elif i.get("reason") in left:  # still failing: no answered question covers it any more
                 _ask_again(r, i, rounds)
             else:
@@ -1617,6 +1713,8 @@ def apply_answers(store: Store, tracker: Tracker | None = None) -> RunRecord:
                 grant_fix_round(store, r, q)  # once per park: a sibling answer of the same batch
             if action == WAIVE and (r.status in (BLOCKED, PARK) or r.reopened):
                 grant_waiver(store, r, q)
+            if action == ACCEPT_OWNER and (r.status in (BLOCKED, PARK) or r.reopened):
+                grant_owner_accept(store, r, q)
             if action == SHIP and (r.status in (BLOCKED, PARK) or r.reopened):
                 settle_ship(store, r, q)
             if action in ("accept-open", "ship-done") and r.status in (BLOCKED, PARK):
@@ -1625,7 +1723,9 @@ def apply_answers(store: Store, tracker: Tracker | None = None) -> RunRecord:
                 else:  # the milestones step ships the finished ones and withholds the rest
                     r.plan["shipDone"] = True
                 r.status, r.reason, r.recent, r.reopened = "running", "", [], False
-            elif (action in ("retry", FIX_ROUND, WAIVE, SHIP) or approval) and r.status in (
+            elif (
+                action in ("retry", FIX_ROUND, WAIVE, SHIP, ACCEPT_OWNER) or approval
+            ) and r.status in (
                 BLOCKED,
                 PARK,
             ):

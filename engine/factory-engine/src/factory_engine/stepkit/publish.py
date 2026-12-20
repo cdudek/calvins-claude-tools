@@ -37,7 +37,13 @@ from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.app import repo_config
 from factory_engine.stepkit.findings import advice, findings_of
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
-from factory_engine.stepkit.risk import approved_tier, parent_record, pr_base, scope_stop
+from factory_engine.stepkit.risk import (
+    approved_tier,
+    owner_state,
+    parent_record,
+    pr_base,
+    scope_stop,
+)
 from factory_engine.stepkit.simple import status_eval
 
 # ---- gh: one place that retries a transient failure ----
@@ -766,6 +772,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             kit.change.records(), only, code, holdout, receipts.verify_runs(ins)
         )
     else:
+        held, done = owner_state(parent)  # the owner's own findings need a verify PASS by id
         missing = receipts.release_missing(
             kit.change.records(),
             milestones,
@@ -774,6 +781,8 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             holdout,
             bool(ship.get("integration")),
             [str(u.get("id")) for u in ins.get("unproven") or []],
+            list(held),
+            done,
         )
     if missing:
         out: dict[str, Any] = {"status": "refused", "missing": missing}

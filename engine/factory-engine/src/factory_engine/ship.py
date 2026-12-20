@@ -158,6 +158,9 @@ def grant_ship(store: Store, r: Any, q: dict[str, Any], members: set[str]) -> No
     if repo is None or not slug:
         return
     qid = q["id"]
+    # the owner's own findings no PASS has closed ship as open too, named in the grant by id
+    owners = [i["id"] for i in r.items if i["step"] == "release/owner" and not i.get("closed")]
+    members = members | set(owners)
     if receipts.shipped(ledger.read(repo, slug)) is None:
         reqs, checks = failing_requirements(store, r), failing_checks(store)
         found = _findings(r, members)
@@ -175,6 +178,7 @@ def grant_ship(store: Store, r: Any, q: dict[str, Any], members: set[str]) -> No
                 *({"t": "grant", "kind": "waive", "reqs": [x], "why": w + why, "by": by}
                   for x, w in reqs.items() if x not in gone),
                 {"t": "grant", "kind": "ship", "q": qid, "reqs": list(reqs), "items": len(members),
+                 "owner": owners,
                  "findings": [x for rows in found.values() for x in rows],  # public, once each
                  "by": by, "why": "ship what passes" + why},
             ]  # fmt: skip
