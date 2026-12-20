@@ -20,7 +20,8 @@ SLUG = "2026-12-19-nymphes-editor-v1-r3"
 class Gh:
     """`gh pr view` answers with a fixed PR; anything else is an error."""
 
-    def __init__(self, state: str = "MERGED", merged: bool = True) -> None:
+    def __init__(self, state: str = "MERGED", merged: bool = True, hint: bool = False) -> None:
+        self.hint = hint  # `gh pr view` prints a "wait for this PR" hint on stderr
         self.reply = {"state": state, "url": "https://x/pull/22",
                       "mergedAt": "2026-12-19T11:41:27Z" if merged else None}  # fmt: skip
         self.calls = 0
@@ -28,7 +29,8 @@ class Gh:
     def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
         assert argv[:3] == ["gh", "pr", "view"]
         self.calls += 1
-        return 0, json.dumps(self.reply)
+        hint = "\nhint: use gh event listen --resource https://x/pull/22\n" if self.hint else ""
+        return 0, json.dumps(self.reply) + hint
 
 
 class World:
@@ -110,6 +112,13 @@ def test_open_release_pr_shows_in_review_and_a_dropped_one_goes_back_in_progress
     assert {i: w.t.status_set[i] for i in ids} == dict.fromkeys(ids, "in_review")
     close.sweep(tmp_path, w.t, Gh("CLOSED", merged=False))
     assert {i: w.t.status_set[i] for i in ids} == dict.fromkeys(ids, "in_progress")
+
+
+def test_gh_hint_after_the_json_does_not_hide_an_open_release_pr(tmp_path: Path) -> None:
+    w = World(tmp_path)  # the live r3 run: 2.13.3 read `{...}\\nhint: ...` as no PR at all
+    close.sweep(tmp_path, w.t, Gh("OPEN", merged=False, hint=True))
+    ids = (w.run, *w.kids.values())
+    assert {i: w.t.status_set[i] for i in ids} == dict.fromkeys(ids, "in_review")
 
 
 def test_unfinished_milestone_stays_open_when_the_run_did_not_finish(tmp_path: Path) -> None:
@@ -265,3 +274,13 @@ def test_rename_numbers_a_runs_questions_one_to_n_like_the_live_posting(tmp_path
     close.rename_issues(tmp_path, w.t)
     assert w.t.get(ids[0]).title == "[Nymphes v1] - [Question] - [R3-Q1] - Take it up?"
     assert w.t.get(ids[1]).title == "[Nymphes v1] - [Question] - [R3-Q2] - Accept it?"
+
+
+def test_a_milestone_merged_into_the_run_stops_blocking_the_ones_after_it(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    w.t._rows[w.kids["M2"]].blocked_by = [w.kids["M1"]]  # M2 waits for M1, as `go` linked them
+    assert w.t.blockers(w.kids["M2"]) == [w.kids["M1"]]
+    close.sweep(tmp_path, w.t, Gh("OPEN", merged=False), dry_run=True)
+    assert w.t.blockers(w.kids["M2"]) == [w.kids["M1"]]  # a dry run changes nothing
+    close.sweep(tmp_path, w.t, Gh("OPEN", merged=False))  # M1 is merged in the ledger
+    assert w.t.blockers(w.kids["M2"]) == []

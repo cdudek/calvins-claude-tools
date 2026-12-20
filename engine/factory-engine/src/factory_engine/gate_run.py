@@ -31,7 +31,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from factory_engine import ci_paths, compare, ledger
+from factory_engine import ci_paths, compare, ledger, repo_commands
+from factory_engine.basetip import cut_ref
 from factory_engine.integrity import check
 from factory_engine.plancheck import setup_command
 from factory_engine.scrub import scrub_env
@@ -353,6 +354,7 @@ class Gate:
     root: Path  # the main checkout (holds .worktrees/ and .factory/state/)
     docs_only: bool = False  # ci-paths.json selects no job for the candidate: the suites do not run
     step: str = ""  # the flow step that runs this gate (the stdin document's `step`): metrics
+    release: bool = False  # the release candidate: the repo's whole e2e suite is one more suite
 
     @classmethod
     def from_doc(cls, doc: dict[str, Any], kit: Kit) -> Gate:
@@ -372,6 +374,7 @@ class Gate:
             bool((ci_paths.current(kit.shell, kit.cwd, (doc.get("inputs") or {}).get("ci")) or {})
                  .get("docsOnly")),
             str(doc.get("step") or ""),
+            (doc.get("inputs") or {}).get("release") is True,
         )  # fmt: skip
 
     @property
@@ -415,7 +418,9 @@ def tip_ref(g: Gate) -> str:
     cut = f"refs/factory/{g.slug}/cut"  # a run without integration: native.cut_ref
     if not g.plan.get("integration") and _out(g.top, "rev-parse", "--verify", "--quiet", cut):
         return cut
-    return f"refs/remotes/origin/{g.plan.get('integration') or g.plan.get('base') or 'main'}"
+    if g.plan.get("integration"):
+        return f"refs/remotes/origin/{g.plan['integration']}"
+    return cut_ref(str(g.plan.get("base") or "main"))
 
 
 def target_ok(g: Gate, sha: str | None) -> bool:
@@ -719,6 +724,16 @@ def retry_setup(g: Gate, name: str, side: str, code: str | None, target: str) ->
     return True
 
 
+def suites_of(g: Gate) -> list[dict[str, Any]]:
+    """The plan's suites; at the release also the repo's whole e2e suite, unless a suite already
+    runs it. A failure there is a failing suite like any other (a fix round, not a note)."""
+    suites = list((g.plan.get("tests") or {}).get("suites", []))
+    cmd = repo_commands.e2e_command(g.top) if g.release else None
+    if cmd and not any(repo_commands.runs_e2e(f"{s['name']} {s['cmd']}") for s in suites):
+        suites.append({"name": "e2e", "cmd": cmd})
+    return suites
+
+
 def evaluate(g: Gate) -> GateResult:
     """Integrity, the rule test and every suite of the plan, candidate against base. Never waits:
     a suite still running is `pending`, and a poll costs nothing (checkpoints)."""
@@ -750,7 +765,7 @@ def evaluate(g: Gate) -> GateResult:
     if not ok:
         res.fail("ruletest", why)
     code = g.code(g.top)
-    for suite in [] if g.docs_only else (g.plan.get("tests") or {}).get("suites", []):
+    for suite in [] if g.docs_only else suites_of(g):
         name, cmd = str(suite["name"]), str(suite["cmd"])
         verdict, note, tail = check_one(g, name, cmd, target)
         if verdict == "env" and retry_setup(g, name, note, code, target):
@@ -800,7 +815,7 @@ def record_gate(g: Gate) -> dict[str, Any]:
     """The receipt `integrate` and `release-merge` require, for the base the candidate was
     compared against."""
     st = state(g)
-    base = f"refs/remotes/origin/{g.plan.get('base') or 'main'}"
+    base = cut_ref(str(g.plan.get("base") or "main"))
     return g.kit.change.add(
         {"t": "gate", "M": g.mid, "codeSha": g.code(g.top), "target": st.get("target"),
          "baseOid": _out(g.top, "rev-parse", "--verify", "--quiet", base) or None}
