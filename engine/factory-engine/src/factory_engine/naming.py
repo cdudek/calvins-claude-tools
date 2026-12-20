@@ -97,6 +97,25 @@ def run_title(slug: str, plan: Mapping[str, Any] | None = None) -> str:
     return _title("Run", slug, plan, "", change_name(slug))
 
 
+PR_TITLE_MAX: Final = 72
+
+
+def pr_title(
+    slug: str, kind: str, breaking: bool = False, plan: Mapping[str, Any] | None = None,
+    tail: str = "",
+) -> str:  # fmt: skip
+    """A Conventional Commit title for a PR the factory opens (the squash commit is the PR title,
+    and semantic-release reads it): `feat: Nymphes editor v1, run 3`, `feat!: ...` when breaking.
+    At most 72 characters: a name that does not fit gives way to the project tag, then is cut."""
+    head = f"{kind}{'!' * breaking}: "
+    run = f", run {run_no(slug)}{tail}"
+    room = PR_TITLE_MAX - len(head) - len(run)
+    name = change_name(slug)
+    if len(name) > room:
+        name = project_tag(slug, plan)
+    return f"{head}{_clip(name, room)}{run}"
+
+
 def milestone_text(heading: str) -> str:
     """`### M8 backend: settings, Check connection` -> `Settings, Check connection`: the area word
     and its colon go; a heading without a colon is kept whole. At most 50 characters."""

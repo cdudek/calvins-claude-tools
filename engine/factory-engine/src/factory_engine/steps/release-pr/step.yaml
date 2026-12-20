@@ -30,6 +30,9 @@ inputs:
   standardsOut: { required: false }  # the standards review: the same
   cadence: { required: false }  # lean or full: which receipts the milestone owes
   closes: { required: false }  # issue numbers (the run's and each shipped milestone's): `Closes #N` lines in the PR body
+  workType: { required: false }  # bug | feature | project | migration: a bug is a `fix` in the PR title
+  releaseType: { required: false }  # the plan's own Conventional Commit type for the PR title
+  breaking: { required: false }  # the plan says the release is breaking: `feat!` and a BREAKING CHANGE footer
   run: { required: false }  # the risk step's stations table
 outcomes: [handoff, held, waiting, ci-red, stale, refused]
 mandatory: true

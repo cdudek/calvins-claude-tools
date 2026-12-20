@@ -119,6 +119,9 @@ steps:
       shipping: plan.shipping
       milestones: plan.milestones
       requirements: plan.requirements
+      workType: plan.workType   # the PR title's Conventional Commit type
+      releaseType: plan.releaseType
+      breaking: plan.breaking
       milestone: steps.build.output.milestone
       scope: milestone
       cadence: plan.cadence

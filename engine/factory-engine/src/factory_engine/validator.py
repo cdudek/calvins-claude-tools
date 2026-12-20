@@ -61,6 +61,8 @@ DEFAULT_PLAN_SCHEMA: dict[str, str] = {
     "slug": "str",
     "fuzzMinutes": "int",  # the fuzz flow: the time budget of the agent's drive
     "kind": "str",  # bug | feature: the plan's own size word
+    "releaseType": "str",  # the release PR's Conventional Commit type, over the one code works out
+    "breaking": "bool",  # the release is breaking: `feat!` and a BREAKING CHANGE footer
     "workType": "str",  # bug | feature | project | migration, set by code at intake
     "designParts": "list",  # the plan flow: the design documents the issue calls for
     "designTool": "str",  # the plan flow: builtin | impeccable | claude-design
