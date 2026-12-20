@@ -1333,3 +1333,29 @@ def test_a_stopped_partial_release_sends_the_owners_retry_back_to_the_parked_mil
     sub.status = "park"  # type: ignore[attr-defined]
     whole = native.run_flow(call("run_flow", flow="release", runs={"M1": "done", "M2": "done"}), e)
     assert whole.output is not None and "reopenAt" not in whole.output
+
+
+def test_a_granted_finding_makes_every_file_it_names_the_fix_rounds(tmp_path: Path) -> None:
+    from factory_engine.questions import public_reason
+    from tests.test_fix_round_scope import ITEM_123
+
+    ms = [{"id": "M1", "tasks": [{"id": "T1", "files": ["src/app/App.tsx", "src/app/main.tsx"]}]},
+          {"id": "M2", "tasks": [{"id": "T2", "files": ["src/ui/patterns/AppHeader/AppHeader.tsx"]}]}]  # fmt: skip
+    files, _ = native.round_files(ms[1], ms, public_reason(ITEM_123), tmp_path, ms)
+    assert "src/app/App.tsx" in files and "src/screens/panel/Panel.tsx" in files
+    # a file:line the message cites is named too, and a file no task owns is granted by it
+    log = "major src/a.ts:1 the live header is the inline one in src/app/Shell.tsx:74, not this"
+    files, _ = native.round_files(ms[1], ms, log, tmp_path, ms)
+    assert "src/app/Shell.tsx" in files
+
+
+def test_the_fix_brief_points_at_the_boards_the_change_names(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    (tmp_path / "docs/design").mkdir(parents=True)
+    (tmp_path / "docs/design/Panel.dc.html").write_text("<p>board</p>")
+    (tmp_path / "changes/chg").mkdir(parents=True)
+    (tmp_path / "changes/chg/ux.md").write_text("see docs/design/Panel.dc.html and gone.html")
+    plan = {"change": {"slug": "chg"}}
+    env: Any = SimpleNamespace(plan=plan, ctx=SimpleNamespace(repo=tmp_path))
+    assert native.board_paths(env) == ["docs/design/Panel.dc.html"]

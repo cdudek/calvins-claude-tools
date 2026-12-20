@@ -1130,15 +1130,39 @@ _NOTE = re.compile(r"^`[\w-]+` used its \d+ visit")  # the engine's own note, no
 _HEAD = re.compile(r"^(\S+: \w+ \S+:\d+) (.*)$", re.S)
 
 
+_EXPECTS = re.compile(r"\b(?:expect|should|must|requires?|supposed)", re.I)
+_TOUCHES = re.compile(r"\s*\(the fix touches [^)]*\)\s*$")
+PUBLIC_ROOM = 800  # characters of a finding's body a builder may read: whole sentences only
+
+
 def public_reason(reason: str) -> str:
-    """A final-verify finding as a builder may read it (the ledger is the builder's to read): the
-    sentences that name a hidden scenario are dropped, and what is left is the house rule for a
-    hidden check's observation: one line, no quoted span (`hidden.sanitize`)."""
-    from factory_engine.stepkit.hidden import sanitize
+    """A final-verify finding as a builder may read it (the ledger is the builder's to read): only
+    what names a hidden scenario is withheld, never the defect statement. A sentence that names a
+    scenario or holdout loses just the clauses that do (", so scenario-3 step 5 fails"); a
+    sentence that says what is expected has its quoted spans masked (a quote there may be the
+    hidden expected value). Whole sentences up to `PUBLIC_ROOM` characters, and the `(the fix
+    touches ...)` list always (it is the files the builder may edit). shortcut: a clause is cut at
+    commas and semicolons; upgrade to a fixed vocabulary if a run leaks."""
+    from factory_engine.stepkit.hidden import QUOTED
 
     head, body = (m.group(1), m.group(2)) if (m := _HEAD.match(reason)) else ("", reason)
-    kept = [x for x in re.split(r"(?<=[.!?])\s+", body) if not _HOLDOUT.search(x)]
-    text = sanitize(" ".join(kept)) if kept else ""
+    touches = ""
+    if t := _TOUCHES.search(body):
+        touches, body = t.group(0).strip(), body[: t.start()]
+    kept: list[str] = []
+    for s in re.split(r"(?<=[.!?])\s+", body):
+        if _HOLDOUT.search(s):
+            s = " ".join(c for c in re.split(r"(?<=[,;])\s+", s) if not _HOLDOUT.search(c))
+            s = s.rstrip(",; ")
+            s += "." if s and s[-1] not in ".!?" else ""
+        if s and _EXPECTS.search(s):
+            s = QUOTED.sub("<value>", s)
+        if s := " ".join(s.split()):
+            if kept and len(" ".join(kept)) + len(s) > PUBLIC_ROOM:
+                break
+            kept.append(s)
+    text = " ".join(kept)
+    text = f"{text} {touches}" if text and touches else text
     return f"{head} {text}".strip() if text else ""
 
 

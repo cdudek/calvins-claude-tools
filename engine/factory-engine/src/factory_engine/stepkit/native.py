@@ -43,6 +43,7 @@ from factory_engine.record import RunRecord, undetailed_ids, undetailed_reason
 from factory_engine.scrub import scrubbed
 from factory_engine.stepkit import (
     app,
+    boards,
     hidden,
     itemreport,
     proof,
@@ -914,6 +915,8 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     if env.plan.get("light"):
         brief["issue"] = env.plan.get("issueText")  # the whole change, in the issue's own words
     todo = _todo(ins) if kind == "review" else []
+    if todo and (design := board_paths(env)):  # a UI requirement may live only on a board
+        brief["boards"] = design
     parts = itemreport.groups(todo) or [[]]  # one builder per group, in order, on this branch
     if todo:
         brief = {**brief, "items": parts[0], "log": itemreport.text_of(parts[0])}
@@ -1000,6 +1003,14 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         },
         log=note + said_left + fin.text[-1500:] + seen,
     )
+
+
+def board_paths(env: NativeEnv) -> list[str]:
+    """The design boards the change's documents name, as repo paths (`boards.board_files`)."""
+    slug = str((env.plan.get("change") or {}).get("slug") or "")
+    root = env.ctx.repo.resolve()
+    files = boards.board_files(env.ctx.repo, slug) if slug else []
+    return [str(f.relative_to(root)) for f in files]
 
 
 def _todo(ins: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1188,12 +1199,14 @@ def round_files(
 
 FINDING_HEAD = re.compile(r"^(?:blocker|major|minor|nit) (\S+?)(?::\d+)? ", re.M)
 FIX_TOUCHES = re.compile(r"\(the fix touches ([^)]*)\)")
+AT_LINE = re.compile(r"(?<![\w@.+/-])((?:[\w@.+-]+/)+[\w@.+-]+\.\w+):\d+")  # `src/app/App.tsx:74`
 
 
 def explicit_files(text: str) -> list[str]:
-    """The exact repo paths the finding lines of a review log name: the `file[:line]` head of each
-    and the files its fix touches (`findings.format_finding`). Free text names nothing."""
-    found = FINDING_HEAD.findall(text)
+    """The exact repo paths the finding lines of a review log name: the `file[:line]` head of each,
+    the files its fix touches (`findings.format_finding`) and any `dir/file.ext:line` its message
+    cites. A bare word names nothing."""
+    found = [*FINDING_HEAD.findall(text), *AT_LINE.findall(text)]
     for group in FIX_TOUCHES.findall(text):
         found += [p.strip() for p in group.split(",")]
     return [
