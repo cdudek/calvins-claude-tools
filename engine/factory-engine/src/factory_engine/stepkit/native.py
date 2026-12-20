@@ -72,6 +72,7 @@ from factory_engine.tasks import (
     TasksPort,
     deferred,
     grant_files,
+    ms_merged,
     since_retry,
 )
 
@@ -269,6 +270,7 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
     target = tasks.target()
     if not target.ok:
         notes.append(f"target: {target.text}")
+    waiting = sync_needs(env, tasks, m)
     rounds = 0
     for rounds in range(1, MAX_ROUNDS + 1):  # noqa: B007
         go = [t for t in tasks.runnable() if tries.get(t, 0) < TASK_TRIES]
@@ -306,7 +308,43 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
             if word == "blocked":  # a missing prerequisite: the same base blocks it again
                 tries[t] = TASK_TRIES
                 blocked[t] = text
-    return settled(tasks, m, plan_tasks, rounds, owner, notes, blocked, held, ms=m["id"])
+    res = settled(tasks, m, plan_tasks, rounds, owner, notes, blocked, held, ms=m["id"])
+    if waiting and res.output and res.output["status"] == "none":
+        res = replace(  # nothing could start: say whose merge it waits for, not a bare `none`
+            res,
+            output={**res.output, "status": "waiting", "pr": waiting},
+            log=f"{receipts.WAITING_FOR_MERGE} {', '.join(waiting)}\n{res.log}",
+        )
+    return res
+
+
+def sync_needs(env: NativeEnv, tasks: TasksPort, m: dict[str, Any]) -> list[str]:
+    """An earlier milestone this one needs ships as its own PR, and the owner merges it (a squash
+    merge leaves no commit of the milestone on the base, so the ledger's `merged` record is the
+    only proof): record that merge once `gh` says the hand-off PR merged. Returns the URLs of
+    the hand-off PRs still open, which the build then waits for."""
+    recs = tasks.records()
+    home = {t["id"]: x["id"] for x in env.plan.get("milestones") or [] for t in x.get("tasks", [])}
+    needs = {home[n] for t in m.get("tasks", []) for n in t.get("needs", []) if n in home}
+    open_prs: list[str] = []
+    for nm in sorted(needs):
+        hand = receipts.latest(recs, "handoff", M=nm)
+        if nm == m["id"] or not hand or ms_merged(recs, nm):
+            continue
+        rc, out = env.shell.run(
+            ["gh", "pr", "view", str(hand["pr"]), "--json",
+             "state,url,headRefOid,baseRefName,mergeCommit"], env.ctx.repo)  # fmt: skip
+        try:
+            info = json.loads(out) if rc == 0 else {}
+        except ValueError:
+            info = {}
+        if info.get("state") == "MERGED":
+            tasks.add({"t": "merged", "kind": "pr", "M": nm, "pr": hand["pr"],
+                       "headSha": info.get("headRefOid"), "base": info.get("baseRefName"),
+                       "mergeSha": (info.get("mergeCommit") or {}).get("oid")})  # fmt: skip
+        elif info.get("state") == "OPEN":
+            open_prs.append(str(info.get("url") or hand.get("url") or hand["pr"]))
+    return open_prs
 
 
 def settled(

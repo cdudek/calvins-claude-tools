@@ -29,6 +29,7 @@ from factory_engine.basetip import cut_ref
 from factory_engine.record import UNDETAILED, RunRecord, engine_revision, undetailed_ids
 from factory_engine.replies import ambiguity_reply, parse_reply
 from factory_engine.schema import BLOCKED, DONE, PARK
+from factory_engine.stepkit.receipts import PR_URL, WAITING_FOR_MERGE
 from factory_engine.store import GitRefStore, Store
 from factory_engine.trackers import Comment, Tracker, TrackerError
 from factory_engine.trackers.port import ENGINE_MARK, now_iso
@@ -172,6 +173,15 @@ def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
     step = r.current or "the run"
     if r.status == PARK and UNDETAILED in r.reason and (ids := undetailed_ids(_milestones(r))):
         return _undetailed_question(r, number, step, ids)
+    if r.status == PARK and (urls := PR_URL.findall(r.reason)) and WAITING_FOR_MERGE in r.reason:
+        options = [_option(
+            "a", "Keep waiting", "park",
+            "Nothing to do: the run goes on by itself once the PR is merged (the next status, "
+            "resume or watch sees it).",
+            "the milestone cannot start before that merge, so a retry would change nothing",
+        )]  # fmt: skip
+        text = f"The run waits for your merge of {' and '.join(urls)}"
+        return _question(f"stop-{number}", STOP, step, text, r.reason, _keys(options))
     close = _accept_open(r)
     if r.status == BLOCKED:
         text = f"Run {step} again?"
