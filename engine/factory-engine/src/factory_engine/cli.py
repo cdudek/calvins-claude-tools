@@ -175,7 +175,7 @@ def _dispatch(args: argparse.Namespace) -> int:
             return cli_style.run(args.port, args.name, args.out, Path(args.cwd), args.script)
         if args.cmd == "evidence-prune":
             return cli_evidence.run(args)
-        if args.cmd == "close-merged":
+        if args.cmd in ("close-merged", "rename-issues"):
             return close.run(args)
         if args.cmd == "calibrate":
             return calibrate.cmd(args)

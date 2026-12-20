@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from factory_engine import ledger, sample
+from factory_engine import ledger, naming, sample
 from factory_engine.context import FACTORY_EMAIL
 from factory_engine.loader import SHIPPED, load_flow, load_stepdefs
 from factory_engine.questions import ANSWERED, ITEM, OWNER
@@ -578,8 +578,11 @@ def miss_rate(repo: Path, shell: Shell, now: float | None = None) -> dict[str, A
     def links(i: dict[str, Any]) -> bool:
         return any(re.search(rf"{re.escape(r)}\b", i["body"] or "") for r in refs)
 
-    asked = ("Add a check:", "fuzz ")
-    plain = [i for i in issues if not i["title"].startswith(asked) and links(i)]
+    plain = [
+        i
+        for i in issues
+        if not (naming.is_check(i["title"]) or i["title"].startswith("fuzz ")) and links(i)
+    ]
     fuzz = sum(1 for i in issues if i["title"].startswith("fuzz ")
                and (i.get("createdAt") or day) >= day)  # fmt: skip
     fixes = [p for p in prs if (p.get("mergedAt") or "") >= day and p["title"] not in titles]
@@ -594,7 +597,7 @@ def miss_rate(repo: Path, shell: Shell, now: float | None = None) -> dict[str, A
               and r.get("pr") in cohort]  # fmt: skip
     # a `factory miss` is one entry in the log and one `Add a check:` issue (on another machine
     # only the issue is there): joined by issue id, each counted once
-    misses = {str(i["number"]) for i in issues if i["title"].startswith("Add a check:")
+    misses = {str(i["number"]) for i in issues if naming.is_check(i["title"])
               and links(i)} | {str(r["issue"]) if r.get("issue") else f"log-{n}"
                                for n, r in enumerate(logged)}  # fmt: skip
     rate = round((reverted + len(forward) + len(misses)) / len(light), 3) if light else None

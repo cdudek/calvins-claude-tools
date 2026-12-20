@@ -142,6 +142,31 @@ def test_closes_of_lists_only_numbered_issues_of_shipped_milestones(tmp_path: Pa
     assert close.closes_of(tmp_path, "nope", [{"id": "M1"}]) == []
 
 
+def test_rename_issues_repairs_titles_and_labels(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    plan = tmp_path / "changes" / SLUG
+    plan.mkdir(parents=True)
+    (plan / "plan.md").write_text("### M1 backend: settings and menu\n### M2 ui: the editor\n")
+    rows = close.rename_issues(tmp_path, w.t, dry_run=True)
+    assert (w.run, "old", "[Nymphes v1] - [Run] - [R3] - Nymphes editor v1") in rows
+    assert w.t.get(w.run).title == "old"  # a dry run renames nothing
+    close.rename_issues(tmp_path, w.t)
+    assert w.t.get(w.run).title == "[Nymphes v1] - [Run] - [R3] - Nymphes editor v1"
+    assert w.t.get(w.kids["M1"]).title == "[Nymphes v1] - [Milestone] - [R3-M1] - Settings and menu"
+    assert {"change:nymphes-editor-v1", "factory:milestone"} <= set(w.t.get(w.kids["M2"]).labels)
+    assert close.rename_issues(tmp_path, w.t) == []  # idempotent
+
+
+def test_rename_issues_also_renames_check_issues_from_the_sample_log(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    check = w.t.create("Add a check: no unused exports", "b")
+    log = tmp_path / ".factory" / "sample" / "log.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text(json.dumps({"t": "miss", "issue": check}) + "\n")
+    close.rename_issues(tmp_path, w.t)
+    assert w.t.get(check).title == f"[{tmp_path.name}] - [Check] - no unused exports"
+
+
 @pytest.mark.parametrize("state", ["running", "parked"])
 def test_close_clears_running_and_parked(tmp_path: Path, state: str) -> None:
     w = World(tmp_path)

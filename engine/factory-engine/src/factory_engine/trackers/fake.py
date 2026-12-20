@@ -40,6 +40,7 @@ class FakeTracker(Tracker):
         self.asks: list[tuple[str, str]] = []  # (title, body) of each question put as an issue
         self.statuses: dict[str, str] = {}  # run issue -> its latest status text
         self.decisions: list[tuple[str, str]] = []  # (question issue, body)
+        self.label_descriptions: dict[str, str] = {}  # label -> the description it was made with
         self.separate_questions = False  # True: `ask` makes an issue of its own, as GitHub does
 
     def _row(self, issue_id: str) -> _Row:
@@ -99,6 +100,15 @@ class FakeTracker(Tracker):
 
     def reopen(self, issue_id: str) -> None:
         self._row(issue_id).closed = False
+
+    def set_title(self, issue_id: str, title: str) -> None:
+        self._row(issue_id).title = title
+
+    def add_label(self, issue_id: str, name: str, description: str = "") -> None:
+        row = self._row(issue_id)
+        if name not in row.labels:
+            row.labels = (*row.labels, name)
+        self.label_descriptions[name] = description
 
     def _new(
         self,

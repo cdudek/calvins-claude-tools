@@ -105,9 +105,10 @@ class GitHubTracker(Tracker):
         assert isinstance(data, dict)
         return data
 
-    def _ensure_label(self, name: str) -> None:
+    def _ensure_label(self, name: str, description: str = "") -> None:
         if name not in self._labels_made:
-            self._gh("label", "create", name, "--force", "-R", self._repo_name())
+            extra = ["--description", description] if description else []
+            self._gh("label", "create", name, "--force", "-R", self._repo_name(), *extra)
             self._labels_made.add(name)
 
     # port ------------------------------------------------------------------------------
@@ -210,6 +211,13 @@ class GitHubTracker(Tracker):
             self.comment(issue_id, comment)
         self.set_state(issue_id, "done")
         self._gh("issue", "close", self._num(issue_id), "-R", self._repo_name())
+
+    def set_title(self, issue_id: str, title: str) -> None:
+        self._gh("issue", "edit", self._num(issue_id), "-R", self._repo_name(), "--title", title)
+
+    def add_label(self, issue_id: str, name: str, description: str = "") -> None:
+        self._ensure_label(name, description)
+        self._gh("issue", "edit", self._num(issue_id), "-R", self._repo_name(), "--add-label", name)
 
     def reopen(self, issue_id: str) -> None:
         self._gh("issue", "reopen", self._num(issue_id), "-R", self._repo_name())

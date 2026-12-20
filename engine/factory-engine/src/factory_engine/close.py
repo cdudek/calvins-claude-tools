@@ -1,4 +1,4 @@
-"""Close what a release shipped.
+"""Close what a release shipped, and name the issues of a change.
 
 A milestone issue is `done` once its milestone merged into the run's integration branch, and
 closes with the release that holds it; the run issue closes when its release PR merges. On GitHub
@@ -8,7 +8,8 @@ status`, `resume`, `watch` and `weekly`, and as `factory close-merged` (with `--
 that finished before it existed. A release PR closed without merging leaves the run issue open,
 labelled parked. Every step is idempotent: an issue that is closed and `done` is left alone.
 
-Follow-up issues (`factory:followup`) are not closed here: the engine
+`rename_issues` (`factory rename-issues`) brings the titles and labels of past runs to the
+convention in `naming.py`. Follow-up issues (`factory:followup`) are not closed here: the engine
 does not link one to the run that takes it up, so the owner closes them.
 """
 
@@ -16,12 +17,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from factory_engine import ledger
+from factory_engine import ledger, naming
 from factory_engine.record import RunRecord
 from factory_engine.stepkit.kit import RealShell, Shell
 from factory_engine.store import GitRefStore
@@ -163,10 +165,125 @@ def sweep_quiet(repo: Path) -> None:
         return
 
 
+def _slug(rec: RunRecord, run_id: str) -> str:
+    return str((rec.plan.get("change") or {}).get("slug") or run_id)
+
+
+def _headings(repo: Path, rec: RunRecord, slug: str) -> dict[str, str]:
+    """The milestone headings of the run's plan.md: the checkout's copy, else the one GO approved
+    (a run whose change folder lives on a branch that is not checked out)."""
+    try:
+        return naming.headings((repo / "changes" / slug / "plan.md").read_text())
+    except OSError:
+        pass
+    change = rec.plan.get("change") or {}
+    ref = f"{change.get('approved')}:{change.get('planPath')}"
+    shown = subprocess.run(
+        ["git", "-C", str(repo), "show", ref], capture_output=True, text=True, check=False
+    )
+    return naming.headings(shown.stdout) if shown.returncode == 0 else {}
+
+
+def _questions(rec: RunRecord, issue: str) -> list[dict[str, Any]]:
+    """The questions of a run that have an issue of their own."""
+    return [q for q in rec.questions if q.get("issue") and str(q["issue"]) != issue]
+
+
+def rename_issues(
+    repo: Path, tracker: Tracker, dry_run: bool = False, out: Callable[[str], Any] = print
+) -> list[tuple[str, str, str]]:
+    """Rename the issues the engine made for past runs (the run's, its milestones', its
+    questions' and its follow-up) to the convention and add the change label. Returns
+    (id, old title, new title) for each rename, in a dry run too."""
+    from factory_engine.runs import list_runs
+
+    done: list[tuple[str, str, str]] = []
+
+    def put(issue_id: str, title: str, slug: str, kind: str) -> None:
+        try:
+            old = tracker.get(issue_id)
+            if old.title != title:
+                done.append((issue_id, old.title, title))
+                if not dry_run:
+                    tracker.set_title(issue_id, title)
+            wanted = {naming.label(slug), naming.TYPES[kind][1]}
+            if not dry_run and not wanted <= set(old.labels):
+                naming.tag(tracker, issue_id, slug, kind)
+        except TrackerError as e:
+            out(f"{issue_id}: {e}")
+
+    for run_id, rec in list_runs(repo):
+        issue = str(rec.issue.get("id") or "")
+        if "/" in run_id or not issue:
+            continue
+        slug = _slug(rec, run_id)
+        text = _headings(repo, rec, slug)
+        put(issue, naming.run_title(slug, rec.plan), slug, "run")
+        for mid, cid in (rec.issue.get("children") or {}).items():
+            put(
+                str(cid),
+                naming.milestone_title(slug, str(mid), text.get(str(mid), ""), rec.plan),
+                slug,
+                "milestone",
+            )
+        for q in _questions(rec, issue):
+            title = naming.question_title(slug, q["id"], q["text"], rec.plan)
+            put(str(q["issue"]), title, slug, "question")
+        filed = [rec.issue.get("followup"), *(q.get("followup") for q in rec.questions)]
+        for n, fid in enumerate((str(f) for f in filed if f), start=1):
+            try:
+                old = tracker.get(fid).title
+            except TrackerError:
+                continue
+            what = naming.subject_of(old)  # a title already in the convention
+            if what.startswith("Follow-up") and ": " in what:
+                what = what.split(": ", 1)[1]
+            put(fid, naming.followup_title(slug, what, n, rec.plan), slug, "followup")
+    _rename_checks(repo, tracker, dry_run, done, out)
+    return done
+
+
+def _rename_checks(
+    repo: Path,
+    tracker: Tracker,
+    dry_run: bool,
+    done: list[tuple[str, str, str]],
+    out: Callable[[str], Any],
+) -> None:
+    """The `Add a check:` issues the sample log knows (a miss, a could-be-a-check) become
+    `[repo] [Check] ...`. They belong to no run, so the log is where they are found."""
+    from factory_engine.sample import shared_root
+
+    log = shared_root(repo) / ".factory" / "sample" / "log.jsonl"
+    rows = [json.loads(x) for x in log.read_text().splitlines()] if log.is_file() else []
+    for iid in dict.fromkeys(str(r["issue"]) for r in rows if r.get("issue")):
+        try:
+            old = tracker.get(iid).title
+            if not old.startswith("Add a check:"):
+                continue
+            new = naming.check_title(
+                shared_root(repo).name, old.removeprefix("Add a check:").strip()
+            )
+            done.append((iid, old, new))
+            if not dry_run:
+                tracker.set_title(iid, new)
+        except TrackerError as e:
+            out(f"{iid}: {e}")
+
+
 def add_parsers(sub: Any) -> None:
-    p = sub.add_parser("close-merged", help="close the run and milestone issues of merged releases")
-    p.add_argument("--repo", default=".")
-    p.add_argument("--dry-run", action="store_true", help="show the changes, make none")
+    for name, help_ in (
+        ("close-merged", "close the run and milestone issues of releases that merged"),
+        ("rename-issues", "give the issues of past runs the naming convention and change label"),
+    ):
+        p = sub.add_parser(name, help=help_)
+        p.add_argument("--repo", default=".", help="a local checkout of the repository")
+        p.add_argument("--dry-run", action="store_true", help="show the changes, make none")
+        if name == "rename-issues":
+            p.add_argument("--github", metavar="OWNER/REPO",
+                           help="no checkout: read the runs from this repo's issues")  # fmt: skip
+            p.add_argument("--sample", type=int, metavar="N",
+                           help="print only N of the renames, and the count")  # fmt: skip
 
 
 def run(args: argparse.Namespace) -> int:
@@ -174,8 +291,23 @@ def run(args: argparse.Namespace) -> int:
 
     repo = Path(args.repo).resolve()
     try:
-        tracker = create_tracker(load_tracker_config(repo), repo)
-        print(*(sweep(repo, tracker, dry_run=args.dry_run) or ["nothing to close"]), sep="\n")
+        if args.cmd == "close-merged":
+            tracker = create_tracker(load_tracker_config(repo), repo)
+            print(*(sweep(repo, tracker, dry_run=args.dry_run) or ["nothing to close"]), sep="\n")
+            return 0
+        if args.github:
+            from factory_engine import rename_github
+            from factory_engine.trackers._cli import SubprocessRunner
+            from factory_engine.trackers.github import GitHubTracker
+
+            gh = GitHubTracker(SubprocessRunner(), repo=args.github)
+            rows = rename_github.rename(args.github, gh, RealShell(), args.dry_run)
+        else:
+            tracker = create_tracker(load_tracker_config(repo), repo)
+            rows = rename_issues(repo, tracker, args.dry_run)
+        for i, old, new in rows[: args.sample] if args.sample is not None else rows:
+            print(f"{i}: {old} -> {new}")
+        print(f"{len(rows)} title(s) {'would change' if args.dry_run else 'changed'}")
     except TrackerError as e:
         print(f"factory {args.cmd}: {e}", file=sys.stderr)
         return 1

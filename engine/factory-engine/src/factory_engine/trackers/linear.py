@@ -19,7 +19,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Final
 
 from .port import (
-    LABEL_PREFIX,
+    STATE_LABELS,
     ClaimError,
     Comment,
     Issue,
@@ -196,7 +196,7 @@ class LinearTracker(Tracker):
         keep = [
             str(label["id"])
             for label in node["labels"]["nodes"]
-            if not str(label["name"]).startswith(LABEL_PREFIX)
+            if str(label["name"]) not in STATE_LABELS
         ]
         return [*keep, self._label_id(label_of(state))]
 
@@ -290,6 +290,15 @@ class LinearTracker(Tracker):
         if not todo:
             raise TrackerError("the Linear team has no workflow state of type unstarted")
         self._update(node["id"], stateId=todo[0]["id"])
+
+    def set_title(self, issue_id: str, title: str) -> None:
+        self._update(self._node(issue_id, "id")["id"], title=title)
+
+    def add_label(self, issue_id: str, name: str, description: str = "") -> None:
+        node = self._node(issue_id)
+        have = [str(label["id"]) for label in node["labels"]["nodes"]]
+        if (new := self._label_id(name)) not in have:
+            self._update(node["id"], labelIds=[*have, new])
 
     def create(self, title: str, body: str, labels: Sequence[str] = ()) -> str:
         return self._create(self._fields(title, body, labels))

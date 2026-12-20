@@ -256,7 +256,7 @@ def test_a_different_answer_after_the_merge_files_one_followup_and_rewinds_nothi
     q = rec.questions[0]
     assert (q["answer"], q["by"], q["followup"]) == ("a", "default", "3")
     follow = t.get("3")
-    assert follow.title.startswith("Follow-up: ") and "factory:followup" in follow.labels
+    assert "[Follow-up] - [R1-F1] - " in follow.title and "factory:followup" in follow.labels
     assert "Taken by default:** Take it up again" in follow.body and "Keep it parked" in follow.body
     links = [c.body for c in t.comments("2") if "Follow-up filed: #3" in c.body]
     assert len(links) == 1 and t.get("1").closed is False

@@ -165,7 +165,11 @@ def test_go_records_the_issue_and_a_ready_record_without_starting_anything(
     assert rec is not None
     assert rec.issue["id"] == "1" and rec.status == "ready" and rec.current is None
     assert rec.started > 0 and rec.visits == {} and not rec.lease
-    assert t.get("1").labels == ("factory:ready",)  # nothing labelled it running
+    assert set(t.get("1").labels) == {
+        "factory:ready",
+        "change:search",
+        "factory:run",
+    }  # nothing labelled it running
 
 
 def test_a_record_survives_a_round_trip_with_its_lease() -> None:

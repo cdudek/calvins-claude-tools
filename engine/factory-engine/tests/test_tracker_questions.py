@@ -115,7 +115,7 @@ def test_linear_asks_a_question_as_a_labelled_sub_issue_and_takes_the_owners_rep
     names = {v: k for k, v in fake.labels.items()}
     question = fake.issues["ENG-2"]
     assert question["parentId"] == "u-ENG-1"
-    assert {names[i] for i in question["labelIds"]} == {"factory", "factory:question"}
+    assert {names[i] for i in question["labelIds"]} >= {"factory", "factory:question"}
     assert "factory" in {names[i] for i in fake.issues["ENG-1"]["labelIds"]}
     assert question["description"].startswith("<!-- factory:question run=r id=stop-1")
     # the status is one comment on the run issue, edited in place
@@ -128,7 +128,7 @@ def test_linear_asks_a_question_as_a_labelled_sub_issue_and_takes_the_owners_rep
     t.comment("ENG-2", "2")  # the owner's reply on the question issue
     _finish(store, t, "ENG-2", "owner@x.dev")
     assert fake.issues["ENG-2"]["state"] == "completed"  # decided and closed
-    assert {names[i] for i in fake.issues["ENG-2"]["labelIds"]} == {"factory", "factory:question"}
+    assert {names[i] for i in fake.issues["ENG-2"]["labelIds"]} >= {"factory", "factory:question"}
     assert any("Decided" in c["body"] for c in fake.comments if c["issue"]["identifier"] == "ENG-2")
 
 

@@ -20,7 +20,7 @@ from typing import Any
 
 from ._cli import Runner, fail
 from .port import (
-    LABEL_PREFIX,
+    STATE_LABELS,
     ClaimError,
     Comment,
     Issue,
@@ -91,7 +91,7 @@ class BeadsTracker(Tracker):
         target = label_of(state)
         flags = ["--add-label", target]
         for label in labels:
-            if label.startswith(LABEL_PREFIX) and label != target:
+            if label in STATE_LABELS and label != target:
                 flags += ["--remove-label", label]
         return flags
 
@@ -161,6 +161,12 @@ class BeadsTracker(Tracker):
     def reopen(self, issue_id: str) -> None:
         self._show(issue_id)
         self._bd("update", self._id(issue_id), "--status", "open")
+
+    def set_title(self, issue_id: str, title: str) -> None:
+        self._bd("update", self._id(issue_id), "--title", title)
+
+    def add_label(self, issue_id: str, name: str, description: str = "") -> None:
+        self._bd("update", self._id(issue_id), "--add-label", name)
 
     def _create(self, title: str, body: str, labels: Sequence[str], *extra: str) -> str:
         made = self._json(

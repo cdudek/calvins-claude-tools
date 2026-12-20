@@ -330,3 +330,28 @@ def test_set_state_leaves_the_question_label_alone() -> None:
     )
     t.set_state("12", "blocked")
     assert gh.lines()[-1].endswith("--add-label factory:blocked --remove-label factory:running")
+
+
+def test_set_title_and_add_label_use_gh_edit_with_the_label_described() -> None:
+    t, gh = tracker(("issue edit", out("")), ("label create", out("")))
+    t.set_title("7", "Nymphes editor v1 · run 3")
+    t.add_label("7", "change:nymphes-editor-v1", "Every issue of the change")
+    assert gh.lines() == [
+        "gh issue edit 7 -R o/r --title Nymphes editor v1 · run 3",
+        "gh label create change:nymphes-editor-v1 --force -R o/r "
+        "--description Every issue of the change",
+        "gh issue edit 7 -R o/r --add-label change:nymphes-editor-v1",
+    ]
+
+
+def test_close_after_a_native_close_still_labels_done() -> None:
+    """The release PR's `Closes #7` closed it and left factory:running: close() clears it."""
+    t, gh = tracker(
+        ("issue view", out(issue_json(7, ("factory:running",), state="CLOSED"))),
+        ("label create", out("")),
+        ("issue edit", out("")),
+    )
+    t.set_state("7", "done")
+    assert "gh issue edit 7 -R o/r --add-label factory:done --remove-label factory:running" in (
+        gh.lines()
+    )
