@@ -37,6 +37,7 @@ from factory_engine.questions import (
     after_answer,
     apply_answers,
     comment_answers,
+    dedupe_questions,
     guard_key,
     poll_answers,
     post_open,
@@ -356,6 +357,10 @@ def cmd_resume(
             print(f"refused: {m}", file=sys.stderr)
     if n := reopen_defaulted_items(store):
         print(f"{run_id}: {n} item questions an older engine accepted by default are asked again")
+        if tracker is not None and issue:
+            post_open(store, tracker, comment_answers=by_comment and bool(cfg.owner))
+    if n := dedupe_questions(store):
+        print(f"{run_id}: {n} earlier question(s) about the same step are replaced by its newest")
         if tracker is not None and issue:
             post_open(store, tracker, comment_answers=by_comment and bool(cfg.owner))
     if n := refresh_fix_offer(store):

@@ -80,11 +80,25 @@ def milestone_states(
     return out
 
 
+def waived(recs: Records) -> dict[str, str]:
+    """The requirements the owner shipped without ("ship without req-65 for now"), each with the
+    reason: no receipt is owed for them and the spec delta leaves them out."""
+    return {
+        str(req): str(r.get("why") or "waived by the owner")
+        for r in recs if r.get("t") == "grant" and r.get("kind") == "waive"
+        for req in r.get("reqs") or []
+    }  # fmt: skip
+
+
 def kept_requirements(recs: Records, m: dict[str, Any]) -> list[str]:
     """The requirements of the milestone that still have work behind them: a requirement whose
-    covering tasks were all dropped is excused (an open item holds it), see A1-5."""
+    covering tasks were all dropped is excused (an open item holds it), see A1-5; so is one the
+    owner waived."""
     kept: list[str] = []
+    gone = waived(recs)
     for req in m.get("covers", []):
+        if req in gone:
+            continue
         tasks = [t for t in m.get("tasks", []) if req in t.get("covers", [])]
         if not tasks or any(outcome(recs, m["id"], t["id"]) in KEPT for t in tasks):
             kept.append(req)
