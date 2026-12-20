@@ -75,7 +75,7 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     rc, delta = kit.shell.run(["git", "show", delta_ref], kit.cwd)
     if rc != 0:
         return result(output={"status": "conflict", "why": "no delta"}, log=delta[-300:])
-    withheld = set(ins.get("withheld") or [])
+    withheld = {*(ins.get("withheld") or []), *receipts.waived(recs)}
     entries = [e for e in spec_patch.entries(delta) if e[1] not in withheld]
     by_file: dict[str, list[Any]] = {}
     for e in entries:

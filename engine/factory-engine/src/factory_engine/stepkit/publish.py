@@ -197,15 +197,20 @@ def what_why(cwd: Path, slug: str, shipped: list[str] | None = None) -> tuple[li
     )
 
 
-def withheld_line(ins: dict[str, Any]) -> list[str]:
-    """A partial release says what it leaves out and why (each milestone's own stop)."""
+def withheld_line(ins: dict[str, Any], waived: dict[str, str] | None = None) -> list[str]:
+    """A partial release says what it leaves out and why (each milestone's own stop), and the
+    requirements the owner shipped without for now (they stay open)."""
     left = ins.get("withheldMilestones") or {}
+    gone = waived or {}
     why = {"park": "parked", "blocked": "blocked", "skipped": "skipped"}
     named = ", ".join(f"{m} ({why.get(str(s), str(s))})" for m, s in left.items())
+    reqs = [r for r in ins.get("withheld") or [] if r not in gone]
     return [
-        f"- **Withheld:** {named}: their requirements ({', '.join(ins.get('withheld') or [])}) "
-        "are not in this PR and ship with the run that delivers them"
-    ] * bool(left)
+        *[f"- **Withheld:** {named}: their requirements ({', '.join(reqs)}) "
+          "are not in this PR and ship with the run that delivers them"] * bool(left),
+        *[f"- **Withheld:** {r} (waived by the owner: {w}): not in this PR; it stays an open item"
+          for r, w in gone.items()],
+    ]  # fmt: skip
 
 
 def proof_lines(
@@ -603,9 +608,11 @@ def release_body(
     ci: Any = None,
 ) -> str:  # fmt: skip
     """Everything the PR body needs, read from the plan inputs, the ledger and the checkout."""
-    partial = bool(ins.get("withheld"))
-    what, why = what_why(kit.cwd, slug, list(ins.get("requirements") or []) if partial else None)
-    what += withheld_line(ins)
+    gone = receipts.waived(kit.change.records())
+    partial = bool(ins.get("withheld")) or bool(gone)
+    shipped = [r for r in ins.get("requirements") or [] if r not in gone]
+    what, why = what_why(kit.cwd, slug, shipped if partial else None)
+    what += withheld_line(ins, gone)
     videos: list[str] = []
     gallery = publish_gallery(kit, slug, kit.change.records(), code, videos)
     stamped = str(code or "")  # only what was measured or judged on this very commit is shown

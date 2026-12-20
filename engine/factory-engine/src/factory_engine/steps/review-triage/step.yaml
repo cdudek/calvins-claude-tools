@@ -4,6 +4,7 @@
 inputs:
   milestone: { required: true }
   change: { required: false }  # the ledger verify_feedback reads
+  milestones: { required: false }  # their tasks name the files of a waived requirement
   verifyVisits: { required: false }  # final-verify visits: one re-check of an unverified answer
   security: { required: false }
   securityLog: { required: false }

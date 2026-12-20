@@ -121,13 +121,17 @@ def _builder_diagnosis(r: RunRecord) -> tuple[str, bool]:
 
 FIX_ROUND = "fix-round"  # the owner's grant: one more fix round for the release's findings
 FIXABLE = ("security", "final-verify", "standards")  # the release reviews a fix round answers
-REVIEW_OF = {"security": "security", "final-verify": "verify", "standards": "standards"}
+REVIEW_OF = {"security": "security", "final-verify": "verify", "standards": "standards",
+             "ux": "ux"}  # fmt: skip
+WAIVE = "waive"  # the owner ships without requirements only they can prove, for now
+UNPROVEN = re.compile(r"final.verify: ((?:req-\d+(?:, )?)+) UNVERIFIED")
 
 
 def fixable(step: str) -> bool:
-    """A finding of a release review: one more builder round can fix it."""
+    """A finding a builder round can fix: one of the release's reviews, or a milestone's UI and
+    UX check (`M13/ux`)."""
     head, _, tail = step.partition("/")
-    return head == "release" and tail in FIXABLE
+    return (head == "release" and tail in FIXABLE) or (tail == "ux" and head != "release")
 
 
 def _fix_option() -> dict[str, Any]:
@@ -160,6 +164,8 @@ def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
     text = f"Take {step} up again?"
     diagnosis, outside = _builder_diagnosis(r)
     fix = [_fix_option()] if r.current == "release" and "triage" in r.reason else []
+    ids = UNPROVEN.search(r.reason) if r.current == "release" else None
+    waive = [_waive_option(ids.group(1).split(", "))] if ids else []
     again, parked = (
         "a retry would repeat the same result: the builder refuted the failure as not "
         "fixable in its files",
@@ -171,12 +177,25 @@ def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
                 "The step's check runs first, then the run goes on.",
                 "" if outside or fix else parked),
         *close,
+        *waive,
         _option("b", "Keep it parked", "park",
                 "Nothing changes; the issue stays parked until you answer again.",
                 again if outside else ""),
     ]  # fmt: skip
     reason = f"{diagnosis} ({r.reason})" if diagnosis and r.reason else diagnosis or r.reason
-    return _question(f"stop-{number}", STOP, step, text, reason, _keys(options))
+    q = _question(f"stop-{number}", STOP, step, text, reason, _keys(options))
+    if ids:
+        q["waive"] = ids.group(1).split(", ")
+    return q
+
+
+def _waive_option(reqs: list[str]) -> dict[str, Any]:
+    return _option(
+        "c", f"Ship without {', '.join(reqs)} for now (listed as open)", WAIVE,
+        "The release goes on without them: the final check no longer asks for them, their spec "
+        "entries stay out of the release, and the release PR lists them under Withheld with "
+        "your reason. They ship later, in their own change.",
+    )  # fmt: skip
 
 
 def _keys(options: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -350,10 +369,28 @@ def covered(r: RunRecord) -> set[str]:
     return {q["id"] for q in r.questions} | {m for q in r.questions for m in q.get("members", ())}
 
 
+_CARRIED = re.compile(r"carried from (?:the )?previous (?:visit|round)(?: \([^)]*\))?:?\s*", re.I)
+
+
+def same_finding(reason: str) -> str:
+    """A finding's reason as a key: a review that carries a finding forward adds a "carried from
+    the previous visit" prefix to the same text, which is still the same finding."""
+    return " ".join(_CARRIED.sub("", reason).lower().split())
+
+
 def item_questions(r: RunRecord) -> list[dict[str, Any]]:
     """The questions the items nobody asked about yet owe: one per step that opened several,
-    one per other item (a lone item, a credential, an approval)."""
-    new = [i for i in r.items if i["id"] not in covered(r)]
+    one per other item (a lone item, a credential, an approval). A finding that repeats an
+    earlier one of the same batch is closed ("Same finding as ...") instead of asked twice."""
+    new = [i for i in r.items if i["id"] not in covered(r) and not i.get("closed")]
+    seen: dict[tuple[str, str], str] = {}
+    for i in list(new):
+        if i.get("kind") in SPECIAL or not i.get("reason"):
+            continue
+        first = seen.setdefault((i["step"], same_finding(str(i["reason"]))), i["id"])
+        if first != i["id"]:
+            i["closed"] = f"Same finding as {first}"
+            new.remove(i)
     taken = {q["id"] for q in r.questions}
     out: list[dict[str, Any]] = []
     for step in dict.fromkeys(i["step"] for i in new):
@@ -363,6 +400,51 @@ def item_questions(r: RunRecord) -> list[dict[str, Any]]:
             taken.add(out[-1]["id"])
     grouped = {m for q in out for m in q["members"]}
     return [*out, *(item_question(i) for i in new if i["id"] not in grouped)]
+
+
+def _plain(r: RunRecord, q: dict[str, Any]) -> bool:
+    """An open question about plain findings the owner was not asked to take one by one."""
+    ids = set(q.get("members") or [q["id"]])
+    mine = [i for i in r.items if i["id"] in ids]
+    return (q["kind"] == ITEM and q["status"] == OPEN and not q.get("split") and bool(mine)
+            and all(i.get("kind") not in SPECIAL for i in mine))  # fmt: skip
+
+
+def _replaced(r: RunRecord) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """(old, newest) pairs: a step's review asks again at every visit with the findings it holds
+    now (it carries the old ones forward itself), so only its newest open question stands."""
+    steps: dict[str, list[dict[str, Any]]] = {}
+    for q in r.questions:
+        if _plain(r, q):
+            steps.setdefault(q["step"], []).append(q)
+    return [(old, qs[-1]) for qs in steps.values() for old in qs[:-1]]
+
+
+def supersede_stale(r: RunRecord) -> int:
+    """Supersede every earlier open item question of a step by its newest one (`replacedBy`, so
+    its issue closes with "Replaced by #<new>"), and close the earlier findings the newest does
+    not hold. Returns how many questions it replaced; a second call finds none."""
+    items = {i["id"]: i for i in r.items}
+    pairs = _replaced(r)
+    for old, new in pairs:
+        old.update(status=SUPERSEDED, replacedBy=new["id"])
+        keep = set(new.get("members") or [new["id"]])
+        for m in old.get("members") or [old["id"]]:
+            if m in items and m not in keep and not items[m].get("closed"):
+                items[m]["closed"] = f"Replaced by {new['id']}"
+    return len(pairs)
+
+
+def dedupe_questions(store: Store) -> int:
+    """Repair for a run that asked about the same step again at every visit: the earlier open
+    questions step aside for the newest. Returns how many it replaced."""
+    done: list[int] = []
+
+    def mutate(r: RunRecord) -> None:
+        done.append(supersede_stale(r) if r.status != DONE else 0)
+
+    store.update(mutate)
+    return done[-1]
 
 
 def _context(reason: str) -> str:
@@ -432,6 +514,7 @@ def surfacer(
                 take_default(r, r.questions[-1])
             if r.status != DONE:  # on a finished run "block the run" would be a dead option
                 r.questions.extend(item_questions(r))  # an item is never decided by default
+                supersede_stale(r)  # one open question per step: the newest visit's
 
         settle_fix_rounds(store)
         rec = store.load() or rec
@@ -529,7 +612,8 @@ def _owed(r: RunRecord) -> bool:
     return (
         bool(_stale(r))
         or (r.status in (BLOCKED, PARK) and not stop_open)
-        or (r.status != DONE and any(i["id"] not in have for i in r.items))
+        or (r.status != DONE and any(i["id"] not in have and not i.get("closed") for i in r.items))
+        or (r.status != DONE and bool(_replaced(r)))
     )
 
 
@@ -1011,6 +1095,80 @@ def reopen_defaulted_items(store: Store) -> int:
     return replaced[-1]
 
 
+_HOLDOUT = re.compile(r"scenario|holdout|hidden", re.I)
+_NOTE = re.compile(r"^`[\w-]+` used its \d+ visit")  # the engine's own note, not a finding
+_HEAD = re.compile(r"^(\S+: \w+ \S+:\d+) (.*)$", re.S)
+
+
+def public_reason(reason: str) -> str:
+    """A final-verify finding as a builder may read it (the ledger is the builder's to read): the
+    sentences that name a hidden scenario are dropped, and what is left is the house rule for a
+    hidden check's observation: one line, no quoted span (`hidden.sanitize`)."""
+    from factory_engine.stepkit.hidden import sanitize
+
+    head, body = (m.group(1), m.group(2)) if (m := _HEAD.match(reason)) else ("", reason)
+    kept = [x for x in re.split(r"(?<=[.!?])\s+", body) if not _HOLDOUT.search(x)]
+    text = sanitize(" ".join(kept)) if kept else ""
+    return f"{head} {text}".strip() if text else ""
+
+
+def _at(reason: str) -> str:
+    m = _HEAD.match(reason)
+    return m.group(1).split(" ", 2)[2] if m else ""  # file:line
+
+
+def owner_bound(r: RunRecord, i: dict[str, Any], gone: dict[str, str]) -> bool:
+    """A finding a builder cannot close (see `receipts.owner_held`): the signing script stays open
+    with the requirement it serves."""
+    from factory_engine.stepkit.receipts import owner_held, waiver_files
+
+    files = waiver_files(list(r.plan.get("milestones") or []), gone)
+    return owner_held(str(i.get("reason") or ""), str((i.get("finding") or {}).get("file") or ""),
+                      gone, files)  # fmt: skip
+
+
+def round_items(
+    r: RunRecord, q: dict[str, Any], recs: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[str]]:
+    """The open items a granted round covers, and the findings handed to the builder for them
+    (each once: a finding carried forward is the same finding), and the ids of the items the
+    owner's side holds. Left out, so they stay open: an
+    item the owner's asset or a waived requirement holds, one a later question replaced, and a
+    UI/UX item nobody asks about any more (the owner accepted it earlier)."""
+    from factory_engine.stepkit.receipts import waived
+
+    gone = waived(recs)
+    live = {
+        m
+        for o in r.questions
+        if o["status"] == OPEN or o is q or (o["status"] == ANSWERED and not o["applied"])
+        for m in o.get("members") or [o["id"]]
+    }
+    held: list[dict[str, Any]] = []
+    covered: dict[str, dict[str, Any]] = {}
+    owners: set[str] = set()
+    for i in r.items:
+        review = REVIEW_OF.get(i["step"].partition("/")[2]) if fixable(i["step"]) else None
+        if review is None or i.get("closed") or not i.get("reason") or _NOTE.match(i["reason"]):
+            continue
+        if review == "ux" and i["id"] not in live:
+            continue
+        if owner_bound(r, i, gone):
+            owners.add(i["id"])
+            continue
+        reason = i["reason"]
+        if review == "verify":  # the newest copy of a carried finding is often all scenario text:
+            reason = next((p for x in [i, *r.items] if x["step"] == i["step"] and x.get("reason")
+                           and not str(x.get("closed") or "").startswith("Fixed")
+                           and _at(x["reason"]) == _at(i["reason"])
+                           and (p := public_reason(x["reason"]))), "")  # fmt: skip
+        if not reason:
+            continue  # nothing of it is public: it stays open
+        held.append(i)
+        covered.setdefault(same_finding(reason), {"review": review, "reason": reason})
+    return held, list(covered.values()), owners
+
+
 def grant_fix_round(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
     """Record the owner's grant of one more fix round for the release, once per park: the grouped
     questions of one park share it. It lands in the ledger (`grant` `fix-round`, with the round
@@ -1018,20 +1176,21 @@ def grant_fix_round(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
     The items the question covers wait for that triage (`settle_fix_rounds`)."""
     repo = getattr(store, "repo", None)
     slug = str((r.plan.get("change") or {}).get("slug") or "")
-    child = GitRefStore(repo, f"{r.run_id}/release").load() if repo is not None else None
-    if child is None or not slug:
+    if repo is None or not slug:
         return
+    # no release yet (a milestone's UI/UX question answered while the run is still building): the
+    # grant waits in the ledger and the release's first triage runs the round
+    child = GitRefStore(repo, f"{r.run_id}/release").load()
     qid = q["id"]
-    ms = str((child.plan.get("milestone") or {}).get("id") or "")
-    park = child.visits.get("triage", 0)
-    rounds = max(child.visits.get("fix-all", 0), child.visits.get("fix-architecture-only", 0))
+    ms = str((child.plan.get("milestone") or {}).get("id") or "") if child else ""
+    park = child.visits.get("triage", 0) if child else 0
+    rounds = (
+        max(child.visits.get("fix-all", 0), child.visits.get("fix-architecture-only", 0))
+        if child
+        else 0
+    )
 
-    held = [i for i in r.items if fixable(i["step"]) and not i.get("closed")]
-    covered = [
-        {"review": REVIEW_OF[i["step"].partition("/")[2]], "reason": i["reason"]}
-        for i in held
-        if i.get("reason")
-    ]  # the round answers every open finding of the release, whichever question was answered
+    held, covered, owners = round_items(r, q, ledger.read(repo, slug))
 
     def build(recs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
         if any(x.get("t") == "grant" and x.get("kind") == FIX_ROUND and x.get("M") == ms
@@ -1045,7 +1204,7 @@ def grant_fix_round(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
                 {"t": "retry", "M": ms, "why": why}]  # fmt: skip
 
     ledger.append(repo, slug, build)
-    ids = {i["id"] for i in held}
+    ids = {i["id"] for i in held} | owners  # the owner's own items stay open, asked no more
     for i in held:
         i["fixRound"] = park  # open until the triage after the round settles it
     for o in r.questions:  # the park's other questions are answered by the same round
@@ -1054,6 +1213,36 @@ def grant_fix_round(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
             mine <= ids or o["kind"] == STOP
         ):  # fmt: skip
             o.update(status=SUPERSEDED, covers=qid)
+
+
+def no_release(store: Store, r: RunRecord) -> bool:
+    repo = getattr(store, "repo", None)
+    return repo is not None and GitRefStore(repo, f"{r.run_id}/release").load() is None
+
+
+def grant_waiver(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
+    """Record the owner's waiver in the ledger (`grant` `waive`): the requirements the release
+    ships without for now. final-verify, the delta and the receipts read it there; the release
+    PR lists them under Withheld with the reason."""
+    repo = getattr(store, "repo", None)
+    slug = str((r.plan.get("change") or {}).get("slug") or "")
+    if repo is None or not slug:
+        return
+    reqs = list(q.get("waive") or [])
+    cause = m.group(1) if (m := re.search(r"UNVERIFIED at \w+: (.+)", q.get("reason", ""))) else ""
+    why = f"{cause or 'shipped without it for now'} (owner answered {q['id']})"
+
+    def build(recs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+        done = {x for g in recs if g.get("t") == "grant" and g.get("kind") == WAIVE
+                for x in g.get("reqs") or []}  # fmt: skip
+        left = [x for x in reqs if x not in done]
+        return (
+            [{"t": "grant", "kind": WAIVE, "reqs": left, "why": why, "by": q.get("by", OWNER)}]
+            if left
+            else None
+        )
+
+    ledger.append(repo, slug, build)
 
 
 def settle_fix_rounds(store: Store) -> None:
@@ -1079,7 +1268,9 @@ def settle_fix_rounds(store: Store) -> None:
             if park is None or child.visits.get("triage", 0) <= park:
                 continue
             i.pop("fixRound")
-            if i.get("reason") in left:  # still failing: no answered question covers it any more
+            if i["step"].partition("/")[2] == "ux":  # no review looks at it again
+                i["worked"] = f"worked on in round {rounds}, not re-checked"
+            elif i.get("reason") in left:  # still failing: no answered question covers it any more
                 for q in r.questions:
                     if i["id"] in q.get("members", ()):
                         q["members"] = [m for m in q["members"] if m != i["id"]]
@@ -1115,7 +1306,7 @@ def refresh_fix_offer(store: Store) -> int:
                 continue
             if new["id"] != q["id"] or new["digest"] == q["digest"]:
                 continue
-            if not any(o["action"] == FIX_ROUND for o in new["options"]):
+            if not any(o["action"] in (FIX_ROUND, WAIVE) for o in new["options"]):
                 continue
             new["seen"] = q.get("seen")
             q.update(id=f"{q['id']}-old", status=SUPERSEDED, replacedBy=new["id"])
@@ -1138,8 +1329,12 @@ def apply_answers(store: Store) -> RunRecord:
     lists it) and goes on; `ship-done` sets `plan.shipDone`, so the milestones step ships the
     finished milestones and withholds the undetailed rest instead of parking."""
 
+    def waives(q: dict[str, Any]) -> bool:
+        return any(o["key"] == q.get("answer") and o["action"] == WAIVE for o in q["options"])
+
     def mutate(r: RunRecord) -> None:
-        for q in list(r.questions):
+        # a waiver first: the round granted in the same pass leaves out what it holds open
+        for q in sorted(r.questions, key=lambda x: not waives(x)):
             if q["status"] != ANSWERED or q["applied"]:
                 continue
             q["applied"] = True
@@ -1147,9 +1342,9 @@ def apply_answers(store: Store) -> RunRecord:
             if action == "split":  # the group's items are asked one by one, none accepted
                 asked = {x["id"] for x in r.questions}
                 r.questions.extend(
-                    item_question(i) for i in r.items
+                    {**item_question(i), "split": True} for i in r.items
                     if i["id"] in q.get("members", ()) and i["id"] not in asked
-                )  # fmt: skip
+                )  # fmt: skip  # asked one by one on purpose: never folded into a newer group
             tier = next(
                 (i for i in r.items if i["id"] == q["id"] and i.get("kind") == "tier-approval"),
                 None,
@@ -1160,15 +1355,22 @@ def apply_answers(store: Store) -> RunRecord:
                 tier is not None
                 or any(i["id"] == q["id"] and i.get("kind") == "owner-approval" for i in r.items)
             )
-            if action == FIX_ROUND and (r.status in (BLOCKED, PARK) or r.reopened):
+            if action == FIX_ROUND and (
+                r.status in (BLOCKED, PARK) or r.reopened or no_release(store, r)
+            ):
                 grant_fix_round(store, r, q)  # once per park: a sibling answer of the same batch
+            if action == WAIVE and (r.status in (BLOCKED, PARK) or r.reopened):
+                grant_waiver(store, r, q)
             if action in ("accept-open", "ship-done") and r.status in (BLOCKED, PARK):
                 if action == "accept-open":
                     _close_stopped_children(store, r)
                 else:  # the milestones step ships the finished ones and withholds the rest
                     r.plan["shipDone"] = True
                 r.status, r.reason, r.recent, r.reopened = "running", "", [], False
-            elif (action in ("retry", FIX_ROUND) or approval) and r.status in (BLOCKED, PARK):
+            elif (action in ("retry", FIX_ROUND, WAIVE) or approval) and r.status in (
+                BLOCKED,
+                PARK,
+            ):
                 r.status, r.reason = "running", ""
                 r.reopened = action != "accept"  # the next resume honours the step's `reopenAt`
                 held = any(i["id"] == q["id"] and i.get("task") for i in r.items)
