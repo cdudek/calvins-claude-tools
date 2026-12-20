@@ -90,7 +90,7 @@ def test_status_ids_are_looked_up_by_name_once_per_repo() -> None:
 
 @pytest.mark.parametrize(
     ("state", "want"),
-    [("ready", "Todo"), ("running", "In progress"), ("blocked", "In progress"),
+    [("ready", "Todo"), ("queued", "Todo"), ("running", "In progress"), ("blocked", "In progress"),
      ("parked", "In progress"), ("done", "In progress")],
 )  # fmt: skip
 def test_open_issue_state_maps_to_a_status(state: str, want: str) -> None:
@@ -155,7 +155,9 @@ def test_status_for_table() -> None:
     assert status_for("check", "ready", False) == "todo"
     assert status_for("run", "parked", False) == "in_progress"
     assert status_for("milestone", "done", False) == "in_progress"
-    assert status_for("run", None, False) is None
+    assert status_for("run", None, False) == "todo"  # approved, not started: Todo, never Backlog
+    assert status_for("milestone", None, False) == "todo"  # not reached yet
+    assert status_for("run", "queued", False) == "todo"
     assert status_for("question", None, True) == "done"
 
 
@@ -219,3 +221,37 @@ def test_release_sweep_moves_run_and_milestones_to_in_review_then_back() -> None
     t.close(cid)
     close._status_all(t, rec, "in_progress")  # type: ignore[arg-type]
     assert t.status_set == {rid: "in_progress", cid: "in_review"}  # a closed one is left alone
+
+
+def test_created_run_and_milestone_issues_start_in_todo_not_backlog() -> None:
+    t, gh = world()
+    run = t.create("run", "b", labels=("factory:run",))  # a milestone issue is made the same way
+    assert gh.issues[int(run)]["status"] == "Todo"
+
+
+def test_repair_keeps_in_review_and_moves_unlabelled_backlog_milestones_to_todo() -> None:
+    slug = "2026-12-03-e4-redesign"
+    plan = f"Plan `changes/{slug}/plan.md`, approved at `abc1234`."
+    rows = [  # (title, labels, status)
+        (slug, ["factory:done"], "In review"),  # the release PR is open: the label cannot say it
+        (f"{slug} M1a", [], "Backlog"),  # a milestone not reached yet
+        (f"{slug} M2a", [], "In progress"),  # one the run is building: progress.py set it
+    ]
+    stub = {n: issue(*lab, status=st) for n, (_, lab, st) in enumerate(rows, start=1)}
+    listing = [
+        {
+            "number": n,
+            "title": t,
+            "state": "OPEN",
+            "labels": [{"name": x} for x in lab],
+            "body": (
+                f"## Milestones\n{plan}"
+                if n == 1
+                else f"M{n - 1}a (ui): covers req-1; tasks T1\n{plan}"
+            ),
+        }
+        for n, (t, lab, _) in enumerate(rows, start=1)
+    ]
+    gh = StubGh(stub)
+    statuses.repair("o/r", GitHubTracker(gh, repo="o/r"), ListShell(listing))  # type: ignore[arg-type]
+    assert [gh.issues[n]["status"] for n in (1, 2, 3)] == ["In review", "Todo", "In progress"]

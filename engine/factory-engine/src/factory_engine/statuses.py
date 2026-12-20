@@ -37,12 +37,20 @@ def repair(
         if found is None:
             continue
         labels = [str(x["name"]) for x in i.get("labels") or []]
-        target = status_for(found[0], state_of(labels), str(i["state"]).upper() == "CLOSED")
+        state = state_of(labels)
+        target = status_for(found[0], state, str(i["state"]).upper() == "CLOSED")
         if target is None:
             continue
-        counts[target] += 1
         num = str(i["number"])
-        if (tracker.status_of(num) or "").lower() == target.replace("_", " "):
+        now = (tracker.status_of(num) or "").lower()
+        # a status the labels cannot say stays: In review (the release PR is open, `factory
+        # status` set it) over a `done` label, and In progress on a milestone with no label
+        if (now == "in review" and target == "in_progress") or (
+            state is None and target == "todo" and now not in ("", "backlog")
+        ):
+            target = now.replace(" ", "_")  # type: ignore[assignment]
+        counts[target] += 1
+        if now == target.replace("_", " "):
             continue
         changed += 1
         if not dry_run:

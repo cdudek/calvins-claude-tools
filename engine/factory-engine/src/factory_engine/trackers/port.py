@@ -15,13 +15,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final, Literal
 
-State = Literal["ready", "running", "blocked", "parked", "done"]
+State = Literal["ready", "queued", "running", "blocked", "parked", "done"]
 
 # A tracker's own workflow status, named for what it means; only GitHub has one to set (its
 # native issue statuses). Each adapter reads the word its own way.
 Status = Literal["backlog", "todo", "in_progress", "in_review", "done", "not_planned"]
 
-STATES: Final[tuple[State, ...]] = ("ready", "running", "blocked", "parked", "done")
+# `queued`: approved and set up but meant to wait (`factory go --no-start`): the watcher never
+# starts it, `factory run <issue>` does.
+STATES: Final[tuple[State, ...]] = ("ready", "queued", "running", "blocked", "parked", "done")
 LABEL_PREFIX: Final = "factory:"
 
 

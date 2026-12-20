@@ -51,7 +51,8 @@ from .port import (
 _LOG = re.compile(r"(?m)^## Log[ \t]*$")
 _HEADER = re.compile(r"^### (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) · (.*)$")
 _ESCAPED = re.compile(r"^(\\*)#")
-_STATUS = {"running": "in-progress", "ready": "todo", "blocked": "todo", "parked": "todo"}
+_STATUS = {"running": "in-progress", "ready": "todo", "queued": "todo", "blocked": "todo",
+           "parked": "todo"}  # fmt: skip
 _CLOSED = ("completed", "scrapped")
 
 
