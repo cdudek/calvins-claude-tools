@@ -438,7 +438,8 @@ def _session_visit(
                              "port": free_port(),
                              "namesRequirement": names_requirement(env.ctx.repo),
                              "checks": _checks(env), "setup": env.plan.get("setup"),
-                             "evidenceDir": evidence_dir(env)}  # fmt: skip
+                             "evidenceDir": evidence_dir(env),
+                             "planDir": plan_dir(env)}  # fmt: skip
     if started.reqs:
         brief["requirements"] = started.reqs
     if call.inputs.get("divergence"):
@@ -515,6 +516,14 @@ def evidence_dir(env: NativeEnv) -> str:
     folder = f"changes/{slug}/evidence"
     write_evidence(env.ctx.repo, f"{folder}/.keep", "")
     return str(env.ctx.repo / folder)
+
+
+def plan_dir(env: NativeEnv) -> str:
+    """The approved change folder (plan.md, delta.md, design notes) in the run repo. A normal
+    plan is not on the base a task worktree is cut from, so the builder reads it here: the
+    profile grants this one folder read-only, and the brief names it."""
+    slug = str((env.plan.get("change") or {}).get("slug") or "change")
+    return str(env.ctx.repo / "changes" / slug)
 
 
 def change_notes(plan: dict[str, Any], root: Path) -> light.ChangeNotes:
@@ -745,7 +754,8 @@ def _task_visit(
     brief: dict[str, Any] = {"milestone": m, "task": task, "worktree": str(wt), "port": free_port(),
                              "namesRequirement": names_requirement(env.ctx.repo),
                              "checks": _checks(env), "setup": env.plan.get("setup"),
-                             "evidenceDir": evidence_dir(env)}  # fmt: skip
+                             "evidenceDir": evidence_dir(env),
+                             "planDir": plan_dir(env)}  # fmt: skip
     if started.reqs:
         brief["requirements"] = started.reqs
     if call.inputs.get("divergence"):  # what the premise check found false: build to the code
@@ -962,7 +972,8 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
              "owned": files, "port": free_port(),
              "namesRequirement": names_requirement(env.ctx.repo),
              "checks": _checks(env), "setup": env.plan.get("setup"),
-             "evidenceDir": evidence_dir(env)}  # fmt: skip
+             "evidenceDir": evidence_dir(env),
+             "planDir": plan_dir(env)}  # fmt: skip
     if started.reqs:
         brief["requirements"] = started.reqs
     if env.plan.get("light"):

@@ -112,6 +112,12 @@ def has_base(kit: Kit, base: str, oid: Any, head: str) -> bool:
     return rc != 1
 
 
+def has_workflow(kit: Kit, rev: str) -> bool:
+    """The candidate carries a GitHub workflow, so a PR with no check yet is waiting for CI."""
+    rc, out = kit.shell.run(["git", "ls-tree", "--name-only", rev, ".github/workflows/"], kit.cwd)
+    return rc == 0 and any(ln.strip().endswith((".yml", ".yaml")) for ln in out.splitlines())
+
+
 def _running(info: dict) -> bool:
     """A check run or status on the PR that has not finished yet."""
     return any(
@@ -660,10 +666,13 @@ def release_body(
         [
             *(ins.get("openItems") or []),
             *(f"UI check still fails: {f}" for f in check.get("failures") or []),
-            *(["migration: the owner merges it, never auto-merged"] * bool(ins.get("noAutoMerge"))),
+            *(
+                ["migration: the owner merges it, never auto-merged"]
+                * (bool(ins.get("noAutoMerge")) and not ins.get("armed"))
+            ),
             *(
                 ["high tier: the owner reviews and merges it, never auto-merged"]
-                * (ins.get("plannedTier") == "high")
+                * (ins.get("plannedTier") == "high" and not ins.get("armed"))
             ),  # fmt: skip
             *(ins.get("unverified") or []),
             *(f"unproven: {u['reason']}" for u in ins.get("unproven") or []),
@@ -767,6 +776,10 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         ins = {**ins, "plannedTier": ins.get("plannedTier") or tier}
     code = kit.change.code_sha("HEAD", kit.cwd) or ""
     only = milestone_of(doc) if ins.get("scope") == "milestone" else None
+    if (
+        only and ins.get("autoMerge") is not False
+    ):  # a milestone PR merges itself; a release PR never
+        ins = {**ins, "armed": True}
     holdout = kit.change.holdout_digest()
     if only:  # a milestone PR into base: that milestone's receipts
         missing = receipts.milestone_missing(
@@ -1014,9 +1027,57 @@ def release_merge(
     if info.get("isDraft"):
         return refused(f"PR {number} is a draft")
     note = ""
+    state = info.get("mergeStateStatus")
+    if state in ("BEHIND", "DIRTY"):  # base moved after the sync: the flow syncs and verifies again
+        if state == "BEHIND":
+            gh_run(kit, ["gh", "pr", "update-branch", number, "--rebase"], kit.cwd)
+        return result(
+            output={"status": "stale", "pr": number}, log=f"PR {number} is {state} against {base}"
+        )
+    waiting = {"id": f"ci-{number}", "deadline": kit.now() + CI_WAIT}
+    # every check the PR shows, not only the required ones: a repo with no ruleset requires none,
+    # and its red CI must still keep the PR from the owner
+    rc, text = gh_run(kit, ["gh", "pr", "checks", number, "--json", "name,bucket,link"], kit.cwd)
+    rows = _json(text)
+    if not isinstance(rows, list):
+        if not re.search(r"no (?:required )?checks reported", text, re.I):  # unknown is never green
+            return result(
+                output={"status": "waiting", "pr": number},
+                pending=waiting,
+                log=f"the checks of PR {number} cannot be read: {text[-300:]}",
+            )
+        rows = []
+    red = [x for x in rows if x.get("bucket") in ("fail", "cancel")]
+    wait = [x for x in rows if x.get("bucket") not in ("pass", "skipping", "fail", "cancel")]
+    if red and not has_base(kit, base, info.get("baseRefOid"), candidate):
+        # a repo that does not require up-to-date branches shows BLOCKED, not BEHIND, when the base
+        # moved: the fix may be there (heapthat #307 after #308), so the flow merges it first
+        return result(
+            output={"status": "stale", "pr": number},
+            log=f"required check {red[0].get('name')} is red on PR {number} and {base} moved",
+        )
+    if red:  # the fix round reads this log: name every red check and where its run is
+        names = ", ".join(f"{x.get('name')} ({x.get('link') or 'no link'})" for x in red)
+        return result(
+            output={"status": "ci-red", "pr": number},
+            log=f"check {names} is red on PR {number}",
+        )
+    if wait:
+        return result(
+            output={"status": "waiting", "pr": number},
+            pending=waiting,
+            log=f"check {wait[0].get('name')} is pending on PR {number}",
+        )
+    if not rows and has_workflow(kit, candidate):  # CI exists but has not registered a run yet
+        return result(
+            output={"status": "waiting", "pr": number},
+            pending=waiting,
+            log=f"PR {number} has a CI workflow and no check has reported yet",
+        )
+    note = ""
     ci = ci_paths.current(kit.shell, kit.cwd, ins.get("ci"))  # this base and this candidate's own
     if (
-        (ci or {}).get("tier") in ("ship", "show")
+        ((ci or {}).get("tier") in ("ship", "show") or ins.get("armed"))
         and not info.get("autoMergeRequest")
         and not vetoed(ins)
     ):
@@ -1030,46 +1091,6 @@ def release_merge(
         )
         if rc != 0:
             note = f"; auto-merge was refused, the owner merges it ({said.strip()[-200:]})"
-    state = info.get("mergeStateStatus")
-    if state in ("BEHIND", "DIRTY"):  # base moved after the sync: the flow syncs and verifies again
-        if state == "BEHIND":
-            gh_run(kit, ["gh", "pr", "update-branch", number, "--rebase"], kit.cwd)
-        return result(
-            output={"status": "stale", "pr": number}, log=f"PR {number} is {state} against {base}"
-        )
-    waiting = {"id": f"ci-{number}", "deadline": kit.now() + CI_WAIT}
-    rc, text = gh_run(
-        kit, ["gh", "pr", "checks", number, "--required", "--json", "name,bucket,link"], kit.cwd
-    )
-    rows = _json(text)
-    if not isinstance(rows, list):
-        if not re.search(r"no (?:required )?checks reported", text, re.I):  # unknown is never green
-            return result(
-                output={"status": "waiting", "pr": number},
-                pending=waiting,
-                log=f"the required checks of PR {number} cannot be read: {text[-300:]}",
-            )
-        rows = []
-    red = [x for x in rows if x.get("bucket") in ("fail", "cancel")]
-    wait = [x for x in rows if x.get("bucket") not in ("pass", "skipping", "fail", "cancel")]
-    if red and not has_base(kit, base, info.get("baseRefOid"), candidate):
-        # a repo that does not require up-to-date branches shows BLOCKED, not BEHIND, when the base
-        # moved: the fix may be there (heapthat #307 after #308), so the flow merges it first
-        return result(
-            output={"status": "stale", "pr": number},
-            log=f"required check {red[0].get('name')} is red on PR {number} and {base} moved",
-        )
-    if red:
-        return result(
-            output={"status": "ci-red", "pr": number},
-            log=f"required check {red[0].get('name')} is red on PR {number}",
-        )
-    if wait:
-        return result(
-            output={"status": "waiting", "pr": number},
-            pending=waiting,
-            log=f"required check {wait[0].get('name')} is pending on PR {number}",
-        )
     if state == "BLOCKED" and _running(info):  # a required check not yet reported keeps it BLOCKED
         return result(
             output={"status": "waiting", "pr": number},
@@ -1182,8 +1203,9 @@ def loosenings(diff: str) -> list[str]:
 def vetoed(ins: dict[str, Any]) -> bool:
     """Facts that make the owner merge this candidate: no hidden checks ran, the final check
     stayed inconclusive, a requirement stayed unproven after
-    its proof rounds, triage left a blocking finding open, or the diff loosens a gate."""
-    return bool(
+    its proof rounds, triage left a blocking finding open, or the diff loosens a gate. None of it
+    holds back an `armed` milestone PR: no human review stands between it and its green CI."""
+    return not ins.get("armed") and bool(
         ins.get("plannedTier") == "high"  # the owner reviews and merges a high-tier release
         or ins.get("noAutoMerge")
         or ins.get("loosened")

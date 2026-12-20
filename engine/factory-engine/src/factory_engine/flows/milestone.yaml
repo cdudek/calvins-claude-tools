@@ -125,5 +125,6 @@ steps:
       milestone: steps.build.output.milestone
       scope: milestone
       cadence: plan.cadence
+      autoMerge: plan.autoMerge   # a milestone PR is armed for auto-merge once CI is green, whatever its tier
       run: steps.risk.output.run
     next: { handoff: done, held: done, waiting: handoff, ci-red: park, stale: park, refused: park }

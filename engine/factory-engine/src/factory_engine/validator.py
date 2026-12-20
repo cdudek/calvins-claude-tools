@@ -66,6 +66,7 @@ DEFAULT_PLAN_SCHEMA: dict[str, str] = {
     "workType": "str",  # bug | feature | project | migration, set by code at intake
     "designParts": "list",  # the plan flow: the design documents the issue calls for
     "designTool": "str",  # the plan flow: builtin | impeccable | claude-design
+    "autoMerge": "bool",  # a milestone PR is armed for auto-merge once CI is green (false: owner)
     "noAutoMerge": "bool",  # the release: a migration is never armed for auto-merge
     "tier": "str",  # the plan flow: the tier intake recorded
     "base": "str",  # the plan flow: the branch the plan ships against
