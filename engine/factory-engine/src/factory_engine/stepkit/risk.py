@@ -101,6 +101,24 @@ def parent_record(kit: Kit, run: str) -> RunRecord | None:
     return GitRefStore(repo, parent).load() if parent else None
 
 
+OWNER_STEP = "release/owner"
+
+
+def owner_state(parent: RunRecord | None) -> tuple[dict[str, str], set[str]]:
+    """The owner's own findings (`factory finding`) the run record holds, id -> finding, and the
+    ids it has settled: closed as fixed or as the same finding, or answered "go on with it" or
+    "ship what passes". Empty for a top-level run."""
+    from factory_engine.questions import accepted_ids
+
+    if parent is None:
+        return {}, set()
+    held = {i["id"]: str(i.get("reason") or "").removeprefix("owner: ")
+            for i in parent.items if i["step"] == OWNER_STEP}  # fmt: skip
+    done = {i["id"] for i in parent.items if i["step"] == OWNER_STEP
+            and str(i.get("closed") or "").startswith(("Fixed", "Same finding"))}  # fmt: skip
+    return held, done | (accepted_ids(parent) & set(held))
+
+
 def approved_tier(parent: RunRecord | None) -> str:
     """The tier the parent run holds for the plan: what it persisted (`plannedTier`), else the tier
     of an item of kind tier-approval the owner answered `accept`. "" when there is none."""

@@ -480,20 +480,26 @@ def withhold(exp: dict[str, Any], rep: Any, gone: set[str]) -> tuple[dict[str, A
 
 
 def owner_findings(doc: dict[str, Any], kit: Kit) -> list[dict[str, str]]:
-    """The findings the owner filed (`factory finding`) that the granted round covers and an
-    earlier verify has not passed: each is re-checked by the agent, by its item id."""
-    from factory_engine.stepkit.simple import owed_rounds
+    """The findings the owner filed (`factory finding`) that nothing has settled: each is
+    re-checked by the agent, by its item id, until a verify passes it or the owner accepts,
+    waives or ships it. The ledger holds the passes, so a later grant never drops one."""
+    from factory_engine.stepkit.risk import owner_state, parent_record
 
-    seen = {
-        str(x.get("id")): x.get("result")
+    recs = kit.change.records()
+    held, done = owner_state(parent_record(kit, str(doc.get("run") or "")))
+    done |= {
+        str(x.get("id"))
         for x in (inputs(doc).get("previous") or {}).get("owner") or []
-        if isinstance(x, dict)
-    }
-    return [
-        {"id": str(c["id"]), "finding": str(c["reason"]).removeprefix("owner: ")}
-        for c in owed_rounds(kit, milestone_of(doc))[1]
-        if c.get("review") == "owner" and c.get("id") and seen.get(str(c["id"])) != "PASS"
-    ]
+        if isinstance(x, dict) and x.get("result") == "PASS"
+    }  # passed before the ledger rows
+    said = {str(i["id"]): str(i.get("reason") or "").removeprefix("owner: ")
+            for r in recs if r.get("t") == "grant" and r.get("kind") == "fix-round"
+            for i in r.get("items") or [] if i.get("review") == "owner"}  # fmt: skip
+    said |= {str(r["id"]): str(r.get("finding") or "")
+             for r in recs if r.get("t") == "owner-finding" and r.get("id")}  # fmt: skip
+    said |= held
+    return [{"id": i, "finding": said[i]}
+            for i in receipts.owner_open(recs, held, done) if said.get(i)]  # fmt: skip
 
 
 def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
@@ -648,6 +654,7 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if rec := baseline.deviations_record(rep):
         kit.change.add(rec)
     code = kit.change.code_sha(exp["candidate"], kit.cwd)
+    record_owner_checks(kit, m["id"], ins, rep, str(code))
     outcome = report.outcome_of(chk.rows, chk.scenarios)
     # an Important finding is a follow-up, never a failure: only a failing run blocks
     items = [{"reason": f"verify: {format_finding(f)}", "finding": f}
@@ -674,6 +681,17 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         return {"outcome": "unproven", "log": why + "\n" + log, "items": items}
     return {"outcome": outcome, "log": "\n".join(x for x in (seen, clash, log) if x),
             "items": items}  # fmt: skip
+
+
+def record_owner_checks(kit: Kit, ms: str, ins: dict[str, Any], rep: Any, code: str) -> None:
+    """The verifier's `owner` rows, one ledger row per finding it was asked about (by id): the
+    only thing that closes an owner finding, and what the release PR's receipts read."""
+    asked = {str(x.get("id")) for x in ins.get("ownerFindings") or [] if isinstance(x, dict)}
+    for row in (rep.get("owner") or []) if isinstance(rep, dict) else []:
+        if isinstance(row, dict) and str(row.get("id")) in asked and row.get("result") in (
+            "PASS", "FAIL"):  # fmt: skip
+            kit.change.add({"t": "owner-check", "M": ms, "id": str(row["id"]),
+                            "result": row["result"], "codeSha": code})  # fmt: skip
 
 
 def record_verify(

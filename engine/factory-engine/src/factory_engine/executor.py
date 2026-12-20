@@ -879,7 +879,12 @@ def add_item(r: RunRecord, item: dict[str, Any]) -> None:
     time on the same findings, a resumed sub-flow) is the item already there."""
     if not any(i["step"] == item["step"] and i.get("reason") == item.get("reason")
                for i in r.items):  # fmt: skip
-        r.items.append({"id": f"item-{len(r.items) + 1}", **item})
+        from factory_engine.stepkit.receipts import owner_refs
+
+        owners = {i["id"] for i in r.items if i["step"].endswith("/owner")}
+        of = owner_refs(str(item.get("reason") or ""), owners) if item["step"].endswith(
+            "final-verify") else []  # fmt: skip
+        r.items.append({"id": f"item-{len(r.items) + 1}", **item, **({"of": of} if of else {})})
 
 
 def _candidates(r: RunRecord) -> dict[str, Any]:

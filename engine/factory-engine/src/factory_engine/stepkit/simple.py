@@ -241,6 +241,18 @@ def owed_rounds(
         if int(g.get("rounds") or 0) == newest:
             held += [i for i in g.get("items") or [] if i not in held]
             left |= dict(g.get("left") or {})
+    # the owner's own findings stay in every later round until a verify passes them by id or the
+    # owner says otherwise: a newer grant that lists only final-verify's findings must not drop
+    # them (r3: item-100..107 left the scope at round 6 and were never checked again)
+    owned = receipts.owner_settled(port.records() if port else [])
+    for g in grants:
+        for i in g.get("items") or []:
+            if (
+                i.get("review") == "owner"
+                and i.get("id") not in owned
+                and not any(h.get("id") == i.get("id") for h in held)
+            ):
+                held.append(i)
     return allow, held, left
 
 
