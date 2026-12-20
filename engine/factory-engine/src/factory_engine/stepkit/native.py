@@ -29,6 +29,7 @@ from typing import Any, cast
 import jsonschema
 
 from factory_engine import holdouts, integrate, ledger, light, risk
+from factory_engine.close import closes_of
 from factory_engine.config import TIERS, load_risk, names_requirement
 from factory_engine.context import RunContext, call_name
 from factory_engine.integrity import Violation
@@ -2616,6 +2617,7 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
                 "openItems": left,
                 "holdoutNote": note,
                 "holdoutFlagged": list(call.inputs.get("holdoutFlagged") or []),
+                "closes": closes_of(env.ctx.repo, env.ctx.run_id, milestones),
             },
             "release",
             wt,

@@ -191,7 +191,7 @@ def test_the_answer_waives_withholds_accepts_and_files_one_follow_up(
     assert all(q["status"] == "superseded" and q["covers"] == answered["id"] for q in others)
     # ONE follow-up, labelled, with sanitized scenario references and the open findings
     (fu,) = followups(t)
-    assert fu.title == "Follow-up of chg: 4 requirements and findings left open"
+    assert fu.title == "[Chg] - [Follow-up] - [R1-F1] - 4 open requirements and findings"
     assert "- **req-64:** no native app, no menu bar" in fu.body
     assert "**Checks:** 4, 5, 9 (numbers only" in fu.body
     assert "Scenario" not in fu.body and "step 1 cannot" not in fu.body and "step 5" not in fu.body
@@ -202,7 +202,7 @@ def test_the_answer_waives_withholds_accepts_and_files_one_follow_up(
     assert receipts.followup(recs) == fu.id
     assert after.issue["followup"] == fu.id
     # each settled question hears it, and closes
-    asked = [r for r in t._rows.values() if r.title.startswith(("Decide", "Take"))]
+    asked = [r for r in t._rows.values() if "[Question]" in r.title]
     assert asked and all(r.closed for r in asked)
     assert all(any(c.body == f"Follow-up filed: #{fu.id}" for c in r.comments) for r in asked)
 

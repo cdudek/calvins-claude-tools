@@ -102,7 +102,11 @@ def test_go_writes_the_tracker_once_and_records_it(repo: Path, defs) -> None:  #
     code, lines = run_go(repo, t, defs)
     assert code == 0
     parent = t.get("1")
-    assert parent.state == "ready" and parent.labels == ("factory:ready",)
+    assert parent.state == "ready" and parent.labels == (
+        "factory:ready",
+        "change:search",
+        "factory:run",
+    )
     assert "people save a search" in parent.body and "M2 (backend)" in parent.body
     assert git(repo, "rev-parse", "HEAD") in parent.body
     assert t.children("1") == ["2", "3"]

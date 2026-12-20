@@ -34,6 +34,9 @@ def label_of(state: State) -> str:
     return f"{LABEL_PREFIX}{state}"
 
 
+STATE_LABELS: Final = frozenset(label_of(s) for s in STATES)  # the only labels a state swap touches
+
+
 def state_of(labels: Sequence[str]) -> State | None:
     """The factory state a label list carries; the first match wins, none is None."""
     for state in STATES:
@@ -166,6 +169,15 @@ class Tracker(ABC):
     def reopen(self, issue_id: str) -> None:
         """Open a closed issue again. An adapter without a way raises TrackerError."""
         raise TrackerError(f"this tracker cannot reopen {issue_id}: reopen it by hand")
+
+    def set_title(self, issue_id: str, title: str) -> None:
+        """Rename an issue. An adapter without a way raises TrackerError."""
+        raise TrackerError(f"this tracker cannot rename {issue_id}: rename it by hand")
+
+    def add_label(self, issue_id: str, name: str, description: str = "") -> None:
+        """Put a label on an issue (created with `description` where it does not exist yet).
+        Idempotent. An adapter without labels does nothing."""
+        return None
 
     def claimed(self, issue_id: str) -> bool:
         """Someone holds the issue: the `running` state here; adapters add their own signal."""

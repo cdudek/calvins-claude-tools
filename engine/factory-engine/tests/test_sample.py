@@ -69,7 +69,10 @@ def test_miss_files_ready_issue_with_default_level(tmp_path: Path) -> None:
     gh, tr = FakeGh([pr(2, today(1))]), FakeTracker()
     sample.cmd_miss(tmp_path, "2", "unused import left in the module", None, None, tr, gh)
     issue = tr.get("1")
-    assert issue.title == "Add a check: unused import left in the module" and issue.state == "ready"
+    assert (
+        issue.title.endswith("[Check] - unused import left in the module")
+        and issue.state == "ready"
+    )
     assert "https://github.com/o/r/pull/2" in issue.body and "**Level:** lint (" in issue.body
 
 
@@ -115,7 +118,7 @@ def test_could_be_a_check_lines_are_filed_once_per_standard(tmp_path: Path) -> N
     first = sample.file_could_be_checks(tmp_path, REPORT, tracker)
     assert len(first) == 2 and len(tracker._rows) == 2  # noqa: SLF001
     rows = list(tracker._rows.values())  # noqa: SLF001
-    assert rows[0].title == "Add a check: Every handler declares its access"
+    assert rows[0].title.endswith("[Check] - Every handler declares its access")
     assert all(r.state == "ready" for r in rows) and "custom eslint rule" in rows[0].body
     again = sample.file_could_be_checks(tmp_path, REPORT.upper().replace("COULD", "could"), tracker)
     assert again == [] and len(tracker._rows) == 2  # noqa: SLF001  # the same standards: no repeat

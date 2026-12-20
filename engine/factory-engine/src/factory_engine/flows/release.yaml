@@ -292,6 +292,7 @@ steps:
       ci: steps.risk.output.ci     # ship or show arms auto-merge, ask never
       plannedTier: plan.plannedTier   # the final candidate's own tier may not exceed it
       protected: plan.protected
+      closes: plan.closes   # the issues the merge closes (GitHub keywords in the PR body)
       cadence: plan.cadence   # named in the PR body
       noAutoMerge: plan.noAutoMerge   # a migration: the owner merges it, named in the PR
       holdoutFlagged: plan.holdoutFlagged   # named in the PR as Flagged for sampling, no veto

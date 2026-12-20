@@ -21,7 +21,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from factory_engine import light, repos, worktype
+from factory_engine import light, naming, repos, worktype
 from factory_engine.config import load_cadence, stations_off
 from factory_engine.events import EventLog
 from factory_engine.loader import SHIPPED, apply_off, load_merged, load_stepdefs, resolve_flow_path
@@ -279,14 +279,25 @@ def write_issues(
     sha: str,
     slug: str,
     intent: str,
+    folder: Path | None = None,
 ) -> tuple[str, dict[str, str]]:
     """The parent issue and one child per milestone, each id in the run record the moment it
-    exists. A rerun creates only what is missing. Returns the parent id and the children."""
+    exists. A rerun creates only what is missing. Returns the parent id and the children.
+    `folder` holds plan.md, whose milestone headings name the milestone issues."""
     plan = rec.plan
     ms: list[dict[str, Any]] = plan["milestones"]
+    try:
+        plan_text = (folder / "plan.md").read_text() if folder else ""
+    except OSError:
+        plan_text = ""
+    text, titles = naming.headings(plan_text), naming.task_titles(plan_text)
     if (pid := rec.issue.get("id")) is None:
-        pid = tracker.create(slug, _parent_body(plan_rel, sha, intent, ms))
+        pid = tracker.create(
+            naming.run_title(slug, plan),
+            naming.with_header(_parent_body(plan_rel, sha, intent, ms), slug, ""),
+        )
         rec = store.update(lambda r: r.issue.update(id=pid))
+        naming.tag(tracker, str(pid), slug, "run")
     deps = deps_of(ms, ordered=not plan.get("continueOnOpen"))
     children: dict[str, str] = dict(rec.issue.get("children", {}))
     for m in ms:
@@ -296,9 +307,19 @@ def write_issues(
         if missing := [d for d in deps[mid] if d not in children]:
             raise GoError(f"{mid} needs {', '.join(sorted(missing))}: not an earlier milestone")
         blockers = [children[d] for d in sorted(deps[mid])]
-        cid = tracker.create_child(pid, f"{slug} {mid}", _child_body(m, plan_rel, sha), blockers)
+        body = _child_body(m, plan_rel, sha)
+        subject = naming.milestone_subject(
+            text.get(mid, ""), [str(t.get("id")) for t in m.get("tasks", [])], titles, body
+        )
+        cid = tracker.create_child(
+            pid,
+            naming.milestone_title(slug, mid, subject, plan),
+            naming.with_header(body, slug, str(pid)),
+            blockers,
+        )
         children[mid] = cid
         store.update(_remember_child(mid, cid))
+        naming.tag(tracker, cid, slug, "milestone")
     return str(pid), children
 
 
@@ -383,7 +404,7 @@ def _go(
     )
 
     ms: list[dict[str, Any]] = plan["milestones"]
-    pid, _ = write_issues(store, rec, tracker, plan_rel, sha, slug, _intent(repo / rel))
+    pid, _ = write_issues(store, rec, tracker, plan_rel, sha, slug, _intent(repo / rel), repo / rel)
     if tracker.get(pid).state is None:  # last, so a half-written set never looks ready
         tracker.set_state(pid, "ready")
     out(f"GO {slug}: approved {sha[:12]}, issue {pid} with {len(ms)} milestone issue(s), "

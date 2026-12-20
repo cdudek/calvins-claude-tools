@@ -208,7 +208,9 @@ def _adopt(
         )
     else:
         rec = store.update(lambda r: reset_to_ready(r, plan, frozen))
-    pid, children = write_issues(store, rec, tracker, plan_rel, sha, slug, _intent(repo / rel))
+    pid, children = write_issues(
+        store, rec, tracker, plan_rel, sha, slug, _intent(repo / rel), repo / rel
+    )
     for mid in done:
         if not tracker.get(children[mid]).closed:
             tracker.close(children[mid], "Adopted: the 1.x run had already merged this milestone.")

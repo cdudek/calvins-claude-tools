@@ -25,7 +25,7 @@ from typing import Any
 
 import yaml
 
-from factory_engine import improve, metrics, prune, sample
+from factory_engine import close, improve, metrics, prune, sample
 from factory_engine.runs import list_runs
 from factory_engine.settings import settings_file
 from factory_engine.stepkit.kit import RealShell, Shell
@@ -298,6 +298,9 @@ def cmd_weekly(
         from factory_engine.cli_go import open_tracker
 
         tracker = open_tracker(repo)
+    if tracker is not None:  # a release that merged since the last pass closes its issues
+        for line in close.sweep(repo, tracker, shell):
+            out(f"close: {line}")
     if not _new_data(repo, last) and not _outstanding(repo, last, shell, tracker, state):
         out(f"weekly: nothing new since {since}")
         return 0

@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from factory_engine import naming
 from factory_engine.stepkit.kit import RealShell, Shell
 from factory_engine.stepkit.publish import SAMPLE_LABEL, section
 from factory_engine.trackers import Tracker
@@ -152,12 +153,12 @@ def cmd_miss(repo: Path, pr: str, what: str, level: str | None, reason: str | No
         "- **Rule:** a prose rule needs a reason why no lint, type, test or runtime check can "
         "catch it",
     ])  # fmt: skip
-    issue = tracker.create(f"Add a check: {what}", body)
+    issue = tracker.create(naming.check_title(shared_root(repo).name, what), body)
     tracker.set_state(issue, "ready")  # `factory plan --issue` and `factory watch` pick it up
     areas = sorted({area(f["path"]) for f in raw.get("files") or []})
     _log(repo, {"t": "miss", "pr": int(pr), "level": level, "what": what, "issue": issue,
                 "areas": areas})  # fmt: skip
-    print(f"filed {issue}: Add a check: {what} (level {level})")
+    print(f"filed {issue}: {naming.check_title(shared_root(repo).name, what)} (level {level})")
     return 0
 
 
@@ -180,7 +181,7 @@ def file_could_be_checks(repo: Path, report: str, tracker: Tracker) -> list[str]
         what, rule = standard.strip(), rule.strip()
         level, why = suggest(f"{what} {rule}")
         issue = tracker.create(
-            f"Add a check: {what}",
+            naming.check_title(repo.name, what),
             "\n".join(
                 [
                     "## Standard",

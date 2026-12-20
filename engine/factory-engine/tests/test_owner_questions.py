@@ -148,7 +148,7 @@ def test_a_question_becomes_an_issue_with_a_hidden_marker_and_is_stored_on_the_q
     q = store.load().questions[0]  # type: ignore[union-attr]
     assert q["issue"] == "2" and q["posted"]
     (title, body) = t.asks[0]
-    assert title == q["text"]
+    assert title.endswith(f"[R1-Q1] - {q['text']}")
     assert body.startswith(f"<!-- factory:question run=r id=stop-1 rev={q['digest']} -->")
     assert "**Recommendation:** a, because" in body and "Reply with" in body
     assert t.comments("1") == []  # the run issue keeps only the status

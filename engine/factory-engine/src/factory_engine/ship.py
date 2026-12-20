@@ -14,7 +14,7 @@ import json
 import re
 from typing import Any
 
-from factory_engine import holdouts, ledger
+from factory_engine import holdouts, ledger, naming
 from factory_engine.stepkit import receipts, report
 from factory_engine.store import GitRefStore, Store
 from factory_engine.trackers import Tracker, TrackerError
@@ -123,7 +123,7 @@ def draft(r: Any, qid: str, reqs: dict[str, str], checks: list[str],
     n = len(reqs) + sum(len(v) for v in found.values())
     lines = [
         f"<!-- factory:followup run={r.run_id} ship={qid} -->",
-        f"## Follow-up of {slug}: {n} requirements and findings left open",
+        f"## Follow-up: {n} requirements and findings left open",
         "",
         f'The owner answered {qid} with "ship what passes": the release of {slug} (run '
         f"{r.run_id}) went out without what is listed here. Plan it as one change.",
@@ -138,8 +138,13 @@ def draft(r: Any, qid: str, reqs: dict[str, str], checks: list[str],
         ]
     for step, rows in found.items():
         lines += ["", f"### Open findings of {step} ({len(rows)})", *(f"- {x}" for x in rows)]
-    return {"title": f"Follow-up of {slug}: {n} requirements and findings left open",
-            "body": "\n".join(lines)}  # fmt: skip
+    what = f"{n} open requirements and findings"
+    lines.insert(1, naming.header(slug, str(r.issue.get("id") or "")))
+    lines.insert(2, "")
+    return {
+        "title": naming.followup_title(slug, what, naming.followup_no(r), r.plan),
+        "body": "\n".join(lines),
+    }
 
 
 def grant_ship(store: Store, r: Any, q: dict[str, Any], members: set[str]) -> None:
@@ -211,6 +216,7 @@ def file_followup(store: Store, tracker: Tracker | None) -> str:
         except TrackerError:
             return ""
         ledger.add(repo, slug, {"t": "followup", "id": fid, "run": rec.run_id})
+        naming.tag(tracker, fid, slug, "followup")
     if not fid:
         return ""
 

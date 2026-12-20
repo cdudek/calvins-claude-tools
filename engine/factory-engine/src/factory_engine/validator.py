@@ -47,6 +47,7 @@ DEFAULT_PLAN_SCHEMA: dict[str, str] = {
     "plannedTier": "str",  # the tier intake recorded (a light run) or the plan implies
     "withheldRequirements": "list",  # a partial release: requirements of milestones not shipped
     "withheldMilestones": "dict",  # a partial release: milestone id -> why it is not shipped
+    "closes": "list",  # the issue numbers the release PR closes when it merges
     "light": "bool",  # the light path: no planner, the builder writes change.md
     "off": "list",
     "cadence": "str",  # lean | full: how often the milestone verifier runs

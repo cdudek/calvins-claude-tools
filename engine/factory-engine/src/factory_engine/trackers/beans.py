@@ -34,7 +34,7 @@ from typing import Any
 
 from ._cli import Runner, fail
 from .port import (
-    LABEL_PREFIX,
+    STATE_LABELS,
     ClaimError,
     Comment,
     Issue,
@@ -169,7 +169,7 @@ class BeansTracker(Tracker):
         target = label_of(state)
         flags = ["--tag", target]
         for tag in bean.get("tags") or []:
-            if tag.startswith(LABEL_PREFIX) and tag != target:
+            if tag in STATE_LABELS and tag != target:
                 flags += ["--remove-tag", tag]
         if state in _STATUS:
             flags += ["--status", _STATUS[state]]
@@ -236,6 +236,12 @@ class BeansTracker(Tracker):
 
     def reopen(self, issue_id: str) -> None:
         self._edit(issue_id, lambda bean: (["--status", "todo"], None))
+
+    def set_title(self, issue_id: str, title: str) -> None:
+        self._edit(issue_id, lambda bean: (["--title", title], None))
+
+    def add_label(self, issue_id: str, name: str, description: str = "") -> None:
+        self._edit(issue_id, lambda bean: (["--tag", name], None))
 
     def _create(self, title: str, body: str, *extra: str) -> str:
         made = self._beans("create", "--json", "--body", "-", *extra, "--", title, stdin=body)

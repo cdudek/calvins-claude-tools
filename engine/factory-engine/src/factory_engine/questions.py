@@ -24,7 +24,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from factory_engine import ledger
+from factory_engine import ledger, naming
 from factory_engine.record import UNDETAILED, RunRecord, engine_revision, undetailed_ids
 from factory_engine.replies import ambiguity_reply, parse_reply
 from factory_engine.schema import BLOCKED, DONE, PARK
@@ -579,12 +579,22 @@ def post_open(store: Store, tracker: Tracker, *, comment_answers: bool = False) 
     issue = str(rec.issue.get("id") or "") if rec else ""
     if rec is None or not issue:
         return rec
-    for q in _unposted(rec):
+    slug = str((rec.plan.get("change") or {}).get("slug") or rec.run_id)
+    batch = _unposted(rec)
+    nums = naming.question_numbers(rec.questions, {q["id"] for q in batch}, issue)
+    for q in batch:
+        body = naming.with_header(
+            render(q, issue, rec.run_id, comment_answers), slug, issue, f"Question {q['id']}"
+        )
         try:
-            where = tracker.ask(issue, q["text"], render(q, issue, rec.run_id, comment_answers))
+            where = tracker.ask(
+                issue, naming.question_title(slug, nums[q["id"]], q["text"], rec.plan), body
+            )
         except TrackerError as e:
             _mark(store, q["id"], post_error=str(e))
             continue
+        if where != issue:  # a question of its own: it belongs to the change like the rest
+            naming.tag(tracker, where, slug, "question")
         _mark(store, q["id"], posted=True, issue=where, postedAt=now_iso())
     mirror(store, tracker)  # an answer whose tracker write failed is told now
     return store.load()
@@ -906,9 +916,15 @@ def override(store: Store, tracker: Tracker, run_issue: str, qid: str, key: str)
         f"Run {rec.run_id}, step {q['step']}.",
     ])  # fmt: skip
     try:
-        fid = tracker.create(f"Follow-up: {q['text']}", body, labels=("factory:followup",))
+        slug = str((rec.plan.get("change") or {}).get("slug") or rec.run_id)
+        fid = tracker.create(
+            naming.followup_title(slug, q["text"], naming.followup_no(rec), rec.plan),
+            naming.with_header(body, slug, run_issue),
+            labels=("factory:followup",),
+        )
     except TrackerError:
         return False  # the next read files it
+    naming.tag(tracker, fid, slug, "followup")
     _mark(store, qid, confirmed=True, followup=fid, overrode=key)
     note = f"The work already merged with the default ({_label(q)}). Follow-up filed: #{fid}"
     _try(tracker.comment, q.get("issue") or run_issue, note)
