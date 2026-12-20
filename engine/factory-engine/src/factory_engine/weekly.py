@@ -28,7 +28,7 @@ import yaml
 from factory_engine import close, improve, metrics, prune, sample
 from factory_engine.runs import list_runs
 from factory_engine.settings import settings_file
-from factory_engine.stepkit.kit import RealShell, Shell
+from factory_engine.stepkit.kit import RealShell, Shell, json_head
 from factory_engine.trackers import Tracker, TrackerError
 
 TOP = 5
@@ -98,7 +98,7 @@ def _file_patterns(
 def _merge_commit(shell: Shell, repo: Path, pr: Any) -> str | None:
     rc, text = shell.run(["gh", "pr", "view", str(pr), "--json", "mergeCommit"], repo)
     try:
-        return str(json.loads(text)["mergeCommit"]["oid"]) if rc == 0 else None
+        return str(json_head(text)["mergeCommit"]["oid"]) if rc == 0 else None
     except (ValueError, KeyError, TypeError):
         return None
 

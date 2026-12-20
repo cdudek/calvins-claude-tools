@@ -736,8 +736,9 @@ def fingerprint(store: Store, r: RunRecord) -> str:
     repo, change = getattr(store, "repo", None), r.plan.get("change") or {}
     ship = r.plan.get("shipping") or {}
     base = ship.get("base") or "main"
+    integ = ship.get("integration")
     refs = [f"refs/factory/{change.get('slug')}/integration", cut_ref(base),
-            f"refs/remotes/origin/{ship['integration']}" if ship.get("integration") else cut_ref(base)]  # fmt: skip
+            f"refs/remotes/origin/{integ}" if integ else cut_ref(base)]  # fmt: skip
     tips = [
         subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", ref],
                        capture_output=True, text=True).stdout.strip()
