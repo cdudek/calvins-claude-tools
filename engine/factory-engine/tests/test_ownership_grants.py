@@ -89,10 +89,10 @@ def test_c_build_stops_a_task_refused_for_the_same_files_twice(tmp_path: Path) -
 # ---- D: builders run the repo's configured checks ----
 
 
-def test_d_a_builder_may_run_the_configured_check_and_nothing_wider() -> None:
+def test_d_a_verifier_may_run_the_configured_check_and_nothing_wider() -> None:
     def prof(**kw: Any) -> list[str]:
         p = build_profile(
-            "builder", worktree=Path("/r/w"), repo=Path("/r"), runs=Path("/r/.factory/runs/x"),
+            "verifier", worktree=Path("/r/w"), repo=Path("/r"), runs=Path("/r/.factory/runs/x"),
             record_ref=None, **kw,
         )  # fmt: skip
         return list(p["permissions"]["allow"])
