@@ -1,0 +1,186 @@
+"""The owner's fix-round grant covers a milestone's UI/UX items and final-verify's majors too,
+and leaves open what only the owner can close (a waived requirement's signing script, an icon)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from factory_engine import ledger
+from factory_engine.questions import (
+    apply_answers,
+    fixable,
+    group_question,
+    public_reason,
+    record_answer,
+    settle_fix_rounds,
+    surfacer,
+)
+from factory_engine.record import RunRecord
+from factory_engine.stepkit import simple
+from factory_engine.stepkit.fake import FakeChange
+from factory_engine.store import GitRefStore
+from factory_engine.trackers import FakeTracker
+from tests.test_fix_round import grant
+from tests.test_owner_questions import repo  # noqa: F401
+from tests.test_stepkit import kit
+
+PLAN = {
+    "change": {"slug": "chg"},
+    "milestones": [{"id": "M13", "covers": ["req-65"],
+                    "tasks": [{"id": "T17", "covers": ["req-65"],
+                               "files": ["scripts/build-signed.sh", "src-tauri/entitlements.plist"]}]}],
+}  # fmt: skip
+WAIVER = {"t": "grant", "kind": "waive", "reqs": ["req-65"], "why": "unsigned for now"}
+
+
+def it(n: int, step: str, reason: str, **kw: Any) -> dict[str, Any]:
+    return {"id": f"item-{n}", "step": step, "reason": reason, **kw}
+
+
+ITEMS = [
+    it(1, "M13/ux", "ux: design-fidelity: finding-2: all 7 slider sections render 0 px tall"),
+    it(2, "M13/ux", "ux: design-fidelity: carried from the previous visit: finding-2: all 7 slider "
+       "sections render 0 px tall"),
+    it(3, "M13/ux", "ux: design-fidelity: finding-4: icon artwork is blank; needs an approved icon design"),
+    it(4, "release/final-verify", "verify: major src/app/shortcuts.ts:13 finding-1: Cmd-Z left "
+       "chord 4 at Major. Scenario-9 steps 5/7 expect Cmd-Z to undo. Uncertain: browser only."),
+    it(5, "release/final-verify", "verify: major src/screens/panel/Panel.tsx:0 scenario-3 step 5 "
+       "names a control the Panel does not have."),
+    it(6, "release/security", "security: major scripts/build-signed.sh:32 verify-current-release: x"),
+    it(7, "release/security", "security: major src-tauri/entitlements.plist:7 hardened-runtime: y"),
+    it(8, "release/security", "security: major src/app/App.tsx:52 lock-offline-synth-actions: z"),
+    it(9, "release/security", "security: major e2e/x.ts:1 something about req-65 (T17): w"),
+]  # fmt: skip
+
+
+def parked(repo: Path, items: list[dict[str, Any]] = ITEMS) -> GitRefStore:  # noqa: F811
+    parent = GitRefStore(repo, "r")
+    parent.init(RunRecord(run_id="r", flow="change", status="park", current="release",
+                          reason="`release` -> parked: `triage` -> park: x", issue={"id": "1"},
+                          plan=PLAN, items=[dict(i) for i in items]))  # fmt: skip
+    GitRefStore(repo, "r/release").init(
+        RunRecord(run_id="r/release", flow="release", status="park", current="triage",
+                  plan={"milestone": {"id": "M13"}}, visits={"triage": 1, "fix-all": 1}))  # fmt: skip
+    ledger.add(repo, "chg", WAIVER)
+    t = FakeTracker(author="owner")
+    t.create("run", "b")
+    surfacer(parent, t)(parent.load())  # type: ignore[arg-type]
+    return parent
+
+
+def test_a_milestones_ux_items_get_the_fix_round_offer_too() -> None:
+    assert fixable("M13/ux") and fixable("release/standards") and not fixable("M13/build")
+    q = group_question("M13/ux", ITEMS[:3], "items-M13-ux")
+    assert q["options"][0]["action"] == "fix-round" and q["options"][0]["recommended"]
+
+
+def test_a_final_verify_finding_loses_its_hidden_scenario_sentences() -> None:
+    got = public_reason(ITEMS[3]["reason"])
+    assert "Scenario" not in got and "Cmd-Z left chord 4 at Major." in got
+    assert "Uncertain: browser only." in got
+    assert public_reason(ITEMS[4]["reason"]) == ""  # nothing public is left: it stays open
+
+
+def test_the_grant_covers_ux_and_verify_items_and_leaves_the_owners_open(
+    repo: Path,  # noqa: F811
+) -> None:
+    parent = parked(repo)
+    rec = parent.load()
+    assert rec is not None
+    ux = next(q for q in rec.questions if q["id"] == "items-M13-ux")
+    assert ux["members"] == ["item-1", "item-3"]  # the carried copy is the same finding
+    record_answer(parent, ux["id"], "a", ux["digest"])
+    after = apply_answers(parent)
+    (g,) = [r for r in ledger.read(repo, "chg") if r.get("kind") == "fix-round"]
+    assert [c["review"] for c in g["items"]] == ["ux", "verify", "security"]
+    text = " ".join(c["reason"] for c in g["items"])
+    assert "finding-2" in text and "shortcuts.ts:13" in text and "App.tsx:52" in text
+    for left_out in ("icon", "Panel.tsx", "build-signed", "entitlements", "e2e/x.ts"):
+        assert left_out not in text  # the owner's: an icon design, a scenario, signing, req-65
+    by = {i["id"]: i for i in after.items}
+    assert {n for n, i in by.items() if i.get("fixRound") == 1} == {"item-1", "item-4", "item-8"}  # fmt: skip
+    assert by["item-2"]["closed"] == "Same finding as item-1"
+    assert all("closed" not in by[n] for n in ("item-3", "item-5", "item-6", "item-7", "item-9"))
+    assert "Scenario" not in str(g)
+    # the park's other grouped questions are answered by the same round, the owner's items stay open
+    sec = next(q for q in after.questions if q["id"] == "items-release-security")
+    assert sec["status"] == "superseded" and sec["covers"] == "items-M13-ux"
+
+
+def test_an_item_the_owner_accepted_earlier_is_not_reopened_by_the_grant(
+    repo: Path,  # noqa: F811
+) -> None:
+    items = [*ITEMS[:1], it(20, "M12/ux", "ux: old: finding-1: a thing the owner accepted")]
+    parent = parked(repo, items)
+
+    def accepted(r: RunRecord) -> None:
+        old = next(q for q in r.questions if q["id"] == "item-20")
+        old.update(status="answered", answer="a", applied=True, by="owner")
+
+    parent.update(accepted)
+    rec = parent.load()
+    assert rec is not None
+    q = next(x for x in rec.questions if x["id"] == "item-1")
+    record_answer(parent, q["id"], "a", q["digest"])
+    apply_answers(parent)
+    (g,) = [r for r in ledger.read(repo, "chg") if r.get("kind") == "fix-round"]
+    assert [c["reason"][:20] for c in g["items"]] == ["ux: design-fidelity:"]
+
+
+# ---- triage ----
+
+COVERED = [{"review": "ux", "reason": "ux: design-fidelity: finding-2: 0 px tall"},
+           {"review": "verify", "reason": "verify: major src/app/shortcuts.ts:13 Cmd-Z failed."},
+           {"review": "security", "reason": "security: major src/app/App.tsx:52 x"}]  # fmt: skip
+CLEAN = {"security": "passed", "verify": "passed", "standards": "clean", "architecture": "current"}
+
+
+def triage(grants: list[dict[str, Any]], **ins: Any) -> dict[str, Any]:
+    doc = {"inputs": {"milestone": {"id": "M13"}, **CLEAN, **ins}}
+    return simple.triage_run(doc, kit(FakeChange(grants)))["output"]  # type: ignore[no-any-return]
+
+
+def test_a_granted_round_runs_for_ux_and_verify_findings_although_no_review_fails() -> None:
+    grants = [{**grant(1), "items": COVERED}]
+    assert triage([], rounds=1)["status"] == "clean"  # no grant: as before
+    got = triage(grants, rounds=1)
+    assert got["status"] == "fix" and got["code"] is True
+    assert "## ux\nux: design-fidelity: finding-2" in got["log"]
+    assert "## verify\nverify: major src/app/shortcuts.ts:13 Cmd-Z failed." in got["log"]
+    assert "## security\nsecurity: major src/app/App.tsx:52 x" in got["log"]
+    assert got["recheck"] == {"security": True}  # final-verify always runs again; ux has no review
+    assert triage(grants, rounds=2)["status"] == "clean"  # the grant is spent by that round
+
+
+def test_a_failing_final_verify_keeps_its_requirement_line_and_gets_the_findings_too() -> None:
+    grants = [{**grant(1), "items": COVERED}]
+    got = triage(grants, rounds=1, verify="gap", verifyLog="req-14 quotes scenario-3")
+    verify = got["log"].split("## verify\n")[1].split("\n\n##")[0]
+    assert verify.startswith("final verify: requirement") or "project's checks" in verify
+    assert "scenario" not in got["log"] and "Cmd-Z failed" in verify
+
+
+def test_a_failing_review_keeps_its_own_log_when_the_grant_covers_it_too() -> None:
+    grants = [{**grant(1), "items": COVERED}]
+    got = triage(grants, rounds=1, security="findings", securityLog="blocker own log")
+    assert "## security\nblocker own log" in got["log"] and "App.tsx:52" not in got["log"]
+
+
+def test_ux_items_are_left_open_after_the_round_not_marked_fixed(repo: Path) -> None:  # noqa: F811
+    parent = parked(repo)
+    rec = parent.load()
+    assert rec is not None
+    q = next(x for x in rec.questions if x["id"] == "items-M13-ux")
+    record_answer(parent, q["id"], "a", q["digest"])
+    apply_answers(parent)
+    GitRefStore(repo, "r/release").update(lambda c: (
+        c.visits.update({"triage": 2, "fix-all": 2}),
+        c.data.update({"triage": {"output": {"items": []}}})))  # fmt: skip
+    settle_fix_rounds(parent)
+    by = {i["id"]: i for i in parent.load().items}  # type: ignore[union-attr]
+    assert "closed" not in by["item-1"] and by["item-1"]["worked"].startswith(
+        "worked on in round 2"
+    )
+    assert by["item-4"]["closed"] == "Fixed in round 2"  # a release review re-ran: gone is fixed
+    assert "fixRound" not in by["item-1"]

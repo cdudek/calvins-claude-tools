@@ -1095,6 +1095,67 @@ def reopen_defaulted_items(store: Store) -> int:
     return replaced[-1]
 
 
+OWNER_ASSET = re.compile(
+    r"\bneeds? (?:an? |the )?(?:approved|owner)", re.I
+)  # needs an approved icon
+_AT = re.compile(r"([\w./-]+\.\w+):\d+")
+_HOLDOUT = re.compile(r"scenario|holdout|hidden", re.I)
+
+
+def public_reason(reason: str) -> str:
+    """A final-verify finding as a builder may read it: its sentences that name a hidden
+    scenario are dropped (the ledger is the builder's to read), the rest is the observation."""
+    kept = [s for s in re.split(r"(?<=[.!?])\s+", reason) if not _HOLDOUT.search(s)]
+    return " ".join(kept).strip()
+
+
+def owner_bound(r: RunRecord, i: dict[str, Any], gone: dict[str, str]) -> bool:
+    """A finding a builder cannot close: it needs an asset only the owner has (an approved icon
+    design), or it is about a waived requirement (its text names it, or its file belongs to a task
+    that covers it: the signing script stays open with the requirement it serves)."""
+    reason = str(i.get("reason") or "")
+    mine = {f for m in r.plan.get("milestones") or [] for t in m.get("tasks") or []
+            if set(t.get("covers") or []) & set(gone) for f in t.get("files") or []}  # fmt: skip
+    file = str((i.get("finding") or {}).get("file") or "") or (
+        m.group(1) if (m := _AT.search(reason)) else ""
+    )
+    return bool(OWNER_ASSET.search(reason) or file in mine
+                or any(re.search(rf"\b{re.escape(g)}\b", reason) for g in gone))  # fmt: skip
+
+
+def round_items(
+    r: RunRecord, q: dict[str, Any], recs: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[str]]:
+    """The open items a granted round covers, and the findings handed to the builder for them
+    (each once: a finding carried forward is the same finding), and the ids of the items the
+    owner's side holds. Left out, so they stay open: an
+    item the owner's asset or a waived requirement holds, one a later question replaced, and a
+    UI/UX item nobody asks about any more (the owner accepted it earlier)."""
+    from factory_engine.stepkit.receipts import waived
+
+    gone = waived(recs)
+    live = {m for o in r.questions if o["status"] == OPEN or o is q
+            for m in o.get("members") or [o["id"]]}  # fmt: skip
+    held: list[dict[str, Any]] = []
+    covered: dict[str, dict[str, Any]] = {}
+    owners: set[str] = set()
+    for i in r.items:
+        review = REVIEW_OF.get(i["step"].partition("/")[2]) if fixable(i["step"]) else None
+        if review is None or i.get("closed") or not i.get("reason"):
+            continue
+        if review == "ux" and i["id"] not in live:
+            continue
+        if owner_bound(r, i, gone):
+            owners.add(i["id"])
+            continue
+        reason = public_reason(i["reason"]) if review == "verify" else i["reason"]
+        if not reason:
+            continue  # nothing of it is public: it stays open
+        held.append(i)
+        covered.setdefault(same_finding(reason), {"review": review, "reason": reason})
+    return held, list(covered.values()), owners
+
+
 def grant_fix_round(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
     """Record the owner's grant of one more fix round for the release, once per park: the grouped
     questions of one park share it. It lands in the ledger (`grant` `fix-round`, with the round
@@ -1110,12 +1171,7 @@ def grant_fix_round(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
     park = child.visits.get("triage", 0)
     rounds = max(child.visits.get("fix-all", 0), child.visits.get("fix-architecture-only", 0))
 
-    held = [i for i in r.items if fixable(i["step"]) and not i.get("closed")]
-    covered = [
-        {"review": REVIEW_OF[i["step"].partition("/")[2]], "reason": i["reason"]}
-        for i in held
-        if i.get("reason")
-    ]  # the round answers every open finding of the release, whichever question was answered
+    held, covered, owners = round_items(r, q, ledger.read(repo, slug))
 
     def build(recs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
         if any(x.get("t") == "grant" and x.get("kind") == FIX_ROUND and x.get("M") == ms
@@ -1129,7 +1185,7 @@ def grant_fix_round(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
                 {"t": "retry", "M": ms, "why": why}]  # fmt: skip
 
     ledger.append(repo, slug, build)
-    ids = {i["id"] for i in held}
+    ids = {i["id"] for i in held} | owners  # the owner's own items stay open, asked no more
     for i in held:
         i["fixRound"] = park  # open until the triage after the round settles it
     for o in r.questions:  # the park's other questions are answered by the same round
@@ -1187,7 +1243,9 @@ def settle_fix_rounds(store: Store) -> None:
             if park is None or child.visits.get("triage", 0) <= park:
                 continue
             i.pop("fixRound")
-            if i.get("reason") in left:  # still failing: no answered question covers it any more
+            if i["step"].partition("/")[2] == "ux":  # no review looks at it again
+                i["worked"] = f"worked on in round {rounds}, not re-checked"
+            elif i.get("reason") in left:  # still failing: no answered question covers it any more
                 for q in r.questions:
                     if i["id"] in q.get("members", ()):
                         q["members"] = [m for m in q["members"] if m != i["id"]]

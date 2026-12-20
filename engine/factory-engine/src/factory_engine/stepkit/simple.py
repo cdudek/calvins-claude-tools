@@ -115,6 +115,8 @@ def _first_line(text: Any) -> str:
 
 PROOF_ROUNDS = 2  # proof rounds per release, however much progress each makes (the 3x time budget)
 RECHECKED = ("security", "standards", "architecture")  # final-verify always runs again
+ASKED = ("verify", "ux")  # findings a granted round also covers: no review fails on them, so the
+# grant itself is what sends the builder (final-verify's majors, a milestone's UI/UX items)
 
 
 def verify_feedback(kit: Kit, milestone: dict[str, Any]) -> str:
@@ -239,13 +241,15 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         out["unverified"] = [f"final check unverified after a re-check: {why}"]
     if ins.get("verify") == "proof" and not failing:
         return proof_round(ins, out)
-    if not failing and not unverified and not carried:
-        return result(output={**out, "status": "clean", "note": "every review passed"})
-    if not failing:
-        left = [*carried, *([{"reason": out["unverified"][0]}] if unverified else [])]
-        return result(output={**out, "status": "done", "items": left, "note": left[-1]["reason"]})
     allow, covered = owed_rounds(kit, milestone_of(doc))
     granted = rounds < allow  # the owner's grant outranks a spent budget
+    # a grant for findings no review "fails" on (final-verify majors, UI/UX items) is a round too
+    owed = granted and any(c.get("review") in ASKED for c in covered)
+    if not failing and not unverified and not carried and not owed:
+        return result(output={**out, "status": "clean", "note": "every review passed"})
+    if not failing and not owed:
+        left = [*carried, *([{"reason": out["unverified"][0]}] if unverified else [])]
+        return result(output={**out, "status": "done", "items": left, "note": left[-1]["reason"]})
     if granted or (rounds < (2 if requirement else 1) and ins.get("fixed") != "exhausted"):
         arch = "architecture" in failing or ins.get("standards") == "architecture"
         # a standards `architecture` outcome means every blocking finding is in an architecture or
@@ -253,13 +257,17 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         code = [n for n in failing if n != "architecture" and not (
             n == "standards" and ins.get("standards") == "architecture")]  # fmt: skip
         sections = {n: ins.get(n + "Log") or "" for n in code}
-        held_by = [c for c in covered if granted and c.get("review") in RECHECKED]
-        for n in dict.fromkeys(str(c["review"]) for c in held_by if c["review"] not in sections):
-            held = [str(c["reason"]) for c in held_by if c["review"] == n]
-            sections[n] = "\n".join(held)  # the findings the owner granted the round for
-            code.append(n)
+        held_by = [c for c in covered if granted and c.get("review") in (*RECHECKED, *ASKED)]
         if "verify" in sections:  # never the verifier's own log: it can quote a holdout
             sections["verify"] = verify_feedback(kit, milestone_of(doc))
+        for n in dict.fromkeys(str(c["review"]) for c in held_by):
+            if n in sections and n != "verify":
+                continue  # a failing review's own log already holds its findings
+            held = [str(c["reason"]) for c in held_by if c["review"] == n]
+            if n not in sections:
+                code.append(n)
+            # the findings the owner granted the round for (made public at the grant)
+            sections[n] = "\n".join([*([sections[n]] if n in sections else []), *held])
         log = "\n\n".join(f"## {n}\n{text}".rstrip() for n, text in sections.items())
         recheck = {n: True for n in [*failing, *(c["review"] for c in held_by)] if n in RECHECKED}
         return result(output={**out, "status": "fix", "log": log, "architecture": arch,
