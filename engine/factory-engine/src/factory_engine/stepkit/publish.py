@@ -22,6 +22,7 @@ from typing import Any
 
 from factory_engine import ci_paths, integrate, light
 from factory_engine.plancheck import _delta_entries
+from factory_engine.ship import numbers as check_numbers
 from factory_engine.stepkit import (
     adr,
     baseline,
@@ -197,9 +198,13 @@ def what_why(cwd: Path, slug: str, shipped: list[str] | None = None) -> tuple[li
     )
 
 
-def withheld_line(ins: dict[str, Any], waived: dict[str, str] | None = None) -> list[str]:
+def withheld_line(
+    ins: dict[str, Any], waived: dict[str, str] | None = None, checks: set[str] | None = None,
+    followup: str | None = None,
+) -> list[str]:  # fmt: skip
     """A partial release says what it leaves out and why (each milestone's own stop), and the
-    requirements the owner shipped without for now (they stay open)."""
+    requirements the owner shipped without for now (they stay open); after "ship what passes"
+    also the hidden checks left out (numbers only) and the follow-up change that carries it all."""
     left = ins.get("withheldMilestones") or {}
     gone = waived or {}
     why = {"park": "parked", "blocked": "blocked", "skipped": "skipped"}
@@ -210,6 +215,9 @@ def withheld_line(ins: dict[str, Any], waived: dict[str, str] | None = None) -> 
           "are not in this PR and ship with the run that delivers them"] * bool(left),
         *[f"- **Withheld:** {r} (waived by the owner: {w}): not in this PR; it stays an open item"
           for r, w in gone.items()],
+        *[f"- **Withheld:** hidden checks {check_numbers(sorted(checks or []))}: not part of this "
+          "release's verdict (numbers only, their text stays hidden)"] * bool(checks),
+        *[f"- **Follow-up:** #{followup} carries what is left open"] * bool(followup),
     ]  # fmt: skip
 
 
@@ -612,7 +620,8 @@ def release_body(
     partial = bool(ins.get("withheld")) or bool(gone)
     shipped = [r for r in ins.get("requirements") or [] if r not in gone]
     what, why = what_why(kit.cwd, slug, shipped if partial else None)
-    what += withheld_line(ins, gone)
+    withheld = kit.change.withheld_checks()
+    what += withheld_line(ins, gone, withheld, receipts.followup(kit.change.records()))
     videos: list[str] = []
     gallery = publish_gallery(kit, slug, kit.change.records(), code, videos)
     stamped = str(code or "")  # only what was measured or judged on this very commit is shown
@@ -678,7 +687,7 @@ def release_body(
             kit.change.records(),
             list(ins.get("requirements") or []),
             code,
-            kit.change.hidden_results(),
+            [r for r in kit.change.hidden_results() if str(r.get("check")) not in withheld],
         )
         + videos
         + [f"- **Hidden checks:** {n}" for n in [ins.get("holdoutNote")] if n]

@@ -374,11 +374,11 @@ def cmd_resume(
         )
         if tracker is not None and issue:
             post_open(store, tracker, comment_answers=by_comment and bool(cfg.owner))
-    rec = apply_answers(store)
+    rec = apply_answers(store, tracker)
     if rec.status == PARK and (moved := retry_on_new_engine(repo, run_id, store, rec)):
         print(moved)
         after_answer(store, tracker)
-        rec = apply_answers(store)
+        rec = apply_answers(store, tracker)
     holdouts = default_holdouts(repo, rec, holdouts)
     if rec.status == READY:
         print(f"{run_id}: not started: factory run {ident}")

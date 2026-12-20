@@ -465,6 +465,20 @@ def clean_checkout(kit: Kit, slug: str) -> str:
     return ""
 
 
+def withhold(exp: dict[str, Any], rep: Any, gone: set[str]) -> tuple[dict[str, Any], Any]:
+    """Leave the hidden checks the owner shipped without out of the request and the report: none
+    is owed, none is carried, none can fail the verdict. The report keeps its other rows."""
+    if not gone:
+        return exp, rep
+
+    def keep(rows: Any) -> list[Any]:
+        return [s for s in rows or [] if report._sid(s.get("id") if isinstance(s, dict) else s)
+                not in gone]  # fmt: skip
+
+    exp = {**exp, **{k: keep(exp[k]) for k in ("carriedScenarios", "recheckScenarios") if k in exp}}
+    return exp, ({**rep, "scenarios": keep(rep.get("scenarios"))} if isinstance(rep, dict) else rep)
+
+
 def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if not receipts.verify_runs(inputs(doc)):  # lean, a low or normal tier: no agent visit
         return {"skip": True, "output": {}, "log": "lean cadence: no agent verify at this tier"}
@@ -509,6 +523,7 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             )
             carry["why"] = proof_why(seen, carry["recheck"])
         exp.update(carry)
+        exp, _ = withhold(exp, None, kit.change.withheld_checks())
     if light(inputs(doc)) and not (seen and seen.boards):
         n = len(exp["carried"])  # the light path: code ran the hidden tests, no agent final check
         why = f"final check by code: {n} requirement(s) carried from the builders and hidden tests"
@@ -544,6 +559,8 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ins, m = inputs(doc), milestone_of(doc)
     exp = ins.get("expected") or expected_for(doc, kit)
     rep = doc.get("output")
+    gone = kit.change.withheld_checks()  # the owner shipped without these hidden checks
+    exp, rep = withhold(exp, rep, gone)
     change_info = ins.get("change") or {}
     skipped = docs_only(ins, kit)
     gate = (
@@ -605,6 +622,7 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         }  # the code-run tests
     # the light path's hidden tests ran in code (`hidden-tests`): no agent owes a scenario
     owed = kit.change.holdout_ids() if ins.get("scope") == "final" and not light(ins) else []
+    owed = [i for i in owed if report._sid(i) not in gone]
     chk = report.check(rep, exp, owed)
     if not chk.ok or rep is None:
         return {"outcome": "unverified", "retry": True, "log": "; ".join(chk.problems)}

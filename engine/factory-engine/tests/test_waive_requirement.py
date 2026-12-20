@@ -88,7 +88,7 @@ def test_an_old_stop_question_is_asked_again_with_the_waive_option(repo: Path) -
 
     def old(r: RunRecord) -> None:  # what 2.10 asked
         q = next(x for x in r.questions if x["kind"] == "stop")
-        q["options"] = [o for o in q["options"] if o["action"] != "waive"]
+        q["options"] = [o for o in q["options"] if o["action"] not in ("waive", "ship-passing")]
         for k, o in zip("ab", q["options"], strict=True):
             o["key"] = k
         q["digest"] = "old"

@@ -258,6 +258,30 @@ def owner_held_findings(
     return held, ins
 
 
+def ship_triage(
+    ins: dict[str, Any], out: dict[str, Any], failing: list[str], carried: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """The owner shipped what passes: no round and no park. What the reviews still find stays
+    open for the release PR and the follow-up; the failing requirements are waived and the failing
+    hidden checks withheld (`ship.grant_ship`), so only a final-verify finding is left of its
+    review, and only what it says in public (`public_reason`)."""
+    from factory_engine.questions import public_reason
+
+    items = list(carried)
+    for n in failing:
+        found = [f for f in findings_of(ins.get(n + "Out")) or [] if blocks(f)]
+        if n == "verify" or (n != "architecture" and found):
+            for f in found:
+                reason = f"{n}: {format_finding(f)}"
+                if n != "verify" or public_reason(reason):
+                    items.append({"reason": reason, "finding": f, "review": n})
+        else:
+            said = _first_line(ins.get(n + "Log")) or str(ins.get(n))
+            items.append({"reason": said if n == "architecture" else f"{n}: {said}"})
+    note = f"shipped what passes at the owner's word: {len(items)} item(s) left open"
+    return result(output={**out, "status": "done", "items": items, "note": note})
+
+
 def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """`recheck` names the reviews the next pass runs again: the ones that failed in this pass,
     and only when a fix round follows. Every other review keeps its verdict (the batch rule)."""
@@ -268,6 +292,8 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     rounds = max(int(ins.get("rounds") or 0), int(ins.get("architectureRounds") or 0))
     held_open, ins = owner_held_findings(kit, ins, failing)
     out: dict[str, Any] = {"failing": failing, "recheck": {}, "carried": carried}
+    if kit and kit.change and receipts.shipped(kit.change.records()):
+        return ship_triage(ins, out, failing, [*carried, *held_open])
     unverified = ins.get("verify") == "unverified"  # inconclusive is never a pass
     if unverified and not failing and int(ins.get("verifyVisits") or 0) < 2:
         why = _first_line(ins.get("verifyLog")) or "no reason given"
@@ -343,8 +369,10 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
 def triage_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     out = doc.get("output") or {}
+    # shipped at the owner's word: the findings are already answered, never asked again
+    asked = not (kit and kit.change and receipts.shipped(kit.change.records()))
     return {**status_eval(doc, ("clean", "fix", "done", "park", "recheck", "proof"), "park"),
-            "items": list(out.get("items") or [])}  # fmt: skip
+            "items": list(out.get("items") or []) if asked else []}  # fmt: skip
 
 
 # ---- refresh-from-tip (A1-4) ----
