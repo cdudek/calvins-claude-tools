@@ -136,6 +136,34 @@ def test_finished_run_closes_a_parked_milestone_it_shipped_open(tmp_path: Path) 
     assert "open items" in w.t.comments(w.kids["M2"])[-1].body
 
 
+def _status(tmp: Path, mid: str) -> str:
+    rec = GitRefStore(tmp, f"{SLUG}/{mid}").load()
+    assert rec is not None
+    return rec.status
+
+
+def test_a_shipped_parked_milestone_record_is_done_so_status_stops_asking(tmp_path: Path) -> None:
+    w = World(tmp_path, child_status="park")
+    close.sweep(tmp_path, w.t, Gh(), dry_run=True)
+    assert _status(tmp_path, "M2") == "park"  # a dry run changes nothing
+    close.sweep(tmp_path, w.t, Gh())
+    assert _status(tmp_path, "M2") == "done"
+
+
+def test_a_release_merged_before_the_fix_still_settles_its_parked_milestone(tmp_path: Path) -> None:
+    w = World(tmp_path, child_status="park")
+    GitRefStore(tmp_path, SLUG).update(lambda r: r.issue.update(released="22"))
+    close.sweep(tmp_path, w.t, Gh())
+    assert _status(tmp_path, "M2") == "done"
+
+
+def test_unfinished_run_keeps_its_parked_milestone_record(tmp_path: Path) -> None:
+    World(tmp_path, child_status="park")
+    GitRefStore(tmp_path, SLUG).update(lambda r: setattr(r, "status", "park"))
+    close.sweep(tmp_path, FakeTracker(), Gh())
+    assert _status(tmp_path, "M2") == "park"
+
+
 def test_open_item_milestone_closes_with_a_comment_naming_the_followup(tmp_path: Path) -> None:
     w = World(tmp_path, child_status="park", followup="99")
     close.sweep(tmp_path, w.t, Gh())
