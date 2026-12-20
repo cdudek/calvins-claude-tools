@@ -1031,13 +1031,19 @@ def release_merge(
         if rc != 0:
             note = f"; auto-merge was refused, the owner merges it ({said.strip()[-200:]})"
     state = info.get("mergeStateStatus")
-    if state in ("BEHIND", "DIRTY"):  # base moved after the sync: the flow syncs and verifies again
-        if state == "BEHIND":
-            gh_run(kit, ["gh", "pr", "update-branch", number, "--rebase"], kit.cwd)
-        return result(
-            output={"status": "stale", "pr": number}, log=f"PR {number} is {state} against {base}"
-        )
     waiting = {"id": f"ci-{number}", "deadline": kit.now() + CI_WAIT}
+    if state in ("BEHIND", "DIRTY"):  # base moved after the sync: merge it, verify again
+        if not has_base(kit, base, info.get("baseRefOid"), candidate):
+            return result(
+                output={"status": "stale", "pr": number},
+                log=f"PR {number} is {state} against {base}",
+            )
+        # the candidate already holds the base tip: GitHub has not caught up, a merge adds nothing
+        return result(
+            output={"status": "waiting", "pr": number},
+            pending=waiting,
+            log=f"PR {number} is {state} though the candidate holds {base}: GitHub is catching up",
+        )
     rc, text = gh_run(
         kit, ["gh", "pr", "checks", number, "--required", "--json", "name,bucket,link"], kit.cwd
     )

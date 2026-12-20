@@ -303,9 +303,16 @@ def test_a_pr_that_is_behind_or_conflicts_is_stale() -> None:
     behind = Gh(view={"mergeStateStatus": "BEHIND"})
     out, _ = ship_it(behind)
     assert out["output"]["status"] == "stale"
-    assert any(c[:3] == ["gh", "pr", "update-branch"] for c in behind.calls)
+    assert not any(c[:3] == ["gh", "pr", "update-branch"] for c in behind.calls)  # never a rebase
     dirty, _ = ship_it(Gh(view={"mergeStateStatus": "DIRTY"}))
     assert dirty["output"]["status"] == "stale" and "pending" not in dirty
+
+
+def test_a_dirty_pr_whose_candidate_holds_the_base_tip_waits_for_github_not_a_merge_loop() -> None:
+    for state in ("DIRTY", "BEHIND"):
+        out, leg = ship_it(Gh(view={"mergeStateStatus": state}, anc=0))
+        assert out["output"]["status"] == "waiting" and out["pending"]["id"] == "ci-7", state
+        assert not [r for r in leg.recs if r["t"] == "handoff"]
 
 
 def test_pending_unreadable_and_unknown_checks_wait_with_a_job() -> None:

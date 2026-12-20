@@ -126,4 +126,29 @@ steps:
       scope: milestone
       cadence: plan.cadence
       run: steps.risk.output.run
-    next: { handoff: done, held: done, waiting: handoff, ci-red: park, stale: park, refused: park }
+    next: { handoff: done, held: done, waiting: handoff, ci-red: fix-ci, stale: sync, refused: park }
+  - id: sync
+    uses: sync-base            # the PR is BEHIND or DIRTY: merge the base into the branch (never a rebase)
+    maxVisits: 3               # three merges: a base that keeps moving, or a conflict nobody settles, parks
+    countVisits: rejected      # `current` (nothing came in) spends nothing
+    onExhausted: park
+    with: { shipping: plan.shipping, change: plan.change, pr: steps.handoff.output.pr }
+    # a merge is a new candidate: suites, gate and verifier run on it again, then the PR is pushed
+    # and followed to green CI again. The cap is on `sync`, so the park names its last log: the
+    # PR and the conflicting files.
+    next: { current: handoff, merged: suites, same-code: suites, conflict: fix-sync, refused: park }
+  - id: fix-sync
+    uses: builder-fix          # resolves the merge in progress in this milestone's checkout
+    agent: builder
+    maxVisits: 3
+    onExhausted: park
+    with: { <<: *built, milestones: plan.milestones, kind: conflict, log: steps.sync.log,
+           conflicted: steps.sync.output.conflicted }
+    next: { done: suites, exhausted: park }
+  - id: fix-ci
+    uses: builder-fix          # a red required check on the milestone's PR is a finding for a fix round
+    agent: builder
+    maxVisits: 2
+    onExhausted: park
+    with: { <<: *built, milestones: plan.milestones, kind: release_fix, log: steps.handoff.log }
+    next: { done: suites, exhausted: park }

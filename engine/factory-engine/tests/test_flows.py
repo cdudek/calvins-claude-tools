@@ -174,6 +174,48 @@ def test_ship_policy_decides_before_integrate_is_reachable(
     assert rec.status == "done" and "integrate" not in path and path[-1] == last
 
 
+STALE_PR = {"outcome": "stale", "output": {"pr": "161"}, "log": "PR 161 is DIRTY against main"}
+MILESTONE_UP = {"build": ["done"], "ship": ["handoff"] * 5}
+
+
+def test_a_milestone_pr_that_conflicts_with_the_base_is_merged_fixed_and_checked_again() -> None:
+    out = {**MILESTONE_UP, "suites": ["passed"] * 2, "gate": ["passed"] * 2,
+           "verify": ["passed"] * 2, "handoff": [STALE_PR, "handoff"],
+           "sync": ["conflict"], "fix-sync": ["done"]}  # fmt: skip
+    rec, path = run("milestone", out)
+    assert rec.status == "done", rec.reason
+    at = path.index("handoff")
+    assert path[at : at + 4] == ["handoff", "sync", "fix-sync", "suites"]
+    assert path[-1] == "handoff"  # the PR is looked at again after the fix
+
+
+def test_a_milestone_pr_behind_the_base_gets_a_clean_merge_then_the_same_checks() -> None:
+    out = {**MILESTONE_UP, "suites": ["passed"] * 2, "gate": ["passed"] * 2,
+           "verify": ["passed"] * 2, "handoff": [STALE_PR, "handoff"], "sync": ["merged"]}  # fmt: skip
+    rec, path = run("milestone", out)
+    assert rec.status == "done" and "fix-sync" not in path
+    assert path[path.index("sync") + 1] == "suites"
+
+
+def test_a_milestone_pr_whose_conflict_nobody_settles_parks_naming_the_pr_and_files() -> None:
+    conflict = {"outcome": "conflict", "output": {"conflicted": ["app.py", "lib.py"]},
+                "log": "PR 161: merging main conflicts in app.py, lib.py: resolve it"}  # fmt: skip
+    out = {**MILESTONE_UP, "suites": ["passed"] * 4, "gate": ["passed"] * 4,
+           "verify": ["passed"] * 4, "handoff": [STALE_PR] * 4, "sync": [conflict] * 4,
+           "fix-sync": ["done"] * 3}  # fmt: skip
+    rec, path = run("milestone", out)
+    assert rec.status == "park"
+    assert "PR 161" in rec.reason and "app.py, lib.py" in rec.reason, rec.reason
+
+
+def test_a_red_check_on_a_milestone_pr_is_a_fix_round_not_a_park() -> None:
+    out = {**MILESTONE_UP, "suites": ["passed"] * 2, "gate": ["passed"] * 2,
+           "verify": ["passed"] * 2, "handoff": ["ci-red", "handoff"], "fix-ci": ["done"]}  # fmt: skip
+    rec, path = run("milestone", out)
+    assert rec.status == "done", rec.reason
+    assert path[path.index("fix-ci") + 1] == "suites"
+
+
 def test_a_moved_tip_is_refreshed_then_every_receipt_is_taken_again() -> None:  # A1-4
     rec, path = run(
         "milestone",
