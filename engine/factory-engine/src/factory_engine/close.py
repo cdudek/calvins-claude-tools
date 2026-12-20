@@ -160,6 +160,7 @@ def _milestones_done(
         lines.append(f"milestone {mid} {cid}: {'would mark' if dry else 'marked'} done")
         if not dry:
             tracker.set_state(str(cid), "done")
+            tracker.unblock(str(cid))  # built and merged: nothing waits for it, so no `Blocked`
     return lines
 
 
@@ -318,11 +319,13 @@ def _statuses(args: argparse.Namespace, repo: Path) -> int:
         if not isinstance(tracker, GitHubTracker):
             raise TrackerError("statuses: only the GitHub tracker has native issue statuses")
         name = tracker.repo_name()
-    counts, changed = statuses.repair(name, tracker, RealShell(), args.dry_run)
+    counts, changed, links = statuses.repair(name, tracker, RealShell(), args.dry_run)
     for status, n in sorted(counts.items()):
         print(f"{status}: {n}")
     verb = "would change" if args.dry_run else "changed"
     print(f"{changed} of {sum(counts.values())} status(es) {verb}")
+    gone = "would be removed" if args.dry_run else "removed"
+    print(f"{links} stale blocked-by link(s) of merged milestones {gone}")
     return 0
 
 

@@ -195,6 +195,21 @@ class GitHubTracker(Tracker):
         deps = self._api(issue_id, "/dependencies/blocked_by?per_page=100")
         return [str(d["number"]) for d in deps if str(d["state"]).lower() == "open"]
 
+    def blocking(self, issue_id: str) -> list[str]:
+        deps = self._api(issue_id, "/dependencies/blocking?per_page=100")
+        return [str(d["number"]) for d in deps if str(d["state"]).lower() == "open"]
+
+    def unblock(self, issue_id: str) -> list[str]:
+        """GitHub shows `Blocked` on every issue with an open blocker, and a milestone issue stays
+        open until the release merges: drop the link once the milestone is merged into the run."""
+        freed = self.blocking(issue_id)
+        if freed:
+            mine = self._db_id(issue_id)
+            for number in freed:
+                self._gh("api", "--method", "DELETE", f"repos/{self.repo_name()}/issues/"
+                         f"{self._num(number)}/dependencies/blocked_by/{mine}")  # fmt: skip
+        return freed
+
     def claim(self, issue_id: str, run: str) -> None:
         issue = self.get(issue_id)
         if issue.closed or issue.state in ("blocked", "parked", "done"):
