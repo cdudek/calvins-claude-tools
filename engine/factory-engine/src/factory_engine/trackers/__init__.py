@@ -37,7 +37,7 @@ def create_tracker(
                 raise ConfigError("tracker.team is required for type linear (the team key)")
             return stamped(LinearTracker(config.team, config.api_key_env, env=env))
         case "github":
-            return stamped(GitHubTracker(SubprocessRunner(), repo=config.repo))
+            return stamped(GitHubTracker(SubprocessRunner(cwd=cwd), repo=config.repo))
         case "beads":
             return stamped(BeadsTracker(SubprocessRunner(cwd=cwd)))
         case "beans":
