@@ -304,10 +304,8 @@ class GitHubTracker(Tracker):
         match = re.search(r"/issues/(\d+)\s*$", out.strip())
         if match is None:
             raise TrackerError("gh issue create printed no issue url")
-        if QUESTION in names:  # it needs the owner
-            self.set_status(match.group(1), "todo")
-        elif FOLLOWUP in names:
-            self.set_status(match.group(1), "backlog")
+        # only a follow-up waits in the backlog: a run, its milestones and a question are Todo
+        self.set_status(match.group(1), "backlog" if FOLLOWUP in names else "todo")
         return match.group(1)
 
     def create_child(

@@ -409,7 +409,8 @@ def _go(
     ms: list[dict[str, Any]] = plan["milestones"]
     pid, _ = write_issues(store, rec, tracker, plan_rel, sha, slug, _intent(repo / rel), repo / rel)
     if tracker.get(pid).state is None:  # last, so a half-written set never looks ready
-        tracker.set_state(pid, "ready")
+        # --no-start waits for the owner: `ready` is what `factory watch` starts
+        tracker.set_state(pid, "ready" if start else "queued")
     out(f"GO {slug}: approved {sha[:12]}, issue {pid} with {len(ms)} milestone issue(s), "
         f"cadence {plan['cadence']}")  # fmt: skip
     if off:
