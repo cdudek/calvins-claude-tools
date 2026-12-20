@@ -745,8 +745,9 @@ class Executor:
                 r.data.setdefault(senders[0], {})["unavailable"] = "reopened"
         r.recent = []  # the owner's retry is a new decision, as in questions.apply_answers
         r.stall = {}  # so is its stall window: repeats before the retry are not counted again
+        self._retrying = True  # the next build, refresh or fix step records the retry
         if (target := self._refresh_first(r, None)) is not None:  # a fix on the base reaches it
-            r.current, self._retrying = target, True
+            r.current = target
 
     def _refresh_first(self, r: RunRecord, target: str | None) -> str | None:
         """A milestone that was built takes the moved base or integration tip first, so a fix that
@@ -817,7 +818,7 @@ class Executor:
 
     def _inputs(self, step: FlowStep, rec: RunRecord) -> dict[str, Any]:
         ins = {k: resolve(v, rec) if is_ref(v) else v for k, v in step.with_.items()}
-        if self._retrying and step.uses in ("refresh-from-tip", "build-tasks"):
+        if self._retrying and step.uses in ("refresh-from-tip", "build-tasks", "builder-fix"):
             ins["retry"], self._retrying = True, False  # the step marks the owner's retry
         return ins
 

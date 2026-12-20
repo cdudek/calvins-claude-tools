@@ -204,6 +204,22 @@ def test_an_owner_retry_gives_the_next_fix_a_fresh_budget(tmp_path: Path) -> Non
     assert res.log != "gap: budget spent" and len(agent.calls) == 1  # a builder turn ran
 
 
+def test_a_retried_fix_step_records_the_retry_itself_where_no_build_step_runs(
+    tmp_path: Path,
+) -> None:
+    """r3's release has no build or refresh step: an owner retry reached fix-suites, which kept
+    charging the spent budget. The fix step now records the retry it was handed."""
+    spent = [{"t": "attempt", "kind": "suites", "M": "M1"}] * 6
+    tasks = FakeTasks(recs=list(spent))
+    agent = FakeAgent()
+    res = native.builder_fix(
+        call("x", milestone=MS, kind="suites", log="rust-fmt fails", retry=True),
+        env(agent, tasks, tmp_path),
+    )
+    assert {"t": "retry", "M": "M1"} in tasks.recs
+    assert res.log != "suites: budget spent" and len(agent.calls) == 1
+
+
 def test_every_bug_round_is_charged_so_the_loop_parks_when_the_budget_is_spent(
     tmp_path: Path,
 ) -> None:
