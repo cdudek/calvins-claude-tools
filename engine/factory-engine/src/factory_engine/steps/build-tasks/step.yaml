@@ -3,6 +3,6 @@ inputs:
   milestone: { required: true }
   change: { required: true }
   divergence: { required: false }  # what the premise check found false against the code
-outcomes: [done, partial, none]
+outcomes: [done, partial, none, waiting]
 run: { native: build_tasks }
 eval: eval.py

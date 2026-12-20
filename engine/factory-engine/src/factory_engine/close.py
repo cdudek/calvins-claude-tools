@@ -25,7 +25,9 @@ from typing import Any
 
 from factory_engine import ledger, naming
 from factory_engine.record import RunRecord
+from factory_engine.schema import PARK
 from factory_engine.stepkit.kit import RealShell, Shell, json_head
+from factory_engine.stepkit.receipts import PR_URL, WAITING_FOR_MERGE
 from factory_engine.store import GitRefStore
 from factory_engine.trackers import Tracker, TrackerError
 from factory_engine.trackers.port import Status
@@ -140,6 +142,7 @@ def sweep(
             continue
         slug = str((rec.plan.get("change") or {}).get("slug") or run_id)
         try:
+            lines += _waiting(repo, tracker, shell, rec, run_id, all_runs, dry_run)
             lines += _milestones_done(repo, tracker, rec, slug, dry_run)
             number = release_pr(repo, slug)
             if not number:
@@ -162,6 +165,42 @@ def sweep(
         except TrackerError as e:
             lines.append(f"{run_id}: {e}")
     return lines
+
+
+def _waiting(
+    repo: Path,
+    tracker: Tracker,
+    shell: Shell,
+    rec: RunRecord,
+    run_id: str,
+    runs: dict[str, RunRecord],
+    dry: bool,
+) -> list[str]:
+    """A run parked for the owner's merge of a milestone PR: the milestone's issue shows In review
+    while the PR is open; once every PR it names is merged the run is reopened as an owner's
+    retry would reopen it, so the next resume goes on without a question."""
+    urls = PR_URL.findall(rec.reason)
+    if rec.status != PARK or WAITING_FOR_MERGE not in rec.reason or not urls:
+        return []
+    states = [_pr(shell, repo, u.rpartition("/")[2]) for u in urls]
+    if all(s.get("mergedAt") for s in states):
+        if not dry:
+
+            def reopen(r: RunRecord) -> None:
+                for q in r.questions:
+                    if q["kind"] == "stop" and q["status"] == "open":
+                        q["status"] = "superseded"
+                r.status, r.reason, r.reopened = "running", "", True
+
+            GitRefStore(repo, run_id).update(reopen)
+        return [f"run {run_id}: {', '.join(urls)} merged, {'would resume' if dry else 'resumed'}"]
+    if dry:
+        return []
+    for mid, cid in (rec.issue.get("children") or {}).items():
+        child = runs.get(f"{run_id}/{mid}")
+        if child and WAITING_FOR_MERGE in child.reason and not tracker.get(str(cid)).closed:
+            tracker.set_status(str(cid), "in_review")  # the owner's merge is what it waits for
+    return []
 
 
 def _status_all(tracker: Tracker, rec: RunRecord, status: Status) -> None:
