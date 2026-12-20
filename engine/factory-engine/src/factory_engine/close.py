@@ -100,6 +100,10 @@ def _release(
     return [x for x in lines if x]
 
 
+def _done(rec: RunRecord) -> None:
+    rec.status = "done"
+
+
 def _settle(
     repo: Path, run_id: str, rec: RunRecord, runs: dict[str, RunRecord], dry: bool
 ) -> list[str]:
@@ -114,7 +118,7 @@ def _settle(
             continue
         lines.append(f"milestone {mid} record: {child.status} -> done")
         if not dry:
-            GitRefStore(repo, f"{run_id}/{mid}").update(lambda r: setattr(r, "status", "done"))
+            GitRefStore(repo, f"{run_id}/{mid}").update(_done)
     return lines
 
 
