@@ -82,7 +82,10 @@ def is_architecture_path(path: str) -> bool:
 ALLOWED_DOMAINS = (
     "pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "registry.yarnpkg.com",
     "github.com", "codeload.github.com", "objects.githubusercontent.com",
+    "crates.io", "index.crates.io", "static.crates.io", "static.rust-lang.org",
+    "proxy.golang.org", "sum.golang.org", "rubygems.org", "index.rubygems.org",
 )  # fmt: skip
+# crates.io: run 140 M3-T6 could not `cargo add tauri` (CONNECT 403) and parked the milestone.
 # Package-manager caches a sandboxed builder may write, so installs use the shared store and
 # never a per-worktree copy that a later unsandboxed install wants to purge.
 CACHES = tuple(
