@@ -8,7 +8,9 @@ when its category calls for it.
 | Situation                                                      | Status        |
 | -------------------------------------------------------------- | ------------- |
 | follow-up issue                                                | Backlog       |
-| `factory:ready` (run, check); an open question for the owner   | Todo          |
+| an approved run waiting to start (`factory:ready`, or          | Todo          |
+| `factory:queued` from `go --no-start`), and its milestones     |               |
+| not reached yet; an open question; a check                     |               |
 | running, parked, blocked; a milestone merged but not released  | In progress   |
 | the release PR is open and waits for the owner                 | In review     |
 | closed (release merged, question answered, check verified)     | Done          |
@@ -25,6 +27,7 @@ from .port import State, Status
 # What an OPEN issue in each factory state shows. A closed issue is always `done`.
 STATE_STATUS: Final[dict[State, Status]] = {
     "ready": "todo",
+    "queued": "todo",  # approved, waiting for the owner to start it (`factory go --no-start`)
     "running": "in_progress",
     "blocked": "in_progress",
     "parked": "in_progress",
@@ -39,9 +42,9 @@ def status_for(kind: str, state: State | None, closed: bool) -> Status | None:
         return "done"
     if kind == "followup":
         return "backlog"
-    if kind == "question":
-        return "todo"
-    return STATE_STATUS.get(state) if state else None
+    if kind == "question" or state is None:
+        return "todo"  # an approved run, a milestone not reached yet: Todo, never Backlog
+    return STATE_STATUS.get(state)
 
 
 # GraphQL ------------------------------------------------------------------------------

@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import ci_paths, compare, ledger, repo_commands
+from factory_engine.basetip import cut_ref
 from factory_engine.integrity import check
 from factory_engine.plancheck import setup_command
 from factory_engine.scrub import scrub_env
@@ -417,7 +418,9 @@ def tip_ref(g: Gate) -> str:
     cut = f"refs/factory/{g.slug}/cut"  # a run without integration: native.cut_ref
     if not g.plan.get("integration") and _out(g.top, "rev-parse", "--verify", "--quiet", cut):
         return cut
-    return f"refs/remotes/origin/{g.plan.get('integration') or g.plan.get('base') or 'main'}"
+    if g.plan.get("integration"):
+        return f"refs/remotes/origin/{g.plan['integration']}"
+    return cut_ref(str(g.plan.get("base") or "main"))
 
 
 def target_ok(g: Gate, sha: str | None) -> bool:
@@ -812,7 +815,7 @@ def record_gate(g: Gate) -> dict[str, Any]:
     """The receipt `integrate` and `release-merge` require, for the base the candidate was
     compared against."""
     st = state(g)
-    base = f"refs/remotes/origin/{g.plan.get('base') or 'main'}"
+    base = cut_ref(str(g.plan.get("base") or "main"))
     return g.kit.change.add(
         {"t": "gate", "M": g.mid, "codeSha": g.code(g.top), "target": st.get("target"),
          "baseOid": _out(g.top, "rev-parse", "--verify", "--quiet", base) or None}

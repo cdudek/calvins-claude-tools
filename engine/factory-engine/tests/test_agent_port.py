@@ -412,3 +412,22 @@ def test_the_verifiers_may_run_the_programs_the_plan_and_the_repo_checks_name(en
     )  # still read-only
     other = plan(env.ctx(), call("reviewer", inputs=ins), None, "x").profile["permissions"]["allow"]
     assert "Bash(cargo *)" not in other
+
+
+def test_a_builder_may_read_the_plan_folder_that_is_not_in_its_worktree(env: Env) -> None:
+    """A normal plan is not on the base a task worktree is cut from (nymphes-desktop-v1, run 140):
+    the builder was refused every `cd`/`grep` into the run repo and parked the run."""
+    ins = {"task": {"id": "T1"}, "planDir": "/run/repo/changes/x"}
+    allow = plan(env.ctx(), call("builder", inputs=ins), None, "x").profile["permissions"]["allow"]
+    assert "Read(//run/repo/changes/x/**)" in allow
+    assert not any(a.startswith(("Edit(//run", "Write(//run")) for a in allow)  # read-only
+    assert "Bash(find *)" in allow and "Bash(rg *)" in allow
+
+
+def test_the_brief_names_the_run_repos_change_folder() -> None:
+    from types import SimpleNamespace
+
+    from factory_engine.stepkit.native import plan_dir
+
+    env = SimpleNamespace(plan={"change": {"slug": "x"}}, ctx=SimpleNamespace(repo=Path("/r")))
+    assert plan_dir(env) == "/r/changes/x"  # type: ignore[arg-type]

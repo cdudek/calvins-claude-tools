@@ -25,6 +25,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from factory_engine import ledger, naming, progress
+from factory_engine.basetip import cut_ref
 from factory_engine.record import UNDETAILED, RunRecord, engine_revision, undetailed_ids
 from factory_engine.replies import ambiguity_reply, parse_reply
 from factory_engine.schema import BLOCKED, DONE, PARK
@@ -735,8 +736,9 @@ def fingerprint(store: Store, r: RunRecord) -> str:
     repo, change = getattr(store, "repo", None), r.plan.get("change") or {}
     ship = r.plan.get("shipping") or {}
     base = ship.get("base") or "main"
-    refs = [f"refs/factory/{change.get('slug')}/integration", f"refs/remotes/origin/{base}",
-            f"refs/remotes/origin/{ship.get('integration') or base}"]  # fmt: skip
+    integ = ship.get("integration")
+    refs = [f"refs/factory/{change.get('slug')}/integration", cut_ref(base),
+            f"refs/remotes/origin/{integ}" if integ else cut_ref(base)]  # fmt: skip
     tips = [
         subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", ref],
                        capture_output=True, text=True).stdout.strip()
