@@ -10,7 +10,7 @@ sequence needs a tracker read and races between concurrent filers; the issue id 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any, Final
 
 from factory_engine.trackers import Tracker, TrackerError
@@ -110,16 +110,73 @@ def headings(plan_text: str) -> dict[str, str]:
     return {m.group(1): milestone_text(m.group(2)) for m in _HEADING.finditer(plan_text)}
 
 
+_TASK = re.compile(r"^- \*\*(T\d+[a-z]*):\*\*\s*(.+)$", re.M)
+_BODY_LINE = re.compile(r"^M\d+[a-z]* \(([^)]*)\): (.*?)(?:; tasks .*)?$")
+
+
+def task_titles(plan_text: str) -> dict[str, str]:
+    """{task id: its first sentence} from the plan's `- **T22:** ...` lines, a leading path
+    (`src/ui/`:) dropped."""
+    out = {}
+    for tid, text in _TASK.findall(plan_text):
+        text = re.sub(r"^`[^`]*`:?\s*", "", text).replace("`", "")
+        out[tid] = text.split(". ")[0].strip()
+    return out
+
+
+def body_sentence(body: str) -> str:
+    """The first sentence of an issue body: for a milestone issue `M1a (backend): covers req-1;
+    tasks T1` it is `Backend: covers req-1`."""
+    for line in body.split("\n"):
+        line = line.strip()
+        if not line or line.startswith(("<!--", "**Change:**", "#")):
+            continue
+        if m := _BODY_LINE.match(line):
+            text = f"{m.group(1)}: {m.group(2)}"
+        else:
+            text = line.split(". ")[0]
+        return text[:1].upper() + text[1:]
+    return ""
+
+
+def milestone_subject(heading: str, task_ids: list[str], titles: dict[str, str], body: str) -> str:
+    """The plan heading, else the milestone's task titles, else the first sentence of its issue
+    body, else nothing."""
+    if heading:
+        return heading
+    named = [titles[t] for t in task_ids if titles.get(t)]
+    if named:
+        text = "; ".join(named)
+        return _clip(text[:1].upper() + text[1:])
+    return _clip(body_sentence(body))
+
+
 def milestone_title(
     slug: str, mid: str, text: str = "", plan: Mapping[str, Any] | None = None
 ) -> str:
     return _title("Milestone", slug, plan, f"-{mid}", text)
 
 
-def question_title(slug: str, qid: str, text: str, plan: Mapping[str, Any] | None = None) -> str:
-    """The number is the question id's own (`stop-28` -> Q28); the readable id stays in the body."""
-    n = re.search(r"(\d+)$", qid)
-    return _title("Question", slug, plan, f"-Q{n.group(1)}" if n else "", text)
+def question_title(slug: str, n: int, text: str, plan: Mapping[str, Any] | None = None) -> str:
+    """`n` is the question's place in its run (see `question_numbers`); the readable id
+    (`stop-28`) is in the body's header line."""
+    return _title("Question", slug, plan, f"-Q{n}", text)
+
+
+def question_numbers(
+    questions: list[dict[str, Any]], batch: Collection[str] = (), run_issue: str = ""
+) -> dict[str, int]:
+    """{question id: 1..n} in the order the questions were raised (their `at`, then their id), over
+    the ones already posted as an issue of their own (not a comment on the run issue) and the
+    `batch` about to be. The live posting and the repair both
+    call this with the run's question records, so they agree."""
+    asked = [
+        q
+        for q in questions
+        if q["id"] in batch or (q.get("posted") and q.get("issue") and str(q["issue"]) != run_issue)
+    ]
+    asked.sort(key=lambda q: (float(q.get("at") or 0), str(q["id"])))
+    return {q["id"]: n for n, q in enumerate(asked, start=1)}
 
 
 def followup_title(slug: str, what: str, n: int = 1, plan: Mapping[str, Any] | None = None) -> str:
@@ -146,21 +203,22 @@ def is_check(title: str) -> bool:
     return title.startswith("Add a check:") or " - [Check]" in title or " [Check] " in title
 
 
-def header(slug: str, run_issue: str) -> str:
+def header(slug: str, run_issue: str, note: str = "") -> str:
     """The first line of a body: which change and run, and the run issue (`#8` links on GitHub)."""
     ref = f"#{run_issue}" if run_issue.isdigit() else run_issue
     line = f"**Change:** {change_name(slug)} · run {run_no(slug)}"
-    return f"{line} · run issue {ref}" if run_issue else line  # the run issue itself has none
+    line = f"{line} · run issue {ref}" if run_issue else line  # the run issue itself has none
+    return f"{line} · {note}" if note else line
 
 
-def with_header(body: str, slug: str, run_issue: str) -> str:
+def with_header(body: str, slug: str, run_issue: str, note: str = "") -> str:
     """`body` with the header as its first visible line (a hidden marker line stays first: a
     reader of replies finds its question by it)."""
     if not slug:
         return body
     lines = body.split("\n")
     at = 1 if lines and lines[0].startswith("<!--") else 0
-    return "\n".join([*lines[:at], header(slug, run_issue), "", *lines[at:]])
+    return "\n".join([*lines[:at], header(slug, run_issue, note), "", *lines[at:]])
 
 
 def tag(tracker: Tracker, issue_id: str, slug: str, kind: str = "") -> None:

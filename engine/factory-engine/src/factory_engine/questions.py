@@ -580,11 +580,15 @@ def post_open(store: Store, tracker: Tracker, *, comment_answers: bool = False) 
     if rec is None or not issue:
         return rec
     slug = str((rec.plan.get("change") or {}).get("slug") or rec.run_id)
-    for q in _unposted(rec):
-        body = naming.with_header(render(q, issue, rec.run_id, comment_answers), slug, issue)
+    batch = _unposted(rec)
+    nums = naming.question_numbers(rec.questions, {q["id"] for q in batch}, issue)
+    for q in batch:
+        body = naming.with_header(
+            render(q, issue, rec.run_id, comment_answers), slug, issue, f"Question {q['id']}"
+        )
         try:
             where = tracker.ask(
-                issue, naming.question_title(slug, q["id"], q["text"], rec.plan), body
+                issue, naming.question_title(slug, nums[q["id"]], q["text"], rec.plan), body
             )
         except TrackerError as e:
             _mark(store, q["id"], post_error=str(e))

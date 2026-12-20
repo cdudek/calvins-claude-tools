@@ -169,11 +169,11 @@ def _slug(rec: RunRecord, run_id: str) -> str:
     return str((rec.plan.get("change") or {}).get("slug") or run_id)
 
 
-def _headings(repo: Path, rec: RunRecord, slug: str) -> dict[str, str]:
-    """The milestone headings of the run's plan.md: the checkout's copy, else the one GO approved
-    (a run whose change folder lives on a branch that is not checked out)."""
+def _plan_text(repo: Path, rec: RunRecord, slug: str) -> str:
+    """The run's plan.md: the checkout's copy, else the one GO approved (a run whose change
+    folder lives on a branch that is not checked out)."""
     try:
-        return naming.headings((repo / "changes" / slug / "plan.md").read_text())
+        return (repo / "changes" / slug / "plan.md").read_text()
     except OSError:
         pass
     change = rec.plan.get("change") or {}
@@ -181,7 +181,7 @@ def _headings(repo: Path, rec: RunRecord, slug: str) -> dict[str, str]:
     shown = subprocess.run(
         ["git", "-C", str(repo), "show", ref], capture_output=True, text=True, check=False
     )
-    return naming.headings(shown.stdout) if shown.returncode == 0 else {}
+    return shown.stdout if shown.returncode == 0 else ""
 
 
 def _questions(rec: RunRecord, issue: str) -> list[dict[str, Any]]:
@@ -217,17 +217,22 @@ def rename_issues(
         if "/" in run_id or not issue:
             continue
         slug = _slug(rec, run_id)
-        text = _headings(repo, rec, slug)
+        plan_text = _plan_text(repo, rec, slug)
+        text, titles = naming.headings(plan_text), naming.task_titles(plan_text)
+        plan_ms = {str(m["id"]): m for m in rec.plan.get("milestones") or []}
         put(issue, naming.run_title(slug, rec.plan), slug, "run")
         for mid, cid in (rec.issue.get("children") or {}).items():
-            put(
-                str(cid),
-                naming.milestone_title(slug, str(mid), text.get(str(mid), ""), rec.plan),
-                slug,
-                "milestone",
-            )
+            ids = [str(t.get("id")) for t in plan_ms.get(str(mid), {}).get("tasks", [])]
+            try:
+                body = tracker.get(str(cid)).body
+            except TrackerError:
+                body = ""
+            subject = naming.milestone_subject(text.get(str(mid), ""), ids, titles, body)
+            title = naming.milestone_title(slug, str(mid), subject, rec.plan)
+            put(str(cid), title, slug, "milestone")
+        nums = naming.question_numbers(rec.questions, (), issue)
         for q in _questions(rec, issue):
-            title = naming.question_title(slug, q["id"], q["text"], rec.plan)
+            title = naming.question_title(slug, nums.get(q["id"], 0), q["text"], rec.plan)
             put(str(q["issue"]), title, slug, "question")
         filed = [rec.issue.get("followup"), *(q.get("followup") for q in rec.questions)]
         for n, fid in enumerate((str(f) for f in filed if f), start=1):

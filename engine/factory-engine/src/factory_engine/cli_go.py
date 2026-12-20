@@ -287,9 +287,10 @@ def write_issues(
     plan = rec.plan
     ms: list[dict[str, Any]] = plan["milestones"]
     try:
-        text = naming.headings((folder / "plan.md").read_text()) if folder else {}
+        plan_text = (folder / "plan.md").read_text() if folder else ""
     except OSError:
-        text = {}
+        plan_text = ""
+    text, titles = naming.headings(plan_text), naming.task_titles(plan_text)
     if (pid := rec.issue.get("id")) is None:
         pid = tracker.create(
             naming.run_title(slug, plan),
@@ -306,10 +307,14 @@ def write_issues(
         if missing := [d for d in deps[mid] if d not in children]:
             raise GoError(f"{mid} needs {', '.join(sorted(missing))}: not an earlier milestone")
         blockers = [children[d] for d in sorted(deps[mid])]
+        body = _child_body(m, plan_rel, sha)
+        subject = naming.milestone_subject(
+            text.get(mid, ""), [str(t.get("id")) for t in m.get("tasks", [])], titles, body
+        )
         cid = tracker.create_child(
             pid,
-            naming.milestone_title(slug, mid, text.get(mid, ""), plan),
-            naming.with_header(_child_body(m, plan_rel, sha), slug, str(pid)),
+            naming.milestone_title(slug, mid, subject, plan),
+            naming.with_header(body, slug, str(pid)),
             blockers,
         )
         children[mid] = cid

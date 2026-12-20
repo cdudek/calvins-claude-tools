@@ -36,10 +36,10 @@ def test_titles_are_three_tags_then_the_subject() -> None:
         "[Nymphes v1] - [Milestone] - [R3-M8] - Settings, connection check, menu bar"
     )
     assert naming.milestone_title(SLUG, "M8") == "[Nymphes v1] - [Milestone] - [R3-M8]"
-    assert naming.question_title(SLUG, "stop-28", "Take the release up again?") == (
+    assert naming.question_title(SLUG, 28, "Take the release up again?") == (
         "[Nymphes v1] - [Question] - [R3-Q28] - Take the release up again?"
     )
-    assert "[R3-Q98]" in naming.question_title(SLUG, "item-98", "x?")
+    assert "[R3-Q2]" in naming.question_title(SLUG, 2, "x?")
     assert naming.followup_title(SLUG, "21 open requirements", 1) == (
         "[Nymphes v1] - [Follow-up] - [R3-F1] - 21 open requirements"
     )
@@ -47,7 +47,7 @@ def test_titles_are_three_tags_then_the_subject() -> None:
 
 def test_subjects_are_at_most_fifty_characters_cut_at_a_word() -> None:
     text = "Decide the 11 open items from release/final-verify?"
-    title = naming.question_title(SLUG, "stop-1", text)
+    title = naming.question_title(SLUG, 1, text)
     assert title.endswith(" - Decide the 11 open items from release/final-verify")
     assert len(title.split(" - ", 3)[3]) <= naming.SUBJECT_MAX
 
@@ -115,3 +115,41 @@ def test_subject_of_strips_every_tag_style_so_a_rename_is_idempotent() -> None:
 def test_subject_of_reads_the_colon_style_too() -> None:
     assert naming.subject_of("[A b] - [Question] - [R3-Q1]: Take it?") == "Take it?"
     assert naming.subject_of("[A b] - [Question] - [R3-Q1] - Take it?") == "Take it?"
+
+
+def test_question_numbers_are_sequential_per_run_in_the_order_raised() -> None:
+    qs = [
+        {"id": "item-4", "at": 30.0, "posted": True, "issue": "13"},
+        {
+            "id": "stop-4",
+            "at": 10.0,
+            "posted": True,
+            "issue": "11",
+        },  # same number in its id, another question
+        {"id": "stop-9", "at": 20.0, "posted": True, "issue": "12"},
+        {"id": "stop-1", "at": 5.0, "posted": True},  # answered by default: no issue, no number
+        {"id": "stop-10", "at": 40.0, "posted": False},  # not posted, not in the batch
+    ]
+    assert naming.question_numbers(qs) == {"stop-4": 1, "stop-9": 2, "item-4": 3}
+    # the live posting counts the batch it is about to post: the repair later agrees
+    live = naming.question_numbers(qs, {"stop-10"})
+    assert live == {"stop-4": 1, "stop-9": 2, "item-4": 3, "stop-10": 4}
+
+
+def test_header_names_the_readable_question_id() -> None:
+    line = naming.header(SLUG, "8", "Question stop-28")
+    assert line == "**Change:** Nymphes editor v1 · run 3 · run issue #8 · Question stop-28"
+
+
+def test_milestone_subject_falls_back_to_task_titles_then_the_body_sentence() -> None:
+    plan = "- **T1:** `src/a/`: Scaffold the app. More.\n- **T2:** Add the health endpoint\n"
+    titles = naming.task_titles(plan)
+    assert titles == {"T1": "Scaffold the app", "T2": "Add the health endpoint"}
+    assert naming.milestone_subject("Heading", ["T1"], titles, "") == "Heading"
+    assert (
+        naming.milestone_subject("", ["T1", "T2"], titles, "")
+        == "Scaffold the app; Add the health endpoint"
+    )
+    body = "M1a (backend): covers req-128, req-129; tasks T1, T2\n\nPlan `x`, approved at `abc`."
+    assert naming.milestone_subject("", ["T9"], titles, body) == "Backend: covers req-128, req-129"
+    assert naming.milestone_subject("", [], {}, "") == ""

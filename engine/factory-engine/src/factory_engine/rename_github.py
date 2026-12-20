@@ -51,15 +51,15 @@ def _classify(i: dict[str, Any]) -> tuple[str, str, str] | None:
     return None
 
 
-def _headings(shell: Shell, repo: str, issues: list[dict[str, Any]], slug: str) -> dict[str, str]:
-    """The milestone headings of a run's plan.md at the commit its milestone issues name."""
+def _plan_text(shell: Shell, repo: str, issues: list[dict[str, Any]], slug: str) -> str:
+    """A run's plan.md at the commit its milestone issues name ('' when it was never pushed)."""
     for i in issues:
         m = _PLAN.search(str(i.get("body") or ""))
         if m and slug in m.group(1):
             api = f"repos/{repo}/contents/{m.group(1)}?ref={m.group(2)}"
             rc, out = shell.run(["gh", "api", "-H", "Accept: application/vnd.github.raw", api])
-            return naming.headings(out) if rc == 0 else {}
-    return {}
+            return out if rc == 0 else ""
+    return ""
 
 
 def rename(
@@ -74,7 +74,8 @@ def rename(
         raise TrackerError(f"gh issue list failed: {text.strip()[-200:]}")
     issues = sorted(json.loads(text), key=lambda i: int(i["number"]))
     found = [(i, c) for i in issues if (c := _classify(i)) is not None]
-    heads: dict[str, dict[str, str]] = {}
+    plans: dict[str, str] = {}
+    asked: dict[str, int] = {}  # run -> questions numbered so far, in issue order
     seen_followups: dict[str, int] = {}
     short = repo.split("/")[-1]
     done: list[tuple[str, str, str]] = []
@@ -84,15 +85,23 @@ def rename(
             new = naming.check_title(short, old.removeprefix("Add a check:").strip())
             have = True
         else:
-            if kind == "milestone" and slug not in heads:
-                heads[slug] = _headings(shell, repo, issues, slug)
+            if kind == "milestone" and slug not in plans:
+                plans[slug] = _plan_text(shell, repo, issues, slug)
             subject = naming.subject_of(old)
             if kind == "run":
                 new = naming.run_title(slug)
             elif kind == "milestone":
-                new = naming.milestone_title(slug, extra, heads[slug].get(extra, ""))
+                head = naming.headings(plans[slug]).get(extra, "")
+                ids = re.findall(
+                    r"T\d+[a-z]*", str(i.get("body") or "").split("\n")[0].split("tasks", 1)[-1]
+                )
+                subject = naming.milestone_subject(
+                    head, ids, naming.task_titles(plans[slug]), str(i.get("body") or "")
+                )
+                new = naming.milestone_title(slug, extra, subject)
             elif kind == "question":
-                new = naming.question_title(slug, extra, subject)
+                asked[slug] = asked.get(slug, 0) + 1
+                new = naming.question_title(slug, asked[slug], subject)
             else:
                 seen_followups[slug] = seen_followups.get(slug, 0) + 1
                 what = subject.split(": ", 1)[1] if subject.startswith("Follow-up") else subject

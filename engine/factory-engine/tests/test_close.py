@@ -208,3 +208,19 @@ def test_sweep_through_the_github_tracker_with_a_stubbed_gh(tmp_path: Path) -> N
     assert any(c.startswith("gh issue comment 8") for c in calls)
     assert any("--add-label factory:done --remove-label factory:running" in c for c in calls)
     assert "gh issue close 8 -R o/r" in calls
+
+
+def test_rename_numbers_a_runs_questions_one_to_n_like_the_live_posting(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    ids = [w.t.create("Take it up again?", "b") for _ in range(2)]
+
+    def ask(r: RunRecord) -> None:
+        r.questions = [
+            {"id": "item-4", "at": 20.0, "posted": True, "issue": ids[1], "text": "Accept it?"},
+            {"id": "stop-4", "at": 10.0, "posted": True, "issue": ids[0], "text": "Take it up?"},
+        ]
+
+    GitRefStore(tmp_path, SLUG).update(ask)
+    close.rename_issues(tmp_path, w.t)
+    assert w.t.get(ids[0]).title == "[Nymphes v1] - [Question] - [R3-Q1] - Take it up?"
+    assert w.t.get(ids[1]).title == "[Nymphes v1] - [Question] - [R3-Q2] - Accept it?"
