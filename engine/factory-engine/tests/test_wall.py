@@ -52,7 +52,13 @@ def test_planned_builder_call_carries_the_wall(tmp_path: Path) -> None:
 
 def test_wall_allows_only_registries_and_git_hosts(tmp_path: Path) -> None:
     hosts = _profile("builder", tmp_path)["sandbox"]["network"]["allowedDomains"]
-    assert "pypi.org" in hosts and "registry.npmjs.org" in hosts and "github.com" in hosts
+    assert {
+        "pypi.org",
+        "registry.npmjs.org",
+        "github.com",
+        "index.crates.io",
+        "static.crates.io",
+    } <= set(hosts)
     assert "example.com" not in hosts
 
 
