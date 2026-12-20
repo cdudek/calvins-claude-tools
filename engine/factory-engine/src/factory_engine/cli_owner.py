@@ -24,7 +24,7 @@ from factory_engine.config import load_roles
 from factory_engine.context import RunContext
 from factory_engine.events import EventLog
 from factory_engine.executor import Executor
-from factory_engine.holdouts import sweep
+from factory_engine.holdouts import store_dir, sweep
 from factory_engine.intake import repo_host
 from factory_engine.loader import SHIPPED, apply_off, load_merged, resolve_flow_path
 from factory_engine.ports import AgentPort, Ports
@@ -189,7 +189,7 @@ def default_holdouts(repo: Path, rec: RunRecord, given: Path | None) -> Path | N
     if given is not None:
         return given
     slug = str((rec.plan.get("change") or {}).get("slug") or "")
-    store = Path.home() / ".factory" / "scenarios" / repo.name / slug
+    store = store_dir(repo, slug)  # named by the main checkout: `repo` may be one of its worktrees
     return store if slug and store.is_dir() else None
 
 

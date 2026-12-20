@@ -390,5 +390,25 @@ def test_a_builder_profile_allows_the_programs_of_the_task_check_and_the_plan_se
         "allow"
     ]
     assert "Bash(go *)" in allow
-    other = plan(env.ctx(), call("verifier", inputs=ins), None, "x").profile["permissions"]["allow"]
-    assert "Bash(cargo *)" not in other  # only a builder runs the plan's commands
+    other = plan(env.ctx(), call("reviewer", inputs=ins), None, "x").profile["permissions"]["allow"]
+    assert "Bash(cargo *)" not in other  # only a builder and the verifiers run the plan's commands
+
+
+def test_the_verifiers_may_run_the_programs_the_plan_and_the_repo_checks_name(env: Env) -> None:
+    """r3 final-verify: `cargo test --test settings_store` was refused by the permission gate, so
+    eleven requirements stayed UNVERIFIED. The final verifier sees the milestones, not one task."""
+    task = {"id": "T1", "check": "cargo test --test x && pnpm vitest run"}
+    ins = {
+        "milestone": {"id": "M2"},
+        "milestones": [{"id": "M1", "tasks": [task]}],
+        "setup": "go mod download",
+    }
+    for role in ("verifier", "ux-verifier"):
+        allow = plan(env.ctx(), call(role, inputs=ins), None, "x").profile["permissions"]["allow"]
+        assert {"Bash(cargo *)", "Bash(cargo)", "Bash(go *)"} <= set(allow), role
+    perms = plan(env.ctx(), call("verifier", inputs=ins), None, "x").profile["permissions"]
+    assert {"Edit", "Write"} <= set(perms["deny"]) and not any(
+        r.startswith(("Edit(", "Write(")) for r in perms["allow"]
+    )  # still read-only
+    other = plan(env.ctx(), call("reviewer", inputs=ins), None, "x").profile["permissions"]["allow"]
+    assert "Bash(cargo *)" not in other

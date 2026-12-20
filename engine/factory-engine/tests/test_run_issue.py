@@ -293,3 +293,28 @@ def test_holdouts_default_to_the_store_folder_of_the_slug(
     store.mkdir(parents=True)
     assert cli_owner.default_holdouts(repo, rec, None) == store
     assert cli_owner.default_holdouts(repo, rec, tmp_path) == tmp_path
+
+
+def test_holdouts_default_to_the_main_checkouts_store_when_the_run_is_in_a_worktree(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """r3: the app repo is an Orca worktree named `create-the-app`; the plan skill wrote the store
+    under the main checkout's name, so the verifier was never given its scenarios."""
+    import subprocess
+
+    from factory_engine.record import RunRecord
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+         "commit", "-q", "--allow-empty", "-m", "c"],
+        check=True,
+    )  # fmt: skip
+    wt = tmp_path / "create-the-app"
+    subprocess.run(
+        ["git", "-C", str(repo), "worktree", "add", "-q", "-b", "wt", str(wt)], check=True
+    )
+    store = tmp_path / "home" / ".factory" / "scenarios" / repo.name / SLUG
+    store.mkdir(parents=True)
+    rec = RunRecord(run_id=SLUG, flow="change", plan={"change": {"slug": SLUG}})
+    assert cli_owner.default_holdouts(wt, rec, None) == store

@@ -31,7 +31,7 @@ from factory_engine.config import BUILDER_ROLES, LOW_MODEL_DEFAULT
 from factory_engine.context import VERIFIER, RunContext, call_name
 from factory_engine.holdouts import mount_path, mounted
 from factory_engine.ports import Result, StepCall
-from factory_engine.profiles import build_profile, write_profile
+from factory_engine.profiles import PLAN_PROGRAM_VERIFIERS, build_profile, write_profile
 from factory_engine.scrub import scrubbed
 from factory_engine.stepkit.checks import configured
 
@@ -127,6 +127,7 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
     folder = "private-logs" if call.role == VERIFIER else "profiles"
     path = ctx.runs / folder / f"{name}-profile.json"
     inputs: Mapping[str, Any] = call.inputs
+    runs_plan = builder or call.role in PLAN_PROGRAM_VERIFIERS  # the plan's programs and checks
     profile = build_profile(
         call.role,
         worktree=cwd,
@@ -138,8 +139,8 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
         edit_only=_strings(inputs.get("editOnly")),
         owned=_owned(inputs) if builder else [],
         read_extra=_references(),
-        checks=[str(c["command"]) for c in configured(ctx.repo)] if builder else [],
-        programs=_plan_commands(inputs) if builder else [],
+        checks=[str(c["command"]) for c in configured(ctx.repo)] if runs_plan else [],
+        programs=_plan_commands(inputs) if runs_plan else [],
         mount=mount,
         deny_read=wall_paths(ctx),
         sockets=ctx.sockets,
@@ -200,10 +201,17 @@ def _plan_commands(inputs: Mapping[str, Any]) -> list[str]:
     visit runs any of them). A builder that cannot run its own check hands in an unchecked commit
     (or, headless, a `blocked` it cannot cure)."""
     milestone = inputs.get("milestone")
+    every = inputs.get("milestones")  # the release verifier sees every milestone of the plan
     tasks = [
         inputs.get("task"),
         *(inputs.get("tasks") or [] if isinstance(inputs.get("tasks"), list) else []),
         *(milestone.get("tasks") or [] if isinstance(milestone, Mapping) else []),
+        *(
+            t
+            for m in (every if isinstance(every, list) else [])
+            if isinstance(m, Mapping) and isinstance(m.get("tasks"), list)
+            for t in m["tasks"]
+        ),
     ]
     cmds = [inputs.get("setup")]
     for t in tasks:

@@ -1594,3 +1594,35 @@ def test_real_shell_timeout_allows_a_long_gate() -> None:
     from factory_engine.stepkit import kit
 
     assert kit.TIMEOUT >= 1800
+
+
+def _final_without_holdouts(tmp: Path, **ins: Any) -> tuple[Kit, dict[str, Any]]:
+    from factory_engine.stepkit.kit import RealShell
+
+    root, _ = _check_repo(
+        tmp, "#!/usr/bin/env bash\ntrue\n", "checks:\n  - command: scripts/ci-local\n"
+    )
+    leg = FakeChange(recs=[accepted("M1", "T1"), accepted("M1", "T2")], holdout=None)
+    k = Kit(change=leg, cwd=root, shell=RealShell())
+    return k, verify.prepare(doc(milestones=[M1], scope="final", **ins), k)
+
+
+def test_a_change_with_no_stored_scenarios_tells_the_verifier_not_to_fail_for_them(
+    tmp_path: Path,
+) -> None:
+    """A missing set is one owner item, never the reason every requirement is UNVERIFIED."""
+    _, out = _final_without_holdouts(tmp_path, previous=None)
+    assert out["output"]["inputs"]["expected"]["holdoutsMissing"] is True
+    prompt = (SHIPPED / "steps" / "verifier" / "prompt.md").read_text()
+    assert "holdoutsMissing" in prompt
+
+
+def test_the_final_verify_reports_a_missing_scenario_set_once_as_one_item(tmp_path: Path) -> None:
+    prev = {**_previous(), "holdoutDigest": None}
+    k, out = _final_without_holdouts(tmp_path, previous=prev)
+    res = verify.evaluate(doc(out["output"], milestones=[M1], scope="final"), k)
+    assert res["outcome"] == "passed", res
+    assert [i["reason"] for i in res["items"]] == ["hidden scenarios missing for this change"]
+    # a milestone verify never asks for the whole set: no item there
+    m = verify.evaluate(doc(out["output"], milestones=[M1]), k)
+    assert not m.get("items")

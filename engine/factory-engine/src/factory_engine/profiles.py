@@ -105,6 +105,10 @@ VERIFYING_ROLES = frozenset(
 # on the port, no browser launch), so these keep the Read denies and the guard, not the sandbox.
 APP_ROLES = frozenset({scenarios.VERIFIER, "ux-verifier", "fuzzer", *VERIFY_EDIT_ROLES})
 VERIFY_COMMANDS = (*BUILDER_COMMANDS, "mktemp", "pnpm exec")
+# The verifiers also run the programs the approved plan names (a task's check and setup, the repo's
+# `checks:`), as a builder does: r3's final verify was refused `cargo test` and left eleven
+# requirements UNVERIFIED. They stay read-only: only Bash rules are added.
+PLAN_PROGRAM_VERIFIERS = frozenset({scenarios.VERIFIER, "ux-verifier"})
 # A child never starts another agent or asks for a bypass.
 NEVER = ("Bash(claude *)", "Bash(codex *)", "Bash(*--dangerously-*)", "Bash(*bypassPermissions*)")
 
@@ -217,6 +221,9 @@ def build_profile(
         allow += [f"Bash({c} *)" for c in VERIFY_COMMANDS]
     if mount is not None and role == scenarios.VERIFIER:
         allow.append(f"Read({abs_rule(mount)}/**)")
+    if role in PLAN_PROGRAM_VERIFIERS:
+        plan_rules = [f"Bash({c})" for c in (*check_rules(checks), *program_rules(programs))]
+        allow += [r for r in dict.fromkeys(plan_rules) if r not in allow]
     allow += [f"Bash({c})" for c in commands]
     profile: dict[str, Any] = {
         "permissions": {
