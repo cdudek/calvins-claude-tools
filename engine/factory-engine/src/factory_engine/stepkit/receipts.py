@@ -24,6 +24,15 @@ NO_PROOF = "no PASS evidence shows it already holds"
 STALE_SUITES = "the suites evidence is not for the candidate code"
 
 
+def reopen_at(missing: list[str]) -> str | None:
+    """Where a refused release PR is reopened: the step that can make the missing receipt. A gate
+    receipt comes from the suites; a verifier PASS only from the reviews (final-verify), where
+    triage sees the failing requirement and an owner's fix-round grant acts."""
+    if any(m.startswith("gate: no gate receipt") for m in missing):
+        return "suites"
+    return "reviews" if any(m.startswith("verify: no verifier PASS") for m in missing) else None
+
+
 def latest(recs: Records, t: str, **match: Any) -> dict[str, Any] | None:
     for r in reversed(recs):
         if r.get("t") == t and all(r.get(k) == v for k, v in match.items()):
