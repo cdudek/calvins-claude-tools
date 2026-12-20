@@ -155,7 +155,7 @@ def _adopt(
             raise GoError(f"{sha[:12]} does not build on the approved {old[:12]}: a revision "
                           "is a child of the approval it replaces")  # fmt: skip
     recs = ledger.read(repo, slug)
-    if not recs:
+    if not recs and not reship:  # a queued run (go --no-start) has no ledger yet
         raise GoError(
             f"no ledger at {ledger.ref(slug)}: {slug} was never run by 1.x, start it with "
             f"`factory go changes/{slug}`"
