@@ -125,6 +125,9 @@ REVIEW_OF = {"security": "security", "final-verify": "verify", "standards": "sta
              "ux": "ux", "owner": "owner"}  # fmt: skip
 WAIVE = "waive"  # the owner ships without requirements only they can prove, for now
 UNPROVEN = re.compile(r"final.verify: ((?:req-\d+(?:, )?)+) UNVERIFIED")
+NO_PASS = re.compile(  # release-pr refused: no verifier PASS for these at the release candidate
+    r"verify: no verifier PASS at the release candidate for ((?:req-\d+(?:, )?)+)"
+)
 SHIP = "ship-passing"  # the owner ships what passes; the rest becomes one follow-up change
 ROUNDS = re.compile(r"still fails a requirement after (\d+) fix round")
 
@@ -135,7 +138,11 @@ def ship_ok(r: RunRecord) -> bool:
     if r.current != "release" or r.status not in (BLOCKED, PARK):
         return False
     rounds = ROUNDS.search(r.reason)
-    return bool(UNPROVEN.search(r.reason) or (rounds and int(rounds.group(1)) >= 1))
+    return bool(
+        UNPROVEN.search(r.reason)
+        or NO_PASS.search(r.reason)
+        or (rounds and int(rounds.group(1)) >= 1)
+    )
 
 
 def fixable(step: str) -> bool:
@@ -175,7 +182,8 @@ def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
     text = f"Take {step} up again?"
     diagnosis, outside = _builder_diagnosis(r)
     fix = [_fix_option()] if r.current == "release" and "triage" in r.reason else []
-    ids = UNPROVEN.search(r.reason) if r.current == "release" else None
+    pending = UNPROVEN.search(r.reason) or NO_PASS.search(r.reason)
+    ids = pending if r.current == "release" else None
     waive = [_waive_option(ids.group(1).split(", "))] if ids else []
     ship = [_ship_option()] if ship_ok(r) else []
     again, parked = (
@@ -207,7 +215,8 @@ def _waive_option(reqs: list[str]) -> dict[str, Any]:
         "c", f"Ship without {', '.join(reqs)} for now (listed as open)", WAIVE,
         "The release goes on without them: the final check no longer asks for them, their spec "
         "entries stay out of the release, and the release PR lists them under Withheld with "
-        "your reason. They ship later, in their own change.",
+        "your reason. They ship later, in their own change. To withhold their failing hidden "
+        "scenarios too and get one follow-up issue, choose the ship option instead.",
     )  # fmt: skip
 
 
@@ -1440,6 +1449,8 @@ def grant_waiver(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
         return
     reqs = list(q.get("waive") or [])
     cause = m.group(1) if (m := re.search(r"UNVERIFIED at \w+: (.+)", q.get("reason", ""))) else ""
+    if not cause and NO_PASS.search(q.get("reason", "")):
+        cause = "no verifier PASS at the release candidate"
     why = f"{cause or 'shipped without it for now'} (owner answered {q['id']})"
 
     def build(recs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
