@@ -11,6 +11,7 @@ owner may approve it).
 2. Scope: every changed path is a file of the task, a new file or test beside them (the same
    folder, not a file the plan gives another task), an allowed test edit, or (a repair round) a
    path the ledger granted or the milestone's `mayTouch` covers.
+   A path a base sync brought in (HEAD equals the merged-in side there) is not the builder's.
 3. Protected paths (`profiles.PROTECTED`, the plan's `protected`, the `scripts` of package.json)
    belong to the owner, unless the task's `files` lists exactly that path.
 4. Baselines the plan declares may change only when no entry gets worse.
@@ -297,7 +298,8 @@ def check(repo: Path, base: str, scope: Scope) -> Result:
     mb = _git(repo, "merge-base", base, "HEAD").stdout.strip() or base
     moves = _renames(repo, base)
     rows = [ln.split("\t", 1) for ln in names.stdout.splitlines() if "\t" in ln]
-    changed = {p: s for s, p in rows}
+    synced = _synced(repo, mb, [p for _, p in rows])
+    changed = {p: s for s, p in rows if p not in synced}
     allow = set(scope.allow_test_edits)
     dirs = _file_dirs(scope.files)
     scan: list[str] = []  # test files and package.json: where a skip or `|| true` weakens a test
@@ -458,6 +460,23 @@ def _engine_write(repo: Path, mb: str, path: str, scope: Scope) -> bool:
     if ref and path.startswith("specs/"):
         return spec_patch.check(str(repo), mb, f"{ref}:{folder}delta.md", path)
     return path in scope.arch and is_architecture_path(path)
+
+
+def _synced(repo: Path, mb: str, paths: list[str]) -> set[str]:
+    """Paths that came in by a base sync (main or the integration tip merged into the checkout):
+    HEAD holds exactly what the merged-in side holds there, so they are not the builder's change.
+    A task's `factory-merge:` is not a sync; a conflict resolved to new content is the builder's."""
+    log = _git(repo, "log", "--merges", "--format=%P%x09%s", f"{mb}..HEAD").stdout
+    tips = [
+        parent
+        for ln in log.splitlines()
+        for parents, _, subject in [ln.partition("\t")]
+        if not subject.startswith("factory-merge: ")
+        for parent in parents.split()[1:]
+    ]
+    return {
+        p for p in paths if tips and any(_blob(repo, "HEAD", p) == _blob(repo, t, p) for t in tips)
+    }
 
 
 def _blob(repo: Path, ref: str, path: str) -> str:

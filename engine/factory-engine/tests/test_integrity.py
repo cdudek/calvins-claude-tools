@@ -496,3 +496,25 @@ def test_content_the_approval_commit_carried_is_not_a_change(change: Path) -> No
     assert res.ok
     commit(change, {"changes/s/intent.md": "edited\n"})
     assert not check(change, "main", Scope(files=["src/a.ts"], approved="appr")).ok
+
+
+def test_what_a_base_sync_brought_in_is_not_blamed_on_the_milestone(repo: Path) -> None:
+    """Run 140 M1: main and the integration tip were merged into the milestone, and ci.yml,
+    README.md, package.json scripts and another milestone's files were refused as M1's."""
+    git(repo, "branch", "cut", "main")  # the target the milestone was cut from; main then moves
+    git(repo, "checkout", "-q", "main")
+    write(repo, {"package.json": '{"scripts": {"a": "1"}}\n'})
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "main moves")
+    git(repo, "checkout", "-qb", "side", "main")
+    commit(repo, {".github/workflows/ci.yml": "on: push\n", "README.md": "y\n",
+                  "src/other.ts": "o\n", "src/a.test.ts": "changed\n"})  # fmt: skip
+    git(repo, "checkout", "-q", "task")
+    commit(repo, {"src/a.ts": "export const a = 2\n"})
+    git(repo, "merge", "-q", "--no-edit", "-m", "Merge integration into task", "side")
+    git(repo, "merge", "-q", "--no-edit", "main")
+    res = check(repo, "cut", Scope(files=["src/a.ts"]))
+    assert res.ok, whys(res)
+    commit(repo, {"README.md": "mine\n"})  # editing a synced file afterwards is the builder's
+    later = whys(check(repo, "cut", Scope(files=["src/a.ts"])))
+    assert "outside" in later and "README.md" in later
