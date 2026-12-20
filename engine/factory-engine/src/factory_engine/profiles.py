@@ -113,6 +113,55 @@ PLAN_PROGRAM_VERIFIERS = frozenset({scenarios.VERIFIER, "ux-verifier"})
 NEVER = ("Bash(claude *)", "Bash(codex *)", "Bash(*--dangerously-*)", "Bash(*bypassPermissions*)")
 
 
+def _deny_bash() -> tuple[str, ...]:
+    """What a builder's broad `Bash(*)` never runs (a deny beats an allow): publishing, merging,
+    destroying outside the worktree, privilege, secret files, and a download piped to a shell.
+    shortcut: command-line patterns, not a parser; the OS sandbox, the Read denies and the
+    PreToolUse guard still close the paths. `git rebase` is denied onto a remote ref only (a
+    pushed branch cannot be told from a local one here)."""
+    readers = (
+        "cat",
+        "less",
+        "more",
+        "head",
+        "tail",
+        "grep",
+        "rg",
+        "sed",
+        "awk",
+        "bat",
+        "source",
+        ".",
+    )
+    names = (".env", ".zshrc", ".ssh", ".aws")  # a name must start a path part: `grep process.env`
+    secrets = (  # is a real builder command
+        *(a for n in names for a in (f"*/{n}*", f"{n}*", f"* {n}*")),
+        "*.pem", "*.pem *", "*.key", "*.key *",
+    )  # fmt: skip
+    rm = [
+        f"rm {fl} {path}"
+        for fl in ("-rf", "-fr", "-Rf", "-fR", "-r -f", "-f -r")
+        for path in ("/*", "~*", "$*", "..*", "*../*", "* /*", "* ~*", "* ..*")
+    ]
+    pipes = [
+        f"{dl} * |{sp}{sh}*"
+        for dl in ("curl", "wget")
+        for sh in ("sh", "bash", "zsh")
+        for sp in ("", " ")
+    ]
+    return (
+        "git push", "git push *", "git -C * push*", "git -C * reset --hard*",
+        "git rebase origin/*", "git rebase * origin/*", "git rebase --onto *",
+        "gh pr merge*", "gh release*", "gh repo delete*", "gh api * DELETE*", "gh api * delete*",
+        "sudo", "sudo *", *rm,
+        *(f"{r} {s}" for r in readers for s in secrets),
+        "security find-generic-password *-w*", *pipes,
+    )  # fmt: skip
+
+
+DENY_BASH = tuple(f"Bash({c})" for c in _deny_bash())
+
+
 def check_rules(checks: list[str] | tuple[str, ...]) -> list[str]:
     """The configured invocation itself, so a builder can run the repo's own gate: `bundle exec
     rubocop` gives `Bash(bundle exec rubocop)` and `Bash(bundle exec rubocop *)`, never `bundle *`
@@ -202,15 +251,17 @@ def build_profile(
         allow += [f"Bash({c})" for c in EDIT_ONLY_COMMANDS]
     elif builder:
         allow += [f"Edit({wt}/**)", f"Write({wt}/**)"]
-        allow += [f"Bash({c} *)" for c in BUILDER_COMMANDS]
-        allow += [f"Bash({c})" for c in check_rules(checks)]
-        allow += [f"Bash({c})" for c in program_rules(programs) if f"Bash({c})" not in allow]
+        # Listing programs one by one kept refusing ordinary commands (cargo, sed -n, `P=...; ls`,
+        # `cd x && ...`) and each refusal parked a run. The wall: DENY_BASH, sandbox, guard.
+        allow.append("Bash(*)")
     if builder:
         # Edit(path) covers every file-editing tool; claude ignores Write(path) deny rules.
         # A protected glob that covers a file the approved plan gives this task stays editable
         # (1.x: such a change opens an owner item at the gate, it is never blocked here).
         kept = [g for g in (*PROTECTED, *protected) if not any(fnmatchcase(f, g) for f in owned)]
         deny += [f"Edit({p})" for p in kept]
+        if not edit_only:
+            deny += DENY_BASH
         logs = abs_rule(runs / "private-logs")
         deny += [f"Read({logs}/**)", f"Edit({logs}/**)"]
     elif role in VERIFY_EDIT_ROLES:  # allow-only: a deny cannot narrow an allow

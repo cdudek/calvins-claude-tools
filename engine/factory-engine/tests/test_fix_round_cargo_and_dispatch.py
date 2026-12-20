@@ -41,9 +41,10 @@ def test_every_program_of_a_compound_repo_check_is_allowed_for_a_builder_and_a_v
 ) -> None:
     (env.repo / ".factory").mkdir()
     (env.repo / ".factory/factory.yaml").write_text(f'checks:\n  - command: "{CARGO_CHECK}"\n')
-    for role in ("builder", "verifier"):
-        allow = plan(env.ctx(), call(role), None, "x").profile["permissions"]["allow"]  # type: ignore[index]
-        assert {"Bash(cargo)", "Bash(cargo *)"} <= set(allow), role
+    allow = plan(env.ctx(), call("verifier"), None, "x").profile["permissions"]["allow"]  # type: ignore[index]
+    assert {"Bash(cargo)", "Bash(cargo *)"} <= set(allow)
+    allow = plan(env.ctx(), call("builder"), None, "x").profile["permissions"]["allow"]  # type: ignore[index]
+    assert "Bash(*)" in allow  # a builder runs any program; the deny list is the wall
 
 
 def stream(*events: dict[str, Any]) -> str:

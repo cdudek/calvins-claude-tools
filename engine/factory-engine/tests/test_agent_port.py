@@ -377,21 +377,22 @@ def test_a_usage_limit_or_logout_marks_the_agent_unavailable() -> None:
     assert _result(AgentRun(error="claude reported error_max_turns: x"), 1, "").unavailable == ""
 
 
-def test_a_builder_profile_allows_the_programs_of_the_task_check_and_the_plan_setup(
+def test_a_builder_profile_allows_any_program_the_plan_runs_and_denies_the_publishing_ones(
     env: Env,
 ) -> None:
     task = {"id": "T1", "check": "cargo test --test x && pnpm vitest run", "setup": "uv sync"}
     ins = {"milestone": {"id": "M1", "tasks": [task]}, "task": task, "setup": "cargo fetch"}
-    allow = plan(env.ctx(), call("builder", inputs=ins), None, "x").profile["permissions"]["allow"]
-    assert "Bash(cargo *)" in allow and "Bash(cargo)" in allow
-    assert "Bash(uv *)" in allow  # already a builder command: no second rule
+    perms = plan(env.ctx(), call("builder", inputs=ins), None, "x").profile["permissions"]
+    assert "Bash(*)" in perms["allow"] and "Bash(git push *)" in perms["deny"]
     session = {**ins, "task": None, "tasks": [{"id": "T9", "check": "go test ./..."}]}
-    allow = plan(env.ctx(), call("builder", inputs=session), None, "x").profile["permissions"][
-        "allow"
-    ]
-    assert "Bash(go *)" in allow
+    assert (
+        "Bash(*)"
+        in plan(env.ctx(), call("builder", inputs=session), None, "x").profile["permissions"][
+            "allow"
+        ]
+    )
     other = plan(env.ctx(), call("reviewer", inputs=ins), None, "x").profile["permissions"]["allow"]
-    assert "Bash(cargo *)" not in other  # only a builder and the verifiers run the plan's commands
+    assert "Bash(*)" not in other and "Bash(cargo *)" not in other  # only a builder gets broad Bash
 
 
 def test_the_verifiers_may_run_the_programs_the_plan_and_the_repo_checks_name(env: Env) -> None:
@@ -421,7 +422,7 @@ def test_a_builder_may_read_the_plan_folder_that_is_not_in_its_worktree(env: Env
     allow = plan(env.ctx(), call("builder", inputs=ins), None, "x").profile["permissions"]["allow"]
     assert "Read(//run/repo/changes/x/**)" in allow
     assert not any(a.startswith(("Edit(//run", "Write(//run")) for a in allow)  # read-only
-    assert "Bash(find *)" in allow and "Bash(rg *)" in allow
+    assert "Bash(*)" in allow
 
 
 def test_the_brief_names_the_run_repos_change_folder() -> None:
