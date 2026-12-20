@@ -55,7 +55,7 @@ steps:
     next: { done: harden, exhausted: suites }
   - id: suites
     uses: gate-suites
-    with: { change: plan.change, milestone: plan.milestone, ci: steps.risk.output.ci }
+    with: { change: plan.change, milestone: plan.milestone, ci: steps.risk.output.ci, release: true }   # release: the full e2e suite runs here too
     next: { passed: hidden-tests, failed: fix-suites, pending: suites, environment: park }
   - id: fix-suites
     uses: builder-fix

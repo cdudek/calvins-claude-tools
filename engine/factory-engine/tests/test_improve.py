@@ -43,7 +43,7 @@ class FakeGh:
         if argv[0] != "gh":
             return RealShell().run(argv, cwd)
         self.calls.append(argv)
-        return (0, URL) if argv[1:3] == ["pr", "create"] else (1, "gh: not available")
+        return (0, URL) if argv[1:3] in (["pr", "create"], ["pr", "merge"]) else (1, "gh: no")
 
 
 class FakeAgent:
@@ -174,16 +174,14 @@ def rows_of(repo: Path) -> list[dict[str, Any]]:
     )
 
 
-def test_repo_proposal_is_a_draft_pr_on_its_own_branch(repo: Path) -> None:
+def test_repo_proposal_is_a_pr_on_its_own_branch_armed_for_auto_merge(repo: Path) -> None:
     gh = FakeGh()
     agent = FakeAgent({"AGENTS.md": "# rules\n- declare access\n"}, ["r1"])
     out = improve.propose(repo, rows_of(repo), 1, "2027-01-01", agent, gh)
-    assert out == [f"finding|standards|core STR-6|src/mod/*.ts: draft PR {URL}"]
-    (create,) = gh.calls
-    assert (
-        create[:4] == ["gh", "pr", "create", "--draft"]
-        and "merge" not in create[: create.index("--body")]
-    )
+    assert out == [f"finding|standards|core STR-6|src/mod/*.ts: PR {URL}, merging when CI is green"]
+    create, merge = gh.calls
+    assert create[:3] == ["gh", "pr", "create"] and "--draft" not in create  # a draft cannot merge
+    assert merge == ["gh", "pr", "merge", URL, "--squash", "--auto"]
     body = create[create.index("--body") + 1]
     assert "r1, r2" in body and "**Score:**" in body and "src/mod/a.ts:4" in body
     assert git(repo, "ls-remote", "--heads", "origin", "factory-improve/2027-01-01-1")
@@ -267,12 +265,22 @@ def with_check(repo: Path) -> str:
     return bad
 
 
+def test_auto_merge_false_leaves_the_improve_pr_to_the_owner(repo: Path) -> None:
+    (repo / ".factory").mkdir(exist_ok=True)
+    (repo / ".factory" / "factory.yaml").write_text("autoMerge: false\n")
+    gh = FakeGh()
+    agent = FakeAgent({"AGENTS.md": "# rules\n- declare access\n"}, ["r1"])
+    out = improve.propose(repo, rows_of(repo), 1, "2027-01-01", agent, gh)
+    assert out == [f"finding|standards|core STR-6|src/mod/*.ts: PR {URL}"]
+    assert [c[:3] for c in gh.calls] == [["gh", "pr", "create"]]
+
+
 def test_a_check_that_fails_on_the_evidence_and_passes_on_base_is_proposed(repo: Path) -> None:
     bad = with_check(repo)
     gh = FakeGh()
     agent = FakeAgent({"tests/check_rule.py": RULE}, ["r1"], {"badRef": bad})
     out = improve.propose(repo, rows_of(repo), 1, "2027-01-01", agent, gh)
-    assert out == [f"finding|standards|core STR-6|src/mod/*.ts: draft PR {URL}"]
+    assert out == [f"finding|standards|core STR-6|src/mod/*.ts: PR {URL}, merging when CI is green"]
 
 
 @pytest.mark.parametrize("rule", ["import sys\nsys.exit(0)\n", "import sys\nsys.exit(1)\n"])

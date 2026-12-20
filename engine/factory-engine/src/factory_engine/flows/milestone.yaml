@@ -30,7 +30,7 @@ steps:
   - id: build
     uses: build-tasks          # fans out tasks 2-3 at a time; per-task outcomes in the run record
     with: { <<: *ms, divergence: steps.premise.output.divergence }   # its output carries `milestone`: on the light path, with the files and requirements change.md named
-    next: { done: risk, partial: risk, none: park }
+    next: { done: risk, partial: risk, none: park, waiting: park }   # waiting: an earlier milestone's PR is not merged yet
   - id: risk
     uses: risk-tier            # L3: the tier of what was built, in code; it gates the stations below
     with: { change: plan.change, shipping: plan.shipping, milestone: steps.build.output.milestone, protected: plan.protected }
@@ -125,6 +125,7 @@ steps:
       milestone: steps.build.output.milestone
       scope: milestone
       cadence: plan.cadence
+      autoMerge: plan.autoMerge   # a milestone PR is armed for auto-merge once CI is green, whatever its tier
       run: steps.risk.output.run
     next: { handoff: done, held: done, waiting: handoff, ci-red: fix-ci, stale: sync, refused: park }
   - id: sync

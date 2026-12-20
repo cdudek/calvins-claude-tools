@@ -31,7 +31,7 @@ from factory_engine.cli_go import (
     read_block,
     write_issues,
 )
-from factory_engine.config import load_cadence, stations_off
+from factory_engine.config import load_auto_merge, load_cadence, stations_off
 from factory_engine.executor import add_item
 from factory_engine.loader import load_merged
 from factory_engine.questions import surfacer
@@ -173,6 +173,7 @@ def _adopt(
         read_block(shown.stdout),
         {"planPath": plan_rel, "approved": sha, "slug": slug},
         load_cadence(repo),
+        load_auto_merge(repo),
     )
     states = milestone_states(plan["milestones"], recs)
     items = [_item(r) for r in ledger.unresolved(recs) if r.get("kind") not in ONE_X_ONLY]
