@@ -115,9 +115,9 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             ],
             kit.cwd,
         )
-        bad = [
-            p for p in files if not spec_patch.check(str(kit.cwd), leg["approved"], delta_ref, p)
-        ]
+        # check the commit this step just made, not approved...HEAD: spec edits the base made after
+        # the approval (another change's delta, a hand fix) are not this delta's patch (r3)
+        bad = [p for p in files if not spec_patch.check(str(kit.cwd), "HEAD~1", delta_ref, p)]
         if bad:
             kit.shell.run(["git", "reset", "-q", "--hard", "HEAD~1"], kit.cwd)
             return result(
