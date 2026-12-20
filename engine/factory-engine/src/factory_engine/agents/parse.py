@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 _ENVELOPE = re.compile(r"<result>(.*?)</result>", re.S)
@@ -24,6 +24,7 @@ class AgentRun:
     turns: int | None = None
     first_turn: int | None = None  # input tokens of the first model turn: the context a step loads
     error: str | None = None  # the CLI reported a failure
+    denied: list[str] = field(default_factory=list)  # Bash commands the permission profile refused
 
 
 def extract_envelope(text: str) -> tuple[dict[str, Any] | None, str | None]:
@@ -61,9 +62,14 @@ def _int(v: Any) -> int:
 def parse_claude_stream(stdout: str) -> AgentRun:
     run, last_text = AgentRun(), ""
     got_result = False
+    commands: dict[str, str] = {}  # Bash tool_use id -> its command, to name what was refused
     for e in _events(stdout):
         kind = e.get("type")
-        if kind == "system" and e.get("subtype") == "init":
+        if kind == "system" and e.get("subtype") == "permission_denied":
+            if e.get("tool_name") == "Bash":
+                said = commands.get(str(e.get("tool_use_id"))) or str(e.get("message") or "")
+                run.denied.append(said[:200])
+        elif kind == "system" and e.get("subtype") == "init":
             run.session = e.get("session_id") or run.session
             run.model = e.get("model") or run.model
         elif kind == "assistant":
@@ -76,6 +82,10 @@ def parse_claude_stream(stdout: str) -> AgentRun:
                 ) or None  # fmt: skip
             blocks = (e.get("message") or {}).get("content")
             if isinstance(blocks, list):
+                for b in blocks:
+                    if b.get("type") == "tool_use" and b.get("name") == "Bash":
+                        cmd = (b.get("input") or {}).get("command")
+                        commands[str(b.get("id"))] = str(cmd or "")
                 texts = [b.get("text", "") for b in blocks if b.get("type") == "text"]
                 last_text = "".join(texts) or last_text
         elif kind == "result":
