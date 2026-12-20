@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from factory_engine import ci_paths, integrate, light
+from factory_engine import ci_paths, integrate, light, naming, release_type
 from factory_engine.plancheck import _delta_entries
 from factory_engine.ship import numbers as check_numbers
 from factory_engine.stepkit import (
@@ -883,6 +883,14 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     )
     ci = ci_paths.current(kit.shell, kit.cwd, ins.get("ci"))
     body = release_body(kit, ins, leg["slug"], code, sample, src_head, ci)
+    file = kit.cwd / "changes" / leg["slug"] / "delta.md"
+    delta = file.read_text() if file.is_file() else ""
+    kind, major = release_type.release_type(
+        delta, str(ins.get("workType") or ""), bool((ci or {}).get("docsOnly")),
+        str(ins.get("releaseType") or ""), bool(ins.get("breaking")),
+    )  # fmt: skip
+    if major:  # semantic-release reads the footer of the squash commit, which is the PR body
+        body += release_type.footer(delta, leg["slug"])
     if number:  # a reused PR shows this candidate's proof, never the one before a fix
         rc, said = gh_run(kit, ["gh", "pr", "edit", number, "--body", body], kit.cwd)
         if rc != 0:
@@ -902,7 +910,13 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                 "--head",
                 branch,
                 "--title",
-                f"{leg['slug']}: release",
+                naming.pr_title(
+                    leg["slug"],
+                    kind,
+                    major,
+                    ins,
+                    f", {only['id']}" if only and only.get("id") else "",
+                ),
                 "--body",
                 body,
             ],

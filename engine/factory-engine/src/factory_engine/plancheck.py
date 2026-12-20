@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from factory_engine import release_type
 from factory_engine.guards.scenarios import PROD_PATTERNS, SERIAL
 from factory_engine.profiles import PROTECTED
 
@@ -613,6 +614,7 @@ def _keys_errs(plan: dict[str, Any]) -> list[str]:
             or integ == plan.get("base")
         ):
             errs.append("integration must be a branch name different from base")
+    errs += release_type.errors(plan)
     if "tests" in plan:
         errs += _tests_errs(plan["tests"])
     if "allowTestEdits" in plan:

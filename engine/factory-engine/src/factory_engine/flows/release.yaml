@@ -284,6 +284,9 @@ steps:
       shipping: plan.shipping
       milestones: plan.milestones
       requirements: plan.requirements
+      workType: plan.workType   # the PR title's Conventional Commit type
+      releaseType: plan.releaseType
+      breaking: plan.breaking
       stationsOff: plan.off   # stations switched off at GO, named in the PR body
       withheld: plan.withheldRequirements   # a partial release: its outcomes are left out of the PR body
       withheldMilestones: plan.withheldMilestones   # ...and the milestones named with why

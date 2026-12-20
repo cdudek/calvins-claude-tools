@@ -461,11 +461,11 @@ def _maintain(call: StepCall, env: Any, cwd: Path, wt: Path, branch: str, base: 
             "blocked", "the corrected skill fails its own check: " + "; ".join(bad), out, gaps
         )
     fixes = [str(x) for x in out.get("fixes") or []]
-    if why := commit_skill(env.shell, wt, "factory: refresh the verify skill and feature map"):
+    if why := commit_skill(env.shell, wt, "chore: refresh the verify skill and feature map"):
         return _out("blocked", f"could not commit the correction: {why}", out, gaps)
     body = "## Corrections\n\n" + "\n".join(f"- {x}" for x in fixes or ["see the diff"])
     body += "\n\nOnly `.claude/skills/verify/` changes; each correction was re-driven live."
-    url, why = open_pr(env.shell, wt, branch, base, "factory: refresh the verify skill", body)
+    url, why = open_pr(env.shell, wt, branch, base, "chore: refresh the verify skill", body)
     if why:
         return _out(
             "blocked",
