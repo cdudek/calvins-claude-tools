@@ -5,6 +5,7 @@ status to the outcome, so a script never names an outcome the step does not decl
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -259,13 +260,17 @@ def owner_held_findings(
 
 
 def ship_triage(
-    ins: dict[str, Any], out: dict[str, Any], failing: list[str], carried: list[dict[str, Any]]
+    ins: dict[str, Any],
+    out: dict[str, Any],
+    failing: list[str],
+    carried: list[dict[str, Any]],
+    accepted: list[str] | None = None,
 ) -> dict[str, Any]:
     """The owner shipped what passes: no round and no park. What the reviews still find stays
     open for the release PR and the follow-up; the failing requirements are waived and the failing
     hidden checks withheld (`ship.grant_ship`), so only a final-verify finding is left of its
     review, and only what it says in public (`public_reason`)."""
-    from factory_engine.questions import public_reason
+    from factory_engine.questions import public_reason, same_finding
 
     items = list(carried)
     for n in failing:
@@ -278,6 +283,16 @@ def ship_triage(
         else:
             said = _first_line(ins.get(n + "Log")) or str(ins.get(n))
             items.append({"reason": said if n == "architecture" else f"{n}: {said}"})
+
+    def key(reason: str) -> str:  # the same finding by review and file:line, else by its words
+        m = re.match(r"(\w+): \w+ (\S+:\d+)", reason)
+        return f"{m.group(1)} {m.group(2)}" if m else same_finding(reason)[:80]
+
+    seen = {key(str(i["reason"])) for i in items}
+    for line in accepted or []:  # what the owner's answer accepted (public text, once each)
+        if key(line) not in seen:
+            items.append({"reason": line})
+            seen.add(key(line))
     note = f"shipped what passes at the owner's word: {len(items)} item(s) left open"
     return result(output={**out, "status": "done", "items": items, "note": note})
 
@@ -292,8 +307,8 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     rounds = max(int(ins.get("rounds") or 0), int(ins.get("architectureRounds") or 0))
     held_open, ins = owner_held_findings(kit, ins, failing)
     out: dict[str, Any] = {"failing": failing, "recheck": {}, "carried": carried}
-    if kit and kit.change and receipts.shipped(kit.change.records()):
-        return ship_triage(ins, out, failing, [*carried, *held_open])
+    if kit and kit.change and (grant := receipts.shipped(kit.change.records())):
+        return ship_triage(ins, out, failing, [*carried, *held_open], grant.get("findings"))
     unverified = ins.get("verify") == "unverified"  # inconclusive is never a pass
     if unverified and not failing and int(ins.get("verifyVisits") or 0) < 2:
         why = _first_line(ins.get("verifyLog")) or "no reason given"

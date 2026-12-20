@@ -197,6 +197,7 @@ def test_the_answer_waives_withholds_accepts_and_files_one_follow_up(
     assert "Scenario" not in fu.body and "step 1 cannot" not in fu.body and "step 5" not in fu.body
     assert "### Open findings of release/security (2)" in fu.body
     assert "the lock is missing" in fu.body and "redo drops the chord" in fu.body
+    assert "used its" not in fu.body  # the engine's own note is not a finding
     assert "factory:ready" not in fu.labels
     assert receipts.followup(recs) == fu.id
     assert after.issue["followup"] == fu.id
@@ -306,6 +307,17 @@ def test_triage_parks_without_the_grant_and_goes_on_with_it() -> None:
     assert out["status"] == "done" and "shipped what passes" in out["note"]
     assert [i["reason"].split(":")[0] for i in out["items"]] == ["security"]  # the open finding
     assert ev["outcome"] == "done" and ev["items"] == []  # the owner answered them already
+    # what the owner's answer accepted rides along once, whatever the reviews say this visit
+    held = {
+        **SHIP,
+        "findings": [
+            "security: major a.ts:1 lock: the lock is missing",
+            "verify: major c.ts:3 finding-1: redo drops the chord",
+        ],
+    }
+    both, _ = triage([WAIVER, held])
+    assert [i["reason"][:14] for i in both["items"]] == ["security: majo", "verify: major "]
+    assert len(both["items"]) == 2  # the security finding of this visit is the same finding
 
 
 def test_a_withheld_hidden_check_cannot_fail_the_final_verify(tmp_path: Path) -> None:

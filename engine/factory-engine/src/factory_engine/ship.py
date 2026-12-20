@@ -55,15 +55,20 @@ def numbers(checks: list[str]) -> str:
     return ", ".join(number(c) for c in sorted(checks, key=lambda c: (len(number(c)), number(c))))
 
 
-def _public(text: Any) -> str:
+def _public(text: Any, room: int = 320) -> str:
     """A final-verify observation as the follow-up may say it: the sentences that name a hidden
-    scenario are dropped, the rest follows the house rule (`hidden.sanitize`)."""
+    scenario are dropped, each kept one follows the house rule (`hidden.sanitize`), whole
+    sentences up to `room` characters."""
     from factory_engine.questions import _HOLDOUT
     from factory_engine.stepkit.hidden import sanitize
 
     flat = " ".join(str(text or "").split())
-    kept = [x for x in re.split(r"(?<=[.!?])\s+", flat) if not _HOLDOUT.search(x)]
-    return sanitize(" ".join(kept)) if kept else ""
+    kept: list[str] = []
+    for s in (x for x in re.split(r"(?<=[.!?])\s+", flat) if not _HOLDOUT.search(x)):
+        if kept and len(" ".join(kept)) + len(s) > room:
+            break
+        kept.append(sanitize(s) + ("…" if len(" ".join(s.split())) > 160 else ""))
+    return " ".join(kept)
 
 
 def failing_requirements(store: Store, r: Any) -> dict[str, str]:
@@ -97,11 +102,13 @@ def failing_requirements(store: Store, r: Any) -> dict[str, str]:
 def _findings(r: Any, members: set[str]) -> dict[str, list[str]]:
     """The open findings the answered questions held, by step; a final-verify finding keeps only
     what it says in public (`public_reason`)."""
-    from factory_engine.questions import _one_sentence, public_reason
+    from factory_engine.questions import _NOTE, _one_sentence, public_reason
 
     out: dict[str, list[str]] = {}
     for i in r.items:
         if i["id"] not in members or i.get("closed") or not i.get("reason"):
+            continue
+        if _NOTE.match(i["reason"]):  # the engine's own note, not a finding
             continue
         said = public_reason(i["reason"]) if i["step"].endswith("final-verify") else i["reason"]
         if said and (line := _one_sentence(said, 220)) not in out.setdefault(i["step"], []):
@@ -148,6 +155,7 @@ def grant_ship(store: Store, r: Any, q: dict[str, Any], members: set[str]) -> No
     qid = q["id"]
     if receipts.shipped(ledger.read(repo, slug)) is None:
         reqs, checks = failing_requirements(store, r), failing_checks(store)
+        found = _findings(r, members)
         file = holdouts.withheld_file(repo, slug)
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(json.dumps(sorted({*checks, *read_withheld(file)})))
@@ -162,6 +170,7 @@ def grant_ship(store: Store, r: Any, q: dict[str, Any], members: set[str]) -> No
                 *({"t": "grant", "kind": "waive", "reqs": [x], "why": w + why, "by": by}
                   for x, w in reqs.items() if x not in gone),
                 {"t": "grant", "kind": "ship", "q": qid, "reqs": list(reqs), "items": len(members),
+                 "findings": [x for rows in found.values() for x in rows],  # public, once each
                  "by": by, "why": "ship what passes" + why},
             ]  # fmt: skip
 
