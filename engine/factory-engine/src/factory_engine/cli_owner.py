@@ -46,6 +46,7 @@ from factory_engine.questions import (
     record_answer,
     refresh_fix_offer,
     reopen_defaulted_items,
+    rescope_fix_rounds,
     surfacer,
 )
 from factory_engine.record import READY, RUNNING, RunRecord, engine_revision
@@ -374,6 +375,8 @@ def cmd_resume(
         )
         if tracker is not None and issue:
             post_open(store, tracker, comment_answers=by_comment and bool(cfg.owner))
+    if n := rescope_fix_rounds(store):
+        print(f"{run_id}: {n} granted fix round(s) now cover only what their own question covers")
     rec = apply_answers(store, tracker)
     if rec.status == PARK and (moved := retry_on_new_engine(repo, run_id, store, rec)):
         print(moved)

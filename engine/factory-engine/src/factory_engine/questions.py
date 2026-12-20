@@ -1159,17 +1159,36 @@ def owner_bound(r: RunRecord, i: dict[str, Any], gone: dict[str, str]) -> bool:
                       gone, files)  # fmt: skip
 
 
+def accepted_ids(r: RunRecord) -> set[str]:
+    """The items the owner already decided to go on with: answered "go on with the item noted",
+    or settled by "ship what passes". No fix round covers them."""
+    out: set[str] = set()
+    for o in r.questions:
+        if o["status"] == ANSWERED and o.get("answer"):
+            act = next((x["action"] for x in o["options"] if x["key"] == o["answer"]), "")
+            if act not in ("accept", SHIP):
+                continue
+        elif not o.get("ships"):
+            continue
+        out.update(o.get("members") or [o["id"]])
+    return out
+
+
 def round_items(
     r: RunRecord, q: dict[str, Any], recs: list[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[str]]:
     """The open items a granted round covers, and the findings handed to the builder for them
     (each once: a finding carried forward is the same finding), and the ids of the items the
-    owner's side holds. Left out, so they stay open: an
-    item the owner's asset or a waived requirement holds, one a later question replaced, and a
-    UI/UX item nobody asks about any more (the owner accepted it earlier)."""
+    owner's side holds. An answer on one item question covers that item, on a grouped question
+    that group's items; only a stop question offers the round for the whole release. Left out,
+    so they stay open: an item the owner already accepted or shipped, one the owner's asset or a
+    waived requirement holds, one a later question replaced, and a UI/UX item nobody asks about
+    any more."""
     from factory_engine.stepkit.receipts import waived
 
     gone = waived(recs)
+    scope = None if q["kind"] != ITEM else set(q.get("members") or [q["id"]])
+    taken = accepted_ids(r)
     live = {
         m
         for o in r.questions
@@ -1180,6 +1199,8 @@ def round_items(
     covered: dict[str, dict[str, Any]] = {}
     owners: set[str] = set()
     for i in r.items:
+        if (scope is not None and i["id"] not in scope) or i["id"] in taken - (scope or set()):
+            continue
         review = REVIEW_OF.get(i["step"].partition("/")[2]) if fixable(i["step"]) else None
         if review is None or i.get("closed") or not i.get("reason") or _NOTE.match(i["reason"]):
             continue
@@ -1225,15 +1246,18 @@ def grant_fix_round(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
     held, covered, owners = round_items(r, q, ledger.read(repo, slug))
 
     def build(recs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
-        if any(x.get("t") == "grant" and x.get("kind") == FIX_ROUND and x.get("M") == ms
-               and x.get("park") == park for x in recs):  # fmt: skip
-            return None
+        mine = [x for x in recs if x.get("t") == "grant" and x.get("kind") == FIX_ROUND
+                and x.get("M") == ms and x.get("park") == park]  # fmt: skip
         why = f"owner answered {qid}"
+        if any(x.get("why") == why for x in mine):
+            return None
+        grant = {"t": "grant", "kind": FIX_ROUND, "M": ms, "park": park, "rounds": rounds,
+                 "why": why, "items": covered, "scoped": True}  # fmt: skip
+        if mine:  # a sibling answer of the same park: its items join the round, which is one
+            return [{**grant, "itemsOnly": True}]
         # the `retry` mark buys the builder a fresh attempt budget too: without it the granted
         # round reaches fix-all and stops at once on the spent review attempts
-        return [{"t": "grant", "kind": FIX_ROUND, "M": ms, "park": park, "rounds": rounds,
-                 "why": why, "items": covered},
-                {"t": "retry", "M": ms, "why": why}]  # fmt: skip
+        return [grant, {"t": "retry", "M": ms, "why": why}]
 
     ledger.append(repo, slug, build)
     ids = {i["id"] for i in held} | owners  # the owner's own items stay open, asked no more
@@ -1245,6 +1269,68 @@ def grant_fix_round(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
             mine <= ids or o["kind"] == STOP
         ):  # fmt: skip
             o.update(status=SUPERSEDED, covers=qid)
+
+
+def rescope_fix_rounds(store: Store) -> int:
+    """Repair for a run an engine before 2.12.3 left: a round the owner granted on one item or one
+    group covered every open finding of the release, the ones already accepted or shipped too.
+    The grant is scoped again to what its own question covers (a record that replaces the items
+    of the old one, `narrows`), and the other items give up the round they were stamped with.
+    Returns how many grants it narrowed; a second call finds none."""
+    repo = getattr(store, "repo", None)
+    rec = store.load()
+    slug = str(((rec.plan if rec else {}).get("change") or {}).get("slug") or "")
+    if repo is None or rec is None or not slug:
+        return 0
+    done: list[dict[str, Any]] = []
+
+    def build(recs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+        done.clear()
+        out: list[dict[str, Any]] = []
+        # only the newest grants can still act: an older one was spent by its round
+        newest = max(
+            (int(x.get("rounds") or 0) for x in recs if x.get("kind") == FIX_ROUND), default=0
+        )
+        for q in rec.questions:
+            if q["kind"] != ITEM or q["status"] != ANSWERED or not q.get("applied"):
+                continue
+            act = next((o["action"] for o in q["options"] if o["key"] == q.get("answer")), "")
+            if act != FIX_ROUND:
+                continue
+            why = f"owner answered {q['id']}"
+            grant = next(
+                (
+                    x
+                    for x in recs
+                    if x.get("t") == "grant"
+                    and x.get("kind") == FIX_ROUND
+                    and x.get("why") == why
+                    and not x.get("itemsOnly")
+                ),
+                None,
+            )
+            if grant is None or grant.get("scoped") or int(grant.get("rounds") or 0) < newest:
+                continue
+            if any(x.get("narrows") == why for x in recs):
+                continue
+            held, covered, _ = round_items(rec, q, recs)
+            keep = {k: v for k, v in grant.items() if k not in ("n", "ts")}
+            out.append({**keep, "items": covered, "itemsOnly": True, "narrows": why})
+            if len(covered) < len(grant.get("items") or []):
+                done.append({"park": grant.get("park"), "keep": [i["id"] for i in held]})
+        return out or None
+
+    ledger.append(repo, slug, build)
+
+    def mutate(r: RunRecord) -> None:
+        for d in done:
+            for i in r.items:
+                if i.get("fixRound") == d["park"] and i["id"] not in d["keep"]:
+                    i.pop("fixRound")
+
+    if done:
+        store.update(mutate)
+    return len(done)
 
 
 def no_release(store: Store, r: RunRecord) -> bool:

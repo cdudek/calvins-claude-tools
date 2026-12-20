@@ -724,6 +724,11 @@ class Executor:
         for sid in (r.current or "", *(senders if len(senders) == 1 else ())):
             out = (r.data.get(sid) or {}).get("output")  # its own output, else its sender's
             hint = out.get("reopenAt") if isinstance(out, dict) else None
+            if hint is None and isinstance(out, dict) and out.get("status") == "refused":
+                # a refusal an older engine stored without one: derived from what it lacks
+                from factory_engine.stepkit.receipts import reopen_at
+
+                hint = reopen_at([str(m) for m in out.get("missing") or []])
             if hint in self.steps:
                 return str(hint)
         return None

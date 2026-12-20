@@ -833,7 +833,8 @@ def test_release_pr_refusal_for_a_missing_gate_receipt_says_where_to_reopen() ->
     out = publish.release_pr_run(
         release_doc(), kit(FakeChange(recs=unverified, holdout="d1"), FakeShell())
     )
-    assert out["output"]["status"] == "refused" and "reopenAt" not in out["output"]
+    # no verifier PASS is made only by the reviews: triage sees the failing requirement there
+    assert out["output"]["status"] == "refused" and out["output"]["reopenAt"] == "reviews"
 
 
 def full_release_ledger() -> list[dict[str, Any]]:

@@ -944,3 +944,23 @@ def test_a_retry_answered_on_a_parked_release_resumes_at_the_step_its_output_nam
     rec = Executor(flow, defs, store, again.ports).run(resume=True)
     assert rec.status == "done", rec.reason
     assert [c.step for c in again.agent_calls()] == ["ms", "release"]  # the milestones ran first
+
+
+def test_a_release_pr_refused_for_a_missing_verifier_pass_reopens_at_the_reviews() -> None:
+    # r3 (2.12.2): release-pr refused "no verifier PASS" with no `reopenAt` (an older engine stored
+    # it so); the owner's retry or grant re-ran release-pr and refused again, with no triage
+    flow, defs = custom(
+        {"reviews": {"outcomes": ["done"]}, "ship": {"outcomes": ["done", "refused"]}},
+        [{"id": "reviews", "uses": "reviews", "next": {"done": "ship"}},
+         {"id": "ship", "uses": "ship", "next": {"done": "done", "refused": "park"}}],
+    )  # fmt: skip
+    missing = ["verify: no verifier PASS at the release candidate for req-20"]
+    refused = {"outcome": "refused", "output": {"status": "refused", "missing": missing}}
+    store = MemoryStore()
+    ex = Executor(flow, defs, store, ScriptedPorts({"reviews": ["done"], "ship": [refused]}).ports)
+    ex.start({})
+    assert ex.run().status == "park" and store.load().current == "ship"
+    again = ScriptedPorts({"reviews": ["done"], "ship": ["done"]})
+    rec = Executor(flow, defs, store, again.ports).run(resume=True)
+    assert rec.status == "done", rec.reason
+    assert [c.step for c in again.agent_calls()][:2] == ["reviews", "ship"]  # the reviews ran again
