@@ -29,7 +29,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from factory_engine import cli_go, holdouts, light, worktype
+from factory_engine import ci_bootstrap, cli_go, holdouts, light, worktype
 from factory_engine.config import load_design, load_risk, load_roles
 from factory_engine.context import FACTORY_EMAIL, FACTORY_NAME, RunContext
 from factory_engine.events import EventLog
@@ -415,5 +415,6 @@ def show_worktype(repo: Path, issue_ref: str, override: str | None) -> int:
 def dispatch(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
     if args.cmd == "worktype":
         return show_worktype(Path(args.repo).resolve(), args.issue, args.work_type)
+    ci_bootstrap.ensure(Path(args.repo).resolve())  # CI and a protected default branch, reported
     return plan_issue(Path(args.repo).resolve(), args.issue, args.slug, defs, base=args.base,
                       then_go=args.then_go, work_type=args.work_type)  # fmt: skip

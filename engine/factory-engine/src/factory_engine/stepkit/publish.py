@@ -112,6 +112,12 @@ def has_base(kit: Kit, base: str, oid: Any, head: str) -> bool:
     return rc != 1
 
 
+def has_workflow(kit: Kit, rev: str) -> bool:
+    """The candidate carries a GitHub workflow, so a PR with no check yet is waiting for CI."""
+    rc, out = kit.shell.run(["git", "ls-tree", "--name-only", rev, ".github/workflows/"], kit.cwd)
+    return rc == 0 and any(ln.strip().endswith((".yml", ".yaml")) for ln in out.splitlines())
+
+
 def _running(info: dict) -> bool:
     """A check run or status on the PR that has not finished yet."""
     return any(
@@ -1014,6 +1020,54 @@ def release_merge(
     if info.get("isDraft"):
         return refused(f"PR {number} is a draft")
     note = ""
+    state = info.get("mergeStateStatus")
+    if state in ("BEHIND", "DIRTY"):  # base moved after the sync: the flow syncs and verifies again
+        if state == "BEHIND":
+            gh_run(kit, ["gh", "pr", "update-branch", number, "--rebase"], kit.cwd)
+        return result(
+            output={"status": "stale", "pr": number}, log=f"PR {number} is {state} against {base}"
+        )
+    waiting = {"id": f"ci-{number}", "deadline": kit.now() + CI_WAIT}
+    # every check the PR shows, not only the required ones: a repo with no ruleset requires none,
+    # and its red CI must still keep the PR from the owner
+    rc, text = gh_run(kit, ["gh", "pr", "checks", number, "--json", "name,bucket,link"], kit.cwd)
+    rows = _json(text)
+    if not isinstance(rows, list):
+        if not re.search(r"no (?:required )?checks reported", text, re.I):  # unknown is never green
+            return result(
+                output={"status": "waiting", "pr": number},
+                pending=waiting,
+                log=f"the checks of PR {number} cannot be read: {text[-300:]}",
+            )
+        rows = []
+    red = [x for x in rows if x.get("bucket") in ("fail", "cancel")]
+    wait = [x for x in rows if x.get("bucket") not in ("pass", "skipping", "fail", "cancel")]
+    if red and not has_base(kit, base, info.get("baseRefOid"), candidate):
+        # a repo that does not require up-to-date branches shows BLOCKED, not BEHIND, when the base
+        # moved: the fix may be there (heapthat #307 after #308), so the flow merges it first
+        return result(
+            output={"status": "stale", "pr": number},
+            log=f"required check {red[0].get('name')} is red on PR {number} and {base} moved",
+        )
+    if red:  # the fix round reads this log: name every red check and where its run is
+        names = ", ".join(f"{x.get('name')} ({x.get('link') or 'no link'})" for x in red)
+        return result(
+            output={"status": "ci-red", "pr": number},
+            log=f"check {names} is red on PR {number}",
+        )
+    if wait:
+        return result(
+            output={"status": "waiting", "pr": number},
+            pending=waiting,
+            log=f"check {wait[0].get('name')} is pending on PR {number}",
+        )
+    if not rows and has_workflow(kit, candidate):  # CI exists but has not registered a run yet
+        return result(
+            output={"status": "waiting", "pr": number},
+            pending=waiting,
+            log=f"PR {number} has a CI workflow and no check has reported yet",
+        )
+    note = ""
     ci = ci_paths.current(kit.shell, kit.cwd, ins.get("ci"))  # this base and this candidate's own
     if (
         (ci or {}).get("tier") in ("ship", "show")
@@ -1030,46 +1084,6 @@ def release_merge(
         )
         if rc != 0:
             note = f"; auto-merge was refused, the owner merges it ({said.strip()[-200:]})"
-    state = info.get("mergeStateStatus")
-    if state in ("BEHIND", "DIRTY"):  # base moved after the sync: the flow syncs and verifies again
-        if state == "BEHIND":
-            gh_run(kit, ["gh", "pr", "update-branch", number, "--rebase"], kit.cwd)
-        return result(
-            output={"status": "stale", "pr": number}, log=f"PR {number} is {state} against {base}"
-        )
-    waiting = {"id": f"ci-{number}", "deadline": kit.now() + CI_WAIT}
-    rc, text = gh_run(
-        kit, ["gh", "pr", "checks", number, "--required", "--json", "name,bucket,link"], kit.cwd
-    )
-    rows = _json(text)
-    if not isinstance(rows, list):
-        if not re.search(r"no (?:required )?checks reported", text, re.I):  # unknown is never green
-            return result(
-                output={"status": "waiting", "pr": number},
-                pending=waiting,
-                log=f"the required checks of PR {number} cannot be read: {text[-300:]}",
-            )
-        rows = []
-    red = [x for x in rows if x.get("bucket") in ("fail", "cancel")]
-    wait = [x for x in rows if x.get("bucket") not in ("pass", "skipping", "fail", "cancel")]
-    if red and not has_base(kit, base, info.get("baseRefOid"), candidate):
-        # a repo that does not require up-to-date branches shows BLOCKED, not BEHIND, when the base
-        # moved: the fix may be there (heapthat #307 after #308), so the flow merges it first
-        return result(
-            output={"status": "stale", "pr": number},
-            log=f"required check {red[0].get('name')} is red on PR {number} and {base} moved",
-        )
-    if red:
-        return result(
-            output={"status": "ci-red", "pr": number},
-            log=f"required check {red[0].get('name')} is red on PR {number}",
-        )
-    if wait:
-        return result(
-            output={"status": "waiting", "pr": number},
-            pending=waiting,
-            log=f"required check {wait[0].get('name')} is pending on PR {number}",
-        )
     if state == "BLOCKED" and _running(info):  # a required check not yet reported keeps it BLOCKED
         return result(
             output={"status": "waiting", "pr": number},
