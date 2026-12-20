@@ -21,7 +21,8 @@ from typing import Any
 
 from factory_engine import ledger, metrics
 from factory_engine.agents.port import AgentRouter
-from factory_engine.config import Role, load_roles
+from factory_engine.ci_bootstrap import arm_auto_merge
+from factory_engine.config import Role, load_auto_merge, load_roles
 from factory_engine.context import RunContext
 from factory_engine.ports import AgentPort, StepCall
 from factory_engine.questions import ANSWERED, ITEM
@@ -349,7 +350,8 @@ def _body(p: dict[str, Any], summary: str) -> str:
         f"## Pattern\n\n- **Key:** `{p['key']}`\n- **Score:** {p['score']} "
         f"({p['count']} occurrences in {len(p['runs'])} run(s))\n\n## Evidence\n\n"
         f"- **Runs:** {', '.join(p['runs'])}\n{ev}\n\n## Change\n\n{summary}\n\n"
-        "## Review\n\n- **Merge:** a person decides; nothing here auto-merges.\n"
+        "## Review\n\n- **Merge:** squash-merges itself once CI is green (`autoMerge: false` in "
+        "factory.yaml leaves it to a person).\n"
     )
 
 
@@ -440,7 +442,6 @@ def _propose_repo(
                 "gh",
                 "pr",
                 "create",
-                "--draft",
                 "--head",
                 branch,
                 "--title",
@@ -450,11 +451,13 @@ def _propose_repo(
             ],
             wt,
         )
-        return (
-            f"{p['key']}: draft PR {url.strip().splitlines()[-1] if url.strip() else '(none)'}"
-            if rc2 == 0
-            else f"{p['key']}: gh failed: {url.strip()[-200:]}"
-        )
+        if rc2 != 0:
+            return f"{p['key']}: gh failed: {url.strip()[-200:]}"
+        link = url.strip().splitlines()[-1] if url.strip() else ""
+        if not link or not load_auto_merge(repo):
+            return f"{p['key']}: PR {link or '(none)'}"
+        refused = arm_auto_merge(shell, wt, link)
+        return f"{p['key']}: PR {link}, " + (refused or "merging when CI is green")
     finally:
         _git(shell, repo, "worktree", "remove", "--force", str(wt))
 

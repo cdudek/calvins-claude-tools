@@ -15,6 +15,7 @@ inputs:
   plannedTier: { required: false }  # the release: the tier the plan was approved at; a final diff above it is refused (parks)
   protected: { required: false }
   scope: { required: false }
+  autoMerge: { required: false }  # a milestone PR (scope milestone) only: armed once CI is green, tier and vetoes aside; the release PR ignores it
   noAutoMerge: { required: false }  # the work type's veto (a migration): never armed for auto-merge, a Before merge line
   holdoutFlagged: { required: false }  # the hidden-check writer's uncovered design states or dropped tests: Flagged for sampling lines, no veto
   holdoutNote: { required: false }  # the hidden-check writer failed twice: a Proof line, and the PR is never auto-merged

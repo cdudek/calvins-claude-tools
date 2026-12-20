@@ -36,6 +36,7 @@ from typing import Any
 import yaml
 
 from factory_engine import repo_commands
+from factory_engine.config import load_auto_merge
 from factory_engine.stepkit.kit import RealShell, Shell
 
 WORKFLOW = ".github/workflows/ci.yml"
@@ -407,6 +408,28 @@ def _api(sh: Shell, repo: Path, method: str, path: str, body: dict[str, Any]) ->
         return sh.run(["gh", "api", "-X", method, path, "--input", str(file)], repo)
 
 
+def enable_auto_merge(sh: Shell, gh: Repo, repo: Path) -> str:
+    """The repo settings `gh pr merge --auto` needs, and branches that delete themselves once
+    merged: one idempotent PATCH, a line only when GitHub refuses it."""
+    rc, said = sh.run(
+        ["gh", "api", "-X", "PATCH", f"repos/{gh.nwo}", "-F", "allow_auto_merge=true",
+         "-F", "delete_branch_on_merge=true"],
+        repo,
+    )  # fmt: skip
+    return "" if rc == 0 else f"could not enable auto-merge on the repo: {said.strip()[-160:]}"
+
+
+def arm_auto_merge(sh: Shell, cwd: Path, pr: str) -> str:
+    """`gh pr merge --squash --auto` on a PR the factory opened; a line only when it is refused
+    (the PR then waits for the owner, as it did before)."""
+    rc, said = sh.run(["gh", "pr", "merge", pr, "--squash", "--auto"], cwd)
+    return (
+        ""
+        if rc == 0
+        else f"auto-merge was refused on {pr}, merge it yourself: {said.strip()[-160:]}"
+    )
+
+
 def protect(sh: Shell, gh: Repo, repo: Path, contexts: list[str]) -> str:
     """Create the ruleset, else classic protection with squash-only repo settings; one line."""
     rc, said = _api(sh, repo, "POST", f"repos/{gh.nwo}/rulesets", ruleset_body(contexts))
@@ -432,7 +455,7 @@ def protect(sh: Shell, gh: Repo, repo: Path, contexts: list[str]) -> str:
     )
 
 
-def open_pr(sh: Shell, gh: Repo, repo: Path, checks: list[str]) -> str:
+def open_pr(sh: Shell, gh: Repo, repo: Path, checks: list[str], auto_merge: bool = False) -> str:
     """Write the workflow and `.releaserc.json` on a branch cut from origin's default branch, in a
     scratch worktree (the owner's checkout is never touched), push it and open the PR."""
     rc, listed = sh.run(
@@ -440,7 +463,10 @@ def open_pr(sh: Shell, gh: Repo, repo: Path, checks: list[str]) -> str:
     )
     rows = _json(listed) if rc == 0 else None
     if isinstance(rows, list) and rows:
-        return f"CI bootstrap PR is open, merge it: {rows[0].get('url')}"
+        url = str(rows[0].get("url"))
+        if auto_merge and not arm_auto_merge(sh, repo, url):
+            return f"CI bootstrap PR is open, merging when CI is green: {url}"
+        return f"CI bootstrap PR is open, merge it: {url}"
     tmp = Path(tempfile.mkdtemp(prefix="factory-ci-"))
     wt = tmp / "wt"
     try:
@@ -466,6 +492,11 @@ def open_pr(sh: Shell, gh: Repo, repo: Path, checks: list[str]) -> str:
             if rc:
                 return f"CI bootstrap failed ({argv[0]} {argv[1]}): {said.strip()[-200:]}"
         url = next((x for x in said.split() if x.startswith("http")), "")
+        if auto_merge and url:  # its own title passes its own check: it merges when CI is green
+            refused = arm_auto_merge(sh, wt, url)
+            if not refused:
+                return f"opened the CI bootstrap PR, merging when CI is green: {url}"
+            return f"opened the CI bootstrap PR: {url}; {refused}"
         return f"opened the CI bootstrap PR, merge it (protection follows): {url}".rstrip()
     finally:
         sh.run(["git", "worktree", "remove", "--force", str(wt)], repo)
@@ -483,8 +514,8 @@ def _pr_body(root: Path, checks: list[str]) -> str:
         "back.\n"
         "- **Version:** the git tag. Stamp manifests at build time, never commit them.\n\n"
         "## Why its own PR\n"
-        "- **Tier:** `.github/*` is a high-tier path and never auto-merges, so it stays out of "
-        "the change that triggered it.\n"
+        "- **Tier:** `.github/*` is a high-tier path, so it stays out of the change that "
+        "triggered it.\n"
         "- **Protection:** the factory adds the ruleset once this workflow has run on the "
         "default branch.\n"
     )
@@ -512,10 +543,13 @@ def ensure(
     if gh is None:
         say("could not read the GitHub repo (`gh auth login`?): CI and protection not checked")
         return lines
+    auto_merge = load_auto_merge(repo)
+    if auto_merge and (refused := enable_auto_merge(sh, gh, repo)):
+        say(refused)
     files = workflows_on(sh, repo, gh.default)
     if not files:
         say(f"no CI workflow on {gh.default}")
-        say(open_pr(sh, gh, repo, repo_commands.configured_checks(repo)))
+        say(open_pr(sh, gh, repo, repo_commands.configured_checks(repo), auto_merge))
         return lines
     if is_protected(sh, gh, repo):
         return lines

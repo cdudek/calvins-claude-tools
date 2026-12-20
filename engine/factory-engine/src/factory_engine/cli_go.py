@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import ci_bootstrap, light, naming, repos, worktype
-from factory_engine.config import load_cadence, stations_off
+from factory_engine.config import load_auto_merge, load_cadence, stations_off
 from factory_engine.events import EventLog
 from factory_engine.loader import SHIPPED, apply_off, load_merged, load_stepdefs, resolve_flow_path
 from factory_engine.plancheck import check_plan, setup_command
@@ -70,7 +70,7 @@ def read_block(plan_text: str) -> dict[str, Any]:
 
 
 def engine_plan(
-    block: Mapping[str, Any], change: dict[str, str], cadence: str = "lean"
+    block: Mapping[str, Any], change: dict[str, str], cadence: str = "lean", auto_merge: bool = True
 ) -> dict[str, Any]:
     """The plan dict the 2.0 steps read (what `plan.<key>` in the flows refers to)."""
     milestones = [
@@ -82,6 +82,7 @@ def engine_plan(
     plan: dict[str, Any] = {
         "change": change,
         "cadence": cadence,  # recorded: the release PR names it
+        "autoMerge": auto_merge,  # a milestone PR is armed once CI is green; the release PR never
         "full": cadence == "full",
         "milestones": milestones,
         "requirements": list(block.get("requirements", [])),
@@ -392,7 +393,10 @@ def _go(
     off = stations_off(repo) if existing is None else frozenset(existing.off)
     _check_off(flow_paths, defs, off)
     plan = engine_plan(
-        block, {"planPath": plan_rel, "approved": sha, "slug": slug}, load_cadence(repo)
+        block,
+        {"planPath": plan_rel, "approved": sha, "slug": slug},
+        load_cadence(repo),
+        load_auto_merge(repo),
     )
     rec = store.init(
         RunRecord(

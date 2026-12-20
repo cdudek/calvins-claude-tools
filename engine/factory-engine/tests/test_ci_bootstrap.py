@@ -189,6 +189,9 @@ class Gh:
                 if "--input" in argv
                 else {}
             )
+            if "allow_auto_merge=true" in argv:  # the repo settings call, not protection
+                self.have.setdefault("settings", []).append(path)
+                return 0, "{}"
             self.have.setdefault("sent", []).append((verb, path, body))
             refused = h.get("refuse", ())
             return (1, "HTTP 403: upgrade") if verb in refused else (0, "{}")
@@ -228,7 +231,9 @@ def test_no_workflow_opens_its_own_small_pr_from_the_default_branch(tmp_path: Pa
     (pr,) = ran(sh, "gh", "pr", "create")
     assert pr[pr.index("--title") + 1].startswith("ci: ")  # a Conventional Commit title
     assert ran(sh, "git", "push") and ran(sh, "git", "worktree", "remove")
-    assert not ran(sh, "gh", "api")  # no ruleset before the workflow has run once
+    assert not [
+        c for c in ran(sh, "gh", "api") if "allow_auto_merge=true" not in c
+    ]  # no ruleset yet
 
 
 def test_a_bootstrap_pr_that_is_open_is_not_opened_twice(tmp_path: Path) -> None:

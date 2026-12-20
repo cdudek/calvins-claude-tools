@@ -665,10 +665,13 @@ def release_body(
         [
             *(ins.get("openItems") or []),
             *(f"UI check still fails: {f}" for f in check.get("failures") or []),
-            *(["migration: the owner merges it, never auto-merged"] * bool(ins.get("noAutoMerge"))),
+            *(
+                ["migration: the owner merges it, never auto-merged"]
+                * (bool(ins.get("noAutoMerge")) and not ins.get("armed"))
+            ),
             *(
                 ["high tier: the owner reviews and merges it, never auto-merged"]
-                * (ins.get("plannedTier") == "high")
+                * (ins.get("plannedTier") == "high" and not ins.get("armed"))
             ),  # fmt: skip
             *(ins.get("unverified") or []),
             *(f"unproven: {u['reason']}" for u in ins.get("unproven") or []),
@@ -772,6 +775,10 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         ins = {**ins, "plannedTier": ins.get("plannedTier") or tier}
     code = kit.change.code_sha("HEAD", kit.cwd) or ""
     only = milestone_of(doc) if ins.get("scope") == "milestone" else None
+    if (
+        only and ins.get("autoMerge") is not False
+    ):  # a milestone PR merges itself; a release PR never
+        ins = {**ins, "armed": True}
     holdout = kit.change.holdout_digest()
     if only:  # a milestone PR into base: that milestone's receipts
         missing = receipts.milestone_missing(
@@ -1069,7 +1076,7 @@ def release_merge(
     note = ""
     ci = ci_paths.current(kit.shell, kit.cwd, ins.get("ci"))  # this base and this candidate's own
     if (
-        (ci or {}).get("tier") in ("ship", "show")
+        ((ci or {}).get("tier") in ("ship", "show") or ins.get("armed"))
         and not info.get("autoMergeRequest")
         and not vetoed(ins)
     ):
@@ -1195,8 +1202,9 @@ def loosenings(diff: str) -> list[str]:
 def vetoed(ins: dict[str, Any]) -> bool:
     """Facts that make the owner merge this candidate: no hidden checks ran, the final check
     stayed inconclusive, a requirement stayed unproven after
-    its proof rounds, triage left a blocking finding open, or the diff loosens a gate."""
-    return bool(
+    its proof rounds, triage left a blocking finding open, or the diff loosens a gate. None of it
+    holds back an `armed` milestone PR: no human review stands between it and its green CI."""
+    return not ins.get("armed") and bool(
         ins.get("plannedTier") == "high"  # the owner reviews and merges a high-tier release
         or ins.get("noAutoMerge")
         or ins.get("loosened")
