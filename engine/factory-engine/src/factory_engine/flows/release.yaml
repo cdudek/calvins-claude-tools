@@ -171,6 +171,7 @@ steps:
     uses: review-triage        # every review ran on this candidate: one fix round for all, then once more
     with:
       milestone: plan.milestone
+      milestones: plan.milestones   # a waived requirement's files stay with the owner
       change: plan.change
       verifyVisits: steps.final-verify.visits
       security: steps.security.outcome

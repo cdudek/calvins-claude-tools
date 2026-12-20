@@ -159,3 +159,22 @@ def test_the_release_pr_lists_the_waived_requirement_under_withheld_with_the_rea
     both = {"withheld": ["req-2", "req-65"], "withheldMilestones": {"M2": "park"}}
     assert publish.withheld_line(both, gone)[0].endswith("(req-2) are not in this PR and ship "
                                                          "with the run that delivers them")  # fmt: skip
+
+
+def test_the_waiver_states_the_cause_and_the_engine_does_not_retry_over_the_choice(
+    repo: Path,  # noqa: F811
+) -> None:
+    from factory_engine.cli_owner import retry_on_new_engine
+    from tests.test_defaults import log_engine
+
+    store = parent(repo)
+    rec = store.load()
+    assert rec is not None
+    log_engine(repo, "0.0.1")  # parked on an older engine: the new engine is not a reason to retry
+    assert retry_on_new_engine(repo, "r", store, rec) == ""
+    q = next(x for x in rec.questions if x["kind"] == "stop" and x["status"] == "open")
+    key = next(o["key"] for o in q["options"] if o["action"] == "waive")
+    record_answer(store, q["id"], key, q["digest"])
+    apply_answers(store)
+    (why,) = receipts.waived(ledger.read(repo, "chg")).values()
+    assert why.startswith("build-signed.sh stops at preflight") and "owner answered stop-1" in why

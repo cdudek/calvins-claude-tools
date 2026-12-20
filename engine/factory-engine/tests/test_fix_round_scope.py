@@ -192,3 +192,118 @@ def test_a_finding_an_older_grant_covered_is_not_handed_to_the_builder_again() -
     got = triage(grants, rounds=2)
     assert got["status"] == "fix" and "src/old.ts" not in got["log"]
     assert "Cmd-Z failed" in got["log"]
+
+
+# ---- what the owner holds is not sent to a builder, by any path ----
+
+SIGN = {
+    "severity": "major",
+    "file": "scripts/build-signed.sh",
+    "line": 30,
+    "message": "signs x",
+    "reproCommand": "bash scripts/build-signed.sh",
+}
+CODE = {
+    "severity": "major",
+    "file": "src/app/App.tsx",
+    "line": 52,
+    "message": "lock it",
+    "reproCommand": "bash scripts/build-signed.sh",
+}
+
+
+def failing_security(findings: list[dict[str, Any]], **ins: Any) -> dict[str, Any]:
+    doc = {
+        "inputs": {
+            "milestone": {"id": "M13"},
+            "milestones": PLAN["milestones"],
+            **CLEAN,
+            "security": "findings",
+            "securityLog": "own log",
+            "securityOut": {"findings": findings},
+            **ins,
+        }
+    }
+    changes = FakeChange([WAIVER, *ins.pop("recs", [])])
+    return simple.triage_run(doc, kit(changes))["output"]  # type: ignore[no-any-return]
+
+
+def test_a_review_that_fails_only_on_the_waived_requirements_files_no_longer_fails(
+    monkeypatch: Any,
+) -> None:
+    monkeypatch.setattr("factory_engine.stepkit.simple.blocks", lambda f: True)
+    got = failing_security([SIGN])
+    assert got["status"] == "done" and got["failing"] == []
+    assert [i["review"] for i in got["items"]] == ["security"] and "build-signed.sh:30" in got[
+        "items"
+    ][0]["reason"]
+
+
+def test_a_review_that_fails_on_more_keeps_its_log_without_the_waived_finding(
+    monkeypatch: Any,
+) -> None:
+    monkeypatch.setattr("factory_engine.stepkit.simple.blocks", lambda f: True)
+    got = failing_security([SIGN, CODE])
+    assert got["status"] == "fix" and got["failing"] == ["security"]
+    assert "App.tsx:52" in got["log"] and "build-signed" not in got["log"]
+
+
+# ---- what a final-verify finding may say, and the carried copy ----
+
+
+def test_a_final_verify_finding_follows_the_house_rule_for_hidden_observations() -> None:
+    raw = "verify: major src/a.ts:1 finding-1: after 'Put in chord 4' the key stays. " + "x" * 300
+    got = public_reason(raw)
+    assert got.startswith("verify: major src/a.ts:1 finding-1: after <value> the key stays.")
+    assert len(got.split("src/a.ts:1 ")[1]) <= 160  # one line, no quoted span, 160 characters
+
+
+def test_a_copy_that_is_all_scenario_text_hands_over_what_its_original_said(
+    repo: Path,  # noqa: F811
+) -> None:
+    orig = it(
+        10,
+        "release/final-verify",
+        "verify: major src/screens/panel/Panel.tsx:0 finding-1: "
+        "scenario-3 step 5 names a control the Panel lacks. Opening a preset while Edited "
+        "showed no confirmation in my probe.",
+    )
+    copy = it(
+        11,
+        "release/final-verify",
+        "verify: major src/screens/panel/Panel.tsx:0 carried from "
+        "previous round (finding-1 there): scenario-3 step 5 names a control.",
+    )
+    fixed = it(
+        12,
+        "release/final-verify",
+        "verify: blocker src/screens/panel/Panel.tsx:0 finding-1: an older finding, fixed.",
+        closed="Fixed in round 2",
+    )  # same place, other finding
+    parent = parked(repo, [fixed, orig, copy])
+    q = next(x for x in parent.load().questions if x["status"] == "open")  # type: ignore[union-attr]
+    record_answer(parent, q["id"], "a", q["digest"])
+    apply_answers(parent)
+    (g,) = [r for r in ledger.read(repo, "chg") if r.get("kind") == "fix-round"]
+    assert len(g["items"]) == 1 and "Opening a preset while Edited" in g["items"][0]["reason"]
+    assert "scenario" not in str(g).lower() and "older finding" not in str(g)
+
+
+# ---- a release that does not exist yet ----
+
+
+def test_an_answer_before_any_release_is_recorded_for_its_first_triage(
+    repo: Path,  # noqa: F811
+) -> None:
+    parent = GitRefStore(repo, "r")
+    parent.init(RunRecord(run_id="r", flow="change", status="running", current="milestones",
+                          issue={"id": "1"}, plan=PLAN, items=[dict(ITEMS[0]), dict(ITEMS[2])]))  # fmt: skip
+    t = FakeTracker(author="owner")
+    t.create("run", "b")
+    surfacer(parent, t)(parent.load())  # type: ignore[arg-type]
+    q = next(x for x in parent.load().questions if x["status"] == "open")  # type: ignore[union-attr]
+    record_answer(parent, q["id"], "a", q["digest"])
+    apply_answers(parent)
+    (g,) = [r for r in ledger.read(repo, "chg") if r.get("kind") == "fix-round"]
+    assert g["rounds"] == 0 and [c["review"] for c in g["items"]] == ["ux"]
+    assert triage([g], rounds=0)["status"] == "fix"  # the release's first triage runs the round

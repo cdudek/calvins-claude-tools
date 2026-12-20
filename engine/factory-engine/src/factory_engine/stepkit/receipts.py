@@ -10,6 +10,7 @@ each requirement's input hash (the 1.x `integrate` still checks that one).
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection
 from typing import Any
 
@@ -88,6 +89,27 @@ def waived(recs: Records) -> dict[str, str]:
         for r in recs if r.get("t") == "grant" and r.get("kind") == "waive"
         for req in r.get("reqs") or []
     }  # fmt: skip
+
+
+OWNER_ASSET = re.compile(r"\bneeds? (?:an? |the )?(?:approved|owner)", re.I)  # an approved icon
+_AT = re.compile(r"([\w./-]+\.\w+):\d+")
+
+
+def waiver_files(milestones: list[dict[str, Any]], gone: dict[str, str]) -> set[str]:
+    """The files of the tasks that cover a waived requirement: its signing script stays open."""
+    return {
+        f for m in milestones for t in m.get("tasks") or []
+        if set(t.get("covers") or []) & set(gone) for f in t.get("files") or []
+    }  # fmt: skip
+
+
+def owner_held(reason: str, file: str, gone: dict[str, str], files: set[str]) -> bool:
+    """A finding a builder cannot close: it needs an asset only the owner has (an approved icon
+    design), or it is about a waived requirement (its text names it, or its file belongs to a task
+    that covers it)."""
+    file = file or (m.group(1) if (m := _AT.search(reason)) else "")
+    return bool(OWNER_ASSET.search(reason) or file in files
+                or any(re.search(rf"\b{re.escape(g)}\b", reason) for g in gone))  # fmt: skip
 
 
 def kept_requirements(recs: Records, m: dict[str, Any]) -> list[str]:

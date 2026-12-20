@@ -32,7 +32,9 @@ from factory_engine.portset import PortSet, bind_token, dry_run
 from factory_engine.questions import (
     ANSWERED,
     DEFAULT,
+    FIX_ROUND,
     OPEN,
+    WAIVE,
     AnswerError,
     after_answer,
     apply_answers,
@@ -317,6 +319,8 @@ def retry_on_new_engine(repo: Path, run_id: str, store: Store, rec: RunRecord) -
     retry = next((o for o in (q or {}).get("options", []) if o.get("action") == "retry"), None)
     if q is None or retry is None or not was or was == now or guard_key(rec, q) in rec.defaulted:
         return ""  # a default already went on this stop: one per stop, whichever comes first
+    if any(o["action"] in (FIX_ROUND, WAIVE) for o in q["options"]):
+        return ""  # the owner's real choices (a paid round, shipping without a requirement)
     try:
         record_answer(store, q["id"], retry["key"], q["digest"], by=DEFAULT)
     except AnswerError:

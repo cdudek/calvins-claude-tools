@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import integrate
-from factory_engine.stepkit import app, report
+from factory_engine.stepkit import app, receipts, report
 from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.findings import blocks, findings_of, format_finding
 from factory_engine.stepkit.kit import Kit, Shell, inputs, milestone_of, result
@@ -230,14 +230,43 @@ def owed_rounds(kit: Kit, milestone: dict[str, Any]) -> tuple[int, list[dict[str
     return allow, held
 
 
+def owner_held_findings(
+    kit: Kit, ins: dict[str, Any], failing: list[str]
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """With a waiver in the ledger, the blocking findings of a failing security or standards
+    review that are about the waived requirement (its signing script) are the owner's: they stay
+    open items and no builder is sent for them. A review that fails on those alone no longer
+    fails; one that fails on more keeps its own log without them. Returns the held items and the
+    inputs to triage on."""
+    gone = receipts.waived(kit.change.records()) if kit and kit.change else {}
+    held: list[dict[str, Any]] = []
+    if not gone:
+        return held, ins
+    files = receipts.waiver_files(list(ins.get("milestones") or []), gone)
+    for n in [n for n in ("security", "standards") if n in failing]:
+        found = [f for f in findings_of(ins.get(n + "Out")) or [] if blocks(f)]
+        mine = [f for f in found if receipts.owner_held(
+            f"{n}: {format_finding(f)}", str(f.get("file") or ""), gone, files)]  # fmt: skip
+        if not mine:
+            continue
+        held += [{"reason": f"{n}: {format_finding(f)}", "finding": f, "review": n} for f in mine]
+        if len(mine) == len(found):
+            failing.remove(n)
+        else:
+            rest = "\n".join(format_finding(f) for f in found if f not in mine)
+            ins = {**ins, n + "Log": rest}
+    return held, ins
+
+
 def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """`recheck` names the reviews the next pass runs again: the ones that failed in this pass,
     and only when a fix round follows. Every other review keeps its verdict (the batch rule)."""
     ins = inputs(doc)
-    carried = carried_items(ins)
+    carried = [*carried_items(ins)]
     failing = [n for n, bad in FAILING.items() if ins.get(n) in bad]
     requirement = ins.get("verify") in FAILING["verify"]
     rounds = max(int(ins.get("rounds") or 0), int(ins.get("architectureRounds") or 0))
+    held_open, ins = owner_held_findings(kit, ins, failing)
     out: dict[str, Any] = {"failing": failing, "recheck": {}, "carried": carried}
     unverified = ins.get("verify") == "unverified"  # inconclusive is never a pass
     if unverified and not failing and int(ins.get("verifyVisits") or 0) < 2:
@@ -252,6 +281,7 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     granted = rounds < allow  # the owner's grant outranks a spent budget
     # a grant for findings no review "fails" on (final-verify majors, UI/UX items) is a round too
     owed = granted and any(c.get("review") in ASKED for c in covered)
+    carried = [*carried, *held_open]  # open items for the release PR, never sent to a builder
     if not failing and not unverified and not carried and not owed:
         return result(output={**out, "status": "clean", "note": "every review passed"})
     if not failing and not owed:
@@ -277,12 +307,14 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                 c["reason"] for c in held_by if c["review"] == n and str(c["reason"]) not in text
             ]
             sections[n] = "\n".join(x for x in (text, *more) if x)
+        granted_for = "the findings the owner granted"
         log = "\n\n".join(f"## {n}\n{text}".rstrip() for n, text in sections.items())
         recheck = {n: True for n in [*failing, *(c["review"] for c in held_by)] if n in RECHECKED}
         return result(output={**out, "status": "fix", "log": log, "architecture": arch,
                               "code": bool(code),
                               "recheck": recheck,
-                              "note": f"one fix round for: {', '.join(failing)}"})  # fmt: skip
+                              "note": f"one fix round for: {', '.join(failing) or granted_for}"
+                              })  # fmt: skip
     if requirement:
         why = _first_line(ins.get("verifyLog")) or str(ins.get("verify"))
         note = f"final-verify still fails a requirement after {rounds} fix round(s): {why}"

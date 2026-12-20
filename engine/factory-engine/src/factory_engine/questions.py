@@ -1095,33 +1095,36 @@ def reopen_defaulted_items(store: Store) -> int:
     return replaced[-1]
 
 
-OWNER_ASSET = re.compile(
-    r"\bneeds? (?:an? |the )?(?:approved|owner)", re.I
-)  # needs an approved icon
-_AT = re.compile(r"([\w./-]+\.\w+):\d+")
 _HOLDOUT = re.compile(r"scenario|holdout|hidden", re.I)
 _NOTE = re.compile(r"^`[\w-]+` used its \d+ visit")  # the engine's own note, not a finding
+_HEAD = re.compile(r"^(\S+: \w+ \S+:\d+) (.*)$", re.S)
 
 
 def public_reason(reason: str) -> str:
-    """A final-verify finding as a builder may read it: its sentences that name a hidden
-    scenario are dropped (the ledger is the builder's to read), the rest is the observation."""
-    kept = [s for s in re.split(r"(?<=[.!?])\s+", reason) if not _HOLDOUT.search(s)]
-    return " ".join(kept).strip()
+    """A final-verify finding as a builder may read it (the ledger is the builder's to read): the
+    sentences that name a hidden scenario are dropped, and what is left is the house rule for a
+    hidden check's observation: one line, no quoted span (`hidden.sanitize`)."""
+    from factory_engine.stepkit.hidden import sanitize
+
+    head, body = (m.group(1), m.group(2)) if (m := _HEAD.match(reason)) else ("", reason)
+    kept = [x for x in re.split(r"(?<=[.!?])\s+", body) if not _HOLDOUT.search(x)]
+    text = sanitize(" ".join(kept)) if kept else ""
+    return f"{head} {text}".strip() if text else ""
+
+
+def _at(reason: str) -> str:
+    m = _HEAD.match(reason)
+    return m.group(1).split(" ", 2)[2] if m else ""  # file:line
 
 
 def owner_bound(r: RunRecord, i: dict[str, Any], gone: dict[str, str]) -> bool:
-    """A finding a builder cannot close: it needs an asset only the owner has (an approved icon
-    design), or it is about a waived requirement (its text names it, or its file belongs to a task
-    that covers it: the signing script stays open with the requirement it serves)."""
-    reason = str(i.get("reason") or "")
-    mine = {f for m in r.plan.get("milestones") or [] for t in m.get("tasks") or []
-            if set(t.get("covers") or []) & set(gone) for f in t.get("files") or []}  # fmt: skip
-    file = str((i.get("finding") or {}).get("file") or "") or (
-        m.group(1) if (m := _AT.search(reason)) else ""
-    )
-    return bool(OWNER_ASSET.search(reason) or file in mine
-                or any(re.search(rf"\b{re.escape(g)}\b", reason) for g in gone))  # fmt: skip
+    """A finding a builder cannot close (see `receipts.owner_held`): the signing script stays open
+    with the requirement it serves."""
+    from factory_engine.stepkit.receipts import owner_held, waiver_files
+
+    files = waiver_files(list(r.plan.get("milestones") or []), gone)
+    return owner_held(str(i.get("reason") or ""), str((i.get("finding") or {}).get("file") or ""),
+                      gone, files)  # fmt: skip
 
 
 def round_items(
@@ -1153,7 +1156,12 @@ def round_items(
         if owner_bound(r, i, gone):
             owners.add(i["id"])
             continue
-        reason = public_reason(i["reason"]) if review == "verify" else i["reason"]
+        reason = i["reason"]
+        if review == "verify":  # the newest copy of a carried finding is often all scenario text:
+            reason = next((p for x in [i, *r.items] if x["step"] == i["step"] and x.get("reason")
+                           and not str(x.get("closed") or "").startswith("Fixed")
+                           and _at(x["reason"]) == _at(i["reason"])
+                           and (p := public_reason(x["reason"]))), "")  # fmt: skip
         if not reason:
             continue  # nothing of it is public: it stays open
         held.append(i)
@@ -1168,13 +1176,19 @@ def grant_fix_round(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
     The items the question covers wait for that triage (`settle_fix_rounds`)."""
     repo = getattr(store, "repo", None)
     slug = str((r.plan.get("change") or {}).get("slug") or "")
-    child = GitRefStore(repo, f"{r.run_id}/release").load() if repo is not None else None
-    if child is None or not slug:
+    if repo is None or not slug:
         return
+    # no release yet (a milestone's UI/UX question answered while the run is still building): the
+    # grant waits in the ledger and the release's first triage runs the round
+    child = GitRefStore(repo, f"{r.run_id}/release").load()
     qid = q["id"]
-    ms = str((child.plan.get("milestone") or {}).get("id") or "")
-    park = child.visits.get("triage", 0)
-    rounds = max(child.visits.get("fix-all", 0), child.visits.get("fix-architecture-only", 0))
+    ms = str((child.plan.get("milestone") or {}).get("id") or "") if child else ""
+    park = child.visits.get("triage", 0) if child else 0
+    rounds = (
+        max(child.visits.get("fix-all", 0), child.visits.get("fix-architecture-only", 0))
+        if child
+        else 0
+    )
 
     held, covered, owners = round_items(r, q, ledger.read(repo, slug))
 
@@ -1201,6 +1215,11 @@ def grant_fix_round(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
             o.update(status=SUPERSEDED, covers=qid)
 
 
+def no_release(store: Store, r: RunRecord) -> bool:
+    repo = getattr(store, "repo", None)
+    return repo is not None and GitRefStore(repo, f"{r.run_id}/release").load() is None
+
+
 def grant_waiver(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
     """Record the owner's waiver in the ledger (`grant` `waive`): the requirements the release
     ships without for now. final-verify, the delta and the receipts read it there; the release
@@ -1210,7 +1229,8 @@ def grant_waiver(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
     if repo is None or not slug:
         return
     reqs = list(q.get("waive") or [])
-    why = f"shipped without it for now (owner answered {q['id']})"
+    cause = m.group(1) if (m := re.search(r"UNVERIFIED at \w+: (.+)", q.get("reason", ""))) else ""
+    why = f"{cause or 'shipped without it for now'} (owner answered {q['id']})"
 
     def build(recs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
         done = {x for g in recs if g.get("t") == "grant" and g.get("kind") == WAIVE
@@ -1335,7 +1355,9 @@ def apply_answers(store: Store) -> RunRecord:
                 tier is not None
                 or any(i["id"] == q["id"] and i.get("kind") == "owner-approval" for i in r.items)
             )
-            if action == FIX_ROUND and (r.status in (BLOCKED, PARK) or r.reopened):
+            if action == FIX_ROUND and (
+                r.status in (BLOCKED, PARK) or r.reopened or no_release(store, r)
+            ):
                 grant_fix_round(store, r, q)  # once per park: a sibling answer of the same batch
             if action == WAIVE and (r.status in (BLOCKED, PARK) or r.reopened):
                 grant_waiver(store, r, q)
