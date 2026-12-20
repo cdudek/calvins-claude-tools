@@ -17,6 +17,10 @@ from typing import Any, Final, Literal
 
 State = Literal["ready", "running", "blocked", "parked", "done"]
 
+# A tracker's own workflow status, named for what it means; only GitHub has one to set (its
+# native issue statuses). Each adapter reads the word its own way.
+Status = Literal["backlog", "todo", "in_progress", "in_review", "done", "not_planned"]
+
 STATES: Final[tuple[State, ...]] = ("ready", "running", "blocked", "parked", "done")
 LABEL_PREFIX: Final = "factory:"
 
@@ -177,6 +181,12 @@ class Tracker(ABC):
     def add_label(self, issue_id: str, name: str, description: str = "") -> None:
         """Put a label on an issue (created with `description` where it does not exist yet).
         Idempotent. An adapter without labels does nothing."""
+        return None
+
+    def set_status(self, issue_id: str, status: Status, unless: Sequence[Status] = ()) -> None:
+        """Set the tracker's own workflow status (GitHub's native issue status), leaving it as it
+        is when it is one of `unless`. Never fails a run. The default does nothing: the labels
+        carry the state and a tracker with no such status has nothing to set."""
         return None
 
     def claimed(self, issue_id: str) -> bool:

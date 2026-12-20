@@ -1065,6 +1065,8 @@ def mirror(store: Store, tracker: Tracker) -> None:
             continue
         try:
             tracker.decided(issue, where, text)
+            if q["status"] == SUPERSEDED:  # closed as replaced, not as answered
+                tracker.set_status(where, "not_planned")
         except TrackerError:
             continue  # the record wins; the next surface tries again
         _mark(store, q["id"], mirrored=True, **extra)

@@ -28,6 +28,7 @@ from factory_engine.record import RunRecord
 from factory_engine.stepkit.kit import RealShell, Shell
 from factory_engine.store import GitRefStore
 from factory_engine.trackers import Tracker, TrackerError
+from factory_engine.trackers.port import Status
 
 
 def closes_of(repo: Path, run_id: str, milestones: Sequence[dict[str, Any]]) -> list[str]:
@@ -128,10 +129,20 @@ def sweep(
                 if tracker.get(issue).state != "parked":
                     lines.append(f"run {issue}: release PR {number} closed unmerged, parked")
                     if not dry_run:
-                        tracker.set_state(issue, "parked")
+                        tracker.set_state(issue, "parked")  # back In progress, with the label
+                        _status_all(tracker, rec, "in_progress")
+            elif info.get("state") == "OPEN" and not dry_run and not tracker.get(issue).closed:
+                _status_all(tracker, rec, "in_review")  # waiting for the owner to merge it
         except TrackerError as e:
             lines.append(f"{run_id}: {e}")
     return lines
+
+
+def _status_all(tracker: Tracker, rec: RunRecord, status: Status) -> None:
+    """The run issue and its open milestone issues show `status` (a view; never fails)."""
+    for iid in (rec.issue.get("id"), *(rec.issue.get("children") or {}).values()):
+        if iid and not tracker.get(str(iid)).closed:
+            tracker.set_status(str(iid), status)
 
 
 def _milestones_done(
@@ -287,8 +298,32 @@ def add_parsers(sub: Any) -> None:
         if name == "rename-issues":
             p.add_argument("--github", metavar="OWNER/REPO",
                            help="no checkout: read the runs from this repo's issues")  # fmt: skip
+            p.add_argument("--statuses", action="store_true",
+                           help="set GitHub's native issue statuses from the labels instead "
+                           "of renaming")  # fmt: skip
             p.add_argument("--sample", type=int, metavar="N",
                            help="print only N of the renames, and the count")  # fmt: skip
+
+
+def _statuses(args: argparse.Namespace, repo: Path) -> int:
+    from factory_engine import statuses
+    from factory_engine.trackers import create_tracker, load_tracker_config
+    from factory_engine.trackers._cli import SubprocessRunner
+    from factory_engine.trackers.github import GitHubTracker
+
+    if args.github:
+        tracker, name = GitHubTracker(SubprocessRunner(), repo=args.github), args.github
+    else:
+        tracker = create_tracker(load_tracker_config(repo), repo)  # type: ignore[assignment]
+        if not isinstance(tracker, GitHubTracker):
+            raise TrackerError("statuses: only the GitHub tracker has native issue statuses")
+        name = tracker.repo_name()
+    counts, changed = statuses.repair(name, tracker, RealShell(), args.dry_run)
+    for status, n in sorted(counts.items()):
+        print(f"{status}: {n}")
+    verb = "would change" if args.dry_run else "changed"
+    print(f"{changed} of {sum(counts.values())} status(es) {verb}")
+    return 0
 
 
 def run(args: argparse.Namespace) -> int:
@@ -300,6 +335,8 @@ def run(args: argparse.Namespace) -> int:
             tracker = create_tracker(load_tracker_config(repo), repo)
             print(*(sweep(repo, tracker, dry_run=args.dry_run) or ["nothing to close"]), sep="\n")
             return 0
+        if args.cmd == "rename-issues" and args.statuses:
+            return _statuses(args, repo)
         if args.github:
             from factory_engine import rename_github
             from factory_engine.trackers._cli import SubprocessRunner
