@@ -336,10 +336,11 @@ def go(
     approved: str | None = None,
     out: Callable[[str], None] = print,
     start: Callable[[Path, str], tuple[str, str, Any]] | None = None,
+    queued: bool = False,
 ) -> int:
     repos.add(repo)
     try:
-        return _go(repo, folder, tracker, defs, approved, out, start)
+        return _go(repo, folder, tracker, defs, approved, out, start, queued)
     except (GoError, SchemaError, TrackerError) as e:
         print(f"factory go: {e}", file=sys.stderr)
         return 1
@@ -353,6 +354,7 @@ def _go(
     approved: str | None,
     out: Callable[[str], None],
     start: Callable[[Path, str], tuple[str, str, Any]] | None = None,
+    queued: bool = False,
 ) -> int:
     path = Path(folder)
     rel = path.resolve().relative_to(repo) if path.is_absolute() else path
@@ -410,7 +412,8 @@ def _go(
     ms: list[dict[str, Any]] = plan["milestones"]
     pid, _ = write_issues(store, rec, tracker, plan_rel, sha, slug, _intent(repo / rel), repo / rel)
     if tracker.get(pid).state is None:  # last, so a half-written set never looks ready
-        tracker.set_state(pid, "ready")
+        # --no-start waits for the owner: `ready` is what `factory watch` starts
+        tracker.set_state(pid, "queued" if queued else "ready")
     out(f"GO {slug}: approved {sha[:12]}, issue {pid} with {len(ms)} milestone issue(s), "
         f"cadence {plan['cadence']}")  # fmt: skip
     if off:
@@ -562,4 +565,5 @@ def dispatch(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
         defs=defs,
         approved=args.approved,
         start=None if args.no_start else start_run,
+        queued=args.no_start,
     )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import time
 from collections.abc import Callable
@@ -30,6 +31,12 @@ class RealShell:
         except (OSError, subprocess.SubprocessError) as e:
             return 127, str(e)
         return p.returncode, p.stdout + p.stderr
+
+
+def json_head(text: str) -> Any:
+    """The JSON value at the start of a command's output. The shell appends stderr after stdout
+    and `gh pr view` adds a hint there, so `json.loads(out)` fails on a good answer."""
+    return json.JSONDecoder().raw_decode(text.lstrip())[0]
 
 
 @dataclass
