@@ -107,6 +107,7 @@ def final(
 ) -> tuple[dict[str, Any], FakeChange]:
     leg = FakeChange(recs=[*RECS, *recs], holdout=holdout)
     k = kit(leg, FakeShell({"git rev-parse": (0, SHA + "\n")}), tmp)
+    ins = {"lightPlan": True, **ins}  # these tests are the light plan's; the other is below
     return verify.prepare(doc(milestones=[M1], scope="final", **ins), k), leg
 
 
@@ -632,8 +633,20 @@ def test_builder_evidence_from_other_code_is_a_recheck_not_a_pass() -> None:
     leg = StaleChange(recs=[*RECS, evidence("req-1"), evidence("req-2")])
     shell = FakeShell({"git rev-parse": (0, SHA + "\n"), "git diff": (1, "")})  # diff unreadable
     k = kit(leg, shell, Path("."))
-    out = verify.prepare(doc(milestones=[M1], scope="final", tier="normal"), k)
+    out = verify.prepare(doc(milestones=[M1], scope="final", tier="normal", lightPlan=True), k)
     assert rows_of(out) == {"req-1": ("UNVERIFIED", None), "req-2": ("UNVERIFIED", None)}
+
+
+def test_a_plan_that_was_not_light_has_the_agent_verify_what_the_builders_evidence_no_longer_covers() -> (
+    None
+):
+    """Run nymphes-desktop-v1: parallel milestones and a base merge moved the candidate's code past
+    every builder proof, the release tier was normal, and the plan had no proof round: it parked."""
+    leg = StaleChange(recs=[*RECS, evidence("req-1"), evidence("req-2")])
+    shell = FakeShell({"git rev-parse": (0, SHA + "\n"), "git diff": (1, "")})
+    k = kit(leg, shell, Path("."))
+    out = verify.prepare(doc(milestones=[M1], scope="final", tier="normal", lightPlan=False), k)
+    assert not out.get("skip")  # the agent visit follows
 
 
 def test_a_failure_a_check_proves_is_never_carried(tmp_path: Path) -> None:

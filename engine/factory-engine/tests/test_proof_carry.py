@@ -48,7 +48,7 @@ def test_an_earlier_pass_on_other_code_is_not_carried(tmp_path: Path) -> None:
     leg = StaleChange(recs=[*RECS, ev("req-1", "PASS", "v1"), ev("req-1", "INCONCLUSIVE", "v2")])
     # an unreadable diff is never a minor fix, so the other code's pass is not carried
     k = kit(leg, FakeShell({"git rev-parse": (0, SHA + "\n"), "git diff": (1, "")}), tmp_path)
-    out = verify.prepare(doc(milestones=[M1], scope="final", tier="normal"), k)
+    out = verify.prepare(doc(milestones=[M1], scope="final", tier="normal", lightPlan=True), k)
     assert out["output"]["requirements"][0]["result"] == "UNVERIFIED"
 
 
