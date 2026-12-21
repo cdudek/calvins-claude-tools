@@ -705,8 +705,16 @@ class Tasks:
             or _git(self.repo, "merge-base", "--is-ancestor", tip, into).returncode
         ):
             return False
-        log = _out(self.repo, "rev-list", "--first-parent", "--parents", into) or ""
-        return any(tip in ln.split()[2:] for ln in log.splitlines())
+        # `finish` merges as `factory-merge: <name>`: a plain merge of a commit the task branch
+        # happens to sit on (the integration tip the milestone took) is no task merge
+        log = _out(self.repo, "log", "--first-parent", "--format=%P%x09%s", into) or ""
+        want = f"{MERGE_PREFIX}{self.name(task)}"
+        return any(
+            len(parents := ln.split("\t", 1)[0].split()) > 1
+            and tip in parents[1:]
+            and ln.split("\t", 1)[1:] == [want]
+            for ln in log.splitlines()
+        )
 
     def open_conflict(self) -> dict[str, Any] | None:
         return next(

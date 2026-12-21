@@ -386,6 +386,17 @@ def test_a_gate_with_no_target_or_no_finished_task_says_which(tmp_path: Path) ->
     assert res.failed == ["integrity"] and "no task has passed `finish`" in res.lines[0]
 
 
+def test_a_release_candidate_on_the_integration_tip_has_no_merge_left_to_check(
+    tmp_path: Path,
+) -> None:
+    """Run nymphes-desktop-v1: every milestone merged into the integration ref and was checked
+    there; the release candidate sits on that tip, so no `factory-merge` lies above the target."""
+    f = Fixture(tmp_path, [suite("true")])
+    (f.repo / ".factory/state/M1.json").write_text(json.dumps({"target": f.target, "tasks": {}}))
+    f.doc["inputs"]["release"] = True
+    assert "integrity" not in gate_run.evaluate(f.gate()).failed
+
+
 # ---- environment failures never reach a builder (defects 23, 31) ----
 
 NO_MODULE = "echo \"Error: Cannot find module 'left-pad'\"; exit 1"

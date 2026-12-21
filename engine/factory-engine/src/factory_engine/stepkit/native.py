@@ -159,7 +159,19 @@ class NativeRouter:
         res.turns = res.turns or meter.turns or None
         res.first_turn = res.first_turn or meter.first_turn
         res.cost = res.cost or meter.cost or None
+        self.write_log(call, res)
         return res
+
+    def write_log(self, call: StepCall, res: Result) -> None:
+        """A native step has no transcript of its own: its notes (what start and finish said per
+        task) go to `<step>-v<n>-i<n>-native.log`, so a step that ends `none` leaves a trace."""
+        status = res.output.get("status") if isinstance(res.output, dict) else None
+        path = self.env.ctx.log_path(call).with_name(f"{call_name(call)}-native.log")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"{call.name} status={status}\n{res.log}\n")
+        except OSError:
+            pass  # a log never fails a step
 
 
 def cwd_of(call: StepCall, env: NativeEnv) -> Path:
@@ -2793,10 +2805,12 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
     done = [k for k, v in finished.items() if v == "done"]
     status = "done" if len(done) == len(milestones) else "partial" if done else "none"
     lines = [f"{m} {finished[m]}: {r}" for m, r in why.items()]
-    if todo and not (plan.get("shipDone") and done):  # `done` or `partial` go on to the release;
-        status = "parked"  # unless the owner chose to ship what finished (`ship-done`)
-        note = undetailed_reason(todo)
-        lines = [note, *lines] if len(done) == len(milestones) - len(todo) else [*lines, note]
+    if (todo or status == "partial") and not (plan.get("shipDone") and done):
+        status = "parked"  # the release waits for every milestone unless the owner chose to ship
+        # what finished (`ship-done`)
+        if todo:
+            note = undetailed_reason(todo)
+            lines = [note, *lines] if len(done) == len(milestones) - len(todo) else [*lines, note]
     open_items = [f"{i['step']}: {i['reason']}" for i in items if i.get("reason")]
     out = {"runs": finished, "tiers": tiers, "openItems": open_items}
     return Result(output=out, outcome=status,

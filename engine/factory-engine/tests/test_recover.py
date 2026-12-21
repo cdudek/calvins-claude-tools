@@ -147,7 +147,7 @@ def test_every_reopened_milestone_goes_back_to_build_before_any_starts(tmp_path:
     events, e = _resumed(tmp_path, {"M5": "blocked"})  # M6 needs M5: the loop never starts it
     res = native.run_flow(StepCall("s", "run", "run_flow", 1, 1, {"flow": "milestone"}), e)
     assert events[:3] == ["reopen M4", "reopen M5", "reopen M6"], events
-    assert "run M6" not in events and res.outcome == "partial"
+    assert "run M6" not in events and res.outcome == "parked"
 
 
 def test_a_reopened_milestone_takes_the_integration_tip_before_it_builds(
