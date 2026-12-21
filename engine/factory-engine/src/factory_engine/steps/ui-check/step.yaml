@@ -9,7 +9,7 @@ inputs:
   change: { required: true }
   start: { required: false }   # the plan's start command and health URL: the 360 px replay starts the app
   health: { required: false }
-outcomes: [clean, failed]
+outcomes: [clean, failed, visual]   # visual: a declared `visual:` screen overlaps, clips or lacks its fonts
 run: { script: run.py }
 eval: eval.py
 output:

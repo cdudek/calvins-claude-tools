@@ -326,6 +326,18 @@ def load_design(repo: Path) -> str:
     return str(tool)
 
 
+def load_visual(repo: Path) -> dict[str, Any] | None:
+    """`visual:` in factory.yaml (fonts, viewports, screens: see `stepkit.visualcheck`), None when
+    the repo declares none."""
+    from factory_engine.stepkit import visualcheck
+
+    doc = _factory_yaml(repo)
+    try:
+        return visualcheck.config(doc.get("visual") if isinstance(doc, dict) else None)
+    except ValueError as e:
+        raise SchemaError(str(e)) from e
+
+
 def load_risk(repo: Path) -> dict[str, Any]:
     return parse_risk(_factory_yaml(repo))
 

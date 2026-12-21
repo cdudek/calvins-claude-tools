@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import holdouts
-from factory_engine.stepkit import app, design, proof, shots, uimeasure, uireplay
+from factory_engine.stepkit import app, design, proof, shots, uimeasure, uireplay, visualcheck
 from factory_engine.stepkit.kit import Kit, inputs, result
 from factory_engine.stepkit.simple import status_eval
 
@@ -298,6 +298,32 @@ def replay_candidate(
         app.end(ins, kit.cwd)
 
 
+def visual_failures(ins: dict[str, Any], kit: Kit, slug: str) -> list[str]:
+    """The failure lines of the repo's declared `visual:` screens, measured on this candidate's
+    app (see `visualcheck`). [] without a declaration; a declared repo whose app does not start
+    fails, since nothing can be shown to hold."""
+    from factory_engine import config as cfg_mod
+    from factory_engine.config import SchemaError
+
+    try:
+        cfg = cfg_mod.load_visual(kit.cwd)
+    except SchemaError as e:
+        return [f"Visual: factory.yaml {e}"]
+    if cfg is None:
+        return []
+    running = app.begin(ins, kit.cwd)
+    try:
+        if "app" not in running:
+            why = running.get("appError") or "the repo has no start command"
+            return [f"Visual: the app did not start, so no screen could be measured ({why})"]
+        folder = proof.evidence_dir(kit.cwd, slug) / "visual"
+        return visualcheck.run(
+            kit.cwd, folder, uireplay.origin(running["app"]["url"]), proof.drivers(kit.cwd)[0], cfg
+        )
+    finally:
+        app.end(ins, kit.cwd)
+
+
 def base_root(cwd: Path, sha: str) -> Path | None:
     """The main checkout of the repo `cwd` belongs to, when it is still at the base commit `sha`
     (the one the base run started the app in); None otherwise."""
@@ -367,6 +393,8 @@ def run_check(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         replay_base(ins, kit, base_dir(kit.cwd, slug), man, left)
         more = judge_mobile(seen, uireplay.load(base_dir(kit.cwd, slug)), pages, complete)
         failures, reported = failures + more[0], reported + more[1]
+    visual = visual_failures(ins, kit, slug)
+    failures += visual
     earlier = sorted(uimeasure.carried(root, here, now))
     if earlier:  # one line: a partial rerun leaves many states on the earlier commit
         many = len(earlier) != 1
@@ -381,7 +409,7 @@ def run_check(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         if d["axe"] is None and d["exceptions"] is None and not d["overflow"]
     ]
     out = {
-        "status": "failed" if failures else "clean",
+        "status": "visual" if visual else "failed" if failures else "clean",
         "states": len(now),
         "baseStates": len(base),
         "pages": len(pages),
@@ -397,4 +425,4 @@ def run_check(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
 
 def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
-    return status_eval(doc, ("clean", "failed"), "clean")
+    return status_eval(doc, ("clean", "failed", "visual"), "clean")
