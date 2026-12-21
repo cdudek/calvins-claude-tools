@@ -96,3 +96,34 @@ def e2e_command(repo: Path) -> str | None:
 
 def runs_e2e(cmd: str) -> bool:
     return bool(_E2E.search(cmd))
+
+
+# A script or check body that runs a browser: `playwright test`, `cypress run`, `wdio`, or vitest
+# in browser mode. The script's name is never read (`db:seed:e2e` seeds a database).
+_BROWSER_RUN = re.compile(
+    r"\b(playwright test|cypress run|wdio)\b|\bvitest\b[^&|;]*\bbrowser\b", re.I
+)
+_RUNNER_PREFIXES = ("", "npx ", "bunx ", "pnpm ", "pnpm exec ", "yarn ", "yarn exec ")
+
+
+def browser_test_commands(repo: Path) -> list[str]:
+    """The commands that launch a browser, read from the repo's own declarations (factory.yaml's
+    `e2e:` and `checks:`, `package.json` scripts): a builder runs only these outside the OS sandbox,
+    because Chromium cannot start inside it. `pnpm run x`, `pnpm x` and the runner itself
+    (`npx playwright test`) each get a form; nothing else is added."""
+    found: list[str] = []
+    explicit = settings(repo).get("e2e")
+    if isinstance(explicit, str) and explicit.strip():
+        found.append(explicit.strip())
+    found += [c for c in configured_checks(repo) if _BROWSER_RUN.search(c)]
+    pm = package_manager(repo)
+    for name, body in package_scripts(repo).items():
+        if _BROWSER_RUN.search(body):
+            found += [
+                script_command(repo, name),
+                *([f"{pm} {name}"] if pm in ("pnpm", "yarn") else []),
+            ]
+    for text in [*found, *package_scripts(repo).values()]:
+        if m := re.search(r"\b(playwright test|cypress run)\b", text):
+            found += [f"{pre}{m[1]}" for pre in _RUNNER_PREFIXES]
+    return list(dict.fromkeys(c for c in found if not re.search(r"[&|;<>$`()\n]", c)))

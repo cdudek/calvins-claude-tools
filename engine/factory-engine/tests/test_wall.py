@@ -3,6 +3,7 @@ holdout store, the per-visit mount and the private logs; the verifier does not."
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from factory_engine.agents.port import plan
@@ -10,6 +11,7 @@ from factory_engine.config import Role
 from factory_engine.context import RunContext
 from factory_engine.ports import StepCall
 from factory_engine.profiles import build_profile
+from factory_engine.repo_commands import browser_test_commands
 
 
 def _profile(role: str, tmp: Path) -> dict:  # type: ignore[type-arg]
@@ -169,3 +171,53 @@ def test_a_parent_browser_args_no_sandbox_gives_a_builder_no_flag(tmp_path: Path
     call = StepCall("build", "run", "x.md", 1, 1, {}, role="builder")
     env = ctx.child_env({"AGENT_BROWSER_ARGS": "--no-sandbox"}, call)
     assert "AGENT_BROWSER_ARGS" not in env and "--no-sandbox" not in " ".join(env.values())
+
+
+def _repo(tmp_path: Path, scripts: dict[str, str]) -> Path:
+    (tmp_path / "package.json").write_text(json.dumps({"scripts": scripts}))
+    (tmp_path / "pnpm-lock.yaml").write_text("")
+    return tmp_path
+
+
+def test_the_repos_browser_test_commands_leave_the_os_sandbox_and_nothing_else_does(
+    tmp_path: Path,
+) -> None:
+    repo = _repo(
+        tmp_path,
+        {
+            "test:e2e": "playwright test",
+            "test:browser": "vitest run --browser.enabled",
+            "db:seed:e2e": "tsx scripts/seed-e2e.ts",  # named e2e, launches no browser
+            "test": "vitest run",
+        },
+    )
+    cmds = browser_test_commands(repo)
+    assert "pnpm run test:e2e" in cmds and "pnpm test:browser" in cmds
+    assert "pnpm exec playwright test" in cmds
+    assert not any("seed" in c or c in ("pnpm run test", "pnpm test") for c in cmds)
+    prof = build_profile(
+        "builder", worktree=repo, repo=repo, runs=repo / "r", record_ref=None,
+        deny_read=[Path("/h/store")], browser_commands=cmds,
+    )  # fmt: skip
+    ex = prof["sandbox"]["excludedCommands"]
+    assert {"agent-browser *", "pnpm run test:e2e *", "rtk pnpm run test:e2e"} <= set(ex)
+    assert not any("seed" in e or e.startswith(("pnpm run test *", "vitest")) for e in ex)
+    assert prof["sandbox"]["allowUnsandboxedCommands"] is False
+
+
+def test_factory_yaml_names_the_browser_commands_too_and_a_reviewer_gets_none(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / ".factory").mkdir()
+    (tmp_path / ".factory" / "factory.yaml").write_text(
+        'e2e: "make browser-tests"\nchecks:\n  - {command: "cypress run --spec a"}\n'
+        '  - {command: "ruff check ."}\n'
+    )
+    cmds = browser_test_commands(tmp_path)
+    assert "make browser-tests" in cmds and "cypress run --spec a" in cmds
+    assert "ruff check ." not in cmds
+    prof = build_profile(
+        "reviewer", worktree=tmp_path, repo=tmp_path, runs=tmp_path / "r", record_ref=None,
+        deny_read=[Path("/h/store")], browser_commands=cmds,
+    )  # fmt: skip
+    assert prof["sandbox"].get("excludedCommands") is None
