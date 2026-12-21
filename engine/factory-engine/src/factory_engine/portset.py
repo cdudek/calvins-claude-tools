@@ -7,8 +7,11 @@ token, and the value of any variable whose name says token, secret, key, passwor
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
+import socket
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import replace
 from pathlib import Path
@@ -67,6 +70,29 @@ class PortSet:
         return ScriptedPorts(script).ports
 
 
+LEASE_POLL = 5.0  # seconds between looks at a child another process is driving
+
+
+def claim_child(store: GitRefStore) -> None:
+    """One driver per child run: wait while another live process (a manual `factory resume
+    <run>/<milestone>`) holds the child's lease, then take it: a manual resume refuses in turn."""
+    from factory_engine.cli_owner import _lease_held  # late: cli_owner imports us
+
+    me = {"pid": os.getpid(), "host": socket.gethostname()}
+
+    def take(r: RunRecord) -> None:
+        if _lease_held(r) and r.lease != me:
+            raise LookupError("held")
+        r.lease = me
+
+    while store.load() is not None:
+        try:
+            store.update(take)
+            return
+        except LookupError:
+            time.sleep(LEASE_POLL)
+
+
 def make_subflow(
     ctx: RunContext, defs: dict[str, StepDef], agent: AgentPort | None = None
 ) -> Subflow:
@@ -77,6 +103,7 @@ def make_subflow(
         child = replace(ctx, run_id=f"{ctx.run_id}/{key}", worktree=worktree or ctx.worktree)
         flow = apply_off(load_merged(resolve_flow_path(flow_name))[0], defs, ctx.off)
         store = GitRefStore(ctx.repo, child.run_id)
+        claim_child(store)
         ex = Executor(
             flow, defs, store, PortSet.real(child, plan, defs, agent),
             EventLog(child.runs / "events.jsonl"), run_id=child.run_id,
