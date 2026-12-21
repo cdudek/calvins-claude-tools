@@ -47,6 +47,16 @@ def test_every_program_of_a_compound_repo_check_is_allowed_for_a_builder_and_a_v
     assert "Bash(*)" in allow  # a builder runs any program; the deny list is the wall
 
 
+def test_a_verifier_runs_a_command_with_a_variable_in_front_and_reads_a_signature(
+    env: Env,  # noqa: F811
+) -> None:
+    """Run 140's final verify was refused `E2E_PORT=1 pnpm exec playwright test`,
+    `CARGO_TARGET_DIR=x bash scripts/build-signed.sh`, `codesign -d` and `security find-identity`."""
+    allow = plan(env.ctx(), call("verifier"), None, "x").profile["permissions"]["allow"]  # type: ignore[index]
+    assert {"Bash(*=* pnpm exec *)", "Bash(*=* bash *)", "Bash(codesign *)"} <= set(allow)
+    assert "Bash(security find-identity *)" in allow and "Bash(security *)" not in allow
+
+
 def stream(*events: dict[str, Any]) -> str:
     return "\n".join(json.dumps(e) for e in events)
 

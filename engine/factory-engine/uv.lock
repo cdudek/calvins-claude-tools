@@ -90,7 +90,7 @@ wheels = [
 
 [[package]]
 name = "factory-engine"
-version = "2.14.2"
+version = "2.14.3"
 source = { editable = "." }
 dependencies = [
     { name = "jsonschema" },

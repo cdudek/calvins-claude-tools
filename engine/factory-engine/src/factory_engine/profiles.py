@@ -107,7 +107,12 @@ VERIFYING_ROLES = frozenset(
 # Roles that start the app on a local port and drive a browser. The OS sandbox refuses both (EPERM
 # on the port, no browser launch), so these keep the Read denies and the guard, not the sandbox.
 APP_ROLES = frozenset({scenarios.VERIFIER, "ux-verifier", "fuzzer", *VERIFY_EDIT_ROLES})
-VERIFY_COMMANDS = (*BUILDER_COMMANDS, "mktemp", "pnpm exec")
+# codesign, spctl, xcrun, `security find-identity`: a signing requirement is verified by reading the
+# bundle and the keychain's identities (run 140's final verify could not, and left it UNVERIFIED).
+VERIFY_COMMANDS = (
+    *BUILDER_COMMANDS, "mktemp", "pnpm exec", "codesign", "spctl", "xcrun",
+    "security find-identity",
+)  # fmt: skip
 # The verifiers also run the programs the approved plan names (a task's check and setup, the repo's
 # `checks:`), as a builder does: r3's final verify was refused `cargo test` and left eleven
 # requirements UNVERIFIED. They stay read-only: only Bash rules are added.
@@ -273,11 +278,16 @@ def build_profile(
         deny += ["Edit", "Write", "NotebookEdit"]
     if role in VERIFYING_ROLES:
         allow += [f"Bash({c} *)" for c in VERIFY_COMMANDS]
+        # `E2E_PORT=1 pnpm exec playwright test`: Claude Code does not match a command with a
+        # variable in front against `Bash(pnpm exec *)`, and run 140's verifier was refused both
+        # that and `CARGO_TARGET_DIR=x bash scripts/...`
+        allow += [f"Bash(*=* {c} *)" for c in VERIFY_COMMANDS]
     if mount is not None and role == scenarios.VERIFIER:
         allow.append(f"Read({abs_rule(mount)}/**)")
     if role in PLAN_PROGRAM_VERIFIERS:
         plan_rules = [f"Bash({c})" for c in (*check_rules(checks), *program_rules(programs))]
         allow += [r for r in dict.fromkeys(plan_rules) if r not in allow]
+        allow += [f"Bash(*=* {r[5:-1]})" for r in plan_rules if r.endswith(" *)")]
     allow += [f"Bash({c})" for c in commands]
     profile: dict[str, Any] = {
         "permissions": {

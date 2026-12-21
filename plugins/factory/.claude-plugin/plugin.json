@@ -1,6 +1,6 @@
 {
   "name": "factory",
-  "version": "2.14.2",
+  "version": "2.14.3",
   "description": "A lit software factory for one owner: spec-anchored SDD in, the factory engine as the line, platform gates deciding the merge. Run it with /factory:run.",
   "author": {
     "name": "Calvin Dudek"
