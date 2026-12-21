@@ -236,10 +236,14 @@ def test_e_a_test_grant_flags_the_pr_for_sampling() -> None:
     assert publish.test_edit_granted([{"t": "grant", "kind": "test", "M": "M1", "files": ["t.py"]}])
 
 
-def test_e_the_request_file_is_never_committed_and_is_deleted_once_read(proj: Path) -> None:
+def test_e_the_request_file_is_never_committed_and_is_deleted_once_granted(proj: Path) -> None:
     from factory_engine import tasks
 
     tasks.exclude_request(proj)  # what `Tasks.start` does for every task worktree
+    commit(proj, {"tests/test_notes.py": "def test_delete():\n    pass\n"})
+    git(proj, "checkout", "-q", "main")
+    git(proj, "merge", "-q", "task")
+    git(proj, "checkout", "-qb", "task2")
     ask(proj, "tests/test_notes.py", "Notes are archived.")
     write(proj, {"src/mod/x.ts": "export {}\n"})
     git(proj, "add", "-A")  # the builder's own commit, a later `git add -A`
@@ -314,3 +318,21 @@ def test_f_the_ledger_grants_become_the_milestone_scope() -> None:
     recs = [{"t": "grant", "kind": "test", "M": "M1", "files": ["tests/test_b.py"], "delete": True}]
     scope = tasks.milestone_scope({}, {"id": "M1", "tasks": []}, recs, None)
     assert scope.granted_delete == ["tests/test_b.py"]
+
+
+def test_f_a_verbatim_clause_is_a_quote_in_the_many_form_only(proj: Path) -> None:
+    with_tests(proj)
+    clause = "archives it instead of removing"
+    ask_many(proj, [{"test": "tests/test_a.py", "quote": clause, "block": "test_old"}])
+    got, why = many(proj)
+    assert why == "" and got[0][0] == "tests/test_a.py"
+    ask(proj, "tests/test_a.py", clause, "test_old")  # the single form wants a whole sentence
+    assert grant(proj)[0] is None
+
+
+def test_f_a_refusal_names_the_test_and_keeps_the_request(proj: Path) -> None:
+    with_tests(proj)
+    ask_many(proj, [{"test": "tests/test_b.py", "quote": "archives it", "delete": True}])
+    got, why = many(proj)
+    assert got == [] and "tests/test_b.py" in why and "4 words" in why
+    assert (proj / ".factory-test-edit.json").exists()  # the builder amends it

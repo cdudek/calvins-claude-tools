@@ -212,7 +212,8 @@ def exclude_request(wt: Path) -> None:
 
 
 def _read_request(wt: Path) -> Any:
-    """The builder's request file, read once and deleted (it can never ride into a commit)."""
+    """The builder's request file. A grant deletes it (`_done`, so it never rides into a commit);
+    a refusal keeps it, so the builder amends the one item the refusal names."""
     file = wt / TEST_EDIT_REQUEST
     if not file.is_file():
         return None
@@ -220,8 +221,11 @@ def _read_request(wt: Path) -> Any:
         ask = json.loads(file.read_text())
     except ValueError:
         ask = None
-    file.unlink(missing_ok=True)
     return ask if isinstance(ask, dict) else {}
+
+
+def _done(wt: Path) -> None:
+    (wt / TEST_EDIT_REQUEST).unlink(missing_ok=True)
 
 
 def _check_request(
@@ -243,8 +247,18 @@ def _check_request(
     if parsed and not isinstance(block, str):
         return None, "test edit request: name the one test `block` the issue changes", ""
     sentence = issue_sentence(issue, quote)
+    if not sentence and many:  # a redesign quotes the clause that changes: verbatim, 4+ words
+        from factory_engine.stepkit.native import _bare
+
+        if len(_bare(quote).split()) >= 4 and _bare(quote) in _bare(" ".join(issue.split())):
+            sentence = " ".join(quote.split())
     if not sentence:
-        return None, "test edit refused: the quote is not a sentence of the issue or delta", ""
+        return (
+            None,
+            f"test edit refused: the quote for {test} is not a sentence of the issue or delta"
+            + (" (copy it verbatim, at least 4 words)" if many else ""),
+            "",
+        )
     if not integrity.TEST.search(test) or _git(wt, "cat-file", "-e", f"{base}:{test}").returncode:
         return None, f"test edit refused: {test} is not an existing test file", ""
     if not many and any(f != test for f in grant_files(recs, ms, "test")):
@@ -271,7 +285,10 @@ def test_edit_grant(
     ask = _read_request(wt)
     if ask is None:
         return None, "", ""
-    return _check_request(wt, issue, base, ask, recs, ms)
+    got = _check_request(wt, issue, base, ask, recs, ms)
+    if got[0]:
+        _done(wt)
+    return got
 
 
 def test_edit_grants(
@@ -290,6 +307,8 @@ def test_edit_grants(
     items = ask.get("tests")
     if not isinstance(items, list) or not items:
         path, why, block = _check_request(wt, issue, base, ask, recs, ms)
+        if path:
+            _done(wt)
         return ([(path, why, block, ask.get("delete") is True)], "") if path else ([], why)
     out: list[tuple[str, str, str, bool]] = []
     for item in items:
@@ -299,6 +318,7 @@ def test_edit_grants(
         if not got[0]:
             return [], got[1]
         out.append((*got, isinstance(item, dict) and item.get("delete") is True))
+    _done(wt)
     return out, ""
 
 
