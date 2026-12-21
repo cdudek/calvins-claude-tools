@@ -832,6 +832,26 @@ def approved_items(env: NativeEnv, ms: str) -> list[dict[str, Any]]:
     return out
 
 
+def owner_findings(env: NativeEnv) -> tuple[list[str], list[str]]:
+    """The files and texts of the open findings the owner filed on the parent run
+    (`factory finding`): a milestone's fix round owns those files and reads those texts, so a
+    finding is not stranded until the release when the failure is in a milestone."""
+    from factory_engine.questions import OWNER_STEP
+
+    parent = env.ctx.run_id.rpartition("/")[0]
+    if env.parent_record is None and not parent:
+        return [], []
+    rec = (env.parent_record or GitRefStore(env.ctx.repo, parent).load)()
+    files: set[str] = set()
+    texts: list[str] = []
+    for item in rec.items if rec else []:
+        if item.get("step") == OWNER_STEP and not item.get("closed") and item.get("finding"):
+            f = item["finding"]
+            files |= set(f.get("files") or [f["file"]])
+            texts.append(str(item["reason"]))
+    return sorted(files), texts
+
+
 def owner_answer(env: NativeEnv, ms: str, paths: list[str]) -> str | None:
     """The id of the parent run's question the owner answered `accept` for exactly these paths of
     this milestone."""
@@ -966,6 +986,13 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         note = ""  # one milestone is the whole change: "no other milestone" hid the real reason
         if kind in ("hidden", "proof", "ui"):
             files = sorted({*files, "*"})  # a missing piece is a new file
+    if kind in ("suites", "gap"):
+        owned_by_owner, said_by_owner = owner_findings(env)
+        files = sorted({*files, *owned_by_owner})
+        if said_by_owner:
+            log = f"{log}\n\nThe owner filed these findings; fix them in this round:\n" + "\n".join(
+                said_by_owner
+            )
     if kind in ("suites", "gap"):  # tests another task committed, left to these suites
         left = [r for r in deferred(tasks.records(), None if ins.get("milestones") else ms)]
         files = sorted({*files, *(f for r in left for f in r.get("files") or [])})
