@@ -105,7 +105,7 @@ def test_override_may_replace_a_step_but_not_remove_a_mandatory_one(
         "  - { id: ux, uses: ux-verifier, agent: ux-verifier, maxVisits: 5,\n"
         "      onExhausted: open-item,\n"
         "      skipUnless: plan.milestone.ui, with: { milestone: plan.milestone },\n"
-        "      next: { passed: ship, findings: fix-ux, environment: open-item,\n"
+        "      next: { passed: visual, findings: fix-ux, environment: open-item,\n"
         "              invalid: open-item } }\n",
     )
     assert validate_file(ok, defs) == []

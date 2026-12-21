@@ -87,12 +87,24 @@ steps:
     onExhausted: open-item
     with: { <<: *built, commands: plan.uxCommands, start: plan.start, health: plan.health,
            shipping: plan.shipping, previous: steps.ux.output }   # none on the first visit
-    next: { passed: ship, findings: fix-ux, environment: open-item, invalid: open-item }   # a check that could not run is an item, never a fix
+    next: { passed: visual, findings: fix-ux, environment: open-item, invalid: open-item }   # a check that could not run is an item, never a fix
   - id: fix-ux
     uses: builder-fix
     agent: builder
     with: { <<: *built, kind: ux, log: steps.ux.log }
     next: { done: suites, exhausted: ship }   # spent budget: the findings stay open items
+  - id: visual
+    uses: visual-check         # code: the repo's declared `visual:` screens, fonts, overlap, clipping, scroll (clean when it declares none)
+    skipUnless: plan.milestone.ui
+    with: { <<: *built, start: plan.start, health: plan.health }
+    next: { clean: ship, visual: fix-visual, invalid: ship }
+  - id: fix-visual
+    uses: builder-fix
+    agent: builder
+    maxVisits: 3
+    onExhausted: park          # a milestone that overlaps or clips never ships
+    with: { <<: *built, kind: ui, log: steps.visual.output.feedback }
+    next: { done: suites, exhausted: park }
   - id: ship
     uses: ship-policy          # routes by the approved shipping policy (A1-3)
     with: { shipping: plan.shipping, milestone: steps.build.output.milestone, milestones: plan.milestones }

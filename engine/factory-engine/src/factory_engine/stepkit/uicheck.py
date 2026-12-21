@@ -424,5 +424,20 @@ def run_check(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     return result(output=out, log=out["note"] or f"{len(now)} UI state(s) hold against the base")
 
 
+def run_visual(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    """The step `visual-check`: only the repo's declared `visual:` screens, measured on this
+    candidate's app. `clean` without a declaration."""
+    ins = inputs(doc)
+    slug = str((ins.get("change") or {}).get("slug") or "")
+    failures = visual_failures(ins, kit, slug) if slug else []
+    out = {"status": "visual" if failures else "clean", "failures": failures,
+           "feedback": "\n".join(f"- {f}" for f in failures)}  # fmt: skip
+    return result(output=out, log="; ".join(failures) or "every declared screen holds")
+
+
+def evaluate_visual(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    return status_eval(doc, ("clean", "visual"), "clean")
+
+
 def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     return status_eval(doc, ("clean", "failed", "visual"), "clean")

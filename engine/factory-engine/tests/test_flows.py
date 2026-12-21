@@ -96,6 +96,12 @@ def run(name: str, outcomes: dict[str, list[Any]], **plan: Any) -> tuple[RunReco
             for e in got
         )
         script["ui-check"] = [{"outcome": "clean", "output": {"status": "clean"}}] * n
+    if (
+        "visual" in uses
+        and "visual" not in outcomes
+        and ({**PLAN, **plan}.get("milestone") or {}).get("ui")
+    ):
+        script["visual"] = [{"outcome": "clean", "output": {"status": "clean"}}] * 10
     ports = (TriagePorts if "triage" in uses and "triage" not in outcomes else ScriptedPorts)(
         script
     ).ports
@@ -109,7 +115,7 @@ def test_milestone_happy_path_integrates_with_every_station_in_order() -> None:
          "ship": ["integrate"], "integrate": ["merged"]},
     )  # fmt: skip
     assert rec.status == "done"
-    assert path == ["premise(skipped)", "build", "risk", "suites", "gate", "verify", "ux(skipped)", "ship", "integrate"]  # fmt: skip
+    assert path == ["premise(skipped)", "build", "risk", "suites", "gate", "verify", "ux(skipped)", "visual(skipped)", "ship", "integrate"]  # fmt: skip
 
 
 def test_a_risky_milestone_runs_no_security_review_the_release_does() -> None:
@@ -157,7 +163,7 @@ def test_a_ux_check_that_could_not_run_is_an_item_and_never_a_fix() -> None:
         milestone=UI,
     )  # fmt: skip
     assert rec.status == "done", rec.reason
-    assert "fix-ux" not in " ".join(path) and path[-2:] == ["ux", "ship"]
+    assert "fix-ux" not in " ".join(path) and path[-3:] == ["ux", "visual", "ship"]
     assert [i["step"] for i in rec.items] == ["ux"]
 
 
@@ -267,7 +273,7 @@ def test_gap_rounds_run_out_then_the_requirement_is_dropped_and_the_rest_ships()
     drop_at = path.index("drop-failed")
     assert path.count("fix-gap") == 2 and path[drop_at - 1] == "fix-gap(exhausted)"
     assert path[drop_at:] == ["drop-failed", "suites", "gate", "verify",
-                              "ux(skipped)", "ship"]  # fmt: skip
+                              "ux(skipped)", "visual(skipped)", "ship"]  # fmt: skip
     assert path.count("verify") == 4  # the last one is for what is left, never the dropped one
     assert [i["req"] for i in rec.items if i.get("req")] == ["req-2"]
     assert not any(e == "fix-gap" for e in path[drop_at:])
