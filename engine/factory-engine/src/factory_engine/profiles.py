@@ -247,6 +247,7 @@ def build_profile(
     programs: list[str] | tuple[str, ...] = (),
     sockets: Path | None = None,
     evidence: Path | None = None,
+    browser_commands: list[str] | tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """`edit_only` narrows a builder: it may edit those paths of its worktree and run read-only
     git, nothing else (a deny cannot narrow an allow, so the broad allow is never written)."""
@@ -324,12 +325,17 @@ def build_profile(
                 if builder and not edit_only
                 else []
             )
-            profile["sandbox"] = sandbox_wall(deny_read, writable, live=builder and not edit_only)
+            profile["sandbox"] = sandbox_wall(
+                deny_read, writable, live=builder and not edit_only, browser=browser_commands
+            )
     return profile
 
 
 def sandbox_wall(
-    paths: list[Path] | tuple[Path, ...], writable: list[Path] | None = None, live: bool = False
+    paths: list[Path] | tuple[Path, ...],
+    writable: list[Path] | None = None,
+    live: bool = False,
+    browser: list[str] | tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """The filesystem wall: Claude Code's OS sandbox (Seatbelt, bubblewrap) denies a Bash child
     every read under these paths. Checked against claude 2.1.332: `sandbox.filesystem.denyRead`
@@ -354,7 +360,15 @@ def sandbox_wall(
         # (crashpad). So the browser driver runs outside the OS sandbox, with Chrome's own sandbox
         # on. Only a call made of `agent-browser` commands alone is exempt; the PreToolUse guard
         # still reads every call, and a holdout path in it is denied.
-        wall["excludedCommands"] = ["agent-browser *"]
+        # The repo's own browser test commands (Playwright, vitest browser mode) are exempt the
+        # same way, so a builder proves browser behaviour in its round (heapthat, Nymphes). The
+        # exact command and `command *` only; an `rtk` twin because a user's rtk hook rewrites the
+        # command before the sandbox decides (measured: `ls` ran sandboxed until `rtk ls *`).
+        # shortcut: a piped or `&&` call is never exempt (measured), so it stays sandboxed.
+        wall["excludedCommands"] = [
+            "agent-browser *",
+            *(f"{pre}{c}{sfx}" for c in browser for pre in ("", "rtk ") for sfx in ("", " *")),
+        ]
     return wall
 
 

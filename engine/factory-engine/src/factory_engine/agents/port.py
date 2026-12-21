@@ -32,6 +32,7 @@ from factory_engine.context import VERIFIER, RunContext, call_name
 from factory_engine.holdouts import mount_path, mounted
 from factory_engine.ports import Result, StepCall
 from factory_engine.profiles import PLAN_PROGRAM_VERIFIERS, build_profile, write_profile
+from factory_engine.repo_commands import browser_test_commands
 from factory_engine.scrub import scrubbed
 from factory_engine.stepkit.checks import configured
 
@@ -148,6 +149,7 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
         deny_read=wall_paths(ctx),
         sockets=ctx.sockets,
         evidence=Path(str(inputs["evidenceDir"])) if inputs.get("evidenceDir") else None,
+        browser_commands=browser_test_commands(ctx.repo) if builder else [],
     )
     if role.fast:
         if claude.fast_ok(role):
