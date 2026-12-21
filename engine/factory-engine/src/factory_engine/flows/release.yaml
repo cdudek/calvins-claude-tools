@@ -95,7 +95,14 @@ steps:
   - id: ui-check
     uses: ui-check             # code, no agent (2.4.0): the states the tests photographed, measured (axe, overflow, uncaught exceptions), ratcheted against the base's own measurements
     with: { change: plan.change, milestone: plan.milestone, start: plan.start, health: plan.health }   # the 360 px replay starts the app; every distinct candidate is judged (a review fix or a base merge makes a new one); only the builder's fix turn below is capped
-    next: { clean: reviews, failed: fix-ui, invalid: reviews }
+    next: { clean: reviews, failed: fix-ui, visual: fix-visual, invalid: reviews }
+  - id: fix-visual
+    uses: builder-fix          # a declared `visual:` screen overlaps, clips or lacks its fonts: three turns, then the run parks (it never ships it)
+    agent: builder
+    maxVisits: 3
+    onExhausted: park
+    with: { change: plan.change, milestone: plan.milestone, milestones: plan.milestones, kind: ui, log: steps.ui-check.output.feedback }
+    next: { done: suites, exhausted: park }
   - id: fix-ui
     uses: builder-fix          # one fix turn: the lines name the state and what got worse, never a test
     agent: builder
