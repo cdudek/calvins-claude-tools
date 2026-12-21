@@ -606,3 +606,18 @@ def test_a_retried_build_whose_cut_conflicts_parks_and_names_the_files(w: World)
     res = retried(w, Idle(), retry=True)
     assert res.output["status"] == "none" and "src/a.ts" in res.log
     assert git(w.ms, "rev-parse", "HEAD") == head  # nothing half-merged
+
+
+def test_a_merge_of_the_integration_tip_is_not_a_task_merge(w: World) -> None:
+    """Run nymphes-desktop-v1 M3: T6's branch sat at the integration tip, the milestone later took
+    that tip with a plain merge, and `start` answered `already merged` for a task never built."""
+    git(w.main, "checkout", "-q", "-b", "integration", "main")
+    (w.main / "other.txt").write_text("from another milestone\n")
+    git(w.main, "add", "other.txt")
+    git(w.main, "commit", "-qm", "other milestone")
+    tip = git(w.main, "rev-parse", "HEAD")
+    git(w.main, "checkout", "-q", "main")
+    git(w.main, "branch", f"{SLUG}-M1-T1", tip)
+    git(w.ms, "merge", "-q", "--no-ff", "-m", "Merge integration into the milestone", tip)
+    out = w.t.start("T1")
+    assert out.ok and out.kind == "started", out.text
