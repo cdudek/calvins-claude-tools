@@ -221,3 +221,15 @@ def test_factory_yaml_names_the_browser_commands_too_and_a_reviewer_gets_none(
         deny_read=[Path("/h/store")], browser_commands=cmds,
     )  # fmt: skip
     assert prof["sandbox"].get("excludedCommands") is None
+
+
+def test_a_builders_prompt_says_to_run_browser_tests_bare_and_others_do_not(
+    tmp_path: Path,
+) -> None:
+    repo = _repo(tmp_path, {"test:e2e": "playwright test"})
+    call = StepCall("build", "run", "x.md", 1, 1, {}, role="builder")
+    ctx = RunContext(repo=repo, run_id="r1", roles={"builder": Role()}, worktree=repo)
+    text = plan(ctx, call, None, "base").stdin
+    assert "no pipe, no `&&`" in text and "`pnpm run test:e2e`" in text
+    plain = RunContext(repo=tmp_path / "x", run_id="r2", roles={"builder": Role()})
+    assert "## Browser tests" not in plan(plain, call, None, "base").stdin
