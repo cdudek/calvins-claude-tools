@@ -112,6 +112,15 @@ def refit(rec: RunRecord, store: Store, flow: Flow, plan: dict[str, Any]) -> Non
         # stopped one is routed through `ship` again (its PR step ran under the old route)
         again = "ship" if any(s.id == "ship" for s in flow.steps) else rec.current
         store.update(lambda r: (setattr(r, "plan", plan), setattr(r, "current", again)))
+    elif rec.status != "done" and _approved(rec.plan) != _approved(plan):
+        # an owner-approved gate revision (`adopt --gate-only`): the stopped child reads the new
+        # plan and its suites run again on the code it already has
+        again = "suites" if any(s.id == "suites" for s in flow.steps) else rec.current
+        store.update(lambda r: (setattr(r, "plan", plan), setattr(r, "current", again)))
+
+
+def _approved(plan: dict[str, Any]) -> str:
+    return str((plan.get("change") or {}).get("approved") or "")
 
 
 def reopen_unbuilt(store: Store, flow: Flow, repo: Path, plan: dict[str, Any]) -> None:

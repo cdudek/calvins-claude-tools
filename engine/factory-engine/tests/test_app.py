@@ -109,14 +109,19 @@ def test_stop_kills_its_group_and_nothing_else(tmp_path: Path) -> None:
         bystander.wait()
 
 
-def test_the_plan_wins_none_means_no_app_and_the_repo_config_fills_the_gap(
+def test_the_repo_profile_that_names_both_wins_none_means_no_app_and_the_plan_fills_the_gap(
     tmp_path: Path,
 ) -> None:
     (tmp_path / ".factory").mkdir()
-    (tmp_path / ".factory" / "factory.yaml").write_text("start: make dev\nhealth: http://x/\n")
+    cfg = tmp_path / ".factory" / "factory.yaml"
+    cfg.write_text("start: make dev\nhealth: http://x/\n")
     assert app.named("", "", tmp_path) == ("make dev", "http://x/")
-    assert app.named("npm start", "http://y/", tmp_path) == ("npm start", "http://y/")
+    # the owner's proven launch beats the plan's guess (a bare `pnpm dev` has no env in a checkout)
+    assert app.named("npm start", "http://y/", tmp_path) == ("make dev", "http://x/")
     assert app.named("none: a library", "", tmp_path) == ("", "")
+    cfg.write_text("start: make dev\n")  # half a profile is no proven launch: the plan decides
+    assert app.named("npm start", "http://y/", tmp_path) == ("npm start", "http://y/")
+    assert app.named("", "http://y/", tmp_path) == ("make dev", "http://y/")
 
 
 # ---- a verifier visit ----

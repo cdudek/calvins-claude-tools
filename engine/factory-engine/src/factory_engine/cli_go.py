@@ -515,6 +515,11 @@ def add_parsers(sub: Any) -> None:
     a.add_argument("--approved", required=True, help="the approval commit of the 1.x run")
     a.add_argument("--repo", default=".")
     a.add_argument("--dry-run", action="store_true", help="read the repo, write nothing")
+    a.add_argument(
+        "--gate-only",
+        action="store_true",
+        help="the owner approved a revision that changes only the plan's `tests`",
+    )
     i = sub.add_parser("init", help="write .factory/factory.yaml and check what it needs")
     i.add_argument("--repo", default=".")
     i.add_argument("--tracker", choices=sorted(_TRACKER_BLOCKS), default="linear")
@@ -550,14 +555,24 @@ def dispatch(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
     if args.cmd == "adopt" and args.dry_run:
         from factory_engine.adopt import adopt
 
-        return adopt(repo, args.slug, args.approved, tracker=None, defs=defs, dry_run=True)
+        return adopt(
+            repo,
+            args.slug,
+            args.approved,
+            tracker=None,
+            defs=defs,
+            dry_run=True,
+            gate_only=args.gate_only,
+        )
     tracker = open_tracker(repo)
     if tracker is None:
         return 2
     if args.cmd == "adopt":
         from factory_engine.adopt import adopt
 
-        return adopt(repo, args.slug, args.approved, tracker=tracker, defs=defs)
+        return adopt(
+            repo, args.slug, args.approved, tracker=tracker, defs=defs, gate_only=args.gate_only
+        )
     ci_bootstrap.ensure(repo)  # CI and a protected default branch: reported, never a refusal
     if why := checks.missing(repo):  # the release would park `unchecked`: say it before any build
         print(f"factory go: {why}", file=sys.stderr)
