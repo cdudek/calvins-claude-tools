@@ -74,8 +74,21 @@ class Planned:
     resumed: bool = False
 
 
+BROWSER_RULE = (
+    "## Browser tests\nRun the repo's browser test commands bare: no pipe, no `&&`, no `;`. "
+    "A chained call runs inside the OS sandbox, where Chromium cannot start (EPERM). Send "
+    "the reporter output to a file with the tool's own flag and read that file. Commands: "
+)
+
+
 def compose_prompt(
-    base: str, call: StepCall, *, resumed: bool, mount: Path | None, budget: str = ""
+    base: str,
+    call: StepCall,
+    *,
+    resumed: bool,
+    mount: Path | None,
+    budget: str = "",
+    browser: list[str] | tuple[str, ...] = (),
 ) -> str:
     parts = (
         [] if resumed else [base.rstrip(), "## Inputs\n```json\n" + _json(call.inputs) + "\n```"]
@@ -84,6 +97,8 @@ def compose_prompt(
         parts.append(f"## Holdouts\nThe holdout scenarios are mounted read-only at {mount}.")
     if budget and not resumed:
         parts.append(budget)
+    if browser and not resumed:
+        parts.append(BROWSER_RULE + ", ".join(f"`{c}`" for c in browser[:4]) + ".")
     if call.feedback:
         parts.append(f"## The last attempt failed\n{call.feedback}")
     if call.correction:
@@ -117,7 +132,10 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
             "(hidden checks, the requirements in `expected.recheck`, `proof.gaps`, boards) and "
             "stop as soon as they are answered; do not explore the repo."
         )
-    stdin = compose_prompt(base_prompt, call, resumed=bool(resume), mount=mount, budget=budget)
+    browser = browser_test_commands(ctx.repo) if builder else []
+    stdin = compose_prompt(
+        base_prompt, call, resumed=bool(resume), mount=mount, budget=budget, browser=browser
+    )
     name = call_name(call)
     identity = call.role == VERIFIER and call.phase == "run"
     if role.kind == "codex":
@@ -149,7 +167,7 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
         deny_read=wall_paths(ctx),
         sockets=ctx.sockets,
         evidence=Path(str(inputs["evidenceDir"])) if inputs.get("evidenceDir") else None,
-        browser_commands=browser_test_commands(ctx.repo) if builder else [],
+        browser_commands=browser,
     )
     if role.fast:
         if claude.fast_ok(role):
