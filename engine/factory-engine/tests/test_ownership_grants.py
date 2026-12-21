@@ -248,3 +248,69 @@ def test_e_the_request_file_is_never_committed_and_is_deleted_once_read(proj: Pa
     assert (proj / ".factory-test-edit.json").exists()
     grant(proj)
     assert not (proj / ".factory-test-edit.json").exists()  # read once, then gone
+
+
+# ---- F: a redesign retires many tests, each tied to an issue or delta sentence ----
+
+TWO = "def test_old():\n    pass\n"
+
+
+def ask_many(wt: Path, items: list[dict[str, Any]]) -> None:
+    import json
+
+    (wt / ".factory-test-edit.json").write_text(json.dumps({"tests": items}))
+
+
+def many(proj: Path) -> tuple[list[Any], str]:
+    from factory_engine import tasks
+
+    return tasks.test_edit_grants(proj, ISSUE, "main", [], "M1")
+
+
+def with_tests(proj: Path) -> None:
+    commit(proj, {"tests/test_a.py": TWO, "tests/test_b.py": TWO})
+    git(proj, "checkout", "-q", "main")
+    git(proj, "merge", "-q", "task")
+    git(proj, "checkout", "-qb", "task2")
+
+
+def test_f_many_tests_and_a_whole_file_are_granted_at_once(proj: Path) -> None:
+    with_tests(proj)
+    q = "Deleting a note now archives it instead of removing it."
+    ask_many(proj, [
+        {"test": "tests/test_a.py", "quote": q, "block": "test_old"},
+        {"test": "tests/test_b.py", "quote": q, "delete": True},
+    ])  # fmt: skip
+    got, why = many(proj)
+    assert why == "" and [(g[0], g[2], g[3]) for g in got] == [
+        ("tests/test_a.py", "test_old", False),
+        ("tests/test_b.py", "", True),
+    ]
+
+
+def test_f_one_refused_item_grants_none(proj: Path) -> None:
+    with_tests(proj)
+    ask_many(proj, [
+        {"test": "tests/test_a.py", "quote": "Notes are archived.", "block": "test_old"},
+        {"test": "tests/test_b.py", "quote": "Not in the issue.", "delete": True},
+    ])  # fmt: skip
+    got, why = many(proj)
+    assert got == [] and "issue" in why
+
+
+def test_f_a_granted_delete_passes_integrity_and_an_ungranted_one_does_not(proj: Path) -> None:
+    with_tests(proj)
+    commit(proj, {"tests/test_b.py": None})
+    allowed = Scope(files=[], allow_test_edits=["tests/test_b.py"],
+                    granted={"tests/test_b.py": ""}, granted_delete=["tests/test_b.py"])  # fmt: skip
+    assert check(proj, "task", allowed).ok
+    plain = Scope(files=[], allow_test_edits=["tests/test_b.py"])
+    assert "the file is deleted" in check(proj, "task", plain).text
+
+
+def test_f_the_ledger_grants_become_the_milestone_scope() -> None:
+    from factory_engine import tasks
+
+    recs = [{"t": "grant", "kind": "test", "M": "M1", "files": ["tests/test_b.py"], "delete": True}]
+    scope = tasks.milestone_scope({}, {"id": "M1", "tasks": []}, recs, None)
+    assert scope.granted_delete == ["tests/test_b.py"]

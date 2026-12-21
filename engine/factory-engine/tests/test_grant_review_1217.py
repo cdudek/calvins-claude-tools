@@ -153,14 +153,14 @@ def test_two_parallel_tasks_cannot_both_be_granted_a_test(tmp_path: Path, monkey
 
     world = World(tmp_path, issueText=ISSUE)
     assert world.t.target().ok
-    real = tasks.test_edit_grant
+    real = tasks.test_edit_grants
 
     def racing(*args: Any) -> Any:  # the other task's grant lands after this one was checked
         got = real(*args)
         world.t.grant("test", ["src/alpha.test.ts"], "q", "T2", "alpha")
         return got
 
-    monkeypatch.setattr(tasks, "test_edit_grant", racing)
+    monkeypatch.setattr(tasks, "test_edit_grants", racing)
     path = world.t.start("T1").path
     assert path
     commit(path, {"src/a.ts": "a2\n", "src/a.test.ts": "it('a', () => {})\n// archived\n"}, "x")
