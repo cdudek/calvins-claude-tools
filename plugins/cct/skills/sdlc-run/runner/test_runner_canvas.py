@@ -591,7 +591,9 @@ def test_a_stale_server_on_ready_url_is_refused_and_an_app_that_dies_is_not_meas
     once = f"import http.server as h; h.HTTPServer(('127.0.0.1', {port}), h.SimpleHTTPRequestHandler).handle_request()"
     row = board_row(start=[sys.executable, "-c", once], ready_url=url, ready_timeout=10)  # answers once, then is gone
     job = verify.run_checked(rid, row, probe, repo, None)
-    assert job.exit in (1, 127) and "the app exited" in job.out and verify.classify(row, job)[0] != "PASS"
+    # the app may already be gone when ownership is checked: both refusals are correct
+    refused = "the app exited" in job.out or "is not owned by the app this run started" in job.out
+    assert job.exit in (1, 127) and refused and verify.classify(row, job)[0] != "PASS"
 
 
 def test_the_spec_url_must_be_the_origin_of_ready_url_and_the_runner_hands_that_origin_to_the_check(tmp_path):
