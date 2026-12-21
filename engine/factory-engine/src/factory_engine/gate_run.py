@@ -754,7 +754,9 @@ def evaluate(g: Gate) -> GateResult:
         st["tasks"].get(t, {}).get("empty") or task_outcome(recs, g.mid, t) == "nochange"
         for t in planned
     )  # fmt: skip
-    if not checked and not nothing:
+    # a release candidate on the integration tip has no merge above the target: its milestones
+    # were each checked when they merged there
+    if not checked and not nothing and not g.release:
         res.fail("integrity", "no task has passed `finish` yet: git shows no factory-merge commit")
     elif checked:
         ok, shown = integrity(g, st, checked)
