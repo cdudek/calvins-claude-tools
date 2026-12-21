@@ -260,3 +260,42 @@ def test_a_shipping_only_revision_reaches_a_queued_run_with_no_ledger(repo: Path
     assert adopt.adopt(repo, SLUG, new, tracker=t, defs=defs, out=lambda _: None) == 0
     rec = GitRefStore(repo, SLUG).load()
     assert rec is not None and rec.plan["shipping"]["integration"] == "integration/x"
+
+
+def _revise_block(repo: Path, **changes) -> str:  # type: ignore[no-untyped-def]
+    plan = repo / "changes" / SLUG / "plan.md"
+    head, rest = plan.read_text().split("```json factory\n", 1)
+    block = json.loads(rest.split("\n```", 1)[0])
+    block.update(changes)
+    plan.write_text(f"{head}```json factory\n{json.dumps(block)}\n```\n")
+    git(repo, "commit", "-qam", "revise")
+    return git(repo, "rev-parse", "HEAD")
+
+
+def _past_preflight(repo: Path, defs, t) -> None:  # type: ignore[no-untyped-def]
+    _blocked_at_preflight(repo, defs, t)
+    GitRefStore(repo, SLUG).update(
+        lambda r: setattr(r, "status", "park") or setattr(r, "visits", {"build-tasks": 2})
+    )
+
+
+def test_a_gate_only_revision_needs_the_flag_and_changes_nothing_else(
+    repo: Path, defs, capsys
+) -> None:  # type: ignore[no-untyped-def]
+    t = FakeTracker()
+    _past_preflight(repo, defs, t)
+    tests = {"suites": [{"name": "unit", "cmd": "pnpm test"}]}
+    new = _revise_block(repo, tests=tests)
+    assert adopt.adopt(repo, SLUG, new, tracker=t, defs=defs, out=lambda _: None) == 1  # no flag
+    assert "nothing to adopt" in capsys.readouterr().err
+    both = _revise_block(repo, tests=tests, setup="make deps")  # more than the gate changed
+    assert adopt.adopt(repo, SLUG, both, tracker=t, defs=defs, gate_only=True) == 1
+    base = git(repo, "rev-parse", "HEAD~2")
+    assert base  # the approval the revisions descend from
+    git(repo, "reset", "-q", "--hard", "HEAD~2")
+    only = _revise_block(repo, tests=tests)
+    assert (
+        adopt.adopt(repo, SLUG, only, tracker=t, defs=defs, gate_only=True, out=lambda _: None) == 0
+    )
+    rec = GitRefStore(repo, SLUG).load()
+    assert rec is not None and rec.status == "ready" and rec.visits == {"build-tasks": 2}

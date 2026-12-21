@@ -73,6 +73,21 @@ def only_shipping_differs(old: dict[str, Any], new: dict[str, Any]) -> bool:
     return same_change and strip(old) == strip(new) and old.get("shipping") != new.get("shipping")
 
 
+def only_tests_differ(repo: Path, existing: RunRecord, plan_rel: str, new_text: str) -> bool:
+    """The owner-approved gate revision (`--gate-only`): the new plan block differs from the
+    approved one in `tests` and nothing else, so what the run builds and ships is unchanged."""
+    old = str(existing.plan.get("change", {}).get("approved", ""))
+    shown = _git(repo, "show", f"{old}:{plan_rel}")
+    if shown.returncode != 0:
+        return False
+    strip = lambda b: {k: v for k, v in b.items() if k != "tests"}  # noqa: E731
+    try:
+        a, b = read_block(shown.stdout), read_block(new_text)
+    except GoError:
+        return False
+    return strip(a) == strip(b) and a.get("tests") != b.get("tests")
+
+
 def stuck_at_entry(r: RunRecord, flow_paths: list[Path]) -> bool:
     """A run blocked or parked at its flow's entry step with nothing done past it: the run
     `preflight` refused (a broken approved commit). A revision may replace its approval."""
@@ -104,9 +119,10 @@ def adopt(
     defs: dict[str, StepDef],
     dry_run: bool = False,
     out: Callable[[str], None] = print,
+    gate_only: bool = False,
 ) -> int:
     try:
-        return _adopt(repo, slug, approved, tracker, defs, dry_run, out)
+        return _adopt(repo, slug, approved, tracker, defs, dry_run, out, gate_only)
     except (GoError, SchemaError, TrackerError) as e:
         print(f"factory adopt: {e}", file=sys.stderr)
         return 1
@@ -120,6 +136,7 @@ def _adopt(
     defs: dict[str, StepDef],
     dry_run: bool,
     out: Callable[[str], None],
+    gate_only: bool = False,
 ) -> int:
     rel = Path("changes") / slug
     plan_rel = (rel / "plan.md").as_posix()
@@ -145,7 +162,9 @@ def _adopt(
             {"planPath": plan_rel, "approved": sha, "slug": slug},
             load_cadence(repo),
         )
-        reship = only_shipping_differs(existing.plan, revised)
+        reship = only_shipping_differs(existing.plan, revised) or (
+            gate_only and only_tests_differ(repo, existing, plan_rel, shown.stdout)
+        )
         if not reship:
             raise GoError(f"{slug} already has a run record: nothing to adopt")
     again = again or reship
