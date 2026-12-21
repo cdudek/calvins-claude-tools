@@ -1056,7 +1056,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         # the failing review has not seen this code, so the suites and reviews run again on it
         last = next((r for r in reversed(tasks.records()) if r.get("t") == "verify"
                      and r.get("codeSha")), None)  # fmt: skip
-        now = code_sha(wt, "HEAD")
+        now = code_sha(cwd, "HEAD")  # not `wt`: finish removed the task worktree
         moved = kind == "review" and bool(last and now and now != last["codeSha"])
         retry = retry or moved
         if kind == "proof":  # showing proof with no code change is the round's good outcome
