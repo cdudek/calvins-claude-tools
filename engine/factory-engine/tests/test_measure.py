@@ -299,7 +299,8 @@ def test_a_builder_that_delivers_every_time_is_not_reported_as_catching_nothing(
     assert rows["standards"]["caughtNothing"] is True  # an evaluator's explicit `clean`
 
 
-def test_the_native_meter_keeps_the_first_turn_of_the_underlying_visits() -> None:
+def test_the_native_meter_keeps_the_first_turn_of_the_underlying_visits(tmp_path: Path) -> None:
+    from factory_engine.context import RunContext
     from factory_engine.ports import Result, StepCall
     from factory_engine.stepkit import native
 
@@ -317,7 +318,8 @@ def test_the_native_meter_keeps_the_first_turn_of_the_underlying_visits() -> Non
 
     native.NATIVE["_probe"] = step
     try:
-        env = native.NativeEnv(ctx=None, agent=Agent(), plan={}, shell=None)  # type: ignore[arg-type]
+        ctx = RunContext(repo=tmp_path, run_id="r", worktree=tmp_path)
+        env = native.NativeEnv(ctx=ctx, agent=Agent(), plan={}, shell=None)  # type: ignore[arg-type]
         call = StepCall(step="s", phase="run", name="_probe", visit=1, iteration=1, inputs={})
         res = native.NativeRouter(env).run(call)
     finally:

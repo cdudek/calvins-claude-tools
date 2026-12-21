@@ -482,9 +482,12 @@ def test_a_parked_milestone_parks_only_itself_and_its_dependents(tmp_path: Path)
         subflow=sub,
     )
     res = native.run_flow(call("run_flow", flow="milestone"), e)
-    assert res.outcome == "partial"
+    assert res.outcome == "parked"  # the release waits for every milestone
     assert res.output is not None
     assert res.output["runs"] == {"M1": "park", "M2": "skipped", "M3": "done"}
+    e = env(FakeAgent(), FakeTasks(), tmp_path, subflow=sub,
+            plan={"milestones": ms, "continueOnOpen": True, "shipDone": True})  # fmt: skip
+    assert native.run_flow(call("run_flow", flow="milestone"), e).outcome == "partial"
 
 
 def test_release_runs_in_a_checkout_of_the_candidate_with_the_last_milestone(
@@ -1395,3 +1398,14 @@ def test_a_run_with_existing_milestone_checkouts_still_seeds_the_integration_ref
                   plan=plan, shell=RealShell(), subflow=subflow)  # fmt: skip
     native.run_flow(StepCall("milestones", "run", "run_flow", 1, 1, {"flow": "milestone"}), e)
     assert _git(repo, "rev-parse", "refs/factory/s/integration") == sha
+
+
+def test_a_native_step_leaves_a_log_of_what_it_said(tmp_path: Path) -> None:
+    tasks = FakeTasks()
+    tasks.replies["runnable"] = lambda *a: Out(True, "T1")
+    tasks.replies["start"] = lambda t: Out(True, f"{t} already merged", "merged")
+    c = StepCall("build-tasks", "run", "build_tasks", 1, 1, {"milestone": MS})
+    res = NativeRouter(env(FakeAgent(), tasks, tmp_path)).run(c)
+    assert res.output is not None
+    log = (tmp_path / ".factory/runs/r/logs/build-tasks-v1-i1-native.log").read_text()
+    assert "status=none" in log and "already merged" in log
