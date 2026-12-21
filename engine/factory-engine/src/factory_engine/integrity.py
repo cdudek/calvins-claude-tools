@@ -124,6 +124,7 @@ class Scope:
     test_changes: list[dict[str, Any]] = field(default_factory=list)
     # a one-test grant (file -> the one block the issue's sentence changes): the edit stays in it
     granted: dict[str, str] = field(default_factory=dict)
+    granted_delete: list[str] = field(default_factory=list)  # test files a grant lets go whole
     protected: list[str] = field(default_factory=list)  # the plan's extra protected globs
     owner_ok: list[str] = field(default_factory=list)  # protected paths the owner approved
     baselines: dict[str, str] = field(default_factory=dict)  # path -> lower|higher-is-better
@@ -395,7 +396,9 @@ def check(repo: Path, base: str, scope: Scope) -> Result:
         if not new and path not in allow:
             bad("fix", f"existing test changed or deleted: {path}")
     for path in sorted(allow & changed.keys()):
-        for why in _add_only(repo, mb, path, scope.test_changes, path in scope.granted):
+        for why in _add_only(
+            repo, mb, path, scope.test_changes, path in scope.granted, path in scope.granted_delete
+        ):
             bad("fix", f"add-only gate: {why}")
         was, now = _show(repo, mb, path), _show(repo, "HEAD", path)
         if scope.granted.get(path) and was is not None and now is not None:
@@ -546,8 +549,9 @@ def _baseline(
 
 
 def _add_only(
-    repo: Path, mb: str, path: str, changes: list[dict[str, Any]], granted: bool = False
-) -> list[str]:
+    repo: Path, mb: str, path: str, changes: list[dict[str, Any]], granted: bool = False,
+    delete_ok: bool = False,
+) -> list[str]:  # fmt: skip
     """An existing test file the task may edit may only grow: block counts never drop."""
     old, new = _show(repo, mb, path), _show(repo, "HEAD", path)
     if old is None or new == old:
@@ -556,6 +560,8 @@ def _add_only(
     py = ext == "py"
     mine = [e for e in changes if e.get("file") == path]
     if new is None:
+        if delete_ok:  # a grant for the whole file: the issue or delta sentence is on the ledger
+            return []
         if not any(e.get("deleteFile") is True and e.get("removed") for e in mine):
             return [f"{path}: the file is deleted"]
         listed = {" ".join(str(x).split()) for e in mine for x in e.get("removed") or []}
