@@ -1,0 +1,18 @@
+# The visual check alone, for the milestone (and any flow): the repo's declared `visual:` screens
+# (factory.yaml) loaded at each declared window size and measured: fonts loaded, no overlapping,
+# clipped or off-window text, no page scroll; each screen saved next to its board. Code, no agent.
+# A repo without `visual:` is clean. `visual` sends the builder one fix turn with the public lines.
+inputs:
+  milestone: { required: true }
+  change: { required: true }
+  start: { required: false }
+  health: { required: false }
+outcomes: [clean, visual]
+run: { script: run.py }
+eval: eval.py
+output:
+  required: [status]
+  properties:
+    status: { type: string }
+    failures: { type: array }
+    feedback: { type: string }

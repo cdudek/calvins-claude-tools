@@ -133,3 +133,22 @@ def test_the_release_sends_a_visual_failure_to_three_fix_turns_and_then_parks() 
     fix = steps["fix-visual"]
     assert fix.max_visits == 3 and fix.on_exhausted == "park" and fix.next["exhausted"] == "park"
     assert steps["fix-ui"].max_visits == 1  # an ordinary UI failure still goes on to the reviews
+
+
+def test_the_milestone_gates_a_ui_milestone_on_the_visual_check_before_it_ships() -> None:
+    from factory_engine.loader import SHIPPED, load_flow
+
+    steps = {s.id: s for s in load_flow(SHIPPED / "flows" / "milestone.yaml").steps}
+    assert steps["ux"].next["passed"] == "visual"
+    assert steps["visual"].next == {"clean": "ship", "visual": "fix-visual", "invalid": "ship"}
+    fix = steps["fix-visual"]
+    assert fix.max_visits == 3 and fix.on_exhausted == "park" and fix.next["done"] == "suites"
+
+
+def test_the_visual_step_is_clean_for_a_repo_that_declares_nothing(tmp_path: Path) -> None:
+    from factory_engine.stepkit import uicheck
+
+    doc = {"inputs": {"change": {"slug": "x"}}}
+    out = uicheck.run_visual(doc, _kit(tmp_path))["output"]  # type: ignore[arg-type]
+    assert out["status"] == "clean" and out["failures"] == []
+    assert uicheck.evaluate_visual({"output": {"status": "visual"}}, None)["outcome"] == "visual"  # type: ignore[arg-type]

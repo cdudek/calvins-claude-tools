@@ -504,6 +504,7 @@ def walk_change(tmp: Path, holdout: str | None) -> tuple[RunRecord, list[str]]:
         {"outcome": "passed", "output": status if holdout else {"status": "none"}}
     ]
     script["ui-check"] = [{"outcome": "clean", "output": {"status": "clean"}}]
+    script["visual"] = [{"outcome": "clean", "output": {"status": "clean"}}] * 4
     walker = Walk(script, k, visits)
     plan = {
         "change": CHANGE, "cadence": "lean", "milestones": UI, "requirements": ["req-1", "req-2"],
