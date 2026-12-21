@@ -307,6 +307,24 @@ def test_a_hidden_fix_that_changes_nothing_is_one_round_without_progress(tmp_pat
     assert "changed nothing" in res.log
 
 
+def test_a_review_fix_that_changes_nothing_goes_on_when_the_code_moved_since_the_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run nymphes-desktop-v1: the star bug was fixed by hand after final verify failed it. The
+    builder found nothing to change, the round stopped, and the stale verdict parked the release."""
+    verdict = [{"t": "verify", "M": "M1", "req": "req-1", "result": "FAIL", "codeSha": "old"}]
+    for head, status in (("old", "exhausted"), ("new", "done")):
+        monkeypatch.setattr(native, "code_sha", lambda *a, h=head: h)
+        tasks = FakeTasks(
+            {"finish": Out(True, "M1-gap1 no changes", "nochange")}, recs=list(verdict)
+        )
+        res = native.builder_fix(
+            call("x", milestone=MS, kind="review", log="verify: req-1 fails"),
+            env(FakeAgent(), tasks, tmp_path),
+        )
+        assert res.output is not None and res.output["status"] == status
+
+
 def test_a_release_fix_round_owns_every_task_of_every_milestone(tmp_path: Path) -> None:
     # live run r12: final verify found a bug in M1/T1's next.config.ts; the round of the last
     # milestone owned only M2's files, so the builder made no commit and the release parked

@@ -33,6 +33,7 @@ from factory_engine.close import closes_of
 from factory_engine.config import TIERS, load_risk, names_requirement
 from factory_engine.context import RunContext, call_name
 from factory_engine.integrity import Violation
+from factory_engine.ledger import code_sha
 from factory_engine.ports import AgentPort, Result, StepCall
 from factory_engine.profiles import (
     ARCHITECTURE_EDITS,
@@ -1051,6 +1052,13 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         # a hidden-test fix is one round without progress: the stall rule of hidden-tests counts
         # it and parks after two in a row, so the next check runs instead of ending the loop here
         retry = kind == "hidden"
+        # the candidate moved since the verdict (the owner or a sibling session fixed it by hand):
+        # the failing review has not seen this code, so the suites and reviews run again on it
+        last = next((r for r in reversed(tasks.records()) if r.get("t") == "verify"
+                     and r.get("codeSha")), None)  # fmt: skip
+        now = code_sha(cwd, "HEAD")  # not `wt`: finish removed the task worktree
+        moved = kind == "review" and bool(last and now and now != last["codeSha"])
+        retry = retry or moved
         if kind == "proof":  # showing proof with no code change is the round's good outcome
             return Result(
                 output={"status": "unchanged", "kind": kind, "attempt": n, "task": task, **ledger},
