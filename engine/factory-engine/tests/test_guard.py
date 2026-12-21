@@ -324,3 +324,19 @@ def test_agent_browser_options_and_env_that_launch_code_are_denied(tmp_path: Pat
         assert r and "NEXT:" in r["hookSpecificOutput"]["permissionDecisionReason"], cmd
     ok = "agent-browser --session s1 screenshot out.png"
     assert go({"tool_name": "Bash", "tool_input": {"command": ok}}, tmp_path=tmp_path) is None
+
+
+def test_agent_browser_mixed_with_another_command_is_denied_alone_is_not(tmp_path: Path) -> None:
+    for cmd in (
+        "agent-browser open http://127.0.0.1:3000/ 2>&1 | tail -2",
+        "cd app && agent-browser snapshot",
+    ):
+        r = go({"tool_name": "Bash", "tool_input": {"command": cmd}}, tmp_path=tmp_path)
+        assert r and "alone" in r["hookSpecificOutput"]["permissionDecisionReason"], cmd
+    for ok in (
+        "agent-browser open http://127.0.0.1:3000/",
+        "agent-browser open http://127.0.0.1:3000/ 2>&1",
+        "agent-browser snapshot && agent-browser click @e1",
+        "pnpm vitest run | tail -5",
+    ):
+        assert go({"tool_name": "Bash", "tool_input": {"command": ok}}, tmp_path=tmp_path) is None

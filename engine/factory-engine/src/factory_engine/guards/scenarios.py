@@ -22,6 +22,10 @@ starts has this hook, so every call it sees is part of a factory run.
    (--executable-path, --extension, --config, --profile, --args ...), is set up by an
    AGENT_BROWSER_* variable, or runs `upload` (see DRIVER_OPTS).
 
+6. A Bash command that mixes an agent-browser command with any other command (a pipe into `tail`,
+   `cd x &&`) is denied: only a call made of agent-browser commands alone runs outside the OS
+   sandbox, so the mix cannot start Chrome.
+
 Every deny message ends with a `NEXT:` line. Unreadable JSON passes (nothing can be decided); a
 crash or a non-object input is denied when the text names a holdout.
 
@@ -95,6 +99,12 @@ DRIVER_OPTS = re.compile(
     r"(?<![\w-])--(?:executable-path|extension|init-script|config|profile|args|state|engine"
     r"|allow-file-access|ca-cert|cdp|auto-connect|provider|action-policy|download-path"
     r"|session-name|restore)(?![\w-])"
+)
+ALONE_DENY = out(
+    "agent-browser runs outside the OS sandbox only when the call is made of agent-browser "
+    "commands alone: a pipe, `cd` or another command in the same call puts Chrome in the "
+    "sandbox, where it cannot start",
+    "FIX run each agent-browser command as its own Bash call, with no pipe, `cd` or `&&` around it",
 )
 DRIVER_ENV = re.compile(r"(?<![\w])AGENT_BROWSER_\w+\s*=")
 
@@ -234,6 +244,11 @@ def guard(
             return FILE_URL_DENY
         if driver_denied(cmd):
             return DRIVER_DENY
+        parts = [p for p in sub_commands(cmd) if p.strip()]
+        if any(p.startswith("agent-browser ") for p in parts) and not all(
+            p.startswith("agent-browser ") for p in parts
+        ):
+            return ALONE_DENY
         plan = record.get("plan")
         patterns = (
             (plan.get("production") or {}).get("patterns", []) if isinstance(plan, dict) else []
