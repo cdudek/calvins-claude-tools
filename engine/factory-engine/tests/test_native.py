@@ -1427,3 +1427,20 @@ def test_a_native_step_leaves_a_log_of_what_it_said(tmp_path: Path) -> None:
     assert res.output is not None
     log = (tmp_path / ".factory/runs/r/logs/build-tasks-v1-i1-native.log").read_text()
     assert "status=none" in log and "already merged" in log
+
+
+def test_a_milestone_fix_round_owns_the_files_of_the_owners_open_findings() -> None:
+    from types import SimpleNamespace
+
+    from factory_engine.questions import OWNER_STEP
+
+    items = [
+        {"id": "item-1", "step": OWNER_STEP, "reason": "owner: blocker src/f.tsx dialog name",
+         "finding": {"file": "src/f.tsx", "message": "x"}},
+        {"id": "item-2", "step": OWNER_STEP, "reason": "owner: done", "closed": True,
+         "finding": {"file": "src/old.tsx", "message": "y"}},
+        {"id": "item-3", "step": "ux", "reason": "not the owner's"},
+    ]  # fmt: skip
+    env = SimpleNamespace(ctx=SimpleNamespace(run_id="r/M4", repo=None),
+                          parent_record=lambda: SimpleNamespace(items=items))  # fmt: skip
+    assert native.owner_findings(env) == (["src/f.tsx"], ["owner: blocker src/f.tsx dialog name"])
