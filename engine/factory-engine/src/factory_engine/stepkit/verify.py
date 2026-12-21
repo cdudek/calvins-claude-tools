@@ -137,13 +137,13 @@ def checks_prove(kit: Kit, base: str, candidate: str) -> frozenset[str]:
     changed = (
         [ln.strip() for ln in names.splitlines() if ln.strip()] if base and code == 0 else None
     )
-    own = checks.spec_ids(kit.cwd)  # only the repo's own spec ids
+    own = checks.spec_ids(kit.cwd)  # the repo's spec ids, or this change's `<slug>:req-n`
+    slug = str(getattr(kit.change, "slug", "") or "")
     return frozenset(
-        str(r)
+        r
         for c in checks.configured(kit.cwd)
         if not c.get("when") or changed is None or checks._touches(changed, str(c["when"]))
-        for r in c.get("proves") or []
-        if str(r) in own
+        for r in checks.credited(c, own, slug)
     )
 
 
@@ -428,7 +428,10 @@ def docs_since_proven(kit: Kit, candidate: str, setup: str) -> checks.Outcome | 
     own = checks.spec_ids(kit.cwd)
     return checks.Outcome(
         ran=True, commands=[str(c["command"]) for c in configured],
-        proved=[str(r) for c in configured for r in c.get("proves") or [] if str(r) in own],
+        proved=[
+            r for c in configured
+            for r in checks.credited(c, own, str(getattr(kit.change, "slug", "") or ""))
+        ],  # fmt: skip
         transcript=f"docs only since the checks passed on {old[:12]}: not run again",
     )  # fmt: skip
 

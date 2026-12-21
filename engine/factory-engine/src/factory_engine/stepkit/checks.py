@@ -2,8 +2,8 @@
 
 A mechanical requirement ("`scripts/ci-local --cheap` ends with CHEAP PASS") is checked by
 running the command, not by asking the model verifier. The list is `checks:` in
-`.factory/factory.yaml`: `[{command, dir?, when?, proves?: [req-n]}]`; `when` is a folder the
-diff must touch for the check to run (sous's `when`); without one, the repo's
+`.factory/factory.yaml`: `[{command, dir?, when?, proves?: [req-n | <slug>:req-n]}]`; `when` is
+a folder the diff must touch for the check to run (sous's `when`); without one, the repo's
 `scripts/ci-local --cheap` when the script exists. Each run happens in a fresh detached worktree
 of the candidate, so no earlier run's leftovers can matter. A failing check fails the step; a
 requirement a check `proves` is satisfied by that check's pass instead of the model's row.
@@ -40,6 +40,18 @@ def spec_ids(root: Path) -> frozenset[str]:
         for f in (root / "specs").rglob("*.md")
         for i in _REQ.findall(f.read_text(errors="replace"))
     )
+
+
+def credited(c: dict[str, Any], own: frozenset[str], slug: str = "") -> list[str]:
+    """The requirement ids check `c` proves: a bare `req-n` of the repo's specs, or the running
+    change's own `<slug>:req-n` (its delta's id, named for this change only, so another change
+    that reuses the id inherits nothing)."""
+    out = []
+    for r in c.get("proves") or []:
+        name, _, req = str(r).rpartition(":")
+        if (not name and req in own) or (slug and name == slug and _REQ.fullmatch(req)):
+            out.append(req)
+    return out
 
 
 NO_CHECKS_WARNING = "WARN: no checks configured; put the project's checks in .factory/factory.yaml"
@@ -177,13 +189,13 @@ def _run_checks(kit: Kit, candidate: str, base: str = "", setup: str = "") -> Ou
             out.transcript = "no check applies to the changed paths"
             out.unchecked, out.uncovered = touches_code, code
             return out
-    own = spec_ids(kit.cwd)
+    own, slug = spec_ids(kit.cwd), str(getattr(kit.change, "slug", "") or "")
     out.commands = [str(c["command"]) for c in checks]
     if changed is not None and all(c.get("when") for c in checks):  # nothing covers the rest
         out.uncovered = [p for p in code if not any(_touches([p], str(c["when"])) for c in checks)]
     if cached := _passed_before(kit, candidate, out.commands, setup):
         out.transcript = f"cached: these checks already passed on this code ({cached})"
-        out.proved = [str(r) for c in checks for r in c.get("proves") or [] if str(r) in own]
+        out.proved = [r for c in checks for r in credited(c, own, slug)]
         return out
     wt = Path(tempfile.mkdtemp(prefix="factory-checks-"))
     added, why = kit.shell.run(["git", "worktree", "add", "--detach", str(wt), candidate], kit.cwd)
@@ -206,7 +218,7 @@ def _run_checks(kit: Kit, candidate: str, base: str = "", setup: str = "") -> Ou
             if rc != 0:
                 out.ok, out.env = False, rc == 127 or "command not found" in text
                 break
-            out.proved += [str(r) for r in c.get("proves") or [] if str(r) in own]
+            out.proved += credited(c, own, slug)
         out.transcript = "\n".join(log)
     finally:
         kit.shell.run(["git", "worktree", "remove", "--force", str(wt)], kit.cwd)

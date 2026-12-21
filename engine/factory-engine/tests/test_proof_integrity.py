@@ -150,6 +150,23 @@ def test_a_configured_check_credits_only_spec_ids(tmp_path: Path) -> None:
     assert checks.run_checks(k, head).proved == ["req-2"]
 
 
+def test_a_check_proves_the_running_changes_own_id_only_when_named_for_it(
+    tmp_path: Path,
+) -> None:
+    root, head = _check_repo(
+        tmp_path, "#!/usr/bin/env bash\ntrue\n",
+        "checks:\n  - command: scripts/ci-local\n"
+        "    proves: [req-2, desk:req-96, other:req-97, desk:nope]\n",
+    )  # fmt: skip
+    ch = FakeChange()
+    ch.slug = "desk"  # type: ignore[attr-defined]
+    k = Kit(change=ch, cwd=root, shell=RealShell())
+    assert verify.checks_prove(k, "", head) == {"req-2", "req-96"}  # another change's id: no
+    assert checks.run_checks(k, head).proved == ["req-2", "req-96"]
+    bare = Kit(change=FakeChange(), cwd=root, shell=RealShell())  # no slug: only the spec id
+    assert verify.checks_prove(bare, "", head) == {"req-2"}
+
+
 # ---- req-5 / req-6: ERROR rows stay; progress is FAIL -> PASS only ----
 
 BROKEN = "def broken(:\n"

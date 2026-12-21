@@ -34,7 +34,7 @@ from factory_engine.plancheck import _glob_re as glob_re
 from factory_engine.plancheck import read_plan_block
 from factory_engine.settings import settings_file
 from factory_engine.stepkit.app import is_rewrite, recorded_dirt, restore_recorded_dirt
-from factory_engine.stepkit.checks import spec_ids
+from factory_engine.stepkit.checks import credited, spec_ids
 from factory_engine.stepkit.receipts import KEPT, SETTLED, merged, outcome
 
 MERGE_PREFIX = "factory-merge: "
@@ -736,13 +736,13 @@ class Tasks:
                 _out(self.repo, "diff", "--name-only", f"{self.approved}...{head}") or ""
             ).splitlines()
         found: dict[str, str] = {}
-        own = spec_ids(self.repo)  # a change's own requirement ids never count
+        own = spec_ids(self.repo)  # a bare change id never counts; `<slug>:req-n` names it
         for c in checks:
             folder = str(c.get("when") or "").strip("/")
             if not folder or any(p == folder or p.startswith(f"{folder}/") for p in changed):
-                for r in c["proves"] if isinstance(c.get("proves"), list) else []:
-                    if str(r) in own:
-                        found.setdefault(str(r), c["command"])
+                proves = c if isinstance(c.get("proves"), list) else {}
+                for r in credited(proves, own, self.slug):
+                    found.setdefault(r, c["command"])
         return found
 
     def req_marks(self, task: str) -> list[str]:
