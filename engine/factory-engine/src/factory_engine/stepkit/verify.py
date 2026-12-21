@@ -548,7 +548,11 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         exp.update(carry)
         exp, _ = withhold(exp, None, kit.change.withheld_checks())
     owner = owner_findings(doc, kit) if inputs(doc).get("scope") == "final" else []
-    if not owner and light(inputs(doc)) and not (seen and seen.boards):
+    # a plan that was not light has no proof round for a requirement the builders' evidence no
+    # longer covers (the candidate's code moved on: a base merge, a parallel milestone): the agent
+    # verifies those on the candidate instead of the release parking on `unproven`
+    owed_agent = not inputs(doc).get("lightPlan") and bool(exp.get("recheck"))
+    if not owner and light(inputs(doc)) and not (seen and seen.boards) and not owed_agent:
         n = len(exp["carried"])  # the light path: code ran the hidden tests, no agent final check
         why = f"final check by code: {n} requirement(s) carried from the builders and hidden tests"
         return {"skip": True, "output": carried_report(exp), "log": f"{log}; {why}"}

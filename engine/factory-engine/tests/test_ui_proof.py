@@ -169,7 +169,9 @@ def final(
     m1 = {**M1, "covers": list(covers), "tasks": [t]}
     leg = FakeChange(recs=[accepted("M1", "T1"), *recs])
     k = kit(leg, FakeShell({"git rev-parse": (0, SHA + "\n")}), tmp)
-    return verify.prepare(doc(milestones=[m1], milestone=m1, scope="final", tier="normal"), k), leg
+    return verify.prepare(
+        doc(milestones=[m1], milestone=m1, scope="final", tier="normal", lightPlan=True), k
+    ), leg
 
 
 def evs(*reqs: str) -> list[dict[str, Any]]:
