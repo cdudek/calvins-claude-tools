@@ -12,6 +12,7 @@ The repo declares it in `.factory/factory.yaml`; nothing here is specific to one
       screens:
         - name: panel
           go: "document.querySelector('[role=tab]').click()"  # JS run once the page loaded
+          ready: "main[aria-label=Panel]"   # selector that must match, else the screen is not there
           board: docs/design/Main.dc.html                        # optional, served over http
 
 `ui-check` runs it (a repo without `visual:` is not measured). A failure goes to the builder as
@@ -37,8 +38,10 @@ WAIT = 0.6  # seconds after `go`, for the screen to settle
 BUDGET = 40  # seconds for one screen at one viewport
 MAX_LINES = 6  # findings named per kind, screen and viewport
 
-MEASURE = """(() => {
-  const want = %FONTS%;
+MEASURE = """(async () => {
+  const want = %FONTS%, ready = %READY%;
+  const there = !ready || !!document.querySelector(ready);
+  await Promise.all(want.map(f => document.fonts.load('16px "' + f + '"').catch(() => [])));
   const loaded = [...document.fonts].filter(f => f.status === 'loaded')
     .map(f => f.family.replace(/["']/g, ''));
   const missing = want.length ? want.filter(f => !loaded.includes(f))
@@ -66,13 +69,13 @@ MEASURE = """(() => {
       if (a.e === b.e) continue;
       const x = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left);
       const y = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
-      if (x > 1.5 && y > 1.5)
+      if (x > 1.5 && y > 0.3 * Math.min(a.r.height, b.r.height))
         overlaps.push(label(a.e) + ' "' + a.t + '" x ' + label(b.e) + ' "' + b.t + '"');
     }
-    let scroll = false;
+    let scroll = false;  // past a scroller, content scrolls by design
     for (let p = a.e; p && p !== document.documentElement; p = p.parentElement) {
       const s = getComputedStyle(p), pr = p.getBoundingClientRect();
-      if (/auto|scroll/.test(s.overflowX + s.overflowY)) { scroll = true; continue; }
+      if (/auto|scroll/.test(s.overflowX + s.overflowY)) { scroll = true; break; }
       const hides = s.overflowX !== 'visible' || s.overflowY !== 'visible';
       if (hides && (a.r.right > pr.right + 1 || a.r.left < pr.left - 1
           || a.r.bottom > pr.bottom + 1 || a.r.top < pr.top - 1)) {
@@ -87,13 +90,13 @@ MEASURE = """(() => {
         || a.r.left < -1 || a.r.top < -1)) outside.push(label(a.e) + ' "' + a.t + '"');
   }
   const d = document.documentElement;
-  return JSON.stringify({missing, faces: loaded.length, texts: items.length, overlaps, clipped,
-    outside, scrolls: d.scrollHeight > innerHeight + 1 || d.scrollWidth > innerWidth + 1});
+  return JSON.stringify({there, missing, faces: loaded.length, texts: items.length, overlaps,
+    clipped, outside, scrolls: d.scrollHeight > innerHeight + 1 || d.scrollWidth > innerWidth + 1});
 })()"""
 
 
-def measure_script(fonts: list[str]) -> str:
-    return MEASURE.replace("%FONTS%", json.dumps(fonts))
+def measure_script(fonts: list[str], ready: str = "") -> str:
+    return MEASURE.replace("%FONTS%", json.dumps(fonts)).replace("%READY%", json.dumps(ready))
 
 
 def judge(screen: str, width: int, height: int, m: Any) -> list[str]:
@@ -102,6 +105,8 @@ def judge(screen: str, width: int, height: int, m: Any) -> list[str]:
     if not isinstance(m, dict):
         return [f"{at}: not measured (the driver gave nothing)"]
     out: list[str] = []
+    if m.get("there") is False:  # the measurement of the wrong page (a splash) proves nothing
+        return [f"{at}: the screen did not appear: its `ready` selector matched nothing"]
     if m.get("missing"):
         out.append(f"{at}: fonts not loaded: {', '.join(map(str, m['missing']))}")
     for key, what in (
@@ -171,7 +176,15 @@ def _session(driver: str, cwd: Path, tag: str) -> Driver:
 
 
 def capture(
-    driver: str, cwd: Path, url: str, width: int, height: int, shot: Path, go: str, fonts: list[str]
+    driver: str,
+    cwd: Path,
+    url: str,
+    width: int,
+    height: int,
+    shot: Path,
+    go: str,
+    fonts: list[str],
+    ready: str = "",
 ) -> Any:
     """One fresh session at the viewport: open `url`, run `go`, measure, photograph, close. The
     measurement, or None when the driver gave nothing."""
@@ -187,7 +200,7 @@ def capture(
         if go:
             d.eval(go)
         time.sleep(WAIT)
-        got = d.eval(measure_script(fonts))
+        got = d.eval(measure_script(fonts, ready))
         shot.parent.mkdir(parents=True, exist_ok=True)
         d._run("screenshot", str(shot))
     except Exception:  # noqa: BLE001 - a capture never fails the step that asked for it
@@ -231,7 +244,8 @@ def run(cwd: Path, folder: Path, origin: str, driver: str, cfg: dict[str, Any]) 
                 stem = f"{name}-{width}x{height}"
                 url = origin + str(s.get("path") or "/")
                 shot = folder / f"{stem}-app.png"
-                got = capture(driver, cwd, url, width, height, shot, go, cfg["fonts"])
+                got = capture(driver, cwd, url, width, height, shot, go, cfg["fonts"],
+                              str(s.get("ready") or ""))  # fmt: skip
                 failures += judge(name, width, height, got)
                 if s.get("board"):
                     board = folder / f"{stem}-board.png"

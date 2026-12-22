@@ -159,3 +159,11 @@ def test_a_release_with_no_hidden_test_still_runs_ui_check_and_so_the_visual_che
 
     steps = {s.id: s for s in load_flow(SHIPPED / "flows" / "release.yaml").steps}
     assert steps["hidden-tests"].next["none"] == "ui-check"
+
+
+def test_a_screen_whose_ready_selector_matches_nothing_fails_instead_of_passing_on_the_wrong_page() -> (
+    None
+):
+    assert "did not appear" in v.judge("panel", 1280, 800, {**GOOD, "there": False})[0]
+    assert v.judge("panel", 1280, 800, {**GOOD, "there": True}) == []
+    assert '"main[aria-label=Panel]"' in v.measure_script([], "main[aria-label=Panel]")
