@@ -29,6 +29,8 @@ elif a[:2] == ["eval", "--stdin"]:
     js = sys.stdin.read()
     if "document.fonts" in js:
         print(json.dumps(json.dumps(st["by_width"][str(st["w"])])))
+    elif "innerText" in js:  # a state's `ready` poll
+        print(json.dumps(json.dumps(st.get("reached", True))))
 elif a[:1] == ["screenshot"]:
     open(a[1], "wb").write(b"png")
 """
@@ -195,9 +197,9 @@ def test_the_scroll_opt_outs_reach_the_measure_script() -> None:
 def test_states_are_additive_and_a_screen_without_them_is_unchanged() -> None:
     old = v.config({"screens": [{"name": "panel"}]})
     assert old and old["screens"][0]["states"] == [] and old["screens"][0]["scroll_ok"] == []
-    cfg = v.config({"states": [{"name": "off", "go": "a()"}], "scroll_ok": [".a"],
+    cfg = v.config({"states": [{"name": "off", "go": "a()", "ready": "#o"}], "scroll_ok": [".a"],
                     "screens": [{"name": "p"}, {"name": "q", "scroll_ok": [".b"],
-                                                "states": [{"name": "busy", "go": "b()"}]}]})  # fmt: skip
+                                                "states": [{"name": "busy", "go": "b()", "ready": "#b"}]}]})  # fmt: skip
     assert cfg
     p, q = cfg["screens"]
     assert [s["name"] for s in p["states"]] == ["off"] and p["scroll_ok"] == [".a"]
@@ -206,14 +208,14 @@ def test_states_are_additive_and_a_screen_without_them_is_unchanged() -> None:
 
 def test_a_malformed_state_or_scroll_ok_is_refused_by_name() -> None:
     for raw, word in (
-        ({"screens": [{"name": "a", "states": [{"name": "x"}]}]}, "go"),
-        ({"screens": [{"name": "a", "states": [{"name": "../x", "go": ""}]}]}, "name"),
+        ({"screens": [{"name": "a", "states": [{"name": "x", "ready": "#x"}]}]}, "go"),
+        ({"screens": [{"name": "a", "states": [{"name": "x", "go": "x()"}]}]}, "ready"),
         (
-            {
-                "screens": [
-                    {"name": "a", "states": [{"name": "x", "go": ""}, {"name": "x", "go": ""}]}
-                ]
-            },
+            {"screens": [{"name": "a", "states": [{"name": "../x", "go": "", "ready": "#x"}]}]},
+            "name",
+        ),
+        (
+            {"screens": [{"name": "a", "states": [{"name": "x", "go": "", "ready": "#x"}] * 2}]},
             "go",
         ),
         ({"states": "off", "screens": [{"name": "a"}]}, "states"),
@@ -230,7 +232,7 @@ def test_run_measures_each_state_of_a_screen_and_names_it_in_the_failure(tmp_pat
     drv.write_text(DRIVER.format(py=sys.executable, state=state))
     drv.chmod(drv.stat().st_mode | stat.S_IEXEC)
     cfg = v.config({"viewports": [[1280, 800]], "fonts": [],
-                    "screens": [{"name": "app", "states": [{"name": "connecting", "go": "x()"}]}]})  # fmt: skip
+                    "screens": [{"name": "app", "states": [{"name": "connecting", "go": "x()", "ready_text": "Connecting"}]}]})  # fmt: skip
     assert cfg
     out = tmp_path / "ev"
     lines = v.run(tmp_path, out, "http://127.0.0.1:1", str(drv), cfg)
@@ -239,6 +241,20 @@ def test_run_measures_each_state_of_a_screen_and_names_it_in_the_failure(tmp_pat
     assert (out / "app-1280x800.html").is_file() and (
         out / "app-connecting-1280x800.html"
     ).is_file()
+
+
+def test_a_state_that_was_not_applied_fails_and_one_that_was_does_not(tmp_path: Path) -> None:
+    state = tmp_path / "state.json"
+    drv = tmp_path / "drv"
+    drv.write_text(DRIVER.format(py=sys.executable, state=state))
+    drv.chmod(drv.stat().st_mode | stat.S_IEXEC)
+    cfg = v.config({"viewports": [[1280, 800]], "fonts": [],
+                    "screens": [{"name": "app", "states": [{"name": "off", "go": "x()", "ready": "#b"}]}]})  # fmt: skip
+    assert cfg
+    never = "Visual app [off] @1280x800: the state was never reached: its `ready` matched nothing"
+    for reached, lines in ((True, []), (False, [never])):
+        state.write_text(json.dumps({"w": 0, "by_width": {"1280": GOOD}, "reached": reached}))
+        assert v.run(tmp_path, tmp_path / "ev", "http://127.0.0.1:1", str(drv), cfg) == lines
 
 
 FIXTURE = """<!doctype html><meta charset=utf-8><body style="margin:0;font:14px sans-serif">
@@ -261,7 +277,7 @@ def test_the_real_page_measure_finds_the_inner_scroller_and_the_covered_text(
     server, origin = v.serve(site)
     try:
         cfg = v.config({"viewports": [[800, 600]], "fonts": [],
-                        "screens": [{"name": "page", "states": [{"name": "offline", "go": "off()"}]}]})  # fmt: skip
+                        "screens": [{"name": "page", "states": [{"name": "offline", "go": "off()", "ready_text": "offline"}]}]})  # fmt: skip
         assert cfg
         lines = v.run(tmp_path, tmp_path / "ev", origin, "agent-browser", cfg)
         text = "\n".join(lines)
@@ -269,6 +285,12 @@ def test_the_real_page_measure_finds_the_inner_scroller_and_the_covered_text(
         assert "data-scroll-ok" not in text and "div#ok" not in text  # opted in: not named
         assert 'span "C3" covered by div' in text
         assert "page [offline]" in text  # the state ran: its own black box now covers text
+        assert "page [offline] @800x600: the state was never reached" not in text
+        lost = {"name": "lost", "go": "", "ready": "#nope", "ready_text": ""}  # never applied
+        cfg["screens"][0]["states"].append(lost)
+        again = "\n".join(v.run(tmp_path, tmp_path / "ev3", origin, "agent-browser", cfg))
+        assert "page [lost] @800x600: the state was never reached" in again
+        cfg["screens"][0]["states"].pop()
         cfg["screens"][0]["scroll_ok"] = ["#grid"]
         assert "#grid" not in "\n".join(
             v.run(tmp_path, tmp_path / "ev2", origin, "agent-browser", cfg)
