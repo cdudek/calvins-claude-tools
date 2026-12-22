@@ -152,3 +152,10 @@ def test_the_visual_step_is_clean_for_a_repo_that_declares_nothing(tmp_path: Pat
     out = uicheck.run_visual(doc, _kit(tmp_path))["output"]  # type: ignore[arg-type]
     assert out["status"] == "clean" and out["failures"] == []
     assert uicheck.evaluate_visual({"output": {"status": "visual"}}, None)["outcome"] == "visual"  # type: ignore[arg-type]
+
+
+def test_a_release_with_no_hidden_test_still_runs_ui_check_and_so_the_visual_check() -> None:
+    from factory_engine.loader import SHIPPED, load_flow
+
+    steps = {s.id: s for s in load_flow(SHIPPED / "flows" / "release.yaml").steps}
+    assert steps["hidden-tests"].next["none"] == "ui-check"
