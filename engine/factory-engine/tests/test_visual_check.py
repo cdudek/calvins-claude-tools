@@ -167,3 +167,11 @@ def test_a_screen_whose_ready_selector_matches_nothing_fails_instead_of_passing_
     assert "did not appear" in v.judge("panel", 1280, 800, {**GOOD, "there": False})[0]
     assert v.judge("panel", 1280, 800, {**GOOD, "there": True}) == []
     assert '"main[aria-label=Panel]"' in v.measure_script([], "main[aria-label=Panel]")
+
+
+def test_the_release_checks_stop_their_app_though_their_inputs_carry_no_milestone() -> None:
+    from factory_engine.stepkit import uicheck
+
+    assert uicheck.owned({"change": {}})["milestone"] == {"id": "M"}
+    mine = {"milestone": {"id": "M3"}}
+    assert uicheck.owned(mine) is mine  # a milestone's own inputs are untouched

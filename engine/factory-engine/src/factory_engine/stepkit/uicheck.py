@@ -281,12 +281,19 @@ def mobile_states(now: dict[str, dict[str, Any]]) -> dict[str, list[str]]:
     return out
 
 
+def owned(ins: dict[str, Any]) -> dict[str, Any]:
+    """`ins` with a milestone dict: `app.end` stops only the app of a visit that has one, and the
+    release's checks carry none, so their app (and the Vite lock it holds) outlived them."""
+    return ins if isinstance(ins.get("milestone"), dict) else {**ins, "milestone": {"id": "M"}}
+
+
 def replay_candidate(
     ins: dict[str, Any], kit: Kit, folder: Path, sha: str
 ) -> dict[str, dict[str, Any]]:
     """The 360 and 768 px fresh loads of this candidate: its app is started (as the hidden tests
     do), every path is loaded in a session of its own, the app is stopped. {} when the repo has no
     app or it does not start (the paths are then flagged, never blocking)."""
+    ins = owned(ins)
     running = app.begin(ins, kit.cwd)
     try:
         if "app" not in running:
@@ -311,6 +318,7 @@ def visual_failures(ins: dict[str, Any], kit: Kit, slug: str) -> list[str]:
         return [f"Visual: factory.yaml {e}"]
     if cfg is None:
         return []
+    ins = owned(ins)
     running = app.begin(ins, kit.cwd)
     try:
         if "app" not in running:
