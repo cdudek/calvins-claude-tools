@@ -256,7 +256,9 @@ def _check_request(
         return (
             None,
             f"test edit refused: the quote for {test} is not a sentence of the issue or delta"
-            + (" (copy it verbatim, at least 4 words)" if many else ""),
+            + (" (copy it verbatim, at least 4 words)" if many else "")
+            + ". If no sentence of the issue or delta states the new behaviour, the test is right"
+            ": change the code back instead of the test",
             "",
         )
     if not integrity.TEST.search(test) or _git(wt, "cat-file", "-e", f"{base}:{test}").returncode:
