@@ -23,8 +23,12 @@ TAGS = re.compile(r"\s*(\[[a-z]+-\d+(?:,\s*[a-z]+-\d+)*\]\s*)+$")
 Entry = tuple[str, str, str | None, str, str | None]
 
 
+QUOTES = str.maketrans("\u201c\u201d\u2018\u2019", "\"\"''")
+
+
 def norm(t: str) -> str:
-    return TAGS.sub("", re.sub(r"\s+", " ", t)).strip()
+    """Whitespace folded, curly quotes made straight (a spec file and a delta differ only there)."""
+    return TAGS.sub("", re.sub(r"\s+", " ", t.translate(QUOTES))).strip()
 
 
 def entries(delta_text: str) -> list[Entry]:
@@ -65,11 +69,13 @@ def entries(delta_text: str) -> list[Entry]:
     return found
 
 
-def check(repo: str, mb: str, delta: str, path: str, head: str = "HEAD") -> bool:
+def check(
+    repo: str, mb: str, delta: str, path: str, head: str = "HEAD", ents: list[Entry] | None = None
+) -> bool:
     def git(*a: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True)
 
-    ents = entries(git("show", delta).stdout)
+    ents = entries(git("show", delta).stdout) if ents is None else ents
     new_file = git("cat-file", "-e", mb + ":" + path).returncode != 0
 
     def here(d: str | None) -> bool:
