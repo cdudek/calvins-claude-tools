@@ -4,6 +4,7 @@ overlap, none clipped or outside the window, no page scroll) and "it mounts" is 
 from __future__ import annotations
 
 import json
+import shutil
 import stat
 import sys
 from pathlib import Path
@@ -175,3 +176,102 @@ def test_the_release_checks_stop_their_app_though_their_inputs_carry_no_mileston
     assert uicheck.owned({"change": {}})["milestone"] == {"id": "M"}
     mine = {"milestone": {"id": "M3"}}
     assert uicheck.owned(mine) is mine  # a milestone's own inputs are untouched
+
+
+def test_an_inner_scroller_and_a_covered_text_are_named_and_fail() -> None:
+    lines = v.judge("seq", 1280, 800, {**GOOD, "scrollers": ["div[grid] (content 400px in 200px)"],
+                                       "covered": ['div "C3" covered by div']})  # fmt: skip
+    text = "\n".join(lines)
+    assert "scrolls inside its container, content hidden: div[grid] (content 400px" in text
+    assert 'text covered: div "C3" covered by div' in text
+    assert v.judge("seq", 1, 1, {**GOOD, "scrollers": [], "covered": []}) == []  # old shape holds
+
+
+def test_the_scroll_opt_outs_reach_the_measure_script() -> None:
+    assert '["[data-grid]"]' in v.measure_script([], "", ["[data-grid]"])
+    assert "data-scroll-ok" in v.MEASURE
+
+
+def test_states_are_additive_and_a_screen_without_them_is_unchanged() -> None:
+    old = v.config({"screens": [{"name": "panel"}]})
+    assert old and old["screens"][0]["states"] == [] and old["screens"][0]["scroll_ok"] == []
+    cfg = v.config({"states": [{"name": "off", "go": "a()"}], "scroll_ok": [".a"],
+                    "screens": [{"name": "p"}, {"name": "q", "scroll_ok": [".b"],
+                                                "states": [{"name": "busy", "go": "b()"}]}]})  # fmt: skip
+    assert cfg
+    p, q = cfg["screens"]
+    assert [s["name"] for s in p["states"]] == ["off"] and p["scroll_ok"] == [".a"]
+    assert [s["name"] for s in q["states"]] == ["busy"] and q["scroll_ok"] == [".a", ".b"]
+
+
+def test_a_malformed_state_or_scroll_ok_is_refused_by_name() -> None:
+    for raw, word in (
+        ({"screens": [{"name": "a", "states": [{"name": "x"}]}]}, "go"),
+        ({"screens": [{"name": "a", "states": [{"name": "../x", "go": ""}]}]}, "name"),
+        (
+            {
+                "screens": [
+                    {"name": "a", "states": [{"name": "x", "go": ""}, {"name": "x", "go": ""}]}
+                ]
+            },
+            "go",
+        ),
+        ({"states": "off", "screens": [{"name": "a"}]}, "states"),
+        ({"scroll_ok": "x", "screens": [{"name": "a"}]}, "scroll_ok"),
+    ):
+        with pytest.raises(ValueError, match=word):
+            v.config(raw)
+
+
+def test_run_measures_each_state_of_a_screen_and_names_it_in_the_failure(tmp_path: Path) -> None:
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({"w": 0, "by_width": {"1280": {**GOOD, "covered": ["h covered"]}}}))
+    drv = tmp_path / "drv"
+    drv.write_text(DRIVER.format(py=sys.executable, state=state))
+    drv.chmod(drv.stat().st_mode | stat.S_IEXEC)
+    cfg = v.config({"viewports": [[1280, 800]], "fonts": [],
+                    "screens": [{"name": "app", "states": [{"name": "connecting", "go": "x()"}]}]})  # fmt: skip
+    assert cfg
+    out = tmp_path / "ev"
+    lines = v.run(tmp_path, out, "http://127.0.0.1:1", str(drv), cfg)
+    assert lines == ["Visual app @1280x800: text covered: h covered",
+                     "Visual app [connecting] @1280x800: text covered: h covered"]  # fmt: skip
+    assert (out / "app-1280x800.html").is_file() and (
+        out / "app-connecting-1280x800.html"
+    ).is_file()
+
+
+FIXTURE = """<!doctype html><meta charset=utf-8><body style="margin:0;font:14px sans-serif">
+<div id=grid %GRID% style="height:60px;width:300px;overflow:auto"><div style="height:300px">rows</div></div>
+<div style="position:relative;height:40px"><span>C3</span>
+  <div style="position:absolute;left:0;top:0;width:200px;height:40px;background:#fff"></div></div>
+<div id=ok data-scroll-ok style="height:30px;width:300px;overflow:auto"><div style="height:90px">ok</div></div>
+<p id=state>connected</p>
+<script>window.off = () => { document.getElementById('state').textContent = 'offline';
+  document.body.insertAdjacentHTML('beforeend', '<div style="width:50px;height:20px;background:#000;position:absolute;left:0;top:0"></div>'); };</script>"""
+
+
+@pytest.mark.skipif(shutil.which("agent-browser") is None, reason="needs the agent-browser driver")
+def test_the_real_page_measure_finds_the_inner_scroller_and_the_covered_text(
+    tmp_path: Path,
+) -> None:
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "index.html").write_text(FIXTURE.replace("%GRID%", ""))
+    server, origin = v.serve(site)
+    try:
+        cfg = v.config({"viewports": [[800, 600]], "fonts": [],
+                        "screens": [{"name": "page", "states": [{"name": "offline", "go": "off()"}]}]})  # fmt: skip
+        assert cfg
+        lines = v.run(tmp_path, tmp_path / "ev", origin, "agent-browser", cfg)
+        text = "\n".join(lines)
+        assert "div#grid (content 300px in 60px)" in text  # named
+        assert "data-scroll-ok" not in text and "div#ok" not in text  # opted in: not named
+        assert 'span "C3" covered by div' in text
+        assert "page [offline]" in text  # the state ran: its own black box now covers text
+        cfg["screens"][0]["scroll_ok"] = ["#grid"]
+        assert "#grid" not in "\n".join(
+            v.run(tmp_path, tmp_path / "ev2", origin, "agent-browser", cfg)
+        )
+    finally:
+        server.terminate()
