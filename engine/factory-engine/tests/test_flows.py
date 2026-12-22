@@ -92,7 +92,7 @@ def run(name: str, outcomes: dict[str, list[Any]], **plan: Any) -> tuple[RunReco
     ):  # the UI measurements hold: every hidden pass
         got = script.get("hidden-tests", [])
         n = sum(
-            (e if isinstance(e, str) else e.get("outcome")) in ("passed", "writer-error")
+            (e if isinstance(e, str) else e.get("outcome")) in ("passed", "writer-error", "none")
             for e in got
         )
         script["ui-check"] = [{"outcome": "clean", "output": {"status": "clean"}}] * n

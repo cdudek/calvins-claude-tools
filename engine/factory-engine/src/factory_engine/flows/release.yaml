@@ -72,7 +72,7 @@ steps:
     # failed: a fix turn, then suites and the failed tests again, until they pass; unfixed: two fix
     # rounds in a row with no newly passing test, stop the line and park;
     # writer-error: a test could not run, never a product failure: dropped from the gate, flagged in the PR
-    next: { passed: ui-check, none: reviews, writer-error: ui-check, failed: fix-hidden, unfixed: park, repair: repair-hidden, dispute: dispute-hidden, invalid: park }
+    next: { passed: ui-check, none: ui-check, writer-error: ui-check, failed: fix-hidden, unfixed: park, repair: repair-hidden, dispute: dispute-hidden, invalid: park }
   - id: repair-hidden
     uses: holdout-rewrite      # a test that ended in FACTORY-SETUP is broken: the writer gets it back once with its output, then it runs again
     agent: holdout-writer
