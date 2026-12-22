@@ -1,7 +1,10 @@
 """The visual check (factory 2.15.0): every screen the repo declares is loaded in the running app
 at each declared viewport and measured: the declared fonts are loaded (`document.fonts`), no two
 text boxes overlap, no text is clipped by an ancestor or an ellipsis, none sits outside the
-viewport and the page does not scroll. "The screen mounts" is not a pass. Each screen is also
+viewport, the page does not scroll, no element other than the document scrolls inside itself
+(hidden content; opt out with a `data-scroll-ok` attribute or a `scroll_ok` selector) and no text
+is painted over by an opaque element. "The screen mounts" is not a pass. A screen is measured in its
+default state and in each of its `states` (a name and a `go` snippet). Each screen is also
 captured next to its design board (when it declares one) and the pair is saved as evidence.
 
 The repo declares it in `.factory/factory.yaml`; nothing here is specific to one repo:
@@ -14,6 +17,12 @@ The repo declares it in `.factory/factory.yaml`; nothing here is specific to one
           go: "document.querySelector('[role=tab]').click()"  # JS run once the page loaded
           ready: "main[aria-label=Panel]"   # selector that must match, else the screen is not there
           board: docs/design/Main.dc.html                        # optional, served over http
+          states:                          # optional: the same screen in more states
+            - name: disconnected
+              go: "window.__setConn('off')"   # JS run after the screen's own `go`
+          scroll_ok: ["[data-grid]"]       # optional selectors allowed to scroll inside
+      states: []                           # optional, top level: states of every screen
+      scroll_ok: []                        # optional, top level: selectors allowed to scroll
 
 `ui-check` runs it (a repo without `visual:` is not measured). A failure goes to the builder as
 `Visual <screen> @<w>x<h>: <what>`. Nothing here raises: a driver that gives nothing leaves the
@@ -25,6 +34,7 @@ from __future__ import annotations
 import html
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -39,7 +49,7 @@ BUDGET = 40  # seconds for one screen at one viewport
 MAX_LINES = 6  # findings named per kind, screen and viewport
 
 MEASURE = """(async () => {
-  const want = %FONTS%, ready = %READY%;
+  const want = %FONTS%, ready = %READY%, scrollOk = %SCROLLOK%;
   const there = !ready || !!document.querySelector(ready);
   await Promise.all(want.map(f => document.fonts.load('16px "' + f + '"').catch(() => [])));
   const loaded = [...document.fonts].filter(f => f.status === 'loaded')
@@ -97,14 +107,45 @@ MEASURE = """(async () => {
     if (!scroll && (a.r.right > innerWidth + 1 || a.r.bottom > innerHeight + 1
         || a.r.left < -1 || a.r.top < -1)) outside.push(label(a.e) + ' "' + a.t + '"');
   }
+  const ok = e => !!e.closest('[data-scroll-ok]')
+    || scrollOk.some(q => { try { return !!e.closest(q); } catch (_) { return false; } });
+  const scrollers = [];  // an inner scroll container hides content the page measure never sees
+  for (const e of document.body.querySelectorAll('*')) {
+    if (e.closest('script,style,[hidden]') || /^(TEXTAREA|INPUT|SELECT)$/.test(e.tagName)) continue;
+    const s = getComputedStyle(e);
+    if (!shown(e) || !e.clientHeight || !e.clientWidth) continue;
+    const y = /auto|scroll/.test(s.overflowY) && e.scrollHeight > e.clientHeight + 1;
+    const x = /auto|scroll/.test(s.overflowX) && e.scrollWidth > e.clientWidth + 1;
+    if ((y || x) && !ok(e)) scrollers.push(label(e) + ' (' + (y ? 'content ' + e.scrollHeight
+      + 'px in ' + e.clientHeight + 'px' : 'content ' + e.scrollWidth + 'px wide in '
+      + e.clientWidth + 'px') + ')');
+  }
+  const covered = [], seen = new Set(items.map(i => i.e));
+  for (const a of items) {  // the element painted at the text's centre is not the text's own
+    const cx = (a.vr.left + a.vr.right) / 2, cy = (a.vr.top + a.vr.bottom) / 2;
+    if (a.vr.right - a.vr.left < 1 || a.vr.bottom - a.vr.top < 1) continue;
+    if (cx < 0 || cy < 0 || cx > innerWidth || cy > innerHeight) continue;
+    const top = document.elementFromPoint(cx, cy);
+    if (!top || top === a.e || top.contains(a.e) || a.e.contains(top) || seen.has(top)) continue;
+    // a modal covers by design
+    if (top.closest('dialog,[role=dialog],[aria-modal=true]')) continue;
+    const s = getComputedStyle(top);
+    const bg = (s.backgroundColor.match(/[0-9.]+/g) || []).map(Number);
+    const solid = /^(IMG|VIDEO|CANVAS|PICTURE)$/.test(top.tagName)
+      || (bg.length < 4 ? bg.length === 3 : bg[3] >= 0.95);
+    if (solid && parseFloat(s.opacity) >= 0.95)
+      covered.push(label(a.e) + ' "' + a.t + '" covered by ' + label(top));
+  }
   const d = document.documentElement;
   return JSON.stringify({there, missing, faces: loaded.length, texts: items.length, overlaps,
-    clipped, outside, scrolls: d.scrollHeight > innerHeight + 1 || d.scrollWidth > innerWidth + 1});
+    clipped, outside, scrollers, covered, scrolls: d.scrollHeight > innerHeight + 1
+      || d.scrollWidth > innerWidth + 1});
 })()"""
 
 
-def measure_script(fonts: list[str], ready: str = "") -> str:
-    return MEASURE.replace("%FONTS%", json.dumps(fonts)).replace("%READY%", json.dumps(ready))
+def measure_script(fonts: list[str], ready: str = "", scroll_ok: list[str] | None = None) -> str:
+    return (MEASURE.replace("%FONTS%", json.dumps(fonts)).replace("%READY%", json.dumps(ready))
+            .replace("%SCROLLOK%", json.dumps(scroll_ok or [])))  # fmt: skip
 
 
 def judge(screen: str, width: int, height: int, m: Any) -> list[str]:
@@ -121,6 +162,8 @@ def judge(screen: str, width: int, height: int, m: Any) -> list[str]:
         ("overlaps", "text overlaps"),
         ("clipped", "text clipped"),
         ("outside", "outside the window"),
+        ("covered", "text covered"),
+        ("scrollers", "scrolls inside its container, content hidden"),
     ):
         found = [str(x) for x in m.get(key) or []]
         out += [f"{at}: {what}: {x}" for x in found[:MAX_LINES]]
@@ -156,7 +199,36 @@ def config(raw: Any) -> dict[str, Any] | None:
     )
     if not ok_screens:
         raise ValueError("`visual.screens` must list screens, each with a `name`")
+    top_states, top_ok = _states(raw.get("states"), "visual"), _scroll_ok(raw, "visual")
+    for sc in screens:
+        where = f"visual.screens[{sc['name']}]"
+        sc["states"] = _states(sc["states"], where) if "states" in sc else top_states
+        sc["scroll_ok"] = top_ok + _scroll_ok(sc, where)
     return {"fonts": fonts, "viewports": [tuple(v) for v in views], "screens": screens}
+
+
+def _scroll_ok(raw: dict[str, Any], where: str) -> list[str]:
+    ok = raw.get("scroll_ok") or []
+    if not (isinstance(ok, list) and all(isinstance(q, str) and q for q in ok)):
+        raise ValueError(f"`{where}.scroll_ok` must be a list of selectors")
+    return list(ok)
+
+
+def _states(raw: Any, where: str) -> list[dict[str, str]]:
+    """`states:` checked: each a name (file-safe, unique) and the `go` snippet that sets it up."""
+    if raw is None:
+        return []
+    names: set[str] = set()
+    if not isinstance(raw, list):
+        raise ValueError(f"`{where}.states` must be a list of states, each with a `name` and `go`")
+    for st in raw:
+        name = st.get("name") if isinstance(st, dict) else None
+        if not (isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_.-]+", name)):
+            raise ValueError(f"`{where}.states` entries need a `name` of letters, digits, _ . -")
+        if not isinstance(st.get("go"), str) or name in names:
+            raise ValueError(f"`{where}.states.{name}` needs its own `go` snippet (a string)")
+        names.add(name)
+    return [{"name": st["name"], "go": st["go"]} for st in raw]
 
 
 def _free_port() -> int:
@@ -193,8 +265,11 @@ def capture(
     go: str,
     fonts: list[str],
     ready: str = "",
+    scroll_ok: list[str] | None = None,
+    then: str = "",
 ) -> Any:
-    """One fresh session at the viewport: open `url`, run `go`, measure, photograph, close. The
+    """One fresh session at the viewport: open `url`, run `go` (then a state's `then`), measure,
+    photograph, close. The
     measurement, or None when the driver gave nothing."""
     tag = f"{width}x{height}"
     d = _session(driver, cwd, tag)
@@ -207,8 +282,11 @@ def capture(
         d._run("wait", "--load", "load")
         if go:
             d.eval(go)
+        if then:
+            time.sleep(WAIT)
+            d.eval(then)
         time.sleep(WAIT)
-        got = d.eval(measure_script(fonts, ready))
+        got = d.eval(measure_script(fonts, ready, scroll_ok))
         shot.parent.mkdir(parents=True, exist_ok=True)
         d._run("screenshot", str(shot))
     except Exception:  # noqa: BLE001 - a capture never fails the step that asked for it
@@ -247,18 +325,23 @@ def run(cwd: Path, folder: Path, origin: str, driver: str, cfg: dict[str, Any]) 
     server, base = serve(cwd) if boards else (None, "")
     try:
         for s in cfg["screens"]:
-            name, go = str(s["name"]), str(s.get("go") or "")
-            for width, height in cfg["viewports"]:
-                stem = f"{name}-{width}x{height}"
-                url = origin + str(s.get("path") or "/")
-                shot = folder / f"{stem}-app.png"
-                got = capture(driver, cwd, url, width, height, shot, go, cfg["fonts"],
-                              str(s.get("ready") or ""))  # fmt: skip
-                failures += judge(name, width, height, got)
-                if s.get("board"):
-                    board = folder / f"{stem}-board.png"
-                    capture(driver, cwd, f"{base}/{s['board']}", width, height, board, "", [])
-                pair_page(folder, name, width, height, bool(s.get("board")))
+            go = str(s.get("go") or "")
+            # the default state always runs; each declared state is the same screen after its `go`
+            for state in [None, *s.get("states", [])]:
+                name = str(s["name"]) + (f"-{state['name']}" if state else "")
+                label = str(s["name"]) + (f" [{state['name']}]" if state else "")
+                for width, height in cfg["viewports"]:
+                    stem = f"{name}-{width}x{height}"
+                    url = origin + str(s.get("path") or "/")
+                    shot = folder / f"{stem}-app.png"
+                    got = capture(driver, cwd, url, width, height, shot, go, cfg["fonts"],
+                                  str(s.get("ready") or ""), s.get("scroll_ok") or [],
+                                  state["go"] if state else "")  # fmt: skip
+                    failures += judge(label, width, height, got)
+                    if s.get("board"):
+                        board = folder / f"{stem}-board.png"
+                        capture(driver, cwd, f"{base}/{s['board']}", width, height, board, "", [])
+                    pair_page(folder, name, width, height, bool(s.get("board")))
     finally:
         if server is not None:
             server.terminate()
