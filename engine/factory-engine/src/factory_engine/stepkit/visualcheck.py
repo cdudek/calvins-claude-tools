@@ -59,7 +59,15 @@ MEASURE = """(async () => {
     const g = document.createRange(); g.selectNodeContents(n);
     const r = g.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) continue;
-    items.push({e, r, t: t.slice(0, 24)});
+    let vr = {left: r.left, top: r.top, right: r.right, bottom: r.bottom};
+    for (let p = e; p && p !== document.documentElement; p = p.parentElement) {
+      const s = getComputedStyle(p);
+      if (s.overflowX === 'visible' && s.overflowY === 'visible') continue;
+      const pr = p.getBoundingClientRect();  // what an ancestor hides is not on screen
+      vr = {left: Math.max(vr.left, pr.left), top: Math.max(vr.top, pr.top),
+            right: Math.min(vr.right, pr.right), bottom: Math.min(vr.bottom, pr.bottom)};
+    }
+    items.push({e, r, vr, t: t.slice(0, 24)});
   }
   const overlaps = [], clipped = [], outside = [];
   for (let i = 0; i < items.length; i++) {
@@ -67,8 +75,8 @@ MEASURE = """(async () => {
     for (let j = i + 1; j < items.length && overlaps.length < 20; j++) {
       const b = items[j];
       if (a.e === b.e) continue;
-      const x = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left);
-      const y = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
+      const x = Math.min(a.vr.right, b.vr.right) - Math.max(a.vr.left, b.vr.left);
+      const y = Math.min(a.vr.bottom, b.vr.bottom) - Math.max(a.vr.top, b.vr.top);
       if (x > 1.5 && y > 0.3 * Math.min(a.r.height, b.r.height))
         overlaps.push(label(a.e) + ' "' + a.t + '" x ' + label(b.e) + ' "' + b.t + '"');
     }
