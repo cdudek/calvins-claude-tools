@@ -4,7 +4,8 @@ text boxes overlap, no text is clipped by an ancestor or an ellipsis, none sits 
 viewport, the page does not scroll, no element other than the document scrolls inside itself
 (hidden content; opt out with a `data-scroll-ok` attribute or a `scroll_ok` selector) and no text
 is painted over by an opaque element. "The screen mounts" is not a pass. A screen is measured in its
-default state and in each of its `states` (a name and a `go` snippet). Each screen is also
+default state and in each of its `states` (a name, a `go` snippet and a `ready` that proves the
+state was reached, 2.16.1). Each screen is also
 captured next to its design board (when it declares one) and the pair is saved as evidence.
 
 The repo declares it in `.factory/factory.yaml`; nothing here is specific to one repo:
@@ -20,6 +21,9 @@ The repo declares it in `.factory/factory.yaml`; nothing here is specific to one
           states:                          # optional: the same screen in more states
             - name: disconnected
               go: "window.__setConn('off')"   # JS run after the screen's own `go`
+              ready: "[data-banner=offline]"  # selector that must match (and/or `ready_text`: text
+                                              # the page must contain), else the state was never
+                                              # reached and the screen fails; polled for a few s
           scroll_ok: ["[data-grid]"]       # optional selectors allowed to scroll inside
       states: []                           # optional, top level: states of every screen
       scroll_ok: []                        # optional, top level: selectors allowed to scroll
@@ -45,6 +49,7 @@ from typing import Any
 from factory_engine.stepkit.uimeasure import Driver
 
 WAIT = 0.6  # seconds after `go`, for the screen to settle
+STATE_POLLS = 8  # looks at a state's `ready`, WAIT apart, before it counts as never reached
 BUDGET = 40  # seconds for one screen at one viewport
 MAX_LINES = 6  # findings named per kind, screen and viewport
 
@@ -148,6 +153,12 @@ def measure_script(fonts: list[str], ready: str = "", scroll_ok: list[str] | Non
             .replace("%SCROLLOK%", json.dumps(scroll_ok or [])))  # fmt: skip
 
 
+def state_script(selector: str, text: str) -> str:
+    """true once the page matches the state's `ready` selector and contains its `ready_text`."""
+    return (f"(!{json.dumps(selector)} || !!document.querySelector({json.dumps(selector)}))"
+            f" && (document.body.innerText || '').includes({json.dumps(text)})")  # fmt: skip
+
+
 def judge(screen: str, width: int, height: int, m: Any) -> list[str]:
     """The failure lines of one measured screen at one viewport; [] when it holds."""
     at = f"Visual {screen} @{width}x{height}"
@@ -169,6 +180,8 @@ def judge(screen: str, width: int, height: int, m: Any) -> list[str]:
         out += [f"{at}: {what}: {x}" for x in found[:MAX_LINES]]
         if len(found) > MAX_LINES:
             out.append(f"{at}: {what}: {len(found) - MAX_LINES} more")
+    if m.get("state_there") is False:  # a state that never applied is the default screen again
+        out.append(f"{at}: the state was never reached: its `ready` matched nothing")
     if m.get("scrolls"):
         out.append(f"{at}: the page scrolls, the whole screen must fit the window")
     return out
@@ -215,7 +228,8 @@ def _scroll_ok(raw: dict[str, Any], where: str) -> list[str]:
 
 
 def _states(raw: Any, where: str) -> list[dict[str, str]]:
-    """`states:` checked: each a name (file-safe, unique) and the `go` snippet that sets it up."""
+    """`states:` checked: each a name (file-safe, unique), the `go` snippet that sets it up and the
+    `ready` selector or `ready_text` that proves it was reached."""
     if raw is None:
         return []
     names: set[str] = set()
@@ -227,8 +241,14 @@ def _states(raw: Any, where: str) -> list[dict[str, str]]:
             raise ValueError(f"`{where}.states` entries need a `name` of letters, digits, _ . -")
         if not isinstance(st.get("go"), str) or name in names:
             raise ValueError(f"`{where}.states.{name}` needs its own `go` snippet (a string)")
+        ready = [st.get(k, "") for k in ("ready", "ready_text")]
+        if not all(isinstance(r, str) for r in ready) or not any(ready):
+            raise ValueError(
+                f"`{where}.states.{name}` needs a `ready` selector or `ready_text` that proves the "
+                "state was reached (a state that never applied must not pass)"
+            )
         names.add(name)
-    return [{"name": st["name"], "go": st["go"]} for st in raw]
+    return [{k: st.get(k, "") for k in ("name", "go", "ready", "ready_text")} for st in raw]
 
 
 def _free_port() -> int:
@@ -267,10 +287,12 @@ def capture(
     ready: str = "",
     scroll_ok: list[str] | None = None,
     then: str = "",
+    reached: tuple[str, str] = ("", ""),
 ) -> Any:
     """One fresh session at the viewport: open `url`, run `go` (then a state's `then`), measure,
-    photograph, close. The
-    measurement, or None when the driver gave nothing."""
+    photograph, close. `reached` is a state's (selector, text): polled for a few seconds after the
+    state's `go`, the outcome lands in the measurement as `state_there`. The measurement, or None
+    when the driver gave nothing."""
     tag = f"{width}x{height}"
     d = _session(driver, cwd, tag)
     got: Any = None
@@ -286,7 +308,16 @@ def capture(
             time.sleep(WAIT)
             d.eval(then)
         time.sleep(WAIT)
+        there = None
+        if any(reached):
+            for _ in range(STATE_POLLS):
+                there = d.eval(state_script(*reached))
+                if there is True:
+                    break
+                time.sleep(WAIT)
         got = d.eval(measure_script(fonts, ready, scroll_ok))
+        if isinstance(got, dict) and any(reached):
+            got["state_there"] = there is True
         shot.parent.mkdir(parents=True, exist_ok=True)
         d._run("screenshot", str(shot))
     except Exception:  # noqa: BLE001 - a capture never fails the step that asked for it
@@ -332,11 +363,12 @@ def run(cwd: Path, folder: Path, origin: str, driver: str, cfg: dict[str, Any]) 
                 label = str(s["name"]) + (f" [{state['name']}]" if state else "")
                 for width, height in cfg["viewports"]:
                     stem = f"{name}-{width}x{height}"
+                    reached = (state["ready"], state["ready_text"]) if state else ("", "")
                     url = origin + str(s.get("path") or "/")
                     shot = folder / f"{stem}-app.png"
                     got = capture(driver, cwd, url, width, height, shot, go, cfg["fonts"],
                                   str(s.get("ready") or ""), s.get("scroll_ok") or [],
-                                  state["go"] if state else "")  # fmt: skip
+                                  state["go"] if state else "", reached)  # fmt: skip
                     failures += judge(label, width, height, got)
                     if s.get("board"):
                         board = folder / f"{stem}-board.png"
