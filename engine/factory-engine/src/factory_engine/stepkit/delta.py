@@ -8,6 +8,7 @@ the same function `integrate` uses, so a patch that goes beyond the delta is und
 
 from __future__ import annotations
 
+import pathlib
 import re
 from typing import Any
 
@@ -34,12 +35,32 @@ def apply_entries(text: str, entries: list[Any], slug: str) -> tuple[str, list[s
             )
             continue
         m = rx.search(text)
-        if not m or (prior is not None and prior not in m.group(0)):
+        if m and section == "MODIFIED" and spec_patch.norm(m.group(0).split(":", 1)[1]) == new:
+            continue  # the text is already there: a base merge brought it
+        if not m or (prior is not None and prior not in spec_patch.norm(m.group(0))):
             missing.append(rid)
             continue
         replacement = f"- {rid}: {new}" if section == "MODIFIED" else f"- {rid}: removed by {slug}"
         text = text[: m.start()] + replacement + text[m.end() :]
     return text, missing
+
+
+def renumber(entries: list[Any], specs: pathlib.Path) -> tuple[list[Any], dict[str, str]]:
+    """An ADDED id another change already took with other text gets the next free id: a plan
+    numbers its requirements against the base it was approved on, and the base moves."""
+    have: dict[str, str] = {}
+    for f in sorted(specs.rglob("*.md")):
+        for m in re.finditer(r"^\s*-\s*(req-\d+)\s*:(.*)$", f.read_text(), re.M):
+            have[m.group(1)] = spec_patch.norm(m.group(2))
+    clash = {e[1] for e in entries if e[0] == "ADDED" and e[1] in have and have[e[1]] != e[3]}
+    used = [int(r[4:]) for r in have] + [int(e[1][4:]) for e in entries if e[1].startswith("req-")]
+    nxt, mapping = max(used, default=0) + 1, {}
+    for e in entries:
+        if e[0] == "ADDED" and e[1] in clash and e[1] not in mapping:
+            mapping[e[1]], nxt = f"req-{nxt}", nxt + 1
+    return [
+        (e[0], mapping.get(e[1], e[1]) if e[0] == "ADDED" else e[1], *e[2:]) for e in entries
+    ], mapping
 
 
 def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
@@ -71,12 +92,18 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     )
     if done.strip():  # a base merge sends the candidate round again: the delta lands once
         return result(output={"status": "applied", "files": []}, log=f"already applied in {done}")
-    delta_ref = f"{leg['approved']}:changes/{leg['slug']}/delta.md"
+    # the delta at the candidate: an owner-approved edit of it (a protected path) is part of it
+    delta_ref = f"HEAD:changes/{leg['slug']}/delta.md"
     rc, delta = kit.shell.run(["git", "show", delta_ref], kit.cwd)
+    if rc != 0:
+        delta_ref = f"{leg['approved']}:changes/{leg['slug']}/delta.md"
+        rc, delta = kit.shell.run(["git", "show", delta_ref], kit.cwd)
     if rc != 0:
         return result(output={"status": "conflict", "why": "no delta"}, log=delta[-300:])
     withheld = {*(ins.get("withheld") or []), *receipts.waived(recs)}
-    entries = [e for e in spec_patch.entries(delta) if e[1] not in withheld]
+    entries, renumbered = renumber(
+        [e for e in spec_patch.entries(delta) if e[1] not in withheld], kit.cwd / "specs"
+    )
     by_file: dict[str, list[Any]] = {}
     for e in entries:
         by_file.setdefault(e[4] or "", []).append(e)
@@ -111,13 +138,17 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                 "commit",
                 "-q",
                 "-m",
-                f"factory: apply the delta of {leg['slug']} to specs/",
+                message + "".join(f"\n{o} -> {n}" for o, n in renumbered.items()),
             ],
             kit.cwd,
         )
         # check the commit this step just made, not approved...HEAD: spec edits the base made after
         # the approval (another change's delta, a hand fix) are not this delta's patch (r3)
-        bad = [p for p in files if not spec_patch.check(str(kit.cwd), "HEAD~1", delta_ref, p)]
+        bad = [
+            p
+            for p in files
+            if not spec_patch.check(str(kit.cwd), "HEAD~1", delta_ref, p, ents=entries)
+        ]
         if bad:
             kit.shell.run(["git", "reset", "-q", "--hard", "HEAD~1"], kit.cwd)
             return result(

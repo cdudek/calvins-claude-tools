@@ -1151,6 +1151,41 @@ def test_delta_apply_ignores_spec_edits_the_base_made_after_the_approval(tmp_pat
     assert "- req-1: When a, the system shall b" in (tmp_path / "specs/a.md").read_text()
 
 
+def test_delta_apply_rebases_onto_a_moved_base(tmp_path: Path) -> None:
+    """A base that took the plan's ids, quoted its text differently or already holds the new text
+    does not park the release: the id moves on, quotes compare straight, the text lands once."""
+    from factory_engine.stepkit.kit import RealShell
+
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "specs").mkdir()
+    (tmp_path / "specs/a.md").write_text(
+        '- req-1: When a, the system shall do "old" things\n- req-2: other change\n'
+        "- req-3: already new\n"
+    )
+    (tmp_path / "changes/x").mkdir(parents=True)
+    (tmp_path / "changes/x/delta.md").write_text(
+        "## specs/a.md\n### ADDED Requirements\n- req-2: When a, the system shall add\n"
+        "### MODIFIED Requirements\n"
+        "- req-1: (was) When a, the system shall do \u201cold\u201d things (now) it shall do new\n"
+        "- req-3: (was) older (now) already new\n"
+    )
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "plan")
+    change = {**CHANGE, "approved": _git(tmp_path, "rev-parse", "HEAD")}
+    ms = {"id": "M1", "covers": ["req-2"], "tasks": [{"id": "T1", "covers": ["req-2"]}]}
+    fresh = FakeChange(code="c0de", holdout="d1")
+    fresh.recs = [accepted("M1", "T1"),
+                  {"t": "verify", "req": "req-2", "codeSha": "c0de", "result": "PASS", "digest": "d1"}]  # fmt: skip
+    ins = {"change": change, "milestones": [ms], "requirements": ["req-2"]}
+    out = delta.run({"inputs": ins}, Kit(change=fresh, cwd=tmp_path, shell=RealShell()))["output"]
+    assert out["status"] == "applied", out
+    got = (tmp_path / "specs/a.md").read_text()
+    assert "- req-4: When a, the system shall add" in got  # req-2 was taken: the next free id
+    assert "- req-1: it shall do new" in got and "- req-2: other change" in got
+    assert got.count("already new") == 1
+    assert "req-2 -> req-4" in _git(tmp_path, "log", "-1", "--format=%B")
+
+
 # ---- sync-base (defect 63), on a real repo with an origin ----
 
 PLAN_MD = "changes/x/plan.md"
