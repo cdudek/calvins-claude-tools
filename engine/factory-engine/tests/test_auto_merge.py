@@ -187,3 +187,20 @@ def test_a_milestone_pr_that_merges_itself_is_not_something_the_owner_waits_for(
 def test_a_release_pr_is_still_listed_for_the_owner() -> None:
     line = progress.release_line(RunRecord(run_id="r", flow="change"), None, None, "22")
     assert "waiting for you to merge it" in line
+
+
+def test_a_cancelled_run_the_next_push_replaced_is_not_red() -> None:
+    """Both runs of a push show up in `gh pr checks`; the cancelled one repeats in the live run."""
+    rows = [
+        {"name": "unit", "bucket": "pending"},
+        {"name": "build", "bucket": "cancel"},
+    ]
+    out, _ = milestone(Gh(view={"headRefName": "release/x"}, checks=rows))
+    assert out["output"]["status"] == "waiting"
+    rows = [{"name": "build", "bucket": "pass"}, {"name": "build", "bucket": "cancel"}]
+    sh = Gh(view={"headRefName": "release/x"}, checks=rows)
+    assert milestone(sh)[0]["output"]["status"] == "handoff"
+    lone = Gh(
+        view={"headRefName": "release/x"}, checks=[{"name": "build", "bucket": "cancel"}], anc=0
+    )
+    assert milestone(lone)[0]["output"]["status"] == "ci-red"  # a cancel nothing replaced is red

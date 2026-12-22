@@ -1056,8 +1056,15 @@ def release_merge(
                 log=f"the checks of PR {number} cannot be read: {text[-300:]}",
             )
         rows = []
-    red = [x for x in rows if x.get("bucket") in ("fail", "cancel")]
     wait = [x for x in rows if x.get("bucket") not in ("pass", "skipping", "fail", "cancel")]
+    live = {x.get("name") for x in rows if x.get("bucket") != "cancel"}
+    # a run the next push cancelled is not red: its jobs repeat in the newer run, still to report
+    red = [
+        x
+        for x in rows
+        if x.get("bucket") == "fail"
+        or (x.get("bucket") == "cancel" and not wait and x.get("name") not in live)
+    ]
     if red and not has_base(kit, base, info.get("baseRefOid"), candidate):
         # a repo that does not require up-to-date branches shows BLOCKED, not BEHIND, when the base
         # moved: the fix may be there (heapthat #307 after #308), so the flow merges it first
