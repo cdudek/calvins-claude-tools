@@ -1,4 +1,5 @@
-"""`factory go <change-folder>` (the GO gate) and `factory init` (D1, D6, D11, A1-8).
+"""`factory go <change-folder>` (the GO gate), `factory check` (its checks alone) and `factory init`
+(D1, D6, D11, A1-8).
 
 GO takes an approved, committed plan from the interactive phase to the headless one: the plan
 checks must pass, the merged flows must validate, their digests are frozen into the run
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +45,7 @@ from factory_engine.trackers import (
 )
 from factory_engine.validator import validate_file
 
-COMMANDS = ("go", "init", "adopt")
+COMMANDS = ("go", "check", "init", "adopt")
 FLOWS = ("change", "milestone", "release")
 UI_LAYERS = ("components", "layouts", "screens")  # a milestone in these layers has `ui` unless set
 SHIPPING_KEYS = ("base", "integration", "hold", "spend", "merge", "releaseBranch")
@@ -347,16 +349,26 @@ def go(
         return 1
 
 
-def _go(
+@dataclass
+class Checked:
+    """An approved plan that passed every GO check, and what GO needs to record it."""
+
+    rel: Path  # the change folder, from the repo root
+    sha: str
+    block: dict[str, Any]
+    flow_paths: list[Path]
+    off: frozenset[str]
+    store: GitRefStore
+
+
+def checked(
     repo: Path,
     folder: str,
-    tracker: Tracker,
     defs: dict[str, StepDef],
     approved: str | None,
     out: Callable[[str], None],
-    start: Callable[[Path, str], tuple[str, str, Any]] | None = None,
-    queued: bool = False,
-) -> int:
+) -> Checked:
+    """Every check GO runs on the approved commit; reads only. Raises on the first refusal."""
     path = Path(folder)
     rel = path.resolve().relative_to(repo) if path.is_absolute() else path
     plan_rel = (rel / "plan.md").as_posix()
@@ -378,7 +390,9 @@ def _go(
         sha = head.stdout.strip()
     if _git(repo, "cat-file", "-e", f"{sha}:{plan_rel}").returncode != 0:
         raise GoError(f"{plan_rel} is not in commit {sha}: commit the approved plan first")
-    if _git(repo, "status", "--porcelain", "--", rel.as_posix()).stdout.strip():
+    # no optional locks: a plain `git status` may rewrite the index, and a check writes nothing
+    dirty = _git(repo, "--no-optional-locks", "status", "--porcelain", "--", rel.as_posix())
+    if dirty.stdout.strip():
         raise GoError(
             f"{rel.as_posix()} has uncommitted changes: the plan GO runs on is the commit"
         )
@@ -394,6 +408,44 @@ def _go(
     flow_paths = _validate_flows(repo, defs)
     off = stations_off(repo) if existing is None else frozenset(existing.off)
     _check_off(flow_paths, defs, off)
+    return Checked(rel, sha, block, flow_paths, off, store)
+
+
+def check(
+    repo: Path,
+    folder: str,
+    *,
+    defs: dict[str, StepDef],
+    approved: str | None = None,
+    out: Callable[[str], None] = print,
+) -> int:
+    """`factory check`: GO's checks alone. No tracker, no run record, no CI set-up."""
+    try:
+        if why := checks.missing(repo):
+            raise GoError(why)
+        c = checked(repo, folder, defs, approved, out)
+    except (GoError, SchemaError) as e:
+        print(f"factory check: {e}", file=sys.stderr)
+        return 1
+    ms = c.block["milestones"]
+    tasks = sum(len(m.get("tasks") or []) for m in ms)
+    out(f"PLAN OK {c.rel.name}: {c.sha[:12]}, {len(ms)} milestone(s), {tasks} task(s)")
+    return 0
+
+
+def _go(
+    repo: Path,
+    folder: str,
+    tracker: Tracker,
+    defs: dict[str, StepDef],
+    approved: str | None,
+    out: Callable[[str], None],
+    start: Callable[[Path, str], tuple[str, str, Any]] | None = None,
+    queued: bool = False,
+) -> int:
+    c = checked(repo, folder, defs, approved, out)
+    rel, sha, block, off, store = c.rel, c.sha, c.block, c.off, c.store
+    plan_rel, slug = (rel / "plan.md").as_posix(), rel.name
     plan = engine_plan(
         block,
         {"planPath": plan_rel, "approved": sha, "slug": slug},
@@ -408,7 +460,7 @@ def _go(
             plan=plan,
             started=time.time(),
             intake=read_intake(repo, slug) or 0.0,
-            frozen=freeze(flow_paths, defs, off),
+            frozen=freeze(c.flow_paths, defs, off),
             off=sorted(off),
         )  # fmt: skip
     )
@@ -510,6 +562,10 @@ def add_parsers(sub: Any) -> None:
     g.add_argument("--repo", default=".")
     g.add_argument("--approved", help="the approval commit (default: HEAD)")
     g.add_argument("--no-start", action="store_true", help="do not start the run")
+    c = sub.add_parser("check", help="GO's checks on a committed plan; writes nothing")
+    c.add_argument("folder", help="the change folder holding the committed plan.md")
+    c.add_argument("--repo", default=".")
+    c.add_argument("--approved", help="the commit to check (default: HEAD)")
     a = sub.add_parser("adopt", help="take an in-flight 1.x run onto the engine")
     a.add_argument("slug", help="the change's folder name under changes/")
     a.add_argument("--approved", required=True, help="the approval commit of the 1.x run")
@@ -552,6 +608,8 @@ def dispatch(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
 
             rc = cmd_verify_setup(repo) or rc
         return rc
+    if args.cmd == "check":
+        return check(repo, args.folder, defs=defs, approved=args.approved)
     if args.cmd == "adopt" and args.dry_run:
         from factory_engine.adopt import adopt
 
