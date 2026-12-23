@@ -232,7 +232,9 @@ def test_no_workflow_opens_its_own_small_pr_from_the_default_branch(tmp_path: Pa
     assert pr[pr.index("--title") + 1].startswith("ci: ")  # a Conventional Commit title
     assert ran(sh, "git", "push") and ran(sh, "git", "worktree", "remove")
     assert not [
-        c for c in ran(sh, "gh", "api") if "allow_auto_merge=true" not in c
+        c
+        for c in ran(sh, "gh", "api")
+        if "allow_auto_merge=true" not in c and not c[-1].endswith("actions/permissions")
     ]  # no ruleset yet
 
 

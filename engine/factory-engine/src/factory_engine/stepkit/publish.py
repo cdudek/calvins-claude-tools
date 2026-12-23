@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from factory_engine import ci_paths, integrate, light, naming, release_type
+from factory_engine import ci_bootstrap, ci_paths, integrate, light, naming, release_type
 from factory_engine.basetip import ship_branch
 from factory_engine.plancheck import _delta_entries
 from factory_engine.ship import numbers as check_numbers
@@ -1044,55 +1044,26 @@ def release_merge(
             pending=waiting,
             log=f"PR {number} is {state} though the candidate holds {base}: GitHub is catching up",
         )
-    # every check the PR shows, not only the required ones: a repo with no ruleset requires none,
-    # and its red CI must still keep the PR from the owner
-    rc, text = gh_run(kit, ["gh", "pr", "checks", number, "--json", "name,bucket,link"], kit.cwd)
-    rows = _json(text)
-    if not isinstance(rows, list):
-        if not re.search(r"no (?:required )?checks reported", text, re.I):  # unknown is never green
-            return result(
-                output={"status": "waiting", "pr": number},
-                pending=waiting,
-                log=f"the checks of PR {number} cannot be read: {text[-300:]}",
-            )
-        rows = []
-    wait = [x for x in rows if x.get("bucket") not in ("pass", "skipping", "fail", "cancel")]
-    live = {x.get("name") for x in rows if x.get("bucket") != "cancel"}
-    # a run the next push cancelled is not red: its jobs repeat in the newer run, still to report
-    red = [
-        x
-        for x in rows
-        if x.get("bucket") == "fail"
-        or (x.get("bucket") == "cancel" and not wait and x.get("name") not in live)
-    ]
-    if red and not has_base(kit, base, info.get("baseRefOid"), candidate):
-        # a repo that does not require up-to-date branches shows BLOCKED, not BEHIND, when the base
-        # moved: the fix may be there (heapthat #307 after #308), so the flow merges it first
-        return result(
-            output={"status": "stale", "pr": number},
-            log=f"required check {red[0].get('name')} is red on PR {number} and {base} moved",
-        )
-    if red:  # the fix round reads this log: name every red check and where its run is
-        names = ", ".join(f"{x.get('name')} ({x.get('link') or 'no link'})" for x in red)
-        return result(
-            output={"status": "ci-red", "pr": number},
-            log=f"check {names} is red on PR {number}",
-        )
-    if wait:
-        return result(
-            output={"status": "waiting", "pr": number},
-            pending=waiting,
-            log=f"check {wait[0].get('name')} is pending on PR {number}",
-        )
-    if not rows and has_workflow(kit, candidate):  # CI exists but has not registered a run yet
-        return result(
-            output={"status": "waiting", "pr": number},
-            pending=waiting,
-            log=f"PR {number} has a CI workflow and no check has reported yet",
-        )
+    local = ci_bootstrap.local_ci(kit.shell, kit.cwd)
+    if local:  # Actions is off: CI runs here; old check rows (a failed billing) mean nothing
+        if stop := run_local_ci(kit, number, base, info.get("baseRefOid"), candidate, local):
+            return stop
+    elif stop := github_checks(kit, number, base, info.get("baseRefOid"), candidate, waiting):
+        return stop
     note = ""
     ci = ci_paths.current(kit.shell, kit.cwd, ins.get("ci"))  # this base and this candidate's own
-    if (
+    if local:  # nothing on GitHub merges it: a milestone PR is merged here, a release PR never
+        if ins.get("armed") and state in MERGEABLE:
+            rc, said = gh_run(
+                kit,
+                ["gh", "pr", "merge", number, "--squash", "--match-head-commit", candidate],
+                kit.cwd,
+            )
+            if rc == 0:  # now MERGED: the next read records it, and never merges a second time
+                again = {**ins, "armed": False}
+                return release_merge(kit, number, branch, base, candidate, slug, only, again)
+            note = f"; the merge was refused, the owner merges it ({said.strip()[-200:]})"
+    elif (
         ((ci or {}).get("tier") in ("ship", "show") or ins.get("armed"))
         and not info.get("autoMergeRequest")
         and not vetoed(ins)
@@ -1146,6 +1117,120 @@ def release_merge(
         output={"status": "handoff", "pr": number, "url": url, "verifiedHead": head},
         log=f"HANDOFF {url} (the owner merges it; verified head {head}){note}",
     )
+
+
+LOCAL_TAIL = 40  # lines of the local CI's output in the PR comment and the fix round's log
+
+
+def run_local_ci(
+    kit: Kit, number: str, base: str, base_oid: Any, candidate: str, command: str
+) -> dict[str, Any] | None:
+    """The repo's own CI on the candidate, in the run's checkout (HEAD is the candidate and its
+    dependencies are installed), under the machine-wide heavy lock. None when it passed, now or
+    before (a `local-ci` record per head and command); else the step's result. Each run's verdict
+    is posted on the PR. Actions tested the PR merged with its base, so a candidate without the
+    base tip is `stale` first: the flow merges the base and verifies again."""
+    if not has_base(kit, base, base_oid, candidate):
+        return result(
+            output={"status": "stale", "pr": number},
+            log=f"PR {number}: the candidate lacks the {base} tip, local CI runs on it merged",
+        )
+    if any(
+        r.get("t") == "local-ci" and r.get("headSha") == candidate
+        and r.get("command") == command and r.get("result") == "PASS"
+        for r in kit.change.records()
+    ):  # fmt: skip
+        return None
+    if command == ci_bootstrap.LOCAL_CI and not (kit.cwd / "scripts" / "ci-local").is_file():
+        why = (
+            "CI runs locally (GitHub Actions is off) but the repo has no scripts/ci-local: add "
+            "one, or name the command in .factory/factory.yaml `ci: {local: <command>}`"
+        )
+        return result(output={"status": "refused", "pr": number, "why": why}, log=why)
+    from factory_engine import gate_run  # lazy: gate_run imports the plan checker
+
+    start = kit.now()
+    with tempfile.TemporaryDirectory(prefix="factory-local-ci-") as tmp:
+        lock = gate_run.take_heavy(Path(tmp), {"repo": str(kit.cwd), "suite": "local CI"})
+        try:
+            rc, text = kit.shell.run(["bash", "-c", command], kit.cwd)
+        finally:
+            lock[1].unlink(missing_ok=True)
+            lock[0].close()
+    verdict = "PASS" if rc == 0 else f"FAIL (exit {rc})"
+    tail = "\n".join(text.strip().splitlines()[-LOCAL_TAIL:])
+    body = "\n".join([
+        "## Local CI",
+        "",
+        f"- **Result:** {verdict} on `{candidate[:7]}` in {round(kit.now() - start)} s",
+        f"- **Command:** `{command}`, run by the factory on the owner's machine",
+        "",
+        "```text", tail.replace("```", "'''"), "```",
+    ])  # fmt: skip
+    gh_run(kit, ["gh", "pr", "comment", number, "--body", body], kit.cwd)  # best effort
+    if rc == 0:
+        kit.change.add(
+            {"t": "local-ci", "pr": number, "headSha": candidate, "command": command,
+             "result": "PASS"}
+        )  # fmt: skip
+        return None
+    return result(
+        output={"status": "ci-red", "pr": number},
+        log=f"local CI `{command}` is red on PR {number} (exit {rc}):\n{tail}",
+    )
+
+
+def github_checks(
+    kit: Kit, number: str, base: str, base_oid: Any, candidate: str, waiting: dict[str, Any]
+) -> dict[str, Any] | None:
+    """None when every check on the PR is green; else the step's result (waiting, stale, ci-red).
+    Every check the PR shows, not only the required ones: a repo with no ruleset requires none,
+    and its red CI must still keep the PR from the owner."""
+    rc, text = gh_run(kit, ["gh", "pr", "checks", number, "--json", "name,bucket,link"], kit.cwd)
+    rows = _json(text)
+    if not isinstance(rows, list):
+        if not re.search(r"no (?:required )?checks reported", text, re.I):  # unknown is never green
+            return result(
+                output={"status": "waiting", "pr": number},
+                pending=waiting,
+                log=f"the checks of PR {number} cannot be read: {text[-300:]}",
+            )
+        rows = []
+    wait = [x for x in rows if x.get("bucket") not in ("pass", "skipping", "fail", "cancel")]
+    live = {x.get("name") for x in rows if x.get("bucket") != "cancel"}
+    # a run the next push cancelled is not red: its jobs repeat in the newer run, still to report
+    red = [
+        x
+        for x in rows
+        if x.get("bucket") == "fail"
+        or (x.get("bucket") == "cancel" and not wait and x.get("name") not in live)
+    ]
+    if red and not has_base(kit, base, base_oid, candidate):
+        # a repo that does not require up-to-date branches shows BLOCKED, not BEHIND, when the base
+        # moved: the fix may be there (heapthat #307 after #308), so the flow merges it first
+        return result(
+            output={"status": "stale", "pr": number},
+            log=f"required check {red[0].get('name')} is red on PR {number} and {base} moved",
+        )
+    if red:  # the fix round reads this log: name every red check and where its run is
+        names = ", ".join(f"{x.get('name')} ({x.get('link') or 'no link'})" for x in red)
+        return result(
+            output={"status": "ci-red", "pr": number},
+            log=f"check {names} is red on PR {number}",
+        )
+    if wait:
+        return result(
+            output={"status": "waiting", "pr": number},
+            pending=waiting,
+            log=f"check {wait[0].get('name')} is pending on PR {number}",
+        )
+    if not rows and has_workflow(kit, candidate):  # CI exists but has not registered a run yet
+        return result(
+            output={"status": "waiting", "pr": number},
+            pending=waiting,
+            log=f"PR {number} has a CI workflow and no check has reported yet",
+        )
+    return None
 
 
 DOC_EXT = (".md", ".mdx")

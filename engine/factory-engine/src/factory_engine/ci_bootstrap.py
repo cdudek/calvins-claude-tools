@@ -19,6 +19,10 @@ The jobs come from the repo's own files (`repo_commands`), never from a stack th
 factory.yaml `checks:` first, package.json scripts, Cargo.toml and pyproject.toml for what the
 checks leave open. shortcut: only manifests at the repo root are read; a nested workspace needs
 a hand-written workflow, and so does a repo whose CI already exists (it is never rewritten).
+
+**Local CI (2.17):** factory.yaml `ci: local` (or `ci: {local: <command>}`), or GitHub Actions
+turned off on the repo, means CI runs on this machine: `ensure` sets nothing up (a ruleset would
+require checks that never report), and `release-pr` runs the command itself.
 """
 
 from __future__ import annotations
@@ -37,6 +41,7 @@ import yaml
 
 from factory_engine import repo_commands
 from factory_engine.config import load_auto_merge
+from factory_engine.settings import settings_file
 from factory_engine.stepkit.kit import RealShell, Shell
 
 WORKFLOW = ".github/workflows/ci.yml"
@@ -47,6 +52,27 @@ RULESET = "factory: default branch"
 JOBS = ("format", "lint", "unit", "build", "e2e-smoke")  # chained with `needs`, cheapest first
 # semantic-release 26 and its plugins need Node 26 (the reference repo pins it for this reason)
 RELEASE_NODE = "26"
+LOCAL_CI = "scripts/ci-local --ci"  # what the Actions jobs ran, one `--check` each
+
+
+def local_ci(sh: Shell, repo: Path) -> str:
+    """The command that is the repo's CI when it runs on this machine, else "" (GitHub's CI).
+    factory.yaml `ci: local` or `ci: {local: <command>}` says so; so does GitHub Actions turned
+    off on the repo, since no check would ever report there."""
+    file = settings_file(repo)
+    try:
+        doc = yaml.safe_load(file.read_text()) if file.is_file() else None
+    except yaml.YAMLError:
+        doc = None
+    ci = doc.get("ci") if isinstance(doc, dict) else None
+    if isinstance(ci, dict) and str(ci.get("local") or "").strip():
+        return str(ci["local"]).strip()
+    if ci == "local":
+        return LOCAL_CI
+    rc, out = sh.run(["gh", "api", "repos/{owner}/{repo}/actions/permissions"], repo)
+    info = _json(out) if rc == 0 else None
+    return LOCAL_CI if isinstance(info, dict) and info.get("enabled") is False else ""
+
 
 # what a command does, by its words: the first match wins
 _KINDS = (
@@ -542,6 +568,9 @@ def ensure(
     gh = read_repo(sh, repo)
     if gh is None:
         say("could not read the GitHub repo (`gh auth login`?): CI and protection not checked")
+        return lines
+    if command := local_ci(sh, repo):
+        say(f"CI runs locally (`{command}`): no workflow, ruleset or auto-merge is set up")
         return lines
     auto_merge = load_auto_merge(repo)
     if auto_merge and (refused := enable_auto_merge(sh, gh, repo)):
