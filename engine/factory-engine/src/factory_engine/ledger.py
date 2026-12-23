@@ -36,7 +36,7 @@ TYPES = {
     "verify", "checkpoint", "attempt", "open", "resolve", "decide", "widen", "accepted",
     "dropped", "nochange", "merged", "handoff", "gate", "decided", "rekey", "hardener", "score",
     "grant", "pruned", "evidence", "proof", "resume", "sample", "retry", "deferred", "answer",
-    "reopen", "followup", "owner-finding", "owner-check",
+    "reopen", "followup", "owner-finding", "owner-check", "local-ci",
 }  # fmt: skip
 
 
