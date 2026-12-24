@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
+from factory_engine import integrity
 from factory_engine.integrity import Result, Scope, check, may_touch
 
 
@@ -525,3 +527,47 @@ def test_what_a_base_sync_brought_in_is_not_blamed_on_the_milestone(repo: Path) 
     commit(repo, {"README.md": "mine\n"})  # editing a synced file afterwards is the builder's
     later = whys(check(repo, "cut", Scope(files=["src/a.ts"])))
     assert "outside" in later and "README.md" in later
+
+
+TABLE_BLOCKS = {
+    "identifier": "test.each(TABLE)('adds %s', (a) => {\n  expect(a).toBe(1)\n})\n",
+    "array": "it.each([\n  [1, ':)', 'it\\'s ('], // )\n  [2, [3, 4], fn(5)],\n])(\n  'adds %s',\n  (a) => {\n    expect(a).toBe(1)\n  },\n)\n",
+    "template": "test.each`\n  a    | b\n  ${1} | ${f(2)}\n`('adds %s', ({ a }) => {\n  expect(a).toBe(1)\n})\n",
+    "describe": "describe.each(TABLE)('adds %s', () => {\n  expect(1).toBe(1)\n})\n",
+    "for": "test.concurrent.for<[number]>([[1]])('adds %s', ([a]) => {\n  expect(a).toBe(1)\n})\n",
+    "string table": "it.each('ab')('adds %s', (a) => {\n  expect(a).toBe(1)\n})\n",
+}
+OTHER = "it('other', () => {\n  expect(2).toBe(2)\n})\n"
+
+
+@pytest.mark.parametrize("shape", TABLE_BLOCKS)
+def test_an_each_block_is_one_named_block_on_both_sides(shape: str) -> None:
+    text = TABLE_BLOCKS[shape] + OTHER
+    assert integrity._blocks(text, False) == {"adds %s": 1, "other": 1}
+    assert any("expect(" in ln for ln in integrity._asserts(text, False)["adds %s"])
+
+
+@pytest.mark.parametrize("shape", TABLE_BLOCKS)
+def test_removing_or_emptying_an_each_block_is_reported(repo: Path, shape: str) -> None:
+    block = TABLE_BLOCKS[shape]
+    commit(repo, {"src/c.test.ts": block + OTHER})
+    git(repo, "branch", "-f", "main", "HEAD")
+    scope = {"files": [], "allow_test_edits": ["src/c.test.ts"]}
+    commit(repo, {"src/c.test.ts": block + OTHER + "it('new', () => {})\n"})
+    assert run(repo, **scope).ok
+    assert integrity._granted_edit(block, block.replace("expect(", "void("), "c.test.ts", "x")
+    commit(repo, {"src/c.test.ts": OTHER})
+    assert "block adds %s: test block removed or renamed" in whys(run(repo, **scope))
+
+
+def test_a_skipped_each_block_is_reported(repo: Path) -> None:
+    commit(repo, {"src/a.spec.ts": "test.skip.each(TABLE)('x %s', () => {})\n"})
+    assert "added line contains .skip.each" in whys(run(repo))
+
+
+def test_the_table_scan_stays_linear_on_a_large_file() -> None:
+    text = "it.each([\n" + "  ['a', 1],\n" * 50_000 + "])('big', () => {})\n" + "\n" * 50_000
+    text += "it.each([ /* never closed\n" * 200
+    start = time.monotonic()
+    assert integrity._blocks(text, False)["big"] == 1
+    assert time.monotonic() - start < 10

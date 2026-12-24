@@ -10,10 +10,11 @@ from typing import Any
 import pytest
 
 from factory_engine.agents.port import AgentRouter, plan
-from factory_engine.config import Role
+from factory_engine.config import Role, parse_roles
 from factory_engine.context import RunContext, token_hash
 from factory_engine.holdouts import mount_path, mounted, sweep
 from factory_engine.ports import StepCall
+from factory_engine.schema import SchemaError
 
 FAKE = Path(__file__).with_name("fake_cli.py")
 HID = "scen" + "arios"
@@ -432,3 +433,29 @@ def test_the_brief_names_the_run_repos_change_folder() -> None:
 
     env = SimpleNamespace(plan={"change": {"slug": "x"}}, ctx=SimpleNamespace(repo=Path("/r")))
     assert plan_dir(env) == "/r/changes/x"  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("yaml_builder", "inputs", "model"),
+    [
+        ({"kind": "claude"}, {"task": {"id": "T1", "model": "opus"}}, "opus"),
+        ({"model": "claude-opus-5-6"}, {"task": {"id": "T1", "model": "haiku"}}, "claude-opus-5-6"),
+        ({}, {"task": {"id": "T1"}}, "sonnet"),
+        ({}, {"tasks": [{"id": "T1"}, {"id": "T2", "model": "haiku"}]}, "sonnet"),
+        ({}, {"tasks": [{"id": "T1"}, {"id": "T2", "model": "opus"}]}, "opus"),
+        ({}, {"task": "M1-gap1"}, "sonnet"),
+    ],
+)
+def test_the_builder_runs_on_the_tasks_model_unless_factory_yaml_names_one(
+    env: Env, yaml_builder: dict[str, str], inputs: dict[str, Any], model: str
+) -> None:
+    ctx = env.ctx(parse_roles({"roles": {"builder": yaml_builder}}))
+    argv = plan(ctx, call("builder", inputs=inputs), None, "Do it.").argv
+    assert argv[argv.index("--model") + 1] == model
+
+
+def test_max_parallel_is_a_positive_builder_setting() -> None:
+    assert parse_roles({"roles": {"builder": {"maxParallel": 6}}})["builder"].max_parallel == 6
+    for roles in ({"builder": {"maxParallel": 0}}, {"verifier": {"maxParallel": 2}}):
+        with pytest.raises(SchemaError):
+            parse_roles({"roles": roles})

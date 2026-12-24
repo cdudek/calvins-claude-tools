@@ -34,6 +34,7 @@ from factory_engine.config import TIERS, load_risk, names_requirement
 from factory_engine.context import RunContext, call_name
 from factory_engine.integrity import Violation
 from factory_engine.ledger import code_sha
+from factory_engine.plancheck import deps_of
 from factory_engine.ports import AgentPort, Result, StepCall
 from factory_engine.profiles import (
     ARCHITECTURE_EDITS,
@@ -77,7 +78,9 @@ from factory_engine.tasks import (
     since_retry,
 )
 
-PARALLEL = 3  # builder visits at a time
+PARALLEL = 3  # builder visits at a time, per milestone
+# one set of builder slots per run: every milestone's thread shares the process
+_SLOTS: dict[tuple[Path, int], threading.BoundedSemaphore] = {}
 MAX_ROUNDS = 20
 TASK_TRIES = 4  # 1.x allows 3 retries of a builder pass
 KIND_MAP = {  # flow kind -> attempt kind (its budgets: builder 3, ux 3, gap 5)
@@ -262,6 +265,12 @@ def _take_cut(
     return None
 
 
+def _builder_slot(env: NativeEnv) -> threading.BoundedSemaphore:
+    """`roles.builder.maxParallel`: the task builders one run has at work, across its milestones."""
+    size = env.ctx.role("builder").max_parallel
+    return _SLOTS.setdefault((env.ctx.repo, size), threading.BoundedSemaphore(size))
+
+
 def build_tasks(call: StepCall, env: NativeEnv) -> Result:
     m = dict(call.inputs["milestone"])
     tasks = env.tasks(call, m["id"], m)
@@ -292,15 +301,15 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
         batch = go[:PARALLEL]
         for t in batch:
             tries[t] = tries.get(t, 0) + 1
-        with ThreadPoolExecutor(len(batch)) as ex:
-            said = list(
-                ex.map(
-                    lambda t: _task_visit(
-                        call, env, tasks, m, plan_tasks.get(t, {"id": t}), refused.get(t)
-                    ),
-                    batch,
+
+        def visit(t: str) -> tuple[str, str]:
+            with _builder_slot(env):  # queued: no worktree or port is taken yet
+                return _task_visit(
+                    call, env, tasks, m, plan_tasks.get(t, {"id": t}), refused.get(t)
                 )
-            )
+
+        with ThreadPoolExecutor(len(batch)) as ex:
+            said = list(ex.map(visit, batch))
         notes += [f"round {rounds} {t}: {w}: {n}" for t, (w, n) in zip(batch, said, strict=True)]
         if quota := next((n for w, n in said if w == "unavailable"), ""):
             return Result(unavailable=quota, log="\n".join(notes))
@@ -415,7 +424,8 @@ def build_session(call: StepCall, env: NativeEnv, tasks: TasksPort, m: dict[str,
         todo = tasks.session_tasks()
         if not todo:
             break
-        word, text = _session_visit(call, env, tasks, m, [plan_tasks[t] for t in todo], refused)
+        with _builder_slot(env):
+            word, text = _session_visit(call, env, tasks, m, [plan_tasks[t] for t in todo], refused)
         notes.append(f"round {rounds}: {word}: {text}")
         if word == "unavailable":
             return Result(unavailable=text, log="\n".join(notes))
@@ -1526,21 +1536,6 @@ def security_review(call: StepCall, env: NativeEnv) -> Result:
 
 
 # ---- run-flow ----
-
-
-def deps_of(milestones: list[dict[str, Any]], ordered: bool = False) -> dict[str, set[str]]:
-    """Milestone dependencies: explicit `needs`, plus the milestones that own a task another
-    milestone's task needs. `ordered` is the 1.x rule without `continueOnOpen`: every earlier
-    milestone must be done first."""
-    owner = {t["id"]: m["id"] for m in milestones for t in m.get("tasks", [])}
-    deps: dict[str, set[str]] = {}
-    for i, m in enumerate(milestones):
-        d = {x for x in m.get("needs", [])}
-        if ordered:
-            d |= {str(e["id"]) for e in milestones[:i]}
-        d |= {owner[n] for t in m.get("tasks", []) for n in t.get("needs", []) if n in owner}
-        deps[m["id"]] = d - {m["id"]}
-    return deps
 
 
 def owned_files(task: dict[str, Any]) -> list[str]:

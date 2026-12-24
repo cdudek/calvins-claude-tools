@@ -359,7 +359,7 @@ def _context(repo: Path, roles: dict[str, Role], n: int, date: str) -> RunContex
     role = roles.get("builder") or Role()
     roles = {
         **roles,
-        "builder": replace(role, kind="claude", model="opus"),
+        "builder": replace(role, kind="claude", model="opus", model_set=True),
         "improver": replace(roles.get("improver") or Role(), kind="claude", model="opus"),
     }
     return RunContext(
