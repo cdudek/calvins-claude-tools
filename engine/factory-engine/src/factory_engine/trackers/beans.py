@@ -239,12 +239,13 @@ class BeansTracker(Tracker):
         self._edit(issue_id, lambda bean: (["--status", "todo"], None))
 
     def set_title(self, issue_id: str, title: str) -> None:
-        self._edit(issue_id, lambda bean: (["--title", title], None))
+        self._edit(issue_id, lambda bean: (["--title", title.rstrip()], None))
 
     def add_label(self, issue_id: str, name: str, description: str = "") -> None:
         self._edit(issue_id, lambda bean: (["--tag", name], None))
 
     def _create(self, title: str, body: str, *extra: str) -> str:
+        title = title.rstrip()  # a trailing space fails a repo's docs format check
         made = self._beans("create", "--json", "--body", "-", *extra, "--", title, stdin=body)
         return str(made["bean"]["id"])
 
