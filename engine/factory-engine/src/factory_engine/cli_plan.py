@@ -266,6 +266,8 @@ def summary(repo: Path, slug: str, sha: str, rec: RunRecord, path: Path) -> list
     if decided := out.get("decisions") or []:
         lines += ["decided by default, recorded in decisions.md:", *(f"- {d}" for d in decided)]
     lines += [*(f"note: {n}" for n in res.notes)]
+    if res.order:
+        lines.append(f"order: {res.order}")
     lines += ["approve it by running:", go_line(slug, path, sha)]
     return lines
 

@@ -20,6 +20,7 @@ from typing import Any
 
 from factory_engine.config import TIERS
 from factory_engine.profiles import PROTECTED
+from factory_engine.record import undetailed_ids
 
 # Paths the engine and the owner write on a run (the same ones ledger.code_sha leaves out): they
 # are never a signal about the code.
@@ -186,6 +187,22 @@ def plan_tier(
         protected=tuple(protected),
     )
     return classify(sig, rules)[0]
+
+
+def collapses(
+    milestones: list[dict[str, Any]],
+    protected: Iterable[str],
+    work_type: str | None,
+    rules: dict[str, Any],
+    root: Path | None = None,
+) -> bool:
+    """Whether the run builds these milestones as ONE session (the light path): the run and the
+    plan check's start order both ask here."""
+    if not milestones or undetailed_ids(milestones):
+        return False
+    if work_type == "migration":  # expand, backfill and contract keep their gates
+        return False
+    return plan_tier(milestones, protected, rules, root) != "high"
 
 
 def collapse(milestones: list[dict[str, Any]]) -> dict[str, Any]:

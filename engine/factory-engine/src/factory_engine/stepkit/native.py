@@ -30,7 +30,7 @@ import jsonschema
 
 from factory_engine import holdouts, integrate, ledger, light, risk
 from factory_engine.close import closes_of
-from factory_engine.config import TIERS, load_risk, names_requirement
+from factory_engine.config import PARALLEL, TIERS, load_risk, names_requirement
 from factory_engine.context import RunContext, call_name
 from factory_engine.integrity import Violation
 from factory_engine.ledger import code_sha
@@ -78,7 +78,6 @@ from factory_engine.tasks import (
     since_retry,
 )
 
-PARALLEL = 3  # builder visits at a time, per milestone
 # one set of builder slots per run: every milestone's thread shares the process
 _SLOTS: dict[tuple[Path, int], threading.BoundedSemaphore] = {}
 MAX_ROUNDS = 20
@@ -1550,11 +1549,9 @@ def light_milestones(
     or protected path, no `risky` or `guards` flag) runs as ONE milestone, built in one session on
     one branch, then the release. A high one keeps its milestones. A plan with an untasked tail
     keeps them too: the run parks on it as before."""
-    if not milestones or undetailed_ids(milestones):
-        return milestones
-    if env.plan.get("workType") == "migration":  # expand, backfill and contract keep their gates
-        return milestones
-    if risk.plan_tier(milestones, protected or [], load_risk(env.ctx.repo), env.ctx.repo) == "high":
+    rules = load_risk(env.ctx.repo)
+    work = env.plan.get("workType")
+    if not risk.collapses(milestones, protected or [], work, rules, env.ctx.repo):
         return milestones
     return [risk.collapse(milestones)]
 

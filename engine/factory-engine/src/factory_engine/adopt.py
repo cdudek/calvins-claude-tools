@@ -181,7 +181,7 @@ def _adopt(
         )
     refused = ""
     try:
-        _check_plan(repo, plan_rel, sha, out)
+        _check_plan(repo, plan_rel, sha, out, order=False)  # already running
     except GoError as e:
         if not dry_run:
             raise

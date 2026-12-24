@@ -583,6 +583,9 @@ def test_milestones_that_start_together_are_named_only_with_continue_on_open(
 
     assert together(run(tmp_path, mutated(unordered))) == []  # array order holds
     parallel = mutated(unordered) | {"continueOnOpen": True}
+    parallel["milestones"] = parallel["milestones"][:2]
+    assert together(run(tmp_path, parallel)) == []  # not high tier: one session
+    parallel["protected"] = ["a.tsx"]
     [note] = together(run(tmp_path, parallel))
     assert note.startswith("milestones M1, M2 start") and "continueOnOpen" in note
     assert together(run(tmp_path, VALID | {"continueOnOpen": True})) == []  # T2 needs T1
@@ -618,3 +621,87 @@ def test_a_delta_with_no_spec_file_is_noted_with_the_file_it_gets(tmp_path: Path
     assert res.errors == []
     want = "req-1, req-2: the release writes specs/2026-11/2026-11-24__saved-searches.md"
     assert any(want in n for n in res.notes)
+
+
+def screens_before_parts() -> dict[str, Any]:
+    """The real failure, neutral names: every layer in order, `continueOnOpen`, no `needs`."""
+
+    def milestone(n: int, layer: str, path: str) -> dict[str, Any]:
+        task = {"id": f"T{n}", "module": "mod-app", "covers": [f"req-{n}"], "files": [path],
+                "check": "npm test", "needs": []}  # fmt: skip
+        return {"id": f"M{n}", "layer": layer, "covers": [f"req-{n}"], "risky": False,
+                "tasks": [task]}  # fmt: skip
+
+    return {
+        "base": "main",
+        "continueOnOpen": True,
+        "protected": ["src/*"],  # high tier: the milestones are not collapsed into one session
+        "requirements": ["req-1", "req-2", "req-3"],
+        "milestones": [
+            milestone(1, "components", "src/chip.tsx"),
+            milestone(2, "backend", "src/api.ts"),
+            milestone(3, "screens", "src/screen.tsx"),
+        ],
+    }
+
+
+def order_errs(res: PlanResult) -> list[str]:
+    return [e for e in res.errors if "can start before" in e or "makes it wait" in e]
+
+
+def test_screens_that_can_start_before_the_parts_fail_with_no_way_out(tmp_path: Path) -> None:
+    plan = screens_before_parts()
+    plan["milestones"][2]["startsEarly"] = "we are in a hurry"
+    res = run(tmp_path, plan)
+    assert "M3 (screens) can start before M1 (components)" in "\n".join(order_errs(res))
+    assert "M2 (backend) can start before M1" in "\n".join(order_errs(res))
+    assert res.order.startswith("1: M1 (components), M2 (backend), M3 (screens, starts early")
+
+
+def test_an_ordered_plan_passes_and_a_reason_lets_a_backend_start_early(tmp_path: Path) -> None:
+    plan = screens_before_parts()
+    plan["milestones"][1]["startsEarly"] = "the api uses no new part"
+    plan["milestones"][2]["tasks"][0]["needs"] = ["T1", "T2"]
+    res = run(tmp_path, plan)
+    assert order_errs(res) == []
+    assert res.order.endswith("2: M3 (screens), 1 builder") and ", 2 builders" in res.order
+
+
+def test_a_run_that_exists_and_a_light_plan_are_not_judged(tmp_path: Path) -> None:
+    plan = screens_before_parts()
+    run(tmp_path, plan)
+    assert order_errs(check_plan(tmp_path, REL, "HEAD", order=False)) == []
+    del plan["protected"]
+    res = run(tmp_path, plan)
+    assert order_errs(res) == [] and "one builder, all tasks in plan order" in res.order
+    assert not [n for n in res.notes if "start at the same time" in n]
+
+
+def test_naming_a_file_another_task_creates_needs_an_order(tmp_path: Path) -> None:
+    plan = screens_before_parts()
+    plan["milestones"][1]["startsEarly"] = "the api uses no new part"
+    screen = plan["milestones"][2]["tasks"][0]
+    plan["milestones"][2]["startsEarly"] = "only the parts must come first"
+    screen["needs"], screen["check"] = ["T1"], "npm test -- src/api.ts"
+    [err] = order_errs(run(tmp_path, plan))
+    assert err.startswith("M3/T3 names src/api.ts, which M2/T2 creates") and "needs" in err
+    screen["needs"] = ["T1", "T2"]
+    assert order_errs(run(tmp_path, plan)) == []
+    screen["check"] = "npm test -- src/api.tsx"  # another file: exact paths only
+    screen["needs"] = ["T1"]
+    assert order_errs(run(tmp_path, plan)) == []
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "api.ts").write_text("x\n")  # it exists at the approved commit
+    screen["check"] = "npm test -- src/api.ts"
+    assert order_errs(run(tmp_path, plan)) == []
+
+
+def test_tasks_of_one_milestone_are_not_ordered(tmp_path: Path) -> None:
+    plan = screens_before_parts()
+    plan["milestones"][1]["startsEarly"] = "the api uses no new part"
+    plan["milestones"][2]["tasks"][0]["needs"] = ["T1", "T2"]
+    other = {"id": "T4", "module": "mod-app", "covers": ["req-3"], "files": ["src/page.tsx"],
+             "check": "npm test -- src/screen.tsx", "needs": ["T1", "T2"]}  # fmt: skip
+    plan["milestones"][2]["tasks"].append(other)
+    [err] = order_errs(run(tmp_path, plan))
+    assert "M3/T4 names src/screen.tsx" in err and "side by side" in err

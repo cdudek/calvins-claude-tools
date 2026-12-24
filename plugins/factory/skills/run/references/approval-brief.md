@@ -30,6 +30,7 @@ Delete `approve-result.txt` before the commit; it is never committed.
 5b. **Design:** for a medium or large change, the design note in plain words: the modules touched (one line each), what contracts or data change, the migration risk, and the one alternative rejected per major choice. Link `design.md`; the owner can annotate it like the plan.
 6. **Risk:** one line per milestone with its Decision4 level, who must change something (🟠) or who decides (🔴), and what you chose.
 7. **Size:** how long, how many milestones.
+7a. **Order:** one line starting `Order:`, the waves of the `PLAN ORDER` line of `factory check`, in plain words, with every early start and its reason.
 8. **Decided for you:** every technical call taken at the recommended option during planning, one line each: the call, what was chosen, one clause why, the alternative. Omit it only when there were none. The owner can overrule any line by annotating.
 9. **Follow-ups:** work moved to a later change, one line each. Omit when none.
 10. Last line: "Approve, or annotate what to change." Then the links to `plan.md` and, when there is one, `design.md`.
@@ -68,6 +69,8 @@ A later approval starts with **What changed since you approved**, one line per c
 
 ## Size
 - Two milestones, about two days.
+
+Order: 1: saved-search list (M1) · 2: password reset (M2), after the list is merged.
 
 ## Decided for you
 - Old search links: redirect them. Cheaper than a break; the alternative is a 404 page.

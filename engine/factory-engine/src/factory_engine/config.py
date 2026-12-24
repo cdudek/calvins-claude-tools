@@ -16,6 +16,7 @@ from factory_engine.schema import SchemaError
 from factory_engine.settings import settings_file
 
 KINDS = ("claude", "codex")
+PARALLEL = 3  # builder visits at a time, per milestone
 # The only roles whose retry may resume their own session (D7). Everything else starts fresh.
 BUILDER_ROLES = frozenset({"builder"})
 _ROLE_KEYS = {"kind", "model", "effort", "fast", "idleTimeout", "deadline", "lowModel", "maxTurns",
