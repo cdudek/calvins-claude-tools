@@ -13,7 +13,7 @@ from factory_engine.record import engine_revision
 from factory_engine.settings import settings_file
 
 # the commands that run or set up a repo's work; `init` writes the pin, so it is not here
-PINNED = ("go", "run", "resume", "watch", "verify-setup", "fuzz", "verify-issue", "plan")
+PINNED = ("go", "check", "run", "resume", "watch", "verify-setup", "fuzz", "verify-issue", "plan")
 
 
 def check_pin(repo: Path, running: str | None = None) -> str | None:

@@ -90,19 +90,25 @@ class Result:
 
 
 HINT_CAP = 30
+# Both lists together: a builder gets a refusal's last 1,500 characters, with the refused path.
+HINT_CHARS = 1100
 
 
-def _listed(items: list[str]) -> str:
-    shown = ", ".join(items[:HINT_CAP])
-    return shown + (f", …and {len(items) - HINT_CAP} more" if len(items) > HINT_CAP else "")
+def _listed(items: list[str], room: int) -> str:
+    n = min(len(items), HINT_CAP)
+    while n > 1 and len(", ".join(items[:n])) > room:
+        n -= 1
+    return ", ".join(items[:n]) + (f", …and {len(items) - n} more" if len(items) > n else "")
 
 
 def _home_hint(scope: Scope) -> str:
     """The second line of an "outside" refusal: where a new file may go."""
-    text = f"  {scope.label} may change only: {_listed(scope.files) or '(nothing)'}"
+    files = _listed(scope.files, HINT_CHARS // 2)
+    text = f"  {scope.label} may change only: {files or '(nothing)'}"
     if not scope.allow_test_edits:
         return text + ". Ask for the plan to list the new file."
-    text += f"; and add blocks to these tests: {_listed(scope.allow_test_edits)}"
+    tests = _listed(scope.allow_test_edits, HINT_CHARS - len(files))
+    text += f"; and add blocks to these tests: {tests}"
     return (
         text + ". Put new test code in one of those test files,"
         " or ask for the plan to list the new file."

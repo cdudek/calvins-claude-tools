@@ -8,7 +8,8 @@ Rules decided here, where the plan left them open:
 * Only a builder retry resumes (`config.BUILDER_ROLES`). For any other role a session handed in by
   the executor is ignored and the full prompt goes again, with the correction or feedback added,
   so a reviewer never continues its own earlier reasoning.
-* The prompt is the step's prompt file, the inputs as JSON, the mount path (verifier only), and
+* The prompt is the step's prompt file, the inputs as JSON (long plan lists as a count, examples
+  and a file, `agents.compact`), the mount path (verifier only), and
   the feedback or correction. The answer must end with `<result>{json}</result>`; the JSON is the
   step's output. An `outcome` key in it is ignored: only evals and scripts set outcomes.
 * A failed child, a timeout or a missing envelope gives a result with no output, so the executor
@@ -17,14 +18,13 @@ Rules decided here, where the plan left them open:
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from factory_engine.agents import claude, codex
+from factory_engine.agents import claude, codex, compact
 from factory_engine.agents.parse import AgentRun, extract_envelope
 from factory_engine.agents.proc import run_child
 from factory_engine.config import BUILDER_ROLES, LOW_MODEL_DEFAULT
@@ -56,7 +56,9 @@ def output_contract(schema: Mapping[str, Any]) -> str:
         "## Output contract\n\n"
         "Finish your final message with exactly one block of this form, JSON only inside the "
         "tags, no code fences: `<result>{...}</result>`. Plain text without that block is "
-        "discarded. The JSON must match this JSON Schema:\n\n```json\n" + _json(schema) + "\n```"
+        "discarded. The JSON must match this JSON Schema:\n\n```json\n"
+        + compact.render(schema)
+        + "\n```"
     )
 
 
@@ -72,6 +74,7 @@ class Planned:
     profile_path: Path | None = None
     identity: bool = False  # the child gets FACTORY_ROLE and FACTORY_TOKEN (verifier only)
     resumed: bool = False
+    lists: dict[Path, str] = field(default_factory=dict)  # long plan lists the prompt points at
 
 
 BROWSER_RULE = (
@@ -91,7 +94,9 @@ def compose_prompt(
     browser: list[str] | tuple[str, ...] = (),
 ) -> str:
     parts = (
-        [] if resumed else [base.rstrip(), "## Inputs\n```json\n" + _json(call.inputs) + "\n```"]
+        []
+        if resumed
+        else [base.rstrip(), "## Inputs\n```json\n" + compact.render(call.inputs) + "\n```"]
     )
     if mount is not None and not resumed:
         parts.append(f"## Holdouts\nThe holdout scenarios are mounted read-only at {mount}.")
@@ -105,10 +110,6 @@ def compose_prompt(
         parts.append(f"## Correction\n{call.correction}\nAnswer again.")
     parts.append(output_contract(call.schema) if call.schema else ENVELOPE_RULE)
     return "\n\n".join(parts) + "\n"
-
-
-def _json(v: Any) -> str:
-    return json.dumps(v, indent=1, sort_keys=True, default=str)
 
 
 def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) -> Planned:
@@ -133,18 +134,23 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
             "stop as soon as they are answered; do not explore the repo."
         )
     browser = browser_test_commands(ctx.repo) if builder else []
+    folder = ctx.runs / compact.FOLDER
+    shown, lists = ({}, {}) if resume else compact.compact(call.inputs, folder)
     stdin = compose_prompt(
-        base_prompt, call, resumed=bool(resume), mount=mount, budget=budget, browser=browser
-    )
+        base_prompt, replace(call, inputs=shown), resumed=bool(resume), mount=mount,
+        budget=budget, browser=browser,
+    )  # fmt: skip
     name = call_name(call)
     identity = call.role == VERIFIER and call.phase == "run"
     if role.kind == "codex":
         argv = codex.build_argv(
             role, cwd, sandbox="workspace-write" if builder else "read-only", resume=resume
         )
-        return Planned(argv, stdin, "codex", call.role, identity=identity, resumed=bool(resume))
-    folder = "private-logs" if call.role == VERIFIER else "profiles"
-    path = ctx.runs / folder / f"{name}-profile.json"
+        return Planned(
+            argv, stdin, "codex", call.role, identity=identity, resumed=bool(resume), lists=lists
+        )
+    kept = "private-logs" if call.role == VERIFIER else "profiles"
+    path = ctx.runs / kept / f"{name}-profile.json"
     inputs: Mapping[str, Any] = call.inputs
     runs_plan = builder or call.role in PLAN_PROGRAM_VERIFIERS  # the plan's programs and checks
     checks = [str(c["command"]) for c in configured(ctx.repo)] if runs_plan else []
@@ -158,7 +164,7 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
         protected=_strings(inputs.get("protected")),
         edit_only=_strings(inputs.get("editOnly")),
         owned=_owned(inputs) if builder else [],
-        read_extra=[*_references(), *_plan_dir(inputs)],
+        read_extra=[*_references(), *_plan_dir(inputs), folder],
         checks=checks,
         # the programs of every repo check too: a compound check (`a || (cd x && cargo test)`)
         # grants nothing as a whole, so a fix builder was refused `cargo` (r3, round 4)
@@ -177,7 +183,7 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
                 ctx, f"role `{call.role}`: fast mode needs an opus or fable model; running without"
             )
     argv = claude.build_argv(role, path, resume=resume)
-    return Planned(argv, stdin, "claude", call.role, profile, path, identity, bool(resume))
+    return Planned(argv, stdin, "claude", call.role, profile, path, identity, bool(resume), lists)
 
 
 _SAID: set[str] = set()
@@ -270,6 +276,7 @@ class AgentRouter:
                 scrubbed(ctx.base_env, cwd) as env,
             ):
                 p = plan(ctx, call, mount, path.read_text())
+                compact.write(p.lists)
                 if p.profile is not None and p.profile_path is not None:
                     write_profile(p.profile_path, p.profile)
                 res = run_child(

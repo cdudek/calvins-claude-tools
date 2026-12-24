@@ -93,6 +93,13 @@ def test_the_outside_hint_list_is_capped(repo: Path) -> None:
     assert "t29.test.ts" in hint and "t30.test.ts" not in hint and "…and 15 more" in hint
 
 
+def test_the_outside_refusal_of_a_long_plan_still_names_the_file_in_its_tail(repo: Path) -> None:
+    tests = [f"test/some/longer/folder/name/module-{i:04}.integration.test.ts" for i in range(900)]
+    commit(repo, {"elsewhere/new.ts": "x\n"})
+    text = whys(run(repo, files=[f"src/{t}" for t in tests], allow_test_edits=tests))
+    assert "outside task: elsewhere/new.ts" in text[-1500:] and "more" in text
+
+
 def test_a_task_glob_owns_what_it_matches(repo: Path) -> None:
     commit(repo, {"src/b.ts": "export const b = 2\n"})
     assert run(repo, files=["src/*.ts"]).ok

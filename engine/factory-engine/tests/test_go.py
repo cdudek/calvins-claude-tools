@@ -402,3 +402,39 @@ def test_go_no_start_queues_the_run_and_the_watcher_never_takes_it(repo: Path, d
     run_go(repo, t, defs, queued=True)
     assert t.get("1").state == "queued" and t.get("1").labels[0] == "factory:queued"
     assert t.list_ready() == []
+
+
+def test_check_runs_gos_checks_and_writes_nothing(
+    repo: Path, tmp_path: Path, monkeypatch, capsys
+) -> None:  # type: ignore[no-untyped-def]
+    registry = tmp_path.parent / f"{tmp_path.name}-repos.txt"
+    monkeypatch.setenv("FACTORY_REPOS", str(registry))
+    settings = repo / ".factory" / "factory.yaml"
+    settings.parent.mkdir()
+    settings.write_text("engine: 2.x\ntracker:\n  type: linear\nchecks: [{command: 'true'}]\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "settings")
+
+    def state() -> tuple[str, dict[str, bytes]]:
+        files = {str(p): p.read_bytes() for p in repo.rglob("*") if p.is_file()}
+        return git(repo, "for-each-ref"), files
+
+    before = state()
+    argv = ["check", f"changes/{SLUG}", "--repo", str(repo)]
+    assert main(argv) == 0  # no tracker key is needed: nothing is written there either
+    sha = git(repo, "rev-parse", "HEAD")
+    assert f"PLAN OK {SLUG}: {sha[:12]}, 2 milestone(s), 2 task(s)" in capsys.readouterr().out
+    assert state() == before and not registry.exists()
+
+    bad = {**BLOCK, "light": True, "milestones": BLOCK["milestones"][:1]}
+    plan = repo / "changes" / SLUG / "plan.md"
+    plan.write_text(f"# Plan\n\n```json factory\n{json.dumps(bad)}\n```\n")
+    assert main(argv) == 1 and "uncommitted changes" in capsys.readouterr().err
+    git(repo, "commit", "-qam", "a light plan")
+    assert main([*argv, "--approved", sha]) == 0  # the named commit is read, not the checkout
+    assert f"PLAN OK {SLUG}: {sha[:12]}, 2 milestone(s), 2 task(s)" in capsys.readouterr().out
+    del bad["light"]
+    plan.write_text(f"# Plan\n\n```json factory\n{json.dumps(bad)}\n```\n")
+    git(repo, "commit", "-qam", "bad plan")
+    assert main(argv) == 1
+    assert "PLAN FAIL requirement req-2 is covered by no milestone" in capsys.readouterr().err

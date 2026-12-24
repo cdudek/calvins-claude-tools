@@ -12,6 +12,12 @@
 6. **The tracker.** One issue titled with the slug (body: intent, milestone list, approval SHA), then one child per milestone in plan order with its blockers. Every id goes into the run record the moment it exists. Last, the parent gets `factory:ready` (only when it has no factory state, so a rerun never resets a running issue).
 7. **Dry preflight, then starts the run** (unless `--no-start`; with `--no-start` the run issue is labelled `factory:queued`, not `factory:ready`, so `factory watch` never starts it: it shows Todo and waits until `factory run <issue>` starts it): the plan at the approved commit is usable, checks are named, setup/start/health are known and the plan's `preflight` commands pass. A failure prints the reason and exits 1 with nothing started. Otherwise `factory run <issue>` starts detached (log `.factory/logs/run-<issue>.log`); a run that holds its lease is not started again. Prints `GO <slug>: ...` and `started <issue>, log <path>; answer questions with /factory:answer`.
 
+## `factory check <change-folder> [--approved <sha>] [--repo <dir>]`
+Runs steps 2 to 4 alone, with the code GO uses, and refuses a repo without `checks:` as GO does. It writes nothing: no run record, no issue, no CI set-up, and it needs no tracker key. Exit 0 prints `PLAN OK <slug>: <sha>, <n> milestone(s), <n> task(s)` after any `PLAN NOTE`; exit 1 prints the refusal or the `PLAN FAIL` lines. Use it on every commit of a plan before you ask for the approval. The plan's `preflight` commands (step 7) are not part of it.
+
+## Long plans
+A plan may declare any number of moved tests (`testChanges`, `allowTestEdits`). The plan, the run record and the gates keep every entry. When the inputs of one prompt pass 100,000 characters, its longest file and test lists show as a count, three examples and a file under `.factory/runs/<run>/plan-lists/`, one entry per line, which every agent may read.
+
 ## Reruns
 A rerun reads the run record: issues already there are not created again, missing children are completed, the recorded approval SHA wins over `HEAD`. A different `--approved` after GO is refused: a new approval means a new change folder. A crash between a tracker create and its record write can leave one stray issue; delete it by hand.
 
