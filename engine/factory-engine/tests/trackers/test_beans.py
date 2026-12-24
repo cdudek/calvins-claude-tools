@@ -265,3 +265,16 @@ def test_find_open_keeps_open_beans_whose_body_holds_the_text() -> None:
     s = Script(("beans list", out([bean("p-1"), bean("p-2", body="\nx\nfuzz-fingerprint: ab12")])))
     assert [i.id for i in BeansTracker(s).find_open("fuzz-fingerprint: ab12")] == ["p-2"]
     assert "--no-status completed --no-status scrapped" in s.lines()[0]
+
+
+def test_a_title_is_written_without_trailing_whitespace() -> None:
+    s = Script(
+        ("beans create", out({"bean": {"id": "p-1"}})),
+        ("beans show p-1", out(bean())),
+        ("beans update p-1", out({"success": True})),
+    )
+    t = BeansTracker(s)
+    t.create("Slug ", "b")
+    t.set_title("p-1", "Slug \n")
+    assert s.calls[0][0][-1] == "Slug"
+    assert s.calls[2][0][s.calls[2][0].index("--title") + 1] == "Slug"

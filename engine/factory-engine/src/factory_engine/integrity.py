@@ -18,7 +18,8 @@ owner may approve it).
 
 The coordinator exemptions (milestone scope with `change` set, as in 1.x): the engine's own writes
 are not a builder's. `changes/<slug>/plan.md` may differ below its json block; the run's files in
-the change folder (evidence, checks, kickoff, handover, decisions, fixes) are free; `delta.md` may
+the change folder (evidence, checks, kickoff, handover, decisions, fixes) are free; a file-based
+tracker's own folder (`.beans/`, `.beads/` under `tracker.path`) is free; `delta.md` may
 gain appended addenda; a `specs/` file may equal exactly the approved delta applied
 (`spec_patch.check`); architecture docs and agent files only on the paths an architecture-fix
 grant names; whatever the approval commit itself carried (`approved`).
@@ -37,12 +38,13 @@ import subprocess
 from collections import Counter
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from factory_engine import spec_patch
 from factory_engine.plancheck import BLOCK
 from factory_engine.profiles import PROTECTED, is_architecture_path
+from factory_engine.trackers.config import load_tracker_config
 
 SKIPS = (
     "|| true", ".skip(", ".skip.each", ".skip.for(", "it.only(", "test.only(", "describe.only(",
@@ -348,6 +350,7 @@ def check(repo: Path, base: str, scope: Scope) -> Result:
     synced = _synced(repo, mb, [p for _, p in rows])
     changed = {p: s for s, p in rows if p not in synced}
     allow = set(scope.allow_test_edits)
+    tracker = _tracker_dir(repo) if scope.change else None
     dirs = _file_dirs(scope.files)
     scan: list[str] = []  # test files and package.json: where a skip or `|| true` weakens a test
     code: list[str] = []  # non-test source: where a lint suppression hides a defect
@@ -395,6 +398,8 @@ def check(repo: Path, base: str, scope: Scope) -> Result:
             if _blob(repo, "HEAD", p) == _blob(repo, scope.approved, p)
         }
     for path, status in changed.items():
+        if tracker and path.startswith(tracker):
+            continue
         if path in approved or _engine_write(repo, mb, path, scope):
             continue
         if path in scope.baselines:
@@ -487,6 +492,14 @@ def delta_same(then: str | None, now: str | None) -> bool:
     if am is None:  # the first addendum: the text before the new section is the approved text
         return an is not None and hm.rstrip("\n") == hn.rstrip("\n")
     return an is not None and hm == hn and an[: len(am)] == am
+
+
+def _tracker_dir(repo: Path) -> str | None:
+    """The folder a file-based tracker (beans, beads) writes its issues into, as git names it."""
+    cfg = load_tracker_config(repo)
+    if cfg.type not in ("beans", "beads"):
+        return None
+    return f"{PurePosixPath(cfg.path or '.') / f'.{cfg.type}'}/"
 
 
 def _engine_write(repo: Path, mb: str, path: str, scope: Scope) -> bool:

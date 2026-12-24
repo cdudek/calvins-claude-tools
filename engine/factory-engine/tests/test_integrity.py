@@ -589,3 +589,26 @@ def test_a_changed_picture_is_judged_not_decoded(repo: Path) -> None:
     kw = {"files": [], "allow_test_edits": ["e2e/home.png"]}
     assert "unsupported file type, cannot verify" in whys(run(repo, **kw))
     assert run(repo, **kw, granted={"e2e/home.png": ""}).ok
+
+
+@pytest.mark.parametrize(
+    ("tracker", "path"),
+    [
+        ("{type: beans, path: .}", ".beans/x.md"),
+        ("{type: beads}", ".beads/issues.jsonl"),
+        ("{type: beans, path: ops}", "ops/.beans/x.md"),
+    ],
+)
+def test_the_file_trackers_own_folder_is_not_the_builders_scope(
+    repo: Path, tracker: str, path: str
+) -> None:
+    write(repo, {".factory/factory.yaml": f"tracker: {tracker}\n", ".git/info/exclude": ".factory\n"})
+    commit(repo, {path: "title: x\n"})
+    assert run(repo, change="c").ok
+    commit(repo, {"src/b.ts": "export const b = 2\n"})
+    assert "outside task: src/b.ts" in whys(run(repo, change="c"))
+
+
+def test_a_beans_folder_is_outside_scope_when_the_tracker_keeps_no_files(repo: Path) -> None:
+    commit(repo, {".beans/x.md": "title: x\n"})
+    assert "outside task: .beans/x.md" in whys(run(repo, change="c"))
