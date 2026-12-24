@@ -399,8 +399,10 @@ def _destination_notes(delta: str, slug: str) -> list[str]:
     added = ", ".join(e[1] for e in lost if e[0] == "ADDED")
     other = ", ".join(e[1] for e in lost if e[0] != "ADDED")
     notes = []
-    if added and (path := spec_patch.derived(slug)):
-        notes.append(f"delta.md names no specs/ file for {added}: the release writes {path}")
+    if added:
+        path = spec_patch.derived(slug)
+        then = f"the release writes {path}" if path else "the release stops in a conflict"
+        notes.append(f"delta.md names no specs/ file for {added}: {then}")
     if other:
         notes.append(
             f"delta.md names no specs/ file for {other}: the release needs exactly one spec file "

@@ -636,3 +636,38 @@ def test_one_request_grants_two_pictures(tmp_path: Path) -> None:
     (tmp_path / TEST_EDIT_REQUEST).write_text(json.dumps(ask))
     grants, why = tasks.test_edit_grants(tmp_path, delta, "HEAD", [], "M1")
     assert why == "" and [g[0] for g in grants] == ["e2e/a.png", "e2e/b.png"]
+
+
+def test_a_fix_round_finishes_with_changed_pictures_it_asked_for(tmp_path: Path) -> None:
+    world = World(tmp_path, tests={"unit": "false {tests}"})  # a picture given to it would fail
+    png = b"\x89PNG\r\n\x1a\n\x00\x00"
+    (world.main / "tests").mkdir()  # the pictures are part of the approved commit: locked
+    (world.main / "changes" / SLUG).mkdir(parents=True)
+    for name in ("a.png", "b.png"):
+        (world.main / "tests" / name).write_bytes(png + b"\xff")
+    delta = "- req-1: When the page opens, the system shall show the new header. [outcome-1]\n"
+    (world.main / "changes" / SLUG / "delta.md").write_text(delta)
+    git(world.main, "add", "tests", "changes")
+    git(world.main, "commit", "-qm", "pictures")
+    git(world.main, "push", "-q", "origin", "main")
+    git(world.ms, "merge", "-q", "--ff-only", "main")
+    world.plan["change"]["approved"] = git(world.main, "rev-parse", "HEAD")
+    world.t = Tasks(world.ms, world.plan, "M1")
+    assert world.t.target().ok
+    world.t.grant("gap", ["src/a.ts"], "the header", "M1-gap1")
+    started = world.t.start("M1-gap1")
+    assert started.ok and started.path, started.text
+    for name in ("a.png", "b.png"):
+        (started.path / "tests" / name).write_bytes(png + b"\xfe")
+    git(started.path, "commit", "-qam", "new pictures")
+    refused = world.t.finish("M1-gap1")
+    assert not refused.ok and "tests/a.png" in refused.text
+    quote = "the system shall show the new header"
+    ask = {"tests": [{"test": f"tests/{n}.png", "quote": quote} for n in "ab"]}
+    (started.path / TEST_EDIT_REQUEST).write_text(json.dumps(ask))
+    out = world.t.finish("M1-gap1")
+    assert out.ok and out.kind == "accepted", out.text
+    assert grant_files(ledger.read(world.main, SLUG), "M1", "test") == [
+        "tests/a.png",
+        "tests/b.png",
+    ]
