@@ -181,14 +181,18 @@ def _child_body(m: Mapping[str, Any], plan_rel: str, sha: str) -> str:
     return f"{_milestone_line(m)}\n\nPlan `{plan_rel}`, approved at `{sha}`.\n"
 
 
-def _check_plan(repo: Path, plan_rel: str, sha: str, out: Callable[[str], None]) -> None:
-    res = check_plan(repo, plan_rel, sha)
+def _check_plan(
+    repo: Path, plan_rel: str, sha: str, out: Callable[[str], None], order: bool = True
+) -> None:
+    res = check_plan(repo, plan_rel, sha, order)
     if res.errors:
         raise GoError("plan check failed:\n" + "\n".join(f"PLAN FAIL {e}" for e in res.errors))
     for note in res.notes:
         out(f"PLAN NOTE {note}")
     if res.next_line:
         out(f"PLAN NOTE {res.next_line}")
+    if res.order:
+        out(f"PLAN ORDER {res.order}")
 
 
 def flow_paths(repo: Path) -> list[Path]:
@@ -403,7 +407,7 @@ def checked(
         )
     block = read_block(_git(repo, "show", f"{sha}:{plan_rel}").stdout)  # never a later revision
     if not block.get("light"):  # a light stub has no requirements yet: change.md brings them
-        _check_plan(repo, plan_rel, sha, out)
+        _check_plan(repo, plan_rel, sha, out, order=existing is None)
     flow_paths = _validate_flows(repo, defs)
     off = stations_off(repo) if existing is None else frozenset(existing.off)
     _check_off(flow_paths, defs, off)

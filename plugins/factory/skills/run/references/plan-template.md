@@ -68,6 +68,7 @@ A signed-in user saves a search and reopens it from the sidebar with the same fi
       {"id": "T2", "module": "mod-ui", "covers": ["req-1"], "files": ["src/ui/SaveButton.tsx", "src/ui/SaveButton.test.tsx"], "check": "npm test -- SaveButton", "needs": [], "allowTestEdits": ["src/ui/Button.test.tsx"]},
       {"id": "T3", "module": "mod-ui", "covers": ["req-1", "req-2"], "files": ["src/app/preview/saved-search/page.tsx"], "check": "npm run typecheck", "needs": []}]},
    {"id": "M2", "layer": "backend", "covers": ["req-1", "req-3"], "risky": true,
+    "startsEarly": "the table and its API use none of the new components",
     "decision": {"chose": "one table per user", "over": ["a JSON column on the user row"], "why": "cheap to list and limit", "tiesUs": "the table name and its migration"},
     "surface": [
       {"exposure": "GET /api/saved-searches lists only the caller's rows", "requirement": "req-3", "scenario": "scenario-2 another user sees none"},

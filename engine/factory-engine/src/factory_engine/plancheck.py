@@ -19,8 +19,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from factory_engine import release_type, spec_patch
-from factory_engine.config import load_roles
+from factory_engine import release_type, risk, spec_patch
+from factory_engine.config import Role, load_risk, load_roles
 from factory_engine.guards.scenarios import PROD_PATTERNS, SERIAL
 from factory_engine.profiles import PROTECTED
 from factory_engine.schema import SchemaError
@@ -51,6 +51,7 @@ class PlanResult:
     notes: list[str] = field(default_factory=list)
     milestones: int = 0
     tasks: int = 0
+    order: str = ""  # the milestones by start wave, as the run will start them
     next_line: str = ""  # `PLAN-NEXT <id>: ...` when the last milestones have no tasks (the run parks after the rest)
 
 
@@ -411,6 +412,125 @@ def _destination_notes(delta: str, slug: str) -> list[str]:
     return notes
 
 
+def _collapsed(plan: dict[str, Any], ms: list[dict[str, Any]], repo: Path) -> bool:
+    """The light path: the run builds every task in one session, in plan order (the same test as
+    `light_milestones`), so nothing can start too early."""
+    if len(ms) != len(plan["milestones"]) or plan.get("workType") == "migration":
+        return False
+    protected = plan.get("protected") or []
+    try:
+        return risk.plan_tier(ms, protected, load_risk(repo), repo) != "high"
+    except SchemaError:
+        return False  # loading the settings for the run reports it
+
+
+def _ancestors(plan: dict[str, Any], ms: list[dict[str, Any]]) -> dict[str, set[str]]:
+    """Per milestone, every milestone that is merged before it starts."""
+    deps = deps_of(ms, ordered=not plan.get("continueOnOpen"))
+    before: dict[str, set[str]] = {}
+    for m in ms:  # dependencies only point backwards
+        before[m["id"]] = deps[m["id"]].union(*(before[d] for d in deps[m["id"]]))
+    return before
+
+
+def _layer_errs(ms: list[dict[str, Any]], before: dict[str, set[str]]) -> list[str]:
+    errs: list[str] = []
+    for i, m in enumerate(ms):
+        layer, mid = m["layer"], m["id"]
+        early = [
+            e for e in ms[:i]
+            if LAYERS.index(e["layer"]) < LAYERS.index(layer) and e["id"] not in before[mid]
+        ]  # fmt: skip
+        parts = [e for e in early if layer == "screens" and e["layer"] in ("components", "layouts")]
+        rest = [] if _filled(m.get("startsEarly")) else [e for e in early if e not in parts]
+        for found, way in (
+            (parts, "screens always wait for the parts"),
+            (rest, 'or say why in the milestone\'s "startsEarly"'),
+        ):
+            if found:
+                named = ", ".join(f"{e['id']} ({e['layer']})" for e in found)
+                errs.append(
+                    f"{mid} ({layer}) can start before {named} is merged: give one of its tasks "
+                    f"a `needs` on a task there, {way}"
+                )
+    return errs
+
+
+def _task_text(text: str, task: dict[str, Any]) -> str:
+    """What says what a task uses: its bullet in the plan and every field but its file lists."""
+    bullet = re.compile(
+        rf"^([ \t]*)[-*] +\*\*{task['id']}\b.*(?:\n\1[ \t]+\S.*)*", re.M
+    )  # the bullet and the lines indented under it
+    said = {k: v for k, v in task.items() if k not in ("files", "allowTestEdits", "needs")}
+    found = [m.group(0) for m in bullet.finditer(text)]
+    return "\n".join([*found, *(v for v in said.values() if isinstance(v, str))])
+
+
+def _uses_errs(
+    ms: list[dict[str, Any]], before: dict[str, set[str]], text: str, git: Repo
+) -> list[str]:
+    """A task that names a file another task creates, with nothing that makes it wait. Exact
+    paths only. Tasks of one milestone are built side by side: nothing orders them."""
+    creators: dict[str, list[tuple[str, str]]] = {}
+    for m in ms:
+        for t in m["tasks"]:
+            for path in t.get("files") or []:
+                if "*" not in path and not path.endswith("/"):
+                    creators.setdefault(path, []).append((m["id"], t["id"]))
+    new = {p: c for p, c in creators.items() if not git.exists(p)}
+    errs: list[str] = []
+    for m in ms:
+        mid = m["id"]
+        for t in m["tasks"]:
+            said = _task_text(text, t).replace("./", "")
+            for path, owners in new.items():
+                if path in (t.get("files") or []) or any(o in before[mid] for o, _ in owners):
+                    continue
+                if not re.search(rf"(?<![\w./-]){re.escape(path)}(?![\w/-]|\.\w)", said):
+                    continue
+                theirs, other = owners[0]
+                how = (
+                    "tasks of one milestone are built side by side, so move one of them"
+                    if theirs == mid
+                    else f"give {t['id']} a `needs` on {other}, with {theirs} listed earlier"
+                )
+                errs.append(
+                    f"{mid}/{t['id']} names {path}, which {theirs}/{other} creates, and nothing "
+                    f"makes it wait: {how}"
+                )
+    return errs
+
+
+def _order_line(plan: dict[str, Any], ms: list[dict[str, Any]], repo: Path, collapsed: bool) -> str:
+    """`1: M1 (components), 2 builders · 2: M2 (screens), 1 builder`."""
+
+    def name(m: dict[str, Any]) -> str:
+        why = m.get("startsEarly")
+        return f"{m['id']} ({m['layer']}{f', starts early: {why}' if why else ''})"
+
+    if collapsed:
+        return f"1: {', '.join(map(name, ms))}, one builder, all tasks in plan order"
+    try:
+        role = load_roles(repo).get("builder")
+    except SchemaError:
+        role = None
+    cap = (role or Role()).max_parallel
+    deps = deps_of(ms, ordered=not plan.get("continueOnOpen"))
+    wave: dict[str, int] = {}
+    waves: dict[int, list[dict[str, Any]]] = {}
+    for m in ms:
+        wave[m["id"]] = 1 + max((wave[d] for d in deps[m["id"]]), default=-1)
+        waves.setdefault(wave[m["id"]], []).append(m)
+    parts = []
+    for n, (_, group) in enumerate(sorted(waves.items()), 1):
+        # a milestone builds at most 3 tasks at a time (`native.PARALLEL`)
+        builders = min(cap, sum(min(3, len(m["tasks"])) for m in group))
+        parts.append(
+            f"{n}: {', '.join(map(name, group))}, {builders} builder{'s' * (builders > 1)}"
+        )
+    return " · ".join(parts)
+
+
 def _structure_errs(plan: dict[str, Any]) -> tuple[list[str], int]:
     errs: list[str] = []
     reqs = {str(r) for r in plan.get("requirements", [])}
@@ -455,6 +575,10 @@ def _structure_errs(plan: dict[str, Any]) -> tuple[list[str], int]:
                 f"{mid} seams must be a non-empty list of strings, one per seam the tests drive"
             )
         errs += _may_touch_errs(m, mid) + _rule_errs(m, mid)
+        if "startsEarly" in m and not (
+            _filled(m["startsEarly"]) and len(m["startsEarly"].split()) > 1
+        ):
+            errs.append(f"{mid} startsEarly must be a reason in words")
         mc = {str(r) for r in m.get("covers", [])}
         covered |= mc
         errs += [f"{mid} covers unknown requirement {r}" for r in sorted(mc - reqs)]
@@ -878,8 +1002,9 @@ def read_plan_block(text: str) -> dict[str, Any]:
     return block
 
 
-def check_plan(repo: Path, plan_rel: str, sha: str) -> PlanResult:
-    """Run the kept checks on the plan, delta.md, intent.md and design.md of commit `sha`."""
+def check_plan(repo: Path, plan_rel: str, sha: str, order: bool = True) -> PlanResult:
+    """Run the kept checks on the plan, delta.md, intent.md and design.md of commit `sha`.
+    `order=False`: a run already exists, so its start order is shown and not judged."""
     res = PlanResult()
     git = Repo(repo, sha)
     text = git.show(plan_rel)
@@ -912,5 +1037,11 @@ def check_plan(repo: Path, plan_rel: str, sha: str) -> PlanResult:
     if not errs:
         res.notes += _parallel_notes(plan) + _model_notes(plan, repo)
         res.notes += _destination_notes(delta or "", folder.rsplit("/", 1)[-1])
+        if ms := [m for m in plan["milestones"] if m.get("tasks")]:
+            collapsed = _collapsed(plan, ms, repo)
+            res.order = _order_line(plan, ms, repo, collapsed)
+            if order and not collapsed:
+                before = _ancestors(plan, ms)
+                errs += _layer_errs(ms, before) + _uses_errs(ms, before, text, git)
     res.errors = errs
     return res
