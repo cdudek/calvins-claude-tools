@@ -30,7 +30,13 @@ import jsonschema
 
 from factory_engine import holdouts, integrate, ledger, light, risk
 from factory_engine.close import closes_of
-from factory_engine.config import PARALLEL, TIERS, load_risk, names_requirement
+from factory_engine.config import (
+    PARALLEL,
+    TIERS,
+    load_risk,
+    milestones_max_parallel,
+    names_requirement,
+)
 from factory_engine.context import RunContext, call_name
 from factory_engine.integrity import Violation
 from factory_engine.ledger import code_sha
@@ -1518,7 +1524,7 @@ def architecture_fix(call: StepCall, env: NativeEnv) -> Result:
     env.shell.run(["git", "add", "--", *mine], cwd)
     code, out = env.shell.run(
         ["git", "-c", "user.name=factory", "-c", "user.email=factory@localhost",
-         "commit", "-q", "-m", "factory: update ARCHITECTURE.md and ADRs"],
+         "commit", "-q", "-m", "chore(factory): update ARCHITECTURE.md and ADRs"],
         cwd,
     )  # fmt: skip
     if code != 0:
@@ -1634,7 +1640,8 @@ def _bring_to(env: NativeEnv, wt: Path, branch: str, start: str) -> None:
     if tip == start or run(["git", "merge-base", "--is-ancestor", start, tip], wt)[0] == 0:
         return
     ff = run(["git", "merge-base", "--is-ancestor", tip, start], wt)[0] == 0
-    argv = ["git", *IDENT, "merge", *(["--ff-only"] if ff else ["--no-edit"]), start]
+    how = ["--ff-only"] if ff else ["--no-edit", "-m", "chore(factory): bring milestone to the cut"]
+    argv = ["git", *IDENT, "merge", *how, start]
     code, out = run(argv, wt)
     if code != 0:
         files = run(["git", "diff", "--name-only", "--diff-filter=U"], wt)[1].split()
@@ -1723,7 +1730,8 @@ def carry_design(env: NativeEnv, wt: Path, slug: str, approved: str) -> None:
     if not carry:
         return
     git(["git", "checkout", approved, "--", *carry], wt)
-    git(["git", *IDENT, "commit", "-q", "-m", f"factory: carry the design of {slug}", "--", *carry],
+    msg = f"chore(factory): carry design of {slug}"
+    git(["git", *IDENT, "commit", "-q", "-m", msg, "--", *carry],
         wt)  # fmt: skip
 
 
@@ -1888,7 +1896,7 @@ def _merged_cut(env: NativeEnv, slug: str, base: str, approved: str) -> str:
         raise RuntimeError(
             f"{base} and the approved {approved[:12]} conflict in: {', '.join(files) or out[-300:]}"
         )
-    msg = f"factory: cut {slug} from {base} with the approved plan {approved[:12]}"
+    msg = f"chore(factory): cut {slug} from {base} with the approved plan {approved[:12]}"
     argv = [
         "git",
         *IDENT,
@@ -2843,13 +2851,16 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
         if s["done"]:
             finished[s["id"]] = "done"
     pending = {m["id"]: m for m in milestones if m["id"] not in todo and m["id"] not in finished}
-    with ThreadPoolExecutor(max(1, len(milestones))) as ex:
+    cap = milestones_max_parallel(env.ctx.repo) or len(milestones)
+    with ThreadPoolExecutor(max(1, cap)) as ex:
         while pending or running:
             for mid in [
                 i
                 for i in pending
                 if not gone and deps[i] <= {k for k, v in finished.items() if v == "done"}
             ]:
+                if len(running) >= cap:  # the rest start as these finish
+                    break
                 m = pending.pop(mid)
                 wt = ensure_worktree(env, slug, mid, lambda: cut_ref(env, slug, ship, approved))
                 carry_design(env, wt, slug, approved)

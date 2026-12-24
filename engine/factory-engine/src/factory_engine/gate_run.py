@@ -33,7 +33,7 @@ from typing import Any
 
 from factory_engine import ci_paths, compare, ledger, repo_commands
 from factory_engine.basetip import cut_ref
-from factory_engine.integrity import check
+from factory_engine.integrity import check, merge_subjects, merged_task
 from factory_engine.plancheck import setup_command
 from factory_engine.scrub import scrub_env
 from factory_engine.stepkit.adr import _BLOCK
@@ -44,7 +44,6 @@ from factory_engine.tasks import revision as task_revision
 
 TEST_TIMEOUT = 900  # one suite, whatever the call's own deadline
 FLAKY_RERUNS = 1  # an inconclusive comparison gets one fresh run of both sides, then an item
-MERGE_PREFIX = "factory-merge: "
 # the checkout lacks what the plan's setup installs: not a result of the code
 ENV_FAIL = re.compile(
     r"MODULE_NOT_FOUND|Cannot find module|ModuleNotFoundError|command not found"
@@ -457,8 +456,8 @@ def merged_names(g: Gate) -> set[str]:
 
 
 def checked_commits(g: Gate, target: str) -> list[str]:
-    """The commits `finish` merged: second parents of `factory-merge:` merges on the first-parent
-    chain from HEAD down to the target; a dropped task is left out."""
+    """The commits `finish` merged: second parents of task merges (`chore(factory): merge <name>`)
+    on the first-parent chain from HEAD down to the target; a dropped task is left out."""
     log = _out(
         g.top, "rev-list", "--first-parent", "--parents", "--format=%s", "HEAD", f"^{target}"
     )
@@ -469,8 +468,8 @@ def checked_commits(g: Gate, target: str) -> list[str]:
     lines = log.split("\n")
     for i in range(0, len(lines) - 1, 2):
         shas, subject = lines[i].replace("commit ", "").split(), lines[i + 1]
-        if len(shas) == 3 and subject.startswith(MERGE_PREFIX):
-            if subject[len(MERGE_PREFIX) :] not in gone:
+        if len(shas) == 3 and (name := merged_task(subject)) is not None:
+            if name not in gone:
                 found.append(shas[2])
     reverts = [r["revert"] for r in recs if r.get("t") == "dropped" and r.get("revert")]
     under = [
@@ -701,7 +700,7 @@ def rule_test_ok(g: Gate, st: dict[str, Any]) -> tuple[bool, str]:
     if rt is None:
         return True, ""
     out = task_outcome(g.records(), g.mid, rt)
-    merged = f"{MERGE_PREFIX}{task_name(g, rt)}" in merged_names(g)
+    merged = any(s in merged_names(g) for s in merge_subjects(task_name(g, rt)))
     if out in ("accepted", "nochange") or (
         out is None and (st["tasks"].get(rt, {}).get("empty") or merged)
     ):

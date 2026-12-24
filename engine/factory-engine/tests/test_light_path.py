@@ -330,7 +330,7 @@ def test_a_session_merges_the_tested_head_as_one_unit_with_one_receipt(tmp_path:
     assert [r["T"] for r in recs] == ["T1", "T2", "T3"]
     assert len({r["merged"] for r in recs}) == 1  # one merge, one receipt for the session
     assert git(w.ms, "log", "--first-parent", "--format=%s", "-2").splitlines() == [
-        f"factory-merge: {SLUG}-M1-{SESSION}",
+        f"chore(factory): merge {SLUG}-M1-{SESSION}",
         "base",
     ]
     assert w.t.session_tasks() == []

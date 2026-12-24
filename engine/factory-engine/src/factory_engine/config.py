@@ -128,6 +128,28 @@ def check_tests(doc: Any) -> None:
         raise SchemaError("`tests.namesRequirement` must be true or false")
 
 
+def check_milestones(doc: Any) -> None:
+    """`milestones.maxParallel` (opt-in cap on milestones building at once) is a positive int."""
+    raw = doc.get("milestones") if isinstance(doc, dict) else None
+    if raw is None:
+        return
+    if not isinstance(raw, dict):
+        raise SchemaError("`milestones` must be a mapping, e.g. `milestones: {maxParallel: 2}`")
+    v = raw.get("maxParallel")
+    if v is not None and (isinstance(v, bool) or not isinstance(v, int) or v <= 0):
+        raise SchemaError("`milestones.maxParallel` must be a positive integer")
+
+
+def milestones_max_parallel(repo: Path) -> int | None:
+    """`milestones.maxParallel` in factory.yaml: the milestones one run builds at once. None (the
+    default) starts every milestone whose prerequisites are done."""
+    path = settings_file(repo)
+    doc = yaml.safe_load(path.read_text()) if path.is_file() else None
+    check_milestones(doc)
+    ms = doc.get("milestones") if isinstance(doc, dict) else None
+    return ms.get("maxParallel") if isinstance(ms, dict) else None
+
+
 def names_requirement(repo: Path) -> bool:
     """`tests.namesRequirement` in factory.yaml (default false); `check_tests` has validated it."""
     path = settings_file(repo)
@@ -143,6 +165,7 @@ def load_roles(repo: Path) -> dict[str, Role]:
     try:
         doc = yaml.safe_load(path.read_text())
         check_tests(doc)
+        check_milestones(doc)
         return parse_roles(doc)
     except yaml.YAMLError as e:
         raise SchemaError(f"{path}: invalid YAML: {e}") from e
