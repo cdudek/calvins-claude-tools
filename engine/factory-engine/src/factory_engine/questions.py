@@ -29,6 +29,7 @@ from factory_engine.basetip import cut_ref
 from factory_engine.record import UNDETAILED, RunRecord, engine_revision, undetailed_ids
 from factory_engine.replies import ambiguity_reply, parse_reply
 from factory_engine.schema import BLOCKED, DONE, PARK
+from factory_engine.stepkit.findings import FIX_TOUCHES
 from factory_engine.stepkit.receipts import PR_URL, WAITING_FOR_MERGE
 from factory_engine.store import GitRefStore, Store
 from factory_engine.trackers import Comment, Tracker, TrackerError
@@ -1172,7 +1173,7 @@ _HEAD = re.compile(r"^(\S+: \w+ \S+:\d+) (.*)$", re.S)
 
 
 _EXPECTS = re.compile(r"\b(?:expect|should|must|requires?|supposed)", re.I)
-_TOUCHES = re.compile(r"\s*\(the fix touches [^)]*\)\s*$")
+_TOUCHES = re.compile(rf"\s*{FIX_TOUCHES.pattern}\s*$")
 PUBLIC_ROOM = 800  # characters of a finding's body a builder may read: whole sentences only
 
 

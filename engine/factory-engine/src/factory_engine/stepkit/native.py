@@ -22,7 +22,7 @@ import threading
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
-from fnmatch import fnmatch
+from fnmatch import fnmatch, fnmatchcase
 from pathlib import Path
 from typing import Any, cast
 
@@ -39,6 +39,7 @@ from factory_engine.ports import AgentPort, Result, StepCall
 from factory_engine.profiles import (
     ARCHITECTURE_EDITS,
     ARCHITECTURE_NAMES,
+    PROTECTED,
     is_architecture_path,
 )
 from factory_engine.record import RunRecord, undetailed_ids, undetailed_reason
@@ -59,7 +60,7 @@ from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.adr import write_index
 from factory_engine.stepkit.app import free_port
 from factory_engine.stepkit.checks import NOT_CODE, configured, spec_ids
-from factory_engine.stepkit.findings import blocks, finding_files, findings_of
+from factory_engine.stepkit.findings import FIX_TOUCHES, blocks, finding_files, findings_of
 from factory_engine.stepkit.kit import Kit, Shell, write_evidence
 from factory_engine.stepkit.plan import next_requirement
 from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
@@ -94,7 +95,10 @@ KIND_MAP = {  # flow kind -> attempt kind (its budgets: builder 3, ux 3, gap 5)
 # charges its own budget here.
 CHARGED_BY_FINDER = frozenset({"gap", "release_fix"})
 RETRY_LIMIT = RETRIES
-PATH_TOKEN = re.compile(r"[\w@.+\-]+(?:/[\w@.+\-]+)*")  # a repo path inside a finding's text
+# one path segment; `(app)/` and `[id]` belong to it (route groups and dynamic routes)
+ROUTE = r"\[{1,2}[\w.\-]+\]{1,2}(?=[/.])"
+SEGMENT = rf"(?:\([\w.\-]+\)(?=/)|{ROUTE}|[\w@.+\-])+"
+PATH_TOKEN = re.compile(rf"{SEGMENT}(?:/{SEGMENT})*")  # a repo path inside a finding's text
 Subflow = Callable[[str, dict[str, Any], str, Path | None], RunRecord]
 
 
@@ -990,7 +994,10 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     # budget bounds the rounds, not the number.
     task = f"{ms}-repair{n}" if kind == "conflict" else f"{ms}-gap{tasks.next_round()}"
     built = session_built(env, cwd) if env.plan.get("light") else []
-    files, note = round_files(m, ins.get("milestones"), log, cwd, env.plan.get("milestones"), built)
+    files, note = round_files(
+        m, ins.get("milestones"), log, cwd, env.plan.get("milestones"), built,
+        env.plan.get("protected"),
+    )  # fmt: skip
     if env.plan.get("light"):
         note = ""  # one milestone is the whole change: "no other milestone" hid the real reason
         if kind in ("hidden", "proof", "ui"):
@@ -1270,13 +1277,15 @@ def round_files(
     cwd: Path,
     plan_milestones: Any = None,
     built: list[str] | None = None,
+    protected: list[str] | None = None,
 ) -> tuple[list[str], str]:
     """The files a repair round owns (its `grant` in the ledger, which integrity holds it to):
     its own milestone's; in the release, which passes every milestone because its candidate holds
     them all, every file of any task, of any milestone, that owns a path the triggering findings
     name (a fix to `src/x.ts` may so touch the manifest and lockfile its task owns with it); and,
     from any review, a file the findings name explicitly that no task of the plan owns (a
-    `file[:line]` head or a "fix touches" entry, never a word of the message, never a glob).
+    `file[:line]` head or a "fix touches" entry, never a word of the message, never a glob, never
+    a protected path: a grant that lists one exactly would unlock it).
     Without a named path the round falls back to its own milestone's files, and the note says so
     (in the release)."""
     own = {f for t in m.get("tasks", []) for f in t.get("files", [])} | set(built or [])
@@ -1306,7 +1315,12 @@ def round_files(
     def owned(p: str) -> bool:
         return p in held or any(f.endswith("/") and p.startswith(f) for f in held)
 
-    granted = {p for p in explicit_files(text) if p not in own | named and not owned(p)}
+    closed = [*PROTECTED, *(protected or []), ".fitness/*", "*baseline*.json"]
+    granted = {
+        p
+        for p in explicit_files(text)
+        if p not in own | named and not owned(p) and not any(fnmatchcase(p, g) for g in closed)
+    }
     if named - own or granted:
         return sorted(own | named | granted), ""
     if not milestones:
@@ -1317,9 +1331,9 @@ def round_files(
     )
 
 
-FINDING_HEAD = re.compile(r"^(?:blocker|major|minor|nit) (\S+?)(?::\d+)? ", re.M)
-FIX_TOUCHES = re.compile(r"\(the fix touches ([^)]*)\)")
-AT_LINE = re.compile(r"(?<![\w@.+/-])((?:[\w@.+-]+/)+[\w@.+-]+\.\w+):\d+")  # `src/app/App.tsx:74`
+# `major src/a.ts:3 …`, also behind the review's name (`verify: major …`, a granted item)
+FINDING_HEAD = re.compile(r"^(?:[\w-]+: )?(?:blocker|major|minor|nit) (\S+?)(?::\d+)? ", re.M)
+AT_LINE = re.compile(rf"(?<![\w@.+/\-)\]])((?:{SEGMENT}/)+{SEGMENT}\.\w+):\d+")  # `src/a.ts:74`
 
 
 def explicit_files(text: str) -> list[str]:
@@ -1333,7 +1347,7 @@ def explicit_files(text: str) -> list[str]:
         p
         for p in dict.fromkeys(found)
         if p and not p.startswith("/") and ".." not in p.split("/")
-        if not re.search(r"[*?\[\]\s]", p)
+        if not re.search(r"[*?\[\]\s]", re.sub(ROUTE, "", p))  # a glob, not an `[id]` route
     ]
 
 

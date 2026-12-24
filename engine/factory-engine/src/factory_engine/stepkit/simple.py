@@ -13,7 +13,7 @@ from factory_engine import integrate
 from factory_engine.basetip import ship_branch
 from factory_engine.stepkit import app, itemreport, receipts, report
 from factory_engine.stepkit.adr import _BLOCK
-from factory_engine.stepkit.findings import blocks, findings_of, format_finding
+from factory_engine.stepkit.findings import blocks, findings_of, format_finding, touched_line
 from factory_engine.stepkit.kit import Kit, Shell, inputs, milestone_of, result
 from factory_engine.stepkit.readiness import (
     check_readiness,
@@ -377,8 +377,11 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             n == "standards" and ins.get("standards") == "architecture")]  # fmt: skip
         sections = {n: ins.get(n + "Log") or "" for n in code}
         held_by = [c for c in covered if granted and c.get("review") in (*RECHECKED, *ASKED)]
+        touched, summary = "", ""
         if "verify" in sections:  # never the verifier's own log: it can quote a holdout
-            sections["verify"] = verify_feedback(kit, milestone_of(doc))
+            touched = touched_line(ins.get("verifyOut"))
+            said = [verify_feedback(kit, milestone_of(doc)), touched]
+            sections["verify"] = summary = "\n".join(x for x in said if x)
         for n in dict.fromkeys(str(c["review"]) for c in held_by):
             if n not in sections:
                 code.append(n)
@@ -400,8 +403,13 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         unsaid = "".join(f"; not sent to a builder: {i} ({why})" for i, why in unsent.items())
         log = "\n\n".join(f"## {n}\n{text}".rstrip() for n, text in sections.items())
         recheck = {n: True for n in [*failing, *(c["review"] for c in held_by)] if n in RECHECKED}
+        todo = round_todo(ins, code, sections, held_by)
+        # the builder works from the items, not the log: granted findings need not name every
+        # failing requirement's files, so those get their own item
+        if touched and not any(touched in t["text"] for t in todo):
+            todo.append(itemreport.item("verify", summary))
         return result(output={**out, "status": "fix", "log": log, "architecture": arch,
-                              "code": bool(code), "todo": round_todo(ins, code, sections, held_by),
+                              "code": bool(code), "todo": todo,
                               "recheck": recheck, **({"notSent": unsent} if unsent else {}),
                               "note": f"one fix round for: "
                               f"{', '.join(failing) or granted_for}{unsaid}"

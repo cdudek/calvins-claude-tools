@@ -225,6 +225,29 @@ def finding_files(f: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys([f["file"], *extra]))
 
 
+# the paths list `format_finding` writes; a path may hold one level of parentheses, `(app)/`
+FIX_TOUCHES = re.compile(r"\(the fix touches ((?:[^()]|\([^()]*\))*)\)")
+_INSTANCE = re.compile(r"\s*([^\s:]+\.\w+):\d")
+
+
+def touched_line(rep: Any) -> str:
+    """`(the fix touches a, b)`: the paths a failed verify names, in its blocking findings and in
+    the instances of its failing requirements. Paths only, so a builder may read it (the
+    messages may quote a hidden scenario); the fix round is granted these files."""
+    if not isinstance(rep, dict):
+        return ""
+    paths = [p for f in findings_of(rep) or [] if is_blocking(f) for p in finding_files(f)]
+    for row in rep.get("requirements") or []:
+        if isinstance(row, dict) and str(row.get("result")).upper() == "FAIL":
+            found = (_INSTANCE.match(str(i)) for i in row.get("instances") or [])
+            paths += [m[1] for m in found if m]
+    paths = [
+        p for p in dict.fromkeys(paths)
+        if p != "-" and not re.search(r"[\s,*?]", p) and not p.endswith("/")
+    ]  # fmt: skip
+    return f"(the fix touches {', '.join(paths)})" if paths else ""
+
+
 def _is_finding(v: Any) -> bool:
     if not isinstance(v, dict) or not all(
         isinstance(v.get(k), str) for k in ("severity", "message")
