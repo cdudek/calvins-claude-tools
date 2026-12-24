@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -158,7 +159,10 @@ def test_finish_merges_the_task_and_records_it_accepted(w: World) -> None:
     path = w.build("T1", {"src/a.ts": "a2\n", "src/a.spec.ts": "it('x', () => {})\n"})
     out = w.t.finish("T1")
     assert out.ok and out.kind == "accepted", out.text
-    assert "factory-merge: " + f"{SLUG}-M1-T1" in git(w.ms, "log", "--first-parent", "--format=%s")
+    subjects = git(w.ms, "log", "--first-parent", "--format=%s").splitlines()
+    assert f"chore(factory): merge {SLUG}-M1-T1" in subjects
+    # a repo's commit-message check on HEAD reads the engine's own merge: it is a Conventional Commit
+    assert all(re.match(r"^[a-z]+(\([\w-]+\))?!?: \S", s) for s in subjects[:1]), subjects
     assert (w.ms / "src/a.ts").read_text() == "a2\n" and not path.exists()
     rec = next(r for r in ledger.read(w.main, SLUG) if r["t"] == "accepted")
     assert rec["M"] == "M1" and rec["T"] == "T1" and rec["codeSha"] == ledger.code_sha(w.ms, "HEAD")

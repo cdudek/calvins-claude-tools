@@ -303,6 +303,39 @@ def _test_changes_errs(t: dict[str, Any], where: str) -> list[str]:
     return errs
 
 
+def _grant_errs(plan: dict[str, Any], git: Repo) -> list[str]:
+    """Each `testChanges` entry against its file at the approved commit, read with the block
+    reader the integrity check uses: a `deleteFile` entry's `removed` names exactly the blocks the
+    file has, and a rename or removal names a block it has. A file the commit lacks (an earlier
+    task may add it) or one the reader does not cover is left to the integrity check."""
+    from factory_engine.integrity import JS_EXT, _blocks  # integrity imports this module
+
+    errs: list[str] = []
+    for m in plan.get("milestones") or []:
+        for t in m.get("tasks") or []:
+            tc = t.get("testChanges")
+            for i, e in enumerate(tc if isinstance(tc, list) else []):
+                path = e.get("file") if isinstance(e, dict) else None
+                ext = path.rsplit(".", 1)[-1] if isinstance(path, str) else ""
+                text = git.show(path) if ext == "py" or ext in JS_EXT else None
+                if text is None:
+                    continue
+                have = _blocks(text, ext == "py")
+                at = f"{m['id']}/{t.get('id', '?')} testChanges[{i}]"
+                seen = ", ".join(sorted(have)[:20]) or "none"
+                if e.get("deleteFile") is True and _strs(e.get("removed")):
+                    named = {" ".join(x.split()) for x in e["removed"]}
+                    if missing := sorted(named - have.keys()):
+                        errs.append(f"{at} removed names blocks {path} does not have: "
+                                    f"{', '.join(missing)}; the blocks it has: {seen}")
+                    if extra := sorted(have.keys() - named):
+                        errs.append(f"{at} removed leaves out blocks {path} has: {', '.join(extra)}")
+                elif _filled(e.get("block")) and " ".join(e["block"].split()) not in have:
+                    errs.append(f"{at} block {e['block']!r} is not a test block the checker can "
+                                f"see in {path}; the blocks it sees: {seen}")  # fmt: skip
+    return errs
+
+
 def _task_errs(m: dict[str, Any], earlier: set[str], seen: set[str]) -> list[str]:
     errs: list[str] = []
     mid = m["id"]
@@ -1035,6 +1068,7 @@ def check_plan(repo: Path, plan_rel: str, sha: str, order: bool = True) -> PlanR
     if delta is not None:
         errs += _req_files_errs(plan, _delta_entries(delta))
     errs += _design_errs(plan, sibling("design.md"), git, res.notes)
+    errs += _grant_errs(plan, git)
     if "setup" not in plan:  # `factory plan` refuses this; an approved hand-written plan only warns
         res.notes.append(NO_SETUP)
     if not errs:

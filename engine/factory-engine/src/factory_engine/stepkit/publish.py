@@ -448,7 +448,8 @@ def publish_gallery(
             # a branch that already holds identical files (a re-run) has nothing to commit: that
             # is published, not failed
             if rc == 0 and git("status", "--porcelain")[1].strip():
-                rc, out = git(*ident, "commit", "-q", "-m", f"evidence: {slug} at {code[:12]}")
+                msg = f"chore(factory): evidence for {slug} at {code[:12]}"
+                rc, out = git(*ident, "commit", "-q", "-m", msg)
         if rc == 0:
             rc, out = git("push", "origin", branch)
         sha = git("rev-parse", "HEAD")[1].strip() if rc == 0 else ""
@@ -883,7 +884,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         if old:  # same tree as this candidate: the merge changes no file, the push fast-forwards
             _, merge = kit.shell.run(
                 ["git", *integrate.IDENT, "commit-tree", f"{src}^{{tree}}", "-p", src, "-p", old,
-                 "-m", f"Merge shipped {branch} ({old[:7]}) into the release head"],
+                 "-m", f"chore(factory): fold shipped {branch} ({old[:7]}) into the release head"],
                 kit.cwd,
             )  # fmt: skip
             src = src_head = merge.strip()

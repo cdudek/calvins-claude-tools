@@ -705,3 +705,26 @@ def test_tasks_of_one_milestone_are_not_ordered(tmp_path: Path) -> None:
     plan["milestones"][2]["tasks"].append(other)
     [err] = order_errs(run(tmp_path, plan))
     assert "M3/T4 names src/screen.tsx" in err and "side by side" in err
+
+
+def test_test_grants_are_read_against_the_file_at_the_approved_commit(tmp_path: Path) -> None:
+    def task(**kw: Any) -> dict[str, Any]:
+        return mutated(lambda p: p["milestones"][0]["tasks"][0].update(**kw))
+
+    suite = {"a.test.ts": "it('lists', () => {})\nit('sorts', () => {})\n"}
+    allow = ["a.test.ts"]
+    gone = {"file": "a.test.ts", "deleteFile": True, "removed": ["lists", "sorts"], "why": "gone"}
+    plan = task(allowTestEdits=allow, testChanges=[gone])
+    assert run(tmp_path, plan, extra=suite).errors == []
+    short = {**gone, "removed": ["lists", "nope"]}
+    res = run(tmp_path, task(allowTestEdits=allow, testChanges=[short]), extra=suite)
+    assert says(res, "removed names blocks a.test.ts does not have: nope")
+    assert says(res, "removed leaves out blocks a.test.ts has: sorts")
+    assert says(res, "the blocks it has: lists, sorts")
+    rename = {"file": "a.test.ts", "block": "lists", "to": "shows", "why": "w"}
+    assert run(tmp_path, task(allowTestEdits=allow, testChanges=[rename]), extra=suite).errors == []
+    for bad in ({**rename, "block": "missing"}, {**rename, "to": None, "remove": True}):
+        bad = {k: v for k, v in {**bad, "block": "missing"}.items() if v is not None}
+        res = run(tmp_path, task(allowTestEdits=allow, testChanges=[bad]), extra=suite)
+        assert says(res, "'missing' is not a test block the checker can see in a.test.ts")
+        assert says(res, "the blocks it sees: lists, sorts")

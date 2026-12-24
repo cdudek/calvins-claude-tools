@@ -30,6 +30,7 @@ import yaml
 
 from factory_engine import integrity, ledger
 from factory_engine.basetip import cut_ref
+from factory_engine.integrity import MERGE_PREFIX, merge_subjects
 from factory_engine.plancheck import _glob_re as glob_re
 from factory_engine.plancheck import read_plan_block
 from factory_engine.settings import settings_file
@@ -37,7 +38,6 @@ from factory_engine.stepkit.app import is_rewrite, recorded_dirt, restore_record
 from factory_engine.stepkit.checks import credited, spec_ids
 from factory_engine.stepkit.receipts import KEPT, SETTLED, merged, outcome
 
-MERGE_PREFIX = "factory-merge: "
 SESSION = "all"  # the light path's one builder session builds every task of the milestone here
 # Retries allowed after a failed pass, per kind; the first failure past the number is spent.
 RETRIES = {
@@ -795,14 +795,15 @@ class Tasks:
             or _git(self.repo, "merge-base", "--is-ancestor", tip, into).returncode
         ):
             return False
-        # `finish` merges as `factory-merge: <name>`: a plain merge of a commit the task branch
+        # `finish` merges as `chore(factory): merge <name>` (`factory-merge: <name>` before
+        # 2.20): a plain merge of a commit the task branch
         # happens to sit on (the integration tip the milestone took) is no task merge
         log = _out(self.repo, "log", "--first-parent", "--format=%P%x09%s", into) or ""
-        want = f"{MERGE_PREFIX}{self.name(task)}"
+        want = merge_subjects(self.name(task))
         return any(
             len(parents := ln.split("\t", 1)[0].split()) > 1
             and tip in parents[1:]
-            and ln.split("\t", 1)[1:] == [want]
+            and ln.partition("\t")[2] in want
             for ln in log.splitlines()
         )
 
@@ -907,7 +908,7 @@ class Tasks:
         if _git(path, "merge-base", "--is-ancestor", head, "HEAD").returncode:
             took = _git(
                 path, "-c", "user.name=factory", "-c", "user.email=factory@localhost",
-                "merge", "--no-edit", head,
+                "merge", "--no-edit", "-m", "chore(factory): sync milestone head into task", head,
             )  # fmt: skip
             if took.returncode:
                 names = _out(path, "diff", "--name-only", "--diff-filter=U") or ""
@@ -1135,12 +1136,10 @@ class Tasks:
         if not branch:
             return Out(False, "run finish from the milestone checkout on its branch", "refused")
         if not wt.exists():
-            merged = (
-                f"{MERGE_PREFIX}{self.name(task)}"
-                in (
-                    _out(self.repo, "log", "--first-parent", "--format=%s", "HEAD") or ""
-                ).splitlines()
-            )
+            subjects = (
+                _out(self.repo, "log", "--first-parent", "--format=%s", "HEAD") or ""
+            ).splitlines()
+            merged = any(s in subjects for s in merge_subjects(self.name(task)))
             if outcome(recs, self.ms, task) in KEPT or (
                 outcome(recs, self.ms, task) is None and merged
             ):
@@ -1506,12 +1505,12 @@ class Tasks:
             (ln.split()[0], v)
             for ln in log
             for v in victims
-            if ln.split(" ", 1)[1:] == [f"{MERGE_PREFIX}{self.name(v)}"]
+            if ln.partition(" ")[2] in merge_subjects(self.name(v))
         ]
         one = [
             ln.split()[0]
             for ln in log
-            if ln.split(" ", 1)[1:] == [f"{MERGE_PREFIX}{self.name(SESSION)}"]
+            if ln.partition(" ")[2] in merge_subjects(self.name(SESSION))
         ]
         if one and not order:  # the light path merged the whole change as one unit: drop is whole
             victims = [

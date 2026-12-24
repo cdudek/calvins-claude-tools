@@ -574,7 +574,8 @@ def sync_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
 
     app.restore_recorded_dirt(kit.cwd)  # the app's own rewrite of a tracked file is not in the way
     rc, out = kit.shell.run(
-        ["git", *IDENT, "-c", "merge.conflictStyle=merge", "merge", "--no-edit", ref], kit.cwd
+        ["git", *IDENT, "-c", "merge.conflictStyle=merge", "merge", "--no-edit", "-m",
+         "chore(factory): sync the base into the release candidate", ref], kit.cwd
     )
     if rc == 0:
         return merged(f"merged {base} cleanly")
