@@ -7,17 +7,15 @@ token, and the value of any variable whose name says token, secret, key, passwor
 
 from __future__ import annotations
 
-import os
 import re
 import shlex
-import socket
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from factory_engine import ledger
+from factory_engine import ledger, repos
 from factory_engine.agents.port import AgentRouter, plan
 from factory_engine.agents.scripts import CommandPort, argv_for
 from factory_engine.context import VERIFIER, RunContext, token_hash
@@ -78,7 +76,7 @@ def claim_child(store: GitRefStore) -> None:
     <run>/<milestone>`) holds the child's lease, then take it: a manual resume refuses in turn."""
     from factory_engine.cli_owner import _lease_held  # late: cli_owner imports us
 
-    me = {"pid": os.getpid(), "host": socket.gethostname()}
+    me = repos.lease()
 
     def take(r: RunRecord) -> None:
         if _lease_held(r) and r.lease != me:

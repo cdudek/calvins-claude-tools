@@ -10,7 +10,6 @@ import json
 import os
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -183,11 +182,12 @@ def listener(
 
 
 def _lease_held(rec: RunRecord) -> bool:
-    """A running record whose lease names a live process (any process on another machine)."""
+    """A running record whose lease names a live process (any process on another machine). A lease
+    from before 2.19.1 names no machine: its pid is looked up here."""
     lease = rec.lease
     if rec.status != RUNNING or not lease:
         return False
-    if lease.get("host") != socket.gethostname():
+    if (lease.get("machine") or repos.machine()) != repos.machine():
         return True
     try:
         os.kill(int(lease["pid"]), 0)
@@ -248,7 +248,7 @@ def cmd_run_issue(
     store = GitRefStore(repo, run_id)
     off = frozenset(rec.off)
     flow = apply_off(load_merged(resolve_flow_path(rec.flow))[0], defs, off)
-    me = {"pid": os.getpid(), "host": socket.gethostname()}
+    me = repos.lease()
 
     def start(r: RunRecord) -> None:
         if _lease_held(r) and r.lease != me:  # lost the race to another `run`
@@ -439,7 +439,7 @@ def cmd_resume(
     if _lease_held(rec):  # a watcher's resume and a manual one never run together
         print(f"{run_id}: already running (pid {rec.lease.get('pid')})", file=sys.stderr)
         return 1
-    me = {"pid": os.getpid(), "host": socket.gethostname()}
+    me = repos.lease()
     store.update(lambda r: r.lease.update(me))
     try:
         return _resume_run(repo, ident, run_id, rec, store, issue, defs, tracker, cfg, ports,
