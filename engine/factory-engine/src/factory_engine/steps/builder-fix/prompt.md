@@ -35,6 +35,7 @@ Input: the plan path, the task id, the milestone branch, and the delta requireme
 
 When the brief's `namesRequirement` is true, every new test's title starts with the requirement id it proves, for example `req-3: rejects an empty name`.
 
+- When the cause sits in a file you do not own, change nothing there: answer `blocked` and cite the file as `path:line` in `notes`. When your inputs then carry `granted`, those files are yours for this round: fix the cause there, and never work around it in another file.
 - When your inputs carry `refused`, the coordinator's `finish` refused your last pass in this worktree with those words. Fix exactly what they name: a change that needs a file outside your grant moves into a file you own, or the file goes back to how it was; keep the rest of the fix and commit again. A build artefact such as `*.tsbuildinfo` belongs in no commit.
 
 ## A conflict (`kind: conflict`)

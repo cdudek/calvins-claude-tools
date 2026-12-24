@@ -1044,6 +1044,15 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     said = checked_visit(call, env, m, wt, "builder-fix/prompt.md", brief, said)
     if said.unavailable:
         return stopped(said)
+    if kind != "conflict" and (more := finished_files(env, said.output, files, tasks.records())):
+        tasks.grant("gap", more, f"{kind}: the cause is in a finished milestone's file", task)
+        files = sorted({*files, *more})
+        brief = {**brief, "owned": files}
+        asked = {**brief, "granted": more}
+        said = _builder_visit(call, env, m, wt, "builder-fix/prompt.md", asked, said.session)
+        said = checked_visit(call, env, m, wt, "builder-fix/prompt.md", asked, said)
+        if said.unavailable:
+            return stopped(said)
     undone: dict[str, str] = {}
     if todo:
         said, undone, n = cover_items(call, env, m, wt, brief, parts, todo, said, tasks, attempt, n)
@@ -1335,6 +1344,31 @@ def round_files(
         sorted(own),
         "no other milestone's file is named in the findings: the round owns its own files only\n",
     )
+
+
+def finished_files(
+    env: NativeEnv, output: Any, have: list[str], recs: list[dict[str, Any]]
+) -> list[str]:
+    """The files a blocked fix builder cites (`path:line` in its notes) that a merged milestone's
+    task owns: nobody else is working on them, so the round that found the cause there may fix it.
+    Never a file of a milestone still to come, never a protected path."""
+    said = output if isinstance(output, dict) else {}
+    if said.get("status") != "blocked":
+        return []
+    owners = [
+        (f, receipts.merged(recs, str(x.get("id"))))
+        for x in env.plan.get("milestones") or []
+        for t in x.get("tasks") or []
+        for f in t.get("files") or []
+    ]
+    closed = [*PROTECTED, *(env.plan.get("protected") or []), ".fitness/*", "*baseline*.json"]
+
+    def free(p: str) -> bool:
+        done = [ok for f, ok in owners if f == p or (f.endswith("/") and p.startswith(f))]
+        return bool(done) and all(done) and not any(fnmatchcase(p, g) for g in closed)
+
+    cited = dict.fromkeys(AT_LINE.findall(str(said.get("notes") or "")))
+    return [p for p in cited if p not in have and free(p)]
 
 
 INTEGRITY_FILE = re.compile(
