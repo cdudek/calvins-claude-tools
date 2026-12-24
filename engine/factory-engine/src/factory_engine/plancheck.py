@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from factory_engine import release_type
+from factory_engine import release_type, spec_patch
 from factory_engine.config import load_roles
 from factory_engine.guards.scenarios import PROD_PATTERNS, SERIAL
 from factory_engine.profiles import PROTECTED
@@ -391,6 +391,24 @@ def _model_notes(plan: dict[str, Any], repo: Path) -> list[str]:
     if not lost:
         return []
     return [f"roles.builder.model is {role.model}: it wins over the model of {', '.join(lost)}"]
+
+
+def _destination_notes(delta: str, slug: str) -> list[str]:
+    """Where the release writes the entries that name no spec file."""
+    lost = [e for e in spec_patch.entries(delta) if not e[4]]
+    added = ", ".join(e[1] for e in lost if e[0] == "ADDED")
+    other = ", ".join(e[1] for e in lost if e[0] != "ADDED")
+    notes = []
+    if added:
+        path = spec_patch.derived(slug)
+        then = f"the release writes {path}" if path else "the release stops in a conflict"
+        notes.append(f"delta.md names no specs/ file for {added}: {then}")
+    if other:
+        notes.append(
+            f"delta.md names no specs/ file for {other}: the release needs exactly one spec file "
+            "that holds each id, else it stops in a conflict"
+        )
+    return notes
 
 
 def _structure_errs(plan: dict[str, Any]) -> tuple[list[str], int]:
@@ -893,5 +911,6 @@ def check_plan(repo: Path, plan_rel: str, sha: str) -> PlanResult:
         res.notes.append(NO_SETUP)
     if not errs:
         res.notes += _parallel_notes(plan) + _model_notes(plan, repo)
+        res.notes += _destination_notes(delta or "", folder.rsplit("/", 1)[-1])
     res.errors = errs
     return res

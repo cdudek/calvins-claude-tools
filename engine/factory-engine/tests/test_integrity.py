@@ -571,3 +571,21 @@ def test_the_table_scan_stays_linear_on_a_large_file() -> None:
     start = time.monotonic()
     assert integrity._blocks(text, False)["big"] == 1
     assert time.monotonic() - start < 10
+
+
+def picture(repo: Path, tail: bytes) -> None:
+    """A real binary file under a test folder: a PNG signature (byte 0x89) and NULs."""
+    p = repo / "e2e" / "home.png"
+    p.parent.mkdir(exist_ok=True)
+    p.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00" + tail)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "picture")
+
+
+def test_a_changed_picture_is_judged_not_decoded(repo: Path) -> None:
+    picture(repo, b"\xff")
+    git(repo, "branch", "-f", "main", "HEAD")
+    picture(repo, b"\xfe")  # both bytes decode to the same replacement character
+    kw = {"files": [], "allow_test_edits": ["e2e/home.png"]}
+    assert "unsupported file type, cannot verify" in whys(run(repo, **kw))
+    assert run(repo, **kw, granted={"e2e/home.png": ""}).ok

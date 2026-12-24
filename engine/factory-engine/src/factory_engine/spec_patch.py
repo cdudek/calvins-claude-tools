@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from pathlib import Path
 
 ID = r"(req-\d+|[a-z0-9]+(?:-[a-z0-9]+)*/R\d+)"
 SPEC = re.compile(r"(specs/[^\s`)\]]+\.md)")
@@ -69,11 +70,35 @@ def entries(delta_text: str) -> list[Entry]:
     return found
 
 
+def derived(slug: str) -> str | None:
+    """The spec file of a change whose delta names none: `specs/<YYYY-MM>/<date>__<words>.md`."""
+    m = re.fullmatch(r"(\d{4}-\d{2})-(\d{2})-(.+)", slug)
+    return f"specs/{m[1]}/{m[1]}-{m[2]}__{m[3]}.md" if m else None
+
+
+def place(ents: list[Entry], slug: str, root: Path) -> list[Entry]:
+    """Entries with their destination filled in: an ADDED one goes to the change's `derived` file,
+    a MODIFIED or REMOVED one to the only spec file under `root` that holds its id (else it stays
+    without one)."""
+    texts = {f: f.read_text() for f in sorted((root / "specs").rglob("*.md"))}
+
+    def home(section: str, rid: str) -> str | None:
+        if section == "ADDED":
+            return derived(slug)
+        line = re.compile(rf"^\s*-\s*{re.escape(rid)}\s*:", re.M)
+        held = [f for f, text in texts.items() if line.search(text)]
+        return held[0].relative_to(root).as_posix() if len(held) == 1 else None
+
+    return [(*e[:4], e[4] or home(e[0], e[1])) for e in ents]
+
+
 def check(
     repo: str, mb: str, delta: str, path: str, head: str = "HEAD", ents: list[Entry] | None = None
 ) -> bool:
     def git(*a: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True)
+        return subprocess.run(
+            ["git", "-C", repo, *a], capture_output=True, text=True, errors="replace"
+        )
 
     ents = entries(git("show", delta).stdout) if ents is None else ents
     new_file = git("cat-file", "-e", mb + ":" + path).returncode != 0

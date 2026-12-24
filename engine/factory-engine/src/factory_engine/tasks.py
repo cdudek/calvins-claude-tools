@@ -115,7 +115,9 @@ class Out:
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args], capture_output=True, text=True, errors="replace"
+    )
 
 
 def _out(cwd: Path, *args: str) -> str | None:
@@ -408,13 +410,22 @@ def revision(repo: Path, recs: list[dict[str, Any]], approved: str) -> str:
     return approved
 
 
+def _runnable(file: Path) -> bool:
+    """A changed test file a runner can be given: it exists and is no picture or other binary
+    (git's own rule: a NUL byte near the start)."""
+    if not file.is_file():
+        return False
+    with file.open("rb") as f:
+        return b"\0" not in f.read(8000)
+
+
 def nearby_tests(wt: Path, changed: list[str]) -> list[str]:
     """Test files for the changed files, for stacks with no related-tests tool: the changed tests
     themselves plus every tracked test whose name contains a changed source file's stem.
     Shortcut: stems under 3 characters are skipped; a long shared stem over-selects, never
     under-selects. Go tests become their package directory."""
     tracked = [f for f in (_out(wt, "ls-files") or "").splitlines() if TEST_FILE.search(f)]
-    picked = {f for f in changed if TEST_FILE.search(f) and (wt / f).exists()}
+    picked = {f for f in changed if TEST_FILE.search(f) and _runnable(wt / f)}
     for f in changed:
         stem = Path(f).stem.split(".")[0]
         if not TEST_FILE.search(f) and len(stem) >= 3 and (wt / f).exists():
@@ -1257,7 +1268,12 @@ class Tasks:
             return Out(False, f"{task} blocked: {why}".rstrip(": "), "blocked")
         if check := str((self.task_plan(task) or {}).get("check") or ""):
             p = subprocess.run(
-                ["bash", "-c", check], cwd=wt, env=self.env, capture_output=True, text=True
+                ["bash", "-c", check],
+                cwd=wt,
+                env=self.env,
+                capture_output=True,
+                text=True,
+                errors="replace",
             )  # no `no_project` skip: a missing project must not pass an empty task
             if p.returncode:
                 tail = (p.stdout + p.stderr)[-900:]
@@ -1320,7 +1336,7 @@ class Tasks:
             try:
                 p = subprocess.run(
                     ["bash", "-c", cmd], cwd=wt, env=self.env, capture_output=True, text=True,
-                    timeout=TIMEOUT,
+                    errors="replace", timeout=TIMEOUT,
                 )  # fmt: skip
                 code, text = p.returncode, p.stdout + p.stderr
             except subprocess.TimeoutExpired:

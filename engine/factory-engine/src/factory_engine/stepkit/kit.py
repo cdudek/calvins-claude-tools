@@ -27,7 +27,9 @@ class Shell(Protocol):
 class RealShell:
     def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
         try:
-            p = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT)
+            p = subprocess.run(
+                argv, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=TIMEOUT
+            )
         except (OSError, subprocess.SubprocessError) as e:
             return 127, str(e)
         return p.returncode, p.stdout + p.stderr
