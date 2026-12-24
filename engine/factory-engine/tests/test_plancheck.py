@@ -583,6 +583,9 @@ def test_milestones_that_start_together_are_named_only_with_continue_on_open(
 
     assert together(run(tmp_path, mutated(unordered))) == []  # array order holds
     parallel = mutated(unordered) | {"continueOnOpen": True}
+    parallel["milestones"] = parallel["milestones"][:2]
+    assert together(run(tmp_path, parallel)) == []  # not high tier: one session
+    parallel["protected"] = ["a.tsx"]
     [note] = together(run(tmp_path, parallel))
     assert note.startswith("milestones M1, M2 start") and "continueOnOpen" in note
     assert together(run(tmp_path, VALID | {"continueOnOpen": True})) == []  # T2 needs T1
@@ -671,6 +674,7 @@ def test_a_run_that_exists_and_a_light_plan_are_not_judged(tmp_path: Path) -> No
     del plan["protected"]
     res = run(tmp_path, plan)
     assert order_errs(res) == [] and "one builder, all tasks in plan order" in res.order
+    assert not [n for n in res.notes if "start at the same time" in n]
 
 
 def test_naming_a_file_another_task_creates_needs_an_order(tmp_path: Path) -> None:

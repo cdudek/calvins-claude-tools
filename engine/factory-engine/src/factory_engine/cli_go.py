@@ -185,14 +185,14 @@ def _check_plan(
     repo: Path, plan_rel: str, sha: str, out: Callable[[str], None], order: bool = True
 ) -> None:
     res = check_plan(repo, plan_rel, sha, order)
+    if res.order:  # before a refusal too: the waves show what is wrong
+        out(f"PLAN ORDER {res.order}")
     if res.errors:
         raise GoError("plan check failed:\n" + "\n".join(f"PLAN FAIL {e}" for e in res.errors))
     for note in res.notes:
         out(f"PLAN NOTE {note}")
     if res.next_line:
         out(f"PLAN NOTE {res.next_line}")
-    if res.order:
-        out(f"PLAN ORDER {res.order}")
 
 
 def flow_paths(repo: Path) -> list[Path]:

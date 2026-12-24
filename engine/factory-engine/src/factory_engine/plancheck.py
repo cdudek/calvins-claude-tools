@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import release_type, risk, spec_patch
-from factory_engine.config import Role, load_risk, load_roles
+from factory_engine.config import PARALLEL, Role, load_risk, load_roles
 from factory_engine.guards.scenarios import PROD_PATTERNS, SERIAL
 from factory_engine.profiles import PROTECTED
 from factory_engine.schema import SchemaError
@@ -361,17 +361,11 @@ def deps_of(milestones: list[dict[str, Any]], ordered: bool = False) -> dict[str
 def _parallel_notes(plan: dict[str, Any]) -> list[str]:
     """One note per set of milestones the run starts side by side: a forgotten `needs` shows here."""
     ms = [m for m in plan["milestones"] if m.get("tasks")]
-    deps = deps_of(ms, ordered=not plan.get("continueOnOpen"))
-    wave: dict[str, int] = {}
-    waves: dict[int, list[str]] = {}
-    for m in ms:  # dependencies only point backwards
-        wave[m["id"]] = 1 + max((wave[d] for d in deps[m["id"]]), default=-1)
-        waves.setdefault(wave[m["id"]], []).append(m["id"])
     return [
-        f"milestones {', '.join(ids)} start at the same time: with `continueOnOpen` array order "
-        "does not count, only tasks' `needs`, and none orders them"
-        for _, ids in sorted(waves.items())
-        if len(ids) > 1
+        f"milestones {', '.join(m['id'] for m in group)} start at the same time: with "
+        "`continueOnOpen` array order does not count, only tasks' `needs`, and none orders them"
+        for group in _waves(plan, ms)
+        if len(group) > 1
     ]
 
 
@@ -412,16 +406,25 @@ def _destination_notes(delta: str, slug: str) -> list[str]:
     return notes
 
 
-def _collapsed(plan: dict[str, Any], ms: list[dict[str, Any]], repo: Path) -> bool:
-    """The light path: the run builds every task in one session, in plan order (the same test as
-    `light_milestones`), so nothing can start too early."""
-    if len(ms) != len(plan["milestones"]) or plan.get("workType") == "migration":
-        return False
+def _collapsed(plan: dict[str, Any], repo: Path) -> bool:
+    """The light path: one builder session in plan order, so nothing can start too early."""
     protected = plan.get("protected") or []
     try:
-        return risk.plan_tier(ms, protected, load_risk(repo), repo) != "high"
+        rules = load_risk(repo)
     except SchemaError:
         return False  # loading the settings for the run reports it
+    return risk.collapses(plan["milestones"], protected, plan.get("workType"), rules, repo)
+
+
+def _waves(plan: dict[str, Any], ms: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """The milestones by start wave, on the run's own dependencies."""
+    deps = deps_of(ms, ordered=not plan.get("continueOnOpen"))
+    wave: dict[str, int] = {}
+    waves: dict[int, list[dict[str, Any]]] = {}
+    for m in ms:  # dependencies only point backwards
+        wave[m["id"]] = 1 + max((wave[d] for d in deps[m["id"]]), default=-1)
+        waves.setdefault(wave[m["id"]], []).append(m)
+    return [group for _, group in sorted(waves.items())]
 
 
 def _ancestors(plan: dict[str, Any], ms: list[dict[str, Any]]) -> dict[str, set[str]]:
@@ -437,10 +440,7 @@ def _layer_errs(ms: list[dict[str, Any]], before: dict[str, set[str]]) -> list[s
     errs: list[str] = []
     for i, m in enumerate(ms):
         layer, mid = m["layer"], m["id"]
-        early = [
-            e for e in ms[:i]
-            if LAYERS.index(e["layer"]) < LAYERS.index(layer) and e["id"] not in before[mid]
-        ]  # fmt: skip
+        early = _early(ms, i, before)
         parts = [e for e in early if layer == "screens" and e["layer"] in ("components", "layouts")]
         rest = [] if _filled(m.get("startsEarly")) else [e for e in early if e not in parts]
         for found, way in (
@@ -501,34 +501,37 @@ def _uses_errs(
     return errs
 
 
+def _early(ms: list[dict[str, Any]], i: int, before: dict[str, set[str]]) -> list[dict[str, Any]]:
+    """The earlier-layer milestones listed before `ms[i]` that it does not wait for."""
+    rank = LAYERS.index(ms[i]["layer"])
+    return [
+        e for e in ms[:i]
+        if LAYERS.index(e["layer"]) < rank and e["id"] not in before[ms[i]["id"]]
+    ]  # fmt: skip
+
+
 def _order_line(plan: dict[str, Any], ms: list[dict[str, Any]], repo: Path, collapsed: bool) -> str:
-    """`1: M1 (components), 2 builders · 2: M2 (screens), 1 builder`."""
-
-    def name(m: dict[str, Any]) -> str:
-        why = m.get("startsEarly")
-        return f"{m['id']} ({m['layer']}{f', starts early: {why}' if why else ''})"
-
+    """`1: M1 (components), 2 builders \u00b7 2: M2 (screens), 1 builder`."""
     if collapsed:
-        return f"1: {', '.join(map(name, ms))}, one builder, all tasks in plan order"
+        named = ", ".join(f"{m['id']} ({m['layer']})" for m in ms)
+        return f"1: {named}, one builder, all tasks in plan order"
     try:
         role = load_roles(repo).get("builder")
     except SchemaError:
         role = None
     cap = (role or Role()).max_parallel
-    deps = deps_of(ms, ordered=not plan.get("continueOnOpen"))
-    wave: dict[str, int] = {}
-    waves: dict[int, list[dict[str, Any]]] = {}
-    for m in ms:
-        wave[m["id"]] = 1 + max((wave[d] for d in deps[m["id"]]), default=-1)
-        waves.setdefault(wave[m["id"]], []).append(m)
+    before = _ancestors(plan, ms)
+    names = {}
+    for i, m in enumerate(ms):
+        why = m.get("startsEarly")
+        early = f", starts early: {why}" if why and _early(ms, i, before) else ""
+        names[m["id"]] = f"{m['id']} ({m['layer']}{early})"
     parts = []
-    for n, (_, group) in enumerate(sorted(waves.items()), 1):
-        # a milestone builds at most 3 tasks at a time (`native.PARALLEL`)
-        builders = min(cap, sum(min(3, len(m["tasks"])) for m in group))
-        parts.append(
-            f"{n}: {', '.join(map(name, group))}, {builders} builder{'s' * (builders > 1)}"
-        )
-    return " · ".join(parts)
+    for n, group in enumerate(_waves(plan, ms), 1):
+        builders = min(cap, sum(min(PARALLEL, len(m["tasks"])) for m in group))
+        said = ", ".join(names[m["id"]] for m in group)
+        parts.append(f"{n}: {said}, {builders} builder{'s' * (builders > 1)}")
+    return " \u00b7 ".join(parts)
 
 
 def _structure_errs(plan: dict[str, Any]) -> tuple[list[str], int]:
@@ -1035,10 +1038,12 @@ def check_plan(repo: Path, plan_rel: str, sha: str, order: bool = True) -> PlanR
     if "setup" not in plan:  # `factory plan` refuses this; an approved hand-written plan only warns
         res.notes.append(NO_SETUP)
     if not errs:
-        res.notes += _parallel_notes(plan) + _model_notes(plan, repo)
+        res.notes += _model_notes(plan, repo)
         res.notes += _destination_notes(delta or "", folder.rsplit("/", 1)[-1])
         if ms := [m for m in plan["milestones"] if m.get("tasks")]:
-            collapsed = _collapsed(plan, ms, repo)
+            collapsed = _collapsed(plan, repo)
+            if not collapsed:  # one session starts nothing side by side
+                res.notes += _parallel_notes(plan)
             res.order = _order_line(plan, ms, repo, collapsed)
             if order and not collapsed:
                 before = _ancestors(plan, ms)
