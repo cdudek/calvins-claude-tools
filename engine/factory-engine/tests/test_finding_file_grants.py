@@ -121,3 +121,15 @@ def test_a_protected_path_of_the_plan_is_never_granted() -> None:
 def test_public_reason_keeps_a_file_list_with_route_groups() -> None:
     said = public_reason(f"verify: major {PAGE}:8 broken. (the fix touches {USERS})")
     assert said.endswith(f"(the fix touches {USERS})")
+
+
+def test_files_the_integrity_lines_name_are_granted_never_protected_ones() -> None:
+    log = (
+        f"INTEGRITY FAIL existing test changed or deleted: {PAGE}.test.tsx\n"
+        f"INTEGRITY FAIL added lint suppression # noqa in {USERS}\n"
+        "INTEGRITY FAIL added lint suppression biome-ignore in arch.yaml\n"
+        "INTEGRITY FAIL existing test changed or deleted: .github/x.test.ts\n"
+    )
+    files, _ = native.round_files(RELEASE[0], RELEASE, log, Path("/r"), RELEASE,
+                                  protected=["arch.yaml"])  # fmt: skip
+    assert files == sorted(["src/a.ts", f"{PAGE}.test.tsx", USERS])

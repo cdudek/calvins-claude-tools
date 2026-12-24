@@ -612,3 +612,20 @@ def test_the_file_trackers_own_folder_is_not_the_builders_scope(
 def test_a_beans_folder_is_outside_scope_when_the_tracker_keeps_no_files(repo: Path) -> None:
     commit(repo, {".beans/x.md": "title: x\n"})
     assert "outside task: .beans/x.md" in whys(run(repo, change="c"))
+
+
+def test_a_suppression_line_names_its_file(repo: Path) -> None:
+    commit(repo, {"src/a.ts": "// biome-ignore x\n"})
+    assert "added lint suppression biome-ignore in src/a.ts" in whys(run(repo))
+
+
+def test_a_repair_round_may_put_a_granted_test_back_to_the_targets_content(repo: Path) -> None:
+    orig = (repo / "src/a.test.ts").read_text()
+    commit(repo, {"src/a.test.ts": "it('adds', () => {})\n"})
+    git(repo, "branch", "ms")  # the milestone already holds the bad edit
+    commit(repo, {"src/a.test.ts": orig})
+    kw: dict[str, object] = {"files": ["src/a.ts", "src/a.test.ts"], "target": "main"}
+    assert check(repo, "ms", Scope(repair=True, **kw)).ok  # type: ignore[arg-type]
+    assert not check(repo, "ms", Scope(**kw)).ok  # type: ignore[arg-type]
+    commit(repo, {"src/a.test.ts": "it('adds', () => { expect(2).toBe(2) })\n"})
+    assert not check(repo, "ms", Scope(repair=True, **kw)).ok  # type: ignore[arg-type]

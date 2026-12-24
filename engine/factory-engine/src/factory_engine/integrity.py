@@ -402,6 +402,10 @@ def check(repo: Path, base: str, scope: Scope) -> Result:
             continue
         if path in approved or _engine_write(repo, mb, path, scope):
             continue
+        # a repair round that puts a granted test back to the target's content weakens nothing
+        restored = scope.repair and tgt and TEST.search(path) and path in scope.files
+        if restored and _blob(repo, "HEAD", path) == _blob(repo, str(tgt), path):
+            continue
         if path in scope.baselines:
             approved_by_owner = path in scope.owner_ok
             _baseline(
@@ -461,10 +465,11 @@ def check(repo: Path, base: str, scope: Scope) -> Result:
             bad("fix", f"added line contains {pat}")
     if XIT.search(added):
         bad("fix", "added line contains xit(")
-    sup = _added(repo, base, code, moves)
-    for pat in SUPPRESSIONS:
-        if pat in sup:
-            bad("fix", f"added lint suppression {pat}")
+    for path in code:  # one file at a time: a fix round is granted the file the line names
+        sup = _added(repo, base, [path], moves)
+        for pat in SUPPRESSIONS:
+            if pat in sup:
+                bad("fix", f"added lint suppression {pat} in {path}")
     return out
 
 
