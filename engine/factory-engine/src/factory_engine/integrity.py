@@ -44,7 +44,10 @@ from factory_engine import spec_patch
 from factory_engine.plancheck import BLOCK
 from factory_engine.profiles import PROTECTED, is_architecture_path
 
-SKIPS = ("|| true", ".skip(", "it.only(", "test.only(", "describe.only(", "@pytest.mark.skip")
+SKIPS = (
+    "|| true", ".skip(", ".skip.each", ".skip.for(", "it.only(", "test.only(", "describe.only(",
+    "it.only.", "test.only.", "describe.only.", "@pytest.mark.skip",
+)  # fmt: skip
 XIT = re.compile(r"(^|[^A-Za-z0-9_$.])xit\(")  # the jasmine skip, never `exit(` or `sys.exit(` (17)
 SUPPRESSIONS = (
     "biome-ignore", "eslint-disable", "oxlint-disable", "@ts-ignore", "@ts-expect-error", "# noqa",
@@ -53,8 +56,17 @@ TEST = re.compile(
     r"(?:^|/)(?:tests?|__tests__|e2e)/|\.(?:test|spec)\.|_test\.|(?:^|/)test_[^/]*\.py$"
 )
 JS_BLOCK = re.compile(
-    r"^\s*x?(?:it|test|describe)(?:\.\w+)*\s*\(\s*([\"'`])((?:\\.|(?!\1).)*)\1", re.M
+    r"^[ \t]*x?(?:it|test|describe)(?:\.\w+)*\s*\(\s*([\"'`])((?:\\.|(?!\1).)*)\1", re.M
 )
+# `test.each(TABLE)('name'`, `it.each`a | b`('name'`: the title follows a table of any length, so
+# the table is scanned token by token (comments and strings first: they may hold parentheses).
+# shortcut: a regex literal or a nested template in a table can hide its block; parse JS if it does
+JS_EACH = re.compile(r"^[ \t]*x?(?:it|test|describe)(?:\.\w+)*\.(?:each|for)\b", re.M)
+JS_GENERIC = re.compile(r"\s*(?:<[^(`]*>)?\s*")  # `it.each<[string, number]>(`
+JS_TOKEN = re.compile(
+    r"//[^\n]*|/\*[\s\S]*?\*/|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|[()]"
+)
+JS_TITLE = re.compile(r"\s*\(\s*([\"'`])((?:\\.|(?!\1).)*)\1")
 PY_BLOCK = re.compile(r"^\s*(?:async\s+)?def (test_\w*)", re.M)
 ADDENDA = re.compile(r"^## Addenda \(decided during the run\)[ \t]*$", re.M)
 RUN_FILES = ("checks-*.md", "kickoff-*.md", "handover-*.md", "decisions.md", "decision-sheet.md",
@@ -200,9 +212,34 @@ def _file_dirs(files: list[str]) -> list[str]:
     return out
 
 
+def _table_end(text: str, pos: int) -> int | None:
+    """Where the `.each` table that opens at `pos` (a template or a `(...)`) ends."""
+    if text[pos : pos + 1] not in ("(", "`"):
+        return None
+    depth = 0
+    for m in JS_TOKEN.finditer(text, pos):
+        depth += {"(": 1, ")": -1}.get(m[0], 0)
+        if not depth:
+            return m.end()
+    return None
+
+
+def _titles(text: str, py: bool) -> list[tuple[int, str]]:
+    """(start, name) of every test block, in file order."""
+    if py:
+        return [(m.start(), m[1]) for m in PY_BLOCK.finditer(text)]
+    found = {m.start(): m[2] for m in JS_BLOCK.finditer(text)}
+    for head in JS_EACH.finditer(text):
+        found.pop(head.start(), None)  # a string table is not the title
+        gap = JS_GENERIC.match(text, head.end())
+        end = _table_end(text, gap.end() if gap else head.end())
+        if end is not None and (title := JS_TITLE.match(text, end)):
+            found[head.start()] = title[2]
+    return sorted(found.items())
+
+
 def _blocks(text: str, py: bool) -> Counter[str]:
-    names = PY_BLOCK.findall(text) if py else [m[1] for m in JS_BLOCK.findall(text)]
-    return Counter(" ".join(n.split()) for n in names)
+    return Counter(" ".join(n.split()) for _, n in _titles(text, py))
 
 
 ASSERTS = re.compile(r"\b(?:assert\w*|expect|should|raises)\b")
@@ -210,12 +247,12 @@ ASSERTS = re.compile(r"\b(?:assert\w*|expect|should|raises)\b")
 
 def _asserts(text: str, py: bool) -> dict[str, Counter[str]]:
     """Per test block (the text up to the next block), its assertion lines."""
-    found = list((PY_BLOCK if py else JS_BLOCK).finditer(text))
+    found = _titles(text, py)
     out: dict[str, Counter[str]] = {}
-    for i, m in enumerate(found):
-        end = found[i + 1].start() if i + 1 < len(found) else len(text)
-        lines = (" ".join(ln.split()) for ln in text[m.start() : end].splitlines())
-        name = " ".join(m.group(1 if py else 2).split())
+    for i, (start, title) in enumerate(found):
+        end = found[i + 1][0] if i + 1 < len(found) else len(text)
+        lines = (" ".join(ln.split()) for ln in text[start:end].splitlines())
+        name = " ".join(title.split())
         out.setdefault(name, Counter()).update(ln for ln in lines if ASSERTS.search(ln))
     return out
 

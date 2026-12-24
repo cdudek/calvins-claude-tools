@@ -4,11 +4,13 @@ reviewers, and the milestone scheduler."""
 from __future__ import annotations
 
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from factory_engine.config import Role
 from factory_engine.context import RunContext
 from factory_engine.loader import SHIPPED, load_merged
 from factory_engine.ports import Result, StepCall
@@ -1444,3 +1446,33 @@ def test_a_milestone_fix_round_owns_the_files_of_the_owners_open_findings() -> N
     env = SimpleNamespace(ctx=SimpleNamespace(run_id="r/M4", repo=None),
                           parent_record=lambda: SimpleNamespace(items=items))  # fmt: skip
     assert native.owner_findings(env) == (["src/f.tsx"], ["owner: blocker src/f.tsx dialog name"])
+
+
+def test_builders_of_parallel_milestones_share_one_run_wide_cap(tmp_path: Path) -> None:
+    class Slow(FakeAgent):
+        def run(self, call: StepCall) -> Result:
+            with self.lock:
+                self.live += 1
+                self.peak = max(self.peak, self.live)
+            time.sleep(0.05)
+            with self.lock:
+                self.live -= 1
+            return Result(output={"status": "built"})
+
+    agent = Slow()
+
+    def milestone(mid: str) -> None:
+        tasks = FakeTasks()
+        rounds = ["T1 T2 T3", ""]
+        tasks.replies["runnable"] = lambda *a: Out(True, rounds.pop(0))
+        tasks.replies["start"] = lambda t: Out(True, t, "started", tmp_path / f"{mid}-{t}")
+        e = env(agent, tasks, tmp_path)
+        e.ctx.roles = {"builder": Role(model="sonnet", max_parallel=2)}
+        native.build_tasks(call("x", milestone={**MS, "id": mid}), e)
+
+    threads = [threading.Thread(target=milestone, args=(m,)) for m in ("M1", "M2", "M3")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert agent.peak == 2

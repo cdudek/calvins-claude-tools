@@ -30,6 +30,7 @@ from factory_engine.agents.proc import run_child
 from factory_engine.config import BUILDER_ROLES, LOW_MODEL_DEFAULT
 from factory_engine.context import VERIFIER, RunContext, call_name
 from factory_engine.holdouts import mount_path, mounted
+from factory_engine.plancheck import TASK_MODELS
 from factory_engine.ports import Result, StepCall
 from factory_engine.profiles import PLAN_PROGRAM_VERIFIERS, build_profile, write_profile
 from factory_engine.repo_commands import browser_test_commands
@@ -112,6 +113,16 @@ def compose_prompt(
     return "\n\n".join(parts) + "\n"
 
 
+def _task_model(inputs: Mapping[str, Any]) -> str | None:
+    """The plan's `model` for the task in hand; a session builds several, so the strongest one.
+    A fix visit names its task by id and keeps the role's model."""
+    tasks = inputs.get("tasks") or [inputs.get("task")]
+    named = [t.get("model") for t in tasks if isinstance(t, Mapping)]
+    if not any(named):
+        return None
+    return max((str(m or "sonnet") for m in named), key=TASK_MODELS.index)
+
+
 def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) -> Planned:
     cwd = Path(call.cwd) if call.cwd else ctx.cwd
     role = ctx.role(call.role)
@@ -122,6 +133,8 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
     ):
         role = replace(role, model=role.low_model or LOW_MODEL_DEFAULT)  # L3: a low-risk milestone
     builder = call.role in BUILDER_ROLES
+    if builder and not role.model_set and (model := _task_model(call.inputs)):
+        role = replace(role, model=model)
     resume = call.session if builder and call.session else None
     budget = ""
     if call.role == VERIFIER and call.phase == "run" and call.inputs.get("scope") == "final":

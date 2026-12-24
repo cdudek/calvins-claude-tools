@@ -570,3 +570,32 @@ def test_a_plan_without_setup_only_warns_and_none_with_a_reason_is_a_setup(tmp_p
     assert kept.errors == [] and NO_SETUP not in kept.notes
     assert setup_command({"setup": "None: deploys nothing"}) == ""
     assert setup_command({"setup": "pnpm install"}) == "pnpm install" and setup_command({}) == ""
+
+
+def test_milestones_that_start_together_are_named_only_with_continue_on_open(
+    tmp_path: Path,
+) -> None:
+    def unordered(p: dict[str, Any]) -> None:
+        p["milestones"][1]["tasks"][0]["needs"] = []
+
+    def together(res: PlanResult) -> list[str]:
+        return [n for n in res.notes if "start at the same time" in n]
+
+    assert together(run(tmp_path, mutated(unordered))) == []  # array order holds
+    parallel = mutated(unordered) | {"continueOnOpen": True}
+    [note] = together(run(tmp_path, parallel))
+    assert note.startswith("milestones M1, M2 start") and "continueOnOpen" in note
+    assert together(run(tmp_path, VALID | {"continueOnOpen": True})) == []  # T2 needs T1
+
+
+def test_a_task_model_that_factory_yaml_overrides_is_noted(tmp_path: Path) -> None:
+    def models(p: dict[str, Any]) -> None:
+        p["milestones"][0]["tasks"][0]["model"] = "opus"
+        p["milestones"][1]["tasks"][0]["model"] = "haiku"
+
+    cfg = {".factory/factory.yaml": "roles:\n  builder: {model: claude-opus-5-6}\n"}
+    res = run(tmp_path, mutated(models), extra=cfg)
+    [note] = [n for n in res.notes if "roles.builder.model" in n]
+    assert "T2 (haiku)" in note and "T1" not in note
+    cfg = {".factory/factory.yaml": "roles:\n  builder: {kind: claude}\n"}
+    assert not [n for n in run(tmp_path, mutated(models), extra=cfg).notes if "roles." in n]

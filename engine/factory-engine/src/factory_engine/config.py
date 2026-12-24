@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +18,8 @@ from factory_engine.settings import settings_file
 KINDS = ("claude", "codex")
 # The only roles whose retry may resume their own session (D7). Everything else starts fresh.
 BUILDER_ROLES = frozenset({"builder"})
-_ROLE_KEYS = {"kind", "model", "effort", "fast", "idleTimeout", "deadline", "lowModel", "maxTurns"}
+_ROLE_KEYS = {"kind", "model", "effort", "fast", "idleTimeout", "deadline", "lowModel", "maxTurns",
+              "maxParallel"}  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -32,6 +33,9 @@ class Role:
     deadline: float = 3600.0  # seconds in total
     low_model: str | None = None  # the model on a low-risk milestone (L3); verifier default below
     max_turns: int | None = None  # the turn budget the final check is told (the CLI has no flag)
+    max_parallel: int = 4  # builder only: task builders at work at once in one run
+    # factory.yaml named a model: it then wins over a task's `model`
+    model_set: bool = field(default=False, compare=False)
 
 
 # Roles the engine itself needs a model for; factory.yaml's `roles:` overrides them.
@@ -91,11 +95,16 @@ def parse_roles(doc: Any) -> dict[str, Role]:
                 fields[attr] = node[key]
         if "fast" in node:
             fields["fast"] = bool(node["fast"])
-        if "maxTurns" in node:
-            v = node["maxTurns"]
-            if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
-                raise SchemaError(f"{where}: `maxTurns` must be a positive integer")
-            fields["max_turns"] = v
+        if "model" in node:
+            fields["model_set"] = True
+        if "maxParallel" in node and str(name) not in BUILDER_ROLES:
+            raise SchemaError(f"{where}: `maxParallel` is a builder setting")
+        for key, attr in (("maxTurns", "max_turns"), ("maxParallel", "max_parallel")):
+            if key in node:
+                v = node[key]
+                if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
+                    raise SchemaError(f"{where}: `{key}` must be a positive integer")
+                fields[attr] = v
         for key, attr in (("idleTimeout", "idle_timeout"), ("deadline", "deadline")):
             v = node.get(key)
             if v is not None:

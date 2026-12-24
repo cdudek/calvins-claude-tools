@@ -54,7 +54,7 @@ A signed-in user saves a search and reopens it from the sidebar with the same fi
 
 ## Turns
 - **Per milestone session:** 12 goal turns.
-- **Critical path:** M1, M2, M3 in order.
+- **Critical path:** M1 and M2 start together (no `needs` between them); M3 follows both, through T5's `needs`. With `continueOnOpen` only `needs` order milestones.
 
 ```json factory
 {"change": "2026-11-24-saved-searches", "base": "main", "continueOnOpen": true,
@@ -77,7 +77,7 @@ A signed-in user saves a search and reopens it from the sidebar with the same fi
       {"id": "T4", "module": "mod-api", "covers": ["req-1", "req-3"], "files": ["db/migrations/0042_saved_searches.sql", "src/api/saved-searches.ts", "src/api/saved-searches.test.ts"], "check": "npm test -- saved-searches", "needs": []}]},
    {"id": "M3", "layer": "screens", "covers": ["req-2", "req-3"],
     "tasks": [
-      {"id": "T5", "module": "mod-screens", "covers": ["req-2", "req-3"], "files": ["src/app/search/Sidebar.tsx", "src/app/search/SearchScreen.tsx", "src/app/search/SearchScreen.test.tsx"], "check": "npm test -- SearchScreen", "needs": ["T4"]}]}]}
+      {"id": "T5", "module": "mod-screens", "covers": ["req-2", "req-3"], "files": ["src/app/search/Sidebar.tsx", "src/app/search/SearchScreen.tsx", "src/app/search/SearchScreen.test.tsx"], "check": "npm test -- SearchScreen", "needs": ["T1", "T2", "T4"]}]}]}
 ```
 
 ## Progress log

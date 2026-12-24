@@ -20,13 +20,16 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import release_type
+from factory_engine.config import load_roles
 from factory_engine.guards.scenarios import PROD_PATTERNS, SERIAL
 from factory_engine.profiles import PROTECTED
+from factory_engine.schema import SchemaError
 
 LAYERS = ("components", "layouts", "backend", "screens", "rest")
 REQ_ID = r"req-\d+"
 MS_ID, TASK_ID = r"M\d+[a-z]?", r"T\d+"
 NEEDED_BY = ("verify", "release", "build")
+TASK_MODELS = ("haiku", "sonnet", "opus")  # a task's `model`, weakest first
 DESIGN_SECTIONS = (
     "Modules and boundaries", "Interfaces and contracts", "Data model and migrations",
     "Data flow", "Error handling", "Existing code reused", "Rejected alternatives", "ADRs raised",
@@ -319,7 +322,7 @@ def _task_errs(m: dict[str, Any], earlier: set[str], seen: set[str]) -> list[str
             errs.append(f"{at} has an empty check")
         if t.get("effort", "medium") not in ("low", "medium", "high"):
             errs.append(f"{at} effort must be low, medium or high")
-        if t.get("model", "sonnet") not in ("haiku", "sonnet", "opus"):
+        if t.get("model", "sonnet") not in TASK_MODELS:
             errs.append(f"{at} model must be haiku, sonnet or opus")
         if not isinstance(t.get("needs", []), list):
             errs.append(f"{at} needs must be a list")
@@ -337,6 +340,57 @@ def _task_errs(m: dict[str, Any], earlier: set[str], seen: set[str]) -> list[str
                 errs.append(f"{mid} tasks {owner[f]} and {tid} both own {f}")
             owner[f] = tid
     return errs
+
+
+def deps_of(milestones: list[dict[str, Any]], ordered: bool = False) -> dict[str, set[str]]:
+    """Milestone dependencies: explicit `needs`, plus the milestones that own a task another
+    milestone's task needs. `ordered` is the 1.x rule without `continueOnOpen`: every earlier
+    milestone must be done first."""
+    owner = {t["id"]: m["id"] for m in milestones for t in m.get("tasks", [])}
+    deps: dict[str, set[str]] = {}
+    for i, m in enumerate(milestones):
+        d = {x for x in m.get("needs", [])}
+        if ordered:
+            d |= {str(e["id"]) for e in milestones[:i]}
+        d |= {owner[n] for t in m.get("tasks", []) for n in t.get("needs", []) if n in owner}
+        deps[m["id"]] = d - {m["id"]}
+    return deps
+
+
+def _parallel_notes(plan: dict[str, Any]) -> list[str]:
+    """One note per set of milestones the run starts side by side: a forgotten `needs` shows here."""
+    ms = [m for m in plan["milestones"] if m.get("tasks")]
+    deps = deps_of(ms, ordered=not plan.get("continueOnOpen"))
+    wave: dict[str, int] = {}
+    waves: dict[int, list[str]] = {}
+    for m in ms:  # dependencies only point backwards
+        wave[m["id"]] = 1 + max((wave[d] for d in deps[m["id"]]), default=-1)
+        waves.setdefault(wave[m["id"]], []).append(m["id"])
+    return [
+        f"milestones {', '.join(ids)} start at the same time: with `continueOnOpen` array order "
+        "does not count, only tasks' `needs`, and none orders them"
+        for _, ids in sorted(waves.items())
+        if len(ids) > 1
+    ]
+
+
+def _model_notes(plan: dict[str, Any], repo: Path) -> list[str]:
+    """`roles.builder.model` wins over a task's `model`: say so where they differ."""
+    try:
+        role = load_roles(repo).get("builder")
+    except SchemaError:
+        return []  # loading the roles for the run reports it
+    if not (role and role.model_set and role.model):
+        return []
+    lost = [
+        f"{t['id']} ({t['model']})"
+        for m in plan["milestones"]
+        for t in m.get("tasks") or []
+        if t.get("model") and t["model"] not in role.model.lower()
+    ]
+    if not lost:
+        return []
+    return [f"roles.builder.model is {role.model}: it wins over the model of {', '.join(lost)}"]
 
 
 def _structure_errs(plan: dict[str, Any]) -> tuple[list[str], int]:
@@ -363,7 +417,7 @@ def _structure_errs(plan: dict[str, Any]) -> tuple[list[str], int]:
         seen_ms.add(mid)
         if "needs" in m:
             errs.append(
-                f"{mid} needs is not allowed on a milestone: array order is the only milestone dependency"
+                f"{mid} needs is not allowed on a milestone: milestones follow array order, or with `continueOnOpen: true` only their tasks' `needs`"
             )
         layer = m.get("layer")
         if layer not in LAYERS:
@@ -837,5 +891,7 @@ def check_plan(repo: Path, plan_rel: str, sha: str) -> PlanResult:
     errs += _design_errs(plan, sibling("design.md"), git, res.notes)
     if "setup" not in plan:  # `factory plan` refuses this; an approved hand-written plan only warns
         res.notes.append(NO_SETUP)
+    if not errs:
+        res.notes += _parallel_notes(plan) + _model_notes(plan, repo)
     res.errors = errs
     return res

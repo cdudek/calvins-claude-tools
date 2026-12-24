@@ -27,14 +27,13 @@ from factory_engine import ci_bootstrap, light, naming, repos, worktype
 from factory_engine.config import load_auto_merge, load_cadence, stations_off
 from factory_engine.events import EventLog
 from factory_engine.loader import SHIPPED, apply_off, load_merged, load_stepdefs, resolve_flow_path
-from factory_engine.plancheck import check_plan, setup_command
+from factory_engine.plancheck import check_plan, deps_of, setup_command
 from factory_engine.profiles import architecture_file
 from factory_engine.record import READY, RunRecord
 from factory_engine.schema import SchemaError, StepDef, flow_digest, stepdef_digest
 from factory_engine.start import start_run
 from factory_engine.stepkit import checks
 from factory_engine.stepkit.kit import Shell
-from factory_engine.stepkit.native import deps_of
 from factory_engine.store import GitRefStore, Store, read_intake
 from factory_engine.trackers import (
     ConfigError,
