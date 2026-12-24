@@ -485,11 +485,14 @@ def test_a_fail_the_verifier_observed_stands_against_a_passing_check(tmp_path: P
     for r in rep["requirements"]:
         r["candidate"] = head
     rep["requirements"][1].update(result="FAIL", observed="the CI runs on push")
+    rep["requirements"][1]["instances"] = ["src/app/(app)/x.tsx:3 runs on push"]
     k = Kit(change=FakeChange(code="c0de"), cwd=root, shell=RealShell())
     out = verify.evaluate(doc(rep, expected=exp), k)
     assert out["outcome"] == "bug", out  # never `passed`: the check does not erase the FAIL
     first = out["log"].splitlines()[0]
     assert first.startswith("req-2: the check that proves it passed") and "runs on push" in first
+    # the milestone's fix round reads this log: the failing files, so it is granted them
+    assert out["log"].splitlines()[-1] == "(the fix touches src/app/(app)/x.tsx)"
 
 
 @pytest.mark.parametrize("fail_first", [True, False])

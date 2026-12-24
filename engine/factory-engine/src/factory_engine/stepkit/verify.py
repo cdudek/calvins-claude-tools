@@ -17,7 +17,7 @@ from factory_engine import ci_paths
 from factory_engine import light as light_path
 from factory_engine.stepkit import app, baseline, checks, proof, receipts, report
 from factory_engine.stepkit import design as design_step
-from factory_engine.stepkit.findings import format_finding, is_blocking
+from factory_engine.stepkit.findings import format_finding, is_blocking, touched_line
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of
 
 PREFIX = "verifier"
@@ -686,7 +686,8 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                     "items": items,
                     "output": {**rep, "proofReasons": reasons, "notCapturable": nocap}}  # fmt: skip
         return {"outcome": "unproven", "log": why + "\n" + log, "items": items}
-    return {"outcome": outcome, "log": "\n".join(x for x in (seen, clash, log) if x),
+    touched = touched_line(rep) if outcome in ("bug", "gap") else ""  # the fix round's grant
+    return {"outcome": outcome, "log": "\n".join(x for x in (seen, clash, log, touched) if x),
             "items": items}  # fmt: skip
 
 
