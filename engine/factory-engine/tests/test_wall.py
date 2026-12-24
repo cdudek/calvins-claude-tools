@@ -190,13 +190,17 @@ def test_the_repos_browser_test_commands_leave_the_os_sandbox_and_nothing_else_d
             "db:seed:e2e": "tsx scripts/seed-e2e.ts",  # named e2e, launches no browser
             "test": "vitest run",
             "lint": "biome check",
+            "typecheck": "tsc -p tsconfig.vitest.json",
+            "lint:config": "eslint vitest.config.ts",
+            "test:ui": "vitest --ui",
         },
     )
     cmds = browser_test_commands(repo)
     assert "pnpm run test:e2e" in cmds and "pnpm test:browser" in cmds
     assert "pnpm exec playwright test" in cmds
     assert {"pnpm test", "pnpm run test", "pnpm exec vitest run"} <= set(cmds)
-    assert not any("seed" in c or "lint" in c or c == "pnpm exec vitest" for c in cmds)
+    assert not any(w in c for c in cmds for w in ("seed", "lint", "typecheck", "test:ui"))
+    assert "pnpm exec vitest" not in cmds
     prof = build_profile(
         "builder", worktree=repo, repo=repo, runs=repo / "r", record_ref=None,
         deny_read=[Path("/h/store")], browser_commands=cmds,
