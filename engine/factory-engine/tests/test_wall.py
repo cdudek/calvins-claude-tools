@@ -189,19 +189,25 @@ def test_the_repos_browser_test_commands_leave_the_os_sandbox_and_nothing_else_d
             "test:browser": "vitest run --browser.enabled",
             "db:seed:e2e": "tsx scripts/seed-e2e.ts",  # named e2e, launches no browser
             "test": "vitest run",
+            "lint": "biome check",
+            "typecheck": "tsc -p tsconfig.vitest.json",
+            "lint:config": "eslint vitest.config.ts",
+            "test:ui": "vitest --ui",
         },
     )
     cmds = browser_test_commands(repo)
     assert "pnpm run test:e2e" in cmds and "pnpm test:browser" in cmds
     assert "pnpm exec playwright test" in cmds
-    assert not any("seed" in c or c in ("pnpm run test", "pnpm test") for c in cmds)
+    assert {"pnpm test", "pnpm run test", "pnpm exec vitest run"} <= set(cmds)
+    assert not any(w in c for c in cmds for w in ("seed", "lint", "typecheck", "test:ui"))
+    assert "pnpm exec vitest" not in cmds
     prof = build_profile(
         "builder", worktree=repo, repo=repo, runs=repo / "r", record_ref=None,
         deny_read=[Path("/h/store")], browser_commands=cmds,
     )  # fmt: skip
     ex = prof["sandbox"]["excludedCommands"]
     assert {"agent-browser *", "pnpm run test:e2e *", "rtk pnpm run test:e2e"} <= set(ex)
-    assert not any("seed" in e or e.startswith(("pnpm run test *", "vitest")) for e in ex)
+    assert "pnpm exec vitest run *" in ex and not any("seed" in e or "lint" in e for e in ex)
     assert prof["sandbox"]["allowUnsandboxedCommands"] is False
 
 

@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 import yaml
 
-from factory_engine import ledger
+from factory_engine import integrity, ledger
 from factory_engine.loader import SHIPPED
 from factory_engine.questions import public_reason
 from factory_engine.stepkit import native, simple
@@ -121,3 +121,34 @@ def test_a_protected_path_of_the_plan_is_never_granted() -> None:
 def test_public_reason_keeps_a_file_list_with_route_groups() -> None:
     said = public_reason(f"verify: major {PAGE}:8 broken. (the fix touches {USERS})")
     assert said.endswith(f"(the fix touches {USERS})")
+
+
+def test_files_the_integrity_lines_name_are_granted_never_protected_ones() -> None:
+    log = (
+        f"INTEGRITY FAIL existing test changed or deleted: {PAGE}.test.tsx\n"
+        f"INTEGRITY FAIL added lint suppression # noqa in {USERS}\n"
+        "INTEGRITY FAIL added lint suppression biome-ignore in arch.yaml\n"
+        "INTEGRITY FAIL existing test changed or deleted: .github/x.test.ts\n"
+    )
+    files, _ = native.round_files(RELEASE[0], RELEASE, log, Path("/r"), RELEASE,
+                                  protected=["arch.yaml"])  # fmt: skip
+    assert files == sorted(["src/a.ts", f"{PAGE}.test.tsx", USERS])
+
+
+def test_a_fix_round_clears_the_integrity_lines_of_a_real_gate(tmp_path: Path) -> None:
+    w = World(tmp_path, milestones=RELEASE)
+    assert w.t.target().ok
+    target = str(w.t.state()["target"])
+    (w.ms / "src/a.test.ts").write_text("it('a', () => { })\n")
+    (w.ms / "src/menu.tsx").write_text("// biome-ignore x\n")
+    git(w.ms, "add", "-A")
+    git(w.ms, "commit", "-qm", "earlier work")
+    log = integrity.check(w.ms, target, integrity.Scope(files=["src/a.ts"])).text
+    files, _ = native.round_files(RELEASE[0], RELEASE, log, w.ms, RELEASE)
+    assert {"src/a.test.ts", "src/menu.tsx"} <= set(files)
+    w.t.grant("gap", files, "review", "M1-gap1")
+    fix = {"src/a.test.ts": "it('a', () => {})\n", "src/menu.tsx": "ok\n",
+           "src/heading.test.tsx": "it('h', () => {})\n"}  # fmt: skip
+    w.build("M1-gap1", fix)
+    done = w.t.finish("M1-gap1")
+    assert done.ok, done.text

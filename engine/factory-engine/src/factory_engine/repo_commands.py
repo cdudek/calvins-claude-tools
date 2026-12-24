@@ -99,10 +99,11 @@ def runs_e2e(cmd: str) -> bool:
 
 
 # A script or check body that runs a browser: `playwright test`, `cypress run`, `wdio`, or vitest
-# in browser mode. The script's name is never read (`db:seed:e2e` seeds a database).
-_BROWSER_RUN = re.compile(
-    r"\b(playwright test|cypress run|wdio)\b|\bvitest\b[^&|;]*\bbrowser\b", re.I
-)
+# (any: its tests may launch Chromium, which a body cannot tell). The script's name is never read
+# (`db:seed:e2e` seeds a database).
+# vitest only as a command word (not `tsconfig.vitest.json`), and never its watch or UI mode
+_VITEST = r"(?<![\w./@-])vitest(?=\s|$)(?![^&|;]*\s(?:--ui|--watch|watch)\b)"
+_BROWSER_RUN = re.compile(rf"\b(playwright test|cypress run|wdio)\b|{_VITEST}", re.I)
 _RUNNER_PREFIXES = ("", "npx ", "bunx ", "pnpm ", "pnpm exec ", "yarn ", "yarn exec ")
 
 
@@ -124,6 +125,7 @@ def browser_test_commands(repo: Path) -> list[str]:
                 *([f"{pm} {name}"] if pm in ("pnpm", "yarn") else []),
             ]
     for text in [*found, *package_scripts(repo).values()]:
-        if m := re.search(r"\b(playwright test|cypress run)\b", text):
-            found += [f"{pre}{m[1]}" for pre in _RUNNER_PREFIXES]
+        if m := re.search(rf"\b(playwright test|cypress run)\b|{_VITEST}", text):
+            run = m[1] or "vitest run"  # never watch mode
+            found += [f"{pre}{run}" for pre in _RUNNER_PREFIXES]
     return list(dict.fromkeys(c for c in found if not re.search(r"[&|;<>$`()\n]", c)))

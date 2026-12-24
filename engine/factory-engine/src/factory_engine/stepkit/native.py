@@ -1285,7 +1285,8 @@ def round_files(
     name (a fix to `src/x.ts` may so touch the manifest and lockfile its task owns with it); and,
     from any review, a file the findings name explicitly that no task of the plan owns (a
     `file[:line]` head or a "fix touches" entry, never a word of the message, never a glob, never
-    a protected path: a grant that lists one exactly would unlock it).
+    a protected path: a grant that lists one exactly would unlock it); and the files a failing
+    gate's INTEGRITY FAIL lines name (outside, existing test, lint suppression), never protected.
     Without a named path the round falls back to its own milestone's files, and the note says so
     (in the release)."""
     own = {f for t in m.get("tasks", []) for f in t.get("files", [])} | set(built or [])
@@ -1321,6 +1322,11 @@ def round_files(
         for p in explicit_files(text)
         if p not in own | named and not owned(p) and not any(fnmatchcase(p, g) for g in closed)
     }
+    granted |= {
+        p
+        for p in (s.strip() for s in INTEGRITY_FILE.findall(text))
+        if p not in own | named and not any(fnmatchcase(p, g) for g in closed)
+    }
     if named - own or granted:
         return sorted(own | named | granted), ""
     if not milestones:
@@ -1331,6 +1337,10 @@ def round_files(
     )
 
 
+INTEGRITY_FILE = re.compile(
+    r"INTEGRITY FAIL (?:outside [^:\n]+: |existing test changed or deleted: "
+    r"|added lint suppression [^\n]*? in )(.+)"
+)
 # `major src/a.ts:3 …`, also behind the review's name (`verify: major …`, a granted item)
 FINDING_HEAD = re.compile(r"^(?:[\w-]+: )?(?:blocker|major|minor|nit) (\S+?)(?::\d+)? ", re.M)
 AT_LINE = re.compile(rf"(?<![\w@.+/\-)\]])((?:{SEGMENT}/)+{SEGMENT}\.\w+):\d+")  # `src/a.ts:74`
