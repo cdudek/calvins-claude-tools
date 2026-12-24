@@ -402,7 +402,7 @@ def checked(
             f"no ARCHITECTURE.md at the root or in docs/ in commit {sha[:12]}: run /factory:run "
             "to draft it from design.md, commit it with the plan, approve, then run GO again"
         )
-    block = read_block((repo / plan_rel).read_text())
+    block = read_block(_git(repo, "show", f"{sha}:{plan_rel}").stdout)  # never a later revision
     if not block.get("light"):  # a light stub has no requirements yet: change.md brings them
         _check_plan(repo, plan_rel, sha, out)
     flow_paths = _validate_flows(repo, defs)

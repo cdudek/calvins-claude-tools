@@ -426,11 +426,15 @@ def test_check_runs_gos_checks_and_writes_nothing(
     assert f"PLAN OK {SLUG}: {sha[:12]}, 2 milestone(s), 2 task(s)" in capsys.readouterr().out
     assert state() == before and not registry.exists()
 
-    bad = {**BLOCK, "requirements": ["req-1", "req-2", "req-3"]}
+    bad = {**BLOCK, "light": True, "milestones": BLOCK["milestones"][:1]}
     plan = repo / "changes" / SLUG / "plan.md"
     plan.write_text(f"# Plan\n\n```json factory\n{json.dumps(bad)}\n```\n")
     assert main(argv) == 1 and "uncommitted changes" in capsys.readouterr().err
+    git(repo, "commit", "-qam", "a light plan")
+    assert main([*argv, "--approved", sha]) == 0  # the named commit is read, not the checkout
+    assert f"PLAN OK {SLUG}: {sha[:12]}, 2 milestone(s), 2 task(s)" in capsys.readouterr().out
+    del bad["light"]
+    plan.write_text(f"# Plan\n\n```json factory\n{json.dumps(bad)}\n```\n")
     git(repo, "commit", "-qam", "bad plan")
     assert main(argv) == 1
-    assert "PLAN FAIL requirement req-3 is covered by no milestone" in capsys.readouterr().err
-    assert main([*argv, "--approved", sha]) == 0  # the commit is checked, not the working tree
+    assert "PLAN FAIL requirement req-2 is covered by no milestone" in capsys.readouterr().err
