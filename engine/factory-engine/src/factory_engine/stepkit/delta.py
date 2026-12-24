@@ -104,11 +104,14 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     entries, renumbered = renumber(
         [e for e in spec_patch.entries(delta) if e[1] not in withheld], kit.cwd / "specs"
     )
+    entries = spec_patch.place(entries, leg["slug"], kit.cwd)
     by_file: dict[str, list[Any]] = {}
     for e in entries:
         by_file.setdefault(e[4] or "", []).append(e)
-    if "" in by_file:
-        return result(output={"status": "conflict", "why": "an entry under no specs/ file"})
+    if lost := by_file.get(""):
+        ids = ", ".join(e[1] for e in lost)
+        why = f"an entry under no specs/ file ({ids}): no one spec file holds it"
+        return result(output={"status": "conflict", "why": why})
     files = []
     for path, ents in by_file.items():
         target = kit.cwd / path

@@ -1700,3 +1700,34 @@ def test_the_final_verify_reports_a_missing_scenario_set_once_as_one_item(tmp_pa
     # a milestone verify never asks for the whole set: no item there
     m = verify.evaluate(doc(out["output"], milestones=[M1]), k)
     assert not m.get("items")
+
+
+def test_delta_apply_derives_the_spec_file_of_a_delta_that_names_none(tmp_path: Path) -> None:
+    from factory_engine import spec_patch
+    from factory_engine.stepkit.kit import RealShell
+
+    slug = "2026-11-24-saved-searches"
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "specs").mkdir()
+    (tmp_path / "specs/a.md").write_text("- req-9: old text\n")
+    delta_md = (
+        "### ADDED Requirements\n- req-1: When a, the system shall b\n"
+        "### MODIFIED Requirements\n- req-9: (was) old text (now) new text\n"
+    )
+    (tmp_path / "changes" / slug).mkdir(parents=True)
+    (tmp_path / "changes" / slug / "delta.md").write_text(delta_md)
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "plan")
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    change = {**CHANGE, "slug": slug, "approved": base}
+    ms = {"id": "M1", "covers": ["req-1"], "tasks": [{"id": "T1", "covers": ["req-1"]}]}
+    fresh = FakeChange(code="c0de", holdout="d1")
+    fresh.recs = [accepted("M1", "T1"),
+                  {"t": "verify", "req": "req-1", "codeSha": "c0de", "result": "PASS", "digest": "d1"}]  # fmt: skip
+    ins = {"change": change, "milestones": [ms], "requirements": ["req-1"]}
+    out = delta.run({"inputs": ins}, Kit(change=fresh, cwd=tmp_path, shell=RealShell()))["output"]
+    new = "specs/2026-11/2026-11-24__saved-searches.md"
+    assert out["status"] == "applied" and sorted(out["files"]) == [new, "specs/a.md"], out
+    assert "- req-1: When a" in (tmp_path / new).read_text()
+    for path in (new, "specs/a.md"):  # the integrity check accepts the same commit
+        assert spec_patch.check(str(tmp_path), base, f"{base}:changes/{slug}/delta.md", path)

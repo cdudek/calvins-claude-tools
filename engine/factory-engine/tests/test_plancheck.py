@@ -599,3 +599,22 @@ def test_a_task_model_that_factory_yaml_overrides_is_noted(tmp_path: Path) -> No
     assert "T2 (haiku)" in note and "T1" not in note
     cfg = {".factory/factory.yaml": "roles:\n  builder: {kind: claude}\n"}
     assert not [n for n in run(tmp_path, mutated(models), extra=cfg).notes if "roles." in n]
+
+
+def test_a_delta_with_no_spec_file_is_noted_with_the_file_it_gets(tmp_path: Path) -> None:
+    git(tmp_path, "init", "-q")
+    plan = "changes/2026-11-24-saved-searches/plan.md"
+    folder = tmp_path / "changes" / "2026-11-24-saved-searches"
+    folder.mkdir(parents=True)
+    (folder / "plan.md").write_text("# Plan\n\n```json factory\n" + json.dumps(VALID) + "\n```\n")
+    (folder / "delta.md").write_text(
+        "### ADDED Requirements\n- req-1: a. [outcome-1]\n- req-2: b. [outcome-1]\n"
+    )
+    (folder / "intent.md").write_text(INTENT)
+    (folder / "design.md").write_text(design_note())
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "plan")
+    res = check_plan(tmp_path, plan, "HEAD")
+    assert res.errors == []
+    want = "req-1, req-2: the release writes specs/2026-11/2026-11-24__saved-searches.md"
+    assert any(want in n for n in res.notes)

@@ -9,8 +9,8 @@ from typing import Any
 
 import pytest
 
-from factory_engine import ledger
-from factory_engine.tasks import Tasks, grant_files, next_round
+from factory_engine import ledger, tasks
+from factory_engine.tasks import TEST_EDIT_REQUEST, Tasks, grant_files, next_round
 
 SLUG = "2026-12-12-x"
 M1: dict[str, Any] = {
@@ -621,3 +621,18 @@ def test_a_merge_of_the_integration_tip_is_not_a_task_merge(w: World) -> None:
     git(w.ms, "merge", "-q", "--no-ff", "-m", "Merge integration into the milestone", tip)
     out = w.t.start("T1")
     assert out.ok and out.kind == "started", out.text
+
+
+def test_one_request_grants_two_pictures(tmp_path: Path) -> None:
+    git(tmp_path, "init", "-q")
+    (tmp_path / "e2e").mkdir()
+    for name in ("a.png", "b.png"):
+        (tmp_path / "e2e" / name).write_bytes(b"\x89PNG\r\n\x1a\n\x00\xff")
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "base")
+    delta = "- req-1: When the page opens, the system shall show the new header. [outcome-1]"
+    quote = "the system shall show the new header"
+    ask = {"tests": [{"test": f"e2e/{n}.png", "quote": quote} for n in "ab"]}
+    (tmp_path / TEST_EDIT_REQUEST).write_text(json.dumps(ask))
+    grants, why = tasks.test_edit_grants(tmp_path, delta, "HEAD", [], "M1")
+    assert why == "" and [g[0] for g in grants] == ["e2e/a.png", "e2e/b.png"]

@@ -158,7 +158,10 @@ class Scope:
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    # never a decode crash on a binary file; whether two versions differ is asked of blob ids
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, errors="replace"
+    )
 
 
 def _show(repo: Path, ref: str, path: str) -> str | None:
@@ -597,7 +600,7 @@ def _add_only(
 ) -> list[str]:  # fmt: skip
     """An existing test file the task may edit may only grow: block counts never drop."""
     old, new = _show(repo, mb, path), _show(repo, "HEAD", path)
-    if old is None or new == old:
+    if old is None or _blob(repo, "HEAD", path) == _blob(repo, mb, path):
         return []  # a new file has nothing to keep, an untouched one nothing to verify
     ext = path.rsplit(".", 1)[-1]
     py = ext == "py"
