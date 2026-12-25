@@ -40,7 +40,7 @@ adrs: [7, 12]
 ```
 
 - Every requirement line cites at least one `[outcome-<n>]` or `[constraint-<n>]` from `intent.md`. The check fails a line that cites none, or an id the intent lacks.
-- The spec file a requirement belongs to is shown by the heading above it (`## specs/2026-12/2026-12-20__guest-links.md`), not by its id. An ADDED entry under no file goes to `specs/<YYYY-MM>/<YYYY-MM-DD>__<rest of the change slug>.md`, a MODIFIED or REMOVED one only to the single spec file that already holds its id, else the release stops in a conflict.
+- The spec file a requirement belongs to is shown by the heading above it (`## specs/2026-12/2026-12-20__guest-links.md`), not by its id. An ADDED entry under no file goes to `specs/<YYYY-MM>/<YYYY-MM-DD>__<rest of the change slug>.md`, a MODIFIED or REMOVED one only to the single spec file that already holds its id, else the release stops in a conflict. A repo without a `specs/` folder names its own living spec instead (`## docs/designs/<file>.md`, an existing file): the release then writes no `specs/`.
 - A REMOVED id is covered by a task like any other: the task proves the old behaviour is gone.
 
 - Group entries by the spec file they change; a new spec is listed with its new path. MODIFIED and REMOVED quote the prior text, so a conflict with a change that shipped in between is visible.
