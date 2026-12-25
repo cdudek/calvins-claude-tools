@@ -1460,6 +1460,39 @@ def rescope_fix_rounds(store: Store) -> int:
     return len(done)
 
 
+# the release's steps after triage: only triage starts a granted round, and they do not reach it
+PAST_TRIAGE = ("score", "delta", "ship", "sync", "fix-sync", "regate", "release-pr", "fix-ci")
+
+
+def start_fix_round(store: Store) -> bool:
+    """A round granted while the release stood past triage (its PR open, waiting for CI) would never
+    run: the release goes back to its reviews, whose triage starts it. Only a round no triage has
+    seen yet, so a second resume does not send the release back again."""
+    repo = getattr(store, "repo", None)
+    rec = store.load()
+    slug = str(((rec.plan if rec else {}).get("change") or {}).get("slug") or "")
+    if repo is None or rec is None or not slug:
+        return False
+    child = GitRefStore(repo, f"{rec.run_id}/release")
+    now = child.load()
+    if now is None or now.status == DONE or now.current not in PAST_TRIAGE:
+        return False
+    seen = now.visits.get("triage", 0)
+    if not any(
+        g.get("t") == "grant" and g.get("kind") == FIX_ROUND and g.get("park") == seen
+        and not g.get("itemsOnly") for g in ledger.read(repo, slug)
+    ):  # fmt: skip
+        return False
+
+    def mutate(r: RunRecord) -> None:
+        data = r.data.setdefault(str(r.current), {})
+        data["output"] = {**(data.get("output") or {}), "reopenAt": "reviews"}
+        r.pending, r.inflight, r.reopened = None, None, True
+
+    child.update(mutate)
+    return True
+
+
 OWNER_STEP = "release/owner"  # where the findings the owner files themselves are recorded
 
 
