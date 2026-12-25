@@ -756,21 +756,56 @@ def test_polls_of_a_live_job_after_a_fix_are_not_stall_repeats(defs: dict[str, S
     assert rec.status == "done", rec.reason
 
 
-def test_a_release_waiting_for_its_ci_is_not_stalled() -> None:
-    # nymphes #352: four looks at a PR whose checks still ran parked the release as stalled
-    ci = {"outcome": "waiting", "pending": {"id": "ci-1", "deadline": 5000.0}}
-    red = {"outcome": "red", "items": [{"reason": "open"}]}
-    flow, defs = custom(
+def _release_wait() -> tuple[Any, dict[str, StepDef]]:
+    return custom(
         {"check": {"outcomes": ["red"]}, "pr": {"outcomes": ["waiting", "handoff"]}},
         [
             {"id": "check", "uses": "check", "next": {"red": "pr"}},
-            {"id": "pr", "uses": "pr", "next": {"waiting": "pr", "handoff": "done"}},
+            {"id": "pr", "uses": "pr", "maxVisits": 3, "onExhausted": "park",
+             "next": {"waiting": "pr", "handoff": "done"}},
         ],
-    )
-    script: dict[str, list[Any]] = {"check": [red], "pr": [*[ci] * 7, "handoff"]}
+    )  # fmt: skip
+
+
+def _look(deadline: float) -> dict[str, Any]:
+    return {
+        "outcome": "waiting",
+        "output": {"status": "waiting"},
+        "pending": {"id": "ci-1", "deadline": deadline},
+    }
+
+
+def test_a_release_waiting_for_its_ci_is_not_stalled_and_spends_no_visit() -> None:
+    # nymphes #352: looks at a PR whose checks still ran parked the release, stalled or spent
+    red = {"outcome": "red", "items": [{"reason": "open"}]}
+    flow, defs = _release_wait()
+    script: dict[str, list[Any]] = {"check": [red], "pr": [*[_look(5000.0)] * 7, "handoff"]}
     ex = Executor(flow, defs, MemoryStore(), ScriptedPorts(script).ports, clock=lambda: 1000.0)
     ex.start({})
     rec = ex.run()
+    assert rec.status == "done", rec.reason
+    assert rec.visits["pr"] == 1
+
+
+def test_a_wait_ends_at_its_first_deadline_and_a_retry_waits_anew() -> None:
+    flow, defs = _release_wait()
+    now = [1000.0]
+    looks = [_look(1100.0 + 50 * n) for n in range(30)]  # each look offers a later deadline
+    script: dict[str, list[Any]] = {"check": ["red"], "pr": looks}
+    scripted = ScriptedPorts(script)
+
+    def clock() -> float:
+        now[0] += 5
+        return now[0]
+
+    ex = Executor(flow, defs, MemoryStore(), scripted.ports, clock=clock)
+    ex.start({})
+    rec = ex.run()
+    assert rec.status in ("blocked", "park") and rec.pending["deadline"] == 1100.0  # type: ignore[index]
+    scripted.queues["pr"].clear()
+    scripted.queues["pr"].append("handoff")
+    ex.store.update(lambda r: r.visits.update(pr=3))  # what an older engine counted
+    rec = ex.run(resume=True)
     assert rec.status == "done", rec.reason
 
 
