@@ -1189,6 +1189,41 @@ def test_delta_apply_rebases_onto_a_moved_base(tmp_path: Path) -> None:
     assert "req-2 -> req-4" in _git(tmp_path, "log", "-1", "--format=%B")
 
 
+@pytest.mark.parametrize(
+    ("heading", "specs", "status"),
+    [
+        ("docs/designs/a.md", False, "applied"),  # the living spec is a design document
+        ("docs/designs/gone.md", False, "conflict"),  # it names a file the repo lacks
+        ("docs/designs/a.md", True, "conflict"),  # a repo with specs/ keeps the strict rule
+    ],
+)
+def test_delta_apply_writes_no_specs_in_a_repo_whose_living_spec_is_elsewhere(
+    tmp_path: Path, heading: str, specs: bool, status: str
+) -> None:
+    from factory_engine.stepkit.kit import RealShell
+
+    _git(tmp_path, "init", "-q", "-b", "main")
+    for name in ["docs/designs/a.md", *(["specs/b.md"] if specs else [])]:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("# A\n")
+    (tmp_path / "changes/x").mkdir(parents=True)
+    (tmp_path / "changes/x/delta.md").write_text(
+        f"## {heading}\n### ADDED Requirements\n- req-1: When a, the system shall b\n"
+        "### MODIFIED Requirements\n- req-9: (was) old (now) new\n"
+    )
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "plan")
+    head = _git(tmp_path, "rev-parse", "HEAD")
+    ms = {"id": "M1", "covers": ["req-1"], "tasks": [{"id": "T1", "covers": ["req-1"]}]}
+    fresh = FakeChange(code="c0de", holdout="d1")
+    fresh.recs = [accepted("M1", "T1"),
+                  {"t": "verify", "req": "req-1", "codeSha": "c0de", "result": "PASS", "digest": "d1"}]  # fmt: skip
+    ins = {"change": {**CHANGE, "approved": head}, "milestones": [ms], "requirements": ["req-1"]}
+    out = delta.run({"inputs": ins}, Kit(change=fresh, cwd=tmp_path, shell=RealShell()))["output"]
+    assert out["status"] == status, out
+    assert _git(tmp_path, "rev-parse", "HEAD") == head and (tmp_path / "specs").exists() == specs
+
+
 # ---- sync-base (defect 63), on a real repo with an origin ----
 
 PLAN_MD = "changes/x/plan.md"

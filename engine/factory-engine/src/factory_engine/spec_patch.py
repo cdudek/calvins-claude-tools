@@ -18,6 +18,7 @@ from pathlib import Path
 
 ID = r"(req-\d+|[a-z0-9]+(?:-[a-z0-9]+)*/R\d+)"
 SPEC = re.compile(r"(specs/[^\s`)\]]+\.md)")
+DOC = re.compile(r"^#+\s*`?((?:[\w.-]+/)+[\w.-]+\.md)`?\s*$", re.M)  # a heading that is only a path
 TAGS = re.compile(r"\s*(\[[a-z]+-\d+(?:,\s*[a-z]+-\d+)*\]\s*)+$")
 
 # (section, id, prior text or None, new text, file or None)
@@ -79,6 +80,15 @@ def derived(slug: str) -> str | None:
     """The spec file of a change whose delta names none: `specs/<YYYY-MM>/<date>__<words>.md`."""
     m = re.fullmatch(r"(\d{4}-\d{2})-(\d{2})-(.+)", slug)
     return f"specs/{m[1]}/{m[1]}-{m[2]}__{m[3]}.md" if m else None
+
+
+def living_docs(delta_text: str, root: Path) -> list[str]:
+    """The documents a repo without `specs/` keeps its living spec in: the delta's file headings,
+    when none of them names a `specs/` file and each file exists. Its release writes no `specs/`."""
+    if (root / "specs").exists() or any(e[4] for e in entries(delta_text)):
+        return []
+    docs = DOC.findall(delta_text)
+    return docs if all((root / d).is_file() for d in docs) else []
 
 
 def place(ents: list[Entry], slug: str, root: Path) -> list[Entry]:

@@ -100,6 +100,11 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         rc, delta = kit.shell.run(["git", "show", delta_ref], kit.cwd)
     if rc != 0:
         return result(output={"status": "conflict", "why": "no delta"}, log=delta[-300:])
+    if docs := spec_patch.living_docs(delta, kit.cwd):
+        return result(
+            output={"status": "applied", "files": []},
+            log=f"the repo keeps no specs/: its living spec is {', '.join(docs)}",
+        )
     withheld = {*(ins.get("withheld") or []), *receipts.waived(recs)}
     entries, renumbered = renumber(
         [e for e in spec_patch.entries(delta) if e[1] not in withheld], kit.cwd / "specs"

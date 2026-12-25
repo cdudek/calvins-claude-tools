@@ -421,8 +421,10 @@ def _model_notes(plan: dict[str, Any], repo: Path) -> list[str]:
     return [f"roles.builder.model is {role.model}: it wins over the model of {', '.join(lost)}"]
 
 
-def _destination_notes(delta: str, slug: str) -> list[str]:
+def _destination_notes(delta: str, slug: str, repo: Path) -> list[str]:
     """Where the release writes the entries that name no spec file."""
+    if docs := spec_patch.living_docs(delta, repo):
+        return [f"the repo keeps no specs/: the release writes none, {', '.join(docs)} is the spec"]
     lost = [e for e in spec_patch.entries(delta) if not e[4]]
     added = ", ".join(e[1] for e in lost if e[0] == "ADDED")
     other = ", ".join(e[1] for e in lost if e[0] != "ADDED")
@@ -1073,7 +1075,7 @@ def check_plan(repo: Path, plan_rel: str, sha: str, order: bool = True) -> PlanR
         res.notes.append(NO_SETUP)
     if not errs:
         res.notes += _model_notes(plan, repo)
-        res.notes += _destination_notes(delta or "", folder.rsplit("/", 1)[-1])
+        res.notes += _destination_notes(delta or "", folder.rsplit("/", 1)[-1], repo)
         if ms := [m for m in plan["milestones"] if m.get("tasks")]:
             collapsed = _collapsed(plan, repo)
             if not collapsed:  # one session starts nothing side by side
