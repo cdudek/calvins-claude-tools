@@ -135,6 +135,7 @@ OWNER_NO_PASS = re.compile(  # release-pr refused: nothing shows these owner fin
     r"verify: no verifier PASS for owner finding\(s\) ((?:item-\d+(?:, )?)+)"
 )
 ACCEPT_OWNER = "accept-owner"  # the owner goes on with the findings listed as open
+APPROVE_PATHS = "approve-paths"  # the owner approves the protected paths a stop is about
 SHIP = "ship-passing"  # the owner ships what passes; the rest becomes one follow-up change
 ROUNDS = re.compile(r"still fails a requirement after (\d+) fix round")
 
@@ -205,6 +206,8 @@ def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
     waive = [_waive_option(ids)] if ids else []
     accept = [_accept_owner_option(owed.group(1).split(", "))] if owed else []
     ship = [_ship_option()] if ship_ok(r) else []
+    held = _held_approvals(r)
+    approve = [_approve_option(held)] if held else []
     again, parked = (
         "a retry would repeat the same result: the builder refuted the failure as not "
         "fixable in its files",
@@ -214,7 +217,8 @@ def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
         *fix,
         _option("a", "Take it up again", "retry",
                 "The step's check runs first, then the run goes on.",
-                "" if outside or fix else parked),
+                "" if outside or fix or approve else parked),
+        *approve,
         *close,
         *accept,
         *waive,
@@ -229,7 +233,38 @@ def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
         q["waive"] = ids
     if owed:
         q["owner"] = owed.group(1).split(", ")
+    if held:
+        q["approve"] = [i["id"] for i in held]
     return q
+
+
+def _held_approvals(r: RunRecord) -> list[dict[str, Any]]:
+    """The owner-approval items this stop is about, not yet answered."""
+    done = {q["id"] for q in r.questions if q.get("status") == ANSWERED}
+    return [i for i in r.items
+            if i.get("kind") == "owner-approval" and i["id"] not in done and not i.get("closed")
+            and i.get("reason") and i["reason"] in r.reason]  # fmt: skip
+
+
+def _approve_option(held: list[dict[str, Any]]) -> dict[str, Any]:
+    paths = ", ".join(sorted({p for i in held for p in i.get("paths") or []}))
+    ms = ", ".join(dict.fromkeys(str(i.get("milestone")) for i in held))
+    return _option(
+        "b", f"Approve {paths} for {ms}", APPROVE_PATHS,
+        "The engine records your approval for exactly these paths and the check runs again.",
+    )  # fmt: skip
+
+
+def _approve_items(r: RunRecord, ids: list[str]) -> None:
+    """Answer the items' own questions `accept`: that answer is what the milestone's check reads
+    and records as the ledger's `owner` grant."""
+    for i in [i for i in r.items if i["id"] in ids]:
+        q = next((q for q in r.questions if q["id"] == i["id"]), None)
+        if q is None:
+            r.questions.append(q := item_question(i))
+        if q["status"] != ANSWERED:
+            key = next(o["key"] for o in q["options"] if o["action"] == "accept")
+            q.update(status=ANSWERED, answer=key, by=OWNER, applied=True)
 
 
 def _waive_option(reqs: list[str]) -> dict[str, Any]:
@@ -1716,10 +1751,13 @@ def apply_answers(store: Store, tracker: Tracker | None = None) -> RunRecord:
             )
             if action == "accept" and tier:  # the tier sticks: every milestone and the release
                 r.plan["plannedTier"] = tier.get("tier") or "high"
-            approval = action == "accept" and (
+            approved = q.get("approve", []) if action == APPROVE_PATHS else [q["id"]]
+            if action == APPROVE_PATHS:
+                _approve_items(r, approved)
+            approval = action == APPROVE_PATHS or (action == "accept" and (
                 tier is not None
                 or any(i["id"] == q["id"] and i.get("kind") == "owner-approval" for i in r.items)
-            )
+            ))  # fmt: skip
             if action == FIX_ROUND and (
                 r.status in (BLOCKED, PARK) or r.reopened or no_release(store, r)
             ):
@@ -1743,8 +1781,9 @@ def apply_answers(store: Store, tracker: Tracker | None = None) -> RunRecord:
                 PARK,
             ):
                 r.status, r.reason = "running", ""
-                r.reopened = action != "accept"  # the next resume honours the step's `reopenAt`
-                held = any(i["id"] == q["id"] and i.get("task") for i in r.items)
+                # the next resume honours the step's `reopenAt`
+                r.reopened = action not in ("accept", APPROVE_PATHS)
+                held = any(i["id"] in approved and i.get("task") for i in r.items)
                 if approval and held and "milestones" in r.data:  # a held task is rebuilt there
                     r.current = "milestones"
                     r.data["milestones"]["unavailable"] = "reopened"  # no reuse of its stop

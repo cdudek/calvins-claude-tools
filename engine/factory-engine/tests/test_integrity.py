@@ -640,3 +640,35 @@ def test_a_repair_round_may_put_a_granted_test_back_to_the_targets_content(repo:
     assert not check(repo, "ms", Scope(**kw)).ok  # type: ignore[arg-type]
     commit(repo, {"src/a.test.ts": "it('adds', () => { expect(2).toBe(2) })\n"})
     assert not check(repo, "ms", Scope(repair=True, **kw)).ok  # type: ignore[arg-type]
+
+
+# ---- the base branch merged into the checkout is not the milestone's change ----
+
+FACTORY = ".factory/factory.yaml"
+LINES = "a: 1\nb: 2\nc: 3\nd: 4\ne: 5\nf: 6\ng: 7\nh: 8\n"
+
+
+@pytest.fixture
+def synced(repo: Path) -> Path:
+    """The release side already differs from main in the protected file; main then changes it and
+    an ordinary file, and is merged in: the merged file equals neither side."""
+    git(repo, "checkout", "-q", "main")
+    commit(repo, {FACTORY: LINES})
+    git(repo, "checkout", "-qB", "base-of-milestone")
+    commit(repo, {FACTORY: LINES + "start: x\n"})
+    git(repo, "checkout", "-q", "main")
+    commit(repo, {FACTORY: "ci: local\n" + LINES, "docs.ts": "export const d = 1\n"})
+    git(repo, "checkout", "-qB", "task", "base-of-milestone")
+    git(repo, "merge", "-q", "--no-edit", "main")
+    return repo
+
+
+def test_a_protected_and_an_outside_file_the_merged_base_brought_in_pass(synced: Path) -> None:
+    res = check(synced, "base-of-milestone", Scope(files=["src/a.ts"]))
+    assert res.ok, res.text
+
+
+def test_a_milestone_edit_to_a_file_the_merged_base_also_changed_still_fails(synced: Path) -> None:
+    commit(synced, {FACTORY: "ci: local\n" + LINES + "start: x\nmine: 1\n"})
+    res = check(synced, "base-of-milestone", Scope(files=["src/a.ts"]))
+    assert [(v.kind, v.path) for v in res.violations] == [("owner", FACTORY)]

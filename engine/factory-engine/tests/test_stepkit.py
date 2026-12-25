@@ -1734,3 +1734,44 @@ def test_delta_apply_derives_the_spec_file_of_a_delta_that_names_none(tmp_path: 
     assert "- req-1: When a" in (tmp_path / new).read_text()
     for path in (new, "specs/a.md"):  # the integrity check accepts the same commit
         assert spec_patch.check(str(tmp_path), base, f"{base}:changes/{slug}/delta.md", path)
+
+
+@pytest.mark.parametrize(("head", "stop"), [("aaa", "triage"), ("bbb", "suites")])
+def test_a_retry_of_a_requirement_park_verifies_again_only_when_the_candidate_moved(
+    head: str, stop: str
+) -> None:
+    from factory_engine.executor import Executor
+    from factory_engine.fakes import ScriptedPorts
+    from factory_engine.loader import load_stepdefs
+    from factory_engine.ports import Result
+    from factory_engine.stepkit import simple
+    from factory_engine.store import MemoryStore
+
+    change = FakeChange()
+    change.code_sha = lambda ref, *a: head if ref == "HEAD" else ref  # type: ignore[method-assign]
+
+    class Ports_(ScriptedPorts):  # the real triage on the stored verdicts, the rest scripted
+        def run(self, call: Any) -> Result:
+            if call.step != "triage" or call.phase == "prepare":
+                return super().run(call)
+            fn = simple.triage_run if call.phase == "run" else simple.triage_eval
+            out = fn({"inputs": call.inputs, "output": call.output}, kit(change))
+            return Result(outcome=out.get("outcome"), output=out.get("output"))
+
+    root = Path(simple.__file__).parents[1]
+    store = MemoryStore()
+    ports = Ports_({"suites": ["environment"]})
+    ex = Executor(load_flow(root / "flows" / "release.yaml"), load_stepdefs(root / "steps"), store,
+                  ports.ports)  # fmt: skip
+    ex.start({"milestone": {"id": "M1"}, "milestones": [], "change": {}})
+
+    def parked(r: Any) -> None:
+        r.status, r.current, r.reason = "park", "triage", "final-verify still fails"
+        r.visits.update({"triage": 1, "final-verify": 1, "fix-all": 2})
+        r.outcomes.update({"triage": "park", "final-verify": "gap"})
+        r.data["final-verify"] = {"output": {"testedRevision": "aaa"}, "log": "req-1 fails"}
+        r.data["triage"] = {"output": {"status": "park"}}  # stored by an engine before this one
+
+    store.update(parked)
+    rec = ex.run(resume=True)
+    assert (rec.status, rec.current) == ("park", stop), rec.reason
