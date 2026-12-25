@@ -314,6 +314,8 @@ def _worse(old: Any, new: Any, lower: bool, at: str = "") -> str | None:
         return f"{at} shrank" if not lower and not a <= b else None
     if isinstance(old, int | float) and isinstance(new, int | float) and not isinstance(old, bool):
         return f"{at} got worse ({old} to {new})" if (new > old if lower else new < old) else None
+    if isinstance(old, str) and isinstance(new, str):
+        return None  # a hash or label has no direction; its numeric siblings carry the verdict
     return None if old == new else f"{at} changed"
 
 

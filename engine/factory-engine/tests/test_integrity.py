@@ -336,6 +336,19 @@ def test_a_baseline_key_removed_is_worse_when_higher_is_better() -> None:
     assert "removed" in (integrity._worse({"a": 1, "b": 2}, {"a": 1}, lower=False) or "")
 
 
+def test_a_string_leaf_has_no_direction_only_the_numbers_carry_the_verdict() -> None:
+    old = {"f": {"metric": 170, "sha256": "aa", "symbol": "K"}}
+    for lower in (True, False):  # a hash or label changing is not a regression either way
+        same = {"f": {"metric": 170, "sha256": "bb", "symbol": "K"}}
+        assert integrity._worse(old, same, lower) is None
+    down = {"f": {"metric": 167, "sha256": "bb", "symbol": "K"}}
+    up = {"f": {"metric": 171, "sha256": "bb", "symbol": "K"}}
+    assert integrity._worse(old, down, lower=True) is None
+    assert "got worse" in (integrity._worse(old, up, lower=True) or "")
+    assert "got worse" in (integrity._worse(old, down, lower=False) or "")
+    assert integrity._worse(old, {"f": {"metric": "x", "sha256": "aa", "symbol": "K"}}, True)
+
+
 def test_a_removed_map_key_is_a_shrink_a_new_key_or_a_raised_value_is_worse() -> None:
     old = {"/a.ts": {"x": 3}, "/b.ts": {"x": 1}}
     assert integrity._worse(old, {"/a.ts": {"x": 3}}, lower=True) is None
