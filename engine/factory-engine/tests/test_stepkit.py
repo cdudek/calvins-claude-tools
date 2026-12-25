@@ -1067,7 +1067,7 @@ def test_delta_apply_needs_fresh_full_coverage_then_patches_specs(tmp_path: Path
 
     _git(tmp_path, "init", "-q", "-b", "main")
     (tmp_path / "specs").mkdir()
-    (tmp_path / "specs/a.md").write_text("- req-9: old text\n")
+    (tmp_path / "specs/a.md").write_text("- req-9: old `text`\n")  # the delta quotes it bare
     delta_md = (
         "## specs/a.md\n### ADDED Requirements\n- req-1: When a, the system shall b\n"
         "### MODIFIED Requirements\n- req-9: (was) old text (now) new text\n"
