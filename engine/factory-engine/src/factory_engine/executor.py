@@ -424,8 +424,13 @@ class Executor:
                 r.sessions[sid] = v.session
             r.budgets[sid] = r.budgets.get(sid, 0) + v.iterations
             if v.pending:
-                r.pending = {"step": sid, "job": v.pending.id, "deadline": v.pending.deadline}
-                if outcome == "pending":  # a poll of a live job is no new visit of the step
+                until, was = v.pending.deadline, r.pending or {}
+                if outcome == "waiting" and (was.get("step"), was.get("job")) == (
+                    sid, v.pending.id
+                ):  # fmt: skip
+                    until = was["deadline"]  # the wait ends when its first look said, not later
+                r.pending = {"step": sid, "job": v.pending.id, "deadline": until}
+                if outcome in ("pending", "waiting"):  # a poll is no new visit of the step
                     r.visits[sid] = max(0, r.visits.get(sid, 1) - 1)
             elif r.pending and r.pending["step"] == sid:
                 r.pending = None
@@ -740,6 +745,7 @@ class Executor:
     def _reopen(self, r: RunRecord) -> None:
         """The owner's retry: a fix step that spent its budget gives way to the one step that
         sent the run to it, so that check runs again (the owner may have fixed the cause)."""
+        self._wait_again(r)
         cur = r.current or ""
         senders = self._senders(r)
         back = r.outcomes.get(cur) == EXHAUSTED and len(senders) == 1
@@ -782,9 +788,19 @@ class Executor:
                 return s.id
         return None
 
+    @staticmethod
+    def _wait_again(r: RunRecord) -> None:
+        """A retry of a step that stopped while it waited for a job starts a new wait: a new
+        deadline, and the looks an older engine counted as visits are given back."""
+        out = (r.data.get(r.current or "") or {}).get("output")
+        if isinstance(out, dict) and out.get("status") == "waiting":
+            r.pending = None
+            r.visits[str(r.current)] = 0
+
     def _retried(self, r: RunRecord) -> None:
         """A retry the answer already set going (the owner's, or the engine's by default): tasks
         still open rebuild first, else the step's output may name where a retry starts."""
+        self._wait_again(r)
         r.reopened, r.stall = False, {}
         at = self._unbuilt(r) or self._hint(r, self._senders(r))
         if at is not None and r.current != at:
