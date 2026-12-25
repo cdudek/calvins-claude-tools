@@ -20,6 +20,7 @@ from factory_engine.questions import (
 from factory_engine.record import RunRecord
 from factory_engine.stepkit import simple
 from factory_engine.stepkit.fake import FakeChange
+from factory_engine.stepkit.findings import advice
 from factory_engine.store import GitRefStore
 from factory_engine.trackers import FakeTracker
 from tests.test_fix_round import grant
@@ -201,6 +202,17 @@ def test_a_granted_round_runs_for_ux_and_verify_findings_although_no_review_fail
     assert "## security\nsecurity: major src/app/App.tsx:52 x" in got["log"]
     assert got["recheck"] == {"security": True}  # final-verify always runs again; ux has no review
     assert triage(grants, rounds=2)["status"] == "clean"  # the grant is spent by that round
+
+
+def test_a_granted_round_runs_for_a_major_the_engine_marked_as_advice() -> None:
+    major = {"severity": "major", "file": "src/a.ts", "line": 3, "message": "x", "why": "no repro"}
+    [item] = advice([major])  # the review passes with it, and the owner is still asked
+    covered = {"id": "item-4", "review": "security", "reason": f"security: {item['reason']}"}
+    got = triage([{**grant(1), "items": [covered]}], rounds=1)
+    assert got["status"] == "fix" and "src/a.ts:3" in got["log"]
+    assert got["recheck"] == {"security": True}
+    fixed = {**covered, "reason": "security: major src/a.ts:3 x"}  # it blocked, and now passes
+    assert triage([{**grant(1), "items": [fixed]}], rounds=1)["status"] == "clean"
 
 
 def test_a_failing_final_verify_keeps_its_requirement_line_and_gets_the_findings_too() -> None:
