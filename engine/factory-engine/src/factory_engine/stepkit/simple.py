@@ -338,6 +338,17 @@ def ship_triage(
     return result(output={**out, "status": "done", "items": items, "note": note})
 
 
+def candidate_moved(kit: Kit, ins: dict[str, Any]) -> bool:
+    """New code since final-verify judged it (an owner's retry after commits): the stored verdict
+    says nothing about HEAD. Once per move, so a verify that leaves no new verdict parks."""
+    seen = str((ins.get("verifyOut") or {}).get("testedRevision") or "")
+    port = kit.change if kit else None
+    if not (port and seen) or (ins.get("previous") or {}).get("status") == "moved":
+        return False
+    was, now = port.code_sha(seen, kit.cwd), port.code_sha("HEAD", kit.cwd)
+    return bool(was and now and was != now)
+
+
 def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """`recheck` names the reviews the next pass runs again: the ones that failed in this pass,
     and only when a fix round follows. Every other review keeps its verdict (the batch rule)."""
@@ -417,6 +428,10 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if requirement:
         why = _first_line(ins.get("verifyLog")) or str(ins.get("verify"))
         note = f"final-verify still fails a requirement after {rounds} fix round(s): {why}"
+        if candidate_moved(kit, ins):
+            again = dict.fromkeys(RECHECKED, True)
+            moved = "the candidate moved since the verdict: verify it again"
+            return result(output={**out, "status": "moved", "recheck": again, "note": moved})
         return result(output={**out, "status": "park", "note": note})
     if "architecture" in failing:  # a code check, so the builder's one fix turn is its only round
         why = _first_line(ins.get("architectureLog")) or str(ins.get("architecture"))
@@ -468,7 +483,8 @@ def triage_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     out = doc.get("output") or {}
     # shipped at the owner's word: the findings are already answered, never asked again
     asked = not ship_stands(kit, inputs(doc))
-    return {**status_eval(doc, ("clean", "fix", "done", "park", "recheck", "proof"), "park"),
+    known = ("clean", "fix", "done", "park", "recheck", "proof", "moved")
+    return {**status_eval(doc, known, "park"),
             "items": list(out.get("items") or []) if asked else []}  # fmt: skip
 
 
