@@ -620,6 +620,9 @@ def _builder_visit(
                 session
             ):  # a resumed prompt omits its inputs: the refusal and the new URL go as feedback
                 note = [f"refused: {brief['refused']}"] if brief.get("refused") else []
+                if brief.get("granted"):
+                    names = ", ".join(brief["granted"])
+                    note.append(f"granted: these files are yours now, fix the cause there: {names}")
                 note += [extra] * bool(extra)
                 if "app" in brief:
                     note.append(
@@ -1382,7 +1385,9 @@ def finished_files(
 ) -> list[str]:
     """The files a builder asks for (`needs`, or `path:line` in a blocked one's notes) that a merged
     milestone's task owns: nobody else is working on them, so the pass that found the cause there
-    may fix it. Never a file of a milestone still to come, never a protected path."""
+    may fix it. A file no task owns counts too when it lies in a source folder (two levels deep,
+    `src/ui/`) finished tasks worked in. Never a file of a milestone still to come, a test, a
+    dot folder or a protected path."""
     said = output if isinstance(output, dict) else {}
     needs = said.get("needs")
     asked = [p for p in needs if isinstance(p, str)] if isinstance(needs, list) else []
@@ -1400,7 +1405,12 @@ def finished_files(
 
     def free(p: str) -> bool:
         done = [ok for f, ok in owners if f == p or (f.endswith("/") and p.startswith(f))]
-        return bool(done) and all(done) and not _is_closed(p, env.plan.get("protected"), declared)
+        if not done:  # nobody's file: only beside finished work, never a test, config or rule
+            top = "/".join(p.split("/")[:2]) + "/"
+            beside = p.count("/") >= 2 and any(ok and f.startswith(top) for f, ok in owners)
+            if not beside or p.startswith(".") or ".." in p.split("/") or TEST_FILE.search(p):
+                return False
+        return all(done) and not _is_closed(p, env.plan.get("protected"), declared)
 
     return [p for p in dict.fromkeys(asked) if not in_files(p, have) and free(p)]
 

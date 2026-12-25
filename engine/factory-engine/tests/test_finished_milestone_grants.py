@@ -4,6 +4,7 @@ run parked; the round before it had put screen rules in the global stylesheet in
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -33,9 +34,9 @@ class AsksOnce(FakeAgent):
         self.notes = notes
 
     def run(self, call: StepCall) -> Result:
-        res = super().run(call)
+        res = replace(super().run(call), session="s1")
         blocked = {"status": "blocked", "commits": [], "notes": self.notes}
-        return res if "granted" in call.inputs else Result(output=blocked)
+        return res if "granted" in call.inputs else Result(output=blocked, session="s1")
 
 
 def blocked_round(
@@ -53,6 +54,8 @@ def test_a_blocked_fix_gets_the_finished_milestones_file_it_cites(tmp_path: Path
     agent, tasks = blocked_round(tmp_path, "hardcoded in src/ui/Card.tsx:156 (and :181)", M1_MERGED)
     assert [c.inputs.get("granted") for c in agent.calls] == [None, ["src/ui/Card.tsx"]]
     assert agent.calls[1].inputs["owned"] == ["src/Screen.tsx", "src/ui/Card.tsx"]
+    # a resumed session is sent only its feedback, never the new inputs
+    assert "src/ui/Card.tsx" in str(agent.calls[1].feedback)
     assert [g[1] for g in tasks.grants] == [["src/Screen.tsx"], ["src/ui/Card.tsx"]]
 
 
@@ -117,3 +120,24 @@ def test_a_tasks_refusals_never_spend_the_milestones_repair_budget(tmp_path: Pat
         w.t.attempt("builder", "refused", "T1")
     first = w.t.attempt("builder", "the milestone's own bug")
     assert first.n == 1 and not first.spent
+
+
+@pytest.mark.parametrize(
+    ("path", "ok"),
+    [
+        ("src/ui/layouts/Box.css", True),  # no task owns it, finished tasks worked in src/ui/
+        ("src/other/Box.css", False),
+        ("src/loose.ts", False),
+        ("src/ui/Card.test.tsx", False),
+        ("src/ui/../../.github/ci.yml", False),
+        (".config/checks/rules/kit.mjs", False),
+        ("scripts/ci-local", False),
+        ("package.json", False),
+    ],
+)
+def test_a_file_no_task_owns_is_granted_only_beside_finished_work(
+    tmp_path: Path, path: str, ok: bool
+) -> None:
+    e = env(FakeAgent(), FakeTasks(), tmp_path, plan={"milestones": LATER})
+    said = {"status": "built", "needs": [path]}
+    assert native.finished_files(e, said, [], M1_MERGED) == [path] * ok
