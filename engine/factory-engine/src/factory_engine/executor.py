@@ -434,7 +434,8 @@ class Executor:
             self._go(r, step, sd, target or BLOCKED, why or f"`{sid}` -> {outcome}{said}", group)
             if group is None:
                 r.inflight = None
-                if not (outcome == "pending" and v.pending):  # a poll is the same visit
+                # a poll is the same visit; a step that waits for a job (the PR's CI) is not stuck
+                if not (outcome in ("pending", "waiting") and v.pending):
                     self._stall(r, sid)
 
         return self._finish(

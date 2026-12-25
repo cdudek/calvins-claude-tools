@@ -47,6 +47,7 @@ from factory_engine.questions import (
     refresh_fix_offer,
     reopen_defaulted_items,
     rescope_fix_rounds,
+    start_fix_round,
     surfacer,
 )
 from factory_engine.record import READY, RUNNING, RunRecord, engine_revision
@@ -439,6 +440,8 @@ def cmd_resume(
     if _lease_held(rec):  # a watcher's resume and a manual one never run together
         print(f"{run_id}: already running (pid {rec.lease.get('pid')})", file=sys.stderr)
         return 1
+    if start_fix_round(store):
+        print(f"{run_id}: the granted fix round starts: the release goes back to its reviews")
     me = repos.lease()
     store.update(lambda r: r.lease.update(me))
     try:

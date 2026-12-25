@@ -14,6 +14,7 @@ from factory_engine.questions import (
     record_answer,
     refresh_fix_offer,
     settle_fix_rounds,
+    start_fix_round,
     stop_question,
     surfacer,
     take_default,
@@ -224,3 +225,19 @@ def test_a_granted_round_hands_the_builder_the_findings_the_grant_covers() -> No
     assert "## security\nsecurity: blocker a.ts:1 export path" in got["log"]
     assert got["recheck"].get("security") is True  # the fix is checked by the review it answers
     assert "## security" not in triage(rounds=1, security="skipped")["log"]  # an ordinary round
+
+
+def test_a_round_granted_while_the_release_pr_waits_goes_back_to_the_reviews_once(
+    repo: Path,  # noqa: F811
+) -> None:
+    parent, _ = parked_release(repo)
+    child = GitRefStore(repo, "r/release")
+    child.update(lambda c: setattr(c, "current", "release-pr"))
+    assert start_fix_round(parent) is False  # nothing granted
+    ledger.append(repo, "chg", lambda recs: [grant(1)])
+    assert start_fix_round(parent) is True
+    now = child.load()
+    assert now is not None and now.reopened and now.pending is None
+    assert now.data["release-pr"]["output"]["reopenAt"] == "reviews"
+    child.update(lambda c: c.visits.update({"triage": 2, "fix-all": 2}))  # the round ran
+    assert start_fix_round(parent) is False

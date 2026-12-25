@@ -756,6 +756,24 @@ def test_polls_of_a_live_job_after_a_fix_are_not_stall_repeats(defs: dict[str, S
     assert rec.status == "done", rec.reason
 
 
+def test_a_release_waiting_for_its_ci_is_not_stalled() -> None:
+    # nymphes #352: four looks at a PR whose checks still ran parked the release as stalled
+    ci = {"outcome": "waiting", "pending": {"id": "ci-1", "deadline": 5000.0}}
+    red = {"outcome": "red", "items": [{"reason": "open"}]}
+    flow, defs = custom(
+        {"check": {"outcomes": ["red"]}, "pr": {"outcomes": ["waiting", "handoff"]}},
+        [
+            {"id": "check", "uses": "check", "next": {"red": "pr"}},
+            {"id": "pr", "uses": "pr", "next": {"waiting": "pr", "handoff": "done"}},
+        ],
+    )
+    script: dict[str, list[Any]] = {"check": [red], "pr": [*[ci] * 7, "handoff"]}
+    ex = Executor(flow, defs, MemoryStore(), ScriptedPorts(script).ports, clock=lambda: 1000.0)
+    ex.start({})
+    rec = ex.run()
+    assert rec.status == "done", rec.reason
+
+
 def test_a_stalled_park_reopens_on_resume_and_one_with_its_own_question_does_not() -> None:
     flow, defs = _ping_pong()
     store = MemoryStore()
