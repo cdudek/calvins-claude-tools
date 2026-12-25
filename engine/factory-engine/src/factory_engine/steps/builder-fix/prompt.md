@@ -23,7 +23,8 @@ Input: the plan path, the task id, the milestone branch, and the delta requireme
 - Edit an existing test file: put new tests in a new file (`finish` refuses the task: "existing test changed or deleted"). The one exception is a file the brief names under "Trigger tests to grow" or your task's `allowTestEdits`: edit exactly those.
 - Switch test parallelism off (`--runInBand`, `-j1`, `--maxWorkers=1`, `--fileParallelism=false`) or edit a test config.
 - Edit, delete, skip or weaken an existing test, snapshot or fixture, except the exception above, nothing else.
-- Edit CI config, `.github/`, `.factory/`, baseline files (`.fitness/**`, `*baseline*.json`), `specs/`, `delta.md`, `plan.md` or anything under `~/.factory/scenarios`; do not try to read the scenarios.
+- Edit CI config, `.github/`, `.factory/`, baseline files (`.fitness/**`, `*baseline*.json`) except the ones in `inputs.baselines` (below), `specs/`, `delta.md`, `plan.md` or anything under `~/.factory/scenarios`; do not try to read the scenarios.
+- Baselines: the plan's declared baseline files (`inputs.baselines`) are yours to shrink. When a check says one is stale ("run --write-baseline to shrink it"), regenerate it with the repo's own write-baseline command. It may only improve; `finish` refuses anything else. Any other baseline file stays forbidden.
 - Add `|| true`, `.skip(`, `.only(`, an always-passing mock, or a lint suppression (`biome-ignore`, `eslint-disable`, `oxlint-disable`, `@ts-ignore`, `@ts-expect-error`, `# noqa`).
 - Grow scope. A missing requirement or a conflicting plan goes in your report, with the part of the task you could finish; do not guess.
 
