@@ -96,6 +96,19 @@ def test_claude_call_end_to_end(env: Env) -> None:
     assert (env.repo / ".factory/runs/r1/profiles/s-v1-i1-profile.json").is_file()
 
 
+@pytest.mark.parametrize("exit_code", ["0", "1"])
+def test_every_visit_gets_its_own_temp_folder_that_is_deleted_after_it(
+    env: Env, exit_code: str
+) -> None:  # builders copied whole checkouts into one shared folder: 57 GB in a few days
+    env.extra["FAKE_EXIT"] = exit_code
+    router = AgentRouter(env.ctx())
+    router.run(call("builder"))
+    router.run(call("verifier"))
+    one, two = (Path(c["env"]["CLAUDE_CODE_TMPDIR"]) for c in env.calls())
+    assert one != two and one.parent == two.parent == Path("/tmp")
+    assert not one.exists() and not two.exists()
+
+
 def test_plain_text_is_not_accepted(env: Env) -> None:
     env.extra["FAKE_REPLY"] = "verdict: passed"
     res = AgentRouter(env.ctx()).run(call("builder"))
