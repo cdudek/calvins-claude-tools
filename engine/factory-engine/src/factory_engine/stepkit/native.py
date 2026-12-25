@@ -38,7 +38,7 @@ from factory_engine.config import (
     names_requirement,
 )
 from factory_engine.context import RunContext, call_name
-from factory_engine.integrity import Violation
+from factory_engine.integrity import Violation, in_files
 from factory_engine.ledger import code_sha
 from factory_engine.plancheck import deps_of
 from factory_engine.ports import AgentPort, Result, StepCall
@@ -811,6 +811,8 @@ def _task_visit(
         brief["divergence"] = call.inputs["divergence"]
     if refused:
         brief["refused"] = refused
+    if granted := grant_files(tasks.records(), m["id"], "widen", task["id"]):
+        brief["granted"] = granted
     brief["agentFiles"] = {task["id"]: standards.agent_files(wt, owned_files(task))}
     said = _builder_visit(call, env, m, wt, "build-tasks/prompt.md", brief)
     said = checked_visit(call, env, m, wt, "build-tasks/prompt.md", brief, said)
@@ -827,6 +829,11 @@ def _task_visit(
     text = fin.text[-1500:]
     if fin.ok:
         text += record_evidence(tasks, said.output, m["id"], task["id"], sha, said.log_name)
+    elif word != "owner":
+        have = [*owned_files(task), *granted]
+        if more := finished_files(env, said.output, have, tasks.records()):
+            tasks.grant("widen", more, "the cause is in a finished milestone's file", task["id"])
+            return "failed", f"{text}\ngranted for the next pass: {', '.join(more)}"
     return word, text
 
 
@@ -1373,11 +1380,15 @@ def round_files(
 def finished_files(
     env: NativeEnv, output: Any, have: list[str], recs: list[dict[str, Any]]
 ) -> list[str]:
-    """The files a blocked fix builder cites (`path:line` in its notes) that a merged milestone's
-    task owns: nobody else is working on them, so the round that found the cause there may fix it.
-    Never a file of a milestone still to come, never a protected path."""
+    """The files a builder asks for (`needs`, or `path:line` in a blocked one's notes) that a merged
+    milestone's task owns: nobody else is working on them, so the pass that found the cause there
+    may fix it. Never a file of a milestone still to come, never a protected path."""
     said = output if isinstance(output, dict) else {}
-    if said.get("status") != "blocked":
+    needs = said.get("needs")
+    asked = [p for p in needs if isinstance(p, str)] if isinstance(needs, list) else []
+    if said.get("status") == "blocked":
+        asked += AT_LINE.findall(str(said.get("notes") or ""))
+    if not asked:
         return []
     owners = [
         (f, receipts.merged(recs, str(x.get("id"))))
@@ -1391,8 +1402,7 @@ def finished_files(
         done = [ok for f, ok in owners if f == p or (f.endswith("/") and p.startswith(f))]
         return bool(done) and all(done) and not _is_closed(p, env.plan.get("protected"), declared)
 
-    cited = dict.fromkeys(AT_LINE.findall(str(said.get("notes") or "")))
-    return [p for p in cited if p not in have and free(p)]
+    return [p for p in dict.fromkeys(asked) if not in_files(p, have) and free(p)]
 
 
 INTEGRITY_FILE = re.compile(

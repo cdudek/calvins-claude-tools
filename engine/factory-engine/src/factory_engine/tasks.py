@@ -343,7 +343,7 @@ def milestone_scope(
     implementation file's blob sits in a commit `finish` merged."""
     ms = str(m.get("id"))
     tasks = list(m.get("tasks") or [])
-    rounds = grant_files(recs, ms, "gap")
+    rounds = [*grant_files(recs, ms, "gap"), *grant_files(recs, ms, "widen")]
     allow = [f for t in tasks for f in t.get("allowTestEdits") or []]
     allow += grant_files(recs, ms, "test")  # the one test the issue's own sentence changes
     return integrity.Scope(
@@ -988,6 +988,7 @@ class Tasks:
                 if r.get("t") == "attempt"
                 and r.get("kind") == kind
                 and all(r.get(k) == v for k, v in fields.items())
+                and (task or not r.get("T"))  # a task's refusals never spend the milestone's own
             )
             return [{"t": "attempt", "kind": kind, **fields, "what": what, "n": n + 1}]
 
@@ -1047,7 +1048,10 @@ class Tasks:
         files = (
             grant_files(recs, self.ms, "gap", task)
             if repair
-            else [f for t in mine for f in t.get("files") or []]
+            else [
+                *(f for t in mine for f in t.get("files") or []),
+                *grant_files(recs, self.ms, "widen", task),  # a finished milestone's, asked for
+            ]
         )
         return integrity.Scope(
             files=files,

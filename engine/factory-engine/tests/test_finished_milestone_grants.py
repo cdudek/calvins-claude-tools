@@ -12,8 +12,10 @@ import pytest
 from factory_engine.ports import Result, StepCall
 from factory_engine.stepkit import native
 from factory_engine.stepkit.fake import FakeTasks
+from factory_engine.tasks import Out, milestone_scope
 
 from .test_native import FakeAgent, call, env
+from .test_tasks import World
 
 LATER = [
     {"id": "M1", "tasks": [{"id": "T1", "files": ["src/ui/Card.tsx", "src/shared.ts"]}]},
@@ -78,3 +80,40 @@ def test_a_protected_file_of_a_finished_milestone_is_never_granted(tmp_path: Pat
     )
     said = {"status": "blocked", "notes": "src/ui/Card.tsx:156"}
     assert native.finished_files(e, said, [], M1_MERGED) == []
+
+
+def test_a_task_gets_the_finished_milestones_files_it_needs_and_a_second_pass(
+    tmp_path: Path,
+) -> None:  # a guard test caught real slips in earlier screens and its task could never pass
+    tasks = FakeTasks(recs=[*M1_MERGED])
+    rounds = ["T2", "T2", ""]
+    tasks.replies["runnable"] = lambda *a: Out(True, rounds.pop(0))
+    tasks.replies["start"] = lambda t: Out(True, t, "started", tmp_path / t)
+    tasks.replies["finish"] = [Out(False, "tests fail", "refused"), Out(True, "ok", "accepted")]
+    needs = ["src/ui/Card.tsx", "src/Panel.tsx", "src/Screen.tsx"]
+    agent = FakeAgent({"builder": {"status": "built", "needs": needs}})
+    res = native.build_tasks(
+        call("x", milestone=LATER[1]), env(agent, tasks, tmp_path, plan={"milestones": LATER})
+    )
+    # not the later milestone's file, not its own
+    assert [g[:2] + g[3:] for g in tasks.grants] == [("widen", ["src/ui/Card.tsx"], "T2")]
+    assert "granted for the next pass: src/ui/Card.tsx" in agent.calls[1].inputs["refused"]
+    assert res.log.count("round ") == 2
+
+
+def test_a_granted_file_is_in_the_tasks_scope_and_the_milestones(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    w.t.grant("widen", ["lib/finished.ts"], "asked for", "T1")
+    recs = w.t.records()
+    st = {"target": "HEAD"}
+    assert "lib/finished.ts" in w.t.scope("T1", st, []).files
+    assert "lib/finished.ts" not in w.t.scope("T2", st, []).files
+    assert "lib/finished.ts" in milestone_scope(w.t.plan, w.t.m, recs, None).files
+
+
+def test_a_tasks_refusals_never_spend_the_milestones_repair_budget(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    for _ in range(4):
+        w.t.attempt("builder", "refused", "T1")
+    first = w.t.attempt("builder", "the milestone's own bug")
+    assert first.n == 1 and not first.spent
