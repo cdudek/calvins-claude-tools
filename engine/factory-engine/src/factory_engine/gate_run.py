@@ -38,6 +38,7 @@ from factory_engine.plancheck import setup_command
 from factory_engine.scrub import scrub_env
 from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.kit import Kit, milestone_of
+from factory_engine.stepkit.receipts import merged
 from factory_engine.stepkit.receipts import outcome as task_outcome
 from factory_engine.tasks import NO_PROJECT, milestone_scope, repin
 from factory_engine.tasks import revision as task_revision
@@ -754,8 +755,9 @@ def evaluate(g: Gate) -> GateResult:
         for t in planned
     )  # fmt: skip
     # a release candidate on the integration tip has no merge above the target: its milestones
-    # were each checked when they merged there
-    if not checked and not nothing and not g.release:
+    # were each checked when they merged there. Its receipt step names no `release`: the ledger's
+    # merge says the same
+    if not checked and not nothing and not (g.release or merged(recs, g.mid)):
         res.fail("integrity", "no task has passed `finish` yet: git shows no factory-merge commit")
     elif checked:
         ok, shown = integrity(g, st, checked)
