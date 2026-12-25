@@ -395,6 +395,10 @@ def test_a_release_candidate_on_the_integration_tip_has_no_merge_left_to_check(
     (f.repo / ".factory/state/M1.json").write_text(json.dumps({"target": f.target, "tasks": {}}))
     f.doc["inputs"]["release"] = True
     assert "integrity" not in gate_run.evaluate(f.gate()).failed
+    del f.doc["inputs"]["release"]  # the receipt step after a restart: the ledger holds the merge
+    assert "integrity" in gate_run.evaluate(f.gate()).failed
+    f.leg.add({"t": "merged", "kind": "milestone", "M": "M1", "sha": f.target})
+    assert "integrity" not in gate_run.evaluate(f.gate()).failed
 
 
 # ---- environment failures never reach a builder (defects 23, 31) ----
