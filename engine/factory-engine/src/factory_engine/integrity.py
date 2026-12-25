@@ -11,7 +11,8 @@ owner may approve it).
 2. Scope: every changed path is a file of the task, a new file or test beside them (the same
    folder, not a file the plan gives another task), an allowed test edit, or (a repair round) a
    path the ledger granted or the milestone's `mayTouch` covers.
-   A path a base sync brought in (HEAD equals the merged-in side there) is not the builder's.
+   A path a base sync brought in (HEAD equals the merged-in side there, or git's merge of it into
+   the milestone's base) is not the builder's.
 3. Protected paths (`profiles.PROTECTED`, the plan's `protected`, the `scripts` of package.json)
    belong to the owner, unless the task's `files` lists exactly that path.
 4. Baselines the plan declares may change only when no entry gets worse.
@@ -551,19 +552,21 @@ def _engine_write(repo: Path, mb: str, path: str, scope: Scope) -> bool:
 
 def _synced(repo: Path, mb: str, paths: list[str]) -> set[str]:
     """Paths that came in by a base sync (main or the integration tip merged into the checkout):
-    HEAD holds exactly what the merged-in side holds there, so they are not the builder's change.
-    A task's `factory-merge:` is not a sync; a conflict resolved to new content is the builder's."""
+    HEAD holds what the merged-in side holds there, or what git's own merge of that side into the
+    milestone's base holds (both changed the file apart from the milestone), so they are not the
+    builder's change. A task's `factory-merge:` is not a sync; a conflict resolved to new content
+    is the builder's."""
     log = _git(repo, "log", "--merges", "--format=%P%x09%s", f"{mb}..HEAD").stdout
-    tips = [
+    refs = [
         parent
         for ln in log.splitlines()
         for parents, _, subject in [ln.partition("\t")]
         if merged_task(subject) is None
         for parent in parents.split()[1:]
     ]
-    return {
-        p for p in paths if tips and any(_blob(repo, "HEAD", p) == _blob(repo, t, p) for t in tips)
-    }
+    for tip in list(refs):  # the merged tree comes first in the output, conflicts or not
+        refs += _git(repo, "merge-tree", "--write-tree", mb, tip).stdout.split()[:1]
+    return {p for p in paths if any(_blob(repo, "HEAD", p) == _blob(repo, r, p) for r in refs)}
 
 
 def _blob(repo: Path, ref: str, path: str) -> str:

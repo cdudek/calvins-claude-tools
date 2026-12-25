@@ -199,7 +199,7 @@ steps:
       previous: steps.triage.output   # none on the first visit: blocking findings of a review that did not run again carry forward
     # fix: the first round (a failing requirement gets a second); done: what is left stays open;
     # park: a requirement still fails after its rounds
-    next: { clean: score, fix: fix-all, done: score, park: park, recheck: reviews, proof: fix-proof }
+    next: { clean: score, fix: fix-all, done: score, park: park, recheck: reviews, proof: fix-proof, moved: suites }
   - id: fix-proof
     uses: proof-fix            # the light path: the builder runs what final-verify could not credit; after a round that left no requirement newly proved, or two rounds, triage goes on: the PR names what is unproven and is never auto-merged
     agent: builder

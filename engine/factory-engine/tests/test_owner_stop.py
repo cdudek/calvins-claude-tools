@@ -210,3 +210,33 @@ def test_approving_a_held_task_sends_the_run_back_to_its_milestones_step() -> No
     after = questions.apply_answers(store)
     assert after.status == "running" and after.current == "milestones"
     assert after.data["milestones"]["unavailable"] == "reopened"
+
+
+# ---- the park itself offers the approval ----
+
+
+def test_the_park_question_approves_the_paths_and_the_next_check_records_the_grant(
+    tmp_path: Path,
+) -> None:
+    rec = parent_with(None)
+    rec.items[0]["reason"] = "M1 changes files only you may approve: package.json"
+    rec.status, rec.current = "park", "release"
+    rec.reason = f"`release` -> parked: {rec.items[0]['reason']}. No builder can fix this."
+    q = questions.stop_question(rec, 1)
+    [pick] = [o for o in q["options"] if o["action"] == questions.APPROVE_PATHS]
+    assert pick["label"] == f"Approve {', '.join(PATHS)} for M1"
+    assert not any(o["recommended"] for o in q["options"])  # never taken by default
+    q.update(status="answered", answer=pick["key"])
+    rec.questions.append(q)
+    store = MemoryStore()
+    store.init(rec)
+    after = questions.apply_answers(store)
+    assert after.status == "running" and not after.reopened
+    tasks = FakeTasks()
+    tasks.integrity = Integrity([BASE, SCRIPTS])
+    res, _ = fix(tasks, tmp_path, OWNER_LOG, parent_record=lambda: after)
+    assert res.output is not None and res.output["status"] == "done"
+    assert tasks.grants == [("owner", PATHS, "owner approved: item-1", None)]
+    after.status = "park"  # answered: the next stop does not ask for it again
+    again = questions.stop_question(after, 2)
+    assert questions.APPROVE_PATHS not in [o["action"] for o in again["options"]]
