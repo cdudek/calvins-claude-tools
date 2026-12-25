@@ -470,6 +470,7 @@ def _session_visit(
                              "port": free_port(),
                              "namesRequirement": names_requirement(env.ctx.repo),
                              "checks": _checks(env), "setup": env.plan.get("setup"),
+                             "baselines": _baselines(env),
                              "evidenceDir": evidence_dir(env),
                              "planDir": plan_dir(env)}  # fmt: skip
     if started.reqs:
@@ -763,6 +764,21 @@ def outside_files(text: str) -> set[str]:
     return set(OUTSIDE.findall(text))
 
 
+def _baselines(env: NativeEnv) -> list[str]:
+    """The baseline files the plan declares: the one baseline edit a builder may make (shrink only,
+    `integrity` refuses anything else)."""
+    return sorted(env.plan.get("baselines") or {})
+
+
+def _is_closed(path: str, protected: Any, baselines: Any = ()) -> bool:
+    """A path no grant may open: protected, or a baseline file the plan does not declare."""
+    globs = [*PROTECTED, *(protected or [])]
+    undeclared = path not in baselines and any(
+        fnmatchcase(path, g) for g in (".fitness/*", "*baseline*.json")
+    )
+    return undeclared or any(fnmatchcase(path, g) for g in globs)
+
+
 def _checks(env: NativeEnv) -> list[str]:
     """The repo's configured check commands: what a builder runs before it finishes."""
     return [str(c["command"]) for c in configured(env.ctx.repo)]
@@ -786,6 +802,7 @@ def _task_visit(
     brief: dict[str, Any] = {"milestone": m, "task": task, "worktree": str(wt), "port": free_port(),
                              "namesRequirement": names_requirement(env.ctx.repo),
                              "checks": _checks(env), "setup": env.plan.get("setup"),
+                             "baselines": _baselines(env),
                              "evidenceDir": evidence_dir(env),
                              "planDir": plan_dir(env)}  # fmt: skip
     if started.reqs:
@@ -1002,7 +1019,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     built = session_built(env, cwd) if env.plan.get("light") else []
     files, note = round_files(
         m, ins.get("milestones"), log, cwd, env.plan.get("milestones"), built,
-        env.plan.get("protected"),
+        env.plan.get("protected"), _baselines(env),
     )  # fmt: skip
     if env.plan.get("light"):
         note = ""  # one milestone is the whole change: "no other milestone" hid the real reason
@@ -1034,6 +1051,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
              "owned": files, "port": free_port(),
              "namesRequirement": names_requirement(env.ctx.repo),
              "checks": _checks(env), "setup": env.plan.get("setup"),
+                             "baselines": _baselines(env),
              "evidenceDir": evidence_dir(env),
              "planDir": plan_dir(env)}  # fmt: skip
     if started.reqs:
@@ -1293,6 +1311,7 @@ def round_files(
     plan_milestones: Any = None,
     built: list[str] | None = None,
     protected: list[str] | None = None,
+    baselines: list[str] | None = None,
 ) -> tuple[list[str], str]:
     """The files a repair round owns (its `grant` in the ledger, which integrity holds it to):
     its own milestone's; in the release, which passes every milestone because its candidate holds
@@ -1331,16 +1350,15 @@ def round_files(
     def owned(p: str) -> bool:
         return p in held or any(f.endswith("/") and p.startswith(f) for f in held)
 
-    closed = [*PROTECTED, *(protected or []), ".fitness/*", "*baseline*.json"]
     granted = {
         p
         for p in explicit_files(text)
-        if p not in own | named and not owned(p) and not any(fnmatchcase(p, g) for g in closed)
+        if p not in own | named and not owned(p) and not _is_closed(p, protected, baselines or ())
     }
     granted |= {
         p
         for p in (s.strip() for s in INTEGRITY_FILE.findall(text))
-        if p not in own | named and not any(fnmatchcase(p, g) for g in closed)
+        if p not in own | named and not _is_closed(p, protected, baselines or ())
     }
     if named - own or granted:
         return sorted(own | named | granted), ""
@@ -1367,11 +1385,11 @@ def finished_files(
         for t in x.get("tasks") or []
         for f in t.get("files") or []
     ]
-    closed = [*PROTECTED, *(env.plan.get("protected") or []), ".fitness/*", "*baseline*.json"]
+    declared = _baselines(env)
 
     def free(p: str) -> bool:
         done = [ok for f, ok in owners if f == p or (f.endswith("/") and p.startswith(f))]
-        return bool(done) and all(done) and not any(fnmatchcase(p, g) for g in closed)
+        return bool(done) and all(done) and not _is_closed(p, env.plan.get("protected"), declared)
 
     cited = dict.fromkeys(AT_LINE.findall(str(said.get("notes") or "")))
     return [p for p in cited if p not in have and free(p)]
