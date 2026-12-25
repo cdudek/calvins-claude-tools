@@ -37,7 +37,7 @@ def apply_entries(text: str, entries: list[Any], slug: str) -> tuple[str, list[s
         m = rx.search(text)
         if m and section == "MODIFIED" and spec_patch.norm(m.group(0).split(":", 1)[1]) == new:
             continue  # the text is already there: a base merge brought it
-        if not m or (prior is not None and prior not in spec_patch.norm(m.group(0))):
+        if not m or (prior is not None and prior not in spec_patch.plain(m.group(0))):
             missing.append(rid)
             continue
         replacement = f"- {rid}: {new}" if section == "MODIFIED" else f"- {rid}: removed by {slug}"

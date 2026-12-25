@@ -32,6 +32,11 @@ def norm(t: str) -> str:
     return TAGS.sub("", re.sub(r"\s+", " ", t.translate(QUOTES))).strip()
 
 
+def plain(t: str) -> str:
+    """`norm` without code marks: a delta may quote the prior text bare."""
+    return norm(t).replace("`", "")
+
+
 def entries(delta_text: str) -> list[Entry]:
     """The entries of the delta."""
     sect: str | None = None
@@ -63,7 +68,7 @@ def entries(delta_text: str) -> list[Entry]:
             if sect == "MODIFIED" and (
                 was := re.search(r"\(was\)\s*(.*?)\s*\(now\)\s*(.*)$", body)
             ):
-                prior, body = norm(was.group(1)), was.group(2)
+                prior, body = plain(was.group(1)), was.group(2)
             found.append((sect, m.group(1), prior, norm(body), dest))
         elif sect and (d := SPEC.search(line)):
             dest = d.group(1)
@@ -135,7 +140,7 @@ def check(
             e[1] == rid
             and here(e[4])
             and e[0] in ("MODIFIED", "REMOVED")
-            and (e[2] is None or e[2] == text)
+            and (e[2] is None or e[2] == plain(text))
             for e in ents
         ):
             return False
