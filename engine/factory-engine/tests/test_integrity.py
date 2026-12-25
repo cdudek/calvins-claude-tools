@@ -321,15 +321,26 @@ def test_a_moved_baseline_key_with_equal_or_lower_counts_passes(repo: Path) -> N
 
 def test_a_moved_baseline_key_with_a_raised_count_fails(repo: Path) -> None:
     res = _moved_baseline(repo, {"x": 4, "y": 1})
-    assert [v.kind for v in res.violations] == ["owner"] and "removed" in whys(res)
+    assert [v.kind for v in res.violations] == ["owner"] and "is new" in whys(res)
 
 
-def test_a_baseline_key_of_a_deleted_file_is_judged_as_before(repo: Path) -> None:
+def test_a_baseline_key_of_a_deleted_file_is_a_shrink_when_lower_is_better(repo: Path) -> None:
     _on_main(repo, {"ops/h.ts": "export const h = 1\n", "bl.json": json.dumps(BL)})
     git(repo, "rm", "-q", "ops/h.ts")
     commit(repo, {"bl.json": json.dumps({"a": {"/ops/g.ts": {"x": 1}}})})
     res = run(repo, files=["ops/", "bl.json"], baselines={"bl.json": "lower-is-better"})
-    assert [v.kind for v in res.violations] == ["owner"] and "removed" in whys(res)
+    assert res.ok
+
+
+def test_a_baseline_key_removed_is_worse_when_higher_is_better() -> None:
+    assert "removed" in (integrity._worse({"a": 1, "b": 2}, {"a": 1}, lower=False) or "")
+
+
+def test_a_removed_map_key_is_a_shrink_a_new_key_or_a_raised_value_is_worse() -> None:
+    old = {"/a.ts": {"x": 3}, "/b.ts": {"x": 1}}
+    assert integrity._worse(old, {"/a.ts": {"x": 3}}, lower=True) is None
+    assert "is new" in (integrity._worse(old, {**old, "/c.ts": {"x": 1}}, lower=True) or "")
+    assert "got worse" in (integrity._worse(old, {**old, "/a.ts": {"x": 4}}, lower=True) or "")
 
 
 def test_outside_the_task_on_a_plain_path_is_the_builders_on_a_protected_one_the_owners(

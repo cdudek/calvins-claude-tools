@@ -298,8 +298,8 @@ def _granted_edit(old: str, new: str, path: str, block: str) -> list[str]:
 def _worse(old: Any, new: Any, lower: bool, at: str = "") -> str | None:
     if isinstance(old, dict) and isinstance(new, dict):
         for k in old:
-            if k not in new:
-                return f"{at}/{k} was removed"  # a dropped threshold is the worst a baseline gets
+            if k not in new and not lower:  # lower-is-better: a removed key (deleted file) shrank
+                return f"{at}/{k} was removed"  # a dropped threshold is the worst a floor gets
         for k, v in new.items():
             if k not in old:
                 return f"{at}/{k} is new"
