@@ -85,7 +85,8 @@ def update(kit: Kit, ship: dict[str, Any], slug: str, plan: str) -> tuple[bool, 
         return True, f"already contains {tip}"
     restore_recorded_dirt(kit.cwd)  # the app's own rewrite of a tracked file is not in the way
     rc, out = kit.shell.run(
-        ["git", *IDENT, "-c", "merge.conflictStyle=merge", "merge", "--no-edit", tip], kit.cwd
+        ["git", *IDENT, "-c", "merge.conflictStyle=merge", "merge", "--no-edit", "-m",
+         "chore(factory): sync the integration tip into the milestone", tip], kit.cwd
     )
     if rc == 0:
         return True, f"now contains {tip}"

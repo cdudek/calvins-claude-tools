@@ -46,6 +46,24 @@ from factory_engine.plancheck import BLOCK
 from factory_engine.profiles import PROTECTED, is_architecture_path
 from factory_engine.trackers.config import load_tracker_config
 
+# The subject `finish` gives a task's merge: a Conventional Commit, so a repo's commit-message
+# check on HEAD passes on the engine's own merge. Runs begun before 2.20 wrote the old form.
+MERGE_PREFIX = "chore(factory): merge "
+OLD_MERGE_PREFIX = "factory-merge: "
+
+
+def merge_subjects(name: str) -> tuple[str, str]:
+    """Both subjects a merge of the task `name` may carry: new first, then the pre-2.20 form."""
+    return MERGE_PREFIX + name, OLD_MERGE_PREFIX + name
+
+
+def merged_task(subject: str) -> str | None:
+    """The task name a merge subject carries, in either form; None for any other subject."""
+    for prefix in (MERGE_PREFIX, OLD_MERGE_PREFIX):
+        if subject.startswith(prefix):
+            return subject[len(prefix) :]
+    return None
+
 SKIPS = (
     "|| true", ".skip(", ".skip.each", ".skip.for(", "it.only(", "test.only(", "describe.only(",
     "it.only.", "test.only.", "describe.only.", "@pytest.mark.skip",
@@ -538,7 +556,7 @@ def _synced(repo: Path, mb: str, paths: list[str]) -> set[str]:
         parent
         for ln in log.splitlines()
         for parents, _, subject in [ln.partition("\t")]
-        if not subject.startswith("factory-merge: ")
+        if merged_task(subject) is None
         for parent in parents.split()[1:]
     ]
     return {
