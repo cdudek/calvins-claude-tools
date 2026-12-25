@@ -19,6 +19,7 @@ Rules decided here, where the plan left them open:
 from __future__ import annotations
 
 import re
+import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -287,13 +288,19 @@ class AgentRouter:
             with (
                 mounted(src, mount_path(ctx.runs, call.step, call.visit)) as mount,
                 scrubbed(ctx.base_env, cwd) as env,
+                # its own temp folder, gone with the visit: builders copy whole checkouts there.
+                # Short, and in /tmp: a long path makes Claude Code fall back to the shared one
+                tempfile.TemporaryDirectory(
+                    dir="/tmp", prefix="fac-", ignore_cleanup_errors=True
+                ) as tmp,
             ):
                 p = plan(ctx, call, mount, path.read_text())
                 compact.write(p.lists)
                 if p.profile is not None and p.profile_path is not None:
                     write_profile(p.profile_path, p.profile)
                 res = run_child(
-                    p.argv, stdin=p.stdin, cwd=cwd, env=ctx.child_env(env, call),
+                    p.argv, stdin=p.stdin, cwd=cwd,
+                    env={**ctx.child_env(env, call), "CLAUDE_CODE_TMPDIR": tmp},
                     log_path=ctx.log_path(call), idle=role.idle_timeout, deadline=role.deadline,
                 )  # fmt: skip
         except OSError as e:
