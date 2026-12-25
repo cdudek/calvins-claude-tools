@@ -372,8 +372,11 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         return proof_round(ins, out)
     allow, covered, left_out = owed_rounds(kit, milestone_of(doc))
     granted = rounds < allow  # the owner's grant outranks a spent budget
-    # a grant for findings no review "fails" on (final-verify majors, UI/UX items) is a round too
-    owed = granted and any(c.get("review") in ASKED for c in covered)
+    # a grant for findings no review "fails" on (final-verify majors, UI/UX items, a major the
+    # engine marked as advice: `findings.advice`) is a round too
+    owed = granted and any(
+        c.get("review") in ASKED or str(c.get("reason")).endswith(": advice)") for c in covered
+    )
     carried = [*carried, *held_open]  # open items for the release PR, never sent to a builder
     if not failing and not unverified and not carried and not owed:
         return result(output={**out, "status": "clean", "note": "every review passed"})
