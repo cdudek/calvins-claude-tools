@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Sequence
 from typing import Any
 
@@ -35,6 +36,10 @@ from .port import (
 
 ORIGIN = "factory"  # on every bead the factory creates, so the owner knows whose it is
 QUESTION = "factory:question"
+LOCKED = (
+    "another process holds the exclusive lock"  # bd opens its database for one process at a time
+)
+LOCK_WAITS = 60  # seconds, one try each
 
 
 class BeadsTracker(Tracker):
@@ -46,6 +51,11 @@ class BeadsTracker(Tracker):
     def _bd(self, *args: str, stdin: str | None = None) -> str:
         argv = ["bd", *args]
         result = self._run(argv, stdin)
+        for _ in range(LOCK_WAITS):  # another run holds the shared database: nothing was written
+            if result.code == 0 or LOCKED not in f"{result.stderr}\n{result.stdout}":
+                break
+            time.sleep(1)
+            result = self._run(argv, stdin)
         if result.code != 0:
             text = f"{result.stderr}\n{result.stdout}".lower()
             if "no issue found" in text or "no issues found" in text:
