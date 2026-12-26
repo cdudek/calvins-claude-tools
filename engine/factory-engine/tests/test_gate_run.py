@@ -18,10 +18,11 @@ import pytest
 
 from factory_engine import gate_run
 from factory_engine.change import Change
-from factory_engine.gate_run import Gate, GateResult
+from factory_engine.gate_run import ENV_FAIL, Gate, GateResult
 from factory_engine.loader import load_merged
 from factory_engine.stepkit import gate
 from factory_engine.stepkit.kit import Kit
+from factory_engine.tasks import env_failure
 
 M1: dict[str, Any] = {"id": "M1", "tasks": [{"id": "T1", "files": ["a.txt"]}]}
 
@@ -427,6 +428,23 @@ def test_a_missing_environment_gets_one_setup_retry_then_parks_instead_of_going_
     assert cps and all(r["env"] for r in cps)
     key = (cps[0]["suite"], cps[0]["side"], cps[0]["codeSha"], cps[0]["inputHash"], cps[0]["nonce"])
     assert gate_run.find_checkpoint(f.leg.records(), key) is None
+
+
+def test_a_file_missing_outside_the_checkout_is_the_tests_failure(tmp_path: Path) -> None:
+    """Run components-and-layouts: one test ran a script in its own temp clone, the script was not
+    there, and 2,844 passing tests did not keep the milestone from parking as `environment`."""
+
+    def says(path: str) -> bool:
+        text = f"Error: Cannot find module '{path}'\n  code: 'MODULE_NOT_FOUND',"
+        return env_failure(ENV_FAIL, text, tmp_path)
+
+    assert not says("/somewhere/else/move-x1/tools/move.mjs")
+    assert says("left-pad") and says("./generated/client")
+    assert says(f"{tmp_path}/dist/made-by-setup.js")
+    assert says("/hoisted/node_modules/left-pad/index.js")
+    both = "Cannot find module '/else/a.mjs'\nCannot find module 'left-pad'"
+    assert env_failure(ENV_FAIL, both, tmp_path)
+    assert env_failure(ENV_FAIL, "Cannot find module '/else/a'\nsh: pnpm: command not found", tmp_path)
 
 
 def test_both_flows_park_an_environment_failure_instead_of_fixing_it() -> None:

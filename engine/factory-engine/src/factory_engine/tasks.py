@@ -64,6 +64,21 @@ NO_PROJECT = re.compile(
 )
 
 
+MISSING = re.compile(r"Cannot find module ['\"]([^'\"\n]+)['\"]")
+
+
+def env_failure(rx: re.Pattern[str], text: str, wt: Path) -> bool:
+    """True when `text` says the checkout lacks what setup installs. A file missing outside the
+    checkout (a test's own temp folder) is no install's work: that is the test's failure."""
+    missing = MISSING.findall(text)
+    homes = (str(wt), str(wt.resolve()))
+    if missing and all(
+        m.startswith("/") and "node_modules" not in m and not m.startswith(homes) for m in missing
+    ):
+        text = MISSING.sub("", text).replace("MODULE_NOT_FOUND", "")
+    return bool(rx.search(text))
+
+
 def no_project(text: str, wt: Path) -> bool:
     """True when `text` says the tool found no project and `wt` really has no manifest at its
     root (a task that deleted or never added it is judged by the code, not skipped)."""
@@ -1348,7 +1363,7 @@ class Tasks:
                 continue
             if no_project(text, wt):  # no project in the checkout yet: nothing to test, skipped
                 continue
-            if ENV_FAIL.search(text):  # not a result of the code: nothing is charged
+            if env_failure(ENV_FAIL, text, wt):  # not a result of the code: nothing is charged
                 return Out(
                     False,
                     f"{task} tests: {cmd}: the environment lacks what setup makes\n{text[-900:]}",
