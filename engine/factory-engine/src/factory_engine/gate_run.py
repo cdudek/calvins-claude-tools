@@ -40,7 +40,7 @@ from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.kit import Kit, milestone_of
 from factory_engine.stepkit.receipts import merged
 from factory_engine.stepkit.receipts import outcome as task_outcome
-from factory_engine.tasks import NO_PROJECT, milestone_scope, repin
+from factory_engine.tasks import NO_PROJECT, env_failure, milestone_scope, repin
 from factory_engine.tasks import revision as task_revision
 
 TEST_TIMEOUT = 900  # one suite, whatever the call's own deadline
@@ -591,7 +591,7 @@ def checkpoint(
         return None
     result = "TIMEOUT" if res["timedOut"] else "PASS" if res["rc"] == 0 else "FAIL"
     ids = dict(compare.diagnostics(text, wt)) if result == "FAIL" else {}
-    env = result == "FAIL" and bool(ENV_FAIL.search(text))
+    env = result == "FAIL" and env_failure(ENV_FAIL, text, wt)
     if env:  # the finished run is not kept either, or the next call would read the same failure
         shutil.rmtree(jobdir, ignore_errors=True)
     rec = {
