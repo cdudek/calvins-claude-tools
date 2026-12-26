@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from factory_engine.trackers import beads
 from factory_engine.trackers._cli import RunResult
 from factory_engine.trackers.beads import BeadsTracker
 from factory_engine.trackers.port import ClaimError, IssueNotFound, TrackerError
@@ -195,3 +196,19 @@ def test_find_open_keeps_open_beads_whose_description_holds_the_text() -> None:
     closed = {**bead("t-3", status="closed"), "description": "fuzz-fingerprint: ab12"}
     bd = FakeBd(("list -n 0 --json", out([bead("t-1"), hit, closed])))
     assert [i.id for i in BeadsTracker(bd).find_open("fuzz-fingerprint: ab12")] == ["t-2"]
+
+
+def test_a_locked_database_is_waited_for_and_another_failure_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits: list[float] = []
+    monkeypatch.setattr(beads.time, "sleep", waits.append)
+    locked = RunResult(1, '{"error": "embeddeddolt: another process holds the exclusive lock"}', "")
+    answers = [locked, locked, RunResult(0, "ok", "")]
+    assert BeadsTracker(lambda argv, stdin: answers.pop(0))._bd("list") == "ok"
+    assert len(waits) == 2
+    with pytest.raises(TrackerError):
+        BeadsTracker(lambda argv, stdin: RunResult(1, "", "boom"))._bd("list")
+    with pytest.raises(TrackerError, match="exclusive lock"):
+        BeadsTracker(lambda argv, stdin: locked)._bd("list")
+    assert len(waits) == 2 + beads.LOCK_WAITS
