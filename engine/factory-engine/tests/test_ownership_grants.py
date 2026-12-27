@@ -306,7 +306,7 @@ def test_f_a_granted_delete_passes_integrity_and_an_ungranted_one_does_not(proj:
     with_tests(proj)
     commit(proj, {"tests/test_b.py": None})
     allowed = Scope(files=[], allow_test_edits=["tests/test_b.py"],
-                    granted={"tests/test_b.py": ""}, granted_delete=["tests/test_b.py"])  # fmt: skip
+                    granted={"tests/test_b.py": set()}, granted_delete=["tests/test_b.py"])  # fmt: skip
     assert check(proj, "task", allowed).ok
     plain = Scope(files=[], allow_test_edits=["tests/test_b.py"])
     assert "the file is deleted" in check(proj, "task", plain).text

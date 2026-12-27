@@ -189,14 +189,15 @@ def grant_files(
     return out
 
 
-def granted_blocks(recs: list[dict[str, Any]], ms: str) -> dict[str, str]:
-    """Test file -> the one block its `test` grant names."""
-    return {
-        f: r.get("block") or ""
-        for r in recs
-        if r.get("t") == "grant" and r.get("kind") == "test" and r.get("M") == ms
-        for f in r.get("files") or []
-    }
+def granted_blocks(recs: list[dict[str, Any]], ms: str) -> dict[str, set[str]]:
+    """Test file -> every block the milestone's `test` grants name (none: a file the checker
+    cannot read, or a whole-file removal)."""
+    out: dict[str, set[str]] = {}
+    for r in recs:
+        if r.get("t") == "grant" and r.get("kind") == "test" and r.get("M") == ms:
+            for f in r.get("files") or []:
+                out.setdefault(f, set()).update(b for b in [r.get("block")] if b)
+    return out
 
 
 def granted_deletes(recs: list[dict[str, Any]], ms: str) -> list[str]:
@@ -1238,11 +1239,17 @@ class Tasks:
                 if not many and any(f != grants[0][0] for f in have):
                     taken.append(True)
                     return None
-                mine = grant_files(recs, self.ms, "test", task)
+                mine = [  # one grant per block: a file may hold several
+                    (f, r.get("block"))
+                    for r in recs
+                    if r.get("t") == "grant" and r.get("kind") == "test" and r.get("M") == self.ms
+                    and r.get("T") in (None, task)
+                    for f in r.get("files") or []
+                ]  # fmt: skip
                 return [
                     self.grant_rec("test", [path], why, task, block, gone)
                     for path, why, block, gone in grants
-                    if path not in mine
+                    if (path, block) not in mine
                 ] or None
 
             ledger.append(self.repo, self.slug, build)

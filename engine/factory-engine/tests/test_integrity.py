@@ -612,7 +612,7 @@ def test_a_changed_picture_is_judged_not_decoded(repo: Path) -> None:
     picture(repo, b"\xfe")  # both bytes decode to the same replacement character
     kw = {"files": [], "allow_test_edits": ["e2e/home.png"]}
     assert "unsupported file type, cannot verify" in whys(run(repo, **kw))
-    assert run(repo, **kw, granted={"e2e/home.png": ""}).ok
+    assert run(repo, **kw, granted={"e2e/home.png": set()}).ok
 
 
 @pytest.mark.parametrize(
