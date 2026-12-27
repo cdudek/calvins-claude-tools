@@ -38,7 +38,10 @@ def current_runs(runs: list[tuple[str, RunRecord]]) -> list[tuple[str, RunRecord
     """The runs that are not over. A run is over once its release merged (`released`) or its run
     issue was closed, e.g. replaced by another change (`closed`); `close.sweep` records both on the
     root run, and its milestone runs go with it."""
-    over = {i for i, r in runs if r.issue.get("released") or r.issue.get("closed")}
+    over = {
+        i for i, r in runs
+        if r.issue.get("released") or r.issue.get("closed") or r.issue.get("ended")
+    }  # fmt: skip
     return [(i, r) for i, r in runs if i.split("/")[0] not in over]
 
 
@@ -61,7 +64,7 @@ def resume_command(repo: Path, run_id: str, rec: RunRecord) -> str:
     """For a run that says `running` and that no process drives (killed, rebooted, interrupted):
     the command that takes it up again, else "". Reads only. A child run with no lease of its own
     goes by its root's, which is also the run to resume."""
-    if rec.status != "running":
+    if rec.status != "running" or rec.issue.get("ended"):
         return ""
     root_id = run_id.split("/")[0]
     root = rec if root_id == run_id else GitRefStore(repo, root_id).load()

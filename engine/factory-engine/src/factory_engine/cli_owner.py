@@ -21,6 +21,7 @@ from typing import Any
 from factory_engine import cli_go, ledger, models, repos, ui
 from factory_engine.config import load_roles
 from factory_engine.context import RunContext
+from factory_engine.end import cmd_end, ended
 from factory_engine.events import EventLog
 from factory_engine.executor import Executor
 from factory_engine.holdouts import store_dir, sweep
@@ -84,6 +85,7 @@ COMMANDS = (
     "ui",
     "watch",
     "top",
+    "end",
 )  # `run <issue>` is routed by cli.py
 COMMENT_TRACKERS = ("github", "linear", "beads")  # beans: only the local command counts
 
@@ -94,6 +96,9 @@ def register(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-arg]
         p.add_argument("--repo", default=".", help="the repository that holds .factory/")
         return p
 
+    e = add("end", "end a run you dropped: stop it, keep its work, take it off the active list")
+    e.add_argument("issue", help="the issue (or run id)")
+    e.add_argument("--reason", required=True)
     a = add("answer", "answer a question the run asked on its issue")
     a.add_argument("issue", help="the issue (or run id)")
     a.add_argument("answer", metavar="ITEM=OPTION", help="for example stop-1=a")
@@ -741,7 +746,14 @@ def run(args: argparse.Namespace, load_defs: Callable[[], dict[str, StepDef]]) -
 
 def _run(args: argparse.Namespace, load_defs: Callable[[], dict[str, StepDef]]) -> int:
     repo = Path(args.repo).resolve()
+    if args.cmd in ("resume", "run") and not getattr(args, "dry_run", False):
+        ident = args.issue if args.cmd == "resume" else args.flow
+        if why := ended(repo, find_run(repo, ident)[0]):
+            print(f"{ident}: ended: {why}")
+            return 1
     match args.cmd:
+        case "end":
+            return cmd_end(repo, args.issue, args.reason, tracker_for(repo)[0])
         case "answer":
             return cmd_answer(repo, args.issue, args.answer, args.rev, tracker_for(repo)[0])
         case "finding":

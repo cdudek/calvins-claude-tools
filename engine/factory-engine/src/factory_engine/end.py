@@ -1,0 +1,81 @@
+"""`factory end <run> --reason`: the owner drops a run. Its engine and everything it started stop,
+the run leaves `status` and `questions`, and nothing takes it up again. Branches, worktrees and
+what is in them are not touched: unmerged work stays."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+from factory_engine import leftovers, repos
+from factory_engine.record import RunRecord
+from factory_engine.runs import find_run, list_runs
+from factory_engine.schema import BLOCKED
+from factory_engine.store import GitRefStore
+from factory_engine.trackers import Tracker, TrackerError
+
+
+def ended(repo: Path, run_id: str) -> str:
+    """Why the owner ended this run (its root holds it), else ""."""
+    root = GitRefStore(repo, run_id.split("/")[0]).load()
+    return str(root.issue.get("ended") or "") if root else ""
+
+
+def _engine(rec: RunRecord) -> int | None:
+    """The pid of the live engine `rec`'s lease names on this machine. A lease with no start time
+    is believed only for a process whose command says it is the factory."""
+    lease = rec.lease
+    if not lease or not repos.lease_alive(lease):
+        return None
+    pid = int(lease["pid"])
+    if "started" not in lease:
+        said = subprocess.run(
+            ["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True
+        ).stdout
+        if "factory" not in said:
+            return None
+    return pid
+
+
+def cmd_end(repo: Path, ident: str, reason: str, tracker: Tracker | None) -> int:
+    root_id = find_run(repo, ident)[0].split("/")[0]
+    runs = [(i, r) for i, r in list_runs(repo) if i.split("/")[0] == root_id]
+    for run_id, rec in runs:
+        other = rec.lease.get("machine")
+        if rec.status == "running" and other and other != repos.machine():
+            host = rec.lease.get("host") or "another machine"
+            print(f"refused: {run_id} is driven on {host}: end it there", file=sys.stderr)
+            return 1
+    stopped: list[int] = []
+    for pid in sorted({p for _, rec in runs if (p := _engine(rec))}):
+        stopped += leftovers.stop_tree(pid)
+    for wt in sorted((repo / ".worktrees").glob(f"{root_id}-*")):
+        stopped += leftovers.stop(wt)
+
+    def close(r: RunRecord) -> None:
+        if r.status != "done":
+            r.status, r.reason = BLOCKED, f"ended: {reason}"
+        r.lease.clear()
+        for q in r.questions:
+            if q["status"] == "open":
+                q["status"] = "superseded"
+        if r.run_id == root_id:
+            r.issue["ended"] = reason
+
+    for run_id, _ in runs:
+        GitRefStore(repo, run_id).update(close)
+    root = GitRefStore(repo, root_id).load()
+    issue = str((root.issue if root else {}).get("id") or "")
+    if tracker is not None and issue and root:
+        ids = [issue, *map(str, (root.issue.get("children") or {}).values())]
+        try:
+            for i in ids:  # `parked`: the watcher starts only what is labelled ready
+                if not tracker.get(i).closed:
+                    tracker.set_state(i, "parked")
+            tracker.comment(issue, f"The owner ended this run: {reason}")
+        except TrackerError as e:
+            print(f"note: the tracker was not updated ({e}): close or unlabel the issues there")
+    print(f"{root_id}: ended: {reason}. Stopped {len(set(stopped))} process(es); branches and "
+          f"worktrees under {repo / '.worktrees'} are kept")  # fmt: skip
+    return 0

@@ -39,26 +39,38 @@ def _cwds() -> dict[int, str]:
     return out
 
 
-def inside(root: Path) -> list[int]:
-    """The processes started inside `root`. Never this process or one of its parents, and never
-    one on another terminal than ours (the owner's own shell or editor standing in the folder)."""
+def _table() -> dict[int, tuple[int, str, str]]:
+    """pid -> (parent, terminal, command) of every process."""
     try:
         said = subprocess.run(
             ["ps", "-axww", "-o", "pid=,ppid=,tty=,command="],
             capture_output=True, text=True, errors="replace", timeout=60,
         ).stdout  # fmt: skip
     except (OSError, subprocess.SubprocessError):
-        return []
+        return {}
     table: dict[int, tuple[int, str, str]] = {}
     for ln in said.splitlines():
         parts = ln.split(None, 3)
         if len(parts) == 4:
             table[int(parts[0])] = (int(parts[1]), parts[2], parts[3])
+    return table
+
+
+def _ours(table: dict[int, tuple[int, str, str]]) -> set[int]:
+    """This process and its parents."""
     ours: set[int] = set()
     pid = os.getpid()
     while pid > 1 and pid not in ours:
         ours.add(pid)
         pid = table.get(pid, (0, "", ""))[0]
+    return ours
+
+
+def inside(root: Path) -> list[int]:
+    """The processes started inside `root`. Never this process or one of its parents, and never
+    one on another terminal than ours (the owner's own shell or editor standing in the folder)."""
+    table = _table()
+    ours = _ours(table)
     ttys = {"?", "??", table.get(os.getpid(), (0, "??", ""))[1]}
     roots = {f"{root.absolute()}{os.sep}", f"{root.resolve()}{os.sep}"}
     cwds = _cwds()
@@ -86,10 +98,9 @@ def _signal(pids: Iterable[int], sig: int) -> list[int]:
     return there
 
 
-def stop(root: Path, grace: float = 5.0) -> list[int]:
-    """End every process started inside `root`: ask, wait, then kill. Returns their pids."""
-    found = _signal(inside(root), signal.SIGTERM)
-    left, end = found, time.monotonic() + grace
+def _end(found: list[int], grace: float) -> list[int]:
+    """Ask `found` to end and wait: those still there."""
+    left, end = _signal(found, signal.SIGTERM), time.monotonic() + grace
     while left and time.monotonic() < end:
         time.sleep(0.1)
         for pid in left:
@@ -98,8 +109,26 @@ def stop(root: Path, grace: float = 5.0) -> list[int]:
             except ChildProcessError:
                 pass
         left = _signal(left, 0)
-    if left:
+    return left
+
+
+def stop(root: Path, grace: float = 5.0) -> list[int]:
+    """End every process started inside `root`: ask, wait, then kill. Returns their pids."""
+    found = inside(root)
+    if _end(found, grace):
         _signal(inside(root), signal.SIGKILL)  # only what is still inside: a pid can be reused
+    return found
+
+
+def stop_tree(pid: int, grace: float = 5.0) -> list[int]:
+    """End `pid` and every process below it (also those in sessions of their own: they are read
+    while their parents still live). Never this process or one of its parents."""
+    table = _table()
+    found = [pid]
+    for parent in found:  # grows as it goes: the whole tree
+        found += [p for p, (up, _, _) in table.items() if up == parent and p not in found]
+    found = [p for p in found if p not in _ours(table)]
+    _signal(_end(found, grace), signal.SIGKILL)
     return found
 
 
