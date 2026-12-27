@@ -101,6 +101,8 @@ KIND_MAP = {  # flow kind -> attempt kind (its budgets: builder 3, ux 3, gap 5)
 # verify charges it as a `gap`, which the builder kind never counts, so every bug round
 # charges its own budget here.
 CHARGED_BY_FINDER = frozenset({"gap", "release_fix"})
+# the fix rounds a milestone runs on its own code: each owns the files of the owner's findings
+MILESTONE_FIXES = frozenset({"suites", "gate", "bug", "gap", "ux", "ui"})
 RETRY_LIMIT = RETRIES
 # one path segment; `(app)/` and `[id]` belong to it (route groups and dynamic routes)
 ROUTE = r"\[{1,2}[\w.\-]+\]{1,2}(?=[/.])"
@@ -1042,7 +1044,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         note = ""  # one milestone is the whole change: "no other milestone" hid the real reason
         if kind in ("hidden", "proof", "ui"):
             files = sorted({*files, "*"})  # a missing piece is a new file
-    if kind in ("suites", "gap"):
+    if kind in MILESTONE_FIXES:
         owned_by_owner, said_by_owner = owner_findings(env)
         files = sorted({*files, *owned_by_owner})
         if said_by_owner:
