@@ -30,7 +30,7 @@ def _repo(tmp_path: Path, yaml_text: str | None) -> None:
 
 
 def _peak(
-    tmp_path: Path, milestones: list[dict[str, Any]], expect: int
+    tmp_path: Path, milestones: list[dict[str, Any]], expect: int, hold: float = 0
 ) -> tuple[int, list[str]]:
     """The most milestones at work at once; each waits (at most 30 s) until `expect` are, or all have started."""
     lock, now, peak, started = threading.Lock(), [0], [0], []
@@ -43,6 +43,7 @@ def _peak(
         deadline = time.monotonic() + 30
         while now[0] < expect and len(started) < len(milestones) and time.monotonic() < deadline:
             time.sleep(0.01)
+        time.sleep(hold)  # stays at work a while, so a second one that may start overlaps it
         with lock:
             now[0] -= 1
         return RunRecord(run_id=key, flow=flow, status="done", reason="")
@@ -57,9 +58,9 @@ def _peak(
 MS = [{"id": f"M{n}", "risky": True, "covers": [], "tasks": [{"id": f"T{n}", "files": [f"f{n}"]}]} for n in range(1, 6)]
 
 
-def test_without_a_cap_every_free_milestone_starts_at_once(tmp_path: Path) -> None:
-    _repo(tmp_path, None)
-    assert _peak(tmp_path, MS, 5)[0] == 5
+def test_without_a_cap_milestones_start_one_at_a_time(tmp_path: Path) -> None:
+    _repo(tmp_path, None)  # `maxParallel` unset means 1 (2.22); a large number lifts the cap
+    assert _peak(tmp_path, MS, 1, hold=0.1)[0] == 1
 
 
 def test_the_cap_holds_milestones_back_until_an_earlier_one_finishes(tmp_path: Path) -> None:

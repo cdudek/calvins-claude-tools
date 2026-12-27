@@ -425,6 +425,8 @@ def test_run_flow_runs_independent_milestones_together_and_dependents_after(tmp_
         {"id": "M3", "risky": True, "tasks": [{"id": "T3"}]},  # high: the milestones stay apart
     ]
     ran: list[str] = []
+    (tmp_path / ".factory").mkdir()
+    (tmp_path / ".factory" / "factory.yaml").write_text("milestones:\n  maxParallel: 2\n")
     both = threading.Barrier(2, timeout=5)  # M1 and M3 must be live at the same time
 
     def sub(flow: str, plan: dict[str, Any], key: str, wt: Path | None) -> RunRecord:

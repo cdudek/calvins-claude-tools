@@ -180,7 +180,7 @@ def check_milestones(doc: Any) -> None:
 
 def milestones_max_parallel(repo: Path) -> int | None:
     """`milestones.maxParallel` in factory.yaml: the milestones one run builds at once. None (the
-    default) starts every milestone whose prerequisites are done."""
+    default) is read as 1 by the run; a large number starts every free milestone."""
     path = settings_file(repo)
     doc = yaml.safe_load(path.read_text()) if path.is_file() else None
     check_milestones(doc)

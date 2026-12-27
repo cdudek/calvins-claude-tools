@@ -2889,7 +2889,7 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
         if s["done"]:
             finished[s["id"]] = "done"
     pending = {m["id"]: m for m in milestones if m["id"] not in todo and m["id"] not in finished}
-    cap = milestones_max_parallel(env.ctx.repo) or len(milestones)
+    cap = milestones_max_parallel(env.ctx.repo) or 1  # unset: one milestone at a time (2.22)
     with ThreadPoolExecutor(max(1, cap)) as ex:
         while pending or running:
             for mid in [

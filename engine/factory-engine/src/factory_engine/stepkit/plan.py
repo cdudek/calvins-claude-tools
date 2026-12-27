@@ -231,7 +231,7 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         write_index(cwd)  # docs/adr/README.md, regenerated in the same commit
     touched += ["docs/adr"] * (bool(adrs) and "docs/adr" not in touched)
     _git(cwd, "add", "-A", "--", f"changes/{slug}", *touched)
-    made = _git(cwd, "commit", "-q", "-m", f"plan({slug}): derived from the issue")
+    made = _git(cwd, "commit", "-q", "-m", f"docs({slug}): plan derived from the issue")
     if made.returncode != 0:
         return _refused([f"cannot commit the change folder: {made.stderr.strip()}"])
     sha = _git(cwd, "rev-parse", "HEAD").stdout.strip()

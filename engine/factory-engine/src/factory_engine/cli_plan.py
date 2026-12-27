@@ -236,7 +236,7 @@ def plan_light(
         ident = ["-c", f"user.name={FACTORY_NAME}", "-c", f"user.email={FACTORY_EMAIL}"]
         _git(path, "add", "-A", "--", f"changes/{slug}", *touched)
         done = subprocess.run(
-            ["git", *ident, "-C", str(path), "commit", "-q", "-m", f"plan({slug}): light path"],
+            ["git", *ident, "-C", str(path), "commit", "-q", "-m", f"docs({slug}): light plan"],
             capture_output=True, text=True,
         )  # fmt: skip
         if done.returncode != 0:

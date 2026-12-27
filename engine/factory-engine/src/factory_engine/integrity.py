@@ -65,6 +65,7 @@ def merged_task(subject: str) -> str | None:
             return subject[len(prefix) :]
     return None
 
+
 SKIPS = (
     "|| true", ".skip(", ".skip.each", ".skip.for(", "it.only(", "test.only(", "describe.only(",
     "it.only.", "test.only.", "describe.only.", "@pytest.mark.skip",
@@ -298,6 +299,10 @@ def _granted_edit(old: str, new: str, path: str, blocks: set[str]) -> list[str]:
 
 def _worse(old: Any, new: Any, lower: bool, at: str = "") -> str | None:
     if isinstance(old, dict) and isinstance(new, dict):
+        old, new = dict(old), dict(new)
+        for a in [k for k in old if k not in new]:  # a removed key and a new one with the same
+            if b := next((k for k in new if k not in old and new[k] == old[a]), None):  # value are
+                del old[a], new[b]  # one entry re-keyed (a hash key changes with the code)
         for k in old:
             if k not in new and not lower:  # lower-is-better: a removed key (deleted file) shrank
                 return f"{at}/{k} was removed"  # a dropped threshold is the worst a floor gets

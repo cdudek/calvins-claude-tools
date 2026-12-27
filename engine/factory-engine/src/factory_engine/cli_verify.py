@@ -126,7 +126,9 @@ def cmd_verify_setup(
         kept = repo / ".factory" / "verify-evidence" / run_id  # the worktree goes, the proof stays
         if (wt / vs.EVIDENCE).is_dir():
             shutil.copytree(wt / vs.EVIDENCE, kept, dirs_exist_ok=True)
-        if why := vs.commit_skill(shell, wt, "factory: add the verify skill and feature map"):
+        if why := vs.commit_skill(
+            shell, wt, "chore(factory): add the verify skill and feature map"
+        ):
             print(f"verify-setup: could not commit: {why}", file=sys.stderr)
             return 1
         print(f"verify-setup: the handover gate passed; commit {_sha(shell, wt)[:12]} on {branch}")
@@ -140,7 +142,7 @@ def cmd_verify_setup(
             "## Proof\n\n- **Handover gate:** launch, doctor, one feature driven, evidence kept "
             "after cleanup, checked by code against the agent's own run"
         )
-        url, why = vs.open_pr(shell, wt, branch, base, "factory: add the verify skill", body)
+        url, why = vs.open_pr(shell, wt, branch, base, "chore(factory): add the verify skill", body)
         print(f"pr: {url}" if url else f"verify-setup: no PR ({why}); the branch is {branch}")
         return 0 if url else 1
     finally:

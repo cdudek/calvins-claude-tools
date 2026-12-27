@@ -20,7 +20,14 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import release_type, risk, spec_patch
-from factory_engine.config import PARALLEL, Role, known_red_errors, load_risk, load_roles
+from factory_engine.config import (
+    PARALLEL,
+    Role,
+    known_red_errors,
+    load_risk,
+    load_roles,
+    milestones_max_parallel,
+)
 from factory_engine.guards.scenarios import PROD_PATTERNS, SERIAL
 from factory_engine.profiles import PROTECTED
 from factory_engine.schema import SchemaError
@@ -89,6 +96,16 @@ class Repo:
 
     def exists(self, path: str) -> bool:
         return self._git("cat-file", "-e", f"{self.sha}:{path}").returncode == 0
+
+    def grep(self, term: str) -> list[tuple[str, int]]:
+        """(path, line) of every text line of the commit holding `term` as a whole word."""
+        p = self._git("grep", "-n", "-I", "-w", "-F", "-e", term, self.sha)
+        hits = []
+        for ln in p.stdout.splitlines():
+            path, _, rest = ln.removeprefix(f"{self.sha}:").partition(":")
+            if rest.partition(":")[0].isdigit():
+                hits.append((path, int(rest.partition(":")[0])))
+        return hits
 
     def files(self) -> list[str]:
         if self._tree is None:
@@ -326,14 +343,103 @@ def _grant_errs(plan: dict[str, Any], git: Repo) -> list[str]:
                 if e.get("deleteFile") is True and _strs(e.get("removed")):
                     named = {" ".join(x.split()) for x in e["removed"]}
                     if missing := sorted(named - have.keys()):
-                        errs.append(f"{at} removed names blocks {path} does not have: "
-                                    f"{', '.join(missing)}; the blocks it has: {seen}")
+                        errs.append(
+                            f"{at} removed names blocks {path} does not have: "
+                            f"{', '.join(missing)}; the blocks it has: {seen}"
+                        )
                     if extra := sorted(have.keys() - named):
-                        errs.append(f"{at} removed leaves out blocks {path} has: {', '.join(extra)}")
+                        errs.append(
+                            f"{at} removed leaves out blocks {path} has: {', '.join(extra)}"
+                        )
                 elif _filled(e.get("block")) and " ".join(e["block"].split()) not in have:
                     errs.append(f"{at} block {e['block']!r} is not a test block the checker can "
                                 f"see in {path}; the blocks it sees: {seen}")  # fmt: skip
     return errs
+
+
+LOCKFILE = ("*.lock", "*-lock.*", "*.lock.*", "*lock.json", "*lock.yaml")
+
+
+def _deleted(m: dict[str, Any]) -> list[str]:
+    """The files a milestone deletes: a task's `deletes` and its `deleteFile` test grants."""
+    out: list[str] = []
+    for t in m.get("tasks") or []:
+        out += [p for p in t.get("deletes") or [] if isinstance(p, str)]
+        out += [
+            e["file"] for e in t.get("testChanges") or []
+            if isinstance(e, dict) and e.get("deleteFile") is True and isinstance(e.get("file"), str)
+        ]  # fmt: skip
+    return list(dict.fromkeys(out))
+
+
+def _owned(m: dict[str, Any]) -> set[str]:
+    own: set[str] = set()
+    for t in m.get("tasks") or []:
+        own |= {
+            p
+            for k in ("files", "allowTestEdits", "deletes")
+            for p in t.get(k) or []
+            if isinstance(p, str)
+        }
+        own |= {
+            e["file"] for e in t.get("testChanges") or [] if isinstance(e, dict) and "file" in e
+        }
+    return own
+
+
+def _reach(plan: dict[str, Any], git: Repo, folder: str) -> tuple[list[str], list[str]]:
+    """What a milestone's deletion leaves behind: for each file it deletes, `git grep` at the
+    approved commit for its path and its bare name in files the milestone's tasks do not own. A
+    test that names it fails the plan (the milestone's own check goes red on it); any other file,
+    a registry or a doc, is a note."""
+    from factory_engine.integrity import TEST  # integrity imports this module
+
+    errs: list[str] = []
+    notes: list[str] = []
+    for m in plan.get("milestones") or []:
+        gone, own = _deleted(m), _owned(m)
+        for path in gone:
+            name = path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+            hits: dict[str, int] = {}
+            for term in dict.fromkeys([path, *([name] if len(name) >= 4 else [])]):
+                for f, line in git.grep(term):
+                    skip = f in own or f in gone or (folder and f.startswith(folder + "/"))
+                    if not skip and not any(
+                        fnmatch.fnmatch(f.rsplit("/", 1)[-1], g) for g in LOCKFILE
+                    ):
+                        hits.setdefault(f, line)
+            for f, line in sorted(hits.items()):
+                if TEST.search(f):
+                    errs.append(
+                        f"{m['id']} deletes {path} but {f}:{line} still names it and no task of "
+                        f"{m['id']} owns that test: list it in a task's allowTestEdits (and testChanges) "
+                        "or change what it names"
+                    )
+                else:
+                    notes.append(
+                        f"{m['id']} deletes {path} but {f}:{line} still names it: a shared registry "
+                        "or doc the milestone does not own"
+                    )
+    return errs, notes
+
+
+def _baseline_notes(plan: dict[str, Any], git: Repo) -> list[str]:
+    """A deleting milestone changes what the fitness and baseline files measure; the integrity
+    check refuses an edit of one the plan's `baselines` does not declare."""
+    found = [
+        f for f in git.files()
+        if fnmatch.fnmatchcase(f, ".fitness/*") or fnmatch.fnmatchcase(f, "*baseline*.json")
+    ]  # fmt: skip
+    declared: dict[str, Any] = plan["baselines"] if isinstance(plan.get("baselines"), dict) else {}
+    left = [f for f in found if f not in declared]
+    deleting = [m["id"] for m in plan["milestones"] if _deleted(m)]
+    if not (left and deleting):
+        return []
+    return [
+        f"{', '.join(deleting)} delete files and the repo keeps baselines the plan does not declare "
+        f"({', '.join(left[:8])}): a change to one is refused as an owner violation; list the ones "
+        'it may change in "baselines"'
+    ]
 
 
 def _task_errs(m: dict[str, Any], earlier: set[str], seen: set[str]) -> list[str]:
@@ -391,12 +497,22 @@ def deps_of(milestones: list[dict[str, Any]], ordered: bool = False) -> dict[str
     return deps
 
 
-def _parallel_notes(plan: dict[str, Any]) -> list[str]:
-    """One note per set of milestones the run starts side by side: a forgotten `needs` shows here."""
+def _parallel_notes(plan: dict[str, Any], repo: Path) -> list[str]:
+    """One note per set of milestones no `needs` orders: a forgotten `needs` shows here. The run
+    builds `milestones.maxParallel` of them at once, one when it is unset."""
     ms = [m for m in plan["milestones"] if m.get("tasks")]
+    try:
+        cap = milestones_max_parallel(repo)
+    except SchemaError:
+        cap = None  # loading the settings for the run reports it
+    how = (
+        f"it builds {cap} at once"
+        if cap
+        else "it builds one at a time: `milestones.maxParallel` is unset"
+    )
     return [
         f"milestones {', '.join(m['id'] for m in group)} start at the same time: with "
-        "`continueOnOpen` array order does not count, only tasks' `needs`, and none orders them"
+        f"`continueOnOpen` array order does not count, only tasks' `needs`, and none orders them ({how})"
         for group in _waves(plan, ms)
         if len(group) > 1
     ]
@@ -1069,19 +1185,24 @@ def check_plan(repo: Path, plan_rel: str, sha: str, order: bool = True) -> PlanR
     ready, res.next_line = _ready_errs(plan)
     res.milestones = len(plan["milestones"])
     errs = [*struct, *_keys_errs(plan), *ready, *_trace_errs(plan, sibling("intent.md"), delta)]
+    sane = not errs  # the plan reads, so its start order can be judged next to its other faults
     if delta is not None:
         errs += _req_files_errs(plan, _delta_entries(delta))
     errs += _design_errs(plan, sibling("design.md"), git, res.notes)
     errs += _grant_errs(plan, git)
+    reach_errs, reach_notes = _reach(plan, git, folder)
+    errs += reach_errs
+    res.notes += reach_notes + _baseline_notes(plan, git)
     if "setup" not in plan:  # `factory plan` refuses this; an approved hand-written plan only warns
         res.notes.append(NO_SETUP)
+    ms = [m for m in plan["milestones"] if m.get("tasks")]
+    collapsed = _collapsed(plan, repo) if sane and ms else True
+    if sane and ms and not collapsed:  # one session starts nothing side by side
+        res.notes += _parallel_notes(plan, repo)
     if not errs:
         res.notes += _model_notes(plan, repo)
         res.notes += _destination_notes(delta or "", folder.rsplit("/", 1)[-1], repo)
-        if ms := [m for m in plan["milestones"] if m.get("tasks")]:
-            collapsed = _collapsed(plan, repo)
-            if not collapsed:  # one session starts nothing side by side
-                res.notes += _parallel_notes(plan)
+        if ms:
             res.order = _order_line(plan, ms, repo, collapsed)
             if order and not collapsed:
                 before = _ancestors(plan, ms)
