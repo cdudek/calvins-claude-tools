@@ -24,6 +24,7 @@ from typing import Any
 
 import yaml
 
+from factory_engine.config import known_red_errors
 from factory_engine.settings import settings_file
 from factory_engine.stepkit import data
 from factory_engine.stepkit.kit import Kit
@@ -102,6 +103,20 @@ def configured(root: Path) -> list[dict[str, Any]]:
     if isinstance(listed, list):
         return [c for c in listed if isinstance(c, dict) and isinstance(c.get("command"), str)]
     return [{"command": DEFAULT}] if (root / "scripts" / "ci-local").is_file() else []
+
+
+def known_red(root: Path, block: dict[str, Any] | None = None) -> list[dict[str, str]]:
+    """The checks listed as known red: `knownRed` in `.factory/factory.yaml` plus the plan's own
+    (`block`). A malformed entry is skipped here; `known_red_errors` is what names it."""
+    file = settings_file(root)
+    raw = yaml.safe_load(file.read_text()) if file.is_file() else None
+    listed = [*(raw.get("knownRed") or [] if isinstance(raw, dict) else []),
+              *((block or {}).get("knownRed") or [])]  # fmt: skip
+    out: dict[str, dict[str, str]] = {}
+    for e in listed if isinstance(listed, list) else []:
+        if isinstance(e, dict) and not known_red_errors([e]):
+            out.setdefault(e["command"], {"command": e["command"], "why": e["why"]})
+    return list(out.values())
 
 
 def opt_out(root: Path) -> str:

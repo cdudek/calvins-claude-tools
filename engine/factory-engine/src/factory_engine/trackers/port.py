@@ -86,6 +86,11 @@ class Issue:
 
 
 class Tracker(ABC):
+    def probe(self) -> None:
+        """A read that writes nothing, so a missing or broken tracker refuses before GO writes
+        anything. Raises TrackerError; a tracker that needs no setup has nothing to probe."""
+        return None
+
     @abstractmethod
     def get(self, issue_id: str) -> Issue:
         """Raises IssueNotFound."""

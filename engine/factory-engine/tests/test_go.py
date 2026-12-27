@@ -13,6 +13,7 @@ from factory_engine import cli_go
 from factory_engine.cli import main
 from factory_engine.config import load_roles
 from factory_engine.loader import SHIPPED, load_stepdefs
+from factory_engine.stepkit.readiness import Readiness
 from factory_engine.store import GitRefStore
 from factory_engine.trackers import FakeTracker, create_tracker, load_tracker_config
 
@@ -297,6 +298,8 @@ def test_go_refuses_a_repo_with_no_checks_and_names_the_file(
     assert GitRefStore(repo, SLUG).load() is None  # nothing written, nothing built
     (repo / ".factory").mkdir()
     (repo / ".factory" / "factory.yaml").write_text("checks: [{command: npm test}]\n")
+    # the sample plan has no toolchain to run `npm test` in: readiness has its own tests
+    monkeypatch.setattr(cli_go.ready, "run", lambda *a, **k: Readiness())
     assert main(["go", f"changes/{SLUG}", "--repo", str(repo), "--no-start"]) == 0
 
 
