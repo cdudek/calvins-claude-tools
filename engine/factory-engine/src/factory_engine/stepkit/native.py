@@ -643,8 +643,12 @@ def withheld(said: Result) -> Result:
     """A builder that says `blocked` after the engine's own permission profile refused it commands
     is not blocked: the engine withheld what it needed. That is an engine fault, never an answer,
     so the run stops naming the refused commands (a `blocked` row would otherwise stand as the
-    item's exact reason and the owner be asked to accept it)."""
-    if not (said.denied and itemreport.claims_blocked(said.output)):
+    item's exact reason and the owner be asked to accept it). One that names the files it `needs`
+    is blocked by those, whatever else was refused (a clean-up `rm -rf` at the end of a visit)."""
+    out = said.output or {}
+    if not (said.denied and itemreport.claims_blocked(out)):
+        return said
+    if out.get("status") == "blocked" and out.get("needs"):
         return said
     refused = "; ".join(dict.fromkeys(said.denied[:5]))
     return replace(
