@@ -595,6 +595,16 @@ class TasksPort(Protocol):
     def integrity_now(self) -> integrity.Result: ...
 
 
+def approved_block(cwd: Path, plan: Mapping[str, Any]) -> dict[str, Any]:
+    """The plan block of the approved commit `plan["change"]` names; {} when it cannot be read."""
+    info = dict(plan.get("change") or {})
+    text = _out(cwd, "show", f"{info.get('approved')}:{info.get('planPath')}")
+    try:
+        return read_plan_block(text or "")
+    except ValueError:
+        return {}
+
+
 class Tasks:
     """The task commands of one milestone, run in `cwd` (the milestone or release checkout)."""
 
@@ -609,13 +619,7 @@ class Tasks:
     ) -> Tasks:
         """With the keys the engine plan does not carry (`tests`, `protected`, `baselines`, the
         base and integration branch) read from the approved plan commit."""
-        info = dict(plan.get("change") or {})
-        text = _out(cwd, "show", f"{info.get('approved')}:{info.get('planPath')}")
-        try:
-            block = read_plan_block(text or "")
-        except ValueError:
-            block = {}
-        return cls(cwd, {**block, **plan}, ms, milestone, env)
+        return cls(cwd, {**approved_block(cwd, plan), **plan}, ms, milestone, env)
 
     def __init__(
         self,
