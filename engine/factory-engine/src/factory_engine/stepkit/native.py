@@ -1860,10 +1860,10 @@ def bug_check(env: NativeEnv, wt: Path, m: dict[str, Any]) -> tuple[str, str]:
             (box / f).write_text(text := (wt / f).read_text())
             names |= {n for t in _TEST_NAME.findall(text) for n in t if n}
         setup = str(env.plan.get("setup") or "")
-        if setup and not setup.startswith("none") and git(["bash", "-lc", setup], box)[0] != 0:
+        if setup and not setup.startswith("none") and git(["bash", "-c", setup], box)[0] != 0:
             return "", ""
         # twice: one flake proves nothing
-        runs = [git(["bash", "-lc", check], box) for _ in range(2)]
+        runs = [git(["bash", "-c", check], box) for _ in range(2)]
     finally:
         git(["git", "worktree", "remove", "--force", str(box)], wt)
         shutil.rmtree(tmp, ignore_errors=True)

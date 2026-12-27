@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
 
+from factory_engine.node_pin import missing
+
 POLL = 0.05
 
 
@@ -67,6 +69,8 @@ def run_child(
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("w") as log:
         log.write(f"$ {' '.join(argv)}\n")
+        if note := missing(env, cwd):
+            log.write(f"[engine] {note}\n")
         log.flush()
         try:
             proc = subprocess.Popen(
