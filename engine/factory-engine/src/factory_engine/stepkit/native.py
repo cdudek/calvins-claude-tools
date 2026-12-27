@@ -230,8 +230,9 @@ UNAVAILABLE_IN = re.compile(r"the agent is unavailable \(([^)]*)\)")
 
 
 def child_unavailable(rec: RunRecord) -> str:
-    """The reason a child run is blocked because its agent cannot run, else ''."""
-    found = UNAVAILABLE_IN.search(rec.reason or "") if rec.status == "blocked" else None
+    """The reason a child run stopped because its agent cannot run (blocked, or parked for a
+    login that expired), else ''."""
+    found = UNAVAILABLE_IN.search(rec.reason or "") if rec.status in ("blocked", "park") else None
     return found.group(1) if found else ""
 
 

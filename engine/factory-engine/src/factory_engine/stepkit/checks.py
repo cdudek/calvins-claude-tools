@@ -34,6 +34,44 @@ _REQ = re.compile(r"\breq-\d+\b")
 TAIL = 1500  # characters of failure text handed to a builder, shared by every failing check
 _ERROR = re.compile(r"error|fail|exception|assert|panic|traceback", re.I)
 _NOISE = re.compile(r"[0-9a-f]{7,}|\d+")
+ENVIRONMENT = "environment:"  # a park reason's first word when the machine, not the code, failed
+_PARKED_ENV = re.compile(r"(?:^|[:>] )environment: ")  # also when a parent run carries a child's
+_PLAYWRIGHT = "npx playwright install chromium"
+_LOGIN = "gcloud auth login"
+# What the machine says when it, not the code, failed: (signature, the one-line fix where known).
+# A failing suites, verify or gate output that holds one is parked, never sent to a builder.
+ENV_SIGNATURES: tuple[tuple[str, str], ...] = (
+    ("Executable doesn't exist", _PLAYWRIGHT),  # a browser the test runner never installed
+    ("Cannot connect to the Docker daemon", "start the container runtime (Docker)"),
+    ("Cannot connect to Podman", "start the container runtime (`podman machine start`)"),
+    ("ECONNREFUSED 127.0.0.1", "start the local service the check talks to"),
+    ("address already in use", "stop the process that holds the port"),
+    ("EADDRINUSE", "stop the process that holds the port"),
+    ("ENOSPC", "free disk space"),
+    ("No space left on device", "free disk space"),
+    ("gcloud auth login", _LOGIN),
+    ("Reauthentication required", _LOGIN),
+    ("not logged in", "log in to the CLI the check names"),
+)
+_ENV_RX = tuple((re.compile(re.escape(sig), re.I), sig, fix) for sig, fix in ENV_SIGNATURES)
+TIMEOUT_LIKE = re.compile(r"timeout|timed out|exceeded", re.I)  # a failure worth a base re-run
+
+
+def environment(text: str) -> tuple[str, str] | None:
+    """(the signature, the fix hint or "") of the first machine-state signature in `text`, else
+    None: the failure says the environment broke, and no builder can fix that."""
+    return next(((sig, fix) for rx, sig, fix in _ENV_RX if rx.search(text)), None)
+
+
+def park_reason(signature: str, fix: str = "") -> str:
+    """The reason an environment failure parks the run with; a plain `factory resume` retries."""
+    return f"{ENVIRONMENT} {signature}; fix: {fix or 'fix it'}, then `factory resume`"
+
+
+def environment_park(reason: str) -> bool:
+    """True for a park reason made by `park_reason` (also one a parent run copied from a child):
+    the owner needs no question, only the fix and a resume."""
+    return bool(_PARKED_ENV.search(reason or ""))
 
 
 def cause(text: str) -> str:
@@ -90,6 +128,7 @@ class Outcome:
     data: list[str] = field(default_factory=list)  # the data rule pack's findings, each one line
     failed: list[tuple[str, int, str]] = field(default_factory=list)  # (command, exit, output)
     known_red: list[str] = field(default_factory=list)  # `knownRed` checks failing as on the base
+    verdicts: dict[str, str] = field(default_factory=dict)  # a timeout vs the base, per command
 
     def tails(self, limit: int = TAIL) -> str:
         """Each failing check's own tail under its command, sharing `limit` characters: one noisy
@@ -212,19 +251,35 @@ def run_checks(
     return data.apply(kit, candidate, base, out, changed)
 
 
-def _red_on_base(kit: Kit, base: str, setup: str, c: dict[str, Any]) -> str:
-    """The `cause` of check `c` failing on the base, "" when it passes there (or cannot be run)."""
+def _red_on_base(kit: Kit, base: str, setup: str, c: dict[str, Any]) -> str | None:
+    """The `cause` of check `c` failing on the base, "" when it passes there, None when it cannot
+    be run there."""
     wt = Path(tempfile.mkdtemp(prefix="factory-base-checks-"))
     if kit.shell.run(["git", "worktree", "add", "--detach", str(wt), base], kit.cwd)[0] != 0:
-        return ""
+        return None
     try:
         if setup and kit.shell.run(["bash", "-c", setup], wt)[0] != 0:
-            return ""
+            return None
         where = wt / str(c["dir"]) if c.get("dir") else wt
         rc, text = kit.shell.run(["bash", "-c", str(c["command"])], where)
         return "" if rc == 0 else cause(f"$ {c['command']} (exit {rc})\n{text}")
     finally:
         kit.shell.run(["git", "worktree", "remove", "--force", str(wt)], kit.cwd)
+
+
+def _verdict(out: Outcome, cmd: str, on_base: str | None) -> str:
+    """A timeout is compared with the base once (not three times: the cost stays one extra run):
+    `regression` when it passes there, `pre-existing` when it fails there too. Said to the builder
+    in the failure's own text; nothing when the base cannot be run."""
+    if on_base is None:
+        return ""
+    out.verdicts[cmd] = "pre-existing" if on_base else "regression"
+    return "\n" + (
+        "pre-existing: this check also fails on the base, so a timeout is not this change's doing"
+        if on_base
+        else "regression: this check passes on the base and times out here, so look for what "
+        "this change altered (a renamed element, a slower path), not for load"
+    )
 
 
 def _run_checks(
@@ -295,8 +350,11 @@ def _run_checks(
                 log[-1] = f"known red (as on the base): {log[-1]}"
                 continue
             out.ok = False
+            is_env = rc == 127 or "command not found" in text or environment(text) is not None
+            env.append(is_env)
+            if base and not is_env and TIMEOUT_LIKE.search(text):
+                text += _verdict(out, cmd, _red_on_base(kit, base, setup, c))
             out.failed.append((cmd, rc, text))
-            env.append(rc == 127 or "command not found" in text)
         out.env = bool(env) and all(env)  # a code failure beside it is still the builder's
         out.transcript = "\n".join(log)
     finally:

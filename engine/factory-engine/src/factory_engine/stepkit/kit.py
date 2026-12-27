@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -28,19 +30,33 @@ class Shell(Protocol):
 
 class RealShell:
     def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
+        """Runs `argv` in a session of its own and kills the whole group when it ends (or times
+        out), so the browsers and servers a check left behind do not pile up. Output goes to
+        files, not pipes: a leftover that holds a pipe open cannot keep this call waiting."""
         env = node_env(os.environ, cwd) if cwd else None
-        try:
-            p = subprocess.run(
-                argv, cwd=cwd, env=env, capture_output=True, text=True, errors="replace",
-                timeout=TIMEOUT,
-            )  # fmt: skip
-        except (OSError, subprocess.SubprocessError) as e:
-            return 127, str(e)
-        out = p.stdout + p.stderr
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            try:
+                p = subprocess.Popen(
+                    argv, cwd=cwd, env=env, stdout=out, stderr=err, start_new_session=True
+                )
+            except OSError as e:
+                return 127, str(e)
+            try:
+                code = p.wait(timeout=TIMEOUT)
+            except subprocess.TimeoutExpired as e:
+                return 127, str(e)
+            finally:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except OSError:  # the group is already gone
+                    pass
+                p.wait()
+            out.seek(0), err.seek(0)
+            text = out.read().decode(errors="replace") + err.read().decode(errors="replace")
         # only a failed shell command gets the note: callers parse git and gh output
-        if p.returncode and env and argv[0] in ("bash", "sh") and (note := missing(env, cwd)):
-            out = f"{out.rstrip()}\n{note}"
-        return p.returncode, out
+        if code and env and argv[0] in ("bash", "sh") and (note := missing(env, cwd)):
+            text = f"{text.rstrip()}\n{note}"
+        return code, text
 
 
 def json_head(text: str) -> Any:
