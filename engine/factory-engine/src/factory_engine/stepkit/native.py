@@ -834,8 +834,8 @@ def _task_visit(
         text += record_evidence(tasks, said.output, m["id"], task["id"], sha, said.log_name)
     elif word != "owner":
         have = [*owned_files(task), *granted]
-        if more := finished_files(env, said.output, have, tasks.records()):
-            tasks.grant("widen", more, "the cause is in a finished milestone's file", task["id"])
+        if more := free_files(env, said.output, have, tasks.records(), m["id"]):
+            tasks.grant("widen", more, "nobody else works on the file", task["id"])
             return "failed", f"{text}\ngranted for the next pass: {', '.join(more)}"
     return word, text
 
@@ -1078,8 +1078,9 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     said = checked_visit(call, env, m, wt, "builder-fix/prompt.md", brief, said)
     if said.unavailable:
         return stopped(said)
-    if kind != "conflict" and (more := finished_files(env, said.output, files, tasks.records())):
-        tasks.grant("gap", more, f"{kind}: the cause is in a finished milestone's file", task)
+    more = free_files(env, said.output, files, tasks.records(), m["id"])
+    if kind != "conflict" and more:
+        tasks.grant("gap", more, f"{kind}: nobody else works on the file", task)
         files = sorted({*files, *more})
         brief = {**brief, "owned": files}
         asked = {**brief, "granted": more}
@@ -1380,14 +1381,15 @@ def round_files(
     )
 
 
-def finished_files(
-    env: NativeEnv, output: Any, have: list[str], recs: list[dict[str, Any]]
+def free_files(
+    env: NativeEnv, output: Any, have: list[str], recs: list[dict[str, Any]], ms: str
 ) -> list[str]:
-    """The files a builder asks for (`needs`, or `path:line` in a blocked one's notes) that a merged
-    milestone's task owns: nobody else is working on them, so the pass that found the cause there
-    may fix it. A file no task owns counts too when it lies in a source folder (two levels deep,
-    `src/ui/`) finished tasks worked in. Never a file of a milestone still to come, a test, a
-    dot folder or a protected path."""
+    """The files a builder asks for (`needs`, or `path:line` in a blocked one's notes) that nobody
+    else is working on, so the pass that found the cause there may fix it: every task that owns it
+    is in a merged milestone, or in one that waits for this one (`ms`) and builds on its result; or
+    no task owns it and it lies at least two folders deep (a plan's file lists miss some callers).
+    Never a file of a milestone that may run beside this one, an unowned test or dot folder, or a
+    protected path."""
     said = output if isinstance(output, dict) else {}
     needs = said.get("needs")
     asked = [p for p in needs if isinstance(p, str)] if isinstance(needs, list) else []
@@ -1395,9 +1397,13 @@ def finished_files(
         asked += AT_LINE.findall(str(said.get("notes") or ""))
     if not asked:
         return []
+    plan = env.plan.get("milestones") or []
+    deps, after = deps_of(plan), {ms}  # `after`: the milestones that wait for this one
+    while more := {x for x, d in deps.items() if d & after} - after:
+        after |= more
     owners = [
-        (f, receipts.merged(recs, str(x.get("id"))))
-        for x in env.plan.get("milestones") or []
+        (f, receipts.merged(recs, str(x.get("id"))) or str(x.get("id")) in after - {ms})
+        for x in plan
         for t in x.get("tasks") or []
         for f in t.get("files") or []
     ]
@@ -1405,10 +1411,9 @@ def finished_files(
 
     def free(p: str) -> bool:
         done = [ok for f, ok in owners if f == p or (f.endswith("/") and p.startswith(f))]
-        if not done:  # nobody's file: only beside finished work, never a test, config or rule
-            top = "/".join(p.split("/")[:2]) + "/"
-            beside = p.count("/") >= 2 and any(ok and f.startswith(top) for f, ok in owners)
-            if not beside or p.startswith(".") or ".." in p.split("/") or TEST_FILE.search(p):
+        if not done:  # nobody's file: never a test, config, rule or script
+            deep = p.count("/") >= 2
+            if not deep or p.startswith(".") or ".." in p.split("/") or TEST_FILE.search(p):
                 return False
         return all(done) and not _is_closed(p, env.plan.get("protected"), declared)
 
