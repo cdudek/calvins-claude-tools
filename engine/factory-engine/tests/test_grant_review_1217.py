@@ -100,7 +100,7 @@ def edited(tmp_path: Path, new: str, block: str | None = "test_delete") -> Any:
     g(tmp_path, "commit", "-qm", "edit")
     scope = Scope(
         files=[], allow_test_edits=["tests/test_notes.py"],
-        granted={"tests/test_notes.py": block} if block else {},
+        granted={"tests/test_notes.py": {block}} if block else {},
     )  # fmt: skip
     return check(tmp_path, "main", scope)
 
@@ -195,7 +195,7 @@ def test_a_granted_test_the_check_cannot_parse_passes_integrity_only_through_the
     g(tmp_path, "commit", "-qm", "edit")
     allow = ["test/note_test.rb"]
     assert not check(tmp_path, "main", Scope(files=[], allow_test_edits=allow)).ok
-    res = check(tmp_path, "main", Scope(files=[], allow_test_edits=allow, granted={allow[0]: ""}))
+    res = check(tmp_path, "main", Scope(files=[], allow_test_edits=allow, granted={allow[0]: set()}))
     assert res.ok, res.text
 
 
@@ -270,3 +270,53 @@ def test_the_block_count_falls_back_to_the_target(
         (tmp_path / ".factory-test-edit.json").write_text(json.dumps(ask))
         got, why = tasks.test_edit_grants(tmp_path, ISSUE, "ms", [], "M1", "main")
         assert bool(got) is not bool(word) and word in why, why
+
+
+def test_every_grant_on_one_file_counts(tmp_path: Path) -> None:
+    from factory_engine import tasks
+    from factory_engine.integrity import Scope, check
+    from tests.test_integrity import git as g
+    from tests.test_integrity import write
+
+    path = "tests/test_c.py"
+    old = "".join(f"def test_{n}():\n    assert {n}() == 1\n\n\n" for n in "abcd")
+    g(tmp_path, "init", "-q", "-b", "main")
+    write(tmp_path, {path: old})
+    g(tmp_path, "add", ".")
+    g(tmp_path, "commit", "-qm", "base")
+    g(tmp_path, "checkout", "-qb", "task")
+
+    def rec(block: str) -> dict[str, Any]:
+        return {"t": "grant", "kind": "test", "M": "M1", "files": [path], "block": block}
+
+    recs = [rec("test_a"), rec("test_b"), rec("test_c"), rec("")]
+    granted = tasks.granted_blocks(recs, "M1")
+    assert granted == {path: {"test_a", "test_b", "test_c"}}
+    assert tasks.granted_blocks([rec("")], "M1") == {path: set()}  # unchecked: no block to hold to
+    scope = Scope(files=[], allow_test_edits=[path], granted=granted)
+
+    def after(new: str) -> Any:
+        write(tmp_path, {path: new})
+        g(tmp_path, "commit", "-qam", "edit")
+        return check(tmp_path, "main", scope)
+
+    res = after(old.replace("a() == 1", "a() == 2").replace("b() == 1", "b() == 2"))
+    assert res.ok, res.text
+    res = after(old.replace("    assert d() == 1\n", "    d()\n"))
+    assert not res.ok and "test_d: not the granted block" in res.text
+    res = after(old.replace("    assert a() == 1\n", "    a()\n"))
+    assert not res.ok and "test_a: an assertion went" in res.text
+
+
+def test_a_later_request_for_a_second_block_of_the_file_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factory_engine import tasks
+
+    world = World(tmp_path, issueText=ISSUE)
+    for block in ("a", "b", "b"):  # the exact retry is not written twice
+        grants = [("src/a.test.ts", QUOTE, block, False)]
+        monkeypatch.setattr(tasks, "test_edit_grants", lambda *a, got=grants: (got, ""))
+        assert world.t.grant_test_edit("T1", tmp_path, "main") is None
+    recs = ledger.read(world.main, SLUG)
+    assert [r["block"] for r in recs if r["t"] == "grant"] == ["a", "b"]
