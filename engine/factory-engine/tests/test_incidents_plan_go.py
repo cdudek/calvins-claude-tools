@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from factory_engine import cli_go, holdouts, models
+from factory_engine import cli_go, holdouts
 from factory_engine.loader import SHIPPED, load_stepdefs
 from factory_engine.stepkit import publish
 from factory_engine.stepkit.fake import FakeChange
@@ -54,6 +54,8 @@ def _models_repo(tmp: Path) -> Path:
 def test_incident_model_alias_resolution_is_recorded_and_drift_is_named(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from factory_engine import models
+
     monkeypatch.setenv("ANTHROPIC_DEFAULT_SONNET_MODEL", "model-one")
     repo = _models_repo(tmp_path)
     lines: list[str] = []
