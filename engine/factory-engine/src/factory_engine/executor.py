@@ -88,7 +88,7 @@ from factory_engine.schema import (
     flow_digest,
     stepdef_digest,
 )
-from factory_engine.stepkit.checks import cause
+from factory_engine.stepkit.checks import ENVIRONMENT, cause, environment, park_reason
 from factory_engine.stepkit.findings import open_items
 from factory_engine.store import MemoryStore, Store, StoreError
 from factory_engine.trackers import TrackerError
@@ -98,6 +98,10 @@ STALL_VISITS = 4  # plan key `stallVisits` overrides
 STALLED = "stalled:"  # a stall park's reason
 SAME_CAUSE = 3  # plan key `sameCauseStops` overrides
 REPEATED = "repeated cause:"  # a same-failure park's reason
+# steps whose failing output may say the machine broke (the rest quote code or the agent's words);
+# the gate puts the failing suite's tail in its log, a verifier's checks speak in its eval's log
+ENV_CHECKED = ("gate-suites", "gate-receipt", "verifier", "final-verify", "maintain-verify")
+LOGIN_CMD = "claude auth login"  # no expiry to read: said once a step failed
 _GROUP_DEF = StepDef(name="parallel")  # a group's `done` is routed like a step with no outcomes
 
 
@@ -173,6 +177,7 @@ class Executor:
         self._refreshing = False  # the owner's retry went to `refresh-from-tip` first
         self._retrying = False  # ...and its next visit marks the retry in the ledger
         self._saving = threading.Lock()  # a group's members save their progress from threads
+        self.free_bytes: Callable[[Path], int] | None = None  # free disk; None: the real one
 
     # ---- lifecycle ----
 
@@ -244,6 +249,8 @@ class Executor:
         while rec.status == "running":
             if (rec := self._listen(rec)).status != "running":
                 break  # the owner's answer parked or blocked it
+            if (rec := self._disk(rec)).status != "running":
+                break  # no step starts on a full disk: nothing is charged
             step = self.steps.get(rec.current or "")
             if step is None:
                 return self._block(f"current step `{rec.current}` is not in the flow")
@@ -271,6 +278,25 @@ class Executor:
             return (self.store.load() or rec) if self.listen() else rec
         except TrackerError:
             return rec
+
+    def _disk(self, rec: RunRecord) -> RunRecord:
+        """At a step boundary: park once when the repo's volume is below the readiness floor
+        (`minFreeGiB`), so a full disk is never read as a failing test. Stores with no repo (the
+        in-memory one) have no volume to look at."""
+        repo = getattr(self.store, "repo", None)
+        if repo is None:
+            return rec
+        from factory_engine import ready  # late: ready imports the steps, which import this
+
+        free = self.free_bytes or ready._free
+        if not ready.disk_problem(repo, free):
+            return rec
+        why = f"{ENVIRONMENT} low disk ({free(repo) / ready.GIB:.1f} GiB free)"
+        return self.store.update(lambda r: self._stop_environment(r, why, rec.current))
+
+    @staticmethod
+    def _stop_environment(r: RunRecord, why: str, sid: str | None) -> None:
+        r.status, r.reason, r.current = PARK, why, sid
 
     # ---- one step ----
 
@@ -396,6 +422,8 @@ class Executor:
         """Record what a visit returned (outcome, items, data, route) and write its span. In a
         group the route is the group's, and the group closes the visit and checks for a stall."""
         sid, outcome, target, why = step.id, v.outcome, None, ""
+        if group is None and (env := self._environment(step, sd, v, outcome)):
+            return self._park_environment(step, v, visit, now, env)
         if v.unavailable:
             why = f"`{sid}`: the agent is unavailable ({v.unavailable}); resume the run then"
         elif outcome is None:
@@ -452,6 +480,44 @@ class Executor:
             cost=v.cost, turns=v.turns, firstTurn=v.first_turn,
             poll=True if outcome == "pending" and v.pending else None,
         )  # fmt: skip
+
+    @staticmethod
+    def _environment(step: FlowStep, sd: StepDef, v: _Visit, outcome: str | None) -> str:
+        """The park reason when this visit failed because of the machine, else "": the agent's
+        login expired, or a gate or verify failure carries an environment signature (the list in
+        `checks.ENV_SIGNATURES`). Such a visit dispatches no builder and is charged nothing."""
+        if v.unavailable:
+            if "not logged in" in v.unavailable.lower():
+                return (
+                    park_reason("agent login", LOGIN_CMD)
+                    + f" (`{step.id}`: the agent is unavailable ({v.unavailable}))"
+                )
+            return ""
+        if step.uses not in ENV_CHECKED or outcome in (None, SKIPPED, sd.proceed_outcome):
+            return ""
+        if outcome in ("pending", "waiting", "environment"):
+            return ""
+        hit = environment(v.log if step.uses.startswith("gate-") else v.why)
+        return park_reason(*hit) if hit else ""
+
+    def _park_environment(
+        self, step: FlowStep, v: _Visit, visit: int, now: float, why: str
+    ) -> RunRecord:
+        """Park at this step, nothing charged: the visit does not count, no fix step runs, and
+        the stored output is marked so a resume runs the step again instead of judging it."""
+        sid = step.id
+
+        def record(r: RunRecord) -> None:
+            r.data[sid] = {"log": v.log, "output": v.output, "commits": v.commits or [],
+                           "turns": v.turns, "unavailable": "environment"}  # fmt: skip
+            r.visits[sid] = max(0, r.visits.get(sid, 1) - 1)
+            r.progress.pop(sid, None)
+            if r.pending and r.pending["step"] == sid:
+                r.pending = None
+            r.inflight = None
+            self._stop_environment(r, why, sid)
+
+        return self._finish(record, step, visit, now, "environment")
 
     def _enter_group(self, rec: RunRecord, g: FlowStep) -> RunRecord:
         """Run the members of a `parallel` group at the same time, see the module docstring."""

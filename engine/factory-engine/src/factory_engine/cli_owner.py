@@ -61,6 +61,7 @@ from factory_engine.runs import (
 )
 from factory_engine.schema import PARK, Flow, StepDef
 from factory_engine.start import start_run
+from factory_engine.stepkit.checks import environment_park
 from factory_engine.store import GitRefStore, Store
 from factory_engine.trackers import (
     Tracker,
@@ -69,6 +70,7 @@ from factory_engine.trackers import (
     create_tracker,
     load_tracker_config,
 )
+from factory_engine.trackers.port import IssueNotFound
 from factory_engine.watch import install_plist, watch, watch_answers
 
 COMMANDS = (
@@ -378,6 +380,32 @@ def retry_on_new_engine(repo: Path, run_id: str, store: Store, rec: RunRecord) -
     return f"{run_id}: engine {was} -> {now}: took {q['id']}={retry['key']} ({retry['label']})"
 
 
+def _tracker_gone(rec: RunRecord, tracker: Tracker | None) -> str:
+    """The park reason when the tracker no longer holds a record the run record names (a worktree
+    or tracker cleanup removed them), else "". A tracker that cannot answer is not a reason."""
+    if tracker is None or not rec.issue.get("id"):
+        return ""
+    named = {str(rec.issue["id"]): "run"}
+    named |= {str(c): str(m) for m, c in (rec.issue.get("children") or {}).items()}
+    gone = []
+    try:
+        tracker.probe()
+        for ident, what in named.items():
+            try:
+                tracker.get(ident)
+            except IssueNotFound:
+                gone.append(f"{ident} ({what})")
+    except TrackerError as e:
+        print(f"note: could not check the tracker's records ({e})", file=sys.stderr)
+        return ""
+    if not gone:
+        return ""
+    return (
+        f"tracker: the run record names records the tracker no longer holds: {', '.join(gone)}; "
+        "recreate them or restore the tracker, then `factory resume`"
+    )
+
+
 def cmd_resume(
     repo: Path,
     ident: str,
@@ -431,7 +459,15 @@ def cmd_resume(
     if rec.status == READY:
         print(f"{run_id}: not started: factory run {ident}")
         return 1
-    if rec.status == PARK:
+    if rec.status != "done" and (why := _tracker_gone(rec, tracker)):
+
+        def park(r: RunRecord) -> None:
+            r.status, r.reason = PARK, why
+
+        store.update(park)
+        print(f"{run_id}: parked: {why}")
+        return 1
+    if rec.status == PARK and not (environment_park(rec.reason) and not open_question(rec)):
         print(f"{run_id}: parked: {rec.reason}")
         if q := open_question(rec):
             print(f"answer it first: factory answer {ident} {q['id']}=<option> --rev {q['digest']}")

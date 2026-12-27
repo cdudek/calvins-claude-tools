@@ -29,6 +29,7 @@ from factory_engine.basetip import cut_ref
 from factory_engine.record import UNDETAILED, RunRecord, engine_revision, undetailed_ids
 from factory_engine.replies import ambiguity_reply, parse_reply
 from factory_engine.schema import BLOCKED, DONE, PARK
+from factory_engine.stepkit.checks import environment_park
 from factory_engine.stepkit.findings import FIX_TOUCHES
 from factory_engine.stepkit.receipts import PR_URL, WAITING_FOR_MERGE
 from factory_engine.store import GitRefStore, Store
@@ -617,7 +618,11 @@ def surfacer(
             for q in _stale(r):
                 q["status"] = SUPERSEDED
             stops = [q for q in r.questions if q["kind"] == STOP]
-            if r.status in (BLOCKED, PARK) and not any(q["status"] == OPEN for q in stops):
+            if (
+                r.status in (BLOCKED, PARK)
+                and not any(q["status"] == OPEN for q in stops)
+                and not environment_park(r.reason)  # the owner fixes the machine and resumes
+            ):
                 r.questions.append(stop_question(r, len(stops) + 1))
                 r.questions[-1]["seen"] = seen
                 take_default(r, r.questions[-1])
@@ -710,7 +715,7 @@ def _owed(r: RunRecord) -> bool:
     stop_open = any(q["kind"] == STOP and q["status"] == OPEN for q in r.questions)
     return (
         bool(_stale(r))
-        or (r.status in (BLOCKED, PARK) and not stop_open)
+        or (r.status in (BLOCKED, PARK) and not stop_open and not environment_park(r.reason))
         or (r.status != DONE and any(i["id"] not in have and not i.get("closed") for i in r.items))
         or (r.status != DONE and bool(_replaced(r)))
     )

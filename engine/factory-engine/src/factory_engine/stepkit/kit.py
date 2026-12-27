@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
+import signal
 import subprocess
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -26,13 +29,26 @@ class Shell(Protocol):
 
 class RealShell:
     def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
-        try:
-            p = subprocess.run(
-                argv, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=TIMEOUT
-            )
-        except (OSError, subprocess.SubprocessError) as e:
-            return 127, str(e)
-        return p.returncode, p.stdout + p.stderr
+        """Runs `argv` in a session of its own and kills the whole group when it ends (or times
+        out), so the browsers and servers a check left behind do not pile up. Output goes to
+        files, not pipes: a leftover that holds a pipe open cannot keep this call waiting."""
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            try:
+                p = subprocess.Popen(argv, cwd=cwd, stdout=out, stderr=err, start_new_session=True)
+            except OSError as e:
+                return 127, str(e)
+            try:
+                code = p.wait(timeout=TIMEOUT)
+            except subprocess.TimeoutExpired as e:
+                return 127, str(e)
+            finally:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except OSError:  # the group is already gone
+                    pass
+                p.wait()
+            out.seek(0), err.seek(0)
+            return code, out.read().decode(errors="replace") + err.read().decode(errors="replace")
 
 
 def json_head(text: str) -> Any:
