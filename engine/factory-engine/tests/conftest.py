@@ -36,6 +36,13 @@ def _no_defaults(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
         monkeypatch.setattr("factory_engine.questions.take_default", lambda r, q: False)
 
 
+@pytest.fixture(autouse=True)
+def _roomy_disk(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Readiness sees a roomy disk unless a test passes its own `free_bytes`: the suite must not
+    pass or fail with the free space on the machine running it."""
+    monkeypatch.setattr("factory_engine.ready._free", lambda path: 1 << 50)
+
+
 @pytest.fixture
 def defs() -> dict[str, StepDef]:
     return load_stepdefs(M1 / "steps")

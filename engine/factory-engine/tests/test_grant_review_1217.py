@@ -315,7 +315,7 @@ def test_a_later_request_for_a_second_block_of_the_file_is_recorded(
 
     world = World(tmp_path, issueText=ISSUE)
     for block in ("a", "b", "b"):  # the exact retry is not written twice
-        grants = [("src/a.test.ts", QUOTE, block, False)]
+        grants = [("src/a.test.ts", QUOTE, block, False, False)]
         monkeypatch.setattr(tasks, "test_edit_grants", lambda *a, got=grants: (got, ""))
         assert world.t.grant_test_edit("T1", tmp_path, "main") is None
     recs = ledger.read(world.main, SLUG)

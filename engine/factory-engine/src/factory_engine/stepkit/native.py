@@ -79,6 +79,7 @@ from factory_engine.tasks import (
     Out,
     Tasks,
     TasksPort,
+    approved_block,
     deferred,
     grant_files,
     ms_merged,
@@ -100,6 +101,8 @@ KIND_MAP = {  # flow kind -> attempt kind (its budgets: builder 3, ux 3, gap 5)
 # verify charges it as a `gap`, which the builder kind never counts, so every bug round
 # charges its own budget here.
 CHARGED_BY_FINDER = frozenset({"gap", "release_fix"})
+# the fix rounds a milestone runs on its own code: each owns the files of the owner's findings
+MILESTONE_FIXES = frozenset({"suites", "gate", "bug", "gap", "ux", "ui"})
 RETRY_LIMIT = RETRIES
 # one path segment; `(app)/` and `[id]` belong to it (route groups and dynamic routes)
 ROUTE = r"\[{1,2}[\w.\-]+\]{1,2}(?=[/.])"
@@ -643,8 +646,12 @@ def withheld(said: Result) -> Result:
     """A builder that says `blocked` after the engine's own permission profile refused it commands
     is not blocked: the engine withheld what it needed. That is an engine fault, never an answer,
     so the run stops naming the refused commands (a `blocked` row would otherwise stand as the
-    item's exact reason and the owner be asked to accept it)."""
-    if not (said.denied and itemreport.claims_blocked(said.output)):
+    item's exact reason and the owner be asked to accept it). One that names the files it `needs`
+    is blocked by those, whatever else was refused (a clean-up `rm -rf` at the end of a visit)."""
+    out = said.output or {}
+    if not (said.denied and itemreport.claims_blocked(out)):
+        return said
+    if out.get("status") == "blocked" and out.get("needs"):
         return said
     refused = "; ".join(dict.fromkeys(said.denied[:5]))
     return replace(
@@ -770,7 +777,9 @@ def outside_files(text: str) -> set[str]:
 def _baselines(env: NativeEnv) -> list[str]:
     """The baseline files the plan declares: the one baseline edit a builder may make (shrink only,
     `integrity` refuses anything else)."""
-    return sorted(env.plan.get("baselines") or {})
+    # the engine plan carries no `baselines`: the approved commit's block does, as in `for_run`
+    plan = {**approved_block(env.ctx.repo, env.plan), **env.plan}
+    return sorted(plan.get("baselines") or {})
 
 
 def _is_closed(path: str, protected: Any, baselines: Any = ()) -> bool:
@@ -834,8 +843,8 @@ def _task_visit(
         text += record_evidence(tasks, said.output, m["id"], task["id"], sha, said.log_name)
     elif word != "owner":
         have = [*owned_files(task), *granted]
-        if more := finished_files(env, said.output, have, tasks.records()):
-            tasks.grant("widen", more, "the cause is in a finished milestone's file", task["id"])
+        if more := free_files(env, said.output, have, tasks.records(), m["id"]):
+            tasks.grant("widen", more, "nobody else works on the file", task["id"])
             return "failed", f"{text}\ngranted for the next pass: {', '.join(more)}"
     return word, text
 
@@ -1035,7 +1044,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         note = ""  # one milestone is the whole change: "no other milestone" hid the real reason
         if kind in ("hidden", "proof", "ui"):
             files = sorted({*files, "*"})  # a missing piece is a new file
-    if kind in ("suites", "gap"):
+    if kind in MILESTONE_FIXES:
         owned_by_owner, said_by_owner = owner_findings(env)
         files = sorted({*files, *owned_by_owner})
         if said_by_owner:
@@ -1079,8 +1088,9 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     said = checked_visit(call, env, m, wt, "builder-fix/prompt.md", brief, said)
     if said.unavailable:
         return stopped(said)
-    if kind != "conflict" and (more := finished_files(env, said.output, files, tasks.records())):
-        tasks.grant("gap", more, f"{kind}: the cause is in a finished milestone's file", task)
+    more = free_files(env, said.output, files, tasks.records(), m["id"])
+    if kind != "conflict" and more:
+        tasks.grant("gap", more, f"{kind}: nobody else works on the file", task)
         files = sorted({*files, *more})
         brief = {**brief, "owned": files}
         asked = {**brief, "granted": more}
@@ -1407,14 +1417,15 @@ def round_files(
     )
 
 
-def finished_files(
-    env: NativeEnv, output: Any, have: list[str], recs: list[dict[str, Any]]
+def free_files(
+    env: NativeEnv, output: Any, have: list[str], recs: list[dict[str, Any]], ms: str
 ) -> list[str]:
-    """The files a builder asks for (`needs`, or `path:line` in a blocked one's notes) that a merged
-    milestone's task owns: nobody else is working on them, so the pass that found the cause there
-    may fix it. A file no task owns counts too when it lies in a source folder (two levels deep,
-    `src/ui/`) finished tasks worked in. Never a file of a milestone still to come, a test, a
-    dot folder or a protected path."""
+    """The files a builder asks for (`needs`, or `path:line` in a blocked one's notes) that nobody
+    else is working on, so the pass that found the cause there may fix it: every task that owns it
+    is in a merged milestone, or in one that waits for this one (`ms`) and builds on its result; or
+    no task owns it and it lies at least two folders deep (a plan's file lists miss some callers).
+    Never a file of a milestone that may run beside this one, an unowned test or dot folder, or a
+    protected path."""
     said = output if isinstance(output, dict) else {}
     needs = said.get("needs")
     asked = [p for p in needs if isinstance(p, str)] if isinstance(needs, list) else []
@@ -1422,9 +1433,13 @@ def finished_files(
         asked += AT_LINE.findall(str(said.get("notes") or ""))
     if not asked:
         return []
+    plan = env.plan.get("milestones") or []
+    deps, after = deps_of(plan), {ms}  # `after`: the milestones that wait for this one
+    while more := {x for x, d in deps.items() if d & after} - after:
+        after |= more
     owners = [
-        (f, receipts.merged(recs, str(x.get("id"))))
-        for x in env.plan.get("milestones") or []
+        (f, receipts.merged(recs, str(x.get("id"))) or str(x.get("id")) in after - {ms})
+        for x in plan
         for t in x.get("tasks") or []
         for f in t.get("files") or []
     ]
@@ -1432,10 +1447,9 @@ def finished_files(
 
     def free(p: str) -> bool:
         done = [ok for f, ok in owners if f == p or (f.endswith("/") and p.startswith(f))]
-        if not done:  # nobody's file: only beside finished work, never a test, config or rule
-            top = "/".join(p.split("/")[:2]) + "/"
-            beside = p.count("/") >= 2 and any(ok and f.startswith(top) for f, ok in owners)
-            if not beside or p.startswith(".") or ".." in p.split("/") or TEST_FILE.search(p):
+        if not done:  # nobody's file: never a test, config, rule or script
+            deep = p.count("/") >= 2
+            if not deep or p.startswith(".") or ".." in p.split("/") or TEST_FILE.search(p):
                 return False
         return all(done) and not _is_closed(p, env.plan.get("protected"), declared)
 
@@ -1879,10 +1893,10 @@ def bug_check(env: NativeEnv, wt: Path, m: dict[str, Any]) -> tuple[str, str]:
             (box / f).write_text(text := (wt / f).read_text())
             names |= {n for t in _TEST_NAME.findall(text) for n in t if n}
         setup = str(env.plan.get("setup") or "")
-        if setup and not setup.startswith("none") and git(["bash", "-lc", setup], box)[0] != 0:
+        if setup and not setup.startswith("none") and git(["bash", "-c", setup], box)[0] != 0:
             return "", ""
         # twice: one flake proves nothing
-        runs = [git(["bash", "-lc", check], box) for _ in range(2)]
+        runs = [git(["bash", "-c", check], box) for _ in range(2)]
     finally:
         git(["git", "worktree", "remove", "--force", str(box)], wt)
         shutil.rmtree(tmp, ignore_errors=True)

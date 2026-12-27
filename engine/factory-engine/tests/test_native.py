@@ -1450,6 +1450,20 @@ def test_a_milestone_fix_round_owns_the_files_of_the_owners_open_findings() -> N
     assert native.owner_findings(env) == (["src/f.tsx"], ["owner: blocker src/f.tsx dialog name"])
 
 
+@pytest.mark.parametrize("kind", ["suites", "gate", "bug", "gap", "ux", "ui"])
+def test_every_milestone_fix_round_gets_the_owners_files_and_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    # a failing local check is a `bug` round: it left the file the owner had granted out, and parked
+    said = (["config/list.json"], ["owner: blocker config/list.json add the row"])
+    monkeypatch.setattr(native, "owner_findings", lambda env: said)
+    agent = FakeAgent()
+    native.builder_fix(call("x", milestone=MS, kind=kind, log="red"),
+                       env(agent, FakeTasks(), tmp_path))  # fmt: skip
+    brief = agent.calls[0].inputs
+    assert "config/list.json" in brief["owned"] and said[1][0] in brief["log"]
+
+
 def test_builders_of_parallel_milestones_share_one_run_wide_cap(tmp_path: Path) -> None:
     class Slow(FakeAgent):
         def run(self, call: StepCall) -> Result:
