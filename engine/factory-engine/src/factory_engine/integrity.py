@@ -164,6 +164,7 @@ class Scope:
     # a one-test grant (file -> the one block the issue's sentence changes): the edit stays in it
     granted: dict[str, set[str]] = field(default_factory=dict)
     granted_delete: list[str] = field(default_factory=list)  # test files a grant lets go whole
+    granted_retire: dict[str, set[str]] = field(default_factory=dict)  # blocks that may go whole
     protected: list[str] = field(default_factory=list)  # the plan's extra protected globs
     owner_ok: list[str] = field(default_factory=list)  # protected paths the owner approved
     baselines: dict[str, str] = field(default_factory=dict)  # path -> lower|higher-is-better
@@ -281,13 +282,18 @@ def _asserts(text: str, py: bool) -> dict[str, Counter[str]]:
     return out
 
 
-def _granted_edit(old: str, new: str, path: str, blocks: set[str]) -> list[str]:
+def _granted_edit(
+    old: str, new: str, path: str, blocks: set[str], retire: set[str] | frozenset[str] = frozenset()
+) -> list[str]:
     """A granted test edit stays inside its blocks: no other block loses an assertion, and each
-    named block gains at least as many assertions as it loses."""
+    named block gains at least as many assertions as it loses. A `retire` block may be gone
+    whole; one still there is judged like any granted block."""
     py = path.endswith(".py")
     ob, nb = _asserts(old, py), _asserts(new, py)
     errs = []
     for name, was in ob.items():
+        if name in retire and name not in nb:
+            continue
         lost = was - nb.get(name, Counter())
         if name not in blocks and lost:
             errs.append(f"{path}: block {name}: not the granted block, an assertion was removed")
@@ -472,13 +478,16 @@ def check(repo: Path, base: str, scope: Scope) -> Result:
         if not new and path not in allow:
             bad("fix", f"existing test changed or deleted: {path}")
     for path in sorted(allow & changed.keys()):
+        retire = scope.granted_retire.get(path, set())
+        gone = [{"file": path, "block": b, "remove": True} for b in retire]
         for why in _add_only(
-            repo, mb, path, scope.test_changes, path in scope.granted, path in scope.granted_delete
-        ):
+            repo, mb, path, [*scope.test_changes, *gone],
+            path in scope.granted, path in scope.granted_delete,
+        ):  # fmt: skip
             bad("fix", f"add-only gate: {why}")
         was, now = _show(repo, mb, path), _show(repo, "HEAD", path)
         if scope.granted.get(path) and was is not None and now is not None:
-            for why in _granted_edit(was, now, path, scope.granted[path]):
+            for why in _granted_edit(was, now, path, scope.granted[path], retire):
                 bad("fix", f"granted test edit: {why}")
     added = _added(repo, base, scan, moves)
     for pat in SKIPS:
