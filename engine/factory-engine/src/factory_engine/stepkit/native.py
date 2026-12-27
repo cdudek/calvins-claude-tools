@@ -2011,9 +2011,25 @@ def _merged_cut(env: NativeEnv, slug: str, base: str, approved: str) -> str:
     return ref
 
 
+def fresh_base(env: NativeEnv, base: str) -> str:
+    """The base a milestone is cut from: origin's when the local branch is only behind it. Milestone
+    PRs merge on origin, and nobody pulls the owner's checkout during a run. A local base with
+    commits of its own (a fix not pushed yet) stays the base."""
+    git, repo, ref = env.shell.run, env.ctx.repo, f"refs/remotes/origin/{base}"
+    git(["git", "fetch", "-q", "origin", f"+refs/heads/{base}:{ref}"], repo)
+    shas = [
+        git(["git", "rev-parse", "--verify", "--quiet", f"{r}^{{commit}}"], repo)
+        for r in (f"refs/heads/{base}", ref)
+    ]
+    if any(code != 0 for code, _ in shas) or shas[0][1].strip() == shas[1][1].strip():
+        return base
+    behind = git(["git", "merge-base", "--is-ancestor", f"refs/heads/{base}", ref], repo)[0] == 0
+    return ref if behind else base
+
+
 def cut_ref(env: NativeEnv, slug: str, ship: dict[str, Any], approved: str) -> str:
-    """Where the next milestone is cut from. Without `integration`: base. With it: the local
-    integration ref, seeded (as the 1.x preflight did) at the fork point of the
+    """Where the next milestone is cut from. Without `integration`: base (origin's when
+    the local one is behind). With it: the local integration ref, seeded (as the 1.x preflight did) at the fork point of the
     approved commit and origin's base when neither the ref nor origin's branch exists; nothing
     is pushed. While the tip is still an ancestor of the approval, the cut is the approval
     itself, so the first milestone carries the plan."""
@@ -2021,6 +2037,7 @@ def cut_ref(env: NativeEnv, slug: str, ship: dict[str, Any], approved: str) -> s
     integ = ship.get("integration")
     repo = env.ctx.repo
     if not integ:
+        base = fresh_base(env, base)
         return _merged_cut(env, slug, base, approved) if approved else base
     local = f"refs/factory/{slug}/integration"
     git = env.shell.run
