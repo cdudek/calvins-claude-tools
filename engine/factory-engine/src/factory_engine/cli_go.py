@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import ci_bootstrap, light, naming, ready, repos, worktype
-from factory_engine.config import load_auto_merge, load_cadence, stations_off
+from factory_engine.config import load_auto_merge, load_cadence, run_limits, stations_off
 from factory_engine.events import EventLog
 from factory_engine.loader import SHIPPED, apply_off, load_merged, load_stepdefs, resolve_flow_path
 from factory_engine.plancheck import check_plan, deps_of, setup_command
@@ -484,6 +484,7 @@ def _go(
         load_cadence(repo),
         load_auto_merge(repo),
     )
+    plan.update(run_limits(repo))
     rec = store.init(
         RunRecord(
             run_id=slug,

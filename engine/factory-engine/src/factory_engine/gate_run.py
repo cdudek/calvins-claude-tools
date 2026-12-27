@@ -17,6 +17,7 @@ rule test and the gate receipt. Ported from the 1.x gate command.
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
@@ -25,8 +26,10 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -196,6 +199,18 @@ def take_heavy(jobdir: Path, heavy: dict[str, str]) -> tuple[Any, Path]:
                     "suite": heavy.get("suite", ""), "since": int(time.time())})
     )  # fmt: skip
     return f, mine
+
+
+@contextlib.contextmanager
+def heavy_slot(repo: Path, suite: str) -> Iterator[None]:
+    """Hold the machine-wide heavy lock for the block, waiting for it first."""
+    with tempfile.TemporaryDirectory(prefix="factory-heavy-") as tmp:
+        lock, mine = take_heavy(Path(tmp), {"repo": str(repo), "suite": suite})
+        try:
+            yield
+        finally:
+            mine.unlink(missing_ok=True)
+            lock.close()
 
 
 def log_timing(state_dir: str, rec: dict[str, Any]) -> None:

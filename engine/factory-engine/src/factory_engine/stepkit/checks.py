@@ -31,6 +31,21 @@ from factory_engine.stepkit.kit import Kit
 
 DEFAULT = "scripts/ci-local --cheap"
 _REQ = re.compile(r"\breq-\d+\b")
+TAIL = 1500  # characters of failure text handed to a builder, shared by every failing check
+_ERROR = re.compile(r"error|fail|exception|assert|panic|traceback", re.I)
+_NOISE = re.compile(r"[0-9a-f]{7,}|\d+")
+
+
+def cause(text: str) -> str:
+    """What a failure is, apart from when it happened: the first failing check's command and its
+    first error line (else its first line), with numbers and hashes taken out. "" when the text
+    names no check. Two failures with one `cause` are one failure again."""
+    head = next((ln for ln in text.splitlines() if ln.startswith("$ ")), "")
+    if not head:
+        return ""
+    body = [ln.strip() for ln in text.split(head, 1)[1].splitlines() if ln.strip()]
+    line = next((ln for ln in body if _ERROR.search(ln)), body[0] if body else "")
+    return _NOISE.sub("#", f"{re.sub(r' [(]exit .*', '', head)} | {line}".lower())
 
 
 def spec_ids(root: Path) -> frozenset[str]:
@@ -73,6 +88,21 @@ class Outcome:
     unchecked: bool = False  # no check ran for a change that touches code
     opted_out: str = ""  # `checks: []` and a `checks_reason`: unchecked on purpose, with why
     data: list[str] = field(default_factory=list)  # the data rule pack's findings, each one line
+    failed: list[tuple[str, int, str]] = field(default_factory=list)  # (command, exit, output)
+    known_red: list[str] = field(default_factory=list)  # `knownRed` checks failing as on the base
+
+    def tails(self, limit: int = TAIL) -> str:
+        """Each failing check's own tail under its command, sharing `limit` characters: one noisy
+        check never hides another's error. Without a failing check (an environment or git
+        failure), the end of the transcript."""
+        if not self.failed:
+            return self.transcript[-limit:]
+        each = max(limit // len(self.failed), 120)
+        out = []
+        for cmd, rc, text in self.failed:
+            head = f"$ {cmd} (exit {rc})\n"
+            out.append(head + text.strip()[-max(each - len(head), 80) :])
+        return "\n".join(out)
 
     @property
     def blocks(self) -> bool:
@@ -91,6 +121,8 @@ class Outcome:
         for name, items in (("ran", self.commands), ("skipped", self.skipped),
                             ("uncovered", self.uncovered)):  # fmt: skip
             out.append(f"{name}: {', '.join(items) if items else '-'}")
+        if self.known_red:
+            out.append(f"known-red: {', '.join(self.known_red)}")
         if self.data:
             out.append(f"data-rules: {len(self.data)} line(s) below")
         return "\n".join(out)
@@ -166,9 +198,13 @@ def _passed_before(kit: Kit, candidate: str, commands: list[str], setup: str) ->
     return (sha or "") if seen and sha else ""
 
 
-def run_checks(kit: Kit, candidate: str, base: str = "", setup: str = "") -> Outcome:
-    """The repo's checks, then the data rule pack: a broken data rule fails the candidate here."""
-    out = _run_checks(kit, candidate, base, setup)
+def run_checks(
+    kit: Kit, candidate: str, base: str = "", setup: str = "",
+    known: list[dict[str, str]] | None = None,
+) -> Outcome:
+    """The repo's checks, then the data rule pack: a broken data rule fails the candidate here.
+    `known`: the checks red on the base on purpose (`known_red`; default the repo's own list)."""
+    out = _run_checks(kit, candidate, base, setup, known_red(kit.cwd) if known is None else known)
     changed = None
     if base:
         rc, names = kit.shell.run(["git", "diff", "--name-only", f"{base}...{candidate}"], kit.cwd)
@@ -176,7 +212,25 @@ def run_checks(kit: Kit, candidate: str, base: str = "", setup: str = "") -> Out
     return data.apply(kit, candidate, base, out, changed)
 
 
-def _run_checks(kit: Kit, candidate: str, base: str = "", setup: str = "") -> Outcome:
+def _red_on_base(kit: Kit, base: str, setup: str, c: dict[str, Any]) -> str:
+    """The `cause` of check `c` failing on the base, "" when it passes there (or cannot be run)."""
+    wt = Path(tempfile.mkdtemp(prefix="factory-base-checks-"))
+    if kit.shell.run(["git", "worktree", "add", "--detach", str(wt), base], kit.cwd)[0] != 0:
+        return ""
+    try:
+        if setup and kit.shell.run(["bash", "-c", setup], wt)[0] != 0:
+            return ""
+        where = wt / str(c["dir"]) if c.get("dir") else wt
+        rc, text = kit.shell.run(["bash", "-c", str(c["command"])], where)
+        return "" if rc == 0 else cause(f"$ {c['command']} (exit {rc})\n{text}")
+    finally:
+        kit.shell.run(["git", "worktree", "remove", "--force", str(wt)], kit.cwd)
+
+
+def _run_checks(
+    kit: Kit, candidate: str, base: str = "", setup: str = "",
+    known: list[dict[str, str]] | None = None,
+) -> Outcome:
     checks = configured(kit.cwd)
     changed: list[str] | None = None  # None: the diff is unknown, which counts as touching code
     if base:
@@ -225,15 +279,25 @@ def _run_checks(kit: Kit, candidate: str, base: str = "", setup: str = "") -> Ou
                 out.ok, out.env = False, True
                 out.transcript = f"$ {setup} (exit {rc})\n{text}".rstrip()
                 return out
-        log = []
-        for c in checks:
+        log, env = [], []
+        for c in checks:  # every check runs: the first red one hides nothing behind it
             where = wt / str(c["dir"]) if c.get("dir") else wt
             rc, text = kit.shell.run(["bash", "-c", str(c["command"])], where)
             log.append(f"$ {c['command']} (exit {rc})\n{text}".rstrip())
-            if rc != 0:
-                out.ok, out.env = False, rc == 127 or "command not found" in text
-                break
-            out.proved += credited(c, own, slug)
+            if rc == 0:
+                out.proved += credited(c, own, slug)
+                continue
+            cmd = str(c["command"])
+            if base and any(e["command"] == cmd for e in known or []) and (
+                cause(log[-1]) == _red_on_base(kit, base, setup, c)
+            ):  # red on the base the same way: known, not this change's failure
+                out.known_red.append(cmd)
+                log[-1] = f"known red (as on the base): {log[-1]}"
+                continue
+            out.ok = False
+            out.failed.append((cmd, rc, text))
+            env.append(rc == 127 or "command not found" in text)
+        out.env = bool(env) and all(env)  # a code failure beside it is still the builder's
         out.transcript = "\n".join(log)
     finally:
         kit.shell.run(["git", "worktree", "remove", "--force", str(wt)], kit.cwd)

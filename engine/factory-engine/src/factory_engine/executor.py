@@ -88,6 +88,7 @@ from factory_engine.schema import (
     flow_digest,
     stepdef_digest,
 )
+from factory_engine.stepkit.checks import cause
 from factory_engine.stepkit.findings import open_items
 from factory_engine.store import MemoryStore, Store, StoreError
 from factory_engine.trackers import TrackerError
@@ -95,6 +96,8 @@ from factory_engine.trackers import TrackerError
 LISTEN_EVERY = 60.0  # seconds between two looks at the tracker for the owner's replies
 STALL_VISITS = 4  # plan key `stallVisits` overrides
 STALLED = "stalled:"  # a stall park's reason
+SAME_CAUSE = 3  # plan key `sameCauseStops` overrides
+REPEATED = "repeated cause:"  # a same-failure park's reason
 _GROUP_DEF = StepDef(name="parallel")  # a group's `done` is routed like a step with no outcomes
 
 
@@ -442,6 +445,7 @@ class Executor:
                 # a poll is the same visit; a step that waits for a job (the PR's CI) is not stuck
                 if not (outcome in ("pending", "waiting") and v.pending):
                     self._stall(r, sid)
+                    self._repeat(r, sid, outcome, sd, v.log)
 
         return self._finish(
             record, step, visit, now, outcome, end=end, model=v.model, tokens=v.tokens,
@@ -759,7 +763,7 @@ class Executor:
             if back:  # its stored verdict predates the owner's fix: the check runs again
                 r.data.setdefault(senders[0], {})["unavailable"] = "reopened"
         r.recent = []  # the owner's retry is a new decision, as in questions.apply_answers
-        r.stall = {}  # so is its stall window: repeats before the retry are not counted again
+        r.stall, r.cause = {}, {}  # so is its stall window: repeats before the retry do not count
         self._retrying = True  # the next build, refresh or fix step records the retry
         if (target := self._refresh_first(r, None)) is not None:  # a fix on the base reaches it
             r.current = target
@@ -801,7 +805,7 @@ class Executor:
         """A retry the answer already set going (the owner's, or the engine's by default): tasks
         still open rebuild first, else the step's output may name where a retry starts."""
         self._wait_again(r)
-        r.reopened, r.stall = False, {}
+        r.reopened, r.stall, r.cause = False, {}, {}
         at = self._unbuilt(r) or self._hint(r, self._senders(r))
         if at is not None and r.current != at:
             _reopen_at(r, at)
@@ -834,6 +838,26 @@ class Executor:
             + "; ".join(titles[:8])
         )
         r.stall = {}
+
+    def _repeat(self, r: RunRecord, sid: str, outcome: str | None, sd: StepDef, log: str) -> None:
+        """After a recorded visit: park the run when one failure (`checks.cause`) came
+        `sameCauseStops` times in a row, or when `maxDispatches` step visits are spent. The owner
+        decides; retrying the same cause until the budget is gone decides nothing."""
+        if r.status != "running":
+            return
+        spent = sum(r.budgets.values())
+        if (cap := r.plan.get("maxDispatches")) and spent >= cap:
+            r.status, r.current = PARK, sid
+            r.reason = f"spend cap: {spent} step visits and retries reached maxDispatches {cap}"
+            return
+        key = cause(log) if outcome not in (None, SKIPPED, sd.proceed_outcome) else ""
+        if not key:
+            return
+        n = r.cause["n"] + 1 if r.cause.get("key") == key else 1
+        r.cause = {"key": key, "n": n}
+        if n >= (r.plan.get("sameCauseStops") or SAME_CAUSE):
+            r.status, r.current, r.cause = PARK, sid, {}
+            r.reason = f"{REPEATED} {n} failures in a row at `{sid}`, always {key}"
 
     def _block(self, reason: str) -> RunRecord:
         def m(r: RunRecord) -> None:

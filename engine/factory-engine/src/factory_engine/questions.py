@@ -357,8 +357,11 @@ def _approval_question(item: dict[str, Any]) -> dict[str, Any]:
                 "The run stops with this item as the reason, until you answer again."),
     ]  # fmt: skip
     ms = item.get("milestone") or item["step"]
+    text = f"Approve files outside {ms}'s own?" if item.get("scope") else (
+        f"Approve the protected changes in {ms}?"
+    )
     return _question(
-        item["id"], ITEM, item["step"], f"Approve the protected changes in {ms}?",
+        item["id"], ITEM, item["step"], text,
         item.get("reason", ""), options, never=True,
     )  # fmt: skip
 

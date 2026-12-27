@@ -64,6 +64,7 @@ LOW_MODEL_DEFAULT = "sonnet"  # the verifier's model on a low-tier milestone, un
 
 
 MIN_FREE_GIB = 10
+SAME_CAUSE_STOPS = 3  # failures in a row with one cause before the run parks for the owner
 
 
 def parse_roles(doc: Any) -> dict[str, Role]:
@@ -155,6 +156,10 @@ def check_settings(doc: Any) -> None:
     free = doc.get("minFreeGiB", MIN_FREE_GIB)
     if isinstance(free, bool) or not isinstance(free, int | float) or free < 0:
         raise SchemaError("`minFreeGiB` must be a number of 0 or more")
+    for key, floor in (("sameCauseStops", 1), ("maxDispatches", 0)):
+        n = doc.get(key, floor)
+        if isinstance(n, bool) or not isinstance(n, int) or n < floor:
+            raise SchemaError(f"`{key}` must be a whole number of {floor} or more")
 
 
 def min_free_gib(repo: Path) -> float:
@@ -164,6 +169,19 @@ def min_free_gib(repo: Path) -> float:
     doc = yaml.safe_load(path.read_text()) if path.is_file() else None
     check_settings(doc)
     return float(doc.get("minFreeGiB", MIN_FREE_GIB)) if isinstance(doc, dict) else MIN_FREE_GIB
+
+
+def run_limits(repo: Path) -> dict[str, int]:
+    """The plan keys `sameCauseStops` (default 3) and `maxDispatches` (a cap on the step visits and
+    retries of one run record; unset: no cap) from factory.yaml, for the executor to read."""
+    path = settings_file(repo)
+    doc = yaml.safe_load(path.read_text()) if path.is_file() else None
+    check_settings(doc)
+    doc = doc if isinstance(doc, dict) else {}
+    out = {"sameCauseStops": int(doc.get("sameCauseStops", SAME_CAUSE_STOPS))}
+    if doc.get("maxDispatches"):
+        out["maxDispatches"] = int(doc["maxDispatches"])
+    return out
 
 
 def check_milestones(doc: Any) -> None:
