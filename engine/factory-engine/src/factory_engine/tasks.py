@@ -710,11 +710,14 @@ class Tasks:
         cmd = self.plan.get("setup")
         if not cmd:
             return True
+        from factory_engine import gate_run  # lazy: gate_run imports this module
+
         try:
-            p = subprocess.run(
-                ["bash", "-c", str(cmd)], cwd=path, env=self.env, capture_output=True,
-                timeout=TIMEOUT,
-            )  # fmt: skip
+            with gate_run.heavy_slot(self.repo, "setup"):  # two milestones never install at once
+                p = subprocess.run(
+                    ["bash", "-c", str(cmd)], cwd=path, env=self.env, capture_output=True,
+                    timeout=TIMEOUT,
+                )  # fmt: skip
         except (OSError, subprocess.SubprocessError):
             return False
         return p.returncode == 0

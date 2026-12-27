@@ -93,6 +93,7 @@ class RunRecord:
     sent: dict[str, dict[str, Any]] = field(default_factory=dict)
     dropped: list[dict[str, Any]] = field(default_factory=list)  # tasks dropped (A1-5)
     stall: dict[str, Any] = field(default_factory=dict)  # {sig, visits}: visits since progress
+    cause: dict[str, Any] = field(default_factory=dict)  # {key, n}: one failure repeated in a row
     token_hash: str = ""  # sha256 of this process's verifier token (never the token itself)
     plan: dict[str, Any] = field(default_factory=dict)
     issue: dict[str, Any] = field(default_factory=dict)  # the tracker issue: {"id": ...}

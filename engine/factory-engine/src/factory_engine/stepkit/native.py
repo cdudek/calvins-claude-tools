@@ -1046,6 +1046,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         left = [r for r in deferred(tasks.records(), None if ins.get("milestones") else ms)]
         files = sorted({*files, *(f for r in left for f in r.get("files") or [])})
     if kind != "conflict":
+        files = sorted({*files, *scope_paths(env, ms)})  # what the owner approved for this one
         tasks.grant("gap", files, f"{kind}: {what}", task)
     started = tasks.start(task)
     if not started.ok or started.path is None:
@@ -1108,10 +1109,13 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         fin = tasks.finish(task)
         same = outside_files(fin.text) if fin.kind == "refused" else set()
         if same and same == first:  # the same files refused twice: more retries change nothing
-            return Result(
+            return scope_stop(env, ms, kind, n, task, same, note) or Result(
                 output={"status": "exhausted", "kind": kind, "attempt": n, "task": task},
                 log=f"{note}{kind}: refused twice for the same files: {', '.join(sorted(same))}",
             )
+    if fin.kind == "refused" and fin.spent and (outside := outside_files(fin.text)):
+        if stop := scope_stop(env, ms, kind, n, task, outside, note):  # the budget went on these
+            return stop
     round_out = _round_said(earlier, said.output)  # both visits of the round, for the ledger
     round_out["refuted"] += itemreport.refutations(todo, round_out)  # judged by the next review
     ledger = _ledger(round_out)
@@ -1173,6 +1177,29 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
         },
         log=note + said_left + fin.text[-1500:] + seen,
     )
+
+
+def scope_stop(
+    env: NativeEnv, ms: str, kind: str, n: int, task: str, paths: set[str], note: str
+) -> Result | None:
+    """A fix stopped because the files it needs are not its milestone's: an owner-approval item
+    naming exactly those paths (a path no grant may open is left out). None when none is left."""
+    closed = (env.plan.get("protected"), _baselines(env))
+    open_ = sorted(p for p in paths if not _is_closed(p, *closed))
+    if not open_:
+        return None
+    reason = f"{ms} fix needs files outside its own: {', '.join(open_)}"
+    return Result(
+        output={"status": "exhausted", "kind": kind, "attempt": n, "task": task},
+        log=f"{reason}. {note}{kind}: refused for these files; the run stops for your approval.",
+        items=[{"kind": OWNER_APPROVAL, "milestone": ms, "paths": open_, "scope": True,
+                "reason": reason}],
+    )  # fmt: skip
+
+
+def scope_paths(env: NativeEnv, ms: str) -> list[str]:
+    """The paths of the milestone's approved out-of-scope items: its fix rounds may touch them."""
+    return sorted({p for i in approved_items(env, ms) if i.get("scope") for p in i["paths"]})
 
 
 def board_paths(env: NativeEnv) -> list[str]:
@@ -1697,6 +1724,7 @@ def ensure_worktree(env: NativeEnv, slug: str, name: str, cut: str | Callable[[]
         return path
     branch = f"milestone/{slug}-{name}" if name != "release" else f"release/{slug}"
     run = env.shell.run
+    run(["git", "worktree", "prune"], env.ctx.repo)  # a folder deleted outside git is no checkout
     missing = run(
         ["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], env.ctx.repo
     )[0]

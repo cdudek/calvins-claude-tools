@@ -43,6 +43,8 @@ DEFAULT_PLAN_SCHEMA: dict[str, str] = {
     "start": "str",
     "health": "str",
     "stallVisits": "int",
+    "sameCauseStops": "int",  # failures in a row with one cause before the run parks (default 3)
+    "maxDispatches": "int",  # optional cap on the step visits and retries of one run record
     "baseMoved": "bool",
     "plannedTier": "str",  # the tier intake recorded (a light run) or the plan implies
     "withheldRequirements": "list",  # a partial release: requirements of milestones not shipped

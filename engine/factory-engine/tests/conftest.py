@@ -22,6 +22,13 @@ def _repo_registry(
 
 
 @pytest.fixture(autouse=True)
+def _heavy_lock(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test queues behind the machine's real heavy lock (a setup now takes it)."""
+    lock = tmp_path_factory.mktemp("heavy") / "heavy.lock"
+    monkeypatch.setenv("FACTORY_HEAVY_LOCK", str(lock))
+
+
+@pytest.fixture(autouse=True)
 def _no_defaults(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """Questions wait for the owner in every test, except those marked `defaults`, which test
     the engine taking the recommended option itself."""

@@ -15,7 +15,7 @@ from typing import Any
 
 from factory_engine import ci_paths
 from factory_engine import light as light_path
-from factory_engine.stepkit import app, baseline, checks, proof, receipts, report
+from factory_engine.stepkit import app, baseline, checks, proof, readiness, receipts, report
 from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.findings import format_finding, is_blocking, touched_line
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of
@@ -604,16 +604,17 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             exp["candidate"],
             str(change_info.get("approved") or ""),
             str(ins.get("setup") or ""),
+            checks.known_red(kit.cwd, readiness.plan_block(kit, change_info)),
         )
     )
     if not gate.ok and gate.env:  # a broken environment is not a code bug: no builder can fix it
         return {
             "outcome": "unverified",
             "retry": False,
-            "log": "check environment: " + gate.transcript[-1500:],
+            "log": "check environment: " + gate.tails(),
         }
     if not gate.ok:
-        return {"outcome": "bug", "log": gate.transcript[-1500:]}
+        return {"outcome": "bug", "log": gate.tails()}
     seen = gate.header().splitlines()[0] if gate.unchecked else ""  # said in every verdict's log
     if gate.ran:  # the repo's own checks, for the release PR's proof
         kit.change.add(
