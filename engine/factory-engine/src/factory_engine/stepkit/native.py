@@ -797,6 +797,13 @@ def _checks(env: NativeEnv) -> list[str]:
     return [str(c["command"]) for c in configured(env.ctx.repo)]
 
 
+TEST_ASK = (
+    "\n`needs` never opens an existing test or its stored output: {files}. When a sentence of the "
+    "issue or approved delta requires the change, name each in `.factory-test-edit.json` with that "
+    "sentence as its `quote` (a stored output file has no `block`), then update it."
+)
+
+
 def _task_visit(
     call: StepCall,
     env: NativeEnv,
@@ -844,6 +851,11 @@ def _task_visit(
         text += record_evidence(tasks, said.output, m["id"], task["id"], sha, said.log_name)
     elif word != "owner":
         have = [*owned_files(task), *granted]
+        asked = (said.output or {}).get("needs")
+        names = [p for p in asked if isinstance(p, str)] if isinstance(asked, list) else []
+        pinned = [p for p in names if TEST_FILE.search(p) and not in_files(p, have)]
+        if pinned:
+            text += TEST_ASK.format(files=", ".join(pinned))
         if more := free_files(env, said.output, have, tasks.records(), m["id"]):
             tasks.grant("widen", more, "nobody else works on the file", task["id"])
             return "failed", f"{text}\ngranted for the next pass: {', '.join(more)}"
