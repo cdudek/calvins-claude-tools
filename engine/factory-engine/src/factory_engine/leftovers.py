@@ -1,0 +1,141 @@
+"""What a worktree leaves behind when its task or milestone ends: processes started inside it (an
+app, its helpers, a dev server, a test runner) and, once it is removed, its folder. A process is
+"inside" by path only, never by name: its working directory or its program is in the worktree."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import signal
+import subprocess
+import time
+from collections.abc import Iterable
+from pathlib import Path
+
+
+def _cwds() -> dict[int, str]:
+    """pid -> working directory, of this user's processes: /proc, else lsof."""
+    out: dict[int, str] = {}
+    if Path("/proc/self/cwd").exists():
+        for entry in Path("/proc").iterdir():
+            try:
+                out[int(entry.name)] = os.readlink(entry / "cwd")
+            except (ValueError, OSError):
+                continue
+        return out
+    try:
+        said = subprocess.run(
+            ["lsof", "-a", "-w", "-n", "-P", "-u", str(os.getuid()), "-d", "cwd", "-Fpn"],
+            capture_output=True, text=True, errors="replace", timeout=60,
+        ).stdout  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return out
+    pid = 0
+    for ln in said.splitlines():
+        if ln.startswith("p"):
+            pid = int(ln[1:])
+        elif ln.startswith("n") and pid:
+            out[pid] = ln[1:]
+    return out
+
+
+def inside(root: Path) -> list[int]:
+    """The processes started inside `root`. Never this process or one of its parents, and never
+    one on another terminal than ours (the owner's own shell or editor standing in the folder)."""
+    try:
+        said = subprocess.run(
+            ["ps", "-axww", "-o", "pid=,ppid=,tty=,command="],
+            capture_output=True, text=True, errors="replace", timeout=60,
+        ).stdout  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return []
+    table: dict[int, tuple[int, str, str]] = {}
+    for ln in said.splitlines():
+        parts = ln.split(None, 3)
+        if len(parts) == 4:
+            table[int(parts[0])] = (int(parts[1]), parts[2], parts[3])
+    ours: set[int] = set()
+    pid = os.getpid()
+    while pid > 1 and pid not in ours:
+        ours.add(pid)
+        pid = table.get(pid, (0, "", ""))[0]
+    ttys = {"?", "??", table.get(os.getpid(), (0, "??", ""))[1]}
+    roots = {f"{root.absolute()}{os.sep}", f"{root.resolve()}{os.sep}"}
+    cwds = _cwds()
+
+    def within(path: str) -> bool:
+        return any(f"{path}{os.sep}".startswith(r) for r in roots)
+
+    return [
+        p
+        for p, (_, tty, command) in table.items()
+        if p > 1 and p not in ours and tty in ttys
+        and (within(cwds.get(p, "")) or any(command.startswith(r) for r in roots))
+    ]  # fmt: skip
+
+
+def _signal(pids: Iterable[int], sig: int) -> list[int]:
+    """Send `sig` to each; the ones that were there to take it."""
+    there = []
+    for pid in pids:
+        try:
+            os.kill(pid, sig)
+            there.append(pid)
+        except (ProcessLookupError, PermissionError):
+            continue
+    return there
+
+
+def stop(root: Path, grace: float = 5.0) -> list[int]:
+    """End every process started inside `root`: ask, wait, then kill. Returns their pids."""
+    found = _signal(inside(root), signal.SIGTERM)
+    left, end = found, time.monotonic() + grace
+    while left and time.monotonic() < end:
+        time.sleep(0.1)
+        for pid in left:
+            try:
+                os.waitpid(pid, os.WNOHANG)  # our own child stays a zombie until collected
+            except ChildProcessError:
+                pass
+        left = _signal(left, 0)
+    if left:
+        _signal(inside(root), signal.SIGKILL)  # only what is still inside: a pid can be reused
+    return found
+
+
+def stop_in_worktree(repo: Path, path: Path | None) -> None:
+    """`stop`, only for a folder under the repo's `.worktrees`: never the checkout itself."""
+    if path and path.exists() and path.resolve().parent.name == ".worktrees":
+        stop(path)
+
+
+def remove_worktree(repo: Path, wt: Path, keep: Path, setup: Iterable[str] = ()) -> bool:
+    """Stop what runs in `wt`, move its uncommitted new files into `keep` (not the ones `setup`
+    left, as `git status` named them), and remove it with its folder. A worktree with changed
+    tracked files stays, so no work is lost. True when it is gone."""
+    stop_in_worktree(repo, wt)
+    said = subprocess.run(
+        ["git", "-C", str(wt), "status", "--porcelain", "-z", "--untracked-files=all"],
+        capture_output=True, text=True, errors="surrogateescape",
+    )  # fmt: skip
+    if said.returncode:
+        return False
+    left = set(setup)
+    entries = [e for e in said.stdout.split("\0") if e]
+    if any(not e.startswith("?? ") and e not in left for e in entries):
+        return False
+    for entry in entries:
+        name = entry[3:]
+        if not entry.startswith("?? ") or entry in left or name.endswith("/"):
+            continue
+        keep.mkdir(parents=True, exist_ok=True)
+        (keep / ".gitignore").write_text("*\n")  # ignores itself
+        (keep / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(wt / name, keep / name)
+    subprocess.run(
+        ["git", "-C", str(repo), "worktree", "remove", "--force", "--", str(wt)],
+        capture_output=True,
+    )  # fmt: skip
+    if wt.exists() and not (wt / ".git").exists():  # git let it go: what is left is debris
+        shutil.rmtree(wt, ignore_errors=True)
+    return not wt.exists()

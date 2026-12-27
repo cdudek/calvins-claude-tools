@@ -15,7 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from factory_engine import ledger, repos
+from factory_engine import ledger, leftovers, repos
 from factory_engine.agents.port import AgentRouter, plan
 from factory_engine.agents.scripts import CommandPort, argv_for
 from factory_engine.context import VERIFIER, RunContext, token_hash
@@ -110,7 +110,11 @@ def make_subflow(
         if flow_name == "milestone":
             reopen_unbuilt(store, flow, ctx.repo, plan)
         bind_token(store, child)
-        return ex.run(resume=True)
+        rec = ex.run(resume=True)
+        if wt := child.worktree:  # the milestone ended: what its tasks left running ends with it
+            for path in (wt, *wt.parent.glob(f"{wt.name}-*")):
+                leftovers.stop_in_worktree(ctx.repo, path)
+        return rec
 
     return subflow
 

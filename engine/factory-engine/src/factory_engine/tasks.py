@@ -28,7 +28,7 @@ from typing import Any, Protocol
 
 import yaml
 
-from factory_engine import integrity, ledger
+from factory_engine import integrity, ledger, leftovers
 from factory_engine.basetip import cut_ref, is_sha
 from factory_engine.integrity import MERGE_PREFIX, merge_subjects
 from factory_engine.node_pin import missing, node_env
@@ -1232,8 +1232,15 @@ class Tasks:
 
     def release_worktree(self, task: str) -> None:
         wt = self.worktree(task)
-        if wt.exists() and not self.tracked_dirty(wt, task):
-            _git(self.repo, "worktree", "remove", "--force", "--", str(wt))
+        if wt.exists():
+            self.remove(task, wt)
+
+    def remove(self, task: str, wt: Path) -> bool:
+        """`leftovers.remove_worktree` for `task`'s checkout: what setup left there may go."""
+        return leftovers.remove_worktree(
+            self.repo, wt, self.repo / ".factory" / "kept" / wt.name,
+            self.state().get("setup", {}).get(task, []),
+        )  # fmt: skip
 
     def finish(self, task: str, said: Mapping[str, Any] | None = None) -> Out:
         """Integrity, the hand-back tests, then the merge into the milestone branch and the
@@ -1270,7 +1277,7 @@ class Tasks:
             if refused := self.empty_refused(task, wt, said):
                 return refused
             self.record_empty(task, said is not None)
-            _git(self.repo, "worktree", "remove", "--force", "--", str(wt))
+            self.remove(task, wt)
             return Out(True, f"{task} no changes (nothing to merge)", "nochange")
         changed = [
             f for f in (_out(wt, "diff", "--name-only", f"{base}...HEAD") or "").splitlines() if f
@@ -1383,7 +1390,7 @@ class Tasks:
         status = str(said.get("status") or "").strip().lower()
         notes = " ".join(str(said.get("notes") or "").split())[:300]
         if status not in DONE_STATUS:
-            _git(self.repo, "worktree", "remove", "--force", "--", str(wt))
+            self.remove(task, wt)
             why = f"the builder said {status or 'nothing'} and committed nothing: {notes}"
             self.attempt("builder", f"{task} blocked: {why}"[:200], task)
             return Out(False, f"{task} blocked: {why}".rstrip(": "), "blocked")
@@ -1535,10 +1542,7 @@ class Tasks:
                     "merged": merged,
                 }
             )
-        gone = (
-            not self.tracked_dirty(wt, task)
-            and _git(self.repo, "worktree", "remove", "--force", "--", str(wt)).returncode == 0
-        )
+        gone = self.remove(task, wt)
         return Out(
             True,
             f"{task} INTEGRITY OK builder={built} merged={merged}"
@@ -1582,7 +1586,7 @@ class Tasks:
                     return refused
             for t in order:
                 self.record_empty(t, said is not None)
-            _git(self.repo, "worktree", "remove", "--force", "--", str(wt))
+            self.remove(SESSION, wt)
             return Out(True, "no changes (nothing to merge)", "nochange")
         if refused := self.grant_test_edit(SESSION, wt, base):
             return refused
