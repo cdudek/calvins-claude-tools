@@ -33,6 +33,14 @@ def list_runs(repo: Path) -> list[tuple[str, RunRecord]]:
     return [(i, r) for i, r in runs if r is not None]
 
 
+def current_runs(runs: list[tuple[str, RunRecord]]) -> list[tuple[str, RunRecord]]:
+    """The runs that are not over. A run is over once its release merged (`released`) or its run
+    issue was closed, e.g. replaced by another change (`closed`); `close.sweep` records both on the
+    root run, and its milestone runs go with it."""
+    over = {i for i, r in runs if r.issue.get("released") or r.issue.get("closed")}
+    return [(i, r) for i, r in runs if i.split("/")[0] not in over]
+
+
 def find_run(repo: Path, ident: str) -> tuple[str, RunRecord]:
     """A run by its id, or by the id of the tracker issue it works on."""
     runs = list_runs(repo)

@@ -19,6 +19,7 @@ merge gate: it runs on a ref the owner names (weekly, or per release).
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from collections.abc import Callable, Iterator
@@ -27,6 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from factory_engine.node_pin import node_env
 from factory_engine.stepkit import app, bombadil, sandcastle, uicheck, uimeasure, uireplay
 from factory_engine.stepkit.bombadil import Bombadil, violations
 
@@ -117,7 +119,8 @@ def _sh(cmd: str, cwd: Path, log: Path) -> str:
     try:
         with log.open("a") as out:
             p = bombadil.run_group(["bash", "-c", cmd], BUILD_TIMEOUT, cwd=cwd, stdout=out,
-                                   stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)  # fmt: skip
+                                   stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                   env=node_env(os.environ, cwd))  # fmt: skip
     except (OSError, subprocess.SubprocessError) as e:
         return f"`{cmd}`: {e}"
     return "" if p.returncode == 0 else app.failure("setup", cmd, p.returncode, log.read_text())

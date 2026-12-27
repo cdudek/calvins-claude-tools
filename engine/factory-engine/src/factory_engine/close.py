@@ -6,7 +6,9 @@ the release PR body carries `Closes #N` lines, so the merge closes them natively
 backstop for every tracker (and the label the native close leaves behind). It runs on `factory
 status`, `resume`, `watch` and `weekly`, and as `factory close-merged` (with `--dry-run`) for runs
 that finished before it existed. A release PR closed without merging leaves the run issue open,
-labelled parked. Every step is idempotent: an issue that is closed and `done` is left alone.
+labelled parked. A run whose issue was closed any other way (the owner retired or replaced it)
+is marked `closed`, so `status` and `questions` leave it out; reopening the issue brings it back.
+Every step is idempotent: an issue that is closed and `done` is left alone.
 
 `rename_issues` (`factory rename-issues`) brings the titles and labels of past runs to the
 convention in `naming.py`. Follow-up issues (`factory:followup`) are not closed here: the engine
@@ -29,7 +31,7 @@ from factory_engine.schema import PARK
 from factory_engine.stepkit.kit import RealShell, Shell, json_head
 from factory_engine.stepkit.receipts import PR_URL, WAITING_FOR_MERGE
 from factory_engine.store import GitRefStore
-from factory_engine.trackers import Tracker, TrackerError
+from factory_engine.trackers import IssueNotFound, Tracker, TrackerError
 from factory_engine.trackers.port import Status
 
 
@@ -124,6 +126,17 @@ def _settle(
     return lines
 
 
+def _closed(tracker: Tracker, rec: RunRecord, issue: str) -> bool:
+    """The run issue was closed and no process is driving the run (beads closes an epic by itself
+    when its last child closes). An issue the tracker does not know leaves the run shown."""
+    from factory_engine.cli_owner import _lease_held
+
+    try:
+        return tracker.get(issue).closed and not _lease_held(rec)
+    except IssueNotFound:
+        return False
+
+
 def sweep(
     repo: Path, tracker: Tracker, shell: Shell | None = None, dry_run: bool = False
 ) -> list[str]:
@@ -142,12 +155,23 @@ def sweep(
             continue
         slug = str((rec.plan.get("change") or {}).get("slug") or run_id)
         try:
+            number = release_pr(repo, slug)
+            info = _pr(shell, repo, number) if number else {}
+            if not info.get("mergedAt"):  # a merged release closes its issues below
+                closed = _closed(tracker, rec, issue)
+                if closed != bool(rec.issue.get("closed")):
+                    what = "closed, run no longer shown" if closed else "open again, run shown"
+                    lines.append(f"run {issue}: issue {what}")
+                    if not dry_run:
+                        GitRefStore(repo, run_id).update(
+                            lambda r, c=closed: r.issue.update(closed=c)
+                        )
+                if closed:
+                    continue  # nothing of a closed run is reopened or relabelled
             lines += _waiting(repo, tracker, shell, rec, run_id, all_runs, dry_run)
             lines += _milestones_done(repo, tracker, rec, slug, dry_run)
-            number = release_pr(repo, slug)
             if not number:
                 continue
-            info = _pr(shell, repo, number)
             if info.get("mergedAt"):
                 done = _release(tracker, rec, run_id, all_runs, str(info.get("url") or ""), dry_run)
                 lines += done
