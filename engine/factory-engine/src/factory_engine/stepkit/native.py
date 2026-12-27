@@ -79,6 +79,7 @@ from factory_engine.tasks import (
     Out,
     Tasks,
     TasksPort,
+    approved_block,
     deferred,
     grant_files,
     ms_merged,
@@ -774,7 +775,9 @@ def outside_files(text: str) -> set[str]:
 def _baselines(env: NativeEnv) -> list[str]:
     """The baseline files the plan declares: the one baseline edit a builder may make (shrink only,
     `integrity` refuses anything else)."""
-    return sorted(env.plan.get("baselines") or {})
+    # the engine plan carries no `baselines`: the approved commit's block does, as in `for_run`
+    plan = {**approved_block(env.ctx.repo, env.plan), **env.plan}
+    return sorted(plan.get("baselines") or {})
 
 
 def _is_closed(path: str, protected: Any, baselines: Any = ()) -> bool:
