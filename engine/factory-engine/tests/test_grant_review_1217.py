@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from factory_engine import ledger
 from factory_engine.stepkit import publish
 from factory_engine.stepkit.fake import FakeChange
@@ -218,3 +220,53 @@ def test_a_grant_for_an_unparseable_test_needs_no_block_and_blocks_auto_merge(
     sh = Gh(view=ARMED, checks=[])
     publish.release_pr_run(release_doc(ci=CI), kit(leg, sh))
     assert pos(sh, "gh", "pr", "merge", "7", "--disable-auto") < pos(sh, "git", "push")
+
+
+# ---- a test the milestone removed may be restored from its target and edited ----
+
+
+def test_the_session_finish_grants_a_block_the_milestone_removed(tmp_path: Path) -> None:
+    from tests.test_light_path import commit
+
+    world = World(tmp_path, issueText=ISSUE)
+    assert world.t.target().ok
+    commit(world.ms, {"src/a.test.ts": "it('other', () => {})\n"}, "drop the block")
+    started = world.t.start(SESSION)
+    assert started.path
+    restored = "it('other', () => {})\nit('a', () => {}) // archived\n"
+    commit(started.path, {"src/a.ts": "a2\n", "src/a.test.ts": restored}, "x")
+    (started.path / ".factory-test-edit.json").write_text(
+        json.dumps({"test": "src/a.test.ts", "quote": QUOTE, "block": "a"})
+    )
+    fin = world.t.finish_session(["T1", "T2"])
+    assert fin.ok, fin.text
+
+
+@pytest.mark.parametrize(
+    ("at_target", "at_head", "word"),
+    [
+        (1, 0, ""),
+        (1, None, ""),  # the milestone deleted the whole file
+        (2, 0, "2 test blocks"),
+        (1, 2, "2 test blocks"),  # the milestone's head decides when it holds the block
+        (0, 0, "neither"),
+    ],
+)
+def test_the_block_count_falls_back_to_the_target(
+    tmp_path: Path, at_target: int, at_head: int | None, word: str
+) -> None:
+    from factory_engine import tasks
+    from tests.test_integrity import commit, git
+
+    def body(n: int) -> str:
+        return "def test_keep():\n    pass\n" + "\ndef test_a():\n    pass\n" * n
+
+    git(tmp_path, "init", "-q", "-b", "main")
+    commit(tmp_path, {"tests/test_x.py": body(at_target)})
+    git(tmp_path, "checkout", "-qb", "ms")
+    commit(tmp_path, {"tests/test_x.py": None if at_head is None else body(at_head)})
+    item = {"test": "tests/test_x.py", "quote": QUOTE, "block": "test_a"}
+    for ask in (item, {"tests": [item]}):
+        (tmp_path / ".factory-test-edit.json").write_text(json.dumps(ask))
+        got, why = tasks.test_edit_grants(tmp_path, ISSUE, "ms", [], "M1", "main")
+        assert bool(got) is not bool(word) and word in why, why

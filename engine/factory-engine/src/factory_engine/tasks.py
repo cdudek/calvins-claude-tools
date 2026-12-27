@@ -247,7 +247,7 @@ def _done(wt: Path) -> None:
 
 def _check_request(
     wt: Path, issue: str, base: str, ask: dict[str, Any], recs: list[dict[str, Any]], ms: str,
-    many: bool = False,
+    many: bool = False, target: str | None = None,
 ) -> tuple[str | None, str, str]:  # fmt: skip
     from factory_engine.stepkit.native import issue_sentence  # native imports this module
 
@@ -278,40 +278,54 @@ def _check_request(
             ": change the code back instead of the test",
             "",
         )
-    if not integrity.TEST.search(test) or _git(wt, "cat-file", "-e", f"{base}:{test}").returncode:
+    # the target too: a test the milestone itself removed may be restored and edited
+    refs = [base, *([target] if target else [])]
+    if not integrity.TEST.search(test) or all(
+        _git(wt, "cat-file", "-e", f"{r}:{test}").returncode for r in refs
+    ):
         return None, f"test edit refused: {test} is not an existing test file", ""
     if not many and any(f != test for f in grant_files(recs, ms, "test")):
         return None, "test edit refused: this milestone already edits another test (one only)", ""
     if not parsed:
         return test, sentence, ""
-    old = _out(wt, "show", f"{base}:{test}") or ""
     block = " ".join(str(block).split())
-    if (n := integrity._blocks(old, test.endswith(".py"))[block]) != 1:
-        why = f"{test} has {n} test blocks named {block!r}, so no one block is the one to edit"
+    n = 0
+    for ref in refs:  # the first that holds the block at all decides
+        old = _out(wt, "show", f"{ref}:{test}") or ""
+        if n := integrity._blocks(old, test.endswith(".py"))[block]:
+            break
+    if n != 1:
+        why = (
+            f"{test} has {n} test blocks named {block!r}, so no one block is the one to edit"
+            if n
+            else f"{test} has no test block named {block!r}, neither at the "
+            "milestone's head nor at its target, so there is nothing to edit"
+        )
         return None, f"{AMBIGUOUS}{why}", ""
     return test, sentence, block
 
 
 def test_edit_grant(
-    wt: Path, issue: str, base: str, recs: list[dict[str, Any]], ms: str
+    wt: Path, issue: str, base: str, recs: list[dict[str, Any]], ms: str, target: str | None = None
 ) -> tuple[str | None, str, str]:
     """A builder's request to edit ONE existing test because the issue changes what it pins:
     `{"test": <path>, "quote": <an issue sentence>, "block": <the one test block that pins it>}`
     in `TEST_EDIT_REQUEST`. (path, why, block) when code grants it, (None, refusal, "") when not,
     (None, "", "") with no request. The quote must be a whole line or sentence of the issue; the
-    test must be a test file that exists at `base`; a milestone grants one test only. A block name
-    that is not exactly one block of the file is ambiguous (`AMBIGUOUS`): the owner decides."""
+    test must be a test file that exists at `base` or `target`; a milestone grants one test only. A
+    block name that is not exactly one block of the file (at `base`, or at `target` when `base`
+    has none) is ambiguous (`AMBIGUOUS`): the owner decides."""
     ask = _read_request(wt)
     if ask is None:
         return None, "", ""
-    got = _check_request(wt, issue, base, ask, recs, ms)
+    got = _check_request(wt, issue, base, ask, recs, ms, target=target)
     if got[0]:
         _done(wt)
     return got
 
 
 def test_edit_grants(
-    wt: Path, issue: str, base: str, recs: list[dict[str, Any]], ms: str
+    wt: Path, issue: str, base: str, recs: list[dict[str, Any]], ms: str, target: str | None = None
 ) -> tuple[list[tuple[str, str, str, bool]], str]:
     """`test_edit_grant` for a change that retires many tests: `{"tests": [{test, quote, block},
     ...]}`, each item checked like a single request (a quote from the issue or the approved delta,
@@ -325,14 +339,14 @@ def test_edit_grants(
         return [], ""
     items = ask.get("tests")
     if not isinstance(items, list) or not items:
-        path, why, block = _check_request(wt, issue, base, ask, recs, ms)
+        path, why, block = _check_request(wt, issue, base, ask, recs, ms, target=target)
         if path:
             _done(wt)
         return ([(path, why, block, ask.get("delete") is True)], "") if path else ([], why)
     out: list[tuple[str, str, str, bool]] = []
     for item in items:
         got = _check_request(
-            wt, issue, base, item if isinstance(item, dict) else {}, recs, ms, True
+            wt, issue, base, item if isinstance(item, dict) else {}, recs, ms, True, target
         )
         if not got[0]:
             return [], got[1]
@@ -1212,7 +1226,8 @@ class Tasks:
         issue = (
             f"{self.plan.get('issueText') or ''}\n\n{delta.read_text() if delta.is_file() else ''}"
         )
-        grants, why = test_edit_grants(wt, issue, base, self.records(), self.ms)
+        target = self.state().get("target")
+        grants, why = test_edit_grants(wt, issue, base, self.records(), self.ms, target)
         if grants:  # checked and written in one ledger step: parallel tasks cannot both be granted
             taken: list[bool] = []
             many = len(grants) > 1
