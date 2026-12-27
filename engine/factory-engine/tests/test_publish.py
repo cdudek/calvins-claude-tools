@@ -582,6 +582,57 @@ def test_a_remote_with_a_genuinely_new_change_still_refuses(tmp_path: Path) -> N
     assert old == "" and "has not shipped" in why
 
 
+def folded(tmp_path: Path, second: str) -> tuple[Path, Kit, str, str]:
+    """M1 (`rel`) shipped as a squash. M2's candidate was folded with `second` and pushed, then a fix
+    round moved it on. Returns the fold on origin and the fixed candidate."""
+    work, k = shipped_repos(tmp_path)
+
+    def commit(name: str) -> str:
+        (work / name).write_text(name)
+        git(work, "add", "-A")
+        git(work, "commit", "-qm", name)
+        return git(work, "rev-parse", "HEAD")
+
+    fork = git(work, "rev-parse", "origin/main")
+    git(work, "checkout", "-q", "-b", "rel", fork)
+    commit("m1.py")
+    git(work, "checkout", "-q", "-b", "foreign", fork)
+    commit("foreign.py")
+    git(work, "checkout", "-q", "-b", "sq", fork)  # the base takes M1 as one squash commit
+    commit("m1.py")
+    git(work, "commit", "-q", "--amend", "-m", "squash of m1")
+    git(work, "checkout", "-q", "-b", "cand")
+    first = commit("m2.py")
+    fold = git(work, "commit-tree", f"{first}^{{tree}}", "-p", first, "-p", second, "-m", "fold")
+    release_at(work, fold)
+    return work, k, fold, commit("fix.py")
+
+
+def test_the_engines_fold_of_an_earlier_candidate_does_not_block_the_fixed_one(
+    tmp_path: Path,
+) -> None:
+    # the real case: M2's PR is open on a fold, the final check asks for a fix, the push is refused
+    _, k, fold, fixed = folded(tmp_path, "rel")
+    assert publish.shipped_remote(k, "release", "main", "refs/heads/sq", fixed) == (fold, "")
+
+
+def test_a_fold_that_hides_unshipped_work_still_refuses(tmp_path: Path) -> None:
+    _, k, _, fixed = folded(tmp_path, "foreign")
+    old, why = publish.shipped_remote(k, "release", "main", "refs/heads/sq", fixed)
+    assert old == "" and "has not shipped" in why
+
+
+def test_a_commit_on_top_of_the_fold_still_refuses(tmp_path: Path) -> None:
+    work, k, fold, fixed = folded(tmp_path, "rel")
+    git(work, "checkout", "-q", "--detach", fold)
+    (work / "by-hand.py").write_text("by hand\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-qm", "by hand")
+    release_at(work, git(work, "rev-parse", "HEAD"))
+    old, why = publish.shipped_remote(k, "release", "main", "refs/heads/sq", fixed)
+    assert old == "" and "has not shipped" in why
+
+
 def test_an_accepted_push_does_not_fetch_or_merge() -> None:
     sh = Gh(checks=[{"name": "ci", "bucket": "pass"}])
     out, _ = ship_it(sh)
