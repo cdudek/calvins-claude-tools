@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import ci_bootstrap, ci_paths, integrate, light, naming, release_type
-from factory_engine.basetip import ship_branch
+from factory_engine.basetip import change_doc, ship_branch
 from factory_engine.config import TIERS
 from factory_engine.plancheck import _delta_entries
 from factory_engine.ship import numbers as check_numbers
@@ -221,16 +221,16 @@ def section(text: str, heading: str) -> str:
     return found.group(1).strip() if found else ""
 
 
-def what_why(cwd: Path, slug: str, shipped: list[str] | None = None) -> tuple[list[str], list[str]]:
+def what_why(
+    cwd: Path, slug: str, shipped: list[str] | None = None, approved: Any = ""
+) -> tuple[list[str], list[str]]:
     """The change's outcomes and its problem, from changes/<slug>/intent.md (both [] without it).
     With `shipped` (a partial release's requirements), only the outcomes those requirements cite
     in delta.md."""
-    file = cwd / "changes" / slug / "intent.md"
-    text = file.read_text() if file.is_file() else ""
+    text = change_doc(cwd, slug, approved, "intent.md")
     outcomes = re.findall(r"^[-*]\s*(outcome-\d+):\s*(.+)$", section(text, "Outcome"), re.M)
     if shipped is not None:
-        delta = cwd / "changes" / slug / "delta.md"
-        lines = _delta_entries(delta.read_text() if delta.is_file() else "")
+        lines = _delta_entries(change_doc(cwd, slug, approved, "delta.md"))
         cited = {o for r in shipped for o in re.findall(r"\[(outcome-\d+)\]", lines.get(r, ""))}
         outcomes = [(i, o) for i, o in outcomes if i in cited]
     problem = " ".join(section(text, "Problem").split())
@@ -666,7 +666,8 @@ def release_body(
     gone = receipts.waived(kit.change.records())
     partial = bool(ins.get("withheld")) or bool(gone)
     shipped = [r for r in ins.get("requirements") or [] if r not in gone]
-    what, why = what_why(kit.cwd, slug, shipped if partial else None)
+    approved = (ins.get("change") or {}).get("approved")
+    what, why = what_why(kit.cwd, slug, shipped if partial else None, approved)
     withheld = kit.change.withheld_checks()
     what += withheld_line(ins, gone, withheld, receipts.followup(kit.change.records()))
     videos: list[str] = []
@@ -957,8 +958,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     )
     ci = ci_paths.current(kit.shell, kit.cwd, ins.get("ci"))
     body = release_body(kit, ins, leg["slug"], code, sample, src_head, ci)
-    file = kit.cwd / "changes" / leg["slug"] / "delta.md"
-    delta = file.read_text() if file.is_file() else ""
+    delta = change_doc(kit.cwd, leg["slug"], leg.get("approved"), "delta.md")
     kind, major = release_type.release_type(
         delta, str(ins.get("workType") or ""), bool((ci or {}).get("docsOnly")),
         str(ins.get("releaseType") or ""), bool(ins.get("breaking")),

@@ -600,7 +600,8 @@ def _uncaptured(kit: Kit, ins: dict[str, Any]) -> list[str]:
     """With no hidden test nothing is photographed: a change with designed states, or a repo that
     opted into the UI baseline, says so in the PR instead of passing silently."""
     slug = str((ins.get("change") or {}).get("slug") or "")
-    owed = shots.wanted(kit.cwd, slug, []) if slug else []
+    approved = (ins.get("change") or {}).get("approved")
+    owed = shots.wanted(kit.cwd, slug, [], approved) if slug else []
     ui = repo_config(kit.cwd).get("ui")
     if not (owed or (isinstance(ui, dict) and ui.get("baseline"))):
         return []
@@ -636,7 +637,8 @@ def _captured(kit: Kit, ins: dict[str, Any], files: list[Path], code: str | None
     for the designed states with no screenshot (never a block)."""
     slug = str((ins.get("change") or {}).get("slug") or "")
     browser = [f.stem for f in files if (m := SURFACE.search(f.read_text())) and m[1] == "browser"]
-    if not (slug and (owed := shots.wanted(kit.cwd, slug, browser))):
+    approved = (ins.get("change") or {}).get("approved")
+    if not (slug and (owed := shots.wanted(kit.cwd, slug, browser, approved))):
         return []
     try:
         folder = shots.folder(kit.cwd, slug, code)

@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import holdouts
+from factory_engine.basetip import change_doc
 from factory_engine.stepkit import app, design, proof, shots, uimeasure, uireplay, visualcheck
 from factory_engine.stepkit.kit import Kit, inputs, result
 from factory_engine.stepkit.simple import status_eval
@@ -385,8 +386,8 @@ def run_check(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     man = base_manifest(base_dir(kit.cwd, slug))
     complete = man.get("completed") is True
     failures, reported = judge(now, base, complete)
-    ux = kit.cwd / "changes" / slug / "ux.md"
-    rows = design.ux_states(ux.read_text()) if ux.is_file() else []
+    approved = (ins.get("change") or {}).get("approved")
+    rows = design.ux_states(change_doc(kit.cwd, slug, approved, "ux.md"))
     expected = {shots.name(str(r["screen"]), str(r["state"])): list(r["copy"])
                 for r in rows if r["testable"] and r["copy"]}  # fmt: skip
     for more in (

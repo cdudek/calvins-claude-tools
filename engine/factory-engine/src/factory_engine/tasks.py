@@ -226,6 +226,10 @@ TEST_EDIT_REQUEST = ".factory-test-edit.json"
 AMBIGUOUS = "test edit ambiguous: "  # the refusal prefix finish parks for the owner
 
 
+ENGINE_ERROR = "engine error:"  # a finish no builder can change: the build parks
+NOT_A_SENTENCE = "is not a sentence of the issue or delta"
+
+
 def exclude_request(wt: Path) -> None:
     """Keep the request file out of every `git add` in the worktree (shared info/exclude)."""
     ex = Path(_out(wt, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude") or "")
@@ -301,7 +305,7 @@ def _check_request(
     if not sentence:
         return (
             None,
-            f"test edit refused: the quote for {test} is not a sentence of the issue or delta"
+            f"test edit refused: the quote for {test} {NOT_A_SENTENCE}"
             + (" (copy it verbatim, at least 4 words)" if many else "")
             + ". If no sentence of the issue or delta states the new behaviour, the test is right"
             ": change the code back instead of the test",
@@ -1308,12 +1312,26 @@ class Tasks:
         """The builder's test edit request (finish and finish_session alike): recorded as the
         task's grants, or a refusal for the builder. The issue and the approved delta are what a
         quote may come from."""
-        delta = wt / "changes" / str(self.slug) / "delta.md"
-        issue = (
-            f"{self.plan.get('issueText') or ''}\n\n{delta.read_text() if delta.is_file() else ''}"
-        )
+        if _read_request(wt) is None:
+            return None
+        delta = unread = ""
+        if self.approved:  # never the builder's checkout: it could write the sentence it quotes
+            sha = revision(self.repo, self.records(), self.approved)
+            spec = f"{sha}:changes/{self.slug}/delta.md"
+            read = _git(self.repo, "show", spec)
+            if read.returncode:
+                unread = f"cannot read the approved {spec} ({read.stderr.strip()[:200]})"
+            else:
+                delta = read.stdout
+        issue = f"{self.plan.get('issueText') or ''}\n\n{delta}"
         target = self.state().get("target")
         grants, why = test_edit_grants(wt, issue, base, self.records(), self.ms, target)
+        if unread and NOT_A_SENTENCE in why:  # no quote of it can ever pass: not the builder's
+            return Out(
+                False,
+                f"{task} blocked: {ENGINE_ERROR} {unread}; no builder can fix this",
+                "blocked",
+            )
         if grants:  # checked and written in one ledger step: parallel tasks cannot both be granted
             taken: list[bool] = []
             many = len(grants) > 1

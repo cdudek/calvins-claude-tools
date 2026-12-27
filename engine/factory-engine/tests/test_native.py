@@ -168,6 +168,12 @@ def test_a_task_that_never_settles_is_not_dispatched_forever(tmp_path: Path) -> 
     tasks = FakeTasks({"runnable": Out(True, "T1"), "finish": Out(False, "T1 refused", "refused")})
     agent = FakeAgent()
     native.build_tasks(call("x", milestone=MS), env(agent, tasks, tmp_path))
+    assert len(agent.calls) == 2  # the same refusal came back: no third pass
+
+    n = iter("abcdefgh")  # a different refusal each time still gets every try
+    tasks.replies["finish"] = lambda t: Out(False, f"T1 refused: {next(n)}", "refused")
+    agent = FakeAgent()
+    native.build_tasks(call("x", milestone=MS), env(agent, tasks, tmp_path))
     assert len(agent.calls) == native.TASK_TRIES
 
 
