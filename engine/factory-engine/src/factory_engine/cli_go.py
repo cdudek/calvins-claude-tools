@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from factory_engine import ci_bootstrap, light, naming, repos, worktype
+from factory_engine import ci_bootstrap, light, naming, ready, repos, worktype
 from factory_engine.config import load_auto_merge, load_cadence, stations_off
 from factory_engine.events import EventLog
 from factory_engine.loader import SHIPPED, apply_off, load_merged, load_stepdefs, resolve_flow_path
@@ -101,6 +101,8 @@ def engine_plan(
         "health": str(block.get("health") or ""),
         "setup": setup_command(block),  # the plan's dependency setup (the check worktree)
     }
+    if block.get("knownRed"):  # checks red on the base on purpose; verify reads them from here
+        plan["knownRed"] = list(block["knownRed"])
     # intake's tier and the light path's issue, when the plan carries them (a missing tier stays
     # missing: the release then computes it from the final diff)
     for key, name in (("tier", "plannedTier"), ("light", "light"), ("issue", "issueText")):
@@ -343,10 +345,12 @@ def go(
     out: Callable[[str], None] = print,
     start: Callable[[Path, str], tuple[str, str, Any]] | None = None,
     queued: bool = False,
+    readiness: bool = False,
 ) -> int:
+    """`readiness`: run `ready.run` first and refuse before the run record or any issue exists."""
     repos.add(repo)
     try:
-        return _go(repo, folder, tracker, defs, approved, out, start, queued)
+        return _go(repo, folder, tracker, defs, approved, out, start, queued, readiness)
     except (GoError, SchemaError, TrackerError) as e:
         print(f"factory go: {e}", file=sys.stderr)
         return 1
@@ -414,6 +418,21 @@ def checked(
     return Checked(rel, sha, block, flow_paths, off, store)
 
 
+def _readiness(repo: Path, c: Checked, tracker: Tracker | None, out: Callable[[str], None]) -> None:
+    """Raises GoError naming every problem `ready.run` found on the approved commit."""
+    plan = engine_plan(
+        c.block, {"planPath": (c.rel / "plan.md").as_posix(), "approved": c.sha, "slug": c.rel.name}
+    )
+    got = ready.run(repo, plan, c.block, tracker)
+    for note in got.notes:
+        out(f"ready: {note}")
+    if got.failures:
+        raise GoError(
+            f"not ready, {len(got.failures)} problem(s); nothing was written:\n"
+            + "\n".join(f"- {f}" for f in got.failures)
+        )
+
+
 def check(
     repo: Path,
     folder: str,
@@ -421,18 +440,25 @@ def check(
     defs: dict[str, StepDef],
     approved: str | None = None,
     out: Callable[[str], None] = print,
+    readiness: bool = False,
+    tracker: Tracker | None = None,
 ) -> int:
-    """`factory check`: GO's checks alone. No tracker, no run record, no CI set-up."""
+    """`factory check`: GO's checks alone. No tracker, no run record, no CI set-up. With
+    `readiness`, also GO's readiness: every check on the approved commit, base, node, disk."""
     try:
         if why := checks.missing(repo):
             raise GoError(why)
         c = checked(repo, folder, defs, approved, out)
+        if readiness:
+            _readiness(repo, c, tracker, out)
     except (GoError, SchemaError) as e:
         print(f"factory check: {e}", file=sys.stderr)
         return 1
     ms = c.block["milestones"]
     tasks = sum(len(m.get("tasks") or []) for m in ms)
     out(f"PLAN OK {c.rel.name}: {c.sha[:12]}, {len(ms)} milestone(s), {tasks} task(s)")
+    if readiness:
+        out("READY OK: every check ran on the approved commit")
     return 0
 
 
@@ -445,8 +471,11 @@ def _go(
     out: Callable[[str], None],
     start: Callable[[Path, str], tuple[str, str, Any]] | None = None,
     queued: bool = False,
+    readiness: bool = False,
 ) -> int:
     c = checked(repo, folder, defs, approved, out)
+    if readiness and c.store.load() is None:  # a rerun of a recorded GO creates nothing anyway
+        _readiness(repo, c, tracker, out)
     rel, sha, block, off, store = c.rel, c.sha, c.block, c.off, c.store
     plan_rel, slug = (rel / "plan.md").as_posix(), rel.name
     plan = engine_plan(
@@ -569,6 +598,11 @@ def add_parsers(sub: Any) -> None:
     c.add_argument("folder", help="the change folder holding the committed plan.md")
     c.add_argument("--repo", default=".")
     c.add_argument("--approved", help="the commit to check (default: HEAD)")
+    c.add_argument(
+        "--ready",
+        action="store_true",
+        help="also run GO's readiness on the approved commit: every check, base, node, disk",
+    )
     a = sub.add_parser("adopt", help="take an in-flight 1.x run onto the engine")
     a.add_argument("slug", help="the change's folder name under changes/")
     a.add_argument("--approved", required=True, help="the approval commit of the 1.x run")
@@ -612,7 +646,13 @@ def dispatch(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
             rc = cmd_verify_setup(repo) or rc
         return rc
     if args.cmd == "check":
-        return check(repo, args.folder, defs=defs, approved=args.approved)
+        tracker = open_tracker(repo) if args.ready else None
+        if args.ready and tracker is None:
+            return 2
+        return check(
+            repo, args.folder, defs=defs, approved=args.approved, readiness=args.ready,
+            tracker=tracker,
+        )  # fmt: skip
     if args.cmd == "adopt" and args.dry_run:
         from factory_engine.adopt import adopt
 
@@ -646,4 +686,5 @@ def dispatch(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
         approved=args.approved,
         start=None if args.no_start else start_run,
         queued=args.no_start,
+        readiness=True,
     )

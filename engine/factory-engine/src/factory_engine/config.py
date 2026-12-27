@@ -63,6 +63,9 @@ DEFAULT_ROLES = {
 LOW_MODEL_DEFAULT = "sonnet"  # the verifier's model on a low-tier milestone, unless lowModel says
 
 
+MIN_FREE_GIB = 10
+
+
 def parse_roles(doc: Any) -> dict[str, Role]:
     raw = (doc or {}).get("roles") if isinstance(doc, dict) else None
     if raw is None:
@@ -128,6 +131,41 @@ def check_tests(doc: Any) -> None:
         raise SchemaError("`tests.namesRequirement` must be true or false")
 
 
+def known_red_errors(raw: Any, where: str = "knownRed") -> list[str]:
+    """`knownRed: [{command, why}]`: checks that are red on the base on purpose, each with the
+    reason. Both keys are required, so a red check is never excused without saying why."""
+    if not isinstance(raw, list):
+        return [f"{where} must be a list of {{command, why}}"]
+    errs: list[str] = []
+    for i, e in enumerate(raw):
+        ok = isinstance(e, dict) and all(
+            isinstance(e.get(k), str) and e[k].strip() for k in ("command", "why")
+        )
+        if not ok:
+            errs.append(f"{where}[{i}] must be {{command, why}}, both non-empty text")
+    return errs
+
+
+def check_settings(doc: Any) -> None:
+    """The factory.yaml keys readiness reads: `knownRed` and `minFreeGiB` (a number, 0 or more)."""
+    if not isinstance(doc, dict):
+        return
+    if "knownRed" in doc and (errs := known_red_errors(doc["knownRed"])):
+        raise SchemaError("; ".join(errs))
+    free = doc.get("minFreeGiB", MIN_FREE_GIB)
+    if isinstance(free, bool) or not isinstance(free, int | float) or free < 0:
+        raise SchemaError("`minFreeGiB` must be a number of 0 or more")
+
+
+def min_free_gib(repo: Path) -> float:
+    """`minFreeGiB` in factory.yaml: the free space readiness wants on the repo's volume before GO
+    (default 10). A build leaves worktrees and dependency installs behind."""
+    path = settings_file(repo)
+    doc = yaml.safe_load(path.read_text()) if path.is_file() else None
+    check_settings(doc)
+    return float(doc.get("minFreeGiB", MIN_FREE_GIB)) if isinstance(doc, dict) else MIN_FREE_GIB
+
+
 def check_milestones(doc: Any) -> None:
     """`milestones.maxParallel` (opt-in cap on milestones building at once) is a positive int."""
     raw = doc.get("milestones") if isinstance(doc, dict) else None
@@ -166,6 +204,7 @@ def load_roles(repo: Path) -> dict[str, Role]:
         doc = yaml.safe_load(path.read_text())
         check_tests(doc)
         check_milestones(doc)
+        check_settings(doc)
         return parse_roles(doc)
     except yaml.YAMLError as e:
         raise SchemaError(f"{path}: invalid YAML: {e}") from e

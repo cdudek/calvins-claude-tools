@@ -11,7 +11,7 @@ from typing import Any
 
 from factory_engine import integrate
 from factory_engine.basetip import ship_branch
-from factory_engine.stepkit import app, itemreport, receipts, report
+from factory_engine.stepkit import app, checks, itemreport, receipts, report
 from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.findings import blocks, findings_of, format_finding, touched_line
 from factory_engine.stepkit.kit import Kit, Shell, inputs, milestone_of, result
@@ -57,8 +57,9 @@ def preflight_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         return result(output={"status": "failed", "code": 1, "note": text}, log=text)
     approved = str(change.get("approved") or "")
     ready = check_readiness(  # L7: the toolchain works in a fresh checkout of the approved commit
-        kit, approved, effective_setup(setup, kit.cwd), start, health, milestones
-    )
+        kit, approved, effective_setup(setup, kit.cwd), start, health, milestones,
+        known_red=checks.known_red(kit.cwd, block),
+    )  # fmt: skip
     text = "\n".join(ready.failures or ready.notes)
     status = "passed" if ready.ok else "failed"
     return result(

@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import release_type, risk, spec_patch
-from factory_engine.config import PARALLEL, Role, load_risk, load_roles
+from factory_engine.config import PARALLEL, Role, known_red_errors, load_risk, load_roles
 from factory_engine.guards.scenarios import PROD_PATTERNS, SERIAL
 from factory_engine.profiles import PROTECTED
 from factory_engine.schema import SchemaError
@@ -890,6 +890,8 @@ def _keys_errs(plan: dict[str, Any]) -> list[str]:
             errs.append('baselines must map a path to "lower-is-better" or "higher-is-better"')
     if "checks" in plan:
         errs += _checks_errs(plan["checks"], plan)
+    if "knownRed" in plan:
+        errs += known_red_errors(plan["knownRed"])
     return errs + _production_errs(plan)
 
 

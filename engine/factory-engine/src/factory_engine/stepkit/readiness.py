@@ -75,6 +75,25 @@ def first_check(root: Path, milestones: list[dict[str, Any]]) -> str:
     return ""
 
 
+def all_checks(root: Path, milestones: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """(command, dir) of every check the repo configures, in order; with none configured, the
+    first task's."""
+    if configured := checks.configured(root):
+        return list(dict.fromkeys((str(c["command"]), str(c.get("dir") or "")) for c in configured))
+    return [(one, "")] if (one := first_check(root, milestones)) else []
+
+
+def _red(cmd: str, rc: int, text: str, known: dict[str, str]) -> tuple[str, str]:
+    """(`failure` | `note`, the line) for a check that failed on the approved commit."""
+    if cmd in known:
+        return "note", f"known red: `{cmd}` exit {rc} ({known[cmd]})"
+    line = app.failure("test", cmd, rc, text)
+    return "failure", (
+        f"{line} | red on the approved commit: fix it on the base, or list it under `knownRed` "
+        f"(`{{command: {cmd}, why: <reason>}}`) in .factory/factory.yaml or the plan"
+    )
+
+
 def effective_setup(setup: str, root: Path) -> str:
     """The plan's setup, else the repo profile's, else the install command its lockfile implies."""
     return setup or str(app.repo_config(root).get("setup") or "") or detect_setup(root) or ""
@@ -120,11 +139,15 @@ def check_readiness(
     health: str = "",
     milestones: list[dict[str, Any]] | None = None,
     health_timeout: float = HEALTH_TIMEOUT,
+    known_red: list[dict[str, str]] | None = None,
 ) -> Readiness:
+    """Plan setup, then every configured check, then the app, in a cold worktree of `approved`.
+    Every failing piece is collected, none stops the rest (setup aside: nothing runs without it)."""
     res = Readiness()
     start, health = app.named(start, health, kit.cwd)
-    test = first_check(kit.cwd, milestones or [])
-    if not (setup or (start and health) or test):
+    tests = all_checks(kit.cwd, milestones or [])
+    known = {e["command"]: e["why"] for e in known_red or []}
+    if not (setup or (start and health) or tests):
         res.notes.append("readiness: nothing to prove (no setup, start or check named)")
         return res
     wt = Path(tempfile.mkdtemp(prefix="factory-ready-"))
@@ -147,13 +170,16 @@ def check_readiness(
                     "app start and test skipped"
                 )
                 return res
-        if test:  # before the app: what the app writes is not the approved commit
-            rc, text = kit.shell.run(["bash", "-c", test], wt)
+        for test, sub in tests:  # before the app: what the app writes is not the approved commit
+            rc, text = kit.shell.run(["bash", "-c", test], wt / sub if sub else wt)
             if rc != 0:
-                res.failures.append(app.failure("test", test, rc, text))
+                kind, line = _red(test, rc, text, known)
+                (res.failures if kind == "failure" else res.notes).append(line)
+            elif test in known:
+                res.notes.append(f"`{test}` is listed under knownRed and passes: remove it")
             else:
                 res.notes.append(f"test ok: `{test}`")
-        else:
+        if not tests:
             res.notes.append("test skipped: no check configured")
         if start and health:
             if line := _start_app(start, health, wt, health_timeout):

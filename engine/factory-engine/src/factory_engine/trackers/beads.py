@@ -107,6 +107,9 @@ class BeadsTracker(Tracker):
 
     # port ------------------------------------------------------------------------------
 
+    def probe(self) -> None:
+        self._json("list", "-n", "1", "--json")
+
     def get(self, issue_id: str) -> Issue:
         return self._issue(self._show(issue_id))
 
