@@ -18,7 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from factory_engine import cli_go, ledger, repos, ui
+from factory_engine import cli_go, ledger, models, repos, ui
 from factory_engine.config import load_roles
 from factory_engine.context import RunContext
 from factory_engine.events import EventLog
@@ -427,6 +427,8 @@ def cmd_resume(
         after_answer(store, tracker)
         rec = apply_answers(store, tracker)
     holdouts = default_holdouts(repo, rec, holdouts)
+    for drift in models.resume_notes(rec.plan):
+        print(f"note: {drift}")
     if rec.status == READY:
         print(f"{run_id}: not started: factory run {ident}")
         return 1

@@ -16,8 +16,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from factory_engine import models
 from factory_engine.basetip import is_sha
 from factory_engine.config import min_free_gib
+from factory_engine.plancheck import _glob_re
 from factory_engine.stepkit import checks
 from factory_engine.stepkit.kit import Kit, RealShell
 from factory_engine.stepkit.readiness import (
@@ -28,7 +30,7 @@ from factory_engine.stepkit.readiness import (
     plan_problem,
     run_preflight,
 )
-from factory_engine.trackers import Tracker, TrackerError
+from factory_engine.trackers import Tracker, TrackerError, load_tracker_config
 
 GIB = 1024**3
 
@@ -111,6 +113,68 @@ def disk_problem(repo: Path, free_bytes: Callable[[Path], int]) -> str:
     )
 
 
+def owner_problem(repo: Path) -> str:
+    """A comment-answer tracker declared in factory.yaml with no `owner:`: the questions the run
+    posts on the issue could only be answered by the CLI, and a comment answer is ignored."""
+    from factory_engine.cli_owner import COMMENT_TRACKERS
+    from factory_engine.trackers.config import _block, settings_file
+
+    file = settings_file(repo)
+    if not file.is_file() or _block(file.read_text(encoding="utf-8")) is None:
+        return ""
+    cfg = load_tracker_config(repo)
+    if cfg.type in COMMENT_TRACKERS and not cfg.owner:
+        return (
+            f"tracker: no `owner:` under `tracker:` in factory.yaml; a {cfg.type} comment answer "
+            "is ignored without it (set `owner: <login of the person who answers>`)"
+        )
+    return ""
+
+
+def _deny_rules(kit: Kit) -> list[str]:
+    """`permissions.deny` of the repo's committed `.claude/settings.json` (and `settings.local.json`
+    when git tracks it)."""
+    rules: list[str] = []
+    for name in ("settings.json", "settings.local.json"):
+        rel = f".claude/{name}"
+        f = kit.cwd / rel
+        tracked = kit.shell.run(["git", "ls-files", "--error-unmatch", rel], kit.cwd)[0] == 0
+        if not (f.is_file() and tracked):
+            continue
+        try:
+            deny = json.loads(f.read_text()).get("permissions", {}).get("deny", [])
+        except (ValueError, AttributeError):
+            continue
+        rules += [d for d in deny if isinstance(d, str)] if isinstance(deny, list) else []
+    return rules
+
+
+def deny_problems(kit: Kit, milestones: list[dict[str, Any]]) -> list[str]:
+    """Each task path (`files`, `allowTestEdits`) a `Read`, `Edit` or `Write` deny rule matches: a
+    builder is refused it. Static matching of the patterns only: a hook is never run, and a task
+    entry that is itself a glob is not expanded."""
+    found: list[str] = []
+    rules = [
+        (r, m.group(2))
+        for r in _deny_rules(kit)
+        if (m := re.fullmatch(r"(Read|Edit|Write|MultiEdit)\((.+)\)", r.strip()))
+    ]
+    for ms in milestones:
+        for t in ms.get("tasks") or []:
+            for path in dict.fromkeys([*(t.get("files") or []), *(t.get("allowTestEdits") or [])]):
+                for rule, pat in rules:
+                    g = pat.removeprefix("./").lstrip("/").rstrip("/")
+                    g = g if "/" in g else f"**/{g}"
+                    if _glob_re(g).fullmatch(path) or path.startswith(g + "/"):
+                        found.append(
+                            f"deny: task {t.get('id')} owns {path}, which the repo's "
+                            f".claude/settings.json denies (`{rule}`): a builder is refused it; "
+                            "change the rule or the task"
+                        )
+                        break
+    return found
+
+
 def run(
     repo: Path,
     plan: dict[str, Any],
@@ -130,9 +194,13 @@ def run(
         res.failures.append(f"plan: {why}")
     if why := checks.missing(repo):
         res.failures.append(why)
+    if why := owner_problem(repo):
+        res.failures.append(why)
     setup, start, health = (str(plan.get(k) or block.get(k) or "") for k in
                             ("setup", "start", "health"))  # fmt: skip
     milestones = list(plan.get("milestones") or [])
+    res.failures += deny_problems(kit, milestones)
+    res.notes += models.lines(models.resolve(models.aliases(plan)))
     res.failures += missing_config(repo, setup, start, health, milestones)
     res.failures += run_preflight(list(block.get("preflight") or []), repo).failures
     for found in (base_problem(kit, base), node_problem(kit), disk_problem(repo, free_bytes)):

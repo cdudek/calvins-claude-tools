@@ -22,6 +22,7 @@ from typing import Any
 
 from factory_engine import ci_bootstrap, ci_paths, integrate, light, naming, release_type
 from factory_engine.basetip import ship_branch
+from factory_engine.config import TIERS
 from factory_engine.plancheck import _delta_entries
 from factory_engine.ship import numbers as check_numbers
 from factory_engine.stepkit import (
@@ -136,6 +137,32 @@ def tier_lines(tiers: Any, release: Any) -> list[str]:
         for k, v in rows.items()
         if isinstance(v, dict) and v.get("tier")
     ]
+
+
+def top_release(ins: dict[str, Any]) -> Any:
+    """The release candidate's tier raised to the highest of its milestones: a release that ships a
+    high milestone is never shown, sampled or skipped as a lighter one."""
+    release = ins.get("release")
+    ranked = [(TIERS.index(v["tier"]), k) for k, v in dict(ins.get("tiers") or {}).items()
+              if isinstance(v, dict) and v.get("tier") in TIERS]  # fmt: skip
+    if not isinstance(release, dict) or not ranked:
+        return release
+    top, key = max(ranked)
+    if top <= (TIERS.index(release["tier"]) if release.get("tier") in TIERS else -1):
+        return release
+    return {**release, "tier": TIERS[top],
+            "why": [*(release.get("why") or []), f"milestone {key} is {TIERS[top]}"]}  # fmt: skip
+
+
+def not_verified(change: Any, ins: dict[str, Any], code: str) -> list[str]:
+    """What the release shipped without proof: a final check that stayed unverified, or one that
+    ran no test although hidden tests exist."""
+    out = [str(u) for u in ins.get("unverified") or []]
+    ran = ins.get("hiddenRun") if isinstance(ins.get("hiddenRun"), dict) else {}
+    done = len({r.get("check") for r in change.hidden_results() if r.get("codeSha") == code})
+    if change.hidden_tests() and ran.get("ran", done) == 0:
+        out.append(f"the final check ran 0 tests in {ran.get('seconds', 0)} s")
+    return out
 
 
 NOT_AT_RELEASE = ("security", "verify")  # security: the flow's own predicate; verify: per milestone
@@ -560,6 +587,7 @@ def pr_body(
     what: Any = None, why: Any = None, proof: Any = None, ci: Any = None,
     undo: Any = None, record: Any = None, sample: bool = False, head: str = "",
     gallery: Any = None, flagged: Any = None, ui: Any = None, closes: Any = None,
+    not_verified: Any = None,
 ) -> str:  # fmt: skip
     """The PR body, the proof surface: What, Why, Proof, Before merge (only when something is
     open), how hard it is to undo, the Decision record. H2 sections, every bullet a bold label."""
@@ -587,6 +615,8 @@ def pr_body(
     if off:
         proof_rows.append(f"- **Stations off for this run:** {', '.join(off)}")
     out += ["", "## Proof", *proof_rows]
+    if not_verified:  # a clear heading, so a reader does not take "green" for "proven"
+        out += ["", "## Not verified", *[f"- **Not verified:** {n}" for n in not_verified]]
     if gallery:
         out += ["", "## Gallery", *gallery]
     if ui:
@@ -662,7 +692,7 @@ def release_body(
         slug,
         ins.get("stationsOff"),
         ins.get("tiers"),
-        ins.get("release"),
+        top_release(ins),
         ins.get("cadence"),
         [
             *(ins.get("openItems") or []),
@@ -694,6 +724,10 @@ def release_body(
         head=head,
         gallery=gallery,
         closes=ins.get("closes"),
+        not_verified=[
+            *dict.fromkeys([*(ins.get("notVerified") or []), *(ins.get("unverified") or [])]),
+            *(f"unproven: {u['reason']}" for u in ins.get("unproven") or []),
+        ],
         ui=[*ui, *(["", *chart] if ui and chart else chart)],
         flagged=[
             *flagged_lines(kit.change.records()),
@@ -757,6 +791,19 @@ def ui_baseline(kit: Kit, slug: str, ref: str | None) -> tuple[list[str], list[s
     return findings, changed()
 
 
+UNVERIFIED_RELEASE = "unverified-release"  # the item kind a release with no proof opens
+
+
+def _shipped_anyway(parent: Any) -> bool:
+    """The owner answered "go on with the item noted" on the unverified-release item."""
+    from factory_engine.questions import accepted_ids
+
+    return parent is not None and any(
+        i.get("kind") == UNVERIFIED_RELEASE and i["id"] in accepted_ids(parent)
+        for i in parent.items
+    )
+
+
 def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ins = inputs(doc)
     ship = dict(ins.get("shipping") or {})
@@ -804,6 +851,14 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         if at := receipts.reopen_at(missing):  # the owner's retry goes where it can be made
             out["reopenAt"] = at
         return result(output=out, log="; ".join(missing))
+    if not only and (gone := not_verified(kit.change, ins, code)):
+        if not (ship.get("shipUnverified") or _shipped_anyway(parent)):
+            why = f"Not verified: {'; '.join(gone)}. The release PR would claim a proof nobody ran."
+            ask = "Accept to ship it anyway, or block to hold the release."
+            waive = "A plan may waive it with `shipUnverified`."
+            item = {"kind": UNVERIFIED_RELEASE, "reason": f"{why} {ask} {waive}"}
+            return result(output={"status": "refused", "why": why}, items=[item], log=why)
+        ins = {**ins, "notVerified": gone}
     # 1.x release-merge accepts only the integration branch's PR when the plan has one
     branch = ship.get("integration") or ship.get("releaseBranch") or f"release/{leg['slug']}"
     base = ship_branch(kit.shell, kit.cwd, str(ship.get("base") or "main"))
@@ -894,7 +949,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if rc != 0:
         return result(output={"status": "refused", "why": "push failed"}, log=out[-600:])
     number = open_pr(kit, branch, base) or ""
-    sample = sampled(leg["slug"], ins.get("release")) or bool(
+    sample = sampled(leg["slug"], top_release(ins)) or bool(
         flagged_lines(kit.change.records())
         or ins.get("hiddenFlagged")
         or test_edit_granted(kit.change.records())
@@ -1315,6 +1370,7 @@ def vetoed(ins: dict[str, Any]) -> bool:
         or ins.get("uiBaseline")
         or ins.get("holdoutNote")
         or ins.get("unverified")
+        or ins.get("notVerified")
         or ins.get("unproven")
         or any(i.get("finding") for i in ins.get("triageItems") or [])
     )
