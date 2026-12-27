@@ -6,6 +6,7 @@ from pathlib import Path
 
 from factory_engine.agents.parse import AgentRun, parse_codex_stream
 from factory_engine.config import Role
+from factory_engine.node_pin import pinned
 
 SANDBOXES = ("workspace-write", "read-only")
 
@@ -21,6 +22,8 @@ def build_argv(role: Role, cwd: Path, *, sandbox: str, resume: str | None = None
         argv += ["-m", role.model]
     if role.effort:
         argv += ["-c", f'model_reasoning_effort="{role.effort}"']
+    if pinned(cwd):  # its login shell would put the machine's default Node back first
+        argv += ["-c", "allow_login_shell=false"]
     return [*argv, "-"]  # the prompt comes on stdin
 
 

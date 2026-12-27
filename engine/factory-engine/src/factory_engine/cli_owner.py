@@ -52,6 +52,7 @@ from factory_engine.questions import (
 )
 from factory_engine.record import READY, RUNNING, RunRecord, engine_revision
 from factory_engine.runs import (
+    current_runs,
     find_run,
     line,
     list_runs,
@@ -509,6 +510,8 @@ def cmd_status(repo: Path, ident: str | None, as_json: bool, now: float | None =
             (i, r) for i, r in runs
             if ident in (i, str(r.issue.get("id") or "")) or i.startswith(f"{ident}/")
         ]  # fmt: skip
+    else:
+        runs = current_runs(runs)
     if as_json:
         print(json.dumps(status_json(repo, runs, now), indent=1))
     else:
@@ -524,7 +527,7 @@ def _question_rows(repo: Path) -> list[dict[str, Any]]:
     cfg = load_tracker_config(repo)
     base = f"https://github.com/{cfg.repo}/issues/" if cfg.type == "github" and cfg.repo else ""
     rows = []
-    for run_id, rec in list_runs(repo):
+    for run_id, rec in current_runs(list_runs(repo)):
         for q in rec.questions:
             taken = q["status"] == ANSWERED and q.get("by") == DEFAULT and not q.get("confirmed")
             if q["status"] != OPEN and not taken:
@@ -693,9 +696,13 @@ def run(args: argparse.Namespace, load_defs: Callable[[], dict[str, StepDef]]) -
     from factory_engine.close import sweep_quiet
 
     repo = Path(args.repo).resolve()
-    visits = args.cmd in ("status", "resume") or (args.cmd == "watch" and not args.install)
+    visits = args.cmd in ("status", "resume", "questions") or (
+        args.cmd == "watch" and not args.install
+    )
     if visits:
-        sweep_quiet(repo)
+        every = args.cmd == "questions" and args.all
+        for r in repos.read() if every else [repo]:
+            sweep_quiet(r)
     rc = _run(args, load_defs)
     if args.cmd == "resume":
         sweep_quiet(repo)

@@ -29,6 +29,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
+from factory_engine.node_pin import node_env
 from factory_engine.settings import settings_file
 from factory_engine.stepkit.kit import Kit, inputs, write_evidence
 
@@ -95,7 +96,7 @@ def launch(
         proc = subprocess.Popen(
             ["bash", "-c", cmd], cwd=checkout, stdout=out, stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
-            env={**(os.environ if env is None else env), "PORT": str(port)},
+            env={**node_env(os.environ if env is None else env, checkout), "PORT": str(port)},
             start_new_session=True,
         )  # fmt: skip
     try:

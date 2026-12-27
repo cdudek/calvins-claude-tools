@@ -165,3 +165,15 @@ def test_gate_receipt_fails_without_the_adr_and_never_asks_the_gate(
     write(tmp_path, GOOD)
     out = gate.receipt_run({"inputs": {"change": CHANGE, "milestone": M1, "suites": suites}}, k)
     assert out["output"]["code"] == 0 and asked == ["gate"]
+
+
+@pytest.mark.parametrize("written", ["0031", '"0031"', "'0031'"])
+def test_a_successor_id_keeps_its_leading_zeros(tmp_path: Path, written: str) -> None:
+    write(tmp_path, GOOD.replace("accepted", f"superseded\nsuperseded_by: {written}"))
+    assert problems(tmp_path) == []
+
+
+@pytest.mark.parametrize("line", ["superseded_by: 31", "superseded_by:", ""])
+def test_a_successor_that_is_not_four_digits_fails(tmp_path: Path, line: str) -> None:
+    write(tmp_path, GOOD.replace("accepted", f"superseded\n{line}"))
+    assert "names its successor" in problems(tmp_path)[0]

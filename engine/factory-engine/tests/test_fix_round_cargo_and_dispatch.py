@@ -113,6 +113,13 @@ def test_a_blocked_report_after_the_profile_refused_a_command_is_never_a_valid_b
     assert "finish" not in tasks.cmds()
 
 
+def test_a_refused_clean_up_does_not_discredit_a_builder_blocked_by_a_file_it_names() -> None:
+    needs = {"status": "blocked", "needs": [".config/checks/rules/raw-values.mjs"]}
+    said = Result(output=needs, denied=['rm -rf "$TMPDIR/base-abc"'])
+    assert native.withheld(said) == said
+    assert native.withheld(Result(output={"status": "blocked"}, denied=["cargo fmt"])).unavailable
+
+
 def test_a_refused_command_does_not_discredit_a_builder_that_finished() -> None:
     out = {"status": "built", "report": [fixed("a")]}
     assert not itemreport.claims_blocked(out)

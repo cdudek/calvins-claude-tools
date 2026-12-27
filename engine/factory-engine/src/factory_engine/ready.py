@@ -180,10 +180,11 @@ def run(
     plan: dict[str, Any],
     block: dict[str, Any],
     tracker: Tracker | None = None,
-    free_bytes: Callable[[Path], int] = _free,
+    free_bytes: Callable[[Path], int] | None = None,
     kit: Kit | None = None,
 ) -> Readiness:
     """Every problem with this plan on this machine, `failures` empty when GO may write."""
+    free_bytes = free_bytes or _free  # looked up per call, so tests can stand in for the disk
     kit = kit or Kit(None, repo, RealShell())  # type: ignore[arg-type]  # no change port is read
     res = Readiness()
     change = dict(plan.get("change") or {})

@@ -64,7 +64,7 @@ def test_a_blocked_fix_gets_the_finished_milestones_file_it_cites(tmp_path: Path
     [
         ("hardcoded in src/ui/Card.tsx:156", []),  # its milestone is not merged
         ("hardcoded in src/ui/Card.tsx:156", [*M1_MERGED, {"t": "reopen", "M": "M1"}]),
-        ("the cause is src/Panel.tsx:3", M1_MERGED),  # a milestone still to come
+        ("the cause is src/Panel.tsx:3", M1_MERGED),  # a milestone that may run beside this one
         ("the cause is src/shared.ts:3", M1_MERGED),  # one still to come owns it too
         ("the cause is src/nobody.ts:3", M1_MERGED),
         ("see src/ui/Card.tsx", M1_MERGED),  # a mention, not a cited line
@@ -82,7 +82,7 @@ def test_a_protected_file_of_a_finished_milestone_is_never_granted(tmp_path: Pat
         FakeAgent(), FakeTasks(), tmp_path, plan={"milestones": LATER, "protected": ["src/ui/**"]}
     )
     said = {"status": "blocked", "notes": "src/ui/Card.tsx:156"}
-    assert native.finished_files(e, said, [], M1_MERGED) == []
+    assert native.free_files(e, said, [], M1_MERGED, "M2") == []
 
 
 def test_a_task_gets_the_finished_milestones_files_it_needs_and_a_second_pass(
@@ -125,8 +125,9 @@ def test_a_tasks_refusals_never_spend_the_milestones_repair_budget(tmp_path: Pat
 @pytest.mark.parametrize(
     ("path", "ok"),
     [
-        ("src/ui/layouts/Box.css", True),  # no task owns it, finished tasks worked in src/ui/
-        ("src/other/Box.css", False),
+        ("src/ui/layouts/Box.css", True),
+        ("docs/ux/sitemap.json", True),  # a new page needed its entry; no task listed the file
+        ("src/other/Box.css", True),
         ("src/loose.ts", False),
         ("src/ui/Card.test.tsx", False),
         ("src/ui/../../.github/ci.yml", False),
@@ -135,9 +136,23 @@ def test_a_tasks_refusals_never_spend_the_milestones_repair_budget(tmp_path: Pat
         ("package.json", False),
     ],
 )
-def test_a_file_no_task_owns_is_granted_only_beside_finished_work(
+def test_a_source_or_docs_file_no_task_owns_is_granted(
     tmp_path: Path, path: str, ok: bool
 ) -> None:
     e = env(FakeAgent(), FakeTasks(), tmp_path, plan={"milestones": LATER})
     said = {"status": "built", "needs": [path]}
-    assert native.finished_files(e, said, [], M1_MERGED) == [path] * ok
+    assert native.free_files(e, said, [], M1_MERGED, "M2") == [path] * ok
+
+
+def test_a_file_of_a_milestone_that_waits_for_this_one_is_granted(tmp_path: Path) -> None:
+    """Run backend-and-data: a fix in M2 needed a query only M10 lists, and M10 waits for M2."""
+    chain = [
+        {"id": "M2", "tasks": [{"id": "T2", "files": ["src/a.ts"]}, {"id": "T9", "files": ["src/z.ts"]}]},
+        {"id": "M3", "tasks": [{"id": "T3", "files": ["src/b.ts"], "needs": ["T2"]}]},
+        {"id": "M4", "tasks": [{"id": "T4", "files": ["src/query.ts"], "needs": ["T3"]}]},
+        {"id": "M5", "tasks": [{"id": "T5", "files": ["src/side.ts"]}]},
+    ]  # fmt: skip
+    e = env(FakeAgent(), FakeTasks(), tmp_path, plan={"milestones": chain})
+    said = {"needs": ["src/b.ts", "src/query.ts", "src/side.ts", "src/z.ts"]}
+    # not the file of a milestone nothing orders after this one, nor a sibling task's
+    assert native.free_files(e, said, ["src/a.ts"], [], "M2") == ["src/b.ts", "src/query.ts"]
