@@ -402,6 +402,8 @@ def settled(
     kept = [t for t, o in outcomes.items() if o in KEPT]
     done = bool(outcomes) and all(o in SETTLED for o in outcomes.values()) and bool(kept)
     status = "done" if done else "partial" if kept else "none"
+    if owner:  # a held task stays open and no later step passes: ask and park now (`none`)
+        status = "none"
     reopen = {"reopenAt": "build"} if "open" in outcomes.values() else {}  # retry rebuilds
     head = [f"owner decision needed: {t}: {why}" for t, why in owner.items()]
     head += [f"blocked, nothing built: {why}" for why in (blocked or {}).values()]
