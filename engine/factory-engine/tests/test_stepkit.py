@@ -1092,7 +1092,7 @@ def test_delta_apply_needs_fresh_full_coverage_then_patches_specs(tmp_path: Path
     assert out["status"] == "applied", out
     text = (tmp_path / "specs/a.md").read_text()
     assert "- req-1: When a, the system shall b" in text and "- req-9: new text" in text
-    assert _git(tmp_path, "log", "-1", "--format=%s").startswith("factory: apply the delta")
+    assert _git(tmp_path, "log", "-1", "--format=%s").startswith("chore(factory): apply the delta")
     # a base merge sends the candidate round again: the second pass changes nothing (defect 63)
     head = _git(tmp_path, "rev-parse", "HEAD")
     again = delta.run({"inputs": ins}, Kit(change=fresh, cwd=tmp_path, shell=RealShell()))
