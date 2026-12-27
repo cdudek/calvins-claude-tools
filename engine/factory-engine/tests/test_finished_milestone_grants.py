@@ -104,6 +104,23 @@ def test_a_task_gets_the_finished_milestones_files_it_needs_and_a_second_pass(
     assert res.log.count("round ") == 2
 
 
+def test_a_stored_output_file_asked_for_in_needs_names_the_request_that_opens_it(
+    tmp_path: Path,
+) -> None:
+    """Run components-and-layouts M4: T8 asked twice for the stored HTML its approved redesign
+    changed, was told nothing, and its milestone parked with the task open."""
+    tasks = FakeTasks()
+    tasks.replies["finish"] = [Out(False, "tests fail", "refused"), Out(True, "ok", "accepted")]
+    path = "tests/ui/ssr/page-header.html"
+    agent = FakeAgent({"builder": {"status": "built", "needs": [path]}})
+    native.build_tasks(
+        call("x", milestone=LATER[1]), env(agent, tasks, tmp_path, plan={"milestones": LATER})
+    )
+    assert tasks.grants == []  # the quote opens it, never the builder's word alone
+    refused = agent.calls[1].inputs["refused"]
+    assert path in refused and ".factory-test-edit.json" in refused
+
+
 def test_a_granted_file_is_in_the_tasks_scope_and_the_milestones(tmp_path: Path) -> None:
     w = World(tmp_path)
     w.t.grant("widen", ["lib/finished.ts"], "asked for", "T1")
