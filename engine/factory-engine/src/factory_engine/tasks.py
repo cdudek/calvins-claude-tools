@@ -29,7 +29,7 @@ from typing import Any, Protocol
 import yaml
 
 from factory_engine import integrity, ledger
-from factory_engine.basetip import cut_ref
+from factory_engine.basetip import cut_ref, is_sha
 from factory_engine.integrity import MERGE_PREFIX, merge_subjects
 from factory_engine.node_pin import missing, node_env
 from factory_engine.plancheck import _glob_re as glob_re
@@ -437,26 +437,49 @@ def milestone_scope(
     )
 
 
-def repin(repo: Path, slug: str, integration: Any, target: str) -> str:
+def _base_tips(repo: Path, slug: str, integration: Any, base: str) -> list[str]:
+    """The commits whose content is not a milestone's own: the run's integration or cut ref, and
+    without an integration branch origin's base, fetched first (a fetch also puts back a tracking
+    ref that was moved by hand; an origin that does not answer adds nothing)."""
+    refs = [f"refs/factory/{slug}/{'integration' if integration else 'cut'}"]
+    if not integration and not is_sha(base):
+        ref = cut_ref(base)
+        if not _git(repo, "fetch", "-q", "origin", f"+refs/heads/{base}:{ref}").returncode:
+            refs.append(ref)
+    shas = [_out(repo, "rev-parse", "--verify", "--quiet", f"{r}^{{commit}}") for r in refs]
+    return [s for s in shas if s]
+
+
+def _untouched(repo: Path, target: str, tip: str) -> bool:
+    """HEAD is a plain commit of `tip`'s own line: no task was merged since `target`."""
+    head = _out(repo, "rev-parse", "HEAD")
+    line = (_out(repo, "rev-list", "--first-parent", f"{target}..{tip}") or "").split()
+    said = (_out(repo, "log", "--format=%s", f"{target}..HEAD") or "").splitlines()
+    return head in line and all(integrity.merged_task(s) is None for s in said)
+
+
+def repin(repo: Path, slug: str, integration: Any, base: str, target: str) -> str:
     """The base the milestone's own work is measured from. A target recorded before the run's merge
-    cut existed is the bare base, and one recorded before the integration tip moved is the old tip:
-    once HEAD took the newer tip (refresh, a retry, a conflict a builder settled), what arrived
-    through that merge is not the milestone's. The merge-base of HEAD and the tip is the newest
-    tip HEAD holds; it is the target while it descends from the recorded one. The gate, the fix
-    step and the integrity check share this, so they agree on when the base moved."""
-    tip = f"refs/factory/{slug}/{'integration' if integration else 'cut'}"
-    sha = _out(repo, "rev-parse", "--verify", "--quiet", f"{tip}^{{commit}}")
-    if not sha or sha == target:
-        return target
-    if integration and _git(repo, "merge-base", "--is-ancestor", "HEAD", sha).returncode == 0:
-        return target  # HEAD is itself in the tip: this milestone is integrated, nothing to re-pin
-    held = _out(repo, "merge-base", "HEAD", sha)
-    if (
-        held
-        and held != target
-        and _git(repo, "merge-base", "--is-ancestor", target, held).returncode == 0
-    ):
-        return held
+    cut existed is the bare base, and one recorded before the integration tip or origin's base
+    moved is the old tip: once HEAD took the newer one (refresh, a retry, a conflict a builder
+    settled, a builder that merged it), what arrived through it is not the milestone's. The
+    merge-base of HEAD and a tip is the newest of that tip HEAD holds; it is the target while it
+    descends from the recorded one. The gate, the fix step, `finish` and the integrity check share
+    this, so they agree on when the base moved."""
+    for sha in _base_tips(repo, slug, integration, base):
+        if sha == target:
+            continue
+        if _git(repo, "merge-base", "--is-ancestor", "HEAD", sha).returncode == 0 and (
+            integration or not _untouched(repo, target, sha)
+        ):
+            continue  # HEAD is itself in the tip: this milestone is integrated, nothing to re-pin
+        held = _out(repo, "merge-base", "HEAD", sha)
+        if (
+            held
+            and held != target
+            and _git(repo, "merge-base", "--is-ancestor", target, held).returncode == 0
+        ):
+            target = held
     return target
 
 
@@ -811,18 +834,27 @@ class Tasks:
     def target_moved(self) -> bool:
         """The recorded target is stale: the gate re-pins it and records the new one."""
         target = str(self.state().get("target") or "")
-        return bool(target) and repin(self.repo, self.slug, self.integration, target) != target
+        return bool(target) and self.repin(self.repo, target) != target
 
     def integrity_now(self) -> integrity.Result:
         """The gate's integrity check over the milestone's scope, run again here."""
         target = str(self.state().get("target") or "")
         if not target:
             return integrity.Result()
-        target = repin(self.repo, self.slug, self.integration, target)  # as the gate measured it
+        target = self.repin(self.repo, target)  # as the gate measured it
         recs = self.records()
         approved = revision(self.repo, recs, self.approved)
         scope = milestone_scope(self.plan, self.m, recs, target, approved, self.slug)
         return integrity.check(self.repo, target, scope)
+
+    def repin(self, repo: Path, target: str) -> str:
+        return repin(repo, self.slug, self.integration, self.base, target)
+
+    def own_base(self, wt: Path, branch: str) -> str:
+        """The commit a worktree's own work starts from: the milestone head, or the newer base
+        commit the builder took on top of it (a fast-forward leaves no merge to see it by)."""
+        held = _out(wt, "merge-base", "HEAD", branch) or ""
+        return self.repin(wt, held) if held else ""
 
     # -- runnable
     def holding(self, recs: list[dict[str, Any]], task: str) -> dict[str, Any] | None:
@@ -1225,8 +1257,8 @@ class Tasks:
             ):
                 return Out(True, f"{task} already merged", "accepted")
             return Out(False, f"no worktree {wt}: start {task} first", "refused")
-        base = _out(wt, "merge-base", "HEAD", branch)
-        if _out(wt, "rev-parse", "HEAD") == base:  # no commit past the milestone head
+        base = self.own_base(wt, branch)
+        if _out(wt, "rev-parse", "HEAD") == base:  # no commit of its own
             dirty = set(self.left_by_setup(wt)) - set(st.get("setup", {}).get(task, []))
             if dirty:
                 return Out(
@@ -1250,7 +1282,7 @@ class Tasks:
         else:
             if refused := self.grant_test_edit(task, wt, str(base)):
                 return refused
-            res = self.check_scope(wt, branch, self.scope(task, st, changed))
+            res = self.check_scope(wt, base, self.scope(task, st, changed))
             if res.owner:  # only the owner approves it: another builder pass changes nothing
                 return Out(
                     False,
@@ -1310,11 +1342,14 @@ class Tasks:
             return self.refuse(task, why)
         return None
 
-    def check_scope(self, wt: Path, branch: str, scope: integrity.Scope) -> integrity.Result:
+    def check_scope(self, wt: Path, base: str, scope: integrity.Scope) -> integrity.Result:
         """`integrity.check`, except that when every refusal is a path the app's start recorded as
         its own dirt (a dev server's rewrite the builder committed), code puts those paths back to
-        the task's base in one commit and checks again. Any other refusal stands."""
-        res = integrity.check(wt, branch, scope)
+        the task's base in one commit and checks again. Any other refusal stands. A worktree that
+        took a newer base than the milestone holds calls a test new when that base lacks it."""
+        if _git(wt, "merge-base", "--is-ancestor", base, str(self.branch)).returncode:
+            scope = replace(scope, target=base)
+        res = integrity.check(wt, base, scope)
         prefix = f"outside {scope.label}: "
         paths = [
             v.why[len(prefix) :].split("\n")[0] for v in res.violations if v.why.startswith(prefix)
@@ -1327,7 +1362,6 @@ class Tasks:
             for p in paths
         ):  # only the app's exact rewrite is dropped: any other content at the path stands refused
             return res
-        base = _out(wt, "merge-base", "HEAD", branch) or branch
         for p in paths:
             if _git(wt, "cat-file", "-e", f"{base}:{p}").returncode:
                 _git(wt, "rm", "-q", "-f", "--", p)
@@ -1337,7 +1371,7 @@ class Tasks:
             wt, "-c", "user.name=factory", "-c", "user.email=factory@localhost", "commit", "-q",
             "-m", f"chore(factory): drop the app's own rewrite of {', '.join(paths)}", "--", *paths,
         )  # fmt: skip
-        return integrity.check(wt, branch, scope)
+        return integrity.check(wt, base, scope)
 
     def empty_refused(self, task: str, wt: Path, said: Mapping[str, Any] | None) -> Out | None:
         """An empty task is `nochange` only when the builder said it was done and the task's own
@@ -1541,7 +1575,7 @@ class Tasks:
             return replace(
                 self.refuse(SESSION, f"uncommitted or untracked changes: {names}"), dirty=True
             )
-        base = _out(wt, "merge-base", "HEAD", branch) or ""
+        base = self.own_base(wt, branch)
         if _out(wt, "rev-parse", "HEAD") == base:
             for t in order:
                 if refused := self.empty_refused(t, wt, said):
@@ -1553,7 +1587,7 @@ class Tasks:
         if refused := self.grant_test_edit(SESSION, wt, base):
             return refused
         changed = _changed(wt, base, "HEAD")
-        res = self.check_scope(wt, branch, self.scope(SESSION, st, changed))
+        res = self.check_scope(wt, base, self.scope(SESSION, st, changed))
         if res.owner:
             return Out(
                 False, f"integrity: owner decision needed\n{res.text}{owner_note(res)}", "owner"
