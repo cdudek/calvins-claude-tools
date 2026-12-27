@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from factory_engine import repos
 from factory_engine.questions import ANSWERED, OPEN, short
 from factory_engine.record import RunRecord
 from factory_engine.store import GitRefStore
@@ -56,6 +57,28 @@ def open_question(rec: RunRecord) -> dict[str, Any] | None:
     return next((q for q in rec.questions if stopped and q["status"] == OPEN), None)
 
 
+def resume_command(repo: Path, run_id: str, rec: RunRecord) -> str:
+    """For a run that says `running` and that no process drives (killed, rebooted, interrupted):
+    the command that takes it up again, else "". Reads only. A child run with no lease of its own
+    goes by its root's, which is also the run to resume."""
+    if rec.status != "running":
+        return ""
+    root_id = run_id.split("/")[0]
+    root = rec if root_id == run_id else GitRefStore(repo, root_id).load()
+    lease, owner = rec.lease, run_id
+    if not lease:
+        lease, owner = (root.lease if root else {}), root_id
+    log = repo / ".factory" / "runs" / owner / "events.jsonl"
+    if lease:
+        if repos.lease_alive(lease, log.stat().st_mtime if log.is_file() else None):
+            return ""
+    else:  # no lease: stopped only when the last thing its log says is that a process ended
+        lines = log.read_text().splitlines() if log.is_file() else []
+        if not lines or '"run.end"' not in lines[-1]:
+            return ""
+    return f"factory resume {(root.issue.get('id') if root else None) or root_id}"
+
+
 def age(secs: float) -> str:
     m = max(int(secs // 60), 0)
     return f"{m}m" if m < 60 else f"{m // 60}h{m % 60:02d}m" if m < 24 * 60 else f"{m // 1440}d"
@@ -65,8 +88,10 @@ def milestone_of(run_id: str) -> str:
     return run_id.rsplit("/", 1)[1] if "/" in run_id else ""
 
 
-def line(project: str, run_id: str, rec: RunRecord, now: float) -> str:
+def line(project: str, run_id: str, rec: RunRecord, now: float, resume: str = "") -> str:
     text = _line(project, run_id, rec, now)
+    if resume:
+        text = f"{text} · interrupted · {resume}"
     return f"{text} · off: {','.join(rec.off)}" if rec.off else text
 
 
@@ -128,14 +153,17 @@ def status_json(repo: Path, runs: list[tuple[str, RunRecord]], now: float) -> di
     }  # fmt: skip
     for run_id, rec in runs:
         q = open_question(rec)
+        resume = resume_command(repo, run_id, rec)
         card = {
-            "run": run_id, "flow": rec.flow, "issue": rec.issue.get("id"), "status": rec.status,
+            "run": run_id, "flow": rec.flow, "issue": rec.issue.get("id"),
+            "status": "interrupted" if resume else rec.status,
+            **({"resume": resume} if resume else {}),
             "step": rec.current, "visit": rec.visits.get(rec.current or "", 0), "off": rec.off,
             "question": q and {k: q[k] for k in ("id", "text", "digest", "options")},
         }  # fmt: skip
         board[
             "needsYou"
-            if q or rec.status in ("blocked", "park")
+            if q or resume or rec.status in ("blocked", "park")
             else "done"
             if rec.status == "done"
             else "ready"
@@ -144,7 +172,11 @@ def status_json(repo: Path, runs: list[tuple[str, RunRecord]], now: float) -> di
         ].append(card)
     return {
         "generated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
-        "band": [line(project, i, r, now) for i, r in runs if r.status != "done"],
+        "band": [
+            line(project, i, r, now, resume_command(repo, i, r))
+            for i, r in runs
+            if r.status != "done"
+        ],
         "board": board,
         "stats": stats(repo, runs),
     }

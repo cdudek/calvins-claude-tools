@@ -146,7 +146,8 @@ def start_resume(repo: Path, issue: str) -> subprocess.Popen[bytes]:
     with (logs / f"resume-{issue}.log").open("ab") as log:
         return subprocess.Popen(
             [sys.executable, "-m", "factory_engine.cli", "resume", issue, "--repo", str(repo)],
-            stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+            stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+            start_new_session=True,
         )  # fmt: skip
 
 

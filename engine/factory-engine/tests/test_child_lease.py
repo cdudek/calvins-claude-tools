@@ -47,6 +47,7 @@ def test_a_new_host_name_does_not_keep_a_dead_run_alive(monkeypatch):
     for lease in ({**repos.lease(), "host": "old.local"}, {"host": "old.local"}):
         rec = RunRecord(run_id="r", flow="change", status="running", lease={**lease, "pid": dead})
         assert not _lease_held(rec)
+        rec.lease.pop("started", None)  # another process: not the start time of this one
         rec.lease["pid"] = os.getppid()
         assert _lease_held(rec)
 

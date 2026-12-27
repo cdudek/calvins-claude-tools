@@ -4,8 +4,11 @@ repositories (`factory questions --all`) knows where to look."""
 
 from __future__ import annotations
 
+import calendar
 import os
 import socket
+import subprocess
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -52,6 +55,42 @@ def machine() -> str:
         return ""
 
 
+def process_start(pid: int) -> float | None:
+    """When the process `pid` started, as `ps` says it (UTC, C locale), or None when it cannot."""
+    try:
+        said = subprocess.run(
+            ["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10,
+            env={**os.environ, "LC_ALL": "C", "TZ": "UTC"},
+        ).stdout.strip()  # fmt: skip
+        return float(calendar.timegm(time.strptime(said, "%a %b %d %H:%M:%S %Y")))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
 def lease() -> dict[str, Any]:
-    """What a run record says about the process driving it."""
-    return {"pid": os.getpid(), "host": socket.gethostname(), "machine": machine()}
+    """What a run record says about the process driving it. The start time tells that process
+    from a later one that was given its pid."""
+    started = process_start(os.getpid())
+    return {"pid": os.getpid(), "host": socket.gethostname(), "machine": machine(),
+            **({"started": started} if started is not None else {})}  # fmt: skip
+
+
+def lease_alive(held: dict[str, Any], last_write: float | None = None) -> bool:
+    """Is the process a lease names still there? True when it cannot be told (another machine,
+    no `ps`). A lease from before 2.25.7 has no start time: a process that started after the run's
+    log was last written (`last_write`) cannot be the one that drove it. A lease from before
+    2.19.1 names no machine: its pid is looked up here."""
+    if (held.get("machine") or machine()) != machine():
+        return True
+    try:
+        pid = int(held["pid"])
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (PermissionError, ValueError, KeyError):
+        return True
+    if (now := process_start(pid)) is None:
+        return True
+    if "started" in held:
+        return abs(now - float(held["started"])) <= 2  # Linux derives it from the boot time
+    return last_write is None or now <= last_write + 2
