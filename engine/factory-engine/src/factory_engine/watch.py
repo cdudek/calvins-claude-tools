@@ -26,7 +26,7 @@ from typing import Any
 
 from factory_engine.intake import Host, check_intake
 from factory_engine.questions import poll_answers, since_of, watched
-from factory_engine.runs import list_runs
+from factory_engine.runs import current_runs, list_runs
 from factory_engine.schema import BLOCKED, PARK
 from factory_engine.store import GitRefStore
 from factory_engine.trackers import Tracker, TrackerConfig, TrackerError
@@ -168,7 +168,7 @@ def sweep_answers(
         tracker, cfg = tracker_for(repo)
         if tracker is None or not cfg.owner:
             continue
-        stops = [(i, r) for i, r in list_runs(repo)
+        stops = [(i, r) for i, r in current_runs(list_runs(repo))
                  if "/" not in i and r.status in (BLOCKED, PARK) and watched(r)]  # fmt: skip
         if not stops:
             continue

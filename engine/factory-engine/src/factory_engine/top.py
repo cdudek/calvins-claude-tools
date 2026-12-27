@@ -10,14 +10,14 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import cli_owner, repos
-from factory_engine.runs import age, events_of, list_runs, milestone_of
+from factory_engine.runs import age, current_runs, events_of, list_runs, milestone_of
 
 UP, DOWN, ENTER = 259, 258, (10, 13)  # curses.KEY_UP / KEY_DOWN, newline / return
 
 
 def run_rows(repo: Path, now: float) -> list[dict[str, str]]:
     rows = []
-    for run_id, rec in list_runs(repo):
+    for run_id, rec in current_runs(list_runs(repo)):
         cost = sum(e.get("cost", 0.0) for e in events_of(repo, run_id))
         rows.append({
             "repo": repo.resolve().name, "run": run_id.split("/")[0],
