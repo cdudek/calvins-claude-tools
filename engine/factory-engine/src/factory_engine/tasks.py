@@ -1312,8 +1312,6 @@ class Tasks:
         """The builder's test edit request (finish and finish_session alike): recorded as the
         task's grants, or a refusal for the builder. The issue and the approved delta are what a
         quote may come from."""
-        if _read_request(wt) is None:
-            return None
         delta = unread = ""
         if self.approved:  # never the builder's checkout: it could write the sentence it quotes
             sha = revision(self.repo, self.records(), self.approved)
