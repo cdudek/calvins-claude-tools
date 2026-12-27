@@ -17,6 +17,7 @@ import re
 import shutil
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -935,7 +936,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             rc = 0
     if rc != 0 and re.search(r"non-fast-forward|fetch first", out):
         # an earlier milestone's release PR was squash-merged and left its head on origin
-        old, why = shipped_remote(kit, branch, base, ref)
+        old, why = shipped_remote(kit, branch, base, ref, src)
         if old:  # same tree as this candidate: the merge changes no file, the push fast-forwards
             _, merge = kit.shell.run(
                 ["git", *integrate.IDENT, "commit-tree", f"{src}^{{tree}}", "-p", src, "-p", old,
@@ -1428,14 +1429,21 @@ def merged_pr(kit: Kit, branch: str, base: str, head: str, ref: str) -> tuple[st
     return (str(best["number"]), str(best["headRefOid"])) if best else ("", "")
 
 
-def shipped_remote(kit: Kit, branch: str, base: str, ref: str) -> tuple[str, str]:
+def shipped_remote(
+    kit: Kit, branch: str, base: str, ref: str, candidate: str = ""
+) -> tuple[str, str]:
     """(remote head, "") when origin's `branch` adds nothing the base lacks: merging it into the
     base changes no file (so a squash-merged head counts, and so does an old copy of the base
-    after the base moved on), or a merged PR from `branch` has that head. ("", why) otherwise."""
+    after the base moved on), or a merged PR from `branch` has that head, or it is the engine's own
+    fold of an earlier state of `candidate`. ("", why) otherwise."""
     old = remote_head(kit, branch)
     if not old:
         return "", ""
-    if adds_nothing(kit, ref, old) or merged_pr(kit, branch, base, old, ref)[0]:
+
+    def shipped(head: str) -> bool:
+        return adds_nothing(kit, ref, head) or bool(merged_pr(kit, branch, base, head, ref)[0])
+
+    if shipped(old) or folds_earlier(kit, old, candidate, shipped):
         return old, ""
     return "", f"push failed: origin/{branch} at {old[:7]} holds work that has not shipped"
 
@@ -1451,6 +1459,25 @@ def holds_candidate(kit: Kit, head: str, candidate: str) -> bool:
     """True when `head` already holds `candidate`: it descends from it and has its very tree."""
     anc = ["git", "merge-base", "--is-ancestor", candidate, head]
     return kit.shell.run(anc, kit.cwd)[0] == 0 and tree_empty(kit, candidate, head)
+
+
+def folds_earlier(kit: Kit, head: str, candidate: str, shipped: Callable[[str], bool]) -> bool:
+    """True when `head` is a merge that holds nothing `candidate` lacks: it has the very tree of one
+    parent, that parent is in `candidate`, and every other parent is in `candidate` or shipped.
+    That is the fold an earlier visit pushed for a PR that is still open; a fix round then moved
+    the candidate on, so the fold is no ancestor of it."""
+
+    def held(sha: str) -> bool:
+        anc = ["git", "merge-base", "--is-ancestor", sha, candidate]
+        return kit.shell.run(anc, kit.cwd)[0] == 0
+
+    rc, out = kit.shell.run(["git", "rev-list", "--parents", "-n", "1", head], kit.cwd)
+    parents = out.split()[1:] if rc == 0 else []
+    if not candidate or len(parents) < 2:
+        return False
+    return any(tree_empty(kit, p, head) and held(p) for p in parents) and all(
+        held(p) or shipped(p) for p in parents
+    )
 
 
 def adds_nothing(kit: Kit, ref: str, head: str) -> bool:
