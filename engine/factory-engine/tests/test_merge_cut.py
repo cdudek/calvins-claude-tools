@@ -144,6 +144,26 @@ def test_once_a_milestone_shipped_the_cut_is_the_base(tmp_path: Path) -> None:
     assert w.cut() == "main"
 
 
+def test_a_milestone_is_cut_from_origin_when_the_local_base_is_behind(tmp_path: Path) -> None:
+    # M1's PR merged on origin; the owner's checkout was never pulled, so M2 started without M1
+    w = World(tmp_path)
+    ship_squashed(w)
+    git(w.repo, "push", "-q", "origin", "main")
+    merged = git(w.repo, "rev-parse", "main")
+    git(w.repo, "reset", "-q", "--hard", "HEAD~1")
+    git(w.repo, "update-ref", "refs/remotes/origin/main", "main")  # not even fetched
+    wt = native.ensure_worktree(w.env, SLUG, "M2", w.cut())
+    assert git(wt, "rev-parse", "HEAD") == merged
+
+
+def test_a_local_base_with_its_own_commit_stays_the_cut(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    ship_squashed(w)
+    git(w.repo, "push", "-q", "origin", "main")
+    commit(w.repo, {"src/fix.ts": "fix\n"}, "a fix that is not pushed yet")
+    assert w.cut() == "main"
+
+
 def test_a_shipped_run_drops_the_old_cut_and_replaces_a_target_recorded_from_it(
     tmp_path: Path,
 ) -> None:
