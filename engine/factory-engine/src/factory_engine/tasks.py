@@ -213,6 +213,11 @@ def granted_deletes(recs: list[dict[str, Any]], ms: str) -> list[str]:
     ]
 
 
+def granted_retires(recs: list[dict[str, Any]], ms: str) -> dict[str, set[str]]:
+    """Test file -> the blocks a `test` grant of the milestone lets the builder remove whole."""
+    return granted_blocks([r for r in recs if r.get("retire")], ms)
+
+
 # the builder's request, left untracked in its worktree
 TEST_EDIT_REQUEST = ".factory-test-edit.json"
 
@@ -327,11 +332,12 @@ def test_edit_grant(
 
 def test_edit_grants(
     wt: Path, issue: str, base: str, recs: list[dict[str, Any]], ms: str, target: str | None = None
-) -> tuple[list[tuple[str, str, str, bool]], str]:
+) -> tuple[list[tuple[str, str, str, bool, bool]], str]:
     """`test_edit_grant` for a change that retires many tests: `{"tests": [{test, quote, block},
     ...]}`, each item checked like a single request (a quote from the issue or the approved delta,
     an existing test file, one unambiguous block) and a whole-file removal as `"delete": true`
-    instead of a `block`. ([(path, why, block, delete)], "") when all are granted, ([], refusal)
+    instead of a `block`, the removal of one block of removed code as `"retire": true` beside its
+    `block`. ([(path, why, block, delete, retire)], "") when all are granted, ([], refusal)
     when any is refused (nothing is granted), ([], "") with no request. A request without `tests`
     is the single form, still one test per milestone. Every grant lands in the ledger with its
     sentence, and the PR is sampled by the owner, so the changed tests are reported and reviewed."""
@@ -343,15 +349,16 @@ def test_edit_grants(
         path, why, block = _check_request(wt, issue, base, ask, recs, ms, target=target)
         if path:
             _done(wt)
-        return ([(path, why, block, ask.get("delete") is True)], "") if path else ([], why)
-    out: list[tuple[str, str, str, bool]] = []
+        flags = ask.get("delete") is True, ask.get("retire") is True
+        return ([(path, why, block, *flags)], "") if path else ([], why)
+    out: list[tuple[str, str, str, bool, bool]] = []
     for item in items:
         got = _check_request(
             wt, issue, base, item if isinstance(item, dict) else {}, recs, ms, True, target
         )
         if not got[0]:
             return [], got[1]
-        out.append((*got, isinstance(item, dict) and item.get("delete") is True))
+        out.append((*got, item.get("delete") is True, item.get("retire") is True))
     _done(wt)
     return out, ""
 
@@ -387,6 +394,7 @@ def milestone_scope(
         allow_test_edits=allow,
         granted=granted_blocks(recs, ms),
         granted_delete=granted_deletes(recs, ms),
+        granted_retire=granted_retires(recs, ms),
         test_changes=[
             e
             for t in tasks
@@ -1036,7 +1044,7 @@ class Tasks:
 
     def grant_rec(
         self, kind: str, files: list[str], why: str, task: str | None, block: str,
-        delete: bool = False,
+        delete: bool = False, retire: bool = False,
     ) -> dict[str, Any]:  # fmt: skip
         rec: dict[str, Any] = {"t": "grant", "kind": kind, "M": self.ms, "files": files, "why": why}
         if (
@@ -1046,6 +1054,8 @@ class Tasks:
             rec["unchecked"] = not block
             if delete:  # the whole file pins the old behaviour and goes
                 rec["delete"] = True
+            if retire and block:  # the block's code is gone: the block may go whole
+                rec["retire"] = True
         if task:
             rec["T"], rec["round"] = task, int(m[2] or 1) if (m := ROUND.fullmatch(task)) else 0
         return rec
@@ -1101,6 +1111,7 @@ class Tasks:
             allow_test_edits=allow,
             granted=granted_blocks(recs, self.ms),
             granted_delete=granted_deletes(recs, self.ms),
+            granted_retire=granted_retires(recs, self.ms),
             test_changes=[
                 e
                 for t in mine
@@ -1240,16 +1251,16 @@ class Tasks:
                     taken.append(True)
                     return None
                 mine = [  # one grant per block: a file may hold several
-                    (f, r.get("block"))
+                    (f, r.get("block"), bool(r.get("retire")))  # a retire may follow an edit
                     for r in recs
                     if r.get("t") == "grant" and r.get("kind") == "test" and r.get("M") == self.ms
                     and r.get("T") in (None, task)
                     for f in r.get("files") or []
                 ]  # fmt: skip
                 return [
-                    self.grant_rec("test", [path], why, task, block, gone)
-                    for path, why, block, gone in grants
-                    if (path, block) not in mine
+                    self.grant_rec("test", [path], why, task, block, gone, retire)
+                    for path, why, block, gone, retire in grants
+                    if (path, block, retire and bool(block)) not in mine
                 ] or None
 
             ledger.append(self.repo, self.slug, build)
