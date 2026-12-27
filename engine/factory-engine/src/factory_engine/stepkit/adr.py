@@ -71,7 +71,11 @@ def frontmatter_of(text: str) -> dict[str, Any]:
         data = yaml.safe_load(m.group(1)) if m else None
     except yaml.YAMLError:
         return {}
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return {}
+    if "superseded_by" in data:  # an id as written: YAML 1.1 reads 0031 as octal 25
+        data["superseded_by"] = yaml.load(m.group(1), Loader=yaml.BaseLoader)["superseded_by"]
+    return data
 
 
 def adr_file_problems(path: str, text: str) -> list[str]:
