@@ -970,6 +970,15 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         if rc != 0:
             return result(output={"status": "refused", "why": "gh pr edit failed"}, log=said[-600:])
     if not number:
+        if only and adds_nothing(kit, ref, src_head) and already_met(kit, only):
+            kit.change.add(
+                {"t": "merged", "kind": "empty", "M": only["id"], "codeSha": code,
+                 "headSha": src_head, "base": base}  # fmt: skip
+            )
+            return result(
+                output={"status": "handoff", "pr": "", "url": "", "verifiedHead": src_head},
+                log=f"{only['id']}: {base} already holds it and its checks pass: closed, no PR",
+            )
         if tree_empty(kit, ref, src_head):  # the same tree as the base: an empty PR helps no one
             why = f"{branch} has no changes against {base}"
             return result(output={"status": "refused", "why": why}, log=why)
@@ -1010,6 +1019,18 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         evi.mkdir(parents=True, exist_ok=True)
         (evi / PR_FILE).write_text(json.dumps({"number": int(number)}))
     return release_merge(kit, number, branch, base, src_head, leg["slug"], only, ins)
+
+
+def already_met(kit: Kit, m: dict[str, Any]) -> bool:
+    """A milestone nothing was built for because the base already delivers it: every task ended
+    `nochange`, has a check of its own, and that check passes on this checkout now. The receipts
+    (gate, verify, proof for each requirement) were asked before this."""
+    recs, tasks = kit.change.records(), m.get("tasks") or []
+    if not tasks or any(
+        receipts.outcome(recs, m["id"], t["id"]) != "nochange" or not t.get("check") for t in tasks
+    ):
+        return False
+    return all(kit.shell.run(["bash", "-c", str(t["check"])], kit.cwd)[0] == 0 for t in tasks)
 
 
 def _json(text: str) -> Any:
