@@ -252,6 +252,26 @@ def _done(wt: Path) -> None:
     (wt / TEST_EDIT_REQUEST).unlink(missing_ok=True)
 
 
+def owner_named(recs: list[dict[str, Any]]) -> dict[str, str]:
+    """File -> the open owner finding (`factory finding`) naming it: the owner's own instruction,
+    so a test edit there needs no issue sentence. Read from the ledger's `owner-finding` rows,
+    whose text is `findings.format_finding`."""
+    from factory_engine.stepkit import receipts
+    from factory_engine.stepkit.findings import FIX_TOUCHES
+
+    still = set(receipts.owner_open(recs))
+    out: dict[str, str] = {}
+    for r in recs:
+        if r.get("t") != "owner-finding" or r.get("id") not in still:
+            continue
+        text = str(r.get("finding") or "")
+        head = text.split(maxsplit=2)
+        files = [re.sub(r":\d+$", "", head[1])] if len(head) > 1 else []
+        files += [p for group in FIX_TOUCHES.findall(text) for p in group.split(", ")]
+        out.update({f: text for f in files})
+    return out
+
+
 def _check_request(
     wt: Path, issue: str, base: str, ask: dict[str, Any], recs: list[dict[str, Any]], ms: str,
     many: bool = False, target: str | None = None,
@@ -270,7 +290,9 @@ def _check_request(
     parsed = not gone and (ext == "py" or ext in integrity.JS_EXT)  # else owner sample
     if parsed and not isinstance(block, str):
         return None, "test edit request: name the one test `block` the issue changes", ""
-    sentence = issue_sentence(issue, quote)
+    named = owner_named(recs)
+    removes = gone or ask.get("retire") is True  # a finding asks for a fix, not a removal
+    sentence = (not removes and named.get(test)) or issue_sentence(issue, quote)
     if not sentence and many:  # a redesign quotes the clause that changes: verbatim, 4+ words
         from factory_engine.stepkit.native import _bare
 
@@ -291,7 +313,8 @@ def _check_request(
         _git(wt, "cat-file", "-e", f"{r}:{test}").returncode for r in refs
     ):
         return None, f"test edit refused: {test} is not an existing test file", ""
-    if not many and any(f != test for f in grant_files(recs, ms, "test")):
+    others = any(f != test for f in grant_files(recs, ms, "test"))
+    if not many and test not in named and others:
         return None, "test edit refused: this milestone already edits another test (one only)", ""
     if not parsed:
         return test, sentence, ""
@@ -320,6 +343,7 @@ def test_edit_grant(
     in `TEST_EDIT_REQUEST`. (path, why, block) when code grants it, (None, refusal, "") when not,
     (None, "", "") with no request. The quote must be a whole line or sentence of the issue; the
     test must be a test file that exists at `base` or `target`; a milestone grants one test only. A
+    test an open owner finding names needs neither the quote nor that limit (`owner_named`). A
     block name that is not exactly one block of the file (at `base`, or at `target` when `base`
     has none) is ambiguous (`AMBIGUOUS`): the owner decides."""
     ask = _read_request(wt)
@@ -1258,7 +1282,8 @@ class Tasks:
             def build(recs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
                 taken.clear()
                 have = grant_files(recs, self.ms, "test")
-                if not many and any(f != grants[0][0] for f in have):
+                one = not many and grants[0][0] not in owner_named(recs)
+                if one and any(f != grants[0][0] for f in have):
                     taken.append(True)
                     return None
                 mine = [  # one grant per block: a file may hold several
