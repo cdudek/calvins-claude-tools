@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from factory_engine import release_type, risk, spec_patch
+from factory_engine import holdouts, release_type, risk, spec_patch
 from factory_engine.config import (
     PARALLEL,
     Role,
@@ -206,6 +206,45 @@ def _req_files_errs(plan: dict[str, Any], lines: dict[str, str]) -> list[str]:
         for r in plan.get("requirements", [])
         for p in dict.fromkeys(PATH_IN_TICKS.findall(lines.get(str(r), "")))
         if not covered(p) and not _protected(p, plan)
+    ]
+
+
+# A requirement that speaks of the whole app: "every link in the app", "each row across the app",
+# "all screens", "app-wide", "everywhere". Keep the list small; a miss only skips the check.
+APP_WIDE = re.compile(
+    r"\b(?:every|each)\b[^.;:]*\b(?:in|across|throughout|on)\s+(?:the\s+)?(?:whole\s+|entire\s+)?"
+    r"(?:app|application|site|product|codebase)\b|\ball\s+(?:screens|pages|views|routes)\b"
+    r"|\bapp-?wide\b|\beverywhere\b",
+    re.I,
+)
+
+
+def _wide(glob: str) -> bool:
+    """A grant of at most one static directory: `src/`, `src/*`, `app/*`."""
+    return len([s for s in glob.split("/") if s and not re.search(r"[*?\[]", s)]) <= 1
+
+
+def _app_wide_errs(plan: dict[str, Any], lines: dict[str, str]) -> list[str]:
+    """A whole-app requirement needs a milestone that covers it and owns the app: a `mayTouch` or
+    a task `files` entry of one top directory. Without it no fix round may touch the pages no task
+    named, and the round is refused for its own fix."""
+    ms = [m for m in plan["milestones"] if isinstance(m, dict)]
+
+    def owns(m: dict[str, Any]) -> bool:
+        grants = [*(m.get("mayTouch") or []), *(f for t in m.get("tasks") or []
+                  if isinstance(t, dict) for f in t.get("files") or [])]  # fmt: skip
+        return any(
+            isinstance(g, str) and _wide(g) and ("*" in g or g.endswith("/")) for g in grants
+        )
+
+    return [
+        f"requirement {r} speaks of the whole app ({APP_WIDE.search(lines[str(r)]).group(0)!r}) but "  # type: ignore[union-attr]
+        "no milestone covering it owns the app: give that milestone a `mayTouch` of one top "
+        "directory (`src/*`), or a task that owns it, or narrow the requirement before approval"
+        for r in plan.get("requirements", [])
+        if str(r) in lines
+        and APP_WIDE.search(lines[str(r)])
+        and not any(str(r) in m.get("covers", []) and owns(m) for m in ms)
     ]
 
 
@@ -516,6 +555,26 @@ def _parallel_notes(plan: dict[str, Any], repo: Path) -> list[str]:
         for group in _waves(plan, ms)
         if len(group) > 1
     ]
+
+
+def _scenario_notes(plan: dict[str, Any], repo: Path, slug: str) -> list[str]:
+    """A hidden scenario whose requirements (`req-<n>` named in its file) span more than one
+    milestone cannot pass before the last of them is built. Shortcut: the engine sees only what the
+    stored files name; a scenario that cites acceptance ids (`ac-<n>`) only is not mapped."""
+    owner = {str(r): m["id"] for m in plan["milestones"] for r in m.get("covers", [])}
+    note = []
+    for f in sorted(holdouts.store_dir(repo, slug).rglob("*")):
+        if not f.is_file():
+            continue
+        spans = sorted(
+            {owner[r] for r in re.findall(REQ_ID, f.read_text(errors="replace")) if r in owner}
+        )
+        if len(spans) > 1:
+            note.append(
+                f"hidden scenario {f.stem} needs requirements from {', '.join(spans)}: it cannot "
+                f"pass at the first of them; cut it per milestone or expect it red until {spans[-1]}"
+            )
+    return note
 
 
 def _model_notes(plan: dict[str, Any], repo: Path) -> list[str]:
@@ -971,7 +1030,7 @@ def _keys_errs(plan: dict[str, Any]) -> list[str]:
         errs.append("move allowTestEdits into the task that edits them")
     errs += [
         f"{k} must be a non-empty string"
-        for k in ("base", "hold", "setup", "releaseBranch")
+        for k in ("base", "hold", "setup", "releaseBranch", "shipUnverified")
         if k in plan and not _filled(plan[k])
     ]
     errs += [
@@ -1188,11 +1247,13 @@ def check_plan(repo: Path, plan_rel: str, sha: str, order: bool = True) -> PlanR
     sane = not errs  # the plan reads, so its start order can be judged next to its other faults
     if delta is not None:
         errs += _req_files_errs(plan, _delta_entries(delta))
+        errs += _app_wide_errs(plan, _delta_entries(delta))
     errs += _design_errs(plan, sibling("design.md"), git, res.notes)
     errs += _grant_errs(plan, git)
     reach_errs, reach_notes = _reach(plan, git, folder)
     errs += reach_errs
     res.notes += reach_notes + _baseline_notes(plan, git)
+    res.notes += _scenario_notes(plan, repo, folder.rsplit("/", 1)[-1])
     if "setup" not in plan:  # `factory plan` refuses this; an approved hand-written plan only warns
         res.notes.append(NO_SETUP)
     ms = [m for m in plan["milestones"] if m.get("tasks")]

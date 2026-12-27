@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from factory_engine import ci_bootstrap, light, naming, ready, repos, worktype
+from factory_engine import ci_bootstrap, light, models, naming, ready, repos, worktype
 from factory_engine.config import load_auto_merge, load_cadence, run_limits, stations_off
 from factory_engine.events import EventLog
 from factory_engine.loader import SHIPPED, apply_off, load_merged, load_stepdefs, resolve_flow_path
@@ -47,7 +47,15 @@ from factory_engine.validator import validate_file
 COMMANDS = ("go", "check", "init", "adopt")
 FLOWS = ("change", "milestone", "release")
 UI_LAYERS = ("components", "layouts", "screens")  # a milestone in these layers has `ui` unless set
-SHIPPING_KEYS = ("base", "integration", "hold", "spend", "merge", "releaseBranch")
+SHIPPING_KEYS = (
+    "base",
+    "integration",
+    "hold",
+    "spend",
+    "merge",
+    "releaseBranch",
+    "shipUnverified",
+)
 _BLOCK = re.compile(r"^```json factory\s*\n(.*?)\n```", re.S | re.M)
 _PLACEHOLDER_TEAM = "TEAM"
 _TEAM_FIX = "set tracker.team in .factory/factory.yaml to your Linear team key"
@@ -184,13 +192,22 @@ def _child_body(m: Mapping[str, Any], plan_rel: str, sha: str) -> str:
 
 
 def _check_plan(
-    repo: Path, plan_rel: str, sha: str, out: Callable[[str], None], order: bool = True
+    repo: Path,
+    plan_rel: str,
+    sha: str,
+    out: Callable[[str], None],
+    order: bool = True,
+    collect: list[str] | None = None,
 ) -> None:
+    """Raises on a failed plan check; with `collect` the failures go there instead, so `check
+    --ready` can name them beside the readiness problems."""
     res = check_plan(repo, plan_rel, sha, order)
     if res.order:  # before a refusal too: the waves show what is wrong
         out(f"PLAN ORDER {res.order}")
-    if res.errors:
+    if res.errors and collect is None:
         raise GoError("plan check failed:\n" + "\n".join(f"PLAN FAIL {e}" for e in res.errors))
+    if collect is not None:
+        collect += [f"PLAN FAIL {e}" for e in res.errors]
     for note in res.notes:
         out(f"PLAN NOTE {note}")
     if res.next_line:
@@ -374,8 +391,10 @@ def checked(
     defs: dict[str, StepDef],
     approved: str | None,
     out: Callable[[str], None],
+    plan_fails: list[str] | None = None,
 ) -> Checked:
-    """Every check GO runs on the approved commit; reads only. Raises on the first refusal."""
+    """Every check GO runs on the approved commit; reads only. Raises on the first refusal; with
+    `plan_fails` a failed plan check is collected there and the rest still runs."""
     path = Path(folder)
     rel = path.resolve().relative_to(repo) if path.is_absolute() else path
     plan_rel = (rel / "plan.md").as_posix()
@@ -411,25 +430,33 @@ def checked(
         )
     block = read_block(_git(repo, "show", f"{sha}:{plan_rel}").stdout)  # never a later revision
     if not block.get("light"):  # a light stub has no requirements yet: change.md brings them
-        _check_plan(repo, plan_rel, sha, out, order=existing is None)
+        _check_plan(repo, plan_rel, sha, out, order=existing is None, collect=plan_fails)
     flow_paths = _validate_flows(repo, defs)
     off = stations_off(repo) if existing is None else frozenset(existing.off)
     _check_off(flow_paths, defs, off)
     return Checked(rel, sha, block, flow_paths, off, store)
 
 
-def _readiness(repo: Path, c: Checked, tracker: Tracker | None, out: Callable[[str], None]) -> None:
-    """Raises GoError naming every problem `ready.run` found on the approved commit."""
+def _readiness(
+    repo: Path,
+    c: Checked,
+    tracker: Tracker | None,
+    out: Callable[[str], None],
+    plan_fails: list[str] | None = None,
+) -> None:
+    """Raises GoError naming every problem `ready.run` found on the approved commit, and the plan
+    check's failures collected beside them."""
     plan = engine_plan(
         c.block, {"planPath": (c.rel / "plan.md").as_posix(), "approved": c.sha, "slug": c.rel.name}
     )
     got = ready.run(repo, plan, c.block, tracker)
     for note in got.notes:
         out(f"ready: {note}")
-    if got.failures:
+    failures = [*(plan_fails or []), *got.failures]
+    if failures:
         raise GoError(
-            f"not ready, {len(got.failures)} problem(s); nothing was written:\n"
-            + "\n".join(f"- {f}" for f in got.failures)
+            f"not ready, {len(failures)} problem(s); nothing was written:\n"
+            + "\n".join(f"- {f}" for f in failures)
         )
 
 
@@ -448,9 +475,10 @@ def check(
     try:
         if why := checks.missing(repo):
             raise GoError(why)
-        c = checked(repo, folder, defs, approved, out)
+        fails: list[str] = []
+        c = checked(repo, folder, defs, approved, out, fails if readiness else None)
         if readiness:
-            _readiness(repo, c, tracker, out)
+            _readiness(repo, c, tracker, out, fails)
     except (GoError, SchemaError) as e:
         print(f"factory check: {e}", file=sys.stderr)
         return 1
@@ -485,6 +513,10 @@ def _go(
         load_auto_merge(repo),
     )
     plan.update(run_limits(repo))
+    if resolved := models.resolve(models.aliases(plan)):  # an alias can change meaning later
+        plan["resolvedModels"] = resolved
+        for line in models.lines(resolved):
+            out(line)
     rec = store.init(
         RunRecord(
             run_id=slug,
