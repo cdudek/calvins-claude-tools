@@ -31,6 +31,7 @@ import yaml
 from factory_engine import integrity, ledger
 from factory_engine.basetip import cut_ref
 from factory_engine.integrity import MERGE_PREFIX, merge_subjects
+from factory_engine.node_pin import missing, node_env
 from factory_engine.plancheck import _glob_re as glob_re
 from factory_engine.plancheck import read_plan_block
 from factory_engine.settings import settings_file
@@ -720,7 +721,8 @@ class Tasks:
             return True
         try:
             p = subprocess.run(
-                ["bash", "-c", str(cmd)], cwd=path, env=self.env, capture_output=True,
+                ["bash", "-c", str(cmd)], cwd=path, env=node_env(self.env, path),
+                capture_output=True,
                 timeout=TIMEOUT,
             )  # fmt: skip
         except (OSError, subprocess.SubprocessError):
@@ -1321,13 +1323,13 @@ class Tasks:
             p = subprocess.run(
                 ["bash", "-c", check],
                 cwd=wt,
-                env=self.env,
+                env=node_env(self.env, wt),
                 capture_output=True,
                 text=True,
                 errors="replace",
             )  # no `no_project` skip: a missing project must not pass an empty task
             if p.returncode:
-                tail = (p.stdout + p.stderr)[-900:]
+                tail = f"{(p.stdout + p.stderr)[-900:]}\n{missing(self.env, wt)}".rstrip()
                 return self.refuse(task, f"no commit, and the task's check fails: {check}\n{tail}")
         return None
 
@@ -1386,14 +1388,16 @@ class Tasks:
         for cmd in cmds:
             try:
                 p = subprocess.run(
-                    ["bash", "-c", cmd], cwd=wt, env=self.env, capture_output=True, text=True,
-                    errors="replace", timeout=TIMEOUT,
+                    ["bash", "-c", cmd], cwd=wt, env=node_env(self.env, wt), capture_output=True,
+                    text=True, errors="replace", timeout=TIMEOUT,
                 )  # fmt: skip
                 code, text = p.returncode, p.stdout + p.stderr
             except subprocess.TimeoutExpired:
                 code, text = 1, f"timed out after {TIMEOUT} s"
             if code == 0:
                 continue
+            if note := missing(self.env, wt):
+                text = f"{text.rstrip()}\n{note}"
             if no_project(text, wt):  # no project in the checkout yet: nothing to test, skipped
                 continue
             if env_failure(ENV_FAIL, text, wt):  # not a result of the code: nothing is charged

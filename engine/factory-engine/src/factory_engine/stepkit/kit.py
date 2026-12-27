@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 from collections.abc import Callable
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from factory_engine.change import Change, ChangePort
+from factory_engine.node_pin import missing, node_env
 
 if TYPE_CHECKING:
     from factory_engine.tasks import TasksPort
@@ -26,13 +28,19 @@ class Shell(Protocol):
 
 class RealShell:
     def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
+        env = node_env(os.environ, cwd) if cwd else None
         try:
             p = subprocess.run(
-                argv, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=TIMEOUT
-            )
+                argv, cwd=cwd, env=env, capture_output=True, text=True, errors="replace",
+                timeout=TIMEOUT,
+            )  # fmt: skip
         except (OSError, subprocess.SubprocessError) as e:
             return 127, str(e)
-        return p.returncode, p.stdout + p.stderr
+        out = p.stdout + p.stderr
+        # only a failed shell command gets the note: callers parse git and gh output
+        if p.returncode and env and argv[0] in ("bash", "sh") and (note := missing(env, cwd)):
+            out = f"{out.rstrip()}\n{note}"
+        return p.returncode, out
 
 
 def json_head(text: str) -> Any:
