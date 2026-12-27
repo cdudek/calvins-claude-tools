@@ -963,7 +963,10 @@ class Tasks:
             if not self.run_setup(path):
                 charged = self.attempt("setup", f"setup fails for {task}", task)
                 return Out(
-                    False, f"{task} setup `{self.plan.get('setup')}` failed in {path}", n=charged.n
+                    False,
+                    f"{task} setup `{self.plan.get('setup')}` failed in {path}\n"
+                    f"{missing(self.env, path)}".rstrip(),
+                    n=charged.n,
                 )
             with self.lock:
                 st = self.state()

@@ -336,7 +336,7 @@ def check_proves(shell: Shell, repo: Path, wt: Path, files: list[str], bad: str,
             for f in files:
                 (box / f).parent.mkdir(parents=True, exist_ok=True)
                 (box / f).write_text((wt / f).read_text())
-            failed = shell.run(["bash", "-lc", " && ".join(cmds)], box)[0] != 0
+            failed = shell.run(["bash", "-c", " && ".join(cmds)], box)[0] != 0
         finally:
             _git(shell, repo, "worktree", "remove", "--force", str(box))
         if failed != want_fail:

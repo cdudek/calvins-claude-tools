@@ -3,6 +3,9 @@ from pathlib import Path
 
 import pytest
 
+from factory_engine import gate_run, tasks
+from factory_engine.agents import codex
+from factory_engine.config import Role
 from factory_engine.node_pin import missing, node_env
 from factory_engine.scrub import scrub_env
 from factory_engine.stepkit.kit import RealShell
@@ -95,3 +98,20 @@ def test_shell_note_only_on_failed_shell_commands(tmp_path: Path, home: Path) ->
     assert RealShell().run(["bash", "-c", "echo ok"], wt) == (0, "ok\n")
     code, out = RealShell().run(["bash", "-c", "echo no; exit 1"], wt)
     assert code == 1 and out.endswith("install with `nvm install 18`")
+
+
+def test_note_never_reads_as_an_environment_failure(tmp_path: Path, home: Path) -> None:
+    wt = repo(tmp_path, text="18")
+    note = missing({"HOME": str(home), "PATH": "/nowhere"}, wt)
+    assert note
+    for pattern in (tasks.ENV_FAIL, tasks.NO_PROJECT, gate_run.ENV_FAIL):
+        assert not pattern.search(note)
+
+
+def test_codex_skips_its_login_shell_only_for_a_pinned_repo(tmp_path: Path) -> None:
+    wt = repo(tmp_path)
+    off = "allow_login_shell=false"
+    for resume in (None, "tid"):
+        assert off in codex.build_argv(Role(), wt, sandbox="read-only", resume=resume)
+    (wt / ".nvmrc").unlink()
+    assert off not in codex.build_argv(Role(), wt, sandbox="read-only")
