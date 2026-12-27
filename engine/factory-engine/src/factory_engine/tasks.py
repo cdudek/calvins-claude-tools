@@ -31,6 +31,7 @@ import yaml
 from factory_engine import integrity, ledger
 from factory_engine.basetip import cut_ref
 from factory_engine.integrity import MERGE_PREFIX, merge_subjects
+from factory_engine.node_pin import missing, node_env
 from factory_engine.plancheck import _glob_re as glob_re
 from factory_engine.plancheck import read_plan_block
 from factory_engine.settings import settings_file
@@ -213,6 +214,11 @@ def granted_deletes(recs: list[dict[str, Any]], ms: str) -> list[str]:
     ]
 
 
+def granted_retires(recs: list[dict[str, Any]], ms: str) -> dict[str, set[str]]:
+    """Test file -> the blocks a `test` grant of the milestone lets the builder remove whole."""
+    return granted_blocks([r for r in recs if r.get("retire")], ms)
+
+
 # the builder's request, left untracked in its worktree
 TEST_EDIT_REQUEST = ".factory-test-edit.json"
 
@@ -327,11 +333,12 @@ def test_edit_grant(
 
 def test_edit_grants(
     wt: Path, issue: str, base: str, recs: list[dict[str, Any]], ms: str, target: str | None = None
-) -> tuple[list[tuple[str, str, str, bool]], str]:
+) -> tuple[list[tuple[str, str, str, bool, bool]], str]:
     """`test_edit_grant` for a change that retires many tests: `{"tests": [{test, quote, block},
     ...]}`, each item checked like a single request (a quote from the issue or the approved delta,
     an existing test file, one unambiguous block) and a whole-file removal as `"delete": true`
-    instead of a `block`. ([(path, why, block, delete)], "") when all are granted, ([], refusal)
+    instead of a `block`, the removal of one block of removed code as `"retire": true` beside its
+    `block`. ([(path, why, block, delete, retire)], "") when all are granted, ([], refusal)
     when any is refused (nothing is granted), ([], "") with no request. A request without `tests`
     is the single form, still one test per milestone. Every grant lands in the ledger with its
     sentence, and the PR is sampled by the owner, so the changed tests are reported and reviewed."""
@@ -343,15 +350,16 @@ def test_edit_grants(
         path, why, block = _check_request(wt, issue, base, ask, recs, ms, target=target)
         if path:
             _done(wt)
-        return ([(path, why, block, ask.get("delete") is True)], "") if path else ([], why)
-    out: list[tuple[str, str, str, bool]] = []
+        flags = ask.get("delete") is True, ask.get("retire") is True
+        return ([(path, why, block, *flags)], "") if path else ([], why)
+    out: list[tuple[str, str, str, bool, bool]] = []
     for item in items:
         got = _check_request(
             wt, issue, base, item if isinstance(item, dict) else {}, recs, ms, True, target
         )
         if not got[0]:
             return [], got[1]
-        out.append((*got, isinstance(item, dict) and item.get("delete") is True))
+        out.append((*got, item.get("delete") is True, item.get("retire") is True))
     _done(wt)
     return out, ""
 
@@ -387,6 +395,7 @@ def milestone_scope(
         allow_test_edits=allow,
         granted=granted_blocks(recs, ms),
         granted_delete=granted_deletes(recs, ms),
+        granted_retire=granted_retires(recs, ms),
         test_changes=[
             e
             for t in tasks
@@ -586,6 +595,16 @@ class TasksPort(Protocol):
     def integrity_now(self) -> integrity.Result: ...
 
 
+def approved_block(cwd: Path, plan: Mapping[str, Any]) -> dict[str, Any]:
+    """The plan block of the approved commit `plan["change"]` names; {} when it cannot be read."""
+    info = dict(plan.get("change") or {})
+    text = _out(cwd, "show", f"{info.get('approved')}:{info.get('planPath')}")
+    try:
+        return read_plan_block(text or "")
+    except ValueError:
+        return {}
+
+
 class Tasks:
     """The task commands of one milestone, run in `cwd` (the milestone or release checkout)."""
 
@@ -600,13 +619,7 @@ class Tasks:
     ) -> Tasks:
         """With the keys the engine plan does not carry (`tests`, `protected`, `baselines`, the
         base and integration branch) read from the approved plan commit."""
-        info = dict(plan.get("change") or {})
-        text = _out(cwd, "show", f"{info.get('approved')}:{info.get('planPath')}")
-        try:
-            block = read_plan_block(text or "")
-        except ValueError:
-            block = {}
-        return cls(cwd, {**block, **plan}, ms, milestone, env)
+        return cls(cwd, {**approved_block(cwd, plan), **plan}, ms, milestone, env)
 
     def __init__(
         self,
@@ -715,8 +728,8 @@ class Tasks:
         try:
             with gate_run.heavy_slot(self.repo, "setup"):  # two milestones never install at once
                 p = subprocess.run(
-                    ["bash", "-c", str(cmd)], cwd=path, env=self.env, capture_output=True,
-                    timeout=TIMEOUT,
+                    ["bash", "-c", str(cmd)], cwd=path, env=node_env(self.env, path),
+                    capture_output=True, timeout=TIMEOUT,
                 )  # fmt: skip
         except (OSError, subprocess.SubprocessError):
             return False
@@ -956,7 +969,10 @@ class Tasks:
             if not self.run_setup(path):
                 charged = self.attempt("setup", f"setup fails for {task}", task)
                 return Out(
-                    False, f"{task} setup `{self.plan.get('setup')}` failed in {path}", n=charged.n
+                    False,
+                    f"{task} setup `{self.plan.get('setup')}` failed in {path}\n"
+                    f"{missing(self.env, path)}".rstrip(),
+                    n=charged.n,
                 )
             with self.lock:
                 st = self.state()
@@ -1039,7 +1055,7 @@ class Tasks:
 
     def grant_rec(
         self, kind: str, files: list[str], why: str, task: str | None, block: str,
-        delete: bool = False,
+        delete: bool = False, retire: bool = False,
     ) -> dict[str, Any]:  # fmt: skip
         rec: dict[str, Any] = {"t": "grant", "kind": kind, "M": self.ms, "files": files, "why": why}
         if (
@@ -1049,6 +1065,8 @@ class Tasks:
             rec["unchecked"] = not block
             if delete:  # the whole file pins the old behaviour and goes
                 rec["delete"] = True
+            if retire and block:  # the block's code is gone: the block may go whole
+                rec["retire"] = True
         if task:
             rec["T"], rec["round"] = task, int(m[2] or 1) if (m := ROUND.fullmatch(task)) else 0
         return rec
@@ -1104,6 +1122,7 @@ class Tasks:
             allow_test_edits=allow,
             granted=granted_blocks(recs, self.ms),
             granted_delete=granted_deletes(recs, self.ms),
+            granted_retire=granted_retires(recs, self.ms),
             test_changes=[
                 e
                 for t in mine
@@ -1243,16 +1262,16 @@ class Tasks:
                     taken.append(True)
                     return None
                 mine = [  # one grant per block: a file may hold several
-                    (f, r.get("block"))
+                    (f, r.get("block"), bool(r.get("retire")))  # a retire may follow an edit
                     for r in recs
                     if r.get("t") == "grant" and r.get("kind") == "test" and r.get("M") == self.ms
                     and r.get("T") in (None, task)
                     for f in r.get("files") or []
                 ]  # fmt: skip
                 return [
-                    self.grant_rec("test", [path], why, task, block, gone)
-                    for path, why, block, gone in grants
-                    if (path, block) not in mine
+                    self.grant_rec("test", [path], why, task, block, gone, retire)
+                    for path, why, block, gone, retire in grants
+                    if (path, block, retire and bool(block)) not in mine
                 ] or None
 
             ledger.append(self.repo, self.slug, build)
@@ -1313,13 +1332,13 @@ class Tasks:
             p = subprocess.run(
                 ["bash", "-c", check],
                 cwd=wt,
-                env=self.env,
+                env=node_env(self.env, wt),
                 capture_output=True,
                 text=True,
                 errors="replace",
             )  # no `no_project` skip: a missing project must not pass an empty task
             if p.returncode:
-                tail = (p.stdout + p.stderr)[-900:]
+                tail = f"{(p.stdout + p.stderr)[-900:]}\n{missing(self.env, wt)}".rstrip()
                 return self.refuse(task, f"no commit, and the task's check fails: {check}\n{tail}")
         return None
 
@@ -1378,14 +1397,16 @@ class Tasks:
         for cmd in cmds:
             try:
                 p = subprocess.run(
-                    ["bash", "-c", cmd], cwd=wt, env=self.env, capture_output=True, text=True,
-                    errors="replace", timeout=TIMEOUT,
+                    ["bash", "-c", cmd], cwd=wt, env=node_env(self.env, wt), capture_output=True,
+                    text=True, errors="replace", timeout=TIMEOUT,
                 )  # fmt: skip
                 code, text = p.returncode, p.stdout + p.stderr
             except subprocess.TimeoutExpired:
                 code, text = 1, f"timed out after {TIMEOUT} s"
             if code == 0:
                 continue
+            if note := missing(self.env, wt):
+                text = f"{text.rstrip()}\n{note}"
             if no_project(text, wt):  # no project in the checkout yet: nothing to test, skipped
                 continue
             if env_failure(ENV_FAIL, text, wt):  # not a result of the code: nothing is charged

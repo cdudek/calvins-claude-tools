@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from factory_engine.node_pin import node_env
 from factory_engine.stepkit import app, proof, shots, uicheck, uimeasure, uireplay
 from factory_engine.stepkit.app import repo_config
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, result
@@ -124,7 +125,8 @@ def run_one(
     with tempfile.TemporaryDirectory(prefix="factory-hidden-") as scratch:
         proc = subprocess.Popen(
             [sys.executable, str(file)], cwd=candidate if cli else scratch,
-            env={**os.environ, **env, "FACTORY_SCRATCH": scratch, "TMPDIR": scratch,
+            env={**node_env(os.environ, candidate or Path(scratch)), **env,
+                 "FACTORY_SCRATCH": scratch, "TMPDIR": scratch,
                  **({"HOME": scratch} if cli and fresh_home else {}),  # fresh home: retries only
                  "PYTHONPATH": os.pathsep.join([str(HELPERS), os.environ.get("PYTHONPATH", "")])},
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL,

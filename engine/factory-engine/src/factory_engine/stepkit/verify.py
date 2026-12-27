@@ -505,6 +505,21 @@ def owner_findings(doc: dict[str, Any], kit: Kit) -> list[dict[str, str]]:
             for i in receipts.owner_open(recs, held, done) if said.get(i)]  # fmt: skip
 
 
+def approved_removals(doc: dict[str, Any], kit: Kit) -> list[dict[str, str]]:
+    """The removals `test` grants approve: a whole file (`delete`, empty block) or one block
+    (`retire`). The final verify sees every milestone's grants, a milestone's verify its own."""
+    final = inputs(doc).get("scope") == "final"
+    ms = str(milestone_of(doc).get("id") or "")
+    return [
+        {"file": str(f), "block": "" if r.get("delete") else str(r.get("block")),
+         "why": str(r.get("why") or "")}
+        for r in kit.change.records()
+        if r.get("t") == "grant" and r.get("kind") == "test"
+        and (r.get("delete") or r.get("retire")) and (final or r.get("M") == ms)
+        for f in r.get("files") or []
+    ]  # fmt: skip
+
+
 def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if not receipts.verify_runs(inputs(doc)):  # lean, a low or normal tier: no agent visit
         return {"skip": True, "output": {}, "log": "lean cadence: no agent verify at this tier"}
@@ -563,6 +578,7 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         n = len(exp["carried"])  # nothing failed before: the checks in evaluate are the proof
         why = f"carried {n} requirement(s) from the builders or the last final verify, no agent"
         return {"skip": True, "output": carried_report(exp), "log": f"{log}; {why}"}
+    removals = approved_removals(doc, kit)
     running = app.begin(inputs(doc), kit.cwd)  # started and doctor-checked in the candidate
     base = str((inputs(doc).get("change") or {}).get("approved") or "")
     log += f"; app: {running['appError']}" if "appError" in running else ""
@@ -575,6 +591,7 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                 "checks": [str(c["command"]) for c in checks.configured(kit.cwd)],
                 "uncovered": uncovered_paths(kit, base, exp["candidate"]),
                 **({"ownerFindings": owner} if owner else {}),
+                **({"testRemovals": removals} if removals else {}),
                 **(
                     {"proof": proof_inputs(seen, proof.evidence_dir(kit.cwd, slug))}
                     if seen and (seen.gaps() or seen.boards)

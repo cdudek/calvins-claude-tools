@@ -37,6 +37,7 @@ from typing import Any
 from factory_engine import ci_paths, compare, ledger, repo_commands
 from factory_engine.basetip import cut_ref
 from factory_engine.integrity import check, merge_subjects, merged_task
+from factory_engine.node_pin import missing
 from factory_engine.plancheck import setup_command
 from factory_engine.scrub import scrub_env
 from factory_engine.stepkit.adr import _BLOCK
@@ -92,6 +93,8 @@ def run_shell(
         pgfile.write_text(str(p.pid))
     try:
         text, _ = p.communicate(timeout=timeout)
+        if p.returncode and (note := missing(env, cwd)):
+            text = f"{text.rstrip()}\n{note}"
         return p.returncode, False, text.strip()
     except subprocess.TimeoutExpired:
         _killpg(p.pid)

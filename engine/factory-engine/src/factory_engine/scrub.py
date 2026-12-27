@@ -22,6 +22,8 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
+from factory_engine.node_pin import node_env
+
 _PATTERNS = ("*_PROD*", "*PRODUCTION*")
 _NAMES = {"VERCEL_TOKEN", "FLY_API_TOKEN", "NETLIFY_AUTH_TOKEN", "CLOUDFLARE_API_TOKEN"}
 _NULLED = ("AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE", "GOOGLE_APPLICATION_CREDENTIALS",
@@ -66,7 +68,7 @@ def scrub_env(env: Mapping[str, str], cwd: Path) -> dict[str, str]:
         if _IDENT.match(name):
             out.pop(name, None)
     out.update({n: "/dev/null" for n in _NULLED})
-    return out
+    return node_env(out, cwd)
 
 
 @contextmanager

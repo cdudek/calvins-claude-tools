@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from factory_engine.change import Change, ChangePort
+from factory_engine.node_pin import missing, node_env
 
 if TYPE_CHECKING:
     from factory_engine.tasks import TasksPort
@@ -32,9 +33,12 @@ class RealShell:
         """Runs `argv` in a session of its own and kills the whole group when it ends (or times
         out), so the browsers and servers a check left behind do not pile up. Output goes to
         files, not pipes: a leftover that holds a pipe open cannot keep this call waiting."""
+        env = node_env(os.environ, cwd) if cwd else None
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
             try:
-                p = subprocess.Popen(argv, cwd=cwd, stdout=out, stderr=err, start_new_session=True)
+                p = subprocess.Popen(
+                    argv, cwd=cwd, env=env, stdout=out, stderr=err, start_new_session=True
+                )
             except OSError as e:
                 return 127, str(e)
             try:
@@ -48,7 +52,11 @@ class RealShell:
                     pass
                 p.wait()
             out.seek(0), err.seek(0)
-            return code, out.read().decode(errors="replace") + err.read().decode(errors="replace")
+            text = out.read().decode(errors="replace") + err.read().decode(errors="replace")
+        # only a failed shell command gets the note: callers parse git and gh output
+        if code and env and argv[0] in ("bash", "sh") and (note := missing(env, cwd)):
+            text = f"{text.rstrip()}\n{note}"
+        return code, text
 
 
 def json_head(text: str) -> Any:
