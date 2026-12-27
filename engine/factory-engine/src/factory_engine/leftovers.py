@@ -133,9 +133,11 @@ def stop_tree(pid: int, grace: float = 5.0) -> list[int]:
 
 
 def stop_in_worktree(repo: Path, path: Path | None) -> None:
-    """`stop`, only for a folder under the repo's `.worktrees`: never the checkout itself."""
+    """`stop`, only for a folder under a `.worktrees` that does not hold the checkout `repo`
+    (which may be a worktree itself)."""
     if path and path.exists() and path.resolve().parent.name == ".worktrees":
-        stop(path)
+        if not repo.resolve().is_relative_to(path.resolve()):
+            stop(path)
 
 
 def remove_worktree(repo: Path, wt: Path, keep: Path, setup: Iterable[str] = ()) -> bool:
@@ -159,8 +161,11 @@ def remove_worktree(repo: Path, wt: Path, keep: Path, setup: Iterable[str] = ())
             continue
         keep.mkdir(parents=True, exist_ok=True)
         (keep / ".gitignore").write_text("*\n")  # ignores itself
-        (keep / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(wt / name, keep / name)
+        to, n = keep / name, 0
+        while to.exists():  # an earlier round's file of the same name stays
+            to, n = keep / f"{name}.{n + 1}", n + 1
+        to.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(wt / name, to)
     subprocess.run(
         ["git", "-C", str(repo), "worktree", "remove", "--force", "--", str(wt)],
         capture_output=True,

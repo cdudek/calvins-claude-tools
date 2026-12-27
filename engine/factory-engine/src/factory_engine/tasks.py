@@ -1241,8 +1241,11 @@ class Tasks:
 
     def remove(self, task: str, wt: Path) -> bool:
         """`leftovers.remove_worktree` for `task`'s checkout: what setup left there may go."""
+        # under the main checkout: a milestone checkout may itself be removed one day
+        common = _out(self.repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        main = Path(common).parent if common else self.repo
         return leftovers.remove_worktree(
-            self.repo, wt, self.repo / ".factory" / "kept" / wt.name,
+            self.repo, wt, main / ".factory" / "kept" / wt.name,
             self.state().get("setup", {}).get(task, []),
         )  # fmt: skip
 

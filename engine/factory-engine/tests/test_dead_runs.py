@@ -107,3 +107,14 @@ def test_resume_can_start_the_engine_on_its_own(
     assert cli.main(["resume", "app-7", "--repo", str(repo), "--detach"]) == 0
     assert started == [(repo.resolve(), "app-7")]
     assert "resume-app-7.log" in capsys.readouterr().out
+
+
+def test_resume_judges_an_old_lease_as_status_does(repo: Path) -> None:
+    run(repo, "x", {"pid": os.getpid(), "host": "h", "machine": repos.machine()})
+    log = repo / ".factory" / "runs" / "x" / "events.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text('{"type": "span.open"}\n')
+    rec = GitRefStore(repo, "x").load()
+    assert rec and _lease_held(rec, repo)
+    os.utime(log, (1000, 1000))
+    assert not _lease_held(rec, repo)

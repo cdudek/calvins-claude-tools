@@ -108,3 +108,37 @@ def test_a_run_another_machine_drives_is_not_ended(repo: Path) -> None:
     run(repo, "x", {**repos.lease(), "machine": "other"})
     assert cli.main(["end", "x", "--reason", "dropped", "--repo", str(repo)]) == 1
     assert current_runs(list_runs(repo))
+
+
+def test_only_this_runs_own_worktrees_are_swept(repo: Path) -> None:
+    run(repo, "x", {})
+    run(repo, "x/M1", {})
+    procs = {}
+    for name in ("x-M1-T1", "x-r2-M1"):  # its own task, and another run named like it
+        wt = repo / ".worktrees" / name
+        wt.mkdir(parents=True)
+        procs[name] = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"], cwd=wt,
+            start_new_session=True, stdin=subprocess.DEVNULL,
+        )  # fmt: skip
+    try:
+        assert cli.main(["end", "x", "--reason", "dropped", "--repo", str(repo)]) == 0
+        assert procs["x-M1-T1"].wait(timeout=10) is not None
+        assert procs["x-r2-M1"].poll() is None
+    finally:
+        for p in procs.values():
+            p.kill()
+            p.wait()
+
+
+def test_a_child_with_another_machines_lease_signals_nothing_here(
+    repo: Path, driver: tuple[subprocess.Popen[str], int]
+) -> None:
+    proc, _ = driver
+    run(repo, "x", {})
+    GitRefStore(repo, "x/M1").init(
+        RunRecord(run_id="x/M1", flow="milestone", status="blocked",
+                  lease={**repos.lease(), "machine": "other", "pid": proc.pid})  # fmt: skip
+    )
+    assert cli.main(["end", "x", "--reason", "dropped", "--repo", str(repo)]) == 0
+    assert proc.poll() is None

@@ -23,12 +23,17 @@ def ended(repo: Path, run_id: str) -> str:
 
 
 def _engine(rec: RunRecord) -> int | None:
-    """The pid of the live engine `rec`'s lease names on this machine. A lease with no start time
-    is believed only for a process whose command says it is the factory."""
+    """The pid of the engine `rec`'s lease names on this machine, only when that can be shown: the
+    start time matches, or (a lease with none) the process's command says it is the factory.
+    `lease_alive` says True when it cannot tell, which is no ground to signal anything."""
     lease = rec.lease
-    if not lease or not repos.lease_alive(lease):
+    if not lease or (lease.get("machine") or repos.machine()) != repos.machine():
+        return None
+    if not repos.lease_alive(lease):
         return None
     pid = int(lease["pid"])
+    if "started" in lease and repos.process_start(pid) is None:
+        return None
     if "started" not in lease:
         said = subprocess.run(
             ["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True
@@ -50,8 +55,15 @@ def cmd_end(repo: Path, ident: str, reason: str, tracker: Tracker | None) -> int
     stopped: list[int] = []
     for pid in sorted({p for _, rec in runs if (p := _engine(rec))}):
         stopped += leftovers.stop_tree(pid)
-    for wt in sorted((repo / ".worktrees").glob(f"{root_id}-*")):
-        stopped += leftovers.stop(wt)
+    # this run's milestones only: `<run>-*` would also match another run named like it
+    root = dict(runs).get(root_id)
+    keys = {i.partition("/")[2] for i, _ in runs if "/" in i} | {"release"}
+    keys |= set((root.issue.get("children") or {}) if root else {})
+    for key in sorted(keys):
+        own = repo / ".worktrees" / f"{root_id}-{key}"
+        for wt in (own, *sorted(own.parent.glob(f"{own.name}-*"))):
+            if wt.is_dir():
+                stopped += leftovers.stop(wt)
 
     def close(r: RunRecord) -> None:
         if r.status != "done":

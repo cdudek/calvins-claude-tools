@@ -196,9 +196,13 @@ def listener(
     return lambda: poll_answers(store, tracker, cfg.owner)
 
 
-def _lease_held(rec: RunRecord) -> bool:
-    """A running record whose lease names a live process (any process on another machine)."""
-    return rec.status == RUNNING and bool(rec.lease) and repos.lease_alive(rec.lease)
+def _lease_held(rec: RunRecord, repo: Path | None = None) -> bool:
+    """A running record whose lease names a live process (any process on another machine). With
+    `repo`, a lease with no start time is judged by the run's log too, as `status` judges it."""
+    if rec.status != RUNNING or not rec.lease:
+        return False
+    log = repo / ".factory" / "runs" / rec.run_id / "events.jsonl" if repo else None
+    return repos.lease_alive(rec.lease, log.stat().st_mtime if log and log.is_file() else None)
 
 
 def default_holdouts(repo: Path, rec: RunRecord, given: Path | None) -> Path | None:
@@ -241,7 +245,7 @@ def cmd_run_issue(
     if rec.status in ("blocked", PARK):
         print(f"{run_id}: {rec.status}: {rec.reason}; answer it, then: factory resume {ident}")
         return 1
-    if _lease_held(rec):
+    if _lease_held(rec, repo):
         print(f"{run_id}: already running (pid {rec.lease.get('pid')})", file=sys.stderr)
         return 1
     if changed := cli_go.frozen_changes(repo, rec, defs):
@@ -475,7 +479,7 @@ def cmd_resume(
     if rec.status == "done":
         print(f"{run_id}: already done")
         return 0
-    if _lease_held(rec):  # a watcher's resume and a manual one never run together
+    if _lease_held(rec, repo):  # a watcher's resume and a manual one never run together
         print(f"{run_id}: already running (pid {rec.lease.get('pid')})", file=sys.stderr)
         return 1
     if start_fix_round(store):
@@ -792,7 +796,7 @@ def _run(args: argparse.Namespace, load_defs: Callable[[], dict[str, StepDef]]) 
             )  # fmt: skip
         case "resume" if args.detach:
             run_id, rec = find_run(repo, args.issue)
-            if _lease_held(rec):
+            if _lease_held(rec, repo):
                 print(f"{run_id}: already running (pid {rec.lease.get('pid')})", file=sys.stderr)
                 return 1
             if args.worktree or args.holdouts or args.steps:
