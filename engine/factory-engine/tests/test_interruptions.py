@@ -38,8 +38,8 @@ STOPS = [
                  marks=gap("M5: an answer is an operation")),
     pytest.param("git update-ref refs/factory/rate-limit/M1/run", -1, id="the writer is done, the "
                  "build goes on"),
-    pytest.param("git merge", 1, id="a task is merged", marks=gap("own fix")),
-    pytest.param("git worktree remove", 2, id="a task is accepted", marks=gap("own fix")),
+    pytest.param("git merge", 1, id="a task is merged"),
+    pytest.param("git worktree remove", 2, id="a task is accepted"),
     pytest.param("git merge", 2, id="a fix round is merged"),
     pytest.param(LEDGER, "ended", id="a fix round has ended", marks=gap("own fix")),
     pytest.param("git push", 1, id="the release is pushed"),

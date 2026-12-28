@@ -39,6 +39,7 @@ from factory_engine.stepkit.app import is_rewrite, recorded_dirt, restore_record
 from factory_engine.stepkit.checks import credited, known_red, spec_ids
 from factory_engine.stepkit.receipts import KEPT, SETTLED, has_pass, merged, outcome, waived
 
+SETTLES = "Settles"  # the trailer of a task merge: the tasks it settled
 SESSION = "all"  # the light path's one builder session builds every task of the milestone here
 # Retries allowed after a failed pass, per kind; the first failure past the number is spent.
 RETRIES = {
@@ -711,6 +712,8 @@ class TasksPort(Protocol):
     def finish(self, task: str, said: Mapping[str, Any] | None = None) -> Out: ...
 
     def session_tasks(self) -> list[str]: ...
+
+    def settle_merged(self) -> None: ...
 
     def finish_session(self, order: list[str], said: Mapping[str, Any] | None = None) -> Out: ...
 
@@ -1661,7 +1664,9 @@ class Tasks:
                 restore_recorded_dirt(self.repo, wt)  # a dev server's rewrite is not the builder's
                 m = _git(
                     self.repo, "-c", "user.name=factory", "-c", "user.email=factory@localhost",
-                    "merge", "--no-ff", "-q", "-m", f"{MERGE_PREFIX}{self.name(task)}", built,
+                    "merge", "--no-ff", "--no-log", "-q", "-m",
+                    f"{MERGE_PREFIX}{self.name(task)}\n\n{SETTLES}: {' '.join(settles or [task])}",
+                    built,
                 )  # fmt: skip
                 if not m.returncode or "would be overwritten" not in m.stdout + m.stderr:
                     break
@@ -1680,23 +1685,7 @@ class Tasks:
                     "refused",
                 )
             merged = _out(self.repo, "rev-parse", "HEAD") or ""
-            st = self.state()
-            if built not in st["checked"]:
-                st["checked"].append(built)
-            for t in settles or [task]:
-                st["tasks"][t] = {"builder": built, "merged": merged}
-            self.save(st)
-        for t in settles or [task]:
-            self.add(
-                {
-                    "t": "accepted",
-                    "M": self.ms,
-                    "T": t,
-                    "codeSha": ledger.code_sha(self.repo, "HEAD"),
-                    "builder": built,
-                    "merged": merged,
-                }
-            )
+            self.record_merge(built, merged, settles or [task])
         gone = self.remove(task, wt)
         return Out(
             True,
@@ -1704,6 +1693,41 @@ class Tasks:
             + (" worktree removed" if gone else ""),
             "accepted",
         )
+
+    def record_merge(self, built: str, merged: str, settles: list[str]) -> None:
+        """The state file and the ledger learn that the merge `merged` of `built` settled these."""
+        st = self.state()
+        if built not in st["checked"]:
+            st["checked"].append(built)
+        for t in settles:
+            st["tasks"][t] = {"builder": built, "merged": merged}
+        self.save(st)
+        code = ledger.code_sha(self.repo, merged)
+        for t in settles:
+            self.add({"t": "accepted", "M": self.ms, "T": t, "codeSha": code,
+                      "builder": built, "merged": merged})  # fmt: skip
+
+    def settle_merged(self) -> None:
+        """Record every task merge on the milestone branch that the ledger does not name: the
+        engine was stopped right after the merge. The merge says itself what it settled; one an
+        older engine made does not, and stays as it is."""
+        recs = self.records()
+        known = {(r.get("T"), r.get("merged")) for r in recs if r.get("t") == "accepted"}
+        form = f"--format=%H%x09%P%x09%s%x09%(trailers:key={SETTLES},valueonly,separator=%x20)"
+        cut = self.state().get("target")  # what was merged before the milestone began is not its
+        log = _git(
+            self.repo, "-c", "log.showSignature=false", "-c", "trailer.separators=:", "log",
+            "--first-parent", "--reverse", form, f"{cut}..HEAD" if cut else "HEAD", "--",
+        )  # fmt: skip
+        if log.returncode:  # never read as "nothing merged": that would build it again
+            raise RuntimeError(f"git log failed in {self.repo}: {log.stderr.strip()[-200:]}")
+        for line in log.stdout.splitlines():
+            sha, parents, subject, settles = [*line.split("\t"), ""][:4]
+            name = integrity.merged_task(subject) or ""
+            mine = [t for t in settles.split() if (t, sha) not in known and self.valid(t)
+                    and name in (self.name(t), self.name(SESSION))]  # fmt: skip
+            if mine and len(parents.split()) > 1:
+                self.record_merge(parents.split()[1], sha, mine)
 
     # -- the light path: one builder session builds the whole change and merges as one unit
     def session_tasks(self) -> list[str]:

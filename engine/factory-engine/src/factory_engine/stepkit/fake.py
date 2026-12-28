@@ -149,6 +149,9 @@ class FakeTasks:
         self.said.append(said)
         return self._reply("finish", task)
 
+    def settle_merged(self) -> None:
+        pass
+
     def session_tasks(self) -> list[str]:
         return [t for t in self._reply("session_tasks").text.split() if t]
 
