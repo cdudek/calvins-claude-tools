@@ -722,9 +722,8 @@ def _rows(said: Result) -> list[Any]:
 def _seen_here(env: NativeEnv, wt: Path, said: Result) -> Result:
     """A visit's answer with its evidence rows naming the commit the visit ended on: a later visit
     of the session may change the code, and the rows it does not restate were not seen on it."""
-    if not (rows := _rows(said)):
+    if not (rows := _rows(said)) or not (head := task_head(env, wt)):
         return said
-    head = task_head(env, wt)
     rows = [{**r, "sha": head} if isinstance(r, dict) else r for r in rows]
     return replace(said, output={**(said.output or {}), "evidence": rows})
 
@@ -804,8 +803,9 @@ def checked_visit(
     replaces those rows; every other row, and the proof round as the fallback, stay as they are."""
     if said.output is None or said.unavailable:
         return said
-    said = _seen_here(env, wt, said)
+    said = replace(said, output={**said.output, "evidence": _rows(said)}) if _rows(said) else said
     bad = unfit_evidence(env, wt, said)
+    said = _seen_here(env, wt, said)
     lacking = [] if proved is None else [r for r in unproven(env, wt, said, proved) if r not in bad]
     if not (bad or lacking) or not said.session:
         return said
