@@ -972,8 +972,8 @@ def approved_items(env: NativeEnv, ms: str) -> list[dict[str, Any]]:
         return []
     out: list[dict[str, Any]] = []
     for q in rec.questions:
-        if q.get("kind") != "item" or q.get("status") != "answered":
-            continue
+        if q.get("kind") != "item" or q.get("status") != "answered" or q.get("recorded") is False:
+            continue  # `recorded` False: the ledger does not hold the answer yet
         accepted = any(o["key"] == q["answer"] and o["action"] == "accept" for o in q["options"])
         item = next((i for i in rec.items if i["id"] == q["id"]), None)
         if accepted and item and item.get("kind") == OWNER_APPROVAL and item.get("milestone") == ms:

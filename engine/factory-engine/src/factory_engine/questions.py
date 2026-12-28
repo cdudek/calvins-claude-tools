@@ -293,7 +293,8 @@ def _approve_items(r: RunRecord, ids: list[str]) -> None:
             r.questions.append(q := item_question(i))
         if q["status"] != ANSWERED:
             key = next(o["key"] for o in q["options"] if o["action"] == "accept")
-            q.update(status=ANSWERED, answer=key, by=OWNER, applied=True)
+            q.update(status=ANSWERED, answer=key, by=OWNER, applied=True,
+                     recorded=True)  # fmt: skip  # by the ledger row of the stop's own answer
 
 
 def _waive_option(reqs: list[str]) -> dict[str, Any]:
@@ -757,6 +758,11 @@ def _unposted(r: RunRecord) -> list[dict[str, Any]]:
     ]
 
 
+def unwritten(q: dict[str, Any]) -> bool:
+    """An answer the ledger does not hold yet (`note_answers` writes it): it decides nothing."""
+    return q.get("status") == ANSWERED and q.get("recorded") is False
+
+
 def _mark(store: Store, qid: str, **fields: Any) -> RunRecord:
     return store.update(lambda r: _find(r, qid).update(fields))
 
@@ -801,7 +807,7 @@ def record_answer(store: Store, qid: str, key: str, rev: str, by: str = OWNER) -
         if key not in {o["key"] for o in q["options"]}:
             raise AnswerError(f"`{qid}` has no option `{key}`: {q['text']}")
         q["status"], q["answer"], q["by"] = ANSWERED, key, by
-        q["answeredAt"] = time.time()
+        q["answeredAt"], q["recorded"] = time.time(), False
 
     return _find(store.update(mutate), qid)
 
@@ -1109,13 +1115,23 @@ def note_answers(store: Store) -> None:
             row = {"t": "answer", "run": rec.run_id, "q": q["id"], "key": q["answer"],
                    "by": q.get("by", OWNER), "act": act, "at": q.get("answeredAt"),
                    "members": list(q.get("members") or [])}  # fmt: skip
+            if act == APPROVE_PATHS:  # one answer for several items: the row names them
+                row["approve"] = list(q.get("approve") or [])
 
             def build(recs: list[dict[str, Any]], row: dict[str, Any] = row) -> list[Any] | None:
-                # a stop between this write and the mark below comes here again
-                return None if any(row.items() <= r.items() for r in recs) else [row]
+                # a stop between this write and the mark below comes here again; an older engine's
+                # row says neither when nor which items
+                held = ({"at": row["at"], "approve": row.get("approve"), **r} for r in recs)
+                return None if any(row.items() <= r.items() for r in held) else [row]
 
             ledger.append(repo, slug, build)
-        _mark(store, q["id"], recorded=True)
+
+        def written(r: RunRecord, q: dict[str, Any] = q) -> None:
+            x = _find(r, q["id"])
+            if (x.get("answer"), x.get("by")) == (q.get("answer"), q.get("by")):
+                x["recorded"] = True  # else the owner chose again meanwhile: not written yet
+
+        store.update(written)
 
 
 def after_answer(store: Store, tracker: Tracker | None) -> None:
@@ -1196,7 +1212,8 @@ def _settle_order(store: Store, r: RunRecord) -> tuple[dict[str, str], set[str]]
     """One resume may apply a fix round on a stopped milestone and "accept it as an open item and
     go on": the later word wins. Returns the rounds asked before the acceptance (their question,
     superseded by it) and the milestones whose round came after it, which stay open for it."""
-    new = [q for q in r.questions if q["status"] == ANSWERED and not q["applied"]]
+    new = [q for q in r.questions
+           if q["status"] == ANSWERED and not q["applied"] and not unwritten(q)]  # fmt: skip
     closing = next((q for q in new if _chose(q) == "accept-open"), None)
     if closing is None:
         return {}, set()
@@ -1350,6 +1367,8 @@ def accepted_ids(r: RunRecord) -> set[str]:
     or settled by "ship what passes". No fix round covers them."""
     out: set[str] = set()
     for o in r.questions:
+        if unwritten(o):
+            continue
         if o["status"] == ANSWERED and o.get("answer"):
             act = next((x["action"] for x in o["options"] if x["key"] == o["answer"]), "")
             if act not in ("accept", SHIP):
@@ -2176,8 +2195,8 @@ def apply_answers(store: Store, tracker: Tracker | None = None) -> RunRecord:
                 q.update(status=SUPERSEDED, covers=drop[q["id"]], applied=True)
         # a waiver first: the round granted in the same pass leaves out what it holds open
         for q in sorted(r.questions, key=lambda x: not waives(x)):
-            if q["status"] != ANSWERED or q["applied"]:
-                continue
+            if q["status"] != ANSWERED or q["applied"] or unwritten(q):
+                continue  # `unwritten`: answered since `note_answers`, the next call applies it
             q["applied"] = True
             action = next(o["action"] for o in q["options"] if o["key"] == q["answer"])
             if action == "split":  # the group's items are asked one by one, none accepted

@@ -284,6 +284,20 @@ def test_the_watcher_resumes_a_stopped_run_once_when_an_answer_lands(repo: Path)
     assert sweep() != [] and len(spawned) == 2  # once it ended, a new answer starts a new one
 
 
+def test_the_watcher_goes_on_with_an_answer_the_ledger_could_not_take(repo: Path) -> None:  # noqa: F811
+    from factory_engine.questions import note_answers
+
+    store, t = asked(repo)
+    t.comment("2", "a")
+    cfg = TrackerConfig(type="github", owner="owner")
+    sweep = lambda: sweep_answers([repo], lambda r: (t, cfg), lambda r, i: Proc(False), {})  # noqa: E731
+    assert sweep() != []
+    store.update(lambda r: r.questions[0].update(recorded=False))  # its resume stopped on that
+    assert sweep() != []  # nothing is watched any more, and no new reply is needed
+    note_answers(store)
+    assert sweep() == []
+
+
 def test_the_watcher_skips_running_runs_and_unregistered_or_ownerless_repos(repo: Path) -> None:  # noqa: F811
     store, t = asked(repo)
     t.comment("2", "a")

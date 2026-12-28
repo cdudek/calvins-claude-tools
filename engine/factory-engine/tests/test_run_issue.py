@@ -114,6 +114,22 @@ def test_run_refuses_a_repo_flow_that_changed_since_go_and_names_it(
     assert rec is not None and rec.status == "ready" and ports.calls == []
 
 
+def test_run_again_applies_a_block_the_last_process_could_not_note(
+    repo: Path, sdefs: dict[str, StepDef]
+) -> None:
+    """The run was still going when the owner said block and the ledger could not be written."""
+    run_go(repo, FakeTracker(), sdefs)
+    store = GitRefStore(repo, SLUG)
+    q = {"id": "item-1", "kind": "item", "status": "answered", "answer": "a", "applied": False,
+         "recorded": False, "by": "owner", "at": 0.0, "reason": "r", "text": "t", "step": "x",
+         "digest": "d", "options": [{"key": "a", "label": "Block", "action": "block"}]}  # fmt: skip
+    store.update(lambda r: (setattr(r, "status", "running"), r.questions.append(q)))
+    ports = ScriptedPorts({})
+    assert cmd_run_issue(repo, "1", defs=sdefs, tracker=None, cfg=CFG, ports=ports.ports) == 1
+    rec = store.load()
+    assert rec is not None and rec.status == "blocked" and ports.calls == []
+
+
 def test_run_refuses_a_held_lease_and_takes_over_a_dead_one(
     repo: Path, sdefs: dict[str, StepDef], capsys: pytest.CaptureFixture[str]
 ) -> None:

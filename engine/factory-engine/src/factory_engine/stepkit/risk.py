@@ -137,8 +137,8 @@ def approved_tier(parent: RunRecord | None) -> str:
     if (tier := parent.plan.get("plannedTier")) in TIERS:
         return str(tier)
     for q in parent.questions:
-        if q.get("status") != "answered" or q.get("kind") != "item":
-            continue
+        if q.get("status") != "answered" or q.get("kind") != "item" or q.get("recorded") is False:
+            continue  # `recorded` False: the ledger does not hold the answer yet
         accepted = any(o["key"] == q["answer"] and o["action"] == "accept" for o in q["options"])
         item = next((i for i in parent.items if i["id"] == q["id"]), None)
         if accepted and item and item.get("kind") == TIER_APPROVAL and item.get("tier") in TIERS:
