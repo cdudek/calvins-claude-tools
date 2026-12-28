@@ -26,6 +26,7 @@ from factory_engine.holdouts import mount_path
 from factory_engine.loader import apply_off, load_merged, resolve_flow_path
 from factory_engine.ports import AgentPort, Ports, StepCall
 from factory_engine.record import RunRecord
+from factory_engine.runs import list_runs
 from factory_engine.schema import Flow, StepDef
 from factory_engine.stepkit import app, receipts
 from factory_engine.stepkit.kit import RealShell
@@ -112,7 +113,8 @@ def make_subflow(
         bind_token(store, child)
         rec = ex.run(resume=True)
         if wt := child.worktree:  # the milestone ended: what its tasks left running ends with it
-            for path in (wt, *wt.parent.glob(f"{wt.name}-*")):
+            roots = {i.split("/")[0] for i, _ in list_runs(ctx.repo)}
+            for path in leftovers.folders_of(wt, key, ctx.run_id.split("/")[0], roots):
                 leftovers.stop_in_worktree(ctx.repo, path)
         return rec
 

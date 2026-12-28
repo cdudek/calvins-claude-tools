@@ -132,6 +132,17 @@ def stop_tree(pid: int, grace: float = 5.0) -> list[int]:
     return found
 
 
+def folders_of(own: Path, key: str, run: str, runs: Iterable[str]) -> list[Path]:
+    """The checkout `own` of `run`'s child `key` and its task checkouts beside it. A release has
+    none; a milestone's `<own>-*` may also name a run whose id starts like this one, one of `runs`,
+    which keeps its folders."""
+    if key == "release":
+        return [own]
+    other = tuple(f"{r}-" for r in runs if r.startswith(f"{run}-"))
+    tasks = sorted(own.parent.glob(f"{own.name}-*"))
+    return [own, *(p for p in tasks if not p.name.startswith(other))]
+
+
 def stop_in_worktree(repo: Path, path: Path | None) -> None:
     """`stop`, only for a folder under a `.worktrees` that does not hold the checkout `repo`
     (which may be a worktree itself)."""

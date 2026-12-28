@@ -1,0 +1,76 @@
+"""One test per finding of the 2.25.11 review (lease, sweep and gate corners)."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from factory_engine import cli
+from factory_engine.record import RunRecord
+from factory_engine.store import GitRefStore
+
+SLEEP = "import time; time.sleep(60)"
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    return tmp_path
+
+
+@pytest.fixture
+def procs() -> Iterator[list[subprocess.Popen[bytes]]]:
+    out: list[subprocess.Popen[bytes]] = []
+    yield out
+    for p in out:
+        p.kill()
+        p.wait()
+
+
+def sleeper(procs: list, cwd: Path, *args: str, env: dict | None = None) -> subprocess.Popen[bytes]:
+    p = subprocess.Popen([sys.executable, "-c", SLEEP, *args], cwd=cwd, start_new_session=True,
+                         stdin=subprocess.DEVNULL, env=env)  # fmt: skip
+    procs.append(p)
+    time.sleep(0.3)
+    return p
+
+
+def rec(repo: Path, run_id: str, lease: dict[str, Any] | None = None, **kw: Any) -> GitRefStore:
+    store = GitRefStore(repo, run_id)
+    fields = {"run_id": run_id, "flow": "change", "status": "running", "current": "build", **kw}
+    store.init(RunRecord(lease=lease or {}, **fields))
+    return store
+
+
+def old_log(repo: Path, run_id: str) -> None:
+    """The run's log was last written a day ago."""
+    log = repo / ".factory" / "runs" / run_id / "events.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("{}\n")
+    os.utime(log, (time.time() - 86400,) * 2)
+
+
+def end(repo: Path, run_id: str) -> None:
+    assert cli.main(["end", run_id, "--reason", "dropped", "--repo", str(repo)]) == 0
+    time.sleep(0.3)
+
+
+# -- 4: ending a run never reaches into a run named like it
+def test_end_leaves_runs_named_like_its_release_or_milestone(repo: Path, procs: list) -> None:
+    rec(repo, "x")
+    rec(repo, "x/M1")
+    rec(repo, "x-M1-notes")
+    ps = []
+    for name in ("x-release-notes-M1", "x-M1-notes-M1"):
+        wt = repo / ".worktrees" / name
+        wt.mkdir(parents=True)
+        ps.append(sleeper(procs, wt))
+    end(repo, "x")
+    assert [p.poll() for p in ps] == [None, None]

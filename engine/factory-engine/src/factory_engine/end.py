@@ -59,9 +59,10 @@ def cmd_end(repo: Path, ident: str, reason: str, tracker: Tracker | None) -> int
     root = dict(runs).get(root_id)
     keys = {i.partition("/")[2] for i, _ in runs if "/" in i} | {"release"}
     keys |= set((root.issue.get("children") or {}) if root else {})
+    roots = {i.split("/")[0] for i, _ in list_runs(repo)}
     for key in sorted(keys):
         own = repo / ".worktrees" / f"{root_id}-{key}"
-        for wt in (own, *sorted(own.parent.glob(f"{own.name}-*"))):
+        for wt in leftovers.folders_of(own, key, root_id, roots):
             if wt.is_dir():
                 stopped += leftovers.stop(wt)
 
