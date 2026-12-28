@@ -1344,6 +1344,11 @@ def _chose(q: dict[str, Any]) -> str:
     return next((str(o["action"]) for o in q["options"] if o["key"] == q.get("answer")), "")
 
 
+def _round_key(q: dict[str, Any]) -> str:
+    """Names one asking of a question: its id moves on when its item is asked again."""
+    return f"{q['at']}:{q['digest']}"
+
+
 ROUND_BRIEF = (
     "The owner asked for one more builder round on what the UX check left open. Fix each line; "
     "where a check could not run, build what the line says would unblock it (a page, a sample, a "
@@ -1361,7 +1366,7 @@ def milestone_round(parent: RunRecord, child: Store, key: str) -> None:
         new = [q for q in parent.questions
                if q["kind"] == ITEM and q["step"] == f"{key}/ux" and q["status"] == ANSWERED
                and q["applied"] and _chose(q) == FIX_ROUND
-               and q["id"] not in had.get("asked", [])]  # fmt: skip
+               and _round_key(q) not in had.get("asked", [])]  # fmt: skip
         if c.status == DONE or not new:
             return
         ids = {m for q in new for m in q.get("members") or [q["id"]]}
@@ -1369,7 +1374,7 @@ def milestone_round(parent: RunRecord, child: Store, key: str) -> None:
         # taken one by one the owner chose which; else the newest check holds what is still open
         picked = any(q.get("split") for q in new) and [x for x in said if not x.startswith("`")]
         lines = (ux_left(c, picked) or picked) if picked else (ux_left(c) or said)
-        c.rounds["ux"] = {**had, "asked": [*had.get("asked", []), *(q["id"] for q in new)],
+        c.rounds["ux"] = {**had, "asked": [*had.get("asked", []), *map(_round_key, new)],
                           "log": ROUND_BRIEF + "\n".join(lines)}  # fmt: skip
 
     if child.load() is not None:
@@ -1392,9 +1397,9 @@ def settle_milestone_rounds(store: Store) -> None:
             continue
         c = GitRefStore(repo, f"{rec.run_id}/{key}").load()
         rnd = (c.rounds.get("ux") or {}) if c else {}
-        if c and q["id"] in rnd.get("asked", []) and not rnd.get("log") and not rnd.get("due") \
-                and c.outcomes.get("ux") == "passed":  # fmt: skip
-            n = rnd["asked"].index(q["id"]) + 1
+        ran = _round_key(q) in rnd.get("asked", []) and not rnd.get("log") and not rnd.get("due")
+        if c and ran and c.outcomes.get("ux") == "passed":
+            n = rnd["asked"].index(_round_key(q)) + 1
             fixed |= {m: f"Fixed in round {n}" for m in q.get("members") or [q["id"]]}
     fixed = {i["id"]: fixed[i["id"]] for i in rec.items
              if i["id"] in fixed and not str(i.get("reason")).startswith(older)}  # fmt: skip
@@ -1406,6 +1411,49 @@ def settle_milestone_rounds(store: Store) -> None:
                     i["closed"] = fixed[i["id"]]
 
         store.update(close)
+    reopen_returned(store)
+
+
+def reopen_returned(store: Store) -> None:
+    """A finding a round closed that the milestone's newest check says again, word for word, is
+    open and asked again: `add_item` keeps one item per text, so no new one is recorded."""
+    repo, rec = getattr(store, "repo", None), store.load()
+    if repo is None or rec is None:
+        return
+
+    def fixed(i: dict[str, Any], seen: tuple[str, ...] = ()) -> int:
+        """The round that closed `i`, itself or through the item or question that replaced it."""
+        said = str(i.get("closed") or "")
+        if m := re.fullmatch(r"Fixed in round (\d+)", said):
+            return int(m.group(1))
+        m = re.fullmatch(r"(?:Replaced by|Same finding as) (\S+)", said)
+        if m is None or m.group(1) in seen:
+            return 0
+        q = next((q for q in rec.questions if q["id"] == m.group(1)), {})
+        ids = {m.group(1), *(q.get("members") or [])}
+        return max((fixed(o, (*seen, m.group(1))) for o in rec.items if o["id"] in ids), default=0)
+
+    back: dict[str, int] = {}
+    for step in {i["step"] for i in rec.items if i["step"].endswith("/ux") and fixed(i)}:
+        c = GitRefStore(repo, f"{rec.run_id}/{step.partition('/')[0]}").load()
+        if c is None or c.outcomes.get("ux") == "passed":
+            continue
+        for row in ((c.data.get("ux") or {}).get("output") or {}).get("checks") or []:
+            if row.get("verdict") in ("PASS", "OUT-OF-SCOPE") or not row.get("evidence"):
+                continue
+            said = same_finding(str(row["evidence"]))
+            mine = [i for i in rec.items if i["step"] == step]
+            same = [i for i in mine if said in same_finding(str(i.get("reason")))]
+            if same and all(fixed(i) for i in same):
+                back[same[-1]["id"]] = fixed(same[-1])
+
+    def reopen(r: RunRecord) -> None:
+        for i in r.items:
+            if i["id"] in back and i.pop("closed", None):
+                _ask_again(r, i, back[i["id"]])
+
+    if back:
+        store.update(reopen)
 
 
 def round_items(

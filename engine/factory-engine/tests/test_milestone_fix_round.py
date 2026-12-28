@@ -277,6 +277,29 @@ def test_the_brief_names_the_files_and_leaves_out_what_is_older_than_the_change(
     ]
 
 
+def test_the_same_finding_back_after_the_round_is_open_and_asked_again(world: World) -> None:
+    def state() -> list[bool]:
+        settle_fix_rounds(world.parent)
+        rec = world.parent.update(lambda r: r.questions.extend(item_questions(r)))
+        return [bool(i.get("closed")) for i in rec.items]
+
+    finding = {"step": "M1/ux", "reason": f"ux, not checked: tap: {FINDING}"}
+    world.parent.update(lambda r: add_item(r, {**finding, "closed": "Replaced by item-1"}))
+    world.answer("a")
+    world.resume([ux("passed")])
+    assert state() == [True, True]
+    # a later check of the same milestone says the very same thing
+    last = ux()
+    world.child.update(lambda r: (r.outcomes.update(ux="environment"),
+                                  r.data["ux"].update(output=last["output"])) and None)  # fmt: skip
+    assert state() == [True, False]
+    assert state() == [True, False]  # once
+    world.answer("a")  # it is asked again, and gets one more round
+    assert world.resume([ux("passed")]) == ROUND
+    assert state() == [True, True]
+    assert "fix-ux" not in world.resume([])  # and no round nobody asked for
+
+
 def test_an_item_older_than_the_change_is_not_closed_by_the_round(world: World) -> None:
     old = "ux, already so before this change: look: old"
     world.child.update(lambda r: add_item(r, {"step": "ux", "reason": old}))
