@@ -7,6 +7,7 @@ token, and the value of any variable whose name says token, secret, key, passwor
 
 from __future__ import annotations
 
+import hashlib
 import re
 import shlex
 import time
@@ -24,12 +25,13 @@ from factory_engine.events import EventLog
 from factory_engine.executor import Executor
 from factory_engine.fakes import ScriptedPorts
 from factory_engine.holdouts import mount_path
-from factory_engine.loader import apply_off, load_merged, resolve_flow_path
+from factory_engine.loader import SHIPPED, apply_off, load_merged, resolve_flow_path
 from factory_engine.ports import AgentPort, Ports, StepCall
 from factory_engine.questions import hear_answers, milestone_round
 from factory_engine.record import RunRecord
 from factory_engine.runs import list_runs
 from factory_engine.schema import Flow, StepDef, digest
+from factory_engine.settings import settings_file
 from factory_engine.stepkit import app, receipts
 from factory_engine.stepkit.kit import RealShell
 from factory_engine.stepkit.native import NativeEnv, NativeRouter, Subflow
@@ -41,26 +43,43 @@ _ASSIGNED = re.compile(r"(?i)\b([A-Za-z_]*(?:token|secret|key|passw\w*|credentia
 _BEARER = re.compile(r"(?i)(bearer\s+)\S+")
 
 
+PAID_REVIEWS = ("security-review", "final-verify", "standards-review")
 # what the reviews themselves write to the ledger (and the mark of a resume): anything else that is
-# new there, such as an owner's answer or waiver, may change what a review is asked
-REVIEW_ROWS = {"verify", "owner-check", "evidence", "proof", "attempt", "resume"}
+# new there, such as an owner's answer or a builder's proof, may change what a review is asked
+REVIEW_ROWS = {"verify", "owner-check", "proof", "attempt", "resume"}
 
 
-def review_candidate(ctx: RunContext, plan: dict[str, Any]) -> str:
-    """What a group of reviews judges, as one text: the commit of a clean checkout, the hidden
-    checks and the ledger but for the reviews' own rows. "" when it cannot be told."""
+def review_candidate(ctx: RunContext, plan: dict[str, Any], uses: str) -> str:
+    """What a paid review judges, as one text: the commit of a clean checkout and its base, the
+    documents that lie beside it, the repo's settings and own steps, the hidden checks and the
+    ledger but for the reviews' own rows. "" when it cannot be told, or for any other step."""
     change = plan.get("change") or {}
-    if not all(change.get(k) for k in ("slug", "planPath", "approved")):
+    if uses not in PAID_REVIEWS or not all(change.get(k) for k in ("slug", "planPath", "approved")):
         return ""
-    shell = RealShell()
-    code, head = shell.run(["git", "rev-parse", "HEAD"], ctx.cwd)
-    dirty, files = shell.run(["git", "status", "--porcelain", "--untracked-files=no"], ctx.cwd)
-    if code or dirty or files.strip():
+
+    def git(*args: str) -> str | None:
+        code, out = RealShell().run(["git", *args], ctx.cwd)
+        return out.strip() if code == 0 else None
+
+    if git("status", "--porcelain", "--untracked-files=no") != "" or not (
+        head := git("rev-parse", "HEAD")
+    ):
         return ""
+    base = str((plan.get("shipping") or {}).get("base") or "main")
+    loose = (git("ls-files", "--others", "--", "*.md", ":(exclude)changes") or "").splitlines()
+    files = [
+        settings_file(ctx.cwd), ctx.cwd / "changes" / str(change["slug"]) / "change.md",
+        *(ctx.cwd / f for f in loose),
+        *(f for d in ctx.step_dirs if d != SHIPPED / "steps" for f in sorted(d.rglob("*"))),
+    ]  # fmt: skip
     port = Change.from_inputs(change, ctx.repo)
-    hidden = holdouts.digest(ctx.holdouts) if ctx.holdouts else port.holdout_digest()
-    rows = [r for r in port.records() if r.get("t") not in REVIEW_ROWS]
-    return digest([head.strip(), hidden, rows])
+    rows = [r for r in port.records()
+            if r.get("t") not in REVIEW_ROWS and r.get("kind") != "checks"]  # fmt: skip
+    return digest([
+        head, [git("rev-parse", "--verify", "--quiet", f"{b}{base}") for b in ("origin/", "")],
+        [[str(f), hashlib.sha256(f.read_bytes()).hexdigest()] for f in files if f.is_file()],
+        holdouts.digest(ctx.holdouts) if ctx.holdouts else port.holdout_digest(), rows,
+    ])  # fmt: skip
 
 
 class PortSet:
@@ -86,7 +105,7 @@ class PortSet:
             shell=CommandPort(ctx, "shell"),
             native=NativeRouter(env),
             cleanup=lambda ins: app.end(ins, ctx.cwd),
-            candidate=lambda: review_candidate(ctx, plan or {}),
+            candidate=lambda uses: review_candidate(ctx, plan or {}, uses),
         )
 
     @staticmethod

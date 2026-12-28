@@ -233,6 +233,7 @@ def test_the_reviews_candidate_changes_with_what_they_judge_not_with_what_they_w
     tmp_path: Path,
 ) -> None:
     from factory_engine import ledger
+    from factory_engine.loader import SHIPPED
     from factory_engine.portset import review_candidate
     from tests.test_tasks import git
 
@@ -244,20 +245,40 @@ def test_the_reviews_candidate_changes_with_what_they_judge_not_with_what_they_w
     git(repo, "add", "a")
     git(repo, "commit", "-qm", "a")
     plan = {"change": {"slug": "chg", "planPath": "p.md", "approved": "HEAD"}}
-    ctx = RunContext(repo=repo, run_id="r", holdouts=hidden)
+    own = tmp_path / "steps"
+    ctx = RunContext(repo=repo, run_id="r", holdouts=hidden, step_dirs=(own, SHIPPED / "steps"))
 
-    def now() -> str:
-        return review_candidate(ctx, plan)
+    def now(uses: str = "final-verify") -> str:
+        return review_candidate(ctx, plan, uses)
 
     first = now()
-    assert first and review_candidate(ctx, {}) == ""
+    assert first and review_candidate(ctx, {}, "final-verify") == ""
+    assert now("architecture-script") == now("holdout-writer") == ""  # code, or no review
     ledger.add(repo, "chg", {"t": "verify", "M": "M1", "req": "security", "result": "PASS"})
     assert now() == first
     ledger.add(repo, "chg", {"t": "grant", "kind": "waive", "reqs": ["req-1"], "why": "later"})
     waived = now()
     (hidden / "scenario-1.md").write_text("x")
     assert len({first, waived, now()}) == 3
+    was = {now()}
+    for name in (".factory/factory.yaml", "changes/chg/change.md", "AGENTS.md"):
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text("x")
+        assert now() not in was, name  # new settings, the builder's notes, a rule document
+        was.add(now())
+    (repo / "changes/chg/evidence").mkdir()
+    (repo / "changes/chg/evidence/report.md").write_text("a review wrote it")
+    assert now() in was
+    own.mkdir()
+    (own / "prompt.md").write_text("x")
+    assert now() not in was
+    was.add(now())
+    ledger.add(repo, "chg", {"t": "evidence", "req": "req-1", "result": "FAIL"})
+    assert now() not in was  # what a builder showed
+    was.add(now())
+    ledger.add(repo, "chg", {"t": "evidence", "kind": "checks", "result": "PASS"})
+    assert now() in was  # what the final check wrote itself
     (repo / "a").write_text("2")
     assert now() == ""  # a checkout with changes is no candidate
-    git(repo, "commit", "-qam", "b")
-    assert now() not in ("", first, waived)
+    git(repo, "commit", "-qm", "b", "a")
+    assert now() not in {"", *was}

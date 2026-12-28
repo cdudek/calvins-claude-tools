@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from typing import Any
 
 import pytest
@@ -162,12 +163,14 @@ class Killed(CrashPorts):
     def __init__(self, a: Any, store: MemoryStore) -> None:
         super().__init__({"a": [a, "ok"], "b": ["ok"], "fin": ["done"]}, crash_on="b")
         self.store, self.head = store, "c1"
-        self.ports.candidate = lambda: self.head
-        self.ended = threading.Event()
+        self.ports.candidate = lambda uses: self.head
 
     def run(self, call: StepCall) -> Result:
         if call.step == "b" and call.phase == "run" and self.crash_on:
-            self.ended.wait(0.5)  # long enough for `a` to finish
+            for _ in range(50):  # `a` is on record before the engine dies, not on its way out
+                if (rec := self.store.load()) and rec.finished:
+                    break
+                time.sleep(0.01)
         return super().run(call)
 
     def paid(self) -> list[str]:
@@ -176,6 +179,7 @@ class Killed(CrashPorts):
 
 def killed(a: Any = "ok") -> tuple[Executor, Killed]:
     flow, defs = group_flow()
+    defs["a"].eval = "e"  # as every review has one: it accepts the report or refuses it
     store = MemoryStore()
     ports = Killed(a, store)
     ex = Executor(flow, defs, store, ports.ports, EventLog())
@@ -223,7 +227,8 @@ def test_a_finished_review_of_another_candidate_input_or_engine_runs_again(
 
 
 def test_only_a_verdict_that_goes_on_is_kept() -> None:
-    for a in ({"unavailable": "usage limit"}, "found"):  # no answer; a stop of its own
+    refused = {"outcome": "ok", "retry": True}  # a report the eval refuses on its last try
+    for a in ({"unavailable": "usage limit"}, "found", refused):
         ex, ports = killed(a)
         assert ex.run(resume=True).status == "done"
         assert sorted(ports.paid()) == ["a", "b"], a
@@ -234,7 +239,7 @@ def test_a_candidate_that_moved_under_the_review_is_no_verdict_to_keep() -> None
     store = MemoryStore()
     ports = Killed("ok", store)
     heads = iter(["c1", "c2"])
-    ports.ports.candidate = lambda: next(heads, "c1")
+    ports.ports.candidate = lambda uses: next(heads, "c1") if uses == "a" else ""
     ex = Executor(flow, defs, store, ports.ports)
     ex.start()
     with pytest.raises(RuntimeError):
