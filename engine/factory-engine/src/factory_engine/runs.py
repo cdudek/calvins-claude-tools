@@ -62,20 +62,24 @@ def open_question(rec: RunRecord) -> dict[str, Any] | None:
 
 def resume_command(repo: Path, run_id: str, rec: RunRecord) -> str:
     """For a run that says `running` and that no process drives (killed, rebooted, interrupted):
-    the command that takes it up again, else "". Reads only. A child run with no lease of its own
-    goes by its root's, which is also the run to resume."""
+    the command that takes it up again, else "". Reads only. A child run is driven by its own
+    lease or its root's, and the root is the run to resume."""
     if rec.status != "running" or rec.issue.get("ended"):
         return ""
     root_id = run_id.split("/")[0]
     root = rec if root_id == run_id else GitRefStore(repo, root_id).load()
-    lease, owner = rec.lease, run_id
-    if not lease:
-        lease, owner = (root.lease if root else {}), root_id
-    log = repo / ".factory" / "runs" / owner / "events.jsonl"
-    if lease:
+
+    def log_of(owner: str) -> Path:
+        return repo / ".factory" / "runs" / owner / "events.jsonl"
+
+    leases = {run_id: rec.lease, root_id: root.lease if root else {}}
+    held = {owner: lease for owner, lease in leases.items() if lease}
+    for owner, lease in held.items():
+        log = log_of(owner)
         if repos.lease_alive(lease, log.stat().st_mtime if log.is_file() else None):
             return ""
-    else:  # no lease: stopped only when the last thing its log says is that a process ended
+    if not held:  # no lease: stopped only when the last thing its log says is that a process ended
+        log = log_of(run_id)
         lines = log.read_text().splitlines() if log.is_file() else []
         if not lines or '"run.end"' not in lines[-1]:
             return ""

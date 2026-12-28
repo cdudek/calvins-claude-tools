@@ -15,6 +15,7 @@ import pytest
 
 from factory_engine import cli, cli_owner, portset, repos
 from factory_engine.record import RunRecord
+from factory_engine.runs import resume_command
 from factory_engine.stepkit.native import same_refusal
 from factory_engine.store import GitRefStore
 from factory_engine.tasks import TEST_EDIT_REQUEST
@@ -226,3 +227,10 @@ def test_same_refusal_keeps_counts_and_requirement_ids() -> None:
     assert same_refusal(head + "at 09:41:07, 2 failed in 3.2s, 5 failed in 812 ms at 1a2b3c4d") == (
         same_refusal(again + "at 09:55:00, 2 failed in 4s, 5 failed in 90 ms at 9f8e7d6c")
     )
+
+
+# -- 12: a child with a dead lease is not interrupted while its root's engine lives
+def test_a_dead_child_lease_under_a_live_root_is_not_interrupted(repo: Path) -> None:
+    rec(repo, "x", repos.lease())
+    child = rec(repo, "x/M1", {**repos.lease(), "pid": 999999}).load()
+    assert child and resume_command(repo, "x/M1", child) == ""
