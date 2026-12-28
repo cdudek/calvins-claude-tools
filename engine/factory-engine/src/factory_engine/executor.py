@@ -357,7 +357,8 @@ class Executor:
             )
 
         def begin(r: RunRecord) -> None:
-            r.cuts[sid] = cut
+            first = (r.cuts.get(sid) or {}).get("from") if resuming or restarting else None
+            r.cuts[sid] = cut | {"from": first or r.visits.get(sid, 0) + (not resuming)}
             if resuming:
                 return
             r.visits[sid] = r.visits.get(sid, 0) + 1
@@ -370,7 +371,8 @@ class Executor:
         visit = rec.visits[sid]
         resume_at = (rec.sessions.get(sid), rec.progress.get(sid, 0)) if resuming else (None, 0)
         self.events.mark("span.open", run=self.run_id, step=sid, visit=visit, at=now)
-        v = self._visit(step, sd, inputs, visit, resume_at)
+        since = rec.cuts[sid]["from"] if resuming or restarting else 0
+        v = self._visit(step, sd, inputs, visit, resume_at, since=since)
         return self._finish_visit(step, sd, v, visit, now)
 
     def _cut(self, rec: RunRecord, step: FlowStep, inputs: dict[str, Any]) -> dict[str, Any]:
@@ -679,7 +681,8 @@ class Executor:
                 # a verdict on something else is no try at this: the review starts afresh
                 resume_at = (session, done) if resuming and not had else (None, 0)
                 sd = self.defs[m.uses]
-                v = self._visit(m, sd, inputs[m.id], visit, resume_at, cleanup=False)
+                since = visit if resuming else 0
+                v = self._visit(m, sd, inputs[m.id], visit, resume_at, cleanup=False, since=since)
                 if self._verdict(m, sd, v) and seen and sees(m.uses) == seen:
                     kept = {"key": key, "visit": asdict(v)}
                     with self._saving:
@@ -757,9 +760,10 @@ class Executor:
         visit: int,
         resume_at: tuple[str | None, int] = (None, 0),
         cleanup: bool = True,
+        since: int = 0,
     ) -> _Visit:
         try:
-            return self._visit_calls(step, sd, inputs, visit, resume_at)
+            return self._visit_calls(step, sd, inputs, visit, resume_at, since)
         finally:  # the app a checker was given dies with the visit, whatever the agent did
             if cleanup and self.ports.cleanup:
                 self.ports.cleanup(inputs)
@@ -771,6 +775,7 @@ class Executor:
         inputs: dict[str, Any],
         visit: int,
         resume_at: tuple[str | None, int] = (None, 0),
+        since: int = 0,
     ) -> _Visit:
         kind, name = (sd.run.kind, sd.run.target) if sd.run else ("script", sd.name)
         port = {
@@ -784,7 +789,9 @@ class Executor:
 
         def call(phase: str, nm: str, it: int, **kw: Any) -> StepCall:
             kw.setdefault("schema", sd.output if phase == "run" else None)
-            return StepCall(step.id, phase, nm, visit, it, inputs, role=step.agent, **kw)
+            return StepCall(
+                step.id, phase, nm, visit, it, inputs, role=step.agent, since=since, **kw
+            )
 
         skip_run = False
         if sd.prepare:

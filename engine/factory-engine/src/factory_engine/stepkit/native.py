@@ -1094,16 +1094,26 @@ def owner_stop(
 
 def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     """One fix round. Its begin and its end are on record, so a round the engine was stopped in is
-    taken up again (`open_round`) instead of leaving its commits on a branch nobody reads."""
+    taken up again (`open_round`) instead of leaving its commits on a branch nobody reads. The
+    record names the visit (`by`) and holds what it answered: a visit the engine was stopped in
+    after its round ended has that for its answer."""
     m = dict(call.inputs["milestone"])
     tasks = env.tasks(call, m["id"], m)
+    by = [env.ctx.run_id, call.step, call.visit]
+    mine = [r for r in tasks.records() if r.get("t") == "round" and r.get("M") == m["id"]]
+    last = mine[-1] if mine else {}
+    was = last.get("by") or ["", "", 0]
+    if call.since and last.get("answer") and was[:2] == by[:2] and was[2] >= call.since:
+        return Result(**last["answer"])
     res = _fix_round(call, env, m, tasks)
     task = (res.output or {}).get("task")  # none: this visit ran no round, or its agent could not
     if task and task == open_round(tasks.records(), m["id"]):
         # what a review must have looked at since, before it can close a finding of this round
         done = (res.output or {}).get("status") == "done"
         landed = {"landed": task_head(env, cwd_of(call, env))} if done else {}
-        tasks.add({"t": "round", "M": m["id"], "T": task, "state": "ended", **landed})
+        answer = {"output": res.output, "outcome": res.outcome, "log": res.log, "items": res.items}
+        tasks.add({"t": "round", "M": m["id"], "T": task, "state": "ended", "by": by,
+                   "answer": answer, **landed})  # fmt: skip
     return res
 
 

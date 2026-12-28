@@ -41,7 +41,7 @@ STOPS = [
     pytest.param("git merge", 1, id="a task is merged"),
     pytest.param("git worktree remove", 2, id="a task is accepted"),
     pytest.param("git merge", 2, id="a fix round is merged"),
-    pytest.param(LEDGER, "ended", id="a fix round has ended", marks=gap("own fix")),
+    pytest.param(LEDGER, "ended", id="a fix round has ended"),
     pytest.param("git push", 1, id="the release is pushed"),
     pytest.param("gh pr create", 1, id="the pull request is open"),
     pytest.param(RUN, -3, id="the run is done, its issue not", marks=gap("M3: one view")),

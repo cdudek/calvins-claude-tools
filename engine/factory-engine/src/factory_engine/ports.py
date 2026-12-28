@@ -24,6 +24,7 @@ class StepCall:
     output: dict[str, Any] | None = None  # the run result, for the eval phase
     cwd: str | None = None  # run in this checkout instead of the run's one (a task worktree)
     schema: dict[str, Any] | None = None  # the step's output JSON Schema, for the prompt (run)
+    since: int = 0  # the first of the visits in a row the engine was stopped in (0: it was not)
 
 
 @dataclass
