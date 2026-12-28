@@ -77,6 +77,23 @@ def test_triage_goes_on_after_a_proof_round_that_proved_nothing_new_naming_what_
                                {"id": "req-3", "reason": "req-3 (other): later"}]  # fmt: skip
 
 
+def test_a_proof_round_that_proved_what_it_was_asked_goes_on_with_what_its_change_reopened() -> (
+    None
+):
+    """The round changed product code, so an earlier proof has to be shown again: it did prove
+    something, and the round cap still ends the loop. A waived requirement is none it proved."""
+    one = triage(verify="proof", verifyLog="l", verifyOut=rows("req-2"))
+    left = rows("req-1", "req-3")
+    done = {"requirements": [*left["requirements"], {"id": "req-2", "result": "PASS"}]}
+    two = triage(verify="proof", verifyLog="l", verifyOut=done, previous=one)
+    assert two["outcome"] == "proof" and two["proofIds"] == ["req-1", "req-3"]
+    back = {"requirements": [*rows("req-2")["requirements"], {"id": "req-1", "result": "PASS"}]}
+    three = triage(verify="proof", verifyLog="l", verifyOut=back, previous=two)
+    assert three["outcome"] == "done" and "rounds spent" in three["note"]
+    waived = triage(verify="proof", verifyLog="l", verifyOut=left, previous=one)
+    assert waived["outcome"] == "done" and "newly proved" in waived["note"]
+
+
 def test_a_proof_round_that_ends_proven_goes_on_clean() -> None:
     first = triage(verify="proof", verifyLog="l", verifyOut=rows("req-2"))
     assert triage(verify="passed", previous=first)["outcome"] == "clean"
@@ -254,7 +271,10 @@ W100 = [  # the gap ids of w100's triage visits 1-3, with their real changing te
 
 
 def w_visit(gaps: dict[str, str], previous: dict[str, Any] | None = None) -> dict[str, Any]:
-    out = {"verify": "proof", "verifyOut": {**rows(*gaps), "proofReasons": gaps}}
+    asked = (previous or {}).get("proofIds") or []  # a report has a row for what is proved, too
+    done = [{"id": i, "result": "PASS"} for i in asked if i not in gaps]
+    seen = [*rows(*gaps)["requirements"], *done]
+    out = {"verify": "proof", "verifyOut": {"requirements": seen, "proofReasons": gaps}}
     return triage(**out, previous=previous) if previous else triage(**out)
 
 

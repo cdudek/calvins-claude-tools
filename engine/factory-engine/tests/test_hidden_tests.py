@@ -192,8 +192,21 @@ def test_a_hidden_test_does_not_carry_a_ui_flow_requirement_with_a_proof_gap() -
 def test_one_fresh_row_never_carries_a_requirement_whose_other_state_row_is_stale() -> None:
     rows = [{**LIVE[0], "sha": "new", "state": "default"},
             {**LIVE[0], "sha": "old", "state": "error"}]  # fmt: skip
-    got = verify.light_carry({}, EXP, rows, fresh=lambda sha: sha == "new")
+    got = verify.light_carry({}, EXP, rows, fresh=lambda row: row["sha"] == "new")
     assert "req-1" not in {c["id"] for c in got["carried"]}
+    got = verify.light_carry({}, EXP, rows[:1], fresh=lambda row: row["sha"] == "new")
+    assert "req-1" in {c["id"] for c in got["carried"]}
+
+
+@pytest.mark.parametrize(("label", "kept"), [("builder", False), (None, True)])
+def test_the_last_reports_builder_row_falls_with_the_builders_stale_proof(
+    label: str | None, kept: bool
+) -> None:
+    """That report kept one of the builder's rows. What somebody else saw stands on its own."""
+    old = {"requirements": [{"id": "req-1", "result": "PASS", "label": label}]}
+    carry = {"carried": [{"id": "req-1", "revision": "r", "observed": "o", "saw": "s"}]}
+    got = verify.light_carry(carry, EXP, [{**LIVE[0], "sha": "old"}], old, fresh=lambda row: False)
+    assert ("req-1" in {c["id"] for c in got["carried"]}) is kept
 
 
 # ---- w111: broken tests are the factory's fault and never park the run ----

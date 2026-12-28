@@ -170,7 +170,7 @@ def proof_round(
     """The light path's final check found requirements with no proof that fits: the builder gets
     one round to run and show them (the reasons are the brief: the proof check's own, never the
     verifier's text, which can quote a hidden scenario). The loop stops after
-    a round whose gap ids did not strictly shrink, and after PROOF_ROUNDS rounds regardless.
+    a round that proved none of the ids it was asked for, and after PROOF_ROUNDS rounds regardless.
     `held` are the blocking review findings still open: they ride along and are handed to the
     owner with the unproven requirements."""
     prev = ins.get("previous") or {}
@@ -182,10 +182,12 @@ def proof_round(
     lines = {i: str(reasons.get(i) or f"{i}: no proof the engine accepts") for i in left}
     after = prev.get("status") == "proof"  # a proof round ran since the last visit
     rounds = int(prev.get("proofRounds") or 0) if after else 0
-    # progress = the set of requirements with gaps strictly shrank; the gap text is no signal (the
-    # proof check words a gap differently every round, w100/w101), the ids are
+    # progress = an id the round was asked for has its proof now (code it changed may owe others a
+    # new one); the gap text is no signal (the proof check words a gap differently every round,
+    # w100/w101), the ids are
     stop = ""
-    if after and not set(left) < set(prev.get("proofIds") or []):
+    proved = {str(r["id"]) for r in rows if r.get("result") == "PASS"}
+    if after and not proved & set(prev.get("proofIds") or []):
         stop = "no requirement newly proved"
     elif rounds >= PROOF_ROUNDS:
         stop = f"{rounds} proof rounds spent"
