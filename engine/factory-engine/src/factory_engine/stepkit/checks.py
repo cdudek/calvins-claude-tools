@@ -17,6 +17,7 @@ out with `checks: []` and a `checks_reason`.
 from __future__ import annotations
 
 import re
+import shutil
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,6 +25,7 @@ from typing import Any
 
 import yaml
 
+from factory_engine import leftovers
 from factory_engine.config import known_red_errors
 from factory_engine.settings import settings_file
 from factory_engine.stepkit import data
@@ -287,6 +289,7 @@ def _red_on_base(kit: Kit, base: str, setup: str, c: dict[str, Any]) -> str | No
     be run there."""
     wt = Path(tempfile.mkdtemp(prefix="factory-base-checks-"))
     if kit.shell.run(["git", "worktree", "add", "--detach", str(wt), base], kit.cwd)[0] != 0:
+        shutil.rmtree(wt, ignore_errors=True)
         return None
     try:
         if setup and kit.shell.run(["bash", "-c", setup], wt)[0] != 0:
@@ -296,6 +299,7 @@ def _red_on_base(kit: Kit, base: str, setup: str, c: dict[str, Any]) -> str | No
         return "" if rc == 0 else cause(f"$ {c['command']} (exit {rc})\n{text}")
     finally:
         kit.shell.run(["git", "worktree", "remove", "--force", str(wt)], kit.cwd)
+        shutil.rmtree(wt, ignore_errors=True)  # git gives up on a big one that takes too long
 
 
 def _verdict(out: Outcome, cmd: str, on_base: str | None) -> str:
@@ -358,6 +362,7 @@ def _run_checks(
     wt = Path(tempfile.mkdtemp(prefix="factory-checks-"))
     added, why = kit.shell.run(["git", "worktree", "add", "--detach", str(wt), candidate], kit.cwd)
     if added != 0:
+        shutil.rmtree(wt, ignore_errors=True)
         return Outcome(
             False, [], f"checks: no fresh worktree of {candidate}: {why.strip()[-300:]}", True
         )
@@ -391,8 +396,10 @@ def _run_checks(
             out.failed.append((cmd, rc, text))
         out.env = bool(env) and all(env)  # a code failure beside it is still the builder's
         out.transcript = "\n".join(log)
+        leftovers.note_generated(wt)
     finally:
         kit.shell.run(["git", "worktree", "remove", "--force", str(wt)], kit.cwd)
+        shutil.rmtree(wt, ignore_errors=True)  # git gives up on a big one that takes too long
     if not out.ok:
         out.proved = []
     return out

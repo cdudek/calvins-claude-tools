@@ -323,13 +323,15 @@ def job_main(jobdir: Path) -> int:
     def at_sha() -> bool:
         return not spec.get("sha") or _out(cwd, "rev-parse", "HEAD") == spec["sha"]
 
-    stale = not at_sha()
+    stale, before = not at_sha(), leftovers.untracked(cwd)
     rc, timed_out, text = (
         (None, False, "")
         if stale
         else run_shell(spec["cmd"], cwd, spec["timeout"], job_env(cwd, jobdir), jobdir / "pgid")
     )
     stale = stale or not at_sha()  # the checkout moved while the suite ran
+    if not stale:
+        leftovers.note_generated(cwd, before)
     (jobdir / "out.txt").write_text(text)
     res = {"rc": rc, "timedOut": timed_out, **({"stale": True} if stale else {})}
     (jobdir / "result.json.tmp").write_text(json.dumps(res))
@@ -534,7 +536,7 @@ def ensure_baseline(g: Gate, target: str) -> tuple[Path, str | None]:
 
 def drop_baseline(g: Gate) -> None:
     if baseline_path(g).exists():
-        leftovers.worktree_git(g.top, "remove", "--force", "--", str(baseline_path(g)))
+        leftovers.drop(g.top, baseline_path(g))
 
 
 # ---- checkpoints ----

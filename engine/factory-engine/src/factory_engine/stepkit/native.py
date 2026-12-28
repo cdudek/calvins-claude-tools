@@ -28,7 +28,7 @@ from typing import Any, cast
 
 import jsonschema
 
-from factory_engine import holdouts, integrate, ledger, leftovers, light, risk
+from factory_engine import cleanup, holdouts, integrate, ledger, leftovers, light, risk
 from factory_engine.basetip import change_doc
 from factory_engine.close import closes_of
 from factory_engine.config import (
@@ -1945,6 +1945,7 @@ def _checkout(env: NativeEnv, slug: str, name: str, cut: str | Callable[[], str]
         )
         if code != 0:
             raise RuntimeError(f"git worktree add {path} {branch} failed: {out.strip()[-300:]}")
+        cleanup.restore_state(env.ctx.repo, path)  # it was removed when the milestone landed
     leftovers.lock(path, env.ctx.run_id, env.shell)  # also when the merge below stops the run
     if not own:
         _bring_to(env, path, branch, start)
@@ -3171,6 +3172,7 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
                 if child.status != "done" and child.reason:
                     why[mid] = child.reason
                 gone = gone or child_unavailable(child)
+            cleanup.clear(env.ctx.repo, env.ctx.run_id)  # what just landed needs no folder
     if gone:
         return Result(unavailable=gone, log="\n".join([*(f"{m}: {r}" for m, r in why.items())]),
                       items=items)  # fmt: skip

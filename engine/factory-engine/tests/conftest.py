@@ -29,6 +29,13 @@ def _heavy_lock(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Mo
 
 
 @pytest.fixture(autouse=True)
+def _temp_places(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test sees, let alone removes, the temp folders of real engines on this machine."""
+    place = tmp_path_factory.mktemp("temp")
+    monkeypatch.setattr("factory_engine.cleanup._temp_places", lambda: {place})
+
+
+@pytest.fixture(autouse=True)
 def _no_defaults(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """Questions wait for the owner in every test, except those marked `defaults`, which test
     the engine taking the recommended option itself."""

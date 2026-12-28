@@ -12,6 +12,7 @@ import yaml
 
 from factory_engine import (
     calibrate,
+    cleanup,
     cli_doctor,
     cli_evidence,
     cli_go,
@@ -79,7 +80,8 @@ def _run(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
     hold_folders(repo, run_id, ctx.worktree)
     bind_token(store, ctx)
     sweep(ctx.runs)
-    rec = ex.run(resume=True)
+    with cleanup.own_temp(repo, run_id):
+        rec = ex.run(resume=True)
     if rec.status == "done":
         free_folders(repo, run_id)
     _report(rec)
@@ -160,6 +162,7 @@ def main(argv: list[str] | None = None) -> int:
     cli_doctor.add_parsers(sub)
     cli_evidence.add_parsers(sub)
     close.add_parsers(sub)
+    cleanup.add_parsers(sub)
     cli_style.add_parsers(sub)
     calibrate.add_parsers(sub)
     args = ap.parse_args(argv)
@@ -183,6 +186,8 @@ def _dispatch(args: argparse.Namespace) -> int:
             return cli_evidence.run(args)
         if args.cmd in ("close-merged", "rename-issues"):
             return close.run(args)
+        if args.cmd == "clean":
+            return cleanup.cmd_clean(args)
         if args.cmd == "calibrate":
             return calibrate.cmd(args)
         if args.cmd == "doctor":

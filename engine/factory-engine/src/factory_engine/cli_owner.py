@@ -18,7 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from factory_engine import cli_go, ledger, models, repos, ui
+from factory_engine import cleanup, cli_go, ledger, models, repos, ui
 from factory_engine.config import load_roles
 from factory_engine.context import RunContext
 from factory_engine.end import cmd_end, ended, free_folders, hold_folders
@@ -307,7 +307,8 @@ def cmd_run_issue(
     if started:
         mark_resume(ex, repo, rec, "factory run again")
     try:
-        rec = ex.run(resume=True)
+        with cleanup.own_temp(repo, run_id):
+            rec = ex.run(resume=True)
     finally:
         store.update(lambda r: r.lease.clear() if r.lease == me else None)
     if rec.status == "done":
@@ -622,7 +623,8 @@ def _resume_run(
         except TrackerError as e:
             print(f"note: could not label the issue running ({e})", file=sys.stderr)
     mark_resume(ex, repo, rec, "factory resume")
-    rec = ex.run(resume=True)
+    with cleanup.own_temp(repo, run_id):
+        rec = ex.run(resume=True)
     if rec.status == "done":
         free_folders(repo, run_id)
     print(f"{run_id}: {rec.status}" + (f": {rec.reason}" if rec.status != "done" else ""))
