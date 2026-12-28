@@ -26,6 +26,7 @@ starts has this hook, so every call it sees is part of a factory run.
    `cd x &&`) is denied: only a call made of agent-browser commands alone runs outside the OS
    sandbox, so the mix cannot start Chrome.
 
+A record that is there and cannot be read denies every Bash call and holdout path until it can.
 Every deny message ends with a `NEXT:` line. Unreadable JSON passes (nothing can be decided); a
 crash or a non-object input is denied when the text names a holdout.
 
@@ -50,6 +51,7 @@ HIDDEN = "scenarios"  # the hidden folder's word, kept out of plain sight of the
 MARKER = "factory/" + HIDDEN
 RUN_MARKER = re.compile(r"\.factory/runs/[^/\s'\"]+/(?:holdout|private-logs)(?![\w-])")
 ROLE_VAR, TOKEN_VAR, VERIFIER = "FACTORY_ROLE", "FACTORY_TOKEN", "verifier"
+READ_TRIES, READ_TIMEOUT = 2, 2.0  # two git calls a try, inside the hook's own 10 s
 MATCHER = "Read|Grep|Glob|Bash|Edit|Write|NotebookEdit|Agent|Task"
 
 
@@ -67,6 +69,10 @@ DENY = out(
     "factory holdouts are for the verifier only; build from the delta and the plan.",
     "FIX build from the delta and the plan; a requirement they do not explain goes in your "
     "result as an open item",
+)
+RECORD_DENY = out(
+    "the run record could not be read just now, so this call cannot be checked against the plan",
+    "FIX run the same call again; if it stays refused, say so in your result as an open item",
 )
 BG_DENY = out(
     "factory runs start every agent in the foreground: run it again without run_in_background",
@@ -262,26 +268,56 @@ def guard(
     return DENY if mentions(json.dumps(ti if ti is not None else {}), cwd, ti) else None
 
 
+class Unreadable(Exception):
+    """There is a run record and it could not be read: what it says is unknown, not empty."""
+
+
+def _git(repo: str, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", repo, *args], capture_output=True, text=True, timeout=READ_TIMEOUT
+    )
+
+
+def _from_ref(repo: str, ref: str) -> str:
+    """The record in the git ref, "" when git says there is no such ref."""
+    for _ in range(READ_TRIES):
+        try:
+            p = _git(repo, "cat-file", "blob", f"{ref}:run.json")
+            if p.returncode == 0:
+                return p.stdout
+            if _git(repo, "show-ref", "--verify", "--quiet", ref).returncode == 1:
+                return ""
+        except (OSError, subprocess.SubprocessError):
+            pass
+    raise Unreadable(ref)
+
+
 def load_record(argv: list[str]) -> dict[str, Any]:
-    """The run record the hook was told about; {} when it cannot be read (then nobody is the
-    verifier)."""
+    """The run record the hook was told about; {} when there is none (then nobody is the
+    verifier). Unreadable when there is one and it cannot be read."""
     opts = dict(zip(argv[::2], argv[1::2], strict=False))
     try:
         if "--record-file" in opts:
             with open(opts["--record-file"], encoding="utf-8") as f:
                 text = f.read()
         elif "--ref" in opts and "--repo" in opts:
-            p = subprocess.run(
-                ["git", "-C", opts["--repo"], "cat-file", "blob", f"{opts['--ref']}:run.json"],
-                capture_output=True, text=True, timeout=5,
-            )  # fmt: skip
-            text = p.stdout if p.returncode == 0 else ""
+            text = _from_ref(opts["--repo"], opts["--ref"])
         else:
             return {}
-        rec = json.loads(text)
-        return rec if isinstance(rec, dict) else {}
-    except (OSError, ValueError, subprocess.SubprocessError):
+        rec = json.loads(text) if text else {}
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError) as e:
+        raise Unreadable(str(e)) from e
+    return rec if isinstance(rec, dict) else {}
+
+
+def unread(event: dict[str, Any], env: Mapping[str, str]) -> dict[str, Any] | None:
+    """The answer without a record: what it could decide (a Bash command the plan calls a production
+    act, who the verifier is) is refused for now; every other call is judged as always."""
+    result = guard(event, env, {})
+    return RECORD_DENY if result is DENY or (result is None and event.get("tool_name") == "Bash") \
+        else result  # fmt: skip
 
 
 def main(argv: list[str]) -> int:
@@ -293,7 +329,10 @@ def main(argv: list[str]) -> int:
     try:
         if not isinstance(event, dict):
             raise TypeError("event is not an object")
-        result = guard(event, os.environ, load_record(argv))
+        try:
+            result = guard(event, os.environ, load_record(argv))
+        except Unreadable:
+            result = unread(event, os.environ)
     except Exception:
         result = DENY if mentions(raw) else None  # cannot tell who is asking: deny what names it
     if result:

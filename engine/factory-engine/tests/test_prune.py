@@ -140,6 +140,18 @@ def test_open_items_whose_code_is_gone_are_found(repo: Path) -> None:
     assert "src/a.ts has no line 9 at HEAD" in found[1].detail
 
 
+def test_code_git_cannot_read_is_not_gone(repo: Path) -> None:
+    put(repo, {"t": "open", "id": "a", "file": "src/a.ts", "line": 3, "what": "w"})
+    blob = git(repo, "rev-parse", "HEAD:src/a.ts")
+    (repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    assert prune.scan(repo, SLUG, ledger.read(repo, SLUG), NOW) == []
+
+
+def test_ledgers_git_cannot_list_are_an_error_not_nothing_to_prune(tmp_path: Path) -> None:
+    with pytest.raises(OSError, match="cannot list"):
+        prune.prune(tmp_path / "gone")
+
+
 def test_a_resolved_item_is_left_alone(repo: Path) -> None:
     put(repo, {"t": "open", "id": "a", "file": "src/gone.ts"}, {"t": "resolve", "id": "a"})
     assert prune.scan(repo, SLUG, ledger.read(repo, SLUG), NOW) == []

@@ -67,16 +67,19 @@ def cited(rec: dict[str, Any]) -> tuple[str, int | None] | None:
     return file, line if isinstance(line, int) else None
 
 
+def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+
+
 def code_gone(repo: Path, file: str, line: int | None) -> str:
-    """Why the cited code is not at HEAD, or '' when it is (or HEAD cannot be read)."""
-    shown = subprocess.run(
-        ["git", "-C", str(repo), "show", f"HEAD:{file}"], capture_output=True, text=True
-    )
-    if shown.returncode != 0:
-        head = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "-q", "HEAD"],
-                              capture_output=True)  # fmt: skip
-        return f"{file} is not at HEAD" if head.returncode == 0 else ""
-    if line is not None and line > len(shown.stdout.splitlines()):
+    """Why the cited code is not at HEAD, or '' when it is (or git cannot tell: the item stays)."""
+    listed = _git(repo, "ls-tree", "--full-tree", "--name-only", "HEAD", "--", file)
+    if listed.returncode == 0 and not listed.stdout.strip():
+        return f"{file} is not at HEAD"
+    if listed.returncode != 0 or line is None:
+        return ""
+    shown = _git(repo, "show", f"HEAD:{file}")
+    if shown.returncode == 0 and line > len(shown.stdout.splitlines()):
         return f"{file} has no line {line} at HEAD"
     return ""
 
@@ -118,10 +121,9 @@ def scan(repo: Path, slug: str, records: list[dict[str, Any]], now: float) -> li
 
 
 def slugs(repo: Path) -> list[str]:
-    p = subprocess.run(
-        ["git", "-C", str(repo), "for-each-ref", "--format=%(refname)", "refs/factory/"],
-        capture_output=True, text=True,
-    )  # fmt: skip
+    p = _git(repo, "for-each-ref", "--format=%(refname)", "refs/factory/")
+    if p.returncode != 0:
+        raise OSError(f"cannot list the ledgers of {repo}: {p.stderr.strip()[-200:]}")
     pre, post = "refs/factory/", "/ledger"
     return sorted(r[len(pre) : -len(post)] for r in p.stdout.split() if r.endswith(post))
 
