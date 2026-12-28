@@ -460,6 +460,8 @@ def cmd_resume(
         print(f"{run_id}: {n} granted fix round(s) now cover only what their own question covers")
     if n := reopen_unjudged(store):
         print(f"{run_id}: {n} finding(s) closed before a review saw the fix are open again")
+        if tracker is not None and issue:
+            post_open(store, tracker, comment_answers=by_comment and bool(cfg.owner))
     rec = apply_answers(store, tracker)
     if rec.status == PARK and (moved := retry_on_new_engine(repo, run_id, store, rec)):
         print(moved)

@@ -257,11 +257,11 @@ def test_a_later_round_that_gives_up_takes_no_proof_away(rel: Release) -> None:
     assert rel.closed() == [True, False, True]
 
 
-def test_an_advice_finding_the_reviewer_now_reproduces_is_the_same_finding(rel: Release) -> None:
+def test_a_finding_said_again_with_another_severity_line_or_label_is_the_same(rel: Release) -> None:
     was = "security: major up.sh:5 race (no repro: advice)"
     rel.parent.update(lambda r: r.items[0].update(reason=was))
     fix = commit(rel.repo, "fix")
-    again = rel.reviews(fix, sec={**RACE, "reproduced": True})
+    again = rel.reviews(fix, sec={**RACE, "severity": "blocker", "line": 9, "reproduced": True})
     rel.resume(**{"fix-all": [landed(fix)]}, **rel.checks(), **again, **DONE)
     rel.stopped()
     assert rel.closed() == [False, True, True]
@@ -278,6 +278,19 @@ def test_a_pass_from_before_the_fix_landed_closes_nothing() -> None:
     assert receipts.owner_passed([ask, task, fix, ok, *later]) == {"item-1"}
 
 
+def test_a_round_that_began_before_the_grant_is_no_fix_for_it() -> None:
+    """The owner files B while the builder of an earlier round is paused; that round lands first."""
+    a = {"t": "grant", "kind": "fix-round", "park": 1, "items": [{"id": "item-1"}]}
+    b = {"t": "grant", "kind": "fix-round", "park": 2, "items": [{"id": "item-2"}]}
+    one = {"t": "grant", "kind": "gap", "T": "M1-gap1", "why": "review: x"}
+    two = {**one, "T": "M1-gap2"}
+    ok = {"t": "owner-check", "id": "item-2", "result": "PASS"}
+    recs = [a, one, b, one, {"t": "accepted", "T": "M1-gap1", "merged": "c1"}, ok, two]
+    assert receipts.fixes(recs, "item-1", 1) == ["c1"] and receipts.fixes(recs, "item-2", 2) == []
+    recs.append({"t": "accepted", "T": "M1-gap2", "merged": "c2"})
+    assert receipts.fixes(recs, "item-2", 2) == ["c2"] and receipts.owner_passed(recs) == set()
+
+
 def test_each_review_is_asked_about_its_own_granted_findings(rel: Release) -> None:
     k = kit(FakeChange([]), RealShell(), rel.repo)
     doc: dict[str, Any] = {"run": "r/release", "inputs": {}}
@@ -292,7 +305,7 @@ def test_each_review_is_asked_about_its_own_granted_findings(rel: Release) -> No
         return standards_eval({"inputs": got, "output": out}, k)["output"].get("reviewedAt")
 
     assert seen_at(got["candidate"]) == git(rel.repo, "rev-parse", "HEAD")
-    assert seen_at("0123456789") is None  # the report is about something else
+    assert seen_at("**0123456789**") is None  # the report is about something else
     commit(rel.repo, "moved")
     assert seen_at(got["candidate"]) is None  # the checkout moved under the reviewer
 
@@ -317,6 +330,18 @@ def test_a_finding_closed_although_its_round_landed_nothing_is_asked_again(rel: 
     rel.closed_by_an_older_engine()
     assert reopen_unjudged(rel.parent) == 3 and rel.closed() == [False] * 3
     assert not any("fixRound" in i for i in rel.record().items)
+    open_ = [q for q in rel.record().questions if q["status"] == "open" and q["kind"] == "item"]
+    assert len(open_) == 3  # the run stays parked: the owner has them in front of them
+
+
+def test_a_finding_an_older_engine_closed_although_its_review_says_it_is_asked_again(
+    rel: Release,
+) -> None:
+    fix = commit(rel.repo, "fix")
+    again = rel.reviews(fix, sec=RACE)
+    rel.resume(**{"fix-all": [landed(fix)]}, **rel.checks(), **again, delta=["conflict"])
+    rel.closed_by_an_older_engine()
+    assert reopen_unjudged(rel.parent) == 1 and rel.closed() == [False, True, True]
 
 
 def test_a_finding_its_review_cleared_stays_closed_when_the_gate_stops_after(rel: Release) -> None:

@@ -233,7 +233,7 @@ def mark(doc: dict[str, Any], kit: Kit, findings: list[dict[str, Any]]) -> None:
 
 # ---- security-review (A1-1): two reviewers, one candidate SHA ----
 
-REVIEWED = re.compile(r"Reviewed revision:\s*`?([0-9a-f]{7,40})", re.I)
+REVIEWED = re.compile(r"Reviewed revision:[\s*_`]*([0-9a-f]{7,40})", re.I)
 
 
 def fix_range(reviewed: Any, kit: Kit) -> dict[str, Any] | None:
@@ -406,7 +406,7 @@ def standards_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if fs is None:  # a review that did not happen is never a clean one: ask again
         return {"outcome": "findings", "retry": True, "log": f"standards: {NOT_A_REVIEW}"}
     # a finding blocks only when the reviewer ran its `repro` itself, the rest is advice
-    out = copy.deepcopy(out)
+    out = {k: v for k, v in copy.deepcopy(out).items() if k != "reviewedAt"}
     cand, said = str(inputs(doc).get("candidate") or ""), REVIEWED.search(str(out.get("report")))
     if cand and cand == head_rev(kit) and (said is None or report._same_rev(said.group(1), cand)):
         out["reviewedAt"] = cand  # code's word for the commit it looked at, never the report's

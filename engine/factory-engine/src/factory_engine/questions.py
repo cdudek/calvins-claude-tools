@@ -1959,11 +1959,7 @@ def _shown_fixed(
 
     def shown(i: dict[str, Any], park: int) -> bool:
         step = i["step"].partition("/")[2]
-        start = receipts.granted_round(recs, park)
-        fixes = [
-            sha for n, sha, arch in receipts.landings(recs)
-            if start is not None and n > start and (step == "standards" or not arch)
-        ]  # fmt: skip
+        fixes = receipts.fixes(recs, i["id"], park, step == "standards")
         if not fixes or step in ("owner", "final-verify"):
             return bool(fixes) and i["id"] in passed
         return bool(at := seen(step)) and subprocess.run(
@@ -1972,6 +1968,26 @@ def _shown_fixed(
         ).returncode == 0  # fmt: skip
 
     return shown
+
+
+_PLACE = re.compile(r"^(\w+: )\w+ (\S+?)(?::\d+)? ")  # a finding's severity and line may change
+
+
+def _still_said(child: RunRecord) -> Callable[[dict[str, Any]], bool]:
+    """item -> whether triage lists it as open, or a review's last answer says it: the same words
+    about the same file. An advice item ends in why it is advice, which may change too."""
+
+    def same(text: Any) -> str:
+        return _PLACE.sub(r"\1\2 ", str(text))
+
+    out = (child.data.get("triage") or {}).get("output") or {}
+    left = {str(i.get("reason")) for i in out.get("items") or []}
+    told = tuple(
+        same(f"{name}: {format_finding(f)}")
+        for name, sid in (("verify", "final-verify"), ("security",) * 2, ("standards",) * 2)
+        for f in findings_of((child.data.get(sid) or {}).get("output")) or [] if is_blocking(f)
+    )  # fmt: skip
+    return lambda i: i.get("reason") in left or same(i.get("reason")).startswith(told)
 
 
 def settle_fix_rounds(store: Store) -> None:
@@ -1988,21 +2004,7 @@ def settle_fix_rounds(store: Store) -> None:
     child = GitRefStore(repo, f"{rec.run_id}/release").load()
     if child is None or _round_running(child):
         return
-    left = {
-        str(i.get("reason"))
-        for i in ((child.data.get("triage") or {}).get("output") or {}).get("items") or []
-    }
-    # the review after the round says it again: its own item, which triage does not list. An
-    # advice item ends in why it is advice, which may change: only the finding itself is compared
-    told = tuple(
-        f"{name}: {format_finding(f)}"
-        for name, sid in (("verify", "final-verify"), ("security",) * 2, ("standards",) * 2)
-        for f in findings_of((child.data.get(sid) or {}).get("output")) or [] if is_blocking(f)
-    )  # fmt: skip
-
-    def said(i: dict[str, Any]) -> bool:
-        return i.get("reason") in left or str(i.get("reason")).startswith(told)
-
+    said = _still_said(child)
     # the owner's findings a verify passed, by id: nothing else closes one. The ledger holds every
     # visit's rows; the last visit's output is the one an older engine kept only here
     from factory_engine.stepkit import receipts
@@ -2014,6 +2016,7 @@ def settle_fix_rounds(store: Store) -> None:
         str(x.get("id"))
         for x in ((child.data.get("final-verify") or {}).get("output") or {}).get("owner") or []
         if isinstance(x, dict) and x.get("result") == "PASS"
+        and child.outcomes.get("final-verify") in (None, "passed", "gap")  # a report code accepted
     } - rows
     if slug and last:  # keep the pass where the receipts read it
         ledger.append(repo, slug, lambda recs: [
@@ -2033,10 +2036,8 @@ def settle_fix_rounds(store: Store) -> None:
             if park is None or child.visits.get("triage", 0) <= park:
                 continue
             i.pop("fixRound")
-            step, start = i["step"].partition("/")[2], receipts.granted_round(recs, park)
-            if step == "ux" and start is not None and any(
-                n > start for n, _, _ in receipts.landings(recs)
-            ):  # no review looks at it again
+            if i["step"].endswith("/ux") and receipts.fixes(recs, i["id"], park):
+                # no review looks at it again
                 i["worked"] = f"worked on in round {rounds}, not re-checked"
             elif any(o not in passed and o not in fixed for o in i.get("of") or ()):
                 _ask_again(r, i, rounds)  # its owner finding is not shown fixed yet
@@ -2050,8 +2051,9 @@ def settle_fix_rounds(store: Store) -> None:
 
 def reopen_unjudged(store: Store) -> int:
     """Repair for a run an engine before 2.25.22 left: it closed a round's findings as fixed when
-    the round was sent. One whose round is still on its way waits for its review again, one whose
-    round ran and landed nothing is asked again. Returns how many; a second call finds none."""
+    the round was sent. One whose round is still on its way waits for its review again; one whose
+    round ran and landed nothing, or that its review still says, is asked again. Returns how many;
+    a second call finds none."""
     from factory_engine.stepkit import receipts
 
     repo, rec = getattr(store, "repo", None), store.load()
@@ -2063,7 +2065,7 @@ def reopen_unjudged(store: Store) -> int:
     grants = [(n, r) for n, r in enumerate(recs)
               if r.get("t") == "grant" and r.get("kind") == FIX_ROUND]  # fmt: skip
     of = {str(i.get("id")): n for n, r in grants for i in r.get("items") or []}  # its newest one
-    shown = _shown_fixed(repo, child, recs)
+    shown, said = _shown_fixed(repo, child, recs), _still_said(child)
     back: dict[str, int | None] = {}
     for i in rec.items:
         if i["id"] not in of or not str(i.get("closed") or "").startswith("Fixed"):
@@ -2075,7 +2077,7 @@ def reopen_unjudged(store: Store) -> int:
         if _round_running(child) and park == newest and child.visits.get("triage", 0) > park:
             if not shown(i, park):
                 back[i["id"]] = park
-        elif ran and not any(at > n for at, _, _ in receipts.landings(recs)):
+        elif ran and (said(i) or not receipts.fixes(recs, i["id"], park, True)):
             back[i["id"]] = None
 
     def reopen(r: RunRecord) -> None:
@@ -2085,6 +2087,9 @@ def reopen_unjudged(store: Store) -> int:
                     _ask_again(r, i, child.visits.get("fix-all", 0))
                 else:
                     i["fixRound"] = park
+        if None in back.values():  # a run that stays parked has nobody else to ask
+            r.questions.extend(item_questions(r))
+            supersede_stale(r)
 
     if back:
         store.update(reopen)
