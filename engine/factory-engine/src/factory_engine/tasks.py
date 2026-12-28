@@ -1318,12 +1318,14 @@ class Tasks:
         delta = unread = ""
         if self.approved:  # never the builder's checkout: it could write the sentence it quotes
             sha = revision(self.repo, self.records(), self.approved)
-            spec = f"{sha}:changes/{self.slug}/delta.md"
-            read = _git(self.repo, "show", spec)
-            if read.returncode:
-                unread = f"cannot read the approved {spec} ({read.stderr.strip()[:200]})"
-            else:
+            path = f"changes/{self.slug}/delta.md"
+            read = _git(self.repo, "show", f"{sha}:{path}")
+            listed = _git(self.repo, "ls-tree", str(sha), "--", path)
+            if not read.returncode:
                 delta = read.stdout
+            elif listed.returncode or listed.stdout:  # not simply an approval without a delta
+                why = read.stderr.strip()[:200]
+                unread = f"cannot read the approved {sha}:{path} ({why})"
         issue = f"{self.plan.get('issueText') or ''}\n\n{delta}"
         target = self.state().get("target")
         grants, why = test_edit_grants(wt, issue, base, self.records(), self.ms, target)

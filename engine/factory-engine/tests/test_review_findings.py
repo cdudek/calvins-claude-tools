@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -15,6 +16,7 @@ import pytest
 from factory_engine import cli, cli_owner, portset, repos
 from factory_engine.record import RunRecord
 from factory_engine.store import GitRefStore
+from factory_engine.tasks import TEST_EDIT_REQUEST
 from tests.test_tasks import World, git
 
 SLEEP = "import time; time.sleep(60)"
@@ -201,3 +203,14 @@ def test_a_nested_repository_keeps_the_worktree(tmp_path: Path) -> None:
     (wt / "notes.txt").write_text("kept in place\n")
     assert not w.t.remove("T1", wt)
     assert (wt / "sub/w.txt").read_text() == "work\n" and (wt / "notes.txt").exists()
+
+
+# -- 13: an approval with no delta.md is judged on the issue: a misquote is retried, not parked
+def test_a_misquote_without_a_delta_is_an_ordinary_refusal(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    assert w.t.target().ok
+    wt = w.build("T1", {"src/a.test.ts": "it('a', () => { expect(2) })\n"})
+    ask = {"test": "src/a.test.ts", "block": "a", "quote": "no such sentence here at all"}
+    (wt / TEST_EDIT_REQUEST).write_text(json.dumps(ask))
+    out = w.t.finish("T1")
+    assert out.kind == "refused" and "is not a sentence" in out.text, out.text
