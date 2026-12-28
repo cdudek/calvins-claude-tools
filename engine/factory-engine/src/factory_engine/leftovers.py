@@ -214,6 +214,38 @@ def worktree_git(repo: Path, *args: str, shell: Shell | None = None) -> tuple[in
         return (shell or RealShell()).run(["git", "worktree", *args], repo)
 
 
+def _reason(run: str) -> str:
+    """Of the whole run, also when only its child `run` was taken up."""
+    return f"factory run {run.partition('/')[0]} works from this folder"
+
+
+def lock(folder: Path, run: str, shell: Shell | None = None) -> None:
+    """Lock the linked worktree `folder` is in for `run`, so no clean-up removes it while the run
+    lives (parked too). git refuses for the main checkout and for a worktree somebody locked
+    already, whose reason stays: both are fine."""
+    code, top = (shell or RealShell()).run(["git", "rev-parse", "--show-toplevel"], folder)
+    if code == 0:
+        worktree_git(folder, "lock", "--reason", _reason(run), top.rstrip("\n"), shell=shell)
+
+
+def unlock(
+    repo: Path, run: str, only: Path | None = None, shell: Shell | None = None
+) -> list[Path]:
+    """Unlock the worktrees locked for `run` (or just `only`), wherever they are; never one with
+    another reason. Returns them."""
+    # shortcut: git cannot unlock "only if the reason is still this", so a lock somebody swaps in
+    # between the list and the unlock goes too; matters only if locks are changed by programs
+    code, said = worktree_git(repo, "list", "--porcelain", "-z", shell=shell)
+    found, path = [], ""
+    for line in said.split("\0") if code == 0 else []:
+        if line.startswith("worktree "):
+            path = line[len("worktree ") :]
+        elif line == f"locked {_reason(run)}" and (only is None or Path(path) == only.resolve()):
+            if worktree_git(repo, "unlock", path, shell=shell)[0] == 0:
+                found.append(Path(path))
+    return found
+
+
 def _own_checkout(folder: Path) -> bool:
     """git, asked in `folder`, answers for `folder` itself: without its `.git` it would answer
     for the checkout around it."""

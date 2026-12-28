@@ -25,6 +25,7 @@ from factory_engine import (
 )
 from factory_engine.config import load_roles, stations_off
 from factory_engine.context import RunContext
+from factory_engine.end import free_folders, hold_folders
 from factory_engine.events import EventLog
 from factory_engine.executor import Executor, walk
 from factory_engine.fakes import ScriptedPorts
@@ -75,9 +76,12 @@ def _run(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
                   after_run=cli_owner.owner_hook(repo, store))  # fmt: skip
     ex.start(plan, {"id": args.issue} if args.issue else None)
     store.update(lambda r: setattr(r, "off", sorted(ctx.off)))
+    hold_folders(repo, run_id, ctx.worktree)
     bind_token(store, ctx)
     sweep(ctx.runs)
     rec = ex.run(resume=True)
+    if rec.status == "done":
+        free_folders(repo, run_id)
     _report(rec)
     return 0 if rec.status == "done" else 1
 
