@@ -1148,26 +1148,27 @@ def _in_milestone(store: Store, r: RunRecord, q: dict[str, Any]) -> str:
     return key if child and child.status != DONE else ""
 
 
-def _settle_order(store: Store, r: RunRecord) -> set[str]:
+def _settle_order(store: Store, r: RunRecord) -> tuple[dict[str, str], set[str]]:
     """One resume may apply a fix round on a stopped milestone and "accept it as an open item and
-    go on": the later word wins. A round asked before the acceptance is superseded; the milestones
-    whose round came after it are returned, and stay open for it."""
+    go on": the later word wins. Returns the rounds asked before the acceptance (their question,
+    superseded by it) and the milestones whose round came after it, which stay open for it."""
     new = [q for q in r.questions if q["status"] == ANSWERED and not q["applied"]]
     closing = next((q for q in new if _chose(q) == "accept-open"), None)
     if closing is None:
-        return set()
+        return {}, set()
 
     def said(q: dict[str, Any]) -> float:
         return float(q.get("answeredAt") or q["at"])
 
+    drop: dict[str, str] = {}
     keep: set[str] = set()
     for q in new:
         if _chose(q) == FIX_ROUND and (key := _in_milestone(store, r, q)):
             if said(q) > said(closing):
                 keep.add(key)
             else:
-                q.update(status=SUPERSEDED, covers=closing["id"], applied=True)
-    return keep
+                drop[q["id"]] = closing["id"]
+    return drop, keep
 
 
 def _close_stopped_children(store: Store, r: RunRecord, keep: set[str]) -> None:
@@ -1334,7 +1335,7 @@ def _no_grant(text: str) -> str:
     needs one asks for it."""
     from factory_engine.stepkit.native import AT_LINE
 
-    text = AT_LINE.sub(r"\1", " ".join(text.split()))
+    text = re.sub(AT_LINE.pattern + r"(?::\d+)*", r"\1", " ".join(text.split()))
     text = text.replace("(the fix touches", "(it touches")
     return "not checked: " + text.replace("INTEGRITY FAIL", "integrity fail")
 
@@ -1993,7 +1994,10 @@ def apply_answers(store: Store, tracker: Tracker | None = None) -> RunRecord:
         )
 
     def mutate(r: RunRecord) -> None:
-        stopped, keep = r.status in (BLOCKED, PARK), _settle_order(store, r)
+        stopped = r.status in (BLOCKED, PARK)
+        for q in r.questions:
+            if q["id"] in drop and q["status"] == ANSWERED:
+                q.update(status=SUPERSEDED, covers=drop[q["id"]], applied=True)
         # a waiver first: the round granted in the same pass leaves out what it holds open
         for q in sorted(r.questions, key=lambda x: not waives(x)):
             if q["status"] != ANSWERED or q["applied"]:
@@ -2058,6 +2062,8 @@ def apply_answers(store: Store, tracker: Tracker | None = None) -> RunRecord:
             elif action == "block" and r.status != DONE:
                 r.status, r.reason = BLOCKED, f"{OWNER_BLOCK} on {q['id']}"
 
+    # decided once: a lost race runs `mutate` again, when the milestones may be closed already
+    drop, keep = _settle_order(store, now) if (now := store.load()) else ({}, set())
     rec = store.update(mutate)
     if tracker is not None and rec.issue.get("followupDraft"):
         from factory_engine.ship import file_followup

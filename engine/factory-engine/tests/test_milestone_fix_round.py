@@ -304,6 +304,7 @@ def test_a_check_that_could_not_run_opens_no_file_by_naming_it(
     world: World, tmp_path: Path
 ) -> None:
     said = ("CLAUDE.md:3 and docs/ai/CLAUDE.md:12 say how, tests/e2e/buys.swift:7 taps nothing "
+            "docs/ai/AGENTS.md:12:4: error, tests/e2e/x.spec.ts:7:1:2 "
             "(the fix touches AGENTS.md, tests/e2e/keeps.swift)\nmajor CLAUDE.md x: y\n"
             "INTEGRITY FAIL outside M1: tests/e2e/a.swift")  # fmt: skip
     rows = [row("BLOCKED", said, "tests/e2e/buys.swift"), row("FAIL", "cut off", "src/Row.tsx")]
