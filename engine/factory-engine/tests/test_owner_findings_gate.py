@@ -27,6 +27,7 @@ from factory_engine.stepkit import publish, receipts, simple, verify
 from factory_engine.stepkit.fake import FakeChange
 from factory_engine.store import GitRefStore
 from factory_engine.trackers import FakeTracker
+from tests.test_fix_round import landed
 from tests.test_owner_questions import repo  # noqa: F401
 from tests.test_stepkit import M1, FakeShell, full_release_ledger, kit, release_doc
 
@@ -309,6 +310,7 @@ def settled(repo: Path, owner_rows: list[dict[str, Any]], left: list[str]) -> Ru
                       visits={"triage": 2, "fix-all": 1},
                       data={"final-verify": {"output": {"owner": owner_rows}},
                             "triage": {"output": {"items": [{"reason": x} for x in left]}}})  # fmt: skip
+    landed(repo, child)
     GitRefStore(repo, "r/release").init(child)
     settle_fix_rounds(store)
     rec = store.load()

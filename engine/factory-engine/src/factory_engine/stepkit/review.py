@@ -397,7 +397,7 @@ def standards_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if fs is None:  # a review that did not happen is never a clean one: ask again
         return {"outcome": "findings", "retry": True, "log": f"standards: {NOT_A_REVIEW}"}
     # a finding blocks only when the reviewer ran its `repro` itself, the rest is advice
-    out = copy.deepcopy(out)
+    out = {**copy.deepcopy(out), "sha": head_rev(kit)}  # the candidate, code's word for it
     fs = findings_of(out) or []
     mark(doc, kit, fs)
     file_checks(str(out.get("report") or ""), kit.cwd)

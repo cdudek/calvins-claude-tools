@@ -17,7 +17,7 @@ from factory_engine.record import RunRecord
 from factory_engine.stepkit.native import explicit_files
 from factory_engine.store import GitRefStore
 from factory_engine.trackers import FakeTracker
-from tests.test_fix_round import triage
+from tests.test_fix_round import landed, triage
 from tests.test_owner_questions import repo  # noqa: F401
 
 FILE = """\
@@ -111,13 +111,16 @@ def test_a_finding_is_refused_while_the_run_is_running(repo: Path, capsys) -> No
 def verify_after(parent: GitRefStore, rows: list[dict[str, Any]]) -> None:
     """The release after the granted round: one more triage visit, a final-verify that answered."""
 
+    root = parent.repo  # type: ignore[attr-defined]
+
     def mutate(r: RunRecord) -> None:
         r.visits["triage"] = 2
         r.visits["fix-all"] = 2
         r.data["final-verify"] = {"output": {"owner": rows}}
         r.data["triage"] = {"output": {"items": []}}
+        landed(root, r)
 
-    GitRefStore(parent.repo, "r/release").update(mutate)  # type: ignore[attr-defined]
+    GitRefStore(root, "r/release").update(mutate)
 
 
 def test_an_owner_finding_closes_only_when_the_verify_passed_it_by_id(

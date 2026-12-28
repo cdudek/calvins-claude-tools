@@ -28,6 +28,7 @@ from factory_engine.tasks import since_retry
 from factory_engine.trackers import FakeTracker
 from tests.test_owner_questions import repo  # noqa: F401
 from tests.test_stepkit import kit
+from tests.test_tasks import git
 
 VERIFY = {"security": "passed", "verify": "gap", "verifyLog": "req-14 fails", "standards": "clean"}
 
@@ -171,6 +172,18 @@ def test_the_answer_records_one_grant_for_the_park_and_resumes_the_release(
     assert rounds == [1, 2]
 
 
+def landed(repo: Path, c: RunRecord) -> None:  # noqa: F811
+    """The round's builder landed a commit and every review looked at it."""
+    git(repo, "commit", "-q", "--allow-empty", "-m", "fix")
+    sha = git(repo, "rev-parse", "HEAD")
+    c.outcomes["fix-all"] = "done"
+    seen = {"fix-all": {"status": "done", "landed": sha}, "final-verify": {"testedRevision": sha},
+            "security": {"sha": sha, "findings": []}, "standards": {"sha": sha, "findings": []}}  # fmt: skip
+    for step, out in seen.items():
+        had = (c.data.get(step) or {}).get("output") or {}
+        c.data[step] = {"output": {**out, **had}}
+
+
 def test_the_round_settles_items_fixed_closed_and_still_failing_asked_again(
     repo: Path,  # noqa: F811
 ) -> None:
@@ -180,7 +193,8 @@ def test_the_round_settles_items_fixed_closed_and_still_failing_asked_again(
     apply_answers(parent)
     GitRefStore(repo, "r/release").update(lambda c: (
         c.visits.update({"triage": 2, "fix-all": 2}),
-        c.data.update({"triage": {"output": {"items": [{"reason": "verify: r2"}]}}})))  # fmt: skip
+        c.data.update({"triage": {"output": {"items": [{"reason": "verify: r2"}]}}}),
+        landed(repo, c)))  # fmt: skip
     settle_fix_rounds(parent)
     rec = parent.load()
     assert rec is not None

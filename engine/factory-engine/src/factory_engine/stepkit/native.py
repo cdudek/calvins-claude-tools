@@ -1072,6 +1072,8 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     task = (res.output or {}).get("task")  # none: this visit ran no round, or its agent could not
     if task and task == open_round(tasks.records(), m["id"]):
         tasks.add({"t": "round", "M": m["id"], "T": task, "state": "ended"})
+    if res.output and res.output.get("status") == "done":  # what a review must have seen since
+        res.output["landed"] = task_head(env, cwd_of(call, env))
     return res
 
 
@@ -1738,7 +1740,8 @@ def architecture_fix(call: StepCall, env: NativeEnv) -> Result:
     ms = dict(call.inputs.get("milestone") or {})
     if ms.get("id"):  # the files integrity lets a later round of this milestone touch
         env.tasks(call, str(ms["id"]), ms).grant("arch", mine, "the architecture fix visit")
-    return Result(output={"status": "done", "files": mine, "stray": stray}, log=f"updated {mine}")
+    return Result(output={"status": "done", "files": mine, "stray": stray,
+                          "landed": task_head(env, cwd)}, log=f"updated {mine}")  # fmt: skip
 
 
 def _architecture_findings(review: Any) -> list[dict[str, Any]]:

@@ -32,6 +32,7 @@ from factory_engine.schema import BLOCKED, DONE, PARK
 from factory_engine.stepkit.checks import UNCHECKED, environment_park
 from factory_engine.stepkit.findings import (
     FIX_TOUCHES,
+    advice,
     findings_of,
     format_finding,
     is_blocking,
@@ -1933,25 +1934,62 @@ def _ask_again(r: RunRecord, i: dict[str, Any], rounds: int) -> None:
             q["id"] = f"{q['id']}-round-{rounds}"
 
 
+def _round_running(child: RunRecord) -> bool:
+    """Triage's last word sent work on (a builder, a check): the reviews have not judged it yet."""
+    said = ((child.data.get("triage") or {}).get("output") or {}).get("status")
+    return said in ("fix", "proof", "recheck", "moved")
+
+
+def _round_landed(child: RunRecord, recs: list[dict[str, Any]], step: str) -> str:
+    """The release commit that holds what the last visit of fix step `step` landed, else ""."""
+    out = (child.data.get(step) or {}).get("output") or {}
+    if child.outcomes.get(step) != "done":
+        return ""
+    # an engine before 2.25.22 left only the merge of the round's task, in the ledger
+    was = ledger.latest(recs, "accepted", T=out["task"]) if out.get("task") else None
+    return str(out.get("landed") or (was or {}).get("merged") or "")
+
+
+def _reviewed(child: RunRecord, review: str) -> str:
+    """The commit the last visit of a release review judged, "" when it reached no verdict."""
+    from factory_engine.stepkit.review import REVIEWED
+
+    step = "final-verify" if review == "verify" else review
+    out = (child.data.get(step) or {}).get("output") or {}
+    if review == "verify":
+        sure = child.outcomes.get(step) not in ("unverified", "invalid")
+        return str(out.get("testedRevision") or "") if sure else ""
+    if findings_of(out) is None or any(
+        r.get("sha") != out.get("sha") or findings_of(r) is None for r in out.get("reviews") or []
+    ):
+        return ""
+    said = REVIEWED.search(str(out.get("report") or ""))  # standards before 2.25.22: its own word
+    return str(out.get("sha") or (said.group(1) if said else ""))
+
+
 def settle_fix_rounds(store: Store) -> None:
-    """Once the triage after an owner-granted round has run, each item that round covered is
-    settled: gone from triage's open items it is closed ("Fixed in round N", never asked
-    again); still failing it is covered by no question any more, so it is asked again."""
+    """Once the reviews after an owner-granted round have judged it, each item that round covered
+    is settled. It is closed ("Fixed in round N", never asked again) only when its own review
+    looked at a candidate that holds what the round landed and does not say it again; else it is
+    covered by no question any more, so it is asked again. A round still on its way (its builder,
+    a suite or a review was stopped) settles nothing."""
     settle_milestone_rounds(store)
     repo = getattr(store, "repo", None)
     rec = store.load()
     if repo is None or rec is None or not any(i.get("fixRound") is not None for i in rec.items):
         return
     child = GitRefStore(repo, f"{rec.run_id}/release").load()
-    if child is None:
+    if child is None or _round_running(child):
         return
     left = {
         str(i.get("reason"))
         for i in ((child.data.get("triage") or {}).get("output") or {}).get("items") or []
     }
-    # the check after the round says it again: its own item, which triage does not list
-    said = (child.data.get("final-verify") or {}).get("output")
-    left |= {f"verify: {format_finding(f)}" for f in findings_of(said) or [] if is_blocking(f)}
+    # the review after the round says it again: its own item, which triage does not list
+    for name, sid in (("verify", "final-verify"), ("security",) * 2, ("standards",) * 2):
+        found = findings_of((child.data.get(sid) or {}).get("output")) or []
+        left |= {f"{name}: {format_finding(f)}" for f in found if is_blocking(f)}
+        left |= {f"{name}: {i['reason']}" for i in advice(found)}
     # the owner's findings a verify passed, by id: nothing else closes one. The ledger holds every
     # visit's rows; the last visit's output is the one an older engine kept only here
     from factory_engine.stepkit import receipts
@@ -1962,7 +2000,8 @@ def settle_fix_rounds(store: Store) -> None:
         for x in ((child.data.get("final-verify") or {}).get("output") or {}).get("owner") or []
         if isinstance(x, dict) and x.get("result") == "PASS"
     }
-    passed = last | receipts.owner_passed(ledger.read(repo, slug) if slug else [])
+    recs = ledger.read(repo, slug) if slug else []
+    passed = last | receipts.owner_passed(recs)
     if slug and last:  # keep the pass where the receipts read it
         ledger.append(repo, slug, lambda recs: [
             {"t": "owner-check", "id": i, "result": "PASS", "M": "", "codeSha": ""}
@@ -1971,6 +2010,18 @@ def settle_fix_rounds(store: Store) -> None:
     # a final-verify finding that repeats an owner finding ("owner item-N") settles with it
     fixed = {i["id"] for i in rec.items if str(i.get("closed") or "").startswith("Fixed")}
     again = {o for i in rec.items if i.get("of") and i.get("reason") in left for o in i["of"]}
+    began = {g.get("park"): int(g.get("rounds") or 0) for g in recs
+             if g.get("t") == "grant" and g.get("kind") == FIX_ROUND}  # fmt: skip
+    code = _round_landed(child, recs, "fix-all")
+    rules = code or _round_landed(child, recs, "fix-architecture-only")  # its agent files alone
+
+    def judged(review: str) -> bool:
+        at, seen = rules if review == "standards" else code, _reviewed(child, review)
+        return bool(at and seen) and subprocess.run(
+            ["git", "-C", str(repo), "merge-base", "--is-ancestor", at, seen], capture_output=True
+        ).returncode == 0  # fmt: skip
+
+    fresh = {n for n in ("security", "verify", "standards") if judged(n)}
 
     def settle(r: RunRecord) -> None:
         for i in r.items:
@@ -1978,20 +2029,48 @@ def settle_fix_rounds(store: Store) -> None:
             if park is None or child.visits.get("triage", 0) <= park:
                 continue
             i.pop("fixRound")
-            if i["step"].partition("/")[2] == "ux":  # no review looks at it again
+            step = i["step"].partition("/")[2]
+            ran = rounds > began.get(park, -1)  # else the fix on record is an earlier round's
+            if step == "ux" and ran and code:  # no review looks at it again
                 i["worked"] = f"worked on in round {rounds}, not re-checked"
-            elif i["step"].partition("/")[2] == "owner" and (
-                i["id"] not in passed or i["id"] in again
-            ):
+            elif step == "owner" and (i["id"] not in passed or i["id"] in again):
                 _ask_again(r, i, rounds)  # not shown fixed: asked again, never closed unchecked
             elif any(o not in passed and o not in fixed for o in i.get("of") or ()):
                 _ask_again(r, i, rounds)  # its owner finding is not shown fixed yet
             elif i.get("reason") in left:  # still failing: no answered question covers it any more
                 _ask_again(r, i, rounds)
+            elif not (ran and REVIEW_OF.get(step, "").replace("owner", "verify") in fresh):
+                _ask_again(r, i, rounds)  # its review has not seen the fix: nobody checked it
             else:
                 i["closed"] = f"Fixed in round {rounds}"
 
     store.update(settle)
+
+
+def reopen_unjudged(store: Store) -> int:
+    """Repair for a run an engine before 2.25.22 left stopped inside a granted round: it closed the
+    round's findings as fixed although no review had judged it. They wait for that review again.
+    Returns how many it reopened; a second call finds none."""
+    repo, rec = getattr(store, "repo", None), store.load()
+    child = GitRefStore(repo, f"{rec.run_id}/release").load() if repo and rec else None
+    slug = str((rec.plan.get("change") or {}).get("slug") or "") if rec else ""
+    if repo is None or rec is None or child is None or not slug or not _round_running(child):
+        return 0
+    park = child.visits.get("triage", 0) - 1  # the visit after the grant sent the round
+    sent = {str(i.get("id")) for g in ledger.read(repo, slug)
+            if g.get("t") == "grant" and g.get("kind") == FIX_ROUND and g.get("park") == park
+            for i in g.get("items") or []}  # fmt: skip
+    ids = {i["id"] for i in rec.items
+           if i["id"] in sent and str(i.get("closed") or "").startswith("Fixed")}  # fmt: skip
+
+    def reopen(r: RunRecord) -> None:
+        for i in r.items:
+            if i["id"] in ids and i.pop("closed", None):
+                i["fixRound"] = park
+
+    if ids:
+        store.update(reopen)
+    return len(ids)
 
 
 def refresh_fix_offer(store: Store) -> int:
