@@ -1515,9 +1515,10 @@ def holds_candidate(kit: Kit, head: str, candidate: str) -> bool:
 
 def folds_earlier(kit: Kit, head: str, candidate: str, shipped: Callable[[str], bool]) -> bool:
     """True when `head` is a merge that holds nothing `candidate` lacks: it has the very tree of one
-    parent, that parent is in `candidate`, and every other parent is in `candidate` or shipped.
-    That is the fold an earlier visit pushed for a PR that is still open; a fix round then moved
-    the candidate on, so the fold is no ancestor of it."""
+    parent, that parent is in `candidate`, and every other parent is in `candidate`, shipped, or
+    such a fold itself. That is the fold an earlier visit pushed for a PR that is still open; a
+    fix round then moved the candidate on, so the fold is no ancestor of it. A second round
+    folds that fold. The recursion only walks to parents, so it ends at a non-merge."""
 
     def held(sha: str) -> bool:
         anc = ["git", "merge-base", "--is-ancestor", sha, candidate]
@@ -1528,7 +1529,7 @@ def folds_earlier(kit: Kit, head: str, candidate: str, shipped: Callable[[str], 
     if not candidate or len(parents) < 2:
         return False
     return any(tree_empty(kit, p, head) and held(p) for p in parents) and all(
-        held(p) or shipped(p) for p in parents
+        held(p) or folds_earlier(kit, p, candidate, shipped) or shipped(p) for p in parents
     )
 
 
