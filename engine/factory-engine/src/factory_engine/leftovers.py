@@ -5,6 +5,8 @@ is stopped only when the engine started it, which its environment says (`MARK`).
 
 from __future__ import annotations
 
+import fcntl
+import json
 import os
 import shutil
 import signal
@@ -15,6 +17,9 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from factory_engine.stepkit.kit import RealShell
+
+WAIT = 60.0  # for the git an earlier engine left making a worktree
 MARK = "FACTORY_STARTED"  # in the environment of everything the engine starts, and theirs
 
 
@@ -198,8 +203,7 @@ def stop_in_worktree(repo: Path, path: Path | None) -> None:
 @contextmanager
 def unstoppable() -> Iterator[None]:
     """Hold SIGTERM back while git makes or removes a worktree: the git started inside inherits
-    the hold, so a stop cannot leave half a checkout. SIGKILL still can; `set_aside_half_made`
-    is what recovers then."""
+    the hold, so a stop cannot leave half a checkout. SIGKILL still can."""
     before = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
     try:
         yield
@@ -213,12 +217,6 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def why_no_git(folder: Path) -> str:
-    """Why git cannot run in `folder`, "" when it can."""
-    said = _git(folder, "rev-parse", "--git-dir")
-    return f"git cannot run in {folder}: {said.stderr.strip()[-200:]}" if said.returncode else ""
-
-
 def _own_checkout(folder: Path) -> bool:
     """git, asked in `folder`, answers for `folder` itself: without its `.git` it would answer
     for the checkout around it."""
@@ -226,36 +224,137 @@ def _own_checkout(folder: Path) -> bool:
     return said.returncode == 0 and Path(said.stdout.strip()).resolve() == folder.resolve()
 
 
-def set_aside_half_made(repo: Path, wt: Path) -> None:
-    """Before `wt` is used again: a worktree git does not really know (the engine was stopped
-    while git made or removed it) is moved into `.factory/kept`, never deleted, so the caller
-    makes it again from its branch. Any other git failure raises, naming the folder."""
-    if not wt.exists() or wt.resolve().parent.name != ".worktrees":
-        return
-    own = _own_checkout(wt)
-    # git writes the index when the checkout is done
-    index = _git(wt, "rev-parse", "--path-format=absolute", "--git-path", "index").stdout.strip()
-    if own and Path(index).exists():
-        return
-    dot = wt / ".git"
-    lost = not dot.exists() or (
-        dot.is_file() and not (wt / dot.read_text().removeprefix("gitdir:").strip()).exists()
-    )
-    if not (own or lost):
-        raise RuntimeError(why_no_git(wt) or f"git cannot run in {wt}: it is not its own checkout")
-    common = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
-    kept = Path(common).parent / ".factory" / "kept"
-    kept.mkdir(parents=True, exist_ok=True)
-    (kept / ".gitignore").write_text("*\n")  # ignores itself
-    to, n = kept / f"{wt.name}-half-made", 0
-    while to.exists():
-        to, n = kept / f"{wt.name}-half-made.{n + 1}", n + 1
-    _git(repo, "worktree", "unlock", str(wt))  # a killed `add` stays locked, and prune skips it
-    shutil.move(wt, to)
-    if (to / ".git").is_file():  # else git there would act on the new worktree
-        (to / ".git").rename(to / ".git-was")
-    _git(repo, "worktree", "prune")
-    print(f"factory: {wt} was a half-made worktree, moved to {to}", file=sys.stderr)
+def _healthy(folder: Path) -> bool:
+    """Its own checkout, with the index git writes when the checkout is done."""
+    if not _own_checkout(folder):
+        return False
+    index = _git(folder, "rev-parse", "--path-format=absolute", "--git-path", "index")
+    return Path(index.stdout.strip()).is_file()
+
+
+def why_no_git(folder: Path) -> str:
+    """Why `folder` cannot be used as a checkout, "" when it can."""
+    if _healthy(folder):
+        return ""
+    said = _git(folder, "rev-parse", "--git-dir")
+    if said.returncode:
+        cause = said.stderr.strip()[-200:]
+    elif not _own_checkout(folder):
+        cause = "git does not know it as a worktree"
+    else:
+        cause = "it has no index, so git did not finish making it"
+    return f"git cannot run in {folder}: {cause}"
+
+
+def _main_checkout(repo: Path) -> Path:
+    """The main checkout, as the repo's own git names it. Raises when that git does not answer
+    for `repo` itself: nothing is made or moved on the word of a repository around it."""
+    common = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    path = Path(common.stdout.strip())
+    if not _own_checkout(repo) or common.returncode or not path.is_absolute():
+        raise RuntimeError(why_no_git(repo) or f"git cannot run in {repo}")
+    return path.parent
+
+
+def _note(main: Path, wt: Path) -> tuple[Path, Path]:
+    """(note, lock) of the creation of `wt`, in the run state of the main checkout."""
+    folder = main / ".factory" / "state" / "making"
+    return folder / f"{wt.name}.json", folder / f"{wt.name}.lock"
+
+
+def _noted(note: Path, wt: Path) -> bool:
+    try:
+        return bool(json.loads(note.read_text())["path"] == str(wt.resolve()))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+@contextmanager
+def _locked(lock: Path, wt: Path) -> Iterator[int]:
+    """The lock the git that makes `wt` holds for as long as it runs, also after its engine died."""
+    with lock.open("a") as held:
+        end = time.monotonic() + WAIT
+        said = False
+        while True:
+            try:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    raise RuntimeError(
+                        f"git is still making {wt}: resume when it has ended"
+                    ) from None
+                if not said:
+                    print(f"factory: waiting for the git still making {wt}", file=sys.stderr)
+                    said = True
+                time.sleep(0.2)
+        yield held.fileno()
+
+
+def add_worktree(repo: Path, wt: Path, args: list[str], start: str) -> tuple[int, str]:
+    """`git worktree add <args>`, noted first. The note stays until git reports success: it is the
+    only proof `check_worktree` accepts that a broken folder is half made."""
+    note, lock = _note(_main_checkout(repo), wt)
+    note.parent.mkdir(parents=True, exist_ok=True)
+    (note.parent / ".gitignore").write_text("*\n")  # ignores itself
+    with _locked(lock, wt) as fd:
+        tmp = note.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"path": str(wt.resolve()), "args": args, "start": start}))
+        tmp.replace(note)
+        argv = ["git", "-C", str(repo), "worktree", "add", "-q", *args]
+        with unstoppable():
+            code, out = RealShell().run(argv, pass_fds=(fd,))  # `kit.TIMEOUT` ends a hang
+        listed = _git(repo, "worktree", "list", "--porcelain").stdout.splitlines()
+        if code == 0 or not (wt.exists() or f"worktree {wt.resolve()}" in listed):
+            note.unlink()
+            lock.unlink()  # a daemon git left behind holds the old file, never the next one
+    return code, out
+
+
+def drop_worktree(repo: Path, wt: Path, force: int = 1) -> None:
+    """`git worktree remove` of this one path, never a prune of the whole repository. A missing
+    folder loses its record only; `force` 2 also when git left the record locked."""
+    with unstoppable():
+        RealShell().run(
+            ["git", "-C", str(repo), "worktree", "remove", *["--force"] * force, "--", str(wt)]
+        )
+
+
+def check_worktree(repo: Path, wt: Path) -> bool:
+    """Before `wt` is used or made: a folder an interrupted `add_worktree` left broken is moved
+    into `.factory/kept`, never deleted. Any other folder git does not know raises and stays.
+    True when the folder is whole but its creation never reported back: treat it as fresh."""
+    if wt.resolve().parent.name != ".worktrees":
+        return False
+    main = _main_checkout(repo)
+    note, lock = _note(main, wt)
+    if not _noted(note, wt):
+        if not wt.exists():
+            drop_worktree(repo, wt)  # deleted outside git: its stale record goes
+        elif why := why_no_git(wt):
+            raise RuntimeError(
+                f"{why}. The engine has no note of making it, so nothing was moved "
+                "(after moving the repository: `git worktree repair`)"
+            )
+        return False
+    with _locked(lock, wt):
+        whole = wt.exists() and _healthy(wt)
+        if wt.exists() and not whole:
+            kept = main / ".factory" / "kept"
+            kept.mkdir(parents=True, exist_ok=True)
+            (kept / ".gitignore").write_text("*\n")  # ignores itself
+            to, n = kept / f"{wt.name}-half-made", 0
+            while to.exists():
+                to, n = kept / f"{wt.name}-half-made.{n + 1}", n + 1
+            shutil.move(wt, to)
+            if (to / ".git").is_file():  # else git there would act on the new worktree
+                (to / ".git").rename(to / ".git-was")
+            print(f"factory: {wt} was a half-made worktree, moved to {to}", file=sys.stderr)
+        if not wt.exists():
+            drop_worktree(repo, wt, force=2)
+        note.unlink()
+        lock.unlink()
+    return whole
 
 
 def beyond(entries: Iterable[str], setup: Iterable[str]) -> list[str]:
@@ -291,8 +390,7 @@ def remove_worktree(repo: Path, wt: Path, keep: Path, setup: Iterable[str] = ())
             to, n = keep / f"{name}.{n + 1}", n + 1
         to.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(wt / name, to)
-    with unstoppable():
-        _git(repo, "worktree", "remove", "--force", "--", str(wt))
+    drop_worktree(repo, wt)
     if wt.exists() and not (wt / ".git").exists():  # git let it go: what is left is debris
         shutil.rmtree(wt, ignore_errors=True)
     return not wt.exists()

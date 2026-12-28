@@ -484,7 +484,7 @@ def publish_gallery(
     finally:
         shutil.rmtree(tmp.parent, ignore_errors=True)
         shutil.rmtree(sheets, ignore_errors=True)
-        git("worktree", "prune", cwd=kit.cwd)
+        git("worktree", "remove", "--force", str(tmp), cwd=kit.cwd)
         git("update-ref", "-d", f"refs/heads/{branch}", cwd=kit.cwd)
         git("update-ref", "-d", tmp_ref, cwd=kit.cwd)
     if rc != 0 or not sha:

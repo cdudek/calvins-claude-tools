@@ -29,7 +29,9 @@ class Shell(Protocol):
 
 
 class RealShell:
-    def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
+    def run(
+        self, argv: list[str], cwd: Path | None = None, pass_fds: tuple[int, ...] = ()
+    ) -> tuple[int, str]:
         """Runs `argv` in a session of its own and kills the whole group when it ends (or times
         out), so the browsers and servers a check left behind do not pile up. Output goes to
         files, not pipes: a leftover that holds a pipe open cannot keep this call waiting."""
@@ -37,8 +39,9 @@ class RealShell:
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
             try:
                 p = subprocess.Popen(
-                    argv, cwd=cwd, env=env, stdout=out, stderr=err, start_new_session=True
-                )
+                    argv, cwd=cwd, env=env, stdout=out, stderr=err, start_new_session=True,
+                    pass_fds=pass_fds,
+                )  # fmt: skip
             except OSError as e:
                 return 127, str(e)
             try:

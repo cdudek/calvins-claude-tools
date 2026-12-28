@@ -523,15 +523,16 @@ def ensure_baseline(g: Gate, target: str) -> tuple[Path, str | None]:
     exists: a detached run may still be using it), else (path, why it failed)."""
     path = baseline_path(g)
     try:
-        leftovers.set_aside_half_made(g.top, path)
+        unfinished = leftovers.check_worktree(g.top, path)
+        if path.exists() and not unfinished:
+            return path, None
+        if not path.exists():
+            args = ["--detach", "--", str(path), target]
+            code, said = leftovers.add_worktree(g.top, path, args, target)
+            if code:
+                return path, f"could not create the baseline worktree {path}: {said.strip()[:200]}"
     except RuntimeError as e:
         return path, str(e)
-    if path.exists():
-        return path, None
-    with leftovers.unstoppable():
-        made = _git(g.top, "worktree", "add", "-q", "--detach", "--", str(path), target)
-    if made.returncode:
-        return path, f"could not create the baseline worktree {path}: {made.stderr.strip()[:200]}"
     if not run_setup(g, path):
         return path, f"setup `{g.plan.get('setup')}` failed in the baseline worktree {path}"
     return path, None
@@ -539,7 +540,7 @@ def ensure_baseline(g: Gate, target: str) -> tuple[Path, str | None]:
 
 def drop_baseline(g: Gate) -> None:
     if baseline_path(g).exists():
-        _git(g.top, "worktree", "remove", "--force", "--", str(baseline_path(g)))
+        leftovers.drop_worktree(g.top, baseline_path(g))
 
 
 # ---- checkpoints ----

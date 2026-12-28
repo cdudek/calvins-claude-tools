@@ -1008,7 +1008,7 @@ class Tasks:
         reattach = False
         with self.lock:
             try:
-                leftovers.set_aside_half_made(self.repo, path)
+                unfinished = leftovers.check_worktree(self.repo, path)
             except RuntimeError as e:
                 return Out(False, str(e))
             if not path.exists():
@@ -1020,20 +1020,18 @@ class Tasks:
                     reattach = True  # a surviving task branch with its own commits: keep them
                 elif _git(self.repo, "branch", "-f", "--", name, head).returncode:
                     return Out(False, f"git branch -f {name} failed")
-                with leftovers.unstoppable():
-                    made = _git(self.repo, "worktree", "add", "-q", "--", str(path), name)
-                if made.returncode:
-                    return Out(
-                        False, f"could not create the worktree {path}: {made.stderr.strip()[:200]}"
-                    )
+                code, said = leftovers.add_worktree(self.repo, path, ["--", str(path), name], head)
+                if code:
+                    return Out(False, f"could not create the worktree {path}: {said.strip()[:200]}")
                 if not reattach and _out(path, "rev-parse", "HEAD") != head:
                     return Out(False, f"{path} HEAD is not the milestone head {head}")
+                fresh = True
+            else:
+                fresh = unfinished
+            if fresh:
                 exclude_request(path)
                 if not self.plan.get("setup"):
                     self.cow_ignored(path)
-                fresh = True
-            else:
-                fresh = False
             # the tip as it was before this task's first builder, in a file no builder can write:
             # `finish` measures by this, never by the ref, and a retry never records it again
             st = self.state()
