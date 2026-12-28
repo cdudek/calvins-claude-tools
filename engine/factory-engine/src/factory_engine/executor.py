@@ -58,6 +58,9 @@ Rules the plan left open, decided here:
   route is the group's `next.done`. The loop guard and the stall rule see the group, not its
   members. The members begun are the entries of `progress`: a crash resumes only those, with no
   second visit, and the apps the members started are stopped once the whole group has ended.
+  A member that had reached its verdict before the crash (`finished`) does not run again while the
+  candidate, its input and the engine are the same: the resume records that verdict. Only steps
+  `ports.candidate` knows (the paid reviews of a release) take part.
   A run a member stopped there, on an outcome the flow routes on since an upgrade, goes on from
   the stored verdicts (`_judged`).
 """
@@ -68,7 +71,7 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -143,6 +146,7 @@ class _Visit:
     first_turn: int | None = None  # the first iteration's: later ones resume a session
     iterations: int = 0
     unavailable: str = ""
+    refused: bool = False  # the eval asked for another try and none was left
 
     def absorb(self, res: Result) -> None:
         self.log = res.log
@@ -560,6 +564,7 @@ class Executor:
             elif r.pending and r.pending["step"] == sid:
                 r.pending = None
             r.progress.pop(sid, None)
+            r.finished.pop(sid, None)
             self._go(r, step, sd, target or BLOCKED, why or f"`{sid}` -> {outcome}{said}", group)
             if group is None:
                 r.inflight = None
@@ -649,7 +654,7 @@ class Executor:
                 r.cuts[gid] = cut
                 if resuming:
                     return
-                r.inflight = gid
+                r.inflight, r.finished = gid, {}
                 r.recent = (r.recent + [[gid, dg]])[-2:]
                 for m in run:  # `progress` holds the members begun and not yet recorded
                     r.visits[m.id] = r.visits.get(m.id, 0) + 1
@@ -661,10 +666,24 @@ class Executor:
             for m in run:
                 self.events.mark("span.open", run=self.run_id, step=m.id, visit=at[m.id][0], at=now)
 
+            sees = self.ports.candidate or (lambda uses: "")
+            engine = engine_revision()
+
             def work(m: FlowStep) -> tuple[_Visit, float]:
                 visit, session, done = at[m.id]
-                resume_at = (session, done) if resuming else (None, 0)
-                v = self._visit(m, self.defs[m.uses], inputs[m.id], visit, resume_at, cleanup=False)
+                seen = sees(m.uses)
+                key = digest([seen, engine, visit, inputs[m.id]])
+                had = rec.finished.get(m.id) or {}
+                if resuming and seen and had.get("key") == key:
+                    return _Visit(**had["visit"]), now
+                # a verdict on something else is no try at this: the review starts afresh
+                resume_at = (session, done) if resuming and not had else (None, 0)
+                sd = self.defs[m.uses]
+                v = self._visit(m, sd, inputs[m.id], visit, resume_at, cleanup=False)
+                if self._verdict(m, sd, v) and seen and sees(m.uses) == seen:
+                    kept = {"key": key, "visit": asdict(v)}
+                    with self._saving:
+                        self.store.update(lambda r: r.finished.update({m.id: kept}))
                 return v, self.clock()
 
             try:
@@ -686,6 +705,14 @@ class Executor:
             self._stall(r, gid)
 
         return self.store.update(close)
+
+    def _verdict(self, m: FlowStep, sd: StepDef, v: _Visit) -> bool:
+        """Member `m` finished with a verdict that goes on: not one an absent agent, a waiting job,
+        a broken machine or a report the eval refused left, those run again."""
+        going_on = m.next.get(v.outcome or "") in self.steps
+        return going_on and not (
+            v.unavailable or v.pending or v.refused or self._environment(m, sd, v, v.outcome)
+        )
 
     def _judged(self, was: RunRecord, rec: RunRecord, g: FlowStep) -> bool:
         """A run a member stopped inside group `g`, on an outcome this flow now routes on (an
@@ -815,6 +842,7 @@ class Executor:
                 if ev.retry and not skip_run and iteration < max_iterations:
                     feedback = ev.log
                     continue
+                v.refused = ev.retry
                 v.items += ev.items  # a retry that cannot repeat (the last iteration) keeps them
             break
         v.iterations = iteration
