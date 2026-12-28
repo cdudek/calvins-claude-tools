@@ -273,7 +273,7 @@ def test_every_careless_route_to_a_protected_path_is_denied(tmp_path):
                 "echo a#b; ls ~/.claude/plugins/cache", "cp x --target-directory=$HOME/.claude/plugins/cache", "X=~/.claude/plugins/cache; ls $X", "docker run -v ~/x:/x -v x:$HOME/.claude/plugins/cache y",
                 "git commit -m \"fix\n# note\" && rm -rf ~/.claude/plugins/cache", "echo x \\\n  > ~/.claude/plugins/cache/x", "echo 'unbalanced; ls ~/.claude/plugins/cache",
                 "bash -c 'rm -rf ~/.claude/plugins/cache'", f"python3 \\\n  - <<'EOF'\nopen('{cfg}/{kits}', 'w')\nEOF", f"python3 - <<'EOF'\nopen('{cfg}/{kits}', 'w')\nEOF",
-                f"bash <<EOF\nrm {cfg}/{kits}\nEOF", f"cat <<EOF | bash\nrm {cfg}/{kits}\nEOF", f"cat <<'EOF' > ~/.claude/{kits}\nx\nEOF", "cat <<<word\nls ~/.claude/plugins/cache"):
+                f"bash <<EOF\nrm {cfg}/{kits}\nEOF", f"bash<<EOF\nrm {cfg}/{kits}\nEOF", f"python3<<EOF\nopen('{cfg}/{kits}', 'w')\nEOF", f"cat <<EOF | bash\nrm {cfg}/{kits}\nEOF", f"cat <<'EOF' > ~/.claude/{kits}\nx\nEOF", "cat <<<word\nls ~/.claude/plugins/cache"):
         assert bash(cmd, tmp_path / "sdlc", cwd=project, env=env) == "deny", cmd
 
 

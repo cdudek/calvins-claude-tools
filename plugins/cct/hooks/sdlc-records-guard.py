@@ -117,7 +117,7 @@ def split_heredocs(cmd: str) -> tuple[str, str]:
         else:
             out.append(line)
             end = (re.findall(r"(?<!<)<<-?\s*['\"]?(\w+)", line) or [""])[0]
-            runs = any(INTERPRETER.fullmatch(os.path.basename(w)) for w in re.split(r"[\s|;&()]+", line))
+            runs = any(INTERPRETER.fullmatch(os.path.basename(w)) for w in re.split(r"[\s|;&()<]+", line))
     return cmd if end else "\n".join(out), "\n".join(code)
 
 
