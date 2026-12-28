@@ -15,6 +15,7 @@ import pytest
 
 from factory_engine import cli, cli_owner, portset, repos
 from factory_engine.record import RunRecord
+from factory_engine.stepkit.native import same_refusal
 from factory_engine.store import GitRefStore
 from factory_engine.tasks import TEST_EDIT_REQUEST
 from tests.test_tasks import World, git
@@ -214,3 +215,14 @@ def test_a_misquote_without_a_delta_is_an_ordinary_refusal(tmp_path: Path) -> No
     (wt / TEST_EDIT_REQUEST).write_text(json.dumps(ask))
     out = w.t.finish("T1")
     assert out.kind == "refused" and "is not a sentence" in out.text, out.text
+
+
+# -- 11: a refusal whose counts or requirements changed is progress, not the same refusal
+def test_same_refusal_keeps_counts_and_requirement_ids() -> None:
+    head = "T1 refused (retry 1 of 3):\ntests fail: npm test\n"
+    again = head.replace("retry 1", "retry 2")
+    a = head + "5 failed, 1 passed: req-1"
+    assert same_refusal(a) != same_refusal(again + "1 failed, 5 passed: req-2")
+    assert same_refusal(head + "at 09:41:07, 2 failed in 3.2s, 5 failed in 812 ms at 1a2b3c4d") == (
+        same_refusal(again + "at 09:55:00, 2 failed in 4s, 5 failed in 90 ms at 9f8e7d6c")
+    )

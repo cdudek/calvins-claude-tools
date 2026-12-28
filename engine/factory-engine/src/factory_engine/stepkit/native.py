@@ -66,7 +66,7 @@ from factory_engine.stepkit import (
 from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.adr import write_index
 from factory_engine.stepkit.app import free_port
-from factory_engine.stepkit.checks import NOT_CODE, configured, noise, spec_ids
+from factory_engine.stepkit.checks import NOT_CODE, configured, spec_ids
 from factory_engine.stepkit.findings import FIX_TOUCHES, blocks, finding_files, findings_of
 from factory_engine.stepkit.kit import Kit, Shell, write_evidence
 from factory_engine.stepkit.plan import next_requirement
@@ -783,9 +783,19 @@ def checked_visit(
 OUTSIDE = re.compile(r"INTEGRITY FAIL outside [^:\n]+: (.+)")
 
 
+# what differs between two runs of one failure: the retry count, a hash, a time of day, a duration
+_VOLATILE = re.compile(
+    r" [(]retry \d+ of \d+[)]"
+    r"|\b(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,}\b"
+    r"|\b\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?\b"
+    r"|\b\d+(?:\.\d+)? ?(?:ms|s|sec|seconds|min)\b"
+)
+
+
 def same_refusal(text: str) -> str:
-    """What a refusal says, apart from which retry it was and from its numbers and hashes."""
-    return noise(re.sub(r" [(]retry \d+ of \d+[)]", "", text))
+    """What a refusal says, apart from what differs from run to run. Counts and requirement ids
+    stay: "5 failed" then "1 failed" is progress."""
+    return _VOLATILE.sub("#", text)
 
 
 def outside_files(text: str) -> set[str]:
