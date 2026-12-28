@@ -127,10 +127,13 @@ def uncovered_paths(kit: Kit, base: str, candidate: str) -> list[str]:
     return [p for p in changed if not any(checks._touches([p], str(c["when"])) for c in listed)]
 
 
-def checks_prove(kit: Kit, base: str, candidate: str) -> frozenset[str]:
+def checks_prove(
+    kit: Kit, base: str, candidate: str, known: list[dict[str, str]] | None = None
+) -> frozenset[str]:
     """The requirements the configured checks that run for this diff `prove` (`run_checks`' rule:
-    one with a `when` runs only when the diff touches its folder). A check that is skipped proves
-    nothing."""
+    one with a `when` runs only when the diff touches its folder). A check that is skipped, or one
+    listed as `known` red, proves nothing."""
+    red = {e["command"] for e in known or []}
     code, names = kit.shell.run(["git", "diff", "--name-only", f"{base}...{candidate}"], kit.cwd)
     changed = (
         [ln.strip() for ln in names.splitlines() if ln.strip()] if base and code == 0 else None
@@ -140,7 +143,8 @@ def checks_prove(kit: Kit, base: str, candidate: str) -> frozenset[str]:
     return frozenset(
         r
         for c in checks.configured(kit.cwd)
-        if not c.get("when") or changed is None or checks._touches(changed, str(c["when"]))
+        if c["command"] not in red
+        and (not c.get("when") or changed is None or checks._touches(changed, str(c["when"])))
         for r in checks.credited(c, own, slug)
     )
 
@@ -403,7 +407,9 @@ def change_files(root: Path, change: Any) -> list[str]:
     return light_path.parse(file.read_text()).files if file.is_file() else []
 
 
-def docs_since_proven(kit: Kit, candidate: str, setup: str) -> checks.Outcome | None:
+def docs_since_proven(
+    kit: Kit, candidate: str, setup: str, known: list[dict[str, str]] | None = None
+) -> checks.Outcome | None:
     """The previous PASS of the repo's checks (the newest `kind: checks` record) stands when only
     docs and copy changed since the code it passed on: no rerun, the same result at the new head.
     Any other diff, another command list or setup, or a code tree already cached (checks.py's
@@ -423,11 +429,16 @@ def docs_since_proven(kit: Kit, candidate: str, setup: str) -> checks.Outcome | 
         return None
     if not docs_only_between(kit, old, code):
         return None
+    commands = [str(c["command"]) for c in configured]
+    try:
+        red = checks.red_then(last, commands, known or [])
+    except ValueError:
+        return None
     own = checks.spec_ids(kit.cwd)
     return checks.Outcome(
-        ran=True, commands=[str(c["command"]) for c in configured],
+        ran=True, commands=commands, known_red=red,
         proved=[
-            r for c in configured
+            r for c in configured if c["command"] not in red
             for r in checks.credited(c, own, str(getattr(kit.change, "slug", "") or ""))
         ],  # fmt: skip
         transcript=f"docs only since the checks passed on {old[:12]}: not run again",
@@ -533,11 +544,12 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     exp = expected_for(doc, kit)
     seen = None
     if inputs(doc).get("scope") == "final":
+        change = inputs(doc).get("change") or {}
         proves = checks_prove(
-            kit,
-            str((inputs(doc).get("change") or {}).get("approved") or ""),
-            exp["candidate"],
+            kit, str(change.get("approved") or ""), exp["candidate"], known_red_of(kit, change)
         )
+        if docs_only(inputs(doc), kit):  # the checks do not run for it: they prove nothing here
+            proves = frozenset()
         carry = carry_over(inputs(doc).get("previous"), exp, proves)
         if light(inputs(doc)):
             code = kit.change.code_sha(exp["candidate"], kit.cwd)
@@ -608,6 +620,11 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     }
 
 
+def known_red_of(kit: Kit, change: dict[str, Any]) -> list[dict[str, str]]:
+    """The checks that are red on the base on purpose: the repo's list and the plan's own."""
+    return checks.known_red(kit.cwd, readiness.plan_block(kit, change))
+
+
 def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ins, m = inputs(doc), milestone_of(doc)
     exp = ins.get("expected") or expected_for(doc, kit)
@@ -616,16 +633,17 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     exp, rep = withhold(exp, rep, gone)
     change_info = ins.get("change") or {}
     skipped = docs_only(ins, kit)
+    known = known_red_of(kit, change_info)
     gate = (
         checks.Outcome(transcript="docs only: ci-paths.json selects no job")
         if skipped
-        else docs_since_proven(kit, exp["candidate"], str(ins.get("setup") or ""))
+        else docs_since_proven(kit, exp["candidate"], str(ins.get("setup") or ""), known)
         or checks.run_checks(  # code, not the model, runs the project's checks
             kit,
             exp["candidate"],
             str(change_info.get("approved") or ""),
             str(ins.get("setup") or ""),
-            checks.known_red(kit.cwd, readiness.plan_block(kit, change_info)),
+            known,
         )
     )
     if not gate.ok and gate.env:  # a broken environment is not a code bug: no builder can fix it
@@ -641,7 +659,8 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         kit.change.add(
             {"t": "evidence", "kind": "checks", "M": m["id"], "result": gate.status.upper(),
              "codeSha": kit.change.code_sha(exp["candidate"], kit.cwd),
-             "command": "; ".join(gate.commands) or "-", "setup": str(ins.get("setup") or "")}
+             "command": "; ".join(gate.commands) or "-", "setup": str(ins.get("setup") or ""),
+             "knownRed": gate.known_red}
         )  # fmt: skip
     if gate.blocks and ins.get("scope") == "final":  # the release is never built on no checks
         return {"outcome": "unproven", "log": UNCHECKED + "\n" + seen}

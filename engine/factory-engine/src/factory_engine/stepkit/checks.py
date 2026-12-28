@@ -230,20 +230,37 @@ def _touches(paths: list[str], folder: str) -> bool:
     return any(p == folder or p.startswith(f"{folder}/") for p in paths)
 
 
-def _passed_before(kit: Kit, candidate: str, commands: list[str], setup: str) -> str:
-    """The code sha when the ledger's `kind: checks` record says this very command list passed on
-    this very code (`code_sha`: the tree without changes/, specs/ and .factory/) after this very
-    setup, else "". Other code, another list or another setup always runs again; so does anything
-    that did not pass."""
+def red_then(row: dict[str, Any], commands: list[str], known: list[dict[str, str]]) -> list[str]:
+    """The checks a passing `kind: checks` record counts as known red: they failed, so they prove
+    nothing. ValueError when the record is no pass today: a check it excused is not listed as known
+    red any more, or it says nothing (an engine before 2.25.24) and one of its checks is listed."""
+    listed = {e["command"] for e in known}
+    red = row.get("knownRed")
+    if red is None and listed & set(commands) or set(red or []) - listed:
+        raise ValueError("the record does not say which of its checks failed")
+    return list(red or [])
+
+
+def _passed_before(
+    kit: Kit, candidate: str, commands: list[str], setup: str, known: list[dict[str, str]]
+) -> tuple[str, list[str]] | None:
+    """The code sha and the known red checks when the ledger's `kind: checks` record says this very
+    command list passed on this very code (`code_sha`: the tree without changes/, specs/ and
+    .factory/) after this very setup, else None. Other code, another list or another setup always
+    runs again; so does anything that did not pass."""
     sha = kit.change.code_sha(candidate, kit.cwd)
     want = "; ".join(commands) or "-"
-    seen = any(
-        r.get("t") == "evidence" and r.get("kind") == "checks" and r.get("result") == "PASS"
-        and r.get("codeSha") == sha and r.get("command") == want
-        and r.get("setup", "") == setup
-        for r in kit.change.records()
-    )  # fmt: skip
-    return (sha or "") if seen and sha else ""
+    for r in reversed(kit.change.records() if sha else []):
+        if (
+            r.get("t") == "evidence" and r.get("kind") == "checks" and r.get("result") == "PASS"
+            and r.get("codeSha") == sha and r.get("command") == want
+            and r.get("setup", "") == setup
+        ):  # fmt: skip
+            try:
+                return str(sha), red_then(r, commands, known)
+            except ValueError:
+                continue
+    return None
 
 
 def run_checks(
@@ -326,9 +343,12 @@ def _run_checks(
     out.commands = [str(c["command"]) for c in checks]
     if changed is not None and all(c.get("when") for c in checks):  # nothing covers the rest
         out.uncovered = [p for p in code if not any(_touches([p], str(c["when"])) for c in checks)]
-    if cached := _passed_before(kit, candidate, out.commands, setup):
-        out.transcript = f"cached: these checks already passed on this code ({cached})"
-        out.proved = [r for c in checks for r in credited(c, own, slug)]
+    if cached := _passed_before(kit, candidate, out.commands, setup, known or []):
+        out.known_red = cached[1]
+        out.transcript = f"cached: these checks already passed on this code ({cached[0]})"
+        out.proved = [
+            r for c in checks if c["command"] not in out.known_red for r in credited(c, own, slug)
+        ]
         return out
     wt = Path(tempfile.mkdtemp(prefix="factory-checks-"))
     added, why = kit.shell.run(["git", "worktree", "add", "--detach", str(wt), candidate], kit.cwd)
