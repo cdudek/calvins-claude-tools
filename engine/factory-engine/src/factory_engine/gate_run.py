@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from factory_engine import ci_paths, compare, ledger, repo_commands
+from factory_engine import ci_paths, compare, ledger, leftovers, repo_commands
 from factory_engine.basetip import cut_ref
 from factory_engine.integrity import check, merge_subjects, merged_task
 from factory_engine.node_pin import missing
@@ -522,9 +522,11 @@ def ensure_baseline(g: Gate, target: str) -> tuple[Path, str | None]:
     """(path, None) of the detached baseline worktree at the target with `setup` run (kept when it
     exists: a detached run may still be using it), else (path, why it failed)."""
     path = baseline_path(g)
+    leftovers.set_aside_half_made(g.top, path)
     if path.exists():
         return path, None
-    made = _git(g.top, "worktree", "add", "--detach", "--", str(path), target)
+    with leftovers.unstoppable():
+        made = _git(g.top, "worktree", "add", "-q", "--detach", "--", str(path), target)
     if made.returncode:
         return path, f"could not create the baseline worktree {path}: {made.stderr.strip()[:200]}"
     if not run_setup(g, path):

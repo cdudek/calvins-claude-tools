@@ -9,8 +9,10 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 MARK = "FACTORY_STARTED"  # in the environment of everything the engine starts, and theirs
@@ -193,6 +195,67 @@ def stop_in_worktree(repo: Path, path: Path | None) -> None:
             stop(path)
 
 
+@contextmanager
+def unstoppable() -> Iterator[None]:
+    """Hold SIGTERM back while git makes or removes a worktree: the git started inside inherits
+    the hold, so a stop cannot leave half a checkout. SIGKILL still can; `set_aside_half_made`
+    is what recovers then."""
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+
+
+def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args], capture_output=True, text=True, errors="replace"
+    )
+
+
+def why_no_git(folder: Path) -> str:
+    """Why git cannot run in `folder`, "" when it can."""
+    said = _git(folder, "rev-parse", "--git-dir")
+    return f"git cannot run in {folder}: {said.stderr.strip()[-200:]}" if said.returncode else ""
+
+
+def _own_checkout(folder: Path) -> bool:
+    """git, asked in `folder`, answers for `folder` itself: without its `.git` it would answer
+    for the checkout around it."""
+    said = _git(folder, "rev-parse", "--show-toplevel")
+    return said.returncode == 0 and Path(said.stdout.strip()).resolve() == folder.resolve()
+
+
+def set_aside_half_made(repo: Path, wt: Path) -> None:
+    """Before `wt` is used again: a worktree git does not really know (the engine was stopped
+    while git made or removed it) is moved into `.factory/kept`, never deleted, so the caller
+    makes it again from its branch. Any other git failure raises, naming the folder."""
+    if not wt.exists() or wt.resolve().parent.name != ".worktrees":
+        return
+    own = _own_checkout(wt)
+    # git writes the index when the checkout is done
+    index = _git(wt, "rev-parse", "--path-format=absolute", "--git-path", "index").stdout.strip()
+    if own and Path(index).exists():
+        return
+    dot = wt / ".git"
+    lost = not dot.exists() or (
+        dot.is_file() and not (wt / dot.read_text().removeprefix("gitdir:").strip()).exists()
+    )
+    if not (own or lost):
+        raise RuntimeError(why_no_git(wt) or f"git cannot run in {wt}: it is not its own checkout")
+    common = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+    kept = Path(common).parent / ".factory" / "kept"
+    kept.mkdir(parents=True, exist_ok=True)
+    (kept / ".gitignore").write_text("*\n")  # ignores itself
+    to, n = kept / f"{wt.name}-half-made", 0
+    while to.exists():
+        to, n = kept / f"{wt.name}-half-made.{n + 1}", n + 1
+    _git(repo, "worktree", "unlock", str(wt))  # a killed `add` stays locked, and prune skips it
+    shutil.move(wt, to)
+    _git(repo, "worktree", "prune")
+    print(f"factory: {wt} was a half-made worktree, moved to {to}", file=sys.stderr)
+
+
 def beyond(entries: Iterable[str], setup: Iterable[str]) -> list[str]:
     """The `git status -z` entries that setup did not leave. A state file an older engine wrote
     holds its first line stripped."""
@@ -205,6 +268,8 @@ def remove_worktree(repo: Path, wt: Path, keep: Path, setup: Iterable[str] = ())
     left, as `git status` named them), and remove it with its folder. A worktree with changed
     tracked files or a nested repository stays, so no work is lost. True when it is gone."""
     stop_in_worktree(repo, wt)
+    if not _own_checkout(wt):  # half made: not ours to judge, `set_aside_half_made` keeps it
+        return False
     said = subprocess.run(
         ["git", "-C", str(wt), "status", "--porcelain", "-z", "--untracked-files=all"],
         capture_output=True, text=True, errors="surrogateescape",
@@ -224,10 +289,8 @@ def remove_worktree(repo: Path, wt: Path, keep: Path, setup: Iterable[str] = ())
             to, n = keep / f"{name}.{n + 1}", n + 1
         to.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(wt / name, to)
-    subprocess.run(
-        ["git", "-C", str(repo), "worktree", "remove", "--force", "--", str(wt)],
-        capture_output=True,
-    )  # fmt: skip
+    with unstoppable():
+        _git(repo, "worktree", "remove", "--force", "--", str(wt))
     if wt.exists() and not (wt / ".git").exists():  # git let it go: what is left is debris
         shutil.rmtree(wt, ignore_errors=True)
     return not wt.exists()

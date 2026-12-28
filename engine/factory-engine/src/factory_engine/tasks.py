@@ -818,6 +818,8 @@ class Tasks:
     # -- target
     def target(self, resume: bool = False) -> Out:
         """Record the integration tip as the milestone's target SHA and run `setup` once."""
+        if why := leftovers.why_no_git(self.repo):
+            return Out(False, why)
         ref = self.tip_ref()
         if ref.startswith("refs/remotes/"):
             _git(self.repo, "fetch", "-q", "--", "origin")
@@ -996,6 +998,8 @@ class Tasks:
         recs = self.records()
         if REPAIR.fullmatch(task) and not self.open_conflict():
             return Out(False, f"{self.ms} has no open merge-conflict item to repair")
+        if why := leftovers.why_no_git(self.repo):
+            return Out(False, why)
         head = _out(self.repo, "rev-parse", "--verify", f"refs/heads/{branch}") if branch else None
         if not head:
             return Out(False, f"cannot resolve the milestone branch {branch!r}")
@@ -1003,6 +1007,7 @@ class Tasks:
             return Out(True, f"{task} already merged into {branch}", "merged")
         reattach = False
         with self.lock:
+            leftovers.set_aside_half_made(self.repo, path)
             if not path.exists():
                 have = _out(self.repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}")
                 if have is None:
@@ -1012,7 +1017,8 @@ class Tasks:
                     reattach = True  # a surviving task branch with its own commits: keep them
                 elif _git(self.repo, "branch", "-f", "--", name, head).returncode:
                     return Out(False, f"git branch -f {name} failed")
-                made = _git(self.repo, "worktree", "add", "--", str(path), name)
+                with leftovers.unstoppable():
+                    made = _git(self.repo, "worktree", "add", "-q", "--", str(path), name)
                 if made.returncode:
                     return Out(
                         False, f"could not create the worktree {path}: {made.stderr.strip()[:200]}"
