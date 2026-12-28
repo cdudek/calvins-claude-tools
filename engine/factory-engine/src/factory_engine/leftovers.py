@@ -215,14 +215,17 @@ def worktree_git(repo: Path, *args: str, shell: Shell | None = None) -> tuple[in
 
 
 def _reason(run: str) -> str:
-    return f"factory run {run} works from this folder"
+    """Of the whole run, also when only its child `run` was taken up."""
+    return f"factory run {run.partition('/')[0]} works from this folder"
 
 
 def lock(folder: Path, run: str, shell: Shell | None = None) -> None:
-    """Lock the linked worktree `folder` for `run`, so no clean-up removes it while the run lives
-    (parked too). git refuses for the main checkout and for a worktree somebody locked already,
-    whose reason stays: both are fine."""
-    worktree_git(folder, "lock", "--reason", _reason(run), str(folder), shell=shell)
+    """Lock the linked worktree `folder` is in for `run`, so no clean-up removes it while the run
+    lives (parked too). git refuses for the main checkout and for a worktree somebody locked
+    already, whose reason stays: both are fine."""
+    code, top = (shell or RealShell()).run(["git", "rev-parse", "--show-toplevel"], folder)
+    if code == 0:
+        worktree_git(folder, "lock", "--reason", _reason(run), top.rstrip("\n"), shell=shell)
 
 
 def unlock(
@@ -230,9 +233,11 @@ def unlock(
 ) -> list[Path]:
     """Unlock the worktrees locked for `run` (or just `only`), wherever they are; never one with
     another reason. Returns them."""
-    code, said = worktree_git(repo, "list", "--porcelain", shell=shell)
+    # shortcut: git cannot unlock "only if the reason is still this", so a lock somebody swaps in
+    # between the list and the unlock goes too; matters only if locks are changed by programs
+    code, said = worktree_git(repo, "list", "--porcelain", "-z", shell=shell)
     found, path = [], ""
-    for line in said.splitlines() if code == 0 else []:
+    for line in said.split("\0") if code == 0 else []:
         if line.startswith("worktree "):
             path = line[len("worktree ") :]
         elif line == f"locked {_reason(run)}" and (only is None or Path(path) == only.resolve()):

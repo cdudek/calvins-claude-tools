@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from factory_engine import cli, leftovers
+from factory_engine import cli, end, leftovers
 from factory_engine.cli_owner import cmd_resume, cmd_run_issue
 from factory_engine.fakes import ScriptedPorts
 from factory_engine.loader import load_flow
@@ -20,7 +20,7 @@ from factory_engine.stepkit import native
 from factory_engine.store import GitRefStore
 from factory_engine.trackers import FakeTracker, TrackerConfig
 from tests.conftest import M1
-from tests.test_native import _adopted, _git
+from tests.test_native import _adopted, _commit, _git, call
 from tests.test_owner import stopped_run, with_evals
 
 OURS = "factory run r1 works from this folder"
@@ -135,3 +135,105 @@ def test_a_milestone_checkout_is_locked_and_the_engine_can_still_replace_it(
     shutil.rmtree(wt)  # deleted outside git: its record is locked, by us
     assert native.ensure_worktree(e, "x", "M7", "main") == wt and (wt / ".git").exists()
     assert locks(repo)[wt.name] == want
+
+
+def test_a_run_started_by_flow_name_holds_and_frees_its_folder(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[dict[str, str]] = []
+    ends = iter(["park", "done"])
+
+    class Engine:
+        def __init__(self, flow: object, defs: object, store: GitRefStore, *a: object, **k: object):
+            self.store = store
+
+        def start(self, plan: object, issue: object) -> None:
+            self.store.init(RunRecord(run_id="r1", flow="change", status="running"))
+
+        def run(self, resume: bool) -> RunRecord:
+            seen.append(locks(folder))
+            return RunRecord(run_id="r1", flow="change", status=next(ends))
+
+    monkeypatch.setattr(cli, "Executor", Engine)
+    monkeypatch.setattr(cli.PortSet, "real", staticmethod(lambda *a, **k: None))
+    argv = ["run", "change", "--run-id", "r1", "--repo", str(folder)]
+    assert cli.main(argv) == 1
+    assert locks(folder) == {"plan": OURS}  # parked
+    GitRefStore(folder, "r1").update(lambda r: setattr(r, "status", "running"))
+    monkeypatch.setattr(Engine, "start", lambda self, plan, issue: None)
+    assert cli.main(argv) == 0
+    assert seen == [{"plan": OURS}] * 2 and locks(folder) == {}
+
+
+def test_the_steps_own_checkout_is_locked_too_and_from_any_folder_inside(
+    folder: Path, tracker: FakeTracker, defs: dict[str, StepDef]
+) -> None:
+    main = folder.parent / "main"
+    stopped_run(main, tracker, defs)
+    answer(main, "a")
+    ports = ScriptedPorts({"gate": ["passed"], "verify": ["nonsense"]})
+    ports.current["suites"] = {"outcome": "passed"}
+    (folder / "sub").mkdir()
+    cmd_resume(main, "1", defs=with_evals(defs), tracker=tracker, cfg=TrackerConfig(),
+               ports=ports.ports, flow=load_flow(M1 / "flows" / "milestone.yaml"),
+               worktree=folder / "sub")  # fmt: skip
+    assert locks(main) == {"plan": OURS}
+
+
+def test_a_run_that_only_just_started_gets_the_folder_when_the_first_one_ends(
+    folder: Path,
+) -> None:
+    for run in ("r1", "r2"):
+        GitRefStore(folder, run).init(RunRecord(run_id=run, flow="change", status="running"))
+        end.hold_folders(folder, run, None)  # no step has run, so there is no log yet
+    end.free_folders(folder, "r1")
+    assert locks(folder) == {"plan": OURS.replace("r1", "r2")}
+
+
+def test_a_run_inside_another_runs_milestone_keeps_the_outer_folder_locked(folder: Path) -> None:
+    inner = folder / ".worktrees" / "r1-M1"
+    _git(folder, "worktree", "add", "-q", "-b", "m", str(inner))
+    for run, at in (("r1", folder), ("r2", inner)):
+        GitRefStore(folder, run).init(RunRecord(run_id=run, flow="change", status="running"))
+        end.hold_folders(at, run, None)
+    end.free_folders(folder, "r1")
+    theirs = OURS.replace("r1", "r2")
+    assert locks(folder) == {"plan": theirs, "r1-M1": theirs}
+
+
+def test_a_child_taken_up_alone_locks_for_its_run_and_frees_nothing(folder: Path) -> None:
+    end.hold_folders(folder, "r1/M1", None)
+    end.free_folders(folder, "r1/M1")  # the milestone is over, the run is not
+    assert locks(folder) == {"plan": OURS}
+    end.free_folders(folder, "r1")
+    assert locks(folder) == {}
+
+
+def test_a_line_break_in_a_folder_name_never_frees_another_folder(folder: Path) -> None:
+    odd = folder.parent / "plan\nold"
+    _git(folder, "worktree", "add", "-q", "-b", "odd", str(odd))
+    leftovers.lock(odd, "r1")
+    _git(folder, "worktree", "lock", "--reason", "mine", str(folder))
+    assert leftovers.unlock(folder, "r1") == [odd]
+    assert "locked mine" in _git(folder, "worktree", "list", "--porcelain")
+
+
+def test_a_milestone_that_cannot_take_the_cut_leaves_its_checkout_locked(tmp_path: Path) -> None:
+    e, _, _ = _adopted(tmp_path, {"c.txt": "c"})
+    repo = e.ctx.repo
+    _git(repo, "worktree", "add", "-q", "-b", "milestone/x-M5", str(tmp_path / "w"), "HEAD~1")
+    _commit(tmp_path / "w", {"b.txt": "mine"}, "clashes with main")
+    _git(repo, "worktree", "remove", "--force", str(tmp_path / "w"))
+    with pytest.raises(RuntimeError, match="cannot take the cut"):
+        native.ensure_worktree(e, "x", "M5", "main")
+    assert locks(repo) == {"x-M5": OURS.replace("r1", e.ctx.run_id)}
+
+
+def test_a_release_in_the_last_milestones_checkout_locks_it(tmp_path: Path) -> None:
+    e, _, _ = _adopted(tmp_path, {"c.txt": "c"})
+    repo = e.ctx.repo
+    own = repo / ".worktrees" / "s-M2"
+    _git(repo, "worktree", "add", "-q", "-b", "milestone/s-M2", str(own))  # by an older engine
+    c = call("run_flow", flow="release")
+    assert native.release_checkout(e, c, "s", "M2", "main") == own
+    assert locks(repo) == {"s-M2": OURS.replace("r1", e.ctx.run_id)}

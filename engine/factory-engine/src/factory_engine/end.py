@@ -26,13 +26,26 @@ def ended(repo: Path, run_id: str) -> str:
     return str(root.issue.get("ended") or "") if root else ""
 
 
+def hold_folders(repo: Path, run_id: str, worktree: Path | None) -> None:
+    """The run works from here: lock its folders. Its log folder comes first: it is what tells
+    `free_folders` that this run is here too, when another run holds the lock."""
+    (repo / ".factory" / "runs" / run_id).mkdir(parents=True, exist_ok=True)
+    for folder in {repo, worktree or repo}:
+        leftovers.lock(folder, run_id)
+
+
 def free_folders(repo: Path, run_id: str) -> None:
     """The run is over: its worktrees lose the lock the engine set for it. A folder another run
-    that is not over also works from (its logs are there) is locked for that one instead."""
+    that is not over also works from (its logs are there, or in a worktree below it) is locked for
+    that one instead. A child that is over frees nothing: its run goes on."""
+    if "/" in run_id:
+        return
     for folder in leftovers.unlock(repo, run_id):
+        places = [folder, *folder.glob(".worktrees/*")]
         for other, rec in list_runs(repo):
             alive = "/" not in other and rec.status != DONE and not rec.issue.get("ended")
-            if alive and other != run_id and (folder / ".factory" / "runs" / other).is_dir():
+            here = any((p / ".factory" / "runs" / other).is_dir() for p in places)
+            if alive and other != run_id and here:
                 leftovers.lock(folder, other)
                 break
 

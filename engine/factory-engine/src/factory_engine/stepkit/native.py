@@ -1781,7 +1781,7 @@ def ensure_worktree(env: NativeEnv, slug: str, name: str, cut: str | Callable[[]
     """The milestone's checkout, locked for the run until the run is over (`end.free_folders`):
     its PR may merge while the run still needs the folder."""
     path = _checkout(env, slug, name, cut)
-    leftovers.lock(path, env.ctx.run_id.partition("/")[0], env.shell)
+    leftovers.lock(path, env.ctx.run_id, env.shell)
     return path
 
 
@@ -1795,7 +1795,7 @@ def _checkout(env: NativeEnv, slug: str, name: str, cut: str | Callable[[], str]
     branch = f"milestone/{slug}-{name}" if name != "release" else f"release/{slug}"
     run = env.shell.run
     # a folder deleted outside git is no checkout: its one record goes, one somebody locked stays
-    leftovers.unlock(env.ctx.repo, env.ctx.run_id.partition("/")[0], path, env.shell)
+    leftovers.unlock(env.ctx.repo, env.ctx.run_id, path, env.shell)
     leftovers.worktree_git(env.ctx.repo, "remove", "--force", str(path), shell=env.shell)
     missing = run(
         ["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], env.ctx.repo
@@ -1835,6 +1835,7 @@ def _checkout(env: NativeEnv, slug: str, name: str, cut: str | Callable[[], str]
         )
         if code != 0:
             raise RuntimeError(f"git worktree add {path} {branch} failed: {out.strip()[-300:]}")
+    leftovers.lock(path, env.ctx.run_id, env.shell)  # also when the merge below stops the run
     if not own:
         _bring_to(env, path, branch, start)
     return path
@@ -2156,6 +2157,7 @@ def release_checkout(env: NativeEnv, call: StepCall, slug: str, last: str, ref: 
             )[0]
             == 0
         ):
+            leftovers.lock(own, env.ctx.run_id, env.shell)
             return own
     wt = ensure_worktree(env, slug, "release", ref)
     if last:
