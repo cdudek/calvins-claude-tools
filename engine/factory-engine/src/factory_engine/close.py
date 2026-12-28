@@ -126,13 +126,13 @@ def _settle(
     return lines
 
 
-def _closed(tracker: Tracker, rec: RunRecord, issue: str) -> bool:
+def _closed(repo: Path, tracker: Tracker, rec: RunRecord, issue: str) -> bool:
     """The run issue was closed and no process is driving the run (beads closes an epic by itself
     when its last child closes). An issue the tracker does not know leaves the run shown."""
     from factory_engine.cli_owner import _lease_held
 
     try:
-        return tracker.get(issue).closed and not _lease_held(rec)
+        return tracker.get(issue).closed and not _lease_held(rec, repo)
     except IssueNotFound:
         return False
 
@@ -158,7 +158,7 @@ def sweep(
             number = release_pr(repo, slug)
             info = _pr(shell, repo, number) if number else {}
             if not info.get("mergedAt"):  # a merged release closes its issues below
-                closed = _closed(tracker, rec, issue)
+                closed = _closed(repo, tracker, rec, issue)
                 if closed != bool(rec.issue.get("closed")):
                     what = "closed, run no longer shown" if closed else "open again, run shown"
                     lines.append(f"run {issue}: issue {what}")

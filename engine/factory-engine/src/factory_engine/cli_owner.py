@@ -196,13 +196,13 @@ def listener(
     return lambda: poll_answers(store, tracker, cfg.owner)
 
 
-def _lease_held(rec: RunRecord, repo: Path | None = None) -> bool:
-    """A running record whose lease names a live process (any process on another machine). With
-    `repo`, a lease with no start time is judged by the run's log too, as `status` judges it."""
+def _lease_held(rec: RunRecord, repo: Path) -> bool:
+    """A running record whose lease names a live process (any process on another machine). A lease
+    with no start time is judged by the run's log in `repo` too, as `status` judges it."""
     if rec.status != RUNNING or not rec.lease:
         return False
-    log = repo / ".factory" / "runs" / rec.run_id / "events.jsonl" if repo else None
-    return repos.lease_alive(rec.lease, log.stat().st_mtime if log and log.is_file() else None)
+    log = repo / ".factory" / "runs" / rec.run_id / "events.jsonl"
+    return repos.lease_alive(rec.lease, log.stat().st_mtime if log.is_file() else None)
 
 
 def default_holdouts(repo: Path, rec: RunRecord, given: Path | None) -> Path | None:
@@ -258,7 +258,7 @@ def cmd_run_issue(
     me = repos.lease()
 
     def start(r: RunRecord) -> None:
-        if _lease_held(r) and r.lease != me:  # lost the race to another `run`
+        if _lease_held(r, repo) and r.lease != me:  # lost the race to another `run`
             raise LookupError(f"{run_id} is already running")
         if r.status == READY:
             r.status, r.current = RUNNING, flow.entry

@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from factory_engine import cli, cli_owner, repos
+from factory_engine import cli, cli_owner, portset, repos
 from factory_engine.record import RunRecord
 from factory_engine.store import GitRefStore
 
@@ -118,3 +118,23 @@ def test_resume_drops_the_dead_engines_start_time(
     monkeypatch.setattr(cli_owner, "_resume_run", resumed)
     assert cli.main(["resume", "x", "--repo", str(repo)]) == 0
     assert seen and seen[0]["pid"] == os.getpid() and "started" not in seen[0]
+
+
+# -- 7: every reader of a lease judges an old one by the run's log
+class Waited(Exception):
+    pass
+
+
+def test_claim_child_takes_an_old_lease_whose_pid_was_reused(
+    repo: Path, procs: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p = sleeper(procs, repo)
+    old_log(repo, "x/M1")
+    store = rec(repo, "x/M1", {"pid": p.pid, "host": "h", "machine": repos.machine()})
+
+    def nap(_: float) -> None:
+        raise Waited
+
+    monkeypatch.setattr(portset.time, "sleep", nap)
+    portset.claim_child(store, repo)
+    assert store.load().lease["pid"] == os.getpid()  # type: ignore[union-attr]

@@ -67,7 +67,7 @@ def test_a_reused_pid_is_not_the_engine(repo: Path) -> None:
     other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     try:  # the pid is alive, but it started at another time than the engine that wrote the lease
         stale = {**lease, "pid": other.pid, "started": lease["started"] - 3600}
-        assert not _lease_held(RunRecord(run_id="r", flow="c", status="running", lease=stale))
+        assert not _lease_held(RunRecord(run_id="r", flow="c", status="running", lease=stale), repo)
     finally:
         other.kill()
         other.wait()

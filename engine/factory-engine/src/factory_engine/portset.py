@@ -72,7 +72,7 @@ class PortSet:
 LEASE_POLL = 5.0  # seconds between looks at a child another process is driving
 
 
-def claim_child(store: GitRefStore) -> None:
+def claim_child(store: GitRefStore, repo: Path) -> None:
     """One driver per child run: wait while another live process (a manual `factory resume
     <run>/<milestone>`) holds the child's lease, then take it: a manual resume refuses in turn."""
     from factory_engine.cli_owner import _lease_held  # late: cli_owner imports us
@@ -80,7 +80,7 @@ def claim_child(store: GitRefStore) -> None:
     me = repos.lease()
 
     def take(r: RunRecord) -> None:
-        if _lease_held(r) and r.lease != me:
+        if _lease_held(r, repo) and r.lease != me:
             raise LookupError("held")
         r.lease = me
 
@@ -102,7 +102,7 @@ def make_subflow(
         child = replace(ctx, run_id=f"{ctx.run_id}/{key}", worktree=worktree or ctx.worktree)
         flow = apply_off(load_merged(resolve_flow_path(flow_name))[0], defs, ctx.off)
         store = GitRefStore(ctx.repo, child.run_id)
-        claim_child(store)
+        claim_child(store, ctx.repo)
         ex = Executor(
             flow, defs, store, PortSet.real(child, plan, defs, agent),
             EventLog(child.runs / "events.jsonl"), run_id=child.run_id,
