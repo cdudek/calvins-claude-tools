@@ -9,7 +9,7 @@ appends the `verify` records itself, so `integrate` and the receipts read the sa
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -151,6 +151,30 @@ def seen_at(row: dict[str, Any], was: str, evaluated: bool) -> str:
     if evaluated and row.get("passedAt"):
         return str(row["passedAt"])
     return "" if row.get("result") != "PASS" else was if evaluated else "unknown"
+
+
+def unshown(kit: Kit, rep: Any, cand: str, gone: Collection[str] = ()) -> list[str]:
+    """What the last final report `rep` calls PASS and nobody saw pass on `cand`, by id: a report no
+    `evaluate` of this rule went through (an older engine's), or a pass from code that `cand` has
+    changed in a way that can reach it. `gone` are the ids the owner ships without."""
+    if not isinstance(rep, dict):
+        return []
+    was, evaluated = str(rep.get("testedRevision") or ""), rep.get("evaluated") is True
+    code = kit.change.code_sha(cand, kit.cwd)
+    since = cache(lambda at: _diff(kit, "--name-only", at, cand))
+
+    def shown(row: dict[str, Any]) -> bool:
+        if row.get("result") != "PASS" or (evaluated and row.get("command") == CHECK_RUN):
+            return True
+        at = seen_at(row, was, evaluated)
+        if at in ("", "unknown"):
+            return False
+        same = code is not None and kit.change.code_sha(at, kit.cwd) == code
+        return same or unreached(since(at), row)
+
+    rows = [*report.normalized(rep.get("requirements")), *worst(rep.get("scenarios") or [])]
+    ids = [str(r.get("id")) for r in rows if isinstance(r, dict) and not shown(r)]
+    return [i for i in ids if i not in gone and report._sid(i) not in gone]
 
 
 def carry_over(

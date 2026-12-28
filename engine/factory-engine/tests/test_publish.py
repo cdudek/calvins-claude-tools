@@ -445,7 +445,12 @@ def test_the_base_merged_back_into_a_merged_head_is_still_done() -> None:
     assert rec["t"] == "merged" and rec["pr"] == "179" and rec["headSha"] == old
     assert not [c for c in sh.calls if c[:3] == ["gh", "pr", "create"] or c[:2] == ["git", "push"]]
     # a head that differs from the base is not shipped by that merge
-    out, _ = ship_it(Gh(merged=(0, merged), same=1, anc=0, checks=[]))
+    class Newer(Gh):  # the candidate came after the merged head, which does not hold it
+        def run(self, argv: list[str], cwd: Any = None) -> tuple[int, str]:
+            rc, out = super().run(argv, cwd)
+            return (1, "") if argv[3:] == [SHA, old] else (rc, out)
+
+    out, _ = ship_it(Newer(merged=(0, merged), same=1, anc=0, checks=[]))
     assert out["output"]["pr"] == "7"
 
 

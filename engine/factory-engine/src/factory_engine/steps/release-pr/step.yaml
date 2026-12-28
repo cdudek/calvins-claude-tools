@@ -35,7 +35,9 @@ inputs:
   releaseType: { required: false }  # the plan's own Conventional Commit type for the PR title
   breaking: { required: false }  # the plan says the release is breaking: `feat!` and a BREAKING CHANGE footer
   run: { required: false }  # the risk step's stations table
-outcomes: [handoff, held, waiting, ci-red, stale, refused]
+  verified: { required: false }  # the last final report: a pass in it nobody saw on this candidate asks for the check again
+  verifyVisits: { required: false }  # the final check's visits: whether it ran since it was asked for
+outcomes: [handoff, held, waiting, ci-red, stale, recheck, refused]
 mandatory: true
 run: { script: run.py }
 eval: eval.py
