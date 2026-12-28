@@ -1,6 +1,6 @@
 ---
 type: plan
-status: draft
+status: approved
 created: 2026-12-28
 author: Claude Opus 5.6 for the owner
 project: factory 2.x
@@ -12,7 +12,7 @@ supersedes: none
 
 **Where it comes from:** the audit of 2026-12-28 over five real builds. The seven repairs of versions 2.25.22 to 2.25.28 and the five of 2.25.29 to 2.25.33 closed single holes. This plan removes the reason they keep opening: the same fact is worked out in several places, from different signs.
 
-**Waits for the owner's approval.** Nothing below is built yet.
+**Approved by the owner on 2026-12-28**, with all three recommended choices (see "Decisions of the owner").
 
 ## Inputs
 
@@ -144,12 +144,22 @@ These rules hold for every milestone.
 - **Rejected, a new store for events:** Two stores would have to agree during the move, which is the fault this plan removes.
 - **Rejected, one big rebuild:** Builds are always under way, so there is no moment to switch everything over.
 
-## Decisions for the owner
+## Decisions of the owner
 
-1. **Milestones that merge to the default branch before the release check.** Today a milestone's own pull request can merge before the final review. Recommended: high-risk changes always collect on a release branch first; others stay as they are. Affects M2.
-2. **How long old runs are supported.** Recommended: until no unfinished run on this machine needs it, with no fixed date. Affects M7.
-3. **What the engine may do without asking.** Recommended: the two kinds listed in M6, nothing from its "never" list.
+Decided on 2026-12-28.
+
+1. **Milestones and the default branch:** High-risk milestones collect on a release branch before `main`. Others stay as they are.
+2. **Old runs:** They stay supported until no unfinished run needs them. There is no fixed date.
+3. **Without asking:** The engine goes on by itself once per change, after a changed environment or a merge. It does nothing from its "never" list in M6.
+
+## How this plan itself is built
+
+- **Straight to `main`:** M1 (tests only) and M4 (waiting for a suite, needs only M1).
+- **On the branch `release/one-place-for-each-fact` first:** M2, M3, M5, M6 and M7. They change who says "proven" or "shipped", what is paid for, or what the engine does without asking, or they build on such a milestone. The owner decides when that branch goes into `main`.
+- **Each milestone:** Its own pull request, the whole suite, one independent review, and the points left open written into the pull request.
+- **Faults that M1 finds:** Each gets its own small fix straight to `main`, with the failing case as its test. Only gaps that a later milestone closes by design stay marked as expected failures.
 
 ## Progress log
 
-- 2026-12-28: Draft written. Waits for approval.
+- 2026-12-28: Draft written.
+- 2026-12-28: Approved by the owner with the three recommended choices.
