@@ -230,11 +230,11 @@ def blocked_at_suites(
     ex = Executor(flow, defs, store, ports.ports)
     ex.start(plan())
 
-    def crash(r: RunRecord) -> None:  # a run that died inside the suites visit
-        r.current, r.visits["suites"], r.inflight = "suites", 1, "suites"
-        r.status, r.reason = "blocked", "interrupted"
+    def stop(r: RunRecord) -> None:  # a run that stopped after its suites visit
+        r.current, r.visits["suites"] = "suites", 1
+        r.status, r.reason = "blocked", "the suites need a hand"
 
-    store.update(crash)
+    store.update(stop)
     return ex, store
 
 

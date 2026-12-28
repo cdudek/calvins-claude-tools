@@ -64,7 +64,7 @@ def with_evals(defs: dict[str, StepDef]) -> dict[str, StepDef]:
 def stopped_run(
     repo: Path, tracker: FakeTracker, defs: dict[str, StepDef], *, by_comment: bool = False
 ) -> tuple[GitRefStore, Executor]:
-    """A run that died inside its suites visit and stopped blocked, with its question posted."""
+    """A run that stopped blocked after its suites visit, with its question posted."""
     store = GitRefStore(repo, "r1")
     ports = ScriptedPorts({})
     ex = Executor(
@@ -74,7 +74,7 @@ def stopped_run(
     ex.start(PLAN, {"id": "1"})
 
     def crash(r: RunRecord) -> None:
-        r.current, r.visits["suites"], r.inflight = "suites", 1, "suites"
+        r.current, r.visits["suites"] = "suites", 1
         r.status, r.reason = "blocked", "the machine went to sleep."
 
     store.update(crash)

@@ -1,0 +1,220 @@
+"""A fix round the engine was stopped in never counts as done with an earlier round's answer: it is
+taken up again on its own branch, so its commits go through the normal integrity check and merge."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from factory_engine import ledger
+from factory_engine.context import RunContext
+from factory_engine.executor import Executor
+from factory_engine.fakes import ScriptedPorts
+from factory_engine.ports import Result, StepCall
+from factory_engine.record import RunRecord
+from factory_engine.schema import StepDef
+from factory_engine.stepkit import native
+from factory_engine.stepkit.kit import RealShell
+from factory_engine.stepkit.native import NativeEnv
+from factory_engine.store import MemoryStore
+from tests.test_executor import custom
+from tests.test_native import FakeAgent, call
+from tests.test_tasks import M1, SLUG, World, git
+
+GAP1, GAP2 = "M1-gap1", "M1-gap2"
+
+
+# ---- the executor: a visit that never ended has no answer ----
+
+
+def fix_flow(cap: int | None = None) -> tuple[Any, dict[str, StepDef]]:
+    fix: dict[str, Any] = {"id": "fix", "uses": "fix", "agent": "b",
+                           "next": {"done": "check", "exhausted": "park"}}  # fmt: skip
+    if cap:
+        fix |= {"maxVisits": cap, "onExhausted": "park"}
+    return custom(
+        {"check": {"outcomes": ["passed", "failed"]},
+         "fix": {"outcomes": ["done", "exhausted"], "run": ("prompt", "f.md"), "eval": "e"}},
+        [{"id": "check", "uses": "check", "next": {"passed": "done", "failed": "fix"}}, fix],
+    )  # fmt: skip
+
+
+def stopped_in_round_two(ports: ScriptedPorts, status: str, cap: int | None = None) -> Any:
+    flow, defs = fix_flow(cap)
+    store = MemoryStore()
+    ex = Executor(flow, defs, store, ports.ports)
+    ex.start({})
+
+    def cut(r: RunRecord) -> None:
+        r.status, r.reason = status, "" if status == "running" else "changed at GO"
+        r.current, r.inflight = "fix", "fix"
+        r.visits.update(check=2, fix=2)
+        r.outcomes.update(check="failed", fix="done")  # round 1's
+        r.data["fix"] = {"output": {"status": "done"}, "log": "round 1", "commits": []}
+
+    store.update(cut)
+    return ex
+
+
+@pytest.mark.parametrize("status", ["running", "blocked"])
+def test_an_interrupted_visit_is_never_judged_by_the_answer_before_it(status: str) -> None:
+    ports = ScriptedPorts({"fix": ["done"], "check": ["passed"]})
+    ports.current["fix"] = {"outcome": "done"}  # what the eval says of round 1
+    rec = stopped_in_round_two(ports, status).run(resume=True)
+    assert [c.step for c in ports.agent_calls()] == ["fix", "check"]  # a builder ran, no check before it
+    assert rec.status == "done" and rec.outcomes["fix"] == "done"
+
+
+def test_an_interrupted_last_round_is_not_spent(status: str = "running") -> None:
+    ports = ScriptedPorts({"fix": ["done"], "check": ["passed"]})
+    rec = stopped_in_round_two(ports, status, cap=2).run(resume=True)
+    assert rec.status == "done" and [c.step for c in ports.agent_calls()] == ["fix", "check"]
+
+
+# ---- the round itself, on real git ----
+
+
+class Builder(FakeAgent):
+    """Runs `work` in its worktree and reports every item with the worktree's head."""
+
+    def __init__(self, work: Callable[[Path], None] = lambda wt: None) -> None:
+        super().__init__()
+        self.work = work
+
+    def run(self, c: StepCall) -> Result:
+        super().run(c)
+        wt = Path(c.inputs["worktree"])
+        self.work(wt)
+        sha = git(wt, "rev-parse", "HEAD")
+        rows = [{"id": i["id"], "status": "fixed", "commit": sha} for i in c.inputs["items"]]
+        return Result(output={"status": "built", "commits": [sha], "report": rows})
+
+
+class Killed(BaseException):
+    """The process ended."""
+
+
+def commit(name: str, text: str) -> Callable[[Path], None]:
+    def work(wt: Path) -> None:
+        (wt / name).parent.mkdir(exist_ok=True)
+        (wt / name).write_text(text)
+        git(wt, "add", "-A")
+        git(wt, "commit", "-qm", f"fix {name}")
+
+    return work
+
+
+def killed(work: Callable[[Path], None]) -> Callable[[Path], None]:
+    def run(wt: Path) -> None:
+        work(wt)
+        raise Killed
+
+    return run
+
+
+@pytest.fixture
+def w(tmp_path: Path) -> World:
+    world = World(tmp_path)
+    assert world.t.target().ok
+    return world
+
+
+def fix(w: World, agent: Builder, item: str = "item-1", file: str = "src/a.ts") -> Result:
+    env = NativeEnv(ctx=RunContext(repo=w.main, run_id="r", worktree=w.ms), agent=agent,
+                    plan=w.plan, shell=RealShell(), make_tasks=lambda *a: w.t)  # fmt: skip
+    todo = [{"id": item, "text": f"verify: major {file}:1 {item} is broken"}]
+    return native.builder_fix(
+        call("x", milestone=M1, kind="review", log=f"major {file}:1 broken", todo=todo), env
+    )
+
+
+def rounds(w: World) -> list[str]:
+    return [r["T"] for r in ledger.read(w.main, SLUG) if r["t"] == "accepted"]
+
+
+def attempts(w: World) -> int:
+    return sum(r["t"] == "attempt" for r in ledger.read(w.main, SLUG))
+
+
+def test_a_round_whose_process_ended_goes_on_with_its_own_commits(w: World) -> None:
+    with pytest.raises(Killed):
+        fix(w, Builder(killed(commit("src/a.ts", "a2\n"))))
+    agent = Builder(commit("src/b.ts", "b2\n"))
+    res = fix(w, agent, "item-2", "src/b.ts")
+    assert res.output is not None and res.output["status"] == "done", res.log
+    assert rounds(w) == [GAP1] and res.output["task"] == GAP1
+    assert (w.ms / "src/a.ts").read_text() == "a2\n" and (w.ms / "src/b.ts").read_text() == "b2\n"
+    assert "fix src/a.ts" in agent.calls[0].inputs["interrupted"]  # it is told what is there
+    assert attempts(w) == 1  # one round, charged once
+
+
+def test_a_round_stopped_after_a_refusal_goes_on_too(w: World) -> None:
+    n = iter(range(9))
+
+    def work(wt: Path) -> None:
+        if next(n) == 0:
+            commit("other/x.ts", "x\n")(wt)  # refused: outside the round
+        else:
+            git(wt, "rm", "-q", "other/x.ts")
+            commit("src/a.ts", "a2\n")(wt)
+            raise Killed
+
+    with pytest.raises(Killed):
+        fix(w, Builder(work))
+    res = fix(w, Builder())
+    assert rounds(w) == [GAP1] and (w.ms / "src/a.ts").read_text() == "a2\n", res.log
+
+
+def test_the_branch_an_older_engine_orphaned_is_taken_up_by_the_next_round(w: World) -> None:
+    """The older engine wrote no mark: the round's grant is the last word on it."""
+    w.t.grant("gap", ["src/a.ts"], "review: x", GAP1)
+    w.build(GAP1, {"src/a.ts": "a2\n"})
+    agent = Builder()  # nothing left to build
+    res = fix(w, agent)
+    assert res.output is not None and res.output["status"] == "done", res.log
+    assert rounds(w) == [GAP1] and (w.ms / "src/a.ts").read_text() == "a2\n"
+
+
+def test_the_orphaned_commits_still_pass_the_integrity_check(w: World) -> None:
+    w.t.grant("gap", ["src/a.ts"], "review: x", GAP1)
+    w.build(GAP1, {"other/x.ts": "x\n"})
+    res = fix(w, Builder())
+    assert res.output is not None and res.output["status"] != "done"
+    assert rounds(w) == [] and not (w.ms / "other/x.ts").exists()
+
+
+def test_a_round_that_ended_is_never_reopened(w: World) -> None:
+    fix(w, Builder(commit("src/a.ts", "a2\n")))
+    passes = iter("xy")
+    fix(w, Builder(lambda wt: commit("other/x.ts", next(passes))(wt)))  # ends refused twice
+    res = fix(w, Builder(commit("src/a.ts", "a3\n")))
+    assert rounds(w) == [GAP1, "M1-gap3"], res.log
+
+
+def test_a_round_that_landed_before_the_stop_runs_no_builder_again(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def stop(*a: Any, **k: Any) -> str:
+        raise Killed
+
+    with monkeypatch.context() as m, pytest.raises(Killed):
+        m.setattr(native, "record_evidence", stop)
+        fix(w, Builder(commit("src/a.ts", "a2\n")))
+    agent = Builder()
+    res = fix(w, agent)
+    assert agent.calls == [] and rounds(w) == [GAP1]
+    assert res.output is not None and res.output["status"] == "done"
+
+
+def test_a_round_that_cannot_take_the_milestone_starts_again_and_names_its_branch(
+    w: World,
+) -> None:
+    with pytest.raises(Killed):
+        fix(w, Builder(killed(commit("src/a.ts", "a2\n"))))
+    commit("src/a.ts", "moved\n")(w.ms)
+    res = fix(w, Builder(commit("src/a.ts", "a3\n")))
+    assert rounds(w) == [GAP2] and f"{SLUG}-{GAP1}" in res.log
+    assert git(w.main, "log", "-1", "--format=%s", f"{SLUG}-{GAP1}") == "fix src/a.ts"  # kept
