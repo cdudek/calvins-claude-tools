@@ -270,7 +270,7 @@ def _previous(**row: Any) -> dict[str, Any]:
 def _aged(root: Path, prev: dict[str, Any], name: str = "README.md") -> str:
     """`prev` tested the repo's commit; `name` changed since. Returns the new candidate."""
     was = _git(root, "rev-parse", "HEAD")
-    prev["testedRevision"] = was
+    prev.update(testedRevision=was, evaluated=True)
     for r in prev["requirements"]:
         r["candidate"] = was
     (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -306,7 +306,7 @@ def test_a_second_final_visit_after_an_all_pass_report_skips_the_agent(tmp_path:
     assert out["skip"] is True and "carried 2 requirement(s)" in out["log"]
     rep = out["output"]
     assert rep["testedRevision"] == head and rep["holdoutDigest"] == "d1"
-    assert rep["scenarios"] == [{"id": "s1", "result": "PASS", "passedAt": old}]
+    assert [(s["id"], s["passedAt"]) for s in rep["scenarios"]] == [("s1", old)]
     assert all(
         r["label"] == "carried" and f"PASS at {old[:12]}" in r["observed"]
         for r in rep["requirements"]

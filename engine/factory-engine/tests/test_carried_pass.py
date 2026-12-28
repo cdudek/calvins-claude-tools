@@ -68,7 +68,12 @@ def test_an_all_pass_report_does_not_skip_the_look_at_new_product_code(tmp_path:
     assert exp["recheck"] == [] and [a["id"] for a in exp["again"]] == ["req-1", "req-2"]
 
 
-@pytest.mark.parametrize("changed", ["README.md", "tests/test_app.py", "src/app.test.ts"])
+def test_markdown_inside_the_product_is_product(tmp_path: Path) -> None:
+    exp = after(tmp_path, seen_before(), "src/prompts/x.md")[2]["output"]["inputs"]["expected"]
+    assert len(exp["again"]) == 2 and exp["carried"] == []
+
+
+@pytest.mark.parametrize("changed", ["README.md", "docs/adr/1.md", "tests/a.py", "src/a.test.ts"])
 def test_a_change_the_product_does_not_run_carries_every_pass(tmp_path: Path, changed: str) -> None:
     _, _, out = after(tmp_path, seen_before(), changed)
     assert out["skip"] is True and "carried 2 requirement(s)" in out["log"]
@@ -94,7 +99,7 @@ def test_a_look_that_stops_at_a_failure_never_records_a_pass_for_the_rest(tmp_pa
     assert {s["id"]: s["result"] for s in res["output"]["scenarios"]} == {
         "s1": "UNVERIFIED", "s2": "UNVERIFIED"}  # fmt: skip
     # a documentation change later the rest is still owed: it was never seen on this code
-    _aged(k.cwd, dict(res["output"]), "NOTES.md")
+    _aged(k.cwd, {"requirements": []}, "NOTES.md")
     nxt = verify.prepare(doc(milestones=[M1], scope="final", previous=res["output"]), k)
     exp = nxt["output"]["inputs"]["expected"]
     assert exp["recheck"] == ["req-2"] and [a["id"] for a in exp["again"]] == ["req-1"]
@@ -102,23 +107,55 @@ def test_a_look_that_stops_at_a_failure_never_records_a_pass_for_the_rest(tmp_pa
 
 
 def test_a_carried_pass_is_compared_with_the_code_it_was_seen_on(tmp_path: Path) -> None:
-    prev = seen_before()
+    prev = seen_before(command="pytest tests/test_app.py")
     k, _, out = after(tmp_path, prev, "README.md")
     first = prev["testedRevision"]
-    exp = verify.expected_for(doc(milestones=[M1], scope="final"), k)
-    exp.update(verify.carry_over(prev, exp, frozenset(), lambda at, row: True))
-    res = judge(k, exp, out["output"])
+    # no agent looked: the executor hands evaluate the report prepare wrote, and no request
+    res = verify.evaluate(doc(out["output"], milestones=[M1], scope="final"), k)
     assert res["outcome"] == "passed" and res["output"]["requirements"][0]["passedAt"] == first
-    _aged(k.cwd, dict(res["output"]), "src/app.py")
+    _aged(k.cwd, {"requirements": []}, "tests/test_app.py")
+    nxt = verify.prepare(doc(milestones=[M1], scope="final", previous=res["output"]), k)
+    exp = nxt["output"]["inputs"]["expected"]  # the carried row still knows what it rested on
+    assert [(a["id"], a["revision"]) for a in exp["again"]] == [("req-2", first)]
+    assert [(c["id"], c["revision"]) for c in exp["carried"]] == [("req-1", first)]
+    _aged(k.cwd, {"requirements": []}, "src/app.py")
     nxt = verify.prepare(doc(milestones=[M1], scope="final", previous=res["output"]), k)
     again = nxt["output"]["inputs"]["expected"]["again"]
     assert [(a["id"], a["revision"]) for a in again] == [("req-1", first), ("req-2", first)]
 
 
-@pytest.mark.parametrize("row", [{"label": "carried"}, {"observed": "Carried"}])
-def test_a_pass_an_older_engine_carried_is_looked_at(tmp_path: Path, row: dict[str, Any]) -> None:
-    exp = after(tmp_path, seen_before(**row), "README.md")[2]["output"]["inputs"]["expected"]
-    assert [a["id"] for a in exp["again"]] == ["req-2"]
+def test_a_report_nobody_evaluated_is_looked_at_again(tmp_path: Path) -> None:
+    """An older engine's, or one a failed project check stopped before its rows were judged."""
+    prev = seen_before(result="FAIL", passedAt="a" * 40)
+    k, _, _ = after(tmp_path, prev, "README.md")
+    del prev["evaluated"]
+    out = verify.prepare(doc(milestones=[M1], scope="final", previous=prev), k)
+    exp = out["output"]["inputs"]["expected"]
+    assert exp["carried"] == [] and exp["carriedScenarios"] == []
+    assert exp["recheck"] == ["req-2"]  # a FAIL stays one, whatever else the row says
+    assert [a["id"] for a in exp["again"]] == ["req-1"] and len(exp["againScenarios"]) == 2
+
+
+def test_a_failure_beside_a_pass_of_the_same_hidden_check_stands(tmp_path: Path) -> None:
+    exp = {"carriedScenarios": [{"id": "s1", "result": "PASS"}]}
+    rows = [{"id": "s1", "result": "FAIL"}, {"id": "path/s1.md", "result": "PASS"}]
+    assert {"id": "s1", "result": "FAIL"} in verify.with_scenarios(rows, exp)
+
+
+def test_hidden_tests_of_another_candidate_prove_nothing(tmp_path: Path) -> None:
+    k, leg, _, _ = _final(tmp_path, OK)
+    sha = leg.code_sha("HEAD", k.cwd)
+    ran = {"tests": [{"id": "test-1", "covers": [], "result": "PASS"}]}
+    evidence = [{"t": "evidence", "M": "M1", "T": "T1", "req": r, "result": "PASS", "sha": sha,
+                 "command": "c", "observed": "o"} for r in ("req-1", "req-2")]  # fmt: skip
+    leg.recs += evidence
+    said = {}
+    for at in (sha, "0ther"):
+        ins = {"milestones": [M1], "scope": "final", "tier": "low", "hidden": {**ran, "sha": at}}
+        out = verify.prepare(doc(**ins), k)
+        assert out["skip"] is True, out
+        said[at] = verify.evaluate(doc(out["output"], **ins), k)["outcome"]
+    assert said == {sha: "passed", "0ther": "unverified"}
 
 
 def test_the_agent_cannot_say_where_a_row_passed(tmp_path: Path) -> None:
@@ -151,9 +188,20 @@ def test_shipping_without_the_failure_first_looks_at_the_rest() -> None:
     out, ev = triage([WAIVER, SHIP], verifyOut=left)
     assert out["status"] == "recheck" and ev["outcome"] == "recheck", out
     out, _ = triage([WAIVER, SHIP], verifyOut=left, previous={"status": "recheck"})
-    assert out["status"] == "done"  # asked once: the receipts of the release PR judge the rest
+    assert out["status"] == "park"  # asked once; what is still not seen is the owner's
+
+
+def test_the_shipping_word_does_not_cover_a_failure_found_after_it() -> None:
+    seen = {"requirements": [], "scenarios": ["odd", {"id": "s1", "result": "FAIL"}]}
+    out, _ = triage([WAIVER, SHIP], verifyOut=seen, previous={"status": "recheck"})
+    assert out["status"] == "park", out
+    seen = {"requirements": [{"id": "req-64", "result": "FAIL"}], "scenarios": []}
+    assert triage([WAIVER, SHIP], verifyOut=seen)[0]["status"] == "done"
 
 
 def test_an_unreadable_diff_shows_nothing(tmp_path: Path) -> None:
-    k, _, _, _ = _final(tmp_path, OK)
-    assert not verify.unreached(k, "9" * 40, verify.head_rev(k), {})
+    prev = seen_before()
+    k, _, _ = after(tmp_path, prev, "README.md")
+    prev["testedRevision"] = "9" * 40  # a commit git no longer has
+    out = verify.prepare(doc(milestones=[M1], scope="final", previous=prev), k)
+    assert len(out["output"]["inputs"]["expected"]["again"]) == 2
