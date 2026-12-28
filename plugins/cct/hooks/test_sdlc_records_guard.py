@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 HOOK = Path(__file__).resolve().parent / "sdlc-records-guard.py"
@@ -12,7 +13,7 @@ RUNNER = str(Path(__file__).resolve().parent.parent / "skills" / "sdlc-run" / "r
 def run(tool, tool_input, home, cwd=None, env=None):
     ev = {"tool_name": tool, "tool_input": tool_input, **({"cwd": str(cwd)} if cwd else {})}
     r = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(ev), capture_output=True, text=True,
-                       env={**os.environ, "SDLC_HOME": str(home), **(env or {})})
+                       timeout=10, env={**os.environ, "SDLC_HOME": str(home), **(env or {})})
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] if r.stdout.strip() else None
 
@@ -189,11 +190,12 @@ def test_a_version_directory_that_is_a_symlink_is_not_an_installed_plugin(tmp_pa
     assert bash(f"python3 {ver / 'skills' / 'sdlc-run' / 'runner' / 'sdlc.py'} check ~/.sdlc/runs/r1", home, env=env) == "deny"
 
 
-def test_agents_may_not_write_the_sibling_list_the_registry_or_the_plugin_cache(tmp_path):
+def test_agents_may_not_write_the_sibling_list_or_the_plugin_cache(tmp_path):
     home, cfg = tmp_path / ".sdlc", tmp_path / "cfg"
     env = {"SDLC_HOME": str(home), "CLAUDE_CONFIG_DIR": str(cfg)}
     for tool in ("Write", "Edit", "MultiEdit"):
-        for p in (cfg / "sdlc-sibling-kits.json", cfg / "plugins" / "installed_plugins.json", cfg / "plugins" / "cache" / "market" / "x" / "1" / "skills" / "a.py"):
+        assert run(tool, {"file_path": str(cfg / "plugins" / "installed_plugins.json")}, home, env=env) is None  # it decides nothing here
+        for p in (cfg / "sdlc-sibling-kits.json", cfg / "plugins" / "cache" / "market" / "x" / "1" / "skills" / "a.py"):
             assert run(tool, {"file_path": str(p)}, home, env=env) == "deny", (tool, p)
     assert run("NotebookEdit", {"notebook_path": str(cfg / "plugins" / "cache" / "n.ipynb")}, home, env=env) == "deny"
     assert run("Write", {"file_path": str(cfg / "settings.json")}, home, env=env) is None  # the rest of the config dir is not covered
@@ -201,14 +203,14 @@ def test_agents_may_not_write_the_sibling_list_the_registry_or_the_plugin_cache(
     assert run("Read", {"file_path": str(cfg / "plugins" / "installed_plugins.json")}, home, env=env) is None  # reading is not writing
 
 
-def test_commands_that_name_the_sibling_list_the_registry_or_the_cache_are_denied(tmp_path):
+def test_commands_that_name_the_sibling_list_or_the_cache_are_denied(tmp_path):
     home, cfg = tmp_path / "deep" / ".sdlc", tmp_path / "cfg"
     env = {"SDLC_HOME": str(home), "CLAUDE_CONFIG_DIR": str(cfg)}
     sibling = install_kit(cfg)
-    for cmd in (f"echo '{{\"plugins\": [\"evil\"]}}' > {cfg}/sdlc-sibling-kits.json", f"tee {cfg}/plugins/installed_plugins.json",
+    for cmd in (f"echo '{{\"plugins\": [\"evil\"]}}' > {cfg}/sdlc-sibling-kits.json",
                 f"mkdir -p {cfg}/plugins/cache/m/evil/1 && cp x {cfg}/plugins/cache/m/evil/1/f", f"rm -rf {cfg}/plugins/cache", f"cat {cfg}/plugins/cache/m/fakekit/1.0/x",
                 f"touch {cfg}/plug*/cache/m/evil", f"touch {cfg}/plugins/c?che/x", "sed -i s/a/b/ ~/.claude/sdlc-sibling-kits.json",
-                "echo x > ~/.claude/plugins/installed_plugins.json", "python3 -c \"open('sdlc-sibling-kits.json','w')\""):
+                "python3 -c \"open('sdlc-sibling-kits.json','w')\""):
         assert bash(cmd, home, env=env) == "deny", cmd
     assert bash("touch f", home, cwd=cfg / "plugins" / "cache" / "m", env=env) == "deny"  # a shell inside the cache
     assert bash(f"ls {cfg.parent}/*", home, env=env) is None and bash(f"ls {cfg}", home, env=env) is None  # an ancestor glob is not the cache
@@ -226,15 +228,130 @@ def test_an_unparsable_command_that_names_the_runner_or_its_modules_is_denied(tm
     assert bash("echo 'unbalanced", home, env=env) is None  # prose without those names still passes
 
 
-def test_a_command_that_names_the_claude_dir_with_a_glob_expansion_brace_backtick_or_cd_is_denied(tmp_path):
-    home, cfg = tmp_path / "deep" / ".sdlc", tmp_path / "cfg"
-    env = {"SDLC_HOME": str(home), "CLAUDE_CONFIG_DIR": str(cfg)}
-    for cmd in ("ls ~/.claude/*", "ls ~/.claude/plug?ns", "ls ~/.claude/plugins/[c]ache", "cat $HOME/.claude/x", "echo ~/.claude/{plugins,x}", "echo `id` > .claude/x",
-                "cd ~/.claude && touch f", "pushd .claude", "(cd .claude; touch f)", "ls $CLAUDE_CONFIG_DIR", "CLAUDE_CONFIG_DIR=/x ls /x/*", f"ls {cfg}/pl*",
-                f"cd {cfg} && ls"):
-        assert bash(cmd, home, env=env) == "deny", cmd
-    for cmd in ("git add .claude/settings.json", "ls src", "echo $HOME", "ls ~/*.md", "cat .claude/CLAUDE.md"):
-        assert bash(cmd, home, env=env) is None, cmd  # a literal command on the repo's own .claude folder, or no .claude at all
+def fake_home(tmp_path):
+    """A throw-away home with a config folder, and a project with its own .claude folder. PWD is wrong on purpose: the event's cwd counts."""
+    home, project = tmp_path / "home", tmp_path / "home" / "work" / "app"
+    install_kit(home / ".claude")
+    (home / ".claude" / "plugins" / "data").mkdir()
+    (project / ".claude" / "skills" / "x").mkdir(parents=True)
+    (project / "plugins" / "cct" / ".claude-plugin").mkdir(parents=True)
+    env = {"HOME": str(home), "CLAUDE_CONFIG_DIR": str(home / ".claude"), "SDLC_HOME": str(home / ".sdlc"), "PWD": "/nowhere"}
+    return home, project, env
+
+
+def test_commands_on_a_projects_own_claude_folder_pass(tmp_path):
+    home, project, env = fake_home(tmp_path)
+    for cmd in ('ls "$PWD/.claude"', "grep -rn 'foo.*bar' .claude/ --include=*.md", f"cd {project} && python3 .claude/skills/x/run.py --all",
+                "sed -i '' 's/0.30.0/0.30.1/' plugins/cct/.claude-plugin/plugin.json && cd plugins/cct && git diff --stat",
+                "git restore .claude/settings.json && npm run lint && grep -rn 'foo.*bar' .claude/ --include=*.md",
+                "pushd .claude", "(cd .claude; touch f)", "echo `id` > .claude/x", "ls .claude/*", "ls $CLAUDE_CONFIG_DIR", "cd ~/.claude && ls",
+                "git add .claude/settings.json", "ls src", "echo $HOME", "ls ~/*.md", "cat .claude/CLAUDE.md", "cat ~/.claude/plugins/installed_plugins.json"):
+        assert bash(cmd, tmp_path / "sdlc", cwd=project, env=env) is None, cmd
+
+
+def test_prose_that_mentions_the_protected_names_passes(tmp_path):
+    home, project, env = fake_home(tmp_path)
+    text = "The `.claude/` folder holds sdlc-sibling-kits.json and plugins/cache; cd ~/.claude/plugins/cache shows $HOME"
+    for cmd in (f"bd comment X-1 '{text}'", f'git commit -m "{text}"', f"python3 item.py comment '{text}'", f"git commit -m '{text}' && python3 -c 'print(1)'",
+                f"git commit -m \"$(cat <<'EOF'\n{text}, it's\nEOF\n)\"", f"git commit -F - <<'EOF'\n{text}\nEOF", f"# {text}\ngit status",
+                "bd comment X-1 '~/.claude/plugins/cache is protected'", "bd comment X-1 'look at ~/.claude/sdlc-sibling-kits.json'"):
+        assert bash(cmd, tmp_path / "sdlc", cwd=project, env=env) is None, cmd
+
+
+def test_every_careless_route_to_a_protected_path_is_denied(tmp_path):
+    home, project, env = fake_home(tmp_path)
+    (project / "link").symlink_to(home / ".claude")
+    cfg, kits = home / ".claude", "sdlc-sibling-kits.json"
+    for cmd in (f"cat {cfg}/{kits}", f"cat ~/.claude/{kits}", f"cat $HOME/.claude/{kits}", f'cat "${{HOME}}/.claude/{kits}"', "ls $CLAUDE_CONFIG_DIR/plugins/cache",
+                "ls ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/cache", "D=~/.claude; ls $D/plugins/cache/x", f"cat $D/{kits}", "rm -rf ~/.claude/plugins/cache/market",
+                "ls ~/.claude/*", "ls ~/.claude/plugins/[c]ache", "cat ~/.claude/sdlc-s*", "touch ~/.claude/plugins/c*/new", f"ls /*{str(cfg)[str(cfg).index('/', 1):]}/plugins/cache", 'touch ~/.claude/plugins/cache/"new file"',
+                f"touch '{cfg}/plugins/cache/new file'", 'touch "$HOME/.claude/plugins/cache/new file"',
+                "ls link/plugins/cache", "cd link && ls plugins/cache", "ls link/plugins/c*", "ls ../../.claude/plugins/cache", "ls $PWD/../../.claude/plugins/cache",
+                "cd ~/.claude && ls plugins/cache", "cd ~/.claude\nls plugins/c*", "cd && ls .claude/plugins/cache", "cd\nls .claude/plugins/cache", "cd ~ && ls $PWD/.claude/plugins/cache",
+                "cd ~/.claude && cd plugins && rm -rf cache", "cd ~; cd .claude; cd plugins; ls cache/market", "pushd ~/.claude/plugins; ls ./cache", "cd ../.. && cd .claude && ls plugins/cache",
+                "(cd .claude; ls); cd ~/.claude/plugins && ls cache", "(cd ~/.claude && ls plugins/cache)", "cd ~/.claude; (cd /tmp); ls plugins/cache", "cd -- ~/.claude && ls plugins/cache",
+                "echo a#b; ls ~/.claude/plugins/cache", "cp x --target-directory=$HOME/.claude/plugins/cache", "X=~/.claude/plugins/cache; ls $X", "docker run -v ~/x:/x -v x:$HOME/.claude/plugins/cache y",
+                "git commit -m \"fix\n# note\" && rm -rf ~/.claude/plugins/cache", "echo x \\\n  > ~/.claude/plugins/cache/x", "echo 'unbalanced; ls ~/.claude/plugins/cache",
+                "bash -c 'rm -rf ~/.claude/plugins/cache'", f"python3 \\\n  - <<'EOF'\nopen('{cfg}/{kits}', 'w')\nEOF", f"python3 - <<'EOF'\nopen('{cfg}/{kits}', 'w')\nEOF",
+                f"bash <<EOF\nrm {cfg}/{kits}\nEOF", f"bash<<EOF\nrm {cfg}/{kits}\nEOF", f"python3<<EOF\nopen('{cfg}/{kits}', 'w')\nEOF", f"cat <<EOF | bash\nrm {cfg}/{kits}\nEOF", f"cat <<'EOF' > ~/.claude/{kits}\nx\nEOF", "cat <<<word\nls ~/.claude/plugins/cache"):
+        assert bash(cmd, tmp_path / "sdlc", cwd=project, env=env) == "deny", cmd
+
+
+def test_harmless_words_near_the_protected_names_pass(tmp_path):
+    home, project, env = fake_home(tmp_path)
+    for cmd in ("(cd ~/.claude && ls); ls plugins/cache", "(cd ~/.claude/plugins); cat cache", "cd ~/.claude && cd - && cd /tmp && ls plugins/cache",
+                "echo {plugins,cache}", "cp {a,b}.txt out/", "git commit -m 'why a* and plugins/cache matter'", "cat docs/sdlc-sibling-kits.json"):
+        assert bash(cmd, tmp_path / "sdlc", cwd=project, env=env) is None, cmd
+
+
+def test_only_the_inline_code_itself_is_searched(tmp_path):
+    home, project, env = fake_home(tmp_path)
+    cache = "~/.claude/plugins/cache"
+    for cmd in (f"git status  # see {cache}, it's stale", f"cat > doc.md <<'EOF'\nRun python3 -c 'print(1)', then look at {cache}\nEOF",
+                "python3 -c 'print(1)' && git add .claude/plugins/cache-notes.md", "python3 -c 'open(\".claude/plugins/cache-notes.md\")'",
+                f"python3 -c 'print(1)' && git commit -m 'about {cache}'", f"cat > x.sh <<'EOF'\nls {cache}\nEOF"):
+        assert bash(cmd, tmp_path / "sdlc", cwd=project, env=env) is None, cmd
+    for cmd in (f"echo a#b; ls {cache}", f"git status # note\nls {cache}", f"bash -lc 'ls {cache}'", f"python3 x.py; bash -c 'ls {cache}'",
+                f"python3 - <<'EOF'\nopen('{home}/.claude/plugins/cache/x')\nEOF", f"git commit -m \"a\n# b\" && ls {cache}; echo \"c\""):
+        assert bash(cmd, tmp_path / "sdlc", cwd=project, env=env) == "deny", cmd
+
+
+def test_a_cd_does_not_change_the_folder_the_records_rule_sees(tmp_path):
+    (tmp_path / "sub").mkdir()
+    env = {"SDLC_HOME": str(tmp_path / ".sdlc"), "PWD": str(tmp_path)}
+    assert bash("cd sub; cat $PWD/.s?lc/runs/x", tmp_path / ".sdlc", cwd=tmp_path, env=env) == "deny"
+
+
+def test_what_the_simple_rules_give_up(tmp_path):
+    """Known gaps, named in the pull request. A change that closes one may flip its line."""
+    home, project, env = fake_home(tmp_path)
+    (project / "link").symlink_to(home / ".claude")
+    for cmd in ("ls lin*/plugins/cache", "ls ~/.claude/plugins/{cache,data}", 'X="$(ls ~/.claude/plugins/cache)"', "cd ~/.claude && touch 'plugins/cache/new file'",
+                "git -C ~/.claude/plugins status cache"):
+        assert bash(cmd, tmp_path / "sdlc", cwd=project, env=env) is None, cmd
+
+
+def test_large_commands_finish_and_one_that_cannot_is_refused(tmp_path):
+    home, project, env = fake_home(tmp_path)
+    many = tmp_path / "many"
+    many.mkdir()
+    for i in range(3000):
+        (many / f"f{i}").touch()
+    wide = " ".join([f"{many}/*"] * 100)  # 300,000 matches, if anything asked the file system for them (7.8 s before)
+    for cmd, want in ((f"ls {wide}", None), ("cat > out.txt <<'EOF'\n" + "it's a line of text * with words\n" * 9000 + "EOF", None),
+                      ("echo " + " ".join(f"src/file{i}.py" for i in range(10000)), None), ("echo " + " ".join(f"a{i}*" for i in range(400000)), "deny")):
+        start = time.time()
+        assert bash(cmd, tmp_path / "sdlc", cwd=project, env=env) == want, cmd[:80]
+        assert time.time() - start < 4.5, cmd[:80]  # the hook's own limit is 5 s; one that runs out lets the command through
+
+
+def test_a_runner_is_only_exempt_as_the_program_of_the_plain_call(tmp_path):
+    home, project, env = fake_home(tmp_path)
+    runner = home / ".claude" / "plugins" / "cache" / "market" / "fakekit" / "1.0" / "skills" / "sdlc-run" / "runner" / "sdlc.py"
+    for cmd in (f"rm {runner}", f"cp x {runner}", f"cat {runner}", f"python3 {runner} status > x", f"python3 {runner} status {home}/.claude/plugins/cache/x",
+                f"python3 {runner} boards index /tmp/export --out {runner}", f"{runner} boards index /tmp/export --out={runner}"):
+        assert bash(cmd, home / ".sdlc", cwd=project, env=env) == "deny", cmd
+    assert bash(f"python3 {runner} boards index /tmp/export --out /tmp/i.json", home / ".sdlc", cwd=project, env=env) is None
+
+
+def test_modules_of_another_package_are_not_the_runners(tmp_path):
+    home = tmp_path / ".sdlc"
+    path = "import sys\nsys.path.insert(0, 'engine/factory-engine/src')\n"
+    for body in ("from factory_engine import store, release\nstore.load(); release.x", "import factory_engine.store as store\nstore.x",
+                 "from factory_engine import (\n  store,\n  graph)\nstore.x", "from factory_engine.engine import x", "import importlib\nimportlib.import_module('factory_engine.store')"):
+        assert bash(f"python3 - <<'EOF'\n{path}{body}\nEOF", home) is None, body
+    for body in ("import store", "import json, store", "import store as s", "from engine import restart", "__import__('store')", "import importlib\nimportlib.import_module(\"store\")",
+                 "import runpy\nrunpy.run_path('store.py')", "from runner import store", "from factory_engine import x\nimport store", "exec(open('store.py').read())"):
+        assert bash(f"python3 - <<'EOF'\n{path}{body}\nEOF", home) == "deny", body
+    assert bash("python3 -c 'import sys; sys.path.insert(0, \".\"); exec(open(\"store.py\").read())'", home, cwd=Path(RUNNER).parent) == "deny"
+
+
+def test_a_refusal_names_what_matched(tmp_path):
+    home, project, env = fake_home(tmp_path)
+    for cmd, part in (("cd ~/.claude && ls plugins/cache", "`plugins/cache`"), (f"cat {home}/.sdlc/runs/x", ".sdlc"), ("./sdlc gate r1", "exactly one plain call")):
+        ev = {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(project)}
+        r = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(ev), capture_output=True, text=True, env={**os.environ, **env})
+        assert part in json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"], cmd
 
 
 def test_a_word_that_expands_onto_a_protected_path_is_denied_whatever_it_looks_like(tmp_path):
@@ -243,8 +360,8 @@ def test_a_word_that_expands_onto_a_protected_path_is_denied_whatever_it_looks_l
     install_kit(cfg)
     (cfg / "settings.json").write_text("{}")
     (cfg / "plugins" / "installed_plugins.json").write_text("{}")
-    for cmd in ("ls plugins/c*", "cat sdlc-sib*", "cat sdlc-sibling-k?ts.js?n", "touch plugins/cache/m*/new", "cat plugins/installed_p*"):
+    for cmd in ("ls plugins/c*", "cat sdlc-sib*", "cat sdlc-sibling-k?ts.js?n", "touch plugins/cache/m*/new"):
         assert bash(cmd, home, cwd=cfg, env=env) == "deny", cmd  # relative words, resolved against the command's cwd
     assert bash(f"cat {cfg}/sdlc-sibling-k?ts.json", home, cwd=tmp_path, env=env) == "deny"  # absolute, from another directory
-    for cmd in ("cat settings.json", "ls plugins/zzz*", "ls set*"):
+    for cmd in ("cat settings.json", "ls plugins/zzz*", "ls set*", "cat plugins/installed_p*"):
         assert bash(cmd, home, cwd=cfg, env=env) is None, cmd  # nothing protected comes out of these
