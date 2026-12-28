@@ -16,9 +16,11 @@ Not seen: a file the engine wrote itself is only caught together with the next w
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import pickle
+import re
 import shutil
 import stat
 import subprocess
@@ -26,6 +28,7 @@ import sys
 import tempfile
 from collections import Counter
 from collections.abc import Iterable
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -104,7 +107,7 @@ case "$1 $2" in
   "pr list")
     case "$*" in
       *merged*) echo "[]" ;;
-      *--jq*) [ -d "$P" ] && echo 1 ;;
+      *--jq*|*' -q '*) [ -d "$P" ] && echo 1 ;;
       *) if [ -d "$P" ]; then echo '[{"number":1}]'; else echo "[]"; fi ;;
     esac ;;
   "pr checks"|"issue list"|"run list") echo "[]" ;;
@@ -132,8 +135,9 @@ class DiskTracker(FakeTracker):
 
     @classmethod
     def at(cls, root: Path) -> DiskTracker:
-        f = root / "tracker"
-        t: DiskTracker = pickle.loads(f.read_bytes()) if f.exists() else cls(author="owner")
+        t = cls(author="owner")
+        if (f := root / "tracker").exists():
+            t.__dict__.update(pickle.loads(f.read_bytes()))
         t.separate_questions, t.root = True, root
         return t
 
@@ -150,7 +154,7 @@ class DiskTracker(FakeTracker):
                 self.depth -= 1
             if not self.depth:
                 part = self.root / "tracker.part"
-                part.write_bytes(pickle.dumps(self))
+                part.write_bytes(pickle.dumps(self.__dict__))
                 part.replace(self.root / "tracker")
                 noted(self.root, f"tracker {name}")
             return out
@@ -187,23 +191,28 @@ def drive(root: Path) -> int:
     defs = load_stepdefs(SHIPPED / "steps")
     cfg = TrackerConfig(type="github", owner="owner")
     real = PortSet.real  # a resume has no parameter for the agents: every port set gets these
+    heard = io.StringIO()
     with (
         patch.object(PortSet, "real", lambda ctx, plan, defs, _=None: real(ctx, plan, defs, agent)),
         patch.object(cli_go, "open_tracker", lambda repo: tracker),
         patch("factory_engine.questions.take_default", lambda r, q: False),
         patch("factory_engine.ready._free", lambda path: 1 << 50),
-    ):
+        redirect_stdout(heard), redirect_stderr(heard),
+    ):  # fmt: skip
         rec = GitRefStore(repo, SLUG).load()
-        if rec is None or not rec.issue.get("id"):
-            said: list[str] = []
-            code = cli_plan.plan_issue(repo, str(root / "issue.md"), SLUG, defs, out=said.append)
-            print("\n".join(said))
-            rec = GitRefStore(repo, SLUG).load()
-            if code or rec is None:
-                return code or 1
-        ident = str(rec.issue.get("id") or SLUG)
-        go_on = cmd_resume if rec.status in ("blocked", "park") else cmd_run_issue
-        return go_on(repo, ident, defs=defs, tracker=tracker, cfg=cfg)
+        if rec is None or not (ident := str(rec.issue.get("id") or "")):
+            code = cli_plan.plan_issue(repo, str(root / "issue.md"), SLUG, defs, out=print)
+        else:
+            go_on = cmd_resume if rec.status in ("blocked", "park") else cmd_run_issue
+            code = go_on(repo, ident, defs=defs, tracker=tracker, cfg=cfg)
+        # a command the engine names is what the person runs next
+        for line in heard.getvalue().splitlines() if code else ():
+            if m := re.fullmatch(r"factory go (\S+) --repo (\S+) --approved (\S+)", line):
+                cli_go.go(Path(m[2]), m[1], tracker=tracker, defs=defs, approved=m[3])
+            elif line.startswith("git -C "):
+                subprocess.run(line.split(), check=True)
+    print(heard.getvalue())
+    return code
 
 
 @dataclass
@@ -287,6 +296,17 @@ def record(root: Path, keep: Iterable[int] = range(1, 1000)) -> End:
     (root / "writes").write_text("")
     (root / "keep").write_text("".join(f"{n}\n" for n in keep))
     return resume(root)
+
+
+def number(root: Path, writes: list[str], write: str, which: int | str) -> int:
+    """The number of a write: the `which`th of its kind (from the end when negative), or the first
+    after which the newest ledger row has the state `which`."""
+    of_kind = [n for n, w in enumerate(writes, 1) if w == write]
+    if isinstance(which, int):
+        return of_kind[which - (which > 0)]
+    apps = {n: root.with_suffix(".cut") / str(n) / "app" for n in of_kind}
+    return next(n for n, app in apps.items()
+                if app.exists() and ledger.read(app, SLUG)[-1].get("state") == which)  # fmt: skip
 
 
 def stopped(root: Path, n: int) -> tuple[str, End]:

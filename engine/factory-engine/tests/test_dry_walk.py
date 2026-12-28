@@ -175,7 +175,8 @@ class Scripted:
                 (wt / "src" / "sub").mkdir()
                 (wt / "src" / "sub" / "added.js").write_text(LIMIT)
             git(wt, "add", "-A")
-            git(wt, "commit", "-qm", "fix: answer limit\n\nreq-1")
+            if git(wt, "status", "--porcelain"):
+                git(wt, "commit", "-qm", "fix: answer limit\n\nreq-1")
             return Result(output={"evidence": []})
         for name, text in {
             f"changes/{SLUG}/change.md": CHANGE_MD.replace(
