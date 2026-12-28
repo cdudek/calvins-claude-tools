@@ -411,18 +411,24 @@ def light_carry(
     changed since can reach it (`fresh`): a fix or a base merge that can makes it a recheck. It
     must also fit the requirement's kind (`fit`, `proof.check`). When every hidden test passed, a
     requirement the builder did not prove is carried by them (label `hidden-tests`) only when
-    every acceptance id it names (`acs`, from its `ac` tag in change.md) is covered by a hidden test that passed (`covers`), never one
-    that names none, and never one whose builder evidence is FAIL or one a design board is
-    compared for (`boards`, the agent's) or a ui-flow one with a proof gap (`gaps`: a missing
+    every acceptance id it names (`acs`, from its `ac` tag in change.md) is covered by a hidden
+    test that passed (`covers`), never one that names none, and never one whose builder evidence
+    is FAIL or one a design board is compared for (`boards`, the agent's) or a ui-flow one with a proof gap (`gaps`: a missing
     capture is for the builder to supply, a hidden test does not stand in). Requirements that
     share an acceptance id need their own
     builder evidence: hidden tests credit none of them. `carry` is what `carry_over` found (a
     previous final report). What stays in `recheck` is the agent's when boards are compared, and
     an UNVERIFIED row otherwise."""
-    have = {c["id"] for c in carry.get("carried", [])}
-    failed = {r.get("id") for r in report.normalized((previous or {}).get("requirements"))
-              if r.get("result") == "FAIL"}  # fmt: skip
+    before = report.normalized((previous or {}).get("requirements"))
+    failed = {r.get("id") for r in before if r.get("result") == "FAIL"}
     stale = {e["req"] for e in evidence if e.get("result") == "PASS" and not fresh(e)}
+    # that report kept one of a requirement's builder rows: it falls with any of them
+    fell = {r.get("id") for r in before if r.get("label") == "builder"} & stale
+    kept = [
+        c for c in carry.get("carried", [])
+        if c["id"] not in fell or c.get("command") == CHECK_RUN
+    ]  # fmt: skip
+    have = {c["id"] for c in kept}
     live = {  # every state and flag row of a requirement must be fresh, not just one
         e["req"]: e
         for e in evidence
@@ -434,7 +440,7 @@ def light_carry(
     passed = {a for t in tests if t.get("result") == "PASS" for a in t.get("covers") or []}
     refuted = {e["req"] for e in evidence if e.get("result") == "FAIL"}
     carried = [
-        *carry.get("carried", []),
+        *kept,
         *(
             {"id": r["id"], "revision": e.get("sha"), "observed": e["observed"],
              "command": e["command"], "label": "builder"}

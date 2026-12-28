@@ -9,7 +9,7 @@ from typing import Any
 from factory_engine.context import RunContext
 from factory_engine.ports import Result, StepCall
 from factory_engine.stepkit import native
-from factory_engine.stepkit.fake import FakeTasks
+from factory_engine.stepkit.fake import FakeShell, FakeTasks
 from tests.test_native import FakeAgent, env
 from tests.test_ui_proof_helpers import log_of
 
@@ -69,6 +69,20 @@ def test_a_row_that_does_not_fit_goes_back_once_and_the_redone_row_replaces_it(
     by_req = {r["req"]: r for r in out.output["evidence"]}
     assert by_req["req-1"]["observed"] == '{"ok":1}' and by_req["req-1"]["log"].endswith("-a2")
     assert by_req["req-2"]["log"] == said.log_name  # the fine row is kept, not restated
+
+
+def test_a_kept_row_says_the_code_it_was_seen_on_when_the_follow_up_commits(tmp_path: Path) -> None:
+    """The follow-up commits a fix and answers only what it was asked: the other row was not shown
+    on that code, so it keeps the commit it was shown on."""
+    good = {"evidence": [row("req-1", '{"ok":1}')]}
+    e, wt, said = world(tmp_path, lambda ctx: Redoer(ctx, [("curl /x", '{"ok":1}')], good))
+    shell = FakeShell()
+    shell.run = lambda argv, cwd=None: (0, "bbb" if e.agent.calls else "aaa")  # type: ignore
+    e = replace(e, shell=shell)
+    out = native.checked_visit(CALL, e, {"id": "M1"}, wt, "build-tasks/prompt.md", BRIEF, said)
+    tasks = FakeTasks()
+    native.record_evidence(tasks, out.output, "M1", "T1", "ccc")
+    assert {r["req"]: r["sha"] for r in tasks.recs} == {"req-1": "bbb", "req-2": "aaa"}
 
 
 def test_proof_that_fits_is_never_sent_back(tmp_path: Path) -> None:

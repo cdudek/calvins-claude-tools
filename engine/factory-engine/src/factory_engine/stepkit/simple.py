@@ -186,7 +186,8 @@ def proof_round(
     # new one); the gap text is no signal (the proof check words a gap differently every round,
     # w100/w101), the ids are
     stop = ""
-    if after and set(prev.get("proofIds") or []) <= set(left):
+    proved = {str(r["id"]) for r in rows if r.get("result") == "PASS"}
+    if after and not proved & set(prev.get("proofIds") or []):
         stop = "no requirement newly proved"
     elif rounds >= PROOF_ROUNDS:
         stop = f"{rounds} proof rounds spent"

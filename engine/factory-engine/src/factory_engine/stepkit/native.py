@@ -588,6 +588,7 @@ def bug_gate(
     )  # fmt: skip
     if again.unavailable or again.output is None:
         return (again if again.unavailable else said), gap
+    again = _seen_here(env, wt, again)
     gap, flag = bug_check(env, wt, m)
     note(flag)
     return again, gap
@@ -718,6 +719,16 @@ def _rows(said: Result) -> list[Any]:
     return [{**e, "log": said.log_name} if isinstance(e, dict) else e for e in raw]
 
 
+def _seen_here(env: NativeEnv, wt: Path, said: Result) -> Result:
+    """A visit's answer with its evidence rows naming the commit the visit ended on: a later visit
+    of the session may change the code, and the rows it does not restate were not seen on it."""
+    if not (rows := _rows(said)):
+        return said
+    head = task_head(env, wt)
+    rows = [{**r, "sha": head} if isinstance(r, dict) else r for r in rows]
+    return replace(said, output={**(said.output or {}), "evidence": rows})
+
+
 def unfit_evidence(env: NativeEnv, wt: Path, said: Result) -> dict[str, str]:
     """req -> why, for each PASS row of this visit whose proof does not fit its requirement's kind:
     the final check's own proof rule (`proof.check`), applied while the builder's session is open.
@@ -793,7 +804,7 @@ def checked_visit(
     replaces those rows; every other row, and the proof round as the fallback, stay as they are."""
     if said.output is None or said.unavailable:
         return said
-    said = replace(said, output={**said.output, "evidence": _rows(said)}) if _rows(said) else said
+    said = _seen_here(env, wt, said)
     bad = unfit_evidence(env, wt, said)
     lacking = [] if proved is None else [r for r in unproven(env, wt, said, proved) if r not in bad]
     if not (bad or lacking) or not said.session:
@@ -808,6 +819,7 @@ def checked_visit(
     )  # fmt: skip
     if again.unavailable or again.output is None:
         return again if again.unavailable else said
+    again = _seen_here(env, wt, again)
     redone = {proof.row_key(r) for r in _rows(again) if isinstance(r, dict)}
     kept = [r for r in _rows(said) if not (isinstance(r, dict) and proof.row_key(r) in redone)]
     merged = _round_said(said.output, again.output)
@@ -1447,7 +1459,8 @@ def record_evidence(
     tasks: TasksPort, out: dict[str, Any] | None, ms: str, task: str, sha: str, log: str = ""
 ) -> str:
     """The builder's live proof, one `evidence` ledger record per valid entry of its answer
-    (`req`, `command`, `observed`, `result`), stamped with the task head `sha`. A malformed entry
+    (`req`, `command`, `observed`, `result`), stamped with the commit it was seen on (`_seen_here`),
+    else the task head `sha`. A malformed entry
     is dropped and counted in the returned log line; nothing here can fail the step."""
     raw = (out or {}).get("evidence")
     if not isinstance(raw, list) or not raw:
@@ -1466,7 +1479,7 @@ def record_evidence(
             k: e[k] for k in ("state", "flag", "capture", "sideEffect", "stateObserved") if e.get(k)
         }
         tasks.add({"t": "evidence", "M": ms, "T": task, "req": req, "command": command[:500],
-                   "observed": observed[:500], "result": result, "sha": sha,
+                   "observed": observed[:500], "result": result, "sha": str(e.get("sha") or sha),
                    "log": str(e.get("log") or log), **extra})  # fmt: skip
         kept += 1
     dropped += max(len(raw) - EVIDENCE_MAX, 0)
