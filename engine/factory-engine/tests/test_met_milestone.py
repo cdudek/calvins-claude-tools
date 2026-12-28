@@ -37,7 +37,9 @@ class NoPr(RealShell):
         return super().run(argv, cwd)
 
 
-def released(tmp_path: Path, check: str | None) -> tuple[dict[str, Any], FakeChange]:
+def released(
+    tmp_path: Path, check: str | None, shell: RealShell | None = None
+) -> tuple[dict[str, Any], FakeChange]:
     origin, repo = tmp_path / "origin.git", tmp_path / "repo"
     git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     git(tmp_path, "clone", "-q", str(origin), str(repo))
@@ -57,7 +59,7 @@ def released(tmp_path: Path, check: str | None) -> tuple[dict[str, Any], FakeCha
     ])  # fmt: skip
     d = doc(shipping={"base": "main"}, milestones=[ms], milestone=ms, requirements=["req-1"],
             scope="milestone")  # fmt: skip
-    kit: Kit = real_kit(repo, leg, NoPr())
+    kit: Kit = real_kit(repo, leg, shell or NoPr())
     return publish.release_pr_run(d, kit)["output"], leg
 
 

@@ -16,9 +16,11 @@ import pytest
 from factory_engine import cli, cli_owner, portset, repos
 from factory_engine.record import RunRecord
 from factory_engine.runs import resume_command
+from factory_engine.stepkit import receipts
 from factory_engine.stepkit.native import same_refusal
 from factory_engine.store import GitRefStore
 from factory_engine.tasks import TEST_EDIT_REQUEST
+from tests.test_met_milestone import NoPr, released
 from tests.test_tasks import World, git
 
 SLEEP = "import time; time.sleep(60)"
@@ -234,3 +236,22 @@ def test_a_dead_child_lease_under_a_live_root_is_not_interrupted(repo: Path) -> 
     rec(repo, "x", repos.lease())
     child = rec(repo, "x/M1", {**repos.lease(), "pid": 999999}).load()
     assert child and resume_command(repo, "x/M1", child) == ""
+
+
+# -- 1: a met milestone closes only on a checkout that holds the base as origin has it now
+def test_a_base_that_dropped_the_work_is_stale_not_met(tmp_path: Path) -> None:
+    class Moved(NoPr):
+        """origin's main loses done.txt after the milestone was cut; nobody has fetched it."""
+
+        def run(self, argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
+            peer = tmp_path / "peer"
+            if not peer.exists():
+                git(tmp_path, "clone", "-q", str(tmp_path / "origin.git"), str(peer))
+                git(peer, "rm", "-q", "done.txt")
+                git(peer, "commit", "-qm", "revert")
+                git(peer, "push", "-q", "origin", "main")
+            return super().run(argv, cwd)
+
+    out, leg = released(tmp_path, "test -f done.txt", Moved())
+    assert out["status"] == "stale", out
+    assert not receipts.merged(leg.recs, "M1")

@@ -970,15 +970,33 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         if rc != 0:
             return result(output={"status": "refused", "why": "gh pr edit failed"}, log=said[-600:])
     if not number:
-        if only and adds_nothing(kit, ref, src_head) and already_met(kit, only):
-            kit.change.add(
-                {"t": "merged", "kind": "empty", "M": only["id"], "codeSha": code,
-                 "headSha": src_head, "base": base}  # fmt: skip
+        if only:
+            # the base as origin has it now: an old copy of it also "adds nothing", and checks
+            # run on such a checkout say nothing about a base that has since dropped the work
+            tip = f"refs/remotes/origin/{base}"
+            rc, said = kit.shell.run(
+                ["git", "fetch", "-q", "origin", f"+refs/heads/{base}:{tip}"], kit.cwd
             )
-            return result(
-                output={"status": "handoff", "pr": "", "url": "", "verifiedHead": src_head},
-                log=f"{only['id']}: {base} already holds it and its checks pass: closed, no PR",
-            )
+            if rc != 0:
+                why = f"git fetch origin {base} failed"
+                return result(output={"status": "refused", "why": why}, log=said[-600:])
+            if adds_nothing(kit, tip, src_head):
+                ancestor = ["git", "merge-base", "--is-ancestor", tip, src_head]
+                if kit.shell.run(ancestor, kit.cwd)[0] != 0:
+                    return result(
+                        output={"status": "stale", "pr": ""},
+                        log=f"{base} moved since {branch} took it: merge it, then verify again",
+                    )
+                if already_met(kit, only):
+                    kit.change.add(
+                        {"t": "merged", "kind": "empty", "M": only["id"], "codeSha": code,
+                         "headSha": src_head, "base": base}  # fmt: skip
+                    )
+                    return result(
+                        output={"status": "handoff", "pr": "", "url": "", "verifiedHead": src_head},
+                        log=f"{only['id']}: {base} already holds it and its checks pass: "
+                        "closed, no PR",
+                    )
         if tree_empty(kit, ref, src_head):  # the same tree as the base: an empty PR helps no one
             why = f"{branch} has no changes against {base}"
             return result(output={"status": "refused", "why": why}, log=why)
