@@ -352,7 +352,7 @@ def test_a_resume_that_loses_the_race_changes_nothing(
     store.update(lambda r: (setattr(r, "status", status), setattr(r, "current", "preflight"),
                             setattr(r, "reason", "environment: no space")))  # fmt: skip
     other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-    theirs = {**cli_owner.repos.lease(), "pid": other.pid, "resuming": True,
+    theirs = {**cli_owner.repos.lease(), "pid": other.pid, "resuming": "answers",
               "started": cli_owner.repos.process_start(other.pid)}  # fmt: skip
     try:
         _while_it_starts(monkeypatch, lambda: store.update(lambda r: setattr(r, "lease", theirs)))

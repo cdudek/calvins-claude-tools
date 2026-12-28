@@ -434,8 +434,9 @@ def cmd_resume(
     holds it, so a watcher's resume and a manual one never both answer, repair or drive it."""
     run_id, _ = find_run(repo, ident)
     store = GitRefStore(repo, run_id)
-    # `resuming`: the claim counts before the record says running
-    me = {**repos.lease(), "resuming": True}
+    # `resuming`: the claim counts before the record says running. It says `answers` until this
+    # resume has taken them, then `driving`: from then on a later one may hear new ones
+    me = {**repos.lease(), "resuming": "answers"}
 
     def hold(r: RunRecord) -> None:
         if _lease_held(r, repo) and r.lease != me:
@@ -446,12 +447,15 @@ def cmd_resume(
         store.update(hold)
     except LookupError as e:
         # answers still reach a run its engine drives; another resume sees to them itself
-        if not (rec := store.load()) or not rec.lease.get("resuming"):
+        if not (rec := store.load()) or rec.lease.get("resuming") != "answers":
             _take_answers(repo, run_id, store, tracker, cfg)
         print(f"{run_id}: {e.args[0]}", file=sys.stderr)
         return 1
     try:
-        return _resume_claimed(repo, ident, run_id, store, defs, tracker, cfg, ports, flow,
+        rec = _take_answers(repo, run_id, store, tracker, cfg)
+        me["resuming"] = "driving"
+        store.update(lambda r: r.lease.update(me))
+        return _resume_claimed(repo, ident, run_id, rec, store, defs, tracker, cfg, ports, flow,
                                worktree, holdouts, steps)  # fmt: skip
     finally:
         store.update(lambda r: r.lease.clear() if r.lease == me else None)
@@ -505,6 +509,7 @@ def _resume_claimed(
     repo: Path,
     ident: str,
     run_id: str,
+    rec: RunRecord,
     store: GitRefStore,
     defs: dict[str, StepDef],
     tracker: Tracker | None,
@@ -515,7 +520,6 @@ def _resume_claimed(
     holdouts: Path | None,
     steps: tuple[Path, ...],
 ) -> int:
-    rec = _take_answers(repo, run_id, store, tracker, cfg)
     issue = str(rec.issue.get("id") or "")
     holdouts = default_holdouts(repo, rec, holdouts)
     for drift in models.resume_notes(rec.plan):
