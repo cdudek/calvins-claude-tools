@@ -734,14 +734,15 @@ def test_a_pr_that_went_stale_after_the_sync_syncs_again_and_a_restless_base_par
     assert rec.status == "park" and "sync(exhausted)" in path
 
 
-def test_an_unproven_requirement_parks_the_release_at_the_final_verify() -> None:  # defect 71
-    why = {"outcome": "unproven", "output": VALID["verifier"],
+def test_an_unproven_requirement_parks_the_release_before_the_stations() -> None:  # defect 71
+    left = {"id": "req-4", "result": "UNVERIFIED", "observed": "no run"}
+    why = {"outcome": "unproven", "output": {**VALID["verifier"], "requirements": [left]},
            "log": "final verify: req-4 UNVERIFIED at abc123456789: no run"}  # fmt: skip
     rec, path = run("release", {**SHIPPED_OK, "harden": ["clean"], "final-verify": [why]})
     assert rec.status == "park" and "req-4" in rec.reason, rec.reason
-    # the park is the group's: the other reviews of the candidate still ran, nothing after it did
-    assert rec.current == "reviews" and path[-1] == "architecture-check"
-    assert not {"gate", "triage", "delta", "release-pr"} & set(path)
+    # triage parks it: only there does a fix round the owner granted start; nothing after it ran
+    assert rec.current == "triage" and path[-3:] == ["architecture-check", "gate", "triage"]
+    assert not {"fix-all", "score", "delta", "release-pr"} & set(path)
 
 
 def test_an_unverified_final_verify_is_checked_once_more_then_named_never_clean() -> None:
