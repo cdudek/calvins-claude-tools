@@ -457,7 +457,8 @@ def target_ok(g: Gate, sha: str | None) -> bool:
 def repin_to_cut(g: Gate, st: dict[str, Any]) -> str:
     """Measure against the cut when the recorded target is a stale base, and record it."""
     target = str(st.get("target") or "")
-    new = repin(g.top, g.slug, g.plan.get("integration"), target)
+    base = str(g.plan.get("base") or "main")
+    new = repin(g.top, g.slug, g.plan.get("integration"), base, target)
     if new != target:
         st["target"] = new
         path = g.top / ".factory" / "state" / f"{g.mid}.json"

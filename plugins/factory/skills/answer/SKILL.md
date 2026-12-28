@@ -19,8 +19,8 @@ allowed-tools: "Bash(factory *) Bash(nohup factory *) AskUserQuestion"
 3. Map each chosen label back to its key and record it:
    `factory answer <issue or run> <id>=<key> --rev <digest> --repo <repo>`
    An "Other" text that names an option counts as that option; anything else is reported and skipped.
-4. For each answered run that is stopped (not one the engine is still running), start it detached, one per run:
-   `nohup factory resume <issue or run> --repo <repo> > <repo>/.factory/logs/resume-<issue or run>.log 2>&1 &`
+4. For each answered run that is stopped (not one the engine is still running), start it on its own, one per run, so it outlives this session (output: `<repo>/.factory/logs/resume-<issue or run>.log`):
+   `factory resume <issue or run> --repo <repo> --detach`
 5. Report one line per answer: question, choice, resumed or continues.
 
 ## The owner's own findings

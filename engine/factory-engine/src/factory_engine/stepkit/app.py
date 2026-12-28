@@ -350,7 +350,8 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     from factory_engine.stepkit import boards
 
     slug = str((ins.get("change") or {}).get("slug") or "change")
-    if bad := boards.problems(kit.cwd, boards.board_files(kit.cwd, slug)):
+    approved = (ins.get("change") or {}).get("approved")
+    if bad := boards.problems(kit.cwd, boards.board_files(kit.cwd, slug, approved)):
         got["boardProblems"] = bad  # the verifier is told, and code writes the BLOCKED rows itself
     if recheck := ux_split(ins.get("previous"))[0]:  # a later visit: only the failures again
         got["recheck"] = [

@@ -29,6 +29,7 @@ from typing import Any, cast
 import jsonschema
 
 from factory_engine import holdouts, integrate, ledger, light, risk
+from factory_engine.basetip import change_doc
 from factory_engine.close import closes_of
 from factory_engine.config import (
     PARALLEL,
@@ -73,6 +74,7 @@ from factory_engine.stepkit.receipts import KEPT, SETTLED, outcome
 from factory_engine.stepkit.simple import only_evidence
 from factory_engine.store import GitRefStore
 from factory_engine.tasks import (
+    ENGINE_ERROR,
     OWNER_PATHS,
     RETRIES,
     SESSION,
@@ -327,7 +329,11 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
         if quota := next((n for w, n in said if w == "unavailable"), ""):
             return Result(unavailable=quota, log="\n".join(notes))
         for t, (word, text) in zip(batch, said, strict=True):
+            again = word == "failed" and same_refusal(text) == same_refusal(refused.get(t, ""))
             refused[t] = "" if word == "accepted" else text
+            if again:  # the builder was told exactly this and it came back: no third pass
+                tries[t] = TASK_TRIES
+                notes.append(f"{t}: refused twice for the same reason")
             gone = outside_files(text) if word == "failed" else set()
             if gone and gone == outside.get(
                 t, set()
@@ -402,6 +408,9 @@ def settled(
     kept = [t for t, o in outcomes.items() if o in KEPT]
     done = bool(outcomes) and all(o in SETTLED for o in outcomes.values()) and bool(kept)
     status = "done" if done else "partial" if kept else "none"
+    broken = any(ENGINE_ERROR in t for t in (blocked or {}).values())
+    if owner or broken:  # the task stays open and no later step passes: park now (`none`)
+        status = "none"
     reopen = {"reopenAt": "build"} if "open" in outcomes.values() else {}  # retry rebuilds
     head = [f"owner decision needed: {t}: {why}" for t, why in owner.items()]
     head += [f"blocked, nothing built: {why}" for why in (blocked or {}).values()]
@@ -444,7 +453,11 @@ def build_session(call: StepCall, env: NativeEnv, tasks: TasksPort, m: dict[str,
             return Result(unavailable=text, log="\n".join(notes))
         if word == "accepted":
             break
+        again = word == "failed" and same_refusal(text) == same_refusal(refused)
         refused = text
+        if again:
+            notes.append("refused twice for the same reason")
+            break
         if word == "blocked":  # a missing prerequisite: the same base blocks it again
             blocked.update({t: text for t in todo[:1]})
             break
@@ -569,9 +582,9 @@ def change_notes(plan: dict[str, Any], root: Path) -> light.ChangeNotes:
     file = root / "changes" / slug / "change.md"
     notes = light.parse(file.read_text()) if file.is_file() else light.ChangeNotes()
     notes.flag_cmd = str(proof.proof_config(root).get("flag") or "")  # a listed flag needs it
-    ux = root / "changes" / slug / "ux.md"  # the approved design's states join the proof's
-    if ux.is_file():
-        design_step.add_states(notes, ux.read_text())
+    approved = (plan.get("change") or {}).get("approved")
+    if ux := change_doc(root, slug, approved, "ux.md"):  # the approved design's states join
+        design_step.add_states(notes, ux)
     return notes
 
 
@@ -768,6 +781,21 @@ def checked_visit(
 
 
 OUTSIDE = re.compile(r"INTEGRITY FAIL outside [^:\n]+: (.+)")
+
+
+# what differs between two runs of one failure: the retry count, a hash, a time of day, a duration
+_VOLATILE = re.compile(
+    r" [(]retry \d+ of \d+[)]"
+    r"|\b(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,}\b"
+    r"|\b\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?\b"
+    r"|\b\d+(?:\.\d+)? ?(?:ms|s|sec|seconds|min)\b"
+)
+
+
+def same_refusal(text: str) -> str:
+    """What a refusal says, apart from what differs from run to run. Counts and requirement ids
+    stay: "5 failed" then "1 failed" is progress."""
+    return _VOLATILE.sub("#", text)
 
 
 def outside_files(text: str) -> set[str]:
@@ -1136,6 +1164,11 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
                 output={"status": "exhausted", "kind": kind, "attempt": n, "task": task},
                 log=f"{note}{kind}: refused twice for the same files: {', '.join(sorted(same))}",
             )
+    if not fin.ok and ENGINE_ERROR in fin.text:  # no fix pass changes it: park with why
+        return Result(
+            output={"status": "exhausted", "kind": kind, "attempt": n, "task": task},
+            log=f"{note}{fin.text}",
+        )
     if fin.kind == "refused" and fin.spent and (outside := outside_files(fin.text)):
         if stop := scope_stop(env, ms, kind, n, task, outside, note):  # the budget went on these
             return stop
@@ -1229,7 +1262,8 @@ def board_paths(env: NativeEnv) -> list[str]:
     """The design boards the change's documents name, as repo paths (`boards.board_files`)."""
     slug = str((env.plan.get("change") or {}).get("slug") or "")
     root = env.ctx.repo.resolve()
-    files = boards.board_files(env.ctx.repo, slug) if slug else []
+    approved = (env.plan.get("change") or {}).get("approved")
+    files = boards.board_files(env.ctx.repo, slug, approved) if slug else []
     return [str(f.relative_to(root)) for f in files]
 
 

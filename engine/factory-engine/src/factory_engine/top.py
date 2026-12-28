@@ -10,7 +10,14 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import cli_owner, repos
-from factory_engine.runs import age, current_runs, events_of, list_runs, milestone_of
+from factory_engine.runs import (
+    age,
+    current_runs,
+    events_of,
+    list_runs,
+    milestone_of,
+    resume_command,
+)
 
 UP, DOWN, ENTER = 259, 258, (10, 13)  # curses.KEY_UP / KEY_DOWN, newline / return
 
@@ -19,10 +26,12 @@ def run_rows(repo: Path, now: float) -> list[dict[str, str]]:
     rows = []
     for run_id, rec in current_runs(list_runs(repo)):
         cost = sum(e.get("cost", 0.0) for e in events_of(repo, run_id))
+        resume = resume_command(repo, run_id, rec)
         rows.append({
             "repo": repo.resolve().name, "run": run_id.split("/")[0],
             "milestone": milestone_of(run_id),
-            "step": rec.current or "", "state": rec.status,
+            "step": rec.current or "",
+            "state": f"interrupted: {resume}" if resume else rec.status,
             "age": age(now - rec.started) if rec.status not in ("done", "ready") else "",
             "cost": f"${cost:.2f}" if cost else "",
         })  # fmt: skip

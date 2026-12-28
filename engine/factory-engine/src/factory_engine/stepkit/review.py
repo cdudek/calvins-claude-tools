@@ -96,8 +96,9 @@ def guard_scope(
 def board_rows(kit: Kit, doc: dict[str, Any], checks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The boards that cannot render, as one BLOCKED row each; a design-fidelity PASS stands on
     nothing then and is BLOCKED too. Loud: the run lists it, never a quiet pass."""
-    slug = str((inputs(doc).get("change") or {}).get("slug") or "change")
-    bad = boards.problems(kit.cwd, boards.board_files(kit.cwd, slug))
+    change = inputs(doc).get("change") or {}
+    slug = str(change.get("slug") or "change")
+    bad = boards.problems(kit.cwd, boards.board_files(kit.cwd, slug, change.get("approved")))
     if not bad:
         return checks
     note = "the design boards cannot render: " + "; ".join(bad)

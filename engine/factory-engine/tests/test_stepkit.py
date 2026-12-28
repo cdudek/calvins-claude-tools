@@ -1464,7 +1464,8 @@ def test_premise_verdict_is_computed_in_code_and_needs_evidence() -> None:
     k = kit(FakeChange())
     proof = [{"command": "git grep -n foo", "result": "src/a.py:3: def foo"}]
     assert (
-        premise_eval({"output": {"verdict": "fixed", "evidence": proof}}, k)["outcome"] == "blocked"
+        premise_eval({"output": {"verdict": "false-premise", "evidence": proof}}, k)["outcome"]
+        == "blocked"
     )
     no_proof = premise_eval({"output": {"verdict": "false-premise", "evidence": []}}, k)
     assert no_proof["outcome"] == "holds" and "without evidence" in no_proof["log"]

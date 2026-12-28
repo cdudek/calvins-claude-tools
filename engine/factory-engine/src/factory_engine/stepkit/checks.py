@@ -74,6 +74,11 @@ def environment_park(reason: str) -> bool:
     return bool(_PARKED_ENV.search(reason or ""))
 
 
+def noise(text: str) -> str:
+    """`text` with its numbers and hashes taken out."""
+    return _NOISE.sub("#", text)
+
+
 def cause(text: str) -> str:
     """What a failure is, apart from when it happened: the first failing check's command and its
     first error line (else its first line), with numbers and hashes taken out. "" when the text

@@ -1,7 +1,8 @@
 # Does the milestone still hold against the code, now that the base moved since GO? Runs once per
 # milestone, only when the base moved (plan.baseMoved). A fresh read-only reviewer; code decides:
-# `fixed` or `false-premise` blocks only with evidence (a command and its result). The divergence
-# lines go to the builder and the reviewer, never to the verifier.
+# `false-premise` blocks only with evidence (a command and its result); `fixed` goes on to the
+# build, where the milestone's own checks settle it. The divergence lines go to the builder and the
+# reviewer, never to the verifier.
 inputs:
   milestone: { required: true }
   change: { required: true }

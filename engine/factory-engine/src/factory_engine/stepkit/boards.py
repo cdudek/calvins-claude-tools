@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Any
+
+from factory_engine.basetip import change_doc
 
 NAMES = ("change.md", "delta.md", "ux.md", "plan.md")
 _PATH = re.compile(r"[\w@%+./-]+\.html?\b")
@@ -25,12 +28,11 @@ def _bare(ref: str) -> str:
     return ref.split("?")[0].split("#")[0]
 
 
-def board_files(root: Path, slug: str) -> list[Path]:
+def board_files(root: Path, slug: str, approved: Any = "") -> list[Path]:
     """The HTML files the change's own documents name that exist in the repository."""
     found: dict[Path, None] = {}
     for name in NAMES:
-        doc = root / "changes" / slug / name
-        for m in _PATH.finditer(doc.read_text(errors="ignore") if doc.is_file() else ""):
+        for m in _PATH.finditer(change_doc(root, slug, approved, name)):
             path = (root / m[0]).resolve()
             if path.is_file() and root.resolve() in path.parents:
                 found[path] = None

@@ -16,6 +16,8 @@ Exactly one of:
 `evidence` is every command you ran for the verdict, each with the relevant part of its result, verbatim. A `fixed` or `false-premise` without evidence does not block: the engine treats it as `holds`.
 
 ## Divergence
+On `fixed`, the milestone is still built and checked: write one line per requirement saying where the base already delivers it, so the builder adds only what is missing (a test, a proof) and changes nothing that works.
+
 When the plan is partly false but the milestone still holds (a renamed file, a symbol that moved, a claim that is half true), write one line per divergence in `divergence`: what the plan says, what the code shows instead, and why the work is still needed. The builder gets these lines and builds to what the code shows. An empty list is fine.
 
 ## Typed answer (factory 2.0)

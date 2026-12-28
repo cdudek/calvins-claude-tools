@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine import ci_bootstrap, ci_paths, integrate, light, naming, release_type
-from factory_engine.basetip import ship_branch
+from factory_engine.basetip import change_doc, ship_branch
 from factory_engine.config import TIERS
 from factory_engine.plancheck import _delta_entries
 from factory_engine.ship import numbers as check_numbers
@@ -221,16 +221,16 @@ def section(text: str, heading: str) -> str:
     return found.group(1).strip() if found else ""
 
 
-def what_why(cwd: Path, slug: str, shipped: list[str] | None = None) -> tuple[list[str], list[str]]:
+def what_why(
+    cwd: Path, slug: str, shipped: list[str] | None = None, approved: Any = ""
+) -> tuple[list[str], list[str]]:
     """The change's outcomes and its problem, from changes/<slug>/intent.md (both [] without it).
     With `shipped` (a partial release's requirements), only the outcomes those requirements cite
     in delta.md."""
-    file = cwd / "changes" / slug / "intent.md"
-    text = file.read_text() if file.is_file() else ""
+    text = change_doc(cwd, slug, approved, "intent.md")
     outcomes = re.findall(r"^[-*]\s*(outcome-\d+):\s*(.+)$", section(text, "Outcome"), re.M)
     if shipped is not None:
-        delta = cwd / "changes" / slug / "delta.md"
-        lines = _delta_entries(delta.read_text() if delta.is_file() else "")
+        lines = _delta_entries(change_doc(cwd, slug, approved, "delta.md"))
         cited = {o for r in shipped for o in re.findall(r"\[(outcome-\d+)\]", lines.get(r, ""))}
         outcomes = [(i, o) for i, o in outcomes if i in cited]
     problem = " ".join(section(text, "Problem").split())
@@ -666,7 +666,8 @@ def release_body(
     gone = receipts.waived(kit.change.records())
     partial = bool(ins.get("withheld")) or bool(gone)
     shipped = [r for r in ins.get("requirements") or [] if r not in gone]
-    what, why = what_why(kit.cwd, slug, shipped if partial else None)
+    approved = (ins.get("change") or {}).get("approved")
+    what, why = what_why(kit.cwd, slug, shipped if partial else None, approved)
     withheld = kit.change.withheld_checks()
     what += withheld_line(ins, gone, withheld, receipts.followup(kit.change.records()))
     videos: list[str] = []
@@ -924,6 +925,19 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         if why:
             return result(output={"status": "refused", "pr": old or "", "why": why}, log=why)
 
+    if (  # every milestone is on the base already (the last may have closed empty), and the
+        # release adds no file of its own: nothing to push, no PR, the run is done
+        not only
+        and not ship.get("integration")
+        and milestones
+        and all(receipts.merged(kit.change.records(), m["id"]) for m in milestones)
+        and tree_empty(kit, ref, src_head)
+    ):
+        return result(
+            output={"status": "handoff", "pr": "", "url": "", "verifiedHead": src_head},
+            log=f"{base} already holds every milestone and the release adds nothing: no PR",
+        )
+
     def push(head: str) -> tuple[int, str]:
         return kit.shell.run(["git", "push", "origin", f"{head}:refs/heads/{branch}"], kit.cwd)
 
@@ -957,8 +971,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     )
     ci = ci_paths.current(kit.shell, kit.cwd, ins.get("ci"))
     body = release_body(kit, ins, leg["slug"], code, sample, src_head, ci)
-    file = kit.cwd / "changes" / leg["slug"] / "delta.md"
-    delta = file.read_text() if file.is_file() else ""
+    delta = change_doc(kit.cwd, leg["slug"], leg.get("approved"), "delta.md")
     kind, major = release_type.release_type(
         delta, str(ins.get("workType") or ""), bool((ci or {}).get("docsOnly")),
         str(ins.get("releaseType") or ""), bool(ins.get("breaking")),
@@ -970,6 +983,33 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         if rc != 0:
             return result(output={"status": "refused", "why": "gh pr edit failed"}, log=said[-600:])
     if not number:
+        if only:
+            # the base as origin has it now: an old copy of it also "adds nothing", and checks
+            # run on such a checkout say nothing about a base that has since dropped the work
+            tip = f"refs/remotes/origin/{base}"
+            rc, said = kit.shell.run(
+                ["git", "fetch", "-q", "origin", f"+refs/heads/{base}:{tip}"], kit.cwd
+            )
+            if rc != 0:
+                why = f"git fetch origin {base} failed"
+                return result(output={"status": "refused", "why": why}, log=said[-600:])
+            if adds_nothing(kit, tip, src_head):
+                ancestor = ["git", "merge-base", "--is-ancestor", tip, src_head]
+                if kit.shell.run(ancestor, kit.cwd)[0] != 0:
+                    return result(
+                        output={"status": "stale", "pr": ""},
+                        log=f"{base} moved since {branch} took it: merge it, then verify again",
+                    )
+                if already_met(kit, only):
+                    kit.change.add(
+                        {"t": "merged", "kind": "empty", "M": only["id"], "codeSha": code,
+                         "headSha": src_head, "base": base}  # fmt: skip
+                    )
+                    return result(
+                        output={"status": "handoff", "pr": "", "url": "", "verifiedHead": src_head},
+                        log=f"{only['id']}: {base} already holds it and its checks pass: "
+                        "closed, no PR",
+                    )
         if tree_empty(kit, ref, src_head):  # the same tree as the base: an empty PR helps no one
             why = f"{branch} has no changes against {base}"
             return result(output={"status": "refused", "why": why}, log=why)
@@ -1010,6 +1050,18 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         evi.mkdir(parents=True, exist_ok=True)
         (evi / PR_FILE).write_text(json.dumps({"number": int(number)}))
     return release_merge(kit, number, branch, base, src_head, leg["slug"], only, ins)
+
+
+def already_met(kit: Kit, m: dict[str, Any]) -> bool:
+    """A milestone nothing was built for because the base already delivers it: every task ended
+    `nochange`, has a check of its own, and that check passes on this checkout now. The receipts
+    (gate, verify, proof for each requirement) were asked before this."""
+    recs, tasks = kit.change.records(), m.get("tasks") or []
+    if not tasks or any(
+        receipts.outcome(recs, m["id"], t["id"]) != "nochange" or not t.get("check") for t in tasks
+    ):
+        return False
+    return all(kit.shell.run(["bash", "-c", str(t["check"])], kit.cwd)[0] == 0 for t in tasks)
 
 
 def _json(text: str) -> Any:

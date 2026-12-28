@@ -21,6 +21,7 @@ from typing import Any
 from factory_engine import cli_go, ledger, models, repos, ui
 from factory_engine.config import load_roles
 from factory_engine.context import RunContext
+from factory_engine.end import cmd_end, ended
 from factory_engine.events import EventLog
 from factory_engine.executor import Executor
 from factory_engine.holdouts import store_dir, sweep
@@ -58,6 +59,7 @@ from factory_engine.runs import (
     list_runs,
     milestone_of,
     open_question,
+    resume_command,
     status_json,
 )
 from factory_engine.schema import PARK, Flow, StepDef
@@ -72,7 +74,7 @@ from factory_engine.trackers import (
     load_tracker_config,
 )
 from factory_engine.trackers.port import IssueNotFound
-from factory_engine.watch import install_plist, watch, watch_answers
+from factory_engine.watch import install_plist, start_resume, watch, watch_answers
 
 COMMANDS = (
     "answer",
@@ -83,6 +85,7 @@ COMMANDS = (
     "ui",
     "watch",
     "top",
+    "end",
 )  # `run <issue>` is routed by cli.py
 COMMENT_TRACKERS = ("github", "linear", "beads")  # beans: only the local command counts
 
@@ -93,6 +96,9 @@ def register(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-arg]
         p.add_argument("--repo", default=".", help="the repository that holds .factory/")
         return p
 
+    e = add("end", "end a run you dropped: stop it, keep its work, take it off the active list")
+    e.add_argument("issue", help="the issue (or run id)")
+    e.add_argument("--reason", required=True)
     a = add("answer", "answer a question the run asked on its issue")
     a.add_argument("issue", help="the issue (or run id)")
     a.add_argument("answer", metavar="ITEM=OPTION", help="for example stop-1=a")
@@ -110,6 +116,11 @@ def register(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-arg]
     r.add_argument("issue")
     r.add_argument("--worktree", help="the checkout the steps work in (default: the repo)")
     r.add_argument("--holdouts", help="this change's folder in the holdout store")
+    r.add_argument(
+        "--detach",
+        action="store_true",
+        help="run it in its own session, so it outlives this terminal; output goes to a log",
+    )
     s = add("status", "one line per run")
     s.add_argument("issue", nargs="?")
     s.add_argument("--json", action="store_true", help="band, board and stats")
@@ -185,21 +196,13 @@ def listener(
     return lambda: poll_answers(store, tracker, cfg.owner)
 
 
-def _lease_held(rec: RunRecord) -> bool:
+def _lease_held(rec: RunRecord, repo: Path) -> bool:
     """A running record whose lease names a live process (any process on another machine). A lease
-    from before 2.19.1 names no machine: its pid is looked up here."""
-    lease = rec.lease
-    if rec.status != RUNNING or not lease:
+    with no start time is judged by the run's log in `repo` too, as `status` judges it."""
+    if rec.status != RUNNING or not rec.lease:
         return False
-    if (lease.get("machine") or repos.machine()) != repos.machine():
-        return True
-    try:
-        os.kill(int(lease["pid"]), 0)
-    except ProcessLookupError:
-        return False  # the process died: the run is resumable
-    except (PermissionError, ValueError, KeyError):
-        return True
-    return True
+    log = repo / ".factory" / "runs" / rec.run_id / "events.jsonl"
+    return repos.lease_alive(rec.lease, log.stat().st_mtime if log.is_file() else None)
 
 
 def default_holdouts(repo: Path, rec: RunRecord, given: Path | None) -> Path | None:
@@ -242,7 +245,7 @@ def cmd_run_issue(
     if rec.status in ("blocked", PARK):
         print(f"{run_id}: {rec.status}: {rec.reason}; answer it, then: factory resume {ident}")
         return 1
-    if _lease_held(rec):
+    if _lease_held(rec, repo):
         print(f"{run_id}: already running (pid {rec.lease.get('pid')})", file=sys.stderr)
         return 1
     if changed := cli_go.frozen_changes(repo, rec, defs):
@@ -255,7 +258,7 @@ def cmd_run_issue(
     me = repos.lease()
 
     def start(r: RunRecord) -> None:
-        if _lease_held(r) and r.lease != me:  # lost the race to another `run`
+        if _lease_held(r, repo) and r.lease != me:  # lost the race to another `run`
             raise LookupError(f"{run_id} is already running")
         if r.status == READY:
             r.status, r.current = RUNNING, flow.entry
@@ -476,13 +479,17 @@ def cmd_resume(
     if rec.status == "done":
         print(f"{run_id}: already done")
         return 0
-    if _lease_held(rec):  # a watcher's resume and a manual one never run together
+    if _lease_held(rec, repo):  # a watcher's resume and a manual one never run together
         print(f"{run_id}: already running (pid {rec.lease.get('pid')})", file=sys.stderr)
         return 1
     if start_fix_round(store):
         print(f"{run_id}: the granted fix round starts: the release goes back to its reviews")
     me = repos.lease()
-    store.update(lambda r: r.lease.update(me))
+
+    def hold(r: RunRecord) -> None:
+        r.lease = dict(me)  # whole: a dead engine's start time never sits beside this pid
+
+    store.update(hold)
     try:
         return _resume_run(repo, ident, run_id, rec, store, issue, defs, tracker, cfg, ports,
                            flow, worktree, holdouts, steps)  # fmt: skip
@@ -553,7 +560,7 @@ def cmd_status(repo: Path, ident: str | None, as_json: bool, now: float | None =
     else:
         project = repo.resolve().name
         for i, r in runs:
-            print(line(project, i, r, now))
+            print(line(project, i, r, now, resume_command(repo, i, r)))
     return 0
 
 
@@ -747,7 +754,14 @@ def run(args: argparse.Namespace, load_defs: Callable[[], dict[str, StepDef]]) -
 
 def _run(args: argparse.Namespace, load_defs: Callable[[], dict[str, StepDef]]) -> int:
     repo = Path(args.repo).resolve()
+    if args.cmd in ("resume", "run") and not getattr(args, "dry_run", False):
+        ident = args.issue if args.cmd == "resume" else args.flow
+        if why := ended(repo, find_run(repo, ident)[0]):
+            print(f"{ident}: ended: {why}")
+            return 1
     match args.cmd:
+        case "end":
+            return cmd_end(repo, args.issue, args.reason, tracker_for(repo)[0])
         case "answer":
             return cmd_answer(repo, args.issue, args.answer, args.rev, tracker_for(repo)[0])
         case "finding":
@@ -784,6 +798,19 @@ def _run(args: argparse.Namespace, load_defs: Callable[[], dict[str, StepDef]]) 
                 holdouts=Path(args.holdouts).resolve() if args.holdouts else None,
                 steps=tuple(Path(d) for d in args.steps),
             )  # fmt: skip
+        case "resume" if args.detach:
+            run_id, rec = find_run(repo, args.issue)
+            if _lease_held(rec, repo):
+                print(f"{run_id}: already running (pid {rec.lease.get('pid')})", file=sys.stderr)
+                return 1
+            if args.worktree or args.holdouts or args.steps:
+                print("refused: --detach takes no --worktree, --holdouts or --steps",
+                      file=sys.stderr)  # fmt: skip
+                return 2
+            proc = start_resume(repo, args.issue)
+            log = repo / ".factory" / "logs" / f"resume-{args.issue}.log"
+            print(f"resuming {args.issue} on its own (pid {getattr(proc, 'pid', '?')}), log {log}")
+            return 0
         case "resume":
             tracker, cfg = tracker_for(repo)
             return cmd_resume(

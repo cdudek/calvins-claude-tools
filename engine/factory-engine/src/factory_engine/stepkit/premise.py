@@ -19,6 +19,9 @@ def premise_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ]
     if verdict in BLOCKING and evidence:
         proof = "; ".join(f"{e['command']} -> {str(e['result'])[:120]}" for e in evidence)
-        return {"outcome": "blocked", "log": f"premise {verdict}: {proof}"}
+        # `fixed` is settled by the milestone's own checks, not by asking: the build goes on, and
+        # every receipt is still owed. `false-premise` is the owner's call.
+        outcome = "holds" if verdict == "fixed" else "blocked"
+        return {"outcome": outcome, "log": f"premise {verdict}: {proof}"}
     note = f"premise {verdict} without evidence: not blocking" if verdict in BLOCKING else ""
     return {"outcome": "holds", "log": note}

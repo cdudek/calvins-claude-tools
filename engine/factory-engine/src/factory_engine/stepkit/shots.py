@@ -21,7 +21,9 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
+from factory_engine.basetip import change_doc
 from factory_engine.stepkit import design, proof, style, uimeasure
 from factory_engine.stepkit.kit import Shell, write_evidence
 
@@ -49,10 +51,9 @@ def folder(cwd: Path, slug: str, code: str | None) -> Path:
     return out
 
 
-def wanted(cwd: Path, slug: str, browser_tests: list[str]) -> list[str]:
+def wanted(cwd: Path, slug: str, browser_tests: list[str], approved: Any = "") -> list[str]:
     """The screenshot names owed: the design's testable states, else one per browser test."""
-    ux = cwd / "changes" / slug / "ux.md"
-    rows = design.ux_states(ux.read_text()) if ux.is_file() else []
+    rows = design.ux_states(change_doc(cwd, slug, approved, "ux.md"))
     states = [name(str(r["screen"]), str(r["state"])) for r in rows if r["testable"]]
     return list(dict.fromkeys(states or browser_tests))
 

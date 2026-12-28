@@ -20,6 +20,7 @@ from factory_engine import (
     cli_style,
     cli_verify,
     close,
+    leftovers,
     sleepguard,
 )
 from factory_engine.config import load_roles, stations_off
@@ -90,6 +91,7 @@ def _report(rec: RunRecord) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    leftovers.mark()  # what this process starts may be stopped with its worktree
     ap = argparse.ArgumentParser(prog="factory")
     ap.add_argument("--steps", action="append", default=[], metavar="DIR",
                     help="extra step definition directory (repeatable)")  # fmt: skip

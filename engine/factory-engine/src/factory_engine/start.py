@@ -49,9 +49,11 @@ def start_run(repo: Path, issue: str, *, spawn: Any = subprocess.Popen) -> tuple
         run_id, rec = find_run(repo, issue)
     except LookupError as e:
         return REFUSED, str(e), None
+    if why := str(rec.issue.get("ended") or ""):
+        return REFUSED, f"{run_id} is ended ({why}): not started", None
     if rec.status in ("done", "blocked", "park"):
         return REFUSED, f"{run_id} is {rec.status}: not started", None
-    if _lease_held(rec):
+    if _lease_held(rec, repo):
         return RUNNING, f"{run_id} is already running (pid {rec.lease.get('pid')})", None
     if why := preflight_problem(repo, rec):
         return REFUSED, f"not started, preflight fails: {why}", None
