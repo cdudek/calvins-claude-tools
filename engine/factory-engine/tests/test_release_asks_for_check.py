@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -12,9 +13,10 @@ import pytest
 from factory_engine.stepkit import publish, verify
 from factory_engine.stepkit.fake import FakeChange
 from factory_engine.stepkit.kit import Kit, RealShell
+from tests.test_carried_pass import OK, answer, judge
 from tests.test_flows import SHIPPED_OK, run
 from tests.test_publish import Gh, git
-from tests.test_stepkit import SHA, full_release_ledger, kit, release_doc
+from tests.test_stepkit import SHA, _final, full_release_ledger, kit, release_doc
 from tests.test_verdict_per_patch import commit, kit_of
 from tests.test_verdict_per_patch import repo as repo
 
@@ -58,6 +60,7 @@ def test_a_check_that_left_no_verdict_is_never_asked_for_in_a_loop(leg: FakeChan
     # the check stayed unverified: the question the release already asks for that
     left = ship(leg, sh, verifyVisits=6, unverified=["final check unverified: x"])
     assert left["status"] == "refused" and "Not verified" in left["why"]
+    assert "x; nobody saw req-1, req-2 pass" in left["why"]  # what the owner would accept
     leg.code = "0ther"  # other code is another candidate
     leg.recs += [{**r, "codeSha": "0ther"} for r in full_release_ledger() if r.get("codeSha")]
     assert ship(leg, sh, verifyVisits=6)["status"] == "recheck"
@@ -103,6 +106,57 @@ def test_a_proof_kept_over_a_product_change_is_named_whatever_engine_kept_it(rep
     assert verify.unshown(kit_of(repo), old, "HEAD") == ["req-1", "s1"]
     assert verify.unshown(kit_of(repo), old, "HEAD", {"req-1"}) == ["s1"]
     assert verify.unshown(kit_of(repo), None, "HEAD") == []
+
+
+def test_a_report_this_engine_judged_is_never_asked_for_again(tmp_path: Path) -> None:
+    k, _, _, out = _final(tmp_path, OK, previous=None)
+    exp = out["output"]["inputs"]["expected"]
+    ids = ("req-1", "req-2", "s1", "s2")
+    good = judge(k, exp, answer(exp, dict.fromkeys(ids, "PASS")))
+    assert good["outcome"] == "passed"
+    half = judge(k, exp, answer(exp, dict.fromkeys(ids[:1], "PASS")))
+    assert half["outcome"] == "unverified" and half["output"]["evaluated"] is False
+    commit(k.cwd, {"changes/x/delta.md": "folded\n", "README.md": "words\n"})  # what a release adds
+    for res in (good, half):  # a refused report is the release's "Not verified", not a carried pass
+        assert verify.unshown(kit_of(k.cwd), res["output"], "HEAD") == []
+    commit(k.cwd, {"src/app.py": "new\n"})
+    assert set(ids) <= set(verify.unshown(kit_of(k.cwd), good["output"], "HEAD"))
+
+
+def test_an_owners_yes_covers_only_what_the_question_named() -> None:
+    item = {"id": "item-1", "kind": publish.UNVERIFIED_RELEASE,
+            "reason": "Not verified: scenario 2; the final check ran 0 tests in 3 s. Accept"}  # fmt: skip
+    yes = {"id": "item-1", "status": "answered", "answer": "a",
+           "options": [{"key": "a", "action": "accept"}]}  # fmt: skip
+    parent = SimpleNamespace(items=[item], questions=[yes])
+    assert publish._shipped_anyway(parent, ["scenario 2"])
+    assert publish._shipped_anyway(parent, ["scenario 2", "the final check ran 0 tests in 4.1 s"])
+    assert not publish._shipped_anyway(parent, ["scenario 2", "nobody saw req-1 pass"])
+
+
+def test_no_answer_from_github_is_not_a_reason_to_pay_for_a_check(leg: FakeChange) -> None:
+    out = ship(leg, Gh(checks=GREEN, anc=0, merged=(1, "HTTP 401")))
+    assert out["status"] == "refused" and "merged" in out["why"]
+    assert not [r for r in leg.recs if r["t"] == "recheck"]
+
+
+def test_a_candidate_merged_with_a_commit_on_top_ends_the_run(leg: FakeChange) -> None:
+    rows = json.dumps([{"number": 7, "headRefOid": "e" * 40}])
+    view = {"state": "MERGED", "mergeCommit": {"oid": "m" * 40}, "headRefOid": "e" * 40}
+    sh = Gh(view, merged=(0, rows), same=1, anc=0)
+    res = publish.release_pr_run(release_doc(verified=rep(), verifyVisits=5), kit(leg, sh))
+    assert res["output"]["merged"] is True and "never saw" in res["log"]
+    assert not [c for c in sh.calls if c[:2] == ["git", "push"] or c[:3] == ["gh", "pr", "create"]]
+
+
+def test_a_base_that_moved_before_any_pr_goes_through_the_merge_and_the_checks() -> None:
+    out = {**SHIPPED_OK, "suites": ["passed"] * 2, "gate": ["passed"] * 2,
+           "final-verify": ["passed"] * 2, "score": ["scored"] * 2, "delta": ["applied"] * 2,
+           "ship": ["integrate"] * 2, "sync": ["current", "merged", "current"],
+           "release-pr": ["stale", "handoff"]}  # fmt: skip
+    rec, path = run("release", {"harden": ["clean"], **out})
+    assert rec.status == "done", rec.reason
+    assert path.count("final-verify") == 2 and path.count("suites") == 2
 
 
 def test_the_release_goes_back_to_its_reviews_and_then_ships() -> None:

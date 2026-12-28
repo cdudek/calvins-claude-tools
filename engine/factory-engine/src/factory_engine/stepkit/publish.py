@@ -799,43 +799,54 @@ def ui_baseline(kit: Kit, slug: str, ref: str | None) -> tuple[list[str], list[s
 UNVERIFIED_RELEASE = "unverified-release"  # the item kind a release with no proof opens
 
 
-def _shipped_anyway(parent: Any) -> bool:
-    """The owner answered "go on with the item noted" on the unverified-release item."""
+def _shipped_anyway(parent: Any, gone: list[str]) -> bool:
+    """The owner answered "go on with the item noted" on an unverified-release item that names all
+    of `gone`: what a later check left open was not part of that answer."""
     from factory_engine.questions import accepted_ids
 
+    said = [re.sub(r" in [\d.]+ s$", "", g) for g in gone]
     return parent is not None and any(
         i.get("kind") == UNVERIFIED_RELEASE and i["id"] in accepted_ids(parent)
+        and all(g in str(i.get("reason")) for g in said)
         for i in parent.items
-    )
+    )  # fmt: skip
 
 
 def ask_check(
     kit: Kit, ins: dict[str, Any], code: str, branch: str, base: str
-) -> dict[str, Any] | None:
-    """The final check of this candidate again, when its last report holds passes nobody saw here
-    (`verify.unshown`: carried by an older engine). None when there is none, or when the owner has
-    merged the candidate already. Asked once per candidate: passes a check that ran since left
-    unseen stop the release, or are the owner's to accept with a check that stayed unverified."""
+) -> tuple[dict[str, Any] | None, str]:
+    """(the step's result, "") that asks for the final check of this candidate again, when its last
+    report holds passes nobody saw here (`verify.unshown`: carried by an older engine). (None, "")
+    when there is none, or when the owner has merged the candidate already. Asked once per
+    candidate: passes a check that ran since left unseen stop the release, or, with a check that
+    stayed unverified, are (None, why): the owner's to accept."""
     gone = {*receipts.waived(kit.change.records()), *kit.change.withheld_checks()}
     old = verify.unshown(kit, ins.get("verified"), "HEAD", gone)
+    if not old:
+        return None, ""
+    if merged_rows(kit, branch, base) is None:  # no answer is not "not merged yet"
+        why = f"GitHub does not say which pull requests from {branch} are merged"
+        return result(output={"status": "refused", "why": why}, log=why), ""
     head = kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)[1].strip()
-    if not old or merged_pr(kit, branch, base, head, pr_base(kit, ins))[0]:
-        return None
+    if merged_pr(kit, branch, base, head, pr_base(kit, ins))[0]:
+        return None, ""
     names = ", ".join(old[:6]) + (f" and {len(old) - 6} more" if len(old) > 6 else "")
     why = f"nobody saw {names} pass on this candidate: an earlier pass was carried to it"
     asked = receipts.latest(kit.change.records(), "recheck", codeSha=code)
     if asked and asked.get("visits") != ins.get("verifyVisits"):
         if ins.get("unverified"):
-            return None
-        return result(output={"status": "refused", "why": why, "reopenAt": "reviews"}, log=why)
+            return None, why
+        out = {"status": "refused", "why": why, "reopenAt": "reviews"}
+        return result(output=out, log=why), ""
     tip = f"refs/remotes/origin/{base}"
     got, _ = kit.shell.run(["git", "fetch", "-q", "origin", f"+refs/heads/{base}:{tip}"], kit.cwd)
     ancestor = ["git", "merge-base", "--is-ancestor", tip, head]
     if got == 0 and kit.shell.run(ancestor, kit.cwd)[0] == 1:  # one check, on what will ship
         log = f"{base} moved: it is merged first, then the final check runs on the result ({why})"
-        return result(output={"status": "stale", "pr": ""}, log=log)
+        return result(output={"status": "stale", "pr": ""}, log=log), ""
     kit.change.add({"t": "recheck", "codeSha": code, "visits": ins.get("verifyVisits"), "why": why})
-    return result(output={"status": "recheck", "why": why}, log=f"{why}; the final check runs")
+    out = {"status": "recheck", "why": why}
+    return result(output=out, log=f"{why}; the final check runs"), ""
 
 
 def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
@@ -888,10 +899,12 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     # 1.x release-merge accepts only the integration branch's PR when the plan has one
     branch = ship.get("integration") or ship.get("releaseBranch") or f"release/{leg['slug']}"
     base = ship_branch(kit.shell, kit.cwd, str(ship.get("base") or "main"))
-    if not only and (back := ask_check(kit, ins, code, branch, base)):
+    back, unseen = (None, "") if only else ask_check(kit, ins, code, branch, base)
+    if back:
         return back
-    if not only and (gone := not_verified(kit.change, ins, code)):
-        if not (ship.get("shipUnverified") or _shipped_anyway(parent)):
+    gone = [] if only else [*not_verified(kit.change, ins, code), *([unseen] if unseen else [])]
+    if gone:
+        if not (ship.get("shipUnverified") or _shipped_anyway(parent, gone)):
             why = f"Not verified: {'; '.join(gone)}. The release PR would claim a proof nobody ran."
             ask = "Accept to ship it anyway, or block to hold the release."
             waive = "A plan may waive it with `shipUnverified`."
@@ -946,7 +959,11 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             evi = proof.evidence_dir(kit.cwd, leg["slug"])
             evi.mkdir(parents=True, exist_ok=True)
             (evi / PR_FILE).write_text(json.dumps({"number": int(done)}))
-        return release_merge(kit, done, branch, base, done_head, leg["slug"], only, ins)
+        res = release_merge(kit, done, branch, base, done_head, leg["slug"], only, ins)
+        if done_head != src_head and not tree_empty(kit, src_head, done_head):
+            more = f"PR {done} also merged changes the final check never saw"
+            res["log"] = f"{res.get('log')}\n{more}"
+        return res
     if vetoed(ins):  # a reused PR may already be armed: an unreadable lookup is not "no PR"
         old = open_pr(kit, branch, base)
         why = (
@@ -1488,18 +1505,23 @@ def open_pr(kit: Kit, branch: str, base: str) -> str | None:
     return None if rc != 0 else found.group(1) if found else ""
 
 
-def merged_pr(kit: Kit, branch: str, base: str, head: str, ref: str) -> tuple[str, str]:
-    """(number, its head) of the merged PR from `branch` into `base` that shipped `head`, else
-    ("", ""): its head is `head`, or holds it (somebody pushed more on top, then merged), or is an
-    ancestor of it while `head` differs from `ref` (the base) by nothing, i.e. only the base was
-    merged back in since."""
+def merged_rows(kit: Kit, branch: str, base: str) -> list[dict[str, Any]] | None:
+    """The merged PRs from `branch` into `base`, None when GitHub gave no answer."""
     rc, out = gh_run(kit,
         ["gh", "pr", "list", "--head", branch, "--base", base, "--state", "merged",
          "--json", "number,headRefOid"],
         kit.cwd,
     )  # fmt: skip
     rows = _json(out) if rc == 0 else None
-    rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else None
+
+
+def merged_pr(kit: Kit, branch: str, base: str, head: str, ref: str) -> tuple[str, str]:
+    """(number, its head) of the merged PR from `branch` into `base` that shipped `head`, else
+    ("", ""): its head is `head`, or holds it (somebody pushed more on top, then merged), or is an
+    ancestor of it while `head` differs from `ref` (the base) by nothing, i.e. only the base was
+    merged back in since."""
+    rows = merged_rows(kit, branch, base) or []
     same = tree_empty(kit, ref, head)
 
     def ships(r: dict[str, Any]) -> bool:

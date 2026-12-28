@@ -156,8 +156,9 @@ def seen_at(row: dict[str, Any], was: str, evaluated: bool) -> str:
 def unshown(kit: Kit, rep: Any, cand: str, gone: Collection[str] = ()) -> list[str]:
     """What the last final report `rep` calls PASS and nobody saw pass on `cand`, by id: a report no
     `evaluate` of this rule went through (an older engine's), or a pass from code that `cand` has
-    changed in a way that can reach it. `gone` are the ids the owner ships without."""
-    if not isinstance(rep, dict):
+    changed in a way that can reach it. `gone` are the ids the owner ships without. Nothing for
+    a report this engine refused: that check ran and stayed unverified, and the release says so."""
+    if not isinstance(rep, dict) or rep.get("evaluated") is False:
         return []
     was, evaluated = str(rep.get("testedRevision") or ""), rep.get("evaluated") is True
     code = kit.change.code_sha(cand, kit.cwd)
@@ -747,11 +748,11 @@ def own_words(row: Any, ins: dict[str, Any]) -> Any:
 
 
 def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
-    """`_evaluate`. A report it did not get to judge is kept without the `evaluated` mark, which is
-    the engine's to give, whatever the agent wrote."""
+    """`_evaluate`. A report it did not get to judge is kept with `evaluated: False`: the mark is
+    the engine's to give, whatever the agent wrote, and a report without it is an older engine's."""
     res, rep = _evaluate(doc, kit), doc.get("output")
-    if "output" not in res and isinstance(rep, dict) and "evaluated" in rep:
-        res["output"] = {k: v for k, v in rep.items() if k != "evaluated"}
+    if "output" not in res and isinstance(rep, dict):
+        res["output"] = {**rep, "evaluated": False}
     return res
 
 

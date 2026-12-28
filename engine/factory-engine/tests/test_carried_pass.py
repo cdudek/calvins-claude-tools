@@ -157,7 +157,7 @@ def test_a_report_stopped_by_a_check_is_not_marked_as_judged(tmp_path: Path) -> 
     exp = verify.expected_for(doc(milestones=[M1], scope="final"), k)
     rep = {**answer(exp, {"req-1": "PASS", "req-2": "PASS"}), "evaluated": True}
     res = judge(k, exp, rep)
-    assert res["outcome"] == "bug" and "evaluated" not in res["output"]
+    assert res["outcome"] == "bug" and res["output"]["evaluated"] is False
 
 
 def test_hidden_tests_of_another_candidate_prove_nothing(tmp_path: Path) -> None:
