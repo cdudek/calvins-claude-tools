@@ -786,9 +786,10 @@ class Tasks:
             return False
         return p.returncode == 0
 
-    def left_by_setup(self, path: Path) -> list[str]:
-        out = _out(path, "status", "--porcelain", "--untracked-files=all") or ""
-        return [x for x in out.splitlines() if x]
+    def left_by_setup(self, path: Path, untracked: str = "all") -> list[str]:
+        """`git status -z` entries, unstripped: " M file" keeps its leading space."""
+        p = _git(path, "status", "--porcelain", "-z", f"--untracked-files={untracked}")
+        return [x for x in p.stdout.split("\0") if x] if p.returncode == 0 else []
 
     def setup_current(self, st: dict[str, Any]) -> None:
         """Run the plan's setup in the milestone checkout once, and again when its dependency
@@ -1230,9 +1231,8 @@ class Tasks:
         )
 
     def tracked_dirty(self, wt: Path, task: str) -> list[str]:
-        left = set(self.state().get("setup", {}).get(task, []))
-        out = _out(wt, "status", "--porcelain", "--untracked-files=no") or ""
-        return [x for x in out.splitlines() if x and x not in left]
+        left = self.state().get("setup", {}).get(task, [])
+        return leftovers.beyond(self.left_by_setup(wt, "no"), left)
 
     def release_worktree(self, task: str) -> None:
         wt = self.worktree(task)
@@ -1273,7 +1273,7 @@ class Tasks:
             return Out(False, f"no worktree {wt}: start {task} first", "refused")
         base = self.own_base(wt, branch)
         if _out(wt, "rev-parse", "HEAD") == base:  # no commit of its own
-            dirty = set(self.left_by_setup(wt)) - set(st.get("setup", {}).get(task, []))
+            dirty = leftovers.beyond(self.left_by_setup(wt), st.get("setup", {}).get(task, []))
             if dirty:
                 return Out(
                     False,
@@ -1592,7 +1592,7 @@ class Tasks:
             return Out(False, "no valid target SHA recorded: run target first", "refused")
         if not branch or not wt.exists():
             return Out(False, f"no worktree {wt}: start the session first", "refused")
-        left = set(self.left_by_setup(wt)) - set(st.get("setup", {}).get(SESSION, []))
+        left = leftovers.beyond(self.left_by_setup(wt), st.get("setup", {}).get(SESSION, []))
         if left:  # untracked included: a new file the builder never added is unfinished work
             names = ", ".join(sorted(left)[:5])
             return replace(

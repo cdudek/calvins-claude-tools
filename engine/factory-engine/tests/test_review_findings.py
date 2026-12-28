@@ -15,6 +15,7 @@ import pytest
 from factory_engine import cli, cli_owner, portset, repos
 from factory_engine.record import RunRecord
 from factory_engine.store import GitRefStore
+from tests.test_tasks import World, git
 
 SLEEP = "import time; time.sleep(60)"
 
@@ -172,3 +173,17 @@ def test_end_disarms_the_runs_open_prs(
     assert "pr merge 7 --disable-auto" in said and "release/x" in said
     err = capsys.readouterr().err
     assert (code, "PR 7" in err and "not allowed" in err) == ((1, True) if refuse else (0, False))
+
+
+# -- 9: a tracked file setup edits does not keep the task's worktree for ever
+def test_a_worktree_whose_setup_edits_a_tracked_file_is_removed(tmp_path: Path) -> None:
+    w = World(tmp_path, setup="echo x >> AGENTS.md")
+    assert w.t.target().ok
+    wt = w.t.start("T1").path
+    assert wt
+    (wt / "src/a.ts").write_text("mine\n")
+    git(wt, "add", "src/a.ts")
+    git(wt, "commit", "-qm", "work")
+    out = w.t.finish("T1")
+    assert out.ok, out.text
+    assert not wt.exists()

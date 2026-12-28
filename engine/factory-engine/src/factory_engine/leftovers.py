@@ -151,6 +151,13 @@ def stop_in_worktree(repo: Path, path: Path | None) -> None:
             stop(path)
 
 
+def beyond(entries: Iterable[str], setup: Iterable[str]) -> list[str]:
+    """The `git status -z` entries that setup did not leave. A state file an older engine wrote
+    holds its first line stripped."""
+    left = set(setup)
+    return [e for e in entries if e not in left and e.strip() not in left]
+
+
 def remove_worktree(repo: Path, wt: Path, keep: Path, setup: Iterable[str] = ()) -> bool:
     """Stop what runs in `wt`, move its uncommitted new files into `keep` (not the ones `setup`
     left, as `git status` named them), and remove it with its folder. A worktree with changed
@@ -162,13 +169,12 @@ def remove_worktree(repo: Path, wt: Path, keep: Path, setup: Iterable[str] = ())
     )  # fmt: skip
     if said.returncode:
         return False
-    left = set(setup)
-    entries = [e for e in said.stdout.split("\0") if e]
-    if any(not e.startswith("?? ") and e not in left for e in entries):
+    new = beyond([e for e in said.stdout.split("\0") if e], setup)
+    if any(not e.startswith("?? ") for e in new):
         return False
-    for entry in entries:
+    for entry in new:
         name = entry[3:]
-        if not entry.startswith("?? ") or entry in left or name.endswith("/"):
+        if name.endswith("/"):
             continue
         keep.mkdir(parents=True, exist_ok=True)
         (keep / ".gitignore").write_text("*\n")  # ignores itself
