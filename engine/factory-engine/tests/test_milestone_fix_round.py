@@ -217,6 +217,42 @@ def test_a_check_that_stops_the_engine_every_time_blocks_until_the_owner_answers
     assert "ux" in world.resume([ux("passed")], "handoff")
 
 
+def both(world: World, first: str) -> tuple[RunRecord, list[dict[str, Any]]]:
+    """`a` on the item and `accept it as an open item and go on` on the later stop, answered in
+    either order and applied in one resume: the parent's record and the release's grants."""
+    rec = world.parent.update(lambda r: r.questions.append(stop_question(r, 1)))
+    stop = rec.questions[-1]
+    accept = next(o["key"] for o in stop["options"] if o["action"] == "accept-open")
+    steps = [lambda: world.answer("a"),
+             lambda: record_answer(world.parent, "stop-1", accept, stop["digest"])]  # fmt: skip
+    for answer in steps if first == "round" else reversed(steps):
+        answer()
+    after = apply_answers(world.parent)
+    grants = [r for r in ledger.read(world.repo, "chg") if r.get("kind") == "fix-round"]
+    return after, grants
+
+
+def test_a_milestone_accepted_as_it_is_after_the_round_was_asked_gets_no_round(
+    world: World,
+) -> None:
+    after, grants = both(world, "round")
+    assert after.status == "running" and grants == []
+    assert world.record().status == "done"  # the later word: it closes as it stands
+    milestone_round(after, world.child, "M1")
+    assert world.record().rounds == {}
+    (item,) = after.items
+    assert not item.get("closed")  # and the finding stays on record
+
+
+def test_a_round_asked_after_the_milestone_was_accepted_runs_once_in_the_milestone(
+    world: World,
+) -> None:
+    after, grants = both(world, "accept")
+    assert after.status == "running" and grants == []
+    assert world.record().status == "park"
+    assert world.resume([ux("passed")], "handoff") == ROUND
+
+
 def row(verdict: str, evidence: str, file: str = "") -> dict[str, Any]:
     return {"check": "look", "verdict": verdict, "evidence": evidence, "file": file}
 

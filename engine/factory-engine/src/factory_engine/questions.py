@@ -773,6 +773,7 @@ def record_answer(store: Store, qid: str, key: str, rev: str, by: str = OWNER) -
         if key not in {o["key"] for o in q["options"]}:
             raise AnswerError(f"`{qid}` has no option `{key}`: {q['text']}")
         q["status"], q["answer"], q["by"] = ANSWERED, key, by
+        q["answeredAt"] = time.time()
 
     return _find(store.update(mutate), qid)
 
@@ -1137,10 +1138,43 @@ def mirror(store: Store, tracker: Tracker) -> None:
         _mark(store, q["id"], mirrored=True, **extra)
 
 
-def _close_stopped_children(store: Store, r: RunRecord) -> None:
+def _in_milestone(store: Store, r: RunRecord, q: dict[str, Any]) -> str:
+    """The stopped milestone whose own UX check `q` is about: a fix round answered on it runs
+    there (`milestone_round`), not in the release. Empty when there is none."""
+    repo, (key, _, tail) = getattr(store, "repo", None), str(q["step"]).partition("/")
+    if repo is None or q["kind"] != ITEM or tail != "ux" or r.current != "milestones":
+        return ""
+    child = GitRefStore(repo, f"{r.run_id}/{key}").load()
+    return key if child and child.status != DONE else ""
+
+
+def _settle_order(store: Store, r: RunRecord) -> set[str]:
+    """One resume may apply a fix round on a stopped milestone and "accept it as an open item and
+    go on": the later word wins. A round asked before the acceptance is superseded; the milestones
+    whose round came after it are returned, and stay open for it."""
+    new = [q for q in r.questions if q["status"] == ANSWERED and not q["applied"]]
+    closing = next((q for q in new if _chose(q) == "accept-open"), None)
+    if closing is None:
+        return set()
+
+    def said(q: dict[str, Any]) -> float:
+        return float(q.get("answeredAt") or q["at"])
+
+    keep: set[str] = set()
+    for q in new:
+        if _chose(q) == FIX_ROUND and (key := _in_milestone(store, r, q)):
+            if said(q) > said(closing):
+                keep.add(key)
+            else:
+                q.update(status=SUPERSEDED, covers=closing["id"], applied=True)
+    return keep
+
+
+def _close_stopped_children(store: Store, r: RunRecord, keep: set[str]) -> None:
     """Each stopped milestone record `<run>/<M>` of this run becomes `done`, carrying its stop
     reason as an open item, so the parent's milestones step finds it finished (`child_items`
-    lifts the item into the parent's record). A store without a repository has no children."""
+    lifts the item into the parent's record), but not the ones in `keep`. A store without a
+    repository has no children."""
     repo, ref = getattr(store, "repo", None), getattr(store, "ref", "")
     if repo is None:
         return
@@ -1150,7 +1184,7 @@ def _close_stopped_children(store: Store, r: RunRecord) -> None:
     for ref in p.stdout.split():
         tail = ref.removeprefix(f"refs/factory/{run}/")
         key = tail.removesuffix("/run")
-        if key == tail or "/" in key or key == "release":  # the run's own ref, a grandchild
+        if key == tail or "/" in key or key == "release" or key in keep:  # own ref, a grandchild
             continue
 
         def close(c: RunRecord) -> None:
@@ -1466,17 +1500,15 @@ def grant_fix_round(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
     # grant waits in the ledger and the release's first triage runs the round
     qid, key, note = q["id"], str(q["step"]).partition("/")[0], ""
     if q["kind"] == ITEM and str(q["step"]).endswith("/ux"):
-        ms_run = GitRefStore(repo, f"{r.run_id}/{key}").load()
-        closing = any(o["status"] == ANSWERED and not o["applied"] and _chose(o) == "accept-open"
-                      for o in r.questions)  # fmt: skip
-        if ms_run and ms_run.status != DONE and r.current == "milestones" and not closing:
+        if _in_milestone(store, r, q):
             for o in r.questions:  # the round is the milestone's own (`milestone_round`)
                 if o["status"] == OPEN and o["kind"] == STOP:
                     o.update(status=SUPERSEDED, covers=qid)
             return
         ids = set(q.get("members") or [qid])
         if all(str(i.get("reason")).startswith("`") for i in r.items if i["id"] in ids):
-            note = "ux: " + "; ".join(left) if (left := ux_left(ms_run)) else ""
+            left = ux_left(GitRefStore(repo, f"{r.run_id}/{key}").load())
+            note = "ux: " + "; ".join(left) if left else ""
     release = GitRefStore(repo, f"{r.run_id}/release")
     child = release.load()
     ms = str((child.plan.get("milestone") or {}).get("id") or "") if child else ""
@@ -1895,6 +1927,7 @@ def apply_answers(store: Store, tracker: Tracker | None = None) -> RunRecord:
         )
 
     def mutate(r: RunRecord) -> None:
+        stopped, keep = r.status in (BLOCKED, PARK), _settle_order(store, r)
         # a waiver first: the round granted in the same pass leaves out what it holds open
         for q in sorted(r.questions, key=lambda x: not waives(x)):
             if q["status"] != ANSWERED or q["applied"]:
@@ -1930,9 +1963,10 @@ def apply_answers(store: Store, tracker: Tracker | None = None) -> RunRecord:
                 grant_owner_accept(store, r, q)
             if action == SHIP and (r.status in (BLOCKED, PARK) or r.reopened):
                 settle_ship(store, r, q)
-            if action in ("accept-open", "ship-done") and r.status in (BLOCKED, PARK):
+            # `stopped`: an earlier answer of this pass may have set the run going already
+            if action in ("accept-open", "ship-done") and stopped:
                 if action == "accept-open":
-                    _close_stopped_children(store, r)
+                    _close_stopped_children(store, r, keep)
                 else:  # the milestones step ships the finished ones and withholds the rest
                     r.plan["shipDone"] = True
                 r.status, r.reason, r.recent, r.reopened = "running", "", [], False
