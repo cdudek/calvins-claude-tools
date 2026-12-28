@@ -234,7 +234,7 @@ def test_ux_items_are_left_open_after_the_round_not_marked_fixed(repo: Path) -> 
     stop_answer(parent)
     GitRefStore(repo, "r/release").update(lambda c: (
         c.visits.update({"triage": 2, "fix-all": 2}),
-        c.data.update({"triage": {"output": {"items": []}}}), landed(repo, c)))  # fmt: skip
+        c.data.update({"triage": {"output": {"items": []}}}), landed(repo, c, "item-4")))  # fmt: skip
     settle_fix_rounds(parent)
     by = {i["id"]: i for i in parent.load().items}  # type: ignore[union-attr]
     assert "closed" not in by["item-1"] and by["item-1"]["worked"].startswith(

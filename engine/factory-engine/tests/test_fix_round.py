@@ -172,16 +172,20 @@ def test_the_answer_records_one_grant_for_the_park_and_resumes_the_release(
     assert rounds == [1, 2]
 
 
-def landed(repo: Path, c: RunRecord) -> None:  # noqa: F811
-    """The round's builder landed a commit and every review looked at it."""
+def landed(repo: Path, c: RunRecord, *passed: str, slug: str = "chg") -> None:  # noqa: F811
+    """The round's builder landed a commit, every review looked at it, and the final check saw the
+    findings `passed` fixed."""
     git(repo, "commit", "-q", "--allow-empty", "-m", "fix")
     sha = git(repo, "rev-parse", "HEAD")
-    c.outcomes["fix-all"] = "done"
-    seen = {"fix-all": {"status": "done", "landed": sha}, "final-verify": {"testedRevision": sha},
-            "security": {"sha": sha, "findings": []}, "standards": {"sha": sha, "findings": []}}  # fmt: skip
-    for step, out in seen.items():
-        had = (c.data.get(step) or {}).get("output") or {}
-        c.data[step] = {"output": {**out, **had}}
+    for rec in (
+        {"t": "grant", "kind": "gap", "M": "M13", "T": "M13-gap1", "why": "review: x"},
+        {"t": "accepted", "M": "M13", "T": "M13-gap1", "merged": sha},
+        *({"t": "owner-check", "id": i, "result": "PASS"} for i in passed),
+    ):
+        ledger.add(repo, slug, rec)
+    both = [{"sha": sha, "findings": []}] * 2
+    c.data["security"] = {"output": {"sha": sha, "reviews": both, "findings": []}}
+    c.data["standards"] = {"output": {"reviewedAt": sha, "findings": []}}
 
 
 def test_the_round_settles_items_fixed_closed_and_still_failing_asked_again(
@@ -194,7 +198,7 @@ def test_the_round_settles_items_fixed_closed_and_still_failing_asked_again(
     GitRefStore(repo, "r/release").update(lambda c: (
         c.visits.update({"triage": 2, "fix-all": 2}),
         c.data.update({"triage": {"output": {"items": [{"reason": "verify: r2"}]}}}),
-        landed(repo, c)))  # fmt: skip
+        landed(repo, c, "item-1", "item-2")))  # fmt: skip
     settle_fix_rounds(parent)
     rec = parent.load()
     assert rec is not None

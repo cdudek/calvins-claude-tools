@@ -483,15 +483,17 @@ def withhold(exp: dict[str, Any], rep: Any, gone: set[str]) -> tuple[dict[str, A
 def owner_findings(doc: dict[str, Any], kit: Kit) -> list[dict[str, str]]:
     """The findings the owner filed (`factory finding`) that nothing has settled: each is
     re-checked by the agent, by its item id, until a verify passes it or the owner accepts,
-    waives or ships it. The ledger holds the passes, so a later grant never drops one."""
-    from factory_engine.stepkit.risk import owner_state, parent_record
+    waives or ships it. The ledger holds the passes, so a later grant never drops one. A final
+    check's own finding the owner had a builder fix is asked about the same way."""
+    from factory_engine.stepkit.risk import in_round, owner_state, parent_record
 
-    recs = kit.change.records()
-    held, done = owner_state(parent_record(kit, str(doc.get("run") or "")))
+    recs, run = kit.change.records(), str(doc.get("run") or "")
+    held, done = owner_state(parent_record(kit, run))
+    rows = {str(r.get("id")) for r in recs if r.get("t") == "owner-check"}
     done |= {
         str(x.get("id"))
         for x in (inputs(doc).get("previous") or {}).get("owner") or []
-        if isinstance(x, dict) and x.get("result") == "PASS"
+        if isinstance(x, dict) and x.get("result") == "PASS" and str(x.get("id")) not in rows
     }  # passed before the ledger rows
     said = {str(i["id"]): str(i.get("reason") or "").removeprefix("owner: ")
             for r in recs if r.get("t") == "grant" and r.get("kind") == "fix-round"
@@ -499,8 +501,12 @@ def owner_findings(doc: dict[str, Any], kit: Kit) -> list[dict[str, str]]:
     said |= {str(r["id"]): str(r.get("finding") or "")
              for r in recs if r.get("t") == "owner-finding" and r.get("id")}  # fmt: skip
     said |= held
-    return [{"id": i, "finding": said[i]}
-            for i in receipts.owner_open(recs, held, done) if said.get(i)]  # fmt: skip
+    closed = receipts.owner_settled(recs)
+    return [
+        *({"id": i, "finding": said[i]}
+          for i in receipts.owner_open(recs, held, done) if said.get(i)),
+        *(x for x in in_round(kit, run, "final-verify") if x["id"] not in closed),
+    ]  # fmt: skip
 
 
 def approved_removals(doc: dict[str, Any], kit: Kit) -> list[dict[str, str]]:

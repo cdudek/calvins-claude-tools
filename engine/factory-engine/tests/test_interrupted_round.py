@@ -189,7 +189,8 @@ def test_a_round_whose_process_ended_goes_on_with_its_own_commits(w: World) -> N
     assert (w.ms / "src/a.ts").read_text() == "a2\n" and (w.ms / "src/b.ts").read_text() == "b2\n"
     assert "fix src/a.ts" in agent.calls[0].inputs["interrupted"]  # it is told what is there
     assert attempts(w) == 1  # one round, charged once
-    assert res.output["landed"] == git(w.ms, "rev-parse", "HEAD")  # what a review must have seen
+    ended = next(r for r in ledger.read(w.main, SLUG) if r.get("state") == "ended")
+    assert ended["landed"] == git(w.ms, "rev-parse", "HEAD")  # what a review must have seen
 
 
 def test_a_round_stopped_after_a_refusal_goes_on_too(w: World) -> None:

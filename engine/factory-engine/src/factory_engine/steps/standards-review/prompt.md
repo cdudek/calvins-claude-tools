@@ -19,6 +19,7 @@ When the input `scope` is `repo`, there is no change: the repository as it stand
 ## How to review
 
 - **A later visit.** When `inputs.recheck` is present this is the review after a fix round: `recheck.findings` are the blocking findings of the last review and `recheck.range` is the fix's commit range (`git diff <range>`). Re-check each of those findings (fixed or still open), review only that range for new problems, and do not re-review untouched code.
+- **Granted findings.** When `inputs.granted` is present, the owner had a builder fix those findings of yours. Check each one on this candidate, also in code this visit would not review otherwise. Report one that still holds as a finding again, with its file, line and message copied; leave out only one you saw fixed.
 
 - **Refuted findings.** When the input has `refuted`, the last fix says each of those findings is wrong. Judge the reason, not the diff: when it holds, drop the finding; when it does not, report the finding again with why the reason fails.
 

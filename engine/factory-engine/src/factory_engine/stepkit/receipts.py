@@ -138,12 +138,47 @@ def _num(item: str) -> tuple[int, str]:
     return (int(tail) if tail.isdigit() else 0, item)
 
 
+ARCHITECTURE = "architecture"  # the `round` row of an architecture fix, which has no task
+
+
+def landings(recs: Records) -> list[tuple[int, str, bool]]:
+    """What the release's fix rounds for review findings landed: the place in the ledger, the
+    release commit that holds it, and whether it is only the architecture fix. A round is known by
+    its file grant (`review: ...`); it lands with its merge (`accepted`), or with its end when code
+    somebody else put there is what the reviews look at next."""
+    mine = {r.get("T") for r in recs if r.get("t") == "grant" and r.get("kind") == "gap"
+            and str(r.get("why")).startswith("review: ")}  # fmt: skip
+    out = []
+    for n, r in enumerate(recs):
+        arch = r.get("t") == "round" and r.get("T") == ARCHITECTURE
+        if arch or r.get("T") in mine:
+            sha = r.get("merged") if r.get("t") == "accepted" else r.get("landed")
+            if sha:
+                out.append((n, str(sha), arch))
+    return out
+
+
+def granted_round(recs: Records, park: int) -> int | None:
+    """The place in the ledger of the fix round the owner granted at triage visit `park`."""
+    return next((n for n, r in enumerate(recs) if r.get("t") == "grant"
+                 and r.get("kind") == "fix-round" and r.get("park") == park), None)  # fmt: skip
+
+
 def owner_passed(recs: Records) -> set[str]:
-    """The owner findings whose latest check by id (`owner-check`, written from the verifier's
-    `owner` rows) is a PASS. Nothing else closes one."""
-    last = {
-        str(r["id"]): r.get("result") for r in recs if r.get("t") == "owner-check" and r.get("id")
-    }
+    """The findings whose latest check by id (`owner-check`, written from the verifier's `owner`
+    rows) is a PASS. Nothing else closes one. A PASS from before a fix round for that finding
+    landed says nothing about the code since: it is checked again."""
+    last: dict[str, Any] = {}
+    sent: set[str] = set()
+    landed = {n for n, _, _ in landings(recs)}
+    for n, r in enumerate(recs):
+        if r.get("t") == "owner-check" and r.get("id"):
+            last[str(r["id"])] = r.get("result")
+        elif r.get("t") == "grant" and r.get("kind") == "fix-round":
+            sent |= {str(i.get("id")) for i in r.get("items") or []}
+        elif n in landed:
+            last = {i: v for i, v in last.items() if i not in sent}
+            sent = set()
     return {i for i, v in last.items() if v == "PASS"}
 
 
