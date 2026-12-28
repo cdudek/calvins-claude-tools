@@ -3,6 +3,7 @@ taken up again on its own branch, so its commits go through the normal integrity
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -277,3 +278,49 @@ def test_a_round_that_cannot_take_the_milestone_starts_again_and_names_its_branc
     assert git(w.main, "log", "-1", "--format=%s", f"{SLUG}-{GAP1}") == "fix src/a.ts"  # kept
     assert any(f"{SLUG}-{GAP1}" in r.get("why", "") for r in ledger.read(w.main, SLUG)
                if r["t"] == "round")  # fmt: skip
+
+
+def test_a_setup_that_fails_once_never_gives_the_interrupted_round_up(tmp_path: Path) -> None:
+    ready = tmp_path / "ready"
+    w = World(tmp_path, setup=f"test -e {ready}")
+    ready.touch()
+    assert w.t.target().ok
+    w.t.grant("gap", ["src/a.ts"], "review: x", GAP1)
+    w.build(GAP1, {"src/a.ts": "a2\n"})
+    w.t.state_file.unlink()  # the checkout was made anew: setup is due again
+    assert w.t.target().ok
+    ready.unlink()
+    agent = Builder()
+    res = fix(w, agent)
+    assert res.output is not None and res.output["status"] == "failed" and agent.calls == []
+    recs = ledger.read(w.main, SLUG)
+    assert not any(r.get("T") == GAP2 or r.get("state") == "ended" for r in recs), res.log
+    ready.touch()
+    fix(w, agent)
+    assert rounds(w) == [GAP1] and (w.ms / "src/a.ts").read_text() == "a2\n"
+
+
+def test_a_half_done_cherry_pick_is_no_conflict_with_the_milestone(w: World) -> None:
+    w.t.grant("gap", ["src/a.ts"], "review: x", GAP1)
+    wt = w.build(GAP1, {"src/a.ts": "a2\n"})
+    git(wt, "checkout", "-q", "-b", "side", "HEAD~1")
+    commit("src/a.ts", "side\n")(wt)
+    git(wt, "checkout", "-q", f"{SLUG}-{GAP1}")
+    with pytest.raises(subprocess.CalledProcessError):
+        git(wt, "cherry-pick", "side")
+    commit("src/b.ts", "b2\n")(w.ms)  # the milestone moved on elsewhere
+    out = w.t.start(GAP1)
+    assert not out.ok and out.kind != "conflict", out.text
+    assert git(wt, "diff", "--name-only", "--diff-filter=U") == "src/a.ts"  # left as it was
+
+
+def test_a_setup_that_failed_in_a_new_worktree_runs_again(tmp_path: Path) -> None:
+    ready = tmp_path / "ready"
+    ready.touch()
+    w = World(tmp_path, setup=f"test -e {ready}")
+    assert w.t.target().ok
+    wt = w.build(GAP1, {"src/a.ts": "a2\n"})  # its setup is on record
+    git(w.main, "worktree", "remove", "--force", str(wt))
+    ready.unlink()
+    assert "setup" in w.t.start(GAP1).text
+    assert not w.t.start(GAP1).ok  # never handed out without its setup

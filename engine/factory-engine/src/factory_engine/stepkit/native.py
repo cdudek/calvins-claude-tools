@@ -1154,7 +1154,9 @@ def _fix_round(call: StepCall, env: NativeEnv, m: dict[str, Any], tasks: TasksPo
         tasks.grant("gap", files, f"{kind}: {what}", task)
         tasks.add({"t": "round", "M": ms, "T": task, "state": "begun"})
     started = tasks.start(task)
-    if going_on and not started.ok:  # e.g. it conflicts with the milestone now
+    # only a conflict with the milestone ends the interrupted round: after any other failure (a
+    # setup without network, a git lock) it stays open, and the next visit goes on with its work
+    if going_on and started.kind == "conflict":
         slug = str((env.plan.get("change") or {}).get("slug") or "")
         note += (
             f"the interrupted round cannot go on ({started.text.splitlines()[0][:200]}); its work "
