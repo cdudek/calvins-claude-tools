@@ -1075,6 +1075,13 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     return res
 
 
+def _landed(kind: str, task: str) -> Result:
+    """A round whose code merged before the engine stopped: no builder again, every check next."""
+    changed = {"changed": True} if kind == "proof" else {}
+    return Result(output={"status": "done", "kind": kind, "attempt": 0, "task": task, **changed},
+                  log=f"{task} had landed when the engine stopped")  # fmt: skip
+
+
 def _fix_round(call: StepCall, env: NativeEnv, m: dict[str, Any], tasks: TasksPort) -> Result:
     ins, ms, cwd = call.inputs, m["id"], cwd_of(call, env)
     if ins.get("retry"):  # the owner's retry of a stopped fix: a fresh attempt budget (r3 release)
@@ -1101,8 +1108,7 @@ def _fix_round(call: StepCall, env: NativeEnv, m: dict[str, Any], tasks: TasksPo
     going_on = open_round(tasks.records(), ms) if kind != "conflict" else None
     if going_on and (was := receipts.outcome(tasks.records(), ms, going_on)):
         if was == "accepted":  # it landed, only its end was not written: the checks come next
-            return Result(output={"status": "done", "kind": kind, "attempt": 0, "task": going_on},
-                          log=f"{going_on} had landed when the engine stopped")  # fmt: skip
+            return _landed(kind, going_on)
         going_on = None
     n = 0
     # the failing command (verify, review, release-merge) charged it, or the round when it began
@@ -1154,10 +1160,13 @@ def _fix_round(call: StepCall, env: NativeEnv, m: dict[str, Any], tasks: TasksPo
             f"the interrupted round cannot go on ({started.text.splitlines()[0][:200]}); its work "
             f"stays on the branch {slug}-{task} and the round starts again. "
         )
+        tasks.add({"t": "round", "M": ms, "T": task, "state": "ended", "why": note.strip()})
         going_on, task = None, f"{ms}-gap{tasks.next_round()}"
         tasks.grant("gap", files, f"{kind}: {what}", task)
         tasks.add({"t": "round", "M": ms, "T": task, "state": "begun"})
         started = tasks.start(task)
+    if going_on and started.kind == "merged":  # stopped between the merge and its record
+        return _landed(kind, going_on)
     if not started.ok or started.path is None:
         return Result(
             output={"status": "failed", "kind": kind, "attempt": n}, log=started.text[-500:]

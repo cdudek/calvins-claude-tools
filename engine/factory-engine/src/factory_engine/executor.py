@@ -391,6 +391,8 @@ class Executor:
     def _block_cut(self, sid: str, cut: dict[str, Any]) -> RunRecord:
         def m(r: RunRecord) -> None:
             r.cuts[sid], r.inflight = cut, None
+            if sid in r.data:  # what is stored is older than the visit that was cut off
+                r.data[sid]["unavailable"] = "due"
             r.progress.pop(sid, None)
             r.status, r.current = BLOCKED, sid
             r.reason = (
@@ -867,6 +869,8 @@ class Executor:
             r.status, r.reason, r.current = BLOCKED, f"{reason}: no route", home
         elif target in self.steps:
             r.current = target
+            if target in r.data:  # it is due again: a stop before its next visit ends (a kill, a
+                r.data[target]["unavailable"] = "due"  # full disk) never reuses the last answer
         elif target == DONE:
             r.status, r.reason, r.current = DONE, reason, None
         elif target in (BLOCKED, PARK):

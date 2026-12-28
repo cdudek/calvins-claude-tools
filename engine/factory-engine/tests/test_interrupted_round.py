@@ -74,6 +74,45 @@ def test_an_interrupted_last_round_is_not_spent(status: str = "running") -> None
     assert rec.status == "done" and [c.step for c in ports.agent_calls()] == ["fix", "check"]
 
 
+def test_a_full_disk_before_the_next_round_never_replays_the_last_one() -> None:
+    ports = ScriptedPorts({"check": ["failed", "failed", "passed"], "fix": ["done", "done"]})
+    ports.current["fix"] = {"outcome": "done"}
+    flow, defs = fix_flow()
+    ex = Executor(flow, defs, MemoryStore(), ports.ports)
+    ex.start({})
+    real, seen = ex._disk, []
+
+    def disk(rec: RunRecord) -> RunRecord:
+        seen.append(rec.current)
+        if seen.count("fix") == 2 and rec.status == "running" and len(seen) == 4:
+            return ex.store.update(lambda r: ex._stop_environment(r, "low disk", r.current))
+        return real(rec)
+
+    ex._disk = disk  # type: ignore[method-assign]
+    assert ex.run().status == "park"
+    assert ex.run(resume=True).status == "done"
+    assert [c.step for c in ports.agent_calls()] == ["check", "fix"] * 2 + ["check"]
+
+
+def test_a_step_blocked_for_stopping_the_engine_is_not_judged_by_an_older_answer() -> None:
+    class Dying(ScriptedPorts):
+        def run(self, call: Any) -> Any:
+            if call.step == "fix" and call.phase == "run":
+                raise KeyboardInterrupt
+            return super().run(call)
+
+    ports = Dying({"check": ["failed", "passed"]})
+    ports.current["fix"] = {"outcome": "done"}
+    ex = stopped_in_round_two(ports, "running")
+    for _ in range(2):
+        with pytest.raises(KeyboardInterrupt):
+            ex.run(resume=True)
+    while (rec := ex.run(resume=True)).status != "blocked":
+        pass
+    assert "stopped inside `fix`" in rec.reason
+    assert ex.run(resume=True).status == "blocked" and not ports.agent_calls()
+
+
 # ---- the round itself, on real git ----
 
 
@@ -209,6 +248,24 @@ def test_a_round_that_landed_before_the_stop_runs_no_builder_again(
     assert res.output is not None and res.output["status"] == "done"
 
 
+def test_a_round_stopped_between_its_merge_and_the_record_of_it_has_landed(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = w.t.add
+
+    def add(rec: dict[str, Any]) -> Any:
+        if rec["t"] == "accepted":
+            raise Killed
+        return real(rec)
+
+    with monkeypatch.context() as m, pytest.raises(Killed):
+        m.setattr(w.t, "add", add)
+        fix(w, Builder(commit("src/a.ts", "a2\n")))
+    agent = Builder()
+    res = fix(w, agent)
+    assert agent.calls == [] and res.output is not None and res.output["status"] == "done", res.log
+
+
 def test_a_round_that_cannot_take_the_milestone_starts_again_and_names_its_branch(
     w: World,
 ) -> None:
@@ -218,3 +275,5 @@ def test_a_round_that_cannot_take_the_milestone_starts_again_and_names_its_branc
     res = fix(w, Builder(commit("src/a.ts", "a3\n")))
     assert rounds(w) == [GAP2] and f"{SLUG}-{GAP1}" in res.log
     assert git(w.main, "log", "-1", "--format=%s", f"{SLUG}-{GAP1}") == "fix src/a.ts"  # kept
+    assert any(f"{SLUG}-{GAP1}" in r.get("why", "") for r in ledger.read(w.main, SLUG)
+               if r["t"] == "round")  # fmt: skip
