@@ -48,6 +48,7 @@ def test_a_half_made_milestone_checkout_is_moved_aside_and_made_again(
     assert _git(wt, "merge-base", "--is-ancestor", mine, "HEAD") == ""
     assert (wt / "mine.txt").exists() and not (wt / "stray.txt").exists()
     assert (_kept(repo, wt) / "stray.txt").read_text() == "could be work"
+    assert not (_kept(repo, wt) / ".git").exists()  # it would name the new worktree's record
     said = [ln for ln in capsys.readouterr().err.splitlines() if str(_kept(repo, wt)) in ln]
     assert len(said) == 1
 
@@ -79,6 +80,16 @@ def test_another_git_failure_names_the_folder_and_moves_nothing(tmp_path: Path) 
     with pytest.raises(RuntimeError, match=f"git cannot run in {wt}: "):
         native.ensure_worktree(e, "x", "M7", "main")
     assert (wt / ".git").exists() and not _kept(e.ctx.repo, wt).exists()
+
+
+def test_a_task_checkout_git_cannot_read_is_refused_by_name(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    assert w.t.target().ok
+    wt = w.build("T1", {"src/a.ts": "a2\n"})
+    (Path(git(wt, "rev-parse", "--absolute-git-dir")) / "HEAD").write_text("garbage")
+    out = w.t.start("T1")
+    assert not out.ok and f"git cannot run in {wt}: " in out.text
+    assert (wt / ".git").exists()
 
 
 @pytest.mark.parametrize("how", BREAKS)

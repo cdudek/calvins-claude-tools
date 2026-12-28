@@ -1007,7 +1007,10 @@ class Tasks:
             return Out(True, f"{task} already merged into {branch}", "merged")
         reattach = False
         with self.lock:
-            leftovers.set_aside_half_made(self.repo, path)
+            try:
+                leftovers.set_aside_half_made(self.repo, path)
+            except RuntimeError as e:
+                return Out(False, str(e))
             if not path.exists():
                 have = _out(self.repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}")
                 if have is None:

@@ -252,6 +252,8 @@ def set_aside_half_made(repo: Path, wt: Path) -> None:
         to, n = kept / f"{wt.name}-half-made.{n + 1}", n + 1
     _git(repo, "worktree", "unlock", str(wt))  # a killed `add` stays locked, and prune skips it
     shutil.move(wt, to)
+    if (to / ".git").is_file():  # else git there would act on the new worktree
+        (to / ".git").rename(to / ".git-was")
     _git(repo, "worktree", "prune")
     print(f"factory: {wt} was a half-made worktree, moved to {to}", file=sys.stderr)
 

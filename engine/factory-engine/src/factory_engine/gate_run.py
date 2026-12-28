@@ -522,7 +522,10 @@ def ensure_baseline(g: Gate, target: str) -> tuple[Path, str | None]:
     """(path, None) of the detached baseline worktree at the target with `setup` run (kept when it
     exists: a detached run may still be using it), else (path, why it failed)."""
     path = baseline_path(g)
-    leftovers.set_aside_half_made(g.top, path)
+    try:
+        leftovers.set_aside_half_made(g.top, path)
+    except RuntimeError as e:
+        return path, str(e)
     if path.exists():
         return path, None
     with leftovers.unstoppable():
