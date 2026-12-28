@@ -113,6 +113,10 @@ def credited(c: dict[str, Any], own: frozenset[str], slug: str = "") -> list[str
     return out
 
 
+UNCHECKED = (
+    "final verify: unchecked: no check ran for a change that touches code. Put the project's "
+    "checks in .factory/factory.yaml, or write `checks: []` and a `checks_reason` to opt out."
+)
 NO_CHECKS_WARNING = "WARN: no checks configured; put the project's checks in .factory/factory.yaml"
 # what 1.x ledger.code_sha leaves out of "the code under test": a change inside these is not code
 NOT_CODE = ("changes/", "specs/", ".factory/")

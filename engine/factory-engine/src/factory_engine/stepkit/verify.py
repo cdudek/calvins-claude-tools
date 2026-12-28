@@ -18,14 +18,11 @@ from factory_engine import light as light_path
 from factory_engine.basetip import change_doc
 from factory_engine.stepkit import app, baseline, checks, proof, readiness, receipts, report
 from factory_engine.stepkit import design as design_step
+from factory_engine.stepkit.checks import UNCHECKED as UNCHECKED
 from factory_engine.stepkit.findings import format_finding, is_blocking, touched_line
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of
 
 PREFIX = "verifier"
-UNCHECKED = (
-    "final verify: unchecked: no check ran for a change that touches code. Put the project's "
-    "checks in .factory/factory.yaml, or write `checks: []` and a `checks_reason` to opt out."
-)
 
 MINOR_LINES = (
     40  # a fix commit seen in w65-w83; a new handler or component is more. Tune by metrics

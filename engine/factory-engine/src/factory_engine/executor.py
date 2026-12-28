@@ -58,6 +58,8 @@ Rules the plan left open, decided here:
   route is the group's `next.done`. The loop guard and the stall rule see the group, not its
   members. The members begun are the entries of `progress`: a crash resumes only those, with no
   second visit, and the apps the members started are stopped once the whole group has ended.
+  A run a member stopped there, on an outcome the flow routes on since an upgrade, goes on from
+  the stored verdicts (`_judged`).
 """
 
 from __future__ import annotations
@@ -248,6 +250,7 @@ class Executor:
             return rec
         if rec.status == PARK and any(q.get("status") == OPEN for q in rec.questions):
             return rec  # it waits on its own question
+        was = rec
         if rec.status in (BLOCKED, PARK):
             rec = self.store.update(self._reopen)
         elif rec.reopened:  # the owner's retry already set the run going
@@ -265,8 +268,8 @@ class Executor:
             if step is None:
                 return self._block(f"current step `{rec.current}` is not in the flow")
             if step.parallel is not None:
-                check_resume = False
-                rec = self._enter_group(rec, step)
+                judged, check_resume = check_resume and self._judged(was, rec, step), False
+                rec = self._leave_group(step) if judged else self._enter_group(rec, step)
                 continue
             sd = self.defs[step.uses]
             if check_resume and rec.visits.get(step.id, 0) > 0 and sd.eval:
@@ -676,6 +679,25 @@ class Executor:
             self._stall(r, gid)
 
         return self.store.update(close)
+
+    def _judged(self, was: RunRecord, rec: RunRecord, g: FlowStep) -> bool:
+        """A run a member stopped inside group `g`, on an outcome this flow now routes on (an
+        engine upgrade): every member's verdict is stored, so the resume goes on with them and
+        pays for none again. The stop reason names that member; any other stop at the group (a
+        full disk, a block, an interruption on the way back to it) came before its members ran,
+        so what is stored is older."""
+        ids = g.parallel or []
+        named = any(was.reason.startswith(f"`{m}` -> {was.outcomes.get(m)}") for m in ids)
+        if was.status not in (BLOCKED, PARK) or was.current != g.id or not named:
+            return False
+        if any((rec.data.get(i) or {}).get("unavailable") for i in (g.id, *ids)):
+            return False
+        ends = [(self.steps[m].next, rec.outcomes.get(m)) for m in ids]
+        return all(o == SKIPPED or nxt.get(o or "") in self.steps for nxt, o in ends)
+
+    def _leave_group(self, g: FlowStep) -> RunRecord:
+        why = f"`{g.id}` -> done (resumed)"
+        return self.store.update(lambda r: self._go(r, g, _GROUP_DEF, g.next["done"], why))
 
     def _finish(
         self,
