@@ -161,7 +161,7 @@ def beyond(entries: Iterable[str], setup: Iterable[str]) -> list[str]:
 def remove_worktree(repo: Path, wt: Path, keep: Path, setup: Iterable[str] = ()) -> bool:
     """Stop what runs in `wt`, move its uncommitted new files into `keep` (not the ones `setup`
     left, as `git status` named them), and remove it with its folder. A worktree with changed
-    tracked files stays, so no work is lost. True when it is gone."""
+    tracked files or a nested repository stays, so no work is lost. True when it is gone."""
     stop_in_worktree(repo, wt)
     said = subprocess.run(
         ["git", "-C", str(wt), "status", "--porcelain", "-z", "--untracked-files=all"],
@@ -170,12 +170,11 @@ def remove_worktree(repo: Path, wt: Path, keep: Path, setup: Iterable[str] = ())
     if said.returncode:
         return False
     new = beyond([e for e in said.stdout.split("\0") if e], setup)
-    if any(not e.startswith("?? ") for e in new):
+    # a changed tracked file, or a folder git does not look into (a repository of its own)
+    if any(not e.startswith("?? ") or e.endswith("/") for e in new):
         return False
     for entry in new:
         name = entry[3:]
-        if name.endswith("/"):
-            continue
         keep.mkdir(parents=True, exist_ok=True)
         (keep / ".gitignore").write_text("*\n")  # ignores itself
         to, n = keep / name, 0

@@ -187,3 +187,17 @@ def test_a_worktree_whose_setup_edits_a_tracked_file_is_removed(tmp_path: Path) 
     out = w.t.finish("T1")
     assert out.ok, out.text
     assert not wt.exists()
+
+
+# -- 10: an untracked nested repository keeps the worktree
+def test_a_nested_repository_keeps_the_worktree(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    assert w.t.target().ok
+    wt = w.build("T1", {"src/a.ts": "mine\n"})
+    git(wt, "init", "-q", "sub")
+    (wt / "sub/w.txt").write_text("work\n")
+    git(wt / "sub", "add", "-A")
+    git(wt / "sub", "commit", "-qm", "w")
+    (wt / "notes.txt").write_text("kept in place\n")
+    assert not w.t.remove("T1", wt)
+    assert (wt / "sub/w.txt").read_text() == "work\n" and (wt / "notes.txt").exists()
