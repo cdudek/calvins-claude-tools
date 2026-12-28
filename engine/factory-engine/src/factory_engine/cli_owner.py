@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -252,6 +253,19 @@ def cmd_run_issue(
         return 1
     if _lease_held(rec, repo):
         print(f"{run_id}: already running (pid {rec.lease.get('pid')})", file=sys.stderr)
+        return 1
+    made, wanted = rec.issue.get("children") or {}, rec.plan.get("milestones") or []
+    if rec.status == READY and len(made) < len(wanted):
+        from factory_engine.cli_plan import checkout_path
+
+        change = rec.plan.get("change") or rec.plan.get("legacy") or {}
+        folder = checkout_path(repo, run_id)
+        at = str(folder if folder.exists() else repo)
+        plan = str(Path(str(change.get("planPath") or f"changes/{run_id}/plan.md")).parent)
+        again = shlex.join(["factory", "go", plan, "--repo", at,
+                            "--approved", str(change.get("approved") or "")])  # fmt: skip
+        print(f"{run_id}: it was cut off before every issue was made; run it again (a change taken "
+              f"over from version 1: its `factory adopt` instead):\n{again}")  # fmt: skip
         return 1
     if any(map(unwritten, rec.questions)):  # the last process could not note this answer
         rec = apply_answers(GitRefStore(repo, run_id), tracker)

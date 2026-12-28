@@ -31,9 +31,9 @@ def gap(why: str) -> pytest.MarkDecorator:
 
 # (the write, which of its kind, counted from 1 or from the end)
 STOPS = [
-    pytest.param("git commit", 1, id="a plan is committed, not yet GO", marks=gap("own fix")),
+    pytest.param("git commit", 1, id="a plan is committed, not yet GO"),
     pytest.param("tracker create", 1, id="the run's issue is made", marks=gap("M3: a marker")),
-    pytest.param("tracker add_label", 1, id="GO made one of two issues", marks=gap("own fix")),
+    pytest.param("tracker add_label", 1, id="GO made one of two issues"),
     pytest.param("answer of holdout-writer holdouts", 1, id="the test writer answered",
                  marks=gap("M5: an answer is an operation")),
     pytest.param("git update-ref refs/factory/rate-limit/M1/run", -1, id="the writer is done, the "
