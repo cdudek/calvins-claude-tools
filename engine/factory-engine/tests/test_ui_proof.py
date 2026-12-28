@@ -275,12 +275,15 @@ def test_publish_gallery_pushes_an_orphan_branch_and_links_the_commit(tmp_path: 
     rec = {"t": "proof", "boards": [{"req": "req-1", "screen": "login", "state": "error",
            "boardImage": str(tmp_path / "board.png"), "appScreenshot": str(tmp_path / "app.png")}],
            "shots": {}}  # fmt: skip
-    k = kit(FakeChange(recs=[rec]), None, repo)
+    looks = [{"t": "verify", "req": "req-1", "codeSha": "c0de", "result": r, "observed": "no hint"}
+             for r in ("FAIL", "PASS")]  # the newest look at this code says what is shown
+    k = kit(FakeChange(recs=[rec, *looks]), None, repo)
     k.shell = RealShell()
     k.shell = _GhLess(k.shell)
     lines = publish.publish_gallery(k, "x", k.change.records(), "c0de")
     sha = git(origin, "rev-parse", "factory/evidence/x").strip()
     assert f"/blob/{sha}/01-board-board.png?raw=true" in lines[2] and "github.com/o/r" in lines[2]
+    assert "deviation" not in lines[2]
     assert sorted(git(origin, "ls-tree", "--name-only", sha).split()) == [
         "01-app-app.png", "01-board-board.png"]  # fmt: skip
     assert git(repo, "branch", "--list", "factory/evidence/x") == ""

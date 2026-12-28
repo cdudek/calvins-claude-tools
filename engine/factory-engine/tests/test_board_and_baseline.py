@@ -70,6 +70,9 @@ def test_deviations_validate_record_and_gallery():
     got = baseline.gallery_deviations([proof, rec])
     assert got == {("home", "empty"): ["Title color: expected a, actual b"]}
     assert baseline.gallery_deviations([]) == {}
+    odd = {"t": "deviations", "items": [{**ok, "element": "Home | Settings", "actual": "b\nc"}]}
+    [[cell]] = baseline.gallery_deviations([proof, odd]).values()
+    assert cell == "Home \\| Settings color: expected a, actual b c"  # one cell of a table
 
 
 def test_a_final_check_with_deviations_is_recorded_and_a_later_clean_one_clears_them(tmp_path):

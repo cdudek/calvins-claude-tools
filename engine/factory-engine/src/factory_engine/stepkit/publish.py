@@ -498,9 +498,10 @@ def publish_gallery(
         repo = found.group(1) if found else ""
     if not repo:
         return ["- **Gallery:** not published: the GitHub repository is unknown"]
-    failed = {str(r["req"]): str(r.get("observed") or "differs") for r in recs
-              if r.get("t") == "verify" and r.get("codeSha") == code
-              and r.get("result") == "FAIL" and r.get("req")}  # fmt: skip
+    last = {str(r["req"]): r for r in recs
+            if r.get("t") == "verify" and r.get("codeSha") == code and r.get("req")}  # fmt: skip
+    failed = {q: str(r.get("observed") or "differs") for q, r in last.items()
+              if r.get("result") == "FAIL"}  # fmt: skip
 
     def url(n: str) -> str:
         return f"https://github.com/{repo}/blob/{sha}/{n}?raw=true"

@@ -154,8 +154,9 @@ def gallery_deviations(recs: list[dict[str, Any]]) -> dict[tuple[str, str], list
     out: dict[tuple[str, str], list[str]] = {}
     for d in last("deviations").get("items") or []:
         key = where.get(str(d.get("board")), ("", ""))
-        out.setdefault(key, []).append(
+        said = (
             f"{d.get('element')} {d.get('property')}: expected {d.get('expected')}, "
             f"actual {d.get('actual')}"
-        )
+        )  # the verifier's words, in one cell of a table
+        out.setdefault(key, []).append(" ".join(said.split()).replace("|", "\\|"))
     return out
