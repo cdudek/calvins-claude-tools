@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from factory_engine import cli
+from factory_engine import cli, repos
 from factory_engine.record import RunRecord
 from factory_engine.store import GitRefStore
 
@@ -74,3 +74,30 @@ def test_end_leaves_runs_named_like_its_release_or_milestone(repo: Path, procs: 
         ps.append(sleeper(procs, wt))
     end(repo, "x")
     assert [p.poll() for p in ps] == [None, None]
+
+
+# -- 5: a lease with no start time is judged by the log, and the command must name this run
+def test_end_spares_a_reused_pid_that_only_mentions_the_factory(repo: Path, procs: list) -> None:
+    p = sleeper(procs, repo, "/src/factory-engine/notes.md")
+    old_log(repo, "x")
+    rec(repo, "x", {"pid": p.pid, "host": "h", "machine": repos.machine()})
+    end(repo, "x")
+    assert p.poll() is None
+
+
+@pytest.mark.parametrize(
+    ("args", "killed"),
+    [
+        (["-m", "factory_engine.cli", "resume", "x"], True),
+        (["/usr/local/bin/factory", "go", "changes/x/plan.md"], True),
+        (["-m", "factory_engine.cli", "resume", "y"], False),
+        (["/src/factory-engine/x"], False),
+    ],
+)
+def test_end_signals_an_old_lease_only_for_this_runs_engine(
+    repo: Path, procs: list, args: list[str], killed: bool
+) -> None:
+    p = sleeper(procs, repo, *args)
+    rec(repo, "x", {"pid": p.pid, "host": "h", "machine": repos.machine()})
+    end(repo, "x")
+    assert (p.poll() is not None) == killed

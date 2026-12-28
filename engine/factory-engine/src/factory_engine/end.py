@@ -22,14 +22,16 @@ def ended(repo: Path, run_id: str) -> str:
     return str(root.issue.get("ended") or "") if root else ""
 
 
-def _engine(rec: RunRecord) -> int | None:
+def _engine(repo: Path, rec: RunRecord, names: set[str]) -> int | None:
     """The pid of the engine `rec`'s lease names on this machine, only when that can be shown: the
-    start time matches, or (a lease with none) the process's command says it is the factory.
-    `lease_alive` says True when it cannot tell, which is no ground to signal anything."""
+    start time matches, or (a lease with none) the process was there when the run's log was last
+    written and its command is the factory on one of `names`. `lease_alive` says True when it
+    cannot tell, which is no ground to signal anything."""
     lease = rec.lease
     if not lease or (lease.get("machine") or repos.machine()) != repos.machine():
         return None
-    if not repos.lease_alive(lease):
+    log = repo / ".factory" / "runs" / rec.run_id / "events.jsonl"
+    if not repos.lease_alive(lease, log.stat().st_mtime if log.is_file() else None):
         return None
     pid = int(lease["pid"])
     if "started" in lease and repos.process_start(pid) is None:
@@ -37,8 +39,9 @@ def _engine(rec: RunRecord) -> int | None:
     if "started" not in lease:
         said = subprocess.run(
             ["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True
-        ).stdout
-        if "factory" not in said:
+        ).stdout.split()
+        factory = "factory_engine.cli" in said or "factory" in (Path(a).name for a in said)
+        if not factory or not any(a in names or names & set(Path(a).parts) for a in said):
             return None
     return pid
 
@@ -53,7 +56,9 @@ def cmd_end(repo: Path, ident: str, reason: str, tracker: Tracker | None) -> int
             print(f"refused: {run_id} is driven on {host}: end it there", file=sys.stderr)
             return 1
     stopped: list[int] = []
-    for pid in sorted({p for _, rec in runs if (p := _engine(rec))}):
+    # what an engine of this run can have been started with: its ids and its tracker issues
+    names = {i for i, _ in runs} | {str(r.issue["id"]) for _, r in runs if r.issue.get("id")}
+    for pid in sorted({p for _, rec in runs if (p := _engine(repo, rec, names))}):
         stopped += leftovers.stop_tree(pid)
     # this run's milestones only: `<run>-*` would also match another run named like it
     root = dict(runs).get(root_id)
