@@ -73,7 +73,8 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 def code_gone(repo: Path, file: str, line: int | None) -> str:
     """Why the cited code is not at HEAD, or '' when it is (or git cannot tell: the item stays)."""
-    listed = _git(repo, "ls-tree", "--full-tree", "--name-only", "HEAD", "--", file)
+    tree = ("ls-tree", "--full-tree", "--name-only", "HEAD", "--", file)
+    listed = _git(repo, "--literal-pathspecs", *tree)
     if listed.returncode == 0 and not listed.stdout.strip():
         return f"{file} is not at HEAD"
     if listed.returncode != 0 or line is None:
@@ -122,7 +123,7 @@ def scan(repo: Path, slug: str, records: list[dict[str, Any]], now: float) -> li
 
 def slugs(repo: Path) -> list[str]:
     p = _git(repo, "for-each-ref", "--format=%(refname)", "refs/factory/")
-    if p.returncode != 0:
+    if p.returncode != 0 or "broken ref" in p.stderr:  # git leaves a broken one out and says so
         raise OSError(f"cannot list the ledgers of {repo}: {p.stderr.strip()[-200:]}")
     pre, post = "refs/factory/", "/ledger"
     return sorted(r[len(pre) : -len(post)] for r in p.stdout.split() if r.endswith(post))

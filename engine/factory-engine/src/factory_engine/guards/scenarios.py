@@ -278,15 +278,15 @@ def _git(repo: str, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def _from_ref(repo: str, ref: str) -> str:
-    """The record in the git ref, "" when git says there is no such ref."""
+def _from_ref(repo: str, ref: str) -> str | None:
+    """The record in the git ref, None when git says there is no such ref."""
     for _ in range(READ_TRIES):
         try:
             p = _git(repo, "cat-file", "blob", f"{ref}:run.json")
             if p.returncode == 0:
                 return p.stdout
             if _git(repo, "show-ref", "--verify", "--quiet", ref).returncode == 1:
-                return ""
+                return None
         except (OSError, subprocess.SubprocessError):
             pass
     raise Unreadable(ref)
@@ -296,6 +296,7 @@ def load_record(argv: list[str]) -> dict[str, Any]:
     """The run record the hook was told about; {} when there is none (then nobody is the
     verifier). Unreadable when there is one and it cannot be read."""
     opts = dict(zip(argv[::2], argv[1::2], strict=False))
+    text: str | None
     try:
         if "--record-file" in opts:
             with open(opts["--record-file"], encoding="utf-8") as f:
@@ -304,12 +305,16 @@ def load_record(argv: list[str]) -> dict[str, Any]:
             text = _from_ref(opts["--repo"], opts["--ref"])
         else:
             return {}
-        rec = json.loads(text) if text else {}
+        if text is None:
+            return {}
+        rec = json.loads(text)
+        if not isinstance(rec, dict):
+            raise ValueError("the run record is not an object")
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as e:
         raise Unreadable(str(e)) from e
-    return rec if isinstance(rec, dict) else {}
+    return rec
 
 
 def unread(event: dict[str, Any], env: Mapping[str, str]) -> dict[str, Any] | None:

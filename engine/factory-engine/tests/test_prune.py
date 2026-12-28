@@ -152,6 +152,21 @@ def test_ledgers_git_cannot_list_are_an_error_not_nothing_to_prune(tmp_path: Pat
         prune.prune(tmp_path / "gone")
 
 
+def test_a_broken_ledger_ref_is_an_error_too(repo: Path) -> None:
+    put(repo, {"t": "open", "id": "a", "what": "w"})
+    (repo / ".git" / "refs" / "factory" / "other").mkdir()
+    (repo / ".git" / "refs" / "factory" / "other" / "ledger").write_text("junk\n")
+    with pytest.raises(OSError, match="cannot list"):
+        prune.slugs(repo)
+
+
+def test_a_cited_file_is_a_path_not_a_pattern(repo: Path) -> None:
+    (repo / ":odd.py").write_text("x\n")
+    git(repo, "--literal-pathspecs", "add", ":odd.py")
+    git(repo, "commit", "-qm", "odd")
+    assert prune.code_gone(repo, ":odd.py", None) == ""
+
+
 def test_a_resolved_item_is_left_alone(repo: Path) -> None:
     put(repo, {"t": "open", "id": "a", "file": "src/gone.ts"}, {"t": "resolve", "id": "a"})
     assert prune.scan(repo, SLUG, ledger.read(repo, SLUG), NOW) == []

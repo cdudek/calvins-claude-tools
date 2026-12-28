@@ -2644,6 +2644,7 @@ def holdout_write(call: StepCall, env: NativeEnv) -> Result:
     inputs = {"issue": call.inputs.get("issue"), "acceptance": ac, "slug": slug,
               "start": start or "none", "health": health or "none",
               "driver": proof.drivers(env.ctx.repo)[0]}  # fmt: skip
+    holdouts.store_dir(env.ctx.repo, slug)  # raises before the answer is paid for, not after
     err: str | None = None
     out: dict[str, Any] | None = None
     flagged: list[str] = []  # what the writer left uncovered or lost: named in the PR, no veto

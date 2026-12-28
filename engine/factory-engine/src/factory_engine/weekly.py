@@ -310,7 +310,11 @@ def cmd_weekly(
         sweep_fn = cmd_sweep
     date = datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%d")
     pruned: list[str] = []
-    prune.prune(repo, True, now, pruned.append)
+    try:
+        prune.prune(repo, True, now, pruned.append)
+    except OSError as e:
+        out(f"weekly: {e}")
+        return 2
     sweep_rc = sweep_fn(repo)
     data = metrics.collect(repo, last or None, shell)
     rows = improve.write_report(repo, improve.collect(repo, last or None, shell, now), date)

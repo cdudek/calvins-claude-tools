@@ -745,3 +745,8 @@ def test_the_store_folder_never_moves_because_git_failed(
     with pytest.raises(OSError, match="hidden tests"):
         holdouts.store_dir(wt, "x")
     assert holdouts.store_dir(tmp_path, "x").parent.name == tmp_path.name  # no repository at all
+
+
+def test_a_run_that_gave_no_result_is_run_again_never_passed_on() -> None:
+    kit = Kit(change=FakeChange(), cwd=Path("."), shell=FakeShell())
+    assert hidden.evaluate({"inputs": {}, "output": None}, kit)["outcome"] == "invalid"

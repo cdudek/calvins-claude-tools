@@ -143,6 +143,11 @@ def test_a_record_git_cannot_read_never_drops_the_plans_production_patterns(tmp_
     (repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
     assert "could not be read" in reason(via_ref(bash("ship-it now")))
     assert "could not be read" in reason(via_ref(read(STORE_FILE), VERIFIER_ENV))
+    for broken in ("", "null"):  # there, and not a record
+        blob = git("hash-object", "-w", "--stdin", stdin=broken)
+        tree = git("mktree", stdin=f"100644 blob {blob}\trun.json\n")
+        git("update-ref", ref, git("commit-tree", tree, "-m", "run"))
+        assert "could not be read" in reason(via_ref(bash("ship-it now")))
     assert via_ref(read("src/a.ts")) is None  # no answer in the record decides this one
 
 
