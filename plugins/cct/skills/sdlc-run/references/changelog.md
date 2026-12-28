@@ -8,7 +8,8 @@ the engineer. A version with no migration lines needs nothing but a re-run of `a
 ## 4.2.5 — fix
 
 - **Records guard, fewer false refusals.** A command that says `.claude` together with a glob, an expansion, a brace, a backtick or a `cd` used to be denied always. It now passes when every path and `cd` in it can be read off its text and stays clear of the real config folder (not it, not in it, not above it, links resolved) from every directory the command may be in. So a project's own `.claude` or `.claude-plugin` folder works.
-- **Still denied:** a live `$`, backtick or brace, inline code for an interpreter, `eval`, `source`, `xargs`, `ln`, options that walk through links (`grep -R`, `find -L`, `cp -r`), and a command that cannot be parsed. The refusal names the rule that matched.
+- **Still denied:** a live `$`, backtick or brace, a heredoc, inline code for an interpreter, a file written and then run, `eval`, `source`, `xargs`, `ln`, a relative `cd` in a loop, options that walk through links (`grep -R`, `find -L`, `cp -r`), and a command that cannot be parsed or checked in 2 seconds. The refusal names the rule that matched.
+- **Quoted text.** In a command made only of programs that store or print text (`bd comment`, `git commit`, `gh pr`, `echo` and a few more), with no redirect, the words inside a quoted argument are not read as a command.
 - **Mechanical:** none. **Manual:** none.
 
 ## 4.2.4 — fix

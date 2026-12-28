@@ -237,8 +237,6 @@ def test_a_command_that_names_the_claude_dir_with_a_glob_expansion_brace_backtic
                 "cd ~/.claude && touch f", "ls $CLAUDE_CONFIG_DIR", "CLAUDE_CONFIG_DIR=/x ls /x/*", f"ls {cfg}/pl*",
                 f"cd {cfg} && ls"):
         assert bash(cmd, home, env=env) == "deny", cmd
-    for cmd in ("pushd .claude", "(cd .claude; touch f)"):  # from the home folder this is the config folder; in a project it is not
-        assert bash(cmd, home, cwd=os.path.expanduser("~"), env=env) == "deny", cmd
     for cmd in ("git add .claude/settings.json", "ls src", "echo $HOME", "ls ~/*.md", "cat .claude/CLAUDE.md"):
         assert bash(cmd, home, env=env) is None, cmd  # a literal command on the repo's own .claude folder, or no .claude at all
 
@@ -274,6 +272,11 @@ PROJECT_ONLY = [
     'cd P && bd comment X-1 "The .claude/ folder and .claude-plugin were read"',
     'git commit -m "fix: read \\`.claude/skills\\` again"',
     "bash -c 'cd P && ls .claude/*'",
+    'bd comment X-1 "We cd into the .claude folder, source it, ln it and grep -R"',
+    "cd P && bd comment X-1 'It read ~/.claude/x and .claude-plugin, see #12'",
+    "cd P && python3 .claude/skills/x/run.py > out.txt",
+    "cd P && python3 -m pytest .claude/skills/x",
+    "cd P && gh pr view 1 -R o/r && git add .claude/settings.json",
 ]
 
 # Refused before the narrower match, and each can reach the config folder (or cannot be read): they stay refused.
@@ -295,12 +298,22 @@ REACHING = [
     "ls ~/.claude/{plugins,x}", "ls ~/(.claude|x)/plugins/*", "ls ~/.c(laude|x)/plug* .claude/x", "ls ~/@(.claude|x)/plugins/*", "ls H/**/plugins .claude/x", "find ~ -name '.claude*'",
     "ls ~/projects/../.claude/*", "ls ~/projects/*/../../.claude/plugins", "cat '~'/.claude/*", "ls ~/'.claude'/*", "ls \"H\"/.claude/*", "ls ~/.CLAUDE/*.claude",
     "cd P && ls h/.CLAUDE/plugins .claude/x; cd H_UPPER && ls .claude/plugins",
+    "ls .claude/.*/.*/.*/.claude/plugins", "cd Q && ls .*/.*/.*/.*/.claude",
     # links
     "cd homelink && ls .claude/plugins", "ls homelink/.claude/*", "cd cfglink && ls plugins .claude", "ls .claude/cfg/*", "ls .claude/c*/plugins/*", "cd .claude/cfg && ls",
     "cd P && grep -R x .claude", "ls -RL .cl* .claude", "cd P && cp -r .claude out", "cd P && find -L .claude", "cd P && rg --follow x .claude","ln -s ../.. h2; ls h2/.claude/*", "ln -s H/projects l; ls l/../.claude/*", "cd projlink && ls ../../.claude/plugins",
     # programs that build the path
     "cd P && echo .claude | xargs -I@ ls H/@/plugins", "cd P && printf 'H/%s/plugins' .claude", "python3 -c \"import pathlib; print(*(pathlib.Path.home()/'.claude').glob('*'))\"",
     "cd P && python3 - <<EOF\nimport pathlib\nprint(pathlib.Path.home() / '.claude')\nEOF", "cd P && source ./env.sh && ls .claude/*", "cd P && . ./env.sh && ls .claude/*",
+    # a cd that runs more than once, options that change the folder; Q is a project four levels below home
+    "cd Q && for i in 1 2 3 4; do cd ..; done; ls .claude/plugins", "cd Q; repeat 4 cd ..; ls .claude/plugins", "cd Q; while true; do cd ..; ls .claude/plugins; done",
+    "cd Q; up() (cd ..; ls .claude/plugins); up", "cd Q; ..; ..; ls .claude/plugins", "cd Q && git -C .. -C .. -C .. -C .. show .claude/plugins", "cd Q && make -C .. -C../.. -C .. .claude/plugins",
+    "cd Q && tar -cf - -C .. -C .. -C .. -C .. .claude", "cd Q && env --chdir=../.. env --chdir ../.. ls .claude/plugins",
+    # text that another program runs
+    "orca terminal send --text 'ls $HOME/.claude/plugins'", "git push --receive-pack='ls $HOME/.claude/plugins' x", "echo 'ls $HOME/.claude/plugins' > .git/hooks/pre-commit; git commit -m x",
+    "cd P && cat > x.py <<'EOF'\nimport pathlib\nprint(pathlib.Path.home() / '.claude')\nEOF\npython3 x.py", "echo \"import pathlib; pathlib.Path.home() / '.claude'\" > x.py && cd P && python3 x.py",
+    "cd P && echo \"print('.claude')\" | tee x.py; python3 x.py", "cd P && python3 -m timeit \"import pathlib; list((pathlib.Path.home() / '.claude').iterdir())\"",
+    "echo \"cd ~ && ls .claude/*\" | sh", "echo a # '\nls ~/.claude/* # '",
     # cannot be read
     "cd P && ls .claude 'unbalanced",
 ]
@@ -314,6 +327,7 @@ def fake_home(tmp_path):
     (h / ".claude" / "sdlc-sibling-kits.json").write_text("{}")
     (p / ".claude" / "skills").mkdir(parents=True)
     (p / "plugins" / "cct").mkdir(parents=True)
+    (h / "a" / "b" / "c" / "d").mkdir(parents=True)
     (tmp_path / "away").mkdir()
     return h, p
 
@@ -329,7 +343,7 @@ def add_links(h, p):
 def fill(cmd, h, p):
     """H and P stand for the folders; H_UPPER is the home folder spelled in another case, the same folder on macOS."""
     cmd = re.sub(r"\bH_UPPER\b", str(h).upper(), cmd)
-    cmd = cmd.replace("-CH", f"-C{h}")
+    cmd = re.sub(r"\bQ\b", str(h / "a" / "b" / "c" / "d"), cmd.replace("-CH", f"-C{h}"))
     return re.sub(r"\bP\b", str(p), re.sub(r"\bH\b", str(h), cmd))
 
 
@@ -347,7 +361,8 @@ def test_a_command_on_a_projects_own_claude_folder_passes(tmp_path, cmd):
 def test_a_command_that_can_reach_the_config_folder_stays_denied(tmp_path, cmd):
     h, p = fake_home(tmp_path)
     add_links(h, p)
-    assert bash(fill(cmd, h, p), h / ".sdlc", cwd=p, env=home_env(h)) == "deny"
+    cwd = h / "a" / "b" / "c" / "d" if "cd Q" in cmd else p  # deep, so that no single `..` leads home
+    assert bash(fill(cmd, h, p), h / ".sdlc", cwd=cwd, env=home_env(h)) == "deny"
 
 
 @pytest.mark.parametrize("cmd", ["ls .claude/*", "cd .claude && ls", "pushd .claude", "(cd .claude; touch f)", "cat <x | tee .claude/$F"])

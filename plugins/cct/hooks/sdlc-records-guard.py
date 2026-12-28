@@ -123,8 +123,14 @@ def indirect_claude_dir(cmd: str, words: list[str]) -> bool:
 
 OPAQUE = {"eval", "source", "xargs", "parallel", "alias", "ln"}  # run text, or make a path, that this hook cannot follow
 INTERPRETER = re.compile(r"(python[0-9.]*|perl|ruby|node|deno|bun|php|lua|osascript)")
-TEXT_ONLY = {"bd": None, "orca": None, "cd": None, "echo": None, "ls": None, "cat": None, "grep": None, "gh": {"pr", "issue"},
-             "git": {"add", "commit", "diff", "log", "push", "restore", "show", "status"}}  # never run their arguments; None: any subcommand
+SHELL = re.compile(r"(ba|z|da|k)?sh|uv|uvx|npx|\.{0,2}/.*")
+MODULES_RUN = {"pytest", "unittest", "json.tool", "ruff", "mypy"}  # `python -m` of these takes no code as an argument
+TEXT_ONLY = {"bd": {"close", "comment", "comments", "create", "note", "update"}, "orca": {"orchestration"}, "gh": {"pr", "issue"},
+             "git": {"add", "commit", "diff", "log", "restore", "show", "status"},
+             "cd": None, "echo": None, "ls": None, "cat": None, "grep": None}  # never run their arguments; None: any subcommand
+QUOTED = re.compile(r"""\\.|"(?:\\.|[^"\\])*"|'[^']*'""", re.S)
+REPEATS = {"for", "while", "until", "select", "repeat", "function", "()"}
+CHDIR = re.compile(r"(?:-[A-Za-z]*C|--(?:directory|chdir|cwd|prefix|work-tree))(?:=?(.+))?")  # git, make, tar and env change folder with these
 GLOB = re.compile(r"[*?\[]")
 FOLLOWS = re.compile(r"-[A-Za-z]*[RL][A-Za-z]*|--(dereference.*|follow|copy-links)")  # grep -R, ls -RL, find -L: walk into links
 COPIES = {"cp", "scp", "tar", "zip"}  # these walk into links with -r or -h too
@@ -155,18 +161,22 @@ def nested_words(words: list[str]) -> list[list[str]]:
     return out
 
 
-def without_quoted_text(cmd: str, words: list[str]) -> str:
-    """Blank `$`, backticks and braces that are plain text: in quotes, in a command made only of programs that never run their arguments."""
-    for i, w in enumerate(words):
-        if is_operator(w) or (i and not is_operator(words[i - 1])):
-            continue
-        subs = TEXT_ONLY.get(w, set())
-        if subs is not None and (i + 1 >= len(words) or words[i + 1] not in subs):
-            return cmd
-    quoted = re.compile(r"""\\.|"(?:\\.|[^"\\])*"|'[^']*'""", re.S)
-    if re.search(r"#|<<", quoted.sub("", cmd)):  # a comment or a heredoc: its quotes do not pair up like the shell's
-        return cmd
+def starts_command(words: list[str], i: int) -> bool:
+    before = words[i - 1] if i else ";"
+    return not is_operator(words[i]) and (is_operator(before) or before in ("do", "then", "else", "!", "env", "exec", "command", "time"))
 
+
+def quotes_are_text(cmd: str, words: list[str]) -> bool:
+    """Every program in the command only stores or prints its arguments, and nothing goes to a file: quoted text is never run."""
+    for i, w in enumerate(words):
+        subs = TEXT_ONLY.get(w, set())
+        if starts_command(words, i) and subs is not None and (i + 1 >= len(words) or words[i + 1] not in subs):
+            return False
+    return not re.search(r"[#<>]", QUOTED.sub("", cmd))  # after a comment or in a heredoc, quotes do not pair up like the shell's
+
+
+def blank_quoted(cmd: str) -> str:
+    """Blank the `$`, backticks and braces that quotes make plain text."""
     def blank(m: re.Match) -> str:
         t = m.group()
         if t[0] == "'":
@@ -174,7 +184,7 @@ def without_quoted_text(cmd: str, words: list[str]) -> str:
         if t[0] == '"':  # only an escaped `$` or backtick is text here
             return re.sub(r"\\.|\{", lambda e: " " if e.group() in ("\\$", "\\`", "{") else e.group(), t, flags=re.S)
         return t
-    return quoted.sub(blank, cmd)
+    return QUOTED.sub(blank, cmd)
 
 
 def config_dirs() -> set[str]:
@@ -206,7 +216,8 @@ def word_meets_config(word: str, cwd: str) -> bool:
     parts = full.split("/")
     first = next(i for i, c in enumerate(parts) if GLOB.search(c))
     base, rest = "/".join(parts[:first]) or "/", [c for c in parts[first:] if c not in ("", ".")]
-    if ".." in rest or ("**" in full and any((c + "/").startswith(b.rstrip("/") + "/") for b in forms(base) for c in config_dirs())):
+    climbs = any(c.startswith(".") and fnmatch.fnmatchcase("..", c) for c in rest)  # `.*` matches `..` in older shells
+    if climbs or ("**" in full and any((c + "/").startswith(b.rstrip("/") + "/") for b in forms(base) for c in config_dirs())):
         return True
     for b in forms(base):
         pat = (b.rstrip("/") + "/" + "/".join(rest)).casefold().split("/")
@@ -222,26 +233,39 @@ def config_dir_doubt(cmd: str, cwd: str) -> str:
     if "CDPATH" in cmd.upper() or os.environ.get("CDPATH"):
         return "CDPATH decides where its cd goes"
     try:
-        live = without_quoted_text(cmd, shell_words(cmd)).replace("$?", "0")
-        levels = nested_words(shell_words(live))
+        text = quotes_are_text(cmd, shell_words(cmd))
+        live = (blank_quoted(cmd) if text else cmd).replace("$?", "0")
+        levels = [shell_words(live)] if text else nested_words(shell_words(live))
     except (ValueError, RecursionError):
         return "it could not be parsed"
     if m := re.search(r"[$`{]", live):
         return f"it has a live `{m.group()}`, whose value this hook does not know"
     if re.search(r"/[^\s;&|<>()'\"]*\(|[?*+@!]\(", live):
         return "it has a glob group ( ) in a path"
-    dirs = {cwd}
+    if "<<" in live:
+        return "it has a heredoc, which can hold code"
+    dirs, program, writes = {cwd}, "", False
     for words in levels:
         for i, w in enumerate(words):
             nxt = words[i + 1] if i + 1 < len(words) else ";"
-            if w in OPAQUE or (w == "." and (i == 0 or is_operator(words[i - 1])) and not is_operator(nxt)):
-                return f"it uses `{w}`, which this hook cannot follow"
-            name = os.path.basename(w)
-            if re.fullmatch(r"[gmn]?awk", name) or (INTERPRETER.fullmatch(name) and (is_operator(nxt) or (nxt.startswith("-") and nxt != "-m"))):
-                return f"it gives `{name}` inline code, which can build any path"
             args = words[i + 1:]
+            name = os.path.basename(w)
+            if starts_command(words, i):
+                program = name
+                if os.path.isdir(os.path.join(cwd, os.path.expanduser(w))):
+                    return f"`{w}` alone changes directory in some shells"
+            if w in OPAQUE or (w == "." and starts_command(words, i) and not is_operator(nxt)):
+                return f"it uses `{w}`, which this hook cannot follow"
+            if re.fullmatch(r"[gmn]?awk", name) or (INTERPRETER.fullmatch(name) and (
+                    is_operator(nxt) or (nxt.startswith("-") and not (nxt == "-m" and args[1:] and args[1] in MODULES_RUN)))):
+                return f"it gives `{name}` inline code, which can build any path"
+            if writes and (INTERPRETER.fullmatch(name) or (starts_command(words, i) and SHELL.fullmatch(w))):
+                return f"it writes a file and then runs `{name}`, which could run that file"
+            writes = writes or w == "tee" or (is_operator(w) and ">" in w and nxt != "/dev/null" and not (w.endswith("&") and nxt.isdigit()))
             if w not in ("cd", "pushd", "chdir"):
-                if FOLLOWS.fullmatch(w) and words[i - 1] not in ("cd", "pushd"):
+                if (m := CHDIR.fullmatch(w)) and not is_operator(m[1] or nxt):
+                    dirs |= {f for d in dirs for f in forms(os.path.join(d, os.path.expanduser(m[1] or nxt)))}
+                if FOLLOWS.fullmatch(w) and words[i - 1] not in ("cd", "pushd") and program not in ("gh", "curl"):
                     return f"`{w}` may walk through a link into the config folder (use grep -r, not -R)"
                 if name in COPIES and any(re.match(r"-[A-Za-z]*[rh]", a) for a in args):
                     return f"a recursive `{name}` may walk through a link into the config folder"
@@ -253,6 +277,8 @@ def config_dir_doubt(cmd: str, cwd: str) -> str:
                 end = 1
             if end != 1 or not args[0] or args[0][0] in "-+" or GLOB.search(args[0]):
                 return f"its `{w}` does not have one literal target"
+            if not os.path.isabs(os.path.expanduser(args[0])) and any(x in REPEATS or "()" in x for level in levels for x in level):
+                return f"its relative `{w}` may run more than once"
             dirs |= {f for d in dirs for f in forms(os.path.join(d, os.path.expanduser(args[0])))}
             if len(dirs) > 64:
                 return "it changes directory too often to follow"
