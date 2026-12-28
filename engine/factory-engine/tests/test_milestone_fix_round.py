@@ -18,9 +18,16 @@ from factory_engine.executor import Executor, add_item
 from factory_engine.fakes import ScriptedPorts
 from factory_engine.loader import SHIPPED, load_merged, load_stepdefs
 from factory_engine.portset import PortSet, make_subflow
-from factory_engine.questions import apply_answers, item_questions, record_answer
+from factory_engine.questions import (
+    apply_answers,
+    item_questions,
+    milestone_round,
+    record_answer,
+    settle_fix_rounds,
+    ux_left,
+)
 from factory_engine.record import RunRecord
-from factory_engine.stepkit.native import child_items
+from factory_engine.stepkit.native import child_items, explicit_files
 from factory_engine.store import GitRefStore, MemoryStore
 from tests.test_executor import custom
 from tests.test_flows import PLAN as BASE_PLAN
@@ -82,7 +89,8 @@ class World:
             "verify": [{"outcome": "passed", "output": VALID["verifier"]}] * n, "ux": ux, "fix-ux": [fix] * n, "visual": [CLEAN] * n,
             "ship": ["handoff"] * n, "handoff": [handoff],
         })  # fmt: skip
-        self.ports.current["fix-ux"] = {"outcome": "done"}  # a stale verdict must not stand in
+        # what the evals would say to the stored outputs: no old verdict may stand in for a visit
+        self.ports.current |= {"fix-ux": {"outcome": "done"}, "ux": {"outcome": "environment"}}
         rec = self.subflow("milestone", PLAN, "M1", None)
 
         def lift(r: RunRecord) -> None:
@@ -157,6 +165,67 @@ def test_what_still_fails_after_the_round_is_asked_again_not_fixed_again(world: 
     world.answer("a")
 
 
+def test_under_the_cap_the_check_after_the_round_keeps_its_normal_fixes(world: World) -> None:
+    world.child.update(lambda r: r.visits.update(ux=2))
+    world.answer("a")
+    ran = world.resume([ux("findings", "cut off"), ux("passed")], "handoff")
+    assert ran == [*ROUND[:9], "fix-ux", *ROUND[5:]]
+
+
+def test_an_engine_stopped_in_the_check_after_the_round_runs_it_again(world: World) -> None:
+    world.answer("a")
+    real = ScriptedPorts.run
+
+    def killed(self: ScriptedPorts, call: Any) -> Any:
+        if call.step == "ux" and call.phase == "run":
+            raise KeyboardInterrupt
+        return real(self, call)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(ScriptedPorts, "run", killed)
+        with pytest.raises(KeyboardInterrupt):
+            world.resume([])
+    assert world.record().status == "running"
+    # the old verdict is still stored, and its eval would route the run past the check
+    assert world.resume([ux("passed")], "handoff") == ["ux", "visual", "ship", "handoff"]
+
+
+def row(verdict: str, evidence: str, file: str = "") -> dict[str, Any]:
+    return {"check": "look", "verdict": verdict, "evidence": evidence, "file": file}
+
+
+def test_the_brief_names_the_files_and_leaves_out_what_is_older_than_the_change(
+    world: World,
+) -> None:
+    rows = [row("FAIL", "cut off", "src/ui/Row.tsx"), row("BLOCKED", FINDING),
+            row("OUT-OF-SCOPE", "old", "src/old.ts"), row("PASS", "fine", "src/ok.ts")]  # fmt: skip
+    world.child.update(lambda r: r.data["ux"].update(output={"checks": rows}))
+    world.answer("a")
+    apply_answers(world.parent)
+    parent = world.parent.load()
+    assert parent is not None
+    milestone_round(parent, world.child, "M1")
+    log = world.record().rounds["ux"]["log"]
+    named = explicit_files(log)
+    assert "src/ui/Row.tsx" in named and "src/old.ts" not in named and REMEDY in log
+    # one finding taken by itself: its row alone, with the file it may edit
+    assert ux_left(world.record(), ["ux: look (src/ui/Row.tsx): cut off"]) == [
+        "major src/ui/Row.tsx look: cut off"
+    ]
+
+
+def test_an_item_older_than_the_change_is_not_closed_by_the_round(world: World) -> None:
+    old = "ux, already so before this change: look: old"
+    world.child.update(lambda r: add_item(r, {"step": "ux", "reason": old}))
+    world.parent.update(lambda r: add_item(r, {"step": "M1/ux", "reason": old}))
+    world.parent.update(lambda r: r.questions[0].update(members=[i["id"] for i in r.items]))
+    world.answer("a")
+    world.resume([ux("passed")])
+    settle_fix_rounds(world.parent)
+    rec = world.parent.load()
+    assert rec is not None and [bool(i.get("closed")) for i in rec.items] == [True, False]
+
+
 def test_a_round_whose_builder_lands_nothing_is_asked_again(world: World) -> None:
     world.answer("a")
     ran = world.resume([], fix="exhausted")
@@ -181,8 +250,6 @@ def test_a_round_an_older_engine_only_recorded_starts_on_the_next_resume(world: 
 
 
 def test_a_passed_check_closes_the_items_the_round_was_for(world: World) -> None:
-    from factory_engine.questions import settle_fix_rounds
-
     world.answer("a")
     world.resume([ux("passed")])
     settle_fix_rounds(world.parent)

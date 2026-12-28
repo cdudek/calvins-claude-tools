@@ -20,7 +20,7 @@ Rules the plan left open, decided here:
   candidate moved since, or a retry came between (`gave_up` holds the steps given up on).
 * A fix round the owner answered for a step (`rounds`) runs when the run reaches the step: its fix
   step gets the finding, then the step gets one visit more, whatever its maxVisits says. What that
-  visit still finds is an open item, asked again, never a second fix.
+  visit still finds past the cap is an open item, asked again, never a second fix.
 * A visit that routes to another step records what its output left open (its blocking findings
   and the fields its schema marks `openItem`) under that step, in the run record, so it survives
   a resume. A visit that ends `exhausted` (a fix step's spent budget) and routes on, not to a
@@ -429,7 +429,8 @@ class Executor:
     def _start_round(self, r: RunRecord, sid: str, fix: str) -> None:
         """Send the owner's fix round for `sid` to its fix step, with the finding as its log."""
         rnd = r.rounds[sid]
-        r.data.setdefault(sid, {})["log"] = rnd["log"]
+        # the stored verdict is from before the round: a stop inside the check never reuses it
+        r.data.setdefault(sid, {}).update(log=rnd["log"], unavailable="reopened")
         rnd.update(log="", due=True)
         why = f"`{sid}`: fix round {len(rnd['asked'])} you asked for landed no fix"
         r.sent[fix] = {"step": sid, "visit": r.visits.get(sid, 0), "items": [{"reason": why}]}
@@ -467,7 +468,11 @@ class Executor:
             nonlocal target
             said = headline(v.why) or headline(v.log)
             rnd = r.rounds.get(sid) or {}
-            going_on = target in self.steps or target in CONTINUING_EXITS
+            cap = step.max_visits
+            cap = resolve(cap, r) if isinstance(cap, str) else cap
+            going_on = target in CONTINUING_EXITS or (  # under its cap the normal fixes go on
+                target in self.steps and cap is not None and visit > cap
+            )
             owed = rnd.get("due") and rnd.get("asked")
             if outcome is not None and not v.unavailable:
                 rnd.pop("due", None)  # a visit that never completed leaves the check owed

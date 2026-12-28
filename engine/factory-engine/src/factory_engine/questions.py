@@ -1281,13 +1281,16 @@ def accepted_ids(r: RunRecord) -> set[str]:
     return out
 
 
-def ux_left(child: RunRecord | None) -> list[str]:
-    """What the milestone's newest UX check left open, a finding line per row."""
+def ux_left(child: RunRecord | None, said: list[str] | None = None) -> list[str]:
+    """What the milestone's newest UX check failed or could not run, a finding line per row (its
+    head names the file the builder may edit); with `said`, only the rows those reasons quote."""
     from factory_engine.stepkit.review import ux_line
 
     out = ((child.data.get("ux") if child else None) or {}).get("output") or {}
-    return [ux_line(c) for c in out.get("checks") or []
-            if isinstance(c, dict) and c.get("verdict") != "PASS"]  # fmt: skip
+    rows = [c for c in out.get("checks") or [] if isinstance(c, dict)]
+    if said is not None:
+        return [ux_line(c) for c in rows if any(str(c.get("evidence") or "-") in x for x in said)]
+    return [ux_line(c) for c in rows if c.get("verdict") not in ("PASS", "OUT-OF-SCOPE")]
 
 
 def _chose(q: dict[str, Any]) -> str:
@@ -1318,16 +1321,20 @@ def milestone_round(parent: RunRecord, child: Store, key: str) -> None:
         said = [str(i["reason"]) for i in parent.items if i["id"] in ids and i.get("reason")]
         # taken one by one the owner chose which; else the newest check holds what is still open
         picked = any(q.get("split") for q in new) and [x for x in said if not x.startswith("`")]
-        lines = picked or ux_left(c) or said
+        lines = (ux_left(c, picked) or picked) if picked else (ux_left(c) or said)
         c.rounds["ux"] = {**had, "asked": [*had.get("asked", []), *(q["id"] for q in new)],
-                          "log": ROUND_BRIEF + "\n".join(f"- {x}" for x in lines)}  # fmt: skip
+                          "log": ROUND_BRIEF + "\n".join(lines)}  # fmt: skip
 
     if child.load() is not None:
         child.update(mutate)
 
 
 def settle_milestone_rounds(store: Store) -> None:
-    """Close the items of each milestone fix round whose check passed after it."""
+    """Close the items of each milestone fix round whose check passed after it. A row the check
+    calls older than this change is carried, not checked again, so its item stays open."""
+    from factory_engine.stepkit.review import UX_ITEM
+
+    older = UX_ITEM["OUT-OF-SCOPE"]
     repo, rec = getattr(store, "repo", None), store.load()
     if repo is None or rec is None:
         return
@@ -1342,6 +1349,8 @@ def settle_milestone_rounds(store: Store) -> None:
                 and c.outcomes.get("ux") == "passed":  # fmt: skip
             n = rnd["asked"].index(q["id"]) + 1
             fixed |= {m: f"Fixed in round {n}" for m in q.get("members") or [q["id"]]}
+    fixed = {i["id"]: fixed[i["id"]] for i in rec.items
+             if i["id"] in fixed and not str(i.get("reason")).startswith(older)}  # fmt: skip
     if any(i["id"] in fixed and not i.get("closed") for i in rec.items):
 
         def close(r: RunRecord) -> None:
