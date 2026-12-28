@@ -156,6 +156,23 @@ def test_a_crash_mid_group_resumes_the_begun_members_without_a_second_visit() ->
     assert rec.inflight is None and rec.progress == {}
 
 
+def test_a_group_that_stops_the_engine_every_time_blocks_until_the_count_is_cleared() -> None:
+    flow, defs = group_flow(c={"skipUnless": "plan.on"})
+    ports = CrashPorts({"a": ["ok"] * 9, "b": ["ok"], "fin": ["done"]}, crash_on="b")
+    ex = Executor(flow, defs, MemoryStore(), ports.ports)
+    ex.start()
+    for _ in range(3):
+        ports.crash_on = "b"
+        with pytest.raises(RuntimeError):
+            ex.run(resume=True)
+    for _ in range(2):  # a bare resume does not start it again
+        rec = ex.run(resume=True)
+        assert rec.status == "blocked" and "stopped inside `grp` 3 times" in rec.reason
+    ports.crash_on = ""
+    ex.store.update(lambda r: r.cuts.clear())  # what the owner's answer does
+    assert ex.run(resume=True).status == "done"
+
+
 def test_the_loop_guard_and_the_stall_rule_see_the_group_not_its_members() -> None:
     flow, defs = custom(
         DEFS,

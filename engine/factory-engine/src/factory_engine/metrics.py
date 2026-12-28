@@ -110,7 +110,8 @@ def step_yield(
     waits = waits or {}
     for step in sorted({e["step"] for e in spans} | set(waits)):
         mine = sorted((e for e in spans if e["step"] == step), key=lambda e: e["start"])
-        quiet = ("pending", "skipped")  # a poll of a live job or a skipped step is no visit
+        # a poll of a live job, a skipped step or the start of an owner's fix round is no visit
+        quiet = ("pending", "skipped", "fix-round")
         visits = [e for e in mine if not e.get("poll") and e.get("outcome") not in quiet]
         window = visits[-last:]
         ok = proceed.get(step)

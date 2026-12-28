@@ -1019,3 +1019,81 @@ def test_a_release_pr_refused_for_a_missing_verifier_pass_reopens_at_the_reviews
     rec = Executor(flow, defs, store, again.ports).run(resume=True)
     assert rec.status == "done", rec.reason
     assert [c.step for c in again.agent_calls()][:2] == ["reviews", "ship"]  # the reviews ran again
+
+
+def interrupted_at(defs: dict[str, StepDef], how: str) -> tuple[Executor, RunRecord]:
+    """The suites say the same every time; `x` is an engine stopped inside the visit, `p` a visit
+    that ended. Each stop is taken up again the way `factory resume` does."""
+
+    class Killed(ScriptedPorts):
+        def run(self, call: Any) -> Any:
+            if call.step == "suites" and call.phase == "run" and queue.pop(0) == "x":
+                raise KeyboardInterrupt
+            return super().run(call)
+
+    queue = list(how)
+    script = {"build": ["done"], "refresh": ["clean"] * 9, "suites": ["pending"] * len(how)}
+    ports = Killed(script)
+    ex = Executor(load_flow(M1 / "flows" / "milestone.yaml"), defs, MemoryStore(), ports.ports)
+    ex.start(plan())
+    while True:
+        try:
+            return ex, ex.run(resume=True)
+        except KeyboardInterrupt:
+            continue
+
+
+@pytest.mark.parametrize("how", ["xxpp", "pxpp", "xpp", "xpxp"])
+def test_a_visit_the_engine_was_stopped_in_is_no_repeat_for_the_loop_guard(
+    defs: dict[str, StepDef], how: str
+) -> None:
+    _, rec = interrupted_at(defs, how)
+    assert "loop guard" in rec.reason  # two visits that ended, and only then the guard
+    assert rec.visits["suites"] == len(how) - (how == "pxpp")
+
+
+def test_a_step_that_stops_the_engine_every_time_blocks_and_a_bare_resume_does_not_help(
+    defs: dict[str, StepDef],
+) -> None:
+    ex, rec = interrupted_at(defs, "x" * 12)
+    assert rec.status == "blocked" and "stopped inside `suites` 3 times" in rec.reason
+    assert rec.visits["suites"] == 3
+    rec = ex.run(resume=True)  # nobody answered: the step does not start again
+    assert rec.status == "blocked" and rec.visits["suites"] == 3
+    ex.store.update(lambda r: r.cuts.clear())  # what the owner's answer does
+    with pytest.raises(KeyboardInterrupt):
+        ex.run(resume=True)
+    assert ex.store.load().visits["suites"] == 4  # type: ignore[union-attr]
+
+
+def test_the_block_holds_when_the_input_differs_and_a_new_engine_lifts_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fix step's input is a check's log, which a bare resume writes anew."""
+    flow, defs = custom(
+        {"chk": {"outcomes": ["ok", "bad"]}, "fix": {"outcomes": ["done"]}},
+        [
+            {"id": "chk", "uses": "chk", "next": {"ok": "done", "bad": "fix"}},
+            {"id": "fix", "uses": "fix", "with": {"log": "steps.chk.log"}, "next": {"done": "chk"}},
+        ],
+    )
+
+    class Killed(ScriptedPorts):
+        def run(self, call: Any) -> Any:
+            if call.step == "fix" and call.phase == "run":
+                raise KeyboardInterrupt
+            return super().run(call)
+
+    logs = [{"outcome": "bad", "log": f"took {n} s"} for n in range(9)]
+    ex = Executor(flow, defs, MemoryStore(), Killed({"chk": logs}).ports)
+    ex.start()
+    for _ in range(3):
+        with pytest.raises(KeyboardInterrupt):
+            ex.run(resume=True)
+    assert ex.run(resume=True).status == "blocked"
+    ex.store.update(lambda r: setattr(r, "current", "chk"))  # the resume goes by the check again
+    rec = ex.run(resume=True)
+    assert rec.visits == {"chk": 2, "fix": 3} and "stopped inside `fix`" in rec.reason
+    monkeypatch.setattr("factory_engine.executor.engine_revision", lambda: "new")
+    with pytest.raises(KeyboardInterrupt):
+        ex.run(resume=True)
