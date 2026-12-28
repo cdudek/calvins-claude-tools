@@ -1081,11 +1081,11 @@ class Tasks:
         if not self.valid(task):
             return Out(False, f"{task} is not a task of {self.ms}")
         branch, path, name = self.branch, self.worktree(task), self.name(task)
+        if why := leftovers.why_no_git(self.repo):  # before the ledger is read through it
+            return Out(False, why)
         recs = self.records()
         if REPAIR.fullmatch(task) and not self.open_conflict():
             return Out(False, f"{self.ms} has no open merge-conflict item to repair")
-        if why := leftovers.why_no_git(self.repo):
-            return Out(False, why)
         head = _out(self.repo, "rev-parse", "--verify", f"refs/heads/{branch}") if branch else None
         if not head:
             return Out(False, f"cannot resolve the milestone branch {branch!r}")
