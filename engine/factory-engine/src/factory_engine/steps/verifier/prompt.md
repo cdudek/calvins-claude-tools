@@ -15,7 +15,7 @@ The review policy, which says what counts as Important and what you must not rep
 **Carried requirements.** When `inputs.expected.recheck` is there (it may be empty), this is a final verify after an earlier one, and you work in this order:
 1. Look at `inputs.expected.recheck` and the scenarios in `inputs.expected.recheckScenarios`: they did not pass before.
 2. When one of them FAILs, finish those two lists and report: the candidate goes back to a builder. Leave out what is in `inputs.expected.again` and `inputs.expected.againScenarios`; the engine records that you did not look.
-3. When none FAILs, look at every requirement in `inputs.expected.again` and every scenario in `inputs.expected.againScenarios`. They passed at `revision` (`names`: the files that look rested on), and the product code changed since, so that PASS does not count here: exercise each on this candidate and report what you see now, never the earlier result and never what you read in the diff. A report without a failure that leaves one out is refused.
+3. When none FAILs, look at every requirement in `inputs.expected.again` and every scenario in `inputs.expected.againScenarios`. They passed at `revision` (`saw`: what that look rested on, for finding your way, never as an answer), and the product code changed since, so that PASS does not count here: exercise each on this candidate and report what you see now, never the earlier result and never what you read in the diff. A report without a failure that leaves one out is refused.
 
 `inputs.expected.carried` and `inputs.expected.carriedScenarios` need no look: no product code changed since they were seen, or the project's checks prove them again in code. Leave them out; the engine fills them in. One you see FAIL anyway is FAIL.
 

@@ -397,7 +397,7 @@ def beyond_grant(kit: Kit, ins: dict[str, Any], waived: set[str]) -> tuple[int, 
             if isinstance(r, dict) and str(r.get("id")) not in waived]  # fmt: skip
     rows += [s for s in seen.get("scenarios") or []
              if isinstance(s, dict) and report._sid(s.get("id")) not in held]  # fmt: skip
-    left = sum(1 for r in rows if r.get("result") == "UNVERIFIED" and r.get("passedAt"))
+    left = sum(1 for r in rows if r.get("result") == "UNVERIFIED")
     return left, sum(1 for r in rows if r.get("result") == "FAIL")
 
 

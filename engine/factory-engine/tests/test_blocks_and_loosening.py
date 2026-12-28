@@ -54,7 +54,7 @@ def test_a_doc_contradiction_needs_the_run_the_doc_file_and_the_quote(repo: Path
     src = doc_finding(file="src/a.py")  # not a doc file
     src["doc"]["file"] = "src/a.py"
     assert not doc_ok(src, repo, {"src/a.py": {2}})
-    for name, ok in (("README.md", True), ("notes.mdx", True), ("src/x.txt", False)):
+    for name, ok in (("README.md", True), ("notes.mdx", True), ("src/x.txt", False), ("src/p.md", False)):
         (repo / "src").mkdir(exist_ok=True)
         (repo / name).write_text("a\nrun `x --fast`\n")
         assert doc_ok(doc_finding(file=name), repo, {name: {2}}) is ok, name

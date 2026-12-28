@@ -149,8 +149,9 @@ def draft(r: Any, qid: str, reqs: dict[str, str], checks: list[str],
 
 def grant_ship(store: Store, r: Any, q: dict[str, Any], members: set[str]) -> None:
     """Record the owner's answer (`grant` `waive` per requirement, then one `grant` `ship`), keep
-    the withheld hidden checks in the private file, and draft the one follow-up issue. A second
-    answer, or a retry of the update, finds the grant and writes nothing new."""
+    the withheld hidden checks in the private file, and draft the one follow-up issue. A retry of
+    the update finds this question's grant and writes nothing new; the answer to a later question
+    adds what failed since."""
     from factory_engine.questions import OWNER
 
     repo = getattr(store, "repo", None)
@@ -161,7 +162,7 @@ def grant_ship(store: Store, r: Any, q: dict[str, Any], members: set[str]) -> No
     # the owner's own findings no PASS has closed ship as open too, named in the grant by id
     owners = [i["id"] for i in r.items if i["step"] == "release/owner" and not i.get("closed")]
     members = members | set(owners)
-    if receipts.shipped(ledger.read(repo, slug)) is None:
+    if not any(g.get("q") == qid for g in receipts.ships(ledger.read(repo, slug))):
         reqs, checks = failing_requirements(store, r), failing_checks(store)
         found = _findings(r, members)
         file = holdouts.withheld_file(repo, slug)
@@ -169,7 +170,7 @@ def grant_ship(store: Store, r: Any, q: dict[str, Any], members: set[str]) -> No
         file.write_text(json.dumps(sorted({*checks, *read_withheld(file)})))
 
         def build(recs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
-            if receipts.shipped(recs):
+            if any(g.get("q") == qid for g in receipts.ships(recs)):
                 return None
             by = q.get("by", OWNER)
             gone = receipts.waived(recs)
@@ -187,12 +188,14 @@ def grant_ship(store: Store, r: Any, q: dict[str, Any], members: set[str]) -> No
     recs = ledger.read(repo, slug)
     grant = receipts.shipped(recs) or {}
     gone = receipts.waived(recs)
-    reqs = {x: gone.get(x, FALLBACK).removesuffix(f" (owner shipped what passes: {grant.get('q')})")
-            for x in grant.get("reqs") or []}  # fmt: skip
+    reqs = {x: gone.get(x, FALLBACK).partition(" (owner shipped what passes: ")[0]
+            for g in receipts.ships(recs) for x in g.get("reqs") or []}  # fmt: skip
     checks = sorted(read_withheld(holdouts.withheld_file(repo, slug)))
     if not r.issue.get("followup") and not receipts.followup(recs):
         r.issue["followupDraft"] = draft(r, str(grant.get("q") or qid), reqs, checks,
                                          _findings(r, members))  # fmt: skip
+    elif len(receipts.ships(recs)) > len(r.issue.get("followupTold") or [qid]):
+        r.issue["followupMore"] = True  # filed before this word: `file_followup` adds it there
 
 
 def read_withheld(file: Any) -> set[str]:
@@ -224,8 +227,30 @@ def file_followup(store: Store, tracker: Tracker | None) -> str:
     if not fid:
         return ""
 
+    grants = receipts.ships(recs)
+    # filed just now: the draft held them all. Filed before: only what it was filed for
+    told = [str(g.get("q")) for g in (grants if drafted else grants[:1])]
+    told = list(rec.issue.get("followupTold") or told)
+    gone = receipts.waived(recs)
+    for g in grants:
+        if str(g.get("q")) in told:
+            continue
+        rows = [f"- **{x}:** {gone.get(x, FALLBACK).partition(' (owner shipped')[0]}"
+                for x in g.get("reqs") or []]  # fmt: skip
+        rows += [f"- {x}" for x in g.get("findings") or []]
+        checks = sorted(read_withheld(holdouts.withheld_file(repo, slug)))
+        rows += [f"- **Hidden checks left out by now:** {numbers(checks)}"] if checks else []
+        said = f'The owner answered {g.get("q")} with "ship what passes" too. Also left out:'
+        try:
+            tracker.comment(fid, "\n".join([said, "", *rows]))
+        except TrackerError:
+            break  # the next call says it
+        told.append(str(g.get("q")))
+
     def keep(r: Any) -> None:
-        r.issue.update(followup=fid)
+        r.issue.update(followup=fid, followupTold=told)
+        if len(told) >= len(grants):
+            r.issue.pop("followupMore", None)
         r.issue.pop("followupDraft", None)
 
     rec = store.update(keep)

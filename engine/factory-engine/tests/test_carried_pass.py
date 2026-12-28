@@ -139,7 +139,25 @@ def test_a_report_nobody_evaluated_is_looked_at_again(tmp_path: Path) -> None:
 def test_a_failure_beside_a_pass_of_the_same_hidden_check_stands(tmp_path: Path) -> None:
     exp = {"carriedScenarios": [{"id": "s1", "result": "PASS"}]}
     rows = [{"id": "s1", "result": "FAIL"}, {"id": "path/s1.md", "result": "PASS"}]
-    assert {"id": "s1", "result": "FAIL"} in verify.with_scenarios(rows, exp)
+    assert [s["result"] for s in verify.with_scenarios(rows, exp)] == ["FAIL"]
+    # and in the report a later candidate builds on: the check is owed, not carried
+    prev = {**seen_before(), "scenarios": rows}
+    out = after(tmp_path, prev, "README.md")[2]["output"]["inputs"]["expected"]
+    assert out["recheckScenarios"] == ["s1"] and out["carriedScenarios"] == []
+
+
+def test_the_agent_cannot_pass_a_hidden_test_code_did_not_run_here() -> None:
+    exp = {"carriedScenarios": [{"id": "s1", "result": "UNVERIFIED"}]}
+    said = verify.with_scenarios([{"id": "s1", "result": "PASS"}, "odd"], exp)
+    assert said == [{"id": "s1", "result": "UNVERIFIED"}, "odd"]
+
+
+def test_a_report_stopped_by_a_check_is_not_marked_as_judged(tmp_path: Path) -> None:
+    k, _, _, _ = _final(tmp_path, "#!/usr/bin/env bash\nexit 1\n")
+    exp = verify.expected_for(doc(milestones=[M1], scope="final"), k)
+    rep = {**answer(exp, {"req-1": "PASS", "req-2": "PASS"}), "evaluated": True}
+    res = judge(k, exp, rep)
+    assert res["outcome"] == "bug" and "evaluated" not in res["output"]
 
 
 def test_hidden_tests_of_another_candidate_prove_nothing(tmp_path: Path) -> None:
@@ -187,6 +205,8 @@ def test_shipping_without_the_failure_first_looks_at_the_rest() -> None:
     left = {"requirements": [{"id": "req-1", "result": "UNVERIFIED", "passedAt": "a" * 40}]}
     out, ev = triage([WAIVER, SHIP], verifyOut=left)
     assert out["status"] == "recheck" and ev["outcome"] == "recheck", out
+    unsure = {"requirements": [], "scenarios": [{"id": "s2", "result": "UNVERIFIED"}]}
+    assert triage([WAIVER, SHIP], verifyOut=unsure)[0]["status"] == "recheck"
     out, _ = triage([WAIVER, SHIP], verifyOut=left, previous={"status": "recheck"})
     assert out["status"] == "park"  # asked once; what is still not seen is the owner's
 

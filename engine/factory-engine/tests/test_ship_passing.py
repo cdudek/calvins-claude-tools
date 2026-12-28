@@ -225,6 +225,29 @@ def test_a_second_answer_or_resume_never_files_a_second_follow_up(
         record_answer(parent, late["id"], "a", late["digest"])
 
 
+def test_a_second_word_covers_what_failed_after_the_first(repo: Path, home: Path) -> None:
+    parent, t = parked(repo)
+    answer_ship(parent)
+    apply_answers(parent, t)
+    # the look the first word asked for found another failure, and the run parked again
+    ledger.add(repo, SLUG, {"t": "verify", "M": "M1", "req": "req-2", "codeSha": "c",
+                            "result": "FAIL", "observed": "the list is empty"})  # fmt: skip
+    results(repo, [("scenario-2", "PASS"), ("scenario-2", "FAIL")])
+    later = stuck()
+    parent.update(lambda r: (setattr(r, "status", "park"), setattr(r, "current", later.current),
+                             setattr(r, "reason", later.reason)))  # fmt: skip
+    surfacer(parent, t)(parent.load())  # type: ignore[arg-type]
+    answer_ship(parent)
+    apply_answers(parent, t)
+    apply_answers(parent, t)
+    recs = ledger.read(repo, SLUG)
+    assert set(receipts.waived(recs)) == {"req-64", "req-2"} and len(receipts.ships(recs)) == 2
+    assert "scenario-2" in json.loads(holdouts.withheld_file(repo, SLUG).read_text())
+    (fu,) = followups(t)  # still one, and it hears of the addition once
+    more = [c.body for c in t.comments(fu.id) if "Also left out" in c.body]
+    assert len(more) == 1 and "- **req-2:** the list is empty" in more[0]
+
+
 def test_a_tracker_that_fails_leaves_the_follow_up_owed_until_the_next_call(
     repo: Path,
     home: Path,

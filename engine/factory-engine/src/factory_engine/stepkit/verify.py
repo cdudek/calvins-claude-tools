@@ -34,8 +34,10 @@ TEST_PATH = re.compile(
 
 
 def is_doc(path: str) -> bool:
-    """Docs and copy: `*.md`, `*.mdx` and `docs/**` (the repo has no copy config to add to this)."""
-    return path.lower().endswith((".md", ".mdx")) or path.startswith("docs/")
+    """Documentation: `docs/**`, and markdown at the root. Elsewhere it can be a part of the product
+    (a prompt, a page's copy)."""
+    page = path.lower().endswith((".md", ".mdx")) and "/" not in path
+    return page or path.startswith("docs/")
 
 
 def _diff(kit: Kit, *args: str) -> list[str] | None:
@@ -151,29 +153,24 @@ def checks_prove(
     )
 
 
-NAMED = re.compile(r"[\w.-]+\.\w+")
-
-
-def names_in(row: dict[str, Any]) -> list[str]:
-    """The files a row says it rests on. A carried row keeps them from the look it came from."""
-    if "names" in row:
-        return list(row["names"])
-    said = " ".join(str(row.get(k) or "") for k in ("expected", "observed", "command"))
-    return sorted(set(NAMED.findall(said)))
+def said_in(row: dict[str, Any]) -> str:
+    """What a row says it rests on. A carried row keeps the words of the look it came from."""
+    if "saw" in row:
+        return str(row["saw"])
+    return " ".join(str(row.get(k) or "") for k in ("expected", "observed", "command"))
 
 
 def unreached(changed: list[str] | None, row: dict[str, Any]) -> bool:
     """Shown in code: the paths that `changed` since `row` was seen cannot change what it saw. Only
-    test files, the repo's documentation (markdown at the root or under docs/) and what is no code
-    (changes/, specs/, .factory/) did, and the row names none of them. Markdown elsewhere can be
-    part of the product. An import graph, a file list or a small diff does not show it, and an
-    unreadable diff (None) shows nothing."""
-
-    def beside(p: str) -> bool:
-        doc = p.lower().endswith(".md") and ("/" not in p or p.startswith("docs/"))
-        return bool(doc or TEST_PATH.search(p)) and Path(p).name not in names_in(row)
-
-    return changed is not None and all(beside(p) for p in changed if checks.is_code(p))
+    test files, documentation (`is_doc`) and what is no code (changes/, specs/, .factory/) did, and
+    the row names none of them. An import graph, a file list or a small diff does not show it, and
+    an unreadable diff (None) shows nothing."""
+    said = said_in(row)
+    return changed is not None and all(
+        (is_doc(p) or TEST_PATH.search(p)) and Path(p).name not in said
+        for p in changed
+        if checks.is_code(p)
+    )
 
 
 def seen_at(row: dict[str, Any], was: str, evaluated: bool) -> str:
@@ -210,7 +207,7 @@ def carry_over(
         exp.get("holdoutDigest") or report.NO_DIGEST
     )
     rows = {r.get("id"): r for r in report.normalized(previous.get("requirements"))}
-    scenarios = [s for s in previous.get("scenarios") or [] if isinstance(s, dict)]
+    scenarios = [s for s in worst(previous.get("scenarios") or []) if isinstance(s, dict)]
     evaluated = previous.get("evaluated") is True
     stopped = evaluated and any(
         r.get("result") == "UNVERIFIED" and r.get("passedAt") for r in [*rows.values(), *scenarios]
@@ -231,10 +228,10 @@ def carry_over(
         elif unreached(at, row):
             note = f"carried: PASS at {at[:12]}, no product code changed up to {cand[:12]}"
             carried.append(
-                {"id": r["id"], "revision": at, "observed": note, "names": names_in(row)}
+                {"id": r["id"], "revision": at, "observed": note, "saw": said_in(row)}
             )
         else:
-            again.append({"id": r["id"], "revision": at, "names": names_in(row)})
+            again.append({"id": r["id"], "revision": at, "saw": said_in(row)})
     seen = [(s, at, bool(at) and unreached(at, s))
             for s in scenarios for at in [seen_at(s, was, evaluated)]]  # fmt: skip
     return {
@@ -242,12 +239,12 @@ def carry_over(
         "recheck": recheck,
         "again": again,
         "carriedScenarios": [
-            {**s, "result": "PASS", "passedAt": at, "names": names_in(s)}
+            {**s, "result": "PASS", "passedAt": at, "saw": said_in(s)}
             for s, at, same in seen if same
         ],
         "recheckScenarios": [s.get("id") for s, at, _ in seen if not at],
         "againScenarios": [
-            {"id": s.get("id"), "revision": at, "names": names_in(s)}
+            {"id": s.get("id"), "revision": at, "saw": said_in(s)}
             for s, at, same in seen if at and not same
         ],
     }  # fmt: skip
@@ -255,7 +252,7 @@ def carry_over(
 
 def seen_there(c: dict[str, Any]) -> dict[str, Any]:
     """Where a row that is not looked at here was seen, and what that look rested on."""
-    return {"passedAt": c["revision"], "names": names_in(c)}
+    return {"passedAt": c["revision"], "saw": said_in(c)}
 
 
 def unlooked(rep: dict[str, Any], exp: dict[str, Any]) -> dict[str, Any]:
@@ -329,16 +326,20 @@ def with_carried(rows: list[dict[str, Any]], exp: dict[str, Any]) -> list[dict[s
     ]
 
 
+def worst(rows: list[Any]) -> list[Any]:
+    """One row per hidden check, the worst result of all its rows (`report.normalized`), however its
+    id is written. A malformed row stays for `report.check` to refuse."""
+    good = [s for s in rows if isinstance(s, dict) and s.get("result") in report.RESULTS]
+    one = report.normalized([{**s, "id": report._sid(s.get("id"))} for s in good])
+    names = {report._sid(s.get("id")): s.get("id") for s in reversed(good)}
+    odd = [s for s in rows if not isinstance(s, dict) or s.get("result") not in report.RESULTS]
+    return [*({**s, "id": names[s["id"]]} for s in one), *odd]
+
+
 def with_scenarios(rows: list[Any], exp: dict[str, Any]) -> list[Any]:
-    """The report's scenarios, with each carried one the agent left out or answered the same (in
-    every row it wrote for it)."""
-    other = {(report._sid(s.get("id")), s.get("result")) for s in rows if isinstance(s, dict)}
-    mine = [s for s in exp.get("carriedScenarios") or []
-            if not any(i == report._sid(s.get("id")) and r != s.get("result")
-                       for i, r in other)]  # fmt: skip
-    ids = {report._sid(s.get("id")) for s in mine}
-    rest = [s for s in rows if not isinstance(s, dict) or report._sid(s.get("id")) not in ids]
-    return [*rest, *mine]
+    """The report's scenarios and the carried ones; the engine's own row wins a tie, because it says
+    where the check was seen."""
+    return worst([*(exp.get("carriedScenarios") or []), *rows])
 
 
 def builder_evidence(doc: dict[str, Any], kit: Kit) -> list[dict[str, Any]]:
@@ -756,10 +757,19 @@ def own_words(row: Any, ins: dict[str, Any]) -> Any:
     the engine wrote itself (no agent, so no request: `carried_report`) keeps it."""
     if not isinstance(row, dict) or not ins.get("expected"):
         return row
-    return {k: x for k, x in row.items() if k not in ("passedAt", "names")}
+    return {k: x for k, x in row.items() if k not in ("passedAt", "saw")}
 
 
 def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    """`_evaluate`. A report it did not get to judge is kept without the `evaluated` mark, which is
+    the engine's to give, whatever the agent wrote."""
+    res, rep = _evaluate(doc, kit), doc.get("output")
+    if "output" not in res and isinstance(rep, dict) and "evaluated" in rep:
+        res["output"] = {k: v for k, v in rep.items() if k != "evaluated"}
+    return res
+
+
+def _evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     ins, m = inputs(doc), milestone_of(doc)
     exp = ins.get("expected") or expected_for(doc, kit)
     rep = doc.get("output")
