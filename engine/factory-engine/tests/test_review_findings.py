@@ -138,3 +138,37 @@ def test_claim_child_takes_an_old_lease_whose_pid_was_reused(
     monkeypatch.setattr(portset.time, "sleep", nap)
     portset.claim_child(store, repo)
     assert store.load().lease["pid"] == os.getpid()  # type: ignore[union-attr]
+
+
+# -- 3: a dropped run's PRs never merge themselves later
+def fake_gh(tmp: Path, monkeypatch: pytest.MonkeyPatch, refuse: bool) -> Path:
+    """A `gh` with one armed PR from the run's milestone branch and one from a look-alike."""
+    log, bin_ = tmp / "gh.log", tmp / "bin"
+    bin_.mkdir()
+    merge = 'echo "GraphQL: not allowed" >&2; exit 1' if refuse else "exit 0"
+    (bin_ / "gh").write_text(f"""#!/bin/sh
+echo "$*" >> {log}
+case "$1 $2" in
+  "pr list") case "$4" in milestone/x-M1) echo '[{{"number":7}}]';; *) echo '[]';; esac;;
+  "pr view") echo '{{"autoMergeRequest":{{"enabledAt":"now"}}}}';;
+  "pr merge") {merge};;
+esac
+""")
+    (bin_ / "gh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_}{os.pathsep}{os.environ['PATH']}")
+    return log
+
+
+@pytest.mark.parametrize("refuse", [False, True])
+def test_end_disarms_the_runs_open_prs(
+    repo: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], refuse: bool,
+) -> None:  # fmt: skip
+    log = fake_gh(tmp_path_factory.mktemp("gh"), monkeypatch, refuse)
+    plan = {"change": {"slug": "x"}, "shipping": {"base": "main"}, "milestones": [{"id": "M1"}]}
+    rec(repo, "x", plan=plan)
+    code = cli.main(["end", "x", "--reason", "dropped", "--repo", str(repo)])
+    said = log.read_text()
+    assert "pr merge 7 --disable-auto" in said and "release/x" in said
+    err = capsys.readouterr().err
+    assert (code, "PR 7" in err and "not allowed" in err) == ((1, True) if refuse else (0, False))

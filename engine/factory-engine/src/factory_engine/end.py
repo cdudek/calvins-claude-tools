@@ -1,17 +1,21 @@
 """`factory end <run> --reason`: the owner drops a run. Its engine and everything it started stop,
-the run leaves `status` and `questions`, and nothing takes it up again. Branches, worktrees and
-what is in them are not touched: unmerged work stays."""
+the run leaves `status` and `questions`, its open PRs lose auto-merge, and nothing takes it up
+again. Branches, worktrees and what is in them are not touched: unmerged work stays."""
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any, cast
 
 from factory_engine import leftovers, repos
 from factory_engine.record import RunRecord
 from factory_engine.runs import find_run, list_runs
 from factory_engine.schema import BLOCKED
+from factory_engine.stepkit import publish
+from factory_engine.stepkit.kit import Kit, RealShell
 from factory_engine.store import GitRefStore
 from factory_engine.trackers import Tracker, TrackerError
 
@@ -46,6 +50,41 @@ def _engine(repo: Path, rec: RunRecord, names: set[str]) -> int | None:
     return pid
 
 
+def _branches(runs: list[tuple[str, RunRecord]]) -> list[str]:
+    """The branches this run's PRs come from, as its plan names them."""
+    out: set[str] = set()
+    for _, rec in runs:
+        slug = str((rec.plan.get("change") or {}).get("slug") or "")
+        if not slug:
+            continue
+        ship = rec.plan.get("shipping") or {}
+        release = ship.get("integration") or ship.get("releaseBranch") or f"release/{slug}"
+        ids = [str(m["id"]) for m in rec.plan.get("milestones") or [] if m.get("id")]
+        out |= {str(release), *(f"milestone/{slug}-{m}" for m in ids)}
+    return sorted(out)
+
+
+def _disarm(repo: Path, branches: list[str]) -> list[str]:
+    """Turn auto-merge off on the open PRs from `branches`; what could not be, in plain words."""
+    kit = Kit(cast(Any, None), repo, RealShell())  # gh needs only the shell and the cwd
+    left: list[str] = []
+    for branch in branches:
+        rc, out = publish.gh_run(
+            kit,
+            ["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number"],
+            repo,
+        )  # fmt: skip
+        try:
+            rows = json.JSONDecoder().raw_decode(out.lstrip())[0] if rc == 0 else None
+        except ValueError:
+            rows = None
+        if rows is None:
+            left.append(f"cannot list the PRs from {branch}: {out.strip()[-200:]}")
+            continue
+        left += [why for r in rows if (why := publish.disarm(kit, str(r["number"])))]
+    return left
+
+
 def cmd_end(repo: Path, ident: str, reason: str, tracker: Tracker | None) -> int:
     root_id = find_run(repo, ident)[0].split("/")[0]
     runs = [(i, r) for i, r in list_runs(repo) if i.split("/")[0] == root_id]
@@ -70,6 +109,9 @@ def cmd_end(repo: Path, ident: str, reason: str, tracker: Tracker | None) -> int
         for wt in leftovers.folders_of(own, key, root_id, roots):
             if wt.is_dir():
                 stopped += leftovers.stop(wt)
+
+    # after the engines are gone: a live one would arm its PR again
+    armed = _disarm(repo, _branches(runs))
 
     def close(r: RunRecord) -> None:
         if r.status != "done":
@@ -96,4 +138,7 @@ def cmd_end(repo: Path, ident: str, reason: str, tracker: Tracker | None) -> int
             print(f"note: the tracker was not updated ({e}): close or unlabel the issues there")
     print(f"{root_id}: ended: {reason}. Stopped {len(set(stopped))} process(es); branches and "
           f"worktrees under {repo / '.worktrees'} are kept")  # fmt: skip
-    return 0
+    for why in armed:
+        print(f"WARNING: {why}. That PR may still merge on its own: disable auto-merge or close "
+              "it on GitHub", file=sys.stderr)  # fmt: skip
+    return 1 if armed else 0
