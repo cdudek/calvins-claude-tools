@@ -296,7 +296,7 @@ def drop(repo: Path, wt: Path) -> bool:
     worktree_git(repo, "remove", "--force", "--", str(wt))  # its record: the folder is not there
     if trash.exists():
         delete(trash)
-    return True
+    return not trash.exists()
 
 
 def _own_checkout(folder: Path) -> bool:
@@ -370,6 +370,14 @@ def generated(main: Path) -> set[str]:
 
 
 def note_generated(folder: Path, before: Iterable[str] = ()) -> None:
+    """`_note_generated`; what cannot be noted only keeps a folder longer, never fails a suite."""
+    try:
+        _note_generated(folder, before)
+    except (OSError, ValueError):
+        pass
+
+
+def _note_generated(folder: Path, before: Iterable[str]) -> None:
     """A command of the project just ran in `folder`, where nobody edits: the untracked files that
     were not there `before` are its output. A folder that holds nothing else is noted as a whole,
     as the names in it may differ each time."""
@@ -426,8 +434,13 @@ def remove_worktree(repo: Path, wt: Path, keep: Path, setup: Iterable[str] = ())
     # a changed tracked file, or a folder git does not look into (a repository of its own)
     if any(not e.startswith("?? ") or e.endswith("/") for e in new):
         return False
-    for entry in new:
-        name = entry[3:]
+    set_aside(wt, [entry[3:] for entry in new], keep)
+    return drop(repo, wt)
+
+
+def set_aside(wt: Path, names: Iterable[str], keep: Path) -> None:
+    """Move the files `names` of `wt` into `keep`."""
+    for name in names:
         keep.mkdir(parents=True, exist_ok=True)
         (keep / ".gitignore").write_text("*\n")  # ignores itself
         to, n = keep / name, 0
@@ -435,4 +448,3 @@ def remove_worktree(repo: Path, wt: Path, keep: Path, setup: Iterable[str] = ())
             to, n = keep / f"{name}.{n + 1}", n + 1
         to.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(wt / name, to)
-    return drop(repo, wt)

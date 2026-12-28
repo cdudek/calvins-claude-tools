@@ -56,6 +56,7 @@ def _run(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
     path = resolve_flow_path(args.flow)
     repo = Path(args.repo).resolve()
     run_id = args.run_id or f"{path.stem}-{time.strftime('%Y%m%dT%H%M%S')}"
+    cleanup.own_temp(repo, run_id)  # before the context copies the environment
     ctx = RunContext(
         repo=repo,
         run_id=run_id,
@@ -80,8 +81,7 @@ def _run(args: argparse.Namespace, defs: dict[str, StepDef]) -> int:
     hold_folders(repo, run_id, ctx.worktree)
     bind_token(store, ctx)
     sweep(ctx.runs)
-    with cleanup.own_temp(repo, run_id):
-        rec = ex.run(resume=True)
+    rec = ex.run(resume=True)
     if rec.status == "done":
         free_folders(repo, run_id)
     _report(rec)

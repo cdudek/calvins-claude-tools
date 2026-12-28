@@ -278,6 +278,7 @@ def cmd_run_issue(
     started = rec.status != READY  # a first start is no intervention; a restart is
     store.update(start)
     hold_folders(repo, run_id, worktree)
+    cleanup.own_temp(repo, run_id)
     ctx = RunContext(
         repo=repo,
         run_id=run_id,
@@ -307,8 +308,7 @@ def cmd_run_issue(
     if started:
         mark_resume(ex, repo, rec, "factory run again")
     try:
-        with cleanup.own_temp(repo, run_id):
-            rec = ex.run(resume=True)
+        rec = ex.run(resume=True)
     finally:
         store.update(lambda r: r.lease.clear() if r.lease == me else None)
     if rec.status == "done":
@@ -596,6 +596,7 @@ def _resume_run(
     steps: tuple[Path, ...],
 ) -> int:
     hold_folders(repo, run_id, worktree)
+    cleanup.own_temp(repo, run_id)
     ctx = RunContext(
         repo=repo,
         run_id=run_id,
@@ -623,8 +624,7 @@ def _resume_run(
         except TrackerError as e:
             print(f"note: could not label the issue running ({e})", file=sys.stderr)
     mark_resume(ex, repo, rec, "factory resume")
-    with cleanup.own_temp(repo, run_id):
-        rec = ex.run(resume=True)
+    rec = ex.run(resume=True)
     if rec.status == "done":
         free_folders(repo, run_id)
     print(f"{run_id}: {rec.status}" + (f": {rec.reason}" if rec.status != "done" else ""))

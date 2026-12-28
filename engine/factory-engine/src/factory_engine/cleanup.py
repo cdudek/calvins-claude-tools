@@ -4,22 +4,22 @@ start of a run (for what a crash left), after each milestone and at the end; `fa
 on demand for the finished runs of a repository.
 
 Nothing that exists only there is lost. The branches stay. A folder goes only when each of its files
-is committed, ignored by git, or build output: a file the project's own commands write in a checkout
-nobody edits (`leftovers.note_generated`). Any other folder stays and is named once."""
+is committed, ignored by git, or build output: at a place the project's own commands write to in a
+checkout nobody edits (`leftovers.note_generated`). Even those are moved to `.factory/kept`, as a
+person's file may stand among them. Any other folder stays and is named once."""
 
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
-import threading
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -39,37 +39,71 @@ EVIDENCE = Path(".factory") / "verify-evidence"
 # ---- what would be lost ----
 
 
-def unsaved(main: Path, folder: Path) -> list[str] | None:
-    """The files of `folder` that exist nowhere else; None when it cannot be told."""
-    known = generated(main)
+def _setup_left(folder: Path) -> set[str]:
+    """What the plan's `setup` left in `folder`, as the engine noted it right after."""
+    out: set[str] = set()
+    for f in (folder / ".factory" / "state").glob("*.json"):
+        try:
+            left = (json.loads(f.read_text()).get("setup") or {}).get("milestone") or []
+        except (OSError, ValueError, AttributeError):
+            continue
+        out |= {str(e)[3:] for e in left if str(e).startswith("?? ")}
+    return out
+
+
+def contents(main: Path, folder: Path) -> tuple[list[str], list[str]] | None:
+    """(the files of `folder` that exist nowhere else, its build output); None when it cannot be
+    told."""
+    known = generated(main) | _setup_left(folder)
     if not leftovers.why_no_git(folder):
         if not git(folder, "for-each-ref", "--count=1", "--contains", "HEAD",
-                    "refs/heads", "refs/remotes").stdout.strip():  # fmt: skip
-            return ["commits that are on no branch"]
+                   "refs/heads", "refs/remotes").stdout.strip():  # fmt: skip
+            return ["commits that are on no branch"], []
         said = git(folder, "status", "--porcelain", "-z", "--untracked-files=all")
         if said.returncode:
             return None
         entries = [e for e in said.stdout.split("\0") if e]
-        return [e[3:] for e in entries if not (e.startswith("?? ") and is_output(e[3:], known))]
-    if not any(p.is_symlink() or not p.is_dir() for p in folder.rglob("*")):
-        return []  # empty folders: what an interrupted removal left
+        made = [e[3:] for e in entries if e.startswith("?? ") and is_output(e[3:], known)]
+        return [e[3:] for e in entries if e[3:] not in made], made
+    if empty(folder):
+        return [], []
     # git lost its record of this folder, so it is asked from outside, with an index of nothing
     with tempfile.TemporaryDirectory() as tmp:
         outside = {**os.environ, "GIT_DIR": str(main / ".git"), "GIT_WORK_TREE": str(folder),
                    "GIT_INDEX_FILE": str(Path(tmp) / "index")}  # fmt: skip
-        said = git(folder, "ls-files", "-z", "--others", "--exclude-standard", env=outside)
-        files = [f for f in said.stdout.split("\0") if f and not is_output(f, known)]
-        if said.returncode or any("\n" in f for f in files):
+        every = git(folder, "ls-files", "-z", "--others", env=outside)
+        shown = git(folder, "ls-files", "-z", "--others", "--exclude-standard", env=outside)
+        have = git(main, "rev-list", "--objects", "--branches", "--remotes")
+        if every.returncode or shown.returncode or have.returncode:
+            return None
+        # sha -> one of its paths: git names a content once, so the path cannot be compared
+        committed = dict(ln.split(" ", 1) for ln in have.stdout.splitlines() if " " in ln)
+        paths, plain = set(committed.values()), set(shown.stdout.split("\0"))
+        # an ignored file counts when a commit has one at its place: it was added by force
+        files = [f for f in every.stdout.split("\0") if f and (f in plain or f in paths)]
+        if any("\n" in f for f in files):
             return None
         blobs = git(folder, "hash-object", "--stdin-paths", env=outside, input="\n".join(files))
-    have = git(main, "rev-list", "--objects", "--branches", "--remotes")
-    if blobs.returncode or have.returncode:
-        return None
-    committed = {line.split(" ", 1)[0] for line in have.stdout.splitlines()}
     hashes = blobs.stdout.split()
-    if len(hashes) != len(files):
+    if blobs.returncode or len(hashes) != len(files):
         return None
-    return [f for f, sha in zip(files, hashes, strict=True) if sha not in committed]
+    lost = [f for f, sha in zip(files, hashes, strict=True) if sha not in committed]
+    return [f for f in lost if not is_output(f, known)], [f for f in lost if is_output(f, known)]
+
+
+def empty(folder: Path) -> bool:
+    """Nothing but folders is in it: what an interrupted removal left."""
+    return not any(p.is_symlink() or not p.is_dir() for p in folder.rglob("*"))
+
+
+def lodger(folder: Path, run: str, runs: Runs) -> str:
+    """Another run that is not over and works from `folder` or a worktree below it, else ""."""
+    places = [folder, *folder.glob(".worktrees/*")]
+    for other, rec in runs:
+        alive = "/" not in other and rec.status != DONE and not rec.issue.get("ended")
+        if alive and other != run and any((p / ".factory/runs" / other).is_dir() for p in places):
+            return other
+    return ""
 
 
 # ---- the folders of a run ----
@@ -91,23 +125,29 @@ def _keys(run: str, runs: Runs) -> list[str]:
     ]))  # fmt: skip
 
 
+def _slug(run: str, runs: Runs) -> str:
+    """What the folders and the ledger of `run` are named after."""
+    root = dict(runs).get(run)
+    return str((root.plan.get("change") or {}).get("slug") or run) if root else run
+
+
 def folders(repo: Path, run: str, runs: Runs) -> list[tuple[Path, str]]:
     """Every folder the engine made for `run` under a `.worktrees` of this repository, with the
     milestone it is of: its checkout, its tasks', its baseline, and any whose delete was cut off.
     A folder that is gone while git still has its record is among them."""
     said = git(repo, "worktree", "list", "--porcelain", "-z").stdout.split("\0")
     listed = [Path(x[len("worktree ") :]) for x in said if x.startswith("worktree ")]
-    found = {p for p in listed if p.parent.name == ".worktrees"}
+    slug, found = _slug(run, runs), {p for p in listed if p.parent.name == ".worktrees"}
     for top in {repo.resolve(), *listed}:
-        found |= {p for p in (top / ".worktrees").glob(f"{run}-*") if p.is_dir()}
-    others = tuple(f"{i}-" for i, _ in runs if "/" not in i and i.startswith(f"{run}-"))
+        found |= {p for p in (top / ".worktrees").glob(f"{slug}-*") if p.is_dir()}
+    others = tuple(f"{i}-" for i, _ in runs if "/" not in i and i.startswith(f"{slug}-"))
     keys = _keys(run, runs)
     out = []
     for path in sorted(found):
         name = leftovers.GONE.sub("", path.name)
-        if not name.startswith(f"{run}-") or name.startswith(others) or path.is_symlink():
+        if not name.startswith(f"{slug}-") or name.startswith(others) or path.is_symlink():
             continue
-        rest = name[len(run) + 1 :]
+        rest = name[len(slug) + 1 :]
         # the longest id wins: `M1-2` is a milestone of its own, not a task of `M1`
         mine = [k for k in keys if rest == k or (k != "release" and rest.startswith(f"{k}-"))]
         if mine and not repo.resolve().is_relative_to(path.resolve()):
@@ -134,13 +174,16 @@ def landed(key: str, path: Path, recs: list[dict[str, Any]]) -> bool:
     return bool(merged) and git(path, "merge-base", "--is-ancestor", "HEAD", merged).returncode == 0
 
 
-def plan(repo: Path, run: str, runs: Runs, over: bool) -> Plan:
+def plan(repo: Path, run: str, runs: Runs, over: bool, idle: bool = True) -> Plan:
     """What of `run` can go now. `over`: the run is, so all of it, else only what landed. The last
-    milestone that is done stays until then: the release works in its checkout."""
-    out, recs, main = Plan(), ledger.read(repo, run), main_checkout(repo)
+    milestone that is done stays until then: the release works in its checkout. `idle`: this process
+    has not begun to work, so an empty folder is not one it is just making."""
+    slug = _slug(run, runs)
+    out, recs, main = Plan(), ledger.read(repo, slug), main_checkout(repo)
     by_id = dict(runs)
-    done = [k for k in _keys(run, runs)
-            if k != "release" and (r := by_id.get(f"{run}/{k}")) and r.status == DONE]  # fmt: skip
+    done = [k for k in _keys(run, runs) if k != "release" and (
+        r.status == DONE if (r := by_id.get(f"{run}/{k}")) else receipts.merged(recs, k)
+    )]  # fmt: skip  # one that was built before the engine took the run over has no record
     for path, key in folders(repo, run, runs):
         if by_gone := leftovers.GONE.search(path.name):
             if int(by_gone[1]) == os.getpid() or not repos.lease_alive({"pid": by_gone[1]}):
@@ -151,7 +194,11 @@ def plan(repo: Path, run: str, runs: Runs, over: bool) -> Plan:
         if not path.exists():
             out.go.append((path, key))
             continue
-        own = path.name == f"{run}-{key}"
+        why = leftovers.why_no_git(path)
+        if idle and why and empty(path):
+            out.go.append((path, key))  # it would stop the run: it is in the way of a new folder
+            continue
+        own = path.name == f"{slug}-{key}"
         if not over and (
             key not in done or (own and key == done[-1]) or not landed(key, path, recs)
         ):
@@ -159,9 +206,13 @@ def plan(repo: Path, run: str, runs: Runs, over: bool) -> Plan:
         reason = leftovers.locked(repo, path)
         if reason is not None and reason != leftovers.reason(run):
             out.stay[str(path)] = f"somebody locked it ({reason or 'no reason given'})"
-        elif (left := unsaved(main, path)) is None:
+        elif not why and main_checkout(path) != main:
+            out.stay[str(path)] = "it is a repository of its own"
+        elif other := lodger(path, run, runs):
+            out.stay[str(path)] = f"the run {other} works from it"
+        elif (found := contents(main, path)) is None:
             out.stay[str(path)] = "git cannot say what in it is committed"
-        elif left:
+        elif left := found[0]:
             more = f" and {len(left) - 3} more" if len(left) > 3 else ""
             out.stay[str(path)] = f"not committed: {', '.join(left[:3])}{more}"
         else:
@@ -188,36 +239,48 @@ def save_state(main: Path, wt: Path) -> None:
             to = _state_store(main, wt.name) / f.name
             to.parent.mkdir(parents=True, exist_ok=True)
             (main / ".factory" / "state" / ".gitignore").write_text("*\n")
-            to.write_text(json.dumps({k: v for k, v in state.items() if k != "setup"}) + "\n")
+            part = to.with_suffix(".part")
+            part.write_text(json.dumps({k: v for k, v in state.items() if k != "setup"}) + "\n")
+            os.replace(part, to)
 
 
 def restore_state(repo: Path, wt: Path) -> None:
-    """Bring back what `save_state` kept, into the folder made anew."""
+    """Bring back what `save_state` kept, into the folder made anew; also into one that is there,
+    as the process that made it may have been stopped before this."""
     kept = _state_store(main_checkout(repo), wt.name)
     to = wt / ".factory" / "state"
     for f in kept.glob("*.json"):
         if not (to / f.name).exists():
             to.mkdir(parents=True, exist_ok=True)
             (to / ".gitignore").write_text("*\n")
-            shutil.copy(f, to / f.name)
+            shutil.copy(f, part := to / f"{f.name}.part")
+            os.replace(part, to / f.name)
+        f.unlink()  # from here on the folder's own counts
 
 
 def remove(repo: Path, run: str, path: Path) -> bool:
-    """Remove one folder `plan` let go. True when it is gone."""
+    """Remove one folder `plan` let go. What it holds is looked at once more, after everything
+    running in it was stopped. True when it is gone."""
     if leftovers.GONE.search(path.name):
         leftovers.delete(path)
         return not path.exists()
     main = main_checkout(repo)
     if path.exists():
         leftovers.stop_in_worktree(repo, path)
+        found = contents(main, path)
+        if found is None or found[0]:
+            return False
         save_state(main, path)
-        if (path / EVIDENCE).is_dir():  # the worktree goes, the proof stays
-            shutil.copytree(path / EVIDENCE, main / EVIDENCE / path.name, dirs_exist_ok=True)
+        for proof in (path / EVIDENCE, *path.glob("changes/*/evidence")):  # it is in no commit
+            if proof.is_dir() and not leftovers.why_no_git(path):
+                to = main / EVIDENCE / path.name / proof.parent.name.lstrip(".")
+                shutil.copytree(proof, to, dirs_exist_ok=True)
+        leftovers.set_aside(path, found[1], main / ".factory" / "kept" / path.name)
     leftovers.unlock(repo, run, path)
     return leftovers.drop(repo, path)
 
 
-def clear(repo: Path, run_id: str, over: bool = False) -> None:
+def clear(repo: Path, run_id: str, over: bool = False, idle: bool = True) -> None:
     """Remove what `run_id`'s run no longer needs and name what has to stay, each once. Never
     fails the run: what could not go now is tried again at the next call."""
     run = run_id.split("/")[0]
@@ -225,9 +288,9 @@ def clear(repo: Path, run_id: str, over: bool = False) -> None:
         clear_temp(run, repo)
         runs = list_runs(repo)
         root = dict(runs).get(run)
-        if root is None:
+        if root is None or (over and any(_driven(r) for i, r in runs if i.split("/")[0] == run)):
             return
-        todo = plan(repo, run, runs, over)
+        todo = plan(repo, run, runs, over, idle)
         gone = [str(path) for path, _ in todo.go if remove(repo, run, path)]
         if gone:
             print(f"{run}: removed {len(gone)} folder(s) nothing needs any more")
@@ -253,31 +316,25 @@ UNMARKED = re.compile(
 STALE = 12 * 3600.0  # no engine command runs as long
 
 
-_mine: dict[str, Any] = {"runs": 0}  # this process's temp folder, and how many runs use it
-_mine_lock = threading.Lock()
+SHARED = "FACTORY_TEMP"  # in the environment of the engine's step processes: that folder
 
 
-@contextmanager
-def own_temp(repo: Path, run_id: str) -> Iterator[None]:
-    """Everything this process puts in the temp folder goes into one folder that says whose it
-    is, and that folder goes at the end. A killed process leaves it to the run's next start."""
-    with _mine_lock:
-        if not _mine["runs"]:
-            _mine["before"] = tempfile.tempdir
-            # a short name: a unix socket below it may have about 100 characters in all
-            _mine["top"] = Path(tempfile.mkdtemp(prefix="fac-"))
-            owner = {"run": run_id.split("/")[0], "repo": str(repo), "lease": repos.lease()}
-            (_mine["top"] / OWNER).write_text(json.dumps(owner))
-            tempfile.tempdir = str(_mine["top"])
-        _mine["runs"] += 1
-    try:
-        yield
-    finally:
-        with _mine_lock:
-            _mine["runs"] -= 1
-            if not _mine["runs"]:
-                tempfile.tempdir = _mine["before"]
-                _drop_temp(_mine["top"])
+def own_temp(repo: Path, run_id: str) -> None:
+    """Everything this process and its steps put in the temp folder goes into one folder that says
+    whose it is, and goes when the process ends. A killed one leaves it to the run's next start."""
+    if tempfile.gettempdir() == os.environ.get(SHARED):
+        return  # it has one
+    top = Path(tempfile.mkdtemp(prefix="fac-"))  # short: a unix socket path has about 100 bytes
+    own(top, repo, run_id)
+    os.environ[SHARED] = tempfile.tempdir = str(top)
+    pid = os.getpid()
+    atexit.register(lambda: _drop_temp(top) if os.getpid() == pid else None)
+
+
+def own(top: Path, repo: Path, run_id: str) -> None:
+    """Write into the temp folder `top` which run's process it is of."""
+    owner = {"run": run_id.split("/")[0], "repo": str(repo), "lease": repos.lease()}
+    (top / OWNER).write_text(json.dumps(owner))
 
 
 def _drop_temp(top: Path) -> None:
@@ -318,14 +375,15 @@ def clear_temp(run: str, repo: Path) -> None:
         if owner.get("run") == run and main_checkout(Path(str(owner.get("repo")))) == main_checkout(
             repo
         ):
-            if not repos.lease_alive(owner.get("lease") or {"pid": 0}):
+            if not repos.lease_alive(owner.get("lease") or {}):
+                leftovers.stop(top)
                 _drop_temp(top)
 
 
 def dead_temp(now: float | None = None) -> list[Path]:
     """Every temp folder an engine left on this machine: marked ones whose process is gone, and
     unmarked ones nothing has touched for twelve hours and no process works in."""
-    out = [t for t, o in _marked() if not repos.lease_alive(o.get("lease") or {"pid": 0})]
+    out = [t for t, o in _marked() if not repos.lease_alive(o.get("lease") or {})]
     old = []
     for place in _temp_places():
         for p in place.iterdir():
@@ -387,9 +445,12 @@ def cmd_clean(args: argparse.Namespace) -> int:
     size = _size([p for _, p in go if p.exists()] + temp)
     for _, folder in go:
         print(f"{_human(size.get(folder, 0)):>9}  {folder}")
-    if temp:
-        print(f"{_human(sum(size[t] for t in temp)):>9}  {len(temp)} temp folder(s) of engines "
-              "that are gone")  # fmt: skip
+    kinds: dict[str, list[Path]] = {}
+    for t in temp:  # there can be a thousand: one line for each kind
+        kinds.setdefault(str(t)[:-8] + "*", []).append(t)
+    for kind, some in sorted(kinds.items()):
+        print(f"{_human(sum(size[t] for t in some)):>9}  {kind}: {len(some)} temp folder(s) of "
+              "engines that are gone")  # fmt: skip
     total = _human(sum(size.values()))
     if not args.apply:
         print(f"{total} in {len(go) + len(temp)} folder(s). Nothing was removed: "

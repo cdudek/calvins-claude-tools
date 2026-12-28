@@ -1901,6 +1901,7 @@ def _checkout(env: NativeEnv, slug: str, name: str, cut: str | Callable[[], str]
     path = env.ctx.repo / ".worktrees" / f"{slug}-{name}"
     leftovers.refuse_unknown(path)
     if path.exists():
+        cleanup.restore_state(env.ctx.repo, path)
         return path
     branch = f"milestone/{slug}-{name}" if name != "release" else f"release/{slug}"
     run = env.shell.run
@@ -3172,7 +3173,7 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
                 if child.status != "done" and child.reason:
                     why[mid] = child.reason
                 gone = gone or child_unavailable(child)
-            cleanup.clear(env.ctx.repo, env.ctx.run_id)  # what just landed needs no folder
+            cleanup.clear(env.ctx.repo, env.ctx.run_id, idle=False)  # what just landed
     if gone:
         return Result(unavailable=gone, log="\n".join([*(f"{m}: {r}" for m, r in why.items())]),
                       items=items)  # fmt: skip

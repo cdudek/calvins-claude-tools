@@ -535,7 +535,7 @@ def ensure_baseline(g: Gate, target: str) -> tuple[Path, str | None]:
 
 
 def drop_baseline(g: Gate) -> None:
-    if baseline_path(g).exists():
+    if baseline_path(g).exists() and not leftovers.why_no_git(baseline_path(g)):
         leftovers.drop(g.top, baseline_path(g))
 
 

@@ -13,7 +13,7 @@ from typing import Any, cast
 from factory_engine import cleanup, leftovers, repos
 from factory_engine.record import RunRecord
 from factory_engine.runs import find_run, list_runs
-from factory_engine.schema import BLOCKED, DONE
+from factory_engine.schema import BLOCKED
 from factory_engine.stepkit import publish
 from factory_engine.stepkit.kit import Kit, RealShell
 from factory_engine.store import GitRefStore
@@ -44,13 +44,8 @@ def free_folders(repo: Path, run_id: str) -> None:
         return
     cleanup.clear(repo, run_id, over=True)
     for folder in leftovers.unlock(repo, run_id):
-        places = [folder, *folder.glob(".worktrees/*")]
-        for other, rec in list_runs(repo):
-            alive = "/" not in other and rec.status != DONE and not rec.issue.get("ended")
-            here = any((p / ".factory" / "runs" / other).is_dir() for p in places)
-            if alive and other != run_id and here:
-                leftovers.lock(folder, other)
-                break
+        if other := cleanup.lodger(folder, run_id, list_runs(repo)):
+            leftovers.lock(folder, other)
 
 
 def _engine(repo: Path, rec: RunRecord, names: set[str]) -> int | None:
