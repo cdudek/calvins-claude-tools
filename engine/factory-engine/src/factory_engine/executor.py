@@ -365,17 +365,21 @@ class Executor:
     def _cut(self, rec: RunRecord, step: FlowStep, inputs: dict[str, Any]) -> dict[str, Any]:
         """How often in a row the engine was stopped inside this step with this input. A step that
         drives child runs starts over when one of them got further since."""
+        engine, was = engine_revision(), rec.cuts.get(step.id) or {}
+        if was.get("engine") != engine:
+            was = {}
+        if was.get("n", 0) >= MAX_CUTS:  # blocked: a resume may bring another log, not an answer
+            return was
         moved, repo = 0, getattr(self.store, "repo", None)
-        if step.uses == "run-flow" and repo is not None and rec.cuts.get(step.id):
+        if step.uses == "run-flow" and repo is not None and was:
             from factory_engine.runs import list_runs  # late: runs imports the store's users
 
             moved = sum(sum(r.budgets.values()) for i, r in list_runs(repo)
                         if i.startswith(f"{self.run_id}/"))  # fmt: skip
         said = {k: v for k, v in inputs.items() if k != "retry"}  # a resume's own mark
-        key = digest([step.id, said, moved, engine_revision()])
-        was = rec.cuts.get(step.id) or {}
-        n = int(was.get("n") or 0) if was.get("key") == key else 0
-        return {"key": key, "n": n + (rec.inflight == step.id)}
+        key = digest([step.id, said, moved])
+        n = int(was["n"]) if was.get("key") == key else 0
+        return {"engine": engine, "key": key, "n": n + (rec.inflight == step.id)}
 
     def _block_cut(self, sid: str, cut: dict[str, Any]) -> RunRecord:
         def m(r: RunRecord) -> None:

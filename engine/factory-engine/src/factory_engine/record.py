@@ -96,8 +96,8 @@ class RunRecord:
     # step -> {asked, log, due}: the fix rounds the owner answered for it (their question ids), what
     # the builder is told (empty once it was sent), and the check it is owed whatever maxVisits says
     rounds: dict[str, dict[str, Any]] = field(default_factory=dict)
-    # step -> {key, n}: visits in a row the engine was stopped in, with the same input. Only a
-    # visit that ends or the owner's answer clears it; `answers` is how many of those it has seen
+    # step -> {engine, key, n}: visits in a row the engine was stopped in, with the same input. Only
+    # a visit that ends, the owner's answer or a new engine clears it; `answers`: how many it saw
     cuts: dict[str, dict[str, Any]] = field(default_factory=dict)
     answers: int = 0
     dropped: list[dict[str, Any]] = field(default_factory=list)  # tasks dropped (A1-5)

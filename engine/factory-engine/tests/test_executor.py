@@ -1064,3 +1064,36 @@ def test_a_step_that_stops_the_engine_every_time_blocks_and_a_bare_resume_does_n
     with pytest.raises(KeyboardInterrupt):
         ex.run(resume=True)
     assert ex.store.load().visits["suites"] == 4  # type: ignore[union-attr]
+
+
+def test_the_block_holds_when_the_input_differs_and_a_new_engine_lifts_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fix step's input is a check's log, which a bare resume writes anew."""
+    flow, defs = custom(
+        {"chk": {"outcomes": ["ok", "bad"]}, "fix": {"outcomes": ["done"]}},
+        [
+            {"id": "chk", "uses": "chk", "next": {"ok": "done", "bad": "fix"}},
+            {"id": "fix", "uses": "fix", "with": {"log": "steps.chk.log"}, "next": {"done": "chk"}},
+        ],
+    )
+
+    class Killed(ScriptedPorts):
+        def run(self, call: Any) -> Any:
+            if call.step == "fix" and call.phase == "run":
+                raise KeyboardInterrupt
+            return super().run(call)
+
+    logs = [{"outcome": "bad", "log": f"took {n} s"} for n in range(9)]
+    ex = Executor(flow, defs, MemoryStore(), Killed({"chk": logs}).ports)
+    ex.start()
+    for _ in range(3):
+        with pytest.raises(KeyboardInterrupt):
+            ex.run(resume=True)
+    assert ex.run(resume=True).status == "blocked"
+    ex.store.update(lambda r: setattr(r, "current", "chk"))  # the resume goes by the check again
+    rec = ex.run(resume=True)
+    assert rec.visits == {"chk": 2, "fix": 3} and "stopped inside `fix`" in rec.reason
+    monkeypatch.setattr("factory_engine.executor.engine_revision", lambda: "new")
+    with pytest.raises(KeyboardInterrupt):
+        ex.run(resume=True)
