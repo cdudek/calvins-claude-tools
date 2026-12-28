@@ -18,10 +18,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from factory_engine import cli_go, ledger, models, repos, ui
+from factory_engine import cli_go, ledger, leftovers, models, repos, ui
 from factory_engine.config import load_roles
 from factory_engine.context import RunContext
-from factory_engine.end import cmd_end, ended
+from factory_engine.end import cmd_end, ended, free_folders
 from factory_engine.events import EventLog
 from factory_engine.executor import Executor
 from factory_engine.holdouts import store_dir, sweep
@@ -240,6 +240,7 @@ def cmd_run_issue(
     run_id, rec = find_run(repo, ident)
     repos.add(repo)
     if rec.status == "done":
+        free_folders(repo, run_id)  # a stop between the end and the unlock left it locked
         print(f"{run_id}: already done")
         return 0
     if rec.status in ("blocked", PARK):
@@ -266,6 +267,7 @@ def cmd_run_issue(
 
     started = rec.status != READY  # a first start is no intervention; a restart is
     store.update(start)
+    leftovers.lock(repo, run_id)
     ctx = RunContext(
         repo=repo,
         run_id=run_id,
@@ -298,6 +300,8 @@ def cmd_run_issue(
         rec = ex.run(resume=True)
     finally:
         store.update(lambda r: r.lease.clear() if r.lease == me else None)
+    if rec.status == "done":
+        free_folders(repo, run_id)
     print(f"{run_id}: {rec.status}" + (f": {rec.reason}" if rec.status != "done" else ""))
     return 0 if rec.status == "done" else 1
 
@@ -477,6 +481,7 @@ def cmd_resume(
             print(f"answer it first: factory answer {ident} {q['id']}=<option> --rev {q['digest']}")
         return 1
     if rec.status == "done":
+        free_folders(repo, run_id)  # a stop between the end and the unlock left it locked
         print(f"{run_id}: already done")
         return 0
     if _lease_held(rec, repo):  # a watcher's resume and a manual one never run together
@@ -513,6 +518,7 @@ def _resume_run(
     holdouts: Path | None,
     steps: tuple[Path, ...],
 ) -> int:
+    leftovers.lock(repo, run_id)
     ctx = RunContext(
         repo=repo,
         run_id=run_id,
@@ -541,6 +547,8 @@ def _resume_run(
             print(f"note: could not label the issue running ({e})", file=sys.stderr)
     mark_resume(ex, repo, rec, "factory resume")
     rec = ex.run(resume=True)
+    if rec.status == "done":
+        free_folders(repo, run_id)
     print(f"{run_id}: {rec.status}" + (f": {rec.reason}" if rec.status != "done" else ""))
     return 0 if rec.status == "done" else 1
 

@@ -971,7 +971,7 @@ def test_a_milestone_is_cut_on_its_own_branch_from_a_base_only_origin_has(tmp_pa
     git(up, "branch", "eval/base")
     git(tmp_path, "clone", "-q", str(up), str(down))
     git(down, "switch", "-q", "-c", "eval/run-base", "origin/eval/base")
-    env = SimpleNamespace(ctx=SimpleNamespace(repo=down), shell=RealShell())
+    env = SimpleNamespace(ctx=SimpleNamespace(repo=down, run_id="r"), shell=RealShell())
     wt = native.ensure_worktree(env, "s", "M1", "eval/base")  # type: ignore[arg-type]
     assert git(wt, "branch", "--show-current") == "milestone/s-M1"
     assert not git(down, "branch", "--list", "eval/base")  # no local copy of the base was made

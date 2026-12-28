@@ -13,7 +13,7 @@ from typing import Any, cast
 from factory_engine import leftovers, repos
 from factory_engine.record import RunRecord
 from factory_engine.runs import find_run, list_runs
-from factory_engine.schema import BLOCKED
+from factory_engine.schema import BLOCKED, DONE
 from factory_engine.stepkit import publish
 from factory_engine.stepkit.kit import Kit, RealShell
 from factory_engine.store import GitRefStore
@@ -24,6 +24,17 @@ def ended(repo: Path, run_id: str) -> str:
     """Why the owner ended this run (its root holds it), else ""."""
     root = GitRefStore(repo, run_id.split("/")[0]).load()
     return str(root.issue.get("ended") or "") if root else ""
+
+
+def free_folders(repo: Path, run_id: str) -> None:
+    """The run is over: its worktrees lose the lock the engine set for it. A folder another run
+    that is not over also works from (its logs are there) is locked for that one instead."""
+    for folder in leftovers.unlock(repo, run_id):
+        for other, rec in list_runs(repo):
+            alive = "/" not in other and rec.status != DONE and not rec.issue.get("ended")
+            if alive and other != run_id and (folder / ".factory" / "runs" / other).is_dir():
+                leftovers.lock(folder, other)
+                break
 
 
 def _engine(repo: Path, rec: RunRecord, names: set[str]) -> int | None:
@@ -122,6 +133,7 @@ def cmd_end(repo: Path, ident: str, reason: str, tracker: Tracker | None) -> int
 
     for run_id, _ in runs:
         GitRefStore(repo, run_id).update(close)
+    free_folders(repo, root_id)
     # engines gone (a live one would arm its PR again) and the run marked ended first, so no resume
     # takes it up while GitHub answers
     armed = _disarm(repo, _branches(runs))

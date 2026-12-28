@@ -1778,7 +1778,15 @@ def _bring_to(env: NativeEnv, wt: Path, branch: str, start: str) -> None:
 
 
 def ensure_worktree(env: NativeEnv, slug: str, name: str, cut: str | Callable[[], str]) -> Path:
-    """The milestone's checkout. `cut` may be a callable: it is evaluated only when the cut is
+    """The milestone's checkout, locked for the run until the run is over (`end.free_folders`):
+    its PR may merge while the run still needs the folder."""
+    path = _checkout(env, slug, name, cut)
+    leftovers.lock(path, env.ctx.run_id.partition("/")[0], env.shell)
+    return path
+
+
+def _checkout(env: NativeEnv, slug: str, name: str, cut: str | Callable[[], str]) -> Path:
+    """`cut` may be a callable: it is evaluated only when the cut is
     needed, so a resumed milestone never computes (or conflicts on) a cut it does not use."""
     path = env.ctx.repo / ".worktrees" / f"{slug}-{name}"
     leftovers.refuse_unknown(path)
@@ -1786,7 +1794,8 @@ def ensure_worktree(env: NativeEnv, slug: str, name: str, cut: str | Callable[[]
         return path
     branch = f"milestone/{slug}-{name}" if name != "release" else f"release/{slug}"
     run = env.shell.run
-    # a folder deleted outside git is no checkout: its one record goes, a locked one stays
+    # a folder deleted outside git is no checkout: its one record goes, one somebody locked stays
+    leftovers.unlock(env.ctx.repo, env.ctx.run_id.partition("/")[0], path, env.shell)
     leftovers.worktree_git(env.ctx.repo, "remove", "--force", str(path), shell=env.shell)
     missing = run(
         ["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], env.ctx.repo
