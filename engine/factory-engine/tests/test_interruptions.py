@@ -37,7 +37,7 @@ STOPS = [
     pytest.param("answer of holdout-writer holdouts", 1, id="the test writer answered",
                  marks=gap("M5: an answer is an operation")),
     pytest.param("git update-ref refs/factory/rate-limit/M1/run", -1, id="the writer is done, the "
-                 "build goes on", marks=gap("own fix")),
+                 "build goes on"),
     pytest.param("git merge", 1, id="a task is merged", marks=gap("own fix")),
     pytest.param("git worktree remove", 2, id="a task is accepted", marks=gap("own fix")),
     pytest.param("git merge", 2, id="a fix round is merged"),
