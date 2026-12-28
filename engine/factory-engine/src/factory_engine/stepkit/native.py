@@ -292,6 +292,7 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
     m = dict(call.inputs["milestone"])
     tasks = env.tasks(call, m["id"], m)
     plan_tasks = {t["id"]: t for t in m.get("tasks", [])}
+    tasks.settle_merged()
     approve_held(env, tasks, m["id"])  # the owner's answer to an earlier hold becomes a grant
     if call.inputs.get("retry"):  # the owner's retry: the fix steps get a fresh budget
         tasks.add({"t": "retry", "M": m["id"]})
@@ -469,6 +470,11 @@ def build_session(call: StepCall, env: NativeEnv, tasks: TasksPort, m: dict[str,
     for rounds in range(1, TASK_TRIES + 1):  # noqa: B007
         todo = tasks.session_tasks()
         if not todo:
+            if env.plan.get("light") and rounds == 1:
+                # it merged, and the engine stopped before this step's answer, the only place
+                # that holds what change.md said, was stored
+                if problem := adopt_change(env, tasks, m, cwd_of(call, env)):
+                    blocked.update({t: problem for t in list(plan_tasks)[:1]})
             break
         with _builder_slot(env):
             owed = [plan_tasks[t] for t in todo]
@@ -1110,6 +1116,7 @@ def _landed(kind: str, task: str) -> Result:
 
 def _fix_round(call: StepCall, env: NativeEnv, m: dict[str, Any], tasks: TasksPort) -> Result:
     ins, ms, cwd = call.inputs, m["id"], cwd_of(call, env)
+    tasks.settle_merged()
     if ins.get("retry"):  # the owner's retry of a stopped fix: a fresh attempt budget (r3 release)
         tasks.add({"t": "retry", "M": ms})
     kind = str(ins.get("kind", "builder"))

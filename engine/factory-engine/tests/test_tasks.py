@@ -679,3 +679,40 @@ def test_a_fix_round_finishes_with_changed_pictures_it_asked_for(tmp_path: Path)
         "tests/a.png",
         "tests/b.png",
     ]
+
+
+def test_a_merge_the_engine_was_stopped_after_is_recorded_once(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    # settings of the person's git that change what `git merge` writes and `git log` prints
+    for key, value in {"merge.log": "true", "log.showSignature": "true",
+                       "trailer.separators": "#"}.items():  # fmt: skip
+        git(w.main, "config", key, value)
+    assert w.t.target().ok
+    w.build("T1", {"src/a.ts": "mine\n"})
+    add = w.t.add
+
+    def cut(rec: dict[str, Any]) -> Any:
+        if rec["t"] == "accepted":
+            raise KeyboardInterrupt
+        return add(rec)
+
+    w.t.add = cut  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt):
+        w.t.finish("T1")
+    again = Tasks(w.ms, w.plan, "M1")
+    assert accepted(w) == []
+    again.settle_merged()
+    again.settle_merged()
+    assert accepted(w) == ["T1"]
+
+
+def test_a_merge_from_before_the_milestone_is_not_its_own(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    assert w.t.target().ok
+    w.build("T1", {"src/a.ts": "mine\n"})
+    assert w.t.finish("T1").ok
+    st = w.t.state()
+    w.t.save({**st, "target": git(w.ms, "rev-parse", "HEAD")})
+    w.t.add = lambda rec: pytest.fail(f"recorded {rec}")  # type: ignore[method-assign]
+    w.t.records = list  # type: ignore[method-assign]  # a ledger that knows nothing of it
+    w.t.settle_merged()
