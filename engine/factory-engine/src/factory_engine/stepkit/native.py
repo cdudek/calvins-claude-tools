@@ -86,6 +86,7 @@ from factory_engine.tasks import (
     grant_files,
     ms_merged,
     since_retry,
+    waits_for,
 )
 
 # one set of builder slots per run: every milestone's thread shares the process
@@ -302,6 +303,7 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
     owner: dict[str, str] = {}  # tasks the gate hands to the owner, with the gate's line
     held: dict[str, list[dict[str, str]]] = {}  # and the protected paths each is held for
     blocked: dict[str, str] = {}  # tasks whose builder said blocked, with what it said
+    waits: dict[str, str] = {}  # tasks that wait for a person, with the question
     refused: dict[str, str] = {}  # what finish said about a task's last pass, for its next one
     outside: dict[str, set[str]] = {}  # the files a task's last pass was refused for
     target = tasks.target()
@@ -349,7 +351,10 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
             if word == "blocked":  # a missing prerequisite: the same base blocks it again
                 tries[t] = TASK_TRIES
                 blocked[t] = text
-    res = settled(tasks, m, plan_tasks, rounds, owner, notes, blocked, held, ms=m["id"])
+            if word == "waiting":
+                tries[t] = TASK_TRIES
+                waits[t] = text
+    res = settled(tasks, m, plan_tasks, rounds, owner, notes, blocked, held, waits, ms=m["id"])
     if waiting and res.output and res.output["status"] == "none":
         res = replace(  # nothing could start: say whose merge it waits for, not a bare `none`
             res,
@@ -397,6 +402,7 @@ def settled(
     notes: list[str],
     blocked: dict[str, str] | None = None,
     held: dict[str, list[dict[str, str]]] | None = None,
+    waits: dict[str, str] | None = None,
     ms: str = "",
 ) -> Result:
     """The build step's answer from what the ledger says each task came to. `milestone` is what
@@ -409,10 +415,14 @@ def settled(
     done = bool(outcomes) and all(o in SETTLED for o in outcomes.values()) and bool(kept)
     status = "done" if done else "partial" if kept else "none"
     broken = any(ENGINE_ERROR in t for t in (blocked or {}).values())
-    if owner or broken:  # the task stays open and no later step passes: park now (`none`)
+    # the task stays open and no later step passes: park now (`none`)
+    if owner or broken or waits:
         status = "none"
     reopen = {"reopenAt": "build"} if "open" in outcomes.values() else {}  # retry rebuilds
     head = [f"owner decision needed: {t}: {why}" for t, why in owner.items()]
+    if waits:  # first: the owner's question reads it from the stop reason
+        asks = "; ".join(f"{t}: {q}" for t, q in waits.items())
+        head = [f"{receipts.WAITS_FOR_PERSON} {asks}", *head]
     head += [f"blocked, nothing built: {why}" for why in (blocked or {}).values()]
     return Result(
         output={
@@ -421,6 +431,7 @@ def settled(
             "rounds": rounds,
             "owner": owner,
             **({"blocked": blocked} if blocked else {}),
+            **({"waits": waits} if waits else {}),
             "milestone": m,
             **reopen,
         },
@@ -438,6 +449,7 @@ def build_session(call: StepCall, env: NativeEnv, tasks: TasksPort, m: dict[str,
     owner: dict[str, str] = {}
     held: dict[str, list[dict[str, str]]] = {}
     blocked: dict[str, str] = {}
+    waits: dict[str, str] = {}
     approve_held(env, tasks, m["id"])
     if not (target := tasks.target()).ok:
         notes.append(f"target: {target.text}")
@@ -447,11 +459,12 @@ def build_session(call: StepCall, env: NativeEnv, tasks: TasksPort, m: dict[str,
         if not todo:
             break
         with _builder_slot(env):
-            word, text = _session_visit(call, env, tasks, m, [plan_tasks[t] for t in todo], refused)
+            owed = [plan_tasks[t] for t in todo]
+            word, text = _session_visit(call, env, tasks, m, owed, refused, waits)
         notes.append(f"round {rounds}: {word}: {text}")
         if word == "unavailable":
             return Result(unavailable=text, log="\n".join(notes))
-        if word == "accepted":
+        if word in ("accepted", "waiting"):
             break
         again = word == "failed" and same_refusal(text) == same_refusal(refused)
         refused = text
@@ -466,7 +479,7 @@ def build_session(call: StepCall, env: NativeEnv, tasks: TasksPort, m: dict[str,
             owner.update({t: fails[-1] if fails else text.splitlines()[0] for t in todo[:1]})
             held.update({t: owner_paths(text) for t in todo[:1]})
             break
-    return settled(tasks, m, plan_tasks, rounds, owner, notes, blocked, held, ms=m["id"])
+    return settled(tasks, m, plan_tasks, rounds, owner, notes, blocked, held, waits, ms=m["id"])
 
 
 def _session_visit(
@@ -476,9 +489,11 @@ def _session_visit(
     m: dict[str, Any],
     todo: list[dict[str, Any]],
     refused: str,
+    waits: dict[str, str] | None = None,
 ) -> tuple[str, str]:
-    """One builder visit over every task still owed: (accepted | owner | failed | start-failed |
-    unavailable, what finish said)."""
+    """One builder visit over every task still owed: (accepted | waiting | owner | failed |
+    start-failed | unavailable, what finish said). `waits` takes the tasks that wait for a person,
+    with the question of each."""
     started = tasks.start(SESSION)
     if not started.ok or started.path is None:
         return "start-failed", started.text[-400:]
@@ -511,14 +526,19 @@ def _session_visit(
         return "unavailable", said.unavailable
     if env.plan.get("light") and (problem := adopt_change(env, tasks, m, wt)):
         return "failed", problem
-    said, gap = bug_gate(call, env, m, wt, "build-tasks/prompt.md", brief, said, tasks)
+    ids = [t["id"] for t in todo]
+    gap = ""
+    if not waits_for(said.output, ids):  # a fix that waits for a person has no test to judge yet
+        said, gap = bug_gate(call, env, m, wt, "build-tasks/prompt.md", brief, said, tasks)
     if said.unavailable:
         return "unavailable", said.unavailable
     if gap:
         return "failed", gap
     sha = task_head(env, wt)
-    fin = tasks.finish_session([t["id"] for t in todo], said.output or {})
+    fin = tasks.finish_session(ids, said.output or {})
     word = _word(fin)
+    if waits is not None:
+        waits.update(fin.waiting)
     text = fin.text[-1500:]
     # a refused visit's live proof is kept too: the resumed visit may report less (its proof still
     # has to fit its own transcript and the final code to count)
@@ -866,7 +886,9 @@ def _task_visit(
     said = checked_visit(call, env, m, wt, "build-tasks/prompt.md", brief, said)
     if said.unavailable:  # no finish: the task stays open for the resumed run
         return "unavailable", said.unavailable
-    said, gap = bug_gate(call, env, m, wt, "build-tasks/prompt.md", brief, said, tasks)
+    gap = ""
+    if not waits_for(said.output, [task["id"]]):
+        said, gap = bug_gate(call, env, m, wt, "build-tasks/prompt.md", brief, said, tasks)
     if said.unavailable:
         return "unavailable", said.unavailable
     if gap:
@@ -874,6 +896,8 @@ def _task_visit(
     sha = task_head(env, wt)
     fin = tasks.finish(task["id"], said.output or {})
     word = _word(fin)
+    if word == "waiting":
+        return word, fin.waiting[task["id"]]
     text = fin.text[-1500:]
     if fin.ok:
         text += record_evidence(tasks, said.output, m["id"], task["id"], sha, said.log_name)
@@ -891,8 +915,9 @@ def _task_visit(
 
 
 def _word(fin: Out) -> str:
-    """What a finish came to, for the build loop: accepted | owner | blocked | failed."""
-    return "accepted" if fin.ok else fin.kind if fin.kind in ("owner", "blocked") else "failed"
+    """What a finish came to, for the build loop: accepted | owner | blocked | waiting | failed."""
+    known = ("owner", "blocked", "waiting")
+    return "accepted" if fin.ok else fin.kind if fin.kind in known else "failed"
 
 
 def build_eval_outcome(output: dict[str, Any] | None) -> str:

@@ -37,7 +37,7 @@ from factory_engine.plancheck import read_plan_block
 from factory_engine.settings import settings_file
 from factory_engine.stepkit.app import is_rewrite, recorded_dirt, restore_recorded_dirt
 from factory_engine.stepkit.checks import credited, spec_ids
-from factory_engine.stepkit.receipts import KEPT, SETTLED, merged, outcome
+from factory_engine.stepkit.receipts import KEPT, SETTLED, has_pass, merged, outcome, waived
 
 SESSION = "all"  # the light path's one builder session builds every task of the milestone here
 # Retries allowed after a failed pass, per kind; the first failure past the number is spent.
@@ -115,7 +115,7 @@ def owner_note(res: integrity.Result) -> str:
 @dataclass
 class Out:
     """One command's answer. `kind` (finish): accepted | nochange | blocked | refused | owner |
-    pending; (start): started | merged."""
+    waiting | pending; (start): started | merged."""
 
     ok: bool
     text: str = ""
@@ -125,6 +125,7 @@ class Out:
     n: int = 0  # attempt: the number of this failure
     spent: bool = False  # attempt: the retries are used up
     dirty: bool = False  # finish: refused for uncommitted work, so HEAD is not what the builder ran
+    waiting: dict[str, str] = field(default_factory=dict)  # finish: task -> what a person must do
 
     def tail(self, n: int = 3) -> str:
         return "\n".join(self.text.splitlines()[-n:])
@@ -608,6 +609,66 @@ def failing_tests(text: str, wt: Path) -> tuple[set[str], set[str]]:
 def deferred(recs: list[dict[str, Any]], ms: str | None = None) -> list[dict[str, Any]]:
     """The `deferred` records: a task's hand-back failed only in another task's test."""
     return [r for r in recs if r.get("t") == "deferred" and (ms is None or r.get("M") == ms)]
+
+
+def waits_for(said: Any, order: list[str]) -> dict[str, str]:
+    """The tasks of `order` the builder's result reports as waiting for a person (`waiting`), each
+    with its question on one line."""
+    rows = said.get("waiting") if isinstance(said, Mapping) else None
+    return {
+        str(r["task"]): " ".join(str(r.get("question") or "").split())[:240]
+        or "the builder named no question"
+        for r in (rows if isinstance(rows, list) else [])
+        if isinstance(r, dict) and r.get("task") in order
+    }
+
+
+def own_work(repo: Path, base: str, head: str, tasks: list[dict[str, Any]]) -> set[str]:
+    """The tasks with a change of their own between `base` and `head`, which several tasks share: a
+    commit that names the task in its `Factory-Task` trailer, or a changed file no other of these
+    tasks lists. A single task owns whatever changed."""
+    changed = set(_changed(repo, base, head))
+    if len(tasks) == 1:
+        return {str(tasks[0]["id"])} if changed else set()
+    own: set[str] = set()
+    trailer = "%x1e%(trailers:key=Factory-Task,valueonly,separator=%x2C)"
+    log = _out(repo, "log", "--no-merges", f"--format={trailer}", "--name-only", f"{base}..{head}")
+    for entry in (log or "").split("\x1e")[1:]:
+        named, _, files = entry.partition("\n")
+        if changed & set(files.split("\n")):
+            own |= set(re.split(r"[,\s]+", named))
+    for f in changed:
+        mine = [str(t["id"]) for t in tasks if integrity.in_files(f, t.get("files") or [])]
+        own |= set(mine) if len(mine) == 1 else set()
+    return own & {str(t["id"]) for t in tasks}
+
+
+def never_built(
+    repo: Path, recs: list[dict[str, Any]], milestones: list[dict[str, Any]]
+) -> list[tuple[str, str]]:
+    """`(milestone, task)` of each task an engine before 2.25.18 accepted with the merge of a
+    session that held no change of its own, and whose requirement fails its latest verify. Both
+    must hold: a task without a change whose requirements pass is delivered."""
+    plan = {str(t["id"]): t for m in milestones for t in m.get("tasks") or []}
+    result = {r.get("req"): r.get("result") for r in recs if r.get("t") == "verify"}
+    gone = waived(recs)
+    merges: dict[tuple[str, str, str], list[str]] = {}
+    for r in recs:
+        if r.get("t") == "accepted" and r.get("T") in plan and r.get("merged"):
+            key = (str(r.get("M")), str(r.get("builder")), str(r["merged"]))
+            merges.setdefault(key, []).append(str(r["T"]))
+    out = []
+    for (ms, built, merge), ids in merges.items():
+        base = _out(repo, "merge-base", f"{merge}^1", built) if len(ids) > 1 else None
+        if not base:  # its own merge, or commits this clone does not hold
+            continue
+        own = own_work(repo, base, built, [plan[t] for t in ids])
+        out += [
+            (ms, t) for t in ids
+            if t not in own and outcome(recs, ms, t) == "accepted"
+            and any(result.get(q) == "FAIL" for q in plan[t].get("covers") or [] if q not in gone)
+        ]  # fmt: skip
+    return out
 
 
 DONE_STATUS = ("built", "done")  # what a builder's own result says when it finished the task
@@ -1298,6 +1359,11 @@ class Tasks:
                 return Out(True, f"{task} already merged", "accepted")
             return Out(False, f"no worktree {wt}: start {task} first", "refused")
         base = self.own_base(wt, branch, task)
+        if waiting := waits_for(said, [task]):  # nothing of it merges before the person answered
+            if _out(wt, "rev-parse", "HEAD") == base:  # the next pass starts from a fresh base
+                self.remove(task, wt)
+            asks = f"{task} waits for a person: {waiting[task]}"
+            return Out(False, asks, "waiting", waiting=waiting)
         if _out(wt, "rev-parse", "HEAD") == base:  # no commit of its own
             dirty = leftovers.beyond(self.left_by_setup(wt), st.get("setup", {}).get(task, []))
             if dirty:
@@ -1613,8 +1679,10 @@ class Tasks:
     def finish_session(self, order: list[str], said: Mapping[str, Any] | None = None) -> Out:
         """Finish the one builder pass over `order` in the session worktree: integrity against the
         union of the tasks' files, the hand-back tests, then the tested HEAD merges into the
-        milestone branch as ONE `factory-merge` that accepts every task. A refusal merges nothing
-        and the builder continues in the same worktree."""
+        milestone branch as ONE `factory-merge` that accepts every task with a change of its own.
+        One the builder reports as `waiting` for a person stays open, with the tasks that need it;
+        any other without a change must be shown to hold already (`idle_refused`). A refusal merges
+        nothing and the builder continues in the same worktree."""
         st, branch, wt = self.state(), self.branch, self.worktree(SESSION)
         if not self.target_ok(st.get("target")):
             return Out(False, "no valid target SHA recorded: run target first", "refused")
@@ -1628,12 +1696,16 @@ class Tasks:
             )
         base = self.own_base(wt, branch, SESSION)
         if _out(wt, "rev-parse", "HEAD") == base:
-            for t in order:
+            waiting = self.held_back(order, waits_for(said, order), set())
+            idle = [t for t in order if t not in waiting]
+            for t in idle:
                 if refused := self.empty_refused(t, wt, said):
                     return refused
-            for t in order:
+            for t in idle:
                 self.record_empty(t, said is not None)
             self.remove(SESSION, wt)
+            if waiting:
+                return Out(False, "no changes (nothing to merge)", "waiting", waiting=waiting)
             return Out(True, "no changes (nothing to merge)", "nochange")
         if refused := self.grant_test_edit(SESSION, wt, base):
             return refused
@@ -1646,10 +1718,59 @@ class Tasks:
         if not res.ok:
             return self.refuse(SESSION, res.text)
         changed = _changed(wt, base, "HEAD")  # a dropped app rewrite is no longer in it
+        own = own_work(wt, base, "HEAD", [t for t in self.m.get("tasks", []) if t["id"] in order])
+        waiting = self.held_back(order, waits_for(said, order), own)
+        idle = [t for t in order if t not in own and t not in waiting and said is not None]
+        for t in idle:
+            if refused := self.idle_refused(t, wt, said or {}):
+                return refused
+        built = [t for t in order if t not in waiting and t not in idle]
+        if not built:  # only a start on what waits: its commits stay here for the next pass
+            return Out(False, "nothing to merge yet", "waiting", waiting=waiting)
         cmds = hand_back_cmds(self.plan.get("tests") or {}, wt, changed, self.planned_files())
         if refused := self.hand_back(SESSION, wt, cmds):
             return refused
-        return self.merge(SESSION, wt, st, order)
+        merged = self.merge(SESSION, wt, st, built)
+        if not merged.ok:
+            return merged
+        for t in idle:
+            self.record_empty(t, True)
+        return replace(merged, ok=False, kind="waiting", waiting=waiting) if waiting else merged
+
+    def held_back(self, order: list[str], waiting: dict[str, str], own: set[str]) -> dict[str, str]:
+        """`waiting`, with every task that needs one of these and has no change of its own."""
+        out = dict(waiting)
+        for t in [x for _ in order for x in self.m.get("tasks", []) if x["id"] in order]:
+            if t["id"] not in own and t["id"] not in out:
+                if need := next((n for n in t.get("needs") or [] if n in out), None):
+                    out[t["id"]] = f"it needs {need}"
+        return out
+
+    def idle_refused(self, task: str, wt: Path, said: Mapping[str, Any]) -> Out | None:
+        """A session merged work, but not for `task`. It counts as `nochange` only when the builder
+        says so by name (`unchanged`), its own check passes and each requirement it covers has a
+        PASS row; silence is never taken for done."""
+        rows = said.get("unchanged")
+        claimed = {r.get("task") for r in rows or [] if isinstance(r, dict)} if rows else set()
+        if task not in claimed:
+            return self.refuse(
+                SESSION,
+                f"{task} has no change of its own: no commit carries the trailer `Factory-Task: "
+                f"{task}` and no changed file is only its. Build it and commit it with that "
+                "trailer; or list it in `waiting` with your question when it waits for a person; "
+                "or list it in `unchanged` with PASS evidence when the code already does it",
+            )
+        if str(said.get("status") or "").strip().lower() not in DONE_STATUS:
+            return self.refuse(SESSION, f"{task} is reported unchanged, but the pass is not done")
+        if refused := self.empty_refused(task, wt, said):
+            return refused
+        shown = {str(e.get("req")) for e in said.get("evidence") or []
+                 if isinstance(e, dict) and str(e.get("result")).upper() == "PASS"}  # fmt: skip
+        reqs, recs = (self.task_plan(task) or {}).get("covers") or [], self.records()
+        if lacks := [r for r in reqs if r not in shown and not has_pass(recs, self.ms, r)]:
+            why = f"{task} is reported unchanged without PASS evidence for {', '.join(lacks)}"
+            return self.refuse(SESSION, why)
+        return None
 
     # -- drop
     def drop(self, task: str) -> Out:

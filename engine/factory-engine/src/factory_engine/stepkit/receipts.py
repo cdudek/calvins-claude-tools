@@ -25,6 +25,10 @@ NO_PROOF = "no PASS evidence shows it already holds"
 WAITING_FOR_MERGE = "waiting for your merge of"
 PR_URL = re.compile(r"https://\S+/pull/\d+")
 
+# a build stopped at a task its builder reports as waiting for a person: the stop reason says what
+# for after this text, and `questions` asks it instead of offering a retry by default
+WAITS_FOR_PERSON = "waits for a person:"
+
 # the gate's stale-evidence problem: only a fresh suites run answers it
 STALE_SUITES = "the suites evidence is not for the candidate code"
 
@@ -69,13 +73,19 @@ def merged(recs: Records, ms: str) -> bool:
 
 
 def reopened(recs: Records, milestones: list[dict[str, Any]]) -> list[str]:
-    """The milestones a recovery reopened (`reopen`) that no real merge has closed since: they
-    owe code, wherever their child record says `done`."""
-    return [
-        str(m["id"]) for m in milestones
-        if any(r.get("M") == m["id"] and r.get("t") == "reopen" for r in recs)
-        and not merged(recs, m["id"])
-    ]  # fmt: skip
+    """The milestones a recovery reopened (`reopen`) that owe code, wherever their child record
+    says `done`: a task is open again, or the merge the reopening withdrew was not made again (a
+    change without an integration branch has no such merge)."""
+    out = []
+    for m in milestones:
+        mine = [r for r in recs if r.get("M") == m["id"]]
+        at = max((i for i, r in enumerate(mine) if r.get("t") == "reopen"), default=-1)
+        if at < 0 or merged(recs, m["id"]):
+            continue
+        withdrawn = any(r.get("t") == "merged" for r in mine[:at])
+        if withdrawn or any(outcome(recs, m["id"], t["id"]) is None for t in m.get("tasks") or []):
+            out.append(str(m["id"]))
+    return out
 
 
 def milestone_states(
