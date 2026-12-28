@@ -115,7 +115,7 @@ def owner_note(res: integrity.Result) -> str:
 @dataclass
 class Out:
     """One command's answer. `kind` (finish): accepted | nochange | blocked | refused | owner |
-    waiting | pending; (start): started | merged."""
+    waiting | pending; (start): started | merged | conflict (it cannot take the milestone head)."""
 
     ok: bool
     text: str = ""
@@ -1128,10 +1128,12 @@ class Tasks:
             if took.returncode:
                 names = _out(path, "diff", "--name-only", "--diff-filter=U") or ""
                 _git(path, "merge", "--abort")
+                said = " ".join((took.stdout + took.stderr).split())[:200]
                 return Out(
                     False,
-                    f"{task} could not take the milestone head {head[:12]}: conflicts in "
-                    f"{', '.join(names.split()) or 'the merge'}",
+                    f"{task} could not take the milestone head {head[:12]}: "
+                    + (f"conflicts in {', '.join(names.split())}" if names else said),
+                    "conflict" if names else "",
                 )
         st = self.state()
         if fresh or task not in st.get("setup", {}):

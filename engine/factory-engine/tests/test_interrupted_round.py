@@ -277,3 +277,23 @@ def test_a_round_that_cannot_take_the_milestone_starts_again_and_names_its_branc
     assert git(w.main, "log", "-1", "--format=%s", f"{SLUG}-{GAP1}") == "fix src/a.ts"  # kept
     assert any(f"{SLUG}-{GAP1}" in r.get("why", "") for r in ledger.read(w.main, SLUG)
                if r["t"] == "round")  # fmt: skip
+
+
+def test_a_setup_that_fails_once_never_gives_the_interrupted_round_up(tmp_path: Path) -> None:
+    ready = tmp_path / "ready"
+    w = World(tmp_path, setup=f"test -e {ready}")
+    ready.touch()
+    assert w.t.target().ok
+    w.t.grant("gap", ["src/a.ts"], "review: x", GAP1)
+    w.build(GAP1, {"src/a.ts": "a2\n"})
+    w.t.state_file.unlink()  # the checkout was made anew: setup is due again
+    assert w.t.target().ok
+    ready.unlink()
+    agent = Builder()
+    res = fix(w, agent)
+    assert res.output is not None and res.output["status"] == "failed" and agent.calls == []
+    recs = ledger.read(w.main, SLUG)
+    assert not any(r.get("T") == GAP2 or r.get("state") == "ended" for r in recs), res.log
+    ready.touch()
+    fix(w, agent)
+    assert rounds(w) == [GAP1] and (w.ms / "src/a.ts").read_text() == "a2\n"
