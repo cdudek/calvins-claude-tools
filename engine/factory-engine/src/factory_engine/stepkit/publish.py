@@ -820,7 +820,12 @@ def ask_check(
     when there is none. Asked once per candidate: passes a check that ran since left unseen stop
     the release, or, with a check that stayed unverified, are (None, why): the owner's to accept."""
     waived, withheld = receipts.waived(kit.change.records()), kit.change.withheld_checks()
-    reqs, hidden = verify.unshown(kit, ins.get("verified"), "HEAD", waived, withheld)
+    rep, visits = ins.get("verified"), "verifyVisits"
+    asked = receipts.latest(kit.change.records(), "recheck", codeSha=code)
+    ran = asked and (ins.get(visits) is None or asked.get("visits") != ins[visits])
+    if asked and ran and (not isinstance(rep, dict) or rep.get("evaluated") is False):
+        return None, str(asked["why"])  # it ran and reached no verdict: still nobody saw them
+    reqs, hidden = verify.unshown(kit, rep, "HEAD", waived, withheld)
     if not reqs and not hidden:
         return None, ""
 
@@ -831,8 +836,7 @@ def ask_check(
     # builders read the ledger: a hidden check is counted there, never named
     names = " and ".join(x for x in (names, hidden and f"{len(hidden)} hidden check(s)") if x)
     why = f"nobody saw {names} pass on this candidate: an earlier pass was carried to it"
-    asked, visits = receipts.latest(kit.change.records(), "recheck", codeSha=code), "verifyVisits"
-    if asked and (ins.get(visits) is None or asked.get("visits") != ins[visits]):
+    if ran:
         return (None, why) if ins.get("unverified") else refused(why, reopenAt="reviews")
     # no answer is not "nothing there": a check is paid only for a candidate that is still to ship
     if merged_rows(kit, branch, base) is None:

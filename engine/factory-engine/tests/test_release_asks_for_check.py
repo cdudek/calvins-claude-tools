@@ -159,6 +159,36 @@ def test_a_report_that_lists_nothing_is_an_older_engines_and_checked(leg: FakeCh
     assert ship(leg, Gh(checks=GREEN, anc=0), verified=ran)["status"] == "handoff"
 
 
+@pytest.mark.parametrize("left", [rep(evaluated=False), None])
+@pytest.mark.parametrize("unverified", [[], ["All 9 carried requirements stay PASS"]])
+def test_a_recheck_without_a_verdict_still_names_what_nobody_saw(
+    leg: FakeChange, left: Any, unverified: list[str]
+) -> None:
+    sh = Gh(checks=GREEN, anc=0)
+    assert ship(leg, sh)["status"] == "recheck"
+    out = ship(leg, sh, verified=left, verifyVisits=6, unverified=unverified)
+    assert out["status"] == "refused" and "nobody saw req-1, req-2 pass" in out["why"]
+    assert not [c for c in sh.calls if c[:2] == ["git", "push"]]
+
+
+def test_a_new_reason_after_a_yes_is_a_new_question_and_its_yes_counts() -> None:
+    from factory_engine.executor import add_item
+    from factory_engine.questions import item_questions
+    from factory_engine.record import RunRecord
+
+    r = RunRecord(run_id="r", flow="change")
+    for gone in (["scenario 2 " + "long " * 200], ["nobody saw req-1 pass"]):
+        assert not publish._shipped_anyway(r, gone)
+        why = f"Not verified: {'; '.join(gone)}. The release PR would claim a proof nobody ran."
+        add_item(
+            r, {"kind": publish.UNVERIFIED_RELEASE, "step": "release/release-pr", "reason": why}
+        )
+        (q,) = item_questions(r)  # asked, also after the first yes
+        yes = next(o["key"] for o in q["options"] if o["action"] == "accept")
+        r.questions.append({**q, "status": "answered", "answer": yes})
+        assert publish._shipped_anyway(r, gone)
+
+
 def test_an_owners_yes_covers_only_what_the_question_named() -> None:
     item = {"id": "item-1", "kind": publish.UNVERIFIED_RELEASE,
             "reason": "Not verified: scenario 2; the final check ran 0 tests in 3 s. Accept"}  # fmt: skip
