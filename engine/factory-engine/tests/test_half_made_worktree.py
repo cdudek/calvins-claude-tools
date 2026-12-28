@@ -29,6 +29,7 @@ def _break(repo: Path, wt: Path, how: str) -> None:
     elif how == "bad HEAD":
         (record / "HEAD").write_text("garbage")
     else:  # SIGKILL mid checkout: registered, locked, no index
+        leftovers.worktree_git(repo, "unlock", str(wt))  # a milestone checkout: the run's lock
         _git(repo, "worktree", "lock", "--reason", "initializing", str(wt))
         (record / "index").unlink()
     (wt / "stray.txt").write_text("could be work")
