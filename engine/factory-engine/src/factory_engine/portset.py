@@ -46,7 +46,7 @@ _BEARER = re.compile(r"(?i)(bearer\s+)\S+")
 PAID_REVIEWS = ("security-review", "final-verify", "standards-review")
 # what the reviews themselves write to the ledger (and the mark of a resume): anything else that is
 # new there, such as an owner's answer or a builder's proof, may change what a review is asked
-REVIEW_ROWS = {"verify", "owner-check", "proof", "attempt", "resume"}
+REVIEW_ROWS = {"verify", "owner-check", "proof", "attempt", "resume", "deviations"}
 
 
 def review_candidate(ctx: RunContext, plan: dict[str, Any], uses: str) -> str:

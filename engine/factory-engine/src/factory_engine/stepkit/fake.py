@@ -6,8 +6,15 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
-from factory_engine import integrity
+from factory_engine import integrity, ledger
 from factory_engine.tasks import Out
+
+
+def known(rec: dict[str, Any]) -> dict[str, Any]:
+    """The real ledger refuses a record type it does not know; so does a fake one."""
+    if rec.get("t") not in ledger.TYPES:
+        raise ValueError(f"unknown ledger record type {rec.get('t')!r}")
+    return rec
 
 
 class FakeChange:
@@ -52,7 +59,7 @@ class FakeChange:
         return self.recs
 
     def add(self, rec: dict[str, Any]) -> dict[str, Any]:
-        self.recs.append(rec)
+        self.recs.append(known(rec))
         return rec
 
     def code_sha(self, rev: str = "HEAD", cwd: Path | None = None) -> str | None:
@@ -125,7 +132,7 @@ class FakeTasks:
         return self.recs
 
     def add(self, rec: dict[str, Any]) -> dict[str, Any]:
-        self.recs.append(rec)
+        self.recs.append(known(rec))
         return rec
 
     def target(self, resume: bool = False) -> Out:

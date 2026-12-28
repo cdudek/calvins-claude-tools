@@ -255,6 +255,7 @@ def test_the_reviews_candidate_changes_with_what_they_judge_not_with_what_they_w
     assert first and review_candidate(ctx, {}, "final-verify") == ""
     assert now("architecture-script") == now("holdout-writer") == ""  # code, or no review
     ledger.add(repo, "chg", {"t": "verify", "M": "M1", "req": "security", "result": "PASS"})
+    ledger.add(repo, "chg", {"t": "deviations", "items": []})
     assert now() == first
     ledger.add(repo, "chg", {"t": "grant", "kind": "waive", "reqs": ["req-1"], "why": "later"})
     waived = now()

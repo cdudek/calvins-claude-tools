@@ -134,10 +134,10 @@ def deviation_problems(report: dict[str, Any]) -> list[str]:
 
 
 def deviations_record(report: dict[str, Any]) -> dict[str, Any] | None:
-    """The ledger record (`kit.change.add`) of a validated report's deviations; None when it has
-    none. A later record replaces an earlier one for the gallery."""
+    """The ledger record (`kit.change.add`) of a validated report's deviations; None when it
+    compared no board. A later record, also an empty one, replaces an earlier one in the gallery."""
     devs = report.get("deviations")
-    return {"t": "deviations", "items": devs} if devs else None
+    return None if devs is None else {"t": "deviations", "items": devs}
 
 
 def gallery_deviations(recs: list[dict[str, Any]]) -> dict[tuple[str, str], list[str]]:
@@ -154,8 +154,9 @@ def gallery_deviations(recs: list[dict[str, Any]]) -> dict[tuple[str, str], list
     out: dict[tuple[str, str], list[str]] = {}
     for d in last("deviations").get("items") or []:
         key = where.get(str(d.get("board")), ("", ""))
-        out.setdefault(key, []).append(
+        said = (
             f"{d.get('element')} {d.get('property')}: expected {d.get('expected')}, "
             f"actual {d.get('actual')}"
-        )
+        )  # the verifier's words, in one cell of a table
+        out.setdefault(key, []).append(" ".join(said.split()).replace("|", "\\|"))
     return out
