@@ -53,12 +53,17 @@ def _git(repo: Path, *args: str, input: str | None = None) -> subprocess.Complet
 
 
 def head(repo: Path, slug: str) -> str | None:
-    """The ledger's commit, None when it does not exist (git says so with exit code 1, or there is
-    no repository). OSError when git failed otherwise: that says nothing about the ledger."""
-    p = _git(repo, "rev-parse", "--verify", "--quiet", f"{ref(slug)}^{{commit}}")
-    if p.returncode not in (0, 1) and "not a git repository" not in p.stderr:
-        raise OSError(f"cannot look up the ledger {ref(slug)}: {p.stderr.strip()[-200:]}")
-    return p.stdout.strip() if p.returncode == 0 else None
+    """The ledger's commit, None when it does not exist (git knows no such ref, or there is no
+    repository). OSError when git failed otherwise: that says nothing about the ledger."""
+    for _ in range(3):
+        p = _git(repo, "rev-parse", "--verify", "--quiet", f"{ref(slug)}^{{commit}}")
+        if p.returncode == 0:
+            return p.stdout.strip()
+        if p.returncode == 1 and _git(repo, "show-ref", "--verify", "-q", ref(slug)).returncode:
+            return None  # 1 is also a ref whose commit cannot be read
+        if "not a git repository" in p.stderr and not (repo / ".git").exists():
+            return None
+    raise OSError(f"cannot look up the ledger {ref(slug)}: {p.stderr.strip()[-200:]}")
 
 
 def _text(repo: Path, slug: str, at: str | None) -> str:
@@ -85,10 +90,10 @@ def _parsed(text: str) -> list[Record]:
             out.append(json.loads(line))
         except ValueError:
             pass  # a torn line can never have been written by the CAS: this skips foreign text
-    alias = {r["old"]: r["new"] for r in out if r.get("t") == "rekey"}
-    for r in out:  # evidence stored under an old key counts under the new one
-        if r.get("codeSha") in alias:
-            r["codeSha"] = alias[r["codeSha"]]
+    for k in [r for r in out if r.get("t") == "rekey"]:  # one after the other: A to B, B to C
+        for r in out:  # evidence stored under an old key counts under the new one
+            if r.get("codeSha") == k["old"]:
+                r["codeSha"] = k["new"]
     return out
 
 
@@ -144,7 +149,7 @@ def append(
             stamped.append(
                 {"n": len(records) + i + 1, **r, "ts": ts, **({"expires": exp} if exp else {})}
             )
-        # what is there stays as it is, byte for byte: an append never rewrites a record
+        # what is there stays as it is: an append never rewrites a record
         text = before + ("\n" if before and not before.endswith("\n") else "")
         text += "".join(json.dumps(r, sort_keys=True) + "\n" for r in stamped)
         if _write(repo, slug, old, text):

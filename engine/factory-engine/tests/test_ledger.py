@@ -16,6 +16,8 @@ import pytest
 
 from factory_engine import holdouts, ledger, spec_patch
 from factory_engine.change import Change
+from factory_engine.record import RunRecord
+from factory_engine.store import GitRefStore, StoreError
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -212,6 +214,37 @@ def test_an_append_leaves_every_earlier_line_as_it_is(repo: Path) -> None:
     ledger.add(repo, "x", {"t": "retry", "M": "M1"})
     after = git(repo, "cat-file", "blob", "refs/factory/x/ledger:ledger.jsonl")
     assert after.startswith(before) and ledger.read(repo, "x")[0]["codeSha"] == "new"
+
+
+def test_two_rekeys_in_a_row_lead_to_the_last_key(repo: Path) -> None:
+    ledger.add(repo, "x", {"t": "evidence", "codeSha": "a"})
+    ledger.add(repo, "x", {"t": "rekey", "old": "a", "new": "b"})
+    ledger.add(repo, "x", {"t": "rekey", "old": "b", "new": "c"})
+    assert ledger.read(repo, "x")[0]["codeSha"] == "c"
+
+
+def test_a_ledger_ref_that_names_no_commit_is_not_an_empty_ledger(repo: Path) -> None:
+    git(repo, "update-ref", "refs/factory/x/ledger", git(repo, "rev-parse", "HEAD^{tree}"))
+    with pytest.raises(OSError, match="ledger"):
+        ledger.read(repo, "x")
+
+
+def test_a_run_record_that_cannot_be_read_is_not_a_missing_run(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = GitRefStore(repo, "x")
+    assert store.load() is None
+    store.init(RunRecord(run_id="x", flow="change"))
+    real = GitRefStore._git
+
+    def flaky(self: GitRefStore, *args: str, **kw: Any) -> subprocess.CompletedProcess[str]:
+        if args[0] == "cat-file":
+            return subprocess.CompletedProcess(args, 128, "", "fatal: cannot read the object")
+        return real(self, *args, **kw)
+
+    monkeypatch.setattr(GitRefStore, "_git", flaky)
+    with pytest.raises(StoreError, match="cannot read the run record"):
+        store.load()
 
 
 def test_a_folder_that_is_no_repository_has_no_ledger(tmp_path: Path) -> None:
