@@ -1,0 +1,271 @@
+"""The owner's answer on a stopped milestone's UX check does what it says: `a` runs one builder
+round with the reviewer's finding, then the suites and one fresh check; `b` goes on with the item
+noted; only a run that comes back round by itself is cycling. The real milestone flow and the real
+child runner, with scripted steps."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from factory_engine import ledger
+from factory_engine.context import RunContext
+from factory_engine.executor import Executor, add_item
+from factory_engine.fakes import ScriptedPorts
+from factory_engine.loader import SHIPPED, load_merged, load_stepdefs
+from factory_engine.portset import PortSet, make_subflow
+from factory_engine.questions import apply_answers, item_questions, record_answer
+from factory_engine.record import RunRecord
+from factory_engine.stepkit.native import child_items
+from factory_engine.store import GitRefStore, MemoryStore
+from tests.test_executor import custom
+from tests.test_flows import PLAN as BASE_PLAN
+from tests.test_flows import VALID, tiered
+
+DEFS = load_stepdefs(SHIPPED / "steps")
+REMEDY = "To unblock: a styleguide page with working callbacks and a journey that taps the parts"
+FINDING = f"nothing tapped an M1 part. {REMEDY}"
+CLEAN = {"outcome": "clean", "output": {"status": "clean"}}
+MS = {"id": "M1", "ui": True, "tasks": []}
+PLAN = {**BASE_PLAN, "change": {"slug": "chg"}, "milestone": MS, "milestones": [MS]}
+
+
+def ux(outcome: str = "environment", text: str = FINDING) -> dict[str, Any]:
+    verdict = {"environment": "BLOCKED", "findings": "FAIL"}.get(outcome, "PASS")
+    kept = [{"reason": f"ux, not checked: tap: {text}"}] if verdict == "BLOCKED" else []
+    return {
+        "outcome": outcome, "log": f"ux: {outcome}", "items": kept,
+        "output": {"checks": [{"check": "tap", "verdict": verdict, "evidence": text}]},
+    }  # fmt: skip
+
+
+class World:
+    """A parent run waiting on milestone M1, whose ux check has spent its six visits."""
+
+    def __init__(self, repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.repo = repo
+        self.parent, self.child = GitRefStore(repo, "r"), GitRefStore(repo, "r/M1")
+        self.ports = ScriptedPorts({})
+        monkeypatch.setattr(PortSet, "real", staticmethod(lambda *a, **k: self.ports.ports))
+        self.subflow = make_subflow(RunContext(repo=repo, run_id="r"), DEFS)
+
+    def spend(self) -> None:
+        self.parent.init(RunRecord(run_id="r", flow="change", status="park", current="milestones",
+                                   reason="M1 park", plan=PLAN))  # fmt: skip
+        flow = load_merged(SHIPPED / "flows" / "milestone.yaml")[0]
+        Executor(flow, DEFS, self.child, ScriptedPorts({}).ports, run_id="r/M1").start(PLAN)
+        last = ux()
+
+        def spent(r: RunRecord) -> None:
+            r.status, r.reason, r.current = "park", "`handoff` -> refused: x", "handoff"
+            r.visits = {"build": 1, "risk": 1, "suites": 6, "ux": 6, "fix-ux": 3, "handoff": 1}
+            r.outcomes = {"build": "done", "ux": "environment", "fix-ux": "done"}
+            r.data = {
+                "build": {"output": {"milestone": MS}}, "risk": tiered("high"),
+                "ux": {"log": last["log"], "output": last["output"]},
+                "fix-ux": {"output": {"status": "done"}},
+            }  # fmt: skip
+
+        self.child.update(spent)
+        self.resume([])  # the check is exhausted: its note is an item, the hand-off is refused
+
+    def resume(self, ux: list[Any], handoff: str = "refused", fix: str = "done") -> list[str]:
+        """One `factory resume`: the milestone goes on from its record; the steps that ran."""
+        apply_answers(self.parent)
+        n = 5
+        self.ports = ScriptedPorts({
+            "refresh": ["clean"], "suites": ["passed"] * n, "gate": ["passed"] * n,
+            "verify": [{"outcome": "passed", "output": VALID["verifier"]}] * n, "ux": ux, "fix-ux": [fix] * n, "visual": [CLEAN] * n,
+            "ship": ["handoff"] * n, "handoff": [handoff],
+        })  # fmt: skip
+        self.ports.current["fix-ux"] = {"outcome": "done"}  # a stale verdict must not stand in
+        rec = self.subflow("milestone", PLAN, "M1", None)
+
+        def lift(r: RunRecord) -> None:
+            r.status, r.current = ("done" if rec.status == "done" else "park"), "milestones"
+            r.reason = f"M1 {rec.status}: {rec.reason}"
+            for i in child_items("M1", rec):
+                add_item(r, i)
+            r.questions.extend(item_questions(r))
+
+        self.parent.update(lift)
+        return [c.step for c in self.ports.agent_calls()]
+
+    def answer(self, key: str) -> None:
+        rec = self.parent.load()
+        assert rec is not None
+        q = next(q for q in rec.questions if q["status"] == "open")
+        assert [o["action"] for o in q["options"]][:2] == ["fix-round", "accept"]
+        record_answer(self.parent, q["id"], key, q["digest"])
+
+    def record(self) -> RunRecord:
+        rec = self.child.load()
+        assert rec is not None
+        return rec
+
+
+@pytest.fixture(scope="module")
+def spent(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The stopped run, built once and copied for each test."""
+    path = tmp_path_factory.mktemp("spent")
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    with pytest.MonkeyPatch.context() as mp:
+        w = World(path, mp)
+        w.spend()
+        assert "used its 6 visit(s)" in w.record().items[-1]["reason"]
+    return path
+
+
+@pytest.fixture
+def world(spent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
+    return World(Path(shutil.copytree(spent, tmp_path / "repo")), monkeypatch)
+
+
+ROUND = ["refresh", "suites", "gate", "verify", "fix-ux",
+         "suites", "gate", "verify", "ux", "visual", "ship", "handoff"]  # fmt: skip
+
+
+def test_a_runs_one_builder_round_with_the_finding_then_one_fresh_check(world: World) -> None:
+    world.answer("a")
+    assert world.resume([ux("passed")], "handoff") == ROUND
+    brief = next(c for c in world.ports.agent_calls() if c.step == "fix-ux")
+    assert REMEDY in brief.inputs["log"]
+    assert brief.inputs["retry"] is True  # a fresh attempt budget, or the fix stops at once
+    assert world.record().status == "done"
+    # the round is the milestone's: the release is not granted a second one for it
+    assert not [r for r in ledger.read(world.repo, "chg") if r.get("kind") == "fix-round"]
+
+
+def test_a_second_a_gives_one_more_round_and_never_a_loop(world: World) -> None:
+    for n in (7, 8):  # the reviewer says the same words every time
+        world.answer("a")
+        assert world.resume([ux()]) == ROUND
+        assert world.record().visits["ux"] == n
+        assert world.record().reason.startswith("`handoff` -> refused")
+    # with no new answer the same milestone gets no more rounds
+    assert "fix-ux" not in world.resume([]) and world.record().visits["ux"] == 8
+
+
+def test_what_still_fails_after_the_round_is_asked_again_not_fixed_again(world: World) -> None:
+    world.answer("a")
+    assert world.resume([ux("findings", "the row is cut off")]) == ROUND
+    assert any("the row is cut off" in i["reason"] for i in world.record().items)
+    world.answer("a")
+
+
+def test_a_round_whose_builder_lands_nothing_is_asked_again(world: World) -> None:
+    world.answer("a")
+    ran = world.resume([], fix="exhausted")
+    assert ran == ["refresh", "suites", "gate", "verify", "fix-ux", "ship", "handoff"]
+    world.answer("a")
+
+
+def test_b_goes_on_to_the_handoff_with_the_item_on_record(world: World) -> None:
+    before = world.record().items
+    world.answer("b")
+    ran = world.resume([], "handoff")
+    assert ran == ["refresh", "suites", "gate", "verify", "visual", "ship", "handoff"]
+    assert world.record().status == "done" and world.record().items == before
+
+
+def test_a_round_an_older_engine_only_recorded_starts_on_the_next_resume(world: World) -> None:
+    """The real case: the item was answered `a` and applied, then the milestone stopped again."""
+    world.answer("a")
+    apply_answers(world.parent)
+    world.child.update(lambda r: setattr(r, "current", "ux"))
+    assert world.resume([ux("passed")], "handoff") == ROUND
+
+
+def test_a_passed_check_closes_the_items_the_round_was_for(world: World) -> None:
+    from factory_engine.questions import settle_fix_rounds
+
+    world.answer("a")
+    world.resume([ux("passed")])
+    settle_fix_rounds(world.parent)
+    rec = world.parent.load()
+    assert rec is not None and [i.get("closed") for i in rec.items] == ["Fixed in round 1"]
+
+
+def test_a_finished_milestones_note_reaches_the_release_round_as_the_finding(
+    world: World,
+) -> None:
+    world.child.update(lambda r: setattr(r, "status", "done"))
+    world.answer("a")
+    apply_answers(world.parent)
+    (g,) = [r for r in ledger.read(world.repo, "chg") if r.get("kind") == "fix-round"]
+    assert [i["review"] for i in g["items"]] == ["ux"] and REMEDY in g["items"][0]["reason"]
+
+
+# ---- every step that gives up and goes on ----
+
+
+def looped(exit_: str, end: list[str], shas: str) -> Executor:
+    """chk gives up after one visit; `end` may send the run round again, through `mk`."""
+    flow, defs = custom(
+        {"chk": {"outcomes": ["passed", "failed"]}, "end": {"outcomes": ["ok", "again", "no"]},
+         "mk": {"outcomes": ["done"]}},
+        [
+            {"id": "chk", "uses": "chk", "maxVisits": 1, "onExhausted": exit_,
+             "next": {"passed": "end", "failed": exit_}},
+            {"id": "end", "uses": "end", "next": {"ok": "done", "again": "mk", "no": "park"}},
+            {"id": "mk", "uses": "mk", "next": {"done": "chk"}},
+        ],
+    )  # fmt: skip
+    made = [{"outcome": "done", "output": {"sha": x}} for x in shas]
+    ports = ScriptedPorts({"chk": ["failed"], "end": end, "mk": made})
+    ex = Executor(flow, defs, MemoryStore(), ports.ports)
+    ex.start()
+    return ex
+
+
+@pytest.mark.parametrize("exit_", ["open-item", "drop-task"])
+def test_coming_back_round_alone_is_cycling_and_an_owners_resume_is_not(exit_: str) -> None:
+    ex = looped(exit_, ["again", "again", "no", "ok"], "aa")
+    rec = ex.run()
+    assert rec.status == "blocked" and "cycling" in rec.reason
+    rec = ex.run(resume=True)  # the owner takes it up again: the step is passed by, once
+    assert rec.status == "park" and "`end` -> no" in rec.reason
+    assert ex.run(resume=True).status == "done"
+
+
+def test_a_step_given_up_on_is_not_cycling_when_the_code_changed_since() -> None:
+    rec = looped("open-item", ["again"] * 3, "abb").run()
+    assert "cycling" in rec.reason and rec.visits["end"] == 3
+
+
+@pytest.mark.parametrize("review", ["security", "standards"])
+def test_a_granted_release_round_reviews_again_past_the_cap(repo_: Path, review: str) -> None:
+    from tests.test_fix_round import parked_release
+
+    parent, _ = parked_release(repo_)
+    rec = parent.load()
+    assert rec is not None
+    q = next(q for q in rec.questions if q["id"] == "items-release-security")
+    record_answer(parent, q["id"], "a", q["digest"])
+    apply_answers(parent)
+    child = GitRefStore(repo_, "r/release").load()
+    assert child is not None
+    flow, defs = custom(
+        {"rev": {"outcomes": ["passed", "findings"]}},
+        [{"id": review, "uses": "rev", "maxVisits": 2, "countVisits": "rejected",
+          "onExhausted": "open-item", "next": {"passed": "done", "findings": review}}],
+    )  # fmt: skip
+    ex = Executor(flow, defs, MemoryStore(), ScriptedPorts({review: ["findings"] * 2}).ports)
+    ex.start()
+
+    def capped(r: RunRecord) -> None:
+        r.rejections, r.rounds = {review: 2}, child.rounds
+
+    ex.store.update(capped)
+    rec = ex.run()
+    assert rec.visits == {review: 1} and rec.status == "done"  # once more, then the cap holds
+
+
+@pytest.fixture
+def repo_(tmp_path: Path) -> Path:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    return tmp_path

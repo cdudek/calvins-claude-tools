@@ -1281,8 +1281,82 @@ def accepted_ids(r: RunRecord) -> set[str]:
     return out
 
 
+def ux_left(child: RunRecord | None) -> list[str]:
+    """What the milestone's newest UX check left open, a finding line per row."""
+    from factory_engine.stepkit.review import ux_line
+
+    out = ((child.data.get("ux") if child else None) or {}).get("output") or {}
+    return [ux_line(c) for c in out.get("checks") or []
+            if isinstance(c, dict) and c.get("verdict") != "PASS"]  # fmt: skip
+
+
+def _chose(q: dict[str, Any]) -> str:
+    return next((str(o["action"]) for o in q["options"] if o["key"] == q.get("answer")), "")
+
+
+ROUND_BRIEF = (
+    "The owner asked for one more builder round on what the UX check left open. Fix each line; "
+    "where a check could not run, build what the line says would unblock it (a page, a sample, a "
+    "test journey), so the next check can run it:\n"
+)
+
+
+def milestone_round(parent: RunRecord, child: Store, key: str) -> None:
+    """Hand a stopped milestone the fix round the owner answered on its UX check, once per
+    question: the run sends it to a builder when it reaches the check (`Executor._gate`). Read
+    from the answers, so a round an older engine recorded and never ran starts too."""
+
+    def mutate(c: RunRecord) -> None:
+        had = c.rounds.get("ux") or {}
+        new = [q for q in parent.questions
+               if q["kind"] == ITEM and q["step"] == f"{key}/ux" and q["status"] == ANSWERED
+               and q["applied"] and _chose(q) == FIX_ROUND
+               and q["id"] not in had.get("asked", [])]  # fmt: skip
+        if c.status == DONE or not new:
+            return
+        ids = {m for q in new for m in q.get("members") or [q["id"]]}
+        said = [str(i["reason"]) for i in parent.items if i["id"] in ids and i.get("reason")]
+        # taken one by one the owner chose which; else the newest check holds what is still open
+        picked = any(q.get("split") for q in new) and [x for x in said if not x.startswith("`")]
+        lines = picked or ux_left(c) or said
+        c.rounds["ux"] = {**had, "asked": [*had.get("asked", []), *(q["id"] for q in new)],
+                          "log": ROUND_BRIEF + "\n".join(f"- {x}" for x in lines)}  # fmt: skip
+
+    if child.load() is not None:
+        child.update(mutate)
+
+
+def settle_milestone_rounds(store: Store) -> None:
+    """Close the items of each milestone fix round whose check passed after it."""
+    repo, rec = getattr(store, "repo", None), store.load()
+    if repo is None or rec is None:
+        return
+    fixed: dict[str, str] = {}
+    for q in rec.questions:
+        key, _, tail = str(q["step"]).partition("/")
+        if tail != "ux" or q["status"] != ANSWERED or _chose(q) != FIX_ROUND:
+            continue
+        c = GitRefStore(repo, f"{rec.run_id}/{key}").load()
+        rnd = (c.rounds.get("ux") or {}) if c else {}
+        if c and q["id"] in rnd.get("asked", []) and not rnd.get("log") and not rnd.get("due") \
+                and c.outcomes.get("ux") == "passed":  # fmt: skip
+            n = rnd["asked"].index(q["id"]) + 1
+            fixed |= {m: f"Fixed in round {n}" for m in q.get("members") or [q["id"]]}
+    if any(i["id"] in fixed and not i.get("closed") for i in rec.items):
+
+        def close(r: RunRecord) -> None:
+            for i in r.items:
+                if i["id"] in fixed and not i.get("closed"):
+                    i["closed"] = fixed[i["id"]]
+
+        store.update(close)
+
+
 def round_items(
-    r: RunRecord, q: dict[str, Any], recs: list[dict[str, Any]]
+    r: RunRecord,
+    q: dict[str, Any],
+    recs: list[dict[str, Any]],
+    note: str = "",
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[str], dict[str, str]]:
     """The open items a granted round covers, and the findings handed to the builder for them
     (each once: a finding carried forward is the same finding), the ids of the items the owner's
@@ -1291,7 +1365,8 @@ def round_items(
     grouped question that group's items; only a stop question offers the round for the whole
     release. Left out, so they stay open: an item the owner already accepted or shipped, one the
     owner's asset or a waived requirement holds, one a later question replaced, and a UI/UX item
-    nobody asks about any more. Every open item of the question is in `held` or in `left`."""
+    nobody asks about any more. Every open item of the question is in `held` or in `left`.
+    `note` is the finding behind the engine's own note, for a question that holds only that."""
     from factory_engine.stepkit.receipts import waived
 
     gone = waived(recs)
@@ -1310,7 +1385,7 @@ def round_items(
     for i in r.items:
         if (scope is not None and i["id"] not in scope) or i["id"] in taken - (scope or set()):
             continue
-        if i.get("closed") or not i.get("reason") or _NOTE.match(i["reason"]):
+        if i.get("closed") or not i.get("reason") or (_NOTE.match(i["reason"]) and not note):
             continue  # settled, or the engine's own note: nothing to dispatch
         review = REVIEW_OF.get(i["step"].partition("/")[2]) if fixable(i["step"]) else None
         if review is None:
@@ -1325,7 +1400,7 @@ def round_items(
             owners.add(i["id"])
             left[i["id"]] = "held for the owner: it names a waived requirement or needs an asset"
             continue
-        reason = i["reason"]
+        reason = note or i["reason"]
         if review == "verify":  # the newest copy of a carried finding is often all scenario text:
             reason = next((p for x in [i, *r.items] if x["step"] == i["step"] and x.get("reason")
                            and not str(x.get("closed") or "").startswith("Fixed")
@@ -1367,8 +1442,21 @@ def grant_fix_round(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
         return
     # no release yet (a milestone's UI/UX question answered while the run is still building): the
     # grant waits in the ledger and the release's first triage runs the round
-    child = GitRefStore(repo, f"{r.run_id}/release").load()
-    qid = q["id"]
+    qid, key, note = q["id"], str(q["step"]).partition("/")[0], ""
+    if q["kind"] == ITEM and str(q["step"]).endswith("/ux"):
+        ms_run = GitRefStore(repo, f"{r.run_id}/{key}").load()
+        closing = any(o["status"] == ANSWERED and not o["applied"] and _chose(o) == "accept-open"
+                      for o in r.questions)  # fmt: skip
+        if ms_run and ms_run.status != DONE and r.current == "milestones" and not closing:
+            for o in r.questions:  # the round is the milestone's own (`milestone_round`)
+                if o["status"] == OPEN and o["kind"] == STOP:
+                    o.update(status=SUPERSEDED, covers=qid)
+            return
+        ids = set(q.get("members") or [qid])
+        if all(str(i.get("reason")).startswith("`") for i in r.items if i["id"] in ids):
+            note = "ux: " + "; ".join(left) if (left := ux_left(ms_run)) else ""
+    release = GitRefStore(repo, f"{r.run_id}/release")
+    child = release.load()
     ms = str((child.plan.get("milestone") or {}).get("id") or "") if child else ""
     park = child.visits.get("triage", 0) if child else 0
     rounds = (
@@ -1377,7 +1465,8 @@ def grant_fix_round(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
         else 0
     )
 
-    held, covered, owners, left = round_items(r, q, ledger.read(repo, slug))
+    held, covered, owners, unsent = round_items(r, q, ledger.read(repo, slug), note)
+    fresh = False
 
     def build(recs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
         mine = [x for x in recs if x.get("t") == "grant" and x.get("kind") == FIX_ROUND
@@ -1387,14 +1476,23 @@ def grant_fix_round(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
             return None
         grant = {"t": "grant", "kind": FIX_ROUND, "M": ms, "park": park, "rounds": rounds,
                  "why": why, "items": covered, "scoped": True,
-                 **({"left": left} if left else {})}  # fmt: skip
+                 **({"left": unsent} if unsent else {})}  # fmt: skip
         if mine:  # a sibling answer of the same park: its items join the round, which is one
             return [{**grant, "itemsOnly": True}]
+        nonlocal fresh
+        fresh = True
         # the `retry` mark buys the builder a fresh attempt budget too: without it the granted
         # round reaches fix-all and stops at once on the spent review attempts
         return [grant, {"t": "retry", "M": ms, "why": why}]
 
     ledger.append(repo, slug, build)
+    if fresh and child:  # "every review runs again": also one whose visits are spent
+
+        def again(c: RunRecord) -> None:
+            for sid in ("security", "standards"):
+                c.rounds[sid] = {**(c.rounds.get(sid) or {}), "due": True}
+
+        release.update(again)
     ids = {i["id"] for i in held} | owners  # the owner's own items stay open, asked no more
     for i in held:
         i["fixRound"] = park  # open until the triage after the round settles it
@@ -1666,6 +1764,7 @@ def settle_fix_rounds(store: Store) -> None:
     """Once the triage after an owner-granted round has run, each item that round covered is
     settled: gone from triage's open items it is closed ("Fixed in round N", never asked
     again); still failing it is covered by no question any more, so it is asked again."""
+    settle_milestone_rounds(store)
     repo = getattr(store, "repo", None)
     rec = store.load()
     if repo is None or rec is None or not any(i.get("fixRound") is not None for i in rec.items):
