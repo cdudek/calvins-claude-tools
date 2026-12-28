@@ -1021,7 +1021,7 @@ def test_a_release_pr_refused_for_a_missing_verifier_pass_reopens_at_the_reviews
     assert [c.step for c in again.agent_calls()][:2] == ["reviews", "ship"]  # the reviews ran again
 
 
-def interrupted_at(defs: dict[str, StepDef], how: str) -> RunRecord:
+def interrupted_at(defs: dict[str, StepDef], how: str) -> tuple[Executor, RunRecord]:
     """The suites say the same every time; `x` is an engine stopped inside the visit, `p` a visit
     that ended. Each stop is taken up again the way `factory resume` does."""
 
@@ -1032,20 +1032,35 @@ def interrupted_at(defs: dict[str, StepDef], how: str) -> RunRecord:
             return super().run(call)
 
     queue = list(how)
-    ports = Killed({"build": ["done"], "suites": ["pending"] * len(how)})
+    script = {"build": ["done"], "refresh": ["clean"] * 9, "suites": ["pending"] * len(how)}
+    ports = Killed(script)
     ex = Executor(load_flow(M1 / "flows" / "milestone.yaml"), defs, MemoryStore(), ports.ports)
     ex.start(plan())
     while True:
         try:
-            return ex.run(resume=True)
+            return ex, ex.run(resume=True)
         except KeyboardInterrupt:
             continue
 
 
-@pytest.mark.parametrize("how", ["xxxpp", "pxpp", "xpp"])
+@pytest.mark.parametrize("how", ["xxpp", "pxpp", "xpp", "xpxp"])
 def test_a_visit_the_engine_was_stopped_in_is_no_repeat_for_the_loop_guard(
     defs: dict[str, StepDef], how: str
 ) -> None:
-    rec = interrupted_at(defs, how)
+    _, rec = interrupted_at(defs, how)
     assert "loop guard" in rec.reason  # two visits that ended, and only then the guard
     assert rec.visits["suites"] == len(how) - (how == "pxpp")
+
+
+def test_a_step_that_stops_the_engine_every_time_blocks_and_a_bare_resume_does_not_help(
+    defs: dict[str, StepDef],
+) -> None:
+    ex, rec = interrupted_at(defs, "x" * 12)
+    assert rec.status == "blocked" and "stopped inside `suites` 3 times" in rec.reason
+    assert rec.visits["suites"] == 3
+    rec = ex.run(resume=True)  # nobody answered: the step does not start again
+    assert rec.status == "blocked" and rec.visits["suites"] == 3
+    ex.store.update(lambda r: r.cuts.clear())  # what the owner's answer does
+    with pytest.raises(KeyboardInterrupt):
+        ex.run(resume=True)
+    assert ex.store.load().visits["suites"] == 4  # type: ignore[union-attr]

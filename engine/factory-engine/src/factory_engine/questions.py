@@ -1281,6 +1281,19 @@ def accepted_ids(r: RunRecord) -> set[str]:
     return out
 
 
+def hear_answers(parent: RunRecord, child: Store) -> None:
+    """A child run asks nothing itself: an answer of the owner on the parent since it last ran is
+    its answer too, so a step that kept stopping the engine may start again."""
+    n = sum(q["status"] == ANSWERED and q["applied"] and q.get("by", OWNER) == OWNER
+            for q in parent.questions)  # fmt: skip
+
+    def mutate(r: RunRecord) -> None:
+        r.cuts, r.answers = {}, n
+
+    if (rec := child.load()) and rec.answers != n:
+        child.update(mutate)
+
+
 def ux_left(child: RunRecord | None, said: list[str] | None = None) -> list[str]:
     """What the milestone's newest UX check failed or could not run, a finding line per row (its
     head names the file the builder may edit); with `said`, only the rows those reasons quote."""
@@ -1938,6 +1951,8 @@ def apply_answers(store: Store, tracker: Tracker | None = None) -> RunRecord:
                     r.data["milestones"]["unavailable"] = "reopened"  # no reuse of its stop
                 if q.get("by") != DEFAULT or q.get("engine"):  # only a default keeps the guard
                     r.recent = []
+                if q.get("by") != DEFAULT:
+                    r.cuts = {}
             elif action == "park" and r.status != DONE:
                 r.status, r.reason = PARK, f"{OWNER_PARK} ({q['id']})"
             elif action == "block" and r.status != DONE:

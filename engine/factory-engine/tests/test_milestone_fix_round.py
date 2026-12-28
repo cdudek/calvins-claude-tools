@@ -24,6 +24,7 @@ from factory_engine.questions import (
     milestone_round,
     record_answer,
     settle_fix_rounds,
+    stop_question,
     ux_left,
 )
 from factory_engine.record import RunRecord
@@ -190,6 +191,32 @@ def test_an_engine_stopped_in_the_check_after_the_round_runs_it_again(world: Wor
     assert world.resume([ux("passed")], "handoff") == ["ux", "visual", "ship", "handoff"]
 
 
+def test_a_check_that_stops_the_engine_every_time_blocks_until_the_owner_answers(
+    world: World,
+) -> None:
+    world.answer("a")
+    real, deaths = ScriptedPorts.run, 0
+
+    def killed(self: ScriptedPorts, call: Any) -> Any:
+        if call.step == "ux" and call.phase == "run":
+            raise KeyboardInterrupt
+        return real(self, call)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(ScriptedPorts, "run", killed)
+        for _ in range(6):
+            try:
+                world.resume([])
+            except KeyboardInterrupt:
+                deaths += 1
+    assert deaths == 3 and world.record().visits["ux"] == 9
+    assert "stopped inside `ux` 3 times" in world.record().reason
+    assert "ux" not in world.resume([])  # a bare resume
+    rec = world.parent.update(lambda r: r.questions.append(stop_question(r, 1)))
+    record_answer(world.parent, "stop-1", "a", rec.questions[-1]["digest"])
+    assert "ux" in world.resume([ux("passed")], "handoff")
+
+
 def row(verdict: str, evidence: str, file: str = "") -> dict[str, Any]:
     return {"check": "look", "verdict": verdict, "evidence": evidence, "file": file}
 
@@ -302,6 +329,33 @@ def test_coming_back_round_alone_is_cycling_and_an_owners_resume_is_not(exit_: s
 def test_a_step_given_up_on_is_not_cycling_when_the_code_changed_since() -> None:
     rec = looped("open-item", ["again"] * 3, "abb").run()
     assert "cycling" in rec.reason and rec.visits["end"] == 3
+
+
+def test_stops_inside_a_step_that_drives_child_runs_count_only_while_no_child_gets_further(
+    repo_: Path,
+) -> None:
+    flow, defs = custom({"run-flow": {"outcomes": ["done"]}},
+                        [{"id": "ms", "uses": "run-flow", "next": {"done": "done"}}])  # fmt: skip
+    child = GitRefStore(repo_, "r/M1")
+    child.init(RunRecord(run_id="r/M1", flow="milestone"))
+    moves = True
+
+    class Killed(ScriptedPorts):
+        def run(self, call: Any) -> Any:
+            if moves:  # the child ended a visit before the owner stopped the engine
+                child.update(lambda r: r.budgets.update(x=r.budgets.get("x", 0) + 1))
+            raise KeyboardInterrupt
+
+    ex = Executor(flow, defs, GitRefStore(repo_, "r"), Killed({}).ports, run_id="r")
+    ex.start()
+    for _ in range(5):
+        with pytest.raises(KeyboardInterrupt):
+            ex.run(resume=True)
+    moves = False
+    for _ in range(2):
+        with pytest.raises(KeyboardInterrupt):
+            ex.run(resume=True)
+    assert "stopped inside `ms` 3 times" in ex.run(resume=True).reason
 
 
 @pytest.mark.parametrize("review", ["security", "standards"])

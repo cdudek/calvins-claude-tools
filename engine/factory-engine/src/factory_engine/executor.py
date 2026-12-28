@@ -36,6 +36,9 @@ Rules the plan left open, decided here:
 * The loop guard blocks when the third visit in a row of the same step with the same input digest
   would start; a visit the engine was stopped in does not count. A pending detached job recorded
   for that step with a future deadline exempts it.
+* A step or group the engine was stopped in `MAX_CUTS` times in a row, with the same input, does
+  not start again, whatever its maxVisits says: it may be what stops the engine. A resume alone
+  does not clear that, the owner's answer does (`cuts`), and so does a new engine.
 * A step with no `run` (a stub) is dispatched through the script port, named after its definition.
 * Synthetic outcome `invalid`: the output failed its schema again after the correction and the
   iterations ran out. Route it with `next.invalid`, or the run blocks.
@@ -102,6 +105,7 @@ from factory_engine.trackers import TrackerError
 LISTEN_EVERY = 60.0  # seconds between two looks at the tracker for the owner's replies
 STALL_VISITS = 4  # plan key `stallVisits` overrides
 STALLED = "stalled:"  # a stall park's reason
+MAX_CUTS = 3  # visits in a row the engine may be stopped in before the step is not started again
 SAME_CAUSE = 3  # plan key `sameCauseStops` overrides
 REPEATED = "repeated cause:"  # a same-failure park's reason
 # steps whose failing output may say the machine broke (the rest quote code or the agent's words);
@@ -320,9 +324,12 @@ class Executor:
 
         dg = digest([sid, inputs])
         live = bool(rec.pending and rec.pending["step"] == sid and rec.pending["deadline"] > now)
+        cut = self._cut(rec, step, inputs)
+        if cut["n"] >= MAX_CUTS:
+            return self._block_cut(sid, cut)
         # a visit the engine was stopped in never ended: it is no repeat
-        cut = not resuming and rec.inflight == sid and rec.recent[-1:] == [[sid, dg]]
-        recent = rec.recent[:-1] if cut else rec.recent
+        again = not resuming and rec.inflight == sid and rec.recent[-1:] == [[sid, dg]]
+        recent = rec.recent[:-1] if again else rec.recent
         if not resuming and not live and recent[-2:] == [[sid, dg]] * 2:
             return self._finish(
                 lambda r: self._go(
@@ -339,6 +346,7 @@ class Executor:
             )
 
         def begin(r: RunRecord) -> None:
+            r.cuts[sid] = cut
             if resuming:
                 return
             r.visits[sid] = r.visits.get(sid, 0) + 1
@@ -353,6 +361,33 @@ class Executor:
         self.events.mark("span.open", run=self.run_id, step=sid, visit=visit, at=now)
         v = self._visit(step, sd, inputs, visit, resume_at)
         return self._finish_visit(step, sd, v, visit, now)
+
+    def _cut(self, rec: RunRecord, step: FlowStep, inputs: dict[str, Any]) -> dict[str, Any]:
+        """How often in a row the engine was stopped inside this step with this input. A step that
+        drives child runs starts over when one of them got further since."""
+        moved, repo = 0, getattr(self.store, "repo", None)
+        if step.uses == "run-flow" and repo is not None and rec.cuts.get(step.id):
+            from factory_engine.runs import list_runs  # late: runs imports the store's users
+
+            moved = sum(sum(r.budgets.values()) for i, r in list_runs(repo)
+                        if i.startswith(f"{self.run_id}/"))  # fmt: skip
+        said = {k: v for k, v in inputs.items() if k != "retry"}  # a resume's own mark
+        key = digest([step.id, said, moved, engine_revision()])
+        was = rec.cuts.get(step.id) or {}
+        n = int(was.get("n") or 0) if was.get("key") == key else 0
+        return {"key": key, "n": n + (rec.inflight == step.id)}
+
+    def _block_cut(self, sid: str, cut: dict[str, Any]) -> RunRecord:
+        def m(r: RunRecord) -> None:
+            r.cuts[sid], r.inflight = cut, None
+            r.progress.pop(sid, None)
+            r.status, r.current = BLOCKED, sid
+            r.reason = (
+                f"the engine stopped inside `{sid}` {cut['n']} times in a row with the same "
+                "input: it is not started again until you answer"
+            )
+
+        return self.store.update(m)
 
     def _gate(
         self, rec: RunRecord, step: FlowStep, sd: StepDef, resuming: bool, group: str | None = None
@@ -467,6 +502,7 @@ class Executor:
         def record(r: RunRecord) -> None:
             nonlocal target
             said = headline(v.why) or headline(v.log)
+            r.cuts.pop(sid, None)
             rnd = r.rounds.get(sid) or {}
             cap = step.max_visits
             cap = resolve(cap, r) if isinstance(cap, str) else cap
@@ -555,6 +591,7 @@ class Executor:
             r.data[sid] = {"log": v.log, "output": v.output, "commits": v.commits or [],
                            "turns": v.turns, "unavailable": "environment"}  # fmt: skip
             r.visits[sid] = max(0, r.visits.get(sid, 1) - 1)
+            r.cuts.pop(sid, None)
             r.progress.pop(sid, None)
             if r.pending and r.pending["step"] == sid:
                 r.pending = None
@@ -583,6 +620,9 @@ class Executor:
         if run:
             inputs = {m.id: self._inputs(m, rec) for m in run}
             dg = digest([gid, inputs])
+            cut = self._cut(rec, g, inputs)
+            if cut["n"] >= MAX_CUTS:
+                return self._block_cut(gid, cut)
             if not resuming and rec.recent[-2:] == [[gid, dg]] * 2:
                 return self._finish(
                     lambda r: self._go(
@@ -593,6 +633,7 @@ class Executor:
                 )  # fmt: skip
 
             def begin(r: RunRecord) -> None:
+                r.cuts[gid] = cut
                 if resuming:
                     return
                 r.inflight = gid
@@ -624,6 +665,7 @@ class Executor:
                 rec = self._finish_visit(m, self.defs[m.uses], v, at[m.id][0], now, gid, ended)
 
         def close(r: RunRecord) -> None:
+            r.cuts.pop(gid, None)
             r.inflight = None
             if r.status == "running":
                 self._go(r, g, _GROUP_DEF, g.next["done"], f"`{gid}` -> done")
