@@ -117,10 +117,28 @@ def test_the_final_check_runs_again_once_when_what_it_is_asked_changed() -> None
     assert triage()["status"] == "park"  # nothing new
     got = triage([waived])  # it is no longer asked for req-4: that check alone runs again
     assert got["status"] == "recheck" and got["recheck"] == {}
-    assert judged(INS, holdout="new")["status"] == "recheck"
+    assert judged(INS, holdout="new")["status"] == "moved"  # the hidden tests run again too
+    both = triage([waived], rounds=1, architecture="stale", standards="findings")
+    assert both["recheck"] == {"standards": True, "architecture": True}  # still failing beside it
+    bare = [{k: v for k, v in r.items() if k != "inputHash"} for r in REPORT["requirements"]]
+    assert triage(verifyOut={**REPORT, "requirements": bare})["status"] == "park"
     old = {**REPORT, "testedRevision": "0" * 12}  # a commit since: everything is checked on it
     assert triage(verifyOut=old)["status"] == "moved"
     assert triage(verifyOut=old, previous={"status": "moved"})["status"] == "park"
+
+
+def test_an_earlier_ship_answer_covers_only_what_it_waived() -> None:
+    ship = {"t": "grant", "kind": "ship", "why": "later", "items": 0}
+    assert triage([ship])["status"] == "park"  # req-4 lost its proof after that answer
+    waived = {"t": "grant", "kind": "waive", "reqs": ["req-4"], "why": "later"}
+    assert triage([ship, waived])["status"] == "done"
+
+
+def test_a_verdict_from_before_the_last_final_check_is_never_used_again() -> None:
+    clean = triage(verify="passed", verifyVisits=1)
+    doc = {"inputs": {**INS, "verifyVisits": 2}, "output": clean}
+    assert clean["status"] == "clean"
+    assert simple.triage_eval(doc, kit(FakeChange([])))["retry"] is True
 
 
 # ---- the flow ----
@@ -211,6 +229,7 @@ def test_stale_reviews_are_never_taken_for_the_stopped_ones() -> None:
     for old in (
         {"reason": "environment: low disk"},  # stopped before the group ran
         {"status": "running", "reason": ""},  # interrupted on the way back to it
+        {"inflight": "reviews", "progress": dict.fromkeys(REVIEWS, 0)},  # members never ended
     ):
         s = script()
         s["gate"].append("passed")
@@ -323,7 +342,7 @@ def test_the_stop_offers_the_fix_round_like_the_item_does_and_is_not_retried_by_
 
 
 def test_a_release_with_no_check_offers_no_builder_for_it() -> None:
-    out = triage(verifyOut={"requirements": []}, verifyLog=f"words\n{verify.UNCHECKED}\nx")
+    out = triage(verifyLog=f"words\n{verify.UNCHECKED}\nx")
     assert out["status"] == "park" and out["note"] == verify.UNCHECKED
     q = stop_question(stopped(f"`triage` -> park: {out['note']}"), 1)
     assert "fix-round" not in [o["action"] for o in q["options"]]

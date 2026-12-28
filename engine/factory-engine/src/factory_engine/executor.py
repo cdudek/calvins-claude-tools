@@ -674,6 +674,7 @@ class Executor:
         def close(r: RunRecord) -> None:
             r.cuts.pop(gid, None)
             r.inflight = None
+            r.data.get(gid, {}).pop("unavailable", None)  # a retry's mark: the members ran since
             if r.status == "running":
                 self._go(r, g, _GROUP_DEF, g.next["done"], f"`{gid}` -> done")
             self._stall(r, gid)
@@ -688,7 +689,8 @@ class Executor:
         so what is stored is older."""
         ids = g.parallel or []
         named = any(was.reason.startswith(f"`{m}` -> {was.outcomes.get(m)}") for m in ids)
-        if was.status not in (BLOCKED, PARK) or was.current != g.id or not named:
+        stopped = was.status in (BLOCKED, PARK) and was.current == g.id
+        if not stopped or not named or was.inflight:  # inflight: a member never ended
             return False
         if any((rec.data.get(i) or {}).get("unavailable") for i in (g.id, *ids)):
             return False

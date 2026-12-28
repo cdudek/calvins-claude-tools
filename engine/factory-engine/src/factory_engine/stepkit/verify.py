@@ -701,7 +701,7 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             return {"outcome": "proof", "log": "\n".join([*reasons.values(), *nocap.values()]),
                     "items": items,
                     "output": {**rep, "proofReasons": reasons, "notCapturable": nocap}}  # fmt: skip
-        return {"outcome": "unproven", "log": why + "\n" + log, "items": items}
+        return {"outcome": "unproven", "log": why + "\n" + log, "items": items, "output": rep}
     touched = touched_line(rep) if outcome in ("bug", "gap") else ""  # the fix round's grant
     return {"outcome": outcome, "log": "\n".join(x for x in (seen, clash, log, touched) if x),
             "items": items}  # fmt: skip
