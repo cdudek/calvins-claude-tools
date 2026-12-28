@@ -300,6 +300,7 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
     if m.get("session"):
         return build_session(call, env, tasks, m)
     tries: dict[str, int] = {}
+    last: dict[str, str] = {}  # how each task's last visit ended, in one word
     notes: list[str] = []  # what start/finish said per task: the only trace of a refusal
     owner: dict[str, str] = {}  # tasks the gate hands to the owner, with the gate's line
     held: dict[str, list[dict[str, str]]] = {}  # and the protected paths each is held for
@@ -332,6 +333,7 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
         if quota := next((n for w, n in said if w == "unavailable"), ""):
             return Result(unavailable=quota, log="\n".join(notes))
         for t, (word, text) in zip(batch, said, strict=True):
+            last[t] = word
             again = word == "failed" and same_refusal(text) == same_refusal(refused.get(t, ""))
             refused[t] = "" if word == "accepted" else text
             if again:  # the builder was told exactly this and it came back: no third pass
@@ -355,8 +357,12 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
             if word == "waiting":
                 tries[t] = TASK_TRIES
                 waits[t] = text
-    res = settled(tasks, m, plan_tasks, rounds, owner, notes, blocked, held, waits, ms=m["id"])
-    if waiting and res.output and res.output["status"] == "none":
+    res = settled(tasks, m, plan_tasks, rounds, owner, notes, blocked, held, waits, m["id"], last)
+    out = res.output or {}
+    idle = not any(t in tries for t, o in (out.get("tasks") or {}).items() if o == "open")
+    if waiting and res.output and (
+        out["status"] == "none" or (out["status"] == "partial" and idle)
+    ):  # fmt: skip
         res = replace(  # nothing could start: say whose merge it waits for, not a bare `none`
             res,
             output={**res.output, "status": "waiting", "pr": waiting},
@@ -405,6 +411,7 @@ def settled(
     held: dict[str, list[dict[str, str]]] | None = None,
     waits: dict[str, str] | None = None,
     ms: str = "",
+    last: dict[str, str] | None = None,
 ) -> Result:
     """The build step's answer from what the ledger says each task came to. `milestone` is what
     every later step of the flow reads: on the light path the builder's change.md gave it its
@@ -425,10 +432,10 @@ def settled(
         asks = "; ".join(f"{t}: {q}" for t, q in waits.items())
         head = [f"{receipts.WAITS_FOR_PERSON} {asks}", *head]
     head += [f"blocked, nothing built: {why}" for why in (blocked or {}).values()]
-    if status == "partial" and not head:  # the stop reason: which task, and what its builder hit
-        for t in [t for t, o in outcomes.items() if o not in SETTLED]:
-            said = next((n for n in reversed(notes) if re.search(rf"\b{re.escape(t)}\b", n)), "")
-            head.append(f"{t} is still open: {' '.join(said.split())[:300] or 'nothing landed'}")
+    if status == "partial" and not head:  # the stop reason, in the engine's words: a command's
+        # output in it could read like another kind of stop. What was said is in the notes below
+        head = [f"{t} is still open, its last visit: {(last or {}).get(t, 'none')}"
+                for t, o in outcomes.items() if o not in SETTLED]  # fmt: skip
     return Result(
         output={
             "status": status,
