@@ -6,12 +6,16 @@ is stopped only when the engine started it, which its environment says (`MARK`).
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import signal
 import subprocess
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
+
+from factory_engine.stepkit.kit import RealShell, Shell
 
 MARK = "FACTORY_STARTED"  # in the environment of everything the engine starts, and theirs
 
@@ -193,6 +197,64 @@ def stop_in_worktree(repo: Path, path: Path | None) -> None:
             stop(path)
 
 
+@contextmanager
+def _unstoppable() -> Iterator[None]:
+    """Hold SIGTERM back: the git started inside inherits the hold."""
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+
+
+def worktree_git(repo: Path, *args: str, shell: Shell | None = None) -> tuple[int, str]:
+    """`git worktree <args>` in `repo`, for making and removing one: a stop cannot cut it off
+    half way (SIGKILL still can), and `kit.TIMEOUT` ends one that hangs."""
+    with _unstoppable():
+        return (shell or RealShell()).run(["git", "worktree", *args], repo)
+
+
+def _own_checkout(folder: Path) -> bool:
+    """git, asked in `folder`, answers for `folder` itself: without its `.git` it would answer
+    for the checkout around it."""
+    said = subprocess.run(
+        ["git", "-C", str(folder), "rev-parse", "--show-toplevel"], capture_output=True, text=True
+    )
+    try:  # the files, not their spelling: letter case, umlaut encoding, /System/Volumes/Data
+        return said.returncode == 0 and os.path.samefile(said.stdout.strip(), folder)
+    except OSError:
+        return False
+
+
+def why_no_git(folder: Path) -> str:
+    """ "" when `folder` is a checkout git knows and finished making, else why not and what a
+    person can do. The engine itself moves and deletes nothing there."""
+    said = subprocess.run(
+        ["git", "-C", str(folder), "rev-parse", "--path-format=absolute", "--git-path", "index"],
+        capture_output=True, text=True, errors="replace",
+    )  # fmt: skip
+    if said.returncode:
+        cause = said.stderr.strip()[-200:]
+    elif not _own_checkout(folder):
+        cause = "git does not know it as a worktree"
+    elif not Path(said.stdout.strip()).is_file():
+        cause = "it has no index, so git did not finish making it"
+    else:
+        return ""
+    return (
+        f"git cannot run in {folder}: {cause}. Nothing was moved or deleted. Move the folder "
+        f"aside, then in the main checkout run `git worktree remove {shlex.quote(str(folder))}` "
+        "(add `-f -f` if git keeps it locked). If the repository was moved or renamed, run "
+        "`git worktree repair` instead."
+    )
+
+
+def refuse_unknown(folder: Path) -> None:
+    """Raise `why_no_git` before an existing checkout is used."""
+    if folder.exists() and (why := why_no_git(folder)):
+        raise RuntimeError(why)
+
+
 def beyond(entries: Iterable[str], setup: Iterable[str]) -> list[str]:
     """The `git status -z` entries that setup did not leave. A state file an older engine wrote
     holds its first line stripped."""
@@ -205,6 +267,8 @@ def remove_worktree(repo: Path, wt: Path, keep: Path, setup: Iterable[str] = ())
     left, as `git status` named them), and remove it with its folder. A worktree with changed
     tracked files or a nested repository stays, so no work is lost. True when it is gone."""
     stop_in_worktree(repo, wt)
+    if not _own_checkout(wt):  # half made: a person decides, nothing in it is deleted
+        return False
     said = subprocess.run(
         ["git", "-C", str(wt), "status", "--porcelain", "-z", "--untracked-files=all"],
         capture_output=True, text=True, errors="surrogateescape",
@@ -224,10 +288,7 @@ def remove_worktree(repo: Path, wt: Path, keep: Path, setup: Iterable[str] = ())
             to, n = keep / f"{name}.{n + 1}", n + 1
         to.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(wt / name, to)
-    subprocess.run(
-        ["git", "-C", str(repo), "worktree", "remove", "--force", "--", str(wt)],
-        capture_output=True,
-    )  # fmt: skip
+    worktree_git(repo, "remove", "--force", "--", str(wt))
     if wt.exists() and not (wt / ".git").exists():  # git let it go: what is left is debris
         shutil.rmtree(wt, ignore_errors=True)
     return not wt.exists()

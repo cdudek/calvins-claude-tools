@@ -81,7 +81,6 @@ def checkout(cwd: Path, ref: str = "HEAD") -> Iterator[Path | None]:
             yield wt if made.returncode == 0 else None
         finally:
             subprocess.run([*git, "worktree", "remove", "--force", str(wt)], capture_output=True)
-            subprocess.run([*git, "worktree", "prune"], capture_output=True)
 
 
 @contextmanager
