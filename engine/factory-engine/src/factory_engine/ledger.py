@@ -21,6 +21,7 @@ from typing import Any
 
 from factory_engine.config import DEFAULT_MEMORY, load_memory
 from factory_engine.schema import SchemaError
+from factory_engine.store import commit_of
 
 Record = dict[str, Any]
 
@@ -55,15 +56,7 @@ def _git(repo: Path, *args: str, input: str | None = None) -> subprocess.Complet
 def head(repo: Path, slug: str) -> str | None:
     """The ledger's commit, None when it does not exist (git knows no such ref, or there is no
     repository). OSError when git failed otherwise: that says nothing about the ledger."""
-    for _ in range(3):
-        p = _git(repo, "rev-parse", "--verify", "--quiet", f"{ref(slug)}^{{commit}}")
-        if p.returncode == 0:
-            return p.stdout.strip()
-        if p.returncode == 1 and _git(repo, "show-ref", "--verify", "-q", ref(slug)).returncode:
-            return None  # 1 is also a ref whose commit cannot be read
-        if "not a git repository" in p.stderr and not (repo / ".git").exists():
-            return None
-    raise OSError(f"cannot look up the ledger {ref(slug)}: {p.stderr.strip()[-200:]}")
+    return commit_of(lambda *args: _git(repo, *args), repo, ref(slug))
 
 
 def _text(repo: Path, slug: str, at: str | None) -> str:

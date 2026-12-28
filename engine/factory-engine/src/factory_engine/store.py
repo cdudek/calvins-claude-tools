@@ -61,6 +61,23 @@ class MemoryStore:
         return copy.deepcopy(new)
 
 
+def commit_of(
+    git: Callable[..., subprocess.CompletedProcess[str]], repo: Path, ref: str
+) -> str | None:
+    """The commit `ref` names, None when git says there is no such ref (or no repository). OSError
+    when git could not tell, after three tries: that is no answer to "does it exist"."""
+    for _ in range(3):
+        p = git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+        if p.returncode == 0:
+            return p.stdout.strip()
+        if "not a git repository" in p.stderr and not (repo / ".git").exists():
+            return None
+        # 1 is also a ref whose commit cannot be read: ask for the ref itself
+        if p.returncode == 1 and git("show-ref", "--verify", "--quiet", ref).returncode == 1:
+            return None
+    raise OSError(f"cannot look up {ref}: {p.stderr.strip()[-200:]}")
+
+
 class GitRefStore:
     """One JSON document in the tree of a commit at refs/factory/<slug>/run.
 
@@ -84,8 +101,10 @@ class GitRefStore:
         )
 
     def _head(self) -> str | None:
-        p = self._git("rev-parse", "--verify", "--quiet", f"{self.ref}^{{commit}}")
-        return p.stdout.strip() if p.returncode == 0 else None
+        try:
+            return commit_of(self._git, self.repo, self.ref)
+        except OSError as e:
+            raise StoreError(str(e)) from e
 
     def _read(self, at: str | None) -> RunRecord | None:
         """The record at commit `at`, None when there is none. StoreError when it cannot be read:

@@ -229,6 +229,17 @@ def test_a_ledger_ref_that_names_no_commit_is_not_an_empty_ledger(repo: Path) ->
         ledger.read(repo, "x")
 
 
+def test_a_lookup_that_fails_twice_in_a_row_is_no_answer(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger.add(repo, "x", {"t": "retry", "M": "M1"})
+    codes = {"rev-parse": 1, "show-ref": 128}
+    monkeypatch.setattr(ledger, "_git", lambda repo, *a, **k: subprocess.CompletedProcess(
+        a, codes[a[0]], "", "fatal: out of memory"))  # fmt: skip
+    with pytest.raises(OSError, match="ledger"):
+        ledger.read(repo, "x")
+
+
 def test_a_run_record_that_cannot_be_read_is_not_a_missing_run(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -244,6 +255,10 @@ def test_a_run_record_that_cannot_be_read_is_not_a_missing_run(
 
     monkeypatch.setattr(GitRefStore, "_git", flaky)
     with pytest.raises(StoreError, match="cannot read the run record"):
+        store.load()
+    broken = subprocess.CompletedProcess([], 128, "", "fatal: out of memory")
+    monkeypatch.setattr(GitRefStore, "_git", lambda self, *a, **k: broken)
+    with pytest.raises(StoreError, match="cannot look up"):
         store.load()
 
 
