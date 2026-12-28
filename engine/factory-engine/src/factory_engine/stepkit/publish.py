@@ -288,6 +288,7 @@ def proof_lines(
         out.append(f"- **{req}:** builder {have}; final check {row}{saw}")
     out += [f"- **hidden test {i}:** {r.get('result')}" for i, r in sorted(kind["hidden"].items())]
     out += [f"- **Repo checks:** {r.get('result')} ({r.get('command')})"
+            + (f"; failing as on the base: {', '.join(r['knownRed'])}" if r.get("knownRed") else "")
             for r in list(kind["checks"].values())[-1:]]  # fmt: skip
     return out
 

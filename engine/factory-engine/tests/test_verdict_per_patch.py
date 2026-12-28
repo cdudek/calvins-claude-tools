@@ -89,7 +89,7 @@ def test_a_stale_row_carries_only_over_a_minor_fix(repo: Path) -> None:
 
 def passed(repo: Path, sha: str) -> dict[str, object]:
     return {"t": "evidence", "kind": "checks", "result": "PASS", "command": CMD, "setup": "",
-            "codeSha": ledger.code_sha(repo, sha)}  # fmt: skip
+            "codeSha": ledger.code_sha(repo, sha), "knownRed": []}  # fmt: skip
 
 
 def checks_repo(repo: Path) -> str:

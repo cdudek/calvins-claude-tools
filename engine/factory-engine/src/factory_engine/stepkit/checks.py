@@ -230,20 +230,42 @@ def _touches(paths: list[str], folder: str) -> bool:
     return any(p == folder or p.startswith(f"{folder}/") for p in paths)
 
 
-def _passed_before(kit: Kit, candidate: str, commands: list[str], setup: str) -> str:
-    """The code sha when the ledger's `kind: checks` record says this very command list passed on
-    this very code (`code_sha`: the tree without changes/, specs/ and .factory/) after this very
-    setup, else "". Other code, another list or another setup always runs again; so does anything
-    that did not pass."""
+def named(c: dict[str, Any]) -> str:
+    """One configured check: its command and its folder (two folders may share a command)."""
+    return f"{c['command']} (in {c['dir']})" if c.get("dir") else str(c["command"])
+
+
+def red_then(
+    row: dict[str, Any], checks: list[dict[str, Any]], known: list[dict[str, str]]
+) -> list[str] | None:
+    """The checks a passing `kind: checks` record counts as known red: they failed, so they prove
+    nothing. None when the record is no pass today: it does not say which failed (an engine before
+    2.25.24 filed it), or a check it excused is not listed as known red any more."""
+    listed = {e["command"] for e in known}
+    red = row.get("knownRed")
+    if not isinstance(red, list) or set(red) - {named(c) for c in checks if c["command"] in listed}:
+        return None
+    return red
+
+
+def _passed_before(
+    kit: Kit, candidate: str, checks: list[dict[str, Any]], setup: str, known: list[dict[str, str]]
+) -> tuple[str, list[str]] | None:
+    """The code sha and the known red checks when the ledger's `kind: checks` record says this very
+    command list passed on this very code (`code_sha`: the tree without changes/, specs/ and
+    .factory/) after this very setup, else None. Other code, another list or another setup always
+    runs again; so does anything that did not pass. Only the newest such record counts."""
     sha = kit.change.code_sha(candidate, kit.cwd)
-    want = "; ".join(commands) or "-"
-    seen = any(
-        r.get("t") == "evidence" and r.get("kind") == "checks" and r.get("result") == "PASS"
-        and r.get("codeSha") == sha and r.get("command") == want
-        and r.get("setup", "") == setup
-        for r in kit.change.records()
-    )  # fmt: skip
-    return (sha or "") if seen and sha else ""
+    want = "; ".join(str(c["command"]) for c in checks) or "-"
+    for r in reversed(kit.change.records() if sha else []):
+        if (
+            r.get("t") == "evidence" and r.get("kind") == "checks" and r.get("result") == "PASS"
+            and r.get("codeSha") == sha and r.get("command") == want
+            and r.get("setup", "") == setup
+        ):  # fmt: skip
+            red = red_then(r, checks, known)
+            return None if red is None else (str(sha), red)
+    return None
 
 
 def run_checks(
@@ -326,9 +348,12 @@ def _run_checks(
     out.commands = [str(c["command"]) for c in checks]
     if changed is not None and all(c.get("when") for c in checks):  # nothing covers the rest
         out.uncovered = [p for p in code if not any(_touches([p], str(c["when"])) for c in checks)]
-    if cached := _passed_before(kit, candidate, out.commands, setup):
-        out.transcript = f"cached: these checks already passed on this code ({cached})"
-        out.proved = [r for c in checks for r in credited(c, own, slug)]
+    if cached := _passed_before(kit, candidate, checks, setup, known or []):
+        out.known_red = cached[1]
+        out.transcript = f"cached: these checks already passed on this code ({cached[0]})"
+        out.proved = [
+            r for c in checks if named(c) not in out.known_red for r in credited(c, own, slug)
+        ]
         return out
     wt = Path(tempfile.mkdtemp(prefix="factory-checks-"))
     added, why = kit.shell.run(["git", "worktree", "add", "--detach", str(wt), candidate], kit.cwd)
@@ -355,7 +380,7 @@ def _run_checks(
             if base and any(e["command"] == cmd for e in known or []) and (
                 cause(log[-1]) == _red_on_base(kit, base, setup, c)
             ):  # red on the base the same way: known, not this change's failure
-                out.known_red.append(cmd)
+                out.known_red.append(named(c))
                 log[-1] = f"known red (as on the base): {log[-1]}"
                 continue
             out.ok = False
