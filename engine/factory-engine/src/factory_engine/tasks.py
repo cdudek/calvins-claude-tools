@@ -462,15 +462,18 @@ def _untouched(repo: Path, target: str, tip: str) -> bool:
     return head in line and all(integrity.merged_task(s) is None for s in said)
 
 
-def repin(repo: Path, slug: str, integration: Any, base: str, target: str) -> str:
+def repin(
+    repo: Path, slug: str, integration: Any, base: str, target: str, tips: list[str] | None = None
+) -> str:
     """The base the milestone's own work is measured from. A target recorded before the run's merge
     cut existed is the bare base, and one recorded before the integration tip or origin's base
     moved is the old tip: once HEAD took the newer one (refresh, a retry, a conflict a builder
     settled, a builder that merged it), what arrived through it is not the milestone's. The
     merge-base of HEAD and a tip is the newest of that tip HEAD holds; it is the target while it
     descends from the recorded one. The gate, the fix step, `finish` and the integrity check share
-    this, so they agree on when the base moved."""
-    for sha in _base_tips(repo, slug, integration, base):
+    this, so they agree on when the base moved. `tips` replaces the run's refs, for a caller that
+    must not trust them (`own_base`)."""
+    for sha in _base_tips(repo, slug, integration, base) if tips is None else tips:
         if sha == target:
             continue
         if _git(repo, "merge-base", "--is-ancestor", "HEAD", sha).returncode == 0 and (
@@ -855,11 +858,22 @@ class Tasks:
     def repin(self, repo: Path, target: str) -> str:
         return repin(repo, self.slug, self.integration, self.base, target)
 
-    def own_base(self, wt: Path, branch: str) -> str:
+    def own_base(self, wt: Path, branch: str, task: str) -> str:
         """The commit a worktree's own work starts from: the milestone head, or the newer base
-        commit the builder took on top of it (a fast-forward leaves no merge to see it by)."""
+        commit the builder took on top of it (a fast-forward leaves no merge to see it by). A
+        builder can write the repository's refs, so none of the run's own is read: the base is
+        origin's, freshly fetched, or with an integration branch the tip `start` recorded."""
         held = _out(wt, "merge-base", "HEAD", branch) or ""
-        return self.repin(wt, held) if held else ""
+        if not held:
+            return ""
+        tips = []
+        if self.integration:
+            tips = [t for t in [self.state().get("tips", {}).get(task)] if t]
+        elif not is_sha(self.base):
+            ref = cut_ref(self.base)
+            if not _git(wt, "fetch", "-q", "origin", f"+refs/heads/{self.base}:{ref}").returncode:
+                tips = [_out(wt, "rev-parse", "--verify", f"{ref}^{{commit}}") or held]
+        return repin(wt, self.slug, self.integration, self.base, held, tips)
 
     # -- runnable
     def holding(self, recs: list[dict[str, Any]], task: str) -> dict[str, Any] | None:
@@ -1011,6 +1025,14 @@ class Tasks:
                 fresh = True
             else:
                 fresh = False
+            # the tip as it was before this task's first builder, in a file no builder can write:
+            # `finish` measures by this, never by the ref, and a retry never records it again
+            st = self.state()
+            if task not in st.get("tips", {}) and (
+                tip := _out(self.repo, "rev-parse", "--verify", "--quiet", self.tip_ref())
+            ):
+                st.setdefault("tips", {})[task] = tip
+                self.save(st)
         # a worktree or branch from an earlier round sits behind a milestone head that took the base
         if _git(path, "merge-base", "--is-ancestor", head, "HEAD").returncode:
             took = _git(
@@ -1205,11 +1227,11 @@ class Tasks:
         left = "" if n.spent else f" (retry {n.n} of {RETRIES[kind]})"
         return Out(False, f"{task} refused{left}:\n{why}", "refused", n=n.n, spent=n.spent)
 
-    def repair_problems(self, wt: Path) -> str | None:
+    def repair_problems(self, wt: Path, task: str = "") -> str | None:
         """None when a repair worktree holds the integration tip and changed nothing beyond the
         conflict: a path that differs from both the milestone head and the tip must be one the
         milestone's tasks own, a conflicting path of the item, or sit beside one."""
-        tip = self.tip_ref()
+        tip = self.state().get("tips", {}).get(task) or self.tip_ref()  # as `start` saw it
         if _git(wt, "merge-base", "--is-ancestor", tip, "HEAD").returncode:
             return f"does not contain {tip}"
         head = _out(self.repo, "rev-parse", f"refs/heads/{self.branch}")
@@ -1271,7 +1293,7 @@ class Tasks:
             ):
                 return Out(True, f"{task} already merged", "accepted")
             return Out(False, f"no worktree {wt}: start {task} first", "refused")
-        base = self.own_base(wt, branch)
+        base = self.own_base(wt, branch, task)
         if _out(wt, "rev-parse", "HEAD") == base:  # no commit of its own
             dirty = leftovers.beyond(self.left_by_setup(wt), st.get("setup", {}).get(task, []))
             if dirty:
@@ -1291,7 +1313,7 @@ class Tasks:
         ]
         cmds: list[str] = []
         if REPAIR.fullmatch(task):  # a repair holds the tip and a resolved conflict
-            if why := self.repair_problems(wt):
+            if why := self.repair_problems(wt, task):
                 return self.refuse(task, why, "conflict")
         else:
             if refused := self.grant_test_edit(task, wt, str(base)):
@@ -1600,7 +1622,7 @@ class Tasks:
             return replace(
                 self.refuse(SESSION, f"uncommitted or untracked changes: {names}"), dirty=True
             )
-        base = self.own_base(wt, branch)
+        base = self.own_base(wt, branch, SESSION)
         if _out(wt, "rev-parse", "HEAD") == base:
             for t in order:
                 if refused := self.empty_refused(t, wt, said):

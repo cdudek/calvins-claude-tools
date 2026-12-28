@@ -24,7 +24,7 @@ from factory_engine.tasks import TEST_EDIT_REQUEST
 from tests.test_met_milestone import NoPr, released
 from tests.test_publish import real_kit
 from tests.test_stepkit import doc
-from tests.test_tasks import World, git
+from tests.test_tasks import SLUG, World, git
 
 SLEEP = "import time; time.sleep(60)"
 
@@ -284,3 +284,28 @@ def test_a_release_with_everything_already_on_base_hands_off(tmp_path: Path, ear
     d = doc(shipping={"base": "main"}, milestones=ms, milestone=ms[-1], requirements=["req-1"])
     out = publish.release_pr_run(d, real_kit(repo, leg, NoPr()))
     assert out["output"]["status"] == "handoff" and out["output"]["pr"] == "", out
+
+
+# -- 2: a ref the builder can move never decides what is the builder's own work
+@pytest.mark.parametrize("kind", ["cut", "integration"])
+def test_finish_ignores_a_ref_the_builder_moved(tmp_path: Path, kind: str) -> None:
+    ship = {"base": "main", **({"integration": "integration/x"} if kind == "integration" else {})}
+    w = World(tmp_path, shipping=ship)
+    ref = f"refs/factory/{SLUG}/{kind}"
+    if kind == "integration":
+        git(w.main, "update-ref", ref, "HEAD")
+    assert w.t.target().ok
+    wt = w.t.start("T1").path
+    assert wt
+    (wt / "lib").mkdir()
+    (wt / "lib/sneaked.ts").write_text("never reviewed\n")
+    git(wt, "add", "-A")
+    git(wt, "commit", "-qm", "x")
+    git(wt, "update-ref", ref, "HEAD")
+    (wt / "src/a.ts").write_text("mine\n")
+    git(wt, "commit", "-qam", "y")
+    out = w.t.finish("T1")
+    assert not out.ok and "lib/sneaked.ts" in out.text, out.text
+    assert w.t.start("T1").ok  # a retry records nothing new
+    out = w.t.finish("T1")
+    assert not out.ok and "lib/sneaked.ts" in out.text, out.text
