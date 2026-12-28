@@ -10,6 +10,9 @@ invocation of this plugin's own runner, or of the same runner shipped by a sibli
 path `<config dir>/plugins/cache/<marketplace>/<plugin>/<version>/skills/sdlc-run/runner/sdlc.py`, with no symlink anywhere on it. The
 sibling list, the installed-plugins registry and the plugin cache are what that decision rests on, so agents may not write them (Write,
 Edit, NotebookEdit) nor name them in a command. Deny on a match, stay silent otherwise.
+
+A command that says `.claude` and holds a glob, an expansion, a brace, a backtick or a cd is denied unless every path in it can be read off
+the text and stays clear of the real config folder from every directory the command may be in (`config_dir_doubt`).
 """
 import fnmatch
 import glob
@@ -17,6 +20,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import sys
 
 RUNNER = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "skills", "sdlc-run", "runner", "sdlc.py"))
@@ -115,6 +119,177 @@ def indirect_claude_dir(cmd: str, words: list[str]) -> bool:
     """A command that names the Claude config dir AND could build or reach a protected path by other means: a glob, an expansion, brace
     or backtick, or a change of directory. Plain, literal commands on the dir (other than the protected paths) are left alone."""
     return names_claude_dir(cmd) and bool(re.search(r"[*?\[${`]", cmd) or any(w in ("cd", "pushd") for w in words) or re.search(r"\b(cd|pushd)\b", cmd))
+
+
+OPAQUE = {"eval", "source", "xargs", "parallel", "alias", "ln"}  # run text, or make a path, that this hook cannot follow
+INTERPRETER = re.compile(r"(python[0-9.]*|perl|ruby|node|deno|bun|php|lua|osascript)")
+TEXT_ONLY = {"bd": None, "orca": None, "cd": None, "echo": None, "ls": None, "cat": None, "grep": None, "gh": {"pr", "issue"},
+             "git": {"add", "commit", "diff", "log", "push", "restore", "show", "status"}}  # never run their arguments; None: any subcommand
+GLOB = re.compile(r"[*?\[]")
+FOLLOWS = re.compile(r"-[A-Za-z]*[RL][A-Za-z]*|--(dereference.*|follow|copy-links)")  # grep -R, ls -RL, find -L: walk into links
+COPIES = {"cp", "scp", "tar", "zip"}  # these walk into links with -r or -h too
+
+
+def shell_words(text: str) -> list[str]:
+    """Words and operators. A newline ends a command, and a comment is read like code: skipping one could hide a cd."""
+    lex = shlex.shlex(text.replace("\\\n", "").replace("\n", " ; "), posix=True, punctuation_chars=True)
+    lex.whitespace_split, lex.commenters = True, ""
+    return list(lex)
+
+
+def is_operator(w: str) -> bool:
+    return bool(w) and set(w) <= OPERATORS
+
+
+def nested_words(words: list[str]) -> list[list[str]]:
+    """The words, then the words inside each quoted argument (`bash -c "cd ~; ..."`), down to single words."""
+    out = [words]
+    for w in words:
+        if not is_operator(w) and re.search(r"[\s;&|<>()'\"\\]", w):
+            try:
+                inner = shell_words(w)
+            except ValueError:
+                inner = re.findall(r"[;&|<>()]+|[^\s;&|<>()]+", re.sub(r"['\"\\]", "", w))
+            if inner != [w]:
+                out += nested_words(inner)
+    return out
+
+
+def without_quoted_text(cmd: str, words: list[str]) -> str:
+    """Blank `$`, backticks and braces that are plain text: in quotes, in a command made only of programs that never run their arguments."""
+    for i, w in enumerate(words):
+        if is_operator(w) or (i and not is_operator(words[i - 1])):
+            continue
+        subs = TEXT_ONLY.get(w, set())
+        if subs is not None and (i + 1 >= len(words) or words[i + 1] not in subs):
+            return cmd
+    quoted = re.compile(r"""\\.|"(?:\\.|[^"\\])*"|'[^']*'""", re.S)
+    if re.search(r"#|<<", quoted.sub("", cmd)):  # a comment or a heredoc: its quotes do not pair up like the shell's
+        return cmd
+
+    def blank(m: re.Match) -> str:
+        t = m.group()
+        if t[0] == "'":
+            return re.sub(r"[$`{]", " ", t)
+        if t[0] == '"':  # only an escaped `$` or backtick is text here
+            return re.sub(r"\\.|\{", lambda e: " " if e.group() in ("\\$", "\\`", "{") else e.group(), t, flags=re.S)
+        return t
+    return quoted.sub(blank, cmd)
+
+
+def config_dirs() -> set[str]:
+    named = {os.path.abspath(os.path.expanduser(d)) for d in (os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude", "~/.claude")}
+    return named | {os.path.realpath(d) for d in named}
+
+
+def forms(path: str) -> set[str]:
+    """The path as the kernel follows it (links first) and as a shell's logical cd does."""
+    return {re.sub("^/+", "/", p) for p in (os.path.realpath(path), os.path.normpath(path))}
+
+
+def meets_config(path: str) -> bool:
+    """The path is the config folder, in it or above it. Case is ignored: macOS file systems do."""
+    for p in forms(path):
+        p = p.casefold().rstrip("/") + "/"
+        if any(p.startswith(c) or c.startswith(p) for c in (d.casefold() + "/" for d in config_dirs())):
+            return True
+    return False
+
+
+def word_meets_config(word: str, cwd: str) -> bool:
+    w = os.path.expanduser(re.sub("%[^/]*", "*", word))  # %s: a placeholder something else fills in (printf)
+    if w.startswith("~"):  # ~+, ~-, an unknown user
+        return True
+    full = os.path.join(cwd, w)
+    if not GLOB.search(full):
+        return meets_config(full)
+    parts = full.split("/")
+    first = next(i for i, c in enumerate(parts) if GLOB.search(c))
+    base, rest = "/".join(parts[:first]) or "/", [c for c in parts[first:] if c not in ("", ".")]
+    if ".." in rest or ("**" in full and any((c + "/").startswith(b.rstrip("/") + "/") for b in forms(base) for c in config_dirs())):
+        return True
+    for b in forms(base):
+        pat = (b.rstrip("/") + "/" + "/".join(rest)).casefold().split("/")
+        if any(all(fnmatch.fnmatchcase(t, c) for t, c in zip(d.casefold().split("/"), pat)) for d in config_dirs()):
+            return True
+    return any(meets_config(hit) for i in range(first, len(parts)) for hit in glob.glob("/".join(parts[:i + 1])))  # through a link
+
+
+def config_dir_doubt(cmd: str, cwd: str) -> str:
+    """Why this command might reach the real Claude config folder; "" only when every path in it is literal and stays clear of it."""
+    if "CLAUDE_CONFIG_DIR" in cmd or any(d in cmd for d in config_dirs()):
+        return "it names the config folder"
+    if "CDPATH" in cmd.upper() or os.environ.get("CDPATH"):
+        return "CDPATH decides where its cd goes"
+    try:
+        live = without_quoted_text(cmd, shell_words(cmd)).replace("$?", "0")
+        levels = nested_words(shell_words(live))
+    except (ValueError, RecursionError):
+        return "it could not be parsed"
+    if m := re.search(r"[$`{]", live):
+        return f"it has a live `{m.group()}`, whose value this hook does not know"
+    if re.search(r"/[^\s;&|<>()'\"]*\(|[?*+@!]\(", live):
+        return "it has a glob group ( ) in a path"
+    dirs = {cwd}
+    for words in levels:
+        for i, w in enumerate(words):
+            nxt = words[i + 1] if i + 1 < len(words) else ";"
+            if w in OPAQUE or (w == "." and (i == 0 or is_operator(words[i - 1])) and not is_operator(nxt)):
+                return f"it uses `{w}`, which this hook cannot follow"
+            name = os.path.basename(w)
+            if re.fullmatch(r"[gmn]?awk", name) or (INTERPRETER.fullmatch(name) and (is_operator(nxt) or (nxt.startswith("-") and nxt != "-m"))):
+                return f"it gives `{name}` inline code, which can build any path"
+            args = words[i + 1:]
+            if w not in ("cd", "pushd", "chdir"):
+                if FOLLOWS.fullmatch(w) and words[i - 1] not in ("cd", "pushd"):
+                    return f"`{w}` may walk through a link into the config folder (use grep -r, not -R)"
+                if name in COPIES and any(re.match(r"-[A-Za-z]*[rh]", a) for a in args):
+                    return f"a recursive `{name}` may walk through a link into the config folder"
+                continue
+            while args and args[0] in ("--", "-P", "-L", "-q"):
+                args = args[1:]
+            end = next((k for k, a in enumerate(args) if is_operator(a)), len(args))
+            if end == 2 and args[1].isdigit() and args[2:] and args[2].startswith(">"):  # cd x 2>/dev/null
+                end = 1
+            if end != 1 or not args[0] or args[0][0] in "-+" or GLOB.search(args[0]):
+                return f"its `{w}` does not have one literal target"
+            dirs |= {f for d in dirs for f in forms(os.path.join(d, os.path.expanduser(args[0])))}
+            if len(dirs) > 64:
+                return "it changes directory too often to follow"
+    for d in dirs:
+        if meets_config(d):
+            return f"it runs in {d}, which is the config folder, in it or above it"
+    for words in levels:
+        pieces = {p for w in words if not is_operator(w) for p in (w, *re.split(r"[=:,]", w))}
+        pieces |= {q for p in pieces if p.startswith("-") for q in (p[2:], *re.findall(r"[~/].*", p))}  # -C/path
+        for p in sorted(pieces - {""}):
+            for d in dirs:
+                try:
+                    if word_meets_config(p, d):
+                        return f"`{p}`, read from {d}, is the config folder, in it or above it"
+                except (OSError, ValueError, re.error):
+                    return f"`{p}` could not be read as a path"
+        if any(expands_into_protected(words, d) for d in dirs):
+            return "a word expands onto a protected path"
+    return ""
+
+
+class TooSlow(Exception):
+    pass
+
+
+def checked_doubt(cmd: str, cwd: str) -> str:
+    """A crash or the 5 second hook timeout would let the command through, so both count as doubt."""
+    def stop(*_: object) -> None:
+        raise TooSlow
+    signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_REAL, 2)
+    try:
+        return config_dir_doubt(cmd, cwd)
+    except Exception:
+        return "its paths could not be checked in time or could not be read"
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
 
 
 def expands_into_protected(words: list[str], cwd: str) -> bool:
@@ -244,9 +419,14 @@ def main() -> None:
             parsed = True
         except ValueError:
             words, parsed = [], False
-        if indirect_claude_dir(cmd, words) or (parsed and expands_into_protected(words, cwd)):
-            return deny("The Claude config dir holds the sibling-kit list, the plugin registry and the plugin cache, which decide who may touch the "
-                        "run records: no globs, expansions, braces, backticks or cd on it, and no word that expands onto them.")
+        doubt = checked_doubt(cmd, cwd) if indirect_claude_dir(cmd, words) else ""
+        if doubt:
+            return deny(f"This command might reach the real Claude config folder: {doubt}. That folder holds the sibling-kit list, the plugin registry "
+                        "and the plugin cache, which decide who may touch the run records. A project's own .claude folder is fine when every path and "
+                        "cd in the command can be read off its text and stays clear of the config folder.")
+        if parsed and expands_into_protected(words, cwd):
+            return deny("A word of this command expands onto the sibling-kit list, the plugin registry or the plugin cache. They decide who may touch "
+                        "the run records and belong to the owner, not to an agent.")
         if "SDLC_GATE_CMD" in cmd:  # the owner's approval program is not an agent's to set
             return deny("SDLC_GATE_CMD may not be set: the approval gate is a fixed command.")
         inside = under(cwd, real) or inside_protected(cwd)
@@ -260,6 +440,9 @@ def main() -> None:
         if runner and not (mentions(cmd, words, home, runs, real) or inside):
             return deny("The sdlc runner or its modules are only run as exactly one plain call of the plugin's own runner by its absolute path: "
                         "no env prefix (HOME=, PATH=, PYTHONPATH=, env), no python -c or heredoc importing it, no relative ./sdlc.")
+        if names_protected(cmd, words) or inside_protected(cwd):
+            return deny("This command names, or runs inside, the sibling-kit list, the plugin registry or the plugin cache. They decide who may touch "
+                        "the run records and belong to the owner, not to an agent.")
         deny(msg + (" (the command could not be parsed)" if not parsed else " (only one plain runner call may touch them)"))
 
 

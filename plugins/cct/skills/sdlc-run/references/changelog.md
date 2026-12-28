@@ -5,6 +5,12 @@ version warning, the **Mechanical** lines are what `adopt` does for you (it adds
 with the stack's defaults and never overwrites a value), the **Manual** lines are printed for
 the engineer. A version with no migration lines needs nothing but a re-run of `adopt`.
 
+## 4.2.5 — fix
+
+- **Records guard, fewer false refusals.** A command that says `.claude` together with a glob, an expansion, a brace, a backtick or a `cd` used to be denied always. It now passes when every path and `cd` in it can be read off its text and stays clear of the real config folder (not it, not in it, not above it, links resolved) from every directory the command may be in. So a project's own `.claude` or `.claude-plugin` folder works.
+- **Still denied:** a live `$`, backtick or brace, inline code for an interpreter, `eval`, `source`, `xargs`, `ln`, options that walk through links (`grep -R`, `find -L`, `cp -r`), and a command that cannot be parsed. The refusal names the rule that matched.
+- **Mechanical:** none. **Manual:** none.
+
 ## 4.2.4 — fix
 
 - **Approval screen and builder brief.** The screen listed edge `packages` with a plain join and crashed on `{name, dir}` objects; the brief read `runner` directly and crashed on `kind: "board"` rows. Both use the contract accessors (`pkg_names`, `runner_of`).

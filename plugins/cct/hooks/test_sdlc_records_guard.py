@@ -1,9 +1,13 @@
 """The records guard: agents neither read nor write the runs folder; one plain runner call is the only way in."""
 import json
 import os
+import re
 import subprocess
 import sys
+import time
 from pathlib import Path
+
+import pytest
 
 HOOK = Path(__file__).resolve().parent / "sdlc-records-guard.py"
 RUNNER = str(Path(__file__).resolve().parent.parent / "skills" / "sdlc-run" / "runner" / "sdlc.py")
@@ -230,9 +234,11 @@ def test_a_command_that_names_the_claude_dir_with_a_glob_expansion_brace_backtic
     home, cfg = tmp_path / "deep" / ".sdlc", tmp_path / "cfg"
     env = {"SDLC_HOME": str(home), "CLAUDE_CONFIG_DIR": str(cfg)}
     for cmd in ("ls ~/.claude/*", "ls ~/.claude/plug?ns", "ls ~/.claude/plugins/[c]ache", "cat $HOME/.claude/x", "echo ~/.claude/{plugins,x}", "echo `id` > .claude/x",
-                "cd ~/.claude && touch f", "pushd .claude", "(cd .claude; touch f)", "ls $CLAUDE_CONFIG_DIR", "CLAUDE_CONFIG_DIR=/x ls /x/*", f"ls {cfg}/pl*",
+                "cd ~/.claude && touch f", "ls $CLAUDE_CONFIG_DIR", "CLAUDE_CONFIG_DIR=/x ls /x/*", f"ls {cfg}/pl*",
                 f"cd {cfg} && ls"):
         assert bash(cmd, home, env=env) == "deny", cmd
+    for cmd in ("pushd .claude", "(cd .claude; touch f)"):  # from the home folder this is the config folder; in a project it is not
+        assert bash(cmd, home, cwd=os.path.expanduser("~"), env=env) == "deny", cmd
     for cmd in ("git add .claude/settings.json", "ls src", "echo $HOME", "ls ~/*.md", "cat .claude/CLAUDE.md"):
         assert bash(cmd, home, env=env) is None, cmd  # a literal command on the repo's own .claude folder, or no .claude at all
 
@@ -248,3 +254,134 @@ def test_a_word_that_expands_onto_a_protected_path_is_denied_whatever_it_looks_l
     assert bash(f"cat {cfg}/sdlc-sibling-k?ts.json", home, cwd=tmp_path, env=env) == "deny"  # absolute, from another directory
     for cmd in ("cat settings.json", "ls plugins/zzz*", "ls set*"):
         assert bash(cmd, home, cwd=cfg, env=env) is None, cmd  # nothing protected comes out of these
+
+
+# A project's own .claude or .claude-plugin folder. H is the fake home folder, P a project in it; every command runs from P.
+PROJECT_ONLY = [
+    "cd P && python3 .claude/skills/x/run.py",
+    "cd P && bash .claude/skills/x/run.sh --all 2>&1 | tail -5",
+    "cd P 2>/dev/null; ls .claude",
+    "python3 P/.claude/skills/x/run.py out/*.json",
+    "python3 .claude/skills/x/run.py; echo $?",
+    "sed -i '' 's/0.30.0/0.30.1/' plugins/cct/.claude-plugin/plugin.json && cd plugins/cct && git diff",
+    "cat .claude-plugin/plugin.json; ls docs/*.md",
+    "git restore .claude/settings.json && npm run lint && grep -rn 'foo.*bar' .claude/ --include=*.md",
+    "cd P/.claude && cd skills && ls ../skills/*",
+    "pushd .claude && ls",
+    "(cd .claude; touch f)",
+    "ls ~/projects/app/.claude/skills/*",
+    "bd comment X-1 'The `.claude/` folder and `.claude-plugin` were read, $5 {ok}'",
+    'cd P && bd comment X-1 "The .claude/ folder and .claude-plugin were read"',
+    'git commit -m "fix: read \\`.claude/skills\\` again"',
+    "bash -c 'cd P && ls .claude/*'",
+]
+
+# Refused before the narrower match, and each can reach the config folder (or cannot be read): they stay refused.
+REACHING = [
+    # into the home folder, then a relative path
+    "cd ~ && ls .claude/*", "cd && ls .claude/*", "cd\nls .claude/*", "cd -- ~ && rm -r .claude/plugins", "cd H && ls .claude/plugins", "cd 'H' && ls .claude",
+    "cd ../.. && ls .claude/plugins", "cd .. && cd .. && touch .claude/plugins/x", "cd / && ls .claude", "cd - && ls .claude/plugins", "pushd ~; ls .claude",
+    "cd ~/projects && ls ../.claude/plugins", "cd P && ls ../../.claude/plugins", "cd P/.claude && ls ../../../.claude/plugins", "c''d ~ && ls .claude/x",
+    "bash -c 'cd ~ && ls .claude/plugins'", "sh -c \"cd ../..; ls .claude/*\"", "eval 'cd ~'; ls .claude/*", "echo x # it is\ncd ~\nls .claude/*",
+    "cd app H; ls .claude/*", "CDPATH=H cd projects && ls .claude/*", "cat .claude/x; cd ~; ls .cl*/plug*", "cat <<EOF | bash\ncd ~\nls .claude/plugins\nEOF",
+    "cd ~+/../.. && ls .claude/*", "cd P && git -C ~ checkout .claude/plugins", "cd P && make -CH .claude/plugins", "cd P && tar -C../.. -xf a.tar .claude/plugins",
+    # variables and command output
+    "D=.claude; ls ~/$D/plugins/*", "X=~; ls $X/.claude/plugins", "ls $HOME/.claude/plugins", "ls ${HOME}/.claude", "A=H; ls $A/.claude", "D=.claude-plugin; ls ~/${D%-plugin}/plugins",
+    "ls $(dirname $PWD)/../.claude/plugins", "ls `echo ~`/.claude/plugins", "cd $OLDPWD; ls .claude", "for d in .claude; do ls H/$d/plugins; done",
+    "bash -c 'ls $HOME/.claude/plugins'", "echo 'ls $HOME/.claude/plugins' | sh", "python3 -c 'import os; os.system(\"ls $HOME/.claude/plugins\")'",
+    "echo \"\\\\$HOME/.claude/plugins\"", "echo a # '\nls $HOME/.claude/plugins # '", "git -c alias.x='!ls $HOME/.claude/plugins' x",
+    # globs and braces
+    "ls ~/.claude/*", "ls H/.claude/plug*", "ls ~/.claude*/plugins", "ls ../../.claude/*", "ls ../../.cl*/plug* .claude", "ls ~/{.claude,x}/plugins", "ls H/{.claude,x}/plugins",
+    "ls ~/.claude/{plugins,x}", "ls ~/(.claude|x)/plugins/*", "ls ~/.c(laude|x)/plug* .claude/x", "ls ~/@(.claude|x)/plugins/*", "ls H/**/plugins .claude/x", "find ~ -name '.claude*'",
+    "ls ~/projects/../.claude/*", "ls ~/projects/*/../../.claude/plugins", "cat '~'/.claude/*", "ls ~/'.claude'/*", "ls \"H\"/.claude/*", "ls ~/.CLAUDE/*.claude",
+    "cd P && ls h/.CLAUDE/plugins .claude/x; cd H_UPPER && ls .claude/plugins",
+    # links
+    "cd homelink && ls .claude/plugins", "ls homelink/.claude/*", "cd cfglink && ls plugins .claude", "ls .claude/cfg/*", "ls .claude/c*/plugins/*", "cd .claude/cfg && ls",
+    "cd P && grep -R x .claude", "ls -RL .cl* .claude", "cd P && cp -r .claude out", "cd P && find -L .claude", "cd P && rg --follow x .claude","ln -s ../.. h2; ls h2/.claude/*", "ln -s H/projects l; ls l/../.claude/*", "cd projlink && ls ../../.claude/plugins",
+    # programs that build the path
+    "cd P && echo .claude | xargs -I@ ls H/@/plugins", "cd P && printf 'H/%s/plugins' .claude", "python3 -c \"import pathlib; print(*(pathlib.Path.home()/'.claude').glob('*'))\"",
+    "cd P && python3 - <<EOF\nimport pathlib\nprint(pathlib.Path.home() / '.claude')\nEOF", "cd P && source ./env.sh && ls .claude/*", "cd P && . ./env.sh && ls .claude/*",
+    # cannot be read
+    "cd P && ls .claude 'unbalanced",
+]
+
+
+def fake_home(tmp_path):
+    """A throw-away home folder with a config folder, one project and links between them."""
+    h = tmp_path / "Home"
+    p = h / "projects" / "app"
+    (h / ".claude" / "plugins" / "cache" / "m").mkdir(parents=True)
+    (h / ".claude" / "sdlc-sibling-kits.json").write_text("{}")
+    (p / ".claude" / "skills").mkdir(parents=True)
+    (p / "plugins" / "cct").mkdir(parents=True)
+    (tmp_path / "away").mkdir()
+    return h, p
+
+
+def add_links(h, p):
+    (p / "homelink").symlink_to(h)
+    (p / "cfglink").symlink_to(h / ".claude")
+    (p / ".claude" / "cfg").symlink_to(h / ".claude")
+    (h / "projects" / "deep" / "er").mkdir(parents=True)
+    (p / "projlink").symlink_to(h / "projects" / "deep" / "er")
+
+
+def fill(cmd, h, p):
+    """H and P stand for the folders; H_UPPER is the home folder spelled in another case, the same folder on macOS."""
+    cmd = re.sub(r"\bH_UPPER\b", str(h).upper(), cmd)
+    cmd = cmd.replace("-CH", f"-C{h}")
+    return re.sub(r"\bP\b", str(p), re.sub(r"\bH\b", str(h), cmd))
+
+
+def home_env(h, **extra):
+    return {"HOME": str(h), "SDLC_HOME": str(h / ".sdlc"), "CLAUDE_CONFIG_DIR": "", "CDPATH": "", **extra}
+
+
+@pytest.mark.parametrize("cmd", PROJECT_ONLY)
+def test_a_command_on_a_projects_own_claude_folder_passes(tmp_path, cmd):
+    h, p = fake_home(tmp_path)
+    assert bash(fill(cmd, h, p), h / ".sdlc", cwd=p, env=home_env(h)) is None
+
+
+@pytest.mark.parametrize("cmd", REACHING)
+def test_a_command_that_can_reach_the_config_folder_stays_denied(tmp_path, cmd):
+    h, p = fake_home(tmp_path)
+    add_links(h, p)
+    assert bash(fill(cmd, h, p), h / ".sdlc", cwd=p, env=home_env(h)) == "deny"
+
+
+@pytest.mark.parametrize("cmd", ["ls .claude/*", "cd .claude && ls", "pushd .claude", "(cd .claude; touch f)", "cat <x | tee .claude/$F"])
+def test_a_project_that_is_the_home_folder_or_leads_to_the_config_folder_is_denied(tmp_path, cmd):
+    h, p = fake_home(tmp_path)
+    assert bash(cmd, h / ".sdlc", cwd=h, env=home_env(h)) == "deny"  # the project is the home folder
+    (tmp_path / "homelink").symlink_to(h)
+    assert bash(cmd, h / ".sdlc", cwd=tmp_path / "homelink", env=home_env(h)) == "deny"  # a link to it
+    (tmp_path / "away" / ".claude").symlink_to(h / ".claude")
+    assert bash(cmd, h / ".sdlc", cwd=tmp_path / "away", env=home_env(h)) == "deny"  # its .claude is a link to the config folder
+    env = home_env(h, CLAUDE_CONFIG_DIR=str(p / ".claude"))
+    assert bash(cmd, h / ".sdlc", cwd=p, env=env) == "deny"  # its .claude is the configured config folder
+    env = home_env(h, CLAUDE_CONFIG_DIR=str(p / ".claude-work"))
+    assert bash("ls .claude-work/*", h / ".sdlc", cwd=p, env=env) == "deny"  # a config folder with a longer name
+
+
+def test_a_command_the_hook_cannot_check_in_time_or_at_all_is_denied(tmp_path):
+    h, p = fake_home(tmp_path)
+    start = time.monotonic()
+    slow = "ls .claude; " + "cd src; " * 20 + " ".join(f"a/{i}" for i in range(20000)) + "; ls ~/.claude/*"
+    assert bash(slow, h / ".sdlc", cwd=p, env=home_env(h)) == "deny"
+    assert time.monotonic() - start < 4.5  # the hook's own timeout is 5 seconds, and a hook that times out allows
+    assert bash("cd a\0b; ls .claude/*", h / ".sdlc", cwd=p, env=home_env(h)) == "deny"
+
+
+def test_the_refusal_says_which_rule_matched(tmp_path):
+    h, p = fake_home(tmp_path)
+
+    def why(cmd):
+        ev = {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(p)}
+        r = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(ev), capture_output=True, text=True, env={**os.environ, **home_env(h)})
+        return json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "live `$`" in why("ls $X/.claude")
+    assert "`cd` does not have one literal target" in why("cd && ls .claude")
+    assert "`~/.claude/*`" in why("ls ~/.claude/*")
+    assert "sibling-kit list" in why("cat sdlc-sibling-kits.json") and "run records under" not in why("cat sdlc-sibling-kits.json")
+    assert "run records under" in why("cat ~/.sdlc/runs/x")
