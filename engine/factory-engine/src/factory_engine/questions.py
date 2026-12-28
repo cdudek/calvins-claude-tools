@@ -19,6 +19,7 @@ import hashlib
 import json
 import re
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -1092,10 +1093,9 @@ def _label(q: dict[str, Any]) -> str:
     return next((o["label"] for o in q["options"] if o["key"] == q["answer"]), str(q["answer"]))
 
 
-def after_answer(store: Store, tracker: Tracker | None) -> None:
-    """What every answer path does once `record_answer` succeeded: write the decision to the
-    ledger and tell the tracker ("Decided: <option> (by owner|default)", the question issue
-    closed). A tracker write that fails stays undone and is retried at the next surface."""
+def note_answers(store: Store) -> None:
+    """Write every decision the ledger does not hold yet to it, once each. OSError when it cannot
+    be written: the answer stays on the question, unapplied, and the next call writes it."""
     rec = store.load()
     if rec is None:
         return
@@ -1106,10 +1106,27 @@ def after_answer(store: Store, tracker: Tracker | None) -> None:
             continue
         if repo is not None and slug:
             act = next((o["action"] for o in q["options"] if o["key"] == q["answer"]), "")
-            ledger.add(repo, slug, {"t": "answer", "run": rec.run_id, "q": q["id"],
-                                    "key": q["answer"], "by": q.get("by", OWNER), "act": act,
-                                    "members": list(q.get("members") or [])})  # fmt: skip
+            row = {"t": "answer", "run": rec.run_id, "q": q["id"], "key": q["answer"],
+                   "by": q.get("by", OWNER), "act": act, "at": q.get("answeredAt"),
+                   "members": list(q.get("members") or [])}  # fmt: skip
+
+            def build(recs: list[dict[str, Any]], row: dict[str, Any] = row) -> list[Any] | None:
+                # a stop between this write and the mark below comes here again
+                return None if any(row.items() <= r.items() for r in recs) else [row]
+
+            ledger.append(repo, slug, build)
         _mark(store, q["id"], recorded=True)
+
+
+def after_answer(store: Store, tracker: Tracker | None) -> None:
+    """What every answer path does once `record_answer` succeeded: write the decision to the
+    ledger and tell the tracker ("Decided: <option> (by owner|default)", the question issue
+    closed). A write that fails stays undone: `apply_answers` makes the ledger's before the
+    answer takes effect, the next surface the tracker's."""
+    try:
+        note_answers(store)
+    except OSError as e:
+        print(f"note: the answer is recorded, its ledger entry not yet ({e})", file=sys.stderr)
     if tracker is not None:
         mirror(store, tracker)
 
@@ -2143,7 +2160,9 @@ def apply_answers(store: Store, tracker: Tracker | None = None) -> RunRecord:
     `split` turns a grouped item question into one question per item.
     `accept-open` closes every stopped milestone child as `done` with an open item (the release PR
     lists it) and goes on; `ship-done` sets `plan.shipDone`, so the milestones step ships the
-    finished milestones and withholds the undetailed rest instead of parking."""
+    finished milestones and withholds the undetailed rest instead of parking.
+    Nothing is applied that the ledger does not hold (`note_answers`)."""
+    note_answers(store)
 
     def waives(q: dict[str, Any]) -> bool:
         return any(

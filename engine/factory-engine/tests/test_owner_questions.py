@@ -178,6 +178,38 @@ def test_an_answer_is_mirrored_and_the_question_issue_closed(repo: Path) -> None
     assert (rec["q"], rec["key"], rec["by"]) == ("stop-1", "a", "owner")
 
 
+def test_an_answer_takes_effect_only_once_the_ledger_holds_it(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factory_engine import ledger
+    from factory_engine.questions import comment_answers
+
+    store, t = asked(repo)
+    q = store.load().questions[0]  # type: ignore[union-attr]
+    real = ledger._write
+
+    def full(*a: Any) -> bool:
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(ledger, "_write", full)
+    t.comment("2", "a")
+    # the watcher hears it, says it was recorded, and so starts the resume
+    assert comment_answers(store, t, "1", "owner")[0] == ["stop-1=a"]
+    with pytest.raises(OSError, match="No space"):
+        apply_answers(store)
+    now = store.load()
+    assert now and now.status == "park" and not now.questions[0]["applied"]
+    monkeypatch.setattr(ledger, "_write", real)
+    assert apply_answers(store).status == "running"
+    rows = [r for r in ledger.read(repo, "chg") if r["t"] == "answer"]
+    assert [(r["q"], r["key"], r["by"]) for r in rows] == [("stop-1", "a", "owner")]
+    # stopped between the ledger's write and the mark on the question: written once all the same
+    store.update(lambda r: r.questions[0].update(recorded=False))
+    apply_answers(store)
+    assert len([r for r in ledger.read(repo, "chg") if r["t"] == "answer"]) == 1
+    assert q["id"] == "stop-1"
+
+
 def test_a_failed_mirror_is_retried_at_the_next_surface(repo: Path) -> None:
     from factory_engine.questions import after_answer
     from factory_engine.trackers import TrackerError
