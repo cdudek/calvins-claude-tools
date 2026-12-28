@@ -522,17 +522,11 @@ def ensure_baseline(g: Gate, target: str) -> tuple[Path, str | None]:
     """(path, None) of the detached baseline worktree at the target with `setup` run (kept when it
     exists: a detached run may still be using it), else (path, why it failed)."""
     path = baseline_path(g)
-    try:
-        unfinished = leftovers.check_worktree(g.top, path)
-        if path.exists() and not unfinished:
-            return path, None
-        if not path.exists():
-            args = ["--detach", "--", str(path), target]
-            code, said = leftovers.add_worktree(g.top, path, args, target)
-            if code:
-                return path, f"could not create the baseline worktree {path}: {said.strip()[:200]}"
-    except RuntimeError as e:
-        return path, str(e)
+    if path.exists():
+        return path, leftovers.why_no_git(path) or None
+    code, said = leftovers.worktree_git(g.top, "add", "--detach", "--", str(path), target)
+    if code:
+        return path, f"could not create the baseline worktree {path}: {said.strip()[:200]}"
     if not run_setup(g, path):
         return path, f"setup `{g.plan.get('setup')}` failed in the baseline worktree {path}"
     return path, None
@@ -540,7 +534,7 @@ def ensure_baseline(g: Gate, target: str) -> tuple[Path, str | None]:
 
 def drop_baseline(g: Gate) -> None:
     if baseline_path(g).exists():
-        leftovers.drop_worktree(g.top, baseline_path(g))
+        leftovers.worktree_git(g.top, "remove", "--force", "--", str(baseline_path(g)))
 
 
 # ---- checkpoints ----

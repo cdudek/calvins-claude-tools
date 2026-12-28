@@ -9,7 +9,6 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable
-from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -23,8 +22,6 @@ if TYPE_CHECKING:
 
 # Setup and the project's checks run through here; a cheap gate can take many minutes.
 TIMEOUT = 3600
-# descriptors the children of this thread's commands inherit (a lock they hold while they run)
-KEEP_FDS: ContextVar[tuple[int, ...]] = ContextVar("KEEP_FDS", default=())
 
 
 class Shell(Protocol):
@@ -40,9 +37,8 @@ class RealShell:
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
             try:
                 p = subprocess.Popen(
-                    argv, cwd=cwd, env=env, stdout=out, stderr=err, start_new_session=True,
-                    pass_fds=KEEP_FDS.get(),
-                )  # fmt: skip
+                    argv, cwd=cwd, env=env, stdout=out, stderr=err, start_new_session=True
+                )
             except OSError as e:
                 return 127, str(e)
             try:

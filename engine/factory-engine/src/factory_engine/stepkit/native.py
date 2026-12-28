@@ -1781,11 +1781,13 @@ def ensure_worktree(env: NativeEnv, slug: str, name: str, cut: str | Callable[[]
     """The milestone's checkout. `cut` may be a callable: it is evaluated only when the cut is
     needed, so a resumed milestone never computes (or conflicts on) a cut it does not use."""
     path = env.ctx.repo / ".worktrees" / f"{slug}-{name}"
-    fresh = leftovers.check_worktree(env.ctx.repo, path)
-    if path.exists() and not fresh:
+    leftovers.refuse_unknown(path)
+    if path.exists():
         return path
     branch = f"milestone/{slug}-{name}" if name != "release" else f"release/{slug}"
     run = env.shell.run
+    # a folder deleted outside git is no checkout: its one record goes, a locked one stays
+    leftovers.worktree_git(env.ctx.repo, "remove", "--force", str(path), shell=env.shell)
     missing = run(
         ["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], env.ctx.repo
     )[0]
@@ -1804,25 +1806,23 @@ def ensure_worktree(env: NativeEnv, slug: str, name: str, cut: str | Callable[[]
             start = sha.strip()
             break
     if missing:
-        args = ["-b", branch, str(path), start]
-        code, out = leftovers.add_worktree(env.ctx.repo, path, args, start, env.shell)
+        code, out = leftovers.worktree_git(
+            env.ctx.repo, "add", "-b", branch, str(path), start, shell=env.shell
+        )
         if code != 0:  # a missing ref: say so, never run steps in no checkout
             raise RuntimeError(f"git worktree add {branch} from {ref} failed: {out.strip()[-300:]}")
         return path
     # a branch an earlier run (1.x) left behind: reuse it and its checkout, keep its work
     held = worktree_of(env, branch)
-    if held and held != path:
-        leftovers.check_worktree(env.ctx.repo, held)
-        held = worktree_of(env, branch)
     if held:
-        if why := leftovers.why_no_git(held):  # its disk is away, say: never call that dirty
+        if why := leftovers.why_no_git(held):  # never call that "uncommitted changes"
             raise RuntimeError(f"{branch} is checked out at {held}: {why}")
         if run(["git", "-C", str(held), "status", "--porcelain"], env.ctx.repo)[1].strip():
             raise RuntimeError(f"{branch} is checked out at {held} with uncommitted changes")
         path = held
     else:
-        code, out = leftovers.add_worktree(
-            env.ctx.repo, path, [str(path), branch], start, env.shell
+        code, out = leftovers.worktree_git(
+            env.ctx.repo, "add", str(path), branch, shell=env.shell
         )
         if code != 0:
             raise RuntimeError(f"git worktree add {path} {branch} failed: {out.strip()[-300:]}")
@@ -2132,7 +2132,7 @@ def release_checkout(env: NativeEnv, call: StepCall, slug: str, last: str, ref: 
     )
     git = env.shell.run
     if last:
-        leftovers.check_worktree(env.ctx.repo, own)
+        leftovers.refuse_unknown(own)
     if last and own.exists():
         head = git(["git", "-C", str(own), "rev-parse", "HEAD"], env.ctx.repo)
         tip = git(["git", "rev-parse", ref], env.ctx.repo)
