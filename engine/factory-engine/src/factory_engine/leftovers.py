@@ -316,8 +316,8 @@ def add_worktree(
             KEEP_FDS.reset(keep)
         listed = _git(repo, "worktree", "list", "--porcelain").stdout.splitlines()
         if code == 0 or not (wt.exists() or f"worktree {wt.resolve()}" in listed):
-            note.unlink()
-            lock.unlink()  # a daemon git left behind holds the old file, never the next one
+            note.unlink(missing_ok=True)
+            lock.unlink(missing_ok=True)  # a daemon git left keeps the old file
     return code, out
 
 
@@ -339,6 +339,15 @@ def drop_worktree(repo: Path, wt: Path, force: int = 1) -> None:
         )
 
 
+def _refuse_unknown(wt: Path) -> None:
+    """Without the engine's note, a folder git does not know stays where it is."""
+    if wt.exists() and (why := why_no_git(wt)):
+        raise RuntimeError(
+            f"{why}. The engine has no note of making it, so nothing was moved "
+            "(after moving the repository: `git worktree repair`)"
+        )
+
+
 def check_worktree(repo: Path, wt: Path) -> bool:
     """Before `wt` is used or made: a folder an interrupted `add_worktree` left broken is moved
     into `.factory/kept`, never deleted. Any other folder git does not know raises and stays.
@@ -355,13 +364,12 @@ def check_worktree(repo: Path, wt: Path) -> bool:
     if not _noted(note, wt):
         if not wt.exists():
             drop_worktree(repo, wt)  # deleted outside git: its stale record goes
-        elif why := why_no_git(wt):
-            raise RuntimeError(
-                f"{why}. The engine has no note of making it, so nothing was moved "
-                "(after moving the repository: `git worktree repair`)"
-            )
+        _refuse_unknown(wt)
         return False
     with _locked(lock, wt):
+        if not _noted(note, wt):  # the one waited for reported back and took its note along
+            _refuse_unknown(wt)
+            return False
         whole = wt.exists() and _healthy(wt)
         if wt.exists() and not whole:
             kept = main / ".factory" / "kept"
@@ -376,8 +384,8 @@ def check_worktree(repo: Path, wt: Path) -> bool:
             print(f"factory: {wt} was a half-made worktree, moved to {to}", file=sys.stderr)
         if not wt.exists():
             drop_worktree(repo, wt, force=2)
-        note.unlink()
-        lock.unlink()
+        note.unlink(missing_ok=True)
+        lock.unlink(missing_ok=True)
     return whole
 
 

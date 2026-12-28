@@ -11,6 +11,8 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -186,6 +188,42 @@ def test_nothing_moves_while_the_repositorys_git_does_not_answer(
     with pytest.raises(RuntimeError, match=f"git cannot run in {repo}: "):
         native.ensure_worktree(e, "x", "M7", "main")
     assert _files(wt) == before and not list((tmp_path / "cwd").iterdir())
+
+
+def test_a_note_taken_back_while_waiting_moves_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    e, _, _ = _adopted(tmp_path, {"c.txt": "c"})
+    repo = e.ctx.repo
+    wt = native.ensure_worktree(e, "x", "M7", "main")
+    note = _noted(repo, wt)
+    real = leftovers._locked
+
+    @contextmanager
+    def after_the_other(lock: Path, folder: Path) -> Iterator[int]:
+        note.unlink()  # its git reported back while this one waited for the lock
+        with real(lock, folder) as fd:
+            yield fd
+
+    monkeypatch.setattr(leftovers, "_locked", after_the_other)
+    assert leftovers.check_worktree(repo, wt) is False
+    assert wt.exists() and not _kept(repo, wt).exists()
+
+
+def test_a_whole_baseline_whose_add_never_reported_back_gets_its_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    e, _, _ = _adopted(tmp_path, {"c.txt": "c"})
+    repo = e.ctx.repo
+    wt = repo / ".worktrees" / "base"
+    monkeypatch.setattr(gate_run, "baseline_path", lambda g: wt)
+    g = gate_run.Gate.__new__(gate_run.Gate)
+    g.top, g.plan = repo, {}
+    assert gate_run.ensure_baseline(g, "main") == (wt, None)
+    _noted(repo, wt)
+    g.plan = {"setup": "touch setup-ran"}
+    assert gate_run.ensure_baseline(g, "main") == (wt, None)
+    assert (wt / "setup-ran").exists()
 
 
 ENGINE = """
