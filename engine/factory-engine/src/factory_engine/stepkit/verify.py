@@ -403,22 +403,21 @@ def light_carry(
     gaps: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """The light path's scope. The hidden tests' rows (code ran them, `hidden`) are the scenarios.
-    A requirement the builder proved live (latest evidence PASS) is carried into the report as
-    PASS with the builder's command and observed output, label `builder`, unless the last final
-    report had it FAIL (a fix round's builder does not clear a verifier's FAIL; fresh proof does
-    clear an UNVERIFIED, which is what asked for it) and
-    evidence only counts when its `sha` holds the same code as the candidate, or nothing that
-    changed since can reach it (`fresh`): a fix or a base merge that can makes it a recheck. It
-    must also fit the requirement's kind (`fit`, `proof.check`). When every hidden test passed, a
-    requirement the builder did not prove is carried by them (label `hidden-tests`) only when
-    every acceptance id it names (`acs`, from its `ac` tag in change.md) is covered by a hidden
-    test that passed (`covers`), never one that names none, and never one whose builder evidence
-    is FAIL or one a design board is compared for (`boards`, the agent's) or a ui-flow one with a proof gap (`gaps`: a missing
-    capture is for the builder to supply, a hidden test does not stand in). Requirements that
-    share an acceptance id need their own
-    builder evidence: hidden tests credit none of them. `carry` is what `carry_over` found (a
-    previous final report). What stays in `recheck` is the agent's when boards are compared, and
-    an UNVERIFIED row otherwise."""
+    A requirement the builder proved live (latest evidence PASS) is carried into the report as PASS
+    with the builder's command and observed output, label `builder`, unless the last final report
+    had it FAIL (a fix round's builder does not clear a verifier's FAIL; fresh proof does clear an
+    UNVERIFIED, which is what asked for it) and evidence only counts when its `sha` holds the same
+    code as the candidate, or nothing that changed since can reach it (`fresh`): a fix or a base
+    merge that can makes it a recheck. It must also fit the requirement's kind (`fit`,
+    `proof.check`). When every hidden test passed, a requirement the builder did not prove is
+    carried by them (label `hidden-tests`) only when every acceptance id it names (`acs`, from its
+    `ac` tag in change.md) is covered by a hidden test that passed (`covers`), never one that names
+    none, and never one whose builder evidence is FAIL or one a design board is compared for
+    (`boards`, the agent's) or a ui-flow one with a proof gap (`gaps`: a missing capture is for the
+    builder to supply, a hidden test does not stand in). Requirements that share an acceptance id
+    need their own builder evidence: hidden tests credit none of them. `carry` is what `carry_over`
+    found (a previous final report). What stays in `recheck` is the agent's when boards are
+    compared, and an UNVERIFIED row otherwise."""
     before = report.normalized((previous or {}).get("requirements"))
     failed = {r.get("id") for r in before if r.get("result") == "FAIL"}
     stale = {e["req"] for e in evidence if e.get("result") == "PASS" and not fresh(e)}
