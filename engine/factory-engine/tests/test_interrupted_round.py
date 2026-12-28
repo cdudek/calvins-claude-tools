@@ -326,3 +326,32 @@ def test_a_setup_that_failed_in_a_new_worktree_runs_again(tmp_path: Path) -> Non
     ready.unlink()
     assert "setup" in w.t.start(GAP1).text
     assert not w.t.start(GAP1).ok  # never handed out without its setup
+
+
+def test_a_visit_stopped_after_its_round_ended_answers_what_the_round_did(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from factory_engine.ports import Result
+    from factory_engine.stepkit import native
+    from tests.test_native import FakeAgent, FakeTasks, call, env
+
+    tasks = FakeTasks()
+    paid: list[int] = []
+    said = {"status": "exhausted", "task": "M1-gap", "refuted": [{"req": "req-1"}], "left": ["x"]}
+
+    def round_(c, *_a):  # type: ignore[no-untyped-def]
+        paid.append(c.visit)
+        tasks.add({"t": "round", "M": "M1", "T": "M1-gap", "state": "begun"})
+        return Result(output=said, outcome="exhausted", log="one is left")
+
+    monkeypatch.setattr(native, "_fix_round", round_)
+    e = env(FakeAgent(), tasks, tmp_path)
+    first = call("builder_fix", milestone={"id": "M1", "tasks": []})
+    want = native.builder_fix(first, e)
+    tasks.add({"t": "round", "M": "M2", "T": "M1-gap", "state": "begun"})  # another milestone's
+    again = native.builder_fix(replace(first, visit=2, since=1), e)
+    assert paid == [1] and again == want and again.output == said
+    native.builder_fix(replace(first, visit=2), e)  # not stopped: a round of its own
+    assert paid == [1, 2]
