@@ -52,14 +52,20 @@ REVIEW_ROWS = {"verify", "owner-check", "proof", "attempt", "resume", "deviation
 def review_candidate(ctx: RunContext, plan: dict[str, Any], uses: str) -> str:
     """What a paid review judges, as one text: the commit of a clean checkout and its base, the
     documents that lie beside it, the repo's settings and own steps, the hidden checks and the
-    ledger but for the reviews' own rows. "" when it cannot be told, or for any other step."""
+    ledger but for the reviews' own rows. For the hidden tests' writer: the approved commit.
+    "" when it cannot be told, or for any other step."""
+    if uses not in PAID_REVIEWS and uses != "holdout-write":
+        return ""
     change = plan.get("change") or {}
-    if uses not in PAID_REVIEWS or not all(change.get(k) for k in ("slug", "planPath", "approved")):
+    if not all(change.get(k) for k in ("slug", "planPath", "approved")):
         return ""
 
     def git(*args: str) -> str | None:
         code, out = RealShell().run(["git", *args], ctx.cwd)
         return out.strip() if code == 0 else None
+
+    if uses == "holdout-write":  # it reads the issue and the base app only
+        return git("rev-parse", "--verify", f"{change['approved']}^{{commit}}") or ""
 
     if git("status", "--porcelain", "--untracked-files=no") != "" or not (
         head := git("rev-parse", "HEAD")
