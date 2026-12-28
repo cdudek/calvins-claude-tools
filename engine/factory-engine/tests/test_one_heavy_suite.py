@@ -22,6 +22,13 @@ from tests.test_tasks import World
 T = "tests/test_x.py"
 
 
+@pytest.fixture(autouse=True)
+def _found_from_any_folder(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Children start in other folders, and on CI the package is on a relative path only."""
+    src = str(Path(gate_run.__file__).resolve().parents[1])
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([src, os.environ.get("PYTHONPATH", "")]))
+
+
 def _repo(at: Path, line: str) -> Path:
     at.mkdir()
     _git(at, "init", "-q", "-b", "main")
