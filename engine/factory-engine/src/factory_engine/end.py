@@ -110,9 +110,6 @@ def cmd_end(repo: Path, ident: str, reason: str, tracker: Tracker | None) -> int
             if wt.is_dir():
                 stopped += leftovers.stop(wt)
 
-    # after the engines are gone: a live one would arm its PR again
-    armed = _disarm(repo, _branches(runs))
-
     def close(r: RunRecord) -> None:
         if r.status != "done":
             r.status, r.reason = BLOCKED, f"ended: {reason}"
@@ -125,6 +122,9 @@ def cmd_end(repo: Path, ident: str, reason: str, tracker: Tracker | None) -> int
 
     for run_id, _ in runs:
         GitRefStore(repo, run_id).update(close)
+    # engines gone (a live one would arm its PR again) and the run marked ended first, so no resume
+    # takes it up while GitHub answers
+    armed = _disarm(repo, _branches(runs))
     root = GitRefStore(repo, root_id).load()
     issue = str((root.issue if root else {}).get("id") or "")
     if tracker is not None and issue and root:

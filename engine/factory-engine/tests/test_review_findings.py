@@ -152,7 +152,7 @@ def test_claim_child_takes_an_old_lease_whose_pid_was_reused(
 
 
 # -- 3: a dropped run's PRs never merge themselves later
-def fake_gh(tmp: Path, monkeypatch: pytest.MonkeyPatch, refuse: bool) -> Path:
+def fake_gh(tmp: Path, monkeypatch: pytest.MonkeyPatch, repo: Path, refuse: bool) -> Path:
     """A `gh` with one armed PR from the run's milestone branch and one from a look-alike."""
     log, bin_ = tmp / "gh.log", tmp / "bin"
     bin_.mkdir()
@@ -162,7 +162,7 @@ echo "$*" >> {log}
 case "$1 $2" in
   "pr list") case "$4" in milestone/x-M1) echo '[{{"number":7}}]';; *) echo '[]';; esac;;
   "pr view") echo '{{"autoMergeRequest":{{"enabledAt":"now"}}}}';;
-  "pr merge") {merge};;
+  "pr merge") git -C {repo} cat-file blob refs/factory/x/run:run.json >> {log}; {merge};;
 esac
 """)
     (bin_ / "gh").chmod(0o755)
@@ -175,12 +175,14 @@ def test_end_disarms_the_runs_open_prs(
     repo: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str], refuse: bool,
 ) -> None:  # fmt: skip
-    log = fake_gh(tmp_path_factory.mktemp("gh"), monkeypatch, refuse)
+    log = fake_gh(tmp_path_factory.mktemp("gh"), monkeypatch, repo, refuse)
     plan = {"change": {"slug": "x"}, "shipping": {"base": "main"}, "milestones": [{"id": "M1"}]}
     rec(repo, "x", plan=plan)
     code = cli.main(["end", "x", "--reason", "dropped", "--repo", str(repo)])
     said = log.read_text()
     assert "pr merge 7 --disable-auto" in said and "release/x" in said
+    # ended before GitHub is asked: nothing resumes the run while it answers
+    assert '"ended": "dropped"' in said.split("pr merge 7")[1]
     err = capsys.readouterr().err
     assert (code, "PR 7" in err and "not allowed" in err) == ((1, True) if refuse else (0, False))
 
