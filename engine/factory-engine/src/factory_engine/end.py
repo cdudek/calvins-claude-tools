@@ -135,7 +135,11 @@ def cmd_end(repo: Path, ident: str, reason: str, tracker: Tracker | None) -> int
             if wt.is_dir():
                 stopped += leftovers.stop(wt)
 
+    before = {i: rec.lease for i, rec in runs}
+
     def close(r: RunRecord) -> None:
+        if r.lease and not repos.same_holder(r.lease, before[r.run_id]):
+            raise LookupError(f"{r.run_id} was taken up meanwhile on {r.lease.get('host')}")
         if r.status != "done":
             r.status, r.reason = BLOCKED, f"ended: {reason}"
         r.lease.clear()
@@ -145,8 +149,12 @@ def cmd_end(repo: Path, ident: str, reason: str, tracker: Tracker | None) -> int
         if r.run_id == root_id:
             r.issue["ended"] = reason
 
-    for run_id, _ in runs:
-        GitRefStore(repo, run_id).update(close)
+    try:
+        for run_id, _ in sorted(runs, key=lambda x: x[0] != root_id):  # the run itself first
+            GitRefStore(repo, run_id).update(close)
+    except LookupError as e:
+        print(f"refused: {e.args[0]}: end it again", file=sys.stderr)
+        return 1
     free_folders(repo, root_id)
     # engines gone (a live one would arm its PR again) and the run marked ended first, so no resume
     # takes it up while GitHub answers

@@ -384,6 +384,78 @@ def test_a_resume_judges_the_record_it_claimed(
     assert rec is not None and rec.status == "done" and not rec.lease and ports.calls == []
 
 
+def test_an_answer_that_comes_while_a_resume_lets_go_is_not_left_without_a_driver(
+    repo: Path, sdefs: dict[str, StepDef], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_go(repo, FakeTracker(), sdefs)
+    store = GitRefStore(repo, SLUG)
+    store.update(lambda r: (setattr(r, "status", "park"), setattr(r, "reason", "why")))
+    real, judged = cli_owner._resume_claimed, []
+
+    def claimed(*a: Any) -> int:
+        judged.append(a[3].status)
+        if len(judged) > 1:
+            store.update(lambda r: setattr(r, "status", "done"))
+            return 0
+        code = real(*a)
+        store.update(lambda r: setattr(r, "status", "running"))  # a refused resume's answer
+        return code
+
+    monkeypatch.setattr(cli_owner, "_resume_claimed", claimed)
+    assert cmd_resume(repo, "1", defs=sdefs, tracker=None, cfg=CFG, ports=None) == 0
+    rec = store.load()
+    assert judged == ["park", "running"] and rec is not None and not rec.lease
+
+
+def test_a_failed_write_of_the_phase_leaves_no_claim_behind(
+    repo: Path, sdefs: dict[str, StepDef], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_go(repo, FakeTracker(), sdefs)
+
+    def fails(*a: Any) -> RunRecord:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cli_owner, "_take_answers", fails)
+    with pytest.raises(OSError):
+        cmd_resume(repo, "1", defs=sdefs, tracker=None, cfg=CFG, ports=None)
+    rec = GitRefStore(repo, SLUG).load()
+    assert rec is not None and not rec.lease
+
+
+def test_end_leaves_a_run_that_was_taken_up_while_it_worked(
+    repo: Path, sdefs: dict[str, StepDef], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_go(repo, FakeTracker(), sdefs)
+    store = GitRefStore(repo, SLUG)
+    far = {"pid": 1, "machine": "elsewhere", "host": "far", "resuming": "answers"}
+
+    def folders(*a: Any) -> list[Path]:
+        store.update(lambda r: setattr(r, "lease", dict(far)))
+        return []
+
+    monkeypatch.setattr("factory_engine.end.leftovers.folders_of", folders)
+    assert cmd_end(repo, "1", "dropped", None) == 1
+    rec = store.load()
+    assert rec is not None and rec.lease == far and not rec.issue.get("ended")
+
+
+def test_a_run_that_just_stopped_is_its_drivers_until_it_lets_go(
+    repo: Path, sdefs: dict[str, StepDef], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_go(repo, FakeTracker(), sdefs)
+    store, held = GitRefStore(repo, SLUG), []
+
+    def run(self: Executor, *, resume: bool = False) -> RunRecord:
+        rec = store.update(lambda r: setattr(r, "status", "blocked"))
+        held.append(cli_owner._lease_held(rec, repo))  # its owner hook may still send it on
+        return rec
+
+    monkeypatch.setattr(Executor, "run", run)
+    cmd_run_issue(repo, "1", defs=sdefs, tracker=None, cfg=CFG, ports=ScriptedPorts({}).ports)
+    rec = store.load()
+    assert held == [True] and rec is not None and not rec.lease
+
+
 def test_a_claim_written_without_a_start_time_still_counts(monkeypatch: pytest.MonkeyPatch) -> None:
     with monkeypatch.context() as m:
         m.setattr(repos, "process_start", lambda pid: None)  # `ps` failed just then

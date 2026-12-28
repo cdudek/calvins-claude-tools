@@ -76,6 +76,11 @@ def lease() -> dict[str, Any]:
             **({"started": started} if started is not None else {"at": time.time()})}  # fmt: skip
 
 
+def same_holder(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Two leases of one process, whatever phase of its work (`resuming`) each was written in."""
+    return bool(a) and {**a, "resuming": 0} == {**b, "resuming": 0}
+
+
 def lease_alive(held: dict[str, Any], last_write: float | None = None) -> bool:
     """Is the process a lease names still there? True when it cannot be told (another machine,
     no `ps`). A lease from before 2.25.7 has no start time: a process that started after the run's

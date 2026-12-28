@@ -259,7 +259,8 @@ def cmd_run_issue(
     store = GitRefStore(repo, run_id)
     off = frozenset(rec.off)
     flow = apply_off(load_merged(resolve_flow_path(rec.flow))[0], defs, off)
-    me = repos.lease()
+    # held until the `finally` below, also while this process still deals with a stop
+    me = {**repos.lease(), "resuming": "driving"}
 
     def start(r: RunRecord) -> None:
         if _lease_held(r, repo) and r.lease != me:  # lost the race to another `run`
@@ -451,21 +452,39 @@ def cmd_resume(
             _take_answers(repo, run_id, store, tracker, cfg)
         print(f"{run_id}: {e.args[0]}", file=sys.stderr)
         return 1
+    code, going = 1, False
+
+    def release(r: RunRecord) -> None:
+        nonlocal going
+        if not (mine := repos.same_holder(r.lease, me)) or not going or r.status != RUNNING:
+            going = False
+            if mine:
+                r.lease.clear()
+
     try:
-        rec = _take_answers(repo, run_id, store, tracker, cfg)
-        me["resuming"] = "driving"
-        store.update(lambda r: r.lease.update(me))
-        return _resume_claimed(repo, ident, run_id, rec, store, defs, tracker, cfg, ports, flow,
-                               worktree, holdouts, steps)  # fmt: skip
+        # again when a refused resume's answer set the run going after this one had judged it
+        for _ in range(3):
+            going = False
+            rec = _take_answers(repo, run_id, store, tracker, cfg)
+            store.update(lambda r: r.lease.update(resuming="driving"))
+            code = _resume_claimed(repo, ident, run_id, rec, store, defs, tracker, cfg, ports,
+                                   flow, worktree, holdouts, steps)  # fmt: skip
+            going = True
+            store.update(release)
+            if not going:
+                break
+        return code
     finally:
-        store.update(lambda r: r.lease.clear() if r.lease == me else None)
+        going = False
+        store.update(release)
 
 
 def _take_answers(
     repo: Path, run_id: str, store: GitRefStore, tracker: Tracker | None, cfg: TrackerConfig
 ) -> RunRecord:
     """The owner's answers and the state of the questions; drives nothing."""
-    _, rec = find_run(repo, run_id)
+    if (rec := store.load()) is None:
+        raise LookupError(f"no run `{run_id}` in {repo}")
     issue = str(rec.issue.get("id") or "")
     by_comment = tracker is not None and cfg.type in COMMENT_TRACKERS
     if tracker is not None and issue and by_comment:
