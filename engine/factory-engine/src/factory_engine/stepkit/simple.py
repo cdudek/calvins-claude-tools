@@ -388,6 +388,19 @@ def asked_anew(kit: Kit, ins: dict[str, Any]) -> str:
     return "" if was == want else "recheck"
 
 
+def beyond_grant(kit: Kit, ins: dict[str, Any], waived: set[str]) -> tuple[int, int]:
+    """(not looked at, failing) in the last final check's report, without the requirements and the
+    hidden checks the owner already shipped without."""
+    seen = ins.get("verifyOut") or {}
+    held = kit.change.withheld_checks() if kit and kit.change else set()
+    rows = [r for r in seen.get("requirements") or []
+            if isinstance(r, dict) and str(r.get("id")) not in waived]  # fmt: skip
+    rows += [s for s in seen.get("scenarios") or []
+             if isinstance(s, dict) and report._sid(s.get("id")) not in held]  # fmt: skip
+    left = sum(1 for r in rows if r.get("result") == "UNVERIFIED")
+    return left, sum(1 for r in rows if r.get("result") == "FAIL")
+
+
 def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """`recheck` names the reviews the next pass runs again: the ones that failed in this pass,
     and only when a fix round follows. Every other review keeps its verdict (the batch rule)."""
@@ -404,7 +417,14 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     gone = receipts.waived(kit.change.records()) if kit and kit.change else {}
     left_open = unproven and ((ids := unproven_why(ins)[0]) == [] or set(ids) - set(gone))
     if (grant := ship_stands(kit, ins)) and not left_open:
-        return ship_triage(ins, out, failing, [*carried, *held_open], grant.get("findings"))
+        # the last look stopped at the failure the owner now ships without: the rest gets its look.
+        # What fails or stays unseen after that is not covered by their word: they are asked again
+        unseen, fails = beyond_grant(kit, ins, set(gone))
+        if unseen and (ins.get("previous") or {}).get("status") != "recheck":
+            why = f"{unseen} requirement(s) or hidden check(s) not looked at on this candidate"
+            return result(output={**out, "status": "recheck", "note": why})
+        if not unseen and not fails:
+            return ship_triage(ins, out, failing, [*carried, *held_open], grant.get("findings"))
     unverified = ins.get("verify") == "unverified"  # inconclusive is never a pass
     if unverified and not failing and int(ins.get("verifyVisits") or 0) < 2:
         why = _first_line(ins.get("verifyLog")) or "no reason given"

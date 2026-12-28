@@ -121,6 +121,11 @@ def shipped(recs: Records) -> dict[str, Any] | None:
     return latest(recs, "grant", kind="ship")
 
 
+def ships(recs: Records) -> list[dict[str, Any]]:
+    """Every "ship what passes" grant, oldest first: a failure found after one needs the next."""
+    return [r for r in recs if r.get("t") == "grant" and r.get("kind") == "ship"]
+
+
 def owner_ids(recs: Records, extra: Collection[str] = ()) -> list[str]:
     """The owner's own findings (`factory finding`) the ledger knows: the ones filed, and the ones
     a fix-round grant lists; `extra` are the open items of the run record, which also holds one no

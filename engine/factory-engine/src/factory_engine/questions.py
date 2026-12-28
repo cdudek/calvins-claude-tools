@@ -2222,7 +2222,8 @@ def apply_answers(store: Store, tracker: Tracker | None = None) -> RunRecord:
     # decided once: a lost race runs `mutate` again, when the milestones may be closed already
     drop, keep = _settle_order(store, now) if (now := store.load()) else ({}, set())
     rec = store.update(mutate)
-    if tracker is not None and rec.issue.get("followupDraft"):
+    owed = rec.issue.get("followupDraft") or rec.issue.get("followupMore")
+    if tracker is not None and owed:
         from factory_engine.ship import file_followup
 
         file_followup(store, tracker)  # before the release goes on: its PR links the follow-up

@@ -103,9 +103,10 @@ def test_a_docs_only_head_keeps_the_previous_check_results(repo: Path) -> None:
     assert out is not None and out.ok and out.ran and "not run again" in out.transcript
 
 
-def test_a_code_head_runs_the_checks_again(repo: Path) -> None:
+@pytest.mark.parametrize("name", ["src/a.py", "src/prompts/checkout.md"])
+def test_a_code_head_runs_the_checks_again(repo: Path, name: str) -> None:
     proven = checks_repo(repo)
-    head = commit(repo, {"README.md": "new words\n", "src/a.py": "z\n"})
+    head = commit(repo, {"README.md": "new words\n", name: "z\n"})
     assert verify.docs_since_proven(kit_of(repo, recs=[passed(repo, proven)]), head, "") is None
 
 
