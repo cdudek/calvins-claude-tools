@@ -178,6 +178,87 @@ def test_an_answer_is_mirrored_and_the_question_issue_closed(repo: Path) -> None
     assert (rec["q"], rec["key"], rec["by"]) == ("stop-1", "a", "owner")
 
 
+def test_an_answer_takes_effect_only_once_the_ledger_holds_it(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factory_engine import ledger
+    from factory_engine.questions import comment_answers
+
+    store, t = asked(repo)
+    q = store.load().questions[0]  # type: ignore[union-attr]
+    real = ledger._write
+
+    def full(*a: Any) -> bool:
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(ledger, "_write", full)
+    t.comment("2", "a")
+    # the watcher hears it, says it was recorded, and so starts the resume
+    assert comment_answers(store, t, "1", "owner")[0] == ["stop-1=a"]
+    with pytest.raises(OSError, match="No space"):
+        apply_answers(store)
+    now = store.load()
+    assert now and now.status == "park" and not now.questions[0]["applied"]
+    monkeypatch.setattr(ledger, "_write", real)
+    assert apply_answers(store).status == "running"
+    rows = [r for r in ledger.read(repo, "chg") if r["t"] == "answer"]
+    assert [(r["q"], r["key"], r["by"]) for r in rows] == [("stop-1", "a", "owner")]
+    # stopped between the ledger's write and the mark on the question: written once all the same
+    store.update(lambda r: r.questions[0].update(recorded=False))
+    apply_answers(store)
+    assert len([r for r in ledger.read(repo, "chg") if r["t"] == "answer"]) == 1
+    assert q["id"] == "stop-1"
+
+
+def test_an_answer_the_ledger_lacks_decides_nothing_anywhere(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factory_engine import ledger, questions
+    from factory_engine.stepkit.risk import approved_tier
+
+    store, _ = asked(repo)
+    q = store.load().questions[0]  # type: ignore[union-attr]
+    record_answer(store, q["id"], "a", q["digest"])
+    now = store.load()
+    assert now and questions.unwritten(now.questions[0])
+    # what a running release reads: an accepted item, an accepted tier
+    item = {"id": "item-1", "kind": "item", "status": "answered", "answer": "a",
+            "recorded": False, "options": [{"key": "a", "action": "accept"}]}  # fmt: skip
+    now.questions, now.items = [item], [{"id": "item-1", "kind": "tier-approval", "tier": "high"}]
+    assert questions.accepted_ids(now) == set() and approved_tier(now) == ""
+    item["recorded"] = True
+    assert questions.accepted_ids(now) == {"item-1"} and approved_tier(now) == "high"
+
+    # the owner chose again while the first choice was being written: the second is not marked
+    real = ledger.append
+
+    def slow(*a: Any) -> Any:
+        done = real(*a)
+        store.update(lambda r: r.questions[0].update(answer="b"))
+        return done
+
+    monkeypatch.setattr(ledger, "append", slow)
+    questions.note_answers(store)
+    assert questions.unwritten(store.load().questions[0])  # type: ignore[union-attr]
+    monkeypatch.setattr(ledger, "append", real)
+    questions.note_answers(store)
+    assert [r["key"] for r in ledger.read(repo, "chg") if r["t"] == "answer"] == ["a", "b"]
+
+
+def test_an_older_engines_ledger_row_is_not_written_twice(repo: Path) -> None:
+    from factory_engine import ledger, questions
+
+    store, _ = asked(repo)
+    q = store.load().questions[0]  # type: ignore[union-attr]
+    record_answer(store, q["id"], "a", q["digest"])
+    act = next(o["action"] for o in q["options"] if o["key"] == "a")
+    run = store.load().run_id  # type: ignore[union-attr]
+    ledger.add(repo, "chg", {"t": "answer", "run": run, "q": q["id"], "key": "a", "by": "owner",
+                             "act": act, "members": list(q.get("members") or [])})  # fmt: skip
+    questions.note_answers(store)
+    assert len([r for r in ledger.read(repo, "chg") if r["t"] == "answer"]) == 1
+
+
 def test_a_failed_mirror_is_retried_at_the_next_surface(repo: Path) -> None:
     from factory_engine.questions import after_answer
     from factory_engine.trackers import TrackerError

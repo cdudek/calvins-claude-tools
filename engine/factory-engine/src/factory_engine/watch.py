@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine.intake import Host, check_intake
-from factory_engine.questions import poll_answers, since_of, watched
+from factory_engine.questions import poll_answers, since_of, unwritten, watched
 from factory_engine.runs import current_runs, list_runs
 from factory_engine.schema import BLOCKED, PARK
 from factory_engine.store import GitRefStore
@@ -170,20 +170,24 @@ def sweep_answers(
         if tracker is None or not cfg.owner:
             continue
         stops = [(i, r) for i, r in current_runs(list_runs(repo))
-                 if "/" not in i and r.status in (BLOCKED, PARK) and watched(r)]  # fmt: skip
+                 if "/" not in i and r.status in (BLOCKED, PARK)
+                 and (watched(r) or any(map(unwritten, r.questions)))]  # fmt: skip
         if not stops:
             continue
         ids = sorted({w for _, r in stops for w in watched(r)})
         try:
-            rows = tracker.comments_since(min(since_of(r) for _, r in stops), ids)
+            since = min((since_of(r) for _, r in stops if watched(r)), default="")
+            rows = tracker.comments_since(since, ids) if ids else []
         except TrackerError:
             continue
         for run_id, rec in stops:
             key = (str(repo), run_id)
             if (proc := running.get(key)) is not None and proc.poll() is None:
                 continue  # its last resume is still going: read the reply after it ended
-            if not poll_answers(GitRefStore(repo, run_id), tracker, cfg.owner, incoming=rows,
-                                apply=False):  # fmt: skip
+            new = poll_answers(GitRefStore(repo, run_id), tracker, cfg.owner, incoming=rows,
+                               apply=False)  # fmt: skip
+            # an answer the ledger could not take last time: its resume stopped on that
+            if not new and not any(map(unwritten, rec.questions)):
                 continue
             issue = str(rec.issue.get("id") or run_id)
             running[key] = spawn(repo, issue)

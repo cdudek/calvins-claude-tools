@@ -52,6 +52,7 @@ from factory_engine.questions import (
     rescope_fix_rounds,
     start_fix_round,
     surfacer,
+    unwritten,
 )
 from factory_engine.record import READY, RUNNING, RunRecord, engine_revision
 from factory_engine.runs import (
@@ -252,6 +253,11 @@ def cmd_run_issue(
     if _lease_held(rec, repo):
         print(f"{run_id}: already running (pid {rec.lease.get('pid')})", file=sys.stderr)
         return 1
+    if any(map(unwritten, rec.questions)):  # the last process could not note this answer
+        rec = apply_answers(GitRefStore(repo, run_id), tracker)
+        if rec.status in ("blocked", PARK):
+            print(f"{run_id}: {rec.status}: {rec.reason}")
+            return 1
     if changed := cli_go.frozen_changes(repo, rec, defs):
         print(f"refused: {run_id} is frozen at GO; " + "; ".join(changed), file=sys.stderr)
         return 1

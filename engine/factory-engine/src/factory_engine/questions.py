@@ -19,6 +19,7 @@ import hashlib
 import json
 import re
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -292,7 +293,8 @@ def _approve_items(r: RunRecord, ids: list[str]) -> None:
             r.questions.append(q := item_question(i))
         if q["status"] != ANSWERED:
             key = next(o["key"] for o in q["options"] if o["action"] == "accept")
-            q.update(status=ANSWERED, answer=key, by=OWNER, applied=True)
+            q.update(status=ANSWERED, answer=key, by=OWNER, applied=True,
+                     recorded=True)  # fmt: skip  # by the ledger row of the stop's own answer
 
 
 def _waive_option(reqs: list[str]) -> dict[str, Any]:
@@ -756,6 +758,11 @@ def _unposted(r: RunRecord) -> list[dict[str, Any]]:
     ]
 
 
+def unwritten(q: dict[str, Any]) -> bool:
+    """An answer the ledger does not hold yet (`note_answers` writes it): it decides nothing."""
+    return q.get("status") == ANSWERED and q.get("recorded") is False
+
+
 def _mark(store: Store, qid: str, **fields: Any) -> RunRecord:
     return store.update(lambda r: _find(r, qid).update(fields))
 
@@ -800,7 +807,7 @@ def record_answer(store: Store, qid: str, key: str, rev: str, by: str = OWNER) -
         if key not in {o["key"] for o in q["options"]}:
             raise AnswerError(f"`{qid}` has no option `{key}`: {q['text']}")
         q["status"], q["answer"], q["by"] = ANSWERED, key, by
-        q["answeredAt"] = time.time()
+        q["answeredAt"], q["recorded"] = time.time(), False
 
     return _find(store.update(mutate), qid)
 
@@ -1092,10 +1099,9 @@ def _label(q: dict[str, Any]) -> str:
     return next((o["label"] for o in q["options"] if o["key"] == q["answer"]), str(q["answer"]))
 
 
-def after_answer(store: Store, tracker: Tracker | None) -> None:
-    """What every answer path does once `record_answer` succeeded: write the decision to the
-    ledger and tell the tracker ("Decided: <option> (by owner|default)", the question issue
-    closed). A tracker write that fails stays undone and is retried at the next surface."""
+def note_answers(store: Store) -> None:
+    """Write every decision the ledger does not hold yet to it, once each. OSError when it cannot
+    be written: the answer stays on the question, unapplied, and the next call writes it."""
     rec = store.load()
     if rec is None:
         return
@@ -1106,10 +1112,37 @@ def after_answer(store: Store, tracker: Tracker | None) -> None:
             continue
         if repo is not None and slug:
             act = next((o["action"] for o in q["options"] if o["key"] == q["answer"]), "")
-            ledger.add(repo, slug, {"t": "answer", "run": rec.run_id, "q": q["id"],
-                                    "key": q["answer"], "by": q.get("by", OWNER), "act": act,
-                                    "members": list(q.get("members") or [])})  # fmt: skip
-        _mark(store, q["id"], recorded=True)
+            row = {"t": "answer", "run": rec.run_id, "q": q["id"], "key": q["answer"],
+                   "by": q.get("by", OWNER), "act": act, "at": q.get("answeredAt"),
+                   "members": list(q.get("members") or [])}  # fmt: skip
+            if act == APPROVE_PATHS:  # one answer for several items: the row names them
+                row["approve"] = list(q.get("approve") or [])
+
+            def build(recs: list[dict[str, Any]], row: dict[str, Any] = row) -> list[Any] | None:
+                # a stop between this write and the mark below comes here again; an older engine's
+                # row says neither when nor which items
+                held = ({"at": row["at"], "approve": row.get("approve"), **r} for r in recs)
+                return None if any(row.items() <= r.items() for r in held) else [row]
+
+            ledger.append(repo, slug, build)
+
+        def written(r: RunRecord, q: dict[str, Any] = q) -> None:
+            x = _find(r, q["id"])
+            if (x.get("answer"), x.get("by")) == (q.get("answer"), q.get("by")):
+                x["recorded"] = True  # else the owner chose again meanwhile: not written yet
+
+        store.update(written)
+
+
+def after_answer(store: Store, tracker: Tracker | None) -> None:
+    """What every answer path does once `record_answer` succeeded: write the decision to the
+    ledger and tell the tracker ("Decided: <option> (by owner|default)", the question issue
+    closed). A write that fails stays undone: `apply_answers` makes the ledger's before the
+    answer takes effect, the next surface the tracker's."""
+    try:
+        note_answers(store)
+    except OSError as e:
+        print(f"note: the answer is recorded, its ledger entry not yet ({e})", file=sys.stderr)
     if tracker is not None:
         mirror(store, tracker)
 
@@ -1179,7 +1212,8 @@ def _settle_order(store: Store, r: RunRecord) -> tuple[dict[str, str], set[str]]
     """One resume may apply a fix round on a stopped milestone and "accept it as an open item and
     go on": the later word wins. Returns the rounds asked before the acceptance (their question,
     superseded by it) and the milestones whose round came after it, which stay open for it."""
-    new = [q for q in r.questions if q["status"] == ANSWERED and not q["applied"]]
+    new = [q for q in r.questions
+           if q["status"] == ANSWERED and not q["applied"] and not unwritten(q)]  # fmt: skip
     closing = next((q for q in new if _chose(q) == "accept-open"), None)
     if closing is None:
         return {}, set()
@@ -1333,6 +1367,8 @@ def accepted_ids(r: RunRecord) -> set[str]:
     or settled by "ship what passes". No fix round covers them."""
     out: set[str] = set()
     for o in r.questions:
+        if unwritten(o):
+            continue
         if o["status"] == ANSWERED and o.get("answer"):
             act = next((x["action"] for x in o["options"] if x["key"] == o["answer"]), "")
             if act not in ("accept", SHIP):
@@ -2143,7 +2179,9 @@ def apply_answers(store: Store, tracker: Tracker | None = None) -> RunRecord:
     `split` turns a grouped item question into one question per item.
     `accept-open` closes every stopped milestone child as `done` with an open item (the release PR
     lists it) and goes on; `ship-done` sets `plan.shipDone`, so the milestones step ships the
-    finished milestones and withholds the undetailed rest instead of parking."""
+    finished milestones and withholds the undetailed rest instead of parking.
+    Nothing is applied that the ledger does not hold (`note_answers`)."""
+    note_answers(store)
 
     def waives(q: dict[str, Any]) -> bool:
         return any(
@@ -2157,8 +2195,8 @@ def apply_answers(store: Store, tracker: Tracker | None = None) -> RunRecord:
                 q.update(status=SUPERSEDED, covers=drop[q["id"]], applied=True)
         # a waiver first: the round granted in the same pass leaves out what it holds open
         for q in sorted(r.questions, key=lambda x: not waives(x)):
-            if q["status"] != ANSWERED or q["applied"]:
-                continue
+            if q["status"] != ANSWERED or q["applied"] or unwritten(q):
+                continue  # `unwritten`: answered since `note_answers`, the next call applies it
             q["applied"] = True
             action = next(o["action"] for o in q["options"] if o["key"] == q["answer"])
             if action == "split":  # the group's items are asked one by one, none accepted
