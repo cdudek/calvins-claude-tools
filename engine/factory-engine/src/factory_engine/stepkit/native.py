@@ -85,6 +85,7 @@ from factory_engine.tasks import (
     deferred,
     grant_files,
     ms_merged,
+    open_round,
     since_retry,
     waits_for,
 )
@@ -1063,9 +1064,26 @@ def owner_stop(
 
 
 def builder_fix(call: StepCall, env: NativeEnv) -> Result:
-    ins = call.inputs
-    m = dict(ins["milestone"])
-    ms, cwd, tasks = m["id"], cwd_of(call, env), env.tasks(call, m["id"], m)
+    """One fix round. Its begin and its end are on record, so a round the engine was stopped in is
+    taken up again (`open_round`) instead of leaving its commits on a branch nobody reads."""
+    m = dict(call.inputs["milestone"])
+    tasks = env.tasks(call, m["id"], m)
+    res = _fix_round(call, env, m, tasks)
+    task = (res.output or {}).get("task")  # none: this visit ran no round, or its agent could not
+    if task and task == open_round(tasks.records(), m["id"]):
+        tasks.add({"t": "round", "M": m["id"], "T": task, "state": "ended"})
+    return res
+
+
+def _landed(kind: str, task: str) -> Result:
+    """A round whose code merged before the engine stopped: no builder again, every check next."""
+    changed = {"changed": True} if kind == "proof" else {}
+    return Result(output={"status": "done", "kind": kind, "attempt": 0, "task": task, **changed},
+                  log=f"{task} had landed when the engine stopped")  # fmt: skip
+
+
+def _fix_round(call: StepCall, env: NativeEnv, m: dict[str, Any], tasks: TasksPort) -> Result:
+    ins, ms, cwd = call.inputs, m["id"], cwd_of(call, env)
     if ins.get("retry"):  # the owner's retry of a stopped fix: a fresh attempt budget (r3 release)
         tasks.add({"t": "retry", "M": ms})
     kind = str(ins.get("kind", "builder"))
@@ -1087,11 +1105,18 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
                                             cwd)[0] == 0:  # fmt: skip
         return resolve_merge(call, env, cwd, m, log)
     attempt = KIND_MAP.get(kind, "builder")
+    going_on = open_round(tasks.records(), ms) if kind != "conflict" else None
+    if going_on and (was := receipts.outcome(tasks.records(), ms, going_on)):
+        if was == "accepted":  # it landed, only its end was not written: the checks come next
+            return _landed(kind, going_on)
+        going_on = None
     n = 0
-    if kind in CHARGED_BY_FINDER:  # the failing command (verify, review, release-merge) charged it
+    # the failing command (verify, review, release-merge) charged it, or the round when it began
+    if kind in CHARGED_BY_FINDER or going_on:
         n = sum(
             1 for r in since_retry(tasks.records(), ms)
             if r.get("t") == "attempt" and r.get("kind") == attempt and r.get("M") == ms
+            and not r.get("T")
         )  # fmt: skip
         spent = n > RETRY_LIMIT[attempt]
     if n == 0:  # not charged yet (a step that found it, e.g. final-verify): charge it here
@@ -1104,7 +1129,7 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     # repair rounds are numbered 1..n per milestone across every kind: the next round follows the
     # highest one the ledger knows, not this kind's attempt count (defect 37). The flow's visit
     # budget bounds the rounds, not the number.
-    task = f"{ms}-repair{n}" if kind == "conflict" else f"{ms}-gap{tasks.next_round()}"
+    task = f"{ms}-repair{n}" if kind == "conflict" else going_on or f"{ms}-gap{tasks.next_round()}"
     built = session_built(env, cwd) if env.plan.get("light") else []
     files, note = round_files(
         m, ins.get("milestones"), log, cwd, env.plan.get("milestones"), built,
@@ -1127,7 +1152,21 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     if kind != "conflict":
         files = sorted({*files, *scope_paths(env, ms)})  # what the owner approved for this one
         tasks.grant("gap", files, f"{kind}: {what}", task)
+        tasks.add({"t": "round", "M": ms, "T": task, "state": "begun"})
     started = tasks.start(task)
+    if going_on and not started.ok:  # e.g. it conflicts with the milestone now
+        slug = str((env.plan.get("change") or {}).get("slug") or "")
+        note += (
+            f"the interrupted round cannot go on ({started.text.splitlines()[0][:200]}); its work "
+            f"stays on the branch {slug}-{task} and the round starts again. "
+        )
+        tasks.add({"t": "round", "M": ms, "T": task, "state": "ended", "why": note.strip()})
+        going_on, task = None, f"{ms}-gap{tasks.next_round()}"
+        tasks.grant("gap", files, f"{kind}: {what}", task)
+        tasks.add({"t": "round", "M": ms, "T": task, "state": "begun"})
+        started = tasks.start(task)
+    if going_on and started.kind == "merged":  # stopped between the merge and its record
+        return _landed(kind, going_on)
     if not started.ok or started.path is None:
         return Result(
             output={"status": "failed", "kind": kind, "attempt": n}, log=started.text[-500:]
@@ -1144,6 +1183,9 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
                              "baselines": _baselines(env),
              "evidenceDir": evidence_dir(env),
              "planDir": plan_dir(env)}  # fmt: skip
+    if going_on:
+        have = env.shell.run(["git", "log", "--oneline", "HEAD", "--not", task_head(env, cwd)], wt)
+        brief["interrupted"] = have[1].strip() or "no commit yet"
     if started.reqs:
         brief["requirements"] = started.reqs
     if env.plan.get("light"):
