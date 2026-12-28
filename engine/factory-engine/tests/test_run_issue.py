@@ -13,11 +13,16 @@ from typing import Any
 
 import pytest
 
-from factory_engine import cli_owner
+from factory_engine import cli_owner, repos
 from factory_engine.cli_go import init
 from factory_engine.cli_owner import cmd_answer, cmd_resume, cmd_run_issue, cmd_status
+from factory_engine.context import RunContext
+from factory_engine.end import cmd_end
+from factory_engine.executor import Executor
 from factory_engine.fakes import ScriptedPorts
 from factory_engine.loader import SHIPPED, load_stepdefs
+from factory_engine.portset import make_subflow
+from factory_engine.record import RunRecord
 from factory_engine.schema import StepDef
 from factory_engine.store import GitRefStore
 from factory_engine.trackers import FakeTracker, TrackerConfig
@@ -352,7 +357,8 @@ def test_a_resume_that_loses_the_race_changes_nothing(
     try:
         _while_it_starts(monkeypatch, lambda: store.update(lambda r: setattr(r, "lease", theirs)))
         ports, touched = ScriptedPorts({}), []
-        monkeypatch.setattr(cli_owner, "start_fix_round", lambda s: touched.append(s))
+        for work in ("apply_answers", "rebuild_never_built", "start_fix_round"):
+            monkeypatch.setattr(cli_owner, work, lambda *a, **k: touched.append(a))
         args = {"defs": sdefs, "tracker": None, "cfg": CFG, "ports": ports.ports}
         assert cmd_resume(repo, "1", **args) == 1
         assert f"already running (pid {other.pid})" in capsys.readouterr().err
@@ -365,7 +371,7 @@ def test_a_resume_that_loses_the_race_changes_nothing(
         other.wait()
 
 
-def test_a_resume_does_not_drive_a_run_another_one_finished_meanwhile(
+def test_a_resume_judges_the_record_it_claimed(
     repo: Path, sdefs: dict[str, StepDef], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     run_go(repo, FakeTracker(), sdefs)
@@ -373,6 +379,52 @@ def test_a_resume_does_not_drive_a_run_another_one_finished_meanwhile(
     store.update(lambda r: (setattr(r, "status", "running"), setattr(r, "current", "release")))
     _while_it_starts(monkeypatch, lambda: store.update(lambda r: setattr(r, "status", "done")))
     ports = ScriptedPorts({})
-    assert cmd_resume(repo, "1", defs=sdefs, tracker=None, cfg=CFG, ports=ports.ports) == 1
-    rec = store.load()
+    assert cmd_resume(repo, "1", defs=sdefs, tracker=None, cfg=CFG, ports=ports.ports) == 0
+    rec = store.load()  # another resume had finished it: nothing is driven a second time
     assert rec is not None and rec.status == "done" and not rec.lease and ports.calls == []
+
+
+def test_a_claim_written_without_a_start_time_still_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    with monkeypatch.context() as m:
+        m.setattr(repos, "process_start", lambda pid: None)  # `ps` failed just then
+        held = repos.lease()
+    assert repos.lease_alive(held, last_write=0.0)  # the run's log is from long before the claim
+    assert not repos.lease_alive({**held, "at": 0.0})  # a later process that was given the pid
+
+
+def test_end_refuses_a_run_a_resume_elsewhere_has_claimed(
+    repo: Path, sdefs: dict[str, StepDef], capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_go(repo, FakeTracker(), sdefs)
+    store = GitRefStore(repo, SLUG)
+    far = {"pid": 1, "machine": "elsewhere", "host": "far", "resuming": True}
+    store.update(lambda r: (setattr(r, "status", "park"), setattr(r, "lease", far)))
+    assert cmd_end(repo, "1", "dropped", None) == 1
+    assert "is driven on far" in capsys.readouterr().err
+    rec = store.load()
+    assert rec is not None and rec.lease == far
+
+
+def test_a_parent_holds_its_milestone_while_it_drives_it_and_no_longer(
+    repo: Path, sdefs: dict[str, StepDef], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = RunContext(repo=repo, run_id=SLUG, roles={}, step_dirs=(SHIPPED / "steps",))
+    store, seen = GitRefStore(repo, f"{SLUG}/M1"), []
+
+    def run(self: Executor, *, resume: bool = False) -> RunRecord:
+        rec = store.load()
+        assert rec is not None
+        store.update(lambda r: setattr(r, "status", "park"))
+        parked = store.load()
+        assert parked is not None
+        seen.append(cli_owner._lease_held(rec, repo) and cli_owner._lease_held(parked, repo))
+        return parked
+
+    monkeypatch.setattr(Executor, "run", run)
+    drive = make_subflow(ctx, sdefs)
+    plan = {"change": {"slug": SLUG}, "milestone": {"id": "M1"}, "milestones": [{"id": "M1"}]}
+    for _ in range(2):  # a new milestone, and one that is taken up again
+        rec = drive("milestone", plan, "M1", repo)
+        after = store.load()
+        assert rec.status == "park" and after is not None and not after.lease
+    assert seen == [True, True]

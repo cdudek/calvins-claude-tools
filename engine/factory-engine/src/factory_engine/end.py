@@ -114,7 +114,8 @@ def cmd_end(repo: Path, ident: str, reason: str, tracker: Tracker | None) -> int
     runs = [(i, r) for i, r in list_runs(repo) if i.split("/")[0] == root_id]
     for run_id, rec in runs:
         other = rec.lease.get("machine")
-        if rec.status == "running" and other and other != repos.machine():
+        driven = rec.status == "running" or rec.lease.get("resuming")
+        if driven and other and other != repos.machine():
             host = rec.lease.get("host") or "another machine"
             print(f"refused: {run_id} is driven on {host}: end it there", file=sys.stderr)
             return 1

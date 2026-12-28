@@ -430,8 +430,38 @@ def cmd_resume(
     holdouts: Path | None = None,
     steps: tuple[Path, ...] = (),
 ) -> int:
-    run_id, rec = find_run(repo, ident)
+    """Take a stopped run up again. The run is claimed first, in the write that checks nobody else
+    holds it, so a watcher's resume and a manual one never both answer, repair or drive it."""
+    run_id, _ = find_run(repo, ident)
     store = GitRefStore(repo, run_id)
+    # `resuming`: the claim counts before the record says running
+    me = {**repos.lease(), "resuming": True}
+
+    def hold(r: RunRecord) -> None:
+        if _lease_held(r, repo) and r.lease != me:
+            raise LookupError(f"already running (pid {r.lease.get('pid')})")
+        r.lease = dict(me)  # whole: a dead engine's start time never sits beside this pid
+
+    try:
+        store.update(hold)
+    except LookupError as e:
+        # answers still reach a run its engine drives; another resume sees to them itself
+        if not (rec := store.load()) or not rec.lease.get("resuming"):
+            _take_answers(repo, run_id, store, tracker, cfg)
+        print(f"{run_id}: {e.args[0]}", file=sys.stderr)
+        return 1
+    try:
+        return _resume_claimed(repo, ident, run_id, store, defs, tracker, cfg, ports, flow,
+                               worktree, holdouts, steps)  # fmt: skip
+    finally:
+        store.update(lambda r: r.lease.clear() if r.lease == me else None)
+
+
+def _take_answers(
+    repo: Path, run_id: str, store: GitRefStore, tracker: Tracker | None, cfg: TrackerConfig
+) -> RunRecord:
+    """The owner's answers and the state of the questions; drives nothing."""
+    _, rec = find_run(repo, run_id)
     issue = str(rec.issue.get("id") or "")
     by_comment = tracker is not None and cfg.type in COMMENT_TRACKERS
     if tracker is not None and issue and by_comment:
@@ -468,6 +498,25 @@ def cmd_resume(
         print(moved)
         after_answer(store, tracker)
         rec = apply_answers(store, tracker)
+    return rec
+
+
+def _resume_claimed(
+    repo: Path,
+    ident: str,
+    run_id: str,
+    store: GitRefStore,
+    defs: dict[str, StepDef],
+    tracker: Tracker | None,
+    cfg: TrackerConfig,
+    ports: Ports | None,
+    flow: Flow | None,
+    worktree: Path | None,
+    holdouts: Path | None,
+    steps: tuple[Path, ...],
+) -> int:
+    rec = _take_answers(repo, run_id, store, tracker, cfg)
+    issue = str(rec.issue.get("id") or "")
     holdouts = default_holdouts(repo, rec, holdouts)
     for drift in models.resume_notes(rec.plan):
         print(f"note: {drift}")
@@ -491,35 +540,13 @@ def cmd_resume(
         free_folders(repo, run_id)  # a stop between the end and the unlock left it locked
         print(f"{run_id}: already done")
         return 0
-    if _lease_held(rec, repo):  # a watcher's resume and a manual one never run together
-        print(f"{run_id}: already running (pid {rec.lease.get('pid')})", file=sys.stderr)
-        return 1
-    # `resuming`: the claim counts before the record says running (a stopped milestone keeps the
-    # lease of its parent's process, which is no claim)
-    me, seen = {**repos.lease(), "resuming": True}, rec.status
-
-    def hold(r: RunRecord) -> None:
-        if _lease_held(r, repo) and r.lease != me:  # lost the race to another resume or `run`
-            raise LookupError(f"already running (pid {r.lease.get('pid')})")
-        if r.status != seen:  # another resume came and went since this one read the record
-            raise LookupError(f"another resume took it on meanwhile: {r.status}")
-        r.lease = dict(me)  # whole: a dead engine's start time never sits beside this pid
-
-    try:  # before any recovery work: only the process that holds the run may change it
-        rec = store.update(hold)
-    except LookupError as e:
-        print(f"{run_id}: {e.args[0]}", file=sys.stderr)
-        return 1
-    try:
-        if tasks := rebuild_never_built(store):
-            names = ", ".join(tasks)
-            print(f"{run_id}: {names} built nothing and is built now, before the release")
-        if start_fix_round(store):
-            print(f"{run_id}: the granted fix round starts: the release goes back to its reviews")
-        return _resume_run(repo, ident, run_id, rec, store, issue, defs, tracker, cfg, ports,
-                           flow, worktree, holdouts, steps)  # fmt: skip
-    finally:
-        store.update(lambda r: r.lease.clear() if r.lease == me else None)
+    if tasks := rebuild_never_built(store):
+        names = ", ".join(tasks)
+        print(f"{run_id}: {names} built nothing and is built now, before the release")
+    if start_fix_round(store):
+        print(f"{run_id}: the granted fix round starts: the release goes back to its reviews")
+    return _resume_run(repo, ident, run_id, rec, store, issue, defs, tracker, cfg, ports,
+                       flow, worktree, holdouts, steps)  # fmt: skip
 
 
 def _resume_run(
