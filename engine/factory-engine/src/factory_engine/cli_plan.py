@@ -20,6 +20,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -94,8 +95,8 @@ def preflight(repo: Path, slug: str, base: str) -> str:
         )
     if _git(repo, "cat-file", "-e", f"{sha}:changes/{slug}").returncode == 0:
         raise PlanError(f"changes/{slug} already exists in {base}: pick another --slug")
-    if _git(repo, "rev-parse", "--verify", "--quiet", f"plan/{slug}").returncode == 0:
-        raise PlanError(f"branch plan/{slug} exists: delete it or pick another --slug")
+    if _git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/plan/{slug}").returncode == 0:
+        raise PlanError(f"branch plan/{slug} exists: {_left_behind(repo, slug)}")
     if GitRefStore(repo, slug).load() is not None:
         raise PlanError(f"{slug} already went GO: pick another --slug")
     store = holdouts.store_dir(repo, slug)
@@ -122,6 +123,33 @@ def base_branch(repo: Path, base: str) -> str:
 
 def checkout_path(repo: Path, slug: str) -> Path:
     return repo / ".factory" / "plans" / slug
+
+
+def _left_behind(repo: Path, slug: str) -> str:
+    """What to do about a plan branch that is there already, as a command: a light plan is whole
+    with its one commit and goes GO (again: GO makes only what is missing). Of any other, only
+    the person knows whether planning said it was ready: its hidden scenarios come after it."""
+    branch = f"refs/heads/plan/{slug}"
+    head = _git(repo, "rev-parse", branch).stdout.strip()
+    path = checkout_path(repo, slug)
+    listed = _git(repo, "worktree", "list", "--porcelain").stdout.split("\n\n")
+    for one in listed:  # planned from another checkout of this repository
+        if f"branch {branch}" in one.splitlines():
+            path = Path(one.splitlines()[0].removeprefix("worktree "))
+    again = go_line(slug, path, head)
+    drop = "\n".join([
+        shlex.join(["git", "-C", str(repo), "worktree", "remove", "--force", str(path)]),
+        shlex.join(["git", "-C", str(repo), "branch", "-D", f"plan/{slug}"]),
+    ])  # fmt: skip
+    text = _git(repo, "show", f"{head}:changes/{slug}/plan.md")
+    if text.returncode:
+        return ("it holds no plan. If no planning runs in it, delete it and plan again (or pick "
+                f"another --slug):\n{drop}")  # fmt: skip
+    if re.search(r'"light":\s*true', text.stdout):
+        return f"it holds a light plan. To go on with it:\n{again}"
+    return ("it holds a plan. If `factory plan` said it is ready and you approve it, run:\n"
+            f"  {again}\nIf planning was cut off, it may lack hidden scenarios: plan again "
+            f"after:\n{drop}")
 
 
 def _drop_checkout(repo: Path, slug: str) -> None:
@@ -273,7 +301,8 @@ def summary(repo: Path, slug: str, sha: str, rec: RunRecord, path: Path) -> list
 
 
 def go_line(slug: str, checkout: Path, sha: str) -> str:
-    return f"factory go changes/{slug} --repo {checkout} --approved {sha}"
+    return shlex.join(["factory", "go", f"changes/{slug}", "--repo", str(checkout),
+                       "--approved", sha])  # fmt: skip
 
 
 def _stopped(repo: Path, slug: str, rec: RunRecord, out: Callable[[str], None]) -> int:
