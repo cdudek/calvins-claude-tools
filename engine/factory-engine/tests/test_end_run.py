@@ -3,6 +3,7 @@ leaves `status` and `questions`, and nothing takes it up again."""
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
@@ -12,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from factory_engine import cli, repos
+from factory_engine import cli, leftovers, repos
 from factory_engine.cli_owner import _question_rows, cmd_status
 from factory_engine.record import RunRecord
 from factory_engine.runs import current_runs, list_runs
@@ -120,6 +121,7 @@ def test_only_this_runs_own_worktrees_are_swept(repo: Path) -> None:
         procs[name] = subprocess.Popen(
             [sys.executable, "-c", "import time; time.sleep(60)"], cwd=wt,
             start_new_session=True, stdin=subprocess.DEVNULL,
+            env={**os.environ, leftovers.MARK: "1"},
         )  # fmt: skip
     try:
         assert cli.main(["end", "x", "--reason", "dropped", "--repo", str(repo)]) == 0

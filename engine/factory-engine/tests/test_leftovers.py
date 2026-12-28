@@ -3,6 +3,7 @@ nothing outside it is touched or lost."""
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -14,6 +15,7 @@ from factory_engine import leftovers
 from tests.test_tasks import World, git
 
 SLEEP = "import time; time.sleep(60)"
+ENGINE = {**os.environ, leftovers.MARK: "1"}  # as the engine's own children carry it
 
 
 @pytest.fixture
@@ -27,7 +29,7 @@ def procs() -> Iterator[list[subprocess.Popen[bytes]]]:
 
 def sleeper(procs: list, cwd: Path, *args: str) -> subprocess.Popen[bytes]:
     p = subprocess.Popen([sys.executable, "-c", SLEEP, *args], cwd=cwd, start_new_session=True,
-                         stdin=subprocess.DEVNULL)  # fmt: skip
+                         stdin=subprocess.DEVNULL, env=ENGINE)  # fmt: skip
     procs.append(p)
     return p
 

@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from factory_engine import cli, cli_owner, portset, repos
+from factory_engine import cli, cli_owner, leftovers, portset, repos
 from factory_engine.record import RunRecord
 from factory_engine.runs import resume_command
 from factory_engine.stepkit import publish, receipts
@@ -78,10 +78,11 @@ def test_end_leaves_runs_named_like_its_release_or_milestone(repo: Path, procs: 
     rec(repo, "x/M1")
     rec(repo, "x-M1-notes")
     ps = []
+    engine = {**os.environ, leftovers.MARK: "1"}
     for name in ("x-release-notes-M1", "x-M1-notes-M1"):
         wt = repo / ".worktrees" / name
         wt.mkdir(parents=True)
-        ps.append(sleeper(procs, wt))
+        ps.append(sleeper(procs, wt, env=engine))
     end(repo, "x")
     assert [p.poll() for p in ps] == [None, None]
 
@@ -309,3 +310,23 @@ def test_finish_ignores_a_ref_the_builder_moved(tmp_path: Path, kind: str) -> No
     assert w.t.start("T1").ok  # a retry records nothing new
     out = w.t.finish("T1")
     assert not out.ok and "lib/sneaked.ts" in out.text, out.text
+
+
+# -- 8: only what the engine started is stopped
+def test_a_process_the_engine_did_not_start_is_left_in_the_worktree(
+    repo: Path, procs: list
+) -> None:
+    wt = repo / ".worktrees" / "x-M1"
+    wt.mkdir(parents=True)
+    bare = {k: v for k, v in os.environ.items() if k != leftovers.MARK}
+    owners = sleeper(procs, wt, env=bare)  # no terminal, like a GUI app
+    engines = sleeper(procs, wt, env={**bare, leftovers.MARK: "1"})
+    leftovers.stop_in_worktree(repo, wt)
+    time.sleep(0.3)
+    assert owners.poll() is None and engines.poll() is not None
+
+
+def test_the_cli_marks_everything_it_starts(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(leftovers.MARK, "")
+    assert cli.main(["graph", "milestone"]) == 0
+    assert os.environ[leftovers.MARK] == "1"

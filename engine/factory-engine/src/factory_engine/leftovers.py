@@ -1,6 +1,7 @@
 """What a worktree leaves behind when its task or milestone ends: processes started inside it (an
 app, its helpers, a dev server, a test runner) and, once it is removed, its folder. A process is
-"inside" by path only, never by name: its working directory or its program is in the worktree."""
+"inside" by path only, never by name: its working directory or its program is in the worktree. It
+is stopped only when the engine started it, which its environment says (`MARK`)."""
 
 from __future__ import annotations
 
@@ -11,6 +12,38 @@ import subprocess
 import time
 from collections.abc import Iterable
 from pathlib import Path
+
+MARK = "FACTORY_STARTED"  # in the environment of everything the engine starts, and theirs
+
+
+def mark() -> None:
+    """Every process started from now on is the engine's."""
+    os.environ[MARK] = "1"
+
+
+def _marked(pids: set[int]) -> set[int]:
+    """The ones of `pids` whose environment carries `MARK`: /proc, else `ps e`. One whose
+    environment cannot be read counts as not marked, so it is left running."""
+    # shortcut: macOS shows no environment of a system binary (SIP), so an orphaned `sleep` or
+    # `/bin/bash` stays; record process groups at spawn if such leftovers matter
+    want = f"{MARK}=1"
+    if Path("/proc/self/environ").exists():
+        found = set()
+        for pid in pids:
+            try:
+                if want.encode() in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0"):
+                    found.add(pid)
+            except OSError:
+                continue
+        return found
+    try:
+        said = subprocess.run(
+            ["ps", "eww", "-o", "pid=,command=", "-p", ",".join(map(str, sorted(pids)))],
+            capture_output=True, text=True, errors="replace", timeout=60,
+        ).stdout  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return {int(w[0]) for ln in said.splitlines() if (w := ln.split()) and want in w[1:]}
 
 
 def _cwds() -> dict[int, str]:
@@ -67,8 +100,8 @@ def _ours(table: dict[int, tuple[int, str, str]]) -> set[int]:
 
 
 def inside(root: Path) -> list[int]:
-    """The processes started inside `root`. Never this process or one of its parents, and never
-    one on another terminal than ours (the owner's own shell or editor standing in the folder)."""
+    """The processes the engine started inside `root`: marked, or below one that is. Never this
+    process or one of its parents, and never one on another terminal than ours."""
     table = _table()
     ours = _ours(table)
     ttys = {"?", "??", table.get(os.getpid(), (0, "??", ""))[1]}
@@ -78,12 +111,21 @@ def inside(root: Path) -> list[int]:
     def within(path: str) -> bool:
         return any(f"{path}{os.sep}".startswith(r) for r in roots)
 
-    return [
-        p
+    def lineage(pid: int) -> set[int]:
+        seen: set[int] = set()
+        while pid > 1 and pid not in seen:
+            seen.add(pid)
+            pid = table.get(pid, (0, "", ""))[0]
+        return seen
+
+    found = {
+        p: lineage(p)
         for p, (_, tty, command) in table.items()
         if p > 1 and p not in ours and tty in ttys
         and (within(cwds.get(p, "")) or any(command.startswith(r) for r in roots))
-    ]  # fmt: skip
+    }  # fmt: skip
+    marked = _marked(set().union(*found.values())) if found else set()
+    return [p for p, line in found.items() if line & marked]
 
 
 def _signal(pids: Iterable[int], sig: int) -> list[int]:
