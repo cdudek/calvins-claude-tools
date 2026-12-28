@@ -229,11 +229,13 @@ def heavy_slot(repo: Path, suite: str, within: float | None = None) -> Iterator[
     with tempfile.TemporaryDirectory(prefix="factory-heavy-") as tmp:
         try:
             if waits:
-                waits.write_text(str(os.getpid()))
+                with contextlib.suppress(OSError):
+                    waits.write_text(str(os.getpid()))
             lock, mine = take_heavy(Path(tmp), {"repo": str(repo), "suite": suite}, within)
         finally:
             if waits:
-                waits.unlink(missing_ok=True)
+                with contextlib.suppress(OSError):
+                    waits.unlink(missing_ok=True)
         _held.now = True
         try:
             yield
@@ -547,7 +549,8 @@ def run_setup(g: Gate, wt: Path) -> bool:
     setup = setup_command(g.plan)
     if not setup:
         return True
-    return run_shell(setup, wt, TEST_TIMEOUT, job_env(wt))[0] == 0
+    with heavy_slot(g.top, "setup"):
+        return run_shell(setup, wt, TEST_TIMEOUT, job_env(wt))[0] == 0
 
 
 def ensure_baseline(g: Gate, target: str) -> tuple[Path, str | None]:
@@ -556,10 +559,11 @@ def ensure_baseline(g: Gate, target: str) -> tuple[Path, str | None]:
     path = baseline_path(g)
     if path.exists():
         return path, leftovers.why_no_git(path) or None
-    code, said = leftovers.worktree_git(g.top, "add", "--detach", "--", str(path), target)
-    if code:
-        return path, f"could not create the baseline worktree {path}: {said.strip()[:200]}"
-    with heavy_slot(g.top, "setup of the baseline"):
+    # the turn first: a stop in the wait must not leave a baseline without its setup
+    with heavy_slot(g.top, "setup") if setup_command(g.plan) else contextlib.nullcontext():
+        code, said = leftovers.worktree_git(g.top, "add", "--detach", "--", str(path), target)
+        if code:
+            return path, f"could not create the baseline worktree {path}: {said.strip()[:200]}"
         ready = run_setup(g, path)
     if not ready:
         return path, f"setup `{g.plan.get('setup')}` failed in the baseline worktree {path}"

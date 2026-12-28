@@ -1134,7 +1134,10 @@ def already_met(kit: Kit, m: dict[str, Any]) -> bool:
         receipts.outcome(recs, m["id"], t["id"]) != "nochange" or not t.get("check") for t in tasks
     ):
         return False
-    return all(kit.shell.run(["bash", "-c", str(t["check"])], kit.cwd)[0] == 0 for t in tasks)
+    from factory_engine.gate_run import heavy_slot  # lazy: gate_run imports the plan checker
+
+    with heavy_slot(kit.cwd, "the tasks' own checks"):
+        return all(kit.shell.run(["bash", "-c", str(t["check"])], kit.cwd)[0] == 0 for t in tasks)
 
 
 def _json(text: str) -> Any:
@@ -1332,13 +1335,8 @@ def run_local_ci(
     from factory_engine import gate_run  # lazy: gate_run imports the plan checker
 
     start = kit.now()
-    with tempfile.TemporaryDirectory(prefix="factory-local-ci-") as tmp:
-        lock = gate_run.take_heavy(Path(tmp), {"repo": str(kit.cwd), "suite": "local CI"})
-        try:
-            rc, text = kit.shell.run(["bash", "-c", command], kit.cwd)
-        finally:
-            lock[1].unlink(missing_ok=True)
-            lock[0].close()
+    with gate_run.heavy_slot(kit.cwd, "local CI"):
+        rc, text = kit.shell.run(["bash", "-c", command], kit.cwd)
     verdict = "PASS" if rc == 0 else f"FAIL (exit {rc})"
     tail = "\n".join(text.strip().splitlines()[-LOCAL_TAIL:])
     body = "\n".join([

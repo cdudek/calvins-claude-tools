@@ -368,6 +368,7 @@ def sandbox_wall(
         wall["excludedCommands"] = [
             "agent-browser *",
             *(f"{pre}{c}{sfx}" for c in browser for pre in ("", "rtk ") for sfx in ("", " *")),
+            *(f"{pre}factory heavy -- {shlex.quote(c)}" for c in browser for pre in ("", "rtk ")),
         ]
     return wall
 

@@ -1686,7 +1686,7 @@ def resolve_merge(call: StepCall, env: NativeEnv, cwd: Path, m: dict[str, Any], 
     open_now = git("diff", "--name-only", "--diff-filter=U").splitlines()
     conflicted = sorted({*(call.inputs.get("conflicted") or []), *open_now})
     brief = {"milestone": m, "task": "base-merge", "kind": "conflict", "log": log,
-             "worktree": str(cwd), "conflicted": conflicted}  # fmt: skip
+             "worktree": str(cwd), "conflicted": conflicted, "checks": _checks(env)}  # fmt: skip
     said = _builder_visit(call, env, m, cwd, "builder-fix/prompt.md", brief)
     if said.unavailable:
         return stopped(said)

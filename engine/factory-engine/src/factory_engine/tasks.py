@@ -1541,14 +1541,13 @@ class Tasks:
             self.attempt("builder", f"{task} blocked: {why}"[:200], task)
             return Out(False, f"{task} blocked: {why}".rstrip(": "), "blocked")
         if check := str((self.task_plan(task) or {}).get("check") or ""):
-            p = subprocess.run(
-                ["bash", "-c", check],
-                cwd=wt,
-                env=node_env(self.env, wt),
-                capture_output=True,
-                text=True,
-                errors="replace",
-            )  # no `no_project` skip: a missing project must not pass an empty task
+            from factory_engine.gate_run import heavy_slot  # lazy: gate_run imports this module
+
+            with heavy_slot(self.repo, f"the check of {task}"):
+                p = subprocess.run(
+                    ["bash", "-c", check], cwd=wt, env=node_env(self.env, wt),
+                    capture_output=True, text=True, errors="replace",
+                )  # fmt: skip  # no `no_project` skip: no project is no pass
             if p.returncode:
                 tail = f"{(p.stdout + p.stderr)[-900:]}\n{missing(self.env, wt)}".rstrip()
                 return self.refuse(task, f"no commit, and the task's check fails: {check}\n{tail}")

@@ -31,6 +31,7 @@ from factory_engine.agents.parse import AgentRun, extract_envelope
 from factory_engine.agents.proc import run_child
 from factory_engine.config import BUILDER_ROLES, LOW_MODEL_DEFAULT
 from factory_engine.context import VERIFIER, RunContext, call_name
+from factory_engine.gate_run import WAITS
 from factory_engine.holdouts import mount_path, mounted
 from factory_engine.plancheck import TASK_MODELS
 from factory_engine.ports import Result, StepCall
@@ -83,7 +84,8 @@ class Planned:
 BROWSER_RULE = (
     "## Browser tests\nRun the repo's browser test commands bare: no pipe, no `&&`, no `;`. "
     "A chained call runs inside the OS sandbox, where Chromium cannot start (EPERM). Send "
-    "the reporter output to a file with the tool's own flag and read that file. Commands: "
+    "the reporter output to a file with the tool's own flag and read that file. A run of the "
+    "whole suite takes its turn: `factory heavy -- '<command>'`, exactly so. Commands: "
 )
 
 
@@ -296,15 +298,18 @@ class AgentRouter:
                     dir="/tmp", prefix="fac-", ignore_cleanup_errors=True
                 ) as tmp,
             ):
-                cleanup.own(Path(tmp), ctx.repo, ctx.run_id)  # gone at the next start if we crash
+                cleanup.own(Path(tmp), ctx.repo, ctx.run_id)  # so the next start can clear it
+                waits = str(Path(tmp) / "waits")  # `factory heavy` in its shell can write here
                 p = plan(ctx, call, mount, path.read_text())
                 compact.write(p.lists)
                 if p.profile is not None and p.profile_path is not None:
                     write_profile(p.profile_path, p.profile)
                 res = run_child(
                     p.argv, stdin=p.stdin, cwd=cwd,
-                    env={**ctx.child_env(env, call), "CLAUDE_CODE_TMPDIR": tmp},
-                    log_path=ctx.log_path(call), idle=role.idle_timeout, deadline=role.deadline,
+                    env={**ctx.child_env(env, call), "CLAUDE_CODE_TMPDIR": tmp,
+                         WAITS: waits},
+                    log_path=ctx.log_path(call), waits=Path(waits),
+                    idle=role.idle_timeout, deadline=role.deadline,
                 )  # fmt: skip
         except OSError as e:
             return Result(log=f"cannot prepare the agent call: {e}")
