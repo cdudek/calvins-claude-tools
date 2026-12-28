@@ -6,6 +6,7 @@ that closes it."""
 from __future__ import annotations
 
 import subprocess
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -24,7 +25,8 @@ RUN = "git update-ref refs/factory/rate-limit/run"
 
 
 def gap(why: str) -> pytest.MarkDecorator:
-    return pytest.mark.xfail(strict=True, reason=why)
+    # only a wrong end counts: a stop the tool could not find or restore is an error
+    return pytest.mark.xfail(strict=True, raises=AssertionError, reason=why)
 
 
 # (the write, which of its kind, counted from 1 or from the end)
@@ -47,11 +49,13 @@ STOPS = [
 
 
 @pytest.fixture(scope="module")
-def recorded(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[Path, tool.End]]:
-    root = tmp_path_factory.mktemp("stops").resolve() / "b"
-    want = tool.record(root)
-    assert want.status == "done", (want.reason, want.said)
-    yield root, want
+def recorded() -> Iterator[tuple[Path, tool.End]]:
+    # not pytest's folder, which stays: a copy of the whole build for each write is much
+    with tempfile.TemporaryDirectory(prefix="stops-", ignore_cleanup_errors=True) as d:
+        root = Path(d).resolve() / "b"
+        want = tool.record(root)
+        assert want.status == "done", (want.reason, want.said)
+        yield root, want
 
 
 def test_the_undisturbed_build_pays_each_agent_once_and_asks_nothing(
@@ -71,7 +75,8 @@ def test_a_build_stopped_after_one_write_ends_the_same(
     root, want = recorded
     n = tool.number(root, want.writes, write, which)
     after, got = tool.stopped(root, n)
-    assert after == write
+    if after != write:
+        pytest.fail(f"stopped after {after}, not {write}")
     assert tool.compare(want, got) == [], got.said
 
 

@@ -11,7 +11,9 @@ put back in the same place and driven on.
     python -m tests.interruptions 2/3                    # the second of three equal shares
 
 prints one line per stop. `compare` says what an interrupted build ended differently in.
-Not seen: a file the engine wrote itself is only caught together with the next write.
+Not seen: a file the engine wrote itself, or what `git add` and `git fetch` change, is only caught
+together with the next write. A stop inside GO is driven on by the command the engine names, not by
+GO itself. Steps that run side by side may each have more in a copy than the write it is named for.
 """
 
 from __future__ import annotations
@@ -32,25 +34,30 @@ from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from factory_engine import ledger
 from factory_engine.ports import Result, StepCall
 from factory_engine.record import RunRecord
+from factory_engine.stepkit import receipts
 from factory_engine.store import GitRefStore
 from factory_engine.trackers import FakeTracker, TrackerConfig
 from tests.test_dry_walk import ISSUE, NEEDS_LIMIT, PASSING, SLUG, Scripted, answer, make_repo
 
 ENGINE = Path(__file__).parents[1]
 RESUMES = 6  # a build that needs more tries to end is stuck
+LIMIT = 900.0  # seconds one try may take; an undisturbed build is done in one
 
 # The number of a write is its line in `writes`; `keep` lists the ones to copy, one a line.
 NOTE = """
 note() {
+  until mkdir "$R.lock" 2>/dev/null; do sleep 0.05; done  # one at a time: a number, then its copy
   echo "$1" >> "$R/writes"
   n=$(wc -l < "$R/writes" | tr -d ' ')
   if grep -qx "$n" "$R/keep"; then
-    cp -cpR "$R" "$R.cut/$n" 2>/dev/null || cp -a "$R" "$R.cut/$n"
+    cp -cpR "$R" "$R.cut/$n" 2>/dev/null || cp -a "$R" "$R.cut/$n" || echo "$n" >> "$R.cut/failed"
   fi
+  rmdir "$R.lock"
 }
 """
 GIT = """#!/bin/sh
@@ -180,8 +187,6 @@ class Billed(Scripted):
 
 def drive(root: Path) -> int:
     """Plan, GO and run; or, on a build that was stopped, what a person would type next."""
-    from unittest.mock import patch
-
     from factory_engine import cli_go, cli_plan
     from factory_engine.cli_owner import cmd_resume, cmd_run_issue
     from factory_engine.loader import SHIPPED, load_stepdefs
@@ -246,7 +251,7 @@ def end_of(root: Path, said: str = "") -> End:
         proof=sorted({f"{r['t']} {r.get('req') or r.get('check') or r.get('id')} {r['result']}"
                       for r in rows if r.get("result") and r.get("codeSha") == code
                       and r["t"] in ("verify", "proof", "check")}),
-        merged=sorted({str(r.get("M")) for r in rows if r["t"] == "merged"}),
+        merged=sorted(m for m in {str(r.get("M")) for r in rows} if receipts.merged(rows, m)),
         pulls=(bool(head), read("pr/armed") not in ("", "null"), bool(read("pr/again"))),
         issues=sorted((i.title, str(i.state), i.closed) for i in map(tracker.get, tracker._rows)),
         questions=[q["id"] for q in rec.questions],
@@ -262,16 +267,22 @@ def compare(want: End, got: End) -> list[str]:
             for n in names if getattr(got, n) != getattr(want, n)]  # fmt: skip
 
 
+def env_of(root: Path) -> dict[str, str]:
+    """The build sees nothing of the person's git, and all it writes is inside `root`."""
+    return {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+            "HOME": str(root / "home"), "TMPDIR": str(root / "tmp"),
+            "PATH": f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}",
+            "FACTORY_REPOS": str(root / "repos.txt"),
+            "FACTORY_HEAVY_LOCK": str(root / "heavy.lock")}  # fmt: skip
+
+
 def resume(root: Path) -> End:
     """Drives the build in `root` on until it is done."""
-    env = {**os.environ, "HOME": str(root / "home"),
-           "PATH": f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}",
-           "FACTORY_REPOS": str(root / "repos.txt"),
-           "FACTORY_HEAVY_LOCK": str(root / "heavy.lock")}  # fmt: skip
+    env = env_of(root)
     said = ""
     for _ in range(RESUMES):
         p = subprocess.run([sys.executable, "-m", "tests.interruptions", "drive", str(root)],
-                           cwd=ENGINE, env=env, capture_output=True, text=True)  # fmt: skip
+                           cwd=ENGINE, env=env, capture_output=True, text=True, timeout=LIMIT)  # fmt: skip
         said += f"--- exit {p.returncode}\n{p.stdout[-1500:]}{p.stderr[-3000:]}"
         rec = GitRefStore(root / "app", SLUG).load()
         if rec is not None and rec.status in ("done", "park", "blocked"):
@@ -283,6 +294,7 @@ def record(root: Path, keep: Iterable[int] = range(1, 1000)) -> End:
     """One undisturbed build in `root`, with a copy of it after each write in `keep`."""
     (root / "bin").mkdir(parents=True)
     (root / "home").mkdir()
+    (root / "tmp").mkdir()
     root.with_suffix(".cut").mkdir()
     real = shutil.which("git")
     assert real
@@ -291,11 +303,16 @@ def record(root: Path, keep: Iterable[int] = range(1, 1000)) -> End:
         text = text.replace("@NOTE@", NOTE).replace("@ROOT@", f"'{root}'").replace("@GIT@", real)
         tool.write_text(text)
         tool.chmod(tool.stat().st_mode | stat.S_IEXEC)
-    make_repo(root, "app")
+    (root / "keep").write_text("")
+    with patch.dict(os.environ, env_of(root), clear=True):
+        make_repo(root, "app")
     (root / "issue.md").write_text(ISSUE)
     (root / "writes").write_text("")
     (root / "keep").write_text("".join(f"{n}\n" for n in keep))
-    return resume(root)
+    end = resume(root)
+    if (failed := root.with_suffix(".cut") / "failed").exists():
+        raise RuntimeError(f"no copy after the writes {failed.read_text().split()}")
+    return end
 
 
 def number(root: Path, writes: list[str], write: str, which: int | str) -> int:
