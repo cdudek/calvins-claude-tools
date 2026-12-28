@@ -17,7 +17,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from factory_engine.stepkit.kit import RealShell
+from factory_engine.stepkit.kit import KEEP_FDS, RealShell, Shell
 
 WAIT = 60.0  # for the git an earlier engine left making a worktree
 MARK = "FACTORY_STARTED"  # in the environment of everything the engine starts, and theirs
@@ -291,19 +291,29 @@ def _locked(lock: Path, wt: Path) -> Iterator[int]:
         yield held.fileno()
 
 
-def add_worktree(repo: Path, wt: Path, args: list[str], start: str) -> tuple[int, str]:
+def add_worktree(
+    repo: Path, wt: Path, args: list[str], start: str, shell: Shell | None = None
+) -> tuple[int, str]:
     """`git worktree add <args>`, noted first. The note stays until git reports success: it is the
     only proof `check_worktree` accepts that a broken folder is half made."""
-    note, lock = _note(_main_checkout(repo), wt)
+    argv = ["git", "-C", str(repo), "worktree", "add", "-q", *args]
+    shell = shell or RealShell()
+    try:
+        note, lock = _note(_main_checkout(repo), wt)
+    except RuntimeError:
+        return shell.run(argv, repo)  # no repository to keep a note in: git says what is wrong
     note.parent.mkdir(parents=True, exist_ok=True)
     (note.parent / ".gitignore").write_text("*\n")  # ignores itself
     with _locked(lock, wt) as fd:
         tmp = note.with_suffix(".tmp")
         tmp.write_text(json.dumps({"path": str(wt.resolve()), "args": args, "start": start}))
         tmp.replace(note)
-        argv = ["git", "-C", str(repo), "worktree", "add", "-q", *args]
-        with unstoppable():
-            code, out = RealShell().run(argv, pass_fds=(fd,))  # `kit.TIMEOUT` ends a hang
+        keep = KEEP_FDS.set((fd,))
+        try:
+            with unstoppable():
+                code, out = shell.run(argv, repo)  # `kit.TIMEOUT` ends a hang
+        finally:
+            KEEP_FDS.reset(keep)
         listed = _git(repo, "worktree", "list", "--porcelain").stdout.splitlines()
         if code == 0 or not (wt.exists() or f"worktree {wt.resolve()}" in listed):
             note.unlink()
@@ -316,7 +326,16 @@ def drop_worktree(repo: Path, wt: Path, force: int = 1) -> None:
     folder loses its record only; `force` 2 also when git left the record locked."""
     with unstoppable():
         RealShell().run(
-            ["git", "-C", str(repo), "worktree", "remove", *["--force"] * force, "--", str(wt)]
+            [
+                "git",
+                "-C",
+                str(repo),
+                "worktree",
+                "remove",
+                *["--force"] * force,
+                "--",
+                str(wt.resolve()),
+            ]
         )
 
 
@@ -326,7 +345,12 @@ def check_worktree(repo: Path, wt: Path) -> bool:
     True when the folder is whole but its creation never reported back: treat it as fresh."""
     if wt.resolve().parent.name != ".worktrees":
         return False
-    main = _main_checkout(repo)
+    try:
+        main = _main_checkout(repo)
+    except RuntimeError:
+        if wt.exists():
+            raise
+        return False  # nothing here to move; making it says what is wrong
     note, lock = _note(main, wt)
     if not _noted(note, wt):
         if not wt.exists():

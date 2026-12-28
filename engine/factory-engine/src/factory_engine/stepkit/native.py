@@ -1805,7 +1805,7 @@ def ensure_worktree(env: NativeEnv, slug: str, name: str, cut: str | Callable[[]
             break
     if missing:
         args = ["-b", branch, str(path), start]
-        code, out = leftovers.add_worktree(env.ctx.repo, path, args, start)
+        code, out = leftovers.add_worktree(env.ctx.repo, path, args, start, env.shell)
         if code != 0:  # a missing ref: say so, never run steps in no checkout
             raise RuntimeError(f"git worktree add {branch} from {ref} failed: {out.strip()[-300:]}")
         return path
@@ -1821,7 +1821,9 @@ def ensure_worktree(env: NativeEnv, slug: str, name: str, cut: str | Callable[[]
             raise RuntimeError(f"{branch} is checked out at {held} with uncommitted changes")
         path = held
     else:
-        code, out = leftovers.add_worktree(env.ctx.repo, path, [str(path), branch], start)
+        code, out = leftovers.add_worktree(
+            env.ctx.repo, path, [str(path), branch], start, env.shell
+        )
         if code != 0:
             raise RuntimeError(f"git worktree add {path} {branch} failed: {out.strip()[-300:]}")
     if not own:
