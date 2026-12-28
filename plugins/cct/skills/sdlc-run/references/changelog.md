@@ -5,6 +5,14 @@ version warning, the **Mechanical** lines are what `adopt` does for you (it adds
 with the stack's defaults and never overwrites a value), the **Manual** lines are printed for
 the engineer. A version with no migration lines needs nothing but a re-run of `adopt`.
 
+## 4.2.5 — fix
+
+- **Records guard judges where a command goes.** A Bash command is refused for the sibling-kit list or the plugin cache only when a word names one of them or resolves to one (`~`, known variables, globs, links) from the working folder or a folder a plain `cd` leads to. Commands on a project's own `.claude` folder and quoted prose that mentions the names pass. This replaces the 4.2.3 rule on `.claude` next to a glob, `$`, `{`, a backtick or `cd`.
+- **Registry no longer protected.** The installed-plugins registry decides nothing about runners since 4.2.3, so it is off the list.
+- **Runner modules.** `from other_package import store` is no longer taken for the runner's own `store`.
+- **Accepted risk.** A path hidden on purpose, in a script or a value built at run time, gets past the guard.
+- **Mechanical:** none. **Manual:** none.
+
 ## 4.2.4 — fix
 
 - **Approval screen and builder brief.** The screen listed edge `packages` with a plain join and crashed on `{name, dir}` objects; the brief read `runner` directly and crashed on `kind: "board"` rows. Both use the contract accessors (`pkg_names`, `runner_of`).

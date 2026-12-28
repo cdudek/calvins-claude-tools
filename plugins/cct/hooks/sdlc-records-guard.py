@@ -8,10 +8,13 @@ Rule for Bash: a command that mentions the sdlc folder in any form is denied unl
 invocation of this plugin's own runner, or of the same runner shipped by a sibling kit the owner named in
 `<claude config dir>/sdlc-sibling-kits.json` ({"plugins": ["<plugin name>"]}, default: none). A sibling runner counts only at the exact
 path `<config dir>/plugins/cache/<marketplace>/<plugin>/<version>/skills/sdlc-run/runner/sdlc.py`, with no symlink anywhere on it. The
-sibling list, the installed-plugins registry and the plugin cache are what that decision rests on, so agents may not write them (Write,
-Edit, NotebookEdit) nor name them in a command. Deny on a match, stay silent otherwise.
+sibling list and the plugin cache are what that decision rests on, so agents may not write them (Write, Edit, NotebookEdit) nor name them
+in a command: each word is resolved like the shell would (~, known variables, globs) from the working folder and every folder a plain cd
+leads to. Prose in quotes is not a path, and a path hidden on purpose (in a script, a runtime value) gets past. Deny on a match, stay silent
+otherwise.
 """
 import fnmatch
+import functools
 import glob
 import json
 import os
@@ -23,6 +26,10 @@ RUNNER = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)
 RUNNER_DIR = os.path.dirname(RUNNER)
 OPERATORS = set(";&|<>()")
 MODULES = ("contract", "store", "engine", "verify", "discover", "release", "clean", "deps", "board", "graph", "sdlc", "ci")
+KITS = "sdlc-sibling-kits.json"
+GLOB = re.compile(r"[*?\[]")
+INTERPRETER = re.compile(r"python[\d.]*|node|perl|ruby|(ba|z|da)?sh|eval")
+HEREDOC = re.compile(r"^(.*<<-?[ \t]*(['\"]?)(\w+)\2.*\n)([\s\S]*?)^[ \t]*\3[ \t]*$", re.M)
 
 
 SUFFIX = os.path.join("skills", "sdlc-run", "runner", "sdlc.py")
@@ -32,12 +39,12 @@ def claude_home() -> str:
     return os.path.realpath(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"))
 
 
+@functools.lru_cache(maxsize=None)
 def protected_paths() -> list[str]:
-    """What the sibling-runner decision rests on: the owner's list, the registry and the whole plugin cache."""
+    """What the sibling-runner decision rests on: the owner's list and the whole plugin cache."""
     out = []
     for base in {claude_home(), os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude"), os.path.expanduser("~/.claude")}:
-        out += [os.path.join(base, "sdlc-sibling-kits.json"), os.path.join(base, "plugins", "installed_plugins.json"),
-                os.path.join(base, "plugins", "cache")]
+        out += [os.path.join(base, KITS), os.path.join(base, "plugins", "cache")]
     return list(dict.fromkeys(out + [os.path.realpath(p) for p in out]))
 
 
@@ -47,7 +54,7 @@ def sibling_runners() -> set[str]:
     install path elsewhere adds nothing."""
     base = claude_home()
     try:
-        with open(os.path.join(base, "sdlc-sibling-kits.json"), encoding="utf-8") as f:
+        with open(os.path.join(base, KITS), encoding="utf-8") as f:
             names = {n for n in (json.load(f).get("plugins") or []) if isinstance(n, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", n)}
     except (OSError, ValueError, AttributeError):
         return set()
@@ -96,52 +103,73 @@ def glob_reaches(pattern: str, home: str) -> bool:
     return False
 
 
-def names_protected(cmd: str, words: list[str]) -> bool:
-    """The command names the sibling list, the plugin registry or the plugin cache (by path, name or a glob that reaches them)."""
-    if "sdlc-sibling-kits" in cmd or "installed_plugins" in cmd or any(p in cmd for p in protected_paths()):
-        return True
+def path_words(cmd: str) -> list[str]:
+    """The words to judge as paths. Quoted text stays one word, so prose passes. Code is split into pieces: a program given to an
+    interpreter (-c, -e, a heredoc), a quoted $(...) and a command that cannot be parsed. Any other heredoc body is text."""
+    code: list[str] = []
+
+    def body(m: re.Match) -> str:
+        if any(INTERPRETER.fullmatch(os.path.basename(w)) for w in re.split(r"[\s|;&()]+", m[1])):
+            code.append(m[4])
+        return m[1]
+    cmd = HEREDOC.sub(body, cmd.replace("\\\n", " "))
+    lex = shlex.shlex(re.sub(r"(?m)^\s*#.*$", "", cmd), posix=True, punctuation_chars=";&|<>()\n")
+    lex.whitespace_split, lex.whitespace, lex.commenters = True, " \t\r", ""
+    out, interpreter, program = [], False, False
+    try:
+        for w in lex:
+            if set(w) <= OPERATORS | {"\n"}:
+                interpreter = program = False
+            elif INTERPRETER.fullmatch(os.path.basename(w)):
+                interpreter, program = True, w == "eval"
+            elif interpreter and re.fullmatch(r"-\w*[ce]", w):
+                program = True
+            (code if program or "$(" in w else out).append(w)
+    except ValueError:
+        code.append(cmd)
+    return out + [p for c in code for p in re.split(r"[\s'\"`(),;|&<>]+", c) if p]
+
+
+def expand(word: str, folder: str) -> str:
+    """The word as the shell would see it in `folder`; {a,b} counts as a glob. A variable the hook does not know stays as it is."""
+    env = {**os.environ, "PWD": folder}
+    word = re.sub(r"\$(?:\{(\w+)\}|(\w+))", lambda m: env.get(m[1] or m[2], m[0]), word)
+    word = re.sub(r"\$\{(\w+):?-([^{}]*)\}", lambda m: env.get(m[1]) or m[2], word)
+    word = re.sub(r"\{[^{}]*,[^{}]*\}", lambda m: ".*" if re.search(r"[{,]\.", m[0]) else "*", word)
+    return os.path.join(folder, os.path.expanduser(word))
+
+
+def expands_into_protected(words: list[str], cwd: str) -> str:
+    """The first word that names a protected path, or resolves to one from the working folder or a folder a plain cd leads to; else ""."""
+    folders = [cwd]
+    for i, w in enumerate(words):
+        if w in ("cd", "pushd", "-C"):
+            to = next((x for x in words[i + 1:] if not x.startswith("-")), "~")
+            to = "~" if set(to) <= OPERATORS | {"\n"} else to
+            found = [os.path.normpath(x) for f in folders for x in glob.glob(expand(to, f))]
+            folders += [x for x in dict.fromkeys(found) if os.path.isdir(x) and x not in folders]
     for w in words:
-        g = os.path.expanduser(os.path.expandvars(w))
-        if re.search(r"[*?\[]", g) and any(glob_matches(g, p) for p in protected_paths()):
-            return True
-    return False
-
-
-def names_claude_dir(cmd: str) -> bool:
-    return ".claude" in cmd or "CLAUDE_CONFIG_DIR" in cmd or claude_home() in cmd
-
-
-def indirect_claude_dir(cmd: str, words: list[str]) -> bool:
-    """A command that names the Claude config dir AND could build or reach a protected path by other means: a glob, an expansion, brace
-    or backtick, or a change of directory. Plain, literal commands on the dir (other than the protected paths) are left alone."""
-    return names_claude_dir(cmd) and bool(re.search(r"[*?\[${`]", cmd) or any(w in ("cd", "pushd") for w in words) or re.search(r"\b(cd|pushd)\b", cmd))
-
-
-def expands_into_protected(words: list[str], cwd: str) -> bool:
-    """Every word, expanded the way the shell would (~, $VAR, then the glob against the file system), may not land on a protected path."""
-    allowed = {RUNNER} | sibling_runners()  # the runner being called (this plugin's or a named sibling's) is the one allowed hit
-    for w in words:
-        e = os.path.expanduser(os.path.expandvars(w))
-        if not e or set(e) <= OPERATORS or os.path.realpath(e) in allowed:
-            continue
-        if not os.path.isabs(e):
-            e = os.path.join(cwd, e)
-        paths = [e]
-        while re.search(r"[*?\[]", paths[-1]) and os.path.dirname(paths[-1]) not in ("", paths[-1]):  # a new file in a directory the glob names
-            paths.append(os.path.dirname(paths[-1]))
-        try:
-            hits = [x for p in paths for x in glob.glob(p)] + ([] if re.search(r"[*?\[]", e) else [e])
-        except (OSError, ValueError):
-            continue
-        if any(inside_protected(x) for x in hits):
-            return True
-    return False
+        for p in filter(None, [w.strip("`"), *re.split("[=:]", w)[1:]]):  # --out=PATH, X=PATH and -v x:PATH too
+            prose = bool(re.search(r"\s", p))
+            if not prose and (os.path.basename(p) == KITS or ("$" in expand(p, cwd) and "plugins/cache" in p)):  # a variable it cannot know
+                return p
+            for e in (expand(p, f) for f in folders):
+                if not prose and GLOB.search(e) and any(glob_matches(os.path.normpath(e), q) for q in protected_paths()):
+                    return p
+                paths = [e]
+                while GLOB.search(e):  # a new file in a directory the glob names
+                    paths += glob.glob(e)
+                    e = os.path.dirname(e)
+                if any(inside_protected(x) and (not prose or os.path.lexists(x) or x in protected_paths()) for x in paths):
+                    return p
+    return ""
 
 
 def glob_matches(pattern: str, target: str) -> bool:
-    """Each component of the pattern against the same component of the target; a pattern at or below the target reaches it, one that stops above it (`/Users/*`) does not."""
+    """Each component of the pattern against the same component of the target; a pattern at or below the target reaches it, one that stops above it (`/Users/*`) does not. A wildcard skips dot names, as in the shell."""
     pat, tgt = pattern.split("/"), target.split("/")
-    return len(pat) >= len(tgt) and all(k >= len(tgt) or fnmatch.fnmatchcase(tgt[k], comp) for k, comp in enumerate(pat))  # not an ancestor glob
+    return len(pat) >= len(tgt) and all(k >= len(tgt) or (fnmatch.fnmatchcase(tgt[k], comp) and (comp[:1] == "." or tgt[k][:1] != "."))
+                                        for k, comp in enumerate(pat))  # not an ancestor glob
 
 
 def inside_protected(path: str) -> bool:
@@ -149,22 +177,22 @@ def inside_protected(path: str) -> bool:
     return bool(p) and any(p == q or p.startswith(q + os.sep) for q in protected_paths())
 
 
-def mentions(cmd: str, words: list[str], home: str, runs: str, real: str) -> bool:
-    if names_protected(cmd, words):
-        return True
-    if ".sdlc" in cmd or "SDLC_HOME" in cmd or home in cmd or runs in cmd or real in cmd:
-        return True
+def mentions(cmd: str, words: list[str], home: str, runs: str, real: str) -> str:
+    """What in the command names the run records, or ""."""
+    for name in (".sdlc", "SDLC_HOME", home, runs, real):
+        if name in cmd:
+            return name
     for w in words:
         if ".sdlc" in w or home in w:
-            return True
-        if re.search(r"[*?\[]", w):  # a glob that could name the folder: every path component is tested
+            return w
+        if GLOB.search(w):  # a glob that could name the folder: every path component is tested
             g = os.path.expanduser(os.path.expandvars(w))
             base = g.rsplit("/", 1)[-1]
             if base.startswith(".") and fnmatch.fnmatchcase(".sdlc", base):
-                return True
+                return w
             if glob_reaches(g, home):
-                return True
-    return False
+                return w
+    return ""
 
 
 def exec_target(words: list[str]) -> str:
@@ -184,19 +212,16 @@ def touches_runner(cmd: str, words: list[str]) -> bool:
     imports one of its modules. Prose that merely contains these words is not a touch."""
     if os.path.basename(exec_target(words)) in ("sdlc", "sdlc.py"):
         return True
-    program = re.search(r"\bpython[0-9.]*\b|<<| -c\b", cmd)
-    if not program:
-        return False
-    mods = "|".join(MODULES)
-    return bool(RUNNER_DIR in cmd or "skills/sdlc-run/runner" in cmd or re.search(r"\bsdlc\.py\b", cmd)
-                or re.search(rf"\b(import|from)\s+({mods})\b", cmd)
-                or (re.search(r"\b(sys\.path|__import__|importlib|runpy)\b", cmd) and re.search(rf"\b({mods})\b", cmd)))
+    return bool(re.search(r"\bpython[0-9.]*\b|<<| -c\b", cmd)) and names_runner(cmd)
 
 
 def names_runner(cmd: str) -> bool:
-    """A command that could not be parsed still may not name the runner, its folder or one of its modules."""
+    """The text names the runner, its folder or an import of one of its own modules (`from other_package import store` is not one)."""
     mods = "|".join(MODULES)
-    return bool(re.search(r"\bsdlc\.py\b", cmd) or RUNNER_DIR in cmd or "skills/sdlc-run/runner" in cmd or re.search(rf"\b(import|from)\s+({mods})\b", cmd))
+    found = re.findall(r"\b(?:from\s+([\w.]+)\s+import|import[ \t]+([\w., \t]+))", cmd)
+    tops = {re.split(r"[.\s]", x.strip())[0] for a, b in found for x in (a or b).split(",")}
+    return bool(tops & {*MODULES, "runner"} or RUNNER_DIR in cmd or "skills/sdlc-run/runner" in cmd or re.search(r"\bsdlc\.py\b", cmd)
+                or (re.search(r"\b(__import__|importlib|runpy)\b", cmd) and re.search(rf"['\"]([\w./-]*\brunner[./])?({mods})(\.py)?\\?['\"]", cmd)))
 
 
 def is_exact_runner(cmd: str, words: list[str]) -> bool:
@@ -221,20 +246,21 @@ def main() -> None:
     home, runs, real = roots()
     ti, tool = ev.get("tool_input") or {}, ev.get("tool_name")
     cwd = ev.get("cwd") or os.getcwd()
-    msg = f"The run records under {runs} belong to the sdlc runner; use `sdlc.py` instead of reading or editing them."
-    if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit") and inside_protected(ti.get("file_path") or ti.get("notebook_path") or ""):
-        deny("The sibling-kit list, the installed-plugins registry and the plugin cache decide which runner may touch the run records: "
-             "they belong to the owner, not to an agent.")
+    msg = f"The run records under {runs} belong to the sdlc runner; use `sdlc.py` instead of reading or editing them"
+    trust = "is or leads to the sibling-kit list or the plugin cache, which decide which runner may touch the run records and belong to the owner."
+    path = ti.get("file_path") or ti.get("notebook_path") or ""
+    if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit") and inside_protected(path):
+        deny(f"`{path}` {trust}")
     elif tool in ("Write", "Edit", "MultiEdit", "NotebookEdit", "Read"):
-        if under(ti.get("file_path") or ti.get("notebook_path") or "", real):
-            deny(msg)
+        if under(path, real):
+            deny(f"{msg} (`{path}` is one of them).")
     elif tool in ("Grep", "Glob"):
         p = ti.get("path") or ""
         pat = ti.get("pattern") or ""
         rp = os.path.realpath(os.path.expanduser(p)) if p else ""
         ancestor = bool(rp) and real.startswith(rp.rstrip(os.sep) + os.sep)  # a recursive search from above reaches the records
         if under(p, real) or ancestor or ".sdlc" in pat or under(pat, real):
-            deny(msg)
+            deny(f"{msg} (the search for `{pat}` in `{p or cwd}` reaches them).")
     elif tool == "Bash":
         cmd = ti.get("command") or ""
         try:
@@ -244,23 +270,29 @@ def main() -> None:
             parsed = True
         except ValueError:
             words, parsed = [], False
-        if indirect_claude_dir(cmd, words) or (parsed and expands_into_protected(words, cwd)):
-            return deny("The Claude config dir holds the sibling-kit list, the plugin registry and the plugin cache, which decide who may touch the "
-                        "run records: no globs, expansions, braces, backticks or cd on it, and no word that expands onto them.")
+        exact = parsed and is_exact_runner(cmd, words)
+        own = {RUNNER} | sibling_runners() if exact else set()  # the runner of a plain call is the one word that may be in the cache
+        hit = expands_into_protected([w for w in path_words(cmd) if os.path.realpath(os.path.expanduser(w)) not in own], cwd)
+        if hit:
+            return deny(f"`{hit[:120]}` {trust}")
         if "SDLC_GATE_CMD" in cmd:  # the owner's approval program is not an agent's to set
             return deny("SDLC_GATE_CMD may not be set: the approval gate is a fixed command.")
         inside = under(cwd, real) or inside_protected(cwd)
         runner = touches_runner(cmd, words) if parsed else names_runner(cmd)
-        if not (mentions(cmd, words, home, runs, real) or inside or runner):
+        named = mentions(cmd, words, home, runs, real)
+        if not (named or inside or runner):
             return
-        if parsed and is_exact_runner(cmd, words):
-            if "boards" in words and mentions(cmd, words, home, runs, real):  # boards writes files: never into the records
-                return deny("`sdlc boards` may not name the run records folder (index, rows and --out write files).")
+        if exact:
+            if "boards" in words and named:  # boards writes files: never into the records
+                return deny(f"`sdlc boards` may not name the run records folder (`{named[:120]}`): index, rows and --out write files.")
             return
-        if runner and not (mentions(cmd, words, home, runs, real) or inside):
+        if runner and not (named or inside):
             return deny("The sdlc runner or its modules are only run as exactly one plain call of the plugin's own runner by its absolute path: "
                         "no env prefix (HOME=, PATH=, PYTHONPATH=, env), no python -c or heredoc importing it, no relative ./sdlc.")
-        deny(msg + (" (the command could not be parsed)" if not parsed else " (only one plain runner call may touch them)"))
+        if inside and not named and inside_protected(cwd):
+            return deny(f"The working folder `{cwd}` {trust}")
+        why = f"the command names `{named[:120]}`" if named else f"the working folder is {cwd}"
+        deny(f"{msg} ({why}{'' if parsed else ' and could not be parsed'}; only one plain runner call may touch them).")
 
 
 main()
