@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from factory_engine import cli, repos
+from factory_engine import cli, cli_owner, repos
 from factory_engine.record import RunRecord
 from factory_engine.store import GitRefStore
 
@@ -101,3 +101,20 @@ def test_end_signals_an_old_lease_only_for_this_runs_engine(
     rec(repo, "x", {"pid": p.pid, "host": "h", "machine": repos.machine()})
     end(repo, "x")
     assert (p.poll() is not None) == killed
+
+
+# -- 6: a resume replaces a dead engine's lease, it never merges into it
+def test_resume_drops_the_dead_engines_start_time(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec(repo, "x", {"pid": 999999, "host": "h", "machine": repos.machine(), "started": 1000.0})
+    monkeypatch.setattr(repos, "process_start", lambda pid: None)  # no `ps`
+    seen: list[dict[str, Any]] = []
+
+    def resumed(*_: Any) -> int:
+        seen.append(dict(GitRefStore(repo, "x").load().lease))  # type: ignore[union-attr]
+        return 0
+
+    monkeypatch.setattr(cli_owner, "_resume_run", resumed)
+    assert cli.main(["resume", "x", "--repo", str(repo)]) == 0
+    assert seen and seen[0]["pid"] == os.getpid() and "started" not in seen[0]

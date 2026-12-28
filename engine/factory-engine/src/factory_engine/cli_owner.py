@@ -485,7 +485,11 @@ def cmd_resume(
     if start_fix_round(store):
         print(f"{run_id}: the granted fix round starts: the release goes back to its reviews")
     me = repos.lease()
-    store.update(lambda r: r.lease.update(me))
+
+    def hold(r: RunRecord) -> None:
+        r.lease = dict(me)  # whole: a dead engine's start time never sits beside this pid
+
+    store.update(hold)
     try:
         return _resume_run(repo, ident, run_id, rec, store, issue, defs, tracker, cfg, ports,
                            flow, worktree, holdouts, steps)  # fmt: skip
