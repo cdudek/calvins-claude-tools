@@ -36,7 +36,7 @@ from factory_engine.plancheck import _glob_re as glob_re
 from factory_engine.plancheck import read_plan_block
 from factory_engine.settings import settings_file
 from factory_engine.stepkit.app import is_rewrite, recorded_dirt, restore_recorded_dirt
-from factory_engine.stepkit.checks import credited, spec_ids
+from factory_engine.stepkit.checks import credited, known_red, spec_ids
 from factory_engine.stepkit.receipts import KEPT, SETTLED, has_pass, merged, outcome, waived
 
 SESSION = "all"  # the light path's one builder session builds every task of the milestone here
@@ -1019,7 +1019,8 @@ class Tasks:
 
     def proved_by(self, head: str) -> dict[str, str]:
         """{requirement id: command} of each `checks:` entry that `proves` it and applies to this
-        change: one with `when:` only when the diff from the approved plan touches that folder."""
+        change: one with `when:` only when the diff from the approved plan touches that folder, one
+        listed as known red never."""
         file = settings_file(self.repo)
         raw = yaml.safe_load(file.read_text()) if file.is_file() else None
         listed = raw.get("checks") if isinstance(raw, dict) else None
@@ -1032,8 +1033,11 @@ class Tasks:
                 _out(self.repo, "diff", "--name-only", f"{self.approved}...{head}") or ""
             ).splitlines()
         found: dict[str, str] = {}
+        red = {e["command"] for e in known_red(self.repo, dict(self.plan))}
         own = spec_ids(self.repo)  # a bare change id never counts; `<slug>:req-n` names it
         for c in checks:
+            if c["command"] in red:
+                continue
             folder = str(c.get("when") or "").strip("/")
             if not folder or any(p == folder or p.startswith(f"{folder}/") for p in changed):
                 proves = c if isinstance(c.get("proves"), list) else {}

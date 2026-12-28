@@ -77,6 +77,7 @@ def minor_fix(kit: Kit, old: str, new: str, listed: list[str]) -> bool:
     return lines <= MINOR_LINES and not any(source(p) for p in added)
 
 
+CHECK_RUN = "the engine's own check run"  # the `command` of a row only a configured check proves
 MISSING_SCENARIOS = "hidden scenarios missing for this change"
 
 
@@ -155,7 +156,8 @@ def carry_over(
     """The final verify after a fix round re-checks only what did not pass. `previous` is the
     last final report: when it tested another revision under the same holdout digest, each
     requirement and scenario it passed (same input hash) is carried, the rest is re-checked. A
-    requirement a configured check `proves` is carried too: evaluate proves it again in code.
+    requirement a configured check `proves` is carried too: evaluate proves it again in code. A
+    PASS that came from such a check alone is carried only while a check still proves it.
     Returns what to add to `expected`: `carried`, `recheck` (requirement ids), `carriedScenarios`
     and `recheckScenarios` (ids); empty when nothing carries."""
     if not isinstance(previous, dict):
@@ -169,14 +171,16 @@ def carry_over(
     rows = {r.get("id"): r for r in report.normalized(previous.get("requirements"))}
     note = f"carried: PASS at {was[:12]}, re-checked by the project's checks at {cand[:12]}"
     carried = [
-        {"id": r["id"], "revision": was, "observed": note}
+        {"id": r["id"], "revision": was, "observed": note, **by}
         for r in exp["requirements"]
-        if (r["id"] in proved and rows.get(r["id"], {}).get("result") != "FAIL")
+        if (by := {"command": CHECK_RUN} if r["id"] in proved
+            and rows.get(r["id"], {}).get("result") != "FAIL" else {})
         or (
             rows.get(r["id"], {}).get("result") == "PASS"
             and rows[r["id"]].get("inputHash") == r["inputHash"]
+            and rows[r["id"]].get("command") != CHECK_RUN
         )
-    ]
+    ]  # fmt: skip
     done = {c["id"] for c in carried}
     scenarios = [s for s in previous.get("scenarios") or [] if isinstance(s, dict)]
     return {
@@ -429,16 +433,14 @@ def docs_since_proven(
         return None
     if not docs_only_between(kit, old, code):
         return None
-    commands = [str(c["command"]) for c in configured]
-    try:
-        red = checks.red_then(last, commands, known or [])
-    except ValueError:
+    red = checks.red_then(last, configured, known or [])
+    if red is None:
         return None
     own = checks.spec_ids(kit.cwd)
     return checks.Outcome(
-        ran=True, commands=commands, known_red=red,
+        ran=True, commands=[str(c["command"]) for c in configured], known_red=red,
         proved=[
-            r for c in configured if c["command"] not in red
+            r for c in configured if checks.named(c) not in red
             for r in checks.credited(c, own, str(getattr(kit.change, "slug", "") or ""))
         ],  # fmt: skip
         transcript=f"docs only since the checks passed on {old[:12]}: not run again",
@@ -833,7 +835,7 @@ def proven(rows: Any, exp: dict[str, Any], gate: checks.Outcome, cand: str) -> l
         {
             "id": r["id"], "result": "PASS", "inputHash": r["inputHash"], "candidate": cand,
             "expected": "the project's check passes", "observed": f"check PASS at {cand[:12]}",
-            "command": "the engine's own check run",
+            "command": CHECK_RUN,
         }
         for r in exp["requirements"] if r["id"] in gate.proved and r["id"] not in failed
     ]  # fmt: skip

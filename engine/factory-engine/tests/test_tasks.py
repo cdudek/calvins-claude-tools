@@ -135,6 +135,10 @@ def test_a_requirement_a_check_proves_needs_no_test(w: World) -> None:
     )
     out = w.t.start("T1")
     assert out.reqs == ["req-1 proved by the check `ci --cheap`: write no test for it"]
+    more = "knownRed:\n  - command: ci --cheap\n    why: red on the base\n"
+    file = w.ms / ".factory" / "factory.yaml"
+    file.write_text(file.read_text() + more)
+    assert w.t.start("T1").reqs == ["req-1 needs a test"]  # it fails: it proves nothing
 
 
 def test_start_reattaches_a_surviving_task_branch_with_its_commits(w: World) -> None:
