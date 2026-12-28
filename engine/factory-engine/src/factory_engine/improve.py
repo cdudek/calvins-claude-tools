@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import tempfile
 import time
 from dataclasses import dataclass, field, replace
@@ -339,6 +340,7 @@ def check_proves(shell: Shell, repo: Path, wt: Path, files: list[str], bad: str,
             failed = shell.run(["bash", "-c", " && ".join(cmds)], box)[0] != 0
         finally:
             _git(shell, repo, "worktree", "remove", "--force", str(box))
+            shutil.rmtree(box.parent, ignore_errors=True)
         if failed != want_fail:
             return f"the check {'passes' if want_fail else 'fails'} at {ref}"
     return ""
@@ -402,6 +404,7 @@ def _propose_repo(
     work = Path(tempfile.mkdtemp(prefix="factory-improve-"))
     rc, out = _git(shell, repo, "worktree", "add", "-b", branch, str(work / "wt"), base)
     if rc != 0:
+        shutil.rmtree(work, ignore_errors=True)
         return f"{p['key']}: no worktree: {out.strip()[-200:]}"
     wt = work / "wt"
     try:
@@ -460,6 +463,7 @@ def _propose_repo(
         return f"{p['key']}: PR {link}, " + (refused or "merging when CI is green")
     finally:
         _git(shell, repo, "worktree", "remove", "--force", str(wt))
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def _propose_factory(repo: Path, p: dict[str, Any], n: int, date: str, agent: AgentPort) -> str:

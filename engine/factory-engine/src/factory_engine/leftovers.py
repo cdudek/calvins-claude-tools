@@ -5,7 +5,9 @@ is stopped only when the engine started it, which its environment says (`MARK`).
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -14,6 +16,7 @@ import time
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from factory_engine.stepkit.kit import RealShell, Shell
 
@@ -74,6 +77,11 @@ def _cwds() -> dict[int, str]:
         elif ln.startswith("n") and pid:
             out[pid] = ln[1:]
     return out
+
+
+def working_folders() -> list[Path]:
+    """The working directory of every process of this user; none when it cannot be read."""
+    return [Path(p) for p in _cwds().values()]
 
 
 def _table() -> dict[int, tuple[int, str, str]]:
@@ -214,7 +222,7 @@ def worktree_git(repo: Path, *args: str, shell: Shell | None = None) -> tuple[in
         return (shell or RealShell()).run(["git", "worktree", *args], repo)
 
 
-def _reason(run: str) -> str:
+def reason(run: str) -> str:
     """Of the whole run, also when only its child `run` was taken up."""
     return f"factory run {run.partition('/')[0]} works from this folder"
 
@@ -225,7 +233,7 @@ def lock(folder: Path, run: str, shell: Shell | None = None) -> None:
     already, whose reason stays: both are fine."""
     code, top = (shell or RealShell()).run(["git", "rev-parse", "--show-toplevel"], folder)
     if code == 0:
-        worktree_git(folder, "lock", "--reason", _reason(run), top.rstrip("\n"), shell=shell)
+        worktree_git(folder, "lock", "--reason", reason(run), top.rstrip("\n"), shell=shell)
 
 
 def unlock(
@@ -240,10 +248,55 @@ def unlock(
     for line in said.split("\0") if code == 0 else []:
         if line.startswith("worktree "):
             path = line[len("worktree ") :]
-        elif line == f"locked {_reason(run)}" and (only is None or Path(path) == only.resolve()):
+        elif line == f"locked {reason(run)}" and (only is None or Path(path) == only.resolve()):
             if worktree_git(repo, "unlock", path, shell=shell)[0] == 0:
                 found.append(Path(path))
     return found
+
+
+def locked(repo: Path, path: Path) -> str | None:
+    """The reason the worktree `path` is locked with ("" for none given), None when it is not."""
+    code, said = worktree_git(repo, "list", "--porcelain", "-z")
+    at = None
+    for line in said.split("\0") if code == 0 else []:
+        if line.startswith("worktree "):
+            at = Path(line[len("worktree ") :])
+        elif line.partition(" ")[0] == "locked" and at in (path, path.resolve()):
+            return line.partition(" ")[2]
+    return None
+
+
+GONE = re.compile(r"\.gone-(\d+)$")  # the name of a folder whose delete has begun, and by whom
+
+
+def delete(folder: Path) -> None:
+    """Delete `folder`, also when folders in it are write-protected (a module cache)."""
+    shutil.rmtree(folder, ignore_errors=True)
+    if folder.exists():
+        for top, _, _ in os.walk(folder, onerror=lambda e: None):
+            try:
+                os.chmod(top, 0o700)  # before the walk goes down into it
+            except OSError:
+                continue
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def drop(repo: Path, wt: Path) -> bool:
+    """Remove the worktree `wt` with everything in it. It is renamed first: a delete of many
+    gigabytes that is cut off leaves a folder that says so (`GONE`), never half a checkout under
+    the name the next run looks for. One somebody locked stays. True when it is gone."""
+    if locked(repo, wt) is not None:
+        return False
+    trash = wt.with_name(f"{wt.name}.gone-{os.getpid()}")
+    try:
+        if wt.exists():
+            wt.rename(trash)
+    except OSError:
+        return False
+    worktree_git(repo, "remove", "--force", "--", str(wt))  # its record: the folder is not there
+    if trash.exists():
+        delete(trash)
+    return not trash.exists()
 
 
 def _own_checkout(folder: Path) -> bool:
@@ -287,6 +340,76 @@ def refuse_unknown(folder: Path) -> None:
         raise RuntimeError(why)
 
 
+def git(cwd: Path, *args: str, **kw: Any) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args], capture_output=True, text=True, errors="surrogateescape",
+        **kw,
+    )  # fmt: skip
+
+
+def main_checkout(repo: Path) -> Path:
+    said = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return Path(said.stdout.strip()).parent if said.returncode == 0 else repo
+
+
+def untracked(folder: Path) -> list[str]:
+    """The files in `folder` git neither tracks nor ignores."""
+    said = git(folder, "ls-files", "-z", "--others", "--exclude-standard")
+    return [f for f in said.stdout.split("\0") if f] if said.returncode == 0 else []
+
+
+def _generated_file(main: Path) -> Path:
+    return main / ".factory" / "state" / "generated.json"
+
+
+def generated(main: Path) -> set[str]:
+    try:
+        return set(json.loads(_generated_file(main).read_text()))
+    except (OSError, ValueError):
+        return set()
+
+
+def note_generated(folder: Path, before: Iterable[str] = ()) -> None:
+    """`_note_generated`; what cannot be noted only keeps a folder longer, never fails a suite."""
+    try:
+        _note_generated(folder, before)
+    except (OSError, ValueError):
+        pass
+
+
+def _note_generated(folder: Path, before: Iterable[str]) -> None:
+    """A command of the project just ran in `folder`, where nobody edits: the untracked files that
+    were not there `before` are its output. A folder that holds nothing else is noted as a whole,
+    as the names in it may differ each time."""
+    new = set(untracked(folder)) - set(before)
+    if not new:
+        return
+    tracked = git(folder, "ls-files", "-z").stdout.split("\0")
+    ours = {str(p) for f in tracked if f for p in Path(f).parents}
+    tops: dict[str, list[str]] = {}
+    for f in new:
+        # the highest folder with nothing tracked in it
+        top = next((str(p) for p in reversed(Path(f).parents) if str(p) not in {".", *ours}), "")
+        tops.setdefault(top, []).append(f)
+    found = set(tops.pop("", []))
+    for files in tops.values():  # the deepest folder that holds them all
+        found.add(os.path.commonpath(files) + "/" if len(files) > 1 else files[0])
+    main = main_checkout(folder)
+    path = _generated_file(main)
+    if found <= (known := generated(main)):
+        return
+    # shortcut: two writers at once can lose one's note; the next run of the command makes it again
+    path.parent.mkdir(parents=True, exist_ok=True)
+    (path.parent / ".gitignore").write_text("*\n")
+    part = path.with_name(f"{path.name}.{os.getpid()}")
+    part.write_text(json.dumps(sorted(known | found), indent=1) + "\n")
+    os.replace(part, path)
+
+
+def is_output(name: str, known: set[str]) -> bool:
+    return name in known or any(k.endswith("/") and name.startswith(k) for k in known)
+
+
 def beyond(entries: Iterable[str], setup: Iterable[str]) -> list[str]:
     """The `git status -z` entries that setup did not leave. A state file an older engine wrote
     holds its first line stripped."""
@@ -311,8 +434,13 @@ def remove_worktree(repo: Path, wt: Path, keep: Path, setup: Iterable[str] = ())
     # a changed tracked file, or a folder git does not look into (a repository of its own)
     if any(not e.startswith("?? ") or e.endswith("/") for e in new):
         return False
-    for entry in new:
-        name = entry[3:]
+    set_aside(wt, [entry[3:] for entry in new], keep)
+    return drop(repo, wt)
+
+
+def set_aside(wt: Path, names: Iterable[str], keep: Path) -> None:
+    """Move the files `names` of `wt` into `keep`."""
+    for name in names:
         keep.mkdir(parents=True, exist_ok=True)
         (keep / ".gitignore").write_text("*\n")  # ignores itself
         to, n = keep / name, 0
@@ -320,7 +448,3 @@ def remove_worktree(repo: Path, wt: Path, keep: Path, setup: Iterable[str] = ())
             to, n = keep / f"{name}.{n + 1}", n + 1
         to.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(wt / name, to)
-    worktree_git(repo, "remove", "--force", "--", str(wt))
-    if wt.exists() and not (wt / ".git").exists():  # git let it go: what is left is debris
-        shutil.rmtree(wt, ignore_errors=True)
-    return not wt.exists()

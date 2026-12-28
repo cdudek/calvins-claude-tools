@@ -25,7 +25,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from factory_engine import ledger, naming
+from factory_engine import cleanup, ledger, naming
 from factory_engine.record import RunRecord
 from factory_engine.schema import PARK
 from factory_engine.stepkit.kit import RealShell, Shell, json_head
@@ -166,6 +166,8 @@ def sweep(
                         GitRefStore(repo, run_id).update(
                             lambda r, c=closed: r.issue.update(closed=c)
                         )
+                        if closed:
+                            cleanup.clear(repo, run_id, over=True)
                 if closed:
                     continue  # nothing of a closed run is reopened or relabelled
             lines += _waiting(repo, tracker, shell, rec, run_id, all_runs, dry_run)

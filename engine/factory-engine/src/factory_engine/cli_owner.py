@@ -18,7 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from factory_engine import cli_go, ledger, models, repos, ui
+from factory_engine import cleanup, cli_go, ledger, models, repos, ui
 from factory_engine.config import load_roles
 from factory_engine.context import RunContext
 from factory_engine.end import cmd_end, ended, free_folders, hold_folders
@@ -278,6 +278,7 @@ def cmd_run_issue(
     started = rec.status != READY  # a first start is no intervention; a restart is
     store.update(start)
     hold_folders(repo, run_id, worktree)
+    cleanup.own_temp(repo, run_id)
     ctx = RunContext(
         repo=repo,
         run_id=run_id,
@@ -595,6 +596,7 @@ def _resume_run(
     steps: tuple[Path, ...],
 ) -> int:
     hold_folders(repo, run_id, worktree)
+    cleanup.own_temp(repo, run_id)
     ctx = RunContext(
         repo=repo,
         run_id=run_id,

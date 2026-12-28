@@ -25,6 +25,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from factory_engine import cleanup
 from factory_engine.agents import claude, codex, compact
 from factory_engine.agents.parse import AgentRun, extract_envelope
 from factory_engine.agents.proc import run_child
@@ -295,6 +296,7 @@ class AgentRouter:
                     dir="/tmp", prefix="fac-", ignore_cleanup_errors=True
                 ) as tmp,
             ):
+                cleanup.own(Path(tmp), ctx.repo, ctx.run_id)  # gone at the next start if we crash
                 p = plan(ctx, call, mount, path.read_text())
                 compact.write(p.lists)
                 if p.profile is not None and p.profile_path is not None:

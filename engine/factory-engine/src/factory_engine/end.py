@@ -1,6 +1,6 @@
 """`factory end <run> --reason`: the owner drops a run. Its engine and everything it started stop,
 the run leaves `status` and `questions`, its open PRs lose auto-merge, and nothing takes it up
-again. Branches, worktrees and what is in them are not touched: unmerged work stays."""
+again. Its branches stay, and every folder that holds something not committed."""
 
 from __future__ import annotations
 
@@ -10,10 +10,10 @@ import sys
 from pathlib import Path
 from typing import Any, cast
 
-from factory_engine import leftovers, repos
+from factory_engine import cleanup, leftovers, repos
 from factory_engine.record import RunRecord
 from factory_engine.runs import find_run, list_runs
-from factory_engine.schema import BLOCKED, DONE
+from factory_engine.schema import BLOCKED
 from factory_engine.stepkit import publish
 from factory_engine.stepkit.kit import Kit, RealShell
 from factory_engine.store import GitRefStore
@@ -32,22 +32,20 @@ def hold_folders(repo: Path, run_id: str, worktree: Path | None) -> None:
     (repo / ".factory" / "runs" / run_id).mkdir(parents=True, exist_ok=True)
     for folder in {repo, worktree or repo}:
         leftovers.lock(folder, run_id)
+    cleanup.clear(repo, run_id)  # what an earlier stop or crash left
 
 
 def free_folders(repo: Path, run_id: str) -> None:
-    """The run is over: its worktrees lose the lock the engine set for it. A folder another run
+    """The run is over: its folders go (`cleanup`), and those that stay lose the lock the engine set
+    for it. A folder another run
     that is not over also works from (its logs are there, or in a worktree below it) is locked for
     that one instead. A child that is over frees nothing: its run goes on."""
     if "/" in run_id:
         return
+    cleanup.clear(repo, run_id, over=True)
     for folder in leftovers.unlock(repo, run_id):
-        places = [folder, *folder.glob(".worktrees/*")]
-        for other, rec in list_runs(repo):
-            alive = "/" not in other and rec.status != DONE and not rec.issue.get("ended")
-            here = any((p / ".factory" / "runs" / other).is_dir() for p in places)
-            if alive and other != run_id and here:
-                leftovers.lock(folder, other)
-                break
+        if other := cleanup.lodger(folder, run_id, list_runs(repo)):
+            leftovers.lock(folder, other)
 
 
 def _engine(repo: Path, rec: RunRecord, names: set[str]) -> int | None:
@@ -170,8 +168,8 @@ def cmd_end(repo: Path, ident: str, reason: str, tracker: Tracker | None) -> int
             tracker.comment(issue, f"The owner ended this run: {reason}")
         except TrackerError as e:
             print(f"note: the tracker was not updated ({e}): close or unlabel the issues there")
-    print(f"{root_id}: ended: {reason}. Stopped {len(set(stopped))} process(es); branches and "
-          f"worktrees under {repo / '.worktrees'} are kept")  # fmt: skip
+    print(f"{root_id}: ended: {reason}. Stopped {len(set(stopped))} process(es); its "
+          "branches are kept, and every folder with something not committed")  # fmt: skip
     for why in armed:
         print(f"WARNING: {why}. That PR may still merge on its own: disable auto-merge or close "
               "it on GitHub", file=sys.stderr)  # fmt: skip
