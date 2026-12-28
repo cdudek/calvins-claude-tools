@@ -22,7 +22,7 @@ from factory_engine.record import RunRecord
 from factory_engine.stepkit import native, receipts
 from factory_engine.stepkit.fake import FakeTasks
 from factory_engine.store import GitRefStore
-from factory_engine.tasks import SESSION, Out, Tasks, never_built
+from factory_engine.tasks import SESSION, Out, Tasks, never_built, own_work
 from tests.test_native import FakeAgent, call, env
 from tests.test_tasks import M1, PLAN, SLUG, World, git
 
@@ -75,11 +75,16 @@ def test_a_task_that_waits_for_a_person_is_not_accepted_with_the_others(tmp_path
 def test_a_start_on_a_waiting_task_or_a_task_that_needs_it_is_not_accepted(tmp_path: Path) -> None:
     w, wt = session(tmp_path)
     commit(wt, {"src/c.ts": "half\n"}, "T3")
+    fin = w.t.finish_session(["T1", "T2", "T3"], WAITS)  # it would merge with T1 and T2
+    assert fin.kind == "refused" and "T3 cannot be finished yet" in fin.text
+    assert set(outcomes(w).values()) == {None}
+    git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "revert", "--no-edit", "HEAD")
     assert w.t.finish_session(["T1", "T2", "T3"], WAITS).kind == "waiting"
-    assert outcomes(w)["T3"] is None
+    assert outcomes(w) == {"T1": "accepted", "T2": "accepted", "T3": None}
     (tmp_path / "two").mkdir()
-    w, _ = session(tmp_path / "two", needs=["T2"])
+    w, wt = session(tmp_path / "two", needs=["T2"])
     said = {"status": "built", "waiting": [{"task": "T2", "question": ASK}]}
+    git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "revert", "--no-edit", "HEAD")
     fin = w.t.finish_session(["T1", "T2", "T3"], said)
     assert fin.waiting == {"T2": ASK, "T3": "it needs T2"}
     assert outcomes(w) == {"T1": "accepted", "T2": None, "T3": None}
@@ -118,16 +123,57 @@ def test_an_unfinished_pass_keeps_the_worktree_and_its_commits(tmp_path: Path) -
     assert (wt / "src/a.ts").read_text() == "a2\n"
 
 
+def test_a_shared_file_is_a_tasks_own_change_only_by_its_trailer(tmp_path: Path) -> None:
+    shared = {"files": ["src/"]}
+    w, wt = session(tmp_path, **shared)
+    git(wt, "reset", "-q", "--hard", "HEAD~1")
+    commit(wt, {"src/a.ts": "a3\n"}, "T3")  # the newest commit, in a file T1 lists too
+    base = git(wt, "merge-base", "HEAD", "main")
+    tasks = w.plan["milestones"][0]["tasks"]
+    ids = ["T1", "T2", "T3"]
+    assert own_work(wt, base, "HEAD", ids, tasks) == {"T1", "T3"}
+    assert own_work(wt, base, "HEAD~1", ids, tasks) == {"T1"}
+    # the last task owed takes no credit for a change in a finished one's file
+    git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--amend", "-m", "x")
+    assert own_work(wt, "HEAD~1", "HEAD", ["T2"], tasks) == set()
+
+
+def test_dropping_a_task_reverts_every_merge_of_the_session(tmp_path: Path) -> None:
+    w, _ = session(tmp_path)
+    assert w.t.finish_session(["T1", "T2", "T3"], WAITS).kind == "waiting"
+    wt = w.t.start(SESSION).path
+    assert wt
+    commit(wt, {"src/c.ts": "c\n"}, "T3")
+    assert w.t.finish_session(["T3"], {"status": "built"}).ok
+    out = w.t.drop("T1")
+    assert out.ok, out.text
+    assert (w.ms / "src/a.ts").read_text() == "a\n" and not (w.ms / "src/c.ts").exists()
+    gone = [r["T"] for r in ledger.read(w.main, SLUG) if r["t"] == "dropped"]
+    assert gone == ["T1", "T2", "T3"]
+
+
+def test_a_follow_up_that_only_corrects_evidence_does_not_take_waiting_back() -> None:
+    later = {"status": "built", "evidence": []}
+    assert native.still_said(WAITS, later) == {**later, "waiting": WAITS["waiting"]}
+    assert native.still_said(WAITS, {**later, "waiting": []})["waiting"] == []  # type: ignore[index]
+    assert native.still_said({"status": "built"}, later) is later
+
+
 def test_a_session_or_a_task_that_only_waits_settles_nothing(tmp_path: Path) -> None:
     w = World(tmp_path)
-    assert w.t.target().ok and w.t.start(SESSION).ok
-    said = {"status": "built", "waiting": [{"task": "T1", "question": ASK}]}
+    wt = w.t.start(SESSION).path if w.t.target().ok else None
+    assert wt
+    said: dict[str, Any] = {"status": "built", "waiting": [{"task": "T1", "question": ASK}]}
     fin = w.t.finish_session(["T1", "T2", "T3"], said)
-    assert fin.waiting == {"T1": ASK, "T3": "it needs T1"}  # T2 holds already (no check of its own)
+    assert fin.kind == "refused" and "T2 has no change of its own" in fin.text
+    fin = w.t.finish_session(["T1", "T2", "T3"], {**said, "unchanged": [{"task": "T2"}]})
+    assert fin.waiting == {"T1": ASK, "T3": "it needs T1"}
     assert outcomes(w) == {"T1": None, "T2": "nochange", "T3": None}
     w.build("T1", {"src/a.ts": "half\n"})  # a task of its own builder, with a start on it
     fin = w.t.finish("T1", said)
     assert fin.kind == "waiting" and fin.waiting == {"T1": ASK} and outcomes(w)["T1"] is None
+    kept = w.t.start("T1").path
+    assert kept and (kept / "src/a.ts").read_text() == "half\n"  # its start is not lost
 
 
 # ---- the build step and the owner's question ----
@@ -194,6 +240,11 @@ def test_only_a_task_with_no_change_and_a_failing_requirement_was_never_built(
     assert never_built(w.main, proved, ms) == []
     waived = [*recs, {"t": "grant", "kind": "waive", "reqs": ["req-3"]}]
     assert never_built(w.main, waived, ms) == []  # the owner ships without it
+    again = [
+        *recs,
+        {"t": "accepted", "M": "M1", "T": "T3", "builder": "f" * 40, "merged": "e" * 40},
+    ]
+    assert never_built(w.main, again, ms) == []  # built since, with a merge of its own
     broke = [*recs, {"t": "verify", "M": "M1", "req": "req-1", "result": "FAIL"}]
     assert never_built(w.main, broke, ms) == [("M1", "T3")]  # T1 has a change: a fix round's
 

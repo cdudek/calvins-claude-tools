@@ -623,24 +623,29 @@ def waits_for(said: Any, order: list[str]) -> dict[str, str]:
     }
 
 
-def own_work(repo: Path, base: str, head: str, tasks: list[dict[str, Any]]) -> set[str]:
-    """The tasks with a change of their own between `base` and `head`, which several tasks share: a
-    commit that names the task in its `Factory-Task` trailer, or a changed file no other of these
-    tasks lists. A single task owns whatever changed."""
+def own_work(
+    repo: Path, base: str, head: str, order: list[str], tasks: list[dict[str, Any]]
+) -> set[str]:
+    """The tasks of `order` with a change of their own between `base` and `head`: a commit that
+    names the task in its `Factory-Task` trailer, or a changed file no other task of `tasks` lists.
+    The only task there is owns whatever changed.
+    shortcut: a tagged change that was taken back counts while its file still differs, compare
+    contents if a builder ever does that."""
     changed = set(_changed(repo, base, head))
     if len(tasks) == 1:
-        return {str(tasks[0]["id"])} if changed else set()
+        return set(order) if changed else set()
     own: set[str] = set()
-    trailer = "%x1e%(trailers:key=Factory-Task,valueonly,separator=%x2C)"
-    log = _out(repo, "log", "--no-merges", f"--format={trailer}", "--name-only", f"{base}..{head}")
-    for entry in (log or "").split("\x1e")[1:]:
+    mark = "@@ Factory-Task: "
+    form = f"{mark}%(trailers:key=Factory-Task,valueonly,separator=%x2C)"
+    log = _out(repo, "log", "--no-merges", f"--format={form}", "--name-only", f"{base}..{head}")
+    for entry in f"\n{log or ''}".split(f"\n{mark}")[1:]:
         named, _, files = entry.partition("\n")
         if changed & set(files.split("\n")):
             own |= set(re.split(r"[,\s]+", named))
     for f in changed:
         mine = [str(t["id"]) for t in tasks if integrity.in_files(f, t.get("files") or [])]
         own |= set(mine) if len(mine) == 1 else set()
-    return own & {str(t["id"]) for t in tasks}
+    return own & set(order)
 
 
 def never_built(
@@ -652,9 +657,10 @@ def never_built(
     plan = {str(t["id"]): t for m in milestones for t in m.get("tasks") or []}
     result = {r.get("req"): r.get("result") for r in recs if r.get("t") == "verify"}
     gone = waived(recs)
+    last = {(r.get("M"), r.get("T")): r for r in recs if r.get("t") == "accepted"}
     merges: dict[tuple[str, str, str], list[str]] = {}
-    for r in recs:
-        if r.get("t") == "accepted" and r.get("T") in plan and r.get("merged"):
+    for r in last.values():  # a task built again since is judged by its own merge
+        if r.get("T") in plan and r.get("merged"):
             key = (str(r.get("M")), str(r.get("builder")), str(r["merged"]))
             merges.setdefault(key, []).append(str(r["T"]))
     out = []
@@ -662,7 +668,7 @@ def never_built(
         base = _out(repo, "merge-base", f"{merge}^1", built) if len(ids) > 1 else None
         if not base:  # its own merge, or commits this clone does not hold
             continue
-        own = own_work(repo, base, built, [plan[t] for t in ids])
+        own = own_work(repo, base, built, ids, [plan[t] for t in ids])
         out += [
             (ms, t) for t in ids
             if t not in own and outcome(recs, ms, t) == "accepted"
@@ -1359,9 +1365,9 @@ class Tasks:
                 return Out(True, f"{task} already merged", "accepted")
             return Out(False, f"no worktree {wt}: start {task} first", "refused")
         base = self.own_base(wt, branch, task)
-        if waiting := waits_for(said, [task]):  # nothing of it merges before the person answered
-            if _out(wt, "rev-parse", "HEAD") == base:  # the next pass starts from a fresh base
-                self.remove(task, wt)
+        # nothing of it merges before the person answered; the worktree keeps what is there, and
+        # the next pass goes on in it with the milestone's newest head
+        if waiting := waits_for(said, [task]):
             asks = f"{task} waits for a person: {waiting[task]}"
             return Out(False, asks, "waiting", waiting=waiting)
         if _out(wt, "rev-parse", "HEAD") == base:  # no commit of its own
@@ -1696,16 +1702,21 @@ class Tasks:
             )
         base = self.own_base(wt, branch, SESSION)
         if _out(wt, "rev-parse", "HEAD") == base:
-            waiting = self.held_back(order, waits_for(said, order), set())
+            waiting = self.held_back(order, waits_for(said, order))
             idle = [t for t in order if t not in waiting]
-            for t in idle:
-                if refused := self.empty_refused(t, wt, said):
+            for t in idle:  # beside a task that waits, "built" says nothing about the others
+                refused = (
+                    self.idle_refused(t, wt, said or {})
+                    if waiting
+                    else self.empty_refused(t, wt, said)
+                )
+                if refused:
                     return refused
             for t in idle:
                 self.record_empty(t, said is not None)
-            self.remove(SESSION, wt)
             if waiting:
                 return Out(False, "no changes (nothing to merge)", "waiting", waiting=waiting)
+            self.remove(SESSION, wt)
             return Out(True, "no changes (nothing to merge)", "nochange")
         if refused := self.grant_test_edit(SESSION, wt, base):
             return refused
@@ -1718,15 +1729,23 @@ class Tasks:
         if not res.ok:
             return self.refuse(SESSION, res.text)
         changed = _changed(wt, base, "HEAD")  # a dropped app rewrite is no longer in it
-        own = own_work(wt, base, "HEAD", [t for t in self.m.get("tasks", []) if t["id"] in order])
-        waiting = self.held_back(order, waits_for(said, order), own)
+        own = own_work(wt, base, "HEAD", order, self.m.get("tasks", []))
+        waiting = self.held_back(order, waits_for(said, order))
         idle = [t for t in order if t not in own and t not in waiting and said is not None]
         for t in idle:
             if refused := self.idle_refused(t, wt, said or {}):
                 return refused
         built = [t for t in order if t not in waiting and t not in idle]
         if not built:  # only a start on what waits: its commits stay here for the next pass
+            for t in idle:
+                self.record_empty(t, True)
             return Out(False, "nothing to merge yet", "waiting", waiting=waiting)
+        if half := [t for t in order if t in waiting and t in own]:
+            return self.refuse(
+                SESSION,
+                f"{', '.join(half)} cannot be finished yet ({waiting[half[0]]}), and its change "
+                "would merge with the finished tasks: take it back in a commit of its own",
+            )
         cmds = hand_back_cmds(self.plan.get("tests") or {}, wt, changed, self.planned_files())
         if refused := self.hand_back(SESSION, wt, cmds):
             return refused
@@ -1737,11 +1756,11 @@ class Tasks:
             self.record_empty(t, True)
         return replace(merged, ok=False, kind="waiting", waiting=waiting) if waiting else merged
 
-    def held_back(self, order: list[str], waiting: dict[str, str], own: set[str]) -> dict[str, str]:
-        """`waiting`, with every task that needs one of these and has no change of its own."""
+    def held_back(self, order: list[str], waiting: dict[str, str]) -> dict[str, str]:
+        """`waiting`, with every task of `order` that needs one of these."""
         out = dict(waiting)
         for t in [x for _ in order for x in self.m.get("tasks", []) if x["id"] in order]:
-            if t["id"] not in own and t["id"] not in out:
+            if t["id"] not in out:
                 if need := next((n for n in t.get("needs") or [] if n in out), None):
                     out[t["id"]] = f"it needs {need}"
         return out
@@ -1765,7 +1784,9 @@ class Tasks:
         if refused := self.empty_refused(task, wt, said):
             return refused
         shown = {str(e.get("req")) for e in said.get("evidence") or []
-                 if isinstance(e, dict) and str(e.get("result")).upper() == "PASS"}  # fmt: skip
+                 if isinstance(e, dict) and str(e.get("result")).upper() == "PASS"
+                 and str(e.get("command") or "").strip()
+                 and str(e.get("observed") or "").strip()}  # fmt: skip
         reqs, recs = (self.task_plan(task) or {}).get("covers") or [], self.records()
         if lacks := [r for r in reqs if r not in shown and not has_pass(recs, self.ms, r)]:
             why = f"{task} is reported unchanged without PASS evidence for {', '.join(lacks)}"
@@ -1812,7 +1833,13 @@ class Tasks:
             victims = [
                 t["id"] for t in self.m.get("tasks", []) if outcome(recs, self.ms, t["id"]) in KEPT
             ]
-            order = [(one[0], SESSION)]
+            # a task that waited for a person came in with a later merge than the others
+            held = {r.get("merged") for r in recs if r.get("t") == "accepted"
+                    and r.get("M") == self.ms and r.get("T") in victims}  # fmt: skip
+            since = max((i for i, r in enumerate(recs) if r.get("t") == "dropped"
+                         and r.get("M") == self.ms), default=-1)  # fmt: skip
+            held &= {r.get("merged") for r in recs[since + 1 :]}
+            order = [(sha, SESSION) for sha in one if sha in held] or [(one[0], SESSION)]
         elif len(order) != len(victims):
             return Out(False, "a task to drop has no factory-merge commit on the milestone branch")
         ident = ["-c", "user.name=factory", "-c", "user.email=factory@localhost"]
@@ -1837,6 +1864,8 @@ class Tasks:
                         ).spent
                     why = (r.stdout + r.stderr).strip()[:150]
                     return Out(False, f"reverting {v}'s merge {sha[:9]} conflicts: {why}")
+            if v == SESSION and sha != order[-1][0]:
+                continue  # recorded once, when every merge of the session is reverted
             for t in victims if v == SESSION else [v]:
                 self.add(
                     {

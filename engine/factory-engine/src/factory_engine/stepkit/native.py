@@ -517,6 +517,7 @@ def _session_visit(
         brief["acceptance"] = light.acceptance(str(env.plan.get("issueText") or ""))
         brief["nextRequirement"] = next_requirement(wt)
     said = _builder_visit(call, env, m, wt, "build-tasks/prompt.md", brief)
+    first = said.output
     latest = {
         str(r.get("req")): r.get("result") for r in tasks.records() if r.get("t") == "evidence"
     }  # the last word per requirement: a later FAIL wins
@@ -528,12 +529,13 @@ def _session_visit(
         return "failed", problem
     ids = [t["id"] for t in todo]
     gap = ""
-    if not waits_for(said.output, ids):  # a fix that waits for a person has no test to judge yet
+    if set(ids) - set(waits_for(said.output, ids)):  # all wait: no fix whose test to judge yet
         said, gap = bug_gate(call, env, m, wt, "build-tasks/prompt.md", brief, said, tasks)
     if said.unavailable:
         return "unavailable", said.unavailable
     if gap:
         return "failed", gap
+    said = replace(said, output=still_said(first, said.output))
     sha = task_head(env, wt)
     fin = tasks.finish_session(ids, said.output or {})
     word = _word(fin)
@@ -883,9 +885,11 @@ def _task_visit(
         brief["granted"] = granted
     brief["agentFiles"] = {task["id"]: standards.agent_files(wt, owned_files(task))}
     said = _builder_visit(call, env, m, wt, "build-tasks/prompt.md", brief)
+    first = said.output
     said = checked_visit(call, env, m, wt, "build-tasks/prompt.md", brief, said)
     if said.unavailable:  # no finish: the task stays open for the resumed run
         return "unavailable", said.unavailable
+    said = replace(said, output=still_said(first, said.output))
     gap = ""
     if not waits_for(said.output, [task["id"]]):
         said, gap = bug_gate(call, env, m, wt, "build-tasks/prompt.md", brief, said, tasks)
@@ -1576,6 +1580,13 @@ def _ledger(out: dict[str, Any] | None) -> dict[str, Any]:
     ]
     decisions = [str(d) for d in out.get("decisions") or [] if isinstance(d, str) and d.strip()]
     return {"refuted": refuted, "decisions": decisions}
+
+
+def still_said(first: dict[str, Any] | None, last: dict[str, Any] | None) -> dict[str, Any] | None:
+    """`last` with what the pass's first answer said of tasks not built (`waiting`, `unchanged`):
+    a follow-up answers only what it was asked, and its silence takes neither back."""
+    kept = {k: first[k] for k in ("waiting", "unchanged") if first and first.get(k)}
+    return {**kept, **last} if last is not None and kept else last
 
 
 def _round_said(first: dict[str, Any] | None, last: dict[str, Any] | None) -> dict[str, Any]:
@@ -3080,6 +3091,8 @@ def run_flow(call: StepCall, env: NativeEnv) -> Result:
     done = [k for k, v in finished.items() if v == "done"]
     status = "done" if len(done) == len(milestones) else "partial" if done else "none"
     lines = [f"{m} {finished[m]}: {r}" for m, r in why.items()]
+    # the first line is what the owner is asked: a question for them comes before other stops
+    lines.sort(key=lambda ln: receipts.WAITS_FOR_PERSON not in ln)
     if (todo or status == "partial") and not (plan.get("shipDone") and done):
         status = "parked"  # the release waits for every milestone unless the owner chose to ship
         # what finished (`ship-done`)
