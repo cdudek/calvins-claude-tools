@@ -303,18 +303,6 @@ def _granted_edit(
     return errs
 
 
-# where a recorded error stands, the hash of its file, and the entry it was moved from
-POSITION = ("line", "source_sha256", "rekeyed_from")
-
-
-def _entry_key(x: Any) -> str:
-    """A list entry as compared: a recorded error (file, line and message) without its position,
-    which moves when its file only gains lines."""
-    if isinstance(x, dict) and {"file", "line", "message"} <= x.keys():
-        x = {k: v for k, v in x.items() if k not in POSITION}
-    return json.dumps(x, sort_keys=True)
-
-
 def _worse(old: Any, new: Any, lower: bool, at: str = "") -> str | None:
     if isinstance(old, dict) and isinstance(new, dict):
         old, new = dict(old), dict(new)
@@ -331,12 +319,11 @@ def _worse(old: Any, new: Any, lower: bool, at: str = "") -> str | None:
                 return w
         return None
     if isinstance(old, list) and isinstance(new, list):
-        if lower:  # counted: one more of the same error is a new one
-            grew = Counter(map(_entry_key, new)) - Counter(map(_entry_key, old))
-            return f"{at} grew" if grew else None
         a = {json.dumps(x, sort_keys=True) for x in old}
         b = {json.dumps(x, sort_keys=True) for x in new}
-        return None if a <= b else f"{at} shrank"
+        if lower and not b <= a:
+            return f"{at} grew"
+        return f"{at} shrank" if not lower and not a <= b else None
     if isinstance(old, int | float) and isinstance(new, int | float) and not isinstance(old, bool):
         return f"{at} got worse ({old} to {new})" if (new > old if lower else new < old) else None
     if isinstance(old, str) and isinstance(new, str):

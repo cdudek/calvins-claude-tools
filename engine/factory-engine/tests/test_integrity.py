@@ -6,7 +6,6 @@ import json
 import subprocess
 import time
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -348,43 +347,6 @@ def test_a_string_leaf_has_no_direction_only_the_numbers_carry_the_verdict() -> 
     assert "got worse" in (integrity._worse(old, up, lower=True) or "")
     assert "got worse" in (integrity._worse(old, down, lower=False) or "")
     assert integrity._worse(old, {"f": {"metric": "x", "sha256": "aa", "symbol": "K"}}, True)
-
-
-def type_error(line: int, sha: str = "aa", **kw: Any) -> dict[str, Any]:
-    return {"file": "a.py", "line": line, "column": 4, "code": "no-untyped-def",
-            "message": "no return type", "source_sha256": sha, **kw}  # fmt: skip
-
-
-def test_recorded_errors_that_only_moved_or_went_are_not_worse() -> None:
-    old = {"diagnostics": [type_error(5), type_error(9)]}
-    was = {"line": 5, "source_sha256": "aa"}
-    moved = [type_error(7, "bb", rekeyed_from=was), type_error(11, "bb")]
-    assert integrity._worse(old, {"diagnostics": moved}, lower=True) is None
-    assert integrity._worse({"diagnostics": moved}, old, lower=True) is None
-    assert integrity._worse(old, {"diagnostics": moved[:1]}, lower=True) is None
-
-
-@pytest.mark.parametrize(
-    "new",
-    [
-        [type_error(7), type_error(11), type_error(13)],  # one more of the same
-        [type_error(5), type_error(9, message="other")],
-        [type_error(5), type_error(9, code="other")],
-        [type_error(5), type_error(9, column=8)],
-        [type_error(5), type_error(9, file="b.py")],
-        [type_error(5), type_error(9, severity="error")],
-    ],
-)
-def test_one_new_or_changed_recorded_error_is_worse(new: list[dict[str, Any]]) -> None:
-    old = {"diagnostics": [type_error(5), type_error(9)]}
-    assert "grew" in (integrity._worse(old, {"diagnostics": new}, lower=True) or "")
-
-
-def test_a_line_that_is_no_position_still_counts() -> None:
-    old, new = [{"file": "a.py", "line": 80}], [{"file": "a.py", "line": 90}]  # a measured value
-    assert integrity._worse(old, new, lower=True)
-    a, b = [type_error(5)], [type_error(7)]
-    assert integrity._worse(a, b, lower=False)  # a floor's list is compared as it stands
 
 
 def test_a_removed_map_key_is_a_shrink_a_new_key_or_a_raised_value_is_worse() -> None:
