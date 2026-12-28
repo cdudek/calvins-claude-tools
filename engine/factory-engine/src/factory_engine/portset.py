@@ -116,17 +116,18 @@ class PortSet:
 LEASE_POLL = 5.0  # seconds between looks at a child another process is driving
 
 
-def claim_child(store: GitRefStore, repo: Path) -> None:
+def claim_child(store: GitRefStore, repo: Path, me: dict[str, Any] | None = None) -> None:
     """One driver per child run: wait while another live process (a manual `factory resume
-    <run>/<milestone>`) holds the child's lease, then take it: a manual resume refuses in turn."""
+    <run>/<milestone>`) holds the child's lease, then take it as `me`: a manual resume refuses in
+    turn, also while the child's record still says parked."""
     from factory_engine.cli_owner import _lease_held  # late: cli_owner imports us
 
-    me = repos.lease()
+    me = me or repos.lease()
 
     def take(r: RunRecord) -> None:
         if _lease_held(r, repo) and r.lease != me:
             raise LookupError("held")
-        r.lease = me
+        r.lease = dict(me)
 
     while store.load() is not None:
         try:
@@ -143,15 +144,28 @@ def make_subflow(
     its own checkout and plan. Imported late: the executor does not know ports of this kind."""
 
     def subflow(flow_name: str, plan: dict[str, Any], key: str, worktree: Path | None) -> RunRecord:
+        store = GitRefStore(ctx.repo, f"{ctx.run_id}/{key}")
+        me = {**repos.lease(), "resuming": True}
+        claim_child(store, ctx.repo, me)
+        try:
+            return drive(flow_name, plan, key, worktree, me)
+        finally:  # nobody drives it from here on: a manual resume may
+            if store.load() is not None:
+                store.update(lambda r: r.lease.clear() if r.lease == me else None)
+
+    def drive(
+        flow_name: str, plan: dict[str, Any], key: str, worktree: Path | None, me: dict[str, Any]
+    ) -> RunRecord:
         child = replace(ctx, run_id=f"{ctx.run_id}/{key}", worktree=worktree or ctx.worktree)
         flow = apply_off(load_merged(resolve_flow_path(flow_name))[0], defs, ctx.off)
         store = GitRefStore(ctx.repo, child.run_id)
-        claim_child(store, ctx.repo)
         ex = Executor(
             flow, defs, store, PortSet.real(child, plan, defs, agent),
             EventLog(child.runs / "events.jsonl"), run_id=child.run_id,
         )  # fmt: skip
-        refit(ex.start(plan), store, flow, plan)
+        rec = ex.start(plan)
+        claim_child(store, ctx.repo, me)  # a new record: it was not there to claim before
+        refit(rec, store, flow, plan)
         if flow_name == "milestone":
             reopen_unbuilt(store, flow, ctx.repo, plan)
         if parent := GitRefStore(ctx.repo, ctx.run_id).load():  # the owner's answers are there

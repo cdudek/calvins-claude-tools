@@ -199,9 +199,10 @@ def listener(
 
 
 def _lease_held(rec: RunRecord, repo: Path) -> bool:
-    """A running record whose lease names a live process (any process on another machine). A lease
-    with no start time is judged by the run's log in `repo` too, as `status` judges it."""
-    if rec.status != RUNNING or not rec.lease:
+    """A running record, or a stopped one a resume has claimed, whose lease names a live process
+    (any process on another machine). A lease with no start time is judged by the run's log in
+    `repo` too, as `status` judges it."""
+    if not rec.lease or (rec.status != RUNNING and not rec.lease.get("resuming")):
         return False
     log = repo / ".factory" / "runs" / rec.run_id / "events.jsonl"
     return repos.lease_alive(rec.lease, log.stat().st_mtime if log.is_file() else None)
@@ -258,7 +259,8 @@ def cmd_run_issue(
     store = GitRefStore(repo, run_id)
     off = frozenset(rec.off)
     flow = apply_off(load_merged(resolve_flow_path(rec.flow))[0], defs, off)
-    me = repos.lease()
+    # held until the `finally` below, also while this process still deals with a stop
+    me = {**repos.lease(), "resuming": "driving"}
 
     def start(r: RunRecord) -> None:
         if _lease_held(r, repo) and r.lease != me:  # lost the race to another `run`
@@ -429,8 +431,60 @@ def cmd_resume(
     holdouts: Path | None = None,
     steps: tuple[Path, ...] = (),
 ) -> int:
-    run_id, rec = find_run(repo, ident)
+    """Take a stopped run up again. The run is claimed first, in the write that checks nobody else
+    holds it, so a watcher's resume and a manual one never both answer, repair or drive it."""
+    run_id, _ = find_run(repo, ident)
     store = GitRefStore(repo, run_id)
+    # `resuming`: the claim counts before the record says running. It says `answers` until this
+    # resume has taken them, then `driving`: from then on a later one may hear new ones
+    me = {**repos.lease(), "resuming": "answers"}
+
+    def hold(r: RunRecord) -> None:
+        if _lease_held(r, repo) and r.lease != me:
+            raise LookupError(f"already running (pid {r.lease.get('pid')})")
+        r.lease = dict(me)  # whole: a dead engine's start time never sits beside this pid
+
+    try:
+        store.update(hold)
+    except LookupError as e:
+        # answers still reach a run its engine drives; another resume sees to them itself
+        if not (rec := store.load()) or rec.lease.get("resuming") != "answers":
+            _take_answers(repo, run_id, store, tracker, cfg)
+        print(f"{run_id}: {e.args[0]}", file=sys.stderr)
+        return 1
+    code, going = 1, False
+
+    def release(r: RunRecord) -> None:
+        nonlocal going
+        if not (mine := repos.same_holder(r.lease, me)) or not going or r.status != RUNNING:
+            going = False
+            if mine:
+                r.lease.clear()
+
+    try:
+        # again when a refused resume's answer set the run going after this one had judged it
+        for _ in range(3):
+            going = False
+            rec = _take_answers(repo, run_id, store, tracker, cfg)
+            store.update(lambda r: r.lease.update(resuming="driving"))
+            code = _resume_claimed(repo, ident, run_id, rec, store, defs, tracker, cfg, ports,
+                                   flow, worktree, holdouts, steps)  # fmt: skip
+            going = True
+            store.update(release)
+            if not going:
+                break
+        return code
+    finally:
+        going = False
+        store.update(release)
+
+
+def _take_answers(
+    repo: Path, run_id: str, store: GitRefStore, tracker: Tracker | None, cfg: TrackerConfig
+) -> RunRecord:
+    """The owner's answers and the state of the questions; drives nothing."""
+    if (rec := store.load()) is None:
+        raise LookupError(f"no run `{run_id}` in {repo}")
     issue = str(rec.issue.get("id") or "")
     by_comment = tracker is not None and cfg.type in COMMENT_TRACKERS
     if tracker is not None and issue and by_comment:
@@ -467,6 +521,25 @@ def cmd_resume(
         print(moved)
         after_answer(store, tracker)
         rec = apply_answers(store, tracker)
+    return rec
+
+
+def _resume_claimed(
+    repo: Path,
+    ident: str,
+    run_id: str,
+    rec: RunRecord,
+    store: GitRefStore,
+    defs: dict[str, StepDef],
+    tracker: Tracker | None,
+    cfg: TrackerConfig,
+    ports: Ports | None,
+    flow: Flow | None,
+    worktree: Path | None,
+    holdouts: Path | None,
+    steps: tuple[Path, ...],
+) -> int:
+    issue = str(rec.issue.get("id") or "")
     holdouts = default_holdouts(repo, rec, holdouts)
     for drift in models.resume_notes(rec.plan):
         print(f"note: {drift}")
@@ -490,24 +563,13 @@ def cmd_resume(
         free_folders(repo, run_id)  # a stop between the end and the unlock left it locked
         print(f"{run_id}: already done")
         return 0
-    if _lease_held(rec, repo):  # a watcher's resume and a manual one never run together
-        print(f"{run_id}: already running (pid {rec.lease.get('pid')})", file=sys.stderr)
-        return 1
     if tasks := rebuild_never_built(store):
-        print(f"{run_id}: {', '.join(tasks)} built nothing and is built now, before the release")
+        names = ", ".join(tasks)
+        print(f"{run_id}: {names} built nothing and is built now, before the release")
     if start_fix_round(store):
         print(f"{run_id}: the granted fix round starts: the release goes back to its reviews")
-    me = repos.lease()
-
-    def hold(r: RunRecord) -> None:
-        r.lease = dict(me)  # whole: a dead engine's start time never sits beside this pid
-
-    store.update(hold)
-    try:
-        return _resume_run(repo, ident, run_id, rec, store, issue, defs, tracker, cfg, ports,
-                           flow, worktree, holdouts, steps)  # fmt: skip
-    finally:
-        store.update(lambda r: r.lease.clear() if r.lease == me else None)
+    return _resume_run(repo, ident, run_id, rec, store, issue, defs, tracker, cfg, ports,
+                       flow, worktree, holdouts, steps)  # fmt: skip
 
 
 def _resume_run(

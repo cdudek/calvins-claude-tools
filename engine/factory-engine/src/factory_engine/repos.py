@@ -72,7 +72,13 @@ def lease() -> dict[str, Any]:
     from a later one that was given its pid."""
     started = process_start(os.getpid())
     return {"pid": os.getpid(), "host": socket.gethostname(), "machine": machine(),
-            **({"started": started} if started is not None else {})}  # fmt: skip
+            # without a start time (no `ps` just now) the moment it was written tells as much
+            **({"started": started} if started is not None else {"at": time.time()})}  # fmt: skip
+
+
+def same_holder(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Two leases of one process, whatever phase of its work (`resuming`) each was written in."""
+    return bool(a) and {**a, "resuming": 0} == {**b, "resuming": 0}
 
 
 def lease_alive(held: dict[str, Any], last_write: float | None = None) -> bool:
@@ -93,4 +99,5 @@ def lease_alive(held: dict[str, Any], last_write: float | None = None) -> bool:
         return True
     if "started" in held:
         return abs(now - float(held["started"])) <= 2  # Linux derives it from the boot time
+    last_write = held.get("at", last_write)
     return last_write is None or now <= last_write + 2

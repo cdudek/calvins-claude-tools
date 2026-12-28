@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from factory_engine.cli_owner import _question_rows
 from factory_engine.questions import (
     ANSWERED,
@@ -101,7 +103,11 @@ def test_the_repair_is_done_once_and_leaves_owner_decisions_alone(repo: Path) ->
     assert (kept["status"], kept["by"]) == ("answered", "owner")
 
 
-def test_resume_repairs_and_posts_at_once_without_touching_the_run(repo: Path) -> None:  # noqa: F811
+@pytest.mark.parametrize("claim", [{}, {"resuming": "driving"}])
+def test_resume_repairs_and_posts_at_once_without_touching_the_run(
+    repo: Path,  # noqa: F811
+    claim: dict[str, str],
+) -> None:
     import os
     import socket
 
@@ -109,7 +115,8 @@ def test_resume_repairs_and_posts_at_once_without_touching_the_run(repo: Path) -
     from factory_engine.trackers import TrackerConfig
 
     store, t = old_run(repo, [item(n, "release/security") for n in (1, 2, 3)])
-    me = {"pid": os.getppid(), "host": socket.gethostname()}  # a live process holds the run
+    # a live process holds the run: `factory run`, or a resume that is past the answers
+    me = {"pid": os.getppid(), "host": socket.gethostname(), **claim}
     store.update(lambda r: r.lease.update(me))
     assert cmd_resume(repo, "1", defs={}, tracker=t, cfg=TrackerConfig()) == 1  # not run here
     rec = store.load()

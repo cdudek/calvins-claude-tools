@@ -7,15 +7,22 @@ import os
 import socket
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from factory_engine import cli_owner
+from factory_engine import cli_owner, repos
 from factory_engine.cli_go import init
 from factory_engine.cli_owner import cmd_answer, cmd_resume, cmd_run_issue, cmd_status
+from factory_engine.context import RunContext
+from factory_engine.end import cmd_end
+from factory_engine.executor import Executor
 from factory_engine.fakes import ScriptedPorts
 from factory_engine.loader import SHIPPED, load_stepdefs
+from factory_engine.portset import make_subflow
+from factory_engine.record import RunRecord
 from factory_engine.schema import StepDef
 from factory_engine.store import GitRefStore
 from factory_engine.trackers import FakeTracker, TrackerConfig
@@ -322,3 +329,174 @@ def test_holdouts_default_to_the_main_checkouts_store_when_the_run_is_in_a_workt
     store.mkdir(parents=True)
     rec = RunRecord(run_id=SLUG, flow="change", plan={"change": {"slug": SLUG}})
     assert cli_owner.default_holdouts(wt, rec, None) == store
+
+
+def _while_it_starts(monkeypatch: pytest.MonkeyPatch, act: Callable[[], None]) -> None:
+    """`act` happens after a resume has read the record and before it writes its own lease."""
+    real = cli_owner.repos.lease
+
+    def lease() -> dict[str, Any]:
+        act()
+        return real()
+
+    monkeypatch.setattr(cli_owner.repos, "lease", lease)
+
+
+@pytest.mark.parametrize("status", ["running", "park"])
+def test_a_resume_that_loses_the_race_changes_nothing(
+    repo: Path, sdefs: dict[str, StepDef], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], status: str,
+) -> None:  # fmt: skip
+    run_go(repo, FakeTracker(), sdefs)
+    store = GitRefStore(repo, SLUG)
+    store.update(lambda r: (setattr(r, "status", status), setattr(r, "current", "preflight"),
+                            setattr(r, "reason", "environment: no space")))  # fmt: skip
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    theirs = {**cli_owner.repos.lease(), "pid": other.pid, "resuming": "answers",
+              "started": cli_owner.repos.process_start(other.pid)}  # fmt: skip
+    try:
+        _while_it_starts(monkeypatch, lambda: store.update(lambda r: setattr(r, "lease", theirs)))
+        ports, touched = ScriptedPorts({}), []
+        for work in ("apply_answers", "rebuild_never_built", "start_fix_round"):
+            monkeypatch.setattr(cli_owner, work, lambda *a, **k: touched.append(a))
+        args = {"defs": sdefs, "tracker": None, "cfg": CFG, "ports": ports.ports}
+        assert cmd_resume(repo, "1", **args) == 1
+        assert f"already running (pid {other.pid})" in capsys.readouterr().err
+        rec = store.load()
+        assert rec is not None and rec.lease == theirs and ports.calls == [] and touched == []
+        assert cmd_resume(repo, "1", **args) == 1  # and one that comes a moment later
+        assert ports.calls == []
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_a_resume_judges_the_record_it_claimed(
+    repo: Path, sdefs: dict[str, StepDef], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_go(repo, FakeTracker(), sdefs)
+    store = GitRefStore(repo, SLUG)
+    store.update(lambda r: (setattr(r, "status", "running"), setattr(r, "current", "release")))
+    _while_it_starts(monkeypatch, lambda: store.update(lambda r: setattr(r, "status", "done")))
+    ports = ScriptedPorts({})
+    assert cmd_resume(repo, "1", defs=sdefs, tracker=None, cfg=CFG, ports=ports.ports) == 0
+    rec = store.load()  # another resume had finished it: nothing is driven a second time
+    assert rec is not None and rec.status == "done" and not rec.lease and ports.calls == []
+
+
+def test_an_answer_that_comes_while_a_resume_lets_go_is_not_left_without_a_driver(
+    repo: Path, sdefs: dict[str, StepDef], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_go(repo, FakeTracker(), sdefs)
+    store = GitRefStore(repo, SLUG)
+    store.update(lambda r: (setattr(r, "status", "park"), setattr(r, "reason", "why")))
+    real, judged = cli_owner._resume_claimed, []
+
+    def claimed(*a: Any) -> int:
+        judged.append(a[3].status)
+        if len(judged) > 1:
+            store.update(lambda r: setattr(r, "status", "done"))
+            return 0
+        code = real(*a)
+        store.update(lambda r: setattr(r, "status", "running"))  # a refused resume's answer
+        return code
+
+    monkeypatch.setattr(cli_owner, "_resume_claimed", claimed)
+    assert cmd_resume(repo, "1", defs=sdefs, tracker=None, cfg=CFG, ports=None) == 0
+    rec = store.load()
+    assert judged == ["park", "running"] and rec is not None and not rec.lease
+
+
+def test_a_failed_write_of_the_phase_leaves_no_claim_behind(
+    repo: Path, sdefs: dict[str, StepDef], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_go(repo, FakeTracker(), sdefs)
+
+    def fails(*a: Any) -> RunRecord:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cli_owner, "_take_answers", fails)
+    with pytest.raises(OSError):
+        cmd_resume(repo, "1", defs=sdefs, tracker=None, cfg=CFG, ports=None)
+    rec = GitRefStore(repo, SLUG).load()
+    assert rec is not None and not rec.lease
+
+
+def test_end_leaves_a_run_that_was_taken_up_while_it_worked(
+    repo: Path, sdefs: dict[str, StepDef], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_go(repo, FakeTracker(), sdefs)
+    store = GitRefStore(repo, SLUG)
+    far = {"pid": 1, "machine": "elsewhere", "host": "far", "resuming": "answers"}
+
+    def folders(*a: Any) -> list[Path]:
+        store.update(lambda r: setattr(r, "lease", dict(far)))
+        return []
+
+    monkeypatch.setattr("factory_engine.end.leftovers.folders_of", folders)
+    assert cmd_end(repo, "1", "dropped", None) == 1
+    rec = store.load()
+    assert rec is not None and rec.lease == far and not rec.issue.get("ended")
+
+
+def test_a_run_that_just_stopped_is_its_drivers_until_it_lets_go(
+    repo: Path, sdefs: dict[str, StepDef], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_go(repo, FakeTracker(), sdefs)
+    store, held = GitRefStore(repo, SLUG), []
+
+    def run(self: Executor, *, resume: bool = False) -> RunRecord:
+        rec = store.update(lambda r: setattr(r, "status", "blocked"))
+        held.append(cli_owner._lease_held(rec, repo))  # its owner hook may still send it on
+        return rec
+
+    monkeypatch.setattr(Executor, "run", run)
+    cmd_run_issue(repo, "1", defs=sdefs, tracker=None, cfg=CFG, ports=ScriptedPorts({}).ports)
+    rec = store.load()
+    assert held == [True] and rec is not None and not rec.lease
+
+
+def test_a_claim_written_without_a_start_time_still_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    with monkeypatch.context() as m:
+        m.setattr(repos, "process_start", lambda pid: None)  # `ps` failed just then
+        held = repos.lease()
+    assert repos.lease_alive(held, last_write=0.0)  # the run's log is from long before the claim
+    assert not repos.lease_alive({**held, "at": 0.0})  # a later process that was given the pid
+
+
+def test_end_refuses_a_run_a_resume_elsewhere_has_claimed(
+    repo: Path, sdefs: dict[str, StepDef], capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_go(repo, FakeTracker(), sdefs)
+    store = GitRefStore(repo, SLUG)
+    far = {"pid": 1, "machine": "elsewhere", "host": "far", "resuming": True}
+    store.update(lambda r: (setattr(r, "status", "park"), setattr(r, "lease", far)))
+    assert cmd_end(repo, "1", "dropped", None) == 1
+    assert "is driven on far" in capsys.readouterr().err
+    rec = store.load()
+    assert rec is not None and rec.lease == far
+
+
+def test_a_parent_holds_its_milestone_while_it_drives_it_and_no_longer(
+    repo: Path, sdefs: dict[str, StepDef], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = RunContext(repo=repo, run_id=SLUG, roles={}, step_dirs=(SHIPPED / "steps",))
+    store, seen = GitRefStore(repo, f"{SLUG}/M1"), []
+
+    def run(self: Executor, *, resume: bool = False) -> RunRecord:
+        rec = store.load()
+        assert rec is not None
+        store.update(lambda r: setattr(r, "status", "park"))
+        parked = store.load()
+        assert parked is not None
+        seen.append(cli_owner._lease_held(rec, repo) and cli_owner._lease_held(parked, repo))
+        return parked
+
+    monkeypatch.setattr(Executor, "run", run)
+    drive = make_subflow(ctx, sdefs)
+    plan = {"change": {"slug": SLUG}, "milestone": {"id": "M1"}, "milestones": [{"id": "M1"}]}
+    for _ in range(2):  # a new milestone, and one that is taken up again
+        rec = drive("milestone", plan, "M1", repo)
+        after = store.load()
+        assert rec.status == "park" and after is not None and not after.lease
+    assert seen == [True, True]
