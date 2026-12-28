@@ -18,14 +18,11 @@ from factory_engine import light as light_path
 from factory_engine.basetip import change_doc
 from factory_engine.stepkit import app, baseline, checks, proof, readiness, receipts, report
 from factory_engine.stepkit import design as design_step
+from factory_engine.stepkit.checks import UNCHECKED as UNCHECKED
 from factory_engine.stepkit.findings import format_finding, is_blocking, touched_line
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of
 
 PREFIX = "verifier"
-UNCHECKED = (
-    "final verify: unchecked: no check ran for a change that touches code. Put the project's "
-    "checks in .factory/factory.yaml, or write `checks: []` and a `checks_reason` to opt out."
-)
 
 MINOR_LINES = (
     40  # a fix commit seen in w65-w83; a new handler or component is more. Tune by metrics
@@ -704,7 +701,7 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             return {"outcome": "proof", "log": "\n".join([*reasons.values(), *nocap.values()]),
                     "items": items,
                     "output": {**rep, "proofReasons": reasons, "notCapturable": nocap}}  # fmt: skip
-        return {"outcome": "unproven", "log": why + "\n" + log, "items": items}
+        return {"outcome": "unproven", "log": why + "\n" + log, "items": items, "output": rep}
     touched = touched_line(rep) if outcome in ("bug", "gap") else ""  # the fix round's grant
     return {"outcome": outcome, "log": "\n".join(x for x in (seen, clash, log, touched) if x),
             "items": items}  # fmt: skip

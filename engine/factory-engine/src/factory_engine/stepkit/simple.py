@@ -11,7 +11,7 @@ from typing import Any
 
 from factory_engine import integrate
 from factory_engine.basetip import ship_branch
-from factory_engine.stepkit import app, checks, itemreport, receipts, report
+from factory_engine.stepkit import app, checks, itemreport, receipts, report, verify
 from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.findings import blocks, findings_of, format_finding, touched_line
 from factory_engine.stepkit.kit import Kit, Shell, inputs, milestone_of, result
@@ -350,6 +350,44 @@ def candidate_moved(kit: Kit, ins: dict[str, Any]) -> bool:
     return bool(was and now and was != now)
 
 
+def unproven_why(ins: dict[str, Any]) -> tuple[list[str], str]:
+    """The requirements the final check left without a PASS, and the reason a stop gives (the
+    owner's questions read the ids from it). Never the log's first line: that is the model's."""
+    log = str(ins.get("verifyLog") or "")
+    if checks.UNCHECKED in log:  # said before any row was judged: no requirement to name
+        return [], checks.UNCHECKED
+    out = ins.get("verifyOut") or {}
+    rows = {str(r["id"]): r for r in report.normalized(out.get("requirements")) if r.get("id")}
+    ids = [i for i, r in rows.items() if r.get("result") != "PASS"]
+    exp = {"requirements": [{"id": i} for i in ids], "candidate": out.get("testedRevision") or "-"}
+    if ids:
+        return ids, verify.unproven(rows, exp, "final")
+    return [], _first_line(log) or "unproven"
+
+
+def asked_anew(kit: Kit, ins: dict[str, Any]) -> str:
+    """Whether the final check would be asked something else than what it left unproven: `moved`
+    (another commit, other hidden checks), `recheck` (the owner waived a requirement) or ""
+    (the same request: another visit would only pay for the same answer). Once per change."""
+    out = ins.get("verifyOut") or {}
+    seen = str(out.get("testedRevision") or "")
+    if not (kit and kit.change and seen):
+        return ""
+    if (ins.get("previous") or {}).get("status") in ("moved", "recheck"):
+        return ""
+    now = verify.expected_for({"inputs": {**ins, "scope": "final"}}, kit)
+    digest = str(out.get("holdoutDigest") or report.NO_DIGEST)
+    if not report._same_rev(seen, str(now["candidate"])) or digest != (
+        now["holdoutDigest"] or report.NO_DIGEST
+    ):
+        return "moved"
+    want = {r["id"]: r["inputHash"] for r in now["requirements"]}
+    rows = report.normalized(out.get("requirements"))
+    # a row may leave its hash out: only one that differs says the requirement changed
+    was = {r.get("id"): r.get("inputHash") or want.get(str(r.get("id"))) for r in rows}
+    return "" if was == want else "recheck"
+
+
 def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """`recheck` names the reviews the next pass runs again: the ones that failed in this pass,
     and only when a fix round follows. Every other review keeps its verdict (the batch rule)."""
@@ -357,10 +395,15 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     carried = [*carried_items(ins)]
     failing = [n for n, bad in FAILING.items() if ins.get(n) in bad]
     requirement = ins.get("verify") in FAILING["verify"]
+    unproven = ins.get("verify") == "unproven"  # no PASS and no failure: never goes on from here
     rounds = max(int(ins.get("rounds") or 0), int(ins.get("architectureRounds") or 0))
     held_open, ins = owner_held_findings(kit, ins, failing)
-    out: dict[str, Any] = {"failing": failing, "recheck": {}, "carried": carried}
-    if grant := ship_stands(kit, ins):
+    out: dict[str, Any] = {"failing": failing, "recheck": {}, "carried": carried,
+                           "judged": ins.get("verifyVisits")}  # fmt: skip
+    # a "ship what passes" covers the requirements it waived, not one that lost its proof since
+    gone = receipts.waived(kit.change.records()) if kit and kit.change else {}
+    left_open = unproven and ((ids := unproven_why(ins)[0]) == [] or set(ids) - set(gone))
+    if (grant := ship_stands(kit, ins)) and not left_open:
         return ship_triage(ins, out, failing, [*carried, *held_open], grant.get("findings"))
     unverified = ins.get("verify") == "unverified"  # inconclusive is never a pass
     if unverified and not failing and int(ins.get("verifyVisits") or 0) < 2:
@@ -379,12 +422,13 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         c.get("review") in ASKED or str(c.get("reason")).endswith(": advice)") for c in covered
     )
     carried = [*carried, *held_open]  # open items for the release PR, never sent to a builder
-    if not failing and not unverified and not carried and not owed:
+    if not failing and not unverified and not carried and not owed and not unproven:
         return result(output={**out, "status": "clean", "note": "every review passed"})
-    if not failing and not owed:
+    if not failing and not owed and not unproven:
         left = [*carried, *([{"reason": out["unverified"][0]}] if unverified else [])]
         return result(output={**out, "status": "done", "items": left, "note": left[-1]["reason"]})
-    if granted or (rounds < (2 if requirement else 1) and ins.get("fixed") != "exhausted"):
+    ordinary = rounds < (2 if requirement else 1) and ins.get("fixed") != "exhausted"
+    if granted or (failing and ordinary):  # no round of its own for an unproven requirement
         arch = "architecture" in failing or ins.get("standards") == "architecture"
         # a standards `architecture` outcome means every blocking finding is in an architecture or
         # agent file: the architecture fixer's, so fix-all gets only the code reviews' sections
@@ -397,6 +441,14 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             touched = touched_line(ins.get("verifyOut"))
             said = [verify_feedback(kit, milestone_of(doc)), touched]
             sections["verify"] = summary = "\n".join(x for x in said if x)
+        if unproven and granted and (ids := [i for i in unproven_why(ins)[0] if i not in gone]):
+            code.append("verify")
+            touched = touched_line(ins.get("verifyOut"))
+            what = (
+                f"final verify: nothing proves requirement(s) {', '.join(ids)} on this candidate. "
+                "Add the test that shows the behaviour they describe, and fix what it finds."
+            )
+            sections["verify"] = summary = "\n".join(x for x in (what, touched) if x)
         for n in dict.fromkeys(str(c["review"]) for c in held_by):
             if n not in sections:
                 code.append(n)
@@ -421,7 +473,8 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         todo = round_todo(ins, code, sections, held_by)
         # the builder works from the items, not the log: granted findings need not name every
         # failing requirement's files, so those get their own item
-        if touched and not any(touched in t["text"] for t in todo):
+        owes = summary if unproven else touched
+        if owes and not any(owes in t["text"] for t in todo):
             todo.append(itemreport.item("verify", summary))
         return result(output={**out, "status": "fix", "log": log, "architecture": arch,
                               "code": bool(code), "todo": todo,
@@ -437,6 +490,14 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             moved = "the candidate moved since the verdict: verify it again"
             return result(output={**out, "status": "moved", "recheck": again, "note": moved})
         return result(output={**out, "status": "park", "note": note})
+    if unproven:  # the receipts would refuse it: no station after this one runs
+        if anew := asked_anew(kit, ins):
+            # what failed beside it stays failed until its own review runs again
+            every = {n: True for n in RECHECKED if anew == "moved" or n in failing}
+            what = "the candidate or its hidden checks" if anew == "moved" else "what is asked"
+            note = f"{what} changed since the verdict: verify it again"
+            return result(output={**out, "status": anew, "recheck": every, "note": note})
+        return result(output={**out, "status": "park", "note": unproven_why(ins)[1]})
     if "architecture" in failing:  # a code check, so the builder's one fix turn is its only round
         why = _first_line(ins.get("architectureLog")) or str(ins.get("architecture"))
         note = f"after the builder's fix turn, {why}"
@@ -465,7 +526,7 @@ def round_todo(
     """The items the fix round must account for, each with an id: the findings the owner granted
     (their own item ids), then each failing review's blocking findings (`<review>-<n>`), or its
     whole section when it names none. A finding the grant already lists is listed once."""
-    from factory_engine.questions import same_finding
+    from factory_engine.questions import public_reason, same_finding
 
     todo: list[dict[str, str]] = []
     seen: set[str] = set()
@@ -476,6 +537,9 @@ def round_todo(
     for n in code:
         found = [f for f in findings_of(ins.get(n + "Out")) or [] if blocks(f)]
         mine = [(f"{n}: {format_finding(f)}", format_finding(f)) for f in found]
+        if n == "verify":  # the builder's to read: never what the finding says of a hidden check
+            mine = [(r, public_reason(r).removeprefix("verify: ")) for r, _ in mine]
+            mine = [(r, t) for r, t in mine if t]
         fresh = [(k, t) for k, (r, t) in enumerate(mine, 1) if same_finding(r) not in seen]
         todo += [itemreport.item(f"{n}-{k}", t) for k, t in fresh]
         if not found and not any(c["review"] == n for c in held_by) and sections.get(n):
@@ -485,6 +549,9 @@ def round_todo(
 
 def triage_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     out = doc.get("output") or {}
+    # an interrupted run comes back here with the output of an earlier pass: judge afresh
+    if out.get("judged") != inputs(doc).get("verifyVisits"):
+        return {"outcome": "park", "retry": True, "log": "the final check ran since this verdict"}
     # shipped at the owner's word: the findings are already answered, never asked again
     asked = not ship_stands(kit, inputs(doc))
     known = ("clean", "fix", "done", "park", "recheck", "proof", "moved")

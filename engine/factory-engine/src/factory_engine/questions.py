@@ -29,8 +29,13 @@ from factory_engine.basetip import cut_ref
 from factory_engine.record import UNDETAILED, RunRecord, engine_revision, undetailed_ids
 from factory_engine.replies import ambiguity_reply, parse_reply
 from factory_engine.schema import BLOCKED, DONE, PARK
-from factory_engine.stepkit.checks import environment_park
-from factory_engine.stepkit.findings import FIX_TOUCHES
+from factory_engine.stepkit.checks import UNCHECKED, environment_park
+from factory_engine.stepkit.findings import (
+    FIX_TOUCHES,
+    findings_of,
+    format_finding,
+    is_blocking,
+)
 from factory_engine.stepkit.receipts import PR_URL, WAITING_FOR_MERGE, WAITS_FOR_PERSON
 from factory_engine.store import GitRefStore, Store
 from factory_engine.trackers import Comment, Tracker, TrackerError
@@ -203,7 +208,10 @@ def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
     text = f"Take {step} up again?"
     diagnosis, outside = _builder_diagnosis(r)
     owed = OWNER_NO_PASS.search(r.reason) if r.current == "release" else None
-    fix = [_fix_option()] if r.current == "release" and ("triage" in r.reason or owed) else []
+    # what an unproven requirement lacks is most often a test, which a builder can write; a release
+    # with no check configured is not a builder's to fix
+    builders = "triage" in r.reason and UNCHECKED not in r.reason or UNPROVEN.search(r.reason)
+    fix = [_fix_option()] if r.current == "release" and (builders or owed) else []
     ids = [x for p in (UNPROVEN, NO_PASS, OWNER_NO_PASS) if r.current == "release"
            and (m := p.search(r.reason)) for x in m.group(1).split(", ")]  # fmt: skip
     waive = [_waive_option(ids)] if ids else []
@@ -1941,6 +1949,9 @@ def settle_fix_rounds(store: Store) -> None:
         str(i.get("reason"))
         for i in ((child.data.get("triage") or {}).get("output") or {}).get("items") or []
     }
+    # the check after the round says it again: its own item, which triage does not list
+    said = (child.data.get("final-verify") or {}).get("output")
+    left |= {f"verify: {format_finding(f)}" for f in findings_of(said) or [] if is_blocking(f)}
     # the owner's findings a verify passed, by id: nothing else closes one. The ledger holds every
     # visit's rows; the last visit's output is the one an older engine kept only here
     from factory_engine.stepkit import receipts
