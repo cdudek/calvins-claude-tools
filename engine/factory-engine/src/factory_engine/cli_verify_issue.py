@@ -45,6 +45,7 @@ def verify_issue(
     pr = merged[0]
     issue = tracker.get(issue_id)
     slug = f"verify-{re.sub(r'[^a-z0-9]+', '-', issue_id.lower()).strip('-')}-{int(time.time())}"
+    store = holdouts.store_dir(repo, slug)
     runs = repo / ".factory" / "runs" / slug
     wt = runs / "wt"
     ref = _ref(shell, repo, pr)
@@ -91,7 +92,7 @@ def verify_issue(
     finally:
         vs.drop_worktree(shell, repo, wt)
         shutil.rmtree(runs, ignore_errors=True)
-        shutil.rmtree(holdouts.store_dir(repo, slug), ignore_errors=True)
+        shutil.rmtree(store, ignore_errors=True)
 
 
 def _note(tracker: Tracker, issue_id: str, text: str) -> int:

@@ -218,7 +218,11 @@ def _dispatch(args: argparse.Namespace) -> int:
         if args.cmd == "prune":
             from factory_engine.prune import prune
 
-            return prune(Path(args.repo).resolve(), args.apply)
+            try:
+                return prune(Path(args.repo).resolve(), args.apply)
+            except OSError as e:  # a ledger git cannot read or list is not "nothing to prune"
+                print(f"prune: {e}", file=sys.stderr)
+                return 2
         if args.cmd == "sweep":
             from factory_engine.sweep import cmd_sweep
 

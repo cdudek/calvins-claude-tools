@@ -27,13 +27,22 @@ STORE = "scenarios"  # the store folder's name, kept out of plain source as 1.x 
 
 def store_dir(repo: Path, slug: str) -> Path:
     """This change's folder in the holdout store: ~/.factory/<store>/<main checkout>/<slug>.
-    The main checkout's name, also when `repo` is one of its worktrees (as 1.x names it)."""
-    p = subprocess.run(
-        ["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        capture_output=True, text=True,
-    )  # fmt: skip
-    root = Path(p.stdout.strip()).parent if p.returncode == 0 and p.stdout.strip() else repo
-    return Path.home() / ".factory" / STORE / root.name / slug
+    The main checkout's name, also when `repo` is one of its worktrees (as 1.x names it). OSError
+    when git cannot say: a worktree's own name would lead to an empty store."""
+    return Path.home() / ".factory" / STORE / _main_checkout(repo).name / slug
+
+
+def _main_checkout(repo: Path) -> Path:
+    for _ in range(3):
+        p = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True, text=True,
+        )  # fmt: skip
+        if p.returncode == 0 and p.stdout.strip():
+            return Path(p.stdout.strip()).parent
+        if not any((d / ".git").exists() for d in (repo, *repo.resolve().parents)):
+            return repo  # no repository at all
+    raise OSError(f"cannot find the hidden tests of {repo}: {p.stderr.strip()[-200:]}")
 
 
 def digest(folder: Path) -> str | None:

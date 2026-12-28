@@ -16,7 +16,7 @@ inputs:
   fix: { required: false }       # the last fix-hidden output: refuted, evidence
   rewrite: { required: false }   # the dispute step's output: {rewritten, confirmed}
   previous: { required: false }  # the last output of this step: after a fix only the failed tests run again
-outcomes: [passed, failed, unfixed, writer-error, none, repair, dispute]  # unfixed: still failing after the fix turn
+outcomes: [passed, failed, unfixed, writer-error, none, repair, dispute, invalid]  # unfixed: still failing after the fix turn
 run: { script: run.py }
 eval: eval.py
 output:

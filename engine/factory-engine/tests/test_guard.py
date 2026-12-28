@@ -114,6 +114,43 @@ def test_the_record_can_come_from_a_git_ref(tmp_path: Path) -> None:
     assert denied(via_ref({}))
 
 
+def test_a_record_git_cannot_read_never_drops_the_plans_production_patterns(tmp_path: Path) -> None:
+    """The plan's own patterns live in the record: with no record its deploy command passed."""
+    repo, ref = tmp_path / "r", "refs/factory/x/run"
+
+    def git(*a: str, stdin: str | None = None) -> str:
+        return subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+            input=stdin, capture_output=True, text=True, check=True,
+        ).stdout.strip()  # fmt: skip
+
+    def via_ref(event: dict[str, Any], env: dict[str, str] | None = None) -> dict[str, Any] | None:
+        base = {k: v for k, v in os.environ.items() if not k.startswith("FACTORY_")}
+        p = subprocess.run(
+            [sys.executable, str(SCRIPT), "--repo", str(repo), "--ref", ref],
+            input=json.dumps(event), capture_output=True, text=True, env={**base, **(env or {})},
+        )  # fmt: skip
+        return json.loads(p.stdout) if p.stdout.strip() else None
+
+    repo.mkdir()
+    git("init", "-q")
+    assert via_ref(bash("ls")) is None  # a run without a record in this repo: nothing to read
+    record = {**RECORD, "plan": {"production": {"patterns": ["ship-it"]}}}
+    blob = git("hash-object", "-w", "--stdin", stdin=json.dumps(record))
+    tree = git("mktree", stdin=f"100644 blob {blob}\trun.json\n")
+    git("update-ref", ref, git("commit-tree", tree, "-m", "run"))
+    assert denied(via_ref(bash("ship-it now"))) and via_ref(bash("ls")) is None
+    (repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    assert "could not be read" in reason(via_ref(bash("ship-it now")))
+    assert "could not be read" in reason(via_ref(read(STORE_FILE), VERIFIER_ENV))
+    for broken in ("", "null"):  # there, and not a record
+        blob = git("hash-object", "-w", "--stdin", stdin=broken)
+        tree = git("mktree", stdin=f"100644 blob {blob}\trun.json\n")
+        git("update-ref", ref, git("commit-tree", tree, "-m", "run"))
+        assert "could not be read" in reason(via_ref(bash("ship-it now")))
+    assert via_ref(read("src/a.ts")) is None  # no answer in the record decides this one
+
+
 # ---- what counts as naming a holdout (ported from 1.x) ----
 
 

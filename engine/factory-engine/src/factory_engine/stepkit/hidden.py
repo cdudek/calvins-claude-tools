@@ -651,6 +651,8 @@ def _captured(kit: Kit, ins: dict[str, Any], files: list[Path], code: str | None
 
 
 def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
+    if doc.get("output") is None:  # the run ended before its verdict: no test was judged
+        return {"outcome": "invalid", "log": "the hidden tests gave no result: run them again"}
     return status_eval(
         doc,
         ("passed", "failed", "unfixed", "writer-error", "none", "repair", "dispute"),

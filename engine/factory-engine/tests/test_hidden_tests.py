@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -717,3 +718,35 @@ def test_a_cli_test_runs_with_the_normal_home_and_only_its_retry_gets_a_fresh_on
     files[0].write_text(only_retry)
     row = hidden._drive(files, {}, repo)[0]
     assert row["result"] == "PASS" and row["flaky"] is True  # the retry got a fresh HOME
+
+
+# ---- the store's place comes from git: a failed call is no answer ----
+
+
+def test_the_store_folder_never_moves_because_git_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, wt = tmp_path / "app", tmp_path / "app" / ".worktrees" / "w1"
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+    repo.mkdir()
+    for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "c"],
+                 ["worktree", "add", "-q", str(wt)]):  # fmt: skip
+        subprocess.run([*git, *args], check=True, capture_output=True)
+    want, real, left = holdouts.store_dir(repo, "x"), subprocess.run, [2]
+    assert want.parent.name == "app" and holdouts.store_dir(wt, "x") == want
+
+    def flaky(argv: Any, **kw: Any) -> Any:
+        left[0] -= 1
+        return real(["false"], **kw) if left[0] >= 0 else real(argv, **kw)
+
+    monkeypatch.setattr(holdouts.subprocess, "run", flaky)
+    assert holdouts.store_dir(wt, "x") == want  # a passing failure is asked again
+    left[0] = 99
+    with pytest.raises(OSError, match="hidden tests"):
+        holdouts.store_dir(wt, "x")
+    assert holdouts.store_dir(tmp_path, "x").parent.name == tmp_path.name  # no repository at all
+
+
+def test_a_run_that_gave_no_result_is_run_again_never_passed_on() -> None:
+    kit = Kit(change=FakeChange(), cwd=Path("."), shell=FakeShell())
+    assert hidden.evaluate({"inputs": {}, "output": None}, kit)["outcome"] == "invalid"
