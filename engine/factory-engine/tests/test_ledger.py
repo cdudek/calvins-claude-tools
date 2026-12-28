@@ -10,6 +10,7 @@ import hashlib
 import json
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -172,3 +173,46 @@ def test_spec_patch_check_accepts_only_what_the_delta_says(tmp_path: Path, case:
     r = patch_repo(tmp_path, PATCHES[case])
     got = spec_patch.check(str(r), "main", "main:changes/delta.md", "specs/a.md", "work")
     assert got is (case == "exact")
+
+
+def _failing(monkeypatch: pytest.MonkeyPatch, command: str, times: int) -> None:
+    """git's first `times` calls of `command` fail, as under memory pressure or a full disk."""
+    real, left = ledger._git, [times]
+
+    def flaky(repo: Path, *args: str, **kw: Any) -> subprocess.CompletedProcess[str]:
+        if args[0] == command and left[0]:
+            left[0] -= 1
+            return subprocess.CompletedProcess(args, 128, "", "fatal: cannot read the object")
+        return real(repo, *args, **kw)
+
+    monkeypatch.setattr(ledger, "_git", flaky)
+
+
+@pytest.mark.parametrize("command", ["cat-file", "rev-parse"])
+def test_a_failed_read_never_empties_the_ledger(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    ledger.add(repo, "x", {"t": "accepted", "M": "M1", "T": "T1"})
+    with monkeypatch.context() as m:
+        _failing(m, command, 99)
+        with pytest.raises(OSError, match="ledger"):
+            ledger.read(repo, "x")
+        with pytest.raises(OSError, match="ledger"):
+            ledger.add(repo, "x", {"t": "retry", "M": "M1"})
+    assert [r["t"] for r in ledger.read(repo, "x")] == ["accepted"]
+    _failing(monkeypatch, "cat-file", 2)  # a read that works again goes on
+    ledger.add(repo, "x", {"t": "retry", "M": "M1"})
+    assert [r["t"] for r in ledger.read(repo, "x")] == ["accepted", "retry"]
+
+
+def test_an_append_leaves_every_earlier_line_as_it_is(repo: Path) -> None:
+    ledger.add(repo, "x", {"t": "evidence", "codeSha": "old"})
+    ledger.add(repo, "x", {"t": "rekey", "old": "old", "new": "new"})
+    before = git(repo, "cat-file", "blob", "refs/factory/x/ledger:ledger.jsonl")
+    ledger.add(repo, "x", {"t": "retry", "M": "M1"})
+    after = git(repo, "cat-file", "blob", "refs/factory/x/ledger:ledger.jsonl")
+    assert after.startswith(before) and ledger.read(repo, "x")[0]["codeSha"] == "new"
+
+
+def test_a_folder_that_is_no_repository_has_no_ledger(tmp_path: Path) -> None:
+    assert ledger.read(tmp_path, "x") == []

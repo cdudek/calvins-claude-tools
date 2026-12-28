@@ -53,15 +53,34 @@ def _git(repo: Path, *args: str, input: str | None = None) -> subprocess.Complet
 
 
 def head(repo: Path, slug: str) -> str | None:
+    """The ledger's commit, None when it does not exist (git says so with exit code 1, or there is
+    no repository). OSError when git failed otherwise: that says nothing about the ledger."""
     p = _git(repo, "rev-parse", "--verify", "--quiet", f"{ref(slug)}^{{commit}}")
+    if p.returncode not in (0, 1) and "not a git repository" not in p.stderr:
+        raise OSError(f"cannot look up the ledger {ref(slug)}: {p.stderr.strip()[-200:]}")
     return p.stdout.strip() if p.returncode == 0 else None
+
+
+def _text(repo: Path, slug: str, at: str | None) -> str:
+    """The ledger's lines at commit `at`, "" when there is no ledger yet. OSError when there is one
+    and it cannot be read: an empty answer would say that nothing was ever recorded."""
+    if at is None:
+        return ""
+    for _ in range(3):
+        p = _git(repo, "cat-file", "blob", f"{at}:{FILE}")
+        if p.returncode == 0:
+            return p.stdout
+    raise OSError(f"cannot read the ledger {ref(slug)} at {at[:12]}: {p.stderr.strip()[-200:]}")
 
 
 def read(repo: Path, slug: str) -> list[Record]:
     """Every record of the ledger, oldest first; [] when it does not exist yet."""
-    p = _git(repo, "cat-file", "blob", f"{ref(slug)}:{FILE}")
+    return _parsed(_text(repo, slug, head(repo, slug)))
+
+
+def _parsed(text: str) -> list[Record]:
     out: list[Record] = []
-    for line in (p.stdout if p.returncode == 0 else "").splitlines():
+    for line in text.splitlines():
         try:
             out.append(json.loads(line))
         except ValueError:
@@ -110,7 +129,8 @@ def append(
         mem = dict(DEFAULT_MEMORY)
     for attempt in range(tries):
         old = head(repo, slug)
-        records = read(repo, slug)
+        before = _text(repo, slug, old)
+        records = _parsed(before)
         new = build(records)
         if not new:
             return []
@@ -124,7 +144,9 @@ def append(
             stamped.append(
                 {"n": len(records) + i + 1, **r, "ts": ts, **({"expires": exp} if exp else {})}
             )
-        text = "".join(json.dumps(r, sort_keys=True) + "\n" for r in [*records, *stamped])
+        # what is there stays as it is, byte for byte: an append never rewrites a record
+        text = before + ("\n" if before and not before.endswith("\n") else "")
+        text += "".join(json.dumps(r, sort_keys=True) + "\n" for r in stamped)
         if _write(repo, slug, old, text):
             return stamped
         time.sleep(random.uniform(0, 0.02 * (attempt + 1)))  # a lost race: re-read, retry
