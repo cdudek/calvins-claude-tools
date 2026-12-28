@@ -16,7 +16,11 @@ Rules the plan left open, decided here:
   step's proceed outcome count (a review that passed an earlier candidate spent nothing).
   An exhaustion that continues (open-item, drop-task) after a rejection says that the work after
   it was never reviewed; reaching such a step exhausted again is a cycle that blocks, unless it
-  counts rejections (another capped station, a base merge, changed the candidate since).
+  counts rejections (another capped station, a base merge, changed the candidate since), the
+  candidate moved since, or a retry came between (`gave_up` holds the steps given up on).
+* A fix round the owner answered for a step (`rounds`) runs when the run reaches the step: its fix
+  step gets the finding, then the step gets one visit more, whatever its maxVisits says. What that
+  visit still finds past the cap is an open item, asked again, never a second fix.
 * A visit that routes to another step records what its output left open (its blocking findings
   and the fields its schema marks `openItem`) under that step, in the run record, so it survives
   a resume. A visit that ends `exhausted` (a fix step's spent budget) and routes on, not to a
@@ -30,7 +34,11 @@ Rules the plan left open, decided here:
   whose last output carries `"reopenAt": "<step id>"` (a step of this flow) reopens there
   instead: release-pr sets it to `suites` when the gate receipt for the current code is missing.
 * The loop guard blocks when the third visit in a row of the same step with the same input digest
-  would start. A pending detached job recorded for that step with a future deadline exempts it.
+  would start; a visit the engine was stopped in does not count. A pending detached job recorded
+  for that step with a future deadline exempts it.
+* A step or group the engine was stopped in `MAX_CUTS` times in a row, with the same input, does
+  not start again, whatever its maxVisits says: it may be what stops the engine. A resume alone
+  does not clear that, the owner's answer does (`cuts`), and so does a new engine.
 * A step with no `run` (a stub) is dispatched through the script port, named after its definition.
 * Synthetic outcome `invalid`: the output failed its schema again after the correction and the
   iterations ran out. Route it with `next.invalid`, or the run blocks.
@@ -78,6 +86,7 @@ from factory_engine.schema import (
     DROP_TASK,
     EXHAUSTED,
     INVALID,
+    OPEN_ITEM,
     PARK,
     SKIPPED,
     TERMINAL_EXITS,
@@ -96,6 +105,7 @@ from factory_engine.trackers import TrackerError
 LISTEN_EVERY = 60.0  # seconds between two looks at the tracker for the owner's replies
 STALL_VISITS = 4  # plan key `stallVisits` overrides
 STALLED = "stalled:"  # a stall park's reason
+MAX_CUTS = 3  # visits in a row the engine may be stopped in before the step is not started again
 SAME_CAUSE = 3  # plan key `sameCauseStops` overrides
 REPEATED = "repeated cause:"  # a same-failure park's reason
 # steps whose failing output may say the machine broke (the rest quote code or the agent's words);
@@ -314,7 +324,13 @@ class Executor:
 
         dg = digest([sid, inputs])
         live = bool(rec.pending and rec.pending["step"] == sid and rec.pending["deadline"] > now)
-        if not resuming and not live and rec.recent[-2:] == [[sid, dg]] * 2:
+        cut = self._cut(rec, step, inputs)
+        if cut["n"] >= MAX_CUTS:
+            return self._block_cut(sid, cut)
+        # a visit the engine was stopped in never ended: it is no repeat
+        again = not resuming and rec.inflight == sid and rec.recent[-1:] == [[sid, dg]]
+        recent = rec.recent[:-1] if again else rec.recent
+        if not resuming and not live and recent[-2:] == [[sid, dg]] * 2:
             return self._finish(
                 lambda r: self._go(
                     r,
@@ -330,13 +346,14 @@ class Executor:
             )
 
         def begin(r: RunRecord) -> None:
+            r.cuts[sid] = cut
             if resuming:
                 return
             r.visits[sid] = r.visits.get(sid, 0) + 1
             r.inflight = sid
             r.progress.pop(sid, None)
             r.sessions.pop(sid, None)
-            r.recent = [] if live else (r.recent + [[sid, dg]])[-2:]
+            r.recent = [] if live else (recent + [[sid, dg]])[-2:]
 
         rec = self.store.update(begin)
         visit = rec.visits[sid]
@@ -344,6 +361,37 @@ class Executor:
         self.events.mark("span.open", run=self.run_id, step=sid, visit=visit, at=now)
         v = self._visit(step, sd, inputs, visit, resume_at)
         return self._finish_visit(step, sd, v, visit, now)
+
+    def _cut(self, rec: RunRecord, step: FlowStep, inputs: dict[str, Any]) -> dict[str, Any]:
+        """How often in a row the engine was stopped inside this step with this input. A step that
+        drives child runs starts over when one of them got further since."""
+        engine, was = engine_revision(), rec.cuts.get(step.id) or {}
+        if was.get("engine") != engine:
+            was = {}
+        if was.get("n", 0) >= MAX_CUTS:  # blocked: a resume may bring another log, not an answer
+            return was
+        moved, repo = 0, getattr(self.store, "repo", None)
+        if step.uses == "run-flow" and repo is not None and was:
+            from factory_engine.runs import list_runs  # late: runs imports the store's users
+
+            moved = sum(sum(r.budgets.values()) for i, r in list_runs(repo)
+                        if i.startswith(f"{self.run_id}/"))  # fmt: skip
+        said = {k: v for k, v in inputs.items() if k != "retry"}  # a resume's own mark
+        key = digest([step.id, said, moved])
+        n = int(was["n"]) if was.get("key") == key else 0
+        return {"engine": engine, "key": key, "n": n + (rec.inflight == step.id)}
+
+    def _block_cut(self, sid: str, cut: dict[str, Any]) -> RunRecord:
+        def m(r: RunRecord) -> None:
+            r.cuts[sid], r.inflight = cut, None
+            r.progress.pop(sid, None)
+            r.status, r.current = BLOCKED, sid
+            r.reason = (
+                f"the engine stopped inside `{sid}` {cut['n']} times in a row with the same "
+                "input: it is not started again until you answer"
+            )
+
+        return self.store.update(m)
 
     def _gate(
         self, rec: RunRecord, step: FlowStep, sd: StepDef, resuming: bool, group: str | None = None
@@ -369,13 +417,20 @@ class Executor:
 
             return _Close(skip, rec.visits.get(sid, 0), SKIPPED)
 
+        rnd = rec.rounds.get(sid) or {}
+        fix = next((t for t in step.next.values()
+                    if t in self.steps and self.steps[t].uses == "builder-fix"), None)  # fmt: skip
+        if rnd.get("log") and fix and not resuming:
+            visit = rec.visits.get(sid, 0)
+            return _Close(lambda r: self._start_round(r, sid, fix), visit, "fix-round")
+
         limit = step.max_visits
         if isinstance(limit, str):
             limit = resolve(limit, rec)
             if isinstance(limit, bool) or not isinstance(limit, int):
                 return f"`{step.max_visits}` is not set to an integer in the plan"
         used = (rec.rejections if step.count_visits else rec.visits).get(sid, 0)
-        if not resuming and limit is not None and used >= limit:
+        if not resuming and limit is not None and used >= limit and not rnd.get("due"):
             # its last log says what it kept running into (a PR and its conflicting files)
             why = f"`{sid}` used its {limit} visit(s)" + headline(
                 (rec.data.get(sid) or {}).get("log")
@@ -384,13 +439,13 @@ class Executor:
             unreviewed = last not in (None, SKIPPED, sd.proceed_outcome)
             if step.on_exhausted in CONTINUING_EXITS and unreviewed:
                 why += f"; what changed after its last `{last}` was never reviewed"
-            # the run came back round to a step it already gave up on: nothing changed. A
-            # rejection-counted review is back because another capped station changed the
-            # candidate (a base merge), so it is not a cycle.
+            # the run came back round by itself to a step it already gave up on, and nothing
+            # changed (an owner's retry starts over, `_reopen`). A rejection-counted review is back
+            # because another capped station changed the candidate (a base merge): no cycle.
             if (
                 step.on_exhausted in CONTINUING_EXITS
                 and not step.count_visits
-                and any(i["step"] == sid and i["reason"] == why for i in rec.items)
+                and rec.gave_up.get(sid) == digest(_candidates(rec))
             ):
                 why, target = (
                     f"`{sid}` is exhausted again after its item: the run is cycling",
@@ -401,6 +456,7 @@ class Executor:
 
             def exhaust(r: RunRecord) -> None:
                 if target in CONTINUING_EXITS:  # the last review's blocking findings stay visible
+                    r.gave_up[sid] = digest(_candidates(r))
                     for it in open_items((r.data.get(sid) or {}).get("output"), sd.output):
                         add_item(r, {"step": sid, **it})
                 self._carry(r, sid, sd, EXHAUSTED, target, onward=False)
@@ -408,6 +464,18 @@ class Executor:
 
             return _Close(exhaust, rec.visits.get(sid, 0), "exhausted")
         return None
+
+    def _start_round(self, r: RunRecord, sid: str, fix: str) -> None:
+        """Send the owner's fix round for `sid` to its fix step, with the finding as its log."""
+        rnd = r.rounds[sid]
+        # the stored verdict is from before the round: a stop inside the check never reuses it
+        r.data.setdefault(sid, {}).update(log=rnd["log"], unavailable="reopened")
+        rnd.update(log="", due=True)
+        why = f"`{sid}`: fix round {len(rnd['asked'])} you asked for landed no fix"
+        r.sent[fix] = {"step": sid, "visit": r.visits.get(sid, 0), "items": [{"reason": why}]}
+        r.data.setdefault(fix, {})["unavailable"] = "reopened"  # its old verdict is no reuse
+        r.current = fix
+        self._retrying = True  # the round gets a fresh attempt budget
 
     def _finish_visit(
         self,
@@ -436,6 +504,23 @@ class Executor:
             target = step.next[outcome]
 
         def record(r: RunRecord) -> None:
+            nonlocal target
+            said = headline(v.why) or headline(v.log)
+            r.cuts.pop(sid, None)
+            rnd = r.rounds.get(sid) or {}
+            cap = step.max_visits
+            cap = resolve(cap, r) if isinstance(cap, str) else cap
+            going_on = target in CONTINUING_EXITS or (  # under its cap the normal fixes go on
+                target in self.steps and cap is not None and visit > cap
+            )
+            owed = rnd.get("due") and rnd.get("asked")
+            if outcome is not None and not v.unavailable:
+                rnd.pop("due", None)  # a visit that never completed leaves the check owed
+            if owed and outcome != sd.proceed_outcome and going_on:
+                target = OPEN_ITEM  # the owner's one round is spent: what is left is asked again
+                said = f" after fix round {len(rnd['asked'])} you asked for{said}"
+                for it in open_items(v.output, sd.output):
+                    add_item(r, {"step": sid, **it})
             if outcome is not None:
                 r.outcomes[sid] = outcome
             for it in v.items:  # a resumed sub-flow reports its items again: kept once
@@ -466,7 +551,6 @@ class Executor:
             elif r.pending and r.pending["step"] == sid:
                 r.pending = None
             r.progress.pop(sid, None)
-            said = headline(v.why) or headline(v.log)
             self._go(r, step, sd, target or BLOCKED, why or f"`{sid}` -> {outcome}{said}", group)
             if group is None:
                 r.inflight = None
@@ -511,6 +595,7 @@ class Executor:
             r.data[sid] = {"log": v.log, "output": v.output, "commits": v.commits or [],
                            "turns": v.turns, "unavailable": "environment"}  # fmt: skip
             r.visits[sid] = max(0, r.visits.get(sid, 1) - 1)
+            r.cuts.pop(sid, None)
             r.progress.pop(sid, None)
             if r.pending and r.pending["step"] == sid:
                 r.pending = None
@@ -539,6 +624,9 @@ class Executor:
         if run:
             inputs = {m.id: self._inputs(m, rec) for m in run}
             dg = digest([gid, inputs])
+            cut = self._cut(rec, g, inputs)
+            if cut["n"] >= MAX_CUTS:
+                return self._block_cut(gid, cut)
             if not resuming and rec.recent[-2:] == [[gid, dg]] * 2:
                 return self._finish(
                     lambda r: self._go(
@@ -549,6 +637,7 @@ class Executor:
                 )  # fmt: skip
 
             def begin(r: RunRecord) -> None:
+                r.cuts[gid] = cut
                 if resuming:
                     return
                 r.inflight = gid
@@ -580,6 +669,7 @@ class Executor:
                 rec = self._finish_visit(m, self.defs[m.uses], v, at[m.id][0], now, gid, ended)
 
         def close(r: RunRecord) -> None:
+            r.cuts.pop(gid, None)
             r.inflight = None
             if r.status == "running":
                 self._go(r, g, _GROUP_DEF, g.next["done"], f"`{gid}` -> done")
@@ -829,7 +919,8 @@ class Executor:
             if back:  # its stored verdict predates the owner's fix: the check runs again
                 r.data.setdefault(senders[0], {})["unavailable"] = "reopened"
         r.recent = []  # the owner's retry is a new decision, as in questions.apply_answers
-        r.stall, r.cause = {}, {}  # so is its stall window: repeats before the retry do not count
+        # so is its stall window: repeats before the retry do not count
+        r.stall, r.cause, r.gave_up = {}, {}, {}
         self._retrying = True  # the next build, refresh or fix step records the retry
         if (target := self._refresh_first(r, None)) is not None:  # a fix on the base reaches it
             r.current = target
@@ -871,7 +962,7 @@ class Executor:
         """A retry the answer already set going (the owner's, or the engine's by default): tasks
         still open rebuild first, else the step's output may name where a retry starts."""
         self._wait_again(r)
-        r.reopened, r.stall, r.cause = False, {}, {}
+        r.reopened, r.stall, r.cause, r.gave_up = False, {}, {}, {}
         at = self._unbuilt(r) or self._hint(r, self._senders(r))
         if at is not None and r.current != at:
             _reopen_at(r, at)
@@ -1005,7 +1096,7 @@ def _candidates(r: RunRecord) -> dict[str, Any]:
         o = o if isinstance(o, dict) else {}
         fields = {k: o[k] for k in ("candidate", "sha", "head", "commit", "commits") if k in o}
         out[sid] = [d.get("commits"), fields]
-    return out
+    return {sid: c for sid, c in out.items() if c[0] or c[1]}
 
 
 def _reopen_at(r: RunRecord, sid: str | None) -> None:

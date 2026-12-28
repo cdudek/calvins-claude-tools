@@ -25,6 +25,7 @@ from factory_engine.fakes import ScriptedPorts
 from factory_engine.holdouts import mount_path
 from factory_engine.loader import apply_off, load_merged, resolve_flow_path
 from factory_engine.ports import AgentPort, Ports, StepCall
+from factory_engine.questions import hear_answers, milestone_round
 from factory_engine.record import RunRecord
 from factory_engine.runs import list_runs
 from factory_engine.schema import Flow, StepDef
@@ -110,6 +111,10 @@ def make_subflow(
         refit(ex.start(plan), store, flow, plan)
         if flow_name == "milestone":
             reopen_unbuilt(store, flow, ctx.repo, plan)
+        if parent := GitRefStore(ctx.repo, ctx.run_id).load():  # the owner's answers are there
+            hear_answers(parent, store)
+            if flow_name == "milestone":
+                milestone_round(parent, store, key)
         bind_token(store, child)
         rec = ex.run(resume=True)
         if wt := child.worktree:  # the milestone ended: what its tasks left running ends with it
