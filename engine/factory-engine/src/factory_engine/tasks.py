@@ -1541,14 +1541,13 @@ class Tasks:
             self.attempt("builder", f"{task} blocked: {why}"[:200], task)
             return Out(False, f"{task} blocked: {why}".rstrip(": "), "blocked")
         if check := str((self.task_plan(task) or {}).get("check") or ""):
-            p = subprocess.run(
-                ["bash", "-c", check],
-                cwd=wt,
-                env=node_env(self.env, wt),
-                capture_output=True,
-                text=True,
-                errors="replace",
-            )  # no `no_project` skip: a missing project must not pass an empty task
+            from factory_engine.gate_run import heavy_slot  # lazy: gate_run imports this module
+
+            with heavy_slot(self.repo, f"the check of {task}"):
+                p = subprocess.run(
+                    ["bash", "-c", check], cwd=wt, env=node_env(self.env, wt),
+                    capture_output=True, text=True, errors="replace",
+                )  # fmt: skip  # no `no_project` skip: no project is no pass
             if p.returncode:
                 tail = f"{(p.stdout + p.stderr)[-900:]}\n{missing(self.env, wt)}".rstrip()
                 return self.refuse(task, f"no commit, and the task's check fails: {check}\n{tail}")
@@ -1606,6 +1605,16 @@ class Tasks:
         """Run the hand-back commands in `wt`: a refusal for the builder, or None when all pass.
         A run that fails only in tests another task committed is no builder fault: the task
         merges, the failure is recorded (`deferred`) and the milestone's suites decide."""
+        if not cmds:
+            return None
+        from factory_engine.gate_run import heavy_slot  # lazy: gate_run imports this module
+
+        with heavy_slot(self.repo, f"tests of {task}"):
+            return self._hand_back(task, wt, cmds, base, changed)
+
+    def _hand_back(
+        self, task: str, wt: Path, cmds: list[str], base: str, changed: list[str] | None
+    ) -> Out | None:
         for cmd in cmds:
             try:
                 p = subprocess.run(

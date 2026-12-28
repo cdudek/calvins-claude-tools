@@ -116,7 +116,10 @@ def _in_worktree(
             rc, text = shell.run(["git", "checkout", base, "--", *overlay], wt)
             if rc != 0:
                 return None, f"could not apply the check files at {rev}: {text[-200:]}"
-        return shell.run(["sh", "-c", cmd], wt)
+        from factory_engine.gate_run import heavy_slot
+
+        with heavy_slot(repo, "a weekly check"):
+            return shell.run(["sh", "-c", cmd], wt)
     finally:
         shell.run(["git", "worktree", "remove", "--force", str(wt)], repo)
         shutil.rmtree(wt.parent, ignore_errors=True)

@@ -337,7 +337,10 @@ def check_proves(shell: Shell, repo: Path, wt: Path, files: list[str], bad: str,
             for f in files:
                 (box / f).parent.mkdir(parents=True, exist_ok=True)
                 (box / f).write_text((wt / f).read_text())
-            failed = shell.run(["bash", "-c", " && ".join(cmds)], box)[0] != 0
+            from factory_engine.gate_run import heavy_slot
+
+            with heavy_slot(repo, "a proposed check"):
+                failed = shell.run(["bash", "-c", " && ".join(cmds)], box)[0] != 0
         finally:
             _git(shell, repo, "worktree", "remove", "--force", str(box))
             shutil.rmtree(box.parent, ignore_errors=True)

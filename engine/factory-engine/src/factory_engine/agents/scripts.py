@@ -14,6 +14,7 @@ from typing import Any
 
 from factory_engine.agents.proc import run_child
 from factory_engine.context import RunContext
+from factory_engine.gate_run import WAITS
 from factory_engine.ports import PendingJob, Result, StepCall
 from factory_engine.scrub import scrubbed
 
@@ -83,11 +84,13 @@ class CommandPort:
             "output": call.output, "feedback": call.feedback, "run": self.ctx.run_id,
         }  # fmt: skip
         role = self.ctx.role(call.role)
+        log = self.ctx.log_path(call)
+        waits = log.with_suffix(".waits")
         with scrubbed(self.ctx.base_env, self.ctx.cwd) as env:
             res = run_child(
                 argv, stdin=json.dumps(doc), cwd=self.ctx.cwd,
-                env=self.ctx.child_env(env, call) | self.holdouts_env(),
-                log_path=self.ctx.log_path(call),
+                env=self.ctx.child_env(env, call) | self.holdouts_env() | {WAITS: str(waits)},
+                log_path=log, waits=waits,
                 idle=role.deadline,  # a script prints once, at the end: only its deadline applies
                 deadline=role.deadline,
             )  # fmt: skip

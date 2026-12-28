@@ -55,6 +55,14 @@ def kill_group(pgid: int, grace: float = 2.0) -> None:
     _signal(pgid, signal.SIGKILL)
 
 
+def _waiting(file: Path) -> bool:
+    try:
+        os.kill(int(file.read_text()), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def run_child(
     argv: Sequence[str],
     *,
@@ -65,7 +73,10 @@ def run_child(
     idle: float,
     deadline: float,
     grace: float = 2.0,
+    waits: Path | None = None,
 ) -> ChildResult:
+    """`waits`: while this file names a live process, the child queues for the machine and its
+    time does not run (`gate_run.heavy_slot`)."""
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("w") as log:
         log.write(f"$ {' '.join(argv)}\n")
@@ -86,12 +97,12 @@ def run_child(
         except OSError as e:
             log.write(f"cannot start: {e}\n")
             return ChildResult(None, "", "", error=f"cannot start `{argv[0]}`: {e}")
-        return _supervise(proc, stdin, log, idle, deadline, grace)
+        return _supervise(proc, stdin, log, idle, deadline, grace, waits)
 
 
 def _supervise(
     proc: subprocess.Popen[str], stdin: str, log: IO[str], idle: float, deadline: float,
-    grace: float,
+    grace: float, waits: Path | None = None,
 ) -> ChildResult:  # fmt: skip
     pgid = proc.pid
     last = [time.monotonic()]
@@ -123,9 +134,13 @@ def _supervise(
     for t in threads:
         t.start()
     start, timeout = time.monotonic(), None
+    seen = start
     try:
         while proc.poll() is None:
             now = time.monotonic()
+            if waits and _waiting(waits):
+                start, last[0] = start + now - seen, now
+            seen = now
             if now - start > deadline:
                 timeout = "deadline"
             elif now - last[0] > idle:

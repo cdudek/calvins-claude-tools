@@ -162,7 +162,9 @@ def find_shot(cwd: Path, runs: Runs, screen: str, state: str) -> str | None:
 
 def _ran(runs: Runs, command: str) -> list[int]:
     cmd = command.strip()
-    return [i for i, (c, _) in enumerate(runs) if cmd and (cmd in c.strip() or c.strip() in cmd)]
+    return [i for i, (c, out) in enumerate(runs)
+            if cmd and (cmd in c.strip() or c.strip() in cmd)
+            and "HEAVY BUSY" not in out]  # fmt: skip  # `factory heavy` did not run it
 
 
 def _failing(out: str) -> bool:

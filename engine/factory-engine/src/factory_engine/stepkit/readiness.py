@@ -150,6 +150,16 @@ def check_readiness(
     if not (setup or (start and health) or tests):
         res.notes.append("readiness: nothing to prove (no setup, start or check named)")
         return res
+    from factory_engine.gate_run import heavy_slot  # lazy: gate_run imports the plan checker
+
+    with heavy_slot(kit.cwd, "readiness"):
+        return _in_cold_tree(kit, res, approved, setup, start, health, tests, health_timeout, known)
+
+
+def _in_cold_tree(
+    kit: Kit, res: Readiness, approved: str, setup: str, start: str, health: str,
+    tests: list[tuple[str, str]], health_timeout: float, known: dict[str, str],
+) -> Readiness:  # fmt: skip
     wt = Path(tempfile.mkdtemp(prefix="factory-ready-"))
     added, why = kit.shell.run(["git", "worktree", "add", "--detach", str(wt), approved], kit.cwd)
     if added != 0:
