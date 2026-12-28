@@ -44,6 +44,7 @@ from factory_engine.questions import (
     guard_key,
     poll_answers,
     post_open,
+    rebuild_never_built,
     record_answer,
     refresh_fix_offer,
     reopen_defaulted_items,
@@ -369,7 +370,7 @@ def retry_on_new_engine(repo: Path, run_id: str, store: Store, rec: RunRecord) -
     retry = next((o for o in (q or {}).get("options", []) if o.get("action") == "retry"), None)
     if q is None or retry is None or not was or was == now or guard_key(rec, q) in rec.defaulted:
         return ""  # a default already went on this stop: one per stop, whichever comes first
-    if any(o["action"] in (FIX_ROUND, WAIVE) for o in q["options"]):
+    if q.get("never") or any(o["action"] in (FIX_ROUND, WAIVE) for o in q["options"]):
         return ""  # the owner's real choices (a paid round, shipping without a requirement)
     try:
         record_answer(store, q["id"], retry["key"], q["digest"], by=DEFAULT)
@@ -482,6 +483,8 @@ def cmd_resume(
     if _lease_held(rec, repo):  # a watcher's resume and a manual one never run together
         print(f"{run_id}: already running (pid {rec.lease.get('pid')})", file=sys.stderr)
         return 1
+    if tasks := rebuild_never_built(store):
+        print(f"{run_id}: {', '.join(tasks)} built nothing and is built now, before the release")
     if start_fix_round(store):
         print(f"{run_id}: the granted fix round starts: the release goes back to its reviews")
     me = repos.lease()
