@@ -3,6 +3,7 @@
 import os
 import socket
 from pathlib import Path
+from types import SimpleNamespace
 
 from factory_engine import portset, repos
 from factory_engine.cli_owner import _lease_held
@@ -10,6 +11,11 @@ from factory_engine.record import RunRecord
 from factory_engine.store import MemoryStore
 
 HOST = socket.gethostname()
+
+
+def stub_sleep(monkeypatch, sleep) -> None:
+    """Only the engine's own sleep: `subprocess` polls with the global `time.sleep` too."""
+    monkeypatch.setattr(portset, "time", SimpleNamespace(sleep=sleep))
 
 
 def test_waits_for_a_live_foreign_driver_then_takes_the_lease(monkeypatch):
@@ -23,7 +29,7 @@ def test_waits_for_a_live_foreign_driver_then_takes_the_lease(monkeypatch):
         waits.append(1)
         store.update(lambda r: setattr(r, "status", "park"))
 
-    monkeypatch.setattr(portset.time, "sleep", release)
+    stub_sleep(monkeypatch, release)
     portset.claim_child(store, Path("no-such-repo"))
     assert waits == [1]
     assert store.load().lease == repos.lease()
@@ -32,7 +38,7 @@ def test_waits_for_a_live_foreign_driver_then_takes_the_lease(monkeypatch):
 def test_takes_a_dead_drivers_lease_without_waiting(monkeypatch):
     store = MemoryStore()
     store.init(RunRecord(run_id="r/M4", flow="milestone", lease={"pid": 2**22 + 1, "host": HOST}))
-    monkeypatch.setattr(portset.time, "sleep", lambda _: (_ for _ in ()).throw(AssertionError))
+    stub_sleep(monkeypatch, lambda _: (_ for _ in ()).throw(AssertionError))
     portset.claim_child(store, Path("no-such-repo"))
     assert store.load().lease["pid"] == os.getpid()
 

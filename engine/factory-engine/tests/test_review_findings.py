@@ -21,6 +21,7 @@ from factory_engine.stepkit.fake import FakeChange
 from factory_engine.stepkit.native import same_refusal
 from factory_engine.store import GitRefStore
 from factory_engine.tasks import TEST_EDIT_REQUEST
+from tests.test_child_lease import stub_sleep
 from tests.test_met_milestone import NoPr, released
 from tests.test_publish import real_kit
 from tests.test_stepkit import doc
@@ -146,7 +147,7 @@ def test_claim_child_takes_an_old_lease_whose_pid_was_reused(
     def nap(_: float) -> None:
         raise Waited
 
-    monkeypatch.setattr(portset.time, "sleep", nap)
+    stub_sleep(monkeypatch, nap)
     portset.claim_child(store, repo)
     assert store.load().lease["pid"] == os.getpid()  # type: ignore[union-attr]
 
