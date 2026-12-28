@@ -142,6 +142,7 @@ def test_build_tasks_reports_partial_and_none_from_the_ledger(tmp_path: Path) ->
     tasks = FakeTasks({"runnable": Out(True, "")}, recs=[{"t": "accepted", "M": "M1", "T": "T1"}])
     res = native.build_tasks(call("x", milestone=MS), env(FakeAgent(), tasks, tmp_path))
     assert res.output is not None and res.output["status"] == "partial"
+    assert res.log.startswith("T2 is still open: ") and res.output["reopenAt"] == "build"
     empty = FakeTasks({"runnable": Out(True, "")})
     res = native.build_tasks(call("x", milestone=MS), env(FakeAgent(), empty, tmp_path))
     assert res.output is not None and res.output["status"] == "none"

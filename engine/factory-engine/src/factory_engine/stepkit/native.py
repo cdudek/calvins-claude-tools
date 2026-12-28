@@ -425,6 +425,10 @@ def settled(
         asks = "; ".join(f"{t}: {q}" for t, q in waits.items())
         head = [f"{receipts.WAITS_FOR_PERSON} {asks}", *head]
     head += [f"blocked, nothing built: {why}" for why in (blocked or {}).values()]
+    if status == "partial" and not head:  # the stop reason: which task, and what its builder hit
+        for t in [t for t, o in outcomes.items() if o not in SETTLED]:
+            said = next((n for n in reversed(notes) if re.search(rf"\b{re.escape(t)}\b", n)), "")
+            head.append(f"{t} is still open: {' '.join(said.split())[:300] or 'nothing landed'}")
     return Result(
         output={
             "status": status,

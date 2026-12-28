@@ -259,12 +259,20 @@ def test_integrate_refusing_parks_the_milestone() -> None:
     assert rec.status == "park"
 
 
+def test_a_milestone_with_an_open_task_stops_at_the_build_before_any_check() -> None:
+    half = {"outcome": "partial", "output": {"status": "partial", "reopenAt": "build"},
+            "log": "T2 is still open: T2 refused: x"}  # fmt: skip
+    rec, path = run("milestone", {"build": [half]})
+    assert (rec.status, rec.current, path[-1]) == ("park", "build", "build")
+    assert "T2 is still open" in rec.reason
+
+
 def test_gap_rounds_run_out_then_the_requirement_is_dropped_and_the_rest_ships() -> None:  # A1-5
     drop = {"outcome": "dropped",
             "items": [{"kind": "requirement", "req": "req-2", "reason": "req-2 fails verification"}]}  # fmt: skip
     rec, path = run(
         "milestone",
-        {"build": ["partial"], "suites": ["passed"] * 4, "gate": ["passed"] * 4,
+        {"build": ["done"], "suites": ["passed"] * 4, "gate": ["passed"] * 4,
          "verify": ["gap", "gap", "gap", "passed"], "fix-gap": ["done", "done"],
          "drop-failed": [drop], "ship": ["local"]},
         gapRounds=2,
