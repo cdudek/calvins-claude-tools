@@ -29,9 +29,14 @@ from factory_engine.basetip import cut_ref
 from factory_engine.record import UNDETAILED, RunRecord, engine_revision, undetailed_ids
 from factory_engine.replies import ambiguity_reply, parse_reply
 from factory_engine.schema import BLOCKED, DONE, PARK
-from factory_engine.stepkit.checks import environment_park
-from factory_engine.stepkit.findings import FIX_TOUCHES
-from factory_engine.stepkit.receipts import PR_URL, WAITING_FOR_MERGE
+from factory_engine.stepkit.checks import UNCHECKED, environment_park
+from factory_engine.stepkit.findings import (
+    FIX_TOUCHES,
+    findings_of,
+    format_finding,
+    is_blocking,
+)
+from factory_engine.stepkit.receipts import PR_URL, WAITING_FOR_MERGE, WAITS_FOR_PERSON
 from factory_engine.store import GitRefStore, Store
 from factory_engine.trackers import Comment, Tracker, TrackerError
 from factory_engine.trackers.port import ENGINE_MARK, now_iso
@@ -186,6 +191,8 @@ def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
         text = f"The run waits for your merge of {' and '.join(urls)}"
         return _question(f"stop-{number}", STOP, step, text, r.reason, _keys(options))
     close = _accept_open(r)
+    if WAITS_FOR_PERSON in r.reason:
+        return _person_question(number, step, r.reason, close)
     if r.status == BLOCKED:
         text = f"Run {step} again?"
         options = [
@@ -201,7 +208,10 @@ def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
     text = f"Take {step} up again?"
     diagnosis, outside = _builder_diagnosis(r)
     owed = OWNER_NO_PASS.search(r.reason) if r.current == "release" else None
-    fix = [_fix_option()] if r.current == "release" and ("triage" in r.reason or owed) else []
+    # what an unproven requirement lacks is most often a test, which a builder can write; a release
+    # with no check configured is not a builder's to fix
+    builders = "triage" in r.reason and UNCHECKED not in r.reason or UNPROVEN.search(r.reason)
+    fix = [_fix_option()] if r.current == "release" and (builders or owed) else []
     ids = [x for p in (UNPROVEN, NO_PASS, OWNER_NO_PASS) if r.current == "release"
            and (m := p.search(r.reason)) for x in m.group(1).split(", ")]  # fmt: skip
     waive = [_waive_option(ids)] if ids else []
@@ -237,6 +247,23 @@ def stop_question(r: RunRecord, number: int) -> dict[str, Any]:
     if held:
         q["approve"] = [i["id"] for i in held]
     return q
+
+
+def _person_question(
+    number: int, step: str, reason: str, close: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """A task waits for something only a person can do: none recommended, since only they know
+    whether it is there, and never decided by default."""
+    options = [
+        _option("a", "It is there: build the task now", "retry",
+                "The milestone takes the newest base first, so a result merged there reaches the "
+                "builder; then the waiting task is built. The finished tasks stay as they are."),
+        *close,
+        _option("b", "Not yet: keep it parked", "park",
+                "Nothing runs until you answer again."),
+    ]  # fmt: skip
+    text = "Is what the build waits for there now?"
+    return _question(f"stop-{number}", STOP, step, text, reason, _keys(options), never=True)
 
 
 def _held_approvals(r: RunRecord) -> list[dict[str, Any]]:
@@ -1720,6 +1747,31 @@ def start_fix_round(store: Store) -> bool:
     return True
 
 
+def rebuild_never_built(store: Store) -> list[str]:
+    """Repair for a run an engine before 2.25.18 left at its release: a task that built nothing
+    was accepted with the session's merge (`tasks.never_built`). The owner's retry reopens it in
+    the ledger and goes back to the milestones, which build it as planned. Returns the tasks; a
+    second call finds none."""
+    from factory_engine.tasks import never_built
+
+    repo, rec = getattr(store, "repo", None), store.load()
+    slug = str(((rec.plan if rec else {}).get("change") or {}).get("slug") or "")
+    if repo is None or rec is None or not slug or not rec.reopened or rec.current != "release":
+        return []
+    found = never_built(repo, ledger.read(repo, slug), list(rec.plan.get("milestones") or []))
+    for ms, task in found:
+        ledger.add(repo, slug, {"t": "reopen", "M": ms, "T": task,
+                                "why": "accepted without a change of its own"})  # fmt: skip
+
+    def back(r: RunRecord) -> None:
+        data = r.data.setdefault("release", {})
+        data["output"] = {**(data.get("output") or {}), "reopenAt": "milestones"}
+
+    if found:
+        store.update(back)
+    return [t for _, t in found]
+
+
 OWNER_STEP = "release/owner"  # where the findings the owner files themselves are recorded
 
 
@@ -1897,6 +1949,9 @@ def settle_fix_rounds(store: Store) -> None:
         str(i.get("reason"))
         for i in ((child.data.get("triage") or {}).get("output") or {}).get("items") or []
     }
+    # the check after the round says it again: its own item, which triage does not list
+    said = (child.data.get("final-verify") or {}).get("output")
+    left |= {f"verify: {format_finding(f)}" for f in findings_of(said) or [] if is_blocking(f)}
     # the owner's findings a verify passed, by id: nothing else closes one. The ledger holds every
     # visit's rows; the last visit's output is the one an older engine kept only here
     from factory_engine.stepkit import receipts
