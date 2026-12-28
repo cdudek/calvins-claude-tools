@@ -78,3 +78,6 @@ class Ports:
     cleanup: Callable[[dict[str, Any]], None] | None = (
         None  # after every visit: stop what it started
     )
+    # what a group of reviews judges (commit, hidden checks, owner's decisions) as one text; "" or
+    # None: not known, so no finished review is used again
+    candidate: Callable[[], str] | None = None

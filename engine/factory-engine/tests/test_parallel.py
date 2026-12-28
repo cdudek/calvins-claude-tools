@@ -156,6 +156,103 @@ def test_a_crash_mid_group_resumes_the_begun_members_without_a_second_visit() ->
     assert rec.inflight is None and rec.progress == {}
 
 
+class Killed(CrashPorts):
+    """`b` dies once `a` has its verdict on record: the engine stops with one review finished."""
+
+    def __init__(self, a: Any, store: MemoryStore) -> None:
+        super().__init__({"a": [a, "ok"], "b": ["ok"], "fin": ["done"]}, crash_on="b")
+        self.store, self.head = store, "c1"
+        self.ports.candidate = lambda: self.head
+        self.ended = threading.Event()
+
+    def run(self, call: StepCall) -> Result:
+        if call.step == "b" and call.phase == "run" and self.crash_on:
+            self.ended.wait(0.5)  # long enough for `a` to finish
+        return super().run(call)
+
+    def paid(self) -> list[str]:
+        return [c.step for c in self.calls if c.phase == "run" and c.step != "fin"]
+
+
+def killed(a: Any = "ok") -> tuple[Executor, Killed]:
+    flow, defs = group_flow()
+    store = MemoryStore()
+    ports = Killed(a, store)
+    ex = Executor(flow, defs, store, ports.ports, EventLog())
+    ex.start()
+    with pytest.raises(RuntimeError):
+        ex.run()
+    assert ports.paid() == ["a"]
+    ports.calls.clear()
+    return ex, ports
+
+
+def test_a_review_that_had_finished_before_the_stop_is_not_paid_again() -> None:
+    said = {"outcome": "ok", "log": "a said", "tokens": 7, "items": [{"reason": "x"}]}
+    ex, ports = killed(said)
+    rec = ex.run(resume=True)
+    assert rec.status == "done", rec.reason
+    assert ports.paid() == ["b"]
+    assert rec.data["a"]["log"].startswith("a said") and [i["step"] for i in rec.items] == ["a"]
+    assert rec.visits == {"a": 1, "b": 1, "fin": 1} and rec.finished == {}
+    assert [e.get("tokens") for e in ex.events.events if e["step"] == "a"] == [7]  # counted once
+
+
+def test_a_finished_review_of_another_candidate_input_or_engine_runs_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def moved(ex: Executor, ports: Killed) -> None:
+        ports.head = "c2"
+
+    def unknown(ex: Executor, ports: Killed) -> None:
+        ports.head = ""
+
+    def asked(ex: Executor, ports: Killed) -> None:
+        ex.steps["a"].with_["tag"] = "new"
+        ex.store.update(lambda r: r.frozen.update(flow=None))
+        monkeypatch.setattr(ex, "_frozen_changed", lambda rec: "")
+
+    def engine(ex: Executor, ports: Killed) -> None:
+        monkeypatch.setattr("factory_engine.executor.engine_revision", lambda: "next")
+
+    for change in (moved, unknown, asked, engine):
+        ex, ports = killed()
+        change(ex, ports)
+        assert ex.run(resume=True).status == "done"
+        assert sorted(ports.paid()) == ["a", "b"], change.__name__
+
+
+def test_only_a_verdict_that_goes_on_is_kept() -> None:
+    for a in ({"unavailable": "usage limit"}, "found"):  # no answer; a stop of its own
+        ex, ports = killed(a)
+        assert ex.run(resume=True).status == "done"
+        assert sorted(ports.paid()) == ["a", "b"], a
+
+
+def test_a_candidate_that_moved_under_the_review_is_no_verdict_to_keep() -> None:
+    flow, defs = group_flow()
+    store = MemoryStore()
+    ports = Killed("ok", store)
+    heads = iter(["c1", "c2"])
+    ports.ports.candidate = lambda: next(heads, "c1")
+    ex = Executor(flow, defs, store, ports.ports)
+    ex.start()
+    with pytest.raises(RuntimeError):
+        ex.run()
+    rec = store.load()
+    assert rec is not None and rec.finished == {}
+
+
+def test_a_finished_review_does_not_hide_a_group_that_keeps_stopping_the_engine() -> None:
+    ex, ports = killed()
+    for _ in range(2):
+        ports.crash_on = "b"
+        with pytest.raises(RuntimeError):
+            ex.run(resume=True)
+    rec = ex.run(resume=True)
+    assert rec.status == "blocked" and "stopped inside `grp` 3 times" in rec.reason
+
+
 def test_a_group_that_stops_the_engine_every_time_blocks_until_the_count_is_cleared() -> None:
     flow, defs = group_flow(c={"skipUnless": "plan.on"})
     ports = CrashPorts({"a": ["ok"] * 9, "b": ["ok"], "fin": ["done"]}, crash_on="b")

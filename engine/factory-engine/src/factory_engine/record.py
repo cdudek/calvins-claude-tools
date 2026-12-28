@@ -86,6 +86,9 @@ class RunRecord:
     pending: dict[str, Any] | None = None  # {step, job, deadline} of a live detached job
     progress: dict[str, int] = field(default_factory=dict)  # agent iteration reached, in flight
     inflight: str | None = None  # the step whose visit started and has not been recorded
+    # group member -> {key, visit}: a verdict it reached while the group was still running, used
+    # by a resume when the key (candidate, input, engine) is the same; gone once it is recorded
+    finished: dict[str, dict[str, Any]] = field(default_factory=dict)
     frozen: dict[str, Any] = field(default_factory=dict)  # flow and step digests, set at GO
     items: list[dict[str, Any]] = field(default_factory=list)  # open items recorded on the way
     # step -> {step, visit, items}: what the visit that routed to it left open (a review sending

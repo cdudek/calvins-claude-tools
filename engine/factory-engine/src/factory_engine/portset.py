@@ -15,9 +15,10 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from factory_engine import ledger, leftovers, repos
+from factory_engine import holdouts, ledger, leftovers, repos
 from factory_engine.agents.port import AgentRouter, plan
 from factory_engine.agents.scripts import CommandPort, argv_for
+from factory_engine.change import Change
 from factory_engine.context import VERIFIER, RunContext, token_hash
 from factory_engine.events import EventLog
 from factory_engine.executor import Executor
@@ -28,7 +29,7 @@ from factory_engine.ports import AgentPort, Ports, StepCall
 from factory_engine.questions import hear_answers, milestone_round
 from factory_engine.record import RunRecord
 from factory_engine.runs import list_runs
-from factory_engine.schema import Flow, StepDef
+from factory_engine.schema import Flow, StepDef, digest
 from factory_engine.stepkit import app, receipts
 from factory_engine.stepkit.kit import RealShell
 from factory_engine.stepkit.native import NativeEnv, NativeRouter, Subflow
@@ -38,6 +39,28 @@ REDACTED = "<redacted>"
 _SECRET_NAME = re.compile(r"token|secret|key|passw|credential", re.I)
 _ASSIGNED = re.compile(r"(?i)\b([A-Za-z_]*(?:token|secret|key|passw\w*|credential\w*))=(\S+)")
 _BEARER = re.compile(r"(?i)(bearer\s+)\S+")
+
+
+# what the reviews themselves write to the ledger (and the mark of a resume): anything else that is
+# new there, such as an owner's answer or waiver, may change what a review is asked
+REVIEW_ROWS = {"verify", "owner-check", "evidence", "proof", "attempt", "resume"}
+
+
+def review_candidate(ctx: RunContext, plan: dict[str, Any]) -> str:
+    """What a group of reviews judges, as one text: the commit of a clean checkout, the hidden
+    checks and the ledger but for the reviews' own rows. "" when it cannot be told."""
+    change = plan.get("change") or {}
+    if not all(change.get(k) for k in ("slug", "planPath", "approved")):
+        return ""
+    shell = RealShell()
+    code, head = shell.run(["git", "rev-parse", "HEAD"], ctx.cwd)
+    dirty, files = shell.run(["git", "status", "--porcelain", "--untracked-files=no"], ctx.cwd)
+    if code or dirty or files.strip():
+        return ""
+    port = Change.from_inputs(change, ctx.repo)
+    hidden = holdouts.digest(ctx.holdouts) if ctx.holdouts else port.holdout_digest()
+    rows = [r for r in port.records() if r.get("t") not in REVIEW_ROWS]
+    return digest([head.strip(), hidden, rows])
 
 
 class PortSet:
@@ -63,6 +86,7 @@ class PortSet:
             shell=CommandPort(ctx, "shell"),
             native=NativeRouter(env),
             cleanup=lambda ins: app.end(ins, ctx.cwd),
+            candidate=lambda: review_candidate(ctx, plan or {}),
         )
 
     @staticmethod

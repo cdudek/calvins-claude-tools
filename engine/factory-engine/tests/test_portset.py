@@ -227,3 +227,37 @@ def test_a_stopped_milestone_runs_its_suites_again_under_a_revised_approval() ->
     refit(rec, store, flow, new)
     got = store.load()
     assert got is not None and got.plan == new and got.current == "suites"
+
+
+def test_the_reviews_candidate_changes_with_what_they_judge_not_with_what_they_write(
+    tmp_path: Path,
+) -> None:
+    from factory_engine import ledger
+    from factory_engine.portset import review_candidate
+    from tests.test_tasks import git
+
+    repo, hidden = tmp_path / "repo", tmp_path / "hidden"
+    repo.mkdir()
+    hidden.mkdir()
+    git(repo, "init", "-q")
+    (repo / "a").write_text("1")
+    git(repo, "add", "a")
+    git(repo, "commit", "-qm", "a")
+    plan = {"change": {"slug": "chg", "planPath": "p.md", "approved": "HEAD"}}
+    ctx = RunContext(repo=repo, run_id="r", holdouts=hidden)
+
+    def now() -> str:
+        return review_candidate(ctx, plan)
+
+    first = now()
+    assert first and review_candidate(ctx, {}) == ""
+    ledger.add(repo, "chg", {"t": "verify", "M": "M1", "req": "security", "result": "PASS"})
+    assert now() == first
+    ledger.add(repo, "chg", {"t": "grant", "kind": "waive", "reqs": ["req-1"], "why": "later"})
+    waived = now()
+    (hidden / "scenario-1.md").write_text("x")
+    assert len({first, waived, now()}) == 3
+    (repo / "a").write_text("2")
+    assert now() == ""  # a checkout with changes is no candidate
+    git(repo, "commit", "-qam", "b")
+    assert now() not in ("", first, waived)
