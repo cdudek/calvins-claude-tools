@@ -1,7 +1,9 @@
 import json
 from pathlib import Path
 
-from factory_engine.stepkit import baseline
+from factory_engine.stepkit import baseline, verify
+from factory_engine.stepkit.fake import FakeChange, FakeShell
+from tests.test_stepkit import M1, SHA, accepted, doc, kit
 
 
 def snap(name="home-empty", text="Hi", token="space-4", order=0, extra=()):
@@ -61,13 +63,31 @@ def test_deviations_validate_record_and_gallery():
     assert baseline.deviation_problems({"deviations": "x"})
     assert baseline.deviation_problems({"deviations": [{**ok, "property": "pixels"}]})
     assert baseline.deviation_problems({"deviations": [{"board": "b.png"}]})
-    assert baseline.deviations_record({"deviations": []}) is None
+    assert baseline.deviations_record({}) is None
     rec = baseline.deviations_record({"deviations": [ok]})
     assert rec and rec["t"] == "deviations"
     proof = {"t": "proof", "boards": [{"board": "b.png", "screen": "home", "state": "empty"}]}
     got = baseline.gallery_deviations([proof, rec])
     assert got == {("home", "empty"): ["Title color: expected a, actual b"]}
     assert baseline.gallery_deviations([]) == {}
+
+
+def test_a_final_check_with_deviations_is_recorded_and_a_later_clean_one_clears_them(tmp_path):
+    """Through the ledger's own type check: the record type was unknown, so the visit crashed."""
+    dev = {"board": "b.png", "element": "Title", "property": "color", "expected": "a", "actual": "b"}
+    leg = FakeChange(recs=[accepted("M1", "T1"), accepted("M1", "T2")])
+    k = kit(leg, FakeShell({"git rev-parse": (0, SHA + "\n")}), tmp_path)
+    ins = {"milestones": [M1], "scope": "final"}
+    exp = verify.expected_for(doc(**ins), k)
+    rows = [{"id": r["id"], "result": "PASS", "inputHash": r["inputHash"], "candidate": SHA,
+             "expected": "e", "observed": "o", "command": "c"} for r in exp["requirements"]]
+    rep = {"testedRevision": SHA, "holdoutDigest": exp["holdoutDigest"], "requirements": rows,
+           "scenarios": [], "findings": []}  # fmt: skip
+    where = {"t": "proof", "boards": [{"board": "b.png", "screen": "home", "state": "empty"}]}
+    for found, shown in (([dev], 1), ([], 0)):
+        res = verify.evaluate(doc({**rep, "deviations": found}, **ins, expected=exp), k)
+        assert res["outcome"] == "passed", res
+        assert len(baseline.gallery_deviations([where, *leg.recs])) == shown
 
 
 def test_a_collector_snapshot_keeps_its_styles_through_both_readers(tmp_path):
