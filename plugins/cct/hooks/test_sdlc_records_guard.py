@@ -284,6 +284,24 @@ def test_harmless_words_near_the_protected_names_pass(tmp_path):
         assert bash(cmd, tmp_path / "sdlc", cwd=project, env=env) is None, cmd
 
 
+def test_only_the_inline_code_itself_is_searched(tmp_path):
+    home, project, env = fake_home(tmp_path)
+    cache = "~/.claude/plugins/cache"
+    for cmd in (f"git status  # see {cache}, it's stale", f"cat > doc.md <<'EOF'\nRun python3 -c 'print(1)', then look at {cache}\nEOF",
+                "python3 -c 'print(1)' && git add .claude/plugins/cache-notes.md", "python3 -c 'open(\".claude/plugins/cache-notes.md\")'",
+                f"python3 -c 'print(1)' && git commit -m 'about {cache}'", f"cat > x.sh <<'EOF'\nls {cache}\nEOF"):
+        assert bash(cmd, tmp_path / "sdlc", cwd=project, env=env) is None, cmd
+    for cmd in (f"echo a#b; ls {cache}", f"git status # note\nls {cache}", f"bash -lc 'ls {cache}'", f"python3 x.py; bash -c 'ls {cache}'",
+                f"python3 - <<'EOF'\nopen('{home}/.claude/plugins/cache/x')\nEOF", f"git commit -m \"a\n# b\" && ls {cache}; echo \"c\""):
+        assert bash(cmd, tmp_path / "sdlc", cwd=project, env=env) == "deny", cmd
+
+
+def test_a_cd_does_not_change_the_folder_the_records_rule_sees(tmp_path):
+    (tmp_path / "sub").mkdir()
+    env = {"SDLC_HOME": str(tmp_path / ".sdlc"), "PWD": str(tmp_path)}
+    assert bash("cd sub; cat $PWD/.s?lc/runs/x", tmp_path / ".sdlc", cwd=tmp_path, env=env) == "deny"
+
+
 def test_what_the_simple_rules_give_up(tmp_path):
     """Known gaps, named in the pull request. A change that closes one may flip its line."""
     home, project, env = fake_home(tmp_path)

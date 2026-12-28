@@ -27,8 +27,7 @@ OPERATORS = set(";&|<>()")
 MODULES = ("contract", "store", "engine", "verify", "discover", "release", "clean", "deps", "board", "graph", "sdlc", "ci")
 KITS = "sdlc-sibling-kits.json"
 GLOB = re.compile(r"[*?\[]")
-INTERPRETER = r"\b(?:python[\d.]*|node|perl|ruby|(?:ba|z|da)?sh)\b"
-INLINE = re.compile(rf"\|\s*{INTERPRETER}|{INTERPRETER}[^\n;|&]{{0,200}}(?:\s-\w*[ce]\b|<<)")  # a program written in the command itself
+INTERPRETER = re.compile(r"python[\d.]*|node|perl|ruby|(ba|z|da)?sh")
 
 
 SUFFIX = os.path.join("skills", "sdlc-run", "runner", "sdlc.py")
@@ -102,28 +101,30 @@ def glob_reaches(pattern: str, home: str) -> bool:
     return False
 
 
-def written(text: str) -> str:
-    """A protected path in one of its written forms, or ""."""
-    m = re.search(re.escape(KITS) + r"|(\.claude|CLAUDE_CONFIG_DIR\}?)/plugins/cache", text)
-    return m[0] if m else next((p for p in protected_paths() if p in text), "")
+def written(code: str) -> str:
+    """A protected path that inline code writes out, or ""."""
+    forms = [re.escape(KITS), r"(?:\.claude|CLAUDE_CONFIG_DIR\}?)/plugins/cache", *map(re.escape, protected_paths())]
+    return (re.findall(rf"(?:{'|'.join(forms)})(?![\w-]|\.\w)", code) or [""])[0]
 
 
-def without_heredocs(cmd: str) -> str:
-    """The command without heredoc bodies and comment lines: they are text, not paths."""
-    out, end = [], ""
+def split_heredocs(cmd: str) -> tuple[str, str]:
+    """The command without heredoc bodies, and the bodies an interpreter runs. Any other body is text."""
+    out, code, end, runs = [], [], "", False
     for line in cmd.split("\n"):
         if end:
+            code += [line] if runs else []
             end = "" if line.strip() == end else end
-        elif not line.lstrip().startswith("#"):
+        else:
             out.append(line)
             end = (re.findall(r"(?<!<)<<-?\s*['\"]?(\w+)", line) or [""])[0]
-    return cmd if end else "\n".join(out)
+            runs = any(INTERPRETER.fullmatch(os.path.basename(w)) for w in re.split(r"[\s|;&()]+", line))
+    return cmd if end else "\n".join(out), "\n".join(code)
 
 
 @functools.lru_cache(maxsize=None)
 def resolve(word: str, folder: str) -> str:
     """The word as the shell would see it in `folder`, links followed up to the first wildcard."""
-    os.environ["PWD"] = folder
+    word = re.sub(r"\$(PWD\b|\{PWD\})", lambda _: folder, word)
     e = os.path.join(folder, os.path.expanduser(os.path.expandvars(word)))
     m = GLOB.search(e)
     cut = e.rfind("/", 0, m.start()) if m else len(e)
@@ -132,18 +133,21 @@ def resolve(word: str, folder: str) -> str:
 
 def protected_word(cmd: str, folder: str, skip: int) -> str:
     """The first word after `skip` that is or leads to a protected path, or ""."""
-    cmd = cmd.replace("\\\n", " ")
-    inline = INLINE.search(cmd)
-    if inline and (hit := written(cmd[inline.start():])):
+    cmd, code = split_heredocs(cmd.replace("\\\n", " "))
+    if hit := written(code):
         return hit
-    lex = shlex.shlex(without_heredocs(cmd), posix=True, punctuation_chars=";&|<>()\n")
-    lex.whitespace_split, lex.whitespace, lex.commenters = True, " \t\r", ""
+    cmd = re.sub(r"(?<=[^\s;&|<>()])#", "_", cmd)  # shlex takes a # inside a word for a comment, the shell does not
+    lex = shlex.shlex(cmd, posix=True, punctuation_chars=";&|<>()\n")
+    lex.whitespace_split, lex.whitespace = True, " \t\r"
     try:
         words = list(lex)[skip:]
     except ValueError:
         return written(cmd)
-    outer: list[str] = []
+    outer, runs = [], False
     for i, w in enumerate(words):
+        runs = (runs or bool(INTERPRETER.fullmatch(os.path.basename(w)))) and not set(w) <= OPERATORS | {"\n"}
+        if runs and re.fullmatch(r"-\w*[ce]", words[i - 1]) and (hit := written(w)):
+            return hit
         if set(w) <= OPERATORS | {"\n"}:
             outer += [folder] * w.count("(")  # a subshell gets its folder back at its end
             for _ in range(min(w.count(")"), len(outer))):
