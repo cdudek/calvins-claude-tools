@@ -27,6 +27,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections import Counter
 from collections.abc import Iterator
@@ -159,10 +160,17 @@ def pressure_critical() -> bool:
     return False
 
 
-def take_heavy(jobdir: Path, heavy: dict[str, str]) -> tuple[Any, Path]:
+class Busy(Exception):
+    """The heavy lock did not come free in the time the caller had; the text says who holds it."""
+
+
+def take_heavy(
+    jobdir: Path, heavy: dict[str, str], within: float | None = None
+) -> tuple[Any, Path]:
     """Block until this run holds the one heavy lock; the 900 s limit starts after. Admission
     pauses while memory pressure is critical and resumes after three calm reads. Returns the open
-    lock file and the holder file."""
+    lock file and the holder file. `Busy` when `within` seconds were not enough."""
+    until = None if within is None else time.monotonic() + within
     lock = heavy_lock()
     lock.parent.mkdir(parents=True, exist_ok=True)
     f = open(lock, "a+")  # noqa: SIM115 - held for the run's life, closed by the caller
@@ -171,8 +179,12 @@ def take_heavy(jobdir: Path, heavy: dict[str, str]) -> tuple[Any, Path]:
     def mark(**kw: str) -> None:  # the marker `queue_note` reads
         marker.write_text(json.dumps({"suite": heavy.get("suite", ""), **kw}))
 
-    paused, calm = False, 0
+    paused, calm, tried = False, 0, False
     while True:
+        if tried and until is not None and time.monotonic() > until:
+            f.close()
+            raise Busy("memory pressure" if paused else heavy_holder())
+        tried = True
         if pressure_critical():
             paused, calm = True, 0
             mark(reason="memory pressure is critical")
@@ -201,14 +213,32 @@ def take_heavy(jobdir: Path, heavy: dict[str, str]) -> tuple[Any, Path]:
     return f, mine
 
 
+WAITS = "FACTORY_WAITS"  # the file that says a step process waits for the lock: its pid
+_held = threading.local()
+
+
 @contextlib.contextmanager
-def heavy_slot(repo: Path, suite: str) -> Iterator[None]:
-    """Hold the machine-wide heavy lock for the block, waiting for it first."""
+def heavy_slot(repo: Path, suite: str, within: float | None = None) -> Iterator[None]:
+    """Hold the machine-wide heavy lock for the block, waiting for it first; a block inside
+    another of the same thread has it already. Never start a detached job in one and wait for
+    it: the job takes the lock itself. The step's deadline does not run while it waits."""
+    if getattr(_held, "now", False):
+        yield
+        return
+    waits = Path(os.environ[WAITS]) if os.environ.get(WAITS) else None
     with tempfile.TemporaryDirectory(prefix="factory-heavy-") as tmp:
-        lock, mine = take_heavy(Path(tmp), {"repo": str(repo), "suite": suite})
+        try:
+            if waits:
+                waits.write_text(str(os.getpid()))
+            lock, mine = take_heavy(Path(tmp), {"repo": str(repo), "suite": suite}, within)
+        finally:
+            if waits:
+                waits.unlink(missing_ok=True)
+        _held.now = True
         try:
             yield
         finally:
+            _held.now = False
             mine.unlink(missing_ok=True)
             lock.close()
 
@@ -529,7 +559,9 @@ def ensure_baseline(g: Gate, target: str) -> tuple[Path, str | None]:
     code, said = leftovers.worktree_git(g.top, "add", "--detach", "--", str(path), target)
     if code:
         return path, f"could not create the baseline worktree {path}: {said.strip()[:200]}"
-    if not run_setup(g, path):
+    with heavy_slot(g.top, "setup of the baseline"):
+        ready = run_setup(g, path)
+    if not ready:
         return path, f"setup `{g.plan.get('setup')}` failed in the baseline worktree {path}"
     return path, None
 

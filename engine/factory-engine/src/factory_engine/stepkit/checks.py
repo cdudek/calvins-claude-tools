@@ -359,6 +359,16 @@ def _run_checks(
             r for c in checks if named(c) not in out.known_red for r in credited(c, own, slug)
         ]
         return out
+    from factory_engine.gate_run import heavy_slot  # lazy: gate_run imports the plan checker
+
+    with heavy_slot(kit.cwd, "the repo's checks"):
+        return _in_fresh_tree(kit, candidate, base, setup, known, checks, out, own, slug)
+
+
+def _in_fresh_tree(
+    kit: Kit, candidate: str, base: str, setup: str, known: list[dict[str, str]] | None,
+    checks: list[dict[str, Any]], out: Outcome, own: Any, slug: str,
+) -> Outcome:  # fmt: skip
     wt = Path(tempfile.mkdtemp(prefix="factory-checks-"))
     added, why = kit.shell.run(["git", "worktree", "add", "--detach", str(wt), candidate], kit.cwd)
     if added != 0:

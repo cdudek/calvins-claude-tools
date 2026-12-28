@@ -16,6 +16,7 @@ from factory_engine import (
     cli_doctor,
     cli_evidence,
     cli_go,
+    cli_heavy,
     cli_owner,
     cli_plan,
     cli_style,
@@ -163,6 +164,7 @@ def main(argv: list[str] | None = None) -> int:
     cli_evidence.add_parsers(sub)
     close.add_parsers(sub)
     cleanup.add_parsers(sub)
+    cli_heavy.add_parsers(sub)
     cli_style.add_parsers(sub)
     calibrate.add_parsers(sub)
     args = ap.parse_args(argv)
@@ -186,6 +188,8 @@ def _dispatch(args: argparse.Namespace) -> int:
             return cli_evidence.run(args)
         if args.cmd in ("close-merged", "rename-issues"):
             return close.run(args)
+        if args.cmd == "heavy":
+            return cli_heavy.run(args)
         if args.cmd == "clean":
             return cleanup.cmd_clean(args)
         if args.cmd == "calibrate":
