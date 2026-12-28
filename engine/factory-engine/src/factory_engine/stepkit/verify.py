@@ -153,13 +153,16 @@ def seen_at(row: dict[str, Any], was: str, evaluated: bool) -> str:
     return "" if row.get("result") != "PASS" else was if evaluated else "unknown"
 
 
-def unshown(kit: Kit, rep: Any, cand: str, gone: Collection[str] = ()) -> list[str]:
-    """What the last final report `rep` calls PASS and nobody saw pass on `cand`, by id: a report no
-    `evaluate` of this rule went through (an older engine's), or a pass from code that `cand` has
-    changed in a way that can reach it. `gone` are the ids the owner ships without. Nothing for
-    a report this engine refused: that check ran and stayed unverified, and the release says so."""
+def unshown(
+    kit: Kit, rep: Any, cand: str, waived: Collection[str] = (), withheld: Collection[str] = ()
+) -> tuple[list[str], list[str]]:
+    """(requirements, hidden checks) the last final report `rep` calls PASS and nobody saw pass on
+    `cand`: a report no `evaluate` of this rule went through (an older engine's), or a pass from
+    code that `cand` has changed in a way that can reach it. Without the ones the owner ships
+    without. Nothing for a report this engine refused: that check ran and stayed unverified, and
+    the release says so."""
     if not isinstance(rep, dict) or rep.get("evaluated") is False:
-        return []
+        return [], []
     was, evaluated = str(rep.get("testedRevision") or ""), rep.get("evaluated") is True
     code = kit.change.code_sha(cand, kit.cwd)
     since = cache(lambda at: _diff(kit, "--name-only", at, cand))
@@ -173,9 +176,14 @@ def unshown(kit: Kit, rep: Any, cand: str, gone: Collection[str] = ()) -> list[s
         same = code is not None and kit.change.code_sha(at, kit.cwd) == code
         return same or unreached(since(at), row)
 
-    rows = [*report.normalized(rep.get("requirements")), *worst(rep.get("scenarios") or [])]
-    ids = [str(r.get("id")) for r in rows if isinstance(r, dict) and not shown(r)]
-    return [i for i in ids if i not in gone and report._sid(i) not in gone]
+    def left(rows: Any) -> list[str]:
+        return [str(r.get("id")) for r in rows if isinstance(r, dict) and not shown(r)]
+
+    rows = report.normalized(rep.get("requirements"))
+    if was and not evaluated and not rows:  # an older engine took the passes to the ledger only
+        return ["any requirement"], []
+    hidden = [i for i in left(worst(rep.get("scenarios") or [])) if report._sid(i) not in withheld]
+    return [i for i in left(rows) if i not in waived], hidden
 
 
 def carry_over(

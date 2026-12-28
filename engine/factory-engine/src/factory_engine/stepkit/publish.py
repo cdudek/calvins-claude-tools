@@ -817,36 +817,60 @@ def ask_check(
 ) -> tuple[dict[str, Any] | None, str]:
     """(the step's result, "") that asks for the final check of this candidate again, when its last
     report holds passes nobody saw here (`verify.unshown`: carried by an older engine). (None, "")
-    when there is none, or when the owner has merged the candidate already. Asked once per
-    candidate: passes a check that ran since left unseen stop the release, or, with a check that
-    stayed unverified, are (None, why): the owner's to accept."""
-    gone = {*receipts.waived(kit.change.records()), *kit.change.withheld_checks()}
-    old = verify.unshown(kit, ins.get("verified"), "HEAD", gone)
-    if not old:
+    when there is none. Asked once per candidate: passes a check that ran since left unseen stop
+    the release, or, with a check that stayed unverified, are (None, why): the owner's to accept."""
+    waived, withheld = receipts.waived(kit.change.records()), kit.change.withheld_checks()
+    reqs, hidden = verify.unshown(kit, ins.get("verified"), "HEAD", waived, withheld)
+    if not reqs and not hidden:
         return None, ""
-    if merged_rows(kit, branch, base) is None:  # no answer is not "not merged yet"
-        why = f"GitHub does not say which pull requests from {branch} are merged"
-        return result(output={"status": "refused", "why": why}, log=why), ""
-    head = kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)[1].strip()
-    if merged_pr(kit, branch, base, head, pr_base(kit, ins))[0]:
-        return None, ""
-    names = ", ".join(old[:6]) + (f" and {len(old) - 6} more" if len(old) > 6 else "")
+
+    def refused(why: str, **more: Any) -> tuple[dict[str, Any], str]:
+        return result(output={"status": "refused", "why": why, **more}, log=why), ""
+
+    names = ", ".join(reqs[:6]) + (f" and {len(reqs) - 6} more" if len(reqs) > 6 else "")
+    # builders read the ledger: a hidden check is counted there, never named
+    names = " and ".join(x for x in (names, hidden and f"{len(hidden)} hidden check(s)") if x)
     why = f"nobody saw {names} pass on this candidate: an earlier pass was carried to it"
-    asked = receipts.latest(kit.change.records(), "recheck", codeSha=code)
-    if asked and asked.get("visits") != ins.get("verifyVisits"):
-        if ins.get("unverified"):
-            return None, why
-        out = {"status": "refused", "why": why, "reopenAt": "reviews"}
-        return result(output=out, log=why), ""
+    asked, visits = receipts.latest(kit.change.records(), "recheck", codeSha=code), "verifyVisits"
+    if asked and (ins.get(visits) is None or asked.get("visits") != ins[visits]):
+        return (None, why) if ins.get("unverified") else refused(why, reopenAt="reviews")
+    # no answer is not "nothing there": a check is paid only for a candidate that is still to ship
+    if merged_rows(kit, branch, base) is None:
+        return refused(f"GitHub does not say which pull requests from {branch} are merged")
+    old = open_pr(kit, branch, base)
+    if old is None or (old and (gone := disarm(kit, old))):  # it must not merge meanwhile
+        return refused("cannot look up the open release PR" if old is None else gone)
     tip = f"refs/remotes/origin/{base}"
     got, _ = kit.shell.run(["git", "fetch", "-q", "origin", f"+refs/heads/{base}:{tip}"], kit.cwd)
-    ancestor = ["git", "merge-base", "--is-ancestor", tip, head]
-    if got == 0 and kit.shell.run(ancestor, kit.cwd)[0] == 1:  # one check, on what will ship
+    behind = kit.shell.run(["git", "merge-base", "--is-ancestor", tip, "HEAD"], kit.cwd)[0]
+    if got != 0 or behind not in (0, 1):
+        return refused(f"cannot read {base} on origin")
+    if behind:  # one check, on what will ship
         log = f"{base} moved: it is merged first, then the final check runs on the result ({why})"
         return result(output={"status": "stale", "pr": ""}, log=log), ""
-    kit.change.add({"t": "recheck", "codeSha": code, "visits": ins.get("verifyVisits"), "why": why})
+    kit.change.add({"t": "recheck", "codeSha": code, "visits": ins.get(visits), "why": why})
     out = {"status": "recheck", "why": why}
     return result(output=out, log=f"{why}; the final check runs"), ""
+
+
+def already_merged(
+    kit: Kit, ins: dict[str, Any], branch: str, base: str, slug: str, only: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """The step's result when the owner merged this candidate already, else None: shipped work is
+    never pushed or given a second PR."""
+    head = kit.shell.run(["git", "rev-parse", "HEAD"], kit.cwd)[1].strip()
+    done, done_head = merged_pr(kit, branch, base, head, pr_base(kit, ins))
+    if not done:
+        return None
+    if not only:
+        evi = proof.evidence_dir(kit.cwd, slug)
+        evi.mkdir(parents=True, exist_ok=True)
+        (evi / PR_FILE).write_text(json.dumps({"number": int(done)}))
+    res = release_merge(kit, done, branch, base, done_head, slug, only, ins)
+    if res["output"].get("merged") and not tree_empty(kit, head, done_head):
+        res["output"]["verifiedHead"] = head  # somebody added a commit before the merge
+        res["log"] = f"{res.get('log')}\nit also holds changes the final check never saw"
+    return res
 
 
 def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
@@ -899,6 +923,12 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     # 1.x release-merge accepts only the integration branch's PR when the plan has one
     branch = ship.get("integration") or ship.get("releaseBranch") or f"release/{leg['slug']}"
     base = ship_branch(kit.shell, kit.cwd, str(ship.get("base") or "main"))
+    if branch == base:  # never a push to the branch PRs merge into: a protected one refuses it
+        why = f"the release branch {branch} is the base: the engine never pushes to {base}"
+        return result(output={"status": "refused", "why": why}, log=why)
+    # before a question or a commit of this step: neither has a use once the candidate is merged
+    if not only and (res := already_merged(kit, ins, branch, base, leg["slug"], only)):
+        return res
     back, unseen = (None, "") if only else ask_check(kit, ins, code, branch, base)
     if back:
         return back
@@ -911,9 +941,6 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             item = {"kind": UNVERIFIED_RELEASE, "reason": f"{why} {ask} {waive}"}
             return result(output={"status": "refused", "why": why}, items=[item], log=why)
         ins = {**ins, "notVerified": gone}
-    if branch == base:  # never a push to the branch PRs merge into: a protected one refuses it
-        why = f"the release branch {branch} is the base: the engine never pushes to {base}"
-        return result(output={"status": "refused", "why": why}, log=why)
     if not only:  # the snapshots against the approved baseline, then the new baseline joins the PR
         unasked, approve = ui_baseline(kit, leg["slug"], pr_base(kit, ins))
         ins = {**ins, "uiUnasked": unasked, "uiBaseline": approve}
@@ -953,16 +980,7 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         unchecked = any(r.get("unchecked") for r in kit.change.records() if r.get("t") == "grant")
         if unchecked or not rows or any(r.get("result") != "PASS" for r in rows):
             ins = {**ins, "noAutoMerge": True}
-    done, done_head = merged_pr(kit, branch, base, src_head, ref)  # already merged by the owner
-    if done:  # never push or open a second PR for shipped work; release_merge records the merge
-        if not only:
-            evi = proof.evidence_dir(kit.cwd, leg["slug"])
-            evi.mkdir(parents=True, exist_ok=True)
-            (evi / PR_FILE).write_text(json.dumps({"number": int(done)}))
-        res = release_merge(kit, done, branch, base, done_head, leg["slug"], only, ins)
-        if done_head != src_head and not tree_empty(kit, src_head, done_head):
-            more = f"PR {done} also merged changes the final check never saw"
-            res["log"] = f"{res.get('log')}\n{more}"
+    if only and (res := already_merged(kit, ins, branch, base, leg["slug"], only)):
         return res
     if vetoed(ins):  # a reused PR may already be armed: an unreadable lookup is not "no PR"
         old = open_pr(kit, branch, base)

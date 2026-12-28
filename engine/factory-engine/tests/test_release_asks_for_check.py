@@ -103,9 +103,9 @@ def test_a_proof_kept_over_a_product_change_is_named_whatever_engine_kept_it(rep
     code = {"id": "req-3", "result": "PASS", "command": verify.CHECK_RUN}
     old = {"testedRevision": now, "evaluated": True, "requirements": [kept, seen, code],
            "scenarios": [{"id": "s1", "result": "PASS", "passedAt": was}]}  # fmt: skip
-    assert verify.unshown(kit_of(repo), old, "HEAD") == ["req-1", "s1"]
-    assert verify.unshown(kit_of(repo), old, "HEAD", {"req-1"}) == ["s1"]
-    assert verify.unshown(kit_of(repo), None, "HEAD") == []
+    assert verify.unshown(kit_of(repo), old, "HEAD") == (["req-1"], ["s1"])
+    assert verify.unshown(kit_of(repo), old, "HEAD", {"req-1"}) == ([], ["s1"])
+    assert verify.unshown(kit_of(repo), None, "HEAD") == ([], [])
 
 
 def test_a_report_this_engine_judged_is_never_asked_for_again(tmp_path: Path) -> None:
@@ -118,9 +118,45 @@ def test_a_report_this_engine_judged_is_never_asked_for_again(tmp_path: Path) ->
     assert half["outcome"] == "unverified" and half["output"]["evaluated"] is False
     commit(k.cwd, {"changes/x/delta.md": "folded\n", "README.md": "words\n"})  # what a release adds
     for res in (good, half):  # a refused report is the release's "Not verified", not a carried pass
-        assert verify.unshown(kit_of(k.cwd), res["output"], "HEAD") == []
+        assert verify.unshown(kit_of(k.cwd), res["output"], "HEAD") == ([], [])
     commit(k.cwd, {"src/app.py": "new\n"})
-    assert set(ids) <= set(verify.unshown(kit_of(k.cwd), good["output"], "HEAD"))
+    left = verify.unshown(kit_of(k.cwd), good["output"], "HEAD")
+    assert left == (["req-1", "req-2"], ["s1", "s2"])
+
+
+def test_the_open_pr_cannot_merge_itself_while_the_check_runs(leg: FakeChange) -> None:
+    sh = Gh({"autoMergeRequest": {"enabledAt": "x"}}, checks=GREEN, anc=0)
+    assert ship(leg, sh)["status"] == "recheck"
+    assert ["gh", "pr", "merge", "7", "--disable-auto"] in sh.calls
+
+
+def test_a_base_that_cannot_be_read_is_not_up_to_date(leg: FakeChange) -> None:
+    out = ship(leg, Gh(checks=GREEN, anc=128))
+    assert out["status"] == "refused" and "cannot read main" in out["why"]
+    assert not [r for r in leg.recs if r["t"] == "recheck"]
+
+
+def test_a_flow_that_binds_no_visit_count_is_asked_once(leg: FakeChange) -> None:
+    sh = Gh(checks=GREEN, anc=0)
+    assert ship(leg, sh, verifyVisits=None)["status"] == "recheck"
+    assert ship(leg, sh, verifyVisits=None)["status"] == "refused"
+
+
+def test_hidden_checks_are_counted_and_never_named_in_the_ledger(leg: FakeChange) -> None:
+    left = rep(
+        scenarios=[{"id": "secret-login", "result": "PASS"}, {"id": "req-1.md", "result": "PASS"}]
+    )
+    leg.withheld = {"req-1"}  # the hidden check of that name, not the requirement
+    ship(leg, Gh(checks=GREEN, anc=0), verified=left)
+    (asked,) = [r for r in leg.recs if r["t"] == "recheck"]
+    assert "req-1, req-2 and 1 hidden check(s)" in asked["why"] and "secret" not in str(asked)
+
+
+def test_a_report_that_lists_nothing_is_an_older_engines_and_checked(leg: FakeChange) -> None:
+    empty = {"testedRevision": SHA, "requirements": [], "scenarios": []}
+    assert ship(leg, Gh(checks=GREEN, anc=0), verified=empty)["status"] == "recheck"
+    ran = {**empty, "evaluated": True}
+    assert ship(leg, Gh(checks=GREEN, anc=0), verified=ran)["status"] == "handoff"
 
 
 def test_an_owners_yes_covers_only_what_the_question_named() -> None:
