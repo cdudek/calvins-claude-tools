@@ -13,7 +13,6 @@ from factory_engine.stepkit.fake import FakeChange
 from factory_engine.stepkit.kit import Kit, RealShell
 from tests.test_hidden_tests import PASSING, store
 
-LISTED = ["src/a.py", "src/b.py"]
 CMD = "make check"
 
 
@@ -47,44 +46,33 @@ def kit_of(repo: Path, **kw: object) -> Kit:
     return Kit(change=RealChange(**kw), cwd=repo, shell=RealShell())  # type: ignore[arg-type]
 
 
-def lines(n: int) -> str:
-    return "".join(f"line {i}\n" for i in range(n))
+def proven(repo: Path, files: dict[str, str], **row: str) -> dict[str, str]:
+    """What the final check of a light plan says after `files` changed since the builder's proof."""
+    e = {"t": "evidence", "M": "M1", "T": "T1", "req": "req-1", "result": "PASS", "observed": "200",
+         "command": "curl /a", "sha": git(repo, "rev-parse", "HEAD"), **row}  # fmt: skip
+    commit(repo, files)
+    m = {"id": "M1", "covers": ["req-1"], "tasks": [{"id": "T1", "covers": ["req-1"]}]}
+    recs = [{"t": "accepted", "M": "M1", "T": "T1"}, e]
+    ins = {"milestone": m, "milestones": [m], "scope": "final", "tier": "normal",
+           "lightPlan": True, "change": {"slug": "x"}}  # fmt: skip
+    out = verify.prepare({"inputs": ins}, kit_of(repo, recs=recs))["output"]
+    return {r["id"]: r["result"] for r in out["requirements"]}
 
 
-def fix(repo: Path, files: dict[str, str]) -> bool:
-    old = git(repo, "rev-parse", "HEAD")
-    new = commit(repo, files)
-    return verify.minor_fix(kit_of(repo), old, new, LISTED)
+def test_a_one_line_product_change_needs_the_proof_again(repo: Path) -> None:
+    listed = "## Files\n- `src/b.py`\n"  # listed as the change's own: that shows nothing
+    commit(repo, {"changes/x/change.md": listed})
+    assert proven(repo, {"src/b.py": "c\n"}) == {"req-1": "UNVERIFIED"}
 
 
-def test_a_small_fix_in_a_listed_file_carries(repo: Path) -> None:
-    assert fix(repo, {"src/a.py": "changed\n" * 10, "tests/test_a.py": lines(200)})
+def test_a_change_that_cannot_reach_the_proof_keeps_it(repo: Path) -> None:
+    files = {"tests/test_a.py": "x\n" * 200, "docs/a.md": "y\n", "changes/x/log.md": "z\n"}
+    assert proven(repo, files) == {"req-1": "PASS"}
 
 
-def test_a_new_source_file_is_proven_again(repo: Path) -> None:
-    assert not fix(repo, {"src/new.py": "x\n"})
-
-
-def test_forty_lines_carry_and_forty_one_do_not(repo: Path) -> None:
-    assert not fix(repo, {"src/b.py": lines(40)})  # 1 deleted + 40 added = 41
-    assert fix(repo, {"src/b.py": lines(39)})  # 1 deleted + 39 added = 40
-
-
-def test_a_file_outside_the_listed_files_is_proven_again(repo: Path) -> None:
-    assert not fix(repo, {"src/c.py": "x\n"}) and not fix(repo, {"src/a.py": "a\n", "lib.py": "y"})
-
-
-def test_a_stale_row_carries_only_over_a_minor_fix(repo: Path) -> None:
-    sha = git(repo, "rev-parse", "HEAD")
-    cand = commit(repo, {"src/a.py": "changed\n" * 10})
-    kit = kit_of(repo)
-    exp = {"candidate": cand, "requirements": [{"id": "req-1"}]}
-    ev = [{"req": "req-1", "result": "PASS", "observed": "o", "command": "c", "sha": sha}]
-    fresh = lambda s: verify.minor_fix(kit, s, cand, LISTED)  # noqa: E731
-    out = verify.light_carry({"carried": []}, exp, ev, fresh=fresh)
-    assert [c["id"] for c in out["carried"]] == ["req-1"] and out["recheck"] == []
-    out = verify.light_carry({"carried": []}, exp, ev, fresh=lambda s: False)
-    assert out["recheck"] == ["req-1"]  # goes to the proof round like any unproven requirement
+def test_a_changed_test_the_proof_names_needs_it_again(repo: Path) -> None:
+    row = {"command": "pytest tests/test_a.py"}
+    assert proven(repo, {"tests/test_a.py": "x\n"}, **row) == {"req-1": "UNVERIFIED"}
 
 
 def passed(repo: Path, sha: str) -> dict[str, object]:

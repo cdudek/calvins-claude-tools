@@ -25,9 +25,6 @@ from factory_engine.stepkit.kit import Kit, inputs, milestone_of
 
 PREFIX = "verifier"
 
-MINOR_LINES = (
-    40  # a fix commit seen in w65-w83; a new handler or component is more. Tune by metrics
-)
 TEST_PATH = re.compile(
     r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|_test\.\w+$|\.(test|spec)\.\w+$"
 )
@@ -50,34 +47,6 @@ def docs_only_between(kit: Kit, old: str, new: str) -> bool:
     diff is not docs-only."""
     names = _diff(kit, "--name-only", old, new)
     return names is not None and all(is_doc(p) or not checks.is_code(p) for p in names)
-
-
-def minor_fix(kit: Kit, old: str, new: str, listed: list[str]) -> bool:
-    """The diff from `old` to `new` is a minor fix: no new source file, at most MINOR_LINES
-    added + deleted source lines (tests and docs excluded), and no source file outside the files
-    the change listed. An unreadable diff, a binary file or an unknown commit is not minor."""
-    added = _diff(kit, "--diff-filter=A", "--name-only", old, new)
-    stat = _diff(kit, "--numstat", old, new)
-    if added is None or stat is None:
-        return False
-
-    def source(p: str) -> bool:
-        return checks.is_code(p) and not is_doc(p) and not TEST_PATH.search(p)
-
-    lines = 0
-    for row in stat:
-        add, _, rest = row.partition("\t")
-        gone, _, path = rest.partition("\t")
-        if not source(path):
-            continue
-        if (
-            not add.isdigit()
-            or not gone.isdigit()
-            or not any(checks._touches([path], f) for f in listed)
-        ):
-            return False
-        lines += int(add) + int(gone)
-    return lines <= MINOR_LINES and not any(source(p) for p in added)
 
 
 CHECK_RUN = "the engine's own check run"  # the `command` of a row only a configured check proves
@@ -426,7 +395,7 @@ def light_carry(
     exp: dict[str, Any],
     evidence: list[dict[str, Any]],
     previous: Any = None,
-    fresh: Callable[[str], bool] = lambda sha: True,
+    fresh: Callable[[dict[str, Any]], bool] = lambda row: True,
     fit: Callable[[str], bool] = lambda req: True,
     hidden: Any = None,
     boards: frozenset[str] = frozenset(),
@@ -438,11 +407,11 @@ def light_carry(
     PASS with the builder's command and observed output, label `builder`, unless the last final
     report had it FAIL (a fix round's builder does not clear a verifier's FAIL; fresh proof does
     clear an UNVERIFIED, which is what asked for it) and
-    evidence only counts when its `sha` holds the same code as the candidate (`fresh`): a base
-    merge since then makes it a recheck. It must also fit the requirement's kind (`fit`,
-    `proof.check`). When every hidden test passed, a requirement the builder did not prove is
-    carried by them (label `hidden-tests`) only when every acceptance id it names (`acs`, from
-    its `ac` tag in change.md) is covered by a hidden test that passed (`covers`), never one
+    evidence only counts when its `sha` holds the same code as the candidate, or nothing that
+    changed since can reach it (`fresh`): a fix or a base merge that can makes it a recheck. It
+    must also fit the requirement's kind (`fit`, `proof.check`). When every hidden test passed, a
+    requirement the builder did not prove is carried by them (label `hidden-tests`) only when
+    every acceptance id it names (`acs`, from its `ac` tag in change.md) is covered by a hidden test that passed (`covers`), never one
     that names none, and never one whose builder evidence is FAIL or one a design board is
     compared for (`boards`, the agent's) or a ui-flow one with a proof gap (`gaps`: a missing
     capture is for the builder to supply, a hidden test does not stand in). Requirements that
@@ -453,16 +422,11 @@ def light_carry(
     have = {c["id"] for c in carry.get("carried", [])}
     failed = {r.get("id") for r in report.normalized((previous or {}).get("requirements"))
               if r.get("result") == "FAIL"}  # fmt: skip
-    stale = {
-        e["req"] for e in evidence if e.get("result") == "PASS" and not fresh(str(e.get("sha")))
-    }
+    stale = {e["req"] for e in evidence if e.get("result") == "PASS" and not fresh(e)}
     live = {  # every state and flag row of a requirement must be fresh, not just one
         e["req"]: e
         for e in evidence
-        if e.get("result") == "PASS"
-        and e["req"] not in failed | stale
-        and fresh(str(e.get("sha")))
-        and fit(e["req"])
+        if e.get("result") == "PASS" and e["req"] not in failed | stale and fit(e["req"])
     }
     # a hidden pass counts only at the sha it ran on (a row with no sha predates the field)
     tests = [t for t in (hidden or {}).get("tests") or [] if isinstance(t, dict)
@@ -509,12 +473,6 @@ def change_acs(root: Path, change: Any) -> dict[str, list[str]]:
     """The acceptance ids each requirement names (`ac:` in the builder's change.md at `root`)."""
     file = root / "changes" / str((change or {}).get("slug") or "-") / "change.md"
     return light_path.parse(file.read_text()).acs if file.is_file() else {}
-
-
-def change_files(root: Path, change: Any) -> list[str]:
-    """The files `change.md` at `root` lists as the change's own."""
-    file = root / "changes" / str((change or {}).get("slug") or "-") / "change.md"
-    return light_path.parse(file.read_text()).files if file.is_file() else []
 
 
 def docs_since_proven(
@@ -675,17 +633,16 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             hidden = inputs(doc).get("hidden") or {}
             # a retry can come here past `hidden-tests`, on another candidate than theirs
             stale = bool(hidden.get("sha")) and hidden["sha"] != code
-            notes_files = change_files(kit.cwd, inputs(doc).get("change"))
             carry = light_carry(
                 carry,
                 exp,
                 evidence,
                 inputs(doc).get("previous"),
-                lambda sha: (
+                lambda row: (
                     code is not None
                     and (
-                        kit.change.code_sha(sha, kit.cwd) == code
-                        or minor_fix(kit, sha, exp["candidate"], notes_files)
+                        kit.change.code_sha(str(row.get("sha")), kit.cwd) == code
+                        or unreached(since(str(row.get("sha"))), row)
                     )
                 ),
                 lambda req: seen is None or seen.fits.get(req, proof.Fit(True)).ok,

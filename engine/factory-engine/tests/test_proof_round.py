@@ -77,6 +77,18 @@ def test_triage_goes_on_after_a_proof_round_that_proved_nothing_new_naming_what_
                                {"id": "req-3", "reason": "req-3 (other): later"}]  # fmt: skip
 
 
+def test_a_proof_round_that_proved_what_it_was_asked_goes_on_with_what_its_change_reopened() -> (
+    None
+):
+    """The round changed product code, so an earlier proof has to be shown again: it did prove
+    something, and the round cap still ends the loop."""
+    one = triage(verify="proof", verifyLog="l", verifyOut=rows("req-2"))
+    two = triage(verify="proof", verifyLog="l", verifyOut=rows("req-1", "req-3"), previous=one)
+    assert two["outcome"] == "proof" and two["proofIds"] == ["req-1", "req-3"]
+    three = triage(verify="proof", verifyLog="l", verifyOut=rows("req-2"), previous=two)
+    assert three["outcome"] == "done" and "rounds spent" in three["note"]
+
+
 def test_a_proof_round_that_ends_proven_goes_on_clean() -> None:
     first = triage(verify="proof", verifyLog="l", verifyOut=rows("req-2"))
     assert triage(verify="passed", previous=first)["outcome"] == "clean"
