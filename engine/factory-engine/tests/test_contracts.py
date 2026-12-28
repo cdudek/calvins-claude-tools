@@ -183,7 +183,7 @@ def test_triage_answers_every_final_verify_outcome(
             }
         }
         out = simple.triage_run(doc, kit)["output"]
-        got = simple.triage_eval({"output": out}, kit)["outcome"]
+        got = simple.triage_eval({**doc, "output": out}, kit)["outcome"]
         assert got in DEFS["review-triage"].outcomes, f"{outcome!r} -> {got!r}"
         if outcome == "unverified":
             assert got == ("recheck" if visits == 1 else "done")
