@@ -220,7 +220,10 @@ def _own_checkout(folder: Path) -> bool:
     said = subprocess.run(
         ["git", "-C", str(folder), "rev-parse", "--show-toplevel"], capture_output=True, text=True
     )
-    return said.returncode == 0 and Path(said.stdout.strip()).resolve() == folder.resolve()
+    try:  # the files, not their spelling: letter case, umlaut encoding, /System/Volumes/Data
+        return said.returncode == 0 and os.path.samefile(said.stdout.strip(), folder)
+    except OSError:
+        return False
 
 
 def why_no_git(folder: Path) -> str:

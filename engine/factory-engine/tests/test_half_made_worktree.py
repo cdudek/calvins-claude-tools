@@ -119,6 +119,15 @@ def test_a_healthy_checkout_in_a_renamed_repository_is_untouched(tmp_path: Path)
     assert "A  staged.txt" in _git(moved, "status", "--porcelain")
 
 
+def test_a_checkout_typed_in_another_letter_case_is_healthy(tmp_path: Path) -> None:
+    e, _, _ = _adopted(tmp_path, {"c.txt": "c"})
+    wt = native.ensure_worktree(e, "x", "M7", "main")
+    typed = wt.parent.parent.with_name(e.ctx.repo.name.upper()) / ".worktrees" / wt.name
+    if not typed.exists():
+        pytest.skip("case-sensitive file system")
+    assert leftovers.why_no_git(typed) == ""
+
+
 def test_a_stop_during_creation_ends_with_a_whole_worktree(tmp_path: Path) -> None:
     e, _, _ = _adopted(tmp_path, {"c.txt": "c"})
     repo = e.ctx.repo
