@@ -28,7 +28,7 @@ from factory_engine.questions import (
     ux_left,
 )
 from factory_engine.record import RunRecord
-from factory_engine.stepkit.native import child_items, explicit_files
+from factory_engine.stepkit.native import child_items, explicit_files, round_files
 from factory_engine.store import GitRefStore, MemoryStore
 from tests.test_executor import custom
 from tests.test_flows import PLAN as BASE_PLAN
@@ -298,6 +298,24 @@ def test_the_same_finding_back_after_the_round_is_open_and_asked_again(world: Wo
     assert world.resume([ux("passed")]) == ROUND
     assert state() == [True, True]
     assert "fix-ux" not in world.resume([])  # and no round nobody asked for
+
+
+def test_a_check_that_could_not_run_opens_no_file_by_naming_it(
+    world: World, tmp_path: Path
+) -> None:
+    said = ("CLAUDE.md:3 and docs/ai/CLAUDE.md:12 say how, tests/e2e/buys.swift:7 taps nothing "
+            "(the fix touches AGENTS.md, tests/e2e/keeps.swift)\nmajor CLAUDE.md x: y\n"
+            "INTEGRITY FAIL outside M1: tests/e2e/a.swift")  # fmt: skip
+    rows = [row("BLOCKED", said, "tests/e2e/buys.swift"), row("FAIL", "cut off", "src/Row.tsx")]
+    world.child.update(lambda r: r.data["ux"].update(output={"checks": rows}))
+    world.answer("a")
+    parent = apply_answers(world.parent)
+    milestone_round(parent, world.child, "M1")
+    log = world.record().rounds["ux"]["log"]
+    assert "docs/ai/CLAUDE.md" in log and "buys.swift" in log  # the builder still reads them
+    files, _ = round_files({"id": "M1", "tasks": [{"id": "T1", "files": ["src/own.ts"]}]},
+                           None, log, tmp_path)  # fmt: skip
+    assert files == ["src/Row.tsx", "src/own.ts"]  # a failing row's file, as in any fix round
 
 
 def test_an_item_older_than_the_change_is_not_closed_by_the_round(world: World) -> None:

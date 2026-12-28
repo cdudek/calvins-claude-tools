@@ -1328,16 +1328,34 @@ def hear_answers(parent: RunRecord, child: Store) -> None:
         child.update(mutate)
 
 
+def _no_grant(text: str) -> str:
+    """The text on one line, with no form a fix round reads as "the builder may edit this file"
+    (`native.explicit_files`, an INTEGRITY FAIL line). It still names the files; a builder that
+    needs one asks for it."""
+    from factory_engine.stepkit.native import AT_LINE
+
+    text = AT_LINE.sub(r"\1", " ".join(text.split()))
+    text = text.replace("(the fix touches", "(it touches")
+    return "not checked: " + text.replace("INTEGRITY FAIL", "integrity fail")
+
+
 def ux_left(child: RunRecord | None, said: list[str] | None = None) -> list[str]:
-    """What the milestone's newest UX check failed or could not run, a finding line per row (its
-    head names the file the builder may edit); with `said`, only the rows those reasons quote."""
+    """What the milestone's newest UX check failed or could not run, a line per row; with `said`,
+    only the rows those reasons quote. A failing row names the file the builder may edit, as in
+    any fix round; a check that could not run found no defect, so it opens no file."""
     from factory_engine.stepkit.review import ux_line
+
+    def line(c: dict[str, Any]) -> str:
+        if c.get("verdict") not in ("BLOCKED", "OUT-OF-SCOPE"):
+            return ux_line(c)
+        where = f" ({c['file']})" if c.get("file") else ""
+        return _no_grant(f"{c.get('check', '?')}{where}: {c.get('evidence', '')}")
 
     out = ((child.data.get("ux") if child else None) or {}).get("output") or {}
     rows = [c for c in out.get("checks") or [] if isinstance(c, dict)]
     if said is not None:
-        return [ux_line(c) for c in rows if any(str(c.get("evidence") or "-") in x for x in said)]
-    return [ux_line(c) for c in rows if c.get("verdict") not in ("PASS", "OUT-OF-SCOPE")]
+        return [line(c) for c in rows if any(str(c.get("evidence") or "-") in x for x in said)]
+    return [line(c) for c in rows if c.get("verdict") not in ("PASS", "OUT-OF-SCOPE")]
 
 
 def _chose(q: dict[str, Any]) -> str:
@@ -1373,7 +1391,7 @@ def milestone_round(parent: RunRecord, child: Store, key: str) -> None:
         said = [str(i["reason"]) for i in parent.items if i["id"] in ids and i.get("reason")]
         # taken one by one the owner chose which; else the newest check holds what is still open
         picked = any(q.get("split") for q in new) and [x for x in said if not x.startswith("`")]
-        lines = (ux_left(c, picked) or picked) if picked else (ux_left(c) or said)
+        lines = ux_left(c, picked or None) or [_no_grant(x) for x in picked or said]
         c.rounds["ux"] = {**had, "asked": [*had.get("asked", []), *map(_round_key, new)],
                           "log": ROUND_BRIEF + "\n".join(lines)}  # fmt: skip
 
