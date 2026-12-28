@@ -144,8 +144,8 @@ def plan(ctx: RunContext, call: StepCall, mount: Path | None, base_prompt: str) 
         )  # the CLI has no turn flag: the prompt says it, the span records it
         budget = (
             f"## Turn budget\nYou have at most {cap} turns. Answer only the gaps in this brief "
-            "(hidden checks, the requirements in `expected.recheck`, `ownerFindings`, "
-            "`proof.gaps`, boards) and "
+            "(hidden checks, the requirements in `expected.recheck` and `expected.again`, "
+            "`ownerFindings`, `proof.gaps`, boards) and "
             "stop as soon as they are answered; do not explore the repo."
         )
     browser = browser_test_commands(ctx.repo) if builder else []

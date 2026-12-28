@@ -404,6 +404,13 @@ def triage_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     gone = receipts.waived(kit.change.records()) if kit and kit.change else {}
     left_open = unproven and ((ids := unproven_why(ins)[0]) == [] or set(ids) - set(gone))
     if (grant := ship_stands(kit, ins)) and not left_open:
+        # the last look stopped at the failure the owner now ships without: the rest gets its look
+        seen = ins.get("verifyOut") or {}
+        rest = [r for r in [*(seen.get("requirements") or []), *(seen.get("scenarios") or [])]
+                if r.get("passedAt") and r.get("result") == "UNVERIFIED"]  # fmt: skip
+        if rest and (ins.get("previous") or {}).get("status") != "recheck":
+            why = f"{len(rest)} requirement(s) or hidden check(s) not looked at on this candidate"
+            return result(output={**out, "status": "recheck", "note": why})
         return ship_triage(ins, out, failing, [*carried, *held_open], grant.get("findings"))
     unverified = ins.get("verify") == "unverified"  # inconclusive is never a pass
     if unverified and not failing and int(ins.get("verifyVisits") or 0) < 2:

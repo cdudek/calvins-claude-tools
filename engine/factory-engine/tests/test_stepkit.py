@@ -267,11 +267,26 @@ def _previous(**row: Any) -> dict[str, Any]:
     return rep
 
 
+def _aged(root: Path, prev: dict[str, Any], name: str = "README.md") -> str:
+    """`prev` tested the repo's commit; `name` changed since. Returns the new candidate."""
+    was = _git(root, "rev-parse", "HEAD")
+    prev["testedRevision"] = was
+    for r in prev["requirements"]:
+        r["candidate"] = was
+    (root / name).parent.mkdir(parents=True, exist_ok=True)
+    (root / name).write_text("changed\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "next")
+    return _git(root, "rev-parse", "HEAD")
+
+
 def _final(tmp: Path, script: str, **ins: Any) -> tuple[Kit, FakeChange, str, dict[str, Any]]:
     """A real repo whose check is `script`, the final verify's prepare phase over it."""
     from factory_engine.stepkit.kit import RealShell
 
     root, head = _check_repo(tmp, script, "checks:\n  - command: scripts/ci-local\n")
+    if ins.get("previous"):
+        head = _aged(root, ins["previous"])
     leg = FakeChange(recs=[accepted("M1", "T1"), accepted("M1", "T2")], holdout="d1")
     k = Kit(change=leg, cwd=root, shell=RealShell())
     return k, leg, head, verify.prepare(doc(milestones=[M1], scope="final", **ins), k)
@@ -285,14 +300,15 @@ def test_the_first_final_visit_carries_nothing(tmp_path: Path) -> None:
 
 def test_a_second_final_visit_after_an_all_pass_report_skips_the_agent(tmp_path: Path) -> None:
     ok = "#!/usr/bin/env bash\ntrue\n"
-    k, leg, head, out = _final(tmp_path, ok, previous={**_previous(), "scenarios": [
-        {"id": "s1", "result": "PASS"}]})  # fmt: skip
+    prev = {**_previous(), "scenarios": [{"id": "s1", "result": "PASS"}]}
+    k, leg, head, out = _final(tmp_path, ok, previous=prev)
+    old = prev["testedRevision"]
     assert out["skip"] is True and "carried 2 requirement(s)" in out["log"]
     rep = out["output"]
     assert rep["testedRevision"] == head and rep["holdoutDigest"] == "d1"
-    assert rep["scenarios"] == [{"id": "s1", "result": "PASS"}]
+    assert rep["scenarios"] == [{"id": "s1", "result": "PASS", "passedAt": old}]
     assert all(
-        r["label"] == "carried" and f"PASS at {OLD[:12]}" in r["observed"]
+        r["label"] == "carried" and f"PASS at {old[:12]}" in r["observed"]
         for r in rep["requirements"]
     )
     res = verify.evaluate(doc(rep, milestones=[M1], scope="final"), k)
@@ -350,6 +366,7 @@ def test_a_requirement_a_check_proves_is_carried_even_when_the_agent_left_it_unv
     )  # fmt: skip
     leg = FakeChange(recs=[accepted("M1", "T1"), accepted("M1", "T2")], holdout="d1")
     k = Kit(change=leg, cwd=root, shell=RealShell())
+    _aged(root, prev)
     out = verify.prepare(doc(milestones=[M1], scope="final", previous=prev), k)
     assert out["skip"] is True and "carried 2 requirement(s)" in out["log"]
 
@@ -1715,6 +1732,8 @@ def _final_without_holdouts(tmp: Path, **ins: Any) -> tuple[Kit, dict[str, Any]]
     root, _ = _check_repo(
         tmp, "#!/usr/bin/env bash\ntrue\n", "checks:\n  - command: scripts/ci-local\n"
     )
+    if ins.get("previous"):
+        _aged(root, ins["previous"])
     leg = FakeChange(recs=[accepted("M1", "T1"), accepted("M1", "T2")], holdout=None)
     k = Kit(change=leg, cwd=root, shell=RealShell())
     return k, verify.prepare(doc(milestones=[M1], scope="final", **ins), k)

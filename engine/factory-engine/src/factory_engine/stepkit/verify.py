@@ -150,45 +150,114 @@ def checks_prove(
     )
 
 
+def unreached(kit: Kit, at: str, cand: str, row: dict[str, Any]) -> bool:
+    """Shown in code: what changed since revision `at` cannot change what `row` saw there. Only
+    markdown, test files and what is no code (changes/, specs/, .factory/) differ, and the row names
+    none of them. Everything else may reach it: an import graph, a file list or a small diff does
+    not show the opposite. An unreadable diff shows nothing."""
+    if report._same_rev(at, cand):
+        return True
+    names = _diff(kit, "--name-only", at, cand)
+    said = " ".join(str(row.get(k) or "") for k in ("expected", "observed", "command"))
+    return names is not None and all(
+        (p.lower().endswith(".md") or TEST_PATH.search(p)) and Path(p).name not in said
+        for p in names
+        if checks.is_code(p)
+    )
+
+
+def seen_at(row: dict[str, Any], was: str) -> str:
+    """The revision somebody saw this row pass at, "" when nobody did. A carried row says it itself
+    (`passedAt`); one an engine before 2.25.25 carried does not: "unknown", so it is looked at."""
+    if row.get("passedAt"):
+        return str(row["passedAt"])
+    if row.get("result") != "PASS" or row.get("command") == CHECK_RUN:
+        return ""
+    by_hand = str(row.get("observed") or "").strip().lower().startswith("carried")
+    return "unknown" if by_hand or row.get("label") == "carried" else was
+
+
 def carry_over(
-    previous: Any, exp: dict[str, Any], proved: frozenset[str] = frozenset()
+    previous: Any,
+    exp: dict[str, Any],
+    proved: frozenset[str] = frozenset(),
+    unreached: Callable[[str, dict[str, Any]], bool] = lambda at, row: False,
 ) -> dict[str, Any]:
-    """The final verify after a fix round re-checks only what did not pass. `previous` is the
-    last final report: when it tested another revision under the same holdout digest, each
-    requirement and scenario it passed (same input hash) is carried, the rest is re-checked. A
-    requirement a configured check `proves` is carried too: evaluate proves it again in code. A
-    PASS that came from such a check alone is carried only while a check still proves it.
-    Returns what to add to `expected`: `carried`, `recheck` (requirement ids), `carriedScenarios`
-    and `recheckScenarios` (ids); empty when nothing carries."""
+    """What the last final report (`previous`, same holdout digest) still says about this candidate,
+    per requirement and scenario:
+    - `carried`: it passed, and `unreached` shows that nothing since can have changed that. So is a
+      requirement a configured check `proves`: evaluate proves it again in code. A PASS that came
+      from such a check alone is carried only while a check still proves it.
+    - `again`: it passed on other code. It is looked at on this candidate before it counts, after
+      the rechecks and only when they pass (`unlooked`).
+    - `recheck`: it did not pass, or is asked differently now.
+    A second visit to the same revision asks everything again, unless the first one stopped at a
+    failure: then what it saw stands. Empty when there is nothing to build on."""
     if not isinstance(previous, dict):
         return {}
     cand, was = str(exp["candidate"]), str(previous.get("testedRevision") or "")
     same_digest = str(previous.get("holdoutDigest") or report.NO_DIGEST) == (
         exp.get("holdoutDigest") or report.NO_DIGEST
     )
-    if not was or not same_digest or report._same_rev(was, cand):
-        return {}
     rows = {r.get("id"): r for r in report.normalized(previous.get("requirements"))}
-    note = f"carried: PASS at {was[:12]}, re-checked by the project's checks at {cand[:12]}"
-    carried = [
-        {"id": r["id"], "revision": was, "observed": note, **by}
-        for r in exp["requirements"]
-        if (by := {"command": CHECK_RUN} if r["id"] in proved
-            and rows.get(r["id"], {}).get("result") != "FAIL" else {})
-        or (
-            rows.get(r["id"], {}).get("result") == "PASS"
-            and rows[r["id"]].get("inputHash") == r["inputHash"]
-            and rows[r["id"]].get("command") != CHECK_RUN
-        )
-    ]  # fmt: skip
-    done = {c["id"] for c in carried}
     scenarios = [s for s in previous.get("scenarios") or [] if isinstance(s, dict)]
+    stopped = any(
+        r.get("result") == "UNVERIFIED" and r.get("passedAt") for r in [*rows.values(), *scenarios]
+    )
+    if not was or not same_digest or (report._same_rev(was, cand) and not stopped):
+        return {}
+    carried: list[dict[str, Any]] = []
+    again: list[dict[str, Any]] = []
+    recheck: list[str] = []
+    for r in exp["requirements"]:
+        row = rows.get(r["id"], {})
+        at = seen_at(row, was) if row.get("inputHash") == r["inputHash"] else ""
+        if r["id"] in proved and row.get("result") != "FAIL":
+            note = f"carried: PASS at {was[:12]}, re-checked by the project's checks at {cand[:12]}"
+            carried.append({"id": r["id"], "revision": was, "observed": note, "command": CHECK_RUN})
+        elif not at:
+            recheck.append(r["id"])
+        elif unreached(at, row):
+            note = f"carried: PASS at {at[:12]}, no product code changed up to {cand[:12]}"
+            carried.append({"id": r["id"], "revision": at, "observed": note})
+        else:
+            again.append({"id": r["id"], "revision": at})
+    seen = [(s, seen_at(s, was)) for s in scenarios]
     return {
         "carried": carried,
-        "recheck": [r["id"] for r in exp["requirements"] if r["id"] not in done],
-        "carriedScenarios": [s for s in scenarios if s.get("result") == "PASS"],
-        "recheckScenarios": [s.get("id") for s in scenarios if s.get("result") != "PASS"],
+        "recheck": recheck,
+        "again": again,
+        "carriedScenarios": [
+            {**s, "result": "PASS", "passedAt": at} for s, at in seen if at and unreached(at, s)
+        ],
+        "recheckScenarios": [s.get("id") for s, at in seen if not at],
+        "againScenarios": [
+            {"id": s.get("id"), "revision": at} for s, at in seen if at and not unreached(at, s)
+        ],
     }
+
+
+def unlooked(rep: dict[str, Any], exp: dict[str, Any]) -> dict[str, Any]:
+    """A report with a failure sends the candidate to a builder, so what passed on an earlier one is
+    not looked at first: each such row the agent left out is UNVERIFIED and keeps where it passed.
+    Without a failure nothing is filled in, and `report.check` refuses the report that lacks one."""
+    rows, scenarios = rep.get("requirements") or [], rep.get("scenarios") or []
+    every = [r for r in [*rows, *scenarios] if isinstance(r, dict)]
+    if not any(r.get("result") == "FAIL" for r in every):
+        return rep
+    have = {r.get("id") for r in rows}
+    told = {report._sid(s.get("id")) for s in scenarios if isinstance(s, dict)}
+    reqs = {r["id"]: r for r in exp["requirements"]}
+    why = "passed on earlier code, not looked at here: something else fails"
+    return {
+        **rep,
+        "requirements": [*rows, *(
+            {**open_row(reqs[a["id"]], exp["candidate"], why), "passedAt": a["revision"]}
+            for a in exp.get("again") or [] if a["id"] in reqs and a["id"] not in have)],
+        "scenarios": [*scenarios, *(
+            {"id": a["id"], "result": "UNVERIFIED", "observed": why, "passedAt": a["revision"]}
+            for a in exp.get("againScenarios") or [] if report._sid(a["id"]) not in told)],
+    }  # fmt: skip
 
 
 def carried_report(exp: dict[str, Any]) -> dict[str, Any]:
@@ -221,19 +290,32 @@ def carried_row(c: dict[str, Any], req: dict[str, Any], cand: str) -> dict[str, 
         "expected": "passed on the previous candidate", "observed": c["observed"],
         "command": c.get("command", "carried from the previous final verify"),
         "label": c.get("label", "carried"),
+        **({} if c.get("command") == CHECK_RUN else {"passedAt": c["revision"]}),
     }  # fmt: skip
 
 
 def with_carried(rows: list[dict[str, Any]], exp: dict[str, Any]) -> list[dict[str, Any]]:
-    """The report's rows, a carried requirement the agent left out or marked UNVERIFIED a carried
-    PASS (the way `proven` fills gate-proved rows). A FAIL or PASS the agent reported stands."""
-    have = {r.get("id"): r for r in rows}
+    """The report's rows, with the engine's own carried PASS for a requirement the agent left out or
+    called PASS: it was not asked to look, and the row must say where it was seen. A FAIL or an
+    UNVERIFIED the agent reported stands."""
     reqs = {r["id"]: r for r in exp["requirements"]}
-    return [*rows, *(
-        carried_row(c, reqs[c["id"]], exp["candidate"])
-        for c in exp.get("carried") or []
-        if c["id"] in reqs and have.get(c["id"], {}).get("result") in (None, "UNVERIFIED")
-    )]  # fmt: skip
+    stands = {r.get("id") for r in rows if r.get("result") != "PASS"}
+    mine = [c for c in exp.get("carried") or [] if c["id"] in reqs and c["id"] not in stands]
+    ids = {c["id"] for c in mine}
+    return [
+        *(r for r in rows if r.get("id") not in ids),
+        *(carried_row(c, reqs[c["id"]], exp["candidate"]) for c in mine),
+    ]
+
+
+def with_scenarios(rows: list[Any], exp: dict[str, Any]) -> list[Any]:
+    """The report's scenarios, with each carried one the agent left out or answered the same."""
+    have = {report._sid(s.get("id")): s.get("result") for s in rows if isinstance(s, dict)}
+    mine = [s for s in exp.get("carriedScenarios") or []
+            if have.get(report._sid(s.get("id"))) in (None, s.get("result"))]  # fmt: skip
+    ids = {report._sid(s.get("id")) for s in mine}
+    rest = [s for s in rows if not isinstance(s, dict) or report._sid(s.get("id")) not in ids]
+    return [*rest, *mine]
 
 
 def builder_evidence(doc: dict[str, Any], kit: Kit) -> list[dict[str, Any]]:
@@ -393,7 +475,7 @@ def light_carry(
         "carriedScenarios": [
             {"id": t["id"], "result": t["result"]} for t in tests if t["result"] != "ERROR"
         ],
-        "recheckScenarios": [],
+        "recheckScenarios": [], "again": [], "againScenarios": [],
         "recheck": [r["id"] for r in exp["requirements"] if r["id"] not in done],
         "light": True,
     }  # fmt: skip
@@ -479,6 +561,9 @@ def clean_checkout(kit: Kit, slug: str) -> str:
     return ""
 
 
+SCENARIOS = ("carriedScenarios", "recheckScenarios", "againScenarios")
+
+
 def withhold(exp: dict[str, Any], rep: Any, gone: set[str]) -> tuple[dict[str, Any], Any]:
     """Leave the hidden checks the owner shipped without out of the request and the report: none
     is owed, none is carried, none can fail the verdict. The report keeps its other rows."""
@@ -489,7 +574,7 @@ def withhold(exp: dict[str, Any], rep: Any, gone: set[str]) -> tuple[dict[str, A
         return [s for s in rows or [] if report._sid(s.get("id") if isinstance(s, dict) else s)
                 not in gone]  # fmt: skip
 
-    exp = {**exp, **{k: keep(exp[k]) for k in ("carriedScenarios", "recheckScenarios") if k in exp}}
+    exp = {**exp, **{k: keep(exp[k]) for k in SCENARIOS if k in exp}}
     return exp, ({**rep, "scenarios": keep(rep.get("scenarios"))} if isinstance(rep, dict) else rep)
 
 
@@ -552,7 +637,10 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         )
         if docs_only(inputs(doc), kit):  # the checks do not run for it: they prove nothing here
             proves = frozenset()
-        carry = carry_over(inputs(doc).get("previous"), exp, proves)
+        carry = carry_over(
+            inputs(doc).get("previous"), exp, proves,
+            lambda at, row: unreached(kit, at, exp["candidate"], row),
+        )  # fmt: skip
         if light(inputs(doc)):
             code = kit.change.code_sha(exp["candidate"], kit.cwd)
             evidence = builder_evidence(doc, kit)
@@ -592,8 +680,9 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         n = len(exp["carried"])  # the light path: code ran the hidden tests, no agent final check
         why = f"final check by code: {n} requirement(s) carried from the builders and hidden tests"
         return {"skip": True, "output": carried_report(exp), "log": f"{log}; {why}"}
-    if not owner and exp.get("carried") and not exp["recheck"] and not exp["recheckScenarios"]:
-        n = len(exp["carried"])  # nothing failed before: the checks in evaluate are the proof
+    asked = ("recheck", "again", "recheckScenarios", "againScenarios")
+    if not owner and exp.get("carried") and not any(exp[k] for k in asked):
+        n = len(exp["carried"])  # all of it seen on this very product code
         why = f"carried {n} requirement(s) from the builders or the last final verify, no agent"
         return {"skip": True, "output": carried_report(exp), "log": f"{log}; {why}"}
     removals = approved_removals(doc, kit)
@@ -679,22 +768,19 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if isinstance(rep, dict) and (bad := baseline.deviation_problems(rep)):
         return {"outcome": "unverified", "retry": True, "log": "; ".join(bad)}
     if isinstance(rep, dict):  # once: routing and the evidence file read the same rows
-        rep = {**rep, "requirements": report.normalized(rep.get("requirements"))}
-    if isinstance(rep, dict) and exp.get("carried"):
-        rep = {**rep, "requirements": with_carried(rep["requirements"], exp)}
+        rows = [  # where a row was seen is the engine's to say, never the agent's
+            {k: x for k, x in r.items() if k != "passedAt"}
+            for r in report.normalized(rep.get("requirements"))
+        ]
+        rep = {**rep, "requirements": with_carried(rows, exp)}
     if isinstance(rep, dict) and gate.proved:  # a requirement the gate proves needs no model row
         rows = proven(rep.get("requirements"), exp, gate, exp["candidate"])
         rep = {**rep, "requirements": rows}
         clash = contradictions(rows, gate, exp["candidate"])
-    if isinstance(rep, dict) and light(ins) and exp.get("carriedScenarios"):
-        have = {s.get("id") for s in rep.get("scenarios") or [] if isinstance(s, dict)}
-        rep = {
-            **rep,
-            "scenarios": [
-                *(rep.get("scenarios") or []),
-                *(s for s in exp["carriedScenarios"] if s.get("id") not in have),
-            ],
-        }  # the code-run tests
+    if isinstance(rep, dict):  # the light path's code-run tests, or what an earlier visit saw
+        told = [{k: x for k, x in s.items() if k != "passedAt"} if isinstance(s, dict) else s
+                for s in rep.get("scenarios") or []]  # fmt: skip
+        rep = unlooked({**rep, "scenarios": with_scenarios(told, exp)}, exp)
     # the light path's hidden tests ran in code (`hidden-tests`): no agent owes a scenario
     owed = kit.change.holdout_ids() if ins.get("scope") == "final" and not light(ins) else []
     owed = [i for i in owed if report._sid(i) not in gone]
@@ -731,7 +817,7 @@ def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         return {"outcome": "unproven", "log": why + "\n" + log, "items": items, "output": rep}
     touched = touched_line(rep) if outcome in ("bug", "gap") else ""  # the fix round's grant
     return {"outcome": outcome, "log": "\n".join(x for x in (seen, clash, log, touched) if x),
-            "items": items}  # fmt: skip
+            "items": items, "output": rep}  # fmt: skip
 
 
 def record_owner_checks(kit: Kit, ms: str, ins: dict[str, Any], rep: Any, code: str) -> None:

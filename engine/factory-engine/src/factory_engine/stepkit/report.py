@@ -111,6 +111,12 @@ def check(
         out.problems.append(
             f"scenario(s) {', '.join(owed)} failed before and are not in the report"
         )
+    told = {_sid(i) for i in ran}
+    again = [str(s["id"]) for s in expected.get("againScenarios") or []]
+    if owed := [i for i in again if _sid(i) not in told]:
+        out.problems.append(
+            f"scenario(s) {', '.join(owed)} passed on earlier code and are not in the report"
+        )
     out.findings = findings_of(report) or []
     return out
 
