@@ -7,7 +7,9 @@ import os
 import socket
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -322,3 +324,55 @@ def test_holdouts_default_to_the_main_checkouts_store_when_the_run_is_in_a_workt
     store.mkdir(parents=True)
     rec = RunRecord(run_id=SLUG, flow="change", plan={"change": {"slug": SLUG}})
     assert cli_owner.default_holdouts(wt, rec, None) == store
+
+
+def _while_it_starts(monkeypatch: pytest.MonkeyPatch, act: Callable[[], None]) -> None:
+    """`act` happens after a resume has read the record and before it writes its own lease."""
+    real = cli_owner.repos.lease
+
+    def lease() -> dict[str, Any]:
+        act()
+        return real()
+
+    monkeypatch.setattr(cli_owner.repos, "lease", lease)
+
+
+@pytest.mark.parametrize("status", ["running", "park"])
+def test_a_resume_that_loses_the_race_changes_nothing(
+    repo: Path, sdefs: dict[str, StepDef], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], status: str,
+) -> None:  # fmt: skip
+    run_go(repo, FakeTracker(), sdefs)
+    store = GitRefStore(repo, SLUG)
+    store.update(lambda r: (setattr(r, "status", status), setattr(r, "current", "preflight"),
+                            setattr(r, "reason", "environment: no space")))  # fmt: skip
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    theirs = {**cli_owner.repos.lease(), "pid": other.pid, "resuming": True,
+              "started": cli_owner.repos.process_start(other.pid)}  # fmt: skip
+    try:
+        _while_it_starts(monkeypatch, lambda: store.update(lambda r: setattr(r, "lease", theirs)))
+        ports, touched = ScriptedPorts({}), []
+        monkeypatch.setattr(cli_owner, "start_fix_round", lambda s: touched.append(s))
+        args = {"defs": sdefs, "tracker": None, "cfg": CFG, "ports": ports.ports}
+        assert cmd_resume(repo, "1", **args) == 1
+        assert f"already running (pid {other.pid})" in capsys.readouterr().err
+        rec = store.load()
+        assert rec is not None and rec.lease == theirs and ports.calls == [] and touched == []
+        assert cmd_resume(repo, "1", **args) == 1  # and one that comes a moment later
+        assert ports.calls == []
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_a_resume_does_not_drive_a_run_another_one_finished_meanwhile(
+    repo: Path, sdefs: dict[str, StepDef], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_go(repo, FakeTracker(), sdefs)
+    store = GitRefStore(repo, SLUG)
+    store.update(lambda r: (setattr(r, "status", "running"), setattr(r, "current", "release")))
+    _while_it_starts(monkeypatch, lambda: store.update(lambda r: setattr(r, "status", "done")))
+    ports = ScriptedPorts({})
+    assert cmd_resume(repo, "1", defs=sdefs, tracker=None, cfg=CFG, ports=ports.ports) == 1
+    rec = store.load()
+    assert rec is not None and rec.status == "done" and not rec.lease and ports.calls == []

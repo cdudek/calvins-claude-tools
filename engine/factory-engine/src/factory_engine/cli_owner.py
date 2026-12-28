@@ -199,9 +199,10 @@ def listener(
 
 
 def _lease_held(rec: RunRecord, repo: Path) -> bool:
-    """A running record whose lease names a live process (any process on another machine). A lease
-    with no start time is judged by the run's log in `repo` too, as `status` judges it."""
-    if rec.status != RUNNING or not rec.lease:
+    """A running record, or a stopped one a resume has claimed, whose lease names a live process
+    (any process on another machine). A lease with no start time is judged by the run's log in
+    `repo` too, as `status` judges it."""
+    if not rec.lease or (rec.status != RUNNING and not rec.lease.get("resuming")):
         return False
     log = repo / ".factory" / "runs" / rec.run_id / "events.jsonl"
     return repos.lease_alive(rec.lease, log.stat().st_mtime if log.is_file() else None)
@@ -493,17 +494,28 @@ def cmd_resume(
     if _lease_held(rec, repo):  # a watcher's resume and a manual one never run together
         print(f"{run_id}: already running (pid {rec.lease.get('pid')})", file=sys.stderr)
         return 1
-    if tasks := rebuild_never_built(store):
-        print(f"{run_id}: {', '.join(tasks)} built nothing and is built now, before the release")
-    if start_fix_round(store):
-        print(f"{run_id}: the granted fix round starts: the release goes back to its reviews")
-    me = repos.lease()
+    # `resuming`: the claim counts before the record says running (a stopped milestone keeps the
+    # lease of its parent's process, which is no claim)
+    me, seen = {**repos.lease(), "resuming": True}, rec.status
 
     def hold(r: RunRecord) -> None:
+        if _lease_held(r, repo) and r.lease != me:  # lost the race to another resume or `run`
+            raise LookupError(f"already running (pid {r.lease.get('pid')})")
+        if r.status != seen:  # another resume came and went since this one read the record
+            raise LookupError(f"another resume took it on meanwhile: {r.status}")
         r.lease = dict(me)  # whole: a dead engine's start time never sits beside this pid
 
-    store.update(hold)
+    try:  # before any recovery work: only the process that holds the run may change it
+        rec = store.update(hold)
+    except LookupError as e:
+        print(f"{run_id}: {e.args[0]}", file=sys.stderr)
+        return 1
     try:
+        if tasks := rebuild_never_built(store):
+            names = ", ".join(tasks)
+            print(f"{run_id}: {names} built nothing and is built now, before the release")
+        if start_fix_round(store):
+            print(f"{run_id}: the granted fix round starts: the release goes back to its reviews")
         return _resume_run(repo, ident, run_id, rec, store, issue, defs, tracker, cfg, ports,
                            flow, worktree, holdouts, steps)  # fmt: skip
     finally:
