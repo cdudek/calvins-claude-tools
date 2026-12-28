@@ -9,6 +9,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from factory_engine import integrate
 from factory_engine.stepkit import publish, simple
 from factory_engine.stepkit.fake import FakeChange, FakeShell, FakeTasks
@@ -630,6 +632,70 @@ def test_a_commit_on_top_of_the_fold_still_refuses(tmp_path: Path) -> None:
     git(work, "commit", "-qm", "by hand")
     release_at(work, git(work, "rev-parse", "HEAD"))
     old, why = publish.shipped_remote(k, "release", "main", "refs/heads/sq", fixed)
+    assert old == "" and "has not shipped" in why
+
+
+def fold(work: Path, tree: str, *parents: str) -> str:
+    args = [x for p in parents for x in ("-p", p)]
+    return git(work, "commit-tree", f"{tree}^{{tree}}", *args, "-m", "fold")
+
+
+def refolded(tmp_path: Path, second: str = "rel", evil: bool = False) -> tuple[Path, Kit, str, str]:
+    """The base moved and a fix round followed, twice, with the PR still open: the fold on origin
+    has an earlier fold as its other parent. That inner fold joined `second`; `evil` gives it a
+    file of its own. Returns the outer fold on origin and the candidate, a merge of a later fix."""
+    work, k, _, _ = folded(tmp_path, "rel")  # leaves `cand` checked out on the fixed candidate
+    fixed = git(work, "rev-parse", "HEAD")
+    first = git(work, "rev-parse", "HEAD~1")
+    tree = first
+    if evil:
+        git(work, "checkout", "-q", "--detach", first)
+        (work / "own.py").write_text("own\n")
+        git(work, "add", "-A")
+        git(work, "commit", "-qm", "own")
+        tree = git(work, "rev-parse", "HEAD")
+        git(work, "checkout", "-q", "cand")
+    outer = fold(work, fixed, fixed, fold(work, tree, first, second))
+    release_at(work, outer)
+    git(work, "checkout", "-q", "-b", "side", first)
+    (work / "later-fix.py").write_text("fix\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-qm", "later fix")
+    git(work, "checkout", "-q", "cand")
+    git(work, "merge", "-q", "--no-ff", "--no-edit", "side")
+    return work, k, outer, git(work, "rev-parse", "HEAD")
+
+
+def judge(k: Kit, candidate: str) -> tuple[str, str]:
+    return publish.shipped_remote(k, "release", "main", "refs/heads/sq", candidate)
+
+
+def test_a_fold_of_an_earlier_fold_does_not_block_the_fixed_candidate(tmp_path: Path) -> None:
+    work, k, outer, cand = refolded(tmp_path)
+    assert judge(k, cand) == (outer, "")
+    third = fold(work, cand, cand, outer)  # and a third round, one level deeper
+    release_at(work, third)
+    git(work, "commit", "-q", "--allow-empty", "-m", "next fix")
+    assert judge(k, git(work, "rev-parse", "HEAD")) == (third, "")
+
+
+@pytest.mark.parametrize(("second", "evil"), [("rel", True), ("foreign", False)])
+def test_a_nested_fold_that_hides_unshipped_work_still_refuses(
+    tmp_path: Path, second: str, evil: bool
+) -> None:
+    _, k, _, cand = refolded(tmp_path, second, evil)
+    old, why = judge(k, cand)
+    assert old == "" and "has not shipped" in why
+
+
+def test_a_commit_on_top_of_a_nested_fold_still_refuses(tmp_path: Path) -> None:
+    work, k, outer, cand = refolded(tmp_path)
+    git(work, "checkout", "-q", "--detach", outer)
+    (work / "by-hand.py").write_text("by hand\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-qm", "by hand")
+    release_at(work, git(work, "rev-parse", "HEAD"))
+    old, why = judge(k, cand)
     assert old == "" and "has not shipped" in why
 
 
