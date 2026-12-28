@@ -34,7 +34,8 @@ Rules the plan left open, decided here:
   whose last output carries `"reopenAt": "<step id>"` (a step of this flow) reopens there
   instead: release-pr sets it to `suites` when the gate receipt for the current code is missing.
 * The loop guard blocks when the third visit in a row of the same step with the same input digest
-  would start. A pending detached job recorded for that step with a future deadline exempts it.
+  would start; a visit the engine was stopped in does not count. A pending detached job recorded
+  for that step with a future deadline exempts it.
 * A step with no `run` (a stub) is dispatched through the script port, named after its definition.
 * Synthetic outcome `invalid`: the output failed its schema again after the correction and the
   iterations ran out. Route it with `next.invalid`, or the run blocks.
@@ -319,7 +320,10 @@ class Executor:
 
         dg = digest([sid, inputs])
         live = bool(rec.pending and rec.pending["step"] == sid and rec.pending["deadline"] > now)
-        if not resuming and not live and rec.recent[-2:] == [[sid, dg]] * 2:
+        # a visit the engine was stopped in never ended: it is no repeat
+        cut = not resuming and rec.inflight == sid and rec.recent[-1:] == [[sid, dg]]
+        recent = rec.recent[:-1] if cut else rec.recent
+        if not resuming and not live and recent[-2:] == [[sid, dg]] * 2:
             return self._finish(
                 lambda r: self._go(
                     r,
@@ -341,7 +345,7 @@ class Executor:
             r.inflight = sid
             r.progress.pop(sid, None)
             r.sessions.pop(sid, None)
-            r.recent = [] if live else (r.recent + [[sid, dg]])[-2:]
+            r.recent = [] if live else (recent + [[sid, dg]])[-2:]
 
         rec = self.store.update(begin)
         visit = rec.visits[sid]

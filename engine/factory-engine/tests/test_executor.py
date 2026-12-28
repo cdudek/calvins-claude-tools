@@ -1019,3 +1019,33 @@ def test_a_release_pr_refused_for_a_missing_verifier_pass_reopens_at_the_reviews
     rec = Executor(flow, defs, store, again.ports).run(resume=True)
     assert rec.status == "done", rec.reason
     assert [c.step for c in again.agent_calls()][:2] == ["reviews", "ship"]  # the reviews ran again
+
+
+def interrupted_at(defs: dict[str, StepDef], how: str) -> RunRecord:
+    """The suites say the same every time; `x` is an engine stopped inside the visit, `p` a visit
+    that ended. Each stop is taken up again the way `factory resume` does."""
+
+    class Killed(ScriptedPorts):
+        def run(self, call: Any) -> Any:
+            if call.step == "suites" and call.phase == "run" and queue.pop(0) == "x":
+                raise KeyboardInterrupt
+            return super().run(call)
+
+    queue = list(how)
+    ports = Killed({"build": ["done"], "suites": ["pending"] * len(how)})
+    ex = Executor(load_flow(M1 / "flows" / "milestone.yaml"), defs, MemoryStore(), ports.ports)
+    ex.start(plan())
+    while True:
+        try:
+            return ex.run(resume=True)
+        except KeyboardInterrupt:
+            continue
+
+
+@pytest.mark.parametrize("how", ["xxxpp", "pxpp", "xpp"])
+def test_a_visit_the_engine_was_stopped_in_is_no_repeat_for_the_loop_guard(
+    defs: dict[str, StepDef], how: str
+) -> None:
+    rec = interrupted_at(defs, how)
+    assert "loop guard" in rec.reason  # two visits that ended, and only then the guard
+    assert rec.visits["suites"] == len(how) - (how == "pxpp")
