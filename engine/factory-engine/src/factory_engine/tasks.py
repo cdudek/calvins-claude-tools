@@ -175,6 +175,21 @@ def next_round(recs: list[dict[str, Any]], ms: str) -> int:
     return max(seen, default=0) + 1
 
 
+def open_round(recs: list[dict[str, Any]], ms: str) -> str | None:
+    """The milestone's newest repair round when it began and never ended: the engine was stopped in
+    it, so its branch may hold work nothing has judged. `builder_fix` marks both (`round`); for a
+    round of an engine before 2.25.19 the sign is that only its file grants are on record."""
+    if (n := next_round(recs, ms) - 1) < 1:
+        return None
+    mine = [r for r in recs if r.get("M") == ms and (m := ROUND.fullmatch(str(r.get("T") or "")))
+            and int(m[2] or 1) == n]  # fmt: skip
+    marks = [r["state"] for r in mine if r.get("t") == "round"]
+    stopped = marks[-1] == "begun" if marks else all(
+        r.get("t") == "grant" and r.get("kind") == "gap" for r in mine
+    )  # fmt: skip
+    return str(mine[-1]["T"]) if stopped else None
+
+
 def grant_files(
     recs: list[dict[str, Any]], ms: str, kind: str, task: str | None = None
 ) -> list[str]:

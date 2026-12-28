@@ -272,7 +272,9 @@ class Executor:
                 rec = self._leave_group(step) if judged else self._enter_group(rec, step)
                 continue
             sd = self.defs[step.uses]
-            if check_resume and rec.visits.get(step.id, 0) > 0 and sd.eval:
+            # a visit the engine was stopped in has no answer: what is stored is the one before it
+            ended = rec.visits.get(step.id, 0) > 0 and rec.inflight != step.id
+            if check_resume and ended and sd.eval:
                 check_resume = False
                 if (routed := self._resume_eval(rec, step, sd)) is not None:
                     rec = routed
@@ -318,8 +320,10 @@ class Executor:
         inputs = self._inputs(step, rec)
         # a crash left this visit open after an agent call: continue it (B2)
         resuming = rec.inflight == sid and sid in rec.progress
+        # stopped before that: the visit starts again, also when it was the last one allowed
+        restarting = not resuming and rec.inflight == sid and rec.visits.get(sid, 0) > 0
 
-        gate = self._gate(rec, step, sd, resuming)
+        gate = self._gate(rec, step, sd, resuming or restarting)
         if isinstance(gate, str):
             return self._block(gate)
         if gate:
@@ -331,7 +335,7 @@ class Executor:
         if cut["n"] >= MAX_CUTS:
             return self._block_cut(sid, cut)
         # a visit the engine was stopped in never ended: it is no repeat
-        again = not resuming and rec.inflight == sid and rec.recent[-1:] == [[sid, dg]]
+        again = restarting and rec.recent[-1:] == [[sid, dg]]
         recent = rec.recent[:-1] if again else rec.recent
         if not resuming and not live and recent[-2:] == [[sid, dg]] * 2:
             return self._finish(
@@ -387,6 +391,8 @@ class Executor:
     def _block_cut(self, sid: str, cut: dict[str, Any]) -> RunRecord:
         def m(r: RunRecord) -> None:
             r.cuts[sid], r.inflight = cut, None
+            if sid in r.data:  # what is stored is older than the visit that was cut off
+                r.data[sid]["unavailable"] = "due"
             r.progress.pop(sid, None)
             r.status, r.current = BLOCKED, sid
             r.reason = (
@@ -863,6 +869,8 @@ class Executor:
             r.status, r.reason, r.current = BLOCKED, f"{reason}: no route", home
         elif target in self.steps:
             r.current = target
+            if target in r.data:  # it is due again: a stop before its next visit ends (a kill, a
+                r.data[target]["unavailable"] = "due"  # full disk) never reuses the last answer
         elif target == DONE:
             r.status, r.reason, r.current = DONE, reason, None
         elif target in (BLOCKED, PARK):
