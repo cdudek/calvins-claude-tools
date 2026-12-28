@@ -16,11 +16,14 @@ import pytest
 from factory_engine import cli, cli_owner, portset, repos
 from factory_engine.record import RunRecord
 from factory_engine.runs import resume_command
-from factory_engine.stepkit import receipts
+from factory_engine.stepkit import publish, receipts
+from factory_engine.stepkit.fake import FakeChange
 from factory_engine.stepkit.native import same_refusal
 from factory_engine.store import GitRefStore
 from factory_engine.tasks import TEST_EDIT_REQUEST
 from tests.test_met_milestone import NoPr, released
+from tests.test_publish import real_kit
+from tests.test_stepkit import doc
 from tests.test_tasks import World, git
 
 SLEEP = "import time; time.sleep(60)"
@@ -255,3 +258,29 @@ def test_a_base_that_dropped_the_work_is_stale_not_met(tmp_path: Path) -> None:
     out, leg = released(tmp_path, "test -f done.txt", Moved())
     assert out["status"] == "stale", out
     assert not receipts.merged(leg.recs, "M1")
+
+
+# -- a run whose last milestone closed empty finishes: its release has nothing left to push
+@pytest.mark.parametrize("earlier", [False, True])
+def test_a_release_with_everything_already_on_base_hands_off(tmp_path: Path, earlier: bool) -> None:
+    released(tmp_path, "test -f done.txt")  # M1 closes empty; the checkout stays on its branch
+    repo = tmp_path / "repo"
+    ids = ["M0", "M1"] if earlier else ["M1"]
+    task = {"id": "T1", "covers": ["req-1"], "check": "test -f done.txt"}
+    ms = [{"id": i, "covers": ["req-1"], "tasks": [task]} for i in ids]
+    recs: list[dict[str, Any]] = []
+    for i in ids:
+        built = "nochange" if i == "M1" else "accepted"  # M0 was built and merged by its PR
+        recs += [
+            {"t": built, "M": i, "T": "T1", "said": "done"},
+            {"t": "merged", "kind": "empty" if i == "M1" else "pr", "M": i},
+        ]
+    recs += [
+        {"t": "gate", "M": "M1", "codeSha": "c0de"},
+        {"t": "verify", "req": "req-1", "codeSha": "c0de", "result": "PASS", "digest": "d1",
+         "M": "M1"},
+    ]  # fmt: skip
+    leg = FakeChange(holdout="d1", recs=recs)
+    d = doc(shipping={"base": "main"}, milestones=ms, milestone=ms[-1], requirements=["req-1"])
+    out = publish.release_pr_run(d, real_kit(repo, leg, NoPr()))
+    assert out["output"]["status"] == "handoff" and out["output"]["pr"] == "", out

@@ -925,6 +925,19 @@ def release_pr_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         if why:
             return result(output={"status": "refused", "pr": old or "", "why": why}, log=why)
 
+    if (  # every milestone is on the base already (the last may have closed empty), and the
+        # release adds no file of its own: nothing to push, no PR, the run is done
+        not only
+        and not ship.get("integration")
+        and milestones
+        and all(receipts.merged(kit.change.records(), m["id"]) for m in milestones)
+        and tree_empty(kit, ref, src_head)
+    ):
+        return result(
+            output={"status": "handoff", "pr": "", "url": "", "verifiedHead": src_head},
+            log=f"{base} already holds every milestone and the release adds nothing: no PR",
+        )
+
     def push(head: str) -> tuple[int, str]:
         return kit.shell.run(["git", "push", "origin", f"{head}:refs/heads/{branch}"], kit.cwd)
 
