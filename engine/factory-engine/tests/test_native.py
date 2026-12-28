@@ -142,9 +142,34 @@ def test_build_tasks_reports_partial_and_none_from_the_ledger(tmp_path: Path) ->
     tasks = FakeTasks({"runnable": Out(True, "")}, recs=[{"t": "accepted", "M": "M1", "T": "T1"}])
     res = native.build_tasks(call("x", milestone=MS), env(FakeAgent(), tasks, tmp_path))
     assert res.output is not None and res.output["status"] == "partial"
+    assert res.log.startswith("T2 is still open, its last visit: none")
+    assert res.output["reopenAt"] == "build"
     empty = FakeTasks({"runnable": Out(True, "")})
     res = native.build_tasks(call("x", milestone=MS), env(FakeAgent(), empty, tmp_path))
     assert res.output is not None and res.output["status"] == "none"
+
+
+def test_the_stop_names_the_open_task_and_never_quotes_a_command(tmp_path: Path) -> None:
+    said = "T2 refused:\nwaiting for your merge of https://github.com/o/r/pull/1"
+    tasks = FakeTasks({"runnable": Out(True, "T2"), "finish": Out(False, said, "refused")},
+                      recs=[{"t": "accepted", "M": "M1", "T": "T1"}])  # fmt: skip
+    res = native.build_tasks(call("x", milestone=MS), env(FakeAgent(), tasks, tmp_path))
+    assert res.output is not None and res.output["status"] == "partial"
+    assert res.log.splitlines()[0] == "T2 is still open, its last visit: failed"
+    assert "pull/1" in res.log  # below, for whoever reads the log
+
+
+@pytest.mark.parametrize(("ready", "status"), [("", "waiting"), ("T2", "partial")])
+def test_a_rest_that_only_waits_for_a_merge_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ready: str, status: str
+) -> None:
+    url = "https://github.com/o/r/pull/7"
+    monkeypatch.setattr(native, "sync_needs", lambda *a: [url])
+    tasks = FakeTasks({"runnable": Out(True, ready), "finish": Out(False, "T2 refused", "refused")},
+                      recs=[{"t": "accepted", "M": "M1", "T": "T1"}])  # fmt: skip
+    res = native.build_tasks(call("x", milestone=MS), env(FakeAgent(), tasks, tmp_path))
+    assert res.output is not None and res.output["status"] == status
+    assert (url in res.log.splitlines()[0]) == (status == "waiting")
 
 
 def test_a_build_with_open_tasks_says_where_the_retry_starts(tmp_path: Path) -> None:
