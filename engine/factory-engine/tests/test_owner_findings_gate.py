@@ -27,6 +27,7 @@ from factory_engine.stepkit import publish, receipts, simple, verify
 from factory_engine.stepkit.fake import FakeChange
 from factory_engine.store import GitRefStore
 from factory_engine.trackers import FakeTracker
+from tests.test_fix_round import landed
 from tests.test_owner_questions import repo  # noqa: F401
 from tests.test_stepkit import M1, FakeShell, full_release_ledger, kit, release_doc
 
@@ -309,6 +310,9 @@ def settled(repo: Path, owner_rows: list[dict[str, Any]], left: list[str]) -> Ru
                       visits={"triage": 2, "fix-all": 1},
                       data={"final-verify": {"output": {"owner": owner_rows}},
                             "triage": {"output": {"items": [{"reason": x} for x in left]}}})  # fmt: skip
+    ledger.add(repo, "x", {"t": "grant", "kind": "fix-round", "park": 1, "items": [
+        {"id": "item-100", "review": "owner"}, {"id": "item-110", "review": "verify"}]})  # fmt: skip
+    landed(repo, child, "item-110", slug="x")
     GitRefStore(repo, "r/release").init(child)
     settle_fix_rounds(store)
     rec = store.load()
@@ -328,7 +332,7 @@ def test_the_pair_closes_together_on_a_pass_and_the_pass_reaches_the_ledger(
     rec = settled(repo, [{"id": "item-100", "result": "PASS"}], [])
     by = {i["id"]: i for i in rec.items}
     assert by["item-100"]["closed"] == by["item-110"]["closed"] == "Fixed in round 1"
-    assert receipts.owner_passed(ledger.read(repo, "x")) == {"item-100"}
+    assert receipts.owner_passed(ledger.read(repo, "x")) == {"item-100", "item-110"}
 
 
 def test_a_duplicate_still_failing_keeps_its_owner_finding_open_despite_a_pass(

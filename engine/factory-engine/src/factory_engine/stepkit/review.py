@@ -19,7 +19,7 @@ from factory_engine import ledger
 from factory_engine.agents.parse import tool_runs
 from factory_engine.config import score_enabled
 from factory_engine.profiles import is_architecture_path
-from factory_engine.stepkit import boards, standards, uimeasure
+from factory_engine.stepkit import boards, report, standards, uimeasure
 from factory_engine.stepkit import findings as findings_mod
 from factory_engine.stepkit.app import ux_key, ux_split
 from factory_engine.stepkit.findings import (
@@ -32,7 +32,7 @@ from factory_engine.stepkit.findings import (
     prove,
 )
 from factory_engine.stepkit.kit import Kit, inputs, milestone_of, write_evidence
-from factory_engine.stepkit.risk import pr_base
+from factory_engine.stepkit.risk import in_round, pr_base
 from factory_engine.stepkit.verify import head_rev
 
 # the ids of references/scorers.md
@@ -233,7 +233,7 @@ def mark(doc: dict[str, Any], kit: Kit, findings: list[dict[str, Any]]) -> None:
 
 # ---- security-review (A1-1): two reviewers, one candidate SHA ----
 
-REVIEWED = re.compile(r"Reviewed revision:\s*`?([0-9a-f]{7,40})", re.I)
+REVIEWED = re.compile(r"Reviewed revision:[\s*_`]*([0-9a-f]{7,40})", re.I)
 
 
 def fix_range(reviewed: Any, kit: Kit) -> dict[str, Any] | None:
@@ -253,16 +253,24 @@ def fix_range(reviewed: Any, kit: Kit) -> dict[str, Any] | None:
     return {"range": f"{reviewed}..{head}", "changed": out.split()} if code == 0 else None
 
 
+def granted(doc: dict[str, Any], kit: Kit, review: str) -> dict[str, Any]:
+    """The input that asks a review about each finding the owner had a builder fix."""
+    found = in_round(kit, str(doc.get("run") or ""), review)
+    return {"granted": found} if found else {}
+
+
 def security_prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     """A later visit re-checks the last visit's blocking findings and reviews only the commits
     since the candidate it reviewed. `previous` itself never reaches the reviewers."""
     prev = inputs(doc).get("previous")
     earlier = [f for f in findings_of(prev) or [] if blocks(f)]
+    asked = granted(doc, kit, "security")
     span = fix_range(prev.get("sha"), kit) if isinstance(prev, dict) and earlier else None
     if not span:
-        return {"output": {"inputs": {"previous": None}}, "log": ""}
+        return {"output": {"inputs": {"previous": None, **asked}}, "log": ""}
     got = {"findings": earlier, "range": span["range"]}
-    return {"output": {"inputs": {"previous": None, "recheck": got}}, "log": span["range"]}
+    return {"output": {"inputs": {"previous": None, "recheck": got, **asked}},
+            "log": span["range"]}  # fmt: skip
 
 
 def security_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
@@ -366,6 +374,7 @@ def standards_prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     only the fix range."""
     ins = inputs(doc)
     got: dict[str, Any] = {"standards": standards.for_run(ins, kit), "previous": None}
+    got |= {"candidate": head_rev(kit), **granted(doc, kit, "standards")}
     prev = ins.get("previous")
     out = prev if isinstance(prev, dict) else {}
     earlier = [f for f in findings_of(out) or [] if blocks(f)]
@@ -397,7 +406,10 @@ def standards_eval(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     if fs is None:  # a review that did not happen is never a clean one: ask again
         return {"outcome": "findings", "retry": True, "log": f"standards: {NOT_A_REVIEW}"}
     # a finding blocks only when the reviewer ran its `repro` itself, the rest is advice
-    out = copy.deepcopy(out)
+    out = {k: v for k, v in copy.deepcopy(out).items() if k != "reviewedAt"}
+    cand, said = str(inputs(doc).get("candidate") or ""), REVIEWED.search(str(out.get("report")))
+    if cand and cand == head_rev(kit) and (said is None or report._same_rev(said.group(1), cand)):
+        out["reviewedAt"] = cand  # code's word for the commit it looked at, never the report's
     fs = findings_of(out) or []
     mark(doc, kit, fs)
     file_checks(str(out.get("report") or ""), kit.cwd)

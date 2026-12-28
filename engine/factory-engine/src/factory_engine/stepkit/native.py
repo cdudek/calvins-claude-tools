@@ -1071,7 +1071,10 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     res = _fix_round(call, env, m, tasks)
     task = (res.output or {}).get("task")  # none: this visit ran no round, or its agent could not
     if task and task == open_round(tasks.records(), m["id"]):
-        tasks.add({"t": "round", "M": m["id"], "T": task, "state": "ended"})
+        # what a review must have looked at since, before it can close a finding of this round
+        done = (res.output or {}).get("status") == "done"
+        landed = {"landed": task_head(env, cwd_of(call, env))} if done else {}
+        tasks.add({"t": "round", "M": m["id"], "T": task, "state": "ended", **landed})
     return res
 
 
@@ -1737,7 +1740,10 @@ def architecture_fix(call: StepCall, env: NativeEnv) -> Result:
         return Result(output={"status": "exhausted", "stray": stray}, log=out[-500:])
     ms = dict(call.inputs.get("milestone") or {})
     if ms.get("id"):  # the files integrity lets a later round of this milestone touch
-        env.tasks(call, str(ms["id"]), ms).grant("arch", mine, "the architecture fix visit")
+        tasks = env.tasks(call, str(ms["id"]), ms)
+        tasks.grant("arch", mine, "the architecture fix visit")
+        tasks.add({"t": "round", "M": ms["id"], "T": receipts.ARCHITECTURE, "state": "ended",
+                   "landed": task_head(env, cwd)})  # fmt: skip
     return Result(output={"status": "done", "files": mine, "stray": stray}, log=f"updated {mine}")
 
 

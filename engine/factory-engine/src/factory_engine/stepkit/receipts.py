@@ -138,12 +138,56 @@ def _num(item: str) -> tuple[int, str]:
     return (int(tail) if tail.isdigit() else 0, item)
 
 
+ARCHITECTURE = "architecture"  # the `round` row of an architecture fix, which has no task
+
+
+def landings(recs: Records) -> list[tuple[int, int, str, bool]]:
+    """What the release's fix rounds for review findings landed: where in the ledger the round
+    began and landed, the release commit that holds it, and whether it is only the architecture
+    fix. A round is known by its file grant (`review: ...`); it lands with its merge (`accepted`),
+    or with its end when code somebody else put there is what the reviews look at next."""
+    mine: dict[Any, int] = {}
+    for n, r in enumerate(recs):
+        if r.get("t") == "grant" and r.get("kind") == "gap":
+            if str(r.get("why")).startswith("review: "):
+                mine.setdefault(r.get("T"), n)
+    out = []
+    for n, r in enumerate(recs):
+        arch = r.get("t") == "round" and r.get("T") == ARCHITECTURE
+        if arch or r.get("T") in mine:
+            sha = r.get("merged") if r.get("t") == "accepted" else r.get("landed")
+            if sha:
+                out.append((n if arch else mine[r.get("T")], n, str(sha), arch))
+    return out
+
+
+def fixes(recs: Records, item: str, park: int, rules: bool = False) -> list[str]:
+    """The commits of the rounds that began after the owner first granted one for `item` (or, for
+    a finding only its twin names there, at triage visit `park`), oldest first. `rules`: an
+    architecture fix alone counts too."""
+    grants = [(n, r) for n, r in enumerate(recs)
+              if r.get("t") == "grant" and r.get("kind") == "fix-round"]  # fmt: skip
+    by_id = [n for n, r in grants if any(i.get("id") == item for i in r.get("items") or [])]
+    start = min(by_id or [n for n, r in grants if r.get("park") == park], default=len(recs))
+    return [sha for begun, _, sha, arch in landings(recs) if begun > start and (rules or not arch)]
+
+
 def owner_passed(recs: Records) -> set[str]:
-    """The owner findings whose latest check by id (`owner-check`, written from the verifier's
-    `owner` rows) is a PASS. Nothing else closes one."""
-    last = {
-        str(r["id"]): r.get("result") for r in recs if r.get("t") == "owner-check" and r.get("id")
-    }
+    """The findings whose latest check by id (`owner-check`, written from the verifier's `owner`
+    rows) is a PASS. Nothing else closes one. A PASS from before a fix round for that finding
+    landed says nothing about the code since: it is checked again."""
+    last: dict[str, Any] = {}
+    sent: dict[str, int] = {}  # id -> its newest grant no round has landed for yet
+    landed = {n: begun for begun, n, _, _ in landings(recs)}
+    for n, r in enumerate(recs):
+        if r.get("t") == "owner-check" and r.get("id"):
+            last[str(r["id"])] = r.get("result")
+        elif r.get("t") == "grant" and r.get("kind") == "fix-round":
+            sent |= {str(i.get("id")): n for i in r.get("items") or []}
+        elif n in landed:
+            fixed = {i for i, granted in sent.items() if granted < landed[n]}
+            last = {i: v for i, v in last.items() if i not in fixed}
+            sent = {i: at for i, at in sent.items() if i not in fixed}
     return {i for i, v in last.items() if v == "PASS"}
 
 

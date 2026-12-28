@@ -153,6 +153,7 @@ def test_every_prompt_references_only_declared_inputs() -> None:
         "app",
         "appError",
         "recheck",
+        "granted",
         "checks",
         "baselines",
         "uncovered",

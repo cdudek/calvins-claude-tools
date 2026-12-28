@@ -101,6 +101,16 @@ def parent_record(kit: Kit, run: str) -> RunRecord | None:
     return GitRefStore(repo, parent).load() if parent else None
 
 
+def in_round(kit: Kit, run: str, review: str) -> list[dict[str, str]]:
+    """The findings of a release review the owner sent to a builder and nothing has closed since:
+    that review is asked about each, or its silence would say nothing."""
+    parent = parent_record(kit, run)
+    return [{"id": str(i["id"]), "finding": str(i.get("reason") or "")}
+            for i in (parent.items if parent else [])
+            if i["step"] == f"release/{review}" and i.get("fixRound") is not None
+            and not i.get("closed")]  # fmt: skip
+
+
 OWNER_STEP = "release/owner"
 
 

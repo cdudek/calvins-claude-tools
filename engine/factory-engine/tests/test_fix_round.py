@@ -28,6 +28,7 @@ from factory_engine.tasks import since_retry
 from factory_engine.trackers import FakeTracker
 from tests.test_owner_questions import repo  # noqa: F401
 from tests.test_stepkit import kit
+from tests.test_tasks import git
 
 VERIFY = {"security": "passed", "verify": "gap", "verifyLog": "req-14 fails", "standards": "clean"}
 
@@ -171,6 +172,22 @@ def test_the_answer_records_one_grant_for_the_park_and_resumes_the_release(
     assert rounds == [1, 2]
 
 
+def landed(repo: Path, c: RunRecord, *passed: str, slug: str = "chg") -> None:  # noqa: F811
+    """The round's builder landed a commit, every review looked at it, and the final check saw the
+    findings `passed` fixed."""
+    git(repo, "commit", "-q", "--allow-empty", "-m", "fix")
+    sha = git(repo, "rev-parse", "HEAD")
+    for rec in (
+        {"t": "grant", "kind": "gap", "M": "M13", "T": "M13-gap1", "why": "review: x"},
+        {"t": "accepted", "M": "M13", "T": "M13-gap1", "merged": sha},
+        *({"t": "owner-check", "id": i, "result": "PASS"} for i in passed),
+    ):
+        ledger.add(repo, slug, rec)
+    both = [{"sha": sha, "findings": []}] * 2
+    c.data["security"] = {"output": {"sha": sha, "reviews": both, "findings": []}}
+    c.data["standards"] = {"output": {"reviewedAt": sha, "findings": []}}
+
+
 def test_the_round_settles_items_fixed_closed_and_still_failing_asked_again(
     repo: Path,  # noqa: F811
 ) -> None:
@@ -180,7 +197,8 @@ def test_the_round_settles_items_fixed_closed_and_still_failing_asked_again(
     apply_answers(parent)
     GitRefStore(repo, "r/release").update(lambda c: (
         c.visits.update({"triage": 2, "fix-all": 2}),
-        c.data.update({"triage": {"output": {"items": [{"reason": "verify: r2"}]}}})))  # fmt: skip
+        c.data.update({"triage": {"output": {"items": [{"reason": "verify: r2"}]}}}),
+        landed(repo, c, "item-1", "item-2")))  # fmt: skip
     settle_fix_rounds(parent)
     rec = parent.load()
     assert rec is not None
