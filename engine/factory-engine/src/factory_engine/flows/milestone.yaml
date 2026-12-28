@@ -142,7 +142,7 @@ steps:
       cadence: plan.cadence
       autoMerge: plan.autoMerge   # a milestone PR is armed for auto-merge once CI is green, whatever its tier
       run: steps.risk.output.run
-    next: { handoff: done, held: done, waiting: handoff, ci-red: fix-ci, stale: sync, refused: park }
+    next: { handoff: done, held: done, waiting: handoff, ci-red: fix-ci, stale: sync, recheck: park, refused: park }   # recheck: only a release asks for it
   - id: sync
     uses: sync-base            # the PR is BEHIND or DIRTY: merge the base into the branch (never a rebase)
     maxVisits: 3               # three merges: a base that keeps moving, or a conflict nobody settles, parks

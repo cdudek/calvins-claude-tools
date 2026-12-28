@@ -316,9 +316,11 @@ steps:
       unverified: steps.triage.output.unverified   # a final check still inconclusive: named in the PR, no auto-merge
       unproven: steps.triage.output.unproven   # proof rounds that proved nothing new: each named in the PR, no auto-merge
       finalTurns: steps.final-verify.turns   # the final check's turns, a Proof line
+      verified: steps.final-verify.output   # passes an older engine carried here: the check runs again
+      verifyVisits: steps.final-verify.visits
       securityOut: steps.security.output   # advice for the PR body
       standardsOut: steps.standards.output
-    next: { handoff: done, held: done, waiting: release-pr, ci-red: fix-ci, stale: sync, refused: park }
+    next: { handoff: done, held: done, waiting: release-pr, ci-red: fix-ci, stale: sync, recheck: reviews, refused: park }
   - id: fix-ci
     uses: builder-fix
     agent: builder

@@ -9,7 +9,7 @@ appends the `verify` records itself, so `integrate` and the receipts read the sa
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -151,6 +151,39 @@ def seen_at(row: dict[str, Any], was: str, evaluated: bool) -> str:
     if evaluated and row.get("passedAt"):
         return str(row["passedAt"])
     return "" if row.get("result") != "PASS" else was if evaluated else "unknown"
+
+
+def unshown(
+    kit: Kit, rep: Any, cand: str, waived: Collection[str] = (), withheld: Collection[str] = ()
+) -> tuple[list[str], list[str]]:
+    """(requirements, hidden checks) the last final report `rep` calls PASS and nobody saw pass on
+    `cand`: a report no `evaluate` of this rule went through (an older engine's), or a pass from
+    code that `cand` has changed in a way that can reach it. Without the ones the owner ships
+    without. Nothing for a report this engine refused: that check ran and stayed unverified, and
+    the release says so."""
+    if not isinstance(rep, dict) or rep.get("evaluated") is False:
+        return [], []
+    was, evaluated = str(rep.get("testedRevision") or ""), rep.get("evaluated") is True
+    code = kit.change.code_sha(cand, kit.cwd)
+    since = cache(lambda at: _diff(kit, "--name-only", at, cand))
+
+    def shown(row: dict[str, Any]) -> bool:
+        if row.get("result") != "PASS" or (evaluated and row.get("command") == CHECK_RUN):
+            return True
+        at = seen_at(row, was, evaluated)
+        if at in ("", "unknown"):
+            return False
+        same = code is not None and kit.change.code_sha(at, kit.cwd) == code
+        return same or unreached(since(at), row)
+
+    def left(rows: Any) -> list[str]:
+        return [str(r.get("id")) for r in rows if isinstance(r, dict) and not shown(r)]
+
+    rows = report.normalized(rep.get("requirements"))
+    if was and not evaluated and not rows:  # an older engine took the passes to the ledger only
+        return ["any requirement"], []
+    hidden = [i for i in left(worst(rep.get("scenarios") or [])) if report._sid(i) not in withheld]
+    return [i for i in left(rows) if i not in waived], hidden
 
 
 def carry_over(
@@ -723,11 +756,11 @@ def own_words(row: Any, ins: dict[str, Any]) -> Any:
 
 
 def evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
-    """`_evaluate`. A report it did not get to judge is kept without the `evaluated` mark, which is
-    the engine's to give, whatever the agent wrote."""
+    """`_evaluate`. A report it did not get to judge is kept with `evaluated: False`: the mark is
+    the engine's to give, whatever the agent wrote, and a report without it is an older engine's."""
     res, rep = _evaluate(doc, kit), doc.get("output")
-    if "output" not in res and isinstance(rep, dict) and "evaluated" in rep:
-        res["output"] = {k: v for k, v in rep.items() if k != "evaluated"}
+    if "output" not in res and isinstance(rep, dict):
+        res["output"] = {**rep, "evaluated": False}
     return res
 
 
