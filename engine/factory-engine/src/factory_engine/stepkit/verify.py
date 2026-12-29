@@ -934,19 +934,24 @@ def record_verify(
         {"t": "verify", "M": ms, "req": "*report*", "codeSha": code, "inputHash": "",
          "digest": digest, "result": "FAIL" if wide else "PASS", "revision": cand}
     )  # fmt: skip
-    for rec in recs:
+    kinds = ("verify", "attempt", "round", "retry")
+    was = [r for r in kit.change.records() if r.get("M") == ms and r.get("t") in kinds]
+    told_before = len(was) > len(recs) and was[-1].get("kind") == "gap" and all(
+        rec.items() <= r.items() for rec, r in zip(recs, was[-1 - len(recs) : -1], strict=True)
+    )  # the engine was stopped after this very report: it is on record and charged
+    for rec in recs if not told_before else ():
         kit.change.add(rec)
     if not rows:  # nothing exercised: unverified, never a failure to fix
         return f"{ms}: every requirement is UNVERIFIED at code {code}"
     if not failed and not wide:
         return f"{ms} {len(rows)} requirement(s) PASS at code {code}"
-    n = 1 + sum(
-        1 for r in kit.change.records()
-        if r.get("t") == "attempt" and r.get("kind") == "gap" and r.get("M") == ms
-    )  # fmt: skip
+    n = (not told_before) + sum(
+        1 for r in was if r.get("t") == "attempt" and r.get("kind") == "gap"
+    )
     names = ", ".join(failed) or "report-wide FAIL"
     what = f"{ms} fails verification: {names}"
-    kit.change.add({"t": "attempt", "kind": "gap", "M": ms, "what": what, "n": n})
+    if not told_before:
+        kit.change.add({"t": "attempt", "kind": "gap", "M": ms, "what": what, "n": n})
     return f"{what} at code {code} (gap round {n})"
 
 

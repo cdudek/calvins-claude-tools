@@ -55,8 +55,9 @@ def test_an_empty_list_says_so(repo: Path, capsys: pytest.CaptureFixture[str]) -
 
 
 def test_versions_are_compared_as_numbers() -> None:
+    assert not old_runs.needs(RunRecord(run_id="r", flow="f", engine="2.25.52"))
     assert old_runs.version("2.9.5") < old_runs.version("2.12.0+x") < old_runs.version("2.25.18")
-    assert old_runs.needs(RunRecord(run_id="r", flow="f", engine="2.25.47"))[0].startswith("stops")
+    assert old_runs.needs(RunRecord(run_id="r", flow="f", engine="2.25.51"))[-1].startswith("stops")
 
 
 def test_what_cannot_be_read_is_never_an_empty_list(
