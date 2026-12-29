@@ -198,7 +198,7 @@ def _dispatch(args: argparse.Namespace) -> int:
         if args.cmd == "old-runs":
             from factory_engine import old_runs
 
-            return old_runs.main()
+            return old_runs.main(Path.cwd())
         if args.cmd == "doctor":
             return cli_doctor.run(args.port, Path(args.cwd))
         if args.cmd in cli_verify.COMMANDS:
