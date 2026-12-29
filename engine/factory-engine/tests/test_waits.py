@@ -238,7 +238,9 @@ def test_a_machine_problem_no_look_can_tell_the_end_of_is_asked(
     repo: Path,  # noqa: F811
 ) -> None:
     store, t = stopped(repo, reason="environment: EADDRINUSE; fix: stop it, then `factory resume`")
-    assert [q["status"] for q in surface(store, t).questions] == ["open"]
+    rec = surface(store, t)
+    assert [q["status"] for q in rec.questions] == ["open"]
+    assert not waits.holds(rec)  # and a plain `factory resume` still goes on
 
 
 def test_a_merge_stop_that_came_back_is_asked_and_another_pull_request_is_another_stop() -> None:

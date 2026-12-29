@@ -77,10 +77,9 @@ def of(r: RunRecord) -> dict[str, Any]:
 
 
 def holds(r: RunRecord) -> bool:
-    """An open question keeps this stopped run where it is. One about a finding does not hold a
-    run that waits for its machine."""
-    open_ = [q for q in r.questions if q["status"] == OPEN]
-    return any(q["kind"] == STOP for q in open_) or bool(open_) and not itself(of(r))
+    """An open question keeps this stopped run where it is. One that waits for its machine goes on
+    with a plain `factory resume`, as its reason says: the step looks at the machine itself."""
+    return of(r).get("kind") != ENVIRONMENT and any(q.get("status") == OPEN for q in r.questions)
 
 
 def _ok(argv: list[str]) -> bool:

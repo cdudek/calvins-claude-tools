@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from factory_engine import questions
+from factory_engine import questions, waits
 from factory_engine.cli_owner import cmd_resume
 from factory_engine.events import EventLog
 from factory_engine.executor import Executor
@@ -107,7 +107,7 @@ def test_incident_environment_failure_parks_without_a_builder_or_an_attempt() ->
     assert rec.visits.get("suites", 0) == 0 and rec.visits.get("fix", 0) == 0  # nothing charged
     assert not [c for c in ports.agent_calls() if c.step == "fix"]  # no builder was dispatched
     # a plain resume retries the step: no answer, no question
-    assert not rec.questions and not questions._owed(rec)
+    assert not rec.questions and not waits.holds(rec)
     done = ex.run(resume=True)
     assert done.status == "done" and done.visits["suites"] == 1
 
@@ -218,7 +218,7 @@ def test_incident_an_expired_agent_login_parks_with_the_command_and_charges_noth
     rec = ex.run()
     assert rec.status == "park" and rec.reason.startswith("environment: agent login")
     assert "claude auth login" in rec.reason and rec.visits.get("suites", 0) == 0
-    assert not rec.questions and not questions._owed(rec)
+    assert not rec.questions and not questions.asks_owner(rec)
     assert ex.run(resume=True).status == "done"
 
 
