@@ -9,8 +9,19 @@ from typing import Any
 import pytest
 
 from factory_engine.stepkit import report, verify
+from factory_engine.stepkit.fake import FakeChange
+from factory_engine.stepkit.kit import Kit, RealShell
 from tests.test_ship_passing import SHIP, WAIVER, triage
-from tests.test_stepkit import M1, _aged, _final, _previous, doc, good_report
+from tests.test_stepkit import (
+    M1,
+    _aged,
+    _check_repo,
+    _final,
+    _previous,
+    accepted,
+    doc,
+    good_report,
+)
 
 OK = "#!/usr/bin/env bash\ntrue\n"
 
@@ -248,3 +259,24 @@ def test_a_fail_whose_report_was_lost_in_a_stop_is_not_replaced_by_an_older_pass
     leg.withheld = {"s1"}  # the owner ships without it
     leg.recs.append({**row, "result": "PASS"})  # and the newest look saw req-2 pass
     assert verify.prepare(ask, k)["skip"] is True
+
+
+def test_a_project_check_does_not_outweigh_a_fail_nobody_looked_at_again(tmp_path: Path) -> None:
+    root, _ = _check_repo(
+        tmp_path, OK, "checks:\n  - command: scripts/ci-local\n    proves: [req-2]\n"
+    )
+    leg = FakeChange(recs=[accepted("M1", "T1"), accepted("M1", "T2")], holdout="d1")
+    k = Kit(change=leg, cwd=root, shell=RealShell())
+    out = verify.prepare(doc(milestones=[M1], scope="final", previous=None), k)
+    exp, ids = out["output"]["inputs"]["expected"], ("req-1", "req-2", "s1", "s2")
+
+    def says(result: str) -> str:
+        rep = answer(exp, {**dict.fromkeys(ids, "PASS"), "req-2": result})
+        rows = judge(k, exp, rep)["output"]["requirements"]
+        return next(r["result"] for r in rows if r["id"] == "req-2")
+
+    assert says("UNVERIFIED") == "PASS"  # the check proves what the checker could not look at
+    leg.recs.append({"t": "verify", "M": "M1", "req": "req-2", "codeSha": leg.code,
+                     "result": "FAIL"})  # fmt: skip
+    assert says("UNVERIFIED") == "UNVERIFIED"
+    assert says("PASS") == "PASS"  # a new look clears it

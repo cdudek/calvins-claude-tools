@@ -101,6 +101,20 @@ def test_a_wrong_sentence_is_refused_whatever_stands_around_it(quote: str) -> No
     assert issue_sentence(f"# Delta\n{REQUIREMENT}\n", quote) == ""
 
 
+def test_a_changed_requirement_is_quoted_by_its_new_text_only() -> None:
+    delta = "- req-2: (was) Show the total. (now) Show the open count. [outcome-1, constraint-2]\n"
+    assert issue_sentence(delta, "Show the open count.")
+    assert issue_sentence(delta, "Show the total.") == ""
+    assert issue_sentence(delta, "[outcome-1, constraint-2]") == ""
+
+
+def test_the_id_of_a_requirement_states_no_guarantee() -> None:
+    said = {"kind": "double-submit", "quote": "Show the saved note."}
+    out = {"tests": [{"requirement": "x", "interaction": said}]}
+    left = native.without_unstated_interactions(out, "- duplicate-check/R1: Show the saved note.\n")
+    assert left["tests"] == []
+
+
 def test_the_requirement_without_its_id_opens_the_test_it_changes(tmp_path: Path) -> None:
     out = ask(world(tmp_path), f"{SAID}.")
     assert out.ok, out.text
