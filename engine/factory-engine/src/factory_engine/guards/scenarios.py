@@ -50,7 +50,10 @@ from typing import Any
 HIDDEN = "scenarios"  # the hidden folder's word, kept out of plain sight of the tools it guards
 MARKER = "factory/" + HIDDEN
 # a milestone's and the release's run lie below their parent's: `runs/<id>/M1/private-logs`
-RUN_MARKER = re.compile(r"\.factory/runs/(?:[^/\s'\"]+/)+(?:holdout|private-logs)(?![\w-])")
+# (deeper, or below `wt`, lies a checkout with files of its own)
+RUN_MARKER = re.compile(
+    r"\.factory/runs/[^/\s'\"]+/(?:(?!wt/)[^/\s'\"]+/)?(?:holdout|private-logs)(?![\w-]|\.\w)"
+)
 ROLE_VAR, TOKEN_VAR, VERIFIER = "FACTORY_ROLE", "FACTORY_TOKEN", "verifier"
 READ_TRIES, READ_TIMEOUT = 2, 2.0  # two git calls a try, inside the hook's own 10 s
 MATCHER = "Read|Grep|Glob|Bash|Edit|Write|NotebookEdit|Agent|Task"

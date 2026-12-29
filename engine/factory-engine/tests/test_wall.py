@@ -4,6 +4,7 @@ holdout store, the per-visit mount and the private logs; the verifier does not."
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 from factory_engine.agents.port import plan
@@ -11,7 +12,9 @@ from factory_engine.config import Role
 from factory_engine.context import RunContext
 from factory_engine.ports import StepCall
 from factory_engine.profiles import build_profile
+from factory_engine.record import RunRecord
 from factory_engine.repo_commands import browser_test_commands
+from factory_engine.store import GitRefStore
 
 
 def _profile(role: str, tmp: Path) -> dict:  # type: ignore[type-arg]
@@ -52,21 +55,27 @@ def test_planned_builder_call_carries_the_wall(tmp_path: Path) -> None:
     assert str((tmp_path / ".factory" / "runs" / "r" / "private-logs").resolve()) in deny
 
 
-def test_a_milestones_builder_reads_no_private_log_of_the_runs_beside_and_above_it(
-    tmp_path: Path,
-) -> None:
-    runs = tmp_path / ".factory" / "runs" / "r"
-    private = [runs / "private-logs", runs / "M2" / "private-logs", runs / "release" / "holdout"]
-    for d in private:
-        d.mkdir(parents=True)
-    ctx = RunContext(repo=tmp_path, run_id="r/M1", roles={"builder": Role()}, worktree=tmp_path)
+def test_a_milestones_builder_reads_no_private_log_of_any_other_run(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    plan_ms = {"milestones": [{"id": "M1"}, {"id": "M2"}]}
+    GitRefStore(tmp_path, "r").init(RunRecord(run_id="r", flow="change", plan=plan_ms))
+    runs, store = tmp_path / ".factory" / "runs", tmp_path / "store" / "slug"
+    (runs / "plan-x" / "private-logs").mkdir(parents=True)  # another run's
+    (runs / "r" / "wt" / "private-logs").mkdir(parents=True)  # a checkout's own folder
+    # M2 and the release have not started: their folders are not there yet
+    private = [runs / "r" / "private-logs", runs / "r" / "M2" / "private-logs",
+               runs / "r" / "release" / "holdout", runs / "plan-x" / "private-logs",
+               store, store.parent / "slug.results.jsonl"]  # fmt: skip
+    ctx = RunContext(repo=tmp_path, run_id="r/M1", roles={"builder": Role()}, worktree=tmp_path,
+                     holdouts=store)  # fmt: skip
     call = StepCall("build", "run", "x.md", 1, 1, {}, role="builder")
     planned = plan(ctx, call, None, "prompt")
     assert planned.profile is not None
     deny = planned.profile["sandbox"]["filesystem"]["denyRead"]
     assert {str(d.resolve()) for d in private} <= set(deny)
+    assert not any("/wt/" in d for d in deny)
     rules = planned.profile["permissions"]["deny"]
-    assert any(r.startswith("Read(") and r.endswith("/runs/**/private-logs/**)") for r in rules)
+    assert any(r.startswith("Read(") and r.endswith("/runs/*/*/private-logs/**)") for r in rules)
 
 
 def test_wall_allows_only_registries_and_git_hosts(tmp_path: Path) -> None:
@@ -254,5 +263,6 @@ def test_a_builders_prompt_says_to_run_browser_tests_bare_and_others_do_not(
     ctx = RunContext(repo=repo, run_id="r1", roles={"builder": Role()}, worktree=repo)
     text = plan(ctx, call, None, "base").stdin
     assert "no pipe, no `&&`" in text and "`pnpm run test:e2e`" in text
+    (tmp_path / "x").mkdir()
     plain = RunContext(repo=tmp_path / "x", run_id="r2", roles={"builder": Role()})
     assert "## Browser tests" not in plan(plain, call, None, "base").stdin

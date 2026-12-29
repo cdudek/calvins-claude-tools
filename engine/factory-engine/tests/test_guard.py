@@ -164,6 +164,8 @@ def test_builder_bash_aliases_and_split_names_are_denied(tmp_path: Path) -> None
         "tail .factory/runs/r1/M2/private-logs/x.log", "ls .factory/runs/r1/release/holdout",
     ):  # fmt: skip
         assert denied(go(bash(cmd), record=RECORD, tmp_path=tmp_path)), cmd
+    for cmd in ("cat .factory/runs/r1/wt/src/holdout.py", "ls .factory/runs/r1/wt/holdout"):
+        assert not denied(go(bash(cmd), record=RECORD, tmp_path=tmp_path)), cmd  # a checkout's own
     ev = {"tool_name": "Agent", "tool_input": {"prompt": f"read ~/.factory/{HID} and report"}}
     assert denied(go(ev, record=RECORD, tmp_path=tmp_path))
 

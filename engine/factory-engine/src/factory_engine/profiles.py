@@ -271,9 +271,10 @@ def build_profile(
         deny += [f"Edit({p})" for p in kept]
         if not edit_only:
             deny += DENY_BASH
-        # its own run's, and those of every run beside or above it
-        for logs in (abs_rule(runs / "private-logs"),
-                     abs_rule(repo / ".factory" / "runs") + "/**/private-logs"):  # fmt: skip
+        # its own run's, those of every other run, and those of a run's parts
+        all_runs = abs_rule(repo / ".factory" / "runs")
+        for logs in (abs_rule(runs / "private-logs"), f"{all_runs}/*/private-logs",
+                     f"{all_runs}/*/*/private-logs"):  # fmt: skip
             deny += [f"Read({logs}/**)", f"Edit({logs}/**)"]
     elif role in VERIFY_EDIT_ROLES:  # allow-only: a deny cannot narrow an allow
         allow += [f"{tool}({wt}/{VERIFY_DRAFT}/**)" for tool in ("Edit", "Write")]
