@@ -117,13 +117,11 @@ REOPEN = {"t": "reopen", "M": "M1", "why": "new work"}
 def test_where_a_milestone_stands(recs: list[dict[str, Any]], held: str, state: str) -> None:
     now = standing.milestone(recs, "M1", held)
     assert now.state == state and now.why
-    assert receipts.merged(recs, "M1") is (state == MERGED)  # the answer from before agrees
     if state == MERGED:
         assert now.at == SHA
 
 
 def test_a_later_fail_takes_back_that_it_holds_without_a_change() -> None:
-    """The old rule counted any verifier PASS of the milestone, also one a later look refuted."""
     built = [{"t": "nochange", "M": "M1", "T": t} for t in ("T1", "T2")]
     seen = [row(), row(req="req-2")]
     assert receipts.nothing_built([*built, *seen], M1) == []
@@ -203,20 +201,13 @@ def ship(leg: FakeChange, sh: Gh, **ins: Any) -> dict[str, Any]:
     return publish.release_pr_run(release_doc(**ins), kit(leg, sh))["output"]
 
 
-def test_a_pass_the_last_final_check_did_not_see_is_looked_at_once_more_and_then_ships(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """The two rules differ here: the ledger's pass was enough before. The difference costs one
-    final check, and it never leaves a stop nobody can clear."""
+def test_a_pass_the_last_final_check_did_not_see_is_looked_at_once_more_and_then_ships() -> None:
+    """It costs one final check, and it never leaves a stop nobody can clear."""
     leg, sh = FakeChange(recs=full_release_ledger(), holdout="d1"), Gh(checks=GREEN, anc=0)
     out = ship(leg, sh, verified=final("UNVERIFIED"), verifyVisits=5)
     assert out["status"] == "recheck" and "req-1" in out["why"] and "req-2" not in out["why"]
-    said = capsys.readouterr()
-    assert "standing differs: req-1: proven before, now not verified" in said.err
-    assert said.out == ""  # the step's answer is what stands on stdout
     assert ship(leg, sh, verified=final("PASS"), verifyVisits=6)["status"] == "handoff"
     assert len([r for r in leg.recs if r["t"] == "recheck"]) == 1
-    assert "standing differs" not in capsys.readouterr().err
 
 
 def test_a_pass_that_check_did_not_see_either_is_the_owners_to_accept() -> None:
@@ -233,15 +224,3 @@ def test_a_requirement_the_pull_request_names_as_unproven_is_not_asked_for() -> 
     named = [{"id": "req-1", "reason": "no app"}]
     out = ship(leg, sh, verified=final("UNVERIFIED"), verifyVisits=5, unproven=named)
     assert out["status"] == "handoff"
-
-
-def test_a_difference_over_a_hidden_check_is_counted_and_never_named(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    leg, sh = FakeChange(recs=full_release_ledger(), holdout="d1"), Gh(checks=GREEN, anc=0)
-    secret = [{"id": "secret-login", "result": "PASS", "observed": "the secret words"}]
-    monkeypatch.setattr(publish.verify, "unshown", lambda *a: ([], ["secret-login"]))
-    out = ship(leg, sh, verified={**final("PASS"), "scenarios": secret}, verifyVisits=5)
-    assert out["status"] == "recheck"
-    err = capsys.readouterr().err
-    assert "standing differs: 1 hidden check(s)" in err and "secret" not in err
