@@ -1436,48 +1436,6 @@ def _close_stopped_children(store: Store, r: RunRecord, keep: set[str]) -> None:
         GitRefStore(repo, f"{run}/{key}").update(close)
 
 
-def reopen_defaulted_items(store: Store) -> int:
-    """Repair for a run an engine before 2.9.5 left: its item questions the engine accepted by
-    default (the owner never saw them) are asked again, grouped per step like any other items.
-    Each old question is superseded and points at the one that replaces it, so its issue
-    closes with "Replaced by #<new issue>" once the new one is posted. Nothing is rewound: a
-    default only ever took `accept`, which changes nothing in the run (apply_answers has an
-    effect for it only on an approval item, and those are never defaulted). Returns how many
-    old questions it replaced; a second call finds none."""
-    replaced: list[int] = []
-
-    def mutate(r: RunRecord) -> None:
-        items = {i["id"]: i for i in r.items}
-        if r.status == DONE:  # "block the run" would be a dead option on a finished run
-            return replaced.append(0)
-        old = [
-            q for q in r.questions
-            if q["kind"] == ITEM and q["status"] == ANSWERED and q.get("by") == DEFAULT
-            and not q.get("confirmed") and q["id"] in items
-            and items[q["id"]].get("kind") not in SPECIAL
-            and next(o["action"] for o in q["options"] if o["key"] == q["answer"]) == "accept"
-        ]  # fmt: skip
-        taken = {q["id"] for q in r.questions}
-        fresh: list[dict[str, Any]] = []
-        for step in dict.fromkeys(q["step"] for q in old):
-            mine = [q for q in old if q["step"] == step]
-            if len(mine) > 1:
-                new = group_question(step, [items[q["id"]] for q in mine], _group_id(step, taken))
-                taken.add(new["id"])
-            else:
-                new = item_question(items[mine[0]["id"]])
-            fresh.append(new)
-            for q in mine:
-                q["replacedBy"] = new["id"]
-        for q in old:  # the old question steps aside: its id is the item's, and the new one's too
-            q.update(id=f"{q['id']}-default", status=SUPERSEDED)
-        r.questions.extend(fresh)
-        replaced.append(len(old))
-
-    store.update(mutate)
-    return replaced[-1]
-
-
 _HOLDOUT = re.compile(r"scenario|holdout|hidden", re.I)
 _NOTE = re.compile(r"^`[\w-]+` used its \d+ visit")  # the engine's own note, not a finding
 _HEAD = re.compile(r"^(\S+: \w+ \S+:\d+) (.*)$", re.S)
