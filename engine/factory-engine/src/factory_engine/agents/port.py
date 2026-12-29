@@ -39,6 +39,7 @@ from factory_engine.profiles import PLAN_PROGRAM_VERIFIERS, build_profile, write
 from factory_engine.repo_commands import browser_test_commands
 from factory_engine.scrub import scrubbed
 from factory_engine.stepkit.checks import configured
+from factory_engine.store import GitRefStore
 
 # The agent's account cannot run anything now: the whole run stops, it is not the step's failure.
 UNAVAILABLE = re.compile(
@@ -218,10 +219,23 @@ def _say_once(ctx: RunContext, line: str) -> None:
 
 
 def wall_paths(ctx: RunContext) -> list[Path]:
-    """What no builder or reviewer may read: the holdout store of this change, a verifier's
-    per-visit mount and its private logs."""
-    paths = [ctx.runs / "holdout", ctx.runs / "private-logs"]
-    return [*([ctx.holdouts] if ctx.holdouts else []), *paths]
+    """What no builder or reviewer may read: the holdout store of this change with its results, a
+    verifier's per-visit mount and its private logs, in this run and in every other one here. The
+    runs of this change are named from its plan: one may start beside a builder already at work."""
+    root = ctx.run_id.split("/")[0]
+    rec = GitRefStore(ctx.repo, root).load()
+    parts = [str(m["id"]) for m in (rec.plan.get("milestones") if rec else None) or []]
+    all_runs = ctx.repo / ".factory" / "runs"
+    dirs = [ctx.runs, all_runs / root, *(all_runs / root / p for p in [*parts, "release"])]
+    names = ("holdout", "private-logs")
+    paths = [d / n for d in dirs for n in names]
+    # a run or a run's part; deeper lies a checkout's own content
+    there = [d for n in names for depth in ("*", "*/*") for d in all_runs.glob(f"{depth}/{n}")]
+    paths += sorted(d for d in there if d.parent.name != "wt")
+    store = ctx.holdouts
+    files = ("results.jsonl", "withheld.json")
+    kept = [store, *(store.parent / f"{store.name}.{f}" for f in files)] if store else []
+    return list(dict.fromkeys([*kept, *paths]))
 
 
 REFERENCES = Path(__file__).resolve().parents[1] / "references"
