@@ -7,6 +7,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -457,6 +458,79 @@ def test_a_step_around_a_long_suite_gets_its_time_too(tmp_path: Path) -> None:
 
     assert limits("a") == limits("b", timeout=300) == ((3600, 900), 3600)
     assert limits("c", timeout=2700) == ((7200, 2700), 7200)  # on the candidate and on the base
+
+
+# ---- waiting for a suite inside the step ----
+
+
+def test_a_long_suite_is_waited_for_with_few_looks_and_the_checks_run_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In the audit one build looked 10,478 times, each time with every check around the suite."""
+    f = Fixture(tmp_path, [suite("sleep 3"), suite("sleep 1", "lint")])
+    f.commit("b.txt")
+    looked, slept, real, nap = [], [], gate_run.evaluate, time.sleep
+    monkeypatch.setattr(gate_run, "evaluate", lambda g: looked.append(1) or real(g))
+    monkeypatch.setattr(gate_run.time, "sleep", lambda s: slept.append(s) or nap(s))
+    waits = tmp_path / "waits"
+    monkeypatch.setenv(gate_run.WAITS, str(waits))
+    res = gate_run.settle(f.gate())
+    assert res.code == 0 and {"GATE tests OK unit", "GATE tests OK lint"} <= set(res.lines)
+    assert len(looked) == 2 and not waits.exists()
+    assert slept == sorted(slept) and slept[-1] > 5 * slept[0]  # less often the longer it takes
+
+
+def test_a_failure_waits_for_the_base_too_and_a_step_without_suites_does_not_wait(
+    tmp_path: Path,
+) -> None:
+    f = Fixture(tmp_path, [suite(FLAKY_RED)])
+    f.commit("NEWBAD")
+    assert gate_run.settle(f.gate()).failed == ["tests"]
+    (tmp_path / "2").mkdir()
+    assert gate_run.settle(Fixture(tmp_path / "2", []).gate()).code == 0
+
+
+def test_a_resume_finds_the_job_and_waits_on(tmp_path: Path) -> None:
+    f = Fixture(tmp_path, [suite("echo x >> ../ran; sleep 2")])
+    f.commit("b.txt")
+    assert gate_run.evaluate(f.gate()).pending  # the engine stopped right after this
+    assert gate_run.settle(f.gate()).code == 0
+    assert (tmp_path / "ran").read_text() == "x\n"
+
+
+def test_a_killed_job_starts_again_once_and_then_stops_the_run(tmp_path: Path) -> None:
+    f = Fixture(tmp_path, [suite("echo x >> ../ran; sleep 30")])
+    f.commit("b.txt")
+
+    def kill() -> None:
+        assert wait_for(lambda: list(f.gate().jobs_dir.glob("*/pgid")) != [])
+        (job,) = [d for d in f.gate().jobs_dir.iterdir() if d.is_dir()]
+        os.kill(int((job / "pid").read_text()), signal.SIGKILL)
+        os.killpg(int((job / "pgid").read_text()), signal.SIGKILL)
+        assert wait_for(lambda: gate_run.job_state(job)[0] == "lost")
+
+    assert gate_run.evaluate(f.gate()).pending
+    kill()
+    assert gate_run.evaluate(f.gate()).pending  # started again
+    kill()
+    res = gate_run.settle(f.gate())
+    assert res.environment and "ended twice without a result" in res.lines[-1]
+    assert (tmp_path / "ran").read_text() == "x\nx\n"
+    assert gate_run.evaluate(f.gate()).pending  # the owner's resume starts it afresh
+    kill()
+
+
+def test_a_step_whose_engine_is_gone_does_not_wait_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    f = Fixture(tmp_path, [suite("sleep 5")])
+    f.commit("b.txt")
+    ids = iter([1, 1, 2])
+    monkeypatch.setattr(gate_run.os, "getppid", lambda: next(ids, 2))
+    with pytest.raises(SystemExit, match="is gone"):
+        gate_run.settle(f.gate())
+    f.wait_jobs()  # the job itself went on
+    assert gate_run.evaluate(f.gate()).code == 0
 
 
 # ---- environment failures never reach a builder (defects 23, 31) ----

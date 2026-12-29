@@ -43,9 +43,9 @@ These rules hold for every milestone.
 
 - **Result:** One test tool stops a small build after every single write (Git, run record, ledger, GitHub), resumes it, and compares the end with an undisturbed build: same code, same proof, no second bill, one question.
 - **Tasks:**
-  - [ ] A stop-after-write tool around the existing stand-ins for Git, the store and the tracker.
-  - [ ] The audit's histories as fixtures, without names: a fix round that ended before the flow heard of it, a merge followed by a reopening, two resumes at once, a question posted before it was marked as posted, an old release with carried passes.
-  - [ ] Known gaps are marked as expected failures, each naming the milestone that closes it.
+  - [x] A stop-after-write tool around the existing stand-ins for Git, the store and the tracker.
+  - [x] The audit's histories as fixtures, without names: a fix round that ended before the flow heard of it, a merge followed by a reopening, two resumes at once, a question posted before it was marked as posted, an old release with carried passes.
+  - [x] Known gaps are marked as expected failures, each naming the milestone that closes it.
 - **Proof:** The tool finds the known gaps on today's code. A fixture that passes today stays green.
 - **Useful alone:** Every later repair gets a test for all its interruption points at no extra cost.
 - **Runs under way:** Not touched. Tests only.
@@ -80,9 +80,9 @@ These rules hold for every milestone.
 
 - **Result:** A suite is one job with one small status file. The engine waits for that file, looks less often the longer it takes, and writes to the run record when the job starts and when it ends.
 - **Tasks:**
-  - [ ] The job's process writes its result file last and in one move, so a half-written result cannot be read.
-  - [ ] The engine waits inside the step. The checks around the suite (scope, rules, target) run once before and once after, not on every look.
-  - [ ] A resume finds the job by its key (command, code, base) and goes on waiting, or starts it again when its process is gone.
+  - [x] The job's process writes its result file last and in one move, so a half-written result cannot be read.
+  - [x] The engine waits inside the step. The checks around the suite (scope, rules, target) run once before and once after, not on every look.
+  - [x] A resume finds the job by its key (command, code, base) and goes on waiting, or starts it again when its process is gone.
   - [ ] The owner's replies are still read while it waits.
 - **Proof:** A suite that takes long gives one start and one end in the run's history. In the audit one build had 10,478 looks. A killed job is noticed and started again once.
 - **Useful alone:** Shorter histories, less load on a Mac that runs several builds, and logs a person can read.
@@ -163,3 +163,5 @@ Decided on 2026-12-28.
 
 - 2026-12-28: Draft written.
 - 2026-12-28: Approved by the owner with the three recommended choices.
+- 2026-12-29: M1 is on `main`, with the repairs its tool led to (2.25.36 to 2.25.39).
+- 2026-12-29: M4 built, straight to `main`. The owner's replies are read as before, between the steps of the whole run. Reading them in the middle of a milestone stays open: no milestone ever did, so waiting inside the step loses nothing.

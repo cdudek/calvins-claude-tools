@@ -1,9 +1,10 @@
 """gate-suites and gate-receipt (A1-1), over `gate_run`.
 
-gate-suites is the gate's poll: integrity, the rule test and the plan's suites on the candidate
-and the base (detached jobs, checkpointed by input, so a poll costs nothing). It returns
-`pending` with a job id and a deadline while a detached run is live (A1-10), and `environment`
-when a suite failed for the environment twice (a missing tool is not a builder's to fix, 23/31).
+gate-suites runs integrity, the rule test and the plan's suites on the candidate and the base
+(detached jobs, checkpointed by input) and waits for them inside the step: a resume finds a job by
+its input and goes on waiting. It returns `pending` with a job id and a deadline only when nothing
+is left to wait for and still no verdict (A1-10), and `environment` when a suite failed for the
+environment twice (a missing tool is not a builder's to fix, 23/31).
 The security review is not part of the suites: at the release, gate-receipt needs its PASS on the
 same SHA (a milestone's gate does not: security runs once, on the release candidate).
 
@@ -35,7 +36,7 @@ def window(g: gate_run.Gate) -> float:
 def suites_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     m = milestone_of(doc)
     g = gate_run.Gate.from_doc(doc, kit)
-    r = gate_run.evaluate(g)
+    r = gate_run.settle(g)
     sha = g.code(g.top)
     out = {
         "code": r.code,
@@ -102,7 +103,7 @@ def receipt_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             out["reopenAt"] = "suites"  # only a fresh suites run on this code can answer it
         return result(output=out, log="; ".join(problems))
     g = gate_run.Gate.from_doc(doc, kit)
-    r = gate_run.evaluate(g)  # the suites are checkpointed: this reads, it does not run
+    r = gate_run.settle(g)  # the suites are checkpointed: this reads, it does not run
     if r.code == 0:
         gate_run.record_gate(g)
     # a suite still running is a poll of its job, not a repeat visit the loop guard counts

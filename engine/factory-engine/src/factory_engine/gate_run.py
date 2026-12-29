@@ -30,7 +30,7 @@ import tempfile
 import threading
 import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -441,6 +441,7 @@ class Gate:
     step: str = ""  # the flow step that runs this gate (the stdin document's `step`): metrics
     release: bool = False  # the release candidate: the repo's whole e2e suite is one more suite
     ships: bool = False  # the release's receipt (only it names the milestones): every suite counts
+    live: set[Path] = field(default_factory=set)  # the jobs the last `evaluate` left running
 
     @classmethod
     def from_doc(cls, doc: dict[str, Any], kit: Kit) -> Gate:
@@ -643,6 +644,61 @@ def find_checkpoint(
     )  # fmt: skip
 
 
+DIED_TWICE = "the process of this suite ended twice without a result (killed, or the Mac restarted)"
+
+
+def first_loss(jobdir: Path) -> bool:
+    """A job whose process is gone starts again once. After the second time the run stops for its
+    environment, and nothing is kept: the next visit starts afresh."""
+    mark = jobdir.with_name(jobdir.name + ".lost")
+    if mark.exists():
+        mark.unlink()
+        shutil.rmtree(jobdir, ignore_errors=True)
+        return False
+    mark.write_text("1")
+    return True
+
+
+LOOKS = (0.1, 30.0)  # seconds between two looks at a job: the first ones, and the longest
+
+
+def wait_jobs(jobs: Iterable[Path]) -> None:
+    """Returns when none of `jobs` runs or queues any more, looking less often the longer it takes.
+    The time of the step around it does not run meanwhile (`WAITS`): each job has its own limit.
+    A step whose engine is gone ends here: the job goes on, and a resume finds it."""
+    waits = Path(os.environ[WAITS]) if os.environ.get(WAITS) else None
+    engine, pause, left = os.getppid(), LOOKS[0], list(jobs)
+    try:
+        if waits:
+            with contextlib.suppress(OSError):
+                waits.write_text(str(os.getpid()))
+        while left := [j for j in left if job_state(j)[0] in ("queued", "running")]:
+            if os.getppid() != engine:
+                raise SystemExit("the engine that waited for this suite is gone")
+            time.sleep(pause)
+            pause = min(pause * 1.3, LOOKS[1])
+    finally:
+        if waits:
+            with contextlib.suppress(OSError):
+                waits.unlink(missing_ok=True)
+
+
+def settle(g: Gate) -> GateResult:
+    """`evaluate`, waited out: once when the jobs start and once each time all of them ended, so
+    the checks around the suites do not run on every look. Still `pending` only when nothing runs
+    and three looks in a row change nothing."""
+    idle = 0
+    while True:
+        g.live.clear()
+        res = evaluate(g)
+        if not res.pending or set(res.failed) - {"tests"}:
+            return res
+        idle = 0 if g.live else idle + 1
+        if idle == 3:
+            return res
+        wait_jobs(g.live)
+
+
 def checkpoint(
     g: Gate, name: str, cmd: str, side: str, wt: Path, heavy: bool = True,
     timeout: int = TEST_TIMEOUT,
@@ -665,7 +721,10 @@ def checkpoint(
         / ledger.digest(*(name, side, code, inputs, nonce), *([since] if since else []))[:16]
     )
     state_, res, text = job_state(jobdir)
+    if state_ == "lost" and not first_loss(jobdir):
+        return {"env": True, "died": True, "result": "FAIL", "tail": DIED_TWICE}
     if state_ in ("none", "lost"):
+        g.live.add(jobdir)
         launch_job(
             jobdir, cmd, wt,
             {"repo": str(g.top), "suite": f"{name} {side}"} if heavy else None,
@@ -676,6 +735,7 @@ def checkpoint(
         )  # fmt: skip
         return None
     if state_ != "done":
+        g.live.add(jobdir)
         return None
     if res.get("stale"):  # the checkout moved under the run: nothing certified, run again
         shutil.rmtree(jobdir, ignore_errors=True)
@@ -730,14 +790,14 @@ def check_one(
     g: Gate, name: str, cmd: str, target: str, timeout: int = TEST_TIMEOUT
 ) -> tuple[str, str, list[str]]:
     """Run (or read) one command on both sides as needed: (verdict, note, tail lines), the verdict
-    one of ok|pre|fail|pending|inconclusive|env. For env the note names the side."""
+    one of ok|pre|fail|pending|inconclusive|env|died. For env the note names the side."""
     if g.code(g.top) is None:  # no job could ever start: polling it would never end
         return "fail", f"the candidate checkout {g.top} has no readable HEAD", []
     cand = checkpoint(g, name, cmd, "candidate", g.top, timeout=timeout)
     if cand is None:
         return "pending", "", []
     if cand.get("env"):
-        return "env", "candidate", cand["tail"].splitlines()
+        return "died" if cand.get("died") else "env", "candidate", cand["tail"].splitlines()
     if cand["result"] == "PASS":
         return "ok", "", []
     bw, why = ensure_baseline(g, target)
@@ -749,7 +809,7 @@ def check_one(
     if base is None:
         return "pending", "", []
     if base.get("env"):
-        return "env", "base", base["tail"].splitlines()
+        return "died" if base.get("died") else "env", "base", base["tail"].splitlines()
     verdict, note = judge(cand, base)
     return verdict, note, cand["tail"].splitlines()
 
@@ -881,6 +941,9 @@ def evaluate(g: Gate) -> GateResult:
             res.environment = True
             res.fail("tests", f"{name}: the {note} checkout lacks what the plan's setup installs")
             res.lines += tail
+        elif verdict == "died":
+            res.environment = True
+            res.fail("tests", f"{name}: {tail[0]}")
         elif verdict == "inconclusive":
             n = flaky_count(g.records(), g.mid, name, resumed(g.records())) + 1
             if n > FLAKY_RERUNS:

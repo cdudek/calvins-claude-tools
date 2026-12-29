@@ -93,6 +93,7 @@ def test_receipt_pending_is_a_poll_of_a_job_not_a_repeat_visit(
 class _FakeGate:
     top = Path(".")
     plan: dict[str, Any] = {}
+    live: set[Path] = set()
 
     def code(self, wt: Path) -> str:
         return "c0de"
