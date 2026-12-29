@@ -79,7 +79,7 @@ def run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
     gaps = [
         r
         for r in ins.get("requirements") or []
-        if r not in excused and not receipts.verified(recs, r, code, holdout)
+        if r not in excused and not receipts.proven(recs, r, code, holdout)
     ]
     if gaps:
         return result(

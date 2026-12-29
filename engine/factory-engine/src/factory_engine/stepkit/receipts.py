@@ -11,8 +11,11 @@ each requirement's input hash (the 1.x `integrate` still checks that one).
 from __future__ import annotations
 
 import re
+import sys
 from collections.abc import Collection
 from typing import Any
+
+from factory_engine.stepkit import standing
 
 Records = list[dict[str, Any]]
 SETTLED = ("accepted", "nochange", "dropped")
@@ -287,6 +290,17 @@ def has_pass(recs: Records, ms: str, req: str) -> bool:
     return bool(rows) and rows[-1].get("result") == "PASS"
 
 
+def holds(recs: Records, ms: str, req: str) -> bool:
+    """Does `req` hold without a change? The answer from before `standing` and its own must both
+    say so, for one version; a difference goes to the step's log."""
+    was, now = has_pass(recs, ms, req), standing.already_holds(recs, ms, req)
+    if was != now.proven:
+        before = "proven" if was else "not proven"
+        print(f"standing differs: {ms} {req}: {before} before, now {now.state} ({now.why})",
+              file=sys.stderr)  # fmt: skip
+    return was and now.proven
+
+
 def nothing_built(recs: Records, m: dict[str, Any]) -> list[str]:
     """The milestone's requirements that nothing was built for (every kept task covering them
     ended `nochange`) and that have no PASS evidence. Whatever the cadence, a requirement with no
@@ -298,7 +312,7 @@ def nothing_built(recs: Records, m: dict[str, Any]) -> list[str]:
             outcome(recs, ms, t["id"]) for t in m.get("tasks", []) if req in t.get("covers", [])
         ]
         kept = [o for o in kept if o in KEPT]
-        if kept and set(kept) == {"nochange"} and not has_pass(recs, ms, req):
+        if kept and set(kept) == {"nochange"} and not holds(recs, ms, req):
             out.append(req)
     return out
 
@@ -356,6 +370,13 @@ def verified(recs: Records, req: str, code: str, holdout: str | None) -> bool:
     return bool(r) and r is not None and r.get("result") == "PASS" and r.get("digest") == holdout
 
 
+def proven(recs: Records, req: str, code: str, holdout: str | None) -> bool:
+    """The gate's question: does the ledger hold a verifier's pass for this very code? Both the
+    answer from before `standing` and its own must say so, for one version."""
+    now = standing.requirement(standing.Candidate(recs, code, holdout), req)
+    return verified(recs, req, code, holdout) and now.recorded
+
+
 def milestone_missing(
     recs: Records, m: dict[str, Any], code: str, holdout: str | None, verify: bool = True
 ) -> list[str]:
@@ -368,7 +389,7 @@ def milestone_missing(
     if not latest(recs, "gate", M=ms, codeSha=code):
         missing.append(f"gate: no gate receipt for {ms} at code {code}")
     # lean cadence: a milestone without an agent verifier is proved at the release's final verify
-    gaps = [r for r in kept_requirements(recs, m) if not verified(recs, r, code, holdout)]
+    gaps = [r for r in kept_requirements(recs, m) if not proven(recs, r, code, holdout)]
     if verify and gaps:
         missing.append(f"verify: no verifier PASS at code {code} for {', '.join(gaps)}")
     if empty := nothing_built(recs, m):
@@ -394,11 +415,16 @@ def release_missing(
     for m in milestones:
         outs = [outcome(recs, m["id"], t["id"]) for t in m.get("tasks", [])]
         built = bool(outs) and all(o in SETTLED for o in outs) and any(o in KEPT for o in outs)
-        if not built or (integration and not merged(recs, m["id"])):
+        stands = merged(recs, m["id"])
+        stands = stands and standing.milestone(recs, m["id"]).state == standing.MERGED
+        if not built or (integration and not stands):
             missing.append(
                 f"integrity: {m['id']} is not built" + (" and merged" if integration else "")
             )
-        if empty := nothing_built(recs, m):
+        # a pass that was refuted later ships like any other unproven one: the PR names it
+        empty = [r for r in nothing_built(recs, m)
+                 if r not in unproven or not has_pass(recs, m["id"], r)]  # fmt: skip
+        if empty:
             missing.append(f"proof: {m['id']} built nothing for {', '.join(empty)}: {NO_PROOF}")
     last = milestones[-1]["id"] if milestones else None
     if (
@@ -414,7 +440,7 @@ def release_missing(
         r for m in milestones for r in m.get("covers", []) if r not in kept_requirements(recs, m)
     }
     excused |= set(unproven)
-    gaps = [r for r in requirements if r not in excused and not verified(recs, r, code, holdout)]
+    gaps = [r for r in requirements if r not in excused and not proven(recs, r, code, holdout)]
     if gaps:
         missing.append(f"verify: no verifier PASS at the release candidate for {', '.join(gaps)}")
     if open_ := owner_open(
