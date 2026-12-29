@@ -189,7 +189,9 @@ def _human_commits(
     tips = out.split() if rc == 0 else []
     if not tips:
         return None
-    named = {v for r in records for v in r.values() if isinstance(v, str) and _SHA.match(v)}
+    # the start of a piece of work names what it was given (a base, a merge), not what it made
+    made = [r for r in records if r.get("state") != "begun"]
+    named = {v for r in made for v in r.values() if isinstance(v, str) and _SHA.match(v)}
     named |= {c for _, fr in family for d in fr.data.values() for c in d.get("commits", [])}
     known = [
         s for s in sorted(named) if _git(shell, repo, "cat-file", "-e", f"{s}^{{commit}}")[0] == 0

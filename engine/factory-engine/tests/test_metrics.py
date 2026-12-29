@@ -86,6 +86,8 @@ def repo(tmp_path: Path) -> Path:
     )  # not in the ledger: the identity says it's the factory's
     ledger.add(tmp_path, ROOT, {"t": "handoff", "baseOid": base, "url": URL})
     ledger.add(tmp_path, ROOT, {"t": "accepted", "M": "M1", "T": "T1", "builder": builder})
+    # a round that began on it did not make it
+    ledger.add(tmp_path, ROOT, {"t": "round", "M": "M1", "T": "x", "state": "begun", "head": human})
     assert human != builder
     root = RunRecord(
         run_id=ROOT, flow="change", status="done", started=START,
