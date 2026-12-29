@@ -27,7 +27,7 @@ uv tool install "<path or git url>#subdirectory=engine/factory-engine"
 4. **`factory run <issue>`** starts the headless run. GO never starts it.
 5. **Continue** with `/factory:run <slug>`: it reads `factory status`, asks the open questions as dialogs, records them with `factory answer ITEM=OPTION --rev <digest>` and goes on with `factory resume <issue>`.
 
-The engine's commands: `factory init | go | adopt | plan | run | status | answer | resume | end | ui | watch | metrics | improve | sweep | verify-setup | fuzz`.
+The engine's commands: `factory init | go | adopt | plan | run | status | answer | resume | end | ui | watch | metrics | improve | old-runs | sweep | verify-setup | fuzz`.
 
 ## Runtime verification
 
