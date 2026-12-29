@@ -172,4 +172,4 @@ Decided on 2026-12-28.
 - 2026-12-29: M5, third part, built: a push, a pull request and its merge are each one operation on record.
 - 2026-12-29: M5, fourth part, built: a question is one operation on record. All of M5 is written.
 - 2026-12-29: M6 built. The replay covers all 21 runs on the machine, not only the 39 stops of the audit: of 313 stop questions 140 would no longer be asked. Of 30 retries by the owner whose engine is known, 24 followed a new engine, which now goes on without asking.
-- 2026-12-29: M7 begun: `factory old-runs` lists the unfinished runs that need an old reader. It names seven, so nothing is taken out yet.
+- 2026-12-29: M7 begun: `factory old-runs` lists the unfinished runs that need an old reader. It names five. The owner dropped two of them; the other three are paused and go on later. The oldest was started by engine 2.20.12, so the two repairs for engines before 2.12.3 are gone. The rest waits for those three runs, and the old answers of M2 wait for a real build that ran with both.
