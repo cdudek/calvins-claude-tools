@@ -133,7 +133,9 @@ def test_waiting_for_the_turn_costs_a_step_none_of_its_time(tmp_path: Path) -> N
         return out[0]
 
     assert after(9, 6, waits) is None and not waits.exists()
-    assert after(9, 6, None) == "deadline"  # without it the wait alone would have ended the step
+    # without it the wait alone would have ended the step, at whichever of its two equal limits
+    # the clock reaches first
+    assert after(9, 6, None) in ("deadline", "idle")
 
 
 def test_a_dead_waiter_does_not_stop_the_clock(tmp_path: Path) -> None:

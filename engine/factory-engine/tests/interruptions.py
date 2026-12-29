@@ -55,7 +55,12 @@ note() {
   echo "$1" >> "$R/writes"
   n=$(wc -l < "$R/writes" | tr -d ' ')
   if grep -qx "$n" "$R/keep"; then
-    cp -cpR "$R" "$R.cut/$n" 2>/dev/null || cp -a "$R" "$R.cut/$n" || echo "$n" >> "$R.cut/failed"
+    c="$R.cut/$n" t=0  # a file another part of the build removes meanwhile ends a copy: afresh
+    until cp -cpR "$R" "$c" 2>/dev/null || { rm -rf "$c"; cp -a "$R" "$c" 2>> "$R.cut/why"; }; do
+      rm -rf "$c"; t=$((t + 1))
+      [ $t -lt 5 ] || { echo "$n" >> "$R.cut/failed"; break; }
+      sleep 0.2
+    done
   fi
   rmdir "$R.lock"
 }
@@ -310,8 +315,10 @@ def record(root: Path, keep: Iterable[int] = range(1, 1000)) -> End:
     (root / "writes").write_text("")
     (root / "keep").write_text("".join(f"{n}\n" for n in keep))
     end = resume(root)
-    if (failed := root.with_suffix(".cut") / "failed").exists():
-        raise RuntimeError(f"no copy after the writes {failed.read_text().split()}")
+    cut = root.with_suffix(".cut")
+    if (cut / "failed").exists():
+        why = (cut / "why").read_text()[-1500:]
+        raise RuntimeError(f"no copy after the writes {(cut / 'failed').read_text().split()}: {why}")
     return end
 
 
