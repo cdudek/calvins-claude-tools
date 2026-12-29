@@ -223,8 +223,10 @@ class Tracker(ABC):
     def asked(self, run_issue: str, mark: str) -> str | None:
         """The issue that already holds the question with this `mark`; the default looks at the
         comments of the run issue, where `ask` puts it, then for an issue of its own."""
-        here = any(mark in c.body for c in self.comments(run_issue))
-        return run_issue if here else self.made(mark)
+        if any(mark in c.body for c in self.comments(run_issue)):
+            return run_issue
+        mine = f"Run issue: {run_issue}"  # another repository can ask the same in this tracker
+        return next((i.id for i in self.find_open(mark) if mine in i.body.splitlines()), None)
 
     def link_child(self, issue_id: str, parent: str, blocked_by: Sequence[str]) -> None:
         """Finish a child issue whose making was cut off after the issue itself. Nothing to do

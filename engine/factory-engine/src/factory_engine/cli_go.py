@@ -332,7 +332,7 @@ def write_issues(
         plan_text = ""
     text, titles = naming.headings(plan_text), naming.task_titles(plan_text)
     if (pid := rec.issue.get("id")) is None:
-        mark = board.issue_mark(slug, "run")
+        mark = board.issue_mark(slug, "run", sha)
         body = naming.with_header(f"{mark}\n{_parent_body(plan_rel, sha, intent, ms)}", slug, "")
         make = partial(tracker.create, naming.run_title(slug, plan), body)
         pid, _ = board.once(tracker, body, make)
@@ -355,7 +355,7 @@ def write_issues(
             tracker,
             str(pid),
             naming.milestone_title(slug, mid, subject, plan),
-            naming.with_header(f"{board.issue_mark(slug, mid)}\n{body}", slug, str(pid)),
+            naming.with_header(f"{board.issue_mark(slug, mid, sha)}\n{body}", slug, str(pid)),
             blockers,
         )
         children[mid] = cid

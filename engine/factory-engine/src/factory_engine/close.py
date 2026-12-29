@@ -22,6 +22,7 @@ import json
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -51,8 +52,13 @@ def closes_of(repo: Path, run_id: str, milestones: Sequence[dict[str, Any]]) -> 
 
 
 def release_pr(repo: Path, slug: str) -> str:
-    """The number of the run's release PR: the last final hand-off in its ledger, else ''."""
-    found = [r for r in ledger.read(repo, slug) if r.get("t") == "handoff" and r.get("final")]
+    """The number of the run's release PR: the last final hand-off in its ledger, or the merge the
+    owner made before there was one, else ''."""
+    found = [
+        r for r in ledger.read(repo, slug)
+        if (r.get("t") == "handoff" and r.get("final"))
+        or (r.get("t") == "merged" and r.get("kind") == "release" and r.get("pr"))
+    ]  # fmt: skip
     return str(found[-1].get("pr") or "") if found else ""
 
 
@@ -81,18 +87,30 @@ def _close(tracker: Tracker, issue_id: str, comment: str, dry: bool, what: str) 
     return f"{what} {issue_id}: {f'would {verb}' if dry else verb.replace('close', 'closed')}"
 
 
+def _saw(state: str, rec: RunRecord) -> None:
+    rec.issue["pr"] = state
+
+
+def _withheld(run_id: str, runs: dict[str, RunRecord]) -> set[str]:
+    """The milestones a partial release left out (`release` child run): they stay open."""
+    release = runs.get(f"{run_id}/release")
+    return set((release.plan.get("withheldMilestones") or {}) if release else {})
+
+
 def _release(
     tracker: Tracker, rec: RunRecord, run_id: str, runs: dict[str, RunRecord], url: str, dry: bool
 ) -> list[str]:
     """Close the run issue and every milestone issue the release holds."""
     fid = str(rec.issue.get("followup") or "")
     follow = f" Follow-up: #{fid}." if fid else ""
-    lines = []
+    lines, out = [], _withheld(run_id, runs)
     for mid, cid in (rec.issue.get("children") or {}).items():
         child = runs.get(f"{run_id}/{mid}")
         left = child is not None and child.status != "done"
         if left and not fid and rec.status != "done":
             continue  # unfinished, nothing carries it and the run did not finish: it stays open
+        if mid in out and not fid:
+            continue  # the release named it as left out
         note = (
             f" What it left open is carried by follow-up #{fid}."
             if left and fid
@@ -116,10 +134,10 @@ def _settle(
     closed, so its record is done too, or `factory status` keeps asking the owner about it."""
     if rec.status != "done":
         return []
-    lines = []
+    lines, out = [], _withheld(run_id, runs)
     for mid in rec.issue.get("children") or {}:
         child = runs.get(f"{run_id}/{mid}")
-        if child is None or child.status not in ("blocked", "park"):
+        if mid in out or child is None or child.status not in ("blocked", "park"):
             continue
         lines.append(f"milestone {mid} record: {child.status} -> done")
         if not dry:
@@ -158,6 +176,9 @@ def sweep(
         try:
             number = release_pr(repo, slug)
             info = _pr(shell, repo, number) if number else {}
+            seen = str(info.get("state") or board.PR_UNKNOWN) if number else ""
+            if number and seen != rec.issue.get("pr") and not dry_run:  # `factory status` says it
+                rec = GitRefStore(repo, run_id).update(partial(_saw, seen))
             if number and not info:  # no answer is not "not merged": nothing is redrawn from it
                 lines.append(f"run {issue}: release PR {number}: unknown, GitHub gave no answer")
                 continue
@@ -174,7 +195,9 @@ def sweep(
                             cleanup.clear(repo, run_id, over=True)
                 if closed:
                     continue  # nothing of a closed run is reopened or relabelled
-            lines += _waiting(repo, tracker, shell, rec, run_id, all_runs, dry_run)
+            if moved := _waiting(repo, tracker, shell, rec, run_id, all_runs, dry_run):
+                lines += moved
+                rec = GitRefStore(repo, run_id).load() or rec  # it goes on: no longer parked
             lines += _milestones_done(repo, tracker, rec, slug, dry_run)
             lines += _run_shown(repo, tracker, rec, issue, slug, dry_run)
             if not number:
@@ -253,8 +276,10 @@ def _run_shown(
     release = board.release_of(rec, ledger.read(repo, slug))
     state, now = board.run_state(rec, release), tracker.get(issue)
     # any other label was put there on purpose: `ready` starts it again, `parked` says its PR was
-    # closed unmerged
-    left = ("running", "blocked", None) if rec.status == "done" else ("running",)
+    # closed unmerged. An older engine said `done` of a held release
+    left: tuple[str | None, ...] = ("running",)
+    if rec.status == "done":
+        left = ("running", None, "done") if release.state == standing.HELD else ("running", None)
     if state is None or now.closed or now.state == state or now.state not in left:
         return []
     if not dry:
@@ -272,15 +297,19 @@ def _milestones_done(
     for mid, cid in (rec.issue.get("children") or {}).items():
         now = standing.milestone(recs, mid)
         done = board.milestone_state(now) == "done"
-        if not done and now.state != standing.REOPENED:
+        if not done and now.state not in (standing.REOPENED, standing.HANDED):
             continue
         issue = tracker.get(str(cid))
-        if issue.closed or (issue.state == "done") is done:
-            continue
         if not done:
+            if issue.state != "done":  # only the engine says that, and the merge was taken back
+                continue
             lines.append(f"milestone {mid} {cid}: {'would show' if dry else 'shown'} as open again")
             if not dry:
+                if issue.closed:
+                    tracker.reopen(str(cid))
                 tracker.set_state(str(cid), "running")
+            continue
+        if issue.closed or issue.state in ("done", "parked"):  # `parked`: a person's word
             continue
         lines.append(f"milestone {mid} {cid}: {'would mark' if dry else 'marked'} done")
         if not dry:

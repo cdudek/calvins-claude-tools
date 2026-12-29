@@ -124,7 +124,7 @@ def draft(r: Any, qid: str, reqs: dict[str, str], checks: list[str],
     slug = str((r.plan.get("change") or {}).get("slug") or "")
     n = len(reqs) + sum(len(v) for v in found.values())
     lines = [
-        f"<!-- factory:followup run={r.run_id} ship={qid} -->",
+        f"<!-- factory:followup run={r.run_id} ship={qid} issue={r.issue.get('id')} -->",
         f"## Follow-up: {n} requirements and findings left open",
         "",
         f'The owner answered {qid} with "ship what passes": the release of {slug} (run '

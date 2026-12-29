@@ -8,6 +8,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from factory_engine.questions import comment_answers, surfacer
 from factory_engine.store import GitRefStore
 from factory_engine.trackers._cli import RunResult
@@ -97,6 +99,10 @@ class FakeLinear:
             data = {"commentUpdate": {"success": True}}
         elif "comments(first: 250, filter" in q:
             data = {"comments": {"nodes": [c for c in self.comments if c["createdAt"] >= v["since"]]}}  # fmt: skip
+        elif "contains: $text" in q:
+            data = {"issues": {"nodes": [self._node(i) for i, r in self.issues.items()
+                                         if r["state"] == "unstarted"
+                                         and v["text"] in r["description"]]}}  # fmt: skip
         elif "issue(id: $id)" in q:
             data = {"issue": self._node(v["id"])}
         else:
@@ -130,6 +136,31 @@ def test_linear_asks_a_question_as_a_labelled_sub_issue_and_takes_the_owners_rep
     assert fake.issues["ENG-2"]["state"] == "completed"  # decided and closed
     assert {names[i] for i in fake.issues["ENG-2"]["labelIds"]} >= {"factory", "factory:question"}
     assert any("Decided" in c["body"] for c in fake.comments if c["issue"]["identifier"] == "ENG-2")
+
+
+def test_linear_finds_its_own_question_again_after_a_stop() -> None:
+    t = LinearTracker("ENG", env={"LINEAR_API_KEY": "k"}, post=FakeLinear())
+    runs, mark = [t.create("run", ""), t.create("run", "")], "<!-- factory:question run=r id=q -->"
+    where = t.ask(runs[0], "q", f"{mark}\nwords")
+    assert t.asked(runs[0], mark) == where and t.asked(runs[1], mark) is None
+
+
+def test_a_child_cut_off_before_its_links_gets_the_missing_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    linear = LinearTracker("ENG", env={"LINEAR_API_KEY": "k"}, post=FakeLinear())
+    for name in ("a", "b", "c"):
+        linear.create(name, "")
+    linked: list[Any] = []
+    monkeypatch.setattr(linear, "blockers", lambda i: ["ENG-1"])
+    monkeypatch.setattr(linear, "_mutate", lambda q, v: linked.append(v["input"]["issueId"]))
+    linear.link_child("ENG-3", "", ["ENG-1", "ENG-2"])
+    assert linked == ["u-ENG-2"]
+    beads, ran = BeadsTracker(run=lambda *a, **k: None), []  # type: ignore[arg-type,var-annotated]
+    monkeypatch.setattr(beads, "blockers", lambda i: ["bd-1"])
+    monkeypatch.setattr(beads, "_bd", lambda *a: ran.append(a))
+    beads.link_child("bd-3", "", ["bd-1", "bd-2"])
+    assert ran == [("dep", "add", "bd-3", "--blocked-by", "bd-2")]
 
 
 def test_linear_comments_since_is_one_query_for_the_workspace() -> None:

@@ -156,7 +156,7 @@ class FakeTracker(Tracker):
         if not self.separate_questions:
             return super().ask(run_issue, title, body)
         self._row(run_issue)
-        return self._new(title, body, None, ())
+        return self._new(title, f"{body}\n\nRun issue: {run_issue}", None, ())
 
     def upsert_status(self, run_issue: str, body: str) -> None:
         self._row(run_issue)

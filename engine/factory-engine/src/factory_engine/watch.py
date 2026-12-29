@@ -25,10 +25,10 @@ from pathlib import Path
 from typing import Any
 
 from factory_engine.intake import Host, check_intake
-from factory_engine.questions import poll_answers, since_of, unwritten, watched
+from factory_engine.questions import poll_answers, post_open, since_of, unposted, unwritten, watched
 from factory_engine.runs import current_runs, list_runs
 from factory_engine.schema import BLOCKED, PARK
-from factory_engine.store import GitRefStore
+from factory_engine.store import GitRefStore, StoreError
 from factory_engine.trackers import Tracker, TrackerConfig, TrackerError
 
 
@@ -162,6 +162,8 @@ def sweep_answers(
     `factory resume` for a run an answer landed on. `running` holds the resumes this process
     started; a run whose resume is still alive is never started twice, and a run whose record
     says it is running listens for itself. Returns the (repo, issue) pairs it started."""
+    from factory_engine.cli_owner import _lease_held  # late: cli_owner imports us
+
     started: list[tuple[Path, str]] = []
     for repo in repos:
         if not (repo / ".git").exists():
@@ -169,9 +171,22 @@ def sweep_answers(
         tracker, cfg = tracker_for(repo)
         if tracker is None or not cfg.owner:
             continue
-        stops = [(i, r) for i, r in current_runs(list_runs(repo))
+        try:
+            found = current_runs(list_runs(repo))
+        except StoreError as e:  # the other repositories are still heard; the next pass looks again
+            print(f"{repo}: unknown: {e}", file=sys.stderr)
+            continue
+        stops = [(i, r) for i, r in found
                  if "/" not in i and r.status in (BLOCKED, PARK)
-                 and (watched(r) or any(map(unwritten, r.questions)))]  # fmt: skip
+                 and (watched(r) or any(map(unwritten, r.questions)) or unposted(r))]  # fmt: skip
+        # a stop between posting a question and writing that down; an engine that is still at it
+        # holds the lease
+        stops = [
+            (i, post_open(GitRefStore(repo, i), tracker, comment_answers=True) or r)
+            if unposted(r) and not _lease_held(r, repo)
+            else (i, r)
+            for i, r in stops
+        ]
         if not stops:
             continue
         ids = sorted({w for _, r in stops for w in watched(r)})

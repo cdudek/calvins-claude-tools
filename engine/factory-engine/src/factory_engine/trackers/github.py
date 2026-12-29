@@ -383,9 +383,12 @@ class GitHubTracker(Tracker):
         """Read from the list, not from the search: its index knows a new issue only later."""
         rows = self._json(
             "issue", "list", "-R", self.repo_name(), "--label", ORIGIN,
-            "--state", "open", "--limit", "500", "--json", "number,body",
+            "--state", "open", "--limit", "5000", "--json", "number,body",
         )  # fmt: skip
         return next((str(r["number"]) for r in rows if mark in str(r.get("body") or "")), None)
+
+    def asked(self, run_issue: str, mark: str) -> str | None:
+        return self.made(mark)  # `ask` makes an issue of its own, in this one repository
 
     def _open_with_state(self, state: State) -> list[Issue]:
         rows = self._json(

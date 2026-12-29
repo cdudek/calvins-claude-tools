@@ -53,10 +53,12 @@ from factory_engine.questions import (
     rescope_fix_rounds,
     start_fix_round,
     surfacer,
+    unposted,
     unwritten,
 )
 from factory_engine.record import READY, RUNNING, RunRecord, engine_revision
 from factory_engine.runs import (
+    beyond,
     current_runs,
     find_run,
     line,
@@ -64,7 +66,6 @@ from factory_engine.runs import (
     milestone_of,
     open_question,
     resume_command,
-    shipped,
     status_json,
 )
 from factory_engine.schema import PARK, Flow, StepDef
@@ -509,6 +510,9 @@ def _take_answers(
         raise LookupError(f"no run `{run_id}` in {repo}")
     issue = str(rec.issue.get("id") or "")
     by_comment = tracker is not None and cfg.type in COMMENT_TRACKERS
+    if tracker is not None and issue and unposted(rec):
+        # a stop between posting a question and writing that down: its replies are read below
+        rec = post_open(store, tracker, comment_answers=by_comment and bool(cfg.owner)) or rec
     if tracker is not None and issue and by_comment:
         if not cfg.owner:
             print("note: no `owner:` under `tracker:` in factory.yaml; comment answers are ignored")
@@ -665,7 +669,7 @@ def cmd_status(repo: Path, ident: str | None, as_json: bool, now: float | None =
     else:
         project = repo.resolve().name
         for i, r in runs:
-            print(line(project, i, r, now, resume_command(repo, i, r), shipped(repo, i, r)))
+            print(line(project, i, r, now, resume_command(repo, i, r), beyond(repo, i, r)))
     return 0
 
 

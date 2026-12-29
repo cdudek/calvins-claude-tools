@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from factory_engine import board, cli_owner, close, ledger, runs
+from factory_engine import board, cli_owner, close, ledger, progress, runs, watch
 from factory_engine.record import RunRecord
 from factory_engine.stepkit import standing
 from factory_engine.store import GitRefStore, StoreError
@@ -18,6 +19,7 @@ from factory_engine.trackers._cli import RunResult
 from tests.test_close import SLUG, Gh, World
 from tests.trackers.test_github import issue_json, out, tracker
 
+SHA = "a" * 40
 HANDOFF = {"t": "handoff", "final": True, "pr": "22", "url": "https://x/pull/22"}
 MERGED = {"t": "merged", "kind": "release", "M": None, "sha": "a"}
 
@@ -38,6 +40,8 @@ def rec(status: str = "done", hold: bool = False, **issue: Any) -> RunRecord:
         (rec(), [HANDOFF], standing.HANDED, "done", "waits for your merge: https://x/pull/22"),
         (rec(), [HANDOFF, MERGED], standing.MERGED, "done", "released"),
         (rec(released="22"), [HANDOFF], standing.MERGED, "done", "released"),
+        (rec(pr="CLOSED"), [HANDOFF], standing.HANDED, "done", "was closed and not merged"),
+        (rec(pr="unknown"), [HANDOFF], standing.HANDED, "done", "unknown whether"),
         (rec(hold=True), [], standing.HELD, "parked", "release held"),
         (rec("running", ended="replaced"), [], standing.OPEN, "parked", ""),
     ],
@@ -49,7 +53,7 @@ def test_a_release_that_waits_one_that_is_merged_and_a_held_one_look_different(
     now = board.release_of(run, recs)
     assert now.state == stands and board.run_state(run, now) == label
     monkeypatch.setattr(ledger, "read", lambda repo, slug: recs)
-    line = runs.line("p", "r", run, time.time(), release=runs.shipped(Path("."), "r", run))
+    line = runs.line("p", "r", run, time.time(), beyond=runs.beyond(Path("."), "r", run))
     assert said in line
 
 
@@ -98,6 +102,11 @@ def test_no_answer_from_github_is_unknown_and_changes_nothing(tmp_path: Path) ->
     lines = close.sweep(tmp_path, w.t, Down())
     assert lines == [f"run {w.run}: release PR 22: unknown, GitHub gave no answer"]
     assert w.t.get(w.run).state == "running" and w.t.get(w.kids["M1"]).state is None
+    now = GitRefStore(tmp_path, SLUG).load()
+    assert now is not None and "unknown whether" in runs.beyond(tmp_path, SLUG, now)
+    close.sweep(tmp_path, w.t, Gh("CLOSED", merged=False))
+    now = GitRefStore(tmp_path, SLUG).load()
+    assert now is not None and "closed and not merged" in runs.beyond(tmp_path, SLUG, now)
 
 
 def test_runs_that_cannot_be_listed_are_not_no_runs(
@@ -115,17 +124,17 @@ def test_runs_that_cannot_be_listed_are_not_no_runs(
 
 def test_an_issue_made_before_a_stop_is_taken_up_and_not_made_twice() -> None:
     t = FakeTracker()
-    body = f"{board.issue_mark('r', 'M1')}\n\nwords"
+    body = f"{board.issue_mark('r', 'M1', SHA)}\n\nwords"
     made, there = board.once(t, body, lambda: t.create("M1", body))
     assert not there and board.once(t, body, lambda: t.create("M1", body)) == (made, True)
-    other = f"{board.issue_mark('r', 'M10')}\n\nwords"
+    other = f"{board.issue_mark('r', 'M10', SHA)}\n\nwords"
     assert board.once(t, other, lambda: t.create("M10", other))[1] is False
     t.close(made)  # one that is over belongs to an earlier run of that name
     assert board.once(t, body, lambda: t.create("M1", body))[1] is False
 
 
 def test_github_reads_the_mark_from_the_list_and_finishes_the_links() -> None:
-    mark = board.issue_mark("r", "M2")
+    mark = board.issue_mark("r", "M2", SHA)
     rows = [{"number": 8, "body": "x"}, {"number": 9, "body": f"{mark}\nbody"}]
     t, gh = tracker(
         ("issue list -R o/r --label factory --state open", out(rows)),
@@ -137,7 +146,7 @@ def test_github_reads_the_mark_from_the_list_and_finishes_the_links() -> None:
         ("api repos/o/r/issues/9", out({"id": 9009})),
         ("api repos/o/r/issues/1/sub_issues", out(issue_json(9))),
     )
-    assert t.made(mark) == "9" and t.made(board.issue_mark("r", "M3")) is None
+    assert t.made(mark) == "9" and t.made(board.issue_mark("r", "M3", SHA)) is None
     t.link_child("9", "1", ["3"])
     wrote = [x for x in gh.lines() if "--method POST" in x]
     assert [x.split(" -F ")[1] for x in wrote] == ["sub_issue_id=9009", "issue_id=3003"]
@@ -166,8 +175,105 @@ def test_the_status_json_says_where_the_release_stands(tmp_path: Path) -> None:
     World(tmp_path)
     got = runs.status_json(tmp_path, runs.list_runs(tmp_path), time.time())
     cards = {c["run"]: c for c in got["board"]["done"]}
-    assert "waits for your merge" in cards[SLUG]["release"]
-    assert "release" not in cards[f"{SLUG}/M1"] and json.dumps(got)
+    assert "waits for your merge" in cards[SLUG]["standing"]
+    assert "standing" not in cards[f"{SLUG}/M1"] and json.dumps(got)
     GitRefStore(tmp_path, SLUG).update(lambda r: r.issue.update(released="22"))
     got = runs.status_json(tmp_path, runs.list_runs(tmp_path), time.time())
-    assert next(c for c in got["board"]["done"] if c["run"] == SLUG)["release"] == "released"
+    assert next(c for c in got["board"]["done"] if c["run"] == SLUG)["standing"] == "released"
+
+
+def test_a_milestone_reopened_after_its_run_said_done_is_not_done_anywhere(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    ledger.add(tmp_path, SLUG, {"t": "reopen", "M": "M1", "T": "T1", "why": "a file is owed"})
+    found = runs.list_runs(tmp_path)
+    child = dict(found)[f"{SLUG}/M1"]
+    assert runs.beyond(tmp_path, f"{SLUG}/M1", child) == "reopened: a file is owed"
+    got = runs.status_json(tmp_path, found, time.time())
+    assert f"{SLUG}/M1" in [c["run"] for c in got["board"]["running"]]
+    text = progress.milestone_comment("M1", {}, child, {}, rec(), "now", "a file is owed")
+    assert "Reopened: a file is owed" in text and "Merged into the run" not in text
+    # adoption closed its issue; and a new pull request can wait already when the sweep looks
+    w.t.close(w.kids["M1"])
+    ledger.add(tmp_path, SLUG, {"t": "handoff", "M": "M1", "pr": "9"})
+    close.sweep(tmp_path, w.t, Gh("OPEN", merged=False))
+    got_ = w.t.get(w.kids["M1"])
+    assert not got_.closed and got_.state == "running"
+
+
+def test_a_partial_release_leaves_the_milestones_it_names_open(tmp_path: Path) -> None:
+    w = World(tmp_path, child_status="park")
+    left = {"milestone": {"id": "M1"}, "withheldMilestones": {"M2": "park"}}
+    GitRefStore(tmp_path, f"{SLUG}/release").init(
+        RunRecord(run_id=f"{SLUG}/release", flow="release", status="done", plan=left)
+    )
+    close.sweep(tmp_path, w.t, Gh())
+    assert w.t.get(w.kids["M1"]).closed and not w.t.get(w.kids["M2"]).closed
+    child = GitRefStore(tmp_path, f"{SLUG}/M2").load()
+    assert child is not None and child.status == "park"
+
+
+def test_a_release_the_owner_merged_before_its_handoff_ends_the_run(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    real = ledger.read(tmp_path, SLUG)
+    rows = [r for r in real if not r.get("final")]
+    ledger.add(tmp_path, SLUG, {**MERGED, "pr": "23"})
+    assert close.release_pr(tmp_path, SLUG) == "23" and rows
+    close.sweep(tmp_path, w.t, Gh())
+    assert runs.current_runs(runs.list_runs(tmp_path)) == [] and w.t.get(w.run).closed
+
+
+def test_a_held_release_an_older_engine_called_done_is_shown_as_held(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    subprocess.run(["git", "-C", str(tmp_path), "update-ref", "-d",
+                    f"refs/factory/{SLUG}/ledger"], check=True)  # fmt: skip
+    GitRefStore(tmp_path, SLUG).update(lambda r: r.plan.update(shipping={"hold": True}))
+    w.t.set_state(w.run, "done")
+    close.sweep(tmp_path, w.t, Gh())
+    assert w.t.get(w.run).state == "parked"
+
+
+def test_a_question_found_after_a_stop_keeps_the_reply_it_got_meanwhile() -> None:
+    from factory_engine import questions
+    from factory_engine.store import MemoryStore
+
+    t, store = FakeTracker(author="owner"), MemoryStore()
+    t.separate_questions = True
+    run = t.create("run", "")
+    item = {"id": "item-1", "step": "release/triage", "reason": "a finding"}
+    q = {**questions.item_question(item), "at": time.time() - 60}
+    store.init(RunRecord(run_id="chg", flow="change", status="park", issue={"id": run},
+                         items=[item], questions=[q]))  # fmt: skip
+    where = t.ask(run, "q", questions.marker(q, "chg"))  # the engine stopped right here
+    t.comment(where, q["options"][0]["key"])
+    questions.post_open(store, t)
+    got = store.load()
+    assert got is not None and got.questions[0]["issue"] == where and len(t.asks) == 1
+    assert questions.poll_answers(store, t, "owner", apply=False)
+
+
+def test_the_same_question_of_another_repository_is_not_ours() -> None:
+    t = FakeTracker()
+    t.separate_questions = True
+    ours, theirs = t.create("run", ""), t.create("run", "")
+    mark = "<!-- factory:question run=r id=stop-1 rev=x -->"
+    where = t.ask(theirs, "q", mark)
+    assert t.asked(ours, mark) is None and t.asked(theirs, mark) == where
+
+
+def test_one_repository_that_cannot_be_read_does_not_stop_the_answers_of_the_others(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from factory_engine.trackers import TrackerConfig
+
+    bad, good = tmp_path / "bad", tmp_path / "good"
+    bad.mkdir(), good.mkdir()
+    World(bad), World(good)
+    (bad / ".git" / "HEAD").write_text("broken")
+    asked: list[Path] = []
+
+    def tracker_for(repo: Path) -> tuple[Any, TrackerConfig]:
+        asked.append(repo)
+        return FakeTracker(), TrackerConfig(type="github", owner="owner")
+
+    assert watch.sweep_answers([bad, good], tracker_for, print, {}) == [] and asked == [bad, good]
+    assert "unknown" in capsys.readouterr().err

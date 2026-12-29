@@ -690,7 +690,7 @@ def post_open(store: Store, tracker: Tracker, *, comment_answers: bool = False) 
     if rec is None or not issue:
         return rec
     slug = str((rec.plan.get("change") or {}).get("slug") or rec.run_id)
-    batch = _unposted(rec)
+    batch = unposted(rec)
     nums = naming.question_numbers(rec.questions, {q["id"] for q in batch}, issue)
     for q in batch:
         body = naming.with_header(
@@ -705,7 +705,9 @@ def post_open(store: Store, tracker: Tracker, *, comment_answers: bool = False) 
             continue
         if where != issue:  # a question of its own: it belongs to the change like the rest
             naming.tag(tracker, where, slug, "question")
-        _mark(store, q["id"], posted=True, issue=where, postedAt=now_iso())
+        # found again after a stop: a reply that came meanwhile still counts
+        at = posted_at(q) if there else now_iso()
+        _mark(store, q["id"], posted=True, issue=where, postedAt=at)
     mirror(store, tracker)  # an answer whose tracker write failed is told now
     return store.load()
 
@@ -757,7 +759,7 @@ def _owed(r: RunRecord) -> bool:
     )
 
 
-def _unposted(r: RunRecord) -> list[dict[str, Any]]:
+def unposted(r: RunRecord) -> list[dict[str, Any]]:
     return [
         q
         for q in r.questions
@@ -1011,7 +1013,7 @@ def override(store: Store, tracker: Tracker, run_issue: str, qid: str, key: str)
         return True
     chosen = next((o["label"] for o in q["options"] if o["key"] == key), key)
     body = "\n".join([
-        f"<!-- factory:followup run={rec.run_id} id={qid} -->",
+        f"<!-- factory:followup run={rec.run_id} id={qid} issue={run_issue} -->",
         f"## Follow-up: {q['text']}", "",
         f"- **Question:** {q['text']}",
         f"- **Taken by default:** {_label(q)}",
