@@ -248,6 +248,10 @@ def cmd_run_issue(
     repos.add(repo)
     if rec.status == "done":
         free_folders(repo, run_id)  # a stop between the end and the unlock left it locked
+        if tracker is not None:  # ...or its issues as they were before the end
+            from factory_engine.close import sweep_quiet  # late, as in `run`
+
+            sweep_quiet(repo, tracker)
         print(f"{run_id}: already done")
         return 0
     if rec.status in ("blocked", PARK):

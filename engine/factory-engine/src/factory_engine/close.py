@@ -318,13 +318,13 @@ def _milestones_done(
     return lines
 
 
-def sweep_quiet(repo: Path) -> None:
+def sweep_quiet(repo: Path, tracker: Tracker | None = None) -> None:
     """`sweep` for the commands that only visit (status, resume, watch, weekly): never fails the
     command, says only what it changed, stays silent where there is no tracker."""
     try:
         from factory_engine.trackers import create_tracker, load_tracker_config
 
-        tracker = create_tracker(load_tracker_config(repo), repo)
+        tracker = tracker or create_tracker(load_tracker_config(repo), repo)
         for line in sweep(repo, tracker):
             print(f"close: {line}", file=sys.stderr)
     except Exception:  # noqa: BLE001  # the record still works without its mirror
