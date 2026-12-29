@@ -148,16 +148,32 @@ def unshown(
 
 
 def unrefuted(kit: Kit, previous: Any, cand: str) -> Any:
-    """`previous` without the passes the ledger refutes for this very code: a check that was
-    stopped after its rows and before its report left a FAIL that no older pass may replace."""
-    if not isinstance(previous, dict):
-        return previous
+    """`previous` with what the ledger refutes for this very code as FAIL: a check that was stopped
+    after its rows and before its report left a FAIL that no older pass may replace."""
     code = kit.change.code_sha(cand, kit.cwd)
-    last = {r.get("req"): r.get("result") for r in kit.change.records()
-            if code and r.get("t") == "verify" and r.get("codeSha") == code}  # fmt: skip
-    rows = report.normalized(previous.get("requirements"))
-    kept = [r for r in rows if r.get("result") == "FAIL" or last.get(r.get("id")) != "FAIL"]
-    return previous if len(kept) == len(rows) else {**previous, "requirements": kept}
+    if not isinstance(previous, dict) or not code:
+        return previous
+
+    def with_fails(rows: list[Any], last: dict[str, Any], name: Callable[[Any], str]) -> list[Any]:
+        bad = {i for i, r in last.items() if r == "FAIL"}
+        had = {name(r.get("id")) for r in rows if isinstance(r, dict)}
+        return [
+            *({**r, "result": "FAIL"} if isinstance(r, dict) and name(r.get("id")) in bad else r
+              for r in rows),
+            *({"id": i, "result": "FAIL"} for i in sorted(bad - had)),
+        ]  # fmt: skip
+
+    reqs = {str(r["req"]): r.get("result") for r in kit.change.records()
+            if r.get("t") == "verify" and r.get("codeSha") == code and r.get("req")
+            and r["req"] not in ("*report*", "security")}  # fmt: skip
+    withheld = kit.change.withheld_checks()
+    hidden = {str(r.get("check")): r.get("result") for r in kit.change.hidden_results()
+              if r.get("codeSha") == code and str(r.get("check")) not in withheld}  # fmt: skip
+    return {
+        **previous,
+        "requirements": with_fails(report.normalized(previous.get("requirements")), reqs, str),
+        "scenarios": with_fails(previous.get("scenarios") or [], hidden, report._sid),
+    }
 
 
 def carry_over(

@@ -294,8 +294,9 @@ def holds(recs: Records, ms: str, req: str) -> bool:
     """Does `req` hold without a change? The answer from before `standing` and its own must both
     say so, for one version; a difference goes to the step's log."""
     was, now = has_pass(recs, ms, req), standing.already_holds(recs, ms, req)
-    if was and not now.proven:
-        print(f"standing differs: {ms} {req}: proven before, now {now.state} ({now.why})",
+    if was != now.proven:
+        before = "proven" if was else "not proven"
+        print(f"standing differs: {ms} {req}: {before} before, now {now.state} ({now.why})",
               file=sys.stderr)  # fmt: skip
     return was and now.proven
 

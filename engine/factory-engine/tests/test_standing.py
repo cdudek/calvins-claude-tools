@@ -133,6 +133,9 @@ def test_a_later_fail_takes_back_that_it_holds_without_a_change() -> None:
     # the release's final check files its pass under the last milestone: it clears this one too
     late = row(M="M2", codeSha="0ther")
     assert receipts.nothing_built([*built, *seen, row("FAIL"), late], M1) == []
+    # what an earlier milestone saw is no look of this one
+    before = [row(M="M0"), {"t": "evidence", "M": "M1", "req": "req-1", "result": "INCONCLUSIVE"}]
+    assert not standing.already_holds(before, "M1", "req-1").proven
     told = {"t": "evidence", "M": "M1", "req": "req-1", "result": "FAIL", "sha": SHA}
     assert receipts.nothing_built([*built, *seen, told], M1) == ["req-1"]
     # a builder that could not drive it says nothing against the verifier
@@ -161,12 +164,26 @@ def test_an_older_engines_report_that_leaves_a_hidden_check_out_is_checked_once(
 
 
 def test_a_check_that_stopped_after_its_fail_is_not_overruled_by_an_older_pass() -> None:
+    """Stopped between its rows and its report: the next visit still gets the report before it."""
     leg = FakeChange(recs=[row(), row("FAIL")])
-    before = rep(PASS, {**PASS, "id": "req-2"})
-    left = verify.unrefuted(kit(leg), before, SHA)["requirements"]
-    assert [r["id"] for r in left] == ["req-2"]
-    leg.recs.append(row())
-    assert verify.unrefuted(kit(leg), before, SHA) is before
+    leg.hidden = [{"check": "s1", "codeSha": "c0de", "result": r} for r in ("PASS", "FAIL")]
+    asked = [{"id": i, "inputHash": "h"} for i in ("req-1", "req-2")]
+    exp = {"candidate": SHA, "holdoutDigest": "d1", "requirements": asked}
+    rows = [{**PASS, "id": i, "inputHash": "h"} for i in ("req-1", "req-2")]
+    seen = [{"id": i, "result": "PASS"} for i in ("s1.md", "s2.md")]
+    before = {**rep(*rows, scenarios=seen, testedRevision=OLD), "holdoutDigest": "d1"}
+
+    def carry(previous: Any, proves: frozenset[str] = frozenset()) -> tuple[list[str], list[str]]:
+        left = verify.unrefuted(kit(leg), previous, SHA)
+        got = verify.carry_over(left, exp, proves, lambda at, r: True)
+        return got["recheck"], [str(i) for i in got["recheckScenarios"]]
+
+    assert carry(before) == (["req-1"], ["s1.md"])
+    assert carry(before, frozenset({"req-1"})) == (["req-1"], ["s1.md"])  # a check proves it: no
+    assert carry({**before, "requirements": rows[1:]}, frozenset({"req-1"}))[0] == ["req-1"]
+    leg.withheld = {"s1"}  # the owner ships without it: nobody is asked again
+    leg.recs.append(row())  # and the newest word on req-1 is a pass
+    assert carry(before) == ([], [])
 
 
 def test_the_proof_lines_do_not_repeat_a_pass_the_pull_request_calls_unproven() -> None:
