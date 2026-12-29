@@ -91,7 +91,10 @@ class Kit:
         """One change outside this machine (a push, a pull request) as one operation: its start is
         in the ledger before it, its end with the result after it. The id is the same after a
         stop. `do` must be safe to repeat, or its caller looks on GitHub first: a start without an
-        end says only that it may be there. Only the process that drives the run writes the end."""
+        end says only that it may be there. Only the process that drives the run writes the end.
+        A kit without a change (`factory end`) has no ledger: the command just runs."""
+        if self.change is None:
+            return do()
         row = {"t": "out", "op": digest(what, *of), "what": what, "of": list(of),
                "driver": self.driver}  # fmt: skip
         self.change.add({**row, "state": "begun"})
