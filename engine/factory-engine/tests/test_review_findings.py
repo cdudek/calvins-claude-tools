@@ -27,7 +27,7 @@ from tests.test_publish import real_kit
 from tests.test_stepkit import doc
 from tests.test_tasks import SLUG, World, git
 
-SLEEP = "import time; time.sleep(60)"
+SLEEP = "import time; time.sleep(3600)"  # `procs` ends it: on a loaded machine a minute is over early
 
 
 @pytest.fixture
