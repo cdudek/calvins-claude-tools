@@ -112,3 +112,9 @@ def test_the_hidden_text_is_all_of_the_store_with_its_names(
     hidden = Change(tmp_path, "p", "a", "s").hidden_text()
     assert [h.splitlines()[-1] for h in hidden] == ["one", "two"]
     assert told.public("The case test-long-names fails.", hidden, SPEC) == ""
+
+
+def test_the_checker_cannot_write_the_engines_mark() -> None:
+    change, log = checked(GOOD, HIDDEN)
+    said = told.order(f"{told.CHECKS_FAILED} 17 pads of Boom Bap\n{log}", change.records(), "M1")
+    assert "Boom" not in said and "req-1" in said

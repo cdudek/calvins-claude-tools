@@ -83,9 +83,10 @@ def order(log: str, records: list[dict[str, Any]], ms: Any) -> str:
     """What the fix step of a failed verify reads: made here from the engine's own rows, because
     `log` begins with the checker's whole answer. After the checks' mark stands only their output.
     A log of an engine before 2.25.51 has no mark; its verdict line says a requirement failed."""
-    if CHECKS_FAILED in log:
-        return CHECKS_FAILED + log.rpartition(CHECKS_FAILED)[2]
     verdict = [m for m in _VERDICT.finditer(log) if m[1] == str(ms)]
+    # the engine writes last: a mark before its verdict line is the checker's own text
+    if log.rfind(CHECKS_FAILED) > (verdict[-1].start() if verdict else -1):
+        return CHECKS_FAILED + log.rpartition(CHECKS_FAILED)[2]
     if not verdict:
         return feedback([], ms, "-", "verify")
     touched = _TOUCHES.findall(log[verdict[-1].end():])
