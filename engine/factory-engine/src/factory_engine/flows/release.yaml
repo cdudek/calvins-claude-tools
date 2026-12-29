@@ -129,7 +129,6 @@ steps:
       milestone: plan.milestone
       milestones: plan.milestones
       suites: steps.suites.output
-      release: true   # reads the same suites the step before it ran
       security: steps.security.output
       securityOutcome: steps.security.outcome
       ci: steps.risk.output.ci
@@ -267,7 +266,6 @@ steps:
       milestone: plan.milestone
       milestones: plan.milestones
       suites: steps.suites.output
-      release: true   # reads the same suites the step before it ran
       security: steps.security.output
       securityOutcome: steps.security.outcome
       ci: steps.risk.output.ci

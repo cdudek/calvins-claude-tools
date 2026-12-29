@@ -100,7 +100,9 @@ class PortSet:
         a native step can start child runs (a milestone per plan milestone, the release). `agent`
         replaces every agent, native steps' and children's too (the dry walk's scripted one)."""
         override = agent
-        ctx = replace(ctx, longer=max(ctx.longer, gate_run.longer(plan or {})))
+        change = (plan or {}).get("change")
+        approved = gate_run.approved_plan(ctx.repo, change if isinstance(change, dict) else {})
+        ctx = replace(ctx, longer=max(ctx.longer, gate_run.longer(approved)))
         agent = agent or AgentRouter(ctx)
         env = NativeEnv(ctx=ctx, agent=agent, plan=plan or {}, shell=RealShell())
         if defs is not None:  # a child builds its own router: its logs go to its own run folder

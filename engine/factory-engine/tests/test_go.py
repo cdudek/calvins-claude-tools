@@ -436,6 +436,12 @@ def test_check_runs_gos_checks_and_writes_nothing(
     git(repo, "commit", "-qam", "a light plan")
     assert main([*argv, "--approved", sha]) == 0  # the named commit is read, not the checkout
     assert f"PLAN OK {SLUG}: {sha[:12]}, 2 milestone(s), 2 task(s)" in capsys.readouterr().out
+    late = {"suites": [{"name": "u", "cmd": "true", "timeout": 7200, "milestones": ["M9"]}]}
+    plan.write_text(f"# Plan\n\n```json factory\n{json.dumps({**bad, 'tests': late})}\n```\n")
+    git(repo, "commit", "-qam", "a light plan with a suite")
+    assert main(argv) == 1  # a light plan is asked this much
+    said = capsys.readouterr().err
+    assert "timeout must be whole seconds" in said and "not in this plan: M9" in said
     del bad["light"]
     plan.write_text(f"# Plan\n\n```json factory\n{json.dumps(bad)}\n```\n")
     git(repo, "commit", "-qam", "bad plan")

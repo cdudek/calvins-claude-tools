@@ -435,22 +435,28 @@ def test_a_suite_runs_at_its_milestones_and_every_one_at_the_release(tmp_path: P
     assert names() == ["unit", "slow"]
     f.doc["inputs"] |= {"milestone": M1, "release": True}
     assert names() == ["unit", "slow"]
+    f.doc["inputs"] |= {"release": None, "milestones": [M1]}  # the release's receipt
+    assert names() == ["unit", "slow"]
 
 
 def test_a_step_around_a_long_suite_gets_its_time_too(tmp_path: Path) -> None:
+    """The run's record has no suites: the time comes from the plan the owner approved."""
+    from factory_engine.cli_go import engine_plan
     from factory_engine.context import RunContext
     from factory_engine.portset import PortSet
 
-    def deadline(**more: Any) -> tuple[float, float]:
-        ctx = RunContext(repo=tmp_path, run_id="r")
-        plan = {"tests": {"suites": [{"name": "u", "cmd": "true", **more}, suite("true", "v")]}}
-        got = PortSet.real(ctx, plan)
-        agent, script = got.agent.ctx, got.script.ctx  # type: ignore[attr-defined]
-        assert ctx.role("verifier").deadline == 3600  # the caller's own context stays as it was
-        return agent.role("verifier").deadline, script.role(None).deadline
+    def limits(name: str, **more: Any) -> tuple[Any, Any]:
+        (tmp_path / name).mkdir()
+        f = Fixture(tmp_path / name, [{**suite("true"), **more}, suite("true", "v")])
+        plan = engine_plan(f.gate().plan, f.doc["inputs"]["change"])
+        assert "tests" not in plan
+        got = PortSet.real(RunContext(repo=f.repo, run_id="r"), plan)
+        verifier = got.agent.ctx.role("verifier")  # type: ignore[attr-defined]
+        script = got.script.ctx.role(None)  # type: ignore[attr-defined]
+        return (verifier.deadline, verifier.idle_timeout), script.deadline
 
-    assert deadline() == deadline(timeout=300) == (3600, 3600)
-    assert deadline(timeout=2700) == (7200, 7200)  # on the candidate and on the base
+    assert limits("a") == limits("b", timeout=300) == ((3600, 900), 3600)
+    assert limits("c", timeout=2700) == ((7200, 2700), 7200)  # on the candidate and on the base
 
 
 # ---- environment failures never reach a builder (defects 23, 31) ----

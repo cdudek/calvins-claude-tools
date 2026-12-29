@@ -49,6 +49,15 @@ from factory_engine.tasks import NO_PROJECT, env_failure, milestone_scope, repin
 from factory_engine.tasks import revision as task_revision
 
 TEST_TIMEOUT = 900  # one suite, whatever the call's own deadline; `suites[].timeout` names another
+FLAKY_RERUNS = 1  # an inconclusive comparison gets one fresh run of both sides, then an item
+# the checkout lacks what the plan's setup installs: not a result of the code
+ENV_FAIL = re.compile(
+    r"MODULE_NOT_FOUND|Cannot find module|ModuleNotFoundError|command not found"
+    r"|Command \"[^\"\n]+\" not found"  # pnpm's word for a missing node_modules/.bin
+    r"|(?:ENOENT|No such file or directory)[^\n]*node_modules"
+    r"|error while loading shared libraries",
+    re.I,
+)
 
 
 def suite_timeout(suite: Any) -> int:
@@ -62,19 +71,26 @@ def suites_in(plan: dict[str, Any]) -> list[dict[str, Any]]:
     return [s for s in found if isinstance(s, dict)] if isinstance(found, list) else []
 
 
-def longer(plan: dict[str, Any]) -> int:
-    """The seconds a step that runs or waits for the plan's suites needs on top of its own
-    deadline: what they may take beyond the default, on the candidate and on the base."""
-    return 2 * sum(max(0, suite_timeout(s) - TEST_TIMEOUT) for s in suites_in(plan))
-FLAKY_RERUNS = 1  # an inconclusive comparison gets one fresh run of both sides, then an item
-# the checkout lacks what the plan's setup installs: not a result of the code
-ENV_FAIL = re.compile(
-    r"MODULE_NOT_FOUND|Cannot find module|ModuleNotFoundError|command not found"
-    r"|Command \"[^\"\n]+\" not found"  # pnpm's word for a missing node_modules/.bin
-    r"|(?:ENOENT|No such file or directory)[^\n]*node_modules"
-    r"|error while loading shared libraries",
-    re.I,
-)
+def longer(plan: dict[str, Any]) -> tuple[int, int]:
+    """The seconds a step that runs or waits for the plan's suites needs on top of its own limits:
+    (in total: what they may take beyond the default, on the candidate and on the base; without a
+    line of output: what the longest one may)."""
+    more = [max(0, suite_timeout(s) - TEST_TIMEOUT) for s in suites_in(plan)]
+    return 2 * sum(more), max(more, default=0)
+
+
+def approved_plan(cwd: Path, change: dict[str, Any]) -> dict[str, Any]:
+    """The json block of the plan the owner approved. A run's own record holds only a part of it
+    (`engine_plan`), without the suites."""
+    if not (change.get("approved") and change.get("planPath")):
+        return {}
+    m = _BLOCK.search(_out(cwd, "show", f"{change['approved']}:{change['planPath']}"))
+    try:
+        plan = json.loads(m.group(1)) if m else {}
+    except ValueError:
+        return {}
+    return plan if isinstance(plan, dict) else {}
+
 
 # ---- processes ----
 
@@ -424,17 +440,13 @@ class Gate:
     docs_only: bool = False  # ci-paths.json selects no job for the candidate: the suites do not run
     step: str = ""  # the flow step that runs this gate (the stdin document's `step`): metrics
     release: bool = False  # the release candidate: the repo's whole e2e suite is one more suite
+    ships: bool = False  # the release's receipt (only it names the milestones): every suite counts
 
     @classmethod
     def from_doc(cls, doc: dict[str, Any], kit: Kit) -> Gate:
         change = dict((doc.get("inputs") or {}).get("change") or {})
         approved, plan_path = str(change.get("approved") or ""), str(change.get("planPath") or "")
-        text = _out(kit.cwd, "show", f"{approved}:{plan_path}")
-        m = _BLOCK.search(text)
-        try:
-            plan = json.loads(m.group(1)) if m else {}
-        except ValueError:
-            plan = {}
+        plan = approved_plan(kit.cwd, change)
         top = Path(_out(kit.cwd, "rev-parse", "--show-toplevel") or kit.cwd)
         common = _out(kit.cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
         return cls(
@@ -444,6 +456,7 @@ class Gate:
                  .get("docsOnly")),
             str(doc.get("step") or ""),
             (doc.get("inputs") or {}).get("release") is True,
+            bool((doc.get("inputs") or {}).get("milestones")),
         )  # fmt: skip
 
     @property
@@ -810,7 +823,7 @@ def suites_of(g: Gate) -> list[dict[str, Any]]:
     failure there is a failing suite like any other (a fix round, not a note)."""
     suites = [
         s for s in suites_in(g.plan)
-        if g.release or "milestones" not in s or g.mid in s["milestones"]
+        if g.release or g.ships or "milestones" not in s or g.mid in s["milestones"]
     ]  # fmt: skip
     cmd = repo_commands.e2e_command(g.top) if g.release else None
     if cmd and not any(repo_commands.runs_e2e(f"{s['name']} {s['cmd']}") for s in suites):

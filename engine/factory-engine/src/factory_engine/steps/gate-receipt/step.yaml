@@ -4,7 +4,6 @@ inputs:
   change: { required: true }
   milestones: { required: false }  # the release: every milestone it ships (security is required when one is risky)
   suites: { required: false }
-  release: { required: false }  # true at the release: every suite of the plan counts, also one with `milestones`
   security: { required: false }
   ci: { required: false }  # docsOnly: the suites did not run
   securityOutcome: { required: false }  # `skipped`: the batch rule skipped the re-review

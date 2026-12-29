@@ -36,7 +36,8 @@ class RunContext:
     holdouts: Path | None = None  # this change's folder in the holdout store; None: no holdouts
     record_ref: str | None = None  # where the guard finds the token hash (a git ref)
     off: frozenset[str] = frozenset()  # stations switched off: child flows apply them too
-    longer: float = 0.0  # seconds on top of every step's deadline: the plan's suites need them
+    # seconds on top of a step's deadline and its silence: the plan's suites need them
+    longer: tuple[float, float] = (0, 0)
     token: str = field(default_factory=lambda: secrets.token_hex(16), repr=False)
     base_env: Mapping[str, str] = field(default_factory=lambda: dict(os.environ), repr=False)
 
@@ -57,7 +58,10 @@ class RunContext:
 
     def role(self, name: str | None) -> Role:
         role = self.roles.get(name or "") or DEFAULT_ROLES.get(name or "", Role())
-        return replace(role, deadline=role.deadline + self.longer) if self.longer else role
+        total, quiet = self.longer
+        if not total:
+            return role
+        return replace(role, deadline=role.deadline + total, idle_timeout=role.idle_timeout + quiet)
 
     def find(self, name: str) -> Path | None:
         for d in self.step_dirs:
