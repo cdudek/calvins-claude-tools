@@ -697,10 +697,9 @@ def post_open(store: Store, tracker: Tracker, *, comment_answers: bool = False) 
             render(q, issue, rec.run_id, comment_answers), slug, issue, f"Question {q['id']}"
         )
         title = naming.question_title(slug, nums[q["id"]], q["text"], rec.plan)
-        try:  # posted by an engine that stopped before it wrote that down: not asked twice
-            there = tracker.asked(issue, marker(q, rec.run_id))
-            where = there or tracker.ask(issue, title, body)
-        except TrackerError as e:
+        try:
+            there, where = _ask_once(store, tracker, rec, q, title, body)
+        except (TrackerError, OSError) as e:  # or the ledger cannot be read: asked the next time
             _mark(store, q["id"], post_error=str(e))
             continue
         if where != issue:  # a question of its own: it belongs to the change like the rest
@@ -710,6 +709,30 @@ def post_open(store: Store, tracker: Tracker, *, comment_answers: bool = False) 
         _mark(store, q["id"], posted=True, issue=where, postedAt=at)
     mirror(store, tracker)  # an answer whose tracker write failed is told now
     return store.load()
+
+
+def _ask_once(
+    store: Store, tracker: Tracker, rec: RunRecord, q: dict[str, Any], title: str, body: str
+) -> tuple[bool, str]:
+    """(whether it was asked before, the issue that holds it). A question is one operation: its
+    start is in the ledger before it is asked, its end names the issue. An engine stopped between
+    asking and either write finds the question by its marker: nobody is asked twice."""
+    issue, repo = str(rec.issue["id"]), getattr(store, "repo", None)
+    slug = str((rec.plan.get("change") or {}).get("slug") or rec.run_id)
+    # with its words and when it came up: a later question may take the same id again
+    of = [rec.run_id, str(q["id"]), q["digest"], str(q.get("at"))]
+    row = {"t": "out", "op": ledger.digest("question", *of), "what": "question", "of": of}
+    if repo is not None:
+        recs = ledger.read(repo, slug)
+        if done := ledger.latest(recs, "out", op=row["op"], state="ended"):
+            return True, str(done["issue"])
+        if ledger.latest(recs, "out", op=row["op"]) is None:
+            ledger.add(repo, slug, {**row, "state": "begun"})
+    there = tracker.asked(issue, marker(q, rec.run_id))
+    where = there or tracker.ask(issue, title, body)
+    if repo is not None:
+        ledger.add(repo, slug, {**row, "state": "ended", "issue": where})
+    return bool(there), where
 
 
 def _try(write: Callable[..., None], *args: Any) -> None:
