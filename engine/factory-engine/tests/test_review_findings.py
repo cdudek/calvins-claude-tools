@@ -27,7 +27,7 @@ from tests.test_publish import real_kit
 from tests.test_stepkit import doc
 from tests.test_tasks import SLUG, World, git
 
-SLEEP = "import time; time.sleep(3600)"  # `procs` ends it: on a loaded machine a minute is over early
+SLEEP = "import time; time.sleep(3600)"  # `procs` ends it
 
 
 @pytest.fixture
@@ -317,8 +317,11 @@ def test_finish_ignores_a_ref_the_builder_moved(tmp_path: Path, kind: str) -> No
 
 # -- 8: only what the engine started is stopped
 def test_a_process_the_engine_did_not_start_is_left_in_the_worktree(
-    repo: Path, procs: list
+    repo: Path, procs: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # a suite that runs under `factory heavy` is itself started by the engine, and all below it
+    real, us = leftovers._marked, leftovers._ours(leftovers._table())
+    monkeypatch.setattr(leftovers, "_marked", lambda pids: real(pids) - us)
     wt = repo / ".worktrees" / "x-M1"
     wt.mkdir(parents=True)
     bare = {k: v for k, v in os.environ.items() if k != leftovers.MARK}
