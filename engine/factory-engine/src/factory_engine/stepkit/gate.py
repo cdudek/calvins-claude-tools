@@ -104,6 +104,10 @@ def receipt_run(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         return result(output=out, log="; ".join(problems))
     g = gate_run.Gate.from_doc(doc, kit)
     r = gate_run.settle(g)  # the suites are checkpointed: this reads, it does not run
+    if r.code == 0 and (moved := receipt_problems(doc, kit)):  # the checkout moved meanwhile
+        return result(
+            output={"code": None, "problems": moved, "reopenAt": "suites"}, log="; ".join(moved)
+        )
     if r.code == 0:
         gate_run.record_gate(g)
     # a suite still running is a poll of its job, not a repeat visit the loop guard counts

@@ -22,6 +22,7 @@ from factory_engine.change import Change
 from factory_engine.gate_run import ENV_FAIL, Gate, GateResult
 from factory_engine.loader import load_merged
 from factory_engine.stepkit import gate
+from factory_engine.stepkit.checks import environment
 from factory_engine.stepkit.kit import Kit
 from factory_engine.tasks import env_failure
 
@@ -514,10 +515,78 @@ def test_a_killed_job_starts_again_once_and_then_stops_the_run(tmp_path: Path) -
     assert gate_run.evaluate(f.gate()).pending  # started again
     kill()
     res = gate_run.settle(f.gate())
-    assert res.environment and "ended twice without a result" in res.lines[-1]
+    assert res.code == 1 and not res.pending
+    assert environment("\n".join(res.lines)) is not None  # parks, and no builder is sent
     assert (tmp_path / "ran").read_text() == "x\nx\n"
     assert gate_run.evaluate(f.gate()).pending  # the owner's resume starts it afresh
     kill()
+
+
+def test_a_dead_job_is_counted_once_however_many_look(tmp_path: Path) -> None:
+    job = tmp_path / "jobs" / "k"
+    job.mkdir(parents=True)
+    (job / "job.json").write_text("{}")
+    (job / "pid").write_text("1111111")
+    assert gate_run.job_state(job)[0] == "lost"
+    assert [gate_run.died_twice(job) for _ in range(3)] == [False] * 3  # one death, three callers
+    (job / "pid").write_text("2222222")  # it was started again, and that one died as well
+    assert gate_run.died_twice(job) and not job.exists()
+
+
+def test_a_death_stops_the_run_also_while_another_suite_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    f = Fixture(tmp_path, [suite("true"), suite("sleep 2", "slow")])
+    f.commit("b.txt")
+    real = gate_run.check_one
+
+    def one(g: Gate, name: str, *a: Any) -> Any:
+        return ("died", "candidate", [gate_run.DIED_TWICE]) if name == "unit" else real(g, name, *a)
+
+    monkeypatch.setattr(gate_run, "check_one", one)
+    res = gate_run.settle(f.gate())
+    assert res.code == 1 and not res.pending and "ended twice" in "".join(res.lines)
+    f.wait_jobs()
+
+
+def test_a_resume_waits_for_the_job_that_still_runs(tmp_path: Path) -> None:
+    """The resume's own ledger row used to give the suite a second job beside the first."""
+    f = Fixture(tmp_path, [suite("echo x >> ../ran; sleep 2")])
+    f.commit("b.txt")
+    f.leg.add({"t": "resume"})
+    assert gate_run.evaluate(f.gate()).pending
+    f.leg.add({"t": "resume"})
+    assert gate_run.settle(f.gate()).code == 0
+    assert (tmp_path / "ran").read_text() == "x\n"
+
+
+def test_a_failure_from_before_a_resume_runs_again(tmp_path: Path) -> None:
+    f = Fixture(tmp_path, [suite("echo x >> ../ran; test -e ../fixed")])
+    f.commit("b.txt")
+    gate_run.settle(f.gate())
+    before = (tmp_path / "ran").read_text().count("x")
+    (tmp_path / "fixed").write_text("")
+    f.leg.add({"t": "resume"})
+    assert gate_run.settle(f.gate()).code == 0
+    assert (tmp_path / "ran").read_text().count("x") == before + 1
+
+
+def test_a_baseline_an_interrupted_run_left_at_another_base_is_made_anew(tmp_path: Path) -> None:
+    f = Fixture(tmp_path, [suite("true")])
+    f.commit("b.txt")
+    assert gate_run.ensure_baseline(f.gate(), f.target)[1] is None
+    newer = git(f.repo, "rev-parse", "HEAD")
+    path, why = gate_run.ensure_baseline(f.gate(), newer)
+    assert why is None and git(path, "rev-parse", "HEAD") == newer
+    assert gate_run.ensure_baseline(f.gate(), newer) == (path, None)
+
+
+def test_a_failed_check_starts_no_suite(tmp_path: Path) -> None:
+    f = Fixture(tmp_path, [suite("true")])
+    f.commit("b.txt")
+    (f.repo / ".factory/state/M1.json").write_text(json.dumps({"target": f.target, "tasks": {}}))
+    res = gate_run.settle(f.gate())
+    assert res.failed == ["integrity"] and not f.gate().jobs_dir.exists()
 
 
 def test_a_step_whose_engine_is_gone_does_not_wait_on(
@@ -525,7 +594,7 @@ def test_a_step_whose_engine_is_gone_does_not_wait_on(
 ) -> None:
     f = Fixture(tmp_path, [suite("sleep 5")])
     f.commit("b.txt")
-    ids = iter([1, 1, 2])
+    ids = iter([1, 1])
     monkeypatch.setattr(gate_run.os, "getppid", lambda: next(ids, 2))
     with pytest.raises(SystemExit, match="is gone"):
         gate_run.settle(f.gate())

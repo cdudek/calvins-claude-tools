@@ -589,7 +589,13 @@ def ensure_baseline(g: Gate, target: str) -> tuple[Path, str | None]:
     exists: a detached run may still be using it), else (path, why it failed)."""
     path = baseline_path(g)
     if path.exists():
-        return path, leftovers.why_no_git(path) or None
+        if why := leftovers.why_no_git(path):
+            return path, why
+        if _out(path, "rev-parse", "HEAD") == _out(g.top, "rev-parse", f"{target}^{{commit}}"):
+            return path, None
+        # an interrupted run left it at an older target; a job in there ends as `stale`
+        if not leftovers.drop(g.top, path):
+            return path, f"the baseline worktree {path} is at another base and cannot be removed"
     # the turn first: a stop in the wait must not leave a baseline without its setup
     with heavy_slot(g.top, "setup") if setup_command(g.plan) else contextlib.nullcontext():
         code, said = leftovers.worktree_git(g.top, "add", "--detach", "--", str(path), target)
@@ -647,34 +653,61 @@ def find_checkpoint(
 DIED_TWICE = "the process of this suite ended twice without a result (killed, or the Mac restarted)"
 
 
-def first_loss(jobdir: Path) -> bool:
-    """A job whose process is gone starts again once. After the second time the run stops for its
-    environment, and nothing is kept: the next visit starts afresh."""
-    mark = jobdir.with_name(jobdir.name + ".lost")
-    if mark.exists():
-        mark.unlink()
-        shutil.rmtree(jobdir, ignore_errors=True)
+def died_twice(jobdir: Path) -> bool:
+    """For a job whose process is gone: False when it may start again, once. After the second death
+    the run stops for its environment and nothing is kept, so the next visit starts afresh. Judged
+    under the launch claim and per dead process: two callers never count one death twice."""
+    with open(jobdir.with_name(jobdir.name + ".claim"), "a+") as claim:
+        fcntl.flock(claim, fcntl.LOCK_EX)
+        if job_state(jobdir)[0] != "lost":
+            return False  # another caller has started it again
+        reap(jobdir)  # the suite itself can outlive its worker
+        pid = jobdir / "pid"
+        dead = pid.read_text() if pid.exists() else "?"
+        mark = jobdir.with_name(jobdir.name + ".lost")
+        if not mark.exists():
+            mark.write_text(dead)
+        elif mark.read_text() != dead:
+            mark.unlink()
+            shutil.rmtree(jobdir, ignore_errors=True)
+            return True
         return False
-    mark.write_text("1")
-    return True
+
+
+def job_of(g: Gate, key: tuple[Any, ...], since: list[int]) -> Path:
+    """The folder of the job for `key`. A run after a resume gets its own, so a failure from before
+    it is not read again; but one that still runs, or passed, is waited for and not started anew."""
+    def at(n: int) -> Path:
+        return g.jobs_dir / ledger.digest(*key, *([n] if n else []))[:16]
+
+    for n in [0, *since[:-1]] if since else []:
+        state_, res, _ = job_state(at(n))
+        passed = state_ == "done" and res.get("rc") == 0 and not res.get("stale")
+        if state_ in ("queued", "running") or passed:
+            return at(n)
+    return at(since[-1] if since else 0)
 
 
 LOOKS = (0.1, 30.0)  # seconds between two looks at a job: the first ones, and the longest
 
 
-def wait_jobs(jobs: Iterable[Path]) -> None:
+def wait_jobs(jobs: Iterable[Path], engine: int) -> None:
     """Returns when none of `jobs` runs or queues any more, looking less often the longer it takes.
     The time of the step around it does not run meanwhile (`WAITS`): each job has its own limit.
-    A step whose engine is gone ends here: the job goes on, and a resume finds it."""
+    A step whose `engine` (its parent process) is gone ends here and writes nothing more: the job
+    goes on, and a resume finds it."""
     waits = Path(os.environ[WAITS]) if os.environ.get(WAITS) else None
-    engine, pause, left = os.getppid(), LOOKS[0], list(jobs)
+    pause, left = LOOKS[0], list(jobs)
     try:
         if waits:
             with contextlib.suppress(OSError):
                 waits.write_text(str(os.getpid()))
-        while left := [j for j in left if job_state(j)[0] in ("queued", "running")]:
+        while True:
+            left = [j for j in left if job_state(j)[0] in ("queued", "running")]
             if os.getppid() != engine:
                 raise SystemExit("the engine that waited for this suite is gone")
+            if not left:
+                return
             time.sleep(pause)
             pause = min(pause * 1.3, LOOKS[1])
     finally:
@@ -684,10 +717,10 @@ def wait_jobs(jobs: Iterable[Path]) -> None:
 
 
 def settle(g: Gate) -> GateResult:
-    """`evaluate`, waited out: once when the jobs start and once each time all of them ended, so
-    the checks around the suites do not run on every look. Still `pending` only when nothing runs
-    and three looks in a row change nothing."""
-    idle = 0
+    """`evaluate`, waited out: once when the jobs start and once each time all of them ended (the
+    base's run follows a failure), so the checks around the suites do not run on every look. Still
+    `pending` only when nothing runs and three looks in a row change nothing."""
+    idle, engine = 0, os.getppid()
     while True:
         g.live.clear()
         res = evaluate(g)
@@ -696,7 +729,7 @@ def settle(g: Gate) -> GateResult:
         idle = 0 if g.live else idle + 1
         if idle == 3:
             return res
-        wait_jobs(g.live)
+        wait_jobs(g.live, engine)
 
 
 def checkpoint(
@@ -715,13 +748,10 @@ def checkpoint(
     nonce = flaky_count(recs, g.mid, name)
     if rec := find_checkpoint(recs, (name, side, code, inputs, nonce)):
         return rec
-    since = resumed(recs)  # a run after a resume gets its own job: the old output is not read
-    jobdir = (
-        g.jobs_dir
-        / ledger.digest(*(name, side, code, inputs, nonce), *([since] if since else []))[:16]
-    )
+    since = [int(r.get("n", 0)) for r in recs if r.get("t") == "resume"]
+    jobdir = job_of(g, (name, side, code, inputs, nonce), sorted(since))
     state_, res, text = job_state(jobdir)
-    if state_ == "lost" and not first_loss(jobdir):
+    if state_ == "lost" and died_twice(jobdir):
         return {"env": True, "died": True, "result": "FAIL", "tail": DIED_TWICE}
     if state_ in ("none", "lost"):
         g.live.add(jobdir)
@@ -924,8 +954,9 @@ def evaluate(g: Gate) -> GateResult:
     ok, why = rule_test_ok(g, st)
     if not ok:
         res.fail("ruletest", why)
-    code = g.code(g.top)
-    for suite in [] if g.docs_only else suites_of(g):
+    code, died = g.code(g.top), False
+    # a suite that starts now would still run while a builder repairs what already failed
+    for suite in [] if g.docs_only or res.failed else suites_of(g):
         name, cmd = str(suite["name"]), str(suite["cmd"])
         verdict, note, tail = check_one(g, name, cmd, target, suite_timeout(suite))
         if verdict == "env" and retry_setup(g, name, note, code, target):
@@ -941,8 +972,8 @@ def evaluate(g: Gate) -> GateResult:
             res.environment = True
             res.fail("tests", f"{name}: the {note} checkout lacks what the plan's setup installs")
             res.lines += tail
-        elif verdict == "died":
-            res.environment = True
+        elif verdict == "died":  # `checks.ENV_SIGNATURES` parks on these words
+            died = True
             res.fail("tests", f"{name}: {tail[0]}")
         elif verdict == "inconclusive":
             n = flaky_count(g.records(), g.mid, name, resumed(g.records())) + 1
@@ -965,11 +996,13 @@ def evaluate(g: Gate) -> GateResult:
         else:
             res.fail("tests", f"{name}" + (f" ({note})" if note else ""))
             res.lines += tail
+    if died:  # nothing another suite still shows changes that
+        res.pending = False
     if res.failed:
         res.code = 1
     elif res.pending:
         res.code = 3
-    if not res.pending:
+    if not res.pending and not g.live:
         drop_baseline(g)
     return res
 

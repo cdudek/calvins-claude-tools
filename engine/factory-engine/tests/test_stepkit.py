@@ -79,6 +79,23 @@ def test_suites_pending_records_a_job_with_a_deadline(monkeypatch: pytest.Monkey
     assert gate.suites_eval(doc(out["output"]), kit(FakeChange())) == {"outcome": "pending"}
 
 
+def test_a_receipt_is_for_the_code_whose_reviews_were_checked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    leg, wrote = FakeChange(), []
+
+    def settle(g: Any) -> gate_run.GateResult:
+        leg.code = "0ther"  # somebody committed while it waited
+        return gate_run.GateResult()
+
+    monkeypatch.setattr(gate_run.Gate, "from_doc", lambda d, k: _FakeGate())
+    monkeypatch.setattr(gate_run, "settle", settle)
+    monkeypatch.setattr(gate_run, "record_gate", lambda g: wrote.append(1))
+    monkeypatch.setattr(gate, "adr_problems", lambda *a: [])
+    out = gate.receipt_run(doc(suites={"sha": "c0de", "code": 0}), kit(leg))["output"]
+    assert out["code"] is None and out["reopenAt"] == "suites" and not wrote
+
+
 def test_receipt_pending_is_a_poll_of_a_job_not_a_repeat_visit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
