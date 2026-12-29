@@ -42,6 +42,10 @@ class ChangePort(Protocol):
 
     def withheld_checks(self) -> set[str]: ...
 
+    def hidden_text(self) -> list[str]: ...
+
+    def spec_text(self) -> str: ...
+
 
 @dataclass
 class Change:
@@ -112,13 +116,24 @@ class Change:
             [json.loads(ln) for ln in file.read_text().splitlines() if ln] if file.is_file() else []
         )
 
-    def req_hash(self, req: str, covering: list[str]) -> str:
-        """What a requirement means: its delta line and the milestones that cover it, so a
-        changed criterion needs fresh evidence."""
+    def hidden_text(self) -> list[str]:
+        """Every hidden file with its name, to keep its words from a builder."""
+        store = self._store()
+        files = sorted(p for p in store.rglob("*") if p.is_file()) if store.is_dir() else []
+        return [f"`{p.relative_to(store)}` `{p.name}` `{p.stem}`\n{p.read_text(errors='replace')}"
+                for p in files]  # fmt: skip
+
+    def spec_text(self) -> str:
+        """The approved requirements, which a builder has too."""
         spec = f"{self.approved}:changes/{self.slug}/delta.md"
         p = subprocess.run(
             ["git", "-C", str(self.repo), "show", spec], capture_output=True, text=True
         )
+        return p.stdout if p.returncode == 0 else ""
+
+    def req_hash(self, req: str, covering: list[str]) -> str:
+        """What a requirement means: its delta line and the milestones that cover it, so a
+        changed criterion needs fresh evidence."""
         pattern = re.compile(rf"^[-*\s]*{re.escape(req)}\b.*$", re.M)
-        line = "\n".join(pattern.findall(p.stdout)) if p.returncode == 0 else ""
+        line = "\n".join(pattern.findall(self.spec_text()))
         return ledger.digest(line, json.dumps(sorted(covering)))

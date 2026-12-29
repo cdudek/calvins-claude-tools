@@ -16,7 +16,7 @@ from typing import Any
 from factory_engine import ci_paths
 from factory_engine import light as light_path
 from factory_engine.basetip import change_doc
-from factory_engine.stepkit import app, baseline, checks, proof, readiness, receipts, report
+from factory_engine.stepkit import app, baseline, checks, proof, readiness, receipts, report, told
 from factory_engine.stepkit import design as design_step
 from factory_engine.stepkit.checks import UNCHECKED as UNCHECKED
 from factory_engine.stepkit.findings import format_finding, is_blocking, touched_line
@@ -783,7 +783,7 @@ def _evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
             "log": "check environment: " + gate.tails(),
         }
     if not gate.ok:
-        return {"outcome": "bug", "log": gate.tails()}
+        return {"outcome": "bug", "log": f"{told.CHECKS_FAILED} {gate.tails()}"}
     seen = gate.header().splitlines()[0] if gate.unchecked else ""  # said in every verdict's log
     if gate.ran:  # the repo's own checks, for the release PR's proof
         kit.change.add(
@@ -814,8 +814,8 @@ def _evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         rep = {**rep, "requirements": rows}
         clash = contradictions(rows, gate, exp["candidate"])
     if isinstance(rep, dict):  # the light path's code-run tests, or what an earlier visit saw
-        told = [own_words(s, ins) for s in rep.get("scenarios") or []]
-        rep = unlooked({**rep, "scenarios": with_scenarios(told, exp), "evaluated": True}, exp)
+        looked = [own_words(s, ins) for s in rep.get("scenarios") or []]
+        rep = unlooked({**rep, "scenarios": with_scenarios(looked, exp), "evaluated": True}, exp)
     # the light path's hidden tests ran in code (`hidden-tests`): no agent owes a scenario
     owed = kit.change.holdout_ids() if ins.get("scope") == "final" and not light(ins) else []
     owed = [i for i in owed if report._sid(i) not in gone]
@@ -850,7 +850,8 @@ def _evaluate(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                     "items": items,
                     "output": {**rep, "proofReasons": reasons, "notCapturable": nocap}}  # fmt: skip
         return {"outcome": "unproven", "log": why + "\n" + log, "items": items, "output": rep}
-    touched = touched_line(rep) if outcome in ("bug", "gap") else ""  # the fix round's grant
+    # the fix round's grant
+    touched = touched_line(rep, may_name(kit)) if outcome in ("bug", "gap") else ""
     return {"outcome": outcome, "log": "\n".join(x for x in (seen, clash, log, touched) if x),
             "items": items, "output": rep}  # fmt: skip
 
@@ -866,6 +867,18 @@ def record_owner_checks(kit: Kit, ms: str, ins: dict[str, Any], rep: Any, code: 
                             "result": row["result"], "codeSha": code})  # fmt: skip
 
 
+LABELS = ("bug", "gap", "builder", "carried", "hidden-tests")  # anything else is free text
+
+
+def may_name(kit: Kit) -> Callable[[str], bool]:
+    """Whether a path the checker names may be told: one of the repo's, else no hidden file's."""
+    try:
+        hidden, spec = kit.change.hidden_text(), kit.change.spec_text()
+    except OSError:
+        return lambda p: (kit.cwd / p).exists()
+    return lambda p: (kit.cwd / p).exists() or bool(told.public(p, hidden, spec))
+
+
 def record_verify(
     kit: Kit, ms: str, exp: dict[str, Any], chk: report.Checked, code: str, verdict: str
 ) -> str:
@@ -876,12 +889,37 @@ def record_verify(
     cand, digest = str(exp["candidate"]), exp.get("holdoutDigest")
     rows = [(r, chk.rows[r["id"]]) for r in exp["requirements"] if r["id"] in chk.rows]
     rows = [(r, row) for r, row in rows if row["result"] in ("PASS", "FAIL")]
+    named = may_name(kit)
+    hidden, spec, ids, same = [], "", [], False
+    try:  # compared with the very files the checker was given, else none of its words is kept
+        hidden, spec = kit.change.hidden_text(), kit.change.spec_text()
+        ids, same = kit.change.holdout_ids(), kit.change.holdout_digest() == digest
+    except OSError:
+        pass
+
+    def said(row: dict[str, Any]) -> dict[str, Any]:
+        """The checker's words that hold nothing of a hidden scenario (`told`), for its repair."""
+        parts = row.get("forBuilder") if row["result"] == "FAIL" else None
+        words = {k: told.plain(parts.get(k), hidden, spec, ids) for k, _ in told.PARTS} if (
+            same and isinstance(parts, dict)) else {}  # fmt: skip
+        return {"told": words} if words and all(words.values()) else {}
+
+    def line(text: Any, n: int) -> str:
+        text = " ".join(str(text or "").split())
+        return text[:n] if same and told.public(text[: told.LONGEST], hidden, spec, ids) else ""
+
+    def places(row: dict[str, Any]) -> dict[str, Any]:
+        found = [touched_line({"requirements": [{"result": "FAIL", "instances": [i]}]}, named)
+                 and str(i).split()[0] for i in row.get("instances") or []]  # fmt: skip
+        return {"instances": [x for x in found if x]} if any(found) else {}
+
+
     recs: list[dict[str, Any]] = [
         {"t": "verify", "M": ms, "req": r["id"], "codeSha": code, "inputHash": r["inputHash"],
-         "digest": digest, "result": row["result"], "label": row.get("label"), "revision": cand,
-         "command": str(row.get("command") or "")[:200],
-         "observed": str(row.get("observed") or "")[:300],
-         **({"instances": row["instances"]} if row.get("instances") else {})}
+         "digest": digest, "result": row["result"], "revision": cand,
+         "label": row.get("label") if row.get("label") in LABELS else None,
+         "command": line(row.get("command"), 200),
+         "observed": line(row.get("observed"), 300), **said(row), **places(row)}
         for r, row in rows
     ]  # fmt: skip
     # the hidden checks' results, by id only (never their contents): the release PR's proof. Not a
@@ -896,19 +934,24 @@ def record_verify(
         {"t": "verify", "M": ms, "req": "*report*", "codeSha": code, "inputHash": "",
          "digest": digest, "result": "FAIL" if wide else "PASS", "revision": cand}
     )  # fmt: skip
-    for rec in recs:
+    kinds = ("verify", "attempt", "round", "retry")
+    was = [r for r in kit.change.records() if r.get("M") == ms and r.get("t") in kinds]
+    told_before = len(was) > len(recs) and was[-1].get("kind") == "gap" and all(
+        rec.items() <= r.items() for rec, r in zip(recs, was[-1 - len(recs) : -1], strict=True)
+    )  # the engine was stopped after this very report: it is on record and charged
+    for rec in recs if not told_before else ():
         kit.change.add(rec)
     if not rows:  # nothing exercised: unverified, never a failure to fix
         return f"{ms}: every requirement is UNVERIFIED at code {code}"
     if not failed and not wide:
         return f"{ms} {len(rows)} requirement(s) PASS at code {code}"
-    n = 1 + sum(
-        1 for r in kit.change.records()
-        if r.get("t") == "attempt" and r.get("kind") == "gap" and r.get("M") == ms
-    )  # fmt: skip
+    n = (not told_before) + sum(
+        1 for r in was if r.get("t") == "attempt" and r.get("kind") == "gap"
+    )
     names = ", ".join(failed) or "report-wide FAIL"
     what = f"{ms} fails verification: {names}"
-    kit.change.add({"t": "attempt", "kind": "gap", "M": ms, "what": what, "n": n})
+    if not told_before:
+        kit.change.add({"t": "attempt", "kind": "gap", "M": ms, "what": what, "n": n})
     return f"{what} at code {code} (gap round {n})"
 
 
@@ -964,9 +1007,8 @@ def proven(rows: Any, exp: dict[str, Any], gate: checks.Outcome, cand: str) -> l
 
 
 def contradictions(rows: list[dict[str, Any]], gate: checks.Outcome, cand: str) -> str:
-    """One line per gate-proved requirement the model saw FAIL: both observations, for the log."""
+    """One line per gate-proved requirement the model saw FAIL, for the log."""
     return "\n".join(
-        f"{r['id']}: the check that proves it passed at {cand[:12]}, the verifier observed FAIL: "
-        + (str(r.get("observed") or "").strip().splitlines() or ["-"])[0][:200]
+        f"{r['id']}: the check that proves it passed at {cand[:12]}, the verifier observed FAIL"
         for r in rows if r.get("id") in gate.proved and r.get("result") == "FAIL"
     )  # fmt: skip

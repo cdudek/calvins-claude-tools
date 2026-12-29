@@ -18,6 +18,7 @@ from factory_engine.record import RunRecord
 from factory_engine.stepkit import native
 from factory_engine.stepkit.fake import FakeShell, FakeTasks
 from factory_engine.stepkit.native import NativeEnv, NativeRouter
+from factory_engine.stepkit.told import CHECKS_FAILED
 from factory_engine.tasks import Out
 
 SHA = "a" * 40
@@ -63,6 +64,7 @@ def call(name: str, **inputs: Any) -> StepCall:
     return StepCall("s", "run", name, 1, 1, inputs)
 
 
+FAILED = CHECKS_FAILED
 MS = {"id": "M1", "tasks": [{"id": f"T{n}", "files": [f"f{n}.py"]} for n in range(1, 5)]}
 
 
@@ -297,13 +299,13 @@ def test_builder_fix_runs_a_builder_in_a_gap_task_worktree(tmp_path: Path) -> No
     tasks.replies["start"] = lambda t: Out(True, t, "started", tmp_path / "g")
     agent = FakeAgent()
     res = native.builder_fix(
-        call("x", milestone=MS, kind="gap", log="req-1 fails"), env(agent, tasks, tmp_path)
+        call("x", milestone=MS, kind="gap", log=f"{FAILED} req-1 fails"), env(agent, tasks, tmp_path)
     )
     assert res.output is not None
     # no round exists yet: the first is 1, whatever verify charged (integrity wants 1..n)
     assert res.output["task"] == "M1-gap1" and res.output["status"] == "done"
     files = ["f1.py", "f2.py", "f3.py", "f4.py"]  # the round's grant is a ledger record
-    assert tasks.grants == [("gap", files, "gap: req-1 fails", "M1-gap1")]
+    assert tasks.grants == [("gap", files, f"gap: {FAILED} req-1 fails", "M1-gap1")]
     tasks.round = 2  # the ledger now knows round 1
     again = native.builder_fix(
         call("x", milestone=MS, kind="gap", log="req-1 still fails"), env(agent, tasks, tmp_path)
@@ -323,7 +325,7 @@ def test_builder_fix_runs_a_builder_in_a_gap_task_worktree(tmp_path: Path) -> No
 def test_a_fix_that_changes_nothing_stops_instead_of_looping(tmp_path: Path) -> None:
     tasks = FakeTasks({"finish": Out(True, "M1-gap1 no changes", "nochange")})
     res = native.builder_fix(
-        call("x", milestone=MS, kind="bug", log="CHEAP FAIL: biome failed\nmore"),
+        call("x", milestone=MS, kind="bug", log=f"{FAILED} CHEAP FAIL: biome failed\nmore"),
         env(FakeAgent(), tasks, tmp_path),
     )
     assert res.output is not None and res.output["status"] == "exhausted"
@@ -366,7 +368,8 @@ def test_a_release_fix_round_owns_every_task_of_every_milestone(tmp_path: Path) 
     tasks = FakeTasks()
     agent = FakeAgent()
     native.builder_fix(
-        call("x", milestone=m2, milestones=[m1, m2], kind="bug", log="next.config.ts is wrong"),
+        call("x", milestone=m2, milestones=[m1, m2], kind="bug",
+             log=f"{FAILED} next.config.ts is wrong"),
         env(agent, tasks, tmp_path),
     )
     assert agent.calls[0].inputs["owned"] == ["app/page.tsx", "next.config.ts"]
