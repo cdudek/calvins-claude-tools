@@ -161,6 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     cli_plan.add_parsers(sub)
     cli_verify.add_parsers(sub)
     cli_doctor.add_parsers(sub)
+    sub.add_parser("old-runs", help="unfinished runs that still need an old reader; reads only")
     cli_evidence.add_parsers(sub)
     close.add_parsers(sub)
     cleanup.add_parsers(sub)
@@ -194,6 +195,10 @@ def _dispatch(args: argparse.Namespace) -> int:
             return cleanup.cmd_clean(args)
         if args.cmd == "calibrate":
             return calibrate.cmd(args)
+        if args.cmd == "old-runs":
+            from factory_engine import old_runs
+
+            return old_runs.main(Path.cwd())
         if args.cmd == "doctor":
             return cli_doctor.run(args.port, Path(args.cwd))
         if args.cmd in cli_verify.COMMANDS:

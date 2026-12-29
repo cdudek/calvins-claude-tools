@@ -1436,48 +1436,6 @@ def _close_stopped_children(store: Store, r: RunRecord, keep: set[str]) -> None:
         GitRefStore(repo, f"{run}/{key}").update(close)
 
 
-def reopen_defaulted_items(store: Store) -> int:
-    """Repair for a run an engine before 2.9.5 left: its item questions the engine accepted by
-    default (the owner never saw them) are asked again, grouped per step like any other items.
-    Each old question is superseded and points at the one that replaces it, so its issue
-    closes with "Replaced by #<new issue>" once the new one is posted. Nothing is rewound: a
-    default only ever took `accept`, which changes nothing in the run (apply_answers has an
-    effect for it only on an approval item, and those are never defaulted). Returns how many
-    old questions it replaced; a second call finds none."""
-    replaced: list[int] = []
-
-    def mutate(r: RunRecord) -> None:
-        items = {i["id"]: i for i in r.items}
-        if r.status == DONE:  # "block the run" would be a dead option on a finished run
-            return replaced.append(0)
-        old = [
-            q for q in r.questions
-            if q["kind"] == ITEM and q["status"] == ANSWERED and q.get("by") == DEFAULT
-            and not q.get("confirmed") and q["id"] in items
-            and items[q["id"]].get("kind") not in SPECIAL
-            and next(o["action"] for o in q["options"] if o["key"] == q["answer"]) == "accept"
-        ]  # fmt: skip
-        taken = {q["id"] for q in r.questions}
-        fresh: list[dict[str, Any]] = []
-        for step in dict.fromkeys(q["step"] for q in old):
-            mine = [q for q in old if q["step"] == step]
-            if len(mine) > 1:
-                new = group_question(step, [items[q["id"]] for q in mine], _group_id(step, taken))
-                taken.add(new["id"])
-            else:
-                new = item_question(items[mine[0]["id"]])
-            fresh.append(new)
-            for q in mine:
-                q["replacedBy"] = new["id"]
-        for q in old:  # the old question steps aside: its id is the item's, and the new one's too
-            q.update(id=f"{q['id']}-default", status=SUPERSEDED)
-        r.questions.extend(fresh)
-        replaced.append(len(old))
-
-    store.update(mutate)
-    return replaced[-1]
-
-
 _HOLDOUT = re.compile(r"scenario|holdout|hidden", re.I)
 _NOTE = re.compile(r"^`[\w-]+` used its \d+ visit")  # the engine's own note, not a finding
 _HEAD = re.compile(r"^(\S+: \w+ \S+:\d+) (.*)$", re.S)
@@ -1858,68 +1816,6 @@ def grant_fix_round(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
             mine <= ids or o["kind"] == STOP
         ):  # fmt: skip
             o.update(status=SUPERSEDED, covers=qid)
-
-
-def rescope_fix_rounds(store: Store) -> int:
-    """Repair for a run an engine before 2.12.3 left: a round the owner granted on one item or one
-    group covered every open finding of the release, the ones already accepted or shipped too.
-    The grant is scoped again to what its own question covers (a record that replaces the items
-    of the old one, `narrows`), and the other items give up the round they were stamped with.
-    Returns how many grants it narrowed; a second call finds none."""
-    repo = getattr(store, "repo", None)
-    rec = store.load()
-    slug = str(((rec.plan if rec else {}).get("change") or {}).get("slug") or "")
-    if repo is None or rec is None or not slug:
-        return 0
-    done: list[dict[str, Any]] = []
-
-    def build(recs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
-        done.clear()
-        out: list[dict[str, Any]] = []
-        # only the newest grants can still act: an older one was spent by its round
-        newest = max(
-            (int(x.get("rounds") or 0) for x in recs if x.get("kind") == FIX_ROUND), default=0
-        )
-        for q in rec.questions:
-            if q["kind"] != ITEM or q["status"] != ANSWERED or not q.get("applied"):
-                continue
-            act = next((o["action"] for o in q["options"] if o["key"] == q.get("answer")), "")
-            if act != FIX_ROUND:
-                continue
-            why = f"owner answered {q['id']}"
-            grant = next(
-                (
-                    x
-                    for x in recs
-                    if x.get("t") == "grant"
-                    and x.get("kind") == FIX_ROUND
-                    and x.get("why") == why
-                    and not x.get("itemsOnly")
-                ),
-                None,
-            )
-            if grant is None or grant.get("scoped") or int(grant.get("rounds") or 0) < newest:
-                continue
-            if any(x.get("narrows") == why for x in recs):
-                continue
-            held, covered, _, _ = round_items(rec, q, recs)
-            keep = {k: v for k, v in grant.items() if k not in ("n", "ts")}
-            out.append({**keep, "items": covered, "itemsOnly": True, "narrows": why})
-            if len(covered) < len(grant.get("items") or []):
-                done.append({"park": grant.get("park"), "keep": [i["id"] for i in held]})
-        return out or None
-
-    ledger.append(repo, slug, build)
-
-    def mutate(r: RunRecord) -> None:
-        for d in done:
-            for i in r.items:
-                if i.get("fixRound") == d["park"] and i["id"] not in d["keep"]:
-                    i.pop("fixRound")
-
-    if done:
-        store.update(mutate)
-    return len(done)
 
 
 # the release's steps after triage: only triage starts a granted round, and they do not reach it

@@ -47,9 +47,7 @@ from factory_engine.questions import (
     rebuild_never_built,
     record_answer,
     refresh_fix_offer,
-    reopen_defaulted_items,
     reopen_unjudged,
-    rescope_fix_rounds,
     start_fix_round,
     surfacer,
     unposted,
@@ -522,10 +520,6 @@ def _take_answers(
             print(f"recorded from the issue: {d}")
         for m in refused:
             print(f"refused: {m}", file=sys.stderr)
-    if n := reopen_defaulted_items(store):
-        print(f"{run_id}: {n} item questions an older engine accepted by default are asked again")
-        if tracker is not None and issue:
-            post_open(store, tracker, comment_answers=by_comment and bool(cfg.owner))
     if n := dedupe_questions(store):
         print(f"{run_id}: {n} earlier question(s) about the same step are replaced by its newest")
         if tracker is not None and issue:
@@ -537,8 +531,6 @@ def _take_answers(
         )
         if tracker is not None and issue:
             post_open(store, tracker, comment_answers=by_comment and bool(cfg.owner))
-    if n := rescope_fix_rounds(store):
-        print(f"{run_id}: {n} granted fix round(s) now cover only what their own question covers")
     if n := reopen_unjudged(store):
         print(f"{run_id}: {n} finding(s) closed before a review saw the fix are open again")
         if tracker is not None and issue:

@@ -51,17 +51,28 @@ LIMIT = 900.0  # seconds one try may take; an undisturbed build is done in one
 
 # The number of a write is its line in `writes`; `keep` lists the ones to copy, one a line.
 NOTE = """
+refs() {  # what a git command that runs beside the copy would change in it
+  (cd "$R/app/.git" 2>/dev/null && find refs worktrees packed-refs HEAD -type f \\
+    -exec cksum {} + 2>/dev/null | sort)
+}
+copy() {  # `cp -c` is a Mac's; no git command starts meanwhile, and one under way ends first
+  was=$(refs)
+  cp -cpR "$R" "$c" 2>/dev/null || { rm -rf "$c"; cp -a "$R" "$c" 2>> "$R.cut/why"; } || return 1
+  [ "$was" = "$(refs)" ]
+}
 note() {
   until mkdir "$R.lock" 2>/dev/null; do sleep 0.05; done  # one at a time: a number, then its copy
   echo "$1" >> "$R/writes"
   n=$(wc -l < "$R/writes" | tr -d ' ')
   if grep -qx "$n" "$R/keep"; then
     c="$R.cut/$n" t=0  # a file another part of the build removes meanwhile ends a copy: afresh
-    until cp -cpR "$R" "$c" 2>/dev/null || { rm -rf "$c"; cp -a "$R" "$c" 2>> "$R.cut/why"; }; do
+    mkdir "$R.still"
+    until copy; do
       rm -rf "$c"; t=$((t + 1))
       [ $t -lt 5 ] || { echo "$n" >> "$R.cut/failed"; break; }
       sleep 0.2
     done
+    rmdir "$R.still"
   fi
   rmdir "$R.lock"
 }
@@ -69,6 +80,7 @@ note() {
 GIT = """#!/bin/sh
 R=@ROOT@
 @NOTE@
+while [ -d "$R.still" ]; do sleep 0.05; done
 @GIT@ "$@"; rc=$?
 if [ $rc = 0 ]; then
   while [ "$1" = -C ] || [ "$1" = -c ]; do shift 2; done
