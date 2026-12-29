@@ -41,6 +41,7 @@ def ref_error(ref: str, step_ids: set[str], plan_schema: dict[str, str]) -> str 
 
 class RecordView(Protocol):
     visits: dict[str, int]
+    restarts: dict[str, int]
     outcomes: dict[str, str]
     data: dict[str, dict[str, Any]]
     plan: dict[str, Any]
@@ -64,7 +65,7 @@ def resolve(ref: str, rec: RecordView) -> Any:
         return _dig(rec.issue, parts[1:])
     sid, name = parts[1], parts[2]
     if name == "visits":
-        return rec.visits.get(sid, 0)
+        return max(0, rec.visits.get(sid, 0) - rec.restarts.get(sid, 0))
     if name == "outcome":
         return rec.outcomes.get(sid)
     return _dig(rec.data.get(sid, {}).get(name), parts[3:])

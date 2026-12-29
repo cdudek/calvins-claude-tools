@@ -67,6 +67,7 @@ Rules the plan left open, decided here:
 
 from __future__ import annotations
 
+import secrets
 import threading
 import time
 from collections.abc import Callable
@@ -116,7 +117,8 @@ REPEATED = "repeated cause:"  # a same-failure park's reason
 # steps whose failing output may say the machine broke (the rest quote code or the agent's words);
 # the gate puts the failing suite's tail in its log, a verifier's checks speak in its eval's log
 ENV_CHECKED = ("gate-suites", "gate-receipt", "verifier", "final-verify", "maintain-verify")
-MARKS_RETRY = ("refresh-from-tip", "build-tasks", "builder-fix")  # they put it in the ledger
+# the steps that put the owner's retry in the ledger
+MARKS_RETRY = ("refresh-from-tip", "build-tasks", "builder-fix", "proof-fix")
 LOGIN_CMD = "claude auth login"  # no expiry to read: said once a step failed
 _GROUP_DEF = StepDef(name="parallel")  # a group's `done` is routed like a step with no outcomes
 
@@ -361,6 +363,8 @@ class Executor:
             if resuming:
                 return
             r.visits[sid] = r.visits.get(sid, 0) + 1
+            if restarting:
+                r.restarts[sid] = r.restarts.get(sid, 0) + 1
             r.inflight = sid
             r.progress.pop(sid, None)
             r.sessions.pop(sid, None)
@@ -443,7 +447,7 @@ class Executor:
             limit = resolve(limit, rec)
             if isinstance(limit, bool) or not isinstance(limit, int):
                 return f"`{step.max_visits}` is not set to an integer in the plan"
-        used = (rec.rejections if step.count_visits else rec.visits).get(sid, 0)
+        used = rec.rejections.get(sid, 0) if step.count_visits else rec.spent(sid)
         if not resuming and limit is not None and used >= limit and not rnd.get("due"):
             # its last log says what it kept running into (a PR and its conflicting files)
             why = f"`{sid}` used its {limit} visit(s)" + headline(
@@ -489,7 +493,7 @@ class Executor:
         r.sent[fix] = {"step": sid, "visit": r.visits.get(sid, 0), "items": [{"reason": why}]}
         r.data.setdefault(fix, {})["unavailable"] = "reopened"  # its old verdict is no reuse
         r.current = fix
-        r.retrying = True  # the round gets a fresh attempt budget
+        r.retrying = secrets.token_hex(4)  # the round gets a fresh attempt budget
 
     def _finish_visit(
         self,
@@ -521,6 +525,8 @@ class Executor:
             nonlocal target
             said = headline(v.why) or headline(v.log)
             r.cuts.pop(sid, None)
+            if step.uses in MARKS_RETRY:  # this visit wrote it down
+                r.retrying = ""
             rnd = r.rounds.get(sid) or {}
             cap = step.max_visits
             cap = resolve(cap, r) if isinstance(cap, str) else cap
@@ -610,7 +616,8 @@ class Executor:
             r.data[sid] = {"log": v.log, "output": v.output, "commits": v.commits or [],
                            "turns": v.turns, "unavailable": "environment"}  # fmt: skip
             r.visits[sid] = max(0, r.visits.get(sid, 1) - 1)
-            r.retrying = r.retrying and step.uses not in MARKS_RETRY
+            if step.uses in MARKS_RETRY:  # this visit wrote it down
+                r.retrying = ""
             r.cuts.pop(sid, None)
             r.progress.pop(sid, None)
             if r.pending and r.pending["step"] == sid:
@@ -857,6 +864,8 @@ class Executor:
         return v
 
     def _resume_eval(self, rec: RunRecord, step: FlowStep, sd: StepDef) -> RunRecord | None:
+        if step.uses == "refresh-from-tip":  # its stored `clean` is no merge of the tip as it is
+            return None
         sid, start = step.id, self.clock()
         out = rec.data.get(sid, {}).get("output")
         visit = rec.visits[sid]
@@ -897,7 +906,6 @@ class Executor:
         """Move the record to `target`. Runs inside a store mutation, so it only touches `r`.
         A member of group `group` moves the run only to stop it (the first stop wins, and the run
         resumes at the group) or to record an item; where it goes next is the group's route."""
-        r.retrying = r.retrying and step.uses not in MARKS_RETRY  # this visit wrote it down
         home = group or step.id
         if group and (r.status != "running" or target in self.steps or target == DONE):
             return
@@ -989,7 +997,7 @@ class Executor:
         r.recent = []  # the owner's retry is a new decision, as in questions.apply_answers
         # so is its stall window: repeats before the retry do not count
         r.stall, r.cause, r.gave_up = {}, {}, {}
-        r.retrying = True  # the next build, refresh or fix step records the retry
+        r.retrying = secrets.token_hex(4)  # the next build, refresh or fix step records the retry
         if (target := self._refresh_first(r, None)) is not None:  # a fix on the base reaches it
             r.current = target
 
@@ -998,13 +1006,12 @@ class Executor:
         landed there reaches its branch before any check runs again: the step to go to, or None."""
         refresh = next((s.id for s in self.steps.values() if s.uses == "refresh-from-tip"), None)
         if getattr(self.steps.get(target or r.current or ""), "uses", "") == "build-tasks":
-            r.retrying = True  # build runs `target` again itself and marks the retry
+            # build runs `target` again itself and marks the retry
+            r.retrying = r.retrying or secrets.token_hex(4)
             return None
         built = any(r.visits.get(s.id) for s in self.steps.values() if s.uses == "build-tasks")
         if not (refresh and built) or (target or r.current) == refresh:
             return None
-        # its stored `clean` must not stand in for a new merge
-        r.data.setdefault(refresh, {})["unavailable"] = "reopened"
         return refresh
 
     def _unbuilt(self, r: RunRecord) -> str | None:
@@ -1094,7 +1101,7 @@ class Executor:
     def _inputs(self, step: FlowStep, rec: RunRecord) -> dict[str, Any]:
         ins = {k: resolve(v, rec) if is_ref(v) else v for k, v in step.with_.items()}
         if rec.retrying and step.uses in MARKS_RETRY:
-            ins["retry"] = True  # the step marks the owner's retry
+            ins["retry"] = rec.retrying  # the step marks the owner's retry
         return ins
 
     def _used_defs(self) -> list[str]:

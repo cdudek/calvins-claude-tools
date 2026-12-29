@@ -189,4 +189,86 @@ def test_a_retry_the_engine_was_stopped_in_still_reaches_the_step_that_records_i
     with pytest.raises(KeyboardInterrupt):
         ex.run(resume=True)
     rec = Executor(flow, defs, store, ports.ports).run(resume=True)  # a new process
-    assert rec.status == "done" and asked == [True, True, None]  # once per decision, not per fix
+    assert rec.status == "done" and asked[0] and asked == [asked[0]] * 2 + [None]  # one decision
+
+
+def test_one_decision_is_one_retry_in_the_ledger(w: World) -> None:  # noqa: F811
+    c = replace(review(), inputs={**review().inputs, "retry": "d1"})
+    with pytest.raises(Killed):
+        native.builder_fix(c, env_of(w, Dies()))
+    native.builder_fix(again(c), env_of(w, Builder(commit("src/a.ts", "a2\n"))))
+    assert len(rows(w, t="retry")) == 1 and attempts(w) == 1
+
+
+class Dies(FakeAgent):
+    def run(self, c: StepCall) -> Result:
+        raise Killed
+
+
+def stopped_after(w: World, monkeypatch: pytest.MonkeyPatch, agent: Any) -> None:  # noqa: F811
+    """The round's branch is settled, and the engine stops before the round's end is written."""
+    real = w.t.finish
+
+    def finish(*a: Any, **k: Any) -> Any:
+        assert real(*a, **k).ok
+        raise Killed
+
+    with monkeypatch.context() as m, pytest.raises(Killed):
+        m.setattr(w.t, "finish", finish)
+        native.builder_fix(review(), env_of(w, agent))
+
+
+def test_a_merged_round_that_left_an_item_open_is_not_done_after_a_stop(
+    w: World, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:  # fmt: skip
+    class Partial(Builder):
+        def run(self, c: StepCall) -> Result:
+            res = super().run(c)
+            self.work = lambda wt: None  # asked again, it does no more
+            return Result(output={**(res.output or {}), "report": []})  # accounts for nothing
+
+    stopped_after(w, monkeypatch, Partial(commit("src/a.ts", "a2\n")))
+    late = Builder()
+    res = native.builder_fix(again(review()), env_of(w, late))
+    assert late.calls == [] and res.output is not None
+    assert (res.output["status"], res.output["left"]) == ("exhausted", ["item-1"])
+
+
+def test_a_round_without_a_change_is_not_run_again_after_a_stop(
+    w: World, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:  # fmt: skip
+    stopped_after(w, monkeypatch, Builder())
+    late = Builder()
+    res = native.builder_fix(again(review()), env_of(w, late))
+    assert late.calls == [] and res.output is not None and res.output["task"] == "M1-gap1"
+    assert "changed nothing" in res.log and res.output["status"] == "exhausted"
+
+
+def test_a_process_whose_round_another_already_ended_returns_nothing(w: World) -> None:  # noqa: F811
+    class Late(Builder):
+        def run(self, c: StepCall) -> Result:
+            res = super().run(c)
+            for state in ("begun", "ended"):
+                w.t.add({"t": "round", "M": "M1", "T": "M1-gap1", "state": state, "driver": "two"})
+            return res
+
+    with pytest.raises(ledger.Superseded):
+        native.builder_fix(review(), env_of(w, Late(commit("src/a.ts", "a2\n"))))
+
+
+def test_somebody_elses_architecture_commit_is_not_the_fix(w: World) -> None:  # noqa: F811
+    c = StepCall("fix-architecture", "run", "architecture_fix", 1, 1, {"milestone": M1})
+    with pytest.raises(Killed):
+        native.architecture_fix(c, env_of(w, Dies()))
+    (w.ms / "AGENTS.md").write_text("theirs\n")
+    git(w.ms, "commit", "-qam", "docs: our own words")
+    late = Architect(w.ms)
+    native.architecture_fix(again(c), env_of(w, late))
+    assert len(late.calls) == 1
+
+
+def test_a_visit_started_over_is_still_one_visit_for_the_caps_and_the_flow() -> None:
+    from factory_engine.refs import resolve
+
+    rec = RunRecord(run_id="r", flow="f", visits={"fix": 3}, restarts={"fix": 1})
+    assert rec.spent("fix") == 2 == resolve("steps.fix.visits", rec)

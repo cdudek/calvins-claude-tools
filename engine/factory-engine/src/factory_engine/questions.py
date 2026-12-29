@@ -1652,7 +1652,7 @@ def grant_fix_round(store: Store, r: RunRecord, q: dict[str, Any]) -> None:
     ms = str((child.plan.get("milestone") or {}).get("id") or "") if child else ""
     park = child.visits.get("triage", 0) if child else 0
     rounds = (
-        max(child.visits.get("fix-all", 0), child.visits.get("fix-architecture-only", 0))
+        max(child.spent("fix-all"), child.spent("fix-architecture-only"))
         if child
         else 0
     )
@@ -2068,7 +2068,7 @@ def settle_fix_rounds(store: Store) -> None:
             for i in sorted(last - receipts.owner_passed(recs))] or None)  # fmt: skip
         recs = ledger.read(repo, slug)
     passed = receipts.owner_passed(recs)
-    rounds = max(child.visits.get("fix-all", 0), child.visits.get("fix-architecture-only", 0))
+    rounds = max(child.spent("fix-all"), child.spent("fix-architecture-only"))
     # a final-verify finding that repeats an owner finding ("owner item-N") settles with it
     fixed = {i["id"] for i in rec.items if str(i.get("closed") or "").startswith("Fixed")}
     again = {o for i in rec.items if i.get("of") and said(i) for o in i["of"]}
@@ -2128,7 +2128,7 @@ def reopen_unjudged(store: Store) -> int:
         for i in r.items:
             if i["id"] in back and i.pop("closed", None):
                 if (park := back[i["id"]]) is None:
-                    _ask_again(r, i, child.visits.get("fix-all", 0))
+                    _ask_again(r, i, child.spent("fix-all"))
                 else:
                     i["fixRound"] = park
         if None in back.values():  # a run that stays parked has nobody else to ask
