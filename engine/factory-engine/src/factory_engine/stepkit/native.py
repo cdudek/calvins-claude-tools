@@ -2413,12 +2413,19 @@ def _bare(text: str) -> str:
     return " ".join(text.lower().split()).strip(" \"'`.!?")
 
 
+def _stated(text: str) -> str:
+    """`_bare` without what a delta puts around a requirement: its id in front, the outcomes and
+    constraints it cites behind (`- req-2: The system shall ... [outcome-1]`)."""
+    text = re.sub(r"^(?:req-\d+|[a-z0-9-]+/r\d+)\s*:", "", _bare(text))
+    return _bare(re.sub(r"(?:\s*\[(?:outcome|constraint)-\d+\])+$", "", text))
+
+
 def issue_sentence(issue: str, quote: str) -> str:
-    """The whole line or sentence of `issue` that `quote` is (marker, case and spacing ignored),
-    else "": a fragment of a sentence does not state anything."""
-    want = _bare(quote)
+    """The whole line or sentence of `issue` that `quote` is (marker, case, spacing and what stands
+    around a requirement ignored), else "": a fragment of a sentence does not state anything."""
+    want = _stated(quote)
     parts = [p for line in issue.splitlines() for p in [line, *re.split(r"(?<=[.!?])\s+", line)]]
-    return next((p.strip() for p in parts if want and _bare(p) == want), "")
+    return next((p.strip() for p in parts if want and _stated(p) == want), "")
 
 
 def without_unstated_interactions(out: dict[str, Any], issue: str) -> dict[str, Any]:

@@ -7,9 +7,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from factory_engine import ledger
 from factory_engine.stepkit import boards, native, publish, shots
 from factory_engine.stepkit.fake import FakeTasks
+from factory_engine.stepkit.native import issue_sentence
 from factory_engine.tasks import TEST_EDIT_REQUEST, Out, Tasks
 from tests.test_native import FakeAgent, call, env
 from tests.test_tasks import SLUG, World, git
@@ -58,6 +61,48 @@ def ask(w: World, quote: str, forged: str = "") -> Out:
 
 def test_a_quote_of_the_approved_delta_is_granted_though_the_base_lacks_it(tmp_path: Path) -> None:
     out = ask(world(tmp_path), f"req-1: {SAID}. [outcome-1]")
+    assert out.ok, out.text
+
+
+WORDS = "The system shall print `<open> of <all>` below the title."
+REQUIREMENT = f"- req-2: {WORDS} [outcome-1] [constraint-2]"
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "The system shall print `<open> of <all>` below the title.",
+        "the system shall print `<open> of <all>` below the title",
+        "req-2: The system shall print `<open> of <all>` below the title.",
+        "The system shall print `<open> of <all>` below the title. [outcome-1] [constraint-2]",
+        REQUIREMENT,
+    ],
+)
+def test_a_requirement_is_quoted_with_or_without_its_id_and_marks(quote: str) -> None:
+    assert issue_sentence(f"# Delta\n{REQUIREMENT}\n", quote)
+    assert issue_sentence(f"# Delta\n{REQUIREMENT.replace('title.', 'title')}\n", quote)
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "The system shall print `<open> of <all>` above the title.",  # another sentence
+        "req-2: The system shall print `<open> of <all>` above the title. [outcome-1]",
+        "The system shall print `<open> of <all>`",  # a part of it
+        "shall print `<open> of <all>` below the title.",
+        "The system shall print `<open> of <all>` below the title. It may print nothing.",
+        "req-2:",
+        "[outcome-1]",
+        "req-2: [outcome-1]",
+        "",
+    ],
+)
+def test_a_wrong_sentence_is_refused_whatever_stands_around_it(quote: str) -> None:
+    assert issue_sentence(f"# Delta\n{REQUIREMENT}\n", quote) == ""
+
+
+def test_the_requirement_without_its_id_opens_the_test_it_changes(tmp_path: Path) -> None:
+    out = ask(world(tmp_path), f"{SAID}.")
     assert out.ok, out.text
 
 
