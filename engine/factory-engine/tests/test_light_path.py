@@ -129,6 +129,17 @@ def test_the_light_final_check_carries_what_the_builders_proved_and_runs_no_agen
     assert all(receipts.proven(leg.recs, r, "c0de", None) for r in ("req-1", "req-2"))
 
 
+def test_a_fail_whose_report_was_lost_in_a_stop_is_not_cleared_by_the_builders_older_proof(
+    tmp_path: Path,
+) -> None:
+    fail = {"t": "verify", "M": "M1", "req": "req-1", "codeSha": "c0de", "result": "FAIL"}
+    before = {"testedRevision": "b" * 40, "evaluated": True, "requirements": []}
+    proof = [evidence("req-1"), evidence("req-2")]
+    out, _ = final(tmp_path, [*proof, fail], None, tier="normal", previous=before)
+    got = {r["id"]: r["result"] for r in out["output"].get("requirements") or []}
+    assert got.get("req-1") != "PASS" and got.get("req-2") == "PASS", out
+
+
 HIDDEN = {"status": "passed", "tests": [{"id": "test-1", "requirement": "r", "covers": ["ac-1"],
                                          "result": "PASS"}]}  # fmt: skip
 

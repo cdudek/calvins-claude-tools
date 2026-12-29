@@ -616,10 +616,8 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
         since = cache(  # one diff per revision something was seen at
             lambda at: [] if report._same_rev(at, cand) else _diff(kit, "--name-only", at, cand)
         )
-        carry = carry_over(
-            unrefuted(kit, inputs(doc).get("previous"), exp["candidate"]), exp, proves,
-            lambda at, row: unreached(since(at), row),
-        )
+        before = unrefuted(kit, inputs(doc).get("previous"), cand)
+        carry = carry_over(before, exp, proves, lambda at, row: unreached(since(at), row))
         if light(inputs(doc)):
             code = kit.change.code_sha(exp["candidate"], kit.cwd)
             evidence = builder_evidence(doc, kit)
@@ -631,7 +629,7 @@ def prepare(doc: dict[str, Any], kit: Kit) -> dict[str, Any]:
                 carry,
                 exp,
                 evidence,
-                inputs(doc).get("previous"),
+                before,
                 lambda row: (
                     code is not None
                     and (
