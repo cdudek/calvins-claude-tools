@@ -176,6 +176,23 @@ def next_round(recs: list[dict[str, Any]], ms: str) -> int:
     return max(seen, default=0) + 1
 
 
+def same_visit(row: Mapping[str, Any] | None, by: list[Any], since: int) -> bool:
+    """`row` was written by the visit `by` ([run, step, number]) before the engine was stopped in
+    it: `since` is the first of the visits in a row it was stopped in (`StepCall.since`)."""
+    was = (row or {}).get("by")
+    return bool(since and was and was[:2] == by[:2] and was[2] >= since)
+
+
+def mark_retry(tasks: Any, ms: Any, said: Any) -> None:
+    """The owner's retry on record, once for each decision (`said` names it): a visit that starts
+    over after a stop finds it there."""
+    known = said if isinstance(said, str) else ""
+    if known and any(r.get("t") == "retry" and r.get("M") == ms and r.get("id") == known
+                     for r in tasks.records()):  # fmt: skip
+        return
+    tasks.add({"t": "retry", "M": ms, **({"id": known} if known else {})})
+
+
 def open_round(recs: list[dict[str, Any]], ms: str) -> str | None:
     """The milestone's newest repair round when it began and never ended: the engine was stopped in
     it, so its branch may hold work nothing has judged. `builder_fix` marks both (`round`); for a
@@ -185,7 +202,7 @@ def open_round(recs: list[dict[str, Any]], ms: str) -> str | None:
     mine = [r for r in recs if r.get("M") == ms and (m := ROUND.fullmatch(str(r.get("T") or "")))
             and int(m[2] or 1) == n]  # fmt: skip
     marks = [r["state"] for r in mine if r.get("t") == "round"]
-    stopped = marks[-1] == "begun" if marks else all(
+    stopped = marks[-1] != "ended" if marks else all(
         r.get("t") == "grant" and r.get("kind") == "gap" for r in mine
     )  # fmt: skip
     return str(mine[-1]["T"]) if stopped else None
@@ -717,7 +734,10 @@ class TasksPort(Protocol):
 
     def finish_session(self, order: list[str], said: Mapping[str, Any] | None = None) -> Out: ...
 
-    def attempt(self, kind: str, what: str = "", task: str | None = None) -> Out: ...
+    def attempt(
+        self, kind: str, what: str = "", task: str | None = None, by: list[Any] | None = None,
+        since: int = 0,
+    ) -> Out: ...  # fmt: skip
 
     def grant(
         self, kind: str, files: list[str], why: str, task: str | None = None, block: str = ""
@@ -1207,14 +1227,27 @@ class Tasks:
                     f.write("".join(f"{a}\n" for a in add))
 
     # -- attempt
-    def attempt(self, kind: str, what: str = "", task: str | None = None) -> Out:
-        """Count one failed pass of this kind; `spent` once the kind's retries are used up."""
+    def attempt(
+        self, kind: str, what: str = "", task: str | None = None, by: list[Any] | None = None,
+        since: int = 0,
+    ) -> Out:  # fmt: skip
+        """Count one failed pass of this kind; `spent` once the kind's retries are used up. `by`:
+        the visit that is charged; one the engine was stopped in (`since`) keeps its charge."""
         kind = kind.replace("-", "_")
         if kind not in RETRIES:
             return Out(False, f"kind must be one of {', '.join(sorted(RETRIES))}")
         fields = {k: v for k, v in {"M": self.ms, "T": task}.items() if v}
 
+        paid: list[int] = []
+
         def build(recs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            paid[:] = [
+                r["n"] for r in since_retry(recs, self.ms)
+                if r.get("t") == "attempt" and r.get("kind") == kind and same_visit(r, by, since)
+                and all(r.get(k) == v for k, v in fields.items())
+            ] if by else []  # fmt: skip
+            if paid:
+                return []
             n = sum(
                 1
                 for r in since_retry(recs, self.ms)
@@ -1223,9 +1256,11 @@ class Tasks:
                 and all(r.get(k) == v for k, v in fields.items())
                 and (task or not r.get("T"))  # a task's refusals never spend the milestone's own
             )
-            return [{"t": "attempt", "kind": kind, **fields, "what": what, "n": n + 1}]
+            row = {"t": "attempt", "kind": kind, **fields, "what": what, "n": n + 1}
+            return [{**row, "by": by} if by else row]
 
-        n = ledger.append(self.repo, self.slug, build)[0]["n"]
+        new = ledger.append(self.repo, self.slug, build)
+        n = new[0]["n"] if new else paid[-1]
         spent = n > RETRIES[kind]
         word = "the retries are used up" if spent else f"retries allowed: {RETRIES[kind]}"
         return Out(not spent, f"{kind} failure {n} ({word})", n=n, spent=spent)

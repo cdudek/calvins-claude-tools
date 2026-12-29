@@ -7,7 +7,8 @@ import pytest
 from factory_engine.refs import PredicateError, evaluate, parse_predicate, ref_error, resolve
 
 REC = SimpleNamespace(
-    visits={"a": 2},
+    visits={"a": 3},
+    restarts={"a": 1},  # one of them only took up a visit the engine was stopped in
     outcomes={"a": "bug"},
     data={"a": {"log": "boom", "output": {"verdict": "bug"}, "commits": []}},
     plan={"x": True, "y": False, "n": 3},

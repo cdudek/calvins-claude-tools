@@ -167,3 +167,4 @@ Decided on 2026-12-28.
 - 2026-12-29: M4 built, straight to `main`. The owner's replies are read as before, between the steps of the whole run. Reading them in the middle of a milestone stays open: no milestone ever did, so waiting inside the step loses nothing.
 - 2026-12-29: M2 built, for the release branch. Old and new answers were compared on the records of 18 real runs: "merged" and the gates never differ. They differ where the old answer was wrong: a pass that a later look refuted (13 answers about work that needed no change), and a pass the last final check did not see (9 of 54 answers about reports). The old answers go once a real build has run with both.
 - 2026-12-29: M3 built, for the release branch. Four of the five gaps that M1 left are closed.
+- 2026-12-29: M5, first of four parts, built for the release branch: a fix round, a merge repair, an architecture fix and the owner's retry are each one piece of work with a start and an end.

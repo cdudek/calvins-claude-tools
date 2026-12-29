@@ -19,7 +19,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 from fnmatch import fnmatch, fnmatchcase
@@ -38,7 +38,7 @@ from factory_engine.config import (
     milestones_max_parallel,
     names_requirement,
 )
-from factory_engine.context import RunContext, call_name
+from factory_engine.context import RunContext, call_name, token_hash
 from factory_engine.integrity import Violation, in_files
 from factory_engine.ledger import code_sha
 from factory_engine.plancheck import deps_of
@@ -84,8 +84,10 @@ from factory_engine.tasks import (
     approved_block,
     deferred,
     grant_files,
+    mark_retry,
     ms_merged,
     open_round,
+    same_visit,
     since_retry,
     waits_for,
 )
@@ -295,7 +297,7 @@ def build_tasks(call: StepCall, env: NativeEnv) -> Result:
     tasks.settle_merged()
     approve_held(env, tasks, m["id"])  # the owner's answer to an earlier hold becomes a grant
     if call.inputs.get("retry"):  # the owner's retry: the fix steps get a fresh budget
-        tasks.add({"t": "retry", "M": m["id"]})
+        mark_retry(tasks, m["id"], call.inputs["retry"])
         if (stuck := _take_tip(call, env, m)) is not None:
             return stuck
     if m.get("session"):
@@ -1092,6 +1094,37 @@ def owner_stop(
     ), owner
 
 
+MERGE = "base-merge"  # the `round` row of a base merge a builder concludes, which has no task
+
+
+def _by(call: StepCall, env: NativeEnv) -> list[Any]:
+    return [env.ctx.run_id, call.step, call.visit]
+
+
+def _same_visit(row: Mapping[str, Any] | None, call: StepCall, env: NativeEnv) -> bool:
+    return same_visit(row, _by(call, env), call.since)
+
+
+def _begin(
+    call: StepCall, env: NativeEnv, tasks: TasksPort, ms: str, task: str, **more: Any
+) -> None:
+    tasks.add({"t": "round", "M": ms, "T": task, "state": "begun", "by": _by(call, env),
+               "driver": token_hash(env.ctx.token)[:12], **more})  # fmt: skip
+
+
+def _end(
+    call: StepCall, env: NativeEnv, tasks: TasksPort, ms: str, task: str, res: Result | None,
+    **more: Any,
+) -> None:  # fmt: skip
+    """The round's result on record, for the process that began it last and no other
+    (`ledger.Superseded`)."""
+    if res is not None:
+        more["answer"] = {"output": res.output, "outcome": res.outcome, "log": res.log,
+                          "items": res.items}  # fmt: skip
+    tasks.add({"t": "round", "M": ms, "T": task, "state": "ended", "by": _by(call, env),
+               "driver": token_hash(env.ctx.token)[:12], **more})  # fmt: skip
+
+
 def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     """One fix round. Its begin and its end are on record, so a round the engine was stopped in is
     taken up again (`open_round`) instead of leaving its commits on a branch nobody reads. The
@@ -1099,21 +1132,20 @@ def builder_fix(call: StepCall, env: NativeEnv) -> Result:
     after its round ended has that for its answer."""
     m = dict(call.inputs["milestone"])
     tasks = env.tasks(call, m["id"], m)
-    by = [env.ctx.run_id, call.step, call.visit]
     mine = [r for r in tasks.records() if r.get("t") == "round" and r.get("M") == m["id"]]
     last = mine[-1] if mine else {}
-    was = last.get("by") or ["", "", 0]
-    if call.since and last.get("answer") and was[:2] == by[:2] and was[2] >= call.since:
+    if last.get("answer") and _same_visit(last, call, env):
         return Result(**last["answer"])
     res = _fix_round(call, env, m, tasks)
     task = (res.output or {}).get("task")  # none: this visit ran no round, or its agent could not
+    if task:  # its end is on record already when another process took it over: not this one's
+        ledger.still_mine(tasks.records(), {"t": "round", "M": m["id"], "T": task, "state": "ended",
+                                            "driver": token_hash(env.ctx.token)[:12]})  # fmt: skip
     if task and task == open_round(tasks.records(), m["id"]):
         # what a review must have looked at since, before it can close a finding of this round
         done = (res.output or {}).get("status") == "done"
         landed = {"landed": task_head(env, cwd_of(call, env))} if done else {}
-        answer = {"output": res.output, "outcome": res.outcome, "log": res.log, "items": res.items}
-        tasks.add({"t": "round", "M": m["id"], "T": task, "state": "ended", "by": by,
-                   "answer": answer, **landed})  # fmt: skip
+        _end(call, env, tasks, m["id"], task, res, **landed)
     return res
 
 
@@ -1128,7 +1160,7 @@ def _fix_round(call: StepCall, env: NativeEnv, m: dict[str, Any], tasks: TasksPo
     ins, ms, cwd = call.inputs, m["id"], cwd_of(call, env)
     tasks.settle_merged()
     if ins.get("retry"):  # the owner's retry of a stopped fix: a fresh attempt budget (r3 release)
-        tasks.add({"t": "retry", "M": ms})
+        mark_retry(tasks, ms, ins["retry"])
     kind = str(ins.get("kind", "builder"))
     log = ins.get("log")
     what = (log if isinstance(log, str) else str(log))[:200]
@@ -1144,14 +1176,24 @@ def _fix_round(call: StepCall, env: NativeEnv, m: dict[str, Any], tasks: TasksPo
         stopped_for_owner, owner = owner_stop(env, tasks, ms, kind, str(log))
         if stopped_for_owner:
             return stopped_for_owner
-    if kind == "conflict" and env.shell.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"],
-                                            cwd)[0] == 0:  # fmt: skip
-        return resolve_merge(call, env, cwd, m, log)
+    if kind == "conflict":
+        was = next((r for r in reversed(tasks.records()) if r.get("t") == "round"
+                    and r.get("M") == ms and r.get("T") == MERGE), None)  # fmt: skip
+        was = was if _same_visit(was, call, env) else None
+        open_ = env.shell.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd)[0] == 0
+        if open_ or was:
+            return resolve_merge(call, env, cwd, m, log, tasks, was, open_)
     attempt = KIND_MAP.get(kind, "builder")
     going_on = open_round(tasks.records(), ms) if kind != "conflict" else None
     if going_on and (was := receipts.outcome(tasks.records(), ms, going_on)):
-        if was == "accepted":  # it landed, only its end was not written: the checks come next
-            return _landed(kind, going_on)
+        built = next((r for r in reversed(tasks.records()) if r.get("t") == "round"
+                      and r.get("T") == going_on and r.get("state") == "built"), None)  # fmt: skip
+        if was == "accepted" or (was == "nochange" and built):
+            _begin(call, env, tasks, ms, going_on)  # this process answers for it now
+            if built is None:  # an older engine's: it landed, and the checks come next
+                return _landed(kind, going_on)
+            fin = Out(True, f"{going_on} had ended when the engine stopped", was)
+            return _round_end(call, env, tasks, going_on, built["said"], fin)
         going_on = None
     n = 0
     # the failing command (verify, review, release-merge) charged it, or the round when it began
@@ -1163,7 +1205,7 @@ def _fix_round(call: StepCall, env: NativeEnv, m: dict[str, Any], tasks: TasksPo
         )  # fmt: skip
         spent = n > RETRY_LIMIT[attempt]
     if n == 0:  # not charged yet (a step that found it, e.g. final-verify): charge it here
-        charged = tasks.attempt(attempt, what)
+        charged = tasks.attempt(attempt, what, by=_by(call, env), since=call.since)
         n, spent = charged.n, charged.spent
     if spent:
         return Result(
@@ -1192,10 +1234,14 @@ def _fix_round(call: StepCall, env: NativeEnv, m: dict[str, Any], tasks: TasksPo
     if kind in ("suites", "gap"):  # tests another task committed, left to these suites
         left = [r for r in deferred(tasks.records(), None if ins.get("milestones") else ms)]
         files = sorted({*files, *(f for r in left for f in r.get("files") or [])})
+    if kind == "conflict" and call.since and receipts.outcome(
+        tasks.records(), ms, task
+    ) == "accepted":  # fmt: skip
+        return _landed(kind, task)
     if kind != "conflict":
         files = sorted({*files, *scope_paths(env, ms)})  # what the owner approved for this one
         tasks.grant("gap", files, f"{kind}: {what}", task)
-        tasks.add({"t": "round", "M": ms, "T": task, "state": "begun"})
+        _begin(call, env, tasks, ms, task)
     started = tasks.start(task)
     # only a conflict with the milestone ends the interrupted round: after any other failure (a
     # setup without network, a git lock) it stays open, and the next visit goes on with its work
@@ -1205,13 +1251,14 @@ def _fix_round(call: StepCall, env: NativeEnv, m: dict[str, Any], tasks: TasksPo
             f"the interrupted round cannot go on ({started.text.splitlines()[0][:200]}); its work "
             f"stays on the branch {slug}-{task} and the round starts again. "
         )
-        tasks.add({"t": "round", "M": ms, "T": task, "state": "ended", "why": note.strip()})
+        _end(call, env, tasks, ms, task, None, why=note.strip())
         going_on, task = None, f"{ms}-gap{tasks.next_round()}"
         tasks.grant("gap", files, f"{kind}: {what}", task)
-        tasks.add({"t": "round", "M": ms, "T": task, "state": "begun"})
+        _begin(call, env, tasks, ms, task)
         started = tasks.start(task)
-    if going_on and started.kind == "merged":  # stopped between the merge and its record
-        return _landed(kind, going_on)
+    # stopped between the merge and its record
+    if (going_on or call.since) and started.kind == "merged":
+        return _landed(kind, task)
     if not started.ok or started.path is None:
         return Result(
             output={"status": "failed", "kind": kind, "attempt": n}, log=started.text[-500:]
@@ -1261,8 +1308,19 @@ def _fix_round(call: StepCall, env: NativeEnv, m: dict[str, Any], tasks: TasksPo
         if said.unavailable:
             return stopped(said)
     sha = task_head(env, wt)
-    fin = tasks.finish(task)
     earlier = said.output
+
+    def account() -> dict[str, Any]:
+        """What the round did, on record before its merge: a stop right after the merge must not
+        turn a round that left something open into one that is done."""
+        told = {"kind": kind, "n": n, "note": note, "log": str(log), "undone": undone, "sha": sha,
+                "output": said.output, "earlier": earlier, "log_name": said.log_name}  # fmt: skip
+        if kind != "conflict":
+            tasks.add({"t": "round", "M": ms, "T": task, "state": "built", "said": told})
+        return told
+
+    told = account()
+    fin = tasks.finish(task)
     if fin.kind == "refused" and not fin.spent:  # a fix is never re-dispatched: one more pass
         first = outside_files(fin.text)
         if not fin.dirty:  # kept, as in a session
@@ -1273,6 +1331,7 @@ def _fix_round(call: StepCall, env: NativeEnv, m: dict[str, Any], tasks: TasksPo
         if said.unavailable:
             return stopped(said)
         sha = task_head(env, wt)
+        told = account()
         fin = tasks.finish(task)
         same = outside_files(fin.text) if fin.kind == "refused" else set()
         if same and same == first:  # the same files refused twice: more retries change nothing
@@ -1288,7 +1347,19 @@ def _fix_round(call: StepCall, env: NativeEnv, m: dict[str, Any], tasks: TasksPo
     if fin.kind == "refused" and fin.spent and (outside := outside_files(fin.text)):
         if stop := scope_stop(env, ms, kind, n, task, outside, note):  # the budget went on these
             return stop
-    round_out = _round_said(earlier, said.output)  # both visits of the round, for the ledger
+    return _round_end(call, env, tasks, task, told, fin)
+
+
+def _round_end(
+    call: StepCall, env: NativeEnv, tasks: TasksPort, task: str, told: dict[str, Any], fin: Out
+) -> Result:
+    """The result of a round that is over (`fin`), from what it did (`told`)."""
+    ms, cwd, todo = call.inputs["milestone"]["id"], cwd_of(call, env), []
+    kind, n, note, log, undone = (told[k] for k in ("kind", "n", "note", "log", "undone"))
+    what, sha, output, log_name = log[:200], told["sha"], told["output"], told["log_name"]
+    if kind == "review":
+        todo = _todo(call.inputs)
+    round_out = _round_said(told["earlier"], output)  # both visits of the round, for the ledger
     round_out["refuted"] += itemreport.refutations(todo, round_out)  # judged by the next review
     ledger = _ledger(round_out)
     gave_up = itemreport.blocked(todo, round_out)
@@ -1302,15 +1373,15 @@ def _fix_round(call: StepCall, env: NativeEnv, m: dict[str, Any], tasks: TasksPo
         if undone
         else ""
     )
-    seen = record_evidence(tasks, said.output, ms, task, sha, said.log_name) if fin.ok else ""
+    seen = record_evidence(tasks, output, ms, task, sha, log_name) if fin.ok else ""
     if fin.ok and kind in ("suites", "gap"):
         note_edited_tests(env, tasks, cwd, task)
     if fin.kind == "nochange" and kind != "conflict":
         # a fix that changed nothing cannot fix anything: verifying the same commit again would
         # only burn another round. Stop here with the failure's first line as the reason.
-        head = next((ln for ln in str(log).splitlines() if ln.strip()), what)[:200]
-        notes = str((said.output or {}).get("notes") or "").strip()[:300]
-        why = f" The builder said ({(said.output or {}).get('status')}): {notes}" if notes else ""
+        head = next((ln for ln in log.splitlines() if ln.strip()), what)[:200]
+        notes = str((output or {}).get("notes") or "").strip()[:300]
+        why = f" The builder said ({(output or {}).get('status')}): {notes}" if notes else ""
         # a hidden-test fix is one round without progress: the stall rule of hidden-tests counts
         # it and parks after two in a row, so the next check runs instead of ending the loop here
         retry = kind == "hidden"
@@ -1691,29 +1762,44 @@ def _round_said(first: dict[str, Any] | None, last: dict[str, Any] | None) -> di
     return last
 
 
-def resolve_merge(call: StepCall, env: NativeEnv, cwd: Path, m: dict[str, Any], log: Any) -> Result:
+def resolve_merge(
+    call: StepCall, env: NativeEnv, cwd: Path, m: dict[str, Any], log: Any, tasks: TasksPort,
+    was: dict[str, Any] | None, open_: bool,
+) -> Result:  # fmt: skip
     """sous sync-resolve: a builder concludes the base merge left in progress in this checkout
     (no 1.x task worktree: the merge is here). The flow's maxVisits is the budget; code decides
-    whether the resolution holds (`merge_problems`), never the builder's report."""
+    whether the resolution holds (`merge_problems`), never the builder's report. `was`: what this
+    visit wrote down before the engine was stopped in it; with no merge `open_` any more the
+    builder had concluded it, and only the judging is left."""
 
     def git(*args: str) -> str:
         return env.shell.run(["git", *args], cwd)[1].strip()
 
-    head, theirs = git("rev-parse", "HEAD"), git("rev-parse", "MERGE_HEAD")
-    open_now = git("diff", "--name-only", "--diff-filter=U").splitlines()
-    conflicted = sorted({*(call.inputs.get("conflicted") or []), *open_now})
+    was = was or {}
+    conflicted = sorted({*(call.inputs.get("conflicted") or []), *(was.get("conflicted") or [])})
+    said = Result()
+    if open_:
+        head, theirs = git("rev-parse", "HEAD"), git("rev-parse", "MERGE_HEAD")
+        open_now = git("diff", "--name-only", "--diff-filter=U").splitlines()
+        conflicted = sorted({*conflicted, *open_now})
+    else:
+        head, theirs = str(was["head"]), str(was["theirs"])
+    _begin(call, env, tasks, m["id"], MERGE, head=head, theirs=theirs, conflicted=conflicted)
     brief = {"milestone": m, "task": "base-merge", "kind": "conflict", "log": log,
              "worktree": str(cwd), "conflicted": conflicted, "checks": _checks(env)}  # fmt: skip
-    said = _builder_visit(call, env, m, cwd, "builder-fix/prompt.md", brief)
+    if open_:
+        said = _builder_visit(call, env, m, cwd, "builder-fix/prompt.md", brief)
     if said.unavailable:
         return stopped(said)
     owned = [f for x in call.inputs.get("milestones") or [m] for t in x.get("tasks", [])
              for f in t.get("files", [])]  # fmt: skip
     why = merge_problems(env.shell, cwd, head, theirs, conflicted, owned)
-    return Result(
+    res = Result(
         output={"status": "failed" if why else "done", "kind": "conflict", **_ledger(said.output)},
         log=why or f"resolved the merge of {theirs[:7]} into {head[:7]}",
     )
+    _end(call, env, tasks, m["id"], MERGE, res)
+    return res
 
 
 def merge_problems(
@@ -1747,12 +1833,51 @@ def merge_problems(
 # ---- architecture-fix (D12) ----
 
 
+ARCHITECTURE_COMMIT = "chore(factory): update ARCHITECTURE.md and ADRs"
+
+
 def architecture_fix(call: StepCall, env: NativeEnv) -> Result:
     """One builder visit in the release checkout with a profile that edits only the architecture
     files; the engine commits what it changed there. Nothing changed is `exhausted`: the executor
     keeps each finding the check sent here as one open item, so this step adds none. The visit
-    count is the check's `maxVisits`, so no task, attempt or gap round is involved."""
+    count is the check's `maxVisits`, so no task, attempt or gap round is involved. A visit the
+    engine was stopped in after its commit has that for its result: no builder again."""
     cwd = cwd_of(call, env)
+    ms = dict(call.inputs.get("milestone") or {})
+    if not ms.get("id"):
+        return _architecture_visit(call, env, cwd)[0]
+    mid = str(ms["id"])
+    tasks = env.tasks(call, mid, ms)
+    was = next((r for r in reversed(tasks.records()) if r.get("t") == "round"
+                and r.get("M") == mid and r.get("T") == receipts.ARCHITECTURE), None)  # fmt: skip
+    was = was if was and _same_visit(was, call, env) else {}
+    if was.get("answer"):
+        return Result(**was["answer"])
+    mine: list[str] = []
+    if was.get("head"):
+        since = f"{was['head']}..HEAD"
+        code, subjects = env.shell.run(["git", "log", "--format=%s", since], cwd)
+        if code == 0 and set(subjects.splitlines()) == {ARCHITECTURE_COMMIT}:  # nobody else's
+            mine = env.shell.run(["git", "diff", "--name-only", since], cwd)[1].splitlines()
+    _begin(call, env, tasks, mid, receipts.ARCHITECTURE, head=was.get("head") or
+           task_head(env, cwd))  # fmt: skip
+    if mine:
+        res = Result(output={"status": "done", "files": mine, "stray": []}, log=f"updated {mine}")
+    else:
+        res, mine = _architecture_visit(call, env, cwd)
+    if res.unavailable:
+        return res
+    if not mine:
+        _end(call, env, tasks, mid, receipts.ARCHITECTURE, res)
+        return res
+    # the files integrity lets a later round of this milestone touch
+    tasks.grant("arch", mine, "the architecture fix visit")
+    _end(call, env, tasks, mid, receipts.ARCHITECTURE, res, landed=task_head(env, cwd))
+    return res
+
+
+def _architecture_visit(call: StepCall, env: NativeEnv, cwd: Path) -> tuple[Result, list[str]]:
+    """The visit's result and the files it committed."""
     brief = {
         "milestone": call.inputs.get("milestone"),
         "findings": call.inputs.get("findings"),
@@ -1762,7 +1887,7 @@ def architecture_fix(call: StepCall, env: NativeEnv) -> Result:
     role = call.role or "builder"
     said = env.agent.run(_agent_call(call, "architecture-fix/prompt.md", brief, role, cwd))
     if said.unavailable:
-        return stopped(said)
+        return stopped(said), []
     write_index(cwd)  # code, never the builder: docs/adr/README.md lists the ADR files as they are
     _, status = env.shell.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd)
     dirty = [ln[3:].strip().strip('"') for ln in status.splitlines() if len(ln) > 3]
@@ -1770,22 +1895,19 @@ def architecture_fix(call: StepCall, env: NativeEnv) -> Result:
     stray = [p for p in dirty if not is_architecture_path(p)]
     if not mine:
         why = "the architecture fix changed no architecture file"
-        return Result(output={"status": "exhausted", "stray": stray}, log=why)
+        return Result(output={"status": "exhausted", "stray": stray}, log=why), []
     env.shell.run(["git", "add", "--", *mine], cwd)
     code, out = env.shell.run(
         ["git", "-c", "user.name=factory", "-c", "user.email=factory@localhost",
-         "commit", "-q", "-m", "chore(factory): update ARCHITECTURE.md and ADRs"],
+         "commit", "-q", "-m", ARCHITECTURE_COMMIT],
         cwd,
     )  # fmt: skip
     if code != 0:
-        return Result(output={"status": "exhausted", "stray": stray}, log=out[-500:])
-    ms = dict(call.inputs.get("milestone") or {})
-    if ms.get("id"):  # the files integrity lets a later round of this milestone touch
-        tasks = env.tasks(call, str(ms["id"]), ms)
-        tasks.grant("arch", mine, "the architecture fix visit")
-        tasks.add({"t": "round", "M": ms["id"], "T": receipts.ARCHITECTURE, "state": "ended",
-                   "landed": task_head(env, cwd)})  # fmt: skip
-    return Result(output={"status": "done", "files": mine, "stray": stray}, log=f"updated {mine}")
+        return Result(output={"status": "exhausted", "stray": stray}, log=out[-500:]), []
+    return (
+        Result(output={"status": "done", "files": mine, "stray": stray}, log=f"updated {mine}"),
+        mine,
+    )
 
 
 def _architecture_findings(review: Any) -> list[dict[str, Any]]:
