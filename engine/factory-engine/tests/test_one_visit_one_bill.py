@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -83,6 +84,63 @@ def test_a_finished_answer_is_used_after_a_stop(repo: Path, role: str, stop: boo
     assert answer_in(late.ctx.log_path(again)) == res
 
 
+def test_an_answer_found_in_the_log_is_on_record_from_then_on(repo: Path) -> None:
+    with pytest.raises(KeyboardInterrupt):
+        port(repo, stop=True)[0].run(ask())
+    port(repo)[0].run(ask(2, 1))
+    assert rows(repo) == ["asked", "asked", "answered"]
+    late, agent = port(repo)
+    assert late.recall(ask(3, 1)) and agent.bill == []
+
+
+def test_edits_a_builder_left_uncommitted_must_still_be_there(repo: Path) -> None:
+    file = repo / "ARCHITECTURE.md"
+    file.write_text("old\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "doc")
+    first, agent = port(repo)
+    real = agent.run
+
+    def edit(call: StepCall) -> Result:
+        file.write_text("new\n")
+        return real(call)
+
+    agent.run = edit  # type: ignore[method-assign]
+    first.run(ask())
+    late, agent = port(repo)
+    assert late.run(ask(2, 1)).output and agent.bill == []
+    git(repo, "checkout", "-q", "--", ".")
+    late, agent = port(repo)
+    late.run(ask(3, 1))
+    assert len(agent.bill) == 1
+
+
+@pytest.mark.parametrize("what", ["prompt", "app", "picture"])
+def test_what_the_agent_reads_is_part_of_what_is_asked(repo: Path, what: str) -> None:
+    prompt, shot = repo / "steps" / "final-verify" / "prompt.md", repo / "shot.png"
+    prompt.parent.mkdir(parents=True)
+    prompt.write_text("check it")
+    shot.write_text("before")
+    app: dict[str, Any] = {"app": {"url": "http://localhost:4001", "port": 4001, "log": "a"}}
+
+    def go(visit: int, since: int, **ins: Any) -> int:
+        ctx = RunContext(repo=repo, run_id=SLUG, step_dirs=(repo / "steps",))
+        agent = Agent(ctx)
+        once = Once(agent, ctx, SLUG, lambda uses: "same")
+        once.run(ask(visit, since, "verifier", rows=[{"shot": str(shot)}], **ins))
+        return len(agent.bill)
+
+    assert go(1, 0, **app) == 1
+    assert go(2, 1, app={"url": "http://localhost:4002", "port": 4002, "log": "b"}) == 0
+    if what == "prompt":
+        prompt.write_text("check it twice")
+    elif what == "picture":
+        shot.write_text("after")
+    else:
+        app = {"appError": "it did not start"}
+    assert go(3, 1, **app) == 1
+
+
 def test_the_ledger_never_holds_what_an_agent_said(repo: Path) -> None:
     once, agent = port(repo)
     agent.out = {"n": "the hidden scenario"}
@@ -132,7 +190,7 @@ def test_a_builder_whose_commits_are_gone_builds_again(repo: Path) -> None:
 
 
 @pytest.mark.parametrize("log", ["", "$ claude -p\n", "$ claude -p\nhalf an ans",
-                                 "gone", "killed", "changed"])  # fmt: skip
+                                 "gone", "killed", "failed", "codex", "changed"])  # fmt: skip
 def test_an_answer_that_is_not_whole_is_asked_for_again(repo: Path, log: str) -> None:
     first, _ = port(repo)
     first.run(ask())
@@ -141,6 +199,12 @@ def test_an_answer_that_is_not_whole_is_asked_for_again(repo: Path, log: str) ->
         file.unlink()
     elif log == "killed":
         file.write_text(file.read_text() + "[engine] killed: idle timeout\n")
+    elif log == "failed":
+        file.write_text(file.read_text() + "[engine] exit 1\n")
+    elif log == "codex":  # its last word before it was cut off
+        said = {"type": "item.completed", "item": {"type": "agent_message",
+                                                   "text": "<result>{}</result>"}}  # fmt: skip
+        file.write_text(f"$ codex exec\n{json.dumps(said)}\n")
     elif log == "changed":
         write_transcript(file, Result(output={"n": 9}))
     else:

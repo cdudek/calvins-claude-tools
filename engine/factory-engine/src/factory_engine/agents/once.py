@@ -20,6 +20,7 @@ import subprocess
 import threading
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -30,10 +31,10 @@ from factory_engine.context import RunContext, token_hash
 from factory_engine.ports import AgentPort, Result, StepCall
 from factory_engine.schema import digest
 
-# what a brief holds that differs each time the same thing is asked: free ports, the running app,
-# the number of the log, a temporary checkout, and what a stopped round had committed
-PASSING = {"port", "app", "appError", "attempt", "base", "interrupted"}
-_PORT = re.compile(r"(localhost|127\.0\.0\.1):\d+")
+# what a brief holds that differs each time the same thing is asked: a free port, the number of the
+# log, a temporary checkout, and what a stopped visit had committed already
+PASSING = {"port", "attempt", "base", "interrupted", "nextRequirement"}
+PICTURES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm")
 
 
 def answer_in(log: Path) -> Result | None:
@@ -45,9 +46,12 @@ def answer_in(log: Path) -> Result | None:
     except OSError:
         return None
     first, _, rest = text.partition("\n")
-    if "\n[engine] killed" in text:
+    if "\n[engine] killed" in text or "\n[engine] exit" in text:
         return None
-    parse = codex.parse if first.startswith("$ codex") else claude.parse
+    of_codex = first.startswith("$ codex")
+    if of_codex and '"turn.completed"' not in rest:  # it had more to say
+        return None
+    parse = codex.parse if of_codex else claude.parse
     res = _result(parse(rest), 0, "")
     return res if res.output is not None and not res.unavailable else None
 
@@ -64,22 +68,29 @@ class Once:
 
     def run(self, call: StepCall) -> Result:
         same, seen = self._same(call), self._judges(call)
-        what = digest([same, seen, _plain([call.feedback, call.correction])])
+        told = _plain([call.feedback, call.correction, call.session], _ports(call))
+        what = digest([self.ctx.run_id, same, seen, told])
         with self.lock:  # the same thing may be asked twice in one visit: first, second
             self.asked[f"{call.visit} {what}"] += 1
             op = digest([what, self.asked[f"{call.visit} {what}"]])
-        if (known := self._answered(call, op=op, seen=seen)) is not None:
-            return known
         log = self.ctx.log_path(call)
         row = {"t": "visit", "op": op, "same": same, "seen": seen, "run": self.ctx.run_id,
                "step": call.step, "visit": call.visit, "iteration": call.iteration,
                "driver": token_hash(self.ctx.token)[:12],
                "log": str(log.relative_to(self.ctx.repo))}  # fmt: skip
-        ledger.add(self.ctx.repo, self.slug, {**row, "state": "asked", "head": self._head(call)})
-        res = self.agent.run(call)
+
+        def note(state: str, **more: str) -> None:
+            ledger.add(self.ctx.repo, self.slug, {**row, "state": state, **more})
+
+        res = self._answered(call, op=op, seen=seen)
+        if res is None:
+            log.unlink(missing_ok=True)  # an older call's words are never this one's answer
+            note("asked", head=self._head(call))
+            res = self.agent.run(call)
+        else:
+            note("asked", head=self._head(call))  # this process answers for it now
         if res.output is not None and not res.unavailable:
-            end = {**row, "state": "answered", "head": self._head(call), "sum": _sum(log)}
-            ledger.add(self.ctx.repo, self.slug, end)
+            note("answered", head=self._head(call), tree=self._tree(call), sum=_sum(log))
         return res
 
     def recall(self, call: StepCall) -> Result | None:
@@ -92,7 +103,14 @@ class Once:
 
     def _same(self, call: StepCall) -> str:
         ins = {k: v for k, v in call.inputs.items() if k not in PASSING}
-        return digest([call.step, call.role, call.name, call.iteration, _plain(ins)])
+        if isinstance(app := ins.get("app"), dict):  # it runs; where, is this visit's own
+            ins["app"] = {k: v for k, v in app.items() if k not in ("url", "port", "log")}
+        prompt = self.ctx.find(call.name)
+        shown = {p: _sum(Path(p)) for p in _strings(ins) if p.lower().endswith(PICTURES)}
+        return digest([
+            call.step, call.role, call.name, call.iteration, _plain(ins, _ports(call)), shown,
+            prompt.read_text() if prompt else "", call.schema, asdict(self.ctx.role(call.role)),
+        ])  # fmt: skip
 
     def _judges(self, call: StepCall) -> str:
         """What the answer is about, for an agent that builds nothing; "" when it is not known."""
@@ -114,6 +132,10 @@ class Once:
             return None
         if builds and not all(self._holds(call, c) for c in [row["head"], *res.commits]):
             return None
+        # what it left uncommitted is there too, unless a later pass committed on top
+        if builds and "tree" in row and row["head"] == self._head(call):
+            if row["tree"] != self._tree(call):
+                return None
         # its transcript is this call's: proof is judged against the log the call is named by
         if (here := self.ctx.log_path(call)) != log:
             here.parent.mkdir(parents=True, exist_ok=True)
@@ -127,12 +149,39 @@ class Once:
     def _head(self, call: StepCall) -> str:
         return self._git(call, "rev-parse", "-q", "--verify", "HEAD").stdout.strip()
 
+    def _tree(self, call: StepCall) -> str:
+        """The uncommitted state of a builder's checkout."""
+        if call.role not in BUILDER_ROLES:
+            return ""
+        return digest([self._git(call, *a).stdout for a in (
+            ("status", "--porcelain", "--untracked-files=all", "--", ".", ":(exclude).factory"),
+            ("diff", "HEAD"),
+        )])  # fmt: skip
+
     def _holds(self, call: StepCall, commit: str) -> bool:
         return self._git(call, "merge-base", "--is-ancestor", commit, "HEAD").returncode == 0
 
 
-def _plain(x: Any) -> str:
-    return _PORT.sub(r"\1", json.dumps(x, sort_keys=True, default=str))
+def _ports(call: StepCall) -> list[str]:
+    """The ports the engine picked for this visit: another one means the same."""
+    app = call.inputs.get("app")
+    url = str(app.get("url") or "") if isinstance(app, dict) else ""
+    found = re.findall(r":(\d+)", url)
+    return [*found, *([str(p)] if (p := call.inputs.get("port")) else [])]
+
+
+def _plain(x: Any, ports: list[str]) -> str:
+    text = json.dumps(x, sort_keys=True, default=str)
+    for p in ports:
+        text = re.sub(rf"(?<=:){p}\b", "", text)
+    return text
+
+
+def _strings(x: Any) -> list[str]:
+    if isinstance(x, dict | list | tuple):
+        parts = x.values() if isinstance(x, dict) else x
+        return [s for v in parts for s in _strings(v)]
+    return [x] if isinstance(x, str) else []
 
 
 def _sum(log: Path) -> str:

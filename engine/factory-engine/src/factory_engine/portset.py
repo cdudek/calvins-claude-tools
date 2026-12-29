@@ -106,7 +106,12 @@ class PortSet:
         ctx = replace(ctx, longer=max(ctx.longer, gate_run.longer(approved)))
         agent = agent or AgentRouter(ctx)
         if slug := str(change.get("slug") or "") if isinstance(change, dict) else "":
-            agent = Once(agent, ctx, slug, lambda uses: review_candidate(ctx, plan or {}, uses))
+
+            def judged(uses: str) -> str:  # every reader of the checkout judges what these do
+                known = (*PAID_REVIEWS, "holdout-write")
+                return review_candidate(ctx, plan or {}, uses if uses in known else known[0])
+
+            agent = Once(agent, ctx, slug, judged)
         env = NativeEnv(ctx=ctx, agent=agent, plan=plan or {}, shell=RealShell())
         if defs is not None:  # a child builds its own router: its logs go to its own run folder
             env.subflow = make_subflow(ctx, defs, override)

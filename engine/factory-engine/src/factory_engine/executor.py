@@ -818,7 +818,8 @@ class Executor:
         answered = recall(call("run", name, iteration)) if recall else None
         if answered and _schema_error(sd.output, answered.output):
             answered = None
-        iteration -= bool(answered)
+        # a native step does that iteration again, and finds the answers of its agents
+        iteration -= bool(answered) or bool(iteration and kind == "native")
         feedback: str | None = None
 
         def saved(it: int) -> None:  # after every agent call: a crash resumes inside the visit
