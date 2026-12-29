@@ -365,3 +365,53 @@ def test_a_word_that_expands_onto_a_protected_path_is_denied_whatever_it_looks_l
     assert bash(f"cat {cfg}/sdlc-sibling-k?ts.json", home, cwd=tmp_path, env=env) == "deny"  # absolute, from another directory
     for cmd in ("cat settings.json", "ls plugins/zzz*", "ls set*", "cat plugins/installed_p*"):
         assert bash(cmd, home, cwd=cfg, env=env) is None, cmd  # nothing protected comes out of these
+
+
+def skill_scripts(tmp_path):
+    """An installed plugin with two skill scripts, the sdlc-run skill, a symlinked script and a plugin-level script."""
+    home, project, env = fake_home(tmp_path)
+    ver = home / ".claude" / "plugins" / "cache" / "market" / "tool" / "1.0"
+    for rel in ("skills/aws/scripts/aws", "skills/aws/scripts/lib/x.py", "skills/aws/references/a.sh", "scripts/top.sh",
+                "skills/sdlc-run/scripts/go.sh", "skills/sdlc-run/runner/sdlc.py", "skills/aws/scripts/sdlc.py"):
+        (ver / rel).parent.mkdir(parents=True, exist_ok=True)
+        (ver / rel).write_text("#!/bin/sh\n")
+    (ver / "skills" / "aws" / "scripts" / "link").symlink_to(ver / "skills" / "aws" / "scripts" / "aws")
+    return home, project, env, ver
+
+
+def test_a_script_of_an_installed_skill_may_be_run(tmp_path):
+    home, project, env, ver = skill_scripts(tmp_path)
+    s, lib = f"{ver}/skills/aws/scripts/aws", f"{ver}/skills/aws/scripts/lib/x.py"
+    tail = "/.claude/plugins/cache/market/tool/1.0/skills/aws/scripts/aws"
+    for cmd in (f"bash {s} route53 list-hosted-zones", s, f"sh {s}", f"zsh {s}", f"python3 {lib} --all", f"node {lib}", f"uv run {lib}", f"uv run python3 {lib}",
+                f'bash "{s}"', f"bash '{s}'", f"bash ~{tail}", f"bash $HOME{tail}", f'bash "${{HOME}}{tail}"', f"{s} a | head -5", f"{s} a 2>&1 | grep -i 'x\\|y'",
+                f"{s} > /tmp/out.txt", f"cd /tmp && bash {s}; python3 {lib} | jq . | wc -l", f"bash {s} --query \"Zones[?Name=='a.com'].Id\"", f"{s} a ||\ntrue"):
+        assert bash(cmd, tmp_path / "sdlc", cwd=project, env=env) is None, cmd
+
+
+def test_everything_else_with_the_cache_stays_refused(tmp_path):
+    home, project, env, ver = skill_scripts(tmp_path)
+    s, lib, cache = f"{ver}/skills/aws/scripts/aws", f"{ver}/skills/aws/scripts/lib/x.py", home / ".claude" / "plugins" / "cache"
+    bad = [f"cp x {s}", f"cp {s} /tmp/x", f"rm {s}", f"sed -i s/a/b/ {s}", f"tee {s}", f"echo x > {s}", f"echo x >> {s}", f"cat {s}", f"ls {ver}",
+           f"grep x {s}", f"bash -c {s}", f"bash -c 'cat {s}'", f"bash -x {s}", f"python3 -c {s}", f"node -e {s}", f"uv run --with x {lib}", f"/tmp/x/bash {s}",
+           f"./bash {s}", f"sh other.sh {s}", f"rm bash {s}", f"git add {s}", f"> {s}", f"> x bash {s}", f"bash {ver}/skills/aws/scripts/link",
+           f"bash {ver}/skills/aws/scripts/*", f"bash {ver}/skills/aws/scripts/aw?", f"bash {ver}/skills/aws/scripts/../scripts/aws", f"bash {ver}/skills/aws/scripts//aws",
+           f"bash {ver}/skills/aws/scripts/nope", f"bash {ver}/skills/aws/scripts", f"bash {ver}/skills/aws/references/a.sh", f"bash {ver}/scripts/top.sh",
+           "bash '$HOME/.claude/plugins/cache/market/tool/1.0/skills/aws/scripts/aws'", f"bash {s} && rm -rf {cache}/..", f"bash {s} {cache}",
+           f"bash {s} {s}", f"bash {s} > {cache}/x", f"bash {s}; cd {ver}", f"cd {ver} && bash {s}", f"cd ~/.claude/plugins && bash {s} cache/market",
+           f"cd ~/.claude && bash {s} > plugins/cache/x", f"bash {s} | sort -o{cache}/x", f"X={cache} bash {s}", f"bash {s} <<EOF\n{cache}\nEOF",
+           f"bash {s} \"$(cat {s})\"", f"bash {s} <(cat {s})", f"cat <(bash {s})", f"echo `bash {s}`", f"$(bash {s})", f"(bash {s})",
+           f"PATH=/tmp/f bash {s}", f"BASH_ENV=/tmp/f bash {s}", f"PYTHONPATH=/tmp python3 {lib}", f"env bash {s}", f"env PATH=/tmp bash {s}",
+           f"PATH=/tmp/f; bash {s}", f"export BASH_ENV=/tmp/f; bash {s}", f"alias bash=rm; bash {s}", f"bash() {{ rm $1; }}; bash {s}",
+           f"function bash {{ rm $1; }}; bash {s}", f"source /tmp/f; bash {s}", f"trap 'rm x' DEBUG; bash {s}", f"echo ${{PATH::=/tmp}}; bash {s}",
+           f"xargs bash {s}", f"find . -exec bash {s} \\;", f"eval bash {s}", f"nohup bash {s}", f"{s}; rm $_", f"bash {s}; cp x $_",
+           f"rm \";\" {s}", f"rm \\; {s}", f"rm 'a\n' {s}", f"echo hi # x\nrm {s}", f"echo # x\nexport PATH=/tmp; bash {s}", f"bash {s} \\\n; rm {s}"]
+    # zsh reads `>|` as "overwrite", never as a redirect followed by a pipe
+    bad += [f"echo x >| {s}", f"echo x >|{s}", f"echo x 1>| {s}", f"echo x >>| {s}", f"echo x 2>| {s}", f"true >| {s}", f"cat /tmp/p >| {s}; bash {s}", f"bash {lib} >| {s}"]
+    for verb in ("", "bash ", "sh ", "python3 "):
+        bad += [f"{verb}{ver}/skills/sdlc-run/runner/sdlc.py gate r1", f"{verb}{ver}/skills/sdlc-run/scripts/go.sh",
+                f"{verb}{ver}/skills/SDLC-RUN/scripts/go.sh", f"{verb}{ver}/skills/aws/scripts/sdlc.py status"]
+    for cmd in bad:
+        assert bash(cmd, tmp_path / "sdlc", cwd=project, env=env) == "deny", cmd
+    assert bash(f"bash {s}", tmp_path / "sdlc", cwd=ver, env=env) == "deny"  # a shell inside the cache
+    assert bash(f"bash {s} ~/.sdlc/runs/r1", home / ".sdlc", cwd=project, env=env) == "deny"  # the records rule is untouched
