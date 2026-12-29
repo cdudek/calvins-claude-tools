@@ -116,6 +116,7 @@ REPEATED = "repeated cause:"  # a same-failure park's reason
 # steps whose failing output may say the machine broke (the rest quote code or the agent's words);
 # the gate puts the failing suite's tail in its log, a verifier's checks speak in its eval's log
 ENV_CHECKED = ("gate-suites", "gate-receipt", "verifier", "final-verify", "maintain-verify")
+MARKS_RETRY = ("refresh-from-tip", "build-tasks", "builder-fix")  # they put it in the ledger
 LOGIN_CMD = "claude auth login"  # no expiry to read: said once a step failed
 _GROUP_DEF = StepDef(name="parallel")  # a group's `done` is routed like a step with no outcomes
 
@@ -190,8 +191,6 @@ class Executor:
         self.after_run = after_run  # D9: ask the owner on the issue when the run stops
         self.listen = listen  # hears the owner's replies; True when an answer changed the record
         self._heard = float("-inf")  # when it last listened (the clock above)
-        self._refreshing = False  # the owner's retry went to `refresh-from-tip` first
-        self._retrying = False  # ...and its next visit marks the retry in the ledger
         self._saving = threading.Lock()  # a group's members save their progress from threads
         self.free_bytes: Callable[[Path], int] | None = None  # free disk; None: the real one
 
@@ -262,7 +261,7 @@ class Executor:
         rec = self._refreeze_shipped(rec)
         if why := self._frozen_changed(rec):
             return self._block(why)
-        check_resume = resume and not self._refreshing
+        check_resume = resume
         while rec.status == "running":
             if (rec := self._listen(rec)).status != "running":
                 break  # the owner's answer parked or blocked it
@@ -490,7 +489,7 @@ class Executor:
         r.sent[fix] = {"step": sid, "visit": r.visits.get(sid, 0), "items": [{"reason": why}]}
         r.data.setdefault(fix, {})["unavailable"] = "reopened"  # its old verdict is no reuse
         r.current = fix
-        self._retrying = True  # the round gets a fresh attempt budget
+        r.retrying = True  # the round gets a fresh attempt budget
 
     def _finish_visit(
         self,
@@ -611,6 +610,7 @@ class Executor:
             r.data[sid] = {"log": v.log, "output": v.output, "commits": v.commits or [],
                            "turns": v.turns, "unavailable": "environment"}  # fmt: skip
             r.visits[sid] = max(0, r.visits.get(sid, 1) - 1)
+            r.retrying = r.retrying and step.uses not in MARKS_RETRY
             r.cuts.pop(sid, None)
             r.progress.pop(sid, None)
             if r.pending and r.pending["step"] == sid:
@@ -897,6 +897,7 @@ class Executor:
         """Move the record to `target`. Runs inside a store mutation, so it only touches `r`.
         A member of group `group` moves the run only to stop it (the first stop wins, and the run
         resumes at the group) or to record an item; where it goes next is the group's route."""
+        r.retrying = r.retrying and step.uses not in MARKS_RETRY  # this visit wrote it down
         home = group or step.id
         if group and (r.status != "running" or target in self.steps or target == DONE):
             return
@@ -988,7 +989,7 @@ class Executor:
         r.recent = []  # the owner's retry is a new decision, as in questions.apply_answers
         # so is its stall window: repeats before the retry do not count
         r.stall, r.cause, r.gave_up = {}, {}, {}
-        self._retrying = True  # the next build, refresh or fix step records the retry
+        r.retrying = True  # the next build, refresh or fix step records the retry
         if (target := self._refresh_first(r, None)) is not None:  # a fix on the base reaches it
             r.current = target
 
@@ -997,12 +998,13 @@ class Executor:
         landed there reaches its branch before any check runs again: the step to go to, or None."""
         refresh = next((s.id for s in self.steps.values() if s.uses == "refresh-from-tip"), None)
         if getattr(self.steps.get(target or r.current or ""), "uses", "") == "build-tasks":
-            self._retrying = True  # build runs `target` again itself and marks the retry
+            r.retrying = True  # build runs `target` again itself and marks the retry
             return None
         built = any(r.visits.get(s.id) for s in self.steps.values() if s.uses == "build-tasks")
         if not (refresh and built) or (target or r.current) == refresh:
             return None
-        self._refreshing = True  # its stored `clean` must not stand in for a new merge
+        # its stored `clean` must not stand in for a new merge
+        r.data.setdefault(refresh, {})["unavailable"] = "reopened"
         return refresh
 
     def _unbuilt(self, r: RunRecord) -> str | None:
@@ -1091,8 +1093,8 @@ class Executor:
 
     def _inputs(self, step: FlowStep, rec: RunRecord) -> dict[str, Any]:
         ins = {k: resolve(v, rec) if is_ref(v) else v for k, v in step.with_.items()}
-        if self._retrying and step.uses in ("refresh-from-tip", "build-tasks", "builder-fix"):
-            ins["retry"], self._retrying = True, False  # the step marks the owner's retry
+        if rec.retrying and step.uses in MARKS_RETRY:
+            ins["retry"] = True  # the step marks the owner's retry
         return ins
 
     def _used_defs(self) -> list[str]:

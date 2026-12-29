@@ -26,6 +26,12 @@ from factory_engine.store import commit_of
 Record = dict[str, Any]
 
 ZERO = "0" * 40
+
+
+class Superseded(RuntimeError):
+    """Another process took this work up again since: only that one may write its result."""
+
+
 FILE = "ledger.jsonl"
 ENV = {
     "GIT_AUTHOR_NAME": "factory",
@@ -113,6 +119,19 @@ def pruned(records: list[Record]) -> set[int]:
     return {r["of"] for r in records if r.get("t") == "pruned" and isinstance(r.get("of"), int)}
 
 
+def _still_mine(records: list[Record], new: Record) -> None:
+    """A piece of work ends by the process that began it last. One that slept while another took
+    the run over holds an answer to work that is no longer its own."""
+    if new.get("state") != "ended" or not new.get("driver"):
+        return
+    same = {k: new.get(k) for k in ("M", "T")}
+    begun = latest(records, new["t"], state="begun", **same)
+    if begun and begun.get("driver") not in (None, new["driver"]):
+        raise Superseded(
+            f"another process drives {new.get('T')} of this run now: this one ends without a result"
+        )
+
+
 def append(
     repo: Path,
     slug: str,
@@ -137,6 +156,7 @@ def append(
         for i, r in enumerate(new):
             if r.get("t") not in TYPES:
                 raise ValueError(f"unknown ledger record type {r.get('t')!r}")
+            _still_mine(records, r)
             now = time.time()
             ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
             exp = _stamp(r["t"], mem, now)

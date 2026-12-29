@@ -159,7 +159,9 @@ class FakeTasks:
         self.said.append(said)
         return self._reply("finish_session", order)
 
-    def attempt(self, kind: str, what: str = "", task: str | None = None) -> Out:
+    def attempt(
+        self, kind: str, what: str = "", task: str | None = None, by: list[Any] | None = None
+    ) -> Out:
         return self._reply("attempt", kind, what, task)
 
     def set_milestone(self, milestone: dict[str, Any]) -> None:

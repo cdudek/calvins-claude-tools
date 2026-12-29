@@ -717,7 +717,9 @@ class TasksPort(Protocol):
 
     def finish_session(self, order: list[str], said: Mapping[str, Any] | None = None) -> Out: ...
 
-    def attempt(self, kind: str, what: str = "", task: str | None = None) -> Out: ...
+    def attempt(
+        self, kind: str, what: str = "", task: str | None = None, by: list[Any] | None = None
+    ) -> Out: ...
 
     def grant(
         self, kind: str, files: list[str], why: str, task: str | None = None, block: str = ""
@@ -1207,8 +1209,11 @@ class Tasks:
                     f.write("".join(f"{a}\n" for a in add))
 
     # -- attempt
-    def attempt(self, kind: str, what: str = "", task: str | None = None) -> Out:
-        """Count one failed pass of this kind; `spent` once the kind's retries are used up."""
+    def attempt(
+        self, kind: str, what: str = "", task: str | None = None, by: list[Any] | None = None
+    ) -> Out:
+        """Count one failed pass of this kind; `spent` once the kind's retries are used up. `by`:
+        the visit that is charged, so that one the engine was stopped in finds its own charge."""
         kind = kind.replace("-", "_")
         if kind not in RETRIES:
             return Out(False, f"kind must be one of {', '.join(sorted(RETRIES))}")
@@ -1223,7 +1228,8 @@ class Tasks:
                 and all(r.get(k) == v for k, v in fields.items())
                 and (task or not r.get("T"))  # a task's refusals never spend the milestone's own
             )
-            return [{"t": "attempt", "kind": kind, **fields, "what": what, "n": n + 1}]
+            row = {"t": "attempt", "kind": kind, **fields, "what": what, "n": n + 1}
+            return [{**row, "by": by} if by else row]
 
         n = ledger.append(self.repo, self.slug, build)[0]["n"]
         spent = n > RETRIES[kind]
