@@ -527,7 +527,9 @@ def test_a_fail_the_verifier_observed_stands_against_a_passing_check(tmp_path: P
         r["candidate"] = head
     rep["requirements"][1].update(result="FAIL", observed="the CI runs on push")
     rep["requirements"][1]["instances"] = ["src/app/(app)/x.tsx:3 runs on push"]
-    k = Kit(change=FakeChange(code="c0de"), cwd=root, shell=RealShell())
+    change = FakeChange(code="c0de")
+    change.secret = ["a hidden scenario of something else"]
+    k = Kit(change=change, cwd=root, shell=RealShell())
     out = verify.evaluate(doc(rep, expected=exp), k)
     assert out["outcome"] == "bug", out  # never `passed`: the check does not erase the FAIL
     first = out["log"].splitlines()[0]

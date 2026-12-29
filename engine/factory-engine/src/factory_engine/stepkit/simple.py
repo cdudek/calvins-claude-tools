@@ -11,7 +11,7 @@ from typing import Any
 
 from factory_engine import integrate
 from factory_engine.basetip import ship_branch
-from factory_engine.stepkit import app, checks, itemreport, receipts, report, verify
+from factory_engine.stepkit import app, checks, itemreport, receipts, report, told, verify
 from factory_engine.stepkit.adr import _BLOCK
 from factory_engine.stepkit.findings import blocks, findings_of, format_finding, touched_line
 from factory_engine.stepkit.kit import Kit, Shell, inputs, milestone_of, result
@@ -124,31 +124,11 @@ ASKED = ("verify", "ux", "owner")
 
 
 def verify_feedback(kit: Kit, milestone: dict[str, Any]) -> str:
-    """What a builder may be told about a failed final verify: the public requirement ids, read from
-    the ledger rows on this candidate. Never the verifier's log, which can quote a holdout (its
-    scenario ids and what it observed)."""
+    """What a builder may be told about a failed final verify (`told.feedback`)."""
     port = kit.change if kit else None  # a triage with no change input has no ledger to read
     code = port.code_sha("HEAD", kit.cwd) if port else None
-    last = {
-        r["req"]: r.get("result")
-        for r in (port.records() if port else [])
-        if r.get("t") == "verify"
-        and r.get("M") == milestone.get("id")
-        and r.get("codeSha") == code
-        and r.get("req")
-    }
-    ids = sorted(q for q, v in last.items() if v == "FAIL" and q != "*report*")
-    if ids:
-        return (
-            f"final verify: requirement(s) {', '.join(ids)} fail. Fix the behaviour they describe."
-        )
-    if last.get("*report*") == "FAIL":
-        return (
-            "final verify: a hidden acceptance check failed. Re-check each requirement end to end."
-        )
-    return (
-        "final verify: the project's checks failed on this candidate. Run them and fix what fails."
-    )
+    return told.feedback(port.records() if port else [], milestone.get("id"), code or "-",
+                         "final verify")  # fmt: skip
 
 
 def carried_items(ins: dict[str, Any]) -> list[dict[str, Any]]:

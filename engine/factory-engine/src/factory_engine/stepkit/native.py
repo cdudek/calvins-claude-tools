@@ -61,6 +61,7 @@ from factory_engine.stepkit import (
     shots,
     standards,
     statechart,
+    told,
     uicheck,
 )
 from factory_engine.stepkit import design as design_step
@@ -1131,6 +1132,8 @@ def _fix_round(call: StepCall, env: NativeEnv, m: dict[str, Any], tasks: TasksPo
         tasks.add({"t": "retry", "M": ms})
     kind = str(ins.get("kind", "builder"))
     log = ins.get("log")
+    if log is None and kind in ("bug", "gap"):  # a verify an engine before 2.25.51 ran
+        log = told.feedback(tasks.records(), ms, None, "verify")
     what = (log if isinstance(log, str) else str(log))[:200]
     owner: list[Violation] = []
     if kind in ("suites", "gate"):  # before any attempt is charged

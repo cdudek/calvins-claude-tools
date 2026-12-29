@@ -67,14 +67,14 @@ steps:
   - id: fix-bug
     uses: builder-fix
     agent: builder
-    with: { <<: *built, milestones: plan.milestones, kind: bug, log: steps.verify.log }
+    with: { <<: *built, milestones: plan.milestones, kind: bug, log: steps.verify.why }   # never its log: that can quote a hidden scenario
     next: { done: suites, exhausted: park }   # a spent bug budget keeps every task for the owner
   - id: fix-gap
     uses: builder-fix
     agent: builder
     maxVisits: plan.gapRounds
     onExhausted: drop-failed
-    with: { <<: *built, milestones: plan.milestones, kind: gap, log: steps.verify.log }
+    with: { <<: *built, milestones: plan.milestones, kind: gap, log: steps.verify.why }
     next: { done: suites, exhausted: drop-failed }
   - id: drop-failed
     uses: drop-failed
