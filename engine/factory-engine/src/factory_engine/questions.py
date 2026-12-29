@@ -23,9 +23,10 @@ import sys
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
-from factory_engine import ledger, naming, progress
+from factory_engine import board, ledger, naming, progress
 from factory_engine.basetip import cut_ref
 from factory_engine.record import UNDETAILED, RunRecord, engine_revision, undetailed_ids
 from factory_engine.replies import ambiguity_reply, parse_reply
@@ -671,11 +672,9 @@ def surfacer(
         if rec.status in (BLOCKED, PARK) and any(
             q["kind"] == STOP and q["status"] == OPEN and q["posted"] for q in rec.questions
         ):
-            _try(tracker.set_state, issue, "blocked" if rec.status == BLOCKED else "parked")
-        elif rec.status == DONE:
-            _try(tracker.set_state, issue, "done")  # not `running` any more
-        elif rec.status == "running":
-            _try(tracker.set_state, issue, "running")  # a default decision sent it on
+            _show(store, tracker, rec, issue)
+        elif rec.status in (DONE, "running"):  # not `running` any more, or sent on by default
+            _show(store, tracker, rec, issue)
         _status(store, tracker, rec, issue)
         return rec
 
@@ -691,22 +690,24 @@ def post_open(store: Store, tracker: Tracker, *, comment_answers: bool = False) 
     if rec is None or not issue:
         return rec
     slug = str((rec.plan.get("change") or {}).get("slug") or rec.run_id)
-    batch = _unposted(rec)
+    batch = unposted(rec)
     nums = naming.question_numbers(rec.questions, {q["id"] for q in batch}, issue)
     for q in batch:
         body = naming.with_header(
             render(q, issue, rec.run_id, comment_answers), slug, issue, f"Question {q['id']}"
         )
-        try:
-            where = tracker.ask(
-                issue, naming.question_title(slug, nums[q["id"]], q["text"], rec.plan), body
-            )
+        title = naming.question_title(slug, nums[q["id"]], q["text"], rec.plan)
+        try:  # posted by an engine that stopped before it wrote that down: not asked twice
+            there = tracker.asked(issue, marker(q, rec.run_id))
+            where = there or tracker.ask(issue, title, body)
         except TrackerError as e:
             _mark(store, q["id"], post_error=str(e))
             continue
         if where != issue:  # a question of its own: it belongs to the change like the rest
             naming.tag(tracker, where, slug, "question")
-        _mark(store, q["id"], posted=True, issue=where, postedAt=now_iso())
+        # found again after a stop: a reply that came meanwhile still counts
+        at = posted_at(q) if there else now_iso()
+        _mark(store, q["id"], posted=True, issue=where, postedAt=at)
     mirror(store, tracker)  # an answer whose tracker write failed is told now
     return store.load()
 
@@ -716,6 +717,14 @@ def _try(write: Callable[..., None], *args: Any) -> None:
         write(*args)
     except TrackerError:
         pass  # the record wins; the tracker catches up at the next surface
+
+
+def _show(store: Store, tracker: Tracker, rec: RunRecord, issue: str) -> None:
+    repo = getattr(store, "repo", None)
+    slug = str((rec.plan.get("change") or {}).get("slug") or rec.run_id)
+    recs = ledger.read(repo, slug) if repo is not None else []
+    if state := board.run_state(rec, board.release_of(rec, recs)):
+        _try(tracker.set_state, issue, state)
 
 
 def _status(store: Store, tracker: Tracker, rec: RunRecord, issue: str) -> None:
@@ -750,7 +759,7 @@ def _owed(r: RunRecord) -> bool:
     )
 
 
-def _unposted(r: RunRecord) -> list[dict[str, Any]]:
+def unposted(r: RunRecord) -> list[dict[str, Any]]:
     return [
         q
         for q in r.questions
@@ -1004,7 +1013,7 @@ def override(store: Store, tracker: Tracker, run_issue: str, qid: str, key: str)
         return True
     chosen = next((o["label"] for o in q["options"] if o["key"] == key), key)
     body = "\n".join([
-        f"<!-- factory:followup run={rec.run_id} id={qid} -->",
+        f"<!-- factory:followup run={rec.run_id} id={qid} issue={run_issue} -->",
         f"## Follow-up: {q['text']}", "",
         f"- **Question:** {q['text']}",
         f"- **Taken by default:** {_label(q)}",
@@ -1015,11 +1024,10 @@ def override(store: Store, tracker: Tracker, run_issue: str, qid: str, key: str)
     ])  # fmt: skip
     try:
         slug = str((rec.plan.get("change") or {}).get("slug") or rec.run_id)
-        fid = tracker.create(
-            naming.followup_title(slug, q["text"], naming.followup_no(rec), rec.plan),
-            naming.with_header(body, slug, run_issue),
-            labels=("factory:followup",),
-        )
+        title = naming.followup_title(slug, q["text"], naming.followup_no(rec), rec.plan)
+        text = naming.with_header(body, slug, run_issue)
+        make = partial(tracker.create, title, text, labels=("factory:followup",))
+        fid, _ = board.once(tracker, text, make)
     except TrackerError:
         return False  # the next read files it
     naming.tag(tracker, fid, slug, "followup")

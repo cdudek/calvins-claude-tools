@@ -14,10 +14,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-from factory_engine import repos
+from factory_engine import board, ledger, repos
 from factory_engine.questions import ANSWERED, OPEN, short
 from factory_engine.record import RunRecord
-from factory_engine.store import GitRefStore
+from factory_engine.store import GitRefStore, StoreError
 
 
 def list_runs(repo: Path) -> list[tuple[str, RunRecord]]:
@@ -25,6 +25,8 @@ def list_runs(repo: Path) -> list[tuple[str, RunRecord]]:
         ["git", "-C", str(repo), "for-each-ref", "--format=%(refname)", "refs/factory/"],
         capture_output=True, text=True,
     )  # fmt: skip
+    if p.returncode and (repo / ".git").exists():  # "no runs" would say that nothing was started
+        raise StoreError(f"cannot list the runs of {repo}: {p.stderr.strip()[-200:]}")
     ids = sorted(
         ref.removeprefix("refs/factory/").removesuffix("/run")
         for ref in p.stdout.split()
@@ -95,17 +97,31 @@ def milestone_of(run_id: str) -> str:
     return run_id.rsplit("/", 1)[1] if "/" in run_id else ""
 
 
-def line(project: str, run_id: str, rec: RunRecord, now: float, resume: str = "") -> str:
-    text = _line(project, run_id, rec, now)
+def beyond(repo: Path, run_id: str, rec: RunRecord) -> str:
+    """What to say of a finished run or milestone beyond `done` (`board.says`), "" for nothing."""
+    if rec.status != "done" or milestone_of(run_id) == "release":
+        return ""
+    root = run_id.split("/")[0]
+    slug = str((rec.plan.get("change") or {}).get("slug") or root)
+    try:
+        return board.says(rec, ledger.read(repo, slug), milestone_of(run_id))
+    except OSError:
+        return "done, its release is unknown: the ledger cannot be read"
+
+
+def line(
+    project: str, run_id: str, rec: RunRecord, now: float, resume: str = "", beyond: str = ""
+) -> str:
+    text = _line(project, run_id, rec, now, beyond)
     if resume:
         text = f"{text} · interrupted · {resume}"
     return f"{text} · off: {','.join(rec.off)}" if rec.off else text
 
 
-def _line(project: str, run_id: str, rec: RunRecord, now: float) -> str:
+def _line(project: str, run_id: str, rec: RunRecord, now: float, beyond: str = "") -> str:
     head = " ".join(x for x in (project, milestone_of(run_id)) if x)
     if rec.status == "done":
-        return f"{head} · done"
+        return f"{head} · {beyond or 'done'}"
     if rec.status == "ready":
         return f"{head} · ready"
     step = rec.current or "?"
@@ -161,10 +177,12 @@ def status_json(repo: Path, runs: list[tuple[str, RunRecord]], now: float) -> di
     for run_id, rec in runs:
         q = open_question(rec)
         resume = resume_command(repo, run_id, rec)
+        more = beyond(repo, run_id, rec)
         card = {
             "run": run_id, "flow": rec.flow, "issue": rec.issue.get("id"),
             "status": "interrupted" if resume else rec.status,
             **({"resume": resume} if resume else {}),
+            **({"standing": more} if more else {}),
             "step": rec.current, "visit": rec.visits.get(rec.current or "", 0), "off": rec.off,
             "question": q and {k: q[k] for k in ("id", "text", "digest", "options")},
         }  # fmt: skip
@@ -172,7 +190,7 @@ def status_json(repo: Path, runs: list[tuple[str, RunRecord]], now: float) -> di
             "needsYou"
             if q or resume or rec.status in ("blocked", "park")
             else "done"
-            if rec.status == "done"
+            if rec.status == "done" and not more.startswith("reopened")
             else "ready"
             if rec.status == "ready"
             else "running"

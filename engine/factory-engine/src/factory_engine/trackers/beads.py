@@ -201,6 +201,11 @@ class BeadsTracker(Tracker):
             self._bd("dep", "add", new_id, "--blocked-by", blocker)
         return new_id
 
+    def link_child(self, issue_id: str, parent: str, blocked_by: Sequence[str]) -> None:
+        has = self.blockers(issue_id)
+        for blocker in (b for b in blocked_by if b not in has):
+            self._bd("dep", "add", issue_id, "--blocked-by", blocker)
+
     def _child(self, parent: str, title: str, body: str, labels: Sequence[str]) -> str:
         return self._create(
             title, body, labels,

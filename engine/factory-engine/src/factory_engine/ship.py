@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import json
 import re
+from functools import partial
 from typing import Any
 
-from factory_engine import holdouts, ledger, naming
+from factory_engine import board, holdouts, ledger, naming
 from factory_engine.stepkit import receipts, report
 from factory_engine.store import GitRefStore, Store
 from factory_engine.trackers import Tracker, TrackerError
@@ -123,7 +124,7 @@ def draft(r: Any, qid: str, reqs: dict[str, str], checks: list[str],
     slug = str((r.plan.get("change") or {}).get("slug") or "")
     n = len(reqs) + sum(len(v) for v in found.values())
     lines = [
-        f"<!-- factory:followup run={r.run_id} ship={qid} -->",
+        f"<!-- factory:followup run={r.run_id} ship={qid} issue={r.issue.get('id')} -->",
         f"## Follow-up: {n} requirements and findings left open",
         "",
         f'The owner answered {qid} with "ship what passes": the release of {slug} (run '
@@ -220,7 +221,10 @@ def file_followup(store: Store, tracker: Tracker | None) -> str:
     drafted = rec.issue.get("followupDraft")
     if not fid and (drafted and receipts.shipped(recs)):
         try:
-            fid = tracker.create(drafted["title"], drafted["body"], labels=(FOLLOWUP_LABEL,))
+            make = partial(
+                tracker.create, drafted["title"], drafted["body"], labels=(FOLLOWUP_LABEL,)
+            )
+            fid, _ = board.once(tracker, drafted["body"], make)
         except TrackerError:
             return ""
         ledger.add(repo, slug, {"t": "followup", "id": fid, "run": rec.run_id})

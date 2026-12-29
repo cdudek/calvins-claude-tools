@@ -32,7 +32,7 @@ def gap(why: str) -> pytest.MarkDecorator:
 # (the write, which of its kind, counted from 1 or from the end)
 STOPS = [
     pytest.param("git commit", 1, id="a plan is committed, not yet GO"),
-    pytest.param("tracker create", 1, id="the run's issue is made", marks=gap("M3: a marker")),
+    pytest.param("tracker create", 1, id="the run's issue is made"),
     pytest.param("tracker add_label", 1, id="GO made one of two issues"),
     pytest.param("answer of holdout-writer holdouts", 1, id="the test writer answered",
                  marks=gap("M5: an answer is an operation")),
@@ -44,7 +44,7 @@ STOPS = [
     pytest.param(LEDGER, "ended", id="a fix round has ended"),
     pytest.param("git push", 1, id="the release is pushed"),
     pytest.param("gh pr create", 1, id="the pull request is open"),
-    pytest.param(RUN, -3, id="the run is done, its issue not", marks=gap("M3: one view")),
+    pytest.param(RUN, -3, id="the run is done, its issue not"),
 ]  # fmt: skip
 
 
@@ -83,7 +83,6 @@ def test_a_build_stopped_after_one_write_ends_the_same(
 # ---- histories of the audit of 2026-12-28 that the small build does not go through ----
 
 
-@gap("M3: the board has its own rule for merged")
 def test_a_milestone_reopened_after_its_merge_is_open_on_the_board_too(tmp_path: Path) -> None:
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     for row in ({"t": "merged", "M": "M1", "kind": "milestone"}, {"t": "reopen", "M": "M1"}):
@@ -96,7 +95,6 @@ def test_a_milestone_reopened_after_its_merge_is_open_on_the_board_too(tmp_path:
     assert _milestones_done(tmp_path, t, rec, "chg", dry=True) == []
 
 
-@gap("M3: a marker")
 def test_a_question_posted_before_a_stop_is_not_posted_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

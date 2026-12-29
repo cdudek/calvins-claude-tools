@@ -53,10 +53,12 @@ from factory_engine.questions import (
     rescope_fix_rounds,
     start_fix_round,
     surfacer,
+    unposted,
     unwritten,
 )
 from factory_engine.record import READY, RUNNING, RunRecord, engine_revision
 from factory_engine.runs import (
+    beyond,
     current_runs,
     find_run,
     line,
@@ -69,7 +71,7 @@ from factory_engine.runs import (
 from factory_engine.schema import PARK, Flow, StepDef
 from factory_engine.start import start_run
 from factory_engine.stepkit.checks import environment_park
-from factory_engine.store import GitRefStore, Store
+from factory_engine.store import GitRefStore, Store, StoreError
 from factory_engine.trackers import (
     Tracker,
     TrackerConfig,
@@ -246,6 +248,10 @@ def cmd_run_issue(
     repos.add(repo)
     if rec.status == "done":
         free_folders(repo, run_id)  # a stop between the end and the unlock left it locked
+        if tracker is not None:  # ...or its issues as they were before the end
+            from factory_engine.close import sweep_quiet  # late, as in `run`
+
+            sweep_quiet(repo, tracker)
         print(f"{run_id}: already done")
         return 0
     if rec.status in ("blocked", PARK):
@@ -508,6 +514,9 @@ def _take_answers(
         raise LookupError(f"no run `{run_id}` in {repo}")
     issue = str(rec.issue.get("id") or "")
     by_comment = tracker is not None and cfg.type in COMMENT_TRACKERS
+    if tracker is not None and issue and unposted(rec):
+        # a stop between posting a question and writing that down: its replies are read below
+        rec = post_open(store, tracker, comment_answers=by_comment and bool(cfg.owner)) or rec
     if tracker is not None and issue and by_comment:
         if not cfg.owner:
             print("note: no `owner:` under `tracker:` in factory.yaml; comment answers are ignored")
@@ -647,7 +656,11 @@ def _resume_run(
 
 def cmd_status(repo: Path, ident: str | None, as_json: bool, now: float | None = None) -> int:
     now = now or time.time()
-    runs = list_runs(repo)
+    try:
+        runs = list_runs(repo)
+    except StoreError as e:  # not "no runs"
+        print(f"unknown: {e}", file=sys.stderr)
+        return 1
     if ident:
         runs = [
             (i, r) for i, r in runs
@@ -660,7 +673,7 @@ def cmd_status(repo: Path, ident: str | None, as_json: bool, now: float | None =
     else:
         project = repo.resolve().name
         for i, r in runs:
-            print(line(project, i, r, now, resume_command(repo, i, r)))
+            print(line(project, i, r, now, resume_command(repo, i, r), beyond(repo, i, r)))
     return 0
 
 
