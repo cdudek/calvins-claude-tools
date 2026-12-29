@@ -172,6 +172,18 @@ def already_holds(recs: Records, ms: str, req: str) -> Standing:
 # ---- a milestone ----
 
 
+def release(recs: Records, held: str = "") -> Standing:
+    """Where the whole run's release stands: its pull request, then its merge."""
+    now = Standing(OPEN, "it has no pull request yet")
+    for r in recs:
+        if r.get("t") == "handoff" and r.get("final"):
+            now = Standing(HANDED, str(r.get("url") or r.get("pr") or "its pull request"))
+        elif r.get("t") == "merged" and r.get("kind") == "release":
+            at = str(r.get("sha") or r.get("codeSha") or "")
+            now = Standing(MERGED, "its pull request is merged", at)
+    return Standing(HELD, held) if held and now.state == OPEN else now
+
+
 def milestone(recs: Records, ms: str, held: str = "") -> Standing:
     """`held`: what a person must do before it can go on. The rows are read in order: a reopening
     takes a merge back until it merges again. The release's own merge row names no milestone, and

@@ -329,10 +329,19 @@ class GitHubTracker(Tracker):
         self._num(parent)
         blocker_ids = [self._db_id(b) for b in blocked_by]
         new_id = self.create(title, body)
-        self._api(parent, "/sub_issues", "-F", f"sub_issue_id={self._db_id(new_id)}")
-        for blocker in blocker_ids:
-            self._api(new_id, "/dependencies/blocked_by", "-F", f"issue_id={blocker}")
+        self._link(new_id, parent, blocker_ids)
         return new_id
+
+    def _link(self, issue_id: str, parent: str, blocker_ids: Sequence[int | str]) -> None:
+        if parent:
+            self._api(parent, "/sub_issues", "-F", f"sub_issue_id={self._db_id(issue_id)}")
+        for blocker in blocker_ids:
+            self._api(issue_id, "/dependencies/blocked_by", "-F", f"issue_id={blocker}")
+
+    def link_child(self, issue_id: str, parent: str, blocked_by: Sequence[str]) -> None:
+        has = self.blockers(issue_id)
+        missing = [self._db_id(b) for b in blocked_by if b not in has]
+        self._link(issue_id, "" if self.parent(issue_id) else parent, missing)
 
     def ask(self, run_issue: str, title: str, body: str) -> str:
         """A question is an issue of its own, so the owner sees it in the issue list."""
@@ -369,6 +378,14 @@ class GitHubTracker(Tracker):
             "--search", f'"{text}" in:body', "--json", _FIELDS,
         )  # fmt: skip
         return [self._issue(r) for r in rows]
+
+    def made(self, mark: str) -> str | None:
+        """Read from the list, not from the search: its index knows a new issue only later."""
+        rows = self._json(
+            "issue", "list", "-R", self.repo_name(), "--label", ORIGIN,
+            "--state", "open", "--limit", "500", "--json", "number,body",
+        )  # fmt: skip
+        return next((str(r["number"]) for r in rows if mark in str(r.get("body") or "")), None)
 
     def _open_with_state(self, state: State) -> list[Issue]:
         rows = self._json(

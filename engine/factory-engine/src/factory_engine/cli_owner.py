@@ -64,12 +64,13 @@ from factory_engine.runs import (
     milestone_of,
     open_question,
     resume_command,
+    shipped,
     status_json,
 )
 from factory_engine.schema import PARK, Flow, StepDef
 from factory_engine.start import start_run
 from factory_engine.stepkit.checks import environment_park
-from factory_engine.store import GitRefStore, Store
+from factory_engine.store import GitRefStore, Store, StoreError
 from factory_engine.trackers import (
     Tracker,
     TrackerConfig,
@@ -647,7 +648,11 @@ def _resume_run(
 
 def cmd_status(repo: Path, ident: str | None, as_json: bool, now: float | None = None) -> int:
     now = now or time.time()
-    runs = list_runs(repo)
+    try:
+        runs = list_runs(repo)
+    except StoreError as e:  # not "no runs"
+        print(f"unknown: {e}", file=sys.stderr)
+        return 1
     if ident:
         runs = [
             (i, r) for i, r in runs
@@ -660,7 +665,7 @@ def cmd_status(repo: Path, ident: str | None, as_json: bool, now: float | None =
     else:
         project = repo.resolve().name
         for i, r in runs:
-            print(line(project, i, r, now, resume_command(repo, i, r)))
+            print(line(project, i, r, now, resume_command(repo, i, r), shipped(repo, i, r)))
     return 0
 
 

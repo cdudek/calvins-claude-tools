@@ -25,9 +25,10 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from factory_engine import cleanup, ledger, naming
+from factory_engine import board, cleanup, ledger, naming
 from factory_engine.record import RunRecord
 from factory_engine.schema import PARK
+from factory_engine.stepkit import standing
 from factory_engine.stepkit.kit import RealShell, Shell, json_head
 from factory_engine.stepkit.receipts import PR_URL, WAITING_FOR_MERGE
 from factory_engine.store import GitRefStore
@@ -157,6 +158,9 @@ def sweep(
         try:
             number = release_pr(repo, slug)
             info = _pr(shell, repo, number) if number else {}
+            if number and not info:  # no answer is not "not merged": nothing is redrawn from it
+                lines.append(f"run {issue}: release PR {number}: unknown, GitHub gave no answer")
+                continue
             if not info.get("mergedAt"):  # a merged release closes its issues below
                 closed = _closed(repo, tracker, rec, issue)
                 if closed != bool(rec.issue.get("closed")):
@@ -172,6 +176,7 @@ def sweep(
                     continue  # nothing of a closed run is reopened or relabelled
             lines += _waiting(repo, tracker, shell, rec, run_id, all_runs, dry_run)
             lines += _milestones_done(repo, tracker, rec, slug, dry_run)
+            lines += _run_shown(repo, tracker, rec, issue, slug, dry_run)
             if not number:
                 continue
             if info.get("mergedAt"):
@@ -236,17 +241,46 @@ def _status_all(tracker: Tracker, rec: RunRecord, status: Status) -> None:
             tracker.set_status(str(iid), status)
 
 
+def _run_shown(
+    repo: Path, tracker: Tracker, rec: RunRecord, issue: str, slug: str, dry: bool
+) -> list[str]:
+    """The run issue shows where the run ended, also when the engine stopped right before it said
+    so. One that a process drives, or that did not end, is that process's to show."""
+    from factory_engine.cli_owner import _lease_held
+
+    if rec.status not in ("done", "blocked", PARK) or _lease_held(rec, repo):
+        return []
+    release = board.release_of(rec, ledger.read(repo, slug))
+    state, now = board.run_state(rec, release), tracker.get(issue)
+    # any other label was put there on purpose: `ready` starts it again, `parked` says its PR was
+    # closed unmerged
+    left = ("running", "blocked", None) if rec.status == "done" else ("running",)
+    if state is None or now.closed or now.state == state or now.state not in left:
+        return []
+    if not dry:
+        tracker.set_state(issue, state)
+    return [f"run {issue}: {'would show' if dry else 'shown'} as {state}"]
+
+
 def _milestones_done(
     repo: Path, tracker: Tracker, rec: RunRecord, slug: str, dry: bool
 ) -> list[str]:
-    """A milestone issue is `done` once its milestone merged into the integration branch."""
-    merged = {r["M"] for r in ledger.read(repo, slug) if r.get("t") == "merged" and r.get("M")}
+    """A milestone issue is `done` while its milestone's merge into the integration branch stands:
+    one that was reopened shows as open again."""
+    recs = ledger.read(repo, slug)
     lines = []
     for mid, cid in (rec.issue.get("children") or {}).items():
-        if mid not in merged:
+        now = standing.milestone(recs, mid)
+        done = board.milestone_state(now) == "done"
+        if not done and now.state != standing.REOPENED:
             continue
         issue = tracker.get(str(cid))
-        if issue.closed or issue.state == "done":
+        if issue.closed or (issue.state == "done") is done:
+            continue
+        if not done:
+            lines.append(f"milestone {mid} {cid}: {'would show' if dry else 'shown'} as open again")
+            if not dry:
+                tracker.set_state(str(cid), "running")
             continue
         lines.append(f"milestone {mid} {cid}: {'would mark' if dry else 'marked'} done")
         if not dry:

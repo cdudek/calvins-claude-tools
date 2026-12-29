@@ -20,10 +20,11 @@ import sys
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
-from factory_engine import ci_bootstrap, light, models, naming, ready, repos, worktype
+from factory_engine import board, ci_bootstrap, light, models, naming, ready, repos, worktype
 from factory_engine.config import load_auto_merge, load_cadence, run_limits, stations_off
 from factory_engine.events import EventLog
 from factory_engine.loader import SHIPPED, apply_off, load_merged, load_stepdefs, resolve_flow_path
@@ -300,6 +301,16 @@ def _remember_child(mid: str, cid: str) -> Callable[[RunRecord], None]:
     return mutate
 
 
+def _child_issue(
+    tracker: Tracker, parent: str, title: str, body: str, blockers: list[str]
+) -> str:
+    make = partial(tracker.create_child, parent, title, body, blockers)
+    cid, there = board.once(tracker, body, make)
+    if there:
+        tracker.link_child(cid, parent, blockers)
+    return cid
+
+
 def write_issues(
     store: GitRefStore,
     rec: RunRecord,
@@ -321,10 +332,10 @@ def write_issues(
         plan_text = ""
     text, titles = naming.headings(plan_text), naming.task_titles(plan_text)
     if (pid := rec.issue.get("id")) is None:
-        pid = tracker.create(
-            naming.run_title(slug, plan),
-            naming.with_header(_parent_body(plan_rel, sha, intent, ms), slug, ""),
-        )
+        mark = board.issue_mark(slug, "run")
+        body = naming.with_header(f"{mark}\n{_parent_body(plan_rel, sha, intent, ms)}", slug, "")
+        make = partial(tracker.create, naming.run_title(slug, plan), body)
+        pid, _ = board.once(tracker, body, make)
         rec = store.update(lambda r: r.issue.update(id=pid))
         naming.tag(tracker, str(pid), slug, "run")
     deps = deps_of(ms, ordered=not plan.get("continueOnOpen"))
@@ -340,10 +351,11 @@ def write_issues(
         subject = naming.milestone_subject(
             text.get(mid, ""), [str(t.get("id")) for t in m.get("tasks", [])], titles, body
         )
-        cid = tracker.create_child(
-            pid,
+        cid = _child_issue(
+            tracker,
+            str(pid),
             naming.milestone_title(slug, mid, subject, plan),
-            naming.with_header(body, slug, str(pid)),
+            naming.with_header(f"{board.issue_mark(slug, mid)}\n{body}", slug, str(pid)),
             blockers,
         )
         children[mid] = cid

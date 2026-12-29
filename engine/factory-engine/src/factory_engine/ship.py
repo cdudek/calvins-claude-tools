@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import json
 import re
+from functools import partial
 from typing import Any
 
-from factory_engine import holdouts, ledger, naming
+from factory_engine import board, holdouts, ledger, naming
 from factory_engine.stepkit import receipts, report
 from factory_engine.store import GitRefStore, Store
 from factory_engine.trackers import Tracker, TrackerError
@@ -220,7 +221,10 @@ def file_followup(store: Store, tracker: Tracker | None) -> str:
     drafted = rec.issue.get("followupDraft")
     if not fid and (drafted and receipts.shipped(recs)):
         try:
-            fid = tracker.create(drafted["title"], drafted["body"], labels=(FOLLOWUP_LABEL,))
+            make = partial(
+                tracker.create, drafted["title"], drafted["body"], labels=(FOLLOWUP_LABEL,)
+            )
+            fid, _ = board.once(tracker, drafted["body"], make)
         except TrackerError:
             return ""
         ledger.add(repo, slug, {"t": "followup", "id": fid, "run": rec.run_id})
